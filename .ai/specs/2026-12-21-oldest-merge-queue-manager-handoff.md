@@ -30,4 +30,5 @@ Additive opt-in tooling only. Existing merge-buddy scheduler is read, never rewr
 
 ## Changelog
 
+2026-12-22: Gated `managerHandoff` on final disposition and claim evidence; deferred `review` actions until current-head triage and external acceptance hold; required human core approval on trusted-bot PRs independently of acceptance exemption; bound Enterprise Contribution Guard verification to `.github/workflows/enterprise-contribution-guard.yml`; exposed `traversalComplete` / `evidenceComplete` and kept `complete: false` on per-PR read errors and failed reconciliations; added regression tests.
 2026-12-21: Addressed review findings with hard-block/QA action suppression, authoritative claim reads, persisted deadline completeness and canonical target-policy triage validation; added regressions. Added queue evidence script and focused tests; prepared paused definition and capability evidence for OM.

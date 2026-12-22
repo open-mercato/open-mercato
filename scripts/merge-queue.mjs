@@ -1,15 +1,48 @@
-import { parseCoreTeamLogins, parseTrustedBots, parseTrustedTriageAuthors, isTrustedTriageAuthor } from './ci/pr-triage-labels.mts'
+import { parseCoreTeamLogins, parseTrustedBots, parseTrustedTriageAuthors, isTrustedTriageAuthor, isBotUser, verifyEffectiveAcceptance } from './ci/pr-triage-labels.mts'
 import { randomUUID } from 'node:crypto'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { readFileSync, writeFileSync, mkdirSync, renameSync } from 'node:fs'
+import { readFileSync, writeFileSync, mkdirSync, renameSync, realpathSync } from 'node:fs'
 import { resolve, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 export const REPOSITORY = 'open-mercato/open-mercato'
 export const MAINTENANCE_BOT = 'open-mercato-maintenance[bot]'
+export const ENTERPRISE_GUARD_WORKFLOW_PATH = '.github/workflows/enterprise-contribution-guard.yml'
+export const ENTERPRISE_GUARD_WORKFLOW_NAME = 'Enterprise Contribution Guard'
+const DEFAULT_TRUSTED_BOTS = [MAINTENANCE_BOT, 'open-mercato-assistant[bot]', 'dependabot[bot]']
 const normalize = (value) => String(value ?? '').toLowerCase()
 const compareLabels = (left, right) => left < right ? -1 : left > right ? 1 : 0
 const labelsOf = (pr) => pr.labels.map((label) => typeof label === 'string' ? label : label.name)
+
+export function hasEnterpriseGuardSuccess(headChecks = [], runs = [], headSha = null) {
+  const guardRuns = (runs ?? []).filter((run) =>
+    run.path === ENTERPRISE_GUARD_WORKFLOW_PATH &&
+    run.name === ENTERPRISE_GUARD_WORKFLOW_NAME &&
+    (!headSha || run.head_sha === headSha) &&
+    run.status === 'completed' &&
+    run.conclusion === 'success'
+  )
+  if (!guardRuns.length) return false
+  return (headChecks ?? []).some((check) => {
+    if (check.name !== 'guard' || check.status !== 'completed' || check.conclusion !== 'success') return false
+    const url = check.html_url ?? check.details_url ?? ''
+    const suiteId = check.check_suite?.id
+    return guardRuns.some((run) => {
+      const hasSuite = suiteId !== undefined && run.check_suite_id !== undefined
+      const runPrefix = typeof run.html_url === 'string' && run.html_url.length > 0 ? `${run.html_url}/job/` : null
+      const runIdText = run.id !== undefined && /^\d+$/.test(String(run.id)) ? String(run.id) : null
+      const hasUrl = Boolean(url && (runPrefix || runIdText))
+      if (!hasSuite && !hasUrl) return false
+      if (hasSuite && suiteId !== run.check_suite_id) return false
+      if (hasUrl) {
+        const matchesPrefix = Boolean(runPrefix && url.startsWith(runPrefix))
+        const matchesRunId = Boolean(runIdText && new RegExp(`/actions/runs/${runIdText}/job/\\d+(?:$|[?#])`).test(url))
+        if (!matchesPrefix && !matchesRunId) return false
+      }
+      return true
+    })
+  })
+}
 
 export function canonicalTriage(comments, head, coreTeam, trustedAuthors) {
   const headers = ['🤖 `om-triage-pr` — 🏷️ triage', '🤖 om-triage-pr — 🏷️ triage']
@@ -60,21 +93,32 @@ export async function selectQueue(page, limit = 10) {
   throw new Error('Pagination exceeded 1000 pages; no partial selection is permitted')
 }
 
-export function approvalEligibility(pr, reviews, permissions, coreTeam) {
+export function approvalEligibility(pr, reviews, permissions, coreTeam, trustedBots = DEFAULT_TRUSTED_BOTS) {
+  const coreSet = new Set([...coreTeam].map(normalize))
+  const trustedBotSet = new Set([...trustedBots].map(normalize))
+  const authorLogin = normalize(pr.user?.login)
   const latest = new Map()
   for (const review of [...reviews].sort((left, right) => left.id - right.id)) {
-    if (review.state !== 'COMMENTED' && review.state !== 'PENDING') latest.set(normalize(review.user.login), review)
+    const login = normalize(review.user?.login)
+    if (!login) continue
+    if (review.state !== 'COMMENTED' && review.state !== 'PENDING') latest.set(login, review)
   }
   const changesRequested = [...latest.values()].filter((review) => review.state === 'CHANGES_REQUESTED')
   const approvals = [...latest.values()].filter((review) => {
-    const login = normalize(review.user.login)
+    const login = normalize(review.user?.login)
     return review.state === 'APPROVED' && review.commit_id === pr.head.sha &&
-      login !== normalize(pr.user.login) && login !== normalize(MAINTENANCE_BOT) &&
+      login !== authorLogin && login !== normalize(MAINTENANCE_BOT) &&
       ['write', 'maintain', 'admin'].includes(permissions[login])
   })
-  const external = !coreTeam.map(normalize).includes(normalize(pr.user.login)) &&
-    ![MAINTENANCE_BOT, 'open-mercato-assistant[bot]', 'dependabot[bot]'].map(normalize).includes(normalize(pr.user.login))
-  return { approvals, changesRequested, external, eligible: approvals.some((review) => !external || review.user.type === 'User') }
+  const trustedBot = trustedBotSet.has(authorLogin)
+  const external = !coreSet.has(authorLogin) && !trustedBot
+  const isHumanReviewer = (review) => review.user?.type === 'User' && !isBotUser(review.user)
+  const eligible = approvals.some((review) => {
+    if (trustedBot) return isHumanReviewer(review) && coreSet.has(normalize(review.user?.login))
+    if (external) return isHumanReviewer(review)
+    return true
+  })
+  return { approvals, changesRequested, external, trustedBot, eligible }
 }
 
 export function classifyCi(head, target, headChecks, targetChecks, proofs = []) {
@@ -109,18 +153,22 @@ export function decide(pr, evidence) {
     if (labels.includes(label)) blockers.push(`Label: ${label}`)
   }
   if (blockers.length) return { outcome: 'blocked', blockers, actions }
-  if (!labels.includes('triaged') || !evidence.triaged) blockers.push('Current-head trusted triage missing')
-  if (evidence.review.external && !evidence.accepted) blockers.push('Trusted human external acceptance must be verified')
+  const hasCurrentHeadTriage = labels.includes('triaged') && Boolean(evidence.triaged)
+  const hasExternalAcceptance = !evidence.review.external || Boolean(evidence.accepted)
+  if (!hasCurrentHeadTriage) blockers.push('Current-head trusted triage missing')
+  if (!hasExternalAcceptance) blockers.push('Trusted human external acceptance must be verified')
   if (evidence.review.changesRequested.length) blockers.push('Outstanding changes requested')
   if (!evidence.review.eligible) {
     blockers.push('Qualifying current-head non-maintenance approval missing')
-    actions.push({ stage: 'review', instruction: 'Read actual current diff; use configured eligible publisher only. External PR requires human approval. Record identity/capability blocker if unavailable.' })
+    if (hasCurrentHeadTriage && hasExternalAcceptance) {
+      actions.push({ stage: 'review', instruction: 'Read actual current diff; use configured eligible publisher only. External and trusted-bot PRs require human approval (core team for trusted bots). Record identity/capability blocker if unavailable.' })
+    }
   }
   if (pr.mergeable === false || pr.mergeable_state === 'dirty') {
     blockers.push('Merge conflict')
     actions.push({ stage: pr.head.repo?.full_name !== REPOSITORY && !pr.maintainer_can_modify ? 'author-action' : 'fix', instruction: 'Reuse existing fix task; resolve against actual target preserving contributor work, validate and re-review new head.' })
   } else if (pr.mergeable !== true) blockers.push('Mergeability unknown')
-  if (!evidence.headChecks?.some((check) => check.name === 'guard' && check.status === 'completed' && check.conclusion === 'success')) blockers.push('Enterprise Contribution Guard success missing')
+  if (!hasEnterpriseGuardSuccess(evidence.headChecks, evidence.runs, pr.head?.sha)) blockers.push('Enterprise Contribution Guard success missing')
   if (evidence.ci.state !== 'passed') blockers.push(`CI: ${evidence.ci.state}`)
   if (evidence.ci.state === 'blocked') actions.push({ stage: 'ci-investigation', instruction: 'Inspect failed jobs and exact target logs; unknown attribution blocks. Reuse fix task for PR-caused failures.' })
   return { outcome: blockers.length ? 'preparation-required' : 'queued-for-manager-evaluation', blockers, actions }
@@ -128,7 +176,7 @@ export function decide(pr, evidence) {
 
 export async function scan({ api, state = {}, scheduler = {}, proofs = [], checkpoint = () => {}, deadline = Infinity }) {
   const selected = await selectQueue((page) => api(`/pulls?state=open&sort=created&direction=asc&per_page=100&page=${page}`))
-  const report = { version: 1, reconciled: [], repository: REPOSITORY, project: process.env.CEZ_PROJECT_ID ?? 'open-mercato', at: new Date().toISOString(), selected: selected.map((pr) => pr.number), results: [], githubWrites: 0, complete: false }
+  const report = { version: 1, reconciled: [], repository: REPOSITORY, project: process.env.CEZ_PROJECT_ID ?? 'open-mercato', at: new Date().toISOString(), selected: selected.map((pr) => pr.number), results: [], githubWrites: 0, traversalComplete: false, evidenceComplete: false, complete: false }
   for (const number of state.previousSelected ?? []) {
     if (selected.some((pr) => pr.number === number)) continue
     try {
@@ -164,8 +212,8 @@ export async function scan({ api, state = {}, scheduler = {}, proofs = [], check
       const reviews = await api(`/pulls/${pr.number}/reviews?per_page=100`, true)
       const permissions = {}
       for (const review of reviews) {
-        const login = normalize(review.user.login)
-        if (login === normalize(MAINTENANCE_BOT) || login === normalize(pr.user.login) || permissions[login]) continue
+        const login = normalize(review.user?.login)
+        if (!login || login === normalize(MAINTENANCE_BOT) || login === normalize(pr.user?.login) || permissions[login]) continue
         try { permissions[login] = (await api(`/collaborators/${encodeURIComponent(login)}/permission`)).permission } catch { permissions[login] = 'unknown' }
       }
       const collectChecks = async (sha) => {
@@ -188,14 +236,12 @@ export async function scan({ api, state = {}, scheduler = {}, proofs = [], check
       const triaged = canonicalTriage(comments, pr.head.sha, coreTeamSet, trustedAuthors)
       const claimed = labelsOf(pr).includes('in-progress') || pr.assignees?.length > 0 ||
         scheduler.activePrs?.some((entry) => entry.number === pr.number && (entry.reservation || entry.instanceId))
-      const review = approvalEligibility(pr, reviews, permissions, coreTeam)
-      review.external = !coreTeamSet.has(normalize(pr.user.login)) && !trustedBots.has(normalize(pr.user.login))
-      review.eligible = review.approvals.some((entry) => !review.external || entry.user.type === 'User')
+      const review = approvalEligibility(pr, reviews, permissions, coreTeamSet, trustedBots)
       const ci = classifyCi(pr.head.sha, target.sha, headChecks, targetChecks, proofs)
       const events = review.external ? await api(`/issues/${pr.number}/events?per_page=100`, true) : []
       const acceptance = events.filter((event) => ['labeled', 'unlabeled'].includes(event.event) && event.label?.name === 'human-triage-accepted').at(-1)
-      const accepted = !review.external || (labelsOf(pr).includes('human-triage-accepted') && acceptance?.event === 'labeled' && acceptance.actor?.type === 'User' && coreTeam.map(normalize).includes(normalize(acceptance.actor.login)))
-      const triageComments = comments.filter((comment) => canonicalTriage([comment], pr.head.sha, coreTeamSet, trustedAuthors)).map((comment) => ({ id: comment.id, author: comment.user.login }))
+      const accepted = !review.external || (labelsOf(pr).includes('human-triage-accepted') && acceptance?.event === 'labeled' && acceptance.actor?.type === 'User' && verifyEffectiveAcceptance(events, coreTeamSet).verified)
+      const triageComments = comments.filter((comment) => canonicalTriage([comment], pr.head.sha, coreTeamSet, trustedAuthors)).map((comment) => ({ id: comment.id, author: comment.user?.login ?? 'unknown' }))
       const evidence = { policySha: target.sha, triageComments, review, ci, triaged, accepted, claimed, headChecks, targetChecks, runs, targetRuns }
       const decision = decide(pr, evidence)
       const fresh = await api(`/pulls/${pr.number}`)
@@ -208,16 +254,28 @@ export async function scan({ api, state = {}, scheduler = {}, proofs = [], check
       if (freshClaim.status !== 'absent') { row.outcome = freshClaim.status === 'held' ? 'claimed-elsewhere' : 'ownership-uncertain'; row.blockers.push('Claim ownership changed or is uncertain'); row.actions = [] }
       row.tasks = state.tasks?.[pr.number] ?? {}
       row.actions = row.actions.map((action) => ({ ...action, existingTask: row.tasks[action.stage === 'ci-investigation' ? 'fix' : action.stage] ?? null }))
-      if (freshClaim.status === 'absent') row.managerHandoff = { project: report.project, repository: REPOSITORY, pr: pr.number, reviewedHead: review.eligible ? pr.head.sha : null, observedHead: pr.head.sha, targetSha: target.sha, targetBranch: pr.base.ref, eligibility: row.outcome, blockers: row.blockers, evidenceKey: row.key,
+      const readyForManagerHandoff = !stale && freshClaim.status === 'absent' && !evidence.claimed &&
+        (row.outcome === 'queued-for-manager-evaluation' ||
+          (row.outcome === 'preparation-required' && row.actions.length === 0 && row.blockers.length === 1 && row.blockers[0] === 'CI: manager-host-rules-required'))
+      if (readyForManagerHandoff) row.managerHandoff = { project: report.project, repository: REPOSITORY, pr: pr.number, reviewedHead: review.eligible ? pr.head.sha : null, observedHead: pr.head.sha, targetSha: target.sha, targetBranch: pr.base.ref, eligibility: row.outcome, blockers: row.blockers, evidenceKey: row.key,
         requiredService: 'cez-manager merge', mergeContract: 'OM uses the supported manager service with its user-selected head re-pinning semantics', next: 'OM must read the live head, target, checks, reviews and claims before a deliberate merge request; revalidate changed code when necessary. No merge was attempted.' }
     } catch (error) { row = { number: candidate.number, outcome: 'read-error', blockers: [error.message], actions: [] } }
     report.results.push(row)
     checkpoint(report)
   }
-  report.complete = report.results.length === report.selected.length && !report.results.some((row) => row.outcome === 'deadline') && Date.now() < deadline
+  const traversalComplete = report.results.length === report.selected.length && !report.results.some((row) => row.outcome === 'deadline') && Date.now() < deadline
+  const evidenceComplete = traversalComplete &&
+    !report.results.some((row) => row.outcome === 'read-error') &&
+    !report.reconciled.some((entry) => entry.outcome === 'reconciliation-unknown')
+  report.traversalComplete = traversalComplete
+  report.evidenceComplete = evidenceComplete
+  report.complete = evidenceComplete
   return report
 }
 
+function canonicalPath(value) {
+  try { return realpathSync(resolve(value)) } catch { return resolve(value) }
+}
 function command(binary, args, timeout = 30000) {
   return execFileSync(binary, args, { encoding: 'utf8', timeout, maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] }).trim()
 }
@@ -240,7 +298,7 @@ export async function main(args = process.argv.slice(2)) {
       options[{ '--state-dir': 'stateDir', '--output': 'output', '--proofs': 'proofs', '--record-task': 'recordTask' }[arg]] = args[++index]
     } else throw new Error(`Unknown or incomplete argument: ${arg}`)
   }
-  const common = resolve(command('git', ['rev-parse', '--git-common-dir']))
+  const common = canonicalPath(command('git', ['rev-parse', '--git-common-dir']))
   const primary = command('git', ['worktree', 'list', '--porcelain']).split('\n')[0].replace(/^worktree /, '')
   const meta = resolve(primary, '.ai/meta')
   mkdirSync(meta, { recursive: true })
@@ -250,7 +308,7 @@ export async function main(args = process.argv.slice(2)) {
     process.exitCode = child.status ?? 1
     return
   }
-  if (process.env.OM_QUEUE_LOCKED !== common) throw new Error('Lock belongs to another repository')
+  if (canonicalPath(process.env.OM_QUEUE_LOCKED) !== common) throw new Error('Lock belongs to another repository')
   const stateDir = resolve(options.stateDir ?? resolve(meta, 'oldest-merge-queue'))
   const output = resolve(options.output ?? resolve(stateDir, options.dryRun ? 'dry-run.json' : 'report.json'))
   const stateFile = resolve(stateDir, 'state.json')
@@ -282,12 +340,14 @@ export async function main(args = process.argv.slice(2)) {
     if (!options.dryRun) atomicJson(archive, value)
   }
   const report = await scan({ api, state, scheduler, proofs: options.proofs ? readJson(resolve(options.proofs), []) : [], deadline,
-    checkpoint: (partial) => save({ ...partial, dryRun: options.dryRun, complete: false }) })
+    checkpoint: (partial) => save({ ...partial, dryRun: options.dryRun, traversalComplete: false, evidenceComplete: false, complete: false }) })
   report.dryRun = options.dryRun
   report.lock = { protocol: 'merge-buddy.lock OS flock', scope: 'snapshot only; preparation workers MUST acquire fenced reservations and tracker claims before writes' }
   save(report)
-  if (!options.dryRun) atomicJson(stateFile, { ...state, lastReport: archive, lastRun: report.at, previousSelected: report.selected })
-  console.log(JSON.stringify({ report: output, complete: report.complete, selected: report.selected, results: report.results.map(({ number, outcome, blockers, actions }) => ({ number, outcome, blockers, actions })), githubWrites: 0 }))
+  const unresolvedReconciliations = report.reconciled.filter((entry) => entry.outcome === 'reconciliation-unknown').map((entry) => entry.number)
+  const previousSelected = [...new Set([...report.selected, ...unresolvedReconciliations])]
+  if (!options.dryRun) atomicJson(stateFile, { ...state, lastReport: archive, lastRun: report.at, previousSelected })
+  console.log(JSON.stringify({ report: output, complete: report.complete, traversalComplete: report.traversalComplete, evidenceComplete: report.evidenceComplete, selected: report.selected, results: report.results.map(({ number, outcome, blockers, actions }) => ({ number, outcome, blockers, actions })), githubWrites: 0 }))
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
