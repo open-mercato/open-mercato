@@ -193,7 +193,9 @@ describe('Workflow Signals - Phase 9.1', () => {
     const transactionEm = { branchSignalTransaction: true }
 
     beforeEach(() => {
-      mockEm.transactional = jest.fn((work: (manager: typeof transactionEm) => Promise<void>) => work(transactionEm))
+      mockEm.transactional = jest.fn(
+        <T,>(work: (manager: typeof transactionEm) => Promise<T>) => work(transactionEm),
+      )
     })
 
     it('refuses a declined resume without logging a receipt or executing the workflow', async () => {
@@ -201,6 +203,7 @@ describe('Workflow Signals - Phase 9.1', () => {
 
       await expect(sendSignal(mockEm, mockContainer, options)).rejects.toMatchObject({
         code: 'WORKFLOW_NOT_PAUSED',
+        message: 'This run was already resumed by another request.',
       })
       expect(mockLogWorkflowEvent).not.toHaveBeenCalled()
       expect(mockExecuteWorkflow).not.toHaveBeenCalled()
