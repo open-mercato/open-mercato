@@ -1714,6 +1714,8 @@
   "ui.splitter.handle.ariaLabel": "패널 크기 조절",
   "ui.stepIndicator.goToStep.ariaLabel": "{label} 단계로 이동",
   "ui.stepIndicator.progress.ariaLabel": "단계 진행 상황",
+  "ui.tagInput.maxTagsPlaceholder": "한도 도달 ({max})",
+  "ui.tagInput.maxTagsReached": "최대 태그 수({max})에 도달했습니다",
   "ui.timePicker.applyButton": "적용",
   "ui.timePicker.cancelButton": "취소",
   "ui.timePicker.clearButton": "지우기",
