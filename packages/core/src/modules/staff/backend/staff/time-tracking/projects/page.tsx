@@ -90,6 +90,7 @@ type StaffEnrichment = {
   billableMinutes?: number
   budget?: ProjectBudgetPayload
   hourlyRate?: number | null
+  hourlyRateExact?: string | null
   cost?: number | null
 }
 
@@ -112,6 +113,7 @@ type ProjectRow = {
   memberCount: number
   totalMinutes: number
   hourlyRate: number | null
+  hourlyRateExact: string | null
   cost: number | null
   budgetKind: ProjectBudgetKind
   budgetValue: number | null
@@ -221,6 +223,10 @@ function mapApiProject(item: Record<string, unknown>): ProjectRow {
       memberCount,
       totalMinutes: typeof enrichment.totalMinutes === 'number' ? enrichment.totalMinutes : 0,
       hourlyRate: readNumber(enrichment.hourlyRate),
+      hourlyRateExact:
+        typeof enrichment.hourlyRateExact === 'string' && enrichment.hourlyRateExact.trim().length > 0
+          ? enrichment.hourlyRateExact.trim()
+          : null,
       cost: readNumber(enrichment.cost),
       budgetKind: readBudgetKind(enrichment.budget?.kind),
       budgetValue: readNumber(enrichment.budget?.value),
@@ -929,7 +935,7 @@ export default function TimesheetProjectsPage() {
         meta: { priority: 5 },
         cell: ({ row }) => (
           <span className="block text-right font-mono text-sm tabular-nums text-foreground">
-            {formatCurrency(row.original.hourlyRate, row.original.currencyCode) ?? '—'}
+            {formatCurrency(row.original.hourlyRateExact ?? row.original.hourlyRate, row.original.currencyCode) ?? '—'}
           </span>
         ),
       })
