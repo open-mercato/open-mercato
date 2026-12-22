@@ -57,7 +57,7 @@ jobs:
         with:
           node-version: '24.19.0'
       - run: corepack enable
-      - run: yarn install --immutable
+      - run: bash "$GITHUB_WORKSPACE/scripts/ci/yarn-retry-on-install-crash.sh" yarn install --immutable
       - name: Setup Playwright Chromium
         uses: ./.github/actions/setup-playwright
       - name: Exercise the packed starter preset
@@ -93,7 +93,7 @@ jobs:
         with:
           node-version: '24.19.0'
       - run: corepack enable
-      - run: yarn install --immutable
+      - run: bash "$GITHUB_WORKSPACE/scripts/ci/yarn-retry-on-install-crash.sh" yarn install --immutable
       - name: Setup Playwright Chromium
         uses: ./.github/actions/setup-playwright
       - name: Exercise the packed WMS app
