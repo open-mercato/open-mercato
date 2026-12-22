@@ -167,6 +167,7 @@
   "business_rules.logs.detail.ruleInfo": "Informacje o Regule",
   "business_rules.logs.detail.summary": "Podsumowanie Wykonania",
   "business_rules.logs.detail.title": "Szczegóły Logu Wykonania",
+  "business_rules.logs.errors.entryNotFound": "Nie znaleziono wpisu logu",
   "business_rules.logs.errors.fetchFailed": "Nie udało się pobrać logu wykonania",
   "business_rules.logs.errors.loadFailed": "Nie udało się załadować logu wykonania",
   "business_rules.logs.errors.notFound": "Nie znaleziono logu wykonania",

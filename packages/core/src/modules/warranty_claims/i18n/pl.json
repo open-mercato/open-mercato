@@ -1026,6 +1026,8 @@
   "warranty_claims.timeline.creditMemoOrphaned": "Utworzono notę kredytową, ale powiązanie nie powiodło się — wymagana ręczna weryfikacja",
   "warranty_claims.timeline.replacementOrderCreated": "Utworzono zamówienie wymiany na podstawie tej reklamacji",
   "warranty_claims.timeline.replacementOrderOrphaned": "Utworzono zamówienie wymiany, ale powiązanie nie powiodło się — wymagana ręczna weryfikacja",
+  "warranty_claims.timeline.returnDeliveryAmbiguous": "Doręczona przesyłka zwrotna ({trackingNumber}) nie została zastosowana — wiele zgłoszeń współdzieli ten numer śledzenia ({claimNumbers})",
+  "warranty_claims.timeline.returnDeliveryNotApplied": "Doręczona przesyłka zwrotna ({trackingNumber}) nie została zastosowana — w momencie doręczenia status zgłoszenia to {status}",
   "warranty_claims.timeline.salesReturnCreated": "Utworzono zwrot sprzedaży na podstawie tego zgłoszenia",
   "warranty_claims.timeline.salesReturnOrphaned": "Utworzono zwrot sprzedaży, ale powiązanie nie powiodło się — wymagana ręczna weryfikacja",
   "warranty_claims.timeline.slaPaused": "SLA wstrzymane",

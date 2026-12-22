@@ -1026,6 +1026,8 @@
   "warranty_claims.timeline.creditMemoOrphaned": "크레딧 메모가 생성되었으나 연결에 실패했습니다 — 수동 확인이 필요합니다",
   "warranty_claims.timeline.replacementOrderCreated": "이 클레임에서 교체 주문이 생성되었습니다",
   "warranty_claims.timeline.replacementOrderOrphaned": "교체 주문이 생성되었으나 연결에 실패했습니다 — 수동 확인이 필요합니다",
+  "warranty_claims.timeline.returnDeliveryAmbiguous": "배송 완료된 반품 배송({trackingNumber})이 적용되지 않았습니다 — 여러 클레임이 동일한 운송장 번호({claimNumbers})를 공유합니다",
+  "warranty_claims.timeline.returnDeliveryNotApplied": "배송 완료된 반품 배송({trackingNumber})이 적용되지 않았습니다 — 배송 도착 시 클레임 상태가 {status}였습니다",
   "warranty_claims.timeline.salesReturnCreated": "이 클레임에서 판매 반품이 생성되었습니다",
   "warranty_claims.timeline.salesReturnOrphaned": "판매 반품이 생성되었으나 연결에 실패했습니다 — 수동 확인이 필요합니다",
   "warranty_claims.timeline.slaPaused": "SLA 일시 중지됨",

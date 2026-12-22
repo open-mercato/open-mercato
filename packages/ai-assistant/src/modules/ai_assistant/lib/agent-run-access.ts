@@ -1,4 +1,4 @@
-import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
+import { raw, type EntityManager, type FilterQuery } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
 import { NextResponse } from 'next/server'
 import { findAndCountWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -18,6 +18,8 @@ import { hasRequiredFeatures } from './auth'
 export const AI_AGENT_RUNS_VIEW_FEATURE = 'ai_assistant.runs.view'
 
 export const AI_AGENT_RUNS_VIEW_ALL_FEATURE = 'ai_assistant.runs.view_all'
+
+export const AI_CONVERSATION_ID_QUERY_CHUNK_SIZE = 500
 
 export type AiAgentRunAccessContext = {
   tenantId: string
@@ -88,49 +90,67 @@ function decryptionScope(ctx: AiAgentRunAccessContext) {
 
 /**
  * Conversation ids whose runs the caller may read: conversations the caller
- * owns, conversations with an active participant row for the caller, and
- * organization-visible conversations — all inside the caller's tenant/org.
+ * owns and conversations with an active participant row for the caller — all
+ * inside the caller's tenant/org. Organization-visible conversations do not
+ * grant run-trace access without membership or `ai_assistant.runs.view_all`.
  */
 export async function listReadableConversationIds(
   em: EntityManager,
   ctx: AiAgentRunAccessContext,
   restrictTo?: string,
 ): Promise<string[]> {
+  const scopeWhere = {
+    tenantId: ctx.tenantId,
+    organizationId: ctx.organizationId,
+    deletedAt: null,
+    ...(restrictTo ? { conversationId: restrictTo } : {}),
+  }
+  const ownedConversations = await findWithDecryption<AiChatConversation>(
+    em,
+    AiChatConversation,
+    {
+      ...scopeWhere,
+      ownerUserId: ctx.userId,
+    } as FilterQuery<AiChatConversation>,
+    { fields: ['conversationId'] },
+    decryptionScope(ctx),
+  )
+  const readableIds = new Set<string>(ownedConversations.map((row) => row.conversationId))
+  if (restrictTo && readableIds.has(restrictTo)) {
+    return [restrictTo]
+  }
+
   const participantRows = await findWithDecryption<AiChatConversationParticipant>(
     em,
     AiChatConversationParticipant,
     {
-      tenantId: ctx.tenantId,
-      organizationId: ctx.organizationId,
+      ...scopeWhere,
       userId: ctx.userId,
-      deletedAt: null,
-      ...(restrictTo ? { conversationId: restrictTo } : {}),
     } as FilterQuery<AiChatConversationParticipant>,
-    {},
+    { fields: ['conversationId'] },
     decryptionScope(ctx),
   )
-  const participantIds = participantRows.map((row) => row.conversationId)
-  const visibilityBranches: FilterQuery<AiChatConversation>[] = [
-    { ownerUserId: ctx.userId },
-    { visibility: 'organization' },
-  ]
-  if (participantIds.length > 0) {
-    visibilityBranches.push({ conversationId: { $in: participantIds } })
+  const participantIds = Array.from(
+    new Set(participantRows.map((row) => row.conversationId)),
+  ).filter((conversationId) => !readableIds.has(conversationId))
+
+  for (let offset = 0; offset < participantIds.length; offset += AI_CONVERSATION_ID_QUERY_CHUNK_SIZE) {
+    const chunk = participantIds.slice(offset, offset + AI_CONVERSATION_ID_QUERY_CHUNK_SIZE)
+    const conversations = await findWithDecryption<AiChatConversation>(
+      em,
+      AiChatConversation,
+      {
+        tenantId: ctx.tenantId,
+        organizationId: ctx.organizationId,
+        deletedAt: null,
+        conversationId: { $in: chunk },
+      } as FilterQuery<AiChatConversation>,
+      { fields: ['conversationId'] },
+      decryptionScope(ctx),
+    )
+    for (const row of conversations) readableIds.add(row.conversationId)
   }
-  const conversations = await findWithDecryption<AiChatConversation>(
-    em,
-    AiChatConversation,
-    {
-      tenantId: ctx.tenantId,
-      organizationId: ctx.organizationId,
-      deletedAt: null,
-      ...(restrictTo ? { conversationId: restrictTo } : {}),
-      $or: visibilityBranches,
-    } as FilterQuery<AiChatConversation>,
-    {},
-    decryptionScope(ctx),
-  )
-  return Array.from(new Set(conversations.map((row) => row.conversationId)))
+  return Array.from(readableIds)
 }
 
 export async function canReadConversationRuns(
@@ -157,14 +177,48 @@ export async function canReadConversationRuns(
   return conversations.length > 0
 }
 
+function buildReadableConversationExistsFilter(
+  ctx: AiAgentRunAccessContext,
+  restrictToConversationId?: string,
+): FilterQuery<AiAgentRun> {
+  const params: unknown[] = [ctx.tenantId]
+  const orgClause = ctx.organizationId === null
+    ? 'c."organization_id" is null'
+    : 'c."organization_id" = ?'
+  if (ctx.organizationId !== null) params.push(ctx.organizationId)
+  const restrictClause = restrictToConversationId ? ' and c."conversation_id" = ?' : ''
+  if (restrictToConversationId) params.push(restrictToConversationId)
+  params.push(ctx.userId, ctx.userId)
+  return {
+    [raw(
+      (alias) =>
+        `exists (` +
+        `select 1 from "ai_chat_conversations" as c ` +
+        `where c."tenant_id" = ? and ${orgClause} and c."deleted_at" is null` +
+        `${restrictClause} and c."conversation_id" = ${alias}."conversation_id" ` +
+        `and (c."owner_user_id" = ? or exists (` +
+        `select 1 from "ai_chat_conversation_participants" as p ` +
+        `where p."tenant_id" = c."tenant_id" ` +
+        `and p."organization_id" is not distinct from c."organization_id" ` +
+        `and p."conversation_id" = c."conversation_id" ` +
+        `and p."user_id" = ? and p."deleted_at" is null` +
+        `))` +
+        `)`,
+      params,
+    )]: [],
+  } as FilterQuery<AiAgentRun>
+}
+
 /**
  * Scope filter for `ai_agent_runs`: tenant + organization + not deleted, and —
  * without `runs.view_all` — only the caller's own runs or runs of readable
- * conversations.
+ * conversations. Large conversation sets fall back to a scoped `EXISTS`
+ * subquery so the query never emits an unbounded `$in` list.
  */
 export async function buildAgentRunScopeFilter(
   em: EntityManager,
   ctx: AiAgentRunAccessContext,
+  restrictToConversationId?: string,
 ): Promise<FilterQuery<AiAgentRun>> {
   const base = {
     tenantId: ctx.tenantId,
@@ -172,9 +226,18 @@ export async function buildAgentRunScopeFilter(
     deletedAt: null,
   }
   if (ctx.canViewAll) return base as FilterQuery<AiAgentRun>
-  const conversationIds = await listReadableConversationIds(em, ctx)
+  const conversationIds = await listReadableConversationIds(em, ctx, restrictToConversationId)
   if (conversationIds.length === 0) {
     return { ...base, userId: ctx.userId } as FilterQuery<AiAgentRun>
+  }
+  if (conversationIds.length > AI_CONVERSATION_ID_QUERY_CHUNK_SIZE) {
+    return {
+      ...base,
+      $or: [
+        { userId: ctx.userId },
+        buildReadableConversationExistsFilter(ctx, restrictToConversationId),
+      ],
+    } as FilterQuery<AiAgentRun>
   }
   return {
     ...base,
@@ -220,8 +283,8 @@ export async function listAgentRunPage(
   ctx: AiAgentRunAccessContext,
   options: AiAgentRunPageOptions,
 ): Promise<AiAgentRunPage> {
-  const scope = await buildAgentRunScopeFilter(em, ctx)
   const filters = options.filters ?? {}
+  const scope = await buildAgentRunScopeFilter(em, ctx, filters.conversationId)
   const filterWhere: Record<string, unknown> = {}
   if (filters.agentId) filterWhere.agentId = filters.agentId
   if (filters.channel) filterWhere.channel = filters.channel
