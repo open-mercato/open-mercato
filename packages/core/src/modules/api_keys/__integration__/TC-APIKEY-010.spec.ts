@@ -151,6 +151,11 @@ test.describe('TC-APIKEY-010: Reject cross-tenant API-key creation before issuan
           data: { name: `QA APIKEY-010 rejected explicit ${stamp}`, tenantId: foreignTenantId, organizationId: null, roles: [] },
         },
         {
+          label: 'explicit foreign tenant with home role',
+          useCookie: false,
+          data: { name: `QA APIKEY-010 rejected explicit role ${stamp}`, tenantId: foreignTenantId, organizationId: null, roles: [homeRoleId] },
+        },
+        {
           label: 'selected-tenant cookie tenant-wide',
           useCookie: true,
           data: { name: `QA APIKEY-010 rejected cookie ${stamp}`, organizationId: null, roles: [] },
@@ -165,7 +170,21 @@ test.describe('TC-APIKEY-010: Reject cross-tenant API-key creation before issuan
           useCookie: false,
           data: { name: `QA APIKEY-010 rejected null ${stamp}`, tenantId: null, organizationId: null, roles: [] },
         },
+        {
+          label: 'explicit null tenant with home role',
+          useCookie: false,
+          data: { name: `QA APIKEY-010 rejected null role ${stamp}`, tenantId: null, organizationId: null, roles: [homeRoleId] },
+        },
       ]
+
+      const nonSuperadminCrossTenant = await apiRequest(request, 'POST', '/api/api_keys/keys', {
+        token: homeUserToken,
+        data: { name: `QA APIKEY-010 forbidden cross-tenant ${stamp}`, tenantId: foreignTenantId, organizationId: null, roles: [] },
+      })
+      const nonSuperadminBody = await readJsonSafe<KeyBody>(nonSuperadminCrossTenant)
+      if (nonSuperadminBody?.id) keyIds.set(nonSuperadminBody.id, { tenantCookie: foreignTenantListCookie })
+      expect(nonSuperadminCrossTenant.status(), 'Non-superadmin cross-tenant creation must remain forbidden').toBe(403)
+      expect(nonSuperadminBody?.secret).toBeUndefined()
 
       for (const entry of rejectedCases) {
         const response = entry.useCookie

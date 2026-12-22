@@ -335,6 +335,26 @@ describe('API Keys route', () => {
       orgId: null,
       isSuperAdmin: true,
     }, null],
+    ['explicit foreign tenant with role token', {
+      tenantId: '223e4567-e89b-12d3-a456-426614174000',
+      organizationId: null,
+      roles: ['manager'],
+    }, {
+      sub: 'user-1',
+      tenantId: '123e4567-e89b-12d3-a456-426614174000',
+      orgId: null,
+      isSuperAdmin: true,
+    }, '223e4567-e89b-12d3-a456-426614174000'],
+    ['explicit null tenant with role token', {
+      tenantId: null,
+      organizationId: null,
+      roles: ['manager'],
+    }, {
+      sub: 'user-1',
+      tenantId: '123e4567-e89b-12d3-a456-426614174000',
+      orgId: null,
+      isSuperAdmin: true,
+    }, null],
     ['explicit foreign tenant with organization', {
       tenantId: '223e4567-e89b-12d3-a456-426614174000',
       organizationId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
@@ -349,9 +369,7 @@ describe('API Keys route', () => {
     mockGetAuthFromRequest.mockResolvedValue(auth)
     mockRbac.loadAcl.mockResolvedValue({ isSuperAdmin: true })
     mockResolveScope.mockResolvedValue({ selectedId: null, filterIds: null, allowedIds: null })
-    mockFindOneWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => (
-      entity === User ? null : null
-    ))
+    mockFindOneWithDecryption.mockResolvedValue(null)
 
     const response = await postHandler(new Request('http://localhost/api/api_keys/keys', {
       method: 'POST',
@@ -364,13 +382,19 @@ describe('API Keys route', () => {
       error: 'api_keys.errors.tenantMustMatchCreator',
       fieldErrors: { tenantId: 'api_keys.errors.tenantMustMatchCreator' },
     })
-    expect(mockFindOneWithDecryption).toHaveBeenCalledWith(
-      mockEm,
-      User,
-      { id: auth.sub, tenantId: targetTenantId, deletedAt: null },
-      { fields: ['tenantId', 'organizationId'] },
-      { tenantId: targetTenantId, organizationId: null },
-    )
+    if (targetTenantId) {
+      expect(mockFindOneWithDecryption).toHaveBeenCalledWith(
+        mockEm,
+        User,
+        { id: auth.sub, tenantId: targetTenantId, deletedAt: null },
+        { fields: ['tenantId', 'organizationId'] },
+        { tenantId: targetTenantId, organizationId: null },
+      )
+    } else {
+      expect(mockFindOneWithDecryption).not.toHaveBeenCalled()
+    }
+    expect(mockEm.find).not.toHaveBeenCalled()
+    expect(mockEm.findOne).not.toHaveBeenCalled()
     expect(mockCommandBus.execute).not.toHaveBeenCalled()
   })
 
@@ -535,6 +559,12 @@ describe('API Keys route', () => {
       features: ['api_keys.create'],
     })
     mockFindOneWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => {
+      if (entity === User) {
+        return {
+          tenantId: '123e4567-e89b-12d3-a456-426614174000',
+          organizationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        }
+      }
       if (entity === RoleAcl) {
         return {
           isSuperAdmin: false,
