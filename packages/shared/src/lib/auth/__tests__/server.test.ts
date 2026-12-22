@@ -3,6 +3,7 @@ import { registerDatabaseRuntimeAdapter, type DatabaseExecutionContext } from '.
 
 const cookieStore = { get: jest.fn() }
 const cookiesMock = jest.fn(async () => cookieStore)
+const headersMock = jest.fn(async () => new Headers())
 const verifyJwt = jest.fn()
 const createRequestContainer = jest.fn()
 const resolveCanonicalStaffAuthContext = jest.fn()
@@ -10,6 +11,7 @@ const findApiKeyBySecret = jest.fn()
 
 jest.mock('next/headers', () => ({
   cookies: () => cookiesMock(),
+  headers: () => headersMock(),
 }))
 
 jest.mock('@open-mercato/shared/lib/auth/jwt', () => ({
@@ -693,5 +695,21 @@ describe('cookie auth container injection', () => {
       if (prev === undefined) delete process.env.OM_SESSION_COOKIE_PREFIX
       else process.env.OM_SESSION_COOKIE_PREFIX = prev
     }
+  })
+})
+
+
+describe('raw duplicate cookies before Next cookie parsing', () => {
+  it('rejects duplicate staff cookies even when the real Next parser deduplicates them', async () => {
+    const { RequestCookies } = await import('next/dist/compiled/@edge-runtime/cookies')
+    const { resolveAuthFromCookiesDetailed } = await import('../server')
+    const rawHeaders = new Headers({ cookie: 'auth_token=first; auth_token=last' })
+    const parsedCookies = new RequestCookies(rawHeaders)
+    expect(parsedCookies.getAll('auth_token')).toHaveLength(1)
+    cookiesMock.mockResolvedValueOnce(parsedCookies as unknown as typeof cookieStore)
+    headersMock.mockResolvedValueOnce(rawHeaders)
+    verifyJwt.mockClear()
+    await expect(resolveAuthFromCookiesDetailed()).resolves.toEqual({ auth: null, status: 'invalid' })
+    expect(verifyJwt).not.toHaveBeenCalled()
   })
 })

@@ -1,4 +1,4 @@
-import { cookies } from 'next/headers.js'
+import { cookies, headers } from 'next/headers.js'
 import type { AuthService } from '@open-mercato/core/modules/auth/services/authService'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AppContainer } from '../di/container'
@@ -451,6 +451,10 @@ async function resolveCanonicalInteractiveAuthContext(
 }
 
 export async function resolveAuthFromCookiesDetailed(container?: AppContainer): Promise<AuthResolution> {
+  const rawCookieHeader = (await headers()).get('cookie')
+  if (readUniqueSessionCookieFromHeader(rawCookieHeader, STAFF_AUTH_COOKIE_NAME).status === 'duplicate') {
+    return { auth: null, status: 'invalid' }
+  }
   const cookieStore = await cookies()
   const tokenCookie = readUniqueSessionCookieFromStore(cookieStore, STAFF_AUTH_COOKIE_NAME)
   if (tokenCookie.status === 'missing') return { auth: null, status: 'missing' }
