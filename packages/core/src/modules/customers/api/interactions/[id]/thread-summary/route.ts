@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { E } from '#generated/entities.ids.generated'
-import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
+import { resolveRouteRecordReadGuard, type RecordReadGuard } from '@open-mercato/shared/lib/access/route'
 import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
@@ -101,6 +101,20 @@ function notFound(): Response {
   return NextResponse.json({ error: 'Email not found' }, { status: 404 })
 }
 
+const EMAIL_CONTENT_PROBE = 'readable'
+
+/**
+ * A summary repeats the subject and the body, so a viewer whose field access hides or masks
+ * either of them on interactions must not get one.
+ */
+async function mayReadEmailContent(recordAccess: RecordReadGuard): Promise<boolean> {
+  const projected: Record<string, unknown> = await recordAccess.projectRecord(E.customers.customer_interaction, {
+    title: EMAIL_CONTENT_PROBE,
+    body: EMAIL_CONTENT_PROBE,
+  })
+  return projected.title === EMAIL_CONTENT_PROBE && projected.body === EMAIL_CONTENT_PROBE
+}
+
 function refusal(reason: RefusalReason): Response {
   return NextResponse.json({ ok: false, reason })
 }
@@ -164,6 +178,7 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
     recordAccess.canRead(E.customers.customer_entity, entityId),
   ])
   if (!interactionReadable || !entityReadable) return notFound()
+  if (!(await mayReadEmailContent(recordAccess))) return notFound()
 
   const dataScope = { tenantId, organizationId }
   const [sharedConversations, sharedChannelIds] = await Promise.all([

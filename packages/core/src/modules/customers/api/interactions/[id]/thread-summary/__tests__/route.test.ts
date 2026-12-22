@@ -258,7 +258,7 @@ type Harness = {
   commandBus: { execute: jest.Mock }
   cache: ReturnType<typeof createInflightCache>
   threadReader: { listThreadMessageIds: jest.Mock }
-  recordAccess: { canRead: jest.Mock; filterIds: jest.Mock }
+  recordAccess: { canRead: jest.Mock; filterIds: jest.Mock; projectRecord: jest.Mock }
   runAfterSuccess: jest.Mock
   findAnchor: jest.Mock
   findSummary: jest.Mock
@@ -294,6 +294,7 @@ function buildHarness(options: { withThreadReader?: boolean; withCache?: boolean
 
   const recordAccess = {
     canRead: jest.fn(async () => true),
+    projectRecord: jest.fn(async (_entityType: string, record: Record<string, unknown>) => record),
     filterIds: jest.fn(async (_entityType: string, ids: readonly string[]) => [...ids]),
   }
   const runAfterSuccess = jest.fn(async () => undefined)
@@ -468,6 +469,18 @@ describe('POST /api/customers/interactions/[id]/thread-summary — anchor readab
     [
       'the record guard denies the CRM record',
       () => harness.recordAccess.canRead.mockImplementation(async (entityType: string) => entityType !== PERSON_ENTITY_TYPE),
+    ],
+    [
+      'field access masks the email body',
+      () =>
+        harness.recordAccess.projectRecord.mockImplementation(async (_entityType: string, record: Record<string, unknown>) => ({
+          ...record,
+          body: '***',
+        })),
+    ],
+    [
+      'field access removes the email subject',
+      () => harness.recordAccess.projectRecord.mockImplementation(async () => ({ body: 'readable' })),
     ],
     [
       'the email is private to another user',

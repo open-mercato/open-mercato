@@ -124,7 +124,7 @@ Membership steps:
 5. Deduplicate by `messageId` (one message can be linked to several CRM records), keeping the **lowest readable link id** per message so the same link (and its payload) always feeds the prompt. Window order = reader order (`sentAt desc nulls first`, then message id desc — undated messages count as the latest, as the Emails tab shows them), so it is deterministic and the walk can stop early.
 6. The **summary window** = the first **12** readable messages in reader order; the walk stops once 12 are found. The cap is a fixed message count, so the cache-hit path (ids only) and the miss path (with bodies) always compute the same hash.
 
-The anchor's readability is checked on its own and directly — its own projected row with `isEmailHiddenFrom` (the in-memory form of the `buildEmailVisibilityMikroFilter` rule), `recordAccess.canRead(E.customers.customer_interaction, anchor.id)` and `recordAccess.canRead(E.customers.customer_entity, anchor.entity)` as the Emails tab route does — **before** and independently of the 200-message reader limit and the window cap; unreadable → `404` (same body as an unreadable record). The summary describes the thread's current state: if the clicked email is older than the window, it is not in the window. The UI footer says "AI summary · latest messages included: {count}".
+The anchor's readability is checked on its own and directly — its own projected row with `isEmailHiddenFrom` (the in-memory form of the `buildEmailVisibilityMikroFilter` rule), `recordAccess.canRead(E.customers.customer_interaction, anchor.id)` and `recordAccess.canRead(E.customers.customer_entity, anchor.entity)` as the Emails tab route does — **before** and independently of the 200-message reader limit and the window cap, and field access is probed with `recordAccess.projectRecord` (a hidden or masked `title` or `body` counts as unreadable, because the summary repeats both); unreadable → `404` (same body as an unreadable record). The summary describes the thread's current state: if the clicked email is older than the window, it is not in the window. The UI footer says "AI summary · latest messages included: {count}".
 
 Prompt caps: each `bodyText` truncated to 4,000 characters, so 12 messages stay under 48,000 characters of body text.
 
@@ -473,6 +473,7 @@ Self-contained Playwright specs in `customers/__integration__/` (fixtures via AP
 ## Changelog
 
 ### 2026-12-22
+- Code review round 9 (0 Medium, 2 Lows) applied: a viewer whose field access hides or masks the subject or the body of interactions gets the 404 of an unreadable email instead of a summary; the agent's documentation says it can also be run through the generic object endpoint with caller-supplied text.
 - Upstream PR #13163, code review round 8 (0 Medium, 2 Lows) applied after merging `main`: a failed encryption-map self-heal is logged and reported with the error name and code instead of being swallowed; `TC-CRM-EMAIL-SUM-001..007` are listed in `.ai/qa/gated-integration-tests.md` under the test-mailbox flag.
 
 ### 2026-12-18

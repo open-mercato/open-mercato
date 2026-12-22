@@ -544,9 +544,11 @@ const dealAnalyzerToolLoop: AiAgentDefinition = {
 
 /**
  * Summarizes one CRM email thread and rates the counterparty sentiment for the
- * activity timeline toggle. Reached only through the shared object-runner port
- * (`lib/emailThreadSummaryRunner.ts`), never through chat. Email bodies are
- * untrusted input, so the agent has no tools and a two-field validated output.
+ * activity timeline toggle. The feature runs it through the shared object-runner
+ * port (`lib/emailThreadSummaryRunner.ts`); like every object-mode agent it can
+ * also be run with caller-supplied text through the generic object endpoint, never
+ * through chat. Email bodies are untrusted input, so the agent has no tools and a
+ * two-field validated output.
  */
 const emailThreadSummarizer: AiAgentDefinition = {
   id: EMAIL_THREAD_SUMMARY_AGENT_ID,
