@@ -291,6 +291,8 @@
   "forms.runner.actions.submitted": "Eingereicht",
   "forms.runner.completion.download_pdf": "PDF-Kopie herunterladen",
   "forms.runner.completion.download_pdf_failed": "Die PDF-Kopie konnte nicht heruntergeladen werden. Bitte versuchen Sie es erneut.",
+  "forms.runner.completion.download_pdf_not_ready": "Die PDF-Kopie ist noch nicht bereit.",
+  "forms.runner.completion.download_pdf_unauthorized": "Ihre Sitzung für dieses Formular ist abgelaufen.",
   "forms.runner.completion.download_pdf_unavailable": "Verfügbar, sobald die PDF-Snapshot-Funktion ausgeliefert ist.",
   "forms.runner.completion.redirecting": "Weiterleitung…",
   "forms.runner.completion.return_home": "Zurück zur Portal-Startseite",
