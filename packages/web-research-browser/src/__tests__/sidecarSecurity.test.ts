@@ -50,7 +50,7 @@ describe('sidecar spawn security (#13870)', () => {
   })
 
   it('builds a minimal sidecar environment without application secrets or loader flags', () => {
-    const sourceEnv: NodeJS.ProcessEnv = {
+    const sourceEnv: Record<string, string | undefined> = {
       PATH: '/usr/bin:/bin',
       HOME: '/home/app',
       TMPDIR: '/tmp',

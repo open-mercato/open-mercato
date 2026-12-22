@@ -52,7 +52,11 @@ export async function assertStoredAdapterOptionsSafeToMutate(
   if (storedIds.length === 0) return
 
   const loadedIds = new Set(registryState.registry.loaded.map((entry) => entry.module.id))
-  const hasUnloadedStoredAdapter = storedIds.some((id) => !loadedIds.has(id))
+  const hasUnloadedStoredAdapter = Object.entries(storedRecord).some(([id, rawOptions]) => {
+    if (loadedIds.has(id)) return false
+    const options = asRecord(rawOptions)
+    return options !== null && Object.keys(options).length > 0
+  })
   if (!hasUnloadedStoredAdapter) return
 
   // `resolveAdapterModules` records `id: null` for malformed or version-mismatched
@@ -220,6 +224,19 @@ export async function mergeWebSearchSettingsPatch(input: {
     registry.loaded.map((entry) => [entry.module.id, describeOptionsSchema(entry.module)]),
   )
   const incomingOptions = (patch.adapterOptions ?? {}) as Record<string, Record<string, unknown>>
+
+  if (
+    Object.keys(incomingOptions).length > 0 &&
+    (registryState.missing || registry.loaded.length === 0)
+  ) {
+    const { translate } = await resolveTranslations()
+    throw new CrudHttpError(503, {
+      error: translate(
+        'agent_orchestrator.webSearch.errors.adapterRegistryUnavailable',
+        'Web-search adapter registry is unavailable or incomplete, so stored adapter settings cannot be updated safely.',
+      ),
+    })
+  }
 
   for (const [adapterId, rawIncoming] of Object.entries(incomingOptions)) {
     const fields = fieldsByAdapter.get(adapterId)

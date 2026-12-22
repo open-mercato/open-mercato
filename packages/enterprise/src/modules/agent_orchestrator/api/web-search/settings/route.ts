@@ -301,7 +301,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 401, description: 'Unauthorized', schema: z.object({ error: z.string() }) },
         { status: 403, description: 'Missing agent_orchestrator.agents.manage in some organization of the tenant', schema: z.object({ error: z.string() }) },
         { status: 409, description: 'The settings changed since the version sent in the optimistic-lock header', schema: z.object({ error: z.string(), code: z.literal('optimistic_lock_conflict'), currentUpdatedAt: z.string(), expectedUpdatedAt: z.string() }) },
-        { status: 503, description: 'Config store unavailable, the tenant encryption key is unavailable for a secret value (code ENCRYPTION_UNAVAILABLE), or a retained credential is sealed under a key that is no longer readable', schema: z.object({ error: z.string(), code: z.string().optional() }) },
+        { status: 503, description: 'Config store unavailable, the web-search adapter registry is unavailable or incomplete, the tenant encryption key is unavailable for a secret value (code ENCRYPTION_UNAVAILABLE), or a retained credential is sealed under a key that is no longer readable', schema: z.object({ error: z.string(), code: z.string().optional() }) },
       ],
     },
   },

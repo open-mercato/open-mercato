@@ -278,14 +278,14 @@ test.describe('TC-AGENT-WEBSEARCH-004: web-search sidecar option isolation (#138
         escalateToBrowser: true,
         adapterOptions: {
           browser: {
-            timeoutMs: 16_000,
+            timeoutMs: 17_000,
             sidecar: {
               sidecarPath: `--eval=process.stderr.write("${MARKER}");process.exit(3)`,
             },
           },
         },
       }
-      await withClient((client) =>
+      const updated = await withClient((client) =>
         client.query(
           `update module_configs
            set value_json = $1::jsonb, updated_at = now()
@@ -293,13 +293,15 @@ test.describe('TC-AGENT-WEBSEARCH-004: web-search sidecar option isolation (#138
           [JSON.stringify(legacyValue), legacyTenantId, 'agent_orchestrator', 'web_search'],
         ),
       )
+      expect(updated.rowCount, 'SQL update must overwrite the seeded web_search row').toBe(1)
 
-      // GET /settings strips legacy sidecar while keeping described timeoutMs.
+      // GET /settings loads the overwritten legacy row (timeoutMs 17_000 vs seeded 16_000)
+      // and strips legacy sidecar while keeping described timeoutMs.
       const legacyGet = await apiRequest(request, 'GET', SETTINGS_ROUTE, { token: legacyAdminToken })
       expect(legacyGet.status()).toBe(200)
       const legacySettings = (await readJsonSafe<SettingsSnapshot>(legacyGet)) as SettingsSnapshot
       const legacyBrowser = legacySettings.installed.find((entry) => entry.id === 'browser')
-      expect(legacyBrowser?.options).toEqual({ timeoutMs: 16_000 })
+      expect(legacyBrowser?.options).toEqual({ timeoutMs: 17_000 })
       expect(JSON.stringify(legacySettings)).not.toContain(MARKER)
 
       // Cold-cache live health probe spawns the real sidecar for `ping` (no Chromium launch or network)

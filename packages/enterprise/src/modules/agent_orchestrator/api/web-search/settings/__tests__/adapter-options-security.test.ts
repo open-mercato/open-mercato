@@ -678,4 +678,37 @@ describe('web-search adapter option allowlisting and sidecar isolation (#13870)'
       updateWebSearchSettingsCommand.authorizeReplay!({ operation: 'undo', input, ctx, logEntry }),
     ).rejects.toMatchObject({ status: 409 })
   })
+
+  it('does not block saves with 503 when an unloaded stored adapter has only an empty object, and returns 503 on fresh tenant adapterOptions when registry is empty', async () => {
+    const { container, seedLegacyRow, storedValue, entries } = makeFixture()
+
+    // Case 1: empty object for an uninstalled adapter alongside a rejected unrelated adapter does not falsely 503.
+    seedLegacyRow({
+      softDeadlineMs: 3000,
+      adapterOptions: {
+        'removed-adapter': {},
+      },
+    })
+    const entriesWithRejectedTavily = entries.map((entry) =>
+      entry.module.id === 'tavily'
+        ? {
+            packageName: entry.packageName,
+            module: { ...entry.module, contractVersion: CONTRACT_VERSION + 99 },
+          }
+        : entry,
+    )
+    container.register({ webResearchAdapterEntries: asValue(entriesWithRejectedTavily) })
+    const saveRes = await putSettings({ softDeadlineMs: 4200 })
+    expect(saveRes.status).toBe(200)
+    expect(storedValue()?.softDeadlineMs).toBe(4200)
+
+    // Case 2: fresh tenant with no stored adapterOptions still gets 503 (not 400) when registry is empty.
+    const fresh = makeFixture()
+    fresh.container.register({ webResearchAdapterEntries: asValue([]) })
+    const freshSave = await putSettings({ adapterOptions: { browser: { timeoutMs: 15_000 } } })
+    expect(freshSave.status).toBe(503)
+    expect(await freshSave.json()).toEqual({
+      error: 'agent_orchestrator.webSearch.errors.adapterRegistryUnavailable',
+    })
+  })
 })
