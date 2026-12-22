@@ -164,6 +164,7 @@ function createHarness(interaction: CustomerInteraction | null, entities: Custom
     create: jest.fn((ctor: unknown, payload: Record<string, unknown>) => ({ __entity: ctor, ...payload })),
     persist,
     flush: jest.fn(async () => {}),
+    execute: jest.fn(async () => [{ updated_at: interaction.updatedAt }]),
     transactional: jest.fn(async (fn: (inner: unknown) => Promise<unknown>) => fn(em)),
     begin: jest.fn(async () => {}),
     commit: jest.fn(async () => {}),

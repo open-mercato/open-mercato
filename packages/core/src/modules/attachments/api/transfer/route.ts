@@ -15,6 +15,7 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { mergeAttachmentMetadata, readAttachmentMetadata } from '../../lib/metadata'
+import { collectAttachmentDealIds, lockLiveAttachmentDealReferences } from '../../lib/dealReferenceGuard'
 import { ATTACHMENT_TRANSFER_MAX_IDS } from '../../lib/transferLimits'
 import {
   attachmentsTag,
@@ -62,7 +63,13 @@ async function transferAttachments(req: Request) {
     ...(fromRecordId ? { recordId: fromRecordId } : {}),
   }
   const accessContext = createAttachmentAccessContext(container)
+  const dealScope = { tenantId: auth.tenantId, organizationId }
   const outcome = await em.transactional(async (tx) => {
+    await lockLiveAttachmentDealReferences(
+      tx,
+      collectAttachmentDealIds({ entityId, recordId: effective.data.toRecordId }),
+      dealScope,
+    )
     const records = await findWithDecryption(tx, Attachment, filters, {
       orderBy: { id: 'asc' }, lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true,
     }, { tenantId: auth.tenantId, organizationId })
@@ -82,6 +89,11 @@ async function transferAttachments(req: Request) {
         return throwAttachmentAccessError(403)
       }
       const destinationId = recordEffective.data.toRecordId
+      await lockLiveAttachmentDealReferences(
+        tx,
+        collectAttachmentDealIds({ entityId: record.entityId, recordId: destinationId }),
+        dealScope,
+      )
       const metadata = readAttachmentMetadata(record.storageMetadata)
       const assignments = metadata.assignments?.map((assignment) => (
         assignment.type === entityId && assignment.id === (fromRecordId ?? record.recordId)

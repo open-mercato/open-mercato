@@ -66,6 +66,7 @@ import {
   ensureTenantScope,
   extractUndoPayload,
   CUSTOMER_ENTITY_UNDO_DATE_OPTIONS,
+  loadLockedDealsForRestore,
   assertFound,
   syncEntityTags,
   loadEntityTagIds,
@@ -1480,35 +1481,6 @@ const updateCompanyCommand = {
         await em.flush()
       }
 
-      await em.nativeDelete(CustomerDealCompanyLink, { company: entity })
-      if (before.deals?.length) {
-        const dealIds = before.deals.map((link) => link.dealId)
-        const deals = await findWithDecryption(
-          em,
-          CustomerDeal,
-          {
-            id: { $in: dealIds },
-            organizationId: entity.organizationId,
-            tenantId: entity.tenantId,
-          },
-          undefined,
-          { tenantId: entity.tenantId, organizationId: entity.organizationId },
-        )
-        const dealMap = new Map(deals.map((deal) => [deal.id, deal]))
-        for (const link of before.deals) {
-          const deal = dealMap.get(link.dealId)
-          if (!deal) continue
-          const restoredLink = em.create(CustomerDealCompanyLink, {
-            id: link.id,
-            deal,
-            company: entity,
-            createdAt: link.createdAt,
-          })
-          em.persist(restoredLink)
-        }
-        await em.flush()
-      }
-
       if (before.members?.length) {
         const memberIds = before.members.map((member) => member.profileId)
         const profiles = await findWithDecryption(
@@ -1827,8 +1799,6 @@ const deleteCompanyCommand =
       ensureOrganizationScope(ctx, before.entity.organizationId)
       const em = ctx.transactionalEm ?? ctx.container.resolve<EntityManager>('em').fork({ flushMode: FlushMode.COMMIT })
       await redactRestoredNextInteractionName(em, before.entity)
-      let entity!: CustomerEntity
-      let profile!: CustomerCompanyProfile
       const beforeDeals = before.deals ?? []
       const beforeMembers = before.members ?? []
       const beforeActivities = (before as { activities?: CompanyActivitySnapshot[] }).activities ?? []
@@ -1841,12 +1811,21 @@ const deleteCompanyCommand =
       const beforeTodos = (before as { todos?: CompanyTodoSnapshot[] }).todos ?? []
       const beforeInteractions = (before as { interactions?: CompanyInteractionSnapshot[] }).interactions ?? []
 
-      let dealMap = new Map<string, CustomerDeal>()
+      let dealMap: Map<string, CustomerDeal>
+      let entity!: CustomerEntity
+      let profile!: CustomerCompanyProfile
       let restoredLabelAssignments: LabelAssignmentRestoreSnapshot[] = []
       const restoredTypes = payload.relationshipTypes?.before ?? before.relationshipTypes
       let restoredIdentifiers: Awaited<ReturnType<typeof restoreCompanyIdentifiers>> = []
 
       await withAtomicFlush(em, [
+        async () => {
+          dealMap = await loadLockedDealsForRestore(
+            em,
+            { organizationId: before.entity.organizationId, tenantId: before.entity.tenantId },
+            [...beforeDeals, ...beforeActivities, ...beforeComments, ...beforeInteractions],
+          )
+        },
         async () => {
           const restored = await stageCompanyRestore(ctx, em, before, payload.identifiers)
           entity = restored.entity
@@ -1859,32 +1838,9 @@ const deleteCompanyCommand =
         },
         () => syncEntityTags(em, entity, before.tagIds, { ignoreMissing: true }),
         async () => {
-          const relatedDealIds = new Set<string>()
-          for (const link of beforeDeals) relatedDealIds.add(link.dealId)
-          for (const activity of beforeActivities) {
-            if (activity.dealId) relatedDealIds.add(activity.dealId)
-          }
-          for (const comment of beforeComments) {
-            if (comment.dealId) relatedDealIds.add(comment.dealId)
-          }
-          if (relatedDealIds.size) {
-            const deals = await findWithDecryption(
-              em,
-              CustomerDeal,
-              {
-                id: { $in: Array.from(relatedDealIds) },
-                organizationId: entity.organizationId,
-                tenantId: entity.tenantId,
-              },
-              undefined,
-              { tenantId: entity.tenantId, organizationId: entity.organizationId },
-            )
-            dealMap = new Map(deals.map((deal) => [deal.id, deal]))
-          }
-
           await em.nativeDelete(CustomerDealCompanyLink, { company: entity })
           for (const link of beforeDeals) {
-            const deal = dealMap.get(link.dealId)
+            const deal = dealMap.get(link.dealId.toLowerCase())
             if (!deal) continue
             const restoredLink = em.create(CustomerDealCompanyLink, {
               id: link.id,
@@ -1930,7 +1886,7 @@ const deleteCompanyCommand =
               authorUserId: activity.authorUserId,
               appearanceIcon: activity.appearanceIcon,
               appearanceColor: activity.appearanceColor,
-              deal: activity.dealId ? dealMap.get(activity.dealId) ?? null : null,
+              deal: activity.dealId ? dealMap.get(activity.dealId.toLowerCase()) ?? null : null,
               createdAt: activity.createdAt,
               updatedAt: activity.updatedAt,
             })
@@ -1948,7 +1904,7 @@ const deleteCompanyCommand =
               authorUserId: comment.authorUserId,
               appearanceIcon: comment.appearanceIcon,
               appearanceColor: comment.appearanceColor,
-              deal: comment.dealId ? dealMap.get(comment.dealId) ?? null : null,
+              deal: comment.dealId ? dealMap.get(comment.dealId.toLowerCase()) ?? null : null,
               createdAt: comment.createdAt,
               updatedAt: comment.updatedAt,
               deletedAt: comment.deletedAt,
@@ -2016,11 +1972,14 @@ const deleteCompanyCommand =
               priority: interaction.priority,
               authorUserId: interaction.authorUserId,
               ownerUserId: interaction.ownerUserId,
-              dealId: interaction.dealId,
+              dealId: interaction.dealId ? dealMap.get(interaction.dealId.toLowerCase())?.id ?? null : null,
               source: interaction.source,
               appearanceIcon: interaction.appearanceIcon,
               appearanceColor: interaction.appearanceColor,
               ...restoreInteractionRestoreDetails(interaction),
+              linkedEntities: interaction.linkedEntities?.filter((link) =>
+                link.type !== 'deal' || dealMap.has(link.id.toLowerCase()),
+              ) ?? null,
               createdAt: interaction.createdAt,
               updatedAt: interaction.updatedAt,
               deletedAt: interaction.deletedAt,

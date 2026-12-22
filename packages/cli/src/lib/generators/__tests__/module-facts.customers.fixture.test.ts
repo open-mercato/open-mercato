@@ -33,11 +33,29 @@ describe('module-facts customers fixture (T1 anti-drift guard)', () => {
   })
 
   it('locks customers events, acl, search, and notification surfaces', () => {
-    expect(facts.events).toHaveLength(54)
+    // 50 since #5114 added `customers.person.company_assignment.detached` — the profile-only
+    // sibling of the person_company_link CRUD events. Bump deliberately: this guard exists to
+    // make an event-surface change visible, not to be silenced.
+    //
+    // 51 since the email conversation-share feature added
+    // `customers.email.conversation_visibility_changed` (audit trail for the
+    // owner-controlled share/un-share act), and 22 ACL features since it added
+    // `customers.email.share_conversation` (owner-scoped: it only ever lets you
+    // share your OWN conversation, so the existing `customers.*` admin wildcard
+    // grants no escalation).
+    //
+    // 54 since company identifiers added the three `customers.company_identifier.*`
+    // CRUD events.
+    //
+    // 55 since Deal merge added `customers.deal.merged` (lifecycle event emitted
+    // after two duplicate Deals are merged into a survivor; see
+    // .ai/specs/2026-11-24-deal-merge.md).
+    expect(facts.events).toHaveLength(55)
     expect(facts.events.map((event) => event.id)).toEqual(expect.arrayContaining([
       'customers.company_identifier.created',
       'customers.company_identifier.updated',
       'customers.company_identifier.deleted',
+      'customers.deal.merged',
     ]))
     expect(facts.aclFeatures).toHaveLength(23)
     expect(facts.aclFeatures).toContain('sales.reopen')

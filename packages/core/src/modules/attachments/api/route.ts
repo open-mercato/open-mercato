@@ -33,6 +33,7 @@ import { enqueuePurgedSectionSearchDelete, purgeDocumentStructure } from '../lib
 import { assertAttachmentScopeInvariant } from '../lib/access'
 import { withUploadProvenance } from '../lib/uploadProvenance'
 import { resolveAttachmentRequestScope } from '../lib/requestScope'
+import { collectAttachmentDealIds, lockLiveAttachmentDealReferences } from '../lib/dealReferenceGuard'
 import {
   mergeAttachmentMetadata,
   normalizeAttachmentAssignments,
@@ -722,6 +723,11 @@ async function uploadAttachment(req: Request) {
   // custom-field failure cannot leave behind a committed orphan attachment.
   try {
     await em.transactional(async (tx) => {
+      await lockLiveAttachmentDealReferences(
+        tx,
+        collectAttachmentDealIds({ entityId, recordId, assignments: metadata.assignments }),
+        { tenantId: auth.tenantId!, organizationId: orgId },
+      )
       // Recheck owner access at the commit boundary (#8891 review) — the early
       // check above ran before storage/OCR; an editor's share or the owner
       // itself can be revoked/archived while that work was in flight. Use a

@@ -12,8 +12,10 @@ import {
   type MessagesClearChannelInboxStatesService,
 } from './lib/channelInboxRecipient'
 import { checkExternalEmailBudget } from './lib/externalEmailBudget'
+import { registerMessageDealMergeParticipant } from './lib/deal-merge-participant'
 import { createMessagesPrivacyHandler, createMessagesPrivacyService } from './lib/privacy'
 
+registerMessageDealMergeParticipant()
 const messagesClearChannelInboxStates: MessagesClearChannelInboxStatesService = {
   clearForThread: clearChannelInboxStatesForThread,
   clearForThreads: clearChannelInboxStatesForThreads,

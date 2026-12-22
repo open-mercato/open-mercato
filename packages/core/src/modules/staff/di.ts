@@ -49,7 +49,10 @@ import {
   type ProjectCodeContext,
 } from './lib/time-tracking/projectCode'
 import type { ScopedResolverContext } from './lib/time-tracking/registries/scope'
+import { registerStaffDealMergeParticipant } from './lib/deal-merge-participant'
 import { createStaffPrivacyHandler } from './lib/privacy'
+
+registerStaffDealMergeParticipant()
 
 registerOptimisticLockReaders({
   'staff.leave_request': createGenericOptimisticLockReader({ entity: StaffLeaveRequest }),

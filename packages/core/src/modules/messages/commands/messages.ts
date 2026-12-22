@@ -57,6 +57,7 @@ import {
   normalizeOutboundRecipients,
 } from '../lib/outboundPolicy'
 import { buildForwardBodyFromLegacyInput, buildForwardPreviewFromThreadSlice, buildForwardThreadSlice } from '../lib/forwarding'
+import { collectMessageDealIds, lockLiveMessageDealReferences, lockMessageDealReferences } from '../lib/dealReferenceGuard'
 import {
   assertOrganizationAccess,
   getAttachmentIdsForMessage,
@@ -389,6 +390,7 @@ const composeMessageCommand: CommandHandler<unknown, { id: string; threadId: str
 
     const composeTx = em.transactional(async (trx) => {
       await composeTransactionGuard?.(trx)
+      await lockLiveMessageDealReferences(trx, collectMessageDealIds(input.objects), scope)
       const threadId = input.parentMessageId
         ? (
           await findOneWithDecryption(
@@ -742,6 +744,7 @@ const updateDraftCommand: CommandHandler<unknown, { ok: true; id: string }> = {
     // between a scalar mutation and the terminal flush on the same EntityManager
     // silently drops the pending changeset, so keeping the scalar edits in their
     // own phase guarantees subject/body/etc. are persisted (SPEC-018 Problem 1).
+    const dealScope = { tenantId: input.tenantId, organizationId: input.organizationId }
     await withAtomicFlush(em, [async () => {
       const lockedMessage = await findOneWithDecryption(
         em,
@@ -866,6 +869,18 @@ const updateDraftCommand: CommandHandler<unknown, { ok: true; id: string }> = {
       }
 
       if (input.objects) {
+        const requestedDealIds = collectMessageDealIds(input.objects)
+        if (requestedDealIds.length > 0) {
+          await lockMessageDealReferences(em, requestedDealIds, dealScope)
+          const currentDealIds = new Set(collectMessageDealIds(
+            await em.find(MessageObject, { messageId: message.id }, { refresh: true }),
+          ))
+          await lockLiveMessageDealReferences(
+            em,
+            requestedDealIds.filter((dealId) => !currentDealIds.has(dealId)),
+            dealScope,
+          )
+        }
         await em.nativeDelete(MessageObject, { messageId: message.id })
         for (const object of input.objects) {
           em.persist(em.create(MessageObject, {
@@ -1289,7 +1304,15 @@ const forwardMessageCommand: CommandHandler<unknown, { id: string; externalEmail
     }
     let newMessageId = ''
     let responseExternalEmail: string | null = null
+    const forwardDealScope = { tenantId: input.tenantId, organizationId: input.organizationId }
     await em.transactional(async (trx) => {
+      const originalDealIds = collectMessageDealIds(originalObjects)
+      let forwardedObjects = originalObjects
+      if (originalDealIds.length > 0) {
+        await lockMessageDealReferences(trx, originalDealIds, forwardDealScope)
+        forwardedObjects = await trx.find(MessageObject, { messageId: input.messageId }, { refresh: true })
+        await lockMessageDealReferences(trx, collectMessageDealIds(forwardedObjects), forwardDealScope)
+      }
       const newMessage = trx.create(Message, {
         type: original.type,
         visibility: keepsExternalCorrespondent ? original.visibility ?? null : 'internal',
@@ -1320,7 +1343,7 @@ const forwardMessageCommand: CommandHandler<unknown, { id: string; externalEmail
           status: 'unread',
         }))
       }
-      for (const obj of originalObjects) {
+      for (const obj of forwardedObjects) {
         trx.persist(trx.create(MessageObject, {
           messageId: newMessage.id,
           entityModule: obj.entityModule,

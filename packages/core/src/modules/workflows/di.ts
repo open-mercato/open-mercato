@@ -28,8 +28,11 @@ import { createWorkflowExampleAuthoring } from './lib/example-definition-authori
 import { createWorkflowDeferredAgentCompletion } from './lib/invoke-agent-deferred-completion'
 import { registerWorkInboxSources } from './lib/work-inbox/provider'
 import { userTaskWorkInboxSource, WORKFLOWS_MODULE_ID } from './lib/work-inbox/user-task-source'
+import { registerWorkflowDealMergeParticipant } from './lib/deal-merge-participant'
 import { createWorkflowPrivacyService, createWorkflowsPrivacyHandler } from './lib/privacy'
 import { createActorPrivacyHandler } from './lib/actorPrivacy'
+
+registerWorkflowDealMergeParticipant()
 
 // Register the `workflows.definition` optimistic-lock reader at module-DI load
 // time (top-level, like sales/customers) so it is present in the global reader

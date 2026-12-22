@@ -144,6 +144,8 @@ describe('customers.interactions cancel/delete beforeTransactionalWrite support'
       rollback: jest.fn(async () => { order.push('rollback') }),
       flush: jest.fn(async () => { order.push('flush') }),
       findOne: jest.fn(async () => interactionRow),
+      execute: jest.fn(async () => [{ updated_at: interactionRow.updatedAt }]),
+      find: jest.fn(async () => []),
       fork: jest.fn(),
     }
     em.fork.mockReturnValue(em)

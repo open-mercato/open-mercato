@@ -333,7 +333,7 @@ it('retains the company deal and member links used by update undo', async () => 
   expect(before).not.toHaveProperty('members.0.personEntityId')
 
   await handler.undo!({ input, ctx, logEntry: { snapshotBefore: before } } as never)
-  expect(em.persist).toHaveBeenCalledWith({ id: 'existing-link', deal, company: state.entity, createdAt })
+  expect(em.persist).not.toHaveBeenCalledWith(expect.objectContaining({ id: 'existing-link' }))
   expect(member.company).toBe(state.entity)
 })
 

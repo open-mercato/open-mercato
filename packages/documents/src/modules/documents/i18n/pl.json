@@ -99,6 +99,7 @@
   "documents.comments.title": "Komentarze",
   "documents.content.notFound": "Nie znaleziono treści dokumentu.",
   "documents.content.tooLarge": "Dokument jest zbyt duży, aby można go było bezpiecznie przetworzyć.",
+  "documents.dealMerge.participantLabel": "Dokumenty",
   "documents.doctor.disabled": "Współpraca jest wyłączona.",
   "documents.doctor.ephemeral": "W trybie deweloperskim używany jest tymczasowy klucz podpisu przekazany przez proces nadzorujący.",
   "documents.doctor.invalid": "Sprawdź konfigurację współpracy.",
