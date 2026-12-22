@@ -370,6 +370,7 @@ export default function EditUserPage({ params }: { params?: { id?: string } }) {
           ? t('auth.users.form.field.newPassword', 'New Password')
           : t('auth.users.form.field.setPassword', 'Set Password'),
         type: 'password' as const,
+        autoComplete: 'new-password',
         description: [
           userHasPassword
             ? t('auth.users.form.field.passwordChangeHint', 'Leave blank to keep current password')

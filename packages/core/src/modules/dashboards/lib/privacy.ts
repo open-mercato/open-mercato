@@ -12,7 +12,7 @@ import type {
   PrivacyRequest,
   PrivacyScope,
 } from '@open-mercato/shared/modules/privacy'
-import { DashboardLayout, DashboardUserWidgets } from '../data/entities'
+import { DashboardAttentionState, DashboardLayout, DashboardUserWidgets, DashboardViewShare } from '../data/entities'
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -57,13 +57,43 @@ function buildUserWidgetsWhere(scope: PrivacyScope, userId: string): FilterQuery
   }
 }
 
+function organizationConditions(scope: PrivacyScope): Array<Record<string, unknown>> {
+  if (!scope.organizationId) return []
+  return [{ $or: [{ organizationId: scope.organizationId }, { organizationId: null }] }]
+}
+
+function buildViewShareWhere(scope: PrivacyScope, userId: string): FilterQuery<DashboardViewShare> {
+  return {
+    tenantId: scope.tenantId,
+    $and: [
+      { $or: [{ ownerUserId: userId }, { recipientUserId: userId }] },
+      ...organizationConditions(scope),
+    ],
+  }
+}
+
+function buildAttentionStateWhere(scope: PrivacyScope, userId: string): FilterQuery<DashboardAttentionState> {
+  return {
+    tenantId: scope.tenantId,
+    userId,
+    $and: organizationConditions(scope),
+  }
+}
+
+type UserDashboardRows = {
+  layouts: DashboardLayout[]
+  userWidgets: DashboardUserWidgets[]
+  viewShares: DashboardViewShare[]
+  attentionStates: DashboardAttentionState[]
+}
+
 async function loadUserDashboards(
   em: EntityManager,
   scope: PrivacyScope,
   userId: string,
-): Promise<{ layouts: DashboardLayout[]; userWidgets: DashboardUserWidgets[] }> {
+): Promise<UserDashboardRows> {
   const decryptScope = { tenantId: scope.tenantId, organizationId: scope.organizationId ?? null }
-  const [layouts, userWidgets] = await Promise.all([
+  const [layouts, userWidgets, viewShares, attentionStates] = await Promise.all([
     findWithDecryption(
       em,
       DashboardLayout,
@@ -78,8 +108,22 @@ async function loadUserDashboards(
       { orderBy: { createdAt: 'asc', id: 'asc' } },
       decryptScope,
     ),
+    findWithDecryption(
+      em,
+      DashboardViewShare,
+      buildViewShareWhere(scope, userId),
+      { orderBy: { createdAt: 'asc', id: 'asc' } },
+      decryptScope,
+    ),
+    findWithDecryption(
+      em,
+      DashboardAttentionState,
+      buildAttentionStateWhere(scope, userId),
+      { orderBy: { createdAt: 'asc', id: 'asc' } },
+      decryptScope,
+    ),
   ])
-  return { layouts, userWidgets }
+  return { layouts, userWidgets, viewShares, attentionStates }
 }
 
 export async function deleteDashboardsForUser(
@@ -92,8 +136,8 @@ export async function deleteDashboardsForUser(
     return emptyEraseResult()
   }
 
-  const { layouts, userWidgets } = await loadUserDashboards(em, scope, userId)
-  if (layouts.length === 0 && userWidgets.length === 0) {
+  const { layouts, userWidgets, viewShares, attentionStates } = await loadUserDashboards(em, scope, userId)
+  if (layouts.length === 0 && userWidgets.length === 0 && viewShares.length === 0 && attentionStates.length === 0) {
     return emptyEraseResult()
   }
 
@@ -108,6 +152,16 @@ export async function deleteDashboardsForUser(
       recordId: row.id,
       organizationId: row.organizationId ?? null,
     })),
+    ...viewShares.map((row) => ({
+      entityType: 'dashboards:dashboard_view_share',
+      recordId: row.id,
+      organizationId: row.organizationId ?? null,
+    })),
+    ...attentionStates.map((row) => ({
+      entityType: 'dashboards:dashboard_attention_state',
+      recordId: row.id,
+      organizationId: row.organizationId ?? null,
+    })),
   ]
 
   const tableBreakdown: PrivacyEraseTableBreakdown[] = []
@@ -116,6 +170,12 @@ export async function deleteDashboardsForUser(
   }
   if (userWidgets.length > 0) {
     tableBreakdown.push({ table: 'dashboard_user_widgets', action: 'delete', count: userWidgets.length })
+  }
+  if (viewShares.length > 0) {
+    tableBreakdown.push({ table: 'dashboard_view_shares', action: 'delete', count: viewShares.length })
+  }
+  if (attentionStates.length > 0) {
+    tableBreakdown.push({ table: 'dashboard_attention_states', action: 'delete', count: attentionStates.length })
   }
 
   if (!opts?.dryRun) {
@@ -131,10 +191,22 @@ export async function deleteDashboardsForUser(
         tenantId: scope.tenantId,
       })
     }
+    if (viewShares.length > 0) {
+      await em.nativeDelete(DashboardViewShare, {
+        id: { $in: viewShares.map((row) => row.id) },
+        tenantId: scope.tenantId,
+      })
+    }
+    if (attentionStates.length > 0) {
+      await em.nativeDelete(DashboardAttentionState, {
+        id: { $in: attentionStates.map((row) => row.id) },
+        tenantId: scope.tenantId,
+      })
+    }
   }
 
   return {
-    deleted: layouts.length + userWidgets.length,
+    deleted: deletedRefs.length,
     anonymized: 0,
     retained: [],
     touched: deletedRefs,
@@ -152,13 +224,19 @@ export function createDashboardsPrivacyHandler(em: EntityManager): PrivacyHandle
       if (!request.scope.tenantId || !request.subject || request.subject.kind !== 'auth:user' || !UUID_RE.test(request.subject.id)) {
         return { sections: [], files: 0 }
       }
-      const { layouts, userWidgets } = await loadUserDashboards(em, request.scope, request.subject.id)
+      const { layouts, userWidgets, viewShares, attentionStates } = await loadUserDashboards(em, request.scope, request.subject.id)
       const sections: PrivacyCountResult['sections'] = []
       if (layouts.length > 0) {
         sections.push({ key: 'dashboard_layouts', records: layouts.length })
       }
       if (userWidgets.length > 0) {
         sections.push({ key: 'dashboard_user_widgets', records: userWidgets.length })
+      }
+      if (viewShares.length > 0) {
+        sections.push({ key: 'dashboard_view_shares', records: viewShares.length })
+      }
+      if (attentionStates.length > 0) {
+        sections.push({ key: 'dashboard_attention_states', records: attentionStates.length })
       }
       return { sections, files: 0 }
     },
@@ -167,7 +245,7 @@ export function createDashboardsPrivacyHandler(em: EntityManager): PrivacyHandle
       if (!request.scope.tenantId || !request.subject || request.subject.kind !== 'auth:user' || !UUID_RE.test(request.subject.id)) {
         return { sections: [] }
       }
-      const { layouts, userWidgets } = await loadUserDashboards(em, request.scope, request.subject.id)
+      const { layouts, userWidgets, viewShares, attentionStates } = await loadUserDashboards(em, request.scope, request.subject.id)
       const sections: PrivacyExportResult['sections'] = []
       if (layouts.length > 0) {
         sections.push({
@@ -193,6 +271,39 @@ export function createDashboardsPrivacyHandler(em: EntityManager): PrivacyHandle
             createdAt: toIso(row.createdAt),
             updatedAt: toIso(row.updatedAt),
             deletedAt: toIso(row.deletedAt),
+          })),
+        })
+      }
+      if (viewShares.length > 0) {
+        sections.push({
+          key: 'dashboard_view_shares',
+          records: viewShares.map((row) => ({
+            id: row.id,
+            organizationId: row.organizationId ?? null,
+            presetId: row.presetId,
+            ownerUserId: row.ownerUserId,
+            recipientUserId: row.recipientUserId ?? null,
+            recipientRoleId: row.recipientRoleId ?? null,
+            isDefault: row.isDefault,
+            hiddenAt: toIso(row.hiddenAt),
+            createdAt: toIso(row.createdAt),
+            updatedAt: toIso(row.updatedAt),
+            deletedAt: toIso(row.deletedAt),
+          })),
+        })
+      }
+      if (attentionStates.length > 0) {
+        sections.push({
+          key: 'dashboard_attention_states',
+          records: attentionStates.map((row) => ({
+            id: row.id,
+            organizationId: row.organizationId ?? null,
+            ruleId: row.ruleId,
+            state: row.state,
+            snoozedUntil: toIso(row.snoozedUntil),
+            countAtState: row.countAtState,
+            createdAt: toIso(row.createdAt),
+            updatedAt: toIso(row.updatedAt),
           })),
         })
       }

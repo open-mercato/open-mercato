@@ -515,7 +515,7 @@ test.describe('TC-CAT-OMNI-008: public Omnibus price selection alongside bulk an
       ]);
 
       await page.goto(`/backend/catalog/products/${productId}/variants/${variantId}`);
-      await expect(page.getByLabel(`Regular UI ${stamp}`)).toHaveValue('199');
+      await expect(page.getByLabel(`Regular UI ${stamp}`)).toHaveValue('199,00');
       const omnibusRow = page.getByTestId('catalog-price-omnibus-row');
       await expect(omnibusRow).toBeVisible();
       await expect(page.getByTestId('catalog-price-omnibus-reference')).toContainText('248');

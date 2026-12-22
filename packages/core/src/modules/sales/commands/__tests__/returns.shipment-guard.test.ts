@@ -47,7 +47,7 @@ const SHIPMENT_ID = 'ffffffff-ffff-4fff-8fff-ffffffffffff'
 
 type ShipmentItem = { shipment: { id: string }; orderLine: { id: string }; quantity: string }
 
-function makeWorld(options: { shipments: Array<{ id: string }>; shipmentItems: ShipmentItem[]; returnedQuantity?: string }) {
+function makeWorld(options: { shipments: Array<{ id: string; status?: string | null }>; shipmentItems: ShipmentItem[]; returnedQuantity?: string }) {
   const order = {
     id: ORDER_ID,
     organizationId: ORG_ID,
@@ -76,11 +76,18 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => {
       if (entityClass === SalesOrder) return world.order
       return null
     }),
-    findWithDecryption: jest.fn(async (_em: unknown, entityClass: unknown) => {
+    findWithDecryption: jest.fn(async (_em: unknown, entityClass: unknown, filter?: Record<string, unknown>) => {
       const world = (globalThis as any).__returnsWorld
       if (entityClass === SalesOrderLine) return [world.orderLine]
       if (entityClass === SalesShipment) return world.shipments
-      if (entityClass === SalesShipmentItem) return world.shipmentItems
+      if (entityClass === SalesShipmentItem) {
+        const ids = (filter?.shipment as { $in?: string[] } | undefined)?.$in
+        if (Array.isArray(ids)) {
+          const allowed = new Set(ids)
+          return world.shipmentItems.filter((item: ShipmentItem) => allowed.has(item.shipment.id))
+        }
+        return world.shipmentItems
+      }
       if (entityClass === SalesOrderAdjustment) return []
       return []
     }),
@@ -202,5 +209,76 @@ describe('sales.returns.create shipment guard (issue #3034)', () => {
       TENANT_ID,
       'updated',
     )
+  })
+
+  it.each(['canceled', 'cancelled', ' CANCELED ', 'pending', 'packed'])(
+    'rejects a return when the only shipment has status %p (issue #3530)',
+    async (status) => {
+      ;(globalThis as any).__returnsWorld = makeWorld({
+        shipments: [{ id: SHIPMENT_ID, status }],
+        shipmentItems: [{ shipment: { id: SHIPMENT_ID }, orderLine: { id: LINE_ID }, quantity: '3' }],
+      })
+      const { em } = makeEm()
+      const calc = { calculateDocumentTotals: jest.fn() }
+      const handler = commandRegistry.get('sales.returns.create')!
+      let caught: unknown
+      try {
+        await handler.execute(baseInput(1), makeCtx(em, calc) as never)
+      } catch (err) {
+        caught = err
+      }
+      expect(isCrudHttpError(caught)).toBe(true)
+      expect((caught as CrudHttpError).status).toBe(400)
+      expect(calc.calculateDocumentTotals).not.toHaveBeenCalled()
+      expect(em.flush).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each(['shipped', 'in_transit', 'delivered', 'returned'])(
+    'accepts a return for a shipment with status %p (issue #3530)',
+    async (status) => {
+      ;(globalThis as any).__returnsWorld = makeWorld({
+        shipments: [{ id: SHIPMENT_ID, status }],
+        shipmentItems: [{ shipment: { id: SHIPMENT_ID }, orderLine: { id: LINE_ID }, quantity: '2' }],
+      })
+      const { em } = makeEm()
+      const calc = {
+        calculateDocumentTotals: jest.fn(async () => ({ currencyCode: 'USD', totals: {}, lines: [{ line: { currencyCode: 'USD' } }] })),
+      }
+      const handler = commandRegistry.get('sales.returns.create')!
+      const result = await handler.execute(baseInput(2), makeCtx(em, calc) as never)
+      expect(result).toMatchObject({ returnId: expect.any(String) })
+      expect(em.flush).toHaveBeenCalled()
+    },
+  )
+
+  it('caps returnable quantity to dispatched shipments only when mixed with canceled and pending shipments (issue #3530)', async () => {
+    const canceledId = '11111111-1111-4111-8111-111111111111'
+    const pendingId = '22222222-2222-4222-8222-222222222222'
+    const shippedId = '33333333-3333-4333-8333-333333333333'
+    ;(globalThis as any).__returnsWorld = makeWorld({
+      shipments: [
+        { id: canceledId, status: 'canceled' },
+        { id: pendingId, status: 'pending' },
+        { id: shippedId, status: 'shipped' },
+      ],
+      shipmentItems: [
+        { shipment: { id: canceledId }, orderLine: { id: LINE_ID }, quantity: '1' },
+        { shipment: { id: pendingId }, orderLine: { id: LINE_ID }, quantity: '1' },
+        { shipment: { id: shippedId }, orderLine: { id: LINE_ID }, quantity: '1' },
+      ],
+    })
+    const { em } = makeEm()
+    const calc = { calculateDocumentTotals: jest.fn() }
+    const handler = commandRegistry.get('sales.returns.create')!
+    let caught: unknown
+    try {
+      await handler.execute(baseInput(2), makeCtx(em, calc) as never)
+    } catch (err) {
+      caught = err
+    }
+    expect(isCrudHttpError(caught)).toBe(true)
+    expect((caught as CrudHttpError).status).toBe(400)
+    expect(em.flush).not.toHaveBeenCalled()
   })
 })

@@ -676,7 +676,7 @@ class SelectedKmsDriverService implements KmsService {
   }
 }
 
-function isDekKey(value: unknown): value is string {
+export function isDekKey(value: unknown): value is string {
   if (typeof value !== 'string' || value.length === 0) return false
   const decoded = Buffer.from(value, 'base64')
   return decoded.length === DEK_BYTE_LENGTH && decoded.toString('base64') === value
@@ -1277,6 +1277,65 @@ export async function closeKmsDriver(): Promise<void> {
   current.probe = { pending: null, checkedAt: 0, failure: null }
   active.service.markClosed()
   await closeQuietly(active.id, active.instance)
+}
+
+/**
+ * Resolve and validate settings for a registered KMS driver using its app manifest registration
+ * (`src/providers/kms.ts`) and `settingsSchema.safeParse(...)`, without activating or probing the
+ * driver.
+ */
+export async function resolveKmsDriverSettings<TSettings = unknown>(
+  driverId: string,
+  options: { env?: KmsDriverEnv; startupTimeoutMs?: number } = {},
+): Promise<TSettings> {
+  const env = options.env ?? process.env
+  const current = state()
+  const startupMs = options.startupTimeoutMs ?? readPositiveInt(env, KMS_DRIVER_STARTUP_TIMEOUT_ENV, DEFAULT_STARTUP_TIMEOUT_MS)
+  const expiresAt = Date.now() + startupMs
+  await loadManifestIfNeeded(current, expiresAt)
+  const registrations = validateKmsDriverRegistrations(current.registrations)
+  const registration = registrations.find((entry) => entry.id === driverId)
+  if (!registration) {
+    throw new KmsDriverError(
+      'not_registered',
+      `[internal] KMS driver ${driverId} is not registered in src/providers/kms.ts. Add its registration and run yarn generate.`,
+    )
+  }
+  let definition: KmsDriverDefinition
+  try {
+    definition = await withDeadline(remainingStartupMs(expiresAt), () => Promise.resolve().then(() => registration.load()))
+  } catch (error) {
+    throw new KmsDriverError('load_failed', `[internal] The ${driverId} KMS driver package could not be loaded.`, { cause: error })
+  }
+  if (!isRecord(definition)) {
+    throw new KmsDriverError('descriptor_mismatch', `[internal] The ${driverId} KMS driver package did not export a driver descriptor.`)
+  }
+  const loaded = assertDescriptorShape(definition, 'descriptor_mismatch', `The ${driverId} KMS driver package`)
+  if (loaded.id !== registration.id || loaded.edition !== registration.edition) {
+    throw new KmsDriverError(
+      'descriptor_mismatch',
+      `[internal] The ${driverId} KMS driver package does not match its package.json metadata.`,
+    )
+  }
+  if (!definition.settingsSchema || typeof definition.settingsSchema.safeParse !== 'function') {
+    throw new KmsDriverError('descriptor_mismatch', `[internal] The ${driverId} KMS driver descriptor is incomplete.`)
+  }
+  let rawSettings: unknown
+  try {
+    rawSettings = registration.settings()
+  } catch (error) {
+    throw new KmsDriverError('invalid_settings', `[internal] The ${driverId} KMS driver settings could not be read.`, { cause: error })
+  }
+  const parsed = definition.settingsSchema.safeParse(rawSettings)
+  if (!parsed.success) {
+    const issues = sanitizeIssues(parsed.error.issues)
+    throw new KmsDriverError(
+      'invalid_settings',
+      `[internal] The ${driverId} KMS driver settings are invalid: ${issues.map((issue) => `${issue.path} (${issue.code})`).join(', ')}.`,
+      { issues },
+    )
+  }
+  return parsed.data as TSettings
 }
 
 /** @internal Test helper: drop registrations, the manifest loader and any active driver. */

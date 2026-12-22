@@ -442,6 +442,10 @@ describe('--help never triggers side effects (issue #5581)', () => {
   })
 
   describe('resolveEnvBootstrapOptions', () => {
+    it('does not create .env when diagnosing Documents collaboration', () => {
+      expect(resolveEnvBootstrapOptions(['documents', 'doctor'])).toEqual({ createIfMissing: false, quiet: true })
+    })
+
     it('refuses to create .env from .env.example for a help invocation', () => {
       expect(resolveEnvBootstrapOptions(['db', 'generate', '--help'])).toEqual({
         createIfMissing: false,
@@ -1296,6 +1300,7 @@ describe('init command failure output', () => {
       generateModuleRegistries: jest.fn().mockResolvedValue(undefined),
       generateModuleEntities: jest.fn().mockResolvedValue(undefined),
       generateModuleDi: jest.fn().mockResolvedValue(undefined),
+      generateModuleInstrumentation: jest.fn().mockResolvedValue(undefined),
       generateModulePackageSources: jest.fn().mockResolvedValue(undefined),
       generateWebResearchAdapters: jest.fn().mockResolvedValue(undefined),
       generateCacheProviders: jest.fn().mockResolvedValue(undefined),
@@ -1356,6 +1361,7 @@ describe('init command failure output', () => {
       generateModuleRegistries: jest.fn().mockResolvedValue(undefined),
       generateModuleEntities: jest.fn().mockResolvedValue(undefined),
       generateModuleDi: jest.fn().mockResolvedValue(undefined),
+      generateModuleInstrumentation: jest.fn().mockResolvedValue(undefined),
       generateModulePackageSources: jest.fn().mockResolvedValue(undefined),
       generateWebResearchAdapters: jest.fn().mockResolvedValue(undefined),
       generateCacheProviders: jest.fn().mockResolvedValue(undefined),
@@ -1427,6 +1433,7 @@ describe('init command failure output', () => {
       generateModuleRegistries: jest.fn().mockResolvedValue(undefined),
       generateModuleEntities: jest.fn().mockResolvedValue(undefined),
       generateModuleDi: jest.fn().mockResolvedValue(undefined),
+      generateModuleInstrumentation: jest.fn().mockResolvedValue(undefined),
       generateModulePackageSources: jest.fn().mockResolvedValue(undefined),
       generateWebResearchAdapters: jest.fn().mockResolvedValue(undefined),
       generateCacheProviders: jest.fn().mockResolvedValue(undefined),
@@ -1553,6 +1560,7 @@ describe('init command failure output', () => {
       generateModuleRegistries: jest.fn().mockResolvedValue(undefined),
       generateModuleEntities: jest.fn().mockResolvedValue(undefined),
       generateModuleDi: jest.fn().mockResolvedValue(undefined),
+      generateModuleInstrumentation: jest.fn().mockResolvedValue(undefined),
       generateModulePackageSources: jest.fn().mockResolvedValue(undefined),
       generateWebResearchAdapters: jest.fn().mockResolvedValue(undefined),
       generateCacheProviders: jest.fn().mockResolvedValue(undefined),
@@ -1624,11 +1632,13 @@ describe('init command failure output', () => {
     databaseQuery = initDatabaseQuery([{ org_id: 'org-1', tenant_id: 'tenant-1' }]),
     restoreDefaults = jest.fn().mockResolvedValue(undefined),
     seedEncryption = jest.fn().mockResolvedValue(undefined),
+    extraModules = [],
   }: {
     authSetup: jest.Mock
     databaseQuery?: jest.Mock
     restoreDefaults?: jest.Mock
     seedEncryption?: jest.Mock
+    extraModules?: Array<Record<string, unknown>>
   }) {
     jest.doMock('child_process', () => ({
       execSync: jest.fn(),
@@ -1646,6 +1656,7 @@ describe('init command failure output', () => {
       generateModuleRegistries: jest.fn().mockResolvedValue(undefined),
       generateModuleEntities: jest.fn().mockResolvedValue(undefined),
       generateModuleDi: jest.fn().mockResolvedValue(undefined),
+      generateModuleInstrumentation: jest.fn().mockResolvedValue(undefined),
       generateModulePackageSources: jest.fn().mockResolvedValue(undefined),
       generateWebResearchAdapters: jest.fn().mockResolvedValue(undefined),
       generateCacheProviders: jest.fn().mockResolvedValue(undefined),
@@ -1694,6 +1705,7 @@ describe('init command failure output', () => {
             id: 'query_index',
             cli: [{ command: 'reindex', run: jest.fn().mockResolvedValue(undefined) }],
           },
+          ...extraModules,
         ],
       }),
     }))
@@ -2249,6 +2261,64 @@ describe('init command failure output', () => {
     consoleLogSpy.mockRestore()
   })
 
+  it('skips module seedExamples (including customer_accounts) and derived demo users with --no-examples --no-demo-users even when NODE_ENV is not production and OM_INIT_PORTAL_DEMO_PASSWORD is set', async () => {
+    const previousEnv = { ...process.env }
+    const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation()
+    const consoleLogSpy = jest.spyOn(console, 'log').mockImplementation()
+    const authSetup = jest.fn().mockResolvedValue(undefined)
+    const restoreDefaults = jest.fn().mockResolvedValue(undefined)
+    const seedEncryption = jest.fn().mockResolvedValue(undefined)
+    const seedDefaults = jest.fn().mockResolvedValue(undefined)
+    const seedExamples = jest.fn().mockResolvedValue(undefined)
+    mockInitDependencies({
+      authSetup,
+      restoreDefaults,
+      seedEncryption,
+      extraModules: [
+        {
+          id: 'customer_accounts',
+          setup: { seedDefaults, seedExamples },
+        },
+      ],
+    })
+
+    process.env.NODE_ENV = 'development'
+    process.env.OM_INIT_PORTAL_DEMO_PASSWORD = 'operator-supplied-demo-secret-value-24plus'
+    delete process.env.OM_INIT_ADMIN_EMAIL
+    delete process.env.OM_INIT_EMPLOYEE_EMAIL
+
+    try {
+      const mercato = await import('../mercato')
+      const exitCode = await mercato.run([
+        'node',
+        'mercato',
+        'init',
+        '--no-examples',
+        '--no-demo-users',
+        '--email=owner@company.example',
+        '--password=Strong-Pa55!!',
+      ])
+
+      expect(exitCode).toBe(0)
+      expect(restoreDefaults).toHaveBeenCalledTimes(1)
+      expect(seedEncryption).toHaveBeenCalledTimes(1)
+      expect(seedDefaults).toHaveBeenCalledTimes(1)
+      expect(seedExamples).not.toHaveBeenCalled()
+      expect(authSetup).toHaveBeenCalledTimes(1)
+      expect(authSetup.mock.calls[0][0]).not.toContain('--include-demo-users')
+      expect(process.env.OM_INIT_ADMIN_EMAIL).toBeUndefined()
+      expect(process.env.OM_INIT_EMPLOYEE_EMAIL).toBeUndefined()
+      expect(consoleLogSpy).toHaveBeenCalledWith('🚫 Example data seeding skipped (--no-examples)\n')
+      expect(consoleLogSpy).toHaveBeenCalledWith(
+        '👤 Demo accounts (admin@/employee@): skipped (--no-demo-users)',
+      )
+    } finally {
+      process.env = previousEnv
+      consoleErrorSpy.mockRestore()
+      consoleLogSpy.mockRestore()
+    }
+  })
+
   it('derives admin/employee emails from the --email domain, not the acme.com default (#5806)', async () => {
     const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation()
     const consoleLogSpy = jest.spyOn(console, 'log').mockImplementation()
@@ -2649,6 +2719,7 @@ describe('init on an already initialized database', () => {
       generateModuleRegistries: jest.fn().mockResolvedValue(undefined),
       generateModuleEntities: jest.fn().mockResolvedValue(undefined),
       generateModuleDi: jest.fn().mockResolvedValue(undefined),
+      generateModuleInstrumentation: jest.fn().mockResolvedValue(undefined),
       generateModulePackageSources: jest.fn().mockResolvedValue(undefined),
       generateWebResearchAdapters: jest.fn().mockResolvedValue(undefined),
       generateCacheProviders: jest.fn().mockResolvedValue(undefined),
@@ -2804,6 +2875,7 @@ describe('init on a database that does not exist yet (#8974)', () => {
       generateModuleRegistries: jest.fn().mockResolvedValue(undefined),
       generateModuleEntities: jest.fn().mockResolvedValue(undefined),
       generateModuleDi: jest.fn().mockResolvedValue(undefined),
+      generateModuleInstrumentation: jest.fn().mockResolvedValue(undefined),
       generateModulePackageSources: jest.fn().mockResolvedValue(undefined),
       generateWebResearchAdapters: jest.fn().mockResolvedValue(undefined),
       generateCacheProviders: jest.fn().mockResolvedValue(undefined),
@@ -3028,6 +3100,7 @@ describe('generate post-step structural invalidation', () => {
     const generateModuleRegistries = jest.fn().mockResolvedValue([])
     const generateModuleEntities = jest.fn().mockResolvedValue(undefined)
     const generateModuleDi = jest.fn().mockResolvedValue(undefined)
+    const generateModuleInstrumentation = jest.fn().mockResolvedValue(undefined)
     const generateModulePackageSources = jest.fn().mockResolvedValue(undefined)
     const generateWebResearchAdapters = jest.fn().mockResolvedValue(undefined)
     const generateCacheProviders = jest.fn().mockResolvedValue(undefined)
@@ -3046,6 +3119,7 @@ describe('generate post-step structural invalidation', () => {
       generateModuleRegistries,
       generateModuleEntities,
       generateModuleDi,
+      generateModuleInstrumentation,
       generateModulePackageSources,
       generateWebResearchAdapters,
       generateCacheProviders,
@@ -3101,6 +3175,7 @@ describe('generate post-step structural invalidation', () => {
       generateModuleRegistries: jest.fn().mockResolvedValue([unchangedResult, unchangedResult, unchangedResult]),
       generateModuleEntities: jest.fn().mockResolvedValue(unchangedResult),
       generateModuleDi: jest.fn().mockResolvedValue(unchangedResult),
+      generateModuleInstrumentation: jest.fn().mockResolvedValue(unchangedResult),
       generateModulePackageSources: jest.fn().mockResolvedValue(unchangedResult),
       generateOpenApi: jest.fn().mockResolvedValue(unchangedResult),
       generateWebResearchAdapters: jest.fn().mockResolvedValue(unchangedResult),
@@ -3155,6 +3230,7 @@ describe('generate post-step structural invalidation', () => {
     const generateModuleRegistries = jest.fn().mockResolvedValue([])
     const generateModuleEntities = jest.fn().mockResolvedValue(undefined)
     const generateModuleDi = jest.fn().mockResolvedValue(undefined)
+    const generateModuleInstrumentation = jest.fn().mockResolvedValue(undefined)
     const generateModulePackageSources = jest.fn().mockResolvedValue(undefined)
     const generateWebResearchAdapters = jest.fn().mockResolvedValue(undefined)
     const generateCacheProviders = jest.fn().mockResolvedValue(undefined)
@@ -3168,6 +3244,7 @@ describe('generate post-step structural invalidation', () => {
       generateModuleRegistries,
       generateModuleEntities,
       generateModuleDi,
+      generateModuleInstrumentation,
       generateModulePackageSources,
       generateWebResearchAdapters,
       generateCacheProviders,
@@ -3218,6 +3295,7 @@ describe('generate post-step structural invalidation', () => {
       generateModuleRegistries,
       generateModuleEntities: generate,
       generateModuleDi: generate,
+      generateModuleInstrumentation: generate,
       generateModulePackageSources: generate,
       generateOpenApi: generate,
       generateWebResearchAdapters: generate,
@@ -3367,10 +3445,18 @@ describe('server dev managed process exits', () => {
       ),
     )
 
+    const collaboration = await import('../lib/documents-collaboration')
+    const close = jest.fn(async () => {})
+    const start = jest.spyOn(collaboration, 'startDocumentsCollaboration').mockImplementation((_appDir, env) => ({
+      ready: Promise.resolve().then(() => { env.DOCUMENTS_COLLAB_PORT = '4701' }),
+      close,
+    }))
     const mercato = await import('../mercato')
     const exitCode = await mercato.run(['node', 'mercato', 'server', 'dev'])
 
     expect(exitCode).toBe(0)
+    expect(start).toHaveBeenCalledWith('/tmp/test-app', expect.objectContaining({ NODE_ENV: 'development' }))
+    expect(close).toHaveBeenCalled()
     expect(consoleErrorSpy).not.toHaveBeenCalled()
     expect(consoleLogSpy).toHaveBeenCalledWith('[server] Skipping scheduler auto-start — module not enabled')
     const { spawn } = await import('child_process')
@@ -3378,6 +3464,8 @@ describe('server dev managed process exits', () => {
       pathIncludes(call[1]?.[0] ?? '', 'next/dist/bin/next') && call[1]?.includes('dev'),
     )
     expect(nextSpawn?.[2]?.env.NODE_ENV).toBe('development')
+    expect(nextSpawn?.[2]?.env.DOCUMENTS_COLLAB_PORT).toBe('4701')
+    start.mockRestore()
 
     consoleErrorSpy.mockRestore()
     consoleLogSpy.mockRestore()
@@ -4158,9 +4246,15 @@ describe('server start managed process exits', () => {
     }))
 
     try {
+      const collaboration = await import('../lib/documents-collaboration')
+      const close = jest.fn(async () => {})
+      const start = jest.spyOn(collaboration, 'startDocumentsCollaboration').mockReturnValue({ ready: Promise.resolve(), close })
       const { run } = await import('../mercato')
       const { spawn } = await import('child_process')
       expect(await run(['node', 'mercato', 'server', 'start'])).toBe(0)
+      expect(start).toHaveBeenCalledWith('/tmp/test-app', expect.objectContaining({ NODE_ENV: 'production' }))
+      expect(close).toHaveBeenCalled()
+      start.mockRestore()
       expect(spawn).toHaveBeenCalledTimes(1)
       expect(spawn).toHaveBeenCalledWith(
         'node',

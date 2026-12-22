@@ -1081,6 +1081,11 @@ export class CatalogPriceKind {
     'create index "catalog_product_variant_prices_customer_group_idx" on "catalog_product_variant_prices" ("customer_group_id", "organization_id", "tenant_id") where "customer_group_id" is not null',
 })
 @Index({
+  name: 'catalog_product_variant_prices_offer_scope_idx',
+  expression:
+    'create index "catalog_product_variant_prices_offer_scope_idx" on "catalog_product_variant_prices" ("offer_id", "organization_id", "tenant_id") where "offer_id" is not null',
+})
+@Index({
   name: 'catalog_product_variant_prices_product_lookup_idx',
   properties: ['product', 'currencyCode', 'channelId', 'organizationId', 'tenantId'],
 })
