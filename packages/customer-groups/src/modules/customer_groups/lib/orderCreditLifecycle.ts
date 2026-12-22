@@ -1,16 +1,20 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import type { AwilixContainer } from 'awilix'
+import { invalidateCrudCache } from '@open-mercato/shared/lib/crud/cache'
 import { moneyFromColumns } from '@open-mercato/shared/lib/db/moneyColumns'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { negateMoney } from '@open-mercato/shared/lib/money'
 import { isCancelledOrderStatus } from '@open-mercato/shared/lib/sales/orderStatus'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { z } from 'zod'
+import { CREDIT_ACCOUNT_RESOURCE_KIND } from '../commands/creditAccounts'
 import { CustomerCreditAccount, CustomerCreditLedgerEntry } from '../data/entities'
 import {
   emitPendingCreditEvents,
   type CommerceScope,
   type CustomerCreditService,
   type CustomerCreditServiceFactory,
+  type PendingCreditEvent,
 } from '../services/customerCreditService'
 import { notifyCreditReinstatementRefused } from './creditReinstatementNotification'
 
@@ -24,6 +28,35 @@ type LifecycleAction = 'deleted' | 'cancelled' | 'reinstate'
 
 const scopeSchema = z.object({ tenantId: z.uuid(), organizationId: z.uuid() })
 const payloadSchema = z.object({ orderId: z.uuid() })
+
+async function invalidateWrittenAccounts(
+  ctx: LifecycleContext,
+  scope: CommerceScope,
+  orderId: string,
+  action: LifecycleAction,
+  events: readonly PendingCreditEvent[],
+): Promise<void> {
+  const accountIds = [...new Set(events.map((event) => event.payload.creditAccountId))]
+  if (!accountIds.length) return
+  const cacheContainer: Pick<AwilixContainer, 'resolve'> = { resolve: ctx.resolve }
+  try {
+    for (const accountId of accountIds) {
+      await invalidateCrudCache(
+        cacheContainer as AwilixContainer,
+        CREDIT_ACCOUNT_RESOURCE_KIND,
+        { id: accountId, tenantId: scope.tenantId, organizationId: scope.organizationId },
+        scope.tenantId,
+        `subscriber:customer_groups:order-credit-lifecycle:${action}`,
+      )
+    }
+  } catch (error) {
+    reportTelemetryError(error, {
+      module: 'customer_groups',
+      code: 'customer_groups.credit_cache_invalidation_failed',
+      attributes: { ...scope, orderId, action },
+    })
+  }
+}
 
 async function reinstateCredit(
   tx: EntityManager,
@@ -141,6 +174,7 @@ export async function handleOrderCreditLifecycle(
     })
 
     await emitPendingCreditEvents(events)
+    await invalidateWrittenAccounts(ctx, scope, orderId, action, events)
     for (const customerId of refusals) {
       await notifyCreditReinstatementRefused(ctx, em, scope, orderId, customerId)
     }
