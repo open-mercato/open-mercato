@@ -6,7 +6,7 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { CustomEntity, CustomFieldDef } from '@open-mercato/core/modules/entities/data/entities'
 import { getEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
-import { upsertCustomEntitySchema } from '@open-mercato/core/modules/entities/data/validators'
+import { customEntityPrivacyPolicySchema, upsertCustomEntitySchema } from '@open-mercato/core/modules/entities/data/validators'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { isSystemEntitySelectable } from '@open-mercato/shared/lib/entities/system-entities'
 import { SYSTEM_ENTITY_RECORDS_BLOCKED_CODE, isOrmBackedSystemEntityId } from '@open-mercato/shared/lib/data/engine'
@@ -14,6 +14,10 @@ import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib
 import { forbidden, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { invalidateCustomEntityNavigation, persistCustomEntityMetadata } from '../lib/custom-entity-metadata'
+import {
+  loadScopedActiveCustomFieldDefs,
+  validateCustomEntityPrivacyPolicyAgainstDefs,
+} from '../lib/custom-entity-privacy'
 import { canReadEntityMetadata, getDeclaredCustomEntityRestriction } from '../lib/entityAcl'
 import {
   beginEntitiesMutationGuard,
@@ -90,6 +94,9 @@ export async function GET(req: Request) {
       defaultEditor: (c as any).defaultEditor ?? undefined,
       showInSidebar: (c as any).showInSidebar ?? false,
       accessRestricted: (c as any).accessRestricted ?? false,
+      ...((c as any).privacyPolicyJson !== undefined && (c as any).privacyPolicyJson !== null
+        ? { privacyPolicy: (c as any).privacyPolicyJson }
+        : {}),
       updatedAt: c.updatedAt instanceof Date ? c.updatedAt.toISOString() : (c.updatedAt ?? undefined),
     }))
 
@@ -209,18 +216,48 @@ export async function POST(req: Request) {
     input = transformed.data
   }
 
+  const explicitPrivacyPolicy = input.privacyPolicy
+  const privacyPolicyExplicit = explicitPrivacyPolicy !== undefined
+  if (explicitPrivacyPolicy != null) {
+    const defsByKey = await loadScopedActiveCustomFieldDefs(em, input.entityId, {
+      tenantId: auth.tenantId ?? null,
+      organizationId: auth.orgId ?? null,
+    })
+    const policyCheck = validateCustomEntityPrivacyPolicyAgainstDefs(explicitPrivacyPolicy, defsByKey)
+    if (!policyCheck.ok) {
+      return NextResponse.json(
+        { error: 'Validation failed', details: { fieldErrors: policyCheck.errors } },
+        { status: 400 },
+      )
+    }
+  }
+
   ent = await persistCustomEntityMetadata(
     em,
     container,
     where,
     ent,
-    { ...input, accessRestricted: input.accessRestricted ?? false },
+    {
+      ...input,
+      accessRestricted: input.accessRestricted ?? false,
+      privacyPolicy: input.privacyPolicy ?? null,
+    },
     input.accessRestricted !== undefined,
+    privacyPolicyExplicit,
   )
   await em.flush()
   await guard.runAfterSuccess()
   await invalidateCustomEntityNavigation(container, auth.tenantId)
-  return NextResponse.json({ ok: true, item: { id: ent.id, entityId: ent.entityId, label: ent.label, description: ent.description ?? undefined } })
+  return NextResponse.json({
+    ok: true,
+    item: {
+      id: ent.id,
+      entityId: ent.entityId,
+      label: ent.label,
+      description: ent.description ?? undefined,
+      ...(ent.privacyPolicyJson != null ? { privacyPolicy: ent.privacyPolicyJson } : {}),
+    },
+  })
 }
 
 export async function DELETE(req: Request) {
@@ -275,6 +312,7 @@ const entitySummarySchema = z.object({
   defaultEditor: z.string().optional(),
   showInSidebar: z.boolean().optional(),
   accessRestricted: z.boolean().optional(),
+  privacyPolicy: customEntityPrivacyPolicySchema.optional().nullable(),
   updatedAt: z.string().optional(),
   count: z.number(),
 })
@@ -294,6 +332,7 @@ const upsertCustomEntityResponseSchema = z.object({
     entityId: z.string(),
     label: z.string(),
     description: z.string().optional(),
+    privacyPolicy: customEntityPrivacyPolicySchema.optional().nullable(),
   }),
 })
 

@@ -14,7 +14,8 @@ import { createFallbackTranslator } from '@open-mercato/shared/lib/i18n/translat
 import { sendEmail } from '@open-mercato/shared/lib/email/send'
 import { onboardingStartSchema } from '@open-mercato/onboarding/modules/onboarding/data/validators'
 import { OnboardingService } from '@open-mercato/onboarding/modules/onboarding/lib/service'
-import { resolveOnboardingTermsSnapshot } from '@open-mercato/onboarding/modules/onboarding/lib/optionalLegalServices'
+import { resolveOnboardingLegalEntity, resolveOnboardingTermsSnapshot } from '@open-mercato/onboarding/modules/onboarding/lib/optionalLegalServices'
+import { renderOnboardingMarketingLabel } from '../../lib/marketing-label'
 import { sendExistingAccountNotice } from '@open-mercato/onboarding/modules/onboarding/lib/existing-account-notice'
 import VerificationEmail from '@open-mercato/onboarding/modules/onboarding/emails/VerificationEmail'
 import AdminNotificationEmail from '@open-mercato/onboarding/modules/onboarding/emails/AdminNotificationEmail'
@@ -57,12 +58,13 @@ export async function POST(req: Request) {
   }
 
   const rawLocale =
-    payload && typeof payload === 'object' && 'locale' in payload && typeof (payload as any).locale === 'string'
-      ? (payload as any).locale as string
+    payload && typeof payload === 'object' && 'locale' in payload && typeof payload.locale === 'string'
+      ? payload.locale
       : null
-  const locale: Locale = rawLocale && locales.includes(rawLocale as Locale) && getSupportedLocales().includes(rawLocale as Locale)
+  const servedLocale: Locale = rawLocale && getSupportedLocales().includes(rawLocale as Locale)
     ? (rawLocale as Locale)
     : defaultLocale
+  const locale = locales.includes(servedLocale) ? servedLocale : defaultLocale
   const dict = await loadDictionary(locale)
   const translate = createFallbackTranslator(dict)
   const passwordRequirements = formatPasswordRequirements(
@@ -129,6 +131,19 @@ export async function POST(req: Request) {
   try {
     const container = await createRequestContainer()
     const em = (container.resolve('em') as EntityManager)
+
+    let renderedMarketingLabel: string | undefined
+    if (parsed.data.marketingConsent) {
+      const legalEntity = await resolveOnboardingLegalEntity(container, req.headers)
+      const marketingTranslate = servedLocale === locale
+        ? translate
+        : createFallbackTranslator(await loadDictionary(servedLocale))
+      renderedMarketingLabel = renderOnboardingMarketingLabel(marketingTranslate, legalEntity).text
+      if (parsed.data.marketingLabelText !== undefined && parsed.data.marketingLabelText !== renderedMarketingLabel) {
+        const error = translate('onboarding.errors.marketingLabelMismatch', 'The marketing consent wording has changed. Reload the page and review it before submitting.')
+        return NextResponse.json({ ok: false, error, fieldErrors: { marketingConsent: error } }, { status: 400 })
+      }
+    }
 
     // Resolved before the account lookup so a misconfigured APP_URL fails the same way for
     // both branches instead of becoming a second way to probe for an existing account.
@@ -198,11 +213,14 @@ export async function POST(req: Request) {
       const service = new OnboardingService(em)
       const termsSnapshot = await resolveOnboardingTermsSnapshot(container, {
         headers: req.headers,
-        locale,
+        locale: servedLocale,
       })
       let request, token
       try {
-        const result = await service.createOrUpdateRequest(parsed.data, { termsSnapshot })
+        const result = await service.createOrUpdateRequest(
+          { ...parsed.data, locale: parsed.data.marketingConsent ? servedLocale : parsed.data.locale },
+          { termsSnapshot, renderedMarketingLabel },
+        )
         request = result.request
         token = result.token
       } catch (err) {
@@ -315,7 +333,7 @@ const onboardingPostDoc: OpenApiMethodDoc = {
   requestBody: {
     contentType: 'application/json',
     schema: onboardingStartSchema,
-    description: 'Onboarding form payload with contact and organization information.',
+    description: 'Onboarding form payload with contact and organization information. When opting into marketing, optional marketingLabelText must match the server-rendered wording for the locale and controller.',
   },
   responses: [
     { status: 200, description: 'Onboarding request accepted. Returned for a new address, for an address that already has an account, and for a submission inside the pending-verification window.', schema: onboardingSuccessSchema },

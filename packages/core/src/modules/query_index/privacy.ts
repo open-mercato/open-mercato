@@ -1,9 +1,20 @@
 import type { PrivacyModuleDeclaration } from '@open-mercato/shared/modules/privacy'
 
 export const privacy: PrivacyModuleDeclaration = {
+  operationalRetention: [
+    {
+      key: 'query_index:retention-prune',
+      name: 'Query index error logs retention prune',
+      description:
+        'Prunes expired indexer error logs (tenant-scoped and tenant-less) past their retention window on an installation-wide daily schedule.',
+      tables: ['indexer_error_logs'],
+      envVars: ['OM_QUERY_INDEX_INDEXER_ERROR_LOGS_RETENTION_DAYS'],
+    },
+  ],
   dataClasses: [
     {
       id: 'query_index.entity_indexes',
+      retentionPolicy: { mode: 'derived_cleanup', reason: 'Indexes are derived from source records and cleaned up with the source lifecycle.' },
       subjectKinds: [],
       tables: ['entity_indexes'],
       handler: 'queryIndexPrivacyHandler',
@@ -15,6 +26,10 @@ export const privacy: PrivacyModuleDeclaration = {
       derivedStores: ['entity_indexes', 'search_tokens'],
     },
   ],
+  tenantPurge: {
+    search_token_entity_types: { kind: 'global', reason: 'Entity-type identifiers are shared by compact search tokens across tenants and must survive an individual tenant purge.' },
+    search_token_fields: { kind: 'global', reason: 'Field-name identifiers are shared by compact search tokens across tenants and must survive an individual tenant purge.' },
+  },
   exemptTables: {
     entity_index_coverage: { reason: 'Derived query index coverage metadata; rebuilt from source records' },
     entity_index_jobs: { reason: 'Operational indexing job queue state; no standalone personal data' },

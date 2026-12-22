@@ -118,6 +118,7 @@ function createEm() {
     getConnection: jest.fn(() => ({
       execute: jest.fn(async () => []),
     })),
+    getTransactionContext: jest.fn(() => undefined),
     fork: jest.fn(),
     transactional: jest.fn(),
   }

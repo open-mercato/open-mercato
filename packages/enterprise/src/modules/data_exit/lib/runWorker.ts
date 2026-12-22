@@ -4,6 +4,7 @@ import type { DataExitScope } from '@open-mercato/shared/modules/data-exit'
 import type { DataExitRun } from '../data/entities'
 import { retentionExpiry, type DataExitRuntimeConfig } from './config'
 import { DATA_EXIT_HEARTBEAT_INTERVAL_MS, DATA_EXIT_MAX_ATTEMPTS, isErasureRunKind } from './constants'
+import { buildGdprReturnSummary, runProfile, type DataExitGdprReturnSummary } from './gdprReturn'
 import { createLocalWorkspace, reapLocalWorkspaces, reportWorkspaceError } from './localWorkspace'
 import type { DataExitPlan } from './planner'
 import {
@@ -56,9 +57,11 @@ export type RunWorkerPorts = {
       status: Exclude<FinalStatus, 'refused'>
       items?: readonly ExecutorItemState[]
       parts?: number
+      files?: number
       errorCode?: string | null
       resumable?: boolean
       retentionExpiresAt?: Date | null
+      gdprReturnSummary?: DataExitGdprReturnSummary | null
       leaseId?: string | null
     },
   ): Promise<DataExitRun>
@@ -258,6 +261,7 @@ export async function processDataExitRun(runId: string, deps: RunWorkerDeps): Pr
           runId: run.id,
           scope,
           mode: run.mode,
+          profile: plan.profile ?? runProfile(run),
           includeFiles: run.includeFiles,
           partSizeBytes,
           plan,
@@ -289,8 +293,10 @@ export async function processDataExitRun(runId: string, deps: RunWorkerDeps): Pr
       status,
       items: result.items,
       parts: result.parts.length,
+      files: result.totals.files,
       resumable: status === 'cancelled',
       retentionExpiresAt: retentionExpiry(run, config, finishedAt),
+      ...(runProfile(run) === 'gdpr_return' ? { gdprReturnSummary: buildGdprReturnSummary(result.manifest) } : {}),
       leaseId,
     })
     await hooks?.onFinished?.(finished, status, null)

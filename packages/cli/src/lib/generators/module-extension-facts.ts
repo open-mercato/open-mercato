@@ -246,13 +246,33 @@ function allFrameworkHosts(): ModuleExtensionHostFact[] {
   return [...FRAMEWORK_HOSTS, ...FRAMEWORK_OVERRIDE_HOSTS]
 }
 
+/**
+ * Parsed trees are kept least-recently-used and bounded: extraction walks one module at a
+ * time, so a small window serves nearly every repeat read, while an unbounded map holds a
+ * syntax tree for every source file of every module until the whole run ends.
+ */
+const MAX_CACHED_SOURCE_FILES = 256
+
 function sourceFile(filePath: string): ts.SourceFile | null {
-  const cached = activeExtractionCache?.sourceFiles.get(filePath)
-  if (cached !== undefined) return cached
+  const cache = activeExtractionCache?.sourceFiles
+  if (cache) {
+    const cached = cache.get(filePath)
+    if (cached !== undefined) {
+      cache.delete(filePath)
+      cache.set(filePath, cached)
+      return cached
+    }
+  }
   if (!fs.existsSync(filePath)) return null
   const scriptKind = filePath.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS
   const parsed = ts.createSourceFile(filePath, fs.readFileSync(filePath, 'utf8'), ts.ScriptTarget.ES2020, true, scriptKind)
-  activeExtractionCache?.sourceFiles.set(filePath, parsed)
+  if (cache) {
+    cache.set(filePath, parsed)
+    if (cache.size > MAX_CACHED_SOURCE_FILES) {
+      const leastRecentlyUsed = cache.keys().next().value
+      if (leastRecentlyUsed !== undefined) cache.delete(leastRecentlyUsed)
+    }
+  }
   return parsed
 }
 

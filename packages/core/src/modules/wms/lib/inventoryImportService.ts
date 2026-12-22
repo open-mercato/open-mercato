@@ -17,6 +17,7 @@ import {
   InventoryBalance,
   InventoryLot,
   InventoryMovement,
+  ProductInventoryProfile,
   Warehouse,
   WarehouseLocation,
 } from '../data/entities'
@@ -28,6 +29,7 @@ import type {
   InventoryImportValidateInput,
 } from '../data/validators'
 import { ensureOrganizationScope, ensureTenantScope } from '../commands/shared'
+import { resolveInventoryTrackingError } from './inventoryTrackingValidation'
 import type { InventoryImportRawRow } from './inventoryImportCsv'
 import { inventoryImportIdentity, type InventoryImportCommandContext } from './inventoryImportIdentity'
 
@@ -198,7 +200,7 @@ async function resolveLocation(
   return { id: location.id, code: location.code, isActive: location.isActive !== false }
 }
 
-type ResolvedCatalogVariant = { id: string; sku: string }
+type ResolvedCatalogVariant = { id: string; sku: string; productId?: string }
 
 type VariantResolveResult =
   | { status: 'found'; variant: ResolvedCatalogVariant }
@@ -211,13 +213,13 @@ async function resolveVariantBySku(
 ): Promise<VariantResolveResult> {
   const normalizedSku = sku.trim()
   if (!normalizedSku) return { status: 'failed', code: 'sku_not_found' }
-  const result = await queryEngine.query<{ id?: string | null; sku?: string | null }>(
+  const result = await queryEngine.query<{ id?: string | null; sku?: string | null; product_id?: string | null }>(
     E.catalog.catalog_product_variant,
     {
       tenantId: scope.tenantId,
       organizationId: scope.organizationId,
       filters: { sku: { $eq: normalizedSku } },
-      fields: ['id', 'sku'],
+      fields: ['id', 'sku', 'product_id'],
       page: { page: 1, pageSize: 2 },
     },
   )
@@ -226,9 +228,10 @@ async function resolveVariantBySku(
   if (items.length > 1) return { status: 'failed', code: 'sku_ambiguous' }
   const id = items[0]?.id
   if (typeof id !== 'string' || !id) return { status: 'failed', code: 'sku_not_found' }
+  const productId = typeof items[0]?.product_id === 'string' && items[0].product_id.trim() ? items[0].product_id.trim() : undefined
   return {
     status: 'found',
-    variant: { id, sku: items[0]?.sku?.trim() || normalizedSku },
+    variant: { id, sku: items[0]?.sku?.trim() || normalizedSku, ...(productId ? { productId } : {}) },
   }
 }
 
@@ -238,21 +241,22 @@ async function resolveVariant(
   row: InventoryImportRawRow,
 ): Promise<VariantResolveResult> {
   if (row.catalogVariantId?.trim()) {
-    const result = await queryEngine.query<{ id?: string | null; sku?: string | null }>(
+    const result = await queryEngine.query<{ id?: string | null; sku?: string | null; product_id?: string | null }>(
       E.catalog.catalog_product_variant,
       {
         tenantId: scope.tenantId,
         organizationId: scope.organizationId,
         filters: { id: { $eq: row.catalogVariantId.trim() } },
-        fields: ['id', 'sku'],
+        fields: ['id', 'sku', 'product_id'],
         page: { page: 1, pageSize: 1 },
       },
     )
     const item = result.items?.[0]
     if (!item?.id) return { status: 'failed', code: 'catalog_variant_not_found' }
+    const productId = typeof item.product_id === 'string' && item.product_id.trim() ? item.product_id.trim() : undefined
     return {
       status: 'found',
-      variant: { id: item.id, sku: item.sku?.trim() || row.sku?.trim() || item.id },
+      variant: { id: item.id, sku: item.sku?.trim() || row.sku?.trim() || item.id, ...(productId ? { productId } : {}) },
     }
   }
   const sku = row.sku?.trim()
@@ -311,7 +315,7 @@ async function loadCurrentOnHand(
     lotId?: string
     serialNumber?: string
   },
-): Promise<number> {
+): Promise<number | null> {
   const balance = await findOneWithDecryption(
     em,
     InventoryBalance,
@@ -327,7 +331,46 @@ async function loadCurrentOnHand(
     undefined,
     scope,
   )
-  return balance ? toNumber(balance.quantityOnHand) : 0
+  return balance ? toNumber(balance.quantityOnHand) : null
+}
+
+async function loadTrackingProfile(
+  em: EntityManager,
+  scope: ImportScope,
+  variant: ResolvedCatalogVariant,
+  variantCache: Map<string, ProductInventoryProfile | null>,
+  productCache: Map<string, ProductInventoryProfile | null>,
+) {
+  if (variantCache.has(variant.id)) return variantCache.get(variant.id) ?? null
+  let profile = await findOneWithDecryption(
+    em,
+    ProductInventoryProfile,
+    { catalogVariantId: variant.id, tenantId: scope.tenantId, organizationId: scope.organizationId, deletedAt: null },
+    undefined,
+    scope,
+  )
+  if (!profile && variant.productId) {
+    if (productCache.has(variant.productId)) {
+      profile = productCache.get(variant.productId) ?? null
+    } else {
+      profile = await findOneWithDecryption(
+        em,
+        ProductInventoryProfile,
+        {
+          catalogProductId: variant.productId,
+          catalogVariantId: null,
+          tenantId: scope.tenantId,
+          organizationId: scope.organizationId,
+          deletedAt: null,
+        },
+        undefined,
+        scope,
+      )
+      productCache.set(variant.productId, profile)
+    }
+  }
+  variantCache.set(variant.id, profile)
+  return profile
 }
 
 async function verifyApplyRowDeltas(
@@ -356,13 +399,13 @@ async function verifyApplyRowDeltas(
   // against the current balance to guard against staleness between validate/apply.
   const recalculated: InventoryImportApplyRowInput[] = []
   for (const row of rows) {
-    const currentOnHand = await loadCurrentOnHand(em, scope, {
+    const currentOnHand = (await loadCurrentOnHand(em, scope, {
       warehouseId: row.warehouseId,
       locationId: row.locationId,
       catalogVariantId: row.catalogVariantId,
       lotId: row.lotId,
       serialNumber: row.serialNumber,
-    })
+    })) ?? 0
     const serverDelta = row.quantity - currentOnHand
     if (Math.abs(serverDelta - row.delta) > 0.000001) {
       throw new CrudHttpError(400, {
@@ -392,6 +435,8 @@ export async function validateInventoryImport(
   const queryEngine = ctx.container.resolve('queryEngine') as QueryEngine
   const importBatchId = input.importBatchId ?? randomUUID()
   const seenBuckets = new Map<string, number>()
+  const trackingProfileCache = new Map<string, ProductInventoryProfile | null>()
+  const productTrackingProfileCache = new Map<string, ProductInventoryProfile | null>()
   const rows: InventoryImportRowResult[] = []
 
   for (let index = 0; index < input.rows.length; index += 1) {
@@ -453,13 +498,14 @@ export async function validateInventoryImport(
     }
 
     const serialNumber = raw.serialNumber?.trim() || undefined
-    const currentOnHand = await loadCurrentOnHand(em, scope, {
+    const existingOnHand = await loadCurrentOnHand(em, scope, {
       warehouseId: warehouse.id,
       locationId: location.id,
       catalogVariantId: variant.id,
       lotId: lot?.id,
       serialNumber,
     })
+    const currentOnHand = existingOnHand ?? 0
     // Additive mode (default): quantity is the amount to receive into this bucket,
     // so the delta never depends on currentOnHand. Reconcile mode (opt-in) treats
     // quantity as the target on-hand balance instead, so it can also reduce stock.
@@ -520,6 +566,22 @@ export async function validateInventoryImport(
       }
       if (currentOnHand > 0 && Math.sign(delta) !== 0) {
         warnings.push('overwriting_existing_balance')
+      }
+    }
+
+    const wouldIncreaseUntrackedBucket = existingOnHand === null ? Math.abs(delta) >= 0.000001 : delta > 0.000001
+    if (wouldIncreaseUntrackedBucket) {
+      const trackingError = resolveInventoryTrackingError(
+        await loadTrackingProfile(em, scope, variant, trackingProfileCache, productTrackingProfileCache),
+        {
+          lotId: lot?.id,
+          serialNumber,
+        },
+      )
+      if (trackingError) {
+        errors.push(trackingError)
+        rows.push({ rowNumber, status: 'error', errors, warnings, input: raw })
+        continue
       }
     }
 
@@ -722,6 +784,7 @@ async function withImportRowLock<TResult>(
 export async function applyInventoryImport(
   ctx: CommandRuntimeContext,
   input: InventoryImportApplyInput,
+  onProgress?: (processedCount: number) => void | Promise<void>,
 ): Promise<InventoryImportApplyResult> {
   ensureTenantScope(ctx, input.tenantId)
   ensureOrganizationScope(ctx, input.organizationId)
@@ -839,6 +902,8 @@ export async function applyInventoryImport(
           rows: resultRows,
         })
       }
+    } finally {
+      if (onProgress) await onProgress(resultRows.length)
     }
   }
 

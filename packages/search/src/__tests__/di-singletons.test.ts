@@ -198,7 +198,9 @@ describe('registerSearchModule — fulltext driver canMemoize guard', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     clearSingletonGlobals()
-    process.env = { ...originalEnv }
+    process.env = { ...originalEnv, TENANT_DATA_ENCRYPTION: 'true' }
+    delete process.env.SEARCH_EXCLUDE_ENCRYPTED_FIELDS
+    delete process.env.SEARCH_DISABLE_SINGLETON_CACHE
   })
 
   afterAll(() => {
@@ -206,7 +208,8 @@ describe('registerSearchModule — fulltext driver canMemoize guard', () => {
     clearSingletonGlobals()
   })
 
-  it('reuses the cached fulltext driver when SEARCH_EXCLUDE_ENCRYPTED_FIELDS is not set', () => {
+  it('reuses the cached fulltext driver when exclusion is explicitly disabled', () => {
+    process.env.SEARCH_EXCLUDE_ENCRYPTED_FIELDS = 'false'
     const c1 = makeMockContainer()
     const c2 = makeMockContainer()
     registerSearchModule(c1 as never, { skipVector: true, skipTokens: true })
@@ -216,6 +219,7 @@ describe('registerSearchModule — fulltext driver canMemoize guard', () => {
   })
 
   it('does not cache fulltext driver when SEARCH_DISABLE_SINGLETON_CACHE=1', () => {
+    process.env.SEARCH_EXCLUDE_ENCRYPTED_FIELDS = 'false'
     process.env.SEARCH_DISABLE_SINGLETON_CACHE = '1'
     const c1 = makeMockContainer()
     const c2 = makeMockContainer()
@@ -235,8 +239,7 @@ describe('registerSearchModule — fulltext driver canMemoize guard', () => {
     expect(jest.mocked(createFulltextDriver)).toHaveBeenCalledTimes(2)
   })
 
-  it('installs a fail-closed resolver when encrypted-field filtering cannot reach the database', async () => {
-    process.env.SEARCH_EXCLUDE_ENCRYPTED_FIELDS = 'true'
+  it('fails closed by default when tenant encryption is enabled and the database is unavailable', async () => {
     const container = makeMockContainer()
 
     registerSearchModule(container as never, { skipVector: true, skipTokens: true })

@@ -3,11 +3,32 @@ import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { queryExportContinuation } from '@open-mercato/shared/lib/query/export-continuation'
+import type { ScopedIdRead } from '@open-mercato/shared/lib/query/scoped-id-read-batch'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import { SortDir } from '@open-mercato/shared/lib/query/types'
 import { E } from '#generated/entities.ids.generated'
 import { getRecordAccess } from '@open-mercato/shared/lib/access/facade'
 import { resolveRouteAccessSubject } from '@open-mercato/shared/lib/access/route'
+import { sql } from 'kysely'
+
+/** Executes a module-owned positional ID select with bound request values. */
+export function readDealFilterIds(
+  em: EntityManager,
+  statement: string,
+  values: string[],
+  readScopedIds?: ScopedIdRead,
+): Promise<string[]> {
+  const readDirectly = async () => (await em.getConnection().execute<Array<{ id: string }>>(statement, values))
+    .map((row) => row.id)
+  if (!readScopedIds) return readDirectly()
+
+  const fragments = statement.split('?')
+  if (fragments.length !== values.length + 1) throw new Error('[internal] Deal ID query binding count mismatch')
+  const bound = sql.join(fragments.flatMap((fragment, index) =>
+    index < values.length ? [sql.raw(fragment), sql.val(values[index])] : [sql.raw(fragment)],
+  ), sql``)
+  return readScopedIds(em.getKysely(), bound, 'id', readDirectly)
+}
 
 function buildDealIdScope(organizationIds: string[] | null, tenantId: string) {
   const where = ['tenant_id = ?', 'deleted_at IS NULL']
@@ -37,6 +58,7 @@ export async function fetchDealIdsMatchingAssociations(
   tenantId: string,
   personIds: string[],
   companyIds: string[],
+  readScopedIds?: ScopedIdRead,
 ): Promise<string[]> {
   if (!personIds.length && !companyIds.length) return []
   const { where, values } = buildDealIdScope(organizationIds, tenantId)
@@ -54,11 +76,12 @@ export async function fetchDealIdsMatchingAssociations(
     )
     values.push(...companyIds)
   }
-  const rows = await em.getConnection().execute<Array<{ id: string }>>(
+  return readDealFilterIds(
+    em,
     `SELECT id FROM customer_deals WHERE ${where.join(' AND ')}`,
     values,
+    readScopedIds,
   )
-  return rows.map((row) => row.id)
 }
 
 export const DEAL_ID_PAGE_SIZE = 1000
@@ -67,6 +90,7 @@ export const DEAL_ID_MAX_TOTAL = 20_000
 export async function fetchDealIdsMatchingListFilters(
   ctx: CrudCtx,
   filters: Record<string, unknown>,
+  readIds?: ScopedIdRead,
 ): Promise<string[]> {
   const queryEngine = ctx.container.resolve('queryEngine') as QueryEngine
   const accessSubject = getRecordAccess(ctx.container).isActive
@@ -92,8 +116,9 @@ export async function fetchDealIdsMatchingListFilters(
       organizationId: ctx.selectedOrganizationId ?? undefined,
       organizationIds: ctx.organizationIds ?? undefined,
       authorizedCustomFields: ctx.listFieldPolicy?.registeredCustomFields,
+      ...(readIds ? { decryptEncryptedFields: false } : {}),
       ...(accessSubject ? { accessSubject } : {}),
-    }, { allowPageOne: true })
+    }, { allowPageOne: true, readIds })
     const items = result.items ?? []
     let pageLastId: string | null = null
     for (const item of items) {

@@ -36,6 +36,8 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   }),
 }))
 
+import { CommandBus } from '@open-mercato/shared/lib/commands'
+import '../commands/submission'
 import { POST as startSubmission } from '../api/form-submissions/route'
 import { POST as portalSubmit } from '../api/form-submissions/[id]/submit/route'
 import { POST as publicSubmit } from '../api/public/submissions/[id]/submit/route'
@@ -158,6 +160,8 @@ beforeEach(() => {
   })
   createRequestContainer.mockResolvedValue({
     resolve: (name: string) => {
+      if (name === 'tenantEncryptionService') return undefined
+      if (name === 'commandBus') return new CommandBus()
       if (name === 'formsSubmissionService') return { start, submit, getActiveFormVersionByKey }
       if (name === 'formsPrefillResolver') return { resolve: jest.fn(async () => ({})) }
       if (name === 'em') return { findOne, find: jest.fn(async () => []) }

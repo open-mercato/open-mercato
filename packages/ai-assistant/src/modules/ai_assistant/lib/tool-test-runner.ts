@@ -78,6 +78,7 @@ async function loadGeneratedTools(): Promise<{ moduleId: string; tools: AiToolDe
   await ensureApiRouteManifestsRegistered()
   const mod = (await compileAndImportGenerated(tsPath, {
     bundleLocalModules: true,
+    failOnEntryError: true,
   })) as RawAiToolsModule
   const entries = mod.aiToolConfigEntriesRaw ?? mod.aiToolConfigEntries ?? []
   const result: { moduleId: string; tools: AiToolDefinition[] }[] = []

@@ -72,7 +72,36 @@ import './activity-registry-bootstrap'
 import { bindActivityExecutor } from './activity-types'
 import { getActivityType } from './activity-registry'
 import { logWorkflowEvent } from './event-logger'
-import { MAX_INLINE_WAIT_MS, assertInProcessWaitDelay, calculateWaitDelayMs, parseDuration } from './duration'
+import {
+  assertInProcessWaitDelay,
+  calculateWaitDelayMs,
+  parseDuration,
+  resolveInlineWaitQueueThresholdMs,
+} from './duration'
+
+// Mirrors resolvePoolConfig().idleInTransactionTimeoutMs in @open-mercato/shared/lib/db/mikro
+// without importing mikro.ts (which runs dotenv/config and ORM setup at module load).
+const DEFAULT_DB_IDLE_IN_TRANSACTION_TIMEOUT_MS = 120_000
+
+function resolveConfiguredIdleInTransactionTimeoutMs(): number {
+  const parsed = parseInt(process.env.DB_IDLE_IN_TRANSACTION_TIMEOUT_MS || '', 10)
+  return Number.isFinite(parsed) ? parsed : DEFAULT_DB_IDLE_IN_TRANSACTION_TIMEOUT_MS
+}
+
+function assertInProcessWaitWithinTransactionLimit(delayMs: number, elapsedWaitMs = 0): number {
+  const idleInTransactionTimeoutMs = resolveConfiguredIdleInTransactionTimeoutMs()
+  try {
+    return assertInProcessWaitDelay(delayMs, {
+      idleInTransactionTimeoutMs,
+      elapsedWaitMs,
+    })
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('cannot be slept in-process')) {
+      throw new ActivityRefusalError(error.message)
+    }
+    throw error
+  }
+}
 
 export { calculateWaitDelayMs } from './duration'
 import { resolveActivityTimeoutMs } from './activityTimeoutFields'
@@ -744,8 +773,10 @@ export async function executeActivity(
 
 export interface ExecuteActivitiesOptions {
   /**
-   * Hand a synchronous activity with a long `enqueueDelayMs` (a WAIT over
-   * `MAX_INLINE_WAIT_MS`) to the activity queue instead of sleeping in-process.
+   * Hand a synchronous activity with a long `enqueueDelayMs` (a WAIT exceeding
+   * `resolveInlineWaitQueueThresholdMs(DB_IDLE_IN_TRANSACTION_TIMEOUT_MS)`,
+   * including combined inline WAIT duration already consumed in this batch) to
+   * the activity queue instead of sleeping in-process.
    * Only the transition's LAST activity qualifies, so nothing authored after the
    * wait can run before it elapses. Only callers that park on an `async` result
    * (the transition handler) may opt in — a caller that does not would let the
@@ -754,16 +785,50 @@ export interface ExecuteActivitiesOptions {
   queueLongInlineWaits?: boolean
 }
 
-function isLongInlineWait(activity: ActivityDefinition, context: ActivityContext): boolean {
+function isLongInlineWait(
+  activity: ActivityDefinition,
+  context: ActivityContext,
+  elapsedWaitMs = 0
+): boolean {
   const entry = getActivityType(activity.activityType)
   if (!entry?.enqueueDelayMs || entry.async.capable === false) return false
   try {
     const delayMs = entry.enqueueDelayMs(
       interpolateActivityConfig(activity.config, context, activity.activityType, activity.activityName)
     )
-    return delayMs !== null && delayMs > MAX_INLINE_WAIT_MS
+    if (delayMs === null || delayMs <= 0) return false
+    const thresholdMs = resolveInlineWaitQueueThresholdMs(
+      resolveConfiguredIdleInTransactionTimeoutMs()
+    )
+    return delayMs + elapsedWaitMs > thresholdMs
   } catch {
     return false
+  }
+}
+
+function resolveCumulativeWaitRefusal(
+  activity: ActivityDefinition,
+  context: ActivityContext,
+  elapsedWaitMs: number
+): string | null {
+  if (activity.activityType !== 'WAIT' || elapsedWaitMs <= 0) return null
+  try {
+    const interpolatedConfig = interpolateActivityConfig(
+      activity.config,
+      context,
+      activity.activityType,
+      activity.activityName
+    )
+    assertInProcessWaitWithinTransactionLimit(
+      calculateWaitDelayMs(interpolatedConfig),
+      elapsedWaitMs
+    )
+    return null
+  } catch (error) {
+    if (isActivityRefusal(error)) {
+      return error.message
+    }
+    return null
   }
 }
 
@@ -791,6 +856,7 @@ export async function executeActivities(
   // connection — the isolation would leak out of the request that opted in.
   // Mocks are pure and synchronous, so running them inline loses nothing.
   const forceSynchronous = isDryRunInstance(context.workflowInstance)
+  let inlineWaitUsedMs = 0
 
   for (let i = 0; i < activities.length; i++) {
     const activity = activities[i]
@@ -799,7 +865,7 @@ export async function executeActivities(
       !activity.async &&
       options.queueLongInlineWaits === true &&
       isLastActivity &&
-      isLongInlineWait(activity, context)
+      isLongInlineWait(activity, context, inlineWaitUsedMs)
 
     // Check if activity should run async
     if ((activity.async || queueAsLongWait) && !forceSynchronous) {
@@ -817,6 +883,29 @@ export async function executeActivities(
         executionTimeMs: 0,
       })
     } else {
+      if (!forceSynchronous) {
+        const refusalMessage = resolveCumulativeWaitRefusal(activity, context, inlineWaitUsedMs)
+        if (refusalMessage) {
+          logger.error('Activity refused before sleeping past idle-in-transaction limit', {
+            activityId: activity.activityId,
+            activityType: activity.activityType,
+            instanceId: context.workflowInstance.id,
+            error: refusalMessage,
+          })
+          results.push({
+            activityId: activity.activityId,
+            activityName: activity.activityName,
+            activityType: activity.activityType,
+            success: false,
+            error: `Activity failed after 1 attempts: ${refusalMessage}`,
+            retryCount: 1,
+            executionTimeMs: 0,
+            async: false,
+          })
+          break
+        }
+      }
+
       // Execute synchronously (existing logic)
       const executed = await executeActivity(em, container, activity, context)
       // `executeActivity` echoes the AUTHORED `async` flag, which is what the
@@ -834,6 +923,16 @@ export async function executeActivities(
       // Stop execution if activity fails (fail-fast)
       if (!result.success) {
         break
+      }
+
+      if (
+        !forceSynchronous &&
+        activity.activityType === 'WAIT' &&
+        result.output &&
+        typeof result.output === 'object' &&
+        typeof (result.output as { durationMs?: unknown }).durationMs === 'number'
+      ) {
+        inlineWaitUsedMs += (result.output as { durationMs: number }).durationMs
       }
 
       // Update workflow context with activity output. SET_VARIABLE outputs
@@ -929,6 +1028,10 @@ async function executeActivityByType(
       organizationId: context.workflowInstance.organizationId,
     })
     return simulated
+  }
+
+  if (activity.activityType === 'WAIT') {
+    assertInProcessWaitWithinTransactionLimit(calculateWaitDelayMs(interpolatedConfig))
   }
 
   // `signal` MUST reach the registry entry: CALL_API / CALL_WEBHOOK thread it
@@ -1560,7 +1663,7 @@ export async function executeFunction(
  *   this handler returns immediately when called from the worker
  */
 export async function executeWait(config: any): Promise<any> {
-  const durationMs = assertInProcessWaitDelay(calculateWaitDelayMs(config))
+  const durationMs = assertInProcessWaitWithinTransactionLimit(calculateWaitDelayMs(config))
 
   // In sync mode, actually sleep for the duration
   // In async mode (called from worker), the delay already happened via queue scheduling
@@ -1944,7 +2047,7 @@ export async function executeCallApi(
   const resolvedRoleIds = await resolveCallApiRoleIds(roleResolutionEm, context.workflowInstance)
 
   if (resolvedRoleIds.length === 0) {
-    throw new Error(
+    throw new CallApiRefusalError(
       `[CALL_API] Refusing to execute CALL_API for workflow instance ${context.workflowInstance.id}: ` +
       `no traceable user roles could be resolved from the workflow instance or definition. ` +
       `CALL_API activities must run under the identity of the user who triggered them.`
@@ -2002,7 +2105,7 @@ export async function executeCallApi(
       // Validate tenant match (security check)
       if (validateTenantMatch && responseBody && typeof responseBody === 'object') {
         if (responseBody.tenantId && responseBody.tenantId !== context.workflowInstance.tenantId) {
-          throw new Error(
+          throw new CallApiRefusalError(
             `Tenant ID mismatch: workflow expects ${context.workflowInstance.tenantId} but API returned ${responseBody.tenantId}`
           )
         }
@@ -2351,6 +2454,12 @@ function resolveInterpolationBaseValue(
   if (path.startsWith('workflow.') && workflowInstance) {
     const workflowKey = path.substring('workflow.'.length)
     switch (workflowKey) {
+      case 'initiatedBy': {
+        const initiator = typeof workflowInstance.metadata?.initiatedBy === 'string'
+          ? workflowInstance.metadata.initiatedBy.trim()
+          : ''
+        return { status: 'resolved', value: initiator.startsWith('trigger:') || initiator.startsWith('api_key:') ? '' : initiator }
+      }
       case 'instanceId':
         return { status: 'resolved', value: workflowInstance.id }
       case 'tenantId':

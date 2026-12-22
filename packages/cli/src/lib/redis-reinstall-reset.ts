@@ -1,7 +1,26 @@
+import { parseRedisUrl } from '@open-mercato/shared/lib/redis/connection'
 import { getRedisKeyPrefix } from '@open-mercato/shared/lib/redis/keyPrefix'
 
+export function parseReinstallRedisConnection(value: string) {
+  const invalidTarget = () => new Error('[internal] Invalid Redis reset target')
+  let target: URL
+  try {
+    target = new URL(value)
+    decodeURIComponent(target.username)
+    decodeURIComponent(target.password)
+  } catch {
+    throw invalidTarget()
+  }
+  if (!['redis:', 'rediss:'].includes(target.protocol) || !target.hostname || !/^\/\d*$/.test(target.pathname || '/')) {
+    throw invalidTarget()
+  }
+  const database = Number(target.pathname.slice(1) || '0')
+  if (!Number.isSafeInteger(database) || database < 0) throw invalidTarget()
+  return { ...parseRedisUrl(value), db: database }
+}
+
 export type ReinstallRedisClient = {
-  flushall: () => Promise<unknown>
+  flushdb: () => Promise<unknown>
   scan: (cursor: string, matchKeyword: 'MATCH', pattern: string, countKeyword: 'COUNT', count: number) => Promise<[string, string[]]>
   unlink: (...keys: string[]) => Promise<unknown>
 }
@@ -36,7 +55,7 @@ function reinstallRoots(
 }
 
 /**
- * Without REDIS_KEY_PREFIX the whole database is flushed. On shared Redis,
+ * Without REDIS_KEY_PREFIX only the selected logical database is flushed. On shared Redis,
  * every key under <prefix>:<root>: is removed for each subsystem root this
  * deployment writes (queues, cache, tags, rate limiting, documents
  * collaboration, maintenance store). REDIS_KEY_PREFIX rejects the reserved
@@ -50,7 +69,7 @@ export async function resetRedisForReinstall(
 ): Promise<ReinstallRedisResetResult> {
   const prefix = getRedisKeyPrefix(env)
   if (!prefix) {
-    await redis.flushall()
+    await redis.flushdb()
     return { kind: 'flushed' }
   }
   const seenKeys = new Set<string>()

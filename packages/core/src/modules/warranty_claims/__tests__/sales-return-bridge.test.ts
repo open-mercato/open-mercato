@@ -294,6 +294,24 @@ describe('warranty_claims.claim.create_sales_return', () => {
       .rejects.toMatchObject({ status: 400, body: { error: 'warranty_claims.errors.salesReturnQuantityRejected' } })
   })
 
+  it('compensates once when quantity changes and retries with the current quantity', async () => {
+    const claim = seedClaim()
+    const line = seedLine()
+    const input = { id: CLAIM_ID, tenantId: TENANT_ID, organizationId: ORG_ID }
+    commandBusExecuteMock.mockImplementationOnce(async () => {
+      line.qtyApproved = '2.0000'
+      return { result: { returnId: CREATED_RETURN_ID } }
+    })
+    await expect(createSalesReturnCommand.execute(input, makeCtx())).rejects.toMatchObject({ status: 409 })
+    expect(claim.salesReturnId).toBeNull()
+    expect(commandBusExecuteMock.mock.calls.map(([id]) => id)).toEqual(['sales.returns.create', 'sales.returns.delete'])
+    commandBusExecuteMock.mockClear()
+    await createSalesReturnCommand.execute(input, makeCtx())
+    expect(commandBusExecuteMock.mock.calls[0][1].input.lines).toEqual([{ orderLineId: ORDER_LINE_ID, quantity: '2.0000' }])
+    await expect(createSalesReturnCommand.execute(input, makeCtx())).rejects.toMatchObject({ status: 400 })
+    expect(commandBusExecuteMock).toHaveBeenCalledTimes(1)
+  })
+
   it('compensates with a delete when the stamp loses a concurrent race', async () => {
     const claim = seedClaim()
     seedLine()
@@ -305,7 +323,7 @@ describe('warranty_claims.claim.create_sales_return', () => {
       return { result: { returnId: CREATED_RETURN_ID } }
     })
     await expect(createSalesReturnCommand.execute({ id: CLAIM_ID, tenantId: TENANT_ID, organizationId: ORG_ID }, makeCtx()))
-      .rejects.toMatchObject({ status: 400, body: { error: 'warranty_claims.errors.salesReturnAlreadyLinked' } })
+      .rejects.toMatchObject({ status: 409, body: { error: 'warranty_claims.errors.salesReturnAlreadyLinked' } })
     const deleteCall = commandBusExecuteMock.mock.calls.find(([commandId]) => commandId === 'sales.returns.delete')
     expect(deleteCall).toBeDefined()
     expect(deleteCall?.[1].input).toMatchObject({ id: CREATED_RETURN_ID, orderId: ORDER_ID })

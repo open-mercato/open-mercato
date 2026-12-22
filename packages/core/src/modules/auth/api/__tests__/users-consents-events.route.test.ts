@@ -6,6 +6,7 @@ import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 const mockCreateRequestContainer = jest.fn()
 const mockResolveOrgScope = jest.fn()
 const mockAssertCanAccess = jest.fn()
+const mockAssertCanModifySuperAdmin = jest.fn()
 const mockFindWithDecryption = jest.fn()
 const mockFindOneWithDecryption = jest.fn()
 
@@ -19,6 +20,7 @@ jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => 
 
 jest.mock('@open-mercato/core/modules/auth/lib/grantChecks', () => ({
   assertActorCanAccessUserTarget: (...args: unknown[]) => mockAssertCanAccess(...args),
+  assertActorCanModifySuperAdminUserTarget: (...args: unknown[]) => mockAssertCanModifySuperAdmin(...args),
 }))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
@@ -65,6 +67,7 @@ describe('GET /api/auth/users/consents/events', () => {
       tenantId,
     })
     mockAssertCanAccess.mockResolvedValue(undefined)
+    mockAssertCanModifySuperAdmin.mockResolvedValue(undefined)
   })
 
   it('requires auth.users.edit feature in metadata', () => {
@@ -87,6 +90,14 @@ describe('GET /api/auth/users/consents/events', () => {
     })
     const emptyScope = await GET(new Request(`http://localhost/api/auth/users/consents/events?userId=${userId}`), context)
     expect(emptyScope.status).toBe(403)
+  })
+
+  it('propagates 403 from assertActorCanModifySuperAdminUserTarget for superadmin targets', async () => {
+    mockAssertCanModifySuperAdmin.mockRejectedValueOnce(new CrudHttpError(403, { error: 'Forbidden' }))
+
+    const res = await GET(new Request(`http://localhost/api/auth/users/consents/events?userId=${userId}`), context)
+    expect(res.status).toBe(403)
+    expect(mockAssertCanAccess).not.toHaveBeenCalled()
   })
 
   it('propagates 403 from assertActorCanAccessUserTarget for cross-tenant targets', async () => {
