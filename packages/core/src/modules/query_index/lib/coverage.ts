@@ -733,10 +733,16 @@ async function refreshCoverageCounts(
   if (scopeTenant) indexQuery = indexQuery.where('ei.tenant_id' as any, '=', tenantId)
   if (!withDeleted) indexQuery = indexQuery.where('ei.deleted_at' as any, 'is', null as any)
 
-  const vectorCountPromise = (async (): Promise<number | undefined> => {
-    const hasVectorTable = await tableHasColumn(db, 'vector_search', 'entity_id')
-    if (!hasVectorTable || typeof tenantId !== 'string' || tenantId.length === 0) return undefined
+  const [baseRow, indexRow] = await Promise.all([
+    baseQuery.executeTakeFirst() as Promise<{ count: unknown } | undefined>,
+    indexQuery.executeTakeFirst() as Promise<{ count: unknown } | undefined>,
+  ])
 
+  let vectorCount: number | undefined
+  const hasVectorTable = await tableHasColumn(db, 'vector_search', 'entity_id')
+  if (hasVectorTable && typeof tenantId === 'string' && tenantId.length > 0) {
+    const savepoint = db.isTransaction === true
+    if (savepoint) await sql`savepoint om_coverage_vector_count`.execute(db)
     try {
       let vectorQuery = db
         .selectFrom('vector_search' as any)
@@ -747,23 +753,22 @@ async function refreshCoverageCounts(
         vectorQuery = vectorQuery.where('organization_id' as any, '=', organizationId)
       }
       const vectorRow = await vectorQuery.executeTakeFirst() as { count: unknown } | undefined
-      return toCount(vectorRow?.count)
+      if (savepoint) await sql`release savepoint om_coverage_vector_count`.execute(db)
+      vectorCount = toCount(vectorRow?.count)
     } catch (err) {
+      if (savepoint) {
+        await sql`rollback to savepoint om_coverage_vector_count`.execute(db)
+        await sql`release savepoint om_coverage_vector_count`.execute(db)
+      }
       logger.warn('Failed to resolve vector count for coverage snapshot', {
         entityType,
         tenantId,
         organizationId,
         error: err instanceof Error ? err.message : err,
       })
-      return undefined
+      vectorCount = undefined
     }
-  })()
-
-  const [baseRow, indexRow, vectorCount] = await Promise.all([
-    baseQuery.executeTakeFirst() as Promise<{ count: unknown } | undefined>,
-    indexQuery.executeTakeFirst() as Promise<{ count: unknown } | undefined>,
-    vectorCountPromise,
-  ])
+  }
 
   const baseCount = toCount(baseRow?.count)
   const indexCount = toCount(indexRow?.count)

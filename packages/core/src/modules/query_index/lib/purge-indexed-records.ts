@@ -1,8 +1,14 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { sql, type Kysely } from 'kysely'
 import { z } from 'zod'
+import {
+  getActiveSearchTokenProvider,
+  type SearchTokenDbExecutor,
+} from '@open-mercato/shared/lib/search/tokenProvider'
 import { invalidateCoverageForPurgedRecords } from './coverage'
 import { deleteSearchTokensForRecord } from './search-tokens'
+
+const SEARCH_TOKEN_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 const purgeScopeSchema = z.object({
   entityType: z.string().min(1),
@@ -34,13 +40,25 @@ export async function purgeIndexedRecords(em: EntityManager, options: PurgeIndex
 
   const db = options.trx ?? em.getKysely()
   const purge = async (trx: PurgeExecutor): Promise<void> => {
-    await (trx as Kysely<ProjectionDatabase>)
+    let deleteProjections = (trx as Kysely<ProjectionDatabase>)
       .deleteFrom('entity_indexes')
       .where('entity_type', '=', scope.entityType)
       .where(sql<boolean>`entity_id = any(${ids}::text[])`)
-      .where(sql<boolean>`tenant_id is not distinct from ${scope.tenantId}`)
-      .where(sql<boolean>`organization_id is not distinct from ${scope.organizationId}`)
-      .execute()
+    deleteProjections = scope.tenantId === null
+      ? deleteProjections.where('tenant_id', 'is', null)
+      : deleteProjections.where('tenant_id', '=', scope.tenantId)
+    deleteProjections = scope.organizationId === null
+      ? deleteProjections.where('organization_id', 'is', null)
+      : deleteProjections.where('organization_id', '=', scope.organizationId)
+    await deleteProjections.execute()
+
+    const postgresSupport = getActiveSearchTokenProvider().postgresSupport
+    if (postgresSupport && ids.length > 1) {
+      const uuidIds = ids.filter((id) => SEARCH_TOKEN_UUID_RE.test(id))
+      if (uuidIds.length > 1) {
+        await postgresSupport.acquireShadowLocks(trx as SearchTokenDbExecutor, scope.entityType, uuidIds)
+      }
+    }
 
     for (const recordId of ids) {
       await deleteSearchTokensForRecord(trx, { ...scope, recordId }, { trx })
