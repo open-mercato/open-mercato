@@ -330,3 +330,11 @@ Implementation notes and deviations from the text above:
 - A claimed completion that cannot be applied restores the envelope and throws a retryable
   `DeferredInvokeAgentNotAppliedError`, so an orchestrator retry is no longer `ignored`. Cancel-race handling
   stays as documented (no change, by decision).
+
+### 2026-12-15 - Injection spot for the external runtime's live status
+- Additive widget-injection spot `workflows.instance.step:deferred-agent` (`lib/deferred-agent-spot.ts`,
+  declared in `extension-points.ts`) rendered in the run inspector's "Waiting for external agent" block and in
+  the instance banner, context `{ runId, state, stepId, instanceId, placement }`. The enterprise ElevenLabs
+  package mounts its live call status (ringing / on call / ending) there; workflows still imports and subscribes
+  to nothing from the orchestrator. No engine, API or schema change.
+
