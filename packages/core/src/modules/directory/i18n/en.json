@@ -41,6 +41,7 @@
   "directory.organizations.errors.replayCycle": "The organization hierarchy changed since this action, so it can't be reverted without making an organization its own ancestor.",
   "directory.organizations.errors.slugUnavailable": "This organization slug is already in use.",
   "directory.organizations.errors.tenantRequired": "Tenant selection is required for super administrators",
+  "directory.organizations.errors.tenantScopeRequired": "Tenant scope required",
   "directory.organizations.flash.created": "Organization created",
   "directory.organizations.flash.deleted": "Organization deleted",
   "directory.organizations.flash.updated": "Organization updated",

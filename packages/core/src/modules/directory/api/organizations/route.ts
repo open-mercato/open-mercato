@@ -31,6 +31,7 @@ import {
 import { resolveIsSuperAdmin, enforceTenantSelection } from '@open-mercato/core/modules/auth/lib/tenantAccess'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findWithDecryption, findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 
 type CrudInput = Record<string, unknown>
 const rawBodySchema = z.object({}).passthrough()
@@ -195,7 +196,11 @@ export async function GET(req: Request) {
   }
 
   if (!isSuperAdmin && (!authTenantId || tenantId !== authTenantId)) {
-    return NextResponse.json({ items: [], error: 'Tenant scope required' }, { status: 400 })
+    const { translate } = await resolveTranslations()
+    return NextResponse.json(
+      { items: [], error: translate('directory.organizations.errors.tenantScopeRequired', 'Tenant scope required') },
+      { status: 400 },
+    )
   }
 
   if (!allowAllTenants && !tenantId) {

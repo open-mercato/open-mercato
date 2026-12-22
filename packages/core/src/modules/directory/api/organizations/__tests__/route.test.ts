@@ -12,6 +12,7 @@ const enforceTenantSelectionMock = jest.fn()
 const resolveOrganizationScopeMock = jest.fn()
 const findWithDecryptionMock = jest.fn()
 const findOneWithDecryptionMock = jest.fn()
+const translateMock = jest.fn((_key: string, fallback?: string) => fallback ?? _key)
 const emFind = jest.fn()
 const emFindOne = jest.fn()
 
@@ -51,6 +52,12 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 
 jest.mock('@open-mercato/shared/lib/crud/custom-fields', () => ({
   loadCustomFieldValues: jest.fn(async () => ({})),
+}))
+
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: jest.fn(async () => ({
+    translate: (...args: unknown[]) => translateMock(...(args as [string, string?])),
+  })),
 }))
 
 import { GET } from '../route'
@@ -294,12 +301,17 @@ describe('directory organizations GET — scoped views & options hierarchy (#736
     const otherTenantId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
     authMock.mockResolvedValue({ sub: tenantlessUserId, tenantId: foreignTenantId, orgId: allowedOrgId })
     resolveIsSuperAdminMock.mockResolvedValue(false)
+    translateMock.mockReturnValueOnce('Wymagany zakres najemcy')
 
     const response = await GET(
       new Request(`http://localhost/api/directory/organizations?view=tree&tenantId=${otherTenantId}`),
     )
     expect(response.status).toBe(400)
-    expect(await response.json()).toEqual({ items: [], error: 'Tenant scope required' })
+    expect(translateMock).toHaveBeenCalledWith(
+      'directory.organizations.errors.tenantScopeRequired',
+      'Tenant scope required',
+    )
+    expect(await response.json()).toEqual({ items: [], error: 'Wymagany zakres najemcy' })
     expect(emFind).not.toHaveBeenCalled()
   })
 })
