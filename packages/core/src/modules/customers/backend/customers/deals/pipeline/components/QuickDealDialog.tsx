@@ -19,6 +19,10 @@ import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors
 import { localizeKanbanPermissionError } from '../requestError'
 import { extensionPoints } from '../../../../../extension-points'
 import { DealTypeField } from '@open-mercato/core/modules/customers/components/detail/DealTypeField'
+import {
+  dealProbabilityFieldSchema,
+  parseDealProbability,
+} from '@open-mercato/core/modules/customers/components/detail/create/dealNumericInput'
 import { normalizeDealTypeToken } from '@open-mercato/core/modules/customers/lib/dealTypeConstants'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
@@ -105,7 +109,7 @@ type QuickDealFormValues = {
   companyId: string
   status: string
   dealType?: string | null
-  probability: number | null
+  probability: number | string | null
   expectedCloseAt: string
   description: string
 }
@@ -166,13 +170,7 @@ export function QuickDealDialog({
         companyId: z.string().optional(),
         status: z.string().refine((value) => STATUS_OPTIONS.some((status) => canonicalDealStatus(status, vocabulary) === value)),
         dealType: z.string().trim().refine((value) => normalizeDealTypeToken(value).ok, 'customers.deals.form.dealType.invalid').nullish(),
-        probability: z
-          .number('customers.people.detail.deals.probabilityInvalid')
-          .int('customers.people.detail.deals.probabilityInvalid')
-          .min(0, 'customers.people.detail.deals.probabilityInvalid')
-          .max(100, 'customers.people.detail.deals.probabilityInvalid')
-          .nullable()
-          .optional(),
+        probability: dealProbabilityFieldSchema,
         expectedCloseAt: z.string().optional(),
         description: z.string().optional(),
       }),
@@ -303,7 +301,7 @@ export function QuickDealDialog({
         {
           id: 'probability',
           label: translateWithFallback(t, 'customers.deals.kanban.quickDeal.probability', 'Probability'),
-          type: 'number',
+          type: 'text',
           layout: 'half',
           placeholder: '25',
         },
@@ -366,8 +364,9 @@ export function QuickDealDialog({
       if (values.companyId) payload.companyIds = [values.companyId]
       if (values.status) payload.status = canonicalDealStatus(values.status, vocabulary)
       if (values.dealType) payload.dealType = values.dealType
-      if (typeof values.probability === 'number' && Number.isFinite(values.probability)) {
-        payload.probability = values.probability
+      const parsedProbability = parseDealProbability(values.probability)
+      if (typeof parsedProbability === 'number') {
+        payload.probability = parsedProbability
       }
       if (values.expectedCloseAt && values.expectedCloseAt.trim().length) {
         payload.expectedCloseAt = values.expectedCloseAt

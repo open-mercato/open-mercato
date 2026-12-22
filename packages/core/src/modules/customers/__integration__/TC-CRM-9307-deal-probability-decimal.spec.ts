@@ -77,7 +77,7 @@ test.describe('TC-CRM-9307: Deal probability rejects decimals without mutating i
       const verifyBody = await readJsonSafe<{ items?: Array<{ probability?: number | null }> }>(verifyRes)
       expect(verifyBody?.items?.[0]?.probability).toBe(33)
 
-      // Also verify the deal edit form rejects decimal probability with Polish comma without saving
+      // Also verify the deal edit form rejects decimal, trailing-zero, and float-rounded probabilities without mutating or saving
       await page.goto(`/backend/customers/deals/${encodeURIComponent(createdDealId!)}`, { waitUntil: 'load' })
       const expandPanel = page.getByRole('button', { name: /Expand form panel|Rozwiń panel formularza/i })
       await expect(expandPanel).toBeVisible({ timeout: 20_000 })
@@ -86,9 +86,12 @@ test.describe('TC-CRM-9307: Deal probability rejects decimals without mutating i
       const editProbabilityField = page.locator('[data-crud-field-id="probability"]').first()
       const editProbabilityInput = editProbabilityField.locator('input').first()
       await expect(editProbabilityInput).toBeVisible({ timeout: 20_000 })
-      await editProbabilityInput.fill('7,5')
-      await editProbabilityInput.blur()
-      await expect(editProbabilityField).toContainText(POLISH_PROBABILITY_ERROR)
+      for (const invalidEditValue of ['7,0', '12.0000000000000001', '7,5']) {
+        await editProbabilityInput.fill(invalidEditValue)
+        await editProbabilityInput.blur()
+        await expect(editProbabilityInput).toHaveValue(invalidEditValue)
+        await expect(editProbabilityField).toContainText(POLISH_PROBABILITY_ERROR)
+      }
 
       let unexpectedUpdateCalls = 0
       const countUnexpectedUpdate = (req: { url: () => string; method: () => string }) => {
@@ -99,6 +102,7 @@ test.describe('TC-CRM-9307: Deal probability rejects decimals without mutating i
       page.on('request', countUnexpectedUpdate)
       await page.getByRole('button', { name: /^(Save|Update deal|Zapisz|Zaktualizuj szansę)/i }).first().click()
       await expect(editProbabilityField).toContainText(POLISH_PROBABILITY_ERROR)
+      await expect(editProbabilityInput).toHaveValue('7,5')
       await page.waitForTimeout(300)
       expect(unexpectedUpdateCalls).toBe(0)
       page.off('request', countUnexpectedUpdate)

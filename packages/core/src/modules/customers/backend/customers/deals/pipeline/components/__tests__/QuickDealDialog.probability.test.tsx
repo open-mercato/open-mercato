@@ -170,7 +170,7 @@ describe('QuickDealDialog default probability (#4329)', () => {
     expect(capturedInitialValues?.probability).toBeNull()
   })
 
-  it.each([7.5, 0.5, 33.5, -1, 101])('rejects invalid probability %p with probabilityInvalid (#9307)', (probability) => {
+  it.each([7.5, 0.5, 33.5, -1, 101, '7,0', '7.0', '12.0000000000000001', '12,0000000000000001', 'abc'])('rejects invalid probability %p with probabilityInvalid (#9307)', (probability) => {
     renderDialog()
     const result = capturedSchema?.safeParse({
       title: 'Quick deal',
@@ -183,7 +183,7 @@ describe('QuickDealDialog default probability (#4329)', () => {
     expect(issue?.message).toBe('customers.people.detail.deals.probabilityInvalid')
   })
 
-  it.each([0, 33, 100, null])('accepts valid whole-number probability %p (#9307)', (probability) => {
+  it.each([0, 33, 100, '0', '33', '100', '', null])('accepts valid whole-number probability %p (#9307)', (probability) => {
     renderDialog()
     const result = capturedSchema?.safeParse({
       title: 'Quick deal',

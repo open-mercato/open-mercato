@@ -1,3 +1,4 @@
+import { z } from 'zod'
 import { decimalToString, isDecimalInput } from '@open-mercato/shared/lib/decimal'
 import { parseLocaleDecimal } from '@open-mercato/shared/lib/number'
 
@@ -82,3 +83,22 @@ export function parseDealProbability(raw: unknown): number | undefined | null {
 export function isValidDealProbabilityInput(raw: unknown): boolean {
   return parseDealProbability(raw) !== null
 }
+
+export const DEAL_PROBABILITY_INVALID_MESSAGE_KEY = 'customers.people.detail.deals.probabilityInvalid'
+
+/**
+ * Shared form-level Zod schema for deal probability across CreateDealForm, DealForm,
+ * and QuickDealDialog. Parses raw user input without coercing trailing-zero decimals
+ * (`7,0`, `7.0`) or precision-rounded fractions (`12.0000000000000001`) into integers.
+ */
+export const dealProbabilityFieldSchema = z
+  .preprocess((value) => {
+    const parsed = parseDealProbability(value)
+    return parsed === null ? value : parsed
+  }, z
+    .number(DEAL_PROBABILITY_INVALID_MESSAGE_KEY)
+    .int(DEAL_PROBABILITY_INVALID_MESSAGE_KEY)
+    .min(0, DEAL_PROBABILITY_INVALID_MESSAGE_KEY)
+    .max(100, DEAL_PROBABILITY_INVALID_MESSAGE_KEY)
+    .optional())
+  .optional()

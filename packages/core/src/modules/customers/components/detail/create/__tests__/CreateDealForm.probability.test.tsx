@@ -124,7 +124,7 @@ describe('CreateDealForm probability validation (#9307)', () => {
     mockPush.mockReset()
   })
 
-  it.each(['7.5', '7,5', '0.5', '0,5', '33.5', '-5', '150'])(
+  it.each(['7.5', '7,5', '7.0', '7,0', '12.0000000000000001', '0.5', '0,5', '33.5', '-5', '150'])(
     'preserves %s without rewriting it, shows a validation message on blur, and blocks submit',
     async (typed) => {
       render(<CreateDealForm returnTo="/backend/customers/deals" />)

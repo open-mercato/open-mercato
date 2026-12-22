@@ -51,7 +51,7 @@ describe('dealFormSchema', () => {
     }
   })
 
-  it.each(['7.5', '7,5', '0.5', '0,5', '33.5', '-5', '150', 'abc', 7.5, 33.5, -1])(
+  it.each(['7.5', '7,5', '7.0', '7,0', '12.0000000000000001', '12,0000000000000001', '0.5', '0,5', '33.5', '-5', '150', 'abc', 7.5, 33.5, -1])(
     'rejects non-integer or out-of-range probability %p with probabilityInvalid (#9307)',
     (probability) => {
       const result = dealFormSchema.safeParse({ title: 'Invalid probability', probability })

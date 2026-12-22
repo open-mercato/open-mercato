@@ -36,7 +36,7 @@ import { formatCurrencyOptionLabel } from '../../lib/currencyOptionLabel'
 import { DictionaryEntrySelect } from '@open-mercato/core/modules/dictionaries/components/DictionaryEntrySelect'
 import { normalizeCustomFieldSubmitValue } from './customFieldUtils'
 import { DealOwnerSelect, type DealOwnerOption } from './DealOwnerSelect'
-import { parseDealAmount, parseDealProbability } from './create/dealNumericInput'
+import { dealProbabilityFieldSchema, parseDealAmount } from './create/dealNumericInput'
 import { DealTypeField } from './DealTypeField'
 import { useCurrentUserId } from '@open-mercato/ui/backend/utils/useCurrentUserId'
 
@@ -292,17 +292,7 @@ const schema = z.object({
       'customers.people.detail.deals.currencyInvalid',
     )
     .optional(),
-  probability: z
-    .preprocess((value) => {
-      const parsed = parseDealProbability(value)
-      return parsed === null ? value : parsed
-    }, z
-      .number('customers.people.detail.deals.probabilityInvalid')
-      .int('customers.people.detail.deals.probabilityInvalid')
-      .min(0, 'customers.people.detail.deals.probabilityInvalid')
-      .max(100, 'customers.people.detail.deals.probabilityInvalid')
-      .optional())
-    .optional(),
+  probability: dealProbabilityFieldSchema,
   expectedCloseAt: z
     .string()
     .transform((value) => value.trim())
@@ -1082,7 +1072,7 @@ export function DealForm({
     {
       id: 'probability',
       label: t('customers.people.detail.deals.fields.probability', 'Probability (%)'),
-      type: 'number',
+      type: 'text',
       layout: 'half',
     },
     {
