@@ -90,13 +90,13 @@ test.describe('TC-SALES-14013: sales document tabs keep lock state and updatedAt
       orderId = expectId((await orderRes.json() as { id?: unknown }).id, 'Expected order id')
 
       await login(page, 'admin')
-      await page.goto(`/backend/sales/documents/${orderId}?kind=order`, { waitUntil: 'networkidle' })
-      await expect(page.getByRole('button', { name: 'Addresses', exact: true })).toBeVisible({ timeout: 20_000 })
+      await page.goto(`/backend/sales/documents/${orderId}?kind=order`)
+      await expect(page.getByRole('button', { name: 'Addresses', exact: true })).toBeVisible({ timeout: 30_000 })
 
       // Step 1: Save a new custom shipping address on the Addresses tab.
       await page.getByRole('button', { name: 'Addresses', exact: true }).click()
       await page.getByLabel('Define new address').first().click()
-      await page.getByPlaceholder('Street and number').first().fill(`Marszalkowska ${suffix}`)
+      await page.getByPlaceholder(/Address line 1|Street/i).first().fill(`Marszalkowska ${suffix}`)
       await page.getByPlaceholder('City').first().fill('Warszawa')
 
       const addressSaved = page.waitForResponse(
@@ -163,15 +163,15 @@ test.describe('TC-SALES-14013: sales document tabs keep lock state and updatedAt
       orderId = expectId((await orderRes.json() as { id?: unknown }).id, 'Expected order id')
 
       await login(page, 'admin')
-      await page.goto(`/backend/sales/documents/${orderId}?kind=order`, { waitUntil: 'networkidle' })
-      await expect(page.getByRole('button', { name: 'Adjustments', exact: true })).toBeVisible({ timeout: 20_000 })
+      await page.goto(`/backend/sales/documents/${orderId}?kind=order`)
+      await expect(page.getByRole('button', { name: 'Adjustments', exact: true })).toBeVisible({ timeout: 30_000 })
 
       // Step 1: Add an adjustment on the Adjustments tab.
       await page.getByRole('button', { name: 'Adjustments', exact: true }).click()
       await page.getByRole('button', { name: 'Add adjustment', exact: true }).first().click()
       const adjDialog = page.getByRole('dialog', { name: 'Add adjustment' })
-      await adjDialog.getByPlaceholder(/Shipping fee|Label/i).first().fill(`Fee ${suffix}`)
-      await adjDialog.getByLabel(/Net amount/i).first().fill('10')
+      await adjDialog.locator('[data-crud-field-id="label"] input').fill(`Fee ${suffix}`)
+      await adjDialog.locator('[data-crud-field-id="amountNet"] input').fill('10')
 
       const adjSaved = page.waitForResponse(
         (response) => new URL(response.url()).pathname === '/api/sales/order-adjustments' && response.request().method() === 'POST',
@@ -184,7 +184,7 @@ test.describe('TC-SALES-14013: sales document tabs keep lock state and updatedAt
 
       // Step 2: Immediately switch to Addresses (without reload) and edit address line 2 -> save.
       await page.getByRole('button', { name: 'Addresses', exact: true }).click()
-      await page.getByPlaceholder('Apartment, suite, etc.').first().fill(`Apt ${suffix}`)
+      await page.getByPlaceholder(/Address line 2|Additional address details/i).first().fill(`Apt ${suffix}`)
 
       const addressAfterAdj = page.waitForResponse(
         (response) => new URL(response.url()).pathname === '/api/sales/orders' && response.request().method() === 'PUT',
@@ -200,7 +200,7 @@ test.describe('TC-SALES-14013: sales document tabs keep lock state and updatedAt
       await page.getByRole('button', { name: 'Payments', exact: true }).click()
       await page.getByRole('button', { name: 'Add payment', exact: true }).first().click()
       const paymentDialog = page.getByRole('dialog', { name: 'Add payment' })
-      await paymentDialog.getByPlaceholder('0.00').first().fill('25')
+      await paymentDialog.locator('[data-crud-field-id="amount"] input').fill('25')
 
       const paymentSaved = page.waitForResponse(
         (response) => new URL(response.url()).pathname === '/api/sales/payments' && response.request().method() === 'POST',
@@ -213,7 +213,7 @@ test.describe('TC-SALES-14013: sales document tabs keep lock state and updatedAt
 
       // Step 4: Switch back to Addresses and verify another own save still succeeds cleanly.
       await page.getByRole('button', { name: 'Addresses', exact: true }).click()
-      await page.getByPlaceholder('Apartment, suite, etc.').first().fill(`Apt-2-${suffix}`)
+      await page.getByPlaceholder(/Address line 2|Additional address details/i).first().fill(`Apt-2-${suffix}`)
       const addressAfterPayment = page.waitForResponse(
         (response) => new URL(response.url()).pathname === '/api/sales/orders' && response.request().method() === 'PUT',
         { timeout: 30_000 },
@@ -245,7 +245,7 @@ test.describe('TC-SALES-14013: sales document tabs keep lock state and updatedAt
       })
       expect(concurrentEdit.status()).toBe(201)
 
-      await page.getByPlaceholder('Apartment, suite, etc.').first().fill(`Stale-${suffix}`)
+      await page.getByPlaceholder(/Address line 2|Additional address details/i).first().fill(`Stale-${suffix}`)
       await page.getByRole('button', { name: 'Update addresses', exact: true }).click()
       await expect(
         page.getByRole('dialog', { name: /Conflict detected|Wykryto konflikt/i })

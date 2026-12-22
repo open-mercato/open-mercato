@@ -50,6 +50,7 @@ jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCall: jest.fn().mockResolvedValue({ ok: true, result: { items: [], granted: [] } }),
   apiCallOrThrow: jest.fn().mockResolvedValue({ result: {} }),
   readApiResultOrThrow: (...args: unknown[]) => mockReadApiResult(...args),
+  readScopedApiRequestHeaders: () => ({}),
   withScopedApiRequestHeaders: jest.fn(),
 }))
 jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
