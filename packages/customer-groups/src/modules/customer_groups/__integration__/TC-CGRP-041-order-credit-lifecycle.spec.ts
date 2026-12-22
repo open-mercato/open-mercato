@@ -14,14 +14,15 @@ import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { expectId, getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { createSalesOrderFixture, deleteSalesEntityIfExists } from '@open-mercato/core/helpers/integration/salesFixtures'
 import { expectOperation, redoOk, skipIfUndoTestsDisabled, undoOk } from '@open-mercato/core/helpers/integration/undoHarness'
-import { createCreditAccountViaApi, listCreditAccounts } from './creditAccountFixtures'
+import { CREDIT_ACCOUNTS_PATH, createCreditAccountViaApi, type CreditAccountRow } from './creditAccountFixtures'
 
 /**
  * TC-CGRP-041 (spec §6.5 "Order lifecycle", §13 Phase 3, step CG5b). Real sales commands move an
  * order's linked credit through the persistent lifecycle subscribers, and the credit-account list
  * served with the CRUD cache (forced on by the integration runner) shows each new exposure. The
- * list URL is read before every transition, so a cache entry the lifecycle handler failed to flush
- * would keep the poll on the old exposure.
+ * list URL is read twice before every transition, and the second read must be a cache hit, so the
+ * poll that follows reads the cached entry: the list's `afterList` hook computes exposure from the
+ * ledger on every read, a cache hit included.
  * - (a) #8404: cancel, then the undo of that update, releases and reinstates the open 70.
  * - (b) #9073: Canceled → On hold → Confirmed reinstates once.
  * - (c) SA4d: the undo of an order create releases, and its redo reinstates.
@@ -64,16 +65,25 @@ async function sqlExposure(): Promise<number> {
   })
 }
 
-async function listExposure(request: APIRequestContext): Promise<number | null> {
+async function readList(request: APIRequestContext): Promise<{ exposure: number | null; cache: string | null }> {
   const state = current()
-  const list = await listCreditAccounts(request, state.token, `id=${state.accountId}`)
-  expect(list.status, 'credit-account list should be 200').toBe(200)
-  const row = list.items.find((item) => item.id === state.accountId)
-  return row?.exposure ? Number(row.exposure.amount) : null
+  const response = await apiRequest(request, 'GET', `${CREDIT_ACCOUNTS_PATH}?id=${state.accountId}`, { token: state.token })
+  expect(response.status(), 'credit-account list should be 200').toBe(200)
+  const body = await readJsonSafe<{ items?: CreditAccountRow[] }>(response)
+  const row = (body?.items ?? []).find((item) => item.id === state.accountId)
+  return {
+    exposure: row?.exposure ? Number(row.exposure.amount) : null,
+    cache: response.headers()['x-om-cache'] ?? null,
+  }
+}
+
+async function listExposure(request: APIRequestContext): Promise<number | null> {
+  return (await readList(request)).exposure
 }
 
 async function primeList(request: APIRequestContext, expected: number): Promise<void> {
-  expect(await listExposure(request), 'the primed credit-account list shows the current exposure').toBe(expected)
+  expect((await readList(request)).exposure, 'the credit-account list shows the current exposure').toBe(expected)
+  expect(await readList(request), 'the second read of the same list URL is served from the CRUD cache').toEqual({ exposure: expected, cache: 'hit' })
 }
 
 async function expectExposure(request: APIRequestContext, expected: number, message: string): Promise<void> {

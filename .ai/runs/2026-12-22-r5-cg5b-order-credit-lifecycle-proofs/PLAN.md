@@ -19,16 +19,17 @@
 | 1 | 1.2 | Flush the credit-account CRUD cache after a committed lifecycle pass | inline | done | 25ae8a6b05 |
 | 1 | 1.3 | Unit proofs for every lifecycle path and the four subscriber ids | inline | done | 1375aaf4d8 |
 | 2 | 2.1 | Real-Postgres proofs: cancel path, #9073 revivals, stale deliveries, race, two cycles, isolation | inline | done | e464aacafa |
-| 2 | 2.2 | Playwright TC-CGRP-041: real-command lifecycle with a primed credit-account list | inline | done | (this commit) |
+| 2 | 2.2 | Playwright TC-CGRP-041: real-command lifecycle with a primed credit-account list | inline | done | 790d3ad237 |
+| 2 | 2.3 | Drop the no-op cache flush: the credit-account list computes exposure on every read | inline | done | (this commit) |
 | 3 | 3.1 | Spec §18 changelog entry for CG5b | inline | todo | — |
 
 ## Goal
 
-Prove main's order-lifecycle credit handler (#13000, refined by CG5a #13351) against every spec §13 order-lifecycle case, fix the stale credit-account list after a lifecycle release or reinstatement (CRUD cache not flushed), and add the spec lines main is missing.
+Prove main's order-lifecycle credit handler (#13000, refined by CG5a #13351) against every spec §13 order-lifecycle case, check the reported stale credit-account list after a lifecycle release or reinstatement (not reproducible; see Finding), and add the spec lines main is missing.
 
 ## Scope
 
-- `packages/customer-groups/src/modules/customer_groups/lib/orderCreditLifecycle.ts` — the cache flush only (no new runtime file).
+- `packages/customer-groups/src/modules/customer_groups/lib/orderCreditLifecycle.ts` — the cache flush (Step 1.2, removed again in Step 2.3; net: unchanged from main).
 - Tests: `lib/__tests__/orderCreditLifecycle*.test.ts`, `services/__tests__/customerCreditService.concurrency.integration.test.ts` (`describe('order credit lifecycle'`), `__integration__/TC-CGRP-041-order-credit-lifecycle.spec.ts`.
 - Spec `.ai/specs/2026-08-14-customer-groups-and-b2b-terms.md` (first and last commit).
 
@@ -77,6 +78,10 @@ Paths relative to `packages/customer-groups/src/modules/customer_groups/` at `or
 
 `.ai/analysis/pre-implement-2026-08-14-customer-groups-and-b2b-terms-release-5.md`: C5 / O1 (order lifecycle accepted into §6.5 and §11, `isCancelledOrderStatus` instead of literals — done on main), row 19 (lifecycle subscribers — resolved by #13000), O3 (exposure floor allowed for adjust/settle/undo — extended to lifecycle releases by RL-68 = A), row 106 (every catch reports — the new flush catch reports). No no-go verdict for this step. `.ai/analysis/pre-implement-r5-cg5b.md` does not exist.
 
+## Finding: the stale-list defect does not exist (2026-12-22)
+
+The prompt's negative control (TC-CGRP-041 with the flush commented out, one-shot ephemeral, `ENABLE_CRUD_API_CACHE` on, sqlite cache) **passed 3/3** (`/tmp` evidence summarized in `checkpoint-1-checks.md`). Root cause: `makeCrudRoute` runs `hooks.afterList` on a cache hit too (`packages/shared/src/lib/crud/factory.ts:2731`, cache-hit branch), and the credit-account route's `afterList` (`api/customer-groups/credit-accounts/crud.ts:355-363`) replaces `exposure` and `available` with `getAccountExposures` from the ledger on every read. A lifecycle pass writes only ledger rows and leaves the account row (and its `updated_at`) unchanged (PG case (i)), so the cached payload holds nothing a lifecycle pass can make stale. The flush from Step 1.2 had no observable effect, so Step 2.3 removes it and corrects the spec bullet; TC-CGRP-041 now asserts the primed read is an `x-om-cache: hit` before each transition. Restoring the flush is `git revert` of Step 2.3's commit if the owner still wants it as hygiene.
+
 ## Owner decisions
 
 - **D-CG5b-1 / RL-68 = A (2026-12-22):** no floor on a lifecycle release; spec §6.5 "No floor" bullet; no code.
@@ -102,6 +107,9 @@ Cancelled, deleted, reinstate, errors, metadata cases from the prompt.
 (a) #8404 cancel + undo, (b) #9073 Canceled → On hold → Confirmed, (c) SA4d create undo (+ redo through `redoOk`).
 
 ### Phase 3 — Changelog
+
+#### Step 2.3 — Drop the no-op cache flush: the credit-account list computes exposure on every read
+Revert the flush in `lib/orderCreditLifecycle.ts` to main, drop the cache unit cases (keep a rollback-emits-nothing case), correct the §6.5 bullet and the §13/§14 lines, assert `x-om-cache: hit` on the primed list in TC-CGRP-041.
 
 #### Step 3.1 — Spec §18 changelog entry for CG5b
 

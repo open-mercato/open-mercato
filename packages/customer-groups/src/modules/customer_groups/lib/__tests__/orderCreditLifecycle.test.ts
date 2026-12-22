@@ -1,10 +1,8 @@
 import { randomUUID } from 'node:crypto'
-import { invalidateCrudCache } from '@open-mercato/shared/lib/crud/cache'
 import { moneyToColumns } from '@open-mercato/shared/lib/db/moneyColumns'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { restoreMoney, snapshotMoney, type Money } from '@open-mercato/shared/lib/money'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
-import { CREDIT_ACCOUNT_RESOURCE_KIND } from '../../commands/creditAccounts'
 import { CustomerCreditAccount } from '../../data/entities'
 import { emitPendingCreditEvents, type PendingCreditEvent } from '../../services/customerCreditService'
 import { notifyCreditReinstatementRefused } from '../creditReinstatementNotification'
@@ -17,10 +15,6 @@ import onOrderRevived, { metadata as revivedMetadata } from '../../subscribers/o
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: jest.fn(),
   findOneWithDecryption: jest.fn(),
-}))
-jest.mock('@open-mercato/shared/lib/crud/cache', () => ({
-  ...jest.requireActual('@open-mercato/shared/lib/crud/cache'),
-  invalidateCrudCache: jest.fn(),
 }))
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({ reportTelemetryError: jest.fn() }))
 jest.mock('../../services/customerCreditService', () => ({ emitPendingCreditEvents: jest.fn() }))
@@ -86,7 +80,6 @@ it.each([1, 50])('replays %i restored reservations with a constant number of sco
   expect(credit.reserveCredit).not.toHaveBeenCalled()
   expect(credit.releaseCredit).not.toHaveBeenCalled()
   expect(credit.linkCreditReservationToOrder).not.toHaveBeenCalled()
-  expect(invalidateCrudCache).not.toHaveBeenCalled()
 })
 
 type ReservationRow = { id: string; idempotencyKey: string; creditAccountId: string; linkedOrderId: string }
@@ -195,89 +188,6 @@ function lifecycleHarness(build: (orderId: string) => HarnessOptions) {
   return { scope, orderId, options, payload: { orderId }, ctx, credit, transaction, rootManager }
 }
 
-describe('credit-account cache flush after a committed lifecycle pass', () => {
-  it('flushes each written account once, after the events, with the credit-account resource kind', async () => {
-    const sharedAccount = randomUUID()
-    const otherAccount = randomUUID()
-    const harness = lifecycleHarness((orderId) => ({
-      status: 'cancelled',
-      reservations: [reservation(orderId, sharedAccount), reservation(orderId, sharedAccount), reservation(orderId, otherAccount)],
-    }))
-
-    await handleOrderCreditLifecycle(harness.payload, harness.ctx, 'cancelled')
-
-    expect(harness.credit.releaseCredit).toHaveBeenCalledTimes(3)
-    expect(invalidateCrudCache).toHaveBeenCalledTimes(2)
-    for (const accountId of [sharedAccount, otherAccount]) {
-      expect(invalidateCrudCache).toHaveBeenCalledWith(
-        expect.objectContaining({ resolve: expect.any(Function) }),
-        CREDIT_ACCOUNT_RESOURCE_KIND,
-        { id: accountId, ...harness.scope },
-        harness.scope.tenantId,
-        'subscriber:customer_groups:order-credit-lifecycle:cancelled',
-      )
-    }
-    const emitOrder = jest.mocked(emitPendingCreditEvents).mock.invocationCallOrder[0]
-    for (const flushOrder of jest.mocked(invalidateCrudCache).mock.invocationCallOrder) {
-      expect(flushOrder).toBeGreaterThan(emitOrder)
-    }
-    expect(CREDIT_ACCOUNT_RESOURCE_KIND).toBe('customer.groups.credit.account')
-  })
-
-  it('resolves the cache through the subscriber context', async () => {
-    const harness = lifecycleHarness((orderId) => ({ status: 'cancelled', reservations: [reservation(orderId)] }))
-    jest.mocked(invalidateCrudCache).mockImplementation(async (container) => {
-      expect(() => container.resolve('cache')).toThrow('[internal] Unexpected lifecycle service cache')
-    })
-
-    await handleOrderCreditLifecycle(harness.payload, harness.ctx, 'cancelled')
-
-    expect(invalidateCrudCache).toHaveBeenCalledTimes(1)
-    expect(harness.ctx.resolve).toHaveBeenCalledWith('cache')
-  })
-
-  it('flushes nothing when the pass writes nothing', async () => {
-    const harness = lifecycleHarness((orderId) => ({ status: 'cancelled', reservations: [reservation(orderId)], releaseOutcome: 'replay' }))
-
-    await handleOrderCreditLifecycle(harness.payload, harness.ctx, 'cancelled')
-
-    expect(harness.credit.releaseCredit).toHaveBeenCalledTimes(1)
-    expect(emitPendingCreditEvents).toHaveBeenCalledWith([])
-    expect(invalidateCrudCache).not.toHaveBeenCalled()
-  })
-
-  it('flushes nothing and emits nothing when the transaction does not commit', async () => {
-    const harness = lifecycleHarness((orderId) => ({ status: 'cancelled', reservations: [reservation(orderId)], commitFails: true }))
-
-    await expect(handleOrderCreditLifecycle(harness.payload, harness.ctx, 'cancelled')).rejects.toThrow('[internal] commit failed')
-
-    expect(harness.credit.releaseCredit).toHaveBeenCalledTimes(1)
-    expect(emitPendingCreditEvents).not.toHaveBeenCalled()
-    expect(invalidateCrudCache).not.toHaveBeenCalled()
-  })
-
-  it('reports a failed flush and does not fail the event', async () => {
-    const account: AccountRow = { id: randomUUID(), customerId: randomUUID() }
-    const harness = lifecycleHarness((orderId) => {
-      const row = reservation(orderId, account.id)
-      return { status: 'confirmed', reservations: [row], releases: [releaseOf(row, '-60')], accounts: [account] }
-    })
-    const failure = new Error('[internal] cache down')
-    jest.mocked(invalidateCrudCache).mockRejectedValue(failure)
-
-    await expect(handleOrderCreditLifecycle(harness.payload, harness.ctx, 'reinstate')).resolves.toBeUndefined()
-
-    expect(harness.credit.reserveCredit).toHaveBeenCalledTimes(1)
-    expect(invalidateCrudCache).toHaveBeenCalledTimes(1)
-    expect(reportTelemetryError).toHaveBeenCalledTimes(1)
-    expect(reportTelemetryError).toHaveBeenCalledWith(failure, {
-      module: 'customer_groups',
-      code: 'customer_groups.credit_cache_invalidation_failed',
-      attributes: { ...harness.scope, orderId: harness.orderId, action: 'reinstate' },
-    })
-  })
-})
-
 describe('release on sales.order.cancelled', () => {
   it.each(['cancelled', 'canceled'])('a %s order releases every linked reservation with the note order_cancelled', async (status) => {
     const harness = lifecycleHarness((orderId) => ({ status, reservations: [reservation(orderId), reservation(orderId)] }))
@@ -317,7 +227,6 @@ describe('release on sales.order.cancelled', () => {
 
     expect(findWithDecryption).not.toHaveBeenCalled()
     expect(harness.credit.releaseCredit).not.toHaveBeenCalled()
-    expect(invalidateCrudCache).not.toHaveBeenCalled()
   })
 
   it('a cancelled order without a linked reservation writes nothing', async () => {
@@ -329,7 +238,6 @@ describe('release on sales.order.cancelled', () => {
     expect(harness.rootManager.fork).toHaveBeenCalledTimes(1)
     expect(harness.credit.releaseCredit).not.toHaveBeenCalled()
     expect(emitPendingCreditEvents).toHaveBeenCalledWith([])
-    expect(invalidateCrudCache).not.toHaveBeenCalled()
   })
 
   it('a replayed cancellation (same transitionId) releases nothing new', async () => {
@@ -339,7 +247,6 @@ describe('release on sales.order.cancelled', () => {
 
     expect(harness.credit.releaseCredit).toHaveBeenCalledTimes(1)
     expect(emitPendingCreditEvents).toHaveBeenCalledWith([])
-    expect(invalidateCrudCache).not.toHaveBeenCalled()
   })
 
   it('a cancelled order is not released by the deletion handler', async () => {
@@ -362,13 +269,7 @@ describe('release on sales.order.deleted', () => {
       reserveIdempotencyKey: harness.options.reservations![0].idempotencyKey,
       reason: 'order_deleted',
     })
-    expect(invalidateCrudCache).toHaveBeenCalledWith(
-      expect.anything(),
-      CREDIT_ACCOUNT_RESOURCE_KIND,
-      { id: harness.options.reservations![0].creditAccountId, ...harness.scope },
-      harness.scope.tenantId,
-      'subscriber:customer_groups:order-credit-lifecycle:deleted',
-    )
+    expect(emitPendingCreditEvents).toHaveBeenCalledWith([expect.objectContaining({ eventId: 'customer_groups.credit.released' })])
   })
 
   it.each(['confirmed', 'draft'])('a redelivery after the order exists again (%s) releases nothing', async (status) => {
@@ -378,7 +279,6 @@ describe('release on sales.order.deleted', () => {
 
     expect(findWithDecryption).not.toHaveBeenCalled()
     expect(harness.credit.releaseCredit).not.toHaveBeenCalled()
-    expect(invalidateCrudCache).not.toHaveBeenCalled()
   })
 })
 
@@ -409,13 +309,7 @@ describe('reinstatement on sales.order.confirmed and sales.order.revived', () =>
       idempotencyKey: `reinstate:${key}`,
     })
     expect(harness.credit.releaseCredit).not.toHaveBeenCalled()
-    expect(invalidateCrudCache).toHaveBeenCalledWith(
-      expect.anything(),
-      CREDIT_ACCOUNT_RESOURCE_KIND,
-      { id: account.id, ...harness.scope },
-      harness.scope.tenantId,
-      'subscriber:customer_groups:order-credit-lifecycle:reinstate',
-    )
+    expect(emitPendingCreditEvents).toHaveBeenCalledWith([expect.objectContaining({ eventId: 'customer_groups.credit.reserved' })])
   })
 
   it('a first confirmation with no release writes nothing', async () => {
@@ -426,7 +320,6 @@ describe('reinstatement on sales.order.confirmed and sales.order.revived', () =>
     expect(findWithDecryption).toHaveBeenCalledTimes(2)
     expect(harness.credit.reserveCredit).not.toHaveBeenCalled()
     expect(harness.credit.linkCreditReservationToOrder).not.toHaveBeenCalled()
-    expect(invalidateCrudCache).not.toHaveBeenCalled()
   })
 
   it.each(['cancelled', 'canceled'])('a stale confirmation after a second cancellation (%s) writes nothing', async (status) => {
@@ -472,7 +365,6 @@ describe('reinstatement on sales.order.confirmed and sales.order.revived', () =>
       orderId: harness.orderId,
       idempotencyKey: `reinstate:${harness.options.reservations![0].idempotencyKey}`,
     })
-    expect(invalidateCrudCache).not.toHaveBeenCalled()
   })
 
   it('a second cancel and revive cycle reserves under reinstate:reinstate:<key>', async () => {
@@ -532,11 +424,20 @@ describe('reinstatement on sales.order.confirmed and sales.order.revived', () =>
     )
     const commitOrder = jest.mocked(emitPendingCreditEvents).mock.invocationCallOrder[0]
     expect(jest.mocked(notifyCreditReinstatementRefused).mock.invocationCallOrder[0]).toBeGreaterThan(commitOrder)
-    expect(invalidateCrudCache).not.toHaveBeenCalled()
   })
 })
 
 describe('failures and invalid deliveries', () => {
+  it('a transaction that does not commit emits nothing', async () => {
+    const harness = lifecycleHarness((orderId) => ({ status: 'cancelled', reservations: [reservation(orderId)], commitFails: true }))
+
+    await expect(handleOrderCreditLifecycle(harness.payload, harness.ctx, 'cancelled')).rejects.toThrow('[internal] commit failed')
+
+    expect(harness.credit.releaseCredit).toHaveBeenCalledTimes(1)
+    expect(emitPendingCreditEvents).not.toHaveBeenCalled()
+    expect(reportTelemetryError).toHaveBeenCalledWith(expect.any(Error), expect.objectContaining({ code: 'customer_groups.credit_order_lifecycle_failed' }))
+  })
+
   it('a failing release reports customer_groups.credit_order_lifecycle_failed and rethrows before events and flush', async () => {
     const harness = lifecycleHarness((orderId) => ({ status: 'cancelled', reservations: [reservation(orderId)], releaseOutcome: 'fail' }))
 
@@ -548,7 +449,6 @@ describe('failures and invalid deliveries', () => {
       attributes: { ...harness.scope, orderId: harness.orderId, action: 'cancelled' },
     })
     expect(emitPendingCreditEvents).not.toHaveBeenCalled()
-    expect(invalidateCrudCache).not.toHaveBeenCalled()
     expect(notifyCreditReinstatementRefused).not.toHaveBeenCalled()
   })
 
