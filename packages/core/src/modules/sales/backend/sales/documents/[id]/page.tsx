@@ -56,6 +56,7 @@ import { toExactAmount } from '@open-mercato/core/modules/sales/components/docum
 import { SalesShipmentsSection } from '@open-mercato/core/modules/sales/components/documents/ShipmentsSection'
 import { SalesReturnsSection } from '@open-mercato/core/modules/sales/components/documents/ReturnsSection'
 import { DocumentTotals, type DocumentTotalItem } from '@open-mercato/core/modules/sales/components/documents/DocumentTotals'
+import { resolveDocumentSummarySubtotals } from '@open-mercato/core/modules/sales/lib/frontend/documentSummaryTotals'
 import { SalesDocumentExtensionSpot, type SalesDocumentExtensionContext } from '@open-mercato/core/modules/sales/components/documents/SalesDocumentExtensionSpot'
 import { E } from '#generated/entities.ids.generated'
 import type { DictionarySelectLabels } from '@open-mercato/core/modules/dictionaries/components/DictionaryEntrySelect'
@@ -2061,6 +2062,7 @@ function ScopedSalesDocumentDetail({
   const [statusLoading, setStatusLoading] = React.useState(false)
   const statusOptionsRef = React.useRef<Map<string, StatusOption>>(new Map())
   const [adjustmentRows, setAdjustmentRows] = React.useState<AdjustmentRowData[]>([])
+  const [adjustmentsTruncated, setAdjustmentsTruncated] = React.useState(false)
   const mutationContextId = React.useMemo(
     () => `record-lock:sales.${kind}:${record?.id ?? 'pending'}`,
     [kind, record?.id],
@@ -2792,12 +2794,14 @@ function ScopedSalesDocumentDetail({
     try {
       const params = new URLSearchParams({ page: '1', pageSize: '100', [kind === 'order' ? 'orderId' : 'quoteId']: record.id })
       const resourcePath = kind === 'order' ? '/api/sales/order-adjustments' : '/api/sales/quote-adjustments'
-      const response = await apiCall<{ items?: Array<Record<string, unknown>> }>(
+      const response = await apiCall<{ items?: Array<Record<string, unknown>>; total?: number }>(
         `${resourcePath}?${params.toString()}`,
         undefined,
         { fallback: { items: [] } }
       )
       const items = Array.isArray(response.result?.items) ? response.result.items : []
+      const totalCount = typeof response.result?.total === 'number' ? response.result.total : items.length
+      setAdjustmentsTruncated(totalCount > items.length)
       const mapped: AdjustmentRowData[] = items
         .map((item): AdjustmentRowData | null => {
           const id = typeof item.id === 'string' ? item.id : null
@@ -2822,6 +2826,7 @@ function ScopedSalesDocumentDetail({
             label: typeof item.label === 'string' ? item.label : null,
             code: typeof item.code === 'string' ? item.code : null,
             kind: kindValue,
+            scope: typeof item.scope === 'string' ? item.scope : undefined,
             calculatorKey:
               typeof (item as any).calculator_key === 'string'
                 ? (item as any).calculator_key
@@ -2947,16 +2952,21 @@ function ScopedSalesDocumentDetail({
 
   const totalsItems = React.useMemo(() => {
     if (!record) return []
+    const summarySubtotals = resolveDocumentSummarySubtotals({
+      record,
+      adjustments: adjustmentRows,
+      adjustmentsTruncated,
+    })
     const items: DocumentTotalItem[] = [
       {
         key: 'subtotalNetAmount',
         label: t('sales.documents.detail.totals.subtotalNet', 'Subtotal (net)'),
-        amount: record.subtotalNetAmountExact ?? record.subtotalNetAmount,
+        amount: summarySubtotals.subtotalNet,
       },
       {
         key: 'subtotalGrossAmount',
         label: t('sales.documents.detail.totals.subtotalGross', 'Subtotal (gross)'),
-        amount: record.subtotalGrossAmountExact ?? record.subtotalGrossAmount,
+        amount: summarySubtotals.subtotalGross,
       },
       {
         key: 'discountTotalAmount',
@@ -3036,7 +3046,7 @@ function ScopedSalesDocumentDetail({
       )
     }
     return items
-  }, [kind, record, adjustmentRows, resolveAdjustmentLabel, t])
+  }, [kind, record, adjustmentRows, adjustmentsTruncated, resolveAdjustmentLabel, t])
   const guardAllows = (list: string[] | null | undefined, status: string | null | undefined) => {
     if (list === null || list === undefined) return true
     if (list.length === 0) return false
