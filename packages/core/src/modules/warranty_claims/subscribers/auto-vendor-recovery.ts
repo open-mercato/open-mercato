@@ -64,7 +64,8 @@ export default async function handle(payload: unknown, ctx: ResolverContext): Pr
     {},
     scope,
   )
-  if (!claim || claim.claimType !== 'warranty' || claim.status !== 'resolved') return
+  if (!claim || claim.claimType !== 'warranty') return
+  if (claim.status !== 'resolved' && !(claim.status === 'closed' && claim.resolvedAt)) return
 
   const lines = await findWithDecryption(
     em,

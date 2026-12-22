@@ -22,14 +22,12 @@ import {
 } from '../data/validators'
 import {
   ISO_DATE_PATTERN,
-  buildAttentionFilter,
+  buildSlaRiskFilter,
   buildDateRangeFilter,
-  findSlaAtRiskClaimIds,
-  narrowFiltersToClaimIds,
   SLA_EXCLUDED_STATUSES,
 } from '../lib/deskFilters'
 import { attachAssigneeOrganizationId, decorateItemsWithAssigneeNames } from '../lib/assigneeNames'
-import { resolveEffectiveWarrantyClaimSettings } from '../lib/settings'
+import { decorateSlaRiskTimes, loadSlaPolicies } from '../lib/slaPolicies'
 import { applyIdsFilter } from '../lib/apiIdsFilter'
 import {
   createPagedListResponseSchema,
@@ -178,29 +176,6 @@ async function findClaimIdsMatchingLineSearch(ctx: CrudCtx, term: string): Promi
     }
     const rows = await query.limit(LINE_SEARCH_MATCH_LIMIT).execute()
     return rows.map((row) => row.claim_id)
-  } catch {
-    return []
-  }
-}
-
-async function findSlaAtRiskClaimIdsForCtx(ctx: CrudCtx): Promise<string[]> {
-  const tenantId = ctx.auth?.tenantId ?? null
-  if (!tenantId) return []
-  const selectedOrganizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
-  const visibleOrganizationIds = Array.isArray(ctx.organizationIds) && ctx.organizationIds.length
-    ? ctx.organizationIds
-    : null
-  try {
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const settings = await resolveEffectiveWarrantyClaimSettings(em, {
-      tenantId,
-      organizationId: selectedOrganizationId,
-    })
-    return await findSlaAtRiskClaimIds(
-      em,
-      { tenantId, selectedOrganizationId, visibleOrganizationIds },
-      settings.slaAtRiskThresholdPct,
-    )
   } catch {
     return []
   }
@@ -389,7 +364,7 @@ const crud = makeCrudRoute<ClaimCreateInput, ClaimUpdateInput, ClaimListQuery>({
       if (statuses.length) statusFilter.$in = statuses
       if (query.overdueOnly === true) {
         statusFilter.$nin = [...SLA_EXCLUDED_STATUSES]
-        filters.sla_due_at = { $lt: new Date() }
+        filters.sla_due_at = { $lte: new Date() }
         filters.sla_paused_at = { $exists: false }
       }
       if (Object.keys(statusFilter).length) filters.status = statusFilter
@@ -405,18 +380,18 @@ const crud = makeCrudRoute<ClaimCreateInput, ClaimUpdateInput, ClaimListQuery>({
         filters.assignee_user_id = { $eq: query.assigneeUserId }
       }
       if (query.needsAttention === true) filters.awaiting_staff_reply = { $eq: true }
-      if (query.attentionOnly === true) {
-        const atRiskIds = await findSlaAtRiskClaimIdsForCtx(ctx)
-        matchGroups.push(buildAttentionFilter(atRiskIds))
+      if (query.attentionOnly === true || query.slaAtRiskOnly === true) {
+        const tenantId = ctx.organizationScope?.tenantId ?? ctx.auth?.tenantId
+        if (!tenantId) throw new CrudHttpError(401)
+        const em = (ctx.container.resolve('em') as EntityManager).fork()
+        const organizationIds = ctx.selectedOrganizationId ? [ctx.selectedOrganizationId] : ctx.organizationIds
+        const policies = await loadSlaPolicies(em, tenantId, organizationIds)
+        matchGroups.push(buildSlaRiskFilter(policies, new Date(), query.slaAtRiskOnly !== true))
       }
       const submittedRange = buildDateRangeFilter(query.submittedFrom, query.submittedTo)
       if (submittedRange) filters.submitted_at = submittedRange
       const createdRange = buildDateRangeFilter(query.createdFrom, query.createdTo)
       if (createdRange) filters.created_at = createdRange
-      if (query.slaAtRiskOnly === true) {
-        const atRiskIds = await findSlaAtRiskClaimIdsForCtx(ctx)
-        narrowFiltersToClaimIds(filters, atRiskIds)
-      }
       if (query.search) {
         const pattern = buildIlikeTerm(query.search)
         const searchBranches: Record<string, unknown>[] = [
@@ -441,12 +416,16 @@ const crud = makeCrudRoute<ClaimCreateInput, ClaimUpdateInput, ClaimListQuery>({
         ? (payload as { items: unknown[] }).items
         : []
       if (!items.length) return
-      await decorateItemsWithAssigneeNames(items, {
+      const context = {
         container: ctx.container,
         tenantId: ctx.organizationScope?.tenantId ?? ctx.auth?.tenantId ?? null,
         organizationId: ctx.selectedOrganizationId,
         organizationIds: ctx.organizationIds,
-      })
+      }
+      await Promise.all([
+        decorateItemsWithAssigneeNames(items, context),
+        decorateSlaRiskTimes(items, context),
+      ])
     },
   },
   actions: {
@@ -516,6 +495,7 @@ const claimListItemSchema = z.object({
   totalApprovedAmount: z.string().nullable(),
   totalRecoveredAmount: z.string().nullable(),
   slaDueAt: z.string().nullable(),
+  slaAtRiskAt: z.string().nullable(),
   slaPausedAt: z.string().nullable(),
   createdAt: z.string().nullable(),
   updatedAt: z.string().nullable(),

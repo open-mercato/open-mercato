@@ -1,5 +1,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { parseDecimal } from '@open-mercato/shared/lib/decimal'
+import type { WarrantyClaimLine } from '../data/entities'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { isPotentialEncryptedPayload } from './decryptionSafety'
 import type { ClaimCreateInput, ExternalClaimIntakeInput } from '../data/validators'
@@ -298,6 +300,31 @@ export type ExternalIntakeExecution =
 type ExistingExternalClaim = {
   id: string
   status: string
+  channel?: string
+  claimType?: string
+  externalRef?: string | null
+  customerId?: string | null
+  orderId?: string | null
+  contactEmail?: string | null
+  reasonCode?: string | null
+  notes?: string | null
+  updatedAt?: Date
+}
+
+function matchesIntakeLines(lines: WarrantyClaimLine[], expected: NonNullable<ClaimCreateInput['lines']>): boolean {
+  return lines.length === expected.length && lines.every((line, index) => {
+    const input = expected[index]
+    return line.lineNo === input.lineNo && line.lineStatus === 'pending'
+      && (line.productId ?? null) === (input.productId ?? null)
+      && (line.sku ?? null) === (input.sku ?? null)
+      && (line.productName ?? null) === (input.productName ?? null)
+      && (line.serialNumber ?? null) === (input.serialNumber ?? null)
+      && (line.faultCode ?? null) === (input.faultCode ?? null)
+      && line.faultDescription === input.faultDescription
+      && (line.purchaseDate?.getTime() ?? null) === (input.purchaseDate?.getTime() ?? null)
+      && (line.warrantyMonths ?? null) === (input.warrantyMonths ?? null)
+      && parseDecimal(line.qtyClaimed)?.eq(input.qtyClaimed ?? 1) === true
+  })
 }
 
 export async function createAndSubmitExternalClaim(input: {
@@ -306,9 +333,39 @@ export async function createAndSubmitExternalClaim(input: {
   createInput: ClaimCreateInput
   scope: ExternalScope
   externalRef: string
+  existing?: ExistingExternalClaim | null
+  loadDraftLines?: (claimId: string) => Promise<WarrantyClaimLine[]>
   loadExistingByExternalRef: (externalRef: string) => Promise<ExistingExternalClaim | null>
   saveFailedError: () => Error
 }): Promise<ExternalIntakeExecution> {
+  const replay = async (existing: ExistingExternalClaim): Promise<ExternalIntakeExecution> => {
+    if (existing.status !== 'draft') return { outcome: 'existing' }
+    if (
+      existing.channel !== 'api' || existing.claimType !== 'warranty'
+      || existing.externalRef !== input.externalRef
+      || (existing.orderId ?? null) !== (input.createInput.orderId ?? null)
+      || (existing.customerId ?? null) !== (input.createInput.customerId ?? null)
+      || (existing.contactEmail ?? null) !== (input.createInput.contactEmail ?? null)
+      || (existing.reasonCode ?? null) !== (input.createInput.reasonCode ?? null)
+      || (existing.notes ?? null) !== (input.createInput.notes ?? null)
+      || (input.createInput.lines && (
+        !input.loadDraftLines || !matchesIntakeLines(await input.loadDraftLines(existing.id), input.createInput.lines)
+      ))
+    ) {
+      throw new CrudHttpError(409, { error: 'warranty_claims.errors.conflict' })
+    }
+    try {
+      await input.commandBus.execute('warranty_claims.claim.submit', {
+        input: { id: existing.id, ...input.scope, updatedAt: existing.updatedAt },
+        ctx: input.commandCtx,
+      })
+    } catch (submitError) {
+      const refreshed = await input.loadExistingByExternalRef(input.externalRef)
+      if (refreshed?.id !== existing.id || refreshed.status === 'draft') throw submitError
+    }
+    return { outcome: 'existing' }
+  }
+  if (input.existing) return replay(input.existing)
   let claimId: string
   try {
     const createResult = await input.commandBus.execute('warranty_claims.claim.create', {
@@ -322,21 +379,14 @@ export async function createAndSubmitExternalClaim(input: {
     if (!isUniqueViolation(err)) throw err
     const existing = await input.loadExistingByExternalRef(input.externalRef)
     if (!existing) throw err
-    if (existing.status === 'draft') {
-      const scopedInput = { id: existing.id, organizationId: input.scope.organizationId, tenantId: input.scope.tenantId }
-      try {
-        await input.commandBus.execute('warranty_claims.claim.submit', { input: scopedInput, ctx: input.commandCtx })
-      } catch (submitError) {
-        const refreshed = await input.loadExistingByExternalRef(input.externalRef)
-        if (!refreshed || refreshed.status === 'draft') throw submitError
-      }
-    }
-    return { outcome: 'existing' }
+    return replay(existing)
   }
   const scopedInput = { id: claimId, organizationId: input.scope.organizationId, tenantId: input.scope.tenantId }
   try {
     await input.commandBus.execute('warranty_claims.claim.submit', { input: scopedInput, ctx: input.commandCtx })
   } catch (submitError) {
+    const refreshed = await input.loadExistingByExternalRef(input.externalRef)
+    if (refreshed?.id === claimId && refreshed.status !== 'draft') return { outcome: 'created', claimId }
     await input.commandBus
       .execute('warranty_claims.claim.delete', { input: scopedInput, ctx: input.commandCtx })
       .catch(() => undefined)

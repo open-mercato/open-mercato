@@ -96,7 +96,8 @@ type PortalAttachment = {
 }
 
 type ClaimResponse = { item: PortalClaim }
-type EventResponse = { items: PortalClaimEvent[] }
+type StatusTransition = Pick<PortalClaimEvent, 'kind' | 'payload' | 'createdAt'>
+type EventResponse = { items: PortalClaimEvent[]; nextCursor?: string | null; endingTransitions?: StatusTransition[] }
 type AttachmentResponse = { items: PortalAttachment[] }
 type MutationOkResponse = { ok: boolean; error?: string }
 type UploadResponse = MutationOkResponse & { item?: PortalAttachment }
@@ -189,7 +190,7 @@ const BANNER_TONE_CLASSES: Record<BannerTone, { wrapper: string; text: string; i
 }
 
 function findLastStatusChange(
-  events: PortalClaimEvent[],
+  events: StatusTransition[],
   toStatus: string,
 ): { from: string | null; createdAt: string | null } | null {
   for (let index = events.length - 1; index >= 0; index -= 1) {
@@ -203,7 +204,7 @@ function findLastStatusChange(
   return null
 }
 
-function resolveClaimEnding(claim: PortalClaim, events: PortalClaimEvent[]): ClaimEnding | null {
+function resolveClaimEnding(claim: PortalClaim, events: StatusTransition[]): ClaimEnding | null {
   if (claim.status === 'cancelled') {
     const cancellation = findLastStatusChange(events, 'cancelled')
     return {
@@ -479,7 +480,8 @@ export default function WarrantyClaimPortalDetailPage({ params }: Props) {
   })
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const [claim, setClaim] = React.useState<PortalClaim | null>(null)
-  const [events, setEvents] = React.useState<PortalClaimEvent[]>([])
+  const [timeline, setTimeline] = React.useState<EventResponse>({ items: [] })
+  const [loadingOlder, setLoadingOlder] = React.useState(false)
   const [attachments, setAttachments] = React.useState<PortalAttachment[]>([])
   const [reasonOptions, setReasonOptions] = React.useState<PortalOption[]>([])
   const [isLoading, setIsLoading] = React.useState(true)
@@ -507,13 +509,30 @@ export default function WarrantyClaimPortalDetailPage({ params }: Props) {
     }
   }, [loading, user, params.orgSlug])
 
-  const refreshEvents = React.useCallback(async (claimId: string) => {
+  const refreshEvents = React.useCallback(async (claimId: string, cursor?: string) => {
     const requestSequence = ++eventsRequestSequenceRef.current
-    const result = await apiCall<EventResponse>(`/api/warranty_claims/portal/events?claimId=${encodeURIComponent(claimId)}`)
-    if (requestSequence === eventsRequestSequenceRef.current && result.ok && result.result) {
-      setEvents(result.result.items)
+    setLoadingOlder(!!cursor)
+    try {
+      const suffix = cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''
+      const { ok, result } = await apiCall<EventResponse>(
+        `/api/warranty_claims/portal/events?claimId=${encodeURIComponent(claimId)}&pageSize=50${suffix}`,
+      )
+      if (requestSequence !== eventsRequestSequenceRef.current) return
+      if (!ok || !result) {
+        if (cursor) flash(t('warranty_claims.detail.error.loadEvents'), 'error')
+        return
+      }
+      setTimeline((current) => cursor
+        ? { ...current, items: [...result.items, ...current.items], nextCursor: result.nextCursor }
+        : result)
+    } catch (error) {
+      if (requestSequence !== eventsRequestSequenceRef.current) return
+      if (!cursor) throw error
+      flash(t('warranty_claims.detail.error.loadEvents'), 'error')
+    } finally {
+      if (cursor && requestSequence === eventsRequestSequenceRef.current) setLoadingOlder(false)
     }
-  }, [])
+  }, [t])
 
   const refreshAttachments = React.useCallback(async (claimId: string) => {
     const result = await apiCall<AttachmentResponse>(`/api/warranty_claims/portal/attachments?claimId=${encodeURIComponent(claimId)}`)
@@ -873,7 +892,7 @@ export default function WarrantyClaimPortalDetailPage({ params }: Props) {
     return <ErrorMessage label={error ?? t('warranty_claims.portal.detail.loadError')} />
   }
 
-  const ending = resolveClaimEnding(claim, events)
+  const ending = resolveClaimEnding(claim, timeline.endingTransitions ?? timeline.items)
   const trackerSteps = buildTrackerSteps(claim, ending, t, locale)
   const isDraft = claim.status === 'draft'
   const canWithdraw = claim.status === 'draft' || claim.status === 'submitted'
@@ -881,7 +900,7 @@ export default function WarrantyClaimPortalDetailPage({ params }: Props) {
   const banner = bannerContent(claim, ending, t)
   const toneClasses = BANNER_TONE_CLASSES[tone]
   const BannerIcon = tone === 'error' ? CircleAlert : tone === 'warning' ? TriangleAlert : Info
-  const activityEntries = buildActivityEntries(events, attachments, t)
+  const activityEntries = buildActivityEntries(timeline.items, attachments, t)
 
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-4">
@@ -1129,6 +1148,11 @@ export default function WarrantyClaimPortalDetailPage({ params }: Props) {
               {t('warranty_claims.portal.detail.timelineEmpty.description')}
             </p>
           )}
+          {timeline.nextCursor ? (
+            <Button type="button" variant="outline" disabled={loadingOlder} onClick={() => void refreshEvents(claim.id, timeline.nextCursor ?? undefined)}>
+              {t('warranty_claims.detail.timeline.loadOlder')}
+            </Button>
+          ) : null}
           {canEditEvidence ? (
             <input
               ref={replacementInputRef}

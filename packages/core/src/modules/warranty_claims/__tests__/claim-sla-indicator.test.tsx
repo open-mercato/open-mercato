@@ -4,16 +4,16 @@
 import * as React from 'react'
 import { act } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
+import { ClaimsKpiStrip } from '../backend/components/ClaimsKpiStrip'
 import enDict from '../i18n/en.json'
 import { ClaimSlaIndicator, computeClaimSlaState } from '../backend/components/claimSla'
 
 describe('ClaimSlaIndicator', () => {
   it('computes at-risk and overdue transitions at explicit wall-clock boundaries', () => {
     const input = {
-      submittedAt: '2026-08-12T00:00:00.000Z',
+      slaAtRiskAt: '2026-08-12T07:30:00.000Z',
       slaDueAt: '2026-08-12T10:00:00.000Z',
       status: 'submitted',
-      atRiskThresholdPct: 75,
     }
     expect(computeClaimSlaState({ ...input, now: Date.parse('2026-08-12T07:29:59.000Z') }).tier).toBe('ok')
     expect(computeClaimSlaState({ ...input, now: Date.parse('2026-08-12T07:30:00.000Z') }).tier).toBe('at_risk')
@@ -25,10 +25,9 @@ describe('ClaimSlaIndicator', () => {
     try {
       const view = renderWithProviders(
         <ClaimSlaIndicator
-          submittedAt="2026-08-12T00:00:00.000Z"
+          slaAtRiskAt="2026-08-12T07:30:00.000Z"
           slaDueAt="2026-08-12T10:00:00.000Z"
           status="submitted"
-          atRiskThresholdPct={75}
         />,
         { dict: enDict },
       )
@@ -43,4 +42,22 @@ describe('ClaimSlaIndicator', () => {
       jest.useRealTimers()
     }
   })
+})
+
+it('renders the exact count behind the rounded approval rate', () => {
+  const view = renderWithProviders(
+    <ClaimsKpiStrip
+      stats={{
+        openByStatus: {}, overdue: 0, assignedToMe: 0, resolvedLast30d: 300, approvedLast30d: 101,
+        avgResolutionDays: null, approvalRatePct: 34, recoveredLast30dByCurrency: [],
+      }}
+      isLoading={false}
+      hasError={false}
+      onOverdueClick={jest.fn()}
+      onOpenClaimsClick={jest.fn()}
+    />,
+    { dict: enDict },
+  )
+  expect(view.getByText('34%')).toBeTruthy()
+  expect(view.getByText('101 claims approved')).toBeTruthy()
 })

@@ -4,7 +4,7 @@
 import * as React from 'react'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { fireEvent, waitFor } from '@testing-library/react'
+import { act, fireEvent, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 
 const apiCallMock = jest.fn()
@@ -83,6 +83,94 @@ describe('portal new-claim wizard only submits from the Review step (#5284)', ()
       }
       throw new Error(`[internal] Unexpected apiCall in test: ${url}`)
     })
+  })
+
+  it('keeps checked products and quantities from later order and product pages through submission', async () => {
+    const respond = apiCallMock.getMockImplementation()
+    apiCallMock.mockImplementation(async (url: string, options?: RequestInit) => {
+      const page = Number(new URL(url, 'http://localhost').searchParams.get('page'))
+      if (url.startsWith('/api/warranty_claims/portal/orders?')) {
+        const items = page === 1
+          ? Array.from({ length: 20 }, (_, i) => ({ id: String(i + 1), orderNumber: 'Order ' + (i + 1) }))
+          : [{ id: '21', orderNumber: 'Older order' }]
+        return { ok: true, result: { ok: true, items, page, total: 21, pageSize: 20 } }
+      }
+      if (url.startsWith('/api/warranty_claims/portal/orders/lines?orderId=21')) {
+        // The API test covers all 101 rows. Render one selection per page here.
+        const id = page === 1 ? '1' : '101'
+        const items = [{ orderLineId: id, quantity: '5', name: 'Product ' + id, estimatedWarrantyStatus: 'unknown' }]
+        return { ok: true, result: { ok: true, items, page, hasMore: page === 1 } }
+      }
+      return respond?.(url, options)
+    })
+    const view = renderWithProviders(
+      React.createElement(WarrantyClaimPortalNewPage, { params: { orgSlug: 'acme-corp' } }),
+      { dict: enDict },
+    )
+    fireEvent.click(await view.findByText('Load more orders'))
+    fireEvent.click(await view.findByText('Older order'))
+    fireEvent.click(view.getByRole('button', { name: 'Next' }))
+    const field = (name: string, index = 0) => {
+      const input = view.getAllByText(name)[index]?.closest('[data-slot="form-field"]')?.querySelector('input, textarea')
+      if (!input) throw new Error('[internal] Missing field ' + name)
+      return input
+    }
+    fireEvent.click(await view.findByLabelText('Product 1'))
+    fireEvent.change(field('Quantity to claim'), { target: { value: '2' } })
+    fireEvent.click(view.getByText('Load more products'))
+    fireEvent.click(await view.findByLabelText('Product 101'))
+    fireEvent.change(field('Quantity to claim', 1), { target: { value: '3' } })
+    fireEvent.click(view.getByText('Add selected items'))
+    fireEvent.change(field('Fault description'), { target: { value: 'Broken buckle' } })
+    fireEvent.change(field('Fault description', 1), { target: { value: 'Damaged clasp' } })
+    fireEvent.click(view.getByText('Next'))
+    fireEvent.change(field('Reason'), { target: { value: 'warranty-defect' } })
+    fireEvent.click(view.getByRole('button', { name: 'Next' }))
+    expect(view.getByText('Product 101')).toBeTruthy()
+    fireEvent.click(view.getByRole('button', { name: 'Submit claim' }))
+    await waitFor(() => expect(routerPushMock).toHaveBeenCalled())
+    const post = apiCallMock.mock.calls.find(([url]) => url === '/api/warranty_claims/portal/claims')
+    expect(JSON.parse(post?.[1].body)).toMatchObject({
+      orderId: '21', lines: [{ orderLineId: '1', qtyClaimed: 2 }, { orderLineId: '101', qtyClaimed: 3 }],
+    })
+  }, 15000)
+
+  it('ignores stale serial matches after an edit or clearing the field', async () => {
+    const respond = apiCallMock.getMockImplementation()
+    const complete = new Map<string, () => void>()
+    apiCallMock.mockImplementation((url: string, options?: RequestInit) => {
+      const serial = new URL(url, 'http://localhost').searchParams.get('serialNumber')
+      if (!serial) return respond?.(url, options)
+      return new Promise((resolve) => {
+        complete.set(serial, () => resolve({ ok: true, result: { items: [{ claimNumber: 'CLAIM-' + serial }] } }))
+      })
+    })
+    const view = renderWithProviders(
+      React.createElement(WarrantyClaimPortalNewPage, { params: { orgSlug: 'acme-corp' } }),
+      { dict: enDict },
+    )
+    fireEvent.click(view.getByRole('button', { name: 'Next' }))
+    const input = view.getByText('Serial number').closest('[data-slot="form-field"]')?.querySelector('input')
+    if (!input) throw new Error('[internal] Missing serial field')
+    jest.useFakeTimers()
+    try {
+      const lookup = (value: string) => {
+        fireEvent.change(input, { target: { value } })
+        act(() => { jest.advanceTimersByTime(300) })
+      }
+      lookup(' A ')
+      lookup('B')
+      await act(async () => { complete.get('B')!() })
+      await act(async () => { complete.get('A')!() })
+      expect(view.getByText(/CLAIM-B/)).toBeTruthy()
+      expect(view.queryByText(/CLAIM-A/)).toBeNull()
+      lookup('C')
+      lookup('')
+      await act(async () => { complete.get('C')!() })
+      expect(view.queryByText(/CLAIM-/)).toBeNull()
+    } finally {
+      jest.useRealTimers()
+    }
   })
 
   it('waits on Review after the Details Next click and submits only after confirmation', async () => {

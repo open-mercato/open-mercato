@@ -57,8 +57,11 @@ function resolveTimezone(value: unknown): string {
   }
 }
 
+let lastFormatter: { timezone: string; value: Intl.DateTimeFormat } | undefined
+
 function formatterFor(timezone: string): Intl.DateTimeFormat {
-  return new Intl.DateTimeFormat('en-US', {
+  if (lastFormatter?.timezone === timezone) return lastFormatter.value
+  const value = new Intl.DateTimeFormat('en-US', {
     timeZone: timezone,
     year: 'numeric',
     month: '2-digit',
@@ -68,6 +71,8 @@ function formatterFor(timezone: string): Intl.DateTimeFormat {
     second: '2-digit',
     hourCycle: 'h23',
   })
+  lastFormatter = { timezone, value }
+  return value
 }
 
 function datePartsInTimezone(date: Date, timezone: string): LocalParts {
@@ -287,35 +292,68 @@ export function addBusinessMillis(
   durationMillis: number,
   config: BusinessHoursConfig | null | undefined,
 ): Date {
+  return shiftBusinessMillis(start, durationMillis, config, 1)
+}
+
+function shiftBusinessMillis(
+  start: Date,
+  durationMillis: number,
+  config: BusinessHoursConfig | null | undefined,
+  direction: 1 | -1,
+): Date {
   if (!(start instanceof Date) || !Number.isFinite(start.getTime())) return start
   if (!Number.isFinite(durationMillis) || durationMillis <= 0) return new Date(start.getTime())
 
   const calendar = normalizeCalendar(config)
-  if (!calendar) return new Date(start.getTime() + durationMillis)
+  if (!calendar) return new Date(start.getTime() + direction * durationMillis)
 
   let remaining = durationMillis
   let dayStamp = localDayStamp(start, calendar.timezone)
   const startMs = start.getTime()
 
-  for (let dayIndex = 0; dayIndex < ADD_BUSINESS_MILLIS_HORIZON_DAYS; dayIndex += 1, dayStamp += DAY_MS) {
+  for (let dayIndex = 0; dayIndex < ADD_BUSINESS_MILLIS_HORIZON_DAYS; dayIndex += 1, dayStamp += direction * DAY_MS) {
     const dateKey = dateKeyFromDayStamp(dayStamp)
     if (calendar.holidays.has(dateKey)) continue
 
     const intervals = calendar.week.get(weekdayFromDayStamp(dayStamp)) ?? []
-    for (const interval of intervals) {
+    for (const interval of direction === 1 ? intervals : [...intervals].reverse()) {
       const intervalStart = localDateTimeForDay(dayStamp, interval.startMinutes, calendar.timezone).getTime()
       const intervalEnd = localDateTimeForDay(dayStamp, interval.endMinutes, calendar.timezone).getTime()
-      const usableStart = Math.max(startMs, intervalStart)
-      if (intervalEnd <= usableStart) continue
-      const available = intervalEnd - usableStart
-      if (available >= remaining) return new Date(usableStart + remaining)
+      const startEdge = direction === 1 ? Math.max(startMs, intervalStart) : Math.min(startMs, intervalEnd)
+      const available = direction === 1 ? intervalEnd - startEdge : startEdge - intervalStart
+      if (available <= 0) continue
+      if (available >= remaining) return new Date(startEdge + direction * remaining)
       remaining -= available
     }
   }
 
   // Degenerate calendar (e.g. every future day marked as a holiday) — fall back
   // to wall clock past the horizon instead of looping forever.
-  return new Date(startMs + durationMillis)
+  return new Date(startMs + direction * durationMillis)
+}
+
+export type SlaPolicy = {
+  slaHours: number
+  slaAtRiskThresholdPct: number
+  businessHours?: BusinessHoursConfig | null
+}
+
+function atRiskRemainingMs(policy: SlaPolicy): number {
+  return policy.slaHours * 36_000 * (100 - policy.slaAtRiskThresholdPct)
+}
+
+// Invert the sweep's remaining business time. Walk one extra millisecond
+// and step back so an exact shift boundary includes the whole closed period.
+export function slaAtRiskAt(due: Date, policy: SlaPolicy): Date {
+  const prior = shiftBusinessMillis(due, atRiskRemainingMs(policy) + 1, policy.businessHours, -1)
+  return new Date(prior.getTime() + 1)
+}
+
+export function slaAtRiskDueRange(now: Date, policy: SlaPolicy): { from: Date; until: Date } {
+  return {
+    from: addBusinessMillis(now, 1, policy.businessHours),
+    until: addBusinessMillis(now, atRiskRemainingMs(policy) + 1, policy.businessHours),
+  }
 }
 
 export function slaProgressPctFromDue(

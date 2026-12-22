@@ -9,8 +9,8 @@ import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/direc
 import { CrudHttpError, isCrudHttpError, translateCrudErrorBody } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { resolveEffectiveWarrantyClaimSettings } from '../../lib/settings'
-import { SLA_EXCLUDED_STATUSES } from '../../lib/deskFilters'
+import { loadSlaPolicies } from '../../lib/slaPolicies'
+import { SLA_EXCLUDED_STATUSES, slaRiskWindows } from '../../lib/deskFilters'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('warranty_claims')
@@ -72,6 +72,7 @@ const resultSchema = z.object({
   resolvedLast30d: z.number().int().nonnegative(),
   avgResolutionDays: z.number().nullable(),
   approvalRatePct: z.number().nullable(),
+  approvedLast30d: z.number().int().nonnegative(),
   recoveredLast30dByCurrency: z.array(recoveredByCurrencySchema),
   slaAtRiskThresholdPct: z.number().int().min(1).max(100),
 })
@@ -144,10 +145,10 @@ export async function GET(req: Request) {
     const db = context.em.getKysely<WarrantyClaimsStatsDb>()
     const now = new Date()
     const thirtyDaysAgo = new Date(now.getTime() - THIRTY_DAYS_MS)
-    const effectiveSettings = await resolveEffectiveWarrantyClaimSettings(context.em, {
-      tenantId: context.tenantId,
-      organizationId: context.organizationIds?.[0] ?? null,
-    })
+    const policies = await loadSlaPolicies(context.em, context.tenantId, context.organizationIds)
+    const configuredIds = [...policies.byOrganization.keys()]
+    const riskWindows = slaRiskWindows(policies, now)
+    const effectiveSettings = policies.byOrganization.get(context.organizationIds?.[0] ?? '') ?? policies.defaults
 
     const openRows = await baseClaimsQuery(
       db
@@ -166,7 +167,7 @@ export async function GET(req: Request) {
       db
         .selectFrom('warranty_claims')
         .select(sql<NumericAggregateValue>`count(*)`.as('count'))
-        .where('sla_due_at', '<', now)
+        .where('sla_due_at', '<=', now)
         .where('sla_paused_at', 'is', null)
         .where('status', 'not in', [...SLA_EXCLUDED_STATUSES]),
       context,
@@ -177,12 +178,15 @@ export async function GET(req: Request) {
       db
         .selectFrom('warranty_claims')
         .select(sql<NumericAggregateValue>`count(*)`.as('count'))
-        .where('sla_due_at', '>', now)
+        .where((eb) => eb.or(riskWindows.map(({ organizationId, from, until }) => {
+          const dueInRange = eb.and([eb('sla_due_at', '>=', from), eb('sla_due_at', '<', until)])
+          if (organizationId) return eb.and([eb('organization_id', '=', organizationId), dueInRange])
+          if (!configuredIds.length) return dueInRange
+          return eb.and([eb('organization_id', 'not in', configuredIds), dueInRange])
+        })))
         .where('sla_paused_at', 'is', null)
         .where('status', 'not in', [...SLA_EXCLUDED_STATUSES])
-        .where('submitted_at', 'is not', null)
-        .where(sql<boolean>`sla_due_at > submitted_at`)
-        .where(sql<boolean>`extract(epoch from (${now}::timestamptz - submitted_at)) * 100 >= extract(epoch from (sla_due_at - submitted_at)) * ${effectiveSettings.slaAtRiskThresholdPct}`),
+        .where('submitted_at', 'is not', null),
       context,
     ).executeTakeFirst()
     const slaAtRisk = Math.trunc(parseNumeric(atRiskRow?.count))
@@ -272,6 +276,7 @@ export async function GET(req: Request) {
         resolvedLast30d,
         avgResolutionDays,
         approvalRatePct,
+        approvedLast30d: approvalApproved,
         recoveredLast30dByCurrency,
         slaAtRiskThresholdPct: effectiveSettings.slaAtRiskThresholdPct,
       },

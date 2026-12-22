@@ -18,6 +18,7 @@ export type WarrantyClaimsStats = {
   resolvedLast30d: number
   avgResolutionDays: number | null
   approvalRatePct: number | null
+  approvedLast30d?: number
   recoveredLast30dByCurrency: WarrantyClaimsRecoveredCurrency[]
   slaAtRiskThresholdPct?: number
   slaAtRisk?: number
@@ -121,9 +122,7 @@ export function ClaimsKpiStrip({
   const slaCompliance = openClaims > 0
     ? Math.max(0, Math.round(((openClaims - stats.overdue) / openClaims) * 100))
     : 100
-  const approvedCount = stats.approvalRatePct === null
-    ? null
-    : Math.round(stats.resolvedLast30d * stats.approvalRatePct / 100)
+  const approvedCount = stats.approvalRatePct === null ? null : stats.approvedLast30d ?? null
 
   return (
     <div className="grid grid-cols-2 divide-x divide-y divide-border border-y border-border py-5 md:grid-cols-5 md:divide-y-0">

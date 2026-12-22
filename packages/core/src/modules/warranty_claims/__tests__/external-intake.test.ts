@@ -346,7 +346,9 @@ describe('external warranty claim intake helpers', () => {
       createInput: {} as never,
       scope,
       externalRef: 'EXT-ORPHAN',
-      loadExistingByExternalRef: async () => ({ id: ORDER_ID, status: 'draft' }),
+      loadExistingByExternalRef: async () => ({
+        id: ORDER_ID, status: 'draft', channel: 'api', claimType: 'warranty', externalRef: 'EXT-ORPHAN',
+      }),
       saveFailedError,
     })).resolves.toEqual({ outcome: 'existing' })
     expect(retryCalls).toEqual([
