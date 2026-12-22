@@ -33,13 +33,13 @@ type MergeFixtures = {
 }
 
 const test = base.extend<{ mergeFixtures: MergeFixtures }>({
-  mergeFixtures: async ({ request }, use) => {
+  mergeFixtures: async ({ request }, provideFixtures) => {
     const token = await getAuthToken(request, 'admin')
     const stamp = randomUUID().slice(0, 8)
     const owned: OwnedRecord[] = []
     const portalUserIds: string[] = []
     try {
-      await use({
+      await provideFixtures({
         token,
         person: (label) => createPerson(request, token, stamp, label, owned),
         company: (label, extra) => createCompany(request, token, stamp, label, owned, extra),
