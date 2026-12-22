@@ -430,7 +430,7 @@ test('main() integration: passes allowlisted PR with >3000-file merge-from-main 
   const server = http.createServer((request, response) => {
     const urlPath = request.url || ''
     requestedPaths.push(urlPath)
-    response.writeHead(200, { 'content-type': 'application/json' })
+    response.writeHead(200, { 'content-type': 'application/json', connection: 'close' })
 
     if (urlPath.startsWith('/repos/open-mercato/open-mercato/pulls/12281/files')) {
       response.end(JSON.stringify([
@@ -498,17 +498,28 @@ test('main() integration: passes allowlisted PR with >3000-file merge-from-main 
     }))
     fs.writeFileSync(summaryPath, '')
     requestedPaths.length = 0
-    const exitCode = await main({
-      env: {
-        GITHUB_TOKEN: 'test-token',
-        GITHUB_API_URL: apiUrl,
-        GITHUB_REPOSITORY: 'open-mercato/open-mercato',
-        GITHUB_EVENT_PATH: eventPath,
-        GITHUB_STEP_SUMMARY: summaryPath,
-      },
-    })
+    const loggedLines: string[] = []
+    const originalConsoleLog = console.log
+    console.log = (...args: unknown[]) => {
+      loggedLines.push(args.map((arg) => String(arg)).join(' '))
+    }
+    let exitCode: number
+    try {
+      exitCode = await main({
+        env: {
+          GITHUB_TOKEN: 'test-token',
+          GITHUB_API_URL: apiUrl,
+          GITHUB_REPOSITORY: 'open-mercato/open-mercato',
+          GITHUB_EVENT_PATH: eventPath,
+          GITHUB_STEP_SUMMARY: summaryPath,
+        },
+      })
+    } finally {
+      console.log = originalConsoleLog
+    }
     return {
       exitCode,
+      loggedLines,
       summary: fs.readFileSync(summaryPath, 'utf8'),
       commitRequests: requestedPaths.filter((entry) => entry.includes('/commits/')),
     }
@@ -520,6 +531,7 @@ test('main() integration: passes allowlisted PR with >3000-file merge-from-main 
     assert.equal(passRun.exitCode, 0)
     assert.deepEqual(passRun.commitRequests, [])
     assert.equal(passRun.summary, '')
+    assert.equal(passRun.loggedLines.some((line) => line.startsWith('::error')), false)
 
     scenario = 'mixed-external-violation'
     const mixedRun = await runScenario('pat-lewczuk')
@@ -527,12 +539,14 @@ test('main() integration: passes allowlisted PR with >3000-file merge-from-main 
     assert.equal(mixedRun.commitRequests.length, 1)
     assert.match(mixedRun.commitRequests[0], /\/commits\/deadbeef00000000000000000000000000000003\?/)
     assert.match(mixedRun.summary, /deadbee by @octocat/)
+    assert.ok(mixedRun.loggedLines.some((line) => line.includes('::error::Commit deadbee by @octocat')))
 
     scenario = 'external-opener'
     const openerRun = await runScenario('octocat')
     assert.equal(openerRun.exitCode, 1)
     assert.deepEqual(openerRun.commitRequests, [])
     assert.match(openerRun.summary, /opened by @octocat/)
+    assert.ok(openerRun.loggedLines.some((line) => line.includes('::error::PR opened by @octocat')))
 
     scenario = 'external-hits-cap'
     await assert.rejects(
@@ -548,6 +562,7 @@ test('main() integration: passes allowlisted PR with >3000-file merge-from-main 
       10,
     )
   } finally {
+    server.closeAllConnections()
     await new Promise<void>((resolve) => server.close(() => resolve()))
     fs.rmSync(tempDir, { recursive: true, force: true })
   }
