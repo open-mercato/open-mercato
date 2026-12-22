@@ -193,10 +193,12 @@ function CustomerGroupTermsWarnings({
   values,
   isDefaultGroup,
   inherited,
+  personMembersWithoutCompanyCount,
 }: {
   values: Record<string, unknown> | undefined
   isDefaultGroup: boolean
   inherited: CustomerGroupInheritedTermsDTO | null
+  personMembersWithoutCompanyCount: number
 }) {
   const t = useT()
   const hasApprovalThreshold =
@@ -205,15 +207,25 @@ function CustomerGroupTermsWarnings({
   const ownCurrency = typeof values?.termsCurrencyCode === 'string' ? values.termsCurrencyCode.trim() : ''
   const hasCurrency = ownCurrency.length > 0 || inherited?.termsCurrencyCode.value != null
   const showDefaultGroupWarning = isDefaultGroup && hasApprovalThreshold
+  const showPersonBuyerWarning = hasApprovalThreshold && personMembersWithoutCompanyCount > 0
   const showMissingCurrencyWarning = (hasApprovalThreshold || hasMinOrderValue) && !hasCurrency
-  if (!showDefaultGroupWarning && !showMissingCurrencyWarning) return null
+  if (!showDefaultGroupWarning && !showPersonBuyerWarning && !showMissingCurrencyWarning) return null
   return (
     <div className="space-y-2">
       {showDefaultGroupWarning ? (
         <Alert status="warning" size="sm" data-testid="customer-group-terms-default-group-warning">
           {t(
             'customer_groups.groups.form.terms.warnings.defaultGroupApproval',
-            'This is the default group, so its approval threshold also applies to guests. Guest orders and pay-link orders by guests above this amount are refused, because a guest cannot be asked for approval.',
+            'This is the default group, so its approval threshold also applies to guests and people without a live primary company. Guest orders and pay-link orders by guests above this amount are refused; orders by people without a live primary company above this amount are also refused because they cannot be submitted for approval.',
+          )}
+        </Alert>
+      ) : null}
+      {showPersonBuyerWarning ? (
+        <Alert status="warning" size="sm" data-testid="customer-group-terms-person-buyers-warning">
+          {t(
+            'customer_groups.groups.form.terms.warnings.personBuyersWithoutCompany',
+            'People without a live primary company in this group: {count}. Orders from these people above the approval threshold are refused because they cannot be submitted for approval.',
+            { count: String(personMembersWithoutCompanyCount) },
           )}
         </Alert>
       ) : null}
@@ -344,6 +356,7 @@ export function CustomerGroupTermsSection({
   canManage,
   isDefaultGroup = false,
   inherited = null,
+  personMembersWithoutCompanyCount = 0,
   onSaved,
 }: {
   groupId: string
@@ -361,6 +374,8 @@ export function CustomerGroupTermsSection({
   isDefaultGroup?: boolean
   // `null` when unknown: no inherited hints, and the currency warning judges own values only.
   inherited?: CustomerGroupInheritedTermsDTO | null
+  // Read-only count from the terms GET; membership changes do not block saving.
+  personMembersWithoutCompanyCount?: number
   onSaved: (next: CustomerGroupTermsDTO) => void
 }) {
   const t = useT()
@@ -546,7 +561,14 @@ export function CustomerGroupTermsSection({
         id: 'termsWarnings',
         label: '',
         type: 'custom',
-        component: ({ values }) => <CustomerGroupTermsWarnings values={values} isDefaultGroup={isDefaultGroup} inherited={inherited} />,
+        component: ({ values }) => (
+          <CustomerGroupTermsWarnings
+            values={values}
+            isDefaultGroup={isDefaultGroup}
+            inherited={inherited}
+            personMembersWithoutCompanyCount={personMembersWithoutCompanyCount}
+          />
+        ),
       },
       scopePickerField(
         'categoryIds',
@@ -584,7 +606,7 @@ export function CustomerGroupTermsSection({
         !canManage,
       ),
     ],
-    [canManage, inherited, isDefaultGroup, t],
+    [canManage, inherited, isDefaultGroup, personMembersWithoutCompanyCount, t],
   )
 
   const groups = React.useMemo<CrudFormGroup[]>(
