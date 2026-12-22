@@ -1,3 +1,4 @@
+import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({
     translate: (_key: string, fallback?: string) => fallback ?? _key,
@@ -138,6 +139,7 @@ function makeStore(
       pendingRemovals.add(entity)
     }),
     findOne: jest.fn(async (ctor: unknown, where: Record<string, unknown>) => {
+      if (ctor === Organization) return { id: where.id }
       if (ctor === CustomerEntity) {
         const customer = customers.get(String(where.id)) ?? null
         if (!customer) return null

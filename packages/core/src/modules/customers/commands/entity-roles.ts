@@ -19,6 +19,7 @@ import {
   type EntityRoleDeleteInput,
 } from '../data/validators'
 import {
+  ensureOrganizationBelongsToTenant,
   ensureOrganizationScope,
   ensureSameScope,
   ensureTenantScope,
@@ -219,6 +220,7 @@ const createEntityRoleCommand: CommandHandler<EntityRoleCreateInput, { roleId: s
     ensureOrganizationScope(ctx, parsed.organizationId)
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
+    await ensureOrganizationBelongsToTenant(em, parsed)
     const entity = await requireCustomerEntity(em, parsed.entityId, { tenantId: parsed.tenantId, organizationId: parsed.organizationId }, parsed.entityType, 'Customer not found')
     ensureSameScope(entity, parsed.organizationId, parsed.tenantId)
     const { translate } = await resolveTranslations()
