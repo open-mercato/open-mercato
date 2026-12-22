@@ -230,7 +230,7 @@ describe('staff timesheets atomic start-timer (#3311)', () => {
     expect(mockEmitStaffEvent).toHaveBeenCalledWith(
       'staff.timesheets.time_entry.timer_started',
       expect.objectContaining({ id: result.timeEntryId, staffMemberId: STAFF_MEMBER_ID }),
-      expect.objectContaining({ persistent: true }),
+      { persistent: true, tenantId: TENANT_ID, organizationId: ORG_ID },
     )
   })
 

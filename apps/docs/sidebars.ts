@@ -248,6 +248,7 @@ const sidebars: SidebarsConfig = {
         "enterprise/data-exit",
         "enterprise/gdpr-subject-export",
         "enterprise/privacy-request-inbox",
+        "enterprise/elevenlabs-voice-agents",
         {
           type: "category",
           label: "Security",

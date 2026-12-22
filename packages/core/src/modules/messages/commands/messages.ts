@@ -90,7 +90,11 @@ type ContainerWithResolve = {
 }
 
 async function emitMessageSentEvent(_container: ContainerWithResolve, payload: MessageSentEventPayload) {
-  await emitMessagesEvent('messages.message.sent', payload, { persistent: true })
+  await emitMessagesEvent('messages.message.sent', payload, {
+    persistent: true,
+    tenantId: payload.tenantId,
+    organizationId: payload.organizationId ?? null,
+  })
 }
 
 async function emitMessageDeletedEvent(_container: ContainerWithResolve, payload: {
@@ -103,7 +107,11 @@ async function emitMessageDeletedEvent(_container: ContainerWithResolve, payload
   await emitMessagesEvent(
     'messages.message.deleted',
     { ...payload, recipientUserId: payload.actorUserId },
-    { persistent: true },
+    {
+      persistent: true,
+      tenantId: payload.tenantId,
+      organizationId: payload.organizationId ?? null,
+    },
   )
 }
 
@@ -125,7 +133,11 @@ async function emitMessageGloballyDeletedEvent(_container: ContainerWithResolve,
       tenantId: payload.tenantId,
       organizationId: payload.organizationId,
     },
-    { persistent: true },
+    {
+      persistent: true,
+      tenantId: payload.tenantId,
+      organizationId: payload.organizationId ?? null,
+    },
   )
 }
 

@@ -25,6 +25,7 @@ type SalesOrderDraftLinesProps = {
   organizationId: string | null
   tenantId: string | null
   lines: SalesOrderLineDraft[]
+  helpText?: string
   error?: string | null
   errorRef?: React.Ref<HTMLParagraphElement>
   onChange: (lines: SalesOrderLineDraft[]) => void
@@ -107,6 +108,7 @@ export function SalesOrderDraftLines({
   organizationId,
   tenantId,
   lines,
+  helpText,
   error,
   errorRef,
   onChange,
@@ -180,7 +182,7 @@ export function SalesOrderDraftLines({
               ? 'scroll-mt-24 text-sm font-medium text-status-error-text focus-visible:outline-none focus-visible:shadow-focus'
               : 'text-sm text-muted-foreground'}
           >
-            {error || t('sales.orders.linesRequired', 'Add at least one line item before creating the order.')}
+            {error || helpText || t('sales.orders.linesRequired', 'Add at least one line item before creating the order.')}
           </p>
         </div>
         <Button type="button" variant="outline" onClick={openCreate}>
