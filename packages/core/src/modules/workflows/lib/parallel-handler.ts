@@ -206,10 +206,18 @@ export async function resumeBranchAfterActivities(
   instanceId: string,
   branchInstanceId: string,
 ): Promise<{ continueExecution: boolean }> {
+  // Lock the parent instance before the branch (matching advanceBranches'
+  // lock order) so a fast worker waits for the transition transaction that
+  // persists WAITING_FOR_ACTIVITIES to commit before reading branch.status.
+  const instance = await em.findOne(
+    WorkflowInstance,
+    { id: instanceId },
+    { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+  )
   const branch = await em.findOne(
     WorkflowBranchInstance,
     { id: branchInstanceId, workflowInstanceId: instanceId },
-    { lockMode: LockMode.PESSIMISTIC_WRITE },
+    { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
   )
   if (!branch) {
     throw new Error('[internal] Branch not found during async resume')
@@ -273,7 +281,6 @@ export async function resumeBranchAfterActivities(
   // resume) so the branch cursor lands on an executed step. The step may pause
   // the branch again (e.g. a following USER_TASK); that is handled by the loop.
   if (pending) {
-    const instance = await em.findOne(WorkflowInstance, { id: instanceId })
     if (instance) {
       branch.currentStepId = pending.toStepId
       await em.flush()
