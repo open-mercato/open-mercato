@@ -65,6 +65,26 @@ beforeEach(() => {
 })
 
 describe('eudr compliance tools citation candidates', () => {
+  it('batches 50 live decisions and only assigns each statement its own current assessment', async () => {
+    const statements = Array.from({ length: 50 }, (_, index) => ({
+      id: 'statement-' + index, title: 'Coffee ' + index, status: 'draft', commodity: 'coffee',
+      tenantId: 'tenant-1', organizationId: 'org-1',
+    }))
+    const { ctx } = buildContext({ statements })
+    mockFindWithDecryption.mockResolvedValueOnce([]).mockResolvedValueOnce([
+      { statementId: statements[49].id, id: 'current', conclusion: 'non_negligible', countryRisks: [] },
+      { statementId: statements[49].id, id: 'previous', conclusion: 'negligible', countryRisks: [] },
+    ]).mockResolvedValueOnce([{ id: 'action', riskAssessmentId: 'current', status: 'open' }])
+    const result = await tool('eudr.list_statement_readiness').handler({ limit: 50 }, ctx) as {
+      items: Array<{ latestRisk: { conclusion: string } | null; gateReasons: string[] }>
+    }
+    expect(mockFindWithDecryption).toHaveBeenCalledTimes(4)
+    expect(result.items[0].latestRisk).toBeNull()
+    expect(result.items[0].gateReasons).not.toContain('eudr.gate.mitigationIncomplete')
+    expect(result.items[49].latestRisk?.conclusion).toBe('non_negligible')
+    expect(result.items[49].gateReasons).toContain('eudr.gate.mitigationIncomplete')
+  })
+
   it('list_statement_readiness registers every returned statement', async () => {
     const { ctx, register } = buildContext({
       statements: [

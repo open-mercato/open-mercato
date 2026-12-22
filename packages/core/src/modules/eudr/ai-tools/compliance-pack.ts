@@ -24,7 +24,7 @@ import {
   suggestCommodityForHsCode,
 } from '../lib/reference-data'
 import { fetchReviewsDueQueue } from '../lib/review-queue'
-import { readPacket } from '../lib/statement-packet'
+import { readPackets } from '../lib/statement-packet'
 import { assertTenantScope, type EudrAiToolDefinition, type EudrToolContext } from './types'
 import {
   CATALOG_PRODUCT_ENTITY_ID,
@@ -185,9 +185,9 @@ const GATE_REASON_TEXT: Record<string, string> = {
   submissionsNotReady: 'All linked evidence submissions must be verified and 100% complete.',
   originCountryMissing: 'Every linked evidence submission must include an origin country.',
   riskConclusionMissing: 'Document all criteria and conclude negligible risk.',
-  riskAssessmentStale: 'The latest risk assessment does not cover the current set of origin countries.',
+  riskAssessmentStale: 'The latest assessment does not cover the current evidence. Create a new assessment.',
   riskReviewOverdue: 'The latest risk assessment review date is overdue.',
-  mitigationIncomplete: 'At least one completed mitigation action is required for concern answers.',
+  mitigationIncomplete: 'Complete all outstanding mitigation actions and document mitigation for every concern.',
 }
 
 function gateReasonText(reason: string): string {
@@ -335,25 +335,24 @@ const listStatementReadinessTool: EudrAiToolDefinition = {
       orderBy: { updatedAt: 'DESC', createdAt: 'DESC' },
       limit: input.statementId ? 1 : input.limit,
     }, scope)
-    const items = await Promise.all(
-      statements.map(async (statement) => {
-        const { readiness, riskAssessment } = await readPacket(forked(em), statement)
-        return {
-          id: statement.id,
-          title: statement.title,
-          status: statement.status,
-          commodity: statement.commodity,
-          readiness,
-          latestRisk: riskAssessment && {
-            conclusion: riskAssessment.conclusion,
-            overallTier: riskAssessment.overallTier,
-            reviewDueAt: riskAssessment.reviewDueAt,
-          },
-          gateReasons: readiness.reasons,
-          gateReasonsPlainText: readiness.reasons.map((key) => gateReasonText(key.slice('eudr.gate.'.length))),
-        }
-      }),
-    )
+    const packets = await readPackets(em, statements, scope)
+    const items = statements.map((statement, index) => {
+      const { readiness, riskAssessment } = packets[index]
+      return {
+        id: statement.id,
+        title: statement.title,
+        status: statement.status,
+        commodity: statement.commodity,
+        readiness,
+        latestRisk: riskAssessment && {
+          conclusion: riskAssessment.conclusion,
+          overallTier: riskAssessment.overallTier,
+          reviewDueAt: riskAssessment.reviewDueAt,
+        },
+        gateReasons: readiness.reasons,
+        gateReasonsPlainText: readiness.reasons.map((key) => gateReasonText(key.slice('eudr.gate.'.length))),
+      }
+    })
 
     if (ctx.citationCandidates) {
       emitCitations(

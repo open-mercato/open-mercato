@@ -10,6 +10,7 @@ import { setRecordCustomFields } from '@open-mercato/core/modules/entities/lib/h
 import { EudrPlot, EudrDueDiligenceStatement, EudrRiskAssessment, EudrEvidenceSubmission, EudrProductMapping, EudrMitigationAction } from '../../data/entities'
 import { attachmentAccessResolvers } from '../../data/attachment-access'
 import { readPacket } from '../../lib/statement-packet'
+import { Migration20261222071000_eudr } from '../../migrations/Migration20261222071000_eudr'
 import { EUDR_RISK_CRITERIA_KEYS } from '../../lib/reference-data'
 import '../risk-assessments'
 import '../statements'
@@ -292,6 +293,37 @@ describeWithPostgres('EUDR plot undo against later plot writes on real PostgreSQ
     await Promise.allSettled([orm?.close(true)])
     await Promise.allSettled([postgres?.stop()])
   }, 30_000)
+
+  it('upgrades existing rows without inventing evidence and preserves them on rollback', async () => {
+    const em = rootEm()
+    await em.transactional(async (tx) => {
+      // Shadow the two tables for this transaction to exercise the exact migration
+      // against a pre-upgrade schema without disturbing the other PostgreSQL cases.
+      await tx.execute('create temporary table eudr_due_diligence_statements (title text) on commit drop')
+      await tx.execute('create temporary table eudr_risk_assessments (conclusion text) on commit drop')
+      await tx.execute("insert into eudr_due_diligence_statements values ('Legacy filing')")
+      await tx.execute("insert into eudr_risk_assessments values ('negligible')")
+      const migration = new Migration20261222071000_eudr(tx.getDriver(), tx.config)
+      const run = async (direction: 'up' | 'down') => {
+        migration.reset()
+        migration[direction]()
+        for (const query of migration.getQueries()) {
+          if (typeof query !== 'string') throw new Error('Expected migration SQL')
+          await tx.execute(query)
+        }
+      }
+      await run('up')
+      expect(await tx.execute('select * from eudr_due_diligence_statements')).toEqual([
+        { title: 'Legacy filing', filed_packet: null, filed_document_ids: null, filed_risk: null },
+      ])
+      expect(await tx.execute('select * from eudr_risk_assessments')).toEqual([
+        { conclusion: 'negligible', evidence_digest: null },
+      ])
+      await run('down')
+      expect(await tx.execute('select * from eudr_due_diligence_statements')).toEqual([{ title: 'Legacy filing' }])
+      expect(await tx.execute('select * from eudr_risk_assessments')).toEqual([{ conclusion: 'negligible' }])
+    })
+  }, CASE_TIMEOUT_MS)
 
   it('freezes only reviewed evidence and preserves versions across recall, resubmission and archival', async () => {
     const scope = await newScope()

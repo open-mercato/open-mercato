@@ -110,7 +110,7 @@ async function loadExportData(req: NextRequest, id: string) {
   }
 
   const packet = await readPacket(em, statement)
-  const supplierNames = packet.source === 'live'
+  const supplierNames = packet.source === 'live' && req.nextUrl.searchParams.get('format') === 'geojson'
     ? await loadSupplierNames(container.resolve('queryEngine') as QueryEngine, scope, packet.plots)
     : new Map<string, string>()
   return { packet, supplierNames }
@@ -135,19 +135,22 @@ async function loadSupplierNames(
   try {
     const customersEntityId = (E as Record<string, Record<string, string>>).customers?.customer_entity
     if (!customersEntityId) return new Map()
-    const result = await queryEngine.query<Record<string, unknown>>(customersEntityId, {
-      fields: ['id', 'display_name'],
-      filters: { id: { $in: supplierIds } },
-      page: { page: 1, pageSize: Math.min(supplierIds.length, 100) },
-      tenantId: scope.tenantId,
-      organizationId: scope.organizationId ?? undefined,
-    })
     const names = new Map<string, string>()
-    for (const item of result.items) {
-      const supplierId = typeof item.id === 'string' ? item.id : null
-      const rawName = item.display_name ?? item.displayName
-      const displayName = typeof rawName === 'string' && rawName.length ? rawName : null
-      if (supplierId && displayName) names.set(supplierId, displayName)
+    for (let offset = 0; offset < supplierIds.length; offset += 100) {
+      const batch = supplierIds.slice(offset, offset + 100)
+      const result = await queryEngine.query<Record<string, unknown>>(customersEntityId, {
+        fields: ['id', 'display_name'],
+        filters: { id: { $in: batch } },
+        page: { page: 1, pageSize: batch.length },
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+      })
+      for (const item of result.items) {
+        const supplierId = typeof item.id === 'string' ? item.id : null
+        const rawName = item.display_name ?? item.displayName
+        const displayName = typeof rawName === 'string' && rawName.length ? rawName : null
+        if (supplierId && displayName) names.set(supplierId, displayName)
+      }
     }
     return names
   } catch {

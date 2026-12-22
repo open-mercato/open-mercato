@@ -2,7 +2,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { EudrDueDiligenceStatement, EudrRiskAssessment, EudrMitigationAction, type EudrEvidenceSubmission, type EudrPlot, type EudrProductMapping } from '../data/entities'
 import { EUDR_RISK_CRITERIA_KEYS } from './reference-data'
-import { loadEvidence } from './evidence'
+import { loadEvidenceBatch } from './evidence'
 import { evaluateSubmissionGate, EUDR_AMEND_WINDOW_MS } from './statement-lifecycle'
 import { hasMissingSpecies } from './species'
 
@@ -167,40 +167,53 @@ function lifecyclePayload(statement: EudrDueDiligenceStatement) {
   }
 }
 
+type Scope = { tenantId: string; organizationId: string }
+
 export async function buildLivePacket(em: EntityManager, statement: EudrDueDiligenceStatement) {
-  const { id, tenantId, organizationId } = statement
-  const scope = { tenantId, organizationId }
-  const evidence = await loadEvidence(em, statement, scope)
+  const { tenantId, organizationId } = statement
+  const [packet] = await buildLivePackets(em, [statement], { tenantId, organizationId })
+  return packet
+}
+
+async function buildLivePackets(em: EntityManager, statements: EudrDueDiligenceStatement[], scope: Scope) {
+  if (!statements.length) return []
+  const evidence = await loadEvidenceBatch(em, statements, scope)
   const riskAssessments = await findWithDecryption(
     em,
     EudrRiskAssessment,
+    { ...scope, statementId: { $in: statements.map((statement) => statement.id) }, deletedAt: null },
     {
-      statementId: id,
-      deletedAt: null,
-      tenantId: scope.tenantId,
-      organizationId: scope.organizationId,
+      orderBy: { assessedAt: 'DESC', createdAt: 'DESC', id: 'DESC' },
+      ...(statements.length === 1 ? { limit: 1 } : {}),
     },
-    { orderBy: { assessedAt: 'DESC', createdAt: 'DESC', id: 'DESC' }, limit: 1 },
     scope,
   )
-  const latestRiskAssessment = riskAssessments[0] ?? null
-
-  const mitigationActions = latestRiskAssessment
+  const latest = new Map<string, EudrRiskAssessment>()
+  for (const assessment of riskAssessments) {
+    if (!latest.has(assessment.statementId)) latest.set(assessment.statementId, assessment)
+  }
+  const actions = latest.size
     ? await findWithDecryption(
         em,
         EudrMitigationAction,
-        {
-          riskAssessmentId: latestRiskAssessment.id,
-          deletedAt: null,
-          tenantId: scope.tenantId,
-          organizationId: scope.organizationId,
-        },
+        { ...scope, riskAssessmentId: { $in: [...latest.values()].map((assessment) => assessment.id) }, deletedAt: null },
         { orderBy: { createdAt: 'ASC' } },
         scope,
       )
     : []
+  return statements.map((statement, index) => {
+    const assessment = latest.get(statement.id) ?? null
+    return assemblePacket(statement, evidence[index], assessment,
+      actions.filter((action) => action.riskAssessmentId === assessment?.id))
+  })
+}
 
-  const assessment = latestRiskAssessment
+function assemblePacket(
+  statement: EudrDueDiligenceStatement,
+  evidence: Awaited<ReturnType<typeof loadEvidenceBatch>>[number],
+  assessment: EudrRiskAssessment | null,
+  mitigationActions: EudrMitigationAction[],
+) {
   const gate = evaluateSubmissionGate({
     actorRole: statement.actorRole ?? null,
     activityType: statement.activityType,
@@ -220,7 +233,7 @@ export async function buildLivePacket(em: EntityManager, statement: EudrDueDilig
       unresolved: mitigationActions.some((action) => action.status !== 'completed'),
     },
   })
-  const data = { ...evidence, latestRiskAssessment, mitigationActions, statement }
+  const data = { ...evidence, latestRiskAssessment: assessment, mitigationActions, statement }
   const submissionItems = data.submissions.map(submissionPayload)
   const gaps = submissionItems
     .filter((submission) => submission.status !== 'verified' || submission.completenessScore !== 100)
@@ -295,17 +308,33 @@ export function freezePacket(statement: EudrDueDiligenceStatement, packet: Packe
 }
 
 export async function readPacket(em: EntityManager, statement: EudrDueDiligenceStatement): Promise<Packet> {
-  if (statement.status === 'draft') return buildLivePacket(em, statement)
-  const packet = history(statement).current
-  if (packet) {
-    const { status, referenceNumber, verificationNumber, referenceIssuedAt } = statementPayload(statement)
-    return { ...packet, statement: { ...packet.statement, status, referenceNumber, verificationNumber, referenceIssuedAt },
-      lifecycle: lifecyclePayload(statement) }
-  }
-  // Existing filings have no trustworthy historical snapshot. Never represent
-  // a reconstruction from today's live evidence as their original contents.
-  const legacy = await buildLivePacket(em, statement)
-  return { ...legacy, source: 'legacy_reconstruction', readiness: {
-    ...legacy.readiness, ready: false, reasons: ['eudr.gate.manualReview', ...legacy.readiness.reasons],
-  } }
+  const { tenantId, organizationId } = statement
+  const [packet] = await readPackets(em, [statement], { tenantId, organizationId })
+  return packet
+}
+
+export async function readPackets(
+  em: EntityManager,
+  statements: EudrDueDiligenceStatement[],
+  scope: Scope,
+): Promise<Packet[]> {
+  const stored = statements.map((statement) => statement.status === 'draft' ? null : history(statement).current)
+  const liveStatements = statements.filter((_, index) => !stored[index])
+  const live = await buildLivePackets(em, liveStatements, scope)
+  const byId = new Map(live.map((packet) => [packet.statement.id, packet]))
+  return statements.map((statement, index) => {
+    const packet = stored[index]
+    if (packet) {
+      const { status, referenceNumber, verificationNumber, referenceIssuedAt } = statementPayload(statement)
+      return { ...packet, statement: { ...packet.statement, status, referenceNumber, verificationNumber, referenceIssuedAt },
+        lifecycle: lifecyclePayload(statement) }
+    }
+    const current = byId.get(statement.id)!
+    if (statement.status === 'draft') return current
+    // Existing filings have no trustworthy historical snapshot. Never represent
+    // today's live evidence as their original contents.
+    return { ...current, source: 'legacy_reconstruction', readiness: {
+      ...current.readiness, ready: false, reasons: ['eudr.gate.manualReview', ...current.readiness.reasons],
+    } }
+  })
 }
