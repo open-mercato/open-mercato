@@ -10,6 +10,8 @@ import { parse } from 'yaml'
 const packagePreviewWorkflowPath = path.resolve('.github/workflows/package-previews.yml')
 const npmSnapshotPreviewWorkflowPath = path.resolve('.github/workflows/npm-snapshot-preview.yml')
 const snapshotWorkflowPath = path.resolve('.github/workflows/snapshot.yml')
+const previewDeployWorkflowPath = path.resolve('.github/workflows/preview-deploy.yml')
+const qaDeploymentGuidePath = path.resolve('.github/QA-DEPLOYMENT.md')
 const autoPublishSkillPath = path.resolve('.ai/skills/om-auto-publish-pr/SKILL.md')
 const skillTiersPath = path.resolve('.ai/skills/tiers.json')
 const standaloneExampleActivationScriptPath = path.resolve('scripts/prepare-standalone-example-integration.ts')
@@ -45,6 +47,50 @@ function assertStandaloneExampleActivationLane(workflow) {
   assert.match(workflow, /run: yarn tsx scripts\/prepare-standalone-example-integration\.ts \/tmp\/standalone-app/)
   assert.match(workflow, /OM_TEST_APP_ROOT: \/tmp\/standalone-app/)
 }
+
+test('on-demand sandbox previews keep superadmin credentials private and limit their lifetime', () => {
+  const source = readText(previewDeployWorkflowPath)
+  const workflow = parse(source)
+  const deploy = workflow.jobs.deploy
+  const lifetime = workflow.on.workflow_dispatch.inputs.auto_delete_after_hours
+  const prepareEnvironment = deploy.steps.find((step) => step.name === 'Prepare environment file')
+  const prepareCli = deploy.steps.find((step) => step.name === 'Prepare CLI')?.run
+  const returnConfig = deploy.steps.find((step) => step.name === 'Return shared preview config')
+
+  assert.equal(lifetime.default, 24)
+  assert.match(lifetime.description, /1–168/)
+  assert.match(prepareCli, /AUTO_DELETE_AFTER_HOURS > 168/)
+  assert.match(prepareCli, /1 to 168/)
+
+  const passwordAssignment = 'admin_password="Preview-$(openssl rand -hex 16)!"'
+  const maskCommand = 'echo "::add-mask::$admin_password"'
+  const passwordIndex = prepareEnvironment.run.indexOf(passwordAssignment)
+  const maskIndex = prepareEnvironment.run.indexOf(maskCommand)
+  assert.ok(passwordIndex >= 0, 'Expected a generated per-preview password')
+  assert.ok(maskIndex > passwordIndex, 'The password must be masked after generation')
+  assert.equal(
+    prepareEnvironment.run.slice(passwordIndex + passwordAssignment.length, maskIndex).trim(),
+    '',
+    'The password must be masked immediately after generation',
+  )
+  assert.doesNotMatch(prepareEnvironment.run, /PREVIEW_ADMIN_(?:EMAIL|PASSWORD)=/)
+
+  assert.deepEqual(Object.keys(deploy.outputs).sort(), ['preview_url', 'sandbox_id'])
+  assert.doesNotMatch(returnConfig.run, /admin_email|admin_password|PREVIEW_ADMIN_(?:EMAIL|PASSWORD)|Superadmin (?:email|password)/i)
+  assert.match(returnConfig.run, /preview_url=\$PREVIEW_URL/)
+  assert.match(returnConfig.run, /- Sandbox ID:/)
+  assert.match(returnConfig.run, /- Shared preview:/)
+
+  const guide = readText(qaDeploymentGuidePath)
+  assert.match(guide, /168 hours/)
+  assert.match(guide, /MERCATO_API_TOKEN/)
+  assert.match(guide, /sandbox:read/)
+  assert.match(guide, /sandbox:write/)
+  assert.match(guide, /OM_INIT_SUPERADMIN_PASSWORD/)
+  assert.match(guide, /mercato-sandbox@0\.1\.7" sandbox exec/)
+  assert.match(guide, /preview@example\.com/)
+  assert.match(guide, /approved private/)
+})
 
 test('package previews are explicit same-repository workflow dispatches', () => {
   const workflow = readText(packagePreviewWorkflowPath)
