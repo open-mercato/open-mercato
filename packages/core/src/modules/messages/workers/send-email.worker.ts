@@ -73,7 +73,11 @@ async function emitEmailDeliveryEvent(
   if (!eventBus || typeof eventBus !== 'object' || typeof (eventBus as { emit?: unknown }).emit !== 'function') {
     return
   }
-  await emitMessagesEvent(eventId, payload, { persistent: true })
+  await emitMessagesEvent(eventId, payload, {
+    persistent: true,
+    tenantId: payload.tenantId,
+    organizationId: payload.organizationId ?? null,
+  })
 }
 
 async function resolveSender(em: EntityManager, message: Message) {

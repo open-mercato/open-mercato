@@ -41,6 +41,7 @@ type ExecuteWmsCustomPostRouteOptions<TInput, TResult> = {
   mapSuccess: (result: TResult) => Record<string, unknown>
   requiredFeatureSets?: CommandFeatureRequirement
   resolvedContext?: PreResolvedWmsRouteContext
+  bindPerformedByToActor?: boolean
 }
 
 function resolveBodyOrganizationId(body: Record<string, unknown>): string | null {
@@ -122,6 +123,9 @@ export async function executeWmsCustomPostRoute<TInput, TResult>(
       ...body,
       tenantId: auth.tenantId,
       organizationId,
+      ...(options.bindPerformedByToActor
+        ? { performedBy: auth.isApiKey && auth.keyId ? auth.keyId : auth.sub }
+        : {}),
     }
     const parsed = options.inputSchema.parse(scopedBody)
     const resource = options.describeResource(parsed)

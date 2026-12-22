@@ -139,14 +139,20 @@ async function resolvePutawayExecutionAuthorization(
       // Fail closed when rbac is unavailable — do not fall back to raw auth feature tokens.
     }
   }
-  const { translate } = await resolveTranslations()
-  assertPutawayExecutionAuthorized({
-    canManagePutaway,
-    canAdjustInventory,
-    actorUserId,
-    assignedTo,
-    forbiddenMessage: translate('wms.errors.forbidden', 'Forbidden'),
-  })
+  try {
+    assertPutawayExecutionAuthorized({
+      canManagePutaway,
+      canAdjustInventory,
+      actorUserId,
+      assignedTo,
+    })
+  } catch (error) {
+    if (error instanceof CrudHttpError && error.status === 403) {
+      const { translate } = await resolveTranslations()
+      throw new CrudHttpError(403, { error: translate('wms.errors.forbidden', 'Forbidden') })
+    }
+    throw error
+  }
 }
 
 function resolvePutawayExecutionFeatureScope(
