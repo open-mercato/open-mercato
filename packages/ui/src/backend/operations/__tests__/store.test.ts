@@ -2,6 +2,8 @@
  * @jest-environment jsdom
  */
 
+import * as React from 'react'
+import { act, render, screen } from '@testing-library/react'
 import {
   coalesceLastOperations,
   dismissOperation,
@@ -13,6 +15,8 @@ import {
   clearAllOperations,
   operationStackConstants,
   setOperationOwner,
+  useOperationStorageKey,
+  useRefusedUndoTokens,
 } from '../store'
 import { workspaceStorageKey } from '../../utils/workspaceStorage'
 
@@ -408,5 +412,30 @@ describe('markUndoRefused', () => {
     setOperationOwner('user', scope)
     expect(getLastOperation()).toBeNull()
     expect(JSON.parse(window.localStorage.getItem(storageKey)!).refusedUndoTokens).toEqual(['stale-token'])
+  })
+
+  it('keeps useOperationStorageKey null until setOperationOwner hydrates persisted refusals even when scope cookies exist', () => {
+    markUndoRefused('stale-token', storageKey)
+    document.cookie = 'om_selected_tenant=tenant; path=/'
+    document.cookie = 'om_selected_org=organization; path=/'
+    try {
+      setOperationOwner('user', { tenantId: null, organizationId: null })
+
+      function Probe() {
+        const key = useOperationStorageKey()
+        const refused = useRefusedUndoTokens()
+        return React.createElement('div', { 'data-testid': 'probe' }, `${key ?? 'null'}|${refused.join(',')}`)
+      }
+
+      render(React.createElement(Probe))
+      expect(getOperationStorageKey()).toBe(storageKey)
+      expect(screen.getByTestId('probe').textContent).toBe('null|')
+
+      act(() => setOperationOwner('user', scope))
+      expect(screen.getByTestId('probe').textContent).toBe(`${storageKey}|stale-token`)
+    } finally {
+      document.cookie = 'om_selected_tenant=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/'
+      document.cookie = 'om_selected_org=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/'
+    }
   })
 })

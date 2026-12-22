@@ -54,7 +54,7 @@ export function getOperationStorageKey() {
 }
 
 export function useOperationStorageKey() {
-  return React.useSyncExternalStore(subscribe, getOperationStorageKey, () => null)
+  return React.useSyncExternalStore(subscribe, () => storageKey, () => null)
 }
 
 export function setOperationOwner(userId: string | null, scope = getCurrentOrganizationScope()) {

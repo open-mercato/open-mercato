@@ -501,6 +501,45 @@ describe('AuditLogsActions row controls', () => {
     expect(screen.getByRole('button', { name: 'Undo header' })).toBeEnabled()
   })
 
+  it('keeps a refused Undo hidden on reload while workspace cookies exist before scope hydration', async () => {
+    const scope = { tenantId: 'tenant-1', organizationId: 'org-1' }
+    const otherItem: ActionLogItem = { ...baseItem, id: 'log-other', undoToken: 'other-record', resourceId: 'product-2' }
+    jest.mocked(apiCallOrThrow).mockRejectedValueOnce(Object.assign(new Error('Reopen the record'), {
+      status: 409, code: 'eudr.errors.undoConflict',
+    }))
+
+    const firstMount = renderWithProviders(<AuditLogsActions items={[baseItem, otherItem]} onRefresh={jest.fn()} />, {
+      dict: { 'audit_logs.actions.undo_record': 'Undo row', 'audit_logs.actions.undo': 'Undo header' },
+    })
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Undo row' }))[0])
+    await waitFor(() => expect(screen.getAllByRole('button', { name: 'Undo row' })).toHaveLength(1))
+    firstMount.unmount()
+
+    const prevCookies = document.cookie
+    try {
+      document.cookie = 'om_selected_tenant=tenant-1; path=/'
+      document.cookie = 'om_selected_org=org-1; path=/'
+      setOperationOwner('user-1', { tenantId: null, organizationId: null })
+
+      renderWithProviders(<AuditLogsActions items={[baseItem, otherItem]} onRefresh={jest.fn()} />, {
+        dict: { 'audit_logs.actions.undo_record': 'Undo row', 'audit_logs.actions.undo': 'Undo header' },
+      })
+
+      await screen.findAllByText('Delete product')
+      expect(screen.queryByRole('button', { name: 'Undo row' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Undo header' })).not.toBeInTheDocument()
+
+      act(() => setOperationOwner('user-1', scope))
+
+      await waitFor(() => expect(screen.getAllByRole('button', { name: 'Undo row' })).toHaveLength(1))
+      expect(screen.getByRole('button', { name: 'Undo header' })).toBeEnabled()
+    } finally {
+      document.cookie = 'om_selected_tenant=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/'
+      document.cookie = 'om_selected_org=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/'
+      if (prevCookies) document.cookie = prevCookies
+    }
+  })
+
   it('renders translated key-valued actionLabel in the action cell and undo tooltip (#11909)', async () => {
     renderWithProviders(
       <AuditLogsActions
