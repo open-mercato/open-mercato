@@ -40,6 +40,8 @@ test.describe('TC-DIR-7367: Organization read scope across tree, options, and ma
     const organizationIds: string[] = []
     let roleId: string | null = null
     let userId: string | null = null
+    let childRoleId: string | null = null
+    let childUserId: string | null = null
     const features = ['directory.organizations.view']
 
     const createOrg = async (label: string, parentId?: string) => {
@@ -133,16 +135,43 @@ test.describe('TC-DIR-7367: Organization read scope across tree, options, and ma
       expect(manageIds).not.toContain(siblingId)
       expect(manageBody?.total).toBe(2)
 
-      // 2. Restricted to [Child] only: unauthorized Parent is not leaked as parentId or node.
-      await setScope([childId])
-      const childTreeRes = await apiRequest(request, 'GET', '/api/directory/organizations?view=tree', { token: actorToken })
+      // 2. Separate user homed in Child and restricted to [Child]: unauthorized Parent is not leaked.
+      childRoleId = await createRoleFixture(request, adminToken, {
+        name: `qa-7367-child-${stamp}`,
+        tenantId: tenantId as string,
+      })
+      await setRoleAclFeatures(request, adminToken, {
+        roleId: childRoleId,
+        features,
+        organizations: [childId],
+      })
+      const childEmail = `qa-7367-child-${stamp}@example.com`
+      const childPassword = `Scope-${randomUUID()}-A1!`
+      childUserId = await createUserFixture(request, adminToken, {
+        email: childEmail,
+        password: childPassword,
+        organizationId: childId,
+        roles: [childRoleId],
+        name: 'Scoped child directory reader',
+      })
+      const childToken = await getAuthToken(request, childEmail, childPassword)
+      const childTreeRes = await apiRequest(request, 'GET', '/api/directory/organizations?view=tree', { token: childToken })
       expect(childTreeRes.status()).toBe(200)
       const childTreeBody = await readJsonSafe<{ items?: TreeNode[] }>(childTreeRes)
       expect(childTreeBody?.items ?? []).toEqual([
         expect.objectContaining({ id: childId, parentId: null, depth: 0 }),
       ])
+      const childParentOptsRes = await apiRequest(
+        request,
+        'GET',
+        `/api/directory/organizations?view=options&ids=${encodeURIComponent(parentId)}`,
+        { token: childToken },
+      )
+      expect(childParentOptsRes.status()).toBe(200)
+      const childParentOptsBody = await readJsonSafe<{ items?: Array<{ id: string }> }>(childParentOptsRes)
+      expect(childParentOptsBody?.items ?? []).toEqual([])
 
-      // 3. Deny-all ([]): all views return empty results.
+      // 3. Deny-all ([]): rejected by feature org scope (or empty if handler executes).
       await setScope([])
       for (const view of ['tree', 'options', 'manage'] as const) {
         const deniedRes = await apiRequest(
@@ -151,10 +180,12 @@ test.describe('TC-DIR-7367: Organization read scope across tree, options, and ma
           `/api/directory/organizations?view=${view}`,
           { token: actorToken },
         )
-        expect(deniedRes.status()).toBe(200)
-        const deniedBody = await readJsonSafe<{ items?: unknown[]; total?: number }>(deniedRes)
-        expect(deniedBody?.items ?? []).toEqual([])
-        if (view === 'manage') expect(deniedBody?.total).toBe(0)
+        expect([200, 403]).toContain(deniedRes.status())
+        if (deniedRes.status() === 200) {
+          const deniedBody = await readJsonSafe<{ items?: unknown[]; total?: number }>(deniedRes)
+          expect(deniedBody?.items ?? []).toEqual([])
+          if (view === 'manage') expect(deniedBody?.total).toBe(0)
+        }
       }
 
       // 4. Unrestricted (null): all tenant organizations are visible again.
@@ -165,6 +196,8 @@ test.describe('TC-DIR-7367: Organization read scope across tree, options, and ma
       const unrestrictedIds = flattenTreeIds(unrestrictedBody?.items ?? [])
       expect(unrestrictedIds).toEqual(expect.arrayContaining([parentId, childId, siblingId]))
     } finally {
+      await deleteUserIfExists(request, adminToken, childUserId)
+      await deleteRoleIfExists(request, adminToken, childRoleId)
       await deleteUserIfExists(request, adminToken, userId)
       await deleteRoleIfExists(request, adminToken, roleId)
       for (const id of organizationIds.reverse()) await deleteOrganizationIfExists(request, adminToken, id)
