@@ -22,7 +22,7 @@
 | 2 | 2.2 | Playwright TC-CGRP-041: real-command lifecycle with a primed credit-account list | inline | done | 790d3ad237 |
 | 2 | 2.3 | Drop the no-op cache flush: the credit-account list computes exposure on every read | inline | done | af01438a41 |
 | 3 | 3.1 | Spec §18 changelog entry for CG5b | inline | done | f9d6d6963e |
-| 3 | 3.1-review-fix | TC-CGRP-041: run the cache-hit check only when the CRUD cache answers (local `.env` turns it off) | inline | done | (this commit) |
+| 3 | 3.1-review-fix | TC-CGRP-041: run the cache-hit check only when the CRUD cache answers (local `.env` turns it off) | inline | done | e0e25625bd |
 
 ## Goal
 

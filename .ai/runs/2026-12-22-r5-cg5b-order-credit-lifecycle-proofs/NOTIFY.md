@@ -19,3 +19,6 @@
 
 ## 2026-12-22T13:42:57Z — review pass
 - om-auto-review-pr: one minor (TC-CGRP-041 hard-failed locally with the cache off). Fixed in 3.1-review-fix; TC-CGRP-041 3/3 with the cache off; strict hit path 5/5 earlier with the flag on.
+
+## 2026-12-22T13:43:39Z — run end
+- PR https://github.com/open-mercato/open-mercato/pull/13854 complete and ready; labels review, bug, skip-qa, priority-medium, risk-low. Lock released.
