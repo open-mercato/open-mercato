@@ -1,36 +1,15 @@
 import { getCategoryLanding, getProductList } from './api'
-import { EMPTY_LISTING, countActiveFilters, mergeListingPages, planListingPages, toApiQuery, type ListingState } from './listing'
+import { EMPTY_LISTING, LISTING_PAGE_SIZE, countActiveFilters, toApiQuery, type ListingState } from './listing'
 import type { StorefrontCategoryLanding, StorefrontProductList, StorefrontProductListItem } from './types'
 
 const MORE_PRODUCTS_COUNT = 4
 
-function withCategory(query: URLSearchParams, categorySlug: string | null): URLSearchParams {
-  if (categorySlug) query.set('categorySlug', categorySlug)
-  return query
+export function loadProductListing(state: ListingState): Promise<StorefrontProductList> {
+  return getProductList(toApiQuery(state, state.page, LISTING_PAGE_SIZE))
 }
 
-async function loadRemainingPages(state: ListingState, categorySlug: string | null, pages: number[], pageSize: number) {
-  return Promise.all(pages.map((page) => getProductList(withCategory(toApiQuery(state, page, pageSize), categorySlug))))
-}
-
-export async function loadProductListing(state: ListingState): Promise<StorefrontProductList> {
-  const plan = planListingPages(state.page)
-  const [firstPage, ...rest] = plan.pages
-  const [first, others] = await Promise.all([
-    getProductList(toApiQuery(state, firstPage, plan.pageSize)),
-    loadRemainingPages(state, null, rest, plan.pageSize),
-  ])
-  return mergeListingPages(first, others, plan.visibleCount)
-}
-
-export async function loadCategoryListing(slug: string, state: ListingState): Promise<StorefrontCategoryLanding> {
-  const plan = planListingPages(state.page)
-  const [firstPage, ...rest] = plan.pages
-  const [landing, others] = await Promise.all([
-    getCategoryLanding(slug, toApiQuery(state, firstPage, plan.pageSize)),
-    loadRemainingPages(state, slug, rest, plan.pageSize),
-  ])
-  return { ...landing, products: mergeListingPages(landing.products, others, plan.visibleCount) }
+export function loadCategoryListing(slug: string, state: ListingState): Promise<StorefrontCategoryLanding> {
+  return getCategoryLanding(slug, toApiQuery(state, state.page, LISTING_PAGE_SIZE))
 }
 
 const SUGGESTED_PRODUCTS_COUNT = 8

@@ -3,7 +3,7 @@ import { HeaderSearch } from '@/components/header-search'
 import { ListingView } from '@/components/listing-view'
 import { PageContainer } from '@/components/page-container'
 import { ProductGrid, SectionHeader } from '@/components/product-tile'
-import { getProductList, getStorefrontContext } from '@/lib/api'
+import { getProductList, getStorefrontContext, getListingAudienceKey } from '@/lib/api'
 import { handleListingError } from '@/lib/handle-listing-error'
 import { EMPTY_LISTING, parseListingState, toApiQuery, type ListingSearchParams } from '@/lib/listing'
 import { loadMoreProducts, loadProductListing } from '@/lib/load-listing'
@@ -43,6 +43,7 @@ export default async function SearchPage({ searchParams }: { searchParams: Promi
   return (
     <ListingView
       locale={context.effectiveLocale}
+      audienceKey={`${context.store.id}:${await getListingAudienceKey()}`}
       pathname="/search"
       state={state}
       list={list}

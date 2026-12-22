@@ -1,6 +1,6 @@
 import type { Metadata } from 'next'
 import { ListingView } from '@/components/listing-view'
-import { getStorefrontContext } from '@/lib/api'
+import { getStorefrontContext, getListingAudienceKey } from '@/lib/api'
 import { handleListingError } from '@/lib/handle-listing-error'
 import { parseListingState, type ListingSearchParams } from '@/lib/listing'
 import { loadMoreProducts, loadProductListing } from '@/lib/load-listing'
@@ -19,6 +19,7 @@ export default async function ProductsPage({ searchParams }: { searchParams: Pro
   return (
     <ListingView
       locale={context.effectiveLocale}
+      audienceKey={`${context.store.id}:${await getListingAudienceKey()}`}
       pathname="/products"
       state={state}
       list={list}

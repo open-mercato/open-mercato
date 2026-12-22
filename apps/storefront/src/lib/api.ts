@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { cache } from 'react'
 import { cookies, headers } from 'next/headers'
 import {
@@ -19,6 +20,11 @@ export async function readIncoming(): Promise<IncomingRequest> {
     acceptLanguage: headerStore.get('accept-language'),
     sessionToken: cookieStore.get(SESSION_COOKIE)?.value ?? null,
   }
+}
+
+export async function getListingAudienceKey(): Promise<string> {
+  const { sessionToken } = await readIncoming()
+  return createHash('sha256').update(sessionToken ?? 'anonymous').digest('hex')
 }
 
 export async function storefrontFetch<T>(path: string, options: StorefrontRequestOptions = {}): Promise<T> {

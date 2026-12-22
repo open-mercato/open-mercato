@@ -1,8 +1,7 @@
-import type { StorefrontFacets, StorefrontProductList, StorefrontSort } from './types'
+import type { StorefrontFacets, StorefrontSort } from './types'
 
 export const LISTING_PAGE_SIZE = 24
-const API_MAX_CHUNK = 96
-const MAX_VISIBLE_PAGES = 40
+const MAX_API_PAGE = 10_000
 const MAX_TAGS = 20
 const MAX_OPTION_CODES = 20
 const MAX_OPTION_VALUES = 50
@@ -55,7 +54,7 @@ function parseAmount(value: string | null): number | null {
 function parsePage(value: string | null): number {
   const page = Number(value)
   if (!Number.isInteger(page) || page < 1) return 1
-  return Math.min(page, MAX_VISIBLE_PAGES)
+  return Math.min(page, MAX_API_PAGE)
 }
 
 export function parseListingState(params: ListingSearchParams): ListingState {
@@ -135,20 +134,6 @@ export function toggleOption(state: ListingState, code: string, value: string): 
 export function toggleTag(state: ListingState, slug: string): ListingState {
   const tagSlugs = state.tagSlugs.includes(slug) ? state.tagSlugs.filter((entry) => entry !== slug) : [...state.tagSlugs, slug]
   return { ...state, tagSlugs, page: 1 }
-}
-
-export type ListingPagePlan = { pageSize: number; pages: number[]; visibleCount: number }
-
-export function planListingPages(visiblePages: number): ListingPagePlan {
-  const visibleCount = visiblePages * LISTING_PAGE_SIZE
-  if (visibleCount <= API_MAX_CHUNK) return { pageSize: visibleCount, pages: [1], visibleCount }
-  const chunks = Math.ceil(visibleCount / API_MAX_CHUNK)
-  return { pageSize: API_MAX_CHUNK, pages: Array.from({ length: chunks }, (_, index) => index + 1), visibleCount }
-}
-
-export function mergeListingPages(first: StorefrontProductList, rest: StorefrontProductList[], visibleCount: number): StorefrontProductList {
-  const items = [first, ...rest].flatMap((list) => list.items).slice(0, visibleCount)
-  return { ...first, items }
 }
 
 export const PROMOTED_FILTERS = 3

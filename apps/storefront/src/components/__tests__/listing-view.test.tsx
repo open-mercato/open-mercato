@@ -80,4 +80,20 @@ describe('ListingView', () => {
     render(<ListingView {...base} requestedSort="price_asc" list={buildProductList({ sortUnavailable: true })} heading={{ title: 'Coffee' }} />)
     expect(screen.getByText('This sort order is not offered for this catalogue. Showing Recommended.')).toBeInTheDocument()
   })
+  it('discards retained product pages when the buyer, store, locale or pricing context changes', () => {
+    const first = buildProductList({ page: 40, total: 1020, totalPages: 43, items: [buildProduct({ id: 'old', title: 'Earlier buyer price' })] })
+    const second = buildProductList({ page: 41, total: 1020, totalPages: 43, items: [buildProduct({ id: 'new', title: 'Current buyer price' })] })
+    const props = { ...base, audienceKey: 'store-a:buyer-a', heading: { title: 'Coffee' } }
+    const { rerender } = render(<ListingView {...props} list={first} />)
+    rerender(<ListingView {...props} list={second} />)
+    expect(screen.getByRole('link', { name: 'Earlier buyer price' })).toBeInTheDocument()
+    rerender(<ListingView {...props} audienceKey="store-a:buyer-b" list={second} />)
+    expect(screen.queryByRole('link', { name: 'Earlier buyer price' })).not.toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Current buyer price' })).toBeInTheDocument()
+    rerender(<ListingView {...props} list={first} />)
+    rerender(<ListingView {...props} list={second} />)
+    rerender(<ListingView {...props} locale="pl" list={{ ...second, currencyCode: 'PLN', taxMode: 'net' }} />)
+    expect(screen.queryByRole('link', { name: 'Earlier buyer price' })).not.toBeInTheDocument()
+  })
+
 })

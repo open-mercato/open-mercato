@@ -78,11 +78,11 @@ export function ProductTile({ product, index, t }: { product: StorefrontProductL
  * Photos touch and run to the screen edges up to `2xl`. On wider screens the page content is capped,
  * so the grid steps in to the gutter and the tiles get a gap: a photo wider than the title above it reads as a slip.
  */
-export function ProductGrid({ products, label, t, idPrefix = 'product' }: { products: StorefrontProductListItem[]; label: string; t: Translate; idPrefix?: string }) {
+export function ProductGrid({ products, label, t, idPrefix = 'product', indexOffset = 0 }: { products: StorefrontProductListItem[]; label: string; t: Translate; idPrefix?: string; indexOffset?: number }) {
   return (
     <ul aria-label={label} className="grid grid-cols-2 gap-x-0.5 lg:grid-cols-4 2xl:mx-sf-gutter-md 2xl:gap-x-6">
       {products.map((product, index) => (
-        <li key={product.id} id={`${idPrefix}-${index}`} tabIndex={-1} className="min-w-0 outline-none focus-visible:shadow-focus">
+        <li key={product.id} id={`${idPrefix}-${indexOffset + index}`} tabIndex={-1} className="min-w-0 outline-none focus-visible:shadow-focus">
           <ProductTile product={product} index={index} t={t} />
         </li>
       ))}

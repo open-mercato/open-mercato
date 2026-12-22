@@ -1,7 +1,83 @@
 import AxeBuilder from '@axe-core/playwright'
-import { expect, test } from '@playwright/test'
+import { expect, test, type APIRequestContext } from '@playwright/test'
 
 const PAGE_SIZE = 24
+
+async function productRequests(request: APIRequestContext, search: string): Promise<URLSearchParams[]> {
+  const response = await request.get(`http://127.0.0.1:${process.env.FIXTURE_API_PORT ?? 3198}/__log`)
+  expect(response.ok()).toBeTruthy()
+  const entries: unknown = JSON.parse(await response.text())
+  expect(Array.isArray(entries)).toBe(true)
+  if (!Array.isArray(entries)) return []
+  return entries.flatMap((entry: unknown) => {
+    if (!entry || typeof entry !== 'object' || !('path' in entry) || entry.path !== '/products') return []
+    if (!('query' in entry) || typeof entry.query !== 'string') return []
+    const query = new URLSearchParams(entry.query)
+    return query.get('search') === search ? [query] : []
+  })
+}
+
+test.describe('listing continuation', () => {
+  test('loads page 42 directly and appends the final page with bounded API reads', async ({ page, request }) => {
+    const search = 'Pagination catalogue direct'
+    await page.goto(`/products?q=${encodeURIComponent(search)}&page=42`)
+    const products = page.getByRole('list', { name: 'Products', exact: true }).locator(':scope > li')
+    await expect(products).toHaveCount(PAGE_SIZE)
+    await expect(page.getByRole('link', { name: `${search} 0985`, exact: true })).toBeVisible()
+    await expect(page.getByRole('link', { name: `${search} 0001`, exact: true })).toHaveCount(0)
+    await page.getByRole('link', { name: 'Load more', exact: true }).click()
+    await expect(page).toHaveURL(/page=43/)
+    await expect(products).toHaveCount(36)
+    await expect(page.getByRole('link', { name: `${search} 1020`, exact: true })).toBeAttached()
+    await expect(page.getByRole('link', { name: 'Load more', exact: true })).toHaveCount(0)
+    const queries = await productRequests(request, search)
+    expect(queries.length).toBeGreaterThan(0)
+    expect(queries.every((query) => query.get('pageSize') === String(PAGE_SIZE))).toBe(true)
+    expect(queries.every((query) => ['42', '43'].includes(query.get('page') ?? ''))).toBe(true)
+  })
+
+  test('crosses page 40, truncates on Back and resets appended results when filtering', async ({ page, isMobile }) => {
+    const search = 'Pagination catalogue history'
+    await page.goto(`/products?q=${encodeURIComponent(search)}&page=40`)
+    const products = page.getByRole('list', { name: 'Products', exact: true }).locator(':scope > li')
+    await expect(products).toHaveCount(PAGE_SIZE)
+    await page.getByRole('link', { name: 'Load more', exact: true }).click()
+    await expect(page).toHaveURL(/page=41/)
+    await expect(products).toHaveCount(PAGE_SIZE * 2)
+    await page.goBack()
+    await expect(page).toHaveURL(/page=40/)
+    await expect(products).toHaveCount(PAGE_SIZE)
+    await expect(page.getByRole('link', { name: `${search} 0961`, exact: true })).toHaveCount(0)
+    if (isMobile) {
+      await page.getByRole('button', { name: 'Filters', exact: true }).click()
+      const sheet = page.getByRole('dialog', { name: 'Filters', exact: true })
+      await sheet.getByRole('checkbox', { name: /Ethiopia/ }).click()
+      await sheet.getByRole('button', { name: 'Show 510 results', exact: true }).click()
+    } else {
+      await page.getByRole('button', { name: 'Origin', exact: true }).click()
+      await page.getByRole('checkbox', { name: /Ethiopia/ }).click()
+    }
+    await expect(page).toHaveURL(/options%5Borigin%5D=ethiopia/)
+    expect(new URL(page.url()).searchParams.has('page')).toBe(false)
+    await expect(products).toHaveCount(PAGE_SIZE)
+    await expect(page.getByRole('link', { name: `${search} 0001`, exact: true })).toBeVisible()
+    await expect(page.getByRole('link', { name: `${search} 0937`, exact: true })).toHaveCount(0)
+  })
+
+  test('continues past an empty availability page and stops at the last API page', async ({ page }) => {
+    const search = 'Sparse catalogue availability'
+    await page.goto(`/products?q=${encodeURIComponent(search)}&availability=in_stock`)
+    const products = page.getByRole('list', { name: 'Products', exact: true }).locator(':scope > li')
+    await expect(products).toHaveCount(0)
+    await expect(page.getByRole('link', { name: 'Load more', exact: true })).toBeVisible()
+    await page.getByRole('link', { name: 'Load more', exact: true }).click()
+    await expect(page).toHaveURL(/page=2/)
+    await expect(products).toHaveCount(PAGE_SIZE)
+    await expect(page.getByRole('link', { name: `${search} 0025`, exact: true })).toBeVisible()
+    await expect(page.getByRole('link', { name: 'Load more', exact: true })).toHaveCount(0)
+    await expect(page.getByText(/^Showing \d+ of \d+$/)).toHaveCount(0)
+  })
+})
 
 test.describe('category listing', () => {
   test('runs the product grid to both page edges without a horizontal scrollbar', async ({ page }) => {

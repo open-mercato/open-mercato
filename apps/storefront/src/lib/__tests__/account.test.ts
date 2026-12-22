@@ -37,5 +37,8 @@ describe('customer account requests', () => {
     expect(safeNextPath('https://evil.test')).toBe('/account')
     expect(safeNextPath('/\\evil.test')).toBe('/account')
     expect(safeNextPath(undefined)).toBe('/account')
+    for (const control of ['\t', '\r', '\n', '\u0000', '\u007f']) {
+      expect(safeNextPath(`/${control}/elsewhere.example`)).toBe('/account')
+    }
   })
 })

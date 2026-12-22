@@ -193,7 +193,7 @@ export function sessionCookieOptions(cookie: SessionCookie, production: boolean 
 
 /** Only same-site paths are accepted as a return address after sign-in. */
 export function safeNextPath(raw: string | null | undefined, fallback = '/account'): string {
-  if (!raw || !raw.startsWith('/') || raw.startsWith('//') || raw.includes('\\') || raw.includes('://')) return fallback
+  if (!raw || /[\u0000-\u001f\u007f]/.test(raw) || !raw.startsWith('/') || raw.startsWith('//') || raw.includes('\\') || raw.includes('://')) return fallback
   return raw
 }
 

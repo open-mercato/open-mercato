@@ -207,10 +207,10 @@ function matchesAvailability(product, availability) {
   return true
 }
 
-function buildFacets(filters, buyer, pageItems) {
+function buildFacets(filters, buyer, pageItems, catalogue = PRODUCTS) {
   const options = Object.entries(OPTION_LABELS)
     .map(([code, definition]) => {
-      const pool = PRODUCTS.filter((product) => product.options[code] && matches(product, filters, code, buyer))
+      const pool = catalogue.filter((product) => product.options[code] && matches(product, filters, code, buyer))
       return {
         code,
         label: localise(definition.label, buyer),
@@ -222,7 +222,7 @@ function buildFacets(filters, buyer, pageItems) {
       }
     })
     .filter((option) => option.values.some((value) => value.count > 0) || filters.options[option.code])
-  const pool = PRODUCTS.filter((product) => matches(product, filters, null, buyer))
+  const pool = catalogue.filter((product) => matches(product, filters, null, buyer))
   const tagCount = pool.filter((product) => product.tags.includes('espresso')).length
   const prices = pool.map((product) => priceFor(product, buyer).amount)
   const states = new Map()
@@ -251,26 +251,44 @@ function compare(sort, buyer) {
   }
 }
 
+function paginationFixtureProducts(search) {
+  const large = search?.startsWith('Pagination catalogue')
+  const sparse = search?.startsWith('Sparse catalogue')
+  if (!large && !sparse) return null
+  return Array.from({ length: large ? 1020 : 48 }, (_, index) => ({
+    ...PRODUCTS[0],
+    id: uuidFor(10_000 + index),
+    handle: `pagination-fixture-${index + 1}`,
+    title: `${search} ${String(index + 1).padStart(4, '0')}`,
+    state: sparse && index < 24 ? 'out_of_stock' : 'in_stock',
+    options: { origin: index % 2 === 0 ? 'ethiopia' : 'kenya', roast: 'light', process: 'washed' },
+    rank: index,
+  }))
+}
+
 export function buildProductList(filters, buyer, mediaAvailable) {
   const availableSorts = buyer.b2b ? SORTS_WITHOUT_PRICE : SORTS
   const sortUnavailable = filters.sort !== null && !availableSorts.includes(filters.sort)
   const appliedSort = filters.sort && !sortUnavailable ? filters.sort : 'featured'
-  const matching = PRODUCTS.filter((product) => matches(product, filters, null, buyer) && matchesAvailability(product, filters.availability))
+  const catalogue = paginationFixtureProducts(filters.search) ?? PRODUCTS
+  const matching = catalogue.filter((product) => matches(product, filters, null, buyer))
     .sort(compare(appliedSort, buyer))
   const start = (filters.page - 1) * filters.pageSize
-  const items = matching.slice(start, start + filters.pageSize).map((product) => toListItem(product, buyer, mediaAvailable))
+  const items = matching.slice(start, start + filters.pageSize)
+    .filter((product) => matchesAvailability(product, filters.availability))
+    .map((product) => toListItem(product, buyer, mediaAvailable))
   return {
     items,
     total: matching.length,
     page: filters.page,
     pageSize: filters.pageSize,
     totalPages: Math.max(1, Math.ceil(matching.length / filters.pageSize)),
-    facets: buildFacets(filters, buyer, items),
+    facets: buildFacets(filters, buyer, items, catalogue),
     effectiveLocale: buyer.locale,
     requestedLocale: buyer.locale === 'en' ? null : buyer.locale,
     currencyCode: 'PLN',
     taxMode: buyer.b2b ? 'net' : 'gross',
-    appliedFilters: {},
+    appliedFilters: filters.availability === 'all' ? {} : { availability: { value: filters.availability, scope: 'page' } },
     availableSorts,
     appliedSort,
     priceSort: { cap: 5000, fallback: 'unavailable', capExceeded: buyer.b2b },

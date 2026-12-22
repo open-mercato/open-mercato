@@ -6,7 +6,7 @@ import { clearFilters, countActiveFilters, toListingHref, type ListingState } fr
 import type { StorefrontProductList, StorefrontProductListItem, StorefrontSort } from '@/lib/types'
 import { createTranslator, type MessageKey } from '@/i18n'
 import { ListingApplied, ListingFilters, ListingMobileBar } from './listing-toolbar'
-import { LoadMore } from './load-more'
+import { ListingPages } from './listing-pages'
 import { ProductGrid, SectionHeader } from './product-tile'
 
 export type ListingHeading = {
@@ -19,6 +19,7 @@ export type ListingHeading = {
 
 export type ListingViewProps = {
   locale: string
+  audienceKey?: string
   pathname: string
   state: ListingState
   list: StorefrontProductList
@@ -71,11 +72,12 @@ function ListingHeader({ heading, locale, count, pathname }: { heading: ListingH
   )
 }
 
-export function ListingView({ locale, pathname, state, list, heading, categorySlug = null, requestedSort, moreProducts = [] }: ListingViewProps) {
+export function ListingView({ locale, audienceKey = '', pathname, state, list, heading, categorySlug = null, requestedSort, moreProducts = [] }: ListingViewProps) {
   const t = createTranslator(locale)
   const hasFilters = countActiveFilters(state) > 0
   const showToolbar = list.total > 0 || hasFilters
   const count = list.total === 1 ? t('listing.resultsOne') : t('listing.results', { count: list.total })
+  const exactTotal = state.availability === 'all'
   const resultCount = list.taxMode === 'net' ? `${count}, ${t('price.net')}` : count
   const appliedLabel = t(`sort.${list.appliedSort}` as MessageKey)
   const sortRefused = list.sortUnavailable && requestedSort !== null && requestedSort !== list.appliedSort
@@ -89,7 +91,7 @@ export function ListingView({ locale, pathname, state, list, heading, categorySl
 
   return (
     <>
-      <ListingHeader heading={searchEmpty ? { title: emptyTitle } : heading} locale={locale} count={list.total > 0 ? resultCount : null} pathname={pathname} />
+      <ListingHeader heading={searchEmpty ? { title: emptyTitle } : heading} locale={locale} count={list.total > 0 && exactTotal ? resultCount : null} pathname={pathname} />
       {showToolbar ? (
         <>
           <div className="sticky top-18 z-sticky hidden border-b border-border bg-background px-sf-gutter-md lg:block">
@@ -104,28 +106,35 @@ export function ListingView({ locale, pathname, state, list, heading, categorySl
           {list.sortApproximate ? <Alert status="neutral">{t('sort.approximate')}</Alert> : null}
         </div>
       ) : null}
-      {list.items.length || searchEmpty ? null : (
-        <section aria-labelledby="listing-empty" className="flex flex-col items-start gap-6 px-sf-gutter-sm py-10 sm:px-sf-gutter-md">
-          <h2 id="listing-empty" className="text-sf-title">{emptyTitle}</h2>
-          {hasFilters ? (
-            <Button asChild size="lg">
-              <Link href={toListingHref(pathname, clearFilters(state))}>{t('filters.clear')}</Link>
-            </Button>
-          ) : null}
-        </section>
-      )}
-      {list.items.length ? (
-        <>
-          <ProductGrid products={list.items} label={t('listing.products')} t={t} />
-          <LoadMore shown={list.items.length} total={list.total} href={toListingHref(pathname, { ...state, page: state.page + 1 })} />
-          {heading.description ? <p className="max-w-140 px-sf-gutter-sm pb-12 text-sf-body text-muted-foreground sm:px-sf-gutter-md">{heading.description}</p> : null}
-        </>
-      ) : moreProducts.length ? (
-        <section aria-label={t('listing.more')} className="pb-12">
-          <SectionHeader title={t('listing.more')} />
-          <ProductGrid products={moreProducts} label={t('listing.more')} t={t} />
-        </section>
-      ) : null}
+      <ListingPages
+        key={`${audienceKey}:${locale}:${list.currencyCode}:${list.taxMode}:${toListingHref(pathname, { ...state, page: 1 })}`}
+        page={list.page}
+        pageSize={list.pageSize}
+        count={list.items.length}
+        total={list.total}
+        totalPages={list.totalPages}
+        exactTotal={exactTotal}
+        href={toListingHref(pathname, { ...state, page: list.page + 1 })}
+        empty={(
+          <>
+            {searchEmpty ? null : (
+              <section aria-labelledby="listing-empty" className="flex flex-col items-start gap-6 px-sf-gutter-sm py-10 sm:px-sf-gutter-md">
+                <h2 id="listing-empty" className="text-sf-title">{emptyTitle}</h2>
+                {hasFilters ? <Button asChild size="lg"><Link href={toListingHref(pathname, clearFilters(state))}>{t('filters.clear')}</Link></Button> : null}
+              </section>
+            )}
+            {moreProducts.length ? (
+              <section aria-label={t('listing.more')} className="pb-12">
+                <SectionHeader title={t('listing.more')} />
+                <ProductGrid products={moreProducts} label={t('listing.more')} t={t} idPrefix="suggested-product" />
+              </section>
+            ) : null}
+          </>
+        )}
+      >
+        {list.items.length ? <ProductGrid products={list.items} label={t('listing.products')} t={t} indexOffset={(list.page - 1) * list.pageSize} /> : null}
+      </ListingPages>
+      {heading.description && list.items.length ? <p className="max-w-140 px-sf-gutter-sm pb-12 text-sf-body text-muted-foreground sm:px-sf-gutter-md">{heading.description}</p> : null}
       {showToolbar ? <ListingMobileBar {...toolbarProps} /> : null}
     </>
   )
