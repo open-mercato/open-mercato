@@ -1,13 +1,55 @@
-import type { CheckoutSession, CheckoutSessionStatus, CheckoutSessionStep } from '../data/entities'
+import { z } from 'zod'
+import { moneySnapshotSchema, restoreMoney, serializeMoney, type MoneyInput, type MoneySnapshot } from '@open-mercato/shared/lib/money'
+import type { CheckoutSession, CheckoutSessionInvalidationReason, CheckoutSessionStatus, CheckoutSessionStep } from '../data/entities'
 import type { CheckoutSessionAddress } from '../data/validators'
 import { availableTransitions, completedSteps, requiredSteps } from './sessionSteps'
+
+/** The stored `shipping_method` (§4.1): net `cost` as a `MoneySnapshot`; `taxRate` is kept for re-pricing and never shown. */
+export const storedShippingMethodSchema = z.object({
+  deliveryMethodCode: z.string().min(1),
+  providerKey: z.string().nullable(),
+  serviceCode: z.string().nullable(),
+  label: z.string(),
+  cost: moneySnapshotSchema,
+  estimatedDays: z.number().nullable(),
+  quotedAt: z.string(),
+  source: z.enum(['carrier', 'flat_rate']),
+  taxRate: z.string().nullable(),
+})
+
+export type StoredShippingMethod = z.infer<typeof storedShippingMethodSchema>
+
+/** The stored `quoted_totals` (§4.1): every amount a `MoneySnapshot` computed by `sales` or `promotions`. */
+export const storedQuotedTotalsSchema = z.object({
+  goodsGross: moneySnapshotSchema,
+  deliveryCost: moneySnapshotSchema,
+  deliveryDiscount: moneySnapshotSchema,
+  payableGross: moneySnapshotSchema,
+  currencyCode: z.string(),
+  appliedPromotionIds: z.array(z.string()),
+  cartUpdatedAt: z.string(),
+  evaluatedAt: z.string(),
+})
+
+export type StoredQuotedTotals = z.infer<typeof storedQuotedTotalsSchema>
+
+/** A stored value of any other shape reads as `null`, never as a half-parsed object. */
+export function readStoredShippingMethod(value: unknown): StoredShippingMethod | null {
+  const parsed = storedShippingMethodSchema.safeParse(value)
+  return parsed.success ? parsed.data : null
+}
+
+export function readStoredQuotedTotals(value: unknown): StoredQuotedTotals | null {
+  const parsed = storedQuotedTotalsSchema.safeParse(value)
+  return parsed.success ? parsed.data : null
+}
 
 export type CheckoutShippingMethodSnapshot = {
   deliveryMethodCode: string
   providerKey: string | null
   serviceCode: string | null
   label: string
-  cost: string
+  cost: MoneyInput
   currencyCode: string
   estimatedDays: number | null
   quotedAt: string
@@ -15,14 +57,56 @@ export type CheckoutShippingMethodSnapshot = {
 }
 
 export type CheckoutQuotedTotals = {
-  goodsGross: string
-  deliveryCost: string
-  deliveryDiscount: string
-  payableGross: string
+  goodsGross: MoneyInput
+  deliveryCost: MoneyInput
+  deliveryDiscount: MoneyInput
+  payableGross: MoneyInput
   currencyCode: string
   appliedPromotionIds: string[]
   cartUpdatedAt: string
   evaluatedAt: string
+}
+
+function serializeSnapshot(snapshot: MoneySnapshot): MoneyInput {
+  return serializeMoney(restoreMoney(snapshot))
+}
+
+function toShippingMethodView(value: unknown): CheckoutShippingMethodSnapshot | null {
+  const stored = readStoredShippingMethod(value)
+  if (!stored) return null
+  return {
+    deliveryMethodCode: stored.deliveryMethodCode,
+    providerKey: stored.providerKey,
+    serviceCode: stored.serviceCode,
+    label: stored.label,
+    cost: serializeSnapshot(stored.cost),
+    currencyCode: stored.cost.currencyCode,
+    estimatedDays: stored.estimatedDays,
+    quotedAt: stored.quotedAt,
+    source: stored.source,
+  }
+}
+
+function toQuotedTotalsView(value: unknown): CheckoutQuotedTotals | null {
+  const stored = readStoredQuotedTotals(value)
+  if (!stored) return null
+  return {
+    goodsGross: serializeSnapshot(stored.goodsGross),
+    deliveryCost: serializeSnapshot(stored.deliveryCost),
+    deliveryDiscount: serializeSnapshot(stored.deliveryDiscount),
+    payableGross: serializeSnapshot(stored.payableGross),
+    currencyCode: stored.currencyCode,
+    appliedPromotionIds: [...stored.appliedPromotionIds],
+    cartUpdatedAt: stored.cartUpdatedAt,
+    evaluatedAt: stored.evaluatedAt,
+  }
+}
+
+const INVALIDATION_REASONS = new Set<CheckoutSessionInvalidationReason>(['address_changed', 'cart_changed'])
+
+function toInvalidationView(value: string | null | undefined): { reason: CheckoutSessionInvalidationReason } | null {
+  if (!value || !INVALIDATION_REASONS.has(value as CheckoutSessionInvalidationReason)) return null
+  return { reason: value as CheckoutSessionInvalidationReason }
 }
 
 /** §9.3 `CheckoutSessionView`: never `token_hash`, reservation or idempotency keys, `payment_intent_ref`, `failure_detail`. */
@@ -50,7 +134,7 @@ export type CheckoutSessionView = {
   requiredSteps: CheckoutSessionStep[]
   completedSteps: CheckoutSessionStep[]
   availableTransitions: CheckoutSessionStep[]
-  invalidation: { reason: 'address_changed' | 'cart_changed' } | null
+  invalidation: { reason: CheckoutSessionInvalidationReason } | null
   submitAttempt: number
   submitProgress: string | null
   outcomeKind: 'order' | 'quote' | null
@@ -93,14 +177,14 @@ export function toCheckoutSessionView(
     shippingAddress: includePii ? (session.shippingAddress as CheckoutSessionAddress | null | undefined) ?? null : null,
     billingAddress: includePii ? (session.billingAddress as CheckoutSessionAddress | null | undefined) ?? null : null,
     billingSameAsShipping: session.billingSameAsShipping,
-    shippingMethod: (session.shippingMethod as CheckoutShippingMethodSnapshot | null | undefined) ?? null,
-    quotedTotals: (session.quotedTotals as CheckoutQuotedTotals | null | undefined) ?? null,
+    shippingMethod: toShippingMethodView(session.shippingMethod),
+    quotedTotals: toQuotedTotalsView(session.quotedTotals),
     paymentMethodCode: session.paymentMethodCode ?? null,
     purchaseOrderNumber: session.purchaseOrderNumber ?? null,
     requiredSteps: requiredSteps(),
     completedSteps: completedSteps(session),
     availableTransitions: availableTransitions(session),
-    invalidation: null,
+    invalidation: toInvalidationView(session.invalidationReason),
     submitAttempt: session.submitAttempt,
     submitProgress: session.submitProgress ?? null,
     outcomeKind: session.outcomeKind ?? null,

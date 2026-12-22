@@ -7,6 +7,29 @@ import { CHECKOUT_SESSION_STEPS } from '../../lib/sessionSteps'
 
 const stepSchema = z.enum(CHECKOUT_SESSION_STEPS)
 
+export const checkoutShippingMethodDocSchema = z.object({
+  deliveryMethodCode: z.string(),
+  providerKey: z.string().nullable(),
+  serviceCode: z.string().nullable(),
+  label: z.string(),
+  cost: moneyInputSchema,
+  currencyCode: z.string(),
+  estimatedDays: z.number().nullable(),
+  quotedAt: z.string(),
+  source: z.enum(['carrier', 'flat_rate']),
+})
+
+export const checkoutQuotedTotalsDocSchema = z.object({
+  goodsGross: moneyInputSchema,
+  deliveryCost: moneyInputSchema,
+  deliveryDiscount: moneyInputSchema,
+  payableGross: moneyInputSchema,
+  currencyCode: z.string(),
+  appliedPromotionIds: z.array(z.string()),
+  cartUpdatedAt: z.string(),
+  evaluatedAt: z.string(),
+})
+
 export const checkoutSessionViewDocSchema = z.object({
   id: z.uuid(),
   status: checkoutSessionStatusSchema,
@@ -24,8 +47,8 @@ export const checkoutSessionViewDocSchema = z.object({
   shippingAddress: checkoutSessionAddressSchema.nullable(),
   billingAddress: checkoutSessionAddressSchema.nullable(),
   billingSameAsShipping: z.boolean(),
-  shippingMethod: z.record(z.string(), z.unknown()).nullable(),
-  quotedTotals: z.record(z.string(), z.unknown()).nullable(),
+  shippingMethod: checkoutShippingMethodDocSchema.nullable(),
+  quotedTotals: checkoutQuotedTotalsDocSchema.nullable(),
   paymentMethodCode: z.string().nullable(),
   purchaseOrderNumber: z.string().nullable(),
   requiredSteps: z.array(stepSchema),
