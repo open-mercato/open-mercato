@@ -58,6 +58,7 @@ import {
 } from "../../lib/omnibusProductListEnrichment";
 import { omnibusBlockSchema, type OmnibusBlock } from "../../lib/omnibusTypes";
 import {
+  CATALOG_PRODUCT_FILTER_JOINS,
   buildProductFilters,
   catalogProductFilterQuerySchema,
   compareProductSearchRelevance,
@@ -785,6 +786,7 @@ const crud = makeCrudRoute({
   list: {
     schema: listSchema,
     entityId: E.catalog.catalog_product,
+    joins: CATALOG_PRODUCT_FILTER_JOINS,
     fields: [
       F.id,
       "organization_id",
