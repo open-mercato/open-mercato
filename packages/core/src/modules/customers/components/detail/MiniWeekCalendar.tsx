@@ -241,6 +241,7 @@ export function MiniWeekCalendar({
 
   const dayLabelsByWeekday = getDayLabelsByWeekday(t)
   const dayLabels = weekDays.map((day) => dayLabelsByWeekday[day.getDay()])
+  const dayAction = renderDayAction?.(activeDay)
 
   return (
     <div className="rounded-lg border border-border/60 p-4">
@@ -335,16 +336,7 @@ export function MiniWeekCalendar({
           })}
         </div>
       )}
-      {renderDayAction ? (
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-          {!(eventsByDay.get(activeDay.toDateString())?.length) ? (
-            <span className="text-xs text-muted-foreground">
-              {t('customers.activities.card.empty', 'Nothing scheduled for this day.')}
-            </span>
-          ) : null}
-          {renderDayAction(activeDay)}
-        </div>
-      ) : null}
+      {dayAction ? <div className="mt-3 flex justify-end">{dayAction}</div> : null}
     </div>
   )
 }

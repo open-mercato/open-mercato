@@ -78,6 +78,24 @@ describe('MiniWeekCalendar', () => {
     expect(screen.getByText('12:00')).toBeInTheDocument()
   })
 
+  it('keeps the date action without promising availability while loading or after a failed refresh', async () => {
+    readApiResultOrThrowMock.mockResolvedValueOnce({ items: [todayCall('Pricing call')] })
+    const renderDayAction = () => <span>Use this date</span>
+    const { rerender } = renderWithProviders(
+      <MiniWeekCalendar entityId="person-1" renderDayAction={renderDayAction} refreshKey={0} />,
+    )
+
+    expect(screen.getByText('Use this date')).toBeInTheDocument()
+    expect(screen.queryByText('Nothing scheduled for this day.')).not.toBeInTheDocument()
+    expect(await screen.findByText('Pricing call')).toBeInTheDocument()
+
+    readApiResultOrThrowMock.mockRejectedValueOnce(new Error('Interactions unavailable'))
+    rerender(<MiniWeekCalendar entityId="person-1" renderDayAction={renderDayAction} refreshKey={1} />)
+    await waitFor(() => expect(screen.queryByText('Pricing call')).not.toBeInTheDocument())
+    expect(screen.getByText('Use this date')).toBeInTheDocument()
+    expect(screen.queryByText('Nothing scheduled for this day.')).not.toBeInTheDocument()
+  })
+
   it('keeps the agenda action and Schedule prefill on the same day across weeks', () => {
     const onSelectedDayChange = jest.fn()
     const renderDayAction = jest.fn((day: Date) => <span>{day.toDateString()}</span>)
