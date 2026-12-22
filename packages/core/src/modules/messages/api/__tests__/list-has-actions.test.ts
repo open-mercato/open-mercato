@@ -121,7 +121,7 @@ describe('messages GET — hasActions SQL filter (#2061)', () => {
     expect(sqlText).toContain('jsonb_typeof(m.action_data) = \'string\'')
     expect(sqlText).toContain('coalesce(')
 
-    // Actionable attached object check matches line 507 (actionRequired && Boolean(actionType))
+    // Actionable attached object check matches the response hasActions computation (actionRequired && Boolean(actionType))
     expect(sqlText).toContain('exists (select 1 as "one" from "message_objects"')
     expect(sqlText).toContain('"message_objects"."message_id" = "m"."id"')
     expect(sqlText).toContain('"message_objects"."action_required" = $')

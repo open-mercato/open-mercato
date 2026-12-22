@@ -264,6 +264,10 @@ describePg('messages GET hasActions filter with PostgreSQL (#2061)', () => {
     await seedMessage({ id: withJsonNull })
     await client.query("update messages set action_data = 'null'::jsonb where id = $1", [withJsonNull])
     const withEmptyJsonString = await seedMessage({ actionData: '' })
+    const withWhitespaceJsonString = await seedMessage({ actionData: '   ' })
+    const withStringifiedEmptyObject = await seedMessage({ actionData: '{}' })
+    const withStringifiedEmptyArray = await seedMessage({ actionData: '[]' })
+    const withStringifiedNull = await seedMessage({ actionData: 'null' })
     const withEmptyJsonArray = await seedMessage({ actionData: [] })
 
     // Cross-tenant and cross-org actionable messages must never leak
@@ -275,6 +279,11 @@ describePg('messages GET hasActions filter with PostgreSQL (#2061)', () => {
     const otherOrgMsg = await seedMessage({
       tenantId: tenantA,
       organizationId: orgB,
+      objects: [{ actionRequired: true, actionType: 'approve' }],
+    })
+    const nullOrgMsg = await seedMessage({
+      tenantId: tenantA,
+      organizationId: null,
       objects: [{ actionRequired: true, actionType: 'approve' }],
     })
 
@@ -294,6 +303,10 @@ describePg('messages GET hasActions filter with PostgreSQL (#2061)', () => {
       withObjectNotRequired,
       withJsonNull,
       withEmptyJsonString,
+      withWhitespaceJsonString,
+      withStringifiedEmptyObject,
+      withStringifiedEmptyArray,
+      withStringifiedNull,
       withEmptyJsonArray,
     ].sort()
 
@@ -303,11 +316,18 @@ describePg('messages GET hasActions filter with PostgreSQL (#2061)', () => {
     expect(trueRes.total).toBe(expectedTrue.length)
     expect(trueIds).not.toContain(otherTenantMsg)
     expect(trueIds).not.toContain(otherOrgMsg)
+    expect(trueIds).not.toContain(nullOrgMsg)
     for (const item of trueRes.items) {
       if (item.id !== withEncryptedActionData) {
         expect(item.hasActions).toBe(true)
       }
     }
+
+    // DB-side pagination stays consistent with filtered total
+    const pagedRes = await (await list(new Request('http://localhost/api/messages?folder=inbox&page=1&pageSize=2&hasActions=true'))).json() as ListResponse
+    expect(pagedRes.items).toHaveLength(2)
+    expect(pagedRes.total).toBe(expectedTrue.length)
+    expect(pagedRes.totalPages).toBe(Math.ceil(expectedTrue.length / 2))
 
     const falseRes = await queryIds('false')
     const falseIds = falseRes.items.map((item) => item.id).sort()
@@ -315,8 +335,18 @@ describePg('messages GET hasActions filter with PostgreSQL (#2061)', () => {
     expect(falseRes.total).toBe(expectedFalse.length)
     expect(falseIds).not.toContain(otherTenantMsg)
     expect(falseIds).not.toContain(otherOrgMsg)
+    expect(falseIds).not.toContain(nullOrgMsg)
     for (const item of falseRes.items) {
       expect(item.hasActions).toBe(false)
     }
+
+    // Null-organization scope returns only its own actionable row
+    resolveMessageContextMock.mockResolvedValueOnce({
+      ctx: { container },
+      scope: { tenantId: tenantA, organizationId: null, userId: userA },
+    })
+    const nullOrgRes = await queryIds('true')
+    expect(nullOrgRes.items.map((item) => item.id)).toEqual([nullOrgMsg])
+    expect(nullOrgRes.total).toBe(1)
   })
 })

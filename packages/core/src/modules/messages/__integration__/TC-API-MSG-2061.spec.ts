@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
-import { apiRequest, getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api';
+import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api';
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures';
 import { decodeJwtSubject, deleteMessageIfExists } from './helpers';
 
@@ -9,11 +9,12 @@ import { decodeJwtSubject, deleteMessageIfExists } from './helpers';
  * defaultActions message types, and direct actionData (#2061).
  */
 test.describe('TC-API-MSG-2061: messages hasActions filter', () => {
-  test('matches actionable objects, defaultActions, and actionData while excluding non-actionable and cross-tenant rows', async ({ request }) => {
+  test('matches actionable objects, defaultActions, and actionData while excluding non-actionable and cross-scope rows', async ({ request }) => {
     let adminToken: string | null = null;
     const createdMessageIds: string[] = [];
-    const insertedObjectIds: string[] = [];
+    const foreignMessageIds: string[] = [];
     const prefix = `QA TC-API-MSG-2061 ${Date.now()}`;
+    const startedAt = new Date(Date.now() - 1000).toISOString();
 
     try {
       adminToken = await getAuthToken(request, 'admin');
@@ -51,22 +52,22 @@ test.describe('TC-API-MSG-2061: messages hasActions filter', () => {
       });
       const nonActionableObjectMessageId = await createMessage({ suffix: 'non-actionable-object' });
       const missingActionTypeMessageId = await createMessage({ suffix: 'missing-action-type' });
+      const blankActionTypeMessageId = await createMessage({ suffix: 'blank-action-type' });
       const plainMessageId = await createMessage({ suffix: 'plain' });
 
       const crossTenantMessageId = randomUUID();
       const crossTenantId = randomUUID();
-      const crossTenantObjectId = randomUUID();
-      const foreignMessageIds = [crossTenantMessageId];
+      const crossOrgMessageId = randomUUID();
+      const crossOrgId = randomUUID();
+      foreignMessageIds.push(crossTenantMessageId, crossOrgMessageId);
 
       const attachObject = async (messageId: string, actionRequired: boolean, actionType: string | null) => {
-        const id = randomUUID();
-        insertedObjectIds.push(id);
         await withClient(async (client) => {
           await client.query(
             `insert into message_objects (
                id, message_id, entity_module, entity_type, entity_id, action_required, action_type, created_at
              ) values ($1, $2, 'staff', 'leave_request', $3, $4, $5, now())`,
-            [id, messageId, randomUUID(), actionRequired, actionType],
+            [randomUUID(), messageId, randomUUID(), actionRequired, actionType],
           );
         });
       };
@@ -74,35 +75,48 @@ test.describe('TC-API-MSG-2061: messages hasActions filter', () => {
       await attachObject(actionableObjectMessageId, true, 'approve');
       await attachObject(nonActionableObjectMessageId, false, 'approve');
       await attachObject(missingActionTypeMessageId, true, null);
+      await attachObject(blankActionTypeMessageId, true, '');
 
-      insertedObjectIds.push(crossTenantObjectId);
       await withClient(async (client) => {
-        await client.query(
-          `insert into messages (
-             id, type, sender_user_id, subject, body, body_format, priority, status, is_draft,
-             sent_at, tenant_id, organization_id, created_at, updated_at
-           ) values ($1, 'default', $2, $3, 'Foreign body', 'text', 'normal', 'sent', false, now(), $4, null, now(), now())`,
-          [crossTenantMessageId, adminUserId, `${prefix} cross-tenant`, crossTenantId],
+        const scopeRow = await client.query<{ tenant_id: string }>(
+          'select tenant_id from messages where id = $1',
+          [actionableObjectMessageId],
         );
-        await client.query(
-          `insert into message_recipients (
-             id, message_id, recipient_user_id, recipient_type, status, created_at
-           ) values ($1, $2, $3, 'to', 'unread', now())`,
-          [randomUUID(), crossTenantMessageId, adminUserId],
-        );
-        await client.query(
-          `insert into message_objects (
-             id, message_id, entity_module, entity_type, entity_id, action_required, action_type, created_at
-           ) values ($1, $2, 'staff', 'leave_request', $3, true, 'approve', now())`,
-          [crossTenantObjectId, crossTenantMessageId, randomUUID()],
-        );
+        const currentTenantId = scopeRow.rows[0]?.tenant_id;
+        expect(currentTenantId).toBeTruthy();
+
+        const foreignRows: Array<{ id: string; tenantId: string; organizationId: string | null; suffix: string }> = [
+          { id: crossTenantMessageId, tenantId: crossTenantId, organizationId: null, suffix: 'cross-tenant' },
+          { id: crossOrgMessageId, tenantId: currentTenantId, organizationId: crossOrgId, suffix: 'cross-org' },
+        ];
+        for (const row of foreignRows) {
+          await client.query(
+            `insert into messages (
+               id, type, sender_user_id, subject, body, body_format, priority, status, is_draft,
+               sent_at, tenant_id, organization_id, created_at, updated_at
+             ) values ($1, 'default', $2, $3, 'Foreign body', 'text', 'normal', 'sent', false, now(), $4, $5, now(), now())`,
+            [row.id, adminUserId, `${prefix} ${row.suffix}`, row.tenantId, row.organizationId],
+          );
+          await client.query(
+            `insert into message_recipients (
+               id, message_id, recipient_user_id, recipient_type, status, created_at
+             ) values ($1, $2, $3, 'to', 'unread', now())`,
+            [randomUUID(), row.id, adminUserId],
+          );
+          await client.query(
+            `insert into message_objects (
+               id, message_id, entity_module, entity_type, entity_id, action_required, action_type, created_at
+             ) values ($1, $2, 'staff', 'leave_request', $3, true, 'approve', now())`,
+            [randomUUID(), row.id, randomUUID()],
+          );
+        }
       });
 
       const listWithFilter = async (hasActions: 'true' | 'false') => {
         const res = await apiRequest(
           request,
           'GET',
-          `/api/messages?folder=inbox&pageSize=100&hasActions=${hasActions}`,
+          `/api/messages?folder=inbox&pageSize=100&since=${encodeURIComponent(startedAt)}&hasActions=${hasActions}`,
           { token: adminToken! },
         );
         expect(res.status()).toBe(200);
@@ -117,6 +131,7 @@ test.describe('TC-API-MSG-2061: messages hasActions filter', () => {
         [actionableObjectMessageId, defaultActionsMessageId, directActionDataMessageId].sort(),
       );
       expect(trueIds).not.toContain(crossTenantMessageId);
+      expect(trueIds).not.toContain(crossOrgMessageId);
       for (const item of trueItems) {
         expect(item.hasActions).toBe(true);
       }
@@ -124,23 +139,19 @@ test.describe('TC-API-MSG-2061: messages hasActions filter', () => {
       const falseItems = await listWithFilter('false');
       const falseIds = falseItems.map((item) => item.id).sort();
       expect(falseIds).toEqual(
-        [nonActionableObjectMessageId, missingActionTypeMessageId, plainMessageId].sort(),
+        [nonActionableObjectMessageId, missingActionTypeMessageId, blankActionTypeMessageId, plainMessageId].sort(),
       );
       expect(falseIds).not.toContain(crossTenantMessageId);
+      expect(falseIds).not.toContain(crossOrgMessageId);
       for (const item of falseItems) {
         expect(item.hasActions).toBe(false);
       }
     } finally {
-      if (insertedObjectIds.length > 0) {
-        await withClient(async (client) => {
-          await client.query('delete from message_objects where id = any($1::uuid[])', [insertedObjectIds]);
-        });
-      }
       for (const id of createdMessageIds) {
-        await deleteMessageIfExists(request, adminToken, id);
+        await deleteMessageIfExists(request, adminToken, id).catch(() => {});
       }
       await withClient(async (client) => {
-        const allIds = [...createdMessageIds];
+        const allIds = [...createdMessageIds, ...foreignMessageIds];
         const rows = await client.query<{ id: string }>(
           'select id from messages where subject like $1',
           [`${prefix}%`],
@@ -153,7 +164,7 @@ test.describe('TC-API-MSG-2061: messages hasActions filter', () => {
           await client.query('delete from message_recipients where message_id = any($1::uuid[])', [allIds]);
           await client.query('delete from messages where id = any($1::uuid[])', [allIds]);
         }
-      });
+      }).catch(() => {});
     }
   });
 });
