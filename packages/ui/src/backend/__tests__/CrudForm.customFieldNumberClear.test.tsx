@@ -1,6 +1,8 @@
 /** @jest-environment jsdom */
 jest.setTimeout(15000)
 
+const fetchCustomFieldFormStructureMock = jest.fn()
+
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ push: () => {} }),
   usePathname: () => '/',
@@ -11,11 +13,19 @@ jest.mock('../injection/InjectionSpot', () => ({
   __esModule: true,
   InjectionSpot: () => null,
   useInjectionWidgets: () => ({ widgets: [], loading: false, error: null }),
-  useInjectionSpotEvents: () => ({ triggerEvent: jest.fn() }),
+  useInjectionSpotEvents: () => ({
+    triggerEvent: jest.fn(async (_event: string, data: Record<string, unknown>) => ({ ok: true, data })),
+  }),
 }))
 jest.mock('../injection/useInjectionDataWidgets', () => ({
   __esModule: true,
   useInjectionDataWidgets: () => ({ widgets: [], isLoading: false, error: null }),
+}))
+
+jest.mock('../utils/customFieldForms', () => ({
+  __esModule: true,
+  ...jest.requireActual('../utils/customFieldForms'),
+  fetchCustomFieldFormStructure: (...args: unknown[]) => fetchCustomFieldFormStructureMock(...args),
 }))
 
 import * as React from 'react'
@@ -71,5 +81,31 @@ describe('CrudForm numeric custom field clear (issue #13538)', () => {
 
     await waitFor(() => expect(onSubmit).toHaveBeenCalled())
     expect((onSubmit.mock.calls[0][0] as Record<string, unknown>).amount).toBeUndefined()
+  })
+
+  it('submits an explicit null for an emptied numeric field on a custom entity form with bare field ids', async () => {
+    fetchCustomFieldFormStructureMock.mockResolvedValue({
+      fields: [],
+      definitions: [{ entityId: 'user:qa_entity', key: 'qa_int', label: 'QA int', kind: 'integer' }],
+      metadata: { items: [], fieldsetsByEntity: {}, entitySettings: {} },
+    })
+    const onSubmit = jest.fn()
+    const { container } = renderWithProviders(
+      <CrudForm
+        title="Form"
+        entityId="user:qa_entity"
+        fields={[]}
+        customEntity
+        onSubmit={onSubmit}
+        initialValues={{ id: '123e4567-e89b-12d3-a456-426614174000', qa_int: 22 }}
+      />,
+      { dict },
+    )
+
+    await waitFor(() => expect(container.querySelector('[data-crud-field-id="qa_int"] input')).not.toBeNull())
+    await clearAndSubmit(container, 'qa_int')
+
+    await waitFor(() => expect(onSubmit).toHaveBeenCalled())
+    expect(onSubmit.mock.calls[0][0]).toEqual({ qa_int: null })
   })
 })
