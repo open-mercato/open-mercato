@@ -796,6 +796,16 @@ export type CustomerInteractionMeetingDetails = {
     `create index "customer_interactions_deal_idx" on "customer_interactions" ("tenant_id", "organization_id", "deal_id") where "deal_id" is not null and "deleted_at" is null`,
 })
 @Index({
+  name: 'customer_interactions_entity_last_contact_idx',
+  expression:
+    `create index "customer_interactions_entity_last_contact_idx" on "customer_interactions" ("tenant_id", "organization_id", "entity_id", "occurred_at" desc) where "deleted_at" is null and "occurred_at" is not null and "status" in ('done', 'completed') and "interaction_type" in ('call', 'email', 'meeting')`,
+})
+@Index({
+  name: 'customer_interactions_deal_last_contact_idx',
+  expression:
+    `create index "customer_interactions_deal_last_contact_idx" on "customer_interactions" ("tenant_id", "organization_id", "deal_id", "occurred_at" desc) where "deleted_at" is null and "occurred_at" is not null and "status" in ('done', 'completed') and "interaction_type" in ('call', 'email', 'meeting') and "deal_id" is not null`,
+})
+@Index({
   name: 'customer_interactions_linked_entities_gin_idx',
   expression:
     `create index "customer_interactions_linked_entities_gin_idx" on "customer_interactions" using gin ("linked_entities" jsonb_path_ops)`,
@@ -1600,4 +1610,79 @@ export class CustomerEmailConversationShare {
 
   @Property({ name: 'deleted_at', type: Date, nullable: true })
   deletedAt?: Date | null
+}
+
+export type CustomerEmailThreadSentiment = 'positive' | 'neutral' | 'negative'
+
+@Entity({ tableName: 'customer_email_thread_summaries' })
+@Unique({
+  name: 'customer_email_thread_summaries_key_uq',
+  properties: ['tenantId', 'organizationId', 'entityId', 'threadKey', 'messageSetDigest', 'locale'],
+})
+@Check({
+  name: 'customer_email_thread_summaries_sentiment_chk',
+  expression: `"sentiment" in ('positive', 'neutral', 'negative')`,
+})
+export class CustomerEmailThreadSummary {
+  [OptionalProps]?: 'createdAt' | 'updatedAt'
+
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @Property({ name: 'organization_id', type: 'uuid' })
+  organizationId!: string
+
+  /** The CRM record whose thread view this summarises. Plain id, deliberately no FK: cleanup is explicit. */
+  @Property({ name: 'entity_id', type: 'uuid' })
+  entityId!: string
+
+  @Property({ name: 'thread_key', type: 'text' })
+  threadKey!: string
+
+  /** SHA-256 over the prompt version and the viewer-readable message window; the cache key. */
+  @Property({ name: 'message_set_digest', type: 'text' })
+  messageSetDigest!: string
+
+  @Property({ name: 'locale', type: 'text' })
+  locale!: string
+
+  @Property({ name: 'summary', type: 'text' })
+  summary!: string
+
+  @Property({ name: 'sentiment', type: 'text' })
+  sentiment!: CustomerEmailThreadSentiment
+
+  @Property({ name: 'message_count', type: 'integer' })
+  messageCount!: number
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
+
+  @Property({ name: 'updated_at', type: Date, onCreate: () => new Date(), onUpdate: () => new Date() })
+  updatedAt: Date = new Date()
+}
+
+/** One row per tenant; bumped by GDPR erasure so a summary generated across an erasure is never stored. */
+@Entity({ tableName: 'customer_email_thread_summary_epochs' })
+@Unique({ name: 'customer_email_thread_summary_epochs_tenant_uq', properties: ['tenantId'] })
+export class CustomerEmailThreadSummaryEpoch {
+  [OptionalProps]?: 'epoch' | 'createdAt' | 'updatedAt'
+
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @Property({ name: 'epoch', type: 'integer', default: 0 })
+  epoch: number = 0
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
+
+  @Property({ name: 'updated_at', type: Date, onCreate: () => new Date(), onUpdate: () => new Date() })
+  updatedAt: Date = new Date()
 }

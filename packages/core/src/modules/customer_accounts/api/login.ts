@@ -75,6 +75,15 @@ async function handlePortalLoginRequest(req: Request) {
   }
 
   const { email, password } = parsed.data
+  const { error: rateLimitError, compoundKey } = await checkAuthRateLimit({
+    req,
+    ipConfig: customerLoginIpRateLimitConfig,
+    compoundConfig: customerLoginRateLimitConfig,
+    compoundIdentifier: email,
+    isolateByIdentifierWithoutTrustedIp: true,
+  })
+  if (rateLimitError) return rateLimitError
+
   let tenantId: string
   try {
     const context = await resolveTenantContext(req, parsed.data.tenantId, {
@@ -87,15 +96,6 @@ async function handlePortalLoginRequest(req: Request) {
     }
     throw err
   }
-
-  const { error: rateLimitError, compoundKey } = await checkAuthRateLimit({
-    req,
-    ipConfig: customerLoginIpRateLimitConfig,
-    compoundConfig: customerLoginRateLimitConfig,
-    compoundIdentifier: email,
-    isolateByIdentifierWithoutTrustedIp: true,
-  })
-  if (rateLimitError) return rateLimitError
 
   const container = await createRequestContainer()
   await requireCustomerPortalEnabled(container, tenantId)

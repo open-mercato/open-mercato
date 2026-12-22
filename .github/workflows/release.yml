@@ -43,7 +43,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # The line's current tip, not the dispatch SHA: "Re-run jobs" replays the dispatch SHA,
           # which predates a bump commit an earlier attempt already pushed to the line.
@@ -51,7 +51,7 @@ jobs:
           fetch-depth: 0  # every v* tag: the next version is chosen from them
 
       - name: Setup Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24.19.0'
 
@@ -87,7 +87,7 @@ jobs:
 
       - name: Install dependencies
         if: ${{ inputs.dry_run }}
-        run: yarn install --immutable
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/yarn-retry-on-install-crash.sh" yarn install --immutable
 
       - name: Verify version alignment
         if: ${{ inputs.dry_run }}

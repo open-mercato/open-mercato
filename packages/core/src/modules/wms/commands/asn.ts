@@ -194,8 +194,13 @@ function snapshotReceivingLine(record: ReceivingLine): ReceivingLineSnapshot {
   }
 }
 
-async function loadAsn(em: EntityManager, ctx: CommandRuntimeContext, id: string): Promise<Asn> {
-  const asn = await findOneWithDecryption(em, Asn, { id, deletedAt: null }, undefined, resolveScope(ctx))
+async function loadAsn(
+  em: EntityManager,
+  ctx: CommandRuntimeContext,
+  id: string,
+  scope?: { tenantId?: string | null; organizationId?: string | null },
+): Promise<Asn> {
+  const asn = await findOneWithDecryption(em, Asn, { id, deletedAt: null }, undefined, resolveScope(ctx, scope))
   if (!asn) throw new CrudHttpError(404, { error: 'ASN not found.' })
   ensureTenantScope(ctx, asn.tenantId)
   ensureOrganizationScope(ctx, asn.organizationId)
@@ -901,10 +906,18 @@ const createAsnCommand: CommandHandler<AsnCreateInput, { asnId: string; lineIds:
 
     return { asnId: asn.id, lineIds: createdLines.map((line) => line.id) }
   },
-  captureAfter: async (_input, result, ctx) => {
+  captureAfter: async (rawInput, result, ctx) => {
     if (!result?.asnId) return null
+    const parsed = asnCreateSchema.safeParse(rawInput ?? {})
+    const scope = parsed.success
+      ? { tenantId: parsed.data.tenantId, organizationId: parsed.data.organizationId }
+      : undefined
+    if (scope) {
+      ensureTenantScope(ctx, scope.tenantId)
+      ensureOrganizationScope(ctx, scope.organizationId)
+    }
     const em = resolveEm(ctx)
-    const asn = await loadAsn(em, ctx, result.asnId)
+    const asn = await loadAsn(em, ctx, result.asnId, scope)
     return snapshotAsn(asn)
   },
   undo: async ({ logEntry, ctx }) => {

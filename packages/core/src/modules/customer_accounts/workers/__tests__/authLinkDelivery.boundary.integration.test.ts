@@ -252,6 +252,7 @@ jest.mock('@open-mercato/shared/lib/logger', () => {
 })
 
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/telemetry/runtime'),
   getTelemetryRuntime: () => ({
     reportError: (...args: unknown[]) => mockReportError(...args),
     captureTraceContext: () => ({}),

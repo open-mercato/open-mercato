@@ -2,11 +2,9 @@
 
 import { matchContacts } from '../contactMatcher'
 
-const mockFindOneWithDecryption = jest.fn()
 const mockFindWithDecryption = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
-  findOneWithDecryption: (...args: unknown[]) => mockFindOneWithDecryption(...args),
   findWithDecryption: (...args: unknown[]) => mockFindWithDecryption(...args),
 }))
 
@@ -23,7 +21,6 @@ const deps = { customerEntityClass: MockCustomerEntity }
 describe('matchContacts', () => {
   beforeEach(() => {
     jest.clearAllMocks()
-    mockFindOneWithDecryption.mockResolvedValue(null)
     mockFindWithDecryption.mockResolvedValue([])
   })
 
@@ -34,8 +31,8 @@ describe('matchContacts', () => {
       displayName: 'John Doe',
       primaryEmail: 'john@example.com',
     }
-    mockFindOneWithDecryption.mockResolvedValueOnce(contact)
 
+    mockFindWithDecryption.mockResolvedValueOnce([contact])
     const results = await matchContacts(mockEm, [
       { name: 'John Doe', email: 'john@example.com', role: 'buyer' },
     ], scope, deps)
@@ -57,8 +54,8 @@ describe('matchContacts', () => {
       displayName: 'Acme Corp',
       primaryEmail: 'info@acme.com',
     }
-    mockFindOneWithDecryption.mockResolvedValueOnce(contact)
 
+    mockFindWithDecryption.mockResolvedValueOnce([contact])
     const results = await matchContacts(mockEm, [
       { name: 'Acme Corp', email: 'info@acme.com', role: 'buyer' },
     ], scope, deps)
@@ -68,7 +65,7 @@ describe('matchContacts', () => {
   })
 
   it('falls back to fuzzy name match with lower confidence', async () => {
-    mockFindOneWithDecryption.mockResolvedValueOnce(null) // no email match
+    mockFindWithDecryption.mockResolvedValueOnce([])
     mockFindWithDecryption.mockResolvedValueOnce([
       { id: 'contact-2', kind: 'person', displayName: 'John Doe', createdAt: new Date() },
       { id: 'contact-3', kind: 'person', displayName: 'Jane Smith', createdAt: new Date() },
@@ -82,10 +79,10 @@ describe('matchContacts', () => {
     expect(results[0].match).not.toBeNull()
     expect(results[0].match?.contactId).toBe('contact-2')
     expect(results[0].match?.confidence).toBe(1.0) // exact name match
+    expect(results[0].nameOnly).toBe(true)
   })
 
   it('returns null match when no contact found', async () => {
-    mockFindOneWithDecryption.mockResolvedValueOnce(null)
     mockFindWithDecryption.mockResolvedValueOnce([
       { id: 'contact-99', kind: 'person', displayName: 'Completely Different', createdAt: new Date() },
     ])
@@ -106,15 +103,12 @@ describe('matchContacts', () => {
 
     expect(results).toHaveLength(1)
     expect(results[0].match).toBeNull()
-    expect(mockFindOneWithDecryption).not.toHaveBeenCalled()
     expect(mockFindWithDecryption).not.toHaveBeenCalled()
   })
 
   it('handles multiple participants in batch', async () => {
     const contact1 = { id: 'c-1', kind: 'person', displayName: 'Alice', primaryEmail: 'alice@example.com' }
-    mockFindOneWithDecryption
-      .mockResolvedValueOnce(contact1)  // first participant - email match
-      .mockResolvedValueOnce(null)      // second participant - no match
+    mockFindWithDecryption.mockResolvedValueOnce([contact1])
 
     mockFindWithDecryption.mockResolvedValueOnce([]) // no fuzzy results for Bob
 
@@ -128,8 +122,31 @@ describe('matchContacts', () => {
     expect(results[1].match).toBeNull()
   })
 
+  it.each([1, 100])('shares one fallback across header and body lookups for %i participants', async (size) => {
+    const cache = {}
+    const participants = Array.from({ length: size }, (_, i) => ({
+      name: 'Unknown', email: `buyer${i}@example.com`, role: 'buyer',
+    }))
+    await matchContacts(mockEm, participants, scope, deps, cache)
+    await matchContacts(mockEm, [{ name: 'Buyer', email: 'extra@example.com', role: 'buyer' }], scope, deps, cache)
+    expect(mockFindWithDecryption).toHaveBeenCalledTimes(3)
+    for (const [, , where, , decryptionScope] of mockFindWithDecryption.mock.calls) {
+      expect(where).toMatchObject({ ...scope, deletedAt: null })
+      expect(decryptionScope).toEqual(scope)
+    }
+  })
+
+  it('does not silently choose between two records sharing an address', async () => {
+    mockFindWithDecryption.mockResolvedValueOnce(['one', 'two'].map((id) => ({
+      id, kind: 'person', displayName: 'John Doe', primaryEmail: 'John@example.com',
+    })))
+    const [result] = await matchContacts(mockEm, [
+      { name: 'John Doe', email: 'john@example.com', role: 'buyer' },
+    ], scope, deps)
+    expect(result).toMatchObject({ match: null, ambiguous: true })
+  })
+
   it('matches by name prefix with 0.9 confidence', async () => {
-    mockFindOneWithDecryption.mockResolvedValueOnce(null)
     mockFindWithDecryption.mockResolvedValueOnce([
       { id: 'c-1', kind: 'person', displayName: 'John Doe Jr.', createdAt: new Date() },
     ])
@@ -145,7 +162,6 @@ describe('matchContacts', () => {
   })
 
   it('skips fuzzy match for very short names', async () => {
-    mockFindOneWithDecryption.mockResolvedValueOnce(null)
 
     const results = await matchContacts(mockEm, [
       { name: 'A', email: '', role: 'other' },

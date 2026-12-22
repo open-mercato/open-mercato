@@ -10,7 +10,21 @@ import type {
   ProcessWorkflowMode,
 } from './validators'
 
-export type AgentRunStatus = 'running' | 'ok' | 'error' | 'cancelled'
+/**
+ * `waiting_external`: the run was handed to an external hosted runtime and waits
+ * for `agentExternalRunService.complete()` / `fail()` or the expiry sweeper.
+ */
+export type AgentRunStatus = 'running' | 'waiting_external' | 'ok' | 'error' | 'cancelled'
+
+export const AGENT_RUN_RUNNING_STATUS = 'running' satisfies AgentRunStatus
+export const AGENT_RUN_WAITING_EXTERNAL_STATUS = 'waiting_external' satisfies AgentRunStatus
+
+/** Statuses of a run that has not settled yet: still executing, or parked on an external runtime. */
+export const AGENT_RUN_ACTIVE_STATUSES = [AGENT_RUN_RUNNING_STATUS, AGENT_RUN_WAITING_EXTERNAL_STATUS] as const
+
+export function isActiveAgentRunStatus(status: string): boolean {
+  return (AGENT_RUN_ACTIVE_STATUSES as readonly string[]).includes(status)
+}
 
 /** Distinguishes production traffic from eval replays across runs and proposals. */
 export type AgentRunSource = 'runtime' | 'eval'
@@ -37,6 +51,20 @@ export type AgentToolCallStatus = 'ok' | 'error'
 @Index({ name: 'agent_runs_org_agent_source_created_idx', properties: ['organizationId', 'agentId', 'source', 'createdAt'] })
 @Index({ name: 'agent_runs_workflow_instance_idx', properties: ['organizationId', 'workflowInstanceId'] })
 @Index({ name: 'agent_runs_org_status_created_idx', properties: ['organizationId', 'status', 'createdAt'] })
+// External-runtime sweeper (expiry + interrupted settlement) runs system-wide,
+// so the index leads with status rather than tenant; partial to external runs.
+@Index({
+  name: 'agent_runs_external_sweep_idx',
+  expression:
+    `create index "agent_runs_external_sweep_idx" on "agent_runs" ("status", "external_expires_at") where "external_runner" is not null`,
+})
+// Redelivery leg of the same sweeper: settled external runs whose workflow step
+// resume is still owed, oldest attempt first.
+@Index({
+  name: 'agent_runs_external_delivery_idx',
+  expression:
+    `create index "agent_runs_external_delivery_idx" on "agent_runs" ("updated_at") where "external_delivery_pending" = true`,
+})
 @Index({
   name: 'agent_runs_org_source_created_idx',
   expression:
@@ -97,6 +125,10 @@ export class AgentRun {
     | 'model'
     | 'runtime'
     | 'externalRunId'
+    | 'externalRunner'
+    | 'externalExpiresAt'
+    | 'externalClaimedAt'
+    | 'externalDeliveryPending'
     | 'confidence'
     | 'inputTokens'
     | 'outputTokens'
@@ -272,6 +304,39 @@ export class AgentRun {
   /** Runtime-native run id; part of the ingestion idempotency key. */
   @Property({ name: 'external_run_id', type: 'varchar', length: 200, nullable: true })
   externalRunId?: string | null
+
+  /**
+   * Registered runner key (`runtime: 'external'` runs) — the provider the run is
+   * handed to; stamped at creation (and again by `runs.wait_external`), kept
+   * after settlement. Non-null marks the run as external: its settlement is
+   * conditional on the `external_claimed_at` claim token.
+   */
+  @Property({ name: 'external_runner', type: 'varchar', length: 100, nullable: true })
+  externalRunner?: string | null
+
+  /**
+   * Deadline of an external run: a safe default from creation, replaced by the
+   * runner's deadline at `runs.wait_external`. The expiry sweeper fails a
+   * `waiting_external` run with `external_timeout` past this.
+   */
+  @Property({ name: 'external_expires_at', type: Date, nullable: true })
+  externalExpiresAt?: Date | null
+
+  /**
+   * When settlement claimed the run (`waiting_external → running`). A run still
+   * `running` long after its claim lost its settling process; the sweeper fails
+   * it with `external_settlement_interrupted`.
+   */
+  @Property({ name: 'external_claimed_at', type: Date, nullable: true })
+  externalClaimedAt?: Date | null
+
+  /**
+   * A settled external run whose workflow step resume is still owed: set in the
+   * settling write, cleared once the workflows completion lands (or does not
+   * apply). The sweeper redelivers pending runs.
+   */
+  @Property({ name: 'external_delivery_pending', type: 'boolean', default: false })
+  externalDeliveryPending: boolean = false
 
   @Property({ name: 'confidence', type: 'float', nullable: true })
   confidence?: number | null
