@@ -42,3 +42,4 @@ The staff profile and Enterprise profile password routes SHALL share a limit key
 ### Changelog
 
 - 2026-12-19. Applied principal-scoped current-password verification limits to staff and portal credential updates. Existing rate-limit settings select and control the store. Mocked handler tests cover denial, principal selection and success resets.
+- 2026-12-23. Reset the active local insurance fallback counter alongside provider resets, and added real-limiter PostgreSQL route integration coverage for staff profile and customer portal password confirmation denials and principal isolation.

@@ -299,6 +299,38 @@ describeWithPostgres('Core password changes retire reset and setup credentials',
     await expect(passwordMatches(user, OLD_PASSWORD)).resolves.toBe(true)
   })
 
+  it('denies repeated profile password attempts with the real limiter while keeping credentials, sessions and other principals intact', async () => {
+    const tenantId = randomUUID()
+    const { user, session } = await createStaff(tenantId)
+    const token = await issueReset(user)
+    const { user: other, session: otherSession } = await createStaff(tenantId)
+    const otherToken = await issueReset(other)
+    jest.mocked(createRequestContainer).mockImplementation(async () => buildContainer(orm.em.fork()))
+    jest.mocked(getAuthFromRequest).mockResolvedValue(authFor(user))
+
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      expect((await updateProfile(profileRequest('Wrong7!Fixture', NEW_PASSWORD))).status).toBe(400)
+    }
+
+    const denied = await updateProfile(profileRequest(OLD_PASSWORD, NEW_PASSWORD))
+    expect(denied.status).toBe(429)
+    expect(Number(denied.headers.get('Retry-After'))).toBeGreaterThan(0)
+    await expect(passwordMatches(user, OLD_PASSWORD)).resolves.toBe(true)
+    await expect(passwordMatches(user, NEW_PASSWORD)).resolves.toBe(false)
+    expect(await orm.em.fork().count(Session, { id: session.id })).toBe(1)
+    await expect(new AuthService(orm.em.fork()).isPasswordResetTokenValid(token)).resolves.toBe(true)
+
+    jest.mocked(getAuthFromRequest).mockResolvedValue(authFor(other))
+    expect((await updateProfile(profileRequest(OLD_PASSWORD, NEW_PASSWORD))).status).toBe(200)
+    await expect(passwordMatches(other, NEW_PASSWORD)).resolves.toBe(true)
+    expect(await orm.em.fork().count(Session, { id: otherSession.id })).toBe(0)
+    await expect(new AuthService(orm.em.fork()).isPasswordResetTokenValid(otherToken)).resolves.toBe(false)
+
+    await expect(passwordMatches(user, OLD_PASSWORD)).resolves.toBe(true)
+    expect(await orm.em.fork().count(Session, { id: session.id })).toBe(1)
+    await expect(new AuthService(orm.em.fork()).isPasswordResetTokenValid(token)).resolves.toBe(true)
+  })
+
   it('retires a reset credential issued by a transaction that acquires the user lock first', async () => {
     const { user } = await createStaff()
     const issuer = orm.em.fork()

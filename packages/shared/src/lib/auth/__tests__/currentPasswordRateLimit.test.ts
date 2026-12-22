@@ -1,5 +1,6 @@
 import { asValue, createContainer } from 'awilix'
 import { currentPasswordRateLimit } from '../currentPasswordRateLimit'
+import { RateLimitProviderError, type RateLimitStore } from '../../ratelimit/provider'
 import { RateLimiterService } from '../../ratelimit/service'
 
 const principal = { sub: 'user-fixture', tenantId: 'tenant-fixture' }
@@ -62,5 +63,65 @@ describe('current password rate limit', () => {
     expect(await staff.check()).toBeNull()
     await staff.reset()
     expect(resolve).not.toHaveBeenCalled()
+  })
+
+  it('resets the active fallback counter after a successful update under provider fallback', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {})
+    let providerDown = true
+    const store: RateLimitStore = {
+      async consume() {
+        if (providerDown) throw new RateLimitProviderError('unavailable', 'provider down')
+        return { allowed: true, consumedPoints: 1, remainingPoints: 4, msBeforeNext: 60_000 }
+      },
+      async get() {
+        return null
+      },
+      async delete() {
+        if (providerDown) throw new RateLimitProviderError('unavailable', 'provider down')
+      },
+      async penalty() {
+        throw new RateLimitProviderError('unavailable', 'provider down')
+      },
+      async reward() {
+        throw new RateLimitProviderError('unavailable', 'provider down')
+      },
+      async block() {
+        throw new RateLimitProviderError('unavailable', 'provider down')
+      },
+      async healthcheck() {
+        return { ok: !providerDown }
+      },
+      async close() {},
+    }
+    const providerLimiter = new RateLimiterService(
+      { enabled: true, strategy: 'memory', keyPrefix: 'test', trustProxyDepth: 0 },
+      { store, providerId: 'acme/outage', placement: 'shared', namespace: 'test' },
+    )
+    const providerContainer = createContainer().register('rateLimiterService', asValue(providerLimiter))
+
+    try {
+      for (let attempt = 0; attempt < 4; attempt += 1) {
+        const failedAttempt = currentPasswordRateLimit(providerContainer, 'staff', principal, translate)
+        expect(await failedAttempt.check()).toBeNull()
+      }
+
+      const successfulUpdate = currentPasswordRateLimit(providerContainer, 'staff', principal, translate)
+      expect(await successfulUpdate.check()).toBeNull()
+      await successfulUpdate.reset()
+
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        const nextAttempt = currentPasswordRateLimit(providerContainer, 'staff', principal, translate)
+        expect(await nextAttempt.check()).toBeNull()
+      }
+      expect((await currentPasswordRateLimit(providerContainer, 'staff', principal, translate).check())?.status).toBe(429)
+
+      // Provider recovers for reset, then drops again: the stale fallback counter must also be cleared
+      providerDown = false
+      await successfulUpdate.reset()
+      providerDown = true
+      expect(await currentPasswordRateLimit(providerContainer, 'staff', principal, translate).check()).toBeNull()
+    } finally {
+      await providerLimiter.destroy()
+    }
   })
 })
