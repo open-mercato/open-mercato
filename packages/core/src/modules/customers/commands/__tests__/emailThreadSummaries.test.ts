@@ -27,6 +27,12 @@ jest.mock('@open-mercato/shared/lib/encryption/maps', () => ({
   invalidateEncryptionMapScopes: (...args: unknown[]) => mockInvalidateEncryptionMapScopes(...args),
 }))
 
+const mockReportError = jest.fn()
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/telemetry/runtime'),
+  getTelemetryRuntime: () => ({ reportError: mockReportError }),
+}))
+
 const mockLockSummaryEpoch = jest.fn()
 jest.mock('../../lib/emailThreadSummaryStore', () => ({
   lockSummaryEpoch: (...args: unknown[]) => mockLockSummaryEpoch(...args),
@@ -459,11 +465,19 @@ describe('customers.email_thread_summaries.create — encryption map self-heal',
     mockIsTenantDataEncryptionEnabled.mockReturnValue(true)
     harness.encryptionService.getEncryptedFieldNames.mockResolvedValue([])
     harness.connectionExecute.mockResolvedValue([{ exists: 1 }])
-    mockEnsureEncryptionMapFields.mockRejectedValue(new Error('[internal] encryption map write refused'))
+    mockEnsureEncryptionMapFields.mockRejectedValue(
+      Object.assign(new Error('permission denied for table encryption_maps'), { code: '42501' }),
+    )
 
     const result = await execute(harness, { withEncryptionService: true })
 
     expect(result).toEqual({ id: null, inserted: false, reason: 'encryption_unavailable' })
+    expect(mockReportError).toHaveBeenCalledTimes(1)
+    expect(mockReportError).toHaveBeenCalledWith(new Error('[internal] email_thread_summary_encryption_map_failed'), {
+      module: 'customers',
+      code: 'customers.email_thread_summary_encryption_map_failed',
+      attributes: { errorName: 'Error', code: '42501' },
+    })
     expect(harness.forkedEm.transactional).not.toHaveBeenCalled()
     expectNothingPersisted(harness)
   })

@@ -6,6 +6,8 @@ import { ensureEncryptionMapFields, invalidateEncryptionMapScopes } from '@open-
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { CustomerEmailThreadSummary } from '../data/entities'
 import {
   emailThreadSummaryCreateCommandSchema,
@@ -15,6 +17,8 @@ import { emailThreadSummaryEncryptionMap } from '../encryption'
 import { EMAIL_THREAD_SUMMARY_ENTITY_TYPE, EMAIL_THREAD_SUMMARY_RESOURCE_KIND } from '../lib/emailThreadSummary'
 import { lockSummaryEpoch } from '../lib/emailThreadSummaryStore'
 import { ensureOrganizationScope, ensureTenantScope } from './shared'
+
+const logger = createLogger('customers')
 
 export const EMAIL_THREAD_SUMMARY_CREATE_COMMAND_ID = 'customers.email_thread_summaries.create'
 
@@ -38,6 +42,17 @@ function readErrorCode(error: unknown): string | null {
   if (typeof error !== 'object' || error === null) return null
   const code: unknown = Reflect.get(error, 'code')
   return typeof code === 'string' ? code : null
+}
+
+function reportEncryptionMapFailure(error: unknown): void {
+  const errorName = error instanceof Error ? error.name : 'unknown'
+  const code = readErrorCode(error)
+  logger.warn('Email thread summary encryption map could not be written', { errorName, code })
+  getTelemetryRuntime()?.reportError(new Error('[internal] email_thread_summary_encryption_map_failed'), {
+    module: 'customers',
+    code: 'customers.email_thread_summary_encryption_map_failed',
+    attributes: { errorName, code: code ?? undefined },
+  })
 }
 
 /**
@@ -83,7 +98,8 @@ async function ensureSummaryEncryptionMap(
       fields: emailThreadSummaryEncryptionMap.fields,
     })
     await invalidateEncryptionMapScopes(encryptionService, materializedScopes)
-  } catch {
+  } catch (error) {
+    reportEncryptionMapFailure(error)
     return false
   }
   return coversSummary(await readFields(EMAIL_THREAD_SUMMARY_ENTITY_TYPE))
