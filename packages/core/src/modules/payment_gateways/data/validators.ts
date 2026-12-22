@@ -7,18 +7,18 @@ import { decimalToNumber, isDecimalInput, toDecimal } from '@open-mercato/shared
  * `number` (float copy); routes keep the exact digits through `withExactAmounts`.
  */
 const positiveAmountSchema = z
-  .union([z.number(), z.string()])
+  .union([z.number(), z.string()], { error: 'payment_gateways.errors.amountInvalid' })
   .superRefine((value, ctx) => {
     if (!isDecimalInput(value)) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'payment_gateways.errors.amountInvalid' })
+      ctx.addIssue({ code: 'custom', message: 'payment_gateways.errors.amountInvalid' })
       return
     }
     if (!toDecimal(value).gt(0)) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'payment_gateways.errors.amountMustBePositive' })
+      ctx.addIssue({ code: 'custom', message: 'payment_gateways.errors.amountMustBePositive' })
       return
     }
     if (!(decimalToNumber(value) > 0)) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'payment_gateways.errors.amountInvalid' })
+      ctx.addIssue({ code: 'custom', message: 'payment_gateways.errors.amountInvalid' })
     }
   })
   .transform((value) => decimalToNumber(value))

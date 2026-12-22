@@ -1,3 +1,5 @@
+import { decimalToString, parseDecimal } from '@open-mercato/shared/lib/decimal'
+
 /**
  * Client-side shapes for the report config screen (13) and the preview endpoint
  * that feeds it. Kept out of the page component so the parsing is unit-testable
@@ -8,6 +10,7 @@ export type ReportCandidateProject = {
   id: string
   name: string
   hourlyRate: number | null
+  hourlyRateExact?: string | null
   currencyCode: string | null
 }
 
@@ -15,6 +18,7 @@ export type PreviewProjectRow = {
   id: string
   name: string
   hourlyRate: number | null
+  hourlyRateExact?: string | null
   currencyCode: string | null
   entryCount: number
   billableMinutes: number
@@ -85,14 +89,27 @@ export function readNumber(value: unknown): number | null {
   return null
 }
 
+function readDecimal(value: unknown): string | null {
+  const parsed = parseDecimal(value)
+  return parsed ? decimalToString(parsed) : null
+}
+
 /** Maps a `/time-projects` list row onto the pick-list's candidate shape. */
 export function toCandidateProject(row: Record<string, unknown>): ReportCandidateProject | null {
   const id = readString(row.id)
   if (!id) return null
+  const enrichment = row._staff && typeof row._staff === 'object' ? (row._staff as Record<string, unknown>) : null
+  const rawRate = row.hourly_rate ?? row.hourlyRate
+  const hourlyRateExact =
+    readDecimal(row.hourlyRateExact) ??
+    readDecimal(row.hourly_rate_exact) ??
+    readDecimal(enrichment?.hourlyRateExact) ??
+    readDecimal(rawRate)
   return {
     id,
     name: readString(row.name) ?? readString(row.code) ?? id,
-    hourlyRate: readNumber(row.hourly_rate ?? row.hourlyRate),
+    hourlyRate: readNumber(rawRate),
+    hourlyRateExact,
     currencyCode: readString(row.currency_code ?? row.currencyCode),
   }
 }
@@ -147,6 +164,10 @@ export function parseReportPreview(payload: unknown): ReportPreview | null {
               id,
               name: readString(project.name) ?? id,
               hourlyRate: readNumber(project.hourlyRate),
+              hourlyRateExact:
+                readDecimal(project.hourlyRateExact) ??
+                readDecimal(project.hourly_rate_exact) ??
+                (typeof project.hourlyRate === 'string' ? readDecimal(project.hourlyRate) : null),
               currencyCode: readString(project.currencyCode),
               entryCount: readNumber(project.entryCount) ?? 0,
               billableMinutes: readNumber(project.billableMinutes) ?? 0,

@@ -124,6 +124,11 @@ describe('payment amount precision', () => {
     `1${'0'.repeat(400)}`,
     '1e-400',
     'abc',
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+    Number.NEGATIVE_INFINITY,
+    null,
+    {},
   ])('reports invalid/out-of-range amount %s with amountInvalid instead of amountMustBePositive', async (amount) => {
     mockResolveTranslations.mockResolvedValue({ translate: createFallbackTranslator(plDictionary) })
     const parsed = createSessionSchema.safeParse({ providerKey: 'mock', amount, currencyCode: 'USD' })
