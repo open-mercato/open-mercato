@@ -894,6 +894,7 @@
   "catalog.products.validation.orderQtyRange": "Maximum order quantity cannot be lower than the minimum.",
   "catalog.products.validation.referenceUnitRequired": "Reference unit is required when unit price display is enabled.",
   "catalog.products.validation.skuFormat": "SKU must not contain control characters, invisible formatting characters, or line breaks.",
+  "catalog.products.validation.skuMaxLength": "SKU must be at most {max} characters.",
   "catalog.products.validation.titleRequired": "Title is required.",
   "catalog.products.validation.unNumberInvalid": "UN number must be four digits (e.g. UN1234).",
   "catalog.products.variantMedia.defaultFallbackApplied": "Product thumbnail set from variant \"{name}\".",

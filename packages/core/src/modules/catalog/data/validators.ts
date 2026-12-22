@@ -8,6 +8,8 @@ import {
   CATALOG_PRODUCT_TYPES,
   CATALOG_SERVICE_WORK_ALLOCATION_MODES,
   CATALOG_SERVICE_WORK_TARGET_TYPES,
+  CATALOG_SKU_FORMAT_ERROR_KEY,
+  CATALOG_SKU_FORMAT_FALLBACK,
   CATALOG_SKU_MAX_LENGTH,
   isCatalogSkuFormatValid,
 } from './types'
@@ -61,13 +63,11 @@ const handleSchema = z
   .regex(/^[a-z0-9\-_]+$/, 'handle must contain lowercase letters, digits, hyphen, or underscore')
   .max(150)
 
-const SKU_FORMAT_FALLBACK = 'SKU must not contain control characters, invisible formatting characters, or line breaks.'
-
 const skuSchema = z
   .string()
   .refine(isCatalogSkuFormatValid, {
-    message: SKU_FORMAT_FALLBACK,
-    params: { i18nKey: 'catalog.products.validation.skuFormat', i18nFallback: SKU_FORMAT_FALLBACK },
+    message: CATALOG_SKU_FORMAT_FALLBACK,
+    params: { i18nKey: CATALOG_SKU_FORMAT_ERROR_KEY, i18nFallback: CATALOG_SKU_FORMAT_FALLBACK },
   })
   .trim()
   .min(1)

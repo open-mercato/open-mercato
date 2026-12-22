@@ -59,10 +59,22 @@ export const CATALOG_SKU_MAX_LENGTH = 191
 
 export const CATALOG_SKU_PATTERN = /^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]*$/u
 
+export const CATALOG_SKU_FORMAT_ERROR_KEY = 'catalog.products.validation.skuFormat'
+
+export const CATALOG_SKU_FORMAT_FALLBACK =
+  'SKU must not contain control characters, invisible formatting characters, or line breaks.'
+
 const SKU_TRIMMED_INVISIBLE_CHARACTERS = /[\uFEFF\p{Zl}\p{Zp}]/u
 
 export function isCatalogSkuFormatValid(value: string): boolean {
   return !SKU_TRIMMED_INVISIBLE_CHARACTERS.test(value) && CATALOG_SKU_PATTERN.test(value.trim())
+}
+
+export function isUnchangedCatalogSku(
+  currentSku: string | null | undefined,
+  initialSku: string | null | undefined,
+): boolean {
+  return typeof currentSku === 'string' && typeof initialSku === 'string' && currentSku === initialSku
 }
 
 export type CatalogProductOptionChoice = {
