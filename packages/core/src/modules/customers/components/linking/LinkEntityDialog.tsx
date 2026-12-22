@@ -136,6 +136,8 @@ export type LinkEntityDialogProps<TDetails = unknown, TLinkSettings = Record<str
   open: boolean
   onOpenChange: (open: boolean) => void
   trigger?: React.ReactElement
+  /** Current launcher when a controlled caller replaces its button while this dialog is open. */
+  returnFocusRef?: React.RefObject<HTMLElement | null>
   adapter: LinkEntityAdapter<TDetails, TLinkSettings>
   initialSelectedIds: string[]
   initialPrimaryId?: string | null
@@ -283,6 +285,7 @@ export function LinkEntityDialog<TDetails = unknown, TLinkSettings = Record<stri
   open,
   onOpenChange,
   trigger,
+  returnFocusRef,
   adapter,
   initialSelectedIds,
   initialPrimaryId,
@@ -603,7 +606,7 @@ export function LinkEntityDialog<TDetails = unknown, TLinkSettings = Record<stri
             searchInputRef.current.focus()
           }}
           onCloseAutoFocus={(event) => {
-            const returnTarget = returnFocusTargetRef.current
+            const returnTarget = returnFocusRef?.current ?? returnFocusTargetRef.current
             if (trigger || !returnTarget?.isConnected) return
             event.preventDefault()
             returnTarget.focus()
