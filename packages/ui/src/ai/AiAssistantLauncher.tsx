@@ -250,7 +250,7 @@ function AiAssistantLauncherContent({
   // (e.g. clicking a notification while already on the app) is also handled — a
   // mount-only useEffect would miss those transitions since AppShell never remounts.
   React.useEffect(() => {
-    if (!deepLinkParam) return
+    if (deepLinkParam === null) return
     const safeId = parseSafeConversationId(deepLinkParam)
     if (!safeId) {
       setDeepLinkConversationId(null)
@@ -261,7 +261,11 @@ function AiAssistantLauncherContent({
 
   React.useEffect(() => {
     const safeConversationId = parseSafeConversationId(deepLinkConversationId)
-    if (!safeConversationId || !agentsLoaded || agents.length === 0) return
+    if (!safeConversationId) {
+      deepLinkHandledRef.current = null
+      return
+    }
+    if (!agentsLoaded || agents.length === 0) return
     if (deepLinkHandledRef.current === safeConversationId) return
     deepLinkHandledRef.current = safeConversationId
     let cancelled = false

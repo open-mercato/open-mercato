@@ -10,11 +10,18 @@ import { AiAssistantLauncher, AI_ASSISTANT_LAUNCHER_OPEN_EVENT } from '../AiAssi
 import { useAiAssistantAvailable } from '../useAiAssistantAvailable'
 
 let mockSearch = ''
+const mockRouterReplace = jest.fn()
 
 jest.mock('next/navigation', () => ({
-  useRouter: () => ({ replace: jest.fn() }),
+  useRouter: () => ({ replace: mockRouterReplace }),
   usePathname: () => '/',
   useSearchParams: () => new URLSearchParams(mockSearch),
+}))
+
+jest.mock('../AiChat', () => ({
+  AiChat: ({ conversationId }: { conversationId?: string }) => (
+    <div data-testid="mock-ai-chat" data-conversation-id={conversationId ?? ''} />
+  ),
 }))
 
 jest.mock('../../backend/utils/apiCall', () => ({
@@ -31,6 +38,7 @@ const aiAvailableMock = useAiAssistantAvailable as jest.MockedFunction<typeof us
 describe('<AiAssistantLauncher>', () => {
   beforeEach(() => {
     mockSearch = ''
+    mockRouterReplace.mockReset()
     apiCallMock.mockReset()
     aiAvailableMock.mockReset()
     aiAvailableMock.mockReturnValue(true)
@@ -207,5 +215,130 @@ describe('<AiAssistantLauncher>', () => {
     })
 
     expect(apiCallMock).not.toHaveBeenCalled()
+  }, 60_000)
+
+  it('re-fetches and reopens chat on valid -> invalid -> same-valid mounted navigation', async () => {
+    const validId = 'conv-valid-reopen'
+    let conversationCalls = 0
+    apiCallMock.mockImplementation(async (url: string) => {
+      if (url === '/api/ai_assistant/health') {
+        return { ok: true, result: { healthy: true } }
+      }
+      if (url === '/api/ai_assistant/ai/agents') {
+        return {
+          ok: true,
+          result: {
+            aiConfigured: true,
+            agents: [
+              {
+                id: 'catalog.catalog_assistant',
+                label: 'Catalog Assistant',
+                description: 'Explore catalog data',
+                mutationPolicy: 'read-only',
+              },
+            ],
+          },
+        }
+      }
+      if (url === `/api/ai_assistant/ai/conversations/${validId}`) {
+        conversationCalls += 1
+        // First lookup fails (e.g. transient 403/404) so chat stays closed while
+        // deepLinkHandledRef still holds validId; second lookup succeeds and opens chat.
+        if (conversationCalls === 1) {
+          return { ok: false, status: 403, result: null }
+        }
+        return {
+          ok: true,
+          result: { conversation: { agentId: 'catalog.catalog_assistant' } },
+        }
+      }
+      throw new Error(`Unexpected apiCall: ${url}`)
+    })
+
+    mockSearch = `openAiConversation=${validId}`
+    const { rerender } = renderWithProviders(<AiAssistantLauncher />)
+
+    await waitFor(() => {
+      expect(conversationCalls).toBe(1)
+    })
+    expect(screen.queryByTestId('mock-ai-chat')).toBeNull()
+
+    // Navigate to an invalid dot-segment while staying mounted: must NOT fetch,
+    // and must clear deepLinkHandledRef so returning to validId works.
+    apiCallMock.mockClear()
+    mockSearch = 'openAiConversation=..'
+    rerender(<AiAssistantLauncher />)
+
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(apiCallMock).not.toHaveBeenCalled()
+
+    // Navigate back to the same valid ID on the same mounted launcher.
+    mockSearch = `openAiConversation=${validId}`
+    rerender(<AiAssistantLauncher />)
+
+    await waitFor(() => {
+      expect(conversationCalls).toBe(2)
+    })
+    expect(await screen.findByTestId('mock-ai-chat')).toBeInTheDocument()
+    expect(mockRouterReplace).toHaveBeenCalledWith('/', { scroll: false })
+  }, 60_000)
+
+  it('clears handled state on empty ?openAiConversation= so returning to the same valid id re-fetches', async () => {
+    const validId = 'conv-valid-empty-nav'
+    let conversationCalls = 0
+    apiCallMock.mockImplementation(async (url: string) => {
+      if (url === '/api/ai_assistant/health') {
+        return { ok: true, result: { healthy: true } }
+      }
+      if (url === '/api/ai_assistant/ai/agents') {
+        return {
+          ok: true,
+          result: {
+            aiConfigured: true,
+            agents: [
+              {
+                id: 'catalog.catalog_assistant',
+                label: 'Catalog Assistant',
+                description: 'Explore catalog data',
+                mutationPolicy: 'read-only',
+              },
+            ],
+          },
+        }
+      }
+      if (url === `/api/ai_assistant/ai/conversations/${validId}`) {
+        conversationCalls += 1
+        return {
+          ok: true,
+          result: { conversation: { agentId: 'catalog.catalog_assistant' } },
+        }
+      }
+      throw new Error(`Unexpected apiCall: ${url}`)
+    })
+
+    mockSearch = `openAiConversation=${validId}`
+    const { rerender } = renderWithProviders(<AiAssistantLauncher />)
+
+    await waitFor(() => {
+      expect(conversationCalls).toBe(1)
+    })
+
+    apiCallMock.mockClear()
+    mockSearch = 'openAiConversation='
+    rerender(<AiAssistantLauncher />)
+
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(apiCallMock).not.toHaveBeenCalled()
+
+    mockSearch = `openAiConversation=${validId}`
+    rerender(<AiAssistantLauncher />)
+
+    await waitFor(() => {
+      expect(conversationCalls).toBe(2)
+    })
   }, 60_000)
 })

@@ -110,7 +110,9 @@ export function ConversationShareDialog({ open, onOpenChange, conversationId }: 
       if (!baseUrl) {
         setParticipants([])
         setOwnerUserId(null)
+        setUsers([])
         setLoading(false)
+        setLoadingUsers(false)
         setError(t('common.error', 'Something went wrong.'))
         return
       }
@@ -189,6 +191,19 @@ export function ConversationShareDialog({ open, onOpenChange, conversationId }: 
   const getUserLabel = (userId: string) => {
     const u = users.find((u) => u.id === userId)
     return u ? formatUserLabel(u) : userId
+  }
+
+  const formatRoleLabel = (role: string) => {
+    switch (role) {
+      case 'viewer':
+        return t('ai_assistant.share.roles.viewer', 'Viewer')
+      case 'commenter':
+        return t('ai_assistant.share.roles.commenter', 'Commenter')
+      case 'owner':
+        return t('ai_assistant.share.roles.owner', 'Owner')
+      default:
+        return role
+    }
   }
 
   return (
@@ -283,7 +298,7 @@ export function ConversationShareDialog({ open, onOpenChange, conversationId }: 
                 >
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-sm text-foreground">{getUserLabel(p.userId)}</p>
-                    <p className="text-xs text-muted-foreground capitalize">{p.role}</p>
+                    <p className="text-xs text-muted-foreground">{formatRoleLabel(p.role)}</p>
                   </div>
                   <Button
                     type="button"
