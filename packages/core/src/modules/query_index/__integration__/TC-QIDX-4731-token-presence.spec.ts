@@ -3,6 +3,7 @@ import { getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { tokenizeText } from '@open-mercato/shared/lib/search/tokenize'
+import { hashSearchToken, resolveSearchTokenWriteKey } from '@open-mercato/shared/lib/search/tokenKey'
 import {
   createCustomEntity,
   createRecord,
@@ -13,6 +14,8 @@ import {
   saveFieldDefinitions,
   uniqueEntityId,
 } from '../../entities/__integration__/helpers/entitiesApi'
+
+export const integrationMeta = { dependsOnModules: ['entities'] }
 
 /**
  * Search token availability routing (.ai/specs/2026-07-31-search-token-probe-index.md).
@@ -71,20 +74,47 @@ test.describe('TC-QIDX-4731: token presence routing', () => {
       fallbackRecordId = expectUuid(fallbackRecordBody?.item?.recordId, 'fallback record id')
 
       const seedTokens = async (entityId: string, recordId: string, marker: string): Promise<void> => {
-        const hashes = tokenizeText(marker).hashes
-        expect(hashes.length, 'marker should produce search-token hashes').toBeGreaterThan(0)
+        const tokens = tokenizeText(marker).tokens
+        expect(tokens.length, 'marker should produce search tokens').toBeGreaterThan(0)
         await withClient(async (client) => {
-          const inserted = await client.query(
-            `insert into search_tokens
-               (id, entity_type, entity_id, organization_id, tenant_id, field, token_hash, token, created_at)
-             select gen_random_uuid(), storage.entity_type, storage.entity_id,
-                    storage.organization_id, storage.tenant_id, 'title', hash.token_hash, null, now()
-             from custom_entities_storage storage
-             cross join unnest($3::text[]) as hash(token_hash)
-             where storage.entity_type = $1 and storage.entity_id = $2`,
-            [entityId, recordId, hashes],
+          const storageRow = (
+            await client.query<{ organization_id: string | null; tenant_id: string | null }>(
+              `select organization_id, tenant_id from custom_entities_storage where entity_type = $1 and entity_id = $2`,
+              [entityId, recordId],
+            )
+          ).rows[0]
+          expect(storageRow, 'custom entity storage row should exist').toBeDefined()
+          const writeKey = await resolveSearchTokenWriteKey({ tenantId: storageRow.tenant_id })
+          const keyedHashes = tokens.map((tok) => hashSearchToken(tok, writeKey))
+          await client.query(
+            `insert into search_token_entity_types (name) values ($1) on conflict (name) do nothing`,
+            [entityId],
           )
-          expect(inserted.rowCount, 'fixture should seed every marker hash').toBe(hashes.length)
+          await client.query(
+            `insert into search_token_fields (name) values ('title') on conflict (name) do nothing`,
+          )
+          const entityTypeId = (
+            await client.query<{ id: number }>(
+              `select id from search_token_entity_types where name = $1`,
+              [entityId],
+            )
+          ).rows[0].id
+          const fieldId = (
+            await client.query<{ id: number }>(
+              `select id from search_token_fields where name = 'title'`,
+            )
+          ).rows[0].id
+          let insertedCount = 0
+          for (const { hash, keyVersion } of keyedHashes) {
+            const inserted = await client.query(
+              `insert into search_tokens
+                 (token_hash, created_at, tenant_id, organization_id, entity_id, entity_type, field, key_version)
+               values ($1::bigint, now(), $2::uuid, $3::uuid, $4::uuid, $5::smallint, $6::integer, $7::smallint)`,
+              [hash, storageRow.tenant_id, storageRow.organization_id, recordId, entityTypeId, fieldId, keyVersion],
+            )
+            insertedCount += inserted.rowCount ?? 0
+          }
+          expect(insertedCount, 'fixture should seed every marker hash').toBe(tokens.length)
         })
       }
 
@@ -105,7 +135,12 @@ test.describe('TC-QIDX-4731: token presence routing', () => {
       ).toBe(true)
 
       await withClient(async (client) => {
-        await client.query('delete from search_tokens where entity_type = $1', [fallbackEntityId])
+        await client.query(
+          `delete from search_tokens st
+             using search_token_entity_types et
+            where st.entity_type = et.id and et.name = $1`,
+          [fallbackEntityId],
+        )
       })
 
       expect(
@@ -115,7 +150,9 @@ test.describe('TC-QIDX-4731: token presence routing', () => {
     } finally {
       await withClient(async (client) => {
         await client.query(
-          'delete from search_tokens where entity_type = any($1::text[])',
+          `delete from search_tokens st
+             using search_token_entity_types et
+            where st.entity_type = et.id and et.name = any($1::text[])`,
           [[tokenEntityId, fallbackEntityId]],
         )
       }).catch(() => undefined)

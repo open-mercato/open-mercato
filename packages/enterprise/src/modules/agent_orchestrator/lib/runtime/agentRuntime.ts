@@ -1,3 +1,4 @@
+import { isOfflineModelReplay, ModelReplayError } from '../eval/modelReplay'
 import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
@@ -9,19 +10,12 @@ import { getCurrentRunId } from './runContext'
 import { acquireAgentRunSlot, type AgentRunSlotRelease } from './admission'
 import { withAgentActor } from '../identity/agentWriteScope'
 import { registerAgentKindNoBypassSubscriber } from '../identity/agentNoBypassSubscriber'
-import { AgentNotFoundError } from './errors'
+import { AgentCallSettingsUnsupportedError, AgentNotFoundError, AgentRunCancelledError } from './errors'
+import { enforceAgentInvocable } from '../access/agentInvokeAccess'
+import { resolveRunAsForAgent } from '../identity/resolveRunAsForAgent'
 import type { AgentRunCtx } from './persistence'
 
 export type { AgentRunCtx } from './persistence'
-// Error classes moved to `./errors` (native-runtime Phase 1 extraction);
-// re-exported so every existing `from './agentRuntime'` import keeps working.
-export {
-  AgentNotFoundError,
-  AgentRunTimeoutError,
-  AgentOutputInvalidError,
-  AgentGuardrailBlockedError,
-} from './errors'
-export { DEFAULT_CONTEXT_TOKEN_BUDGET } from './nativeAgentRunner'
 
 export type AgentRuntimeDeps = {
   container: AwilixContainer
@@ -32,9 +26,9 @@ export type AgentRuntimeDeps = {
  * Runtime dispatch service: resolves the registered agent entry, applies the
  * cross-runtime protections (admission gate, agent-actor no-bypass scope), and
  * dispatches on `entry.runtime` — `'opencode'` to the OpenCode runner (file
- * agents, deprecation planned), everything else (`'native'` and its accepted
- * legacy alias `'in-process'`) to the {@link NativeAgentRunner}, the extracted
- * in-process engine (lightweight-agent-runtime spec Phase 1).
+ * agents, deprecation planned), everything else (`'native'`) to the
+ * {@link NativeAgentRunner}, the extracted in-process engine
+ * (lightweight-agent-runtime spec Phase 1).
  *
  * The call surface (`agentRuntime.run(agentId, input, ctx)`) is unchanged —
  * callers stay runtime-agnostic.
@@ -52,9 +46,17 @@ export class AgentRuntimeService {
     await ensureAgentsLoaded()
     const entry = getAgentEntry(agentId)
     if (!entry) throw new AgentNotFoundError(agentId)
+    await enforceAgentInvocable(this.container, entry, ctx)
+    if (entry.runtime === 'opencode' && isOfflineModelReplay()) throw new ModelReplayError('model_replay_unsupported_runtime')
+    if (entry.runtime === 'opencode' && ctx.callSettings && Object.keys(ctx.callSettings).length > 0) {
+      throw new AgentCallSettingsUnsupportedError(agentId)
+    }
+    const runAs = ctx.runAs ?? (await resolveRunAsForAgent(this.container, { agentId, entry, ctx }))
+    const runCtx: AgentRunCtx = runAs && !ctx.runAs ? { ...ctx, runAs } : ctx
 
     // Runtime no-bypass enforcement (Wave 4 Phase 3, layer B-b). When the run is
-    // bound to a provisioned agent principal (`ctx.runAs`), bind the async-scoped
+    // bound to a provisioned agent principal (the caller's `ctx.runAs`, or the
+    // agent's own enabled principal resolved above), bind the async-scoped
     // agent-actor context for the WHOLE run and register the fail-closed flush-time
     // subscriber on the EM. From here on any write reaching `em.flush()` that is
     // NOT inside the agent's own audited Command write throws — making a raw
@@ -67,13 +69,17 @@ export class AgentRuntimeService {
           commandBus: this.commandBus,
           openCodeClient: this.container.resolve('openCodeClient'),
         })
-        return runner.run(entry, input, ctx)
+        return runner.run(entry, input, runCtx)
       }
       const runner = new NativeAgentRunner({
         container: this.container,
         commandBus: this.commandBus,
       })
-      return runner.run(agentId, entry, input, ctx)
+      return runner.run(agentId, entry, input, runCtx)
+    }
+
+    if (ctx.abortSignal?.aborted) {
+      throw new AgentRunCancelledError(agentId, ctx.abortSignal.reason)
     }
 
     // Admission gate (performance hardening Phase 2): bounded global +
@@ -83,12 +89,20 @@ export class AgentRuntimeService {
     // parent's admitted budget; gating it too would livelock `delegate_agent`
     // fan-out at saturation. Covers BOTH runtimes dispatched below.
     const isNestedRun = Boolean(ctx.parentRunId ?? getCurrentRunId())
-    const releaseRunSlot: AgentRunSlotRelease | null = isNestedRun
-      ? null
-      : await acquireAgentRunSlot(ctx.tenantId)
+    let releaseRunSlot: AgentRunSlotRelease | null = null
+    if (!isNestedRun) {
+      try {
+        releaseRunSlot = await acquireAgentRunSlot(ctx.tenantId, ctx.abortSignal)
+      } catch (err) {
+        if (ctx.abortSignal?.aborted) {
+          throw new AgentRunCancelledError(agentId, ctx.abortSignal.reason)
+        }
+        throw err
+      }
+    }
 
     try {
-      if (ctx.runAs) {
+      if (runAs) {
         try {
           registerAgentKindNoBypassSubscriber(this.container.resolve('em') as EntityManager)
         } catch {
@@ -96,7 +110,7 @@ export class AgentRuntimeService {
           // any EM that did get the subscriber (the shared request EM).
         }
         return await withAgentActor(
-          { agentUserId: ctx.runAs.agentUserId, onBehalfOfUserId: ctx.runAs.onBehalfOfUserId ?? null },
+          { agentUserId: runAs.agentUserId, onBehalfOfUserId: runAs.onBehalfOfUserId ?? null },
           dispatch,
         )
       }

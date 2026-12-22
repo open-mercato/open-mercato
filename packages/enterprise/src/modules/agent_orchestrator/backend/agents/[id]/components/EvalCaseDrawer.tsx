@@ -28,13 +28,26 @@ import { createCrud } from '@open-mercato/ui/backend/utils/crud'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
 import { formatDateTime } from '../../../../components/types'
 
 type EvalCaseStatus = 'draft' | 'approved' | 'archived'
-type EvalCaseSourceType = 'correction' | 'golden_run'
+type EvalCaseSourceType = 'correction' | 'golden_run' | 'file' | 'manual'
+
+const SOURCE_TYPE_LABEL_KEY: Record<EvalCaseSourceType, string> = {
+  correction: 'agent_orchestrator.evalCases.sourceType.correction',
+  golden_run: 'agent_orchestrator.evalCases.sourceType.goldenRun',
+  file: 'agent_orchestrator.evalCases.sourceType.file',
+  manual: 'agent_orchestrator.evalCases.sourceType.manual',
+}
+
+function parseSourceType(raw: string | null): EvalCaseSourceType {
+  return raw === 'correction' || raw === 'file' || raw === 'manual' ? raw : 'golden_run'
+}
 
 const STATUS_TONE: StatusMap<EvalCaseStatus> = {
   draft: 'info',
@@ -47,7 +60,7 @@ type EvalCaseDetail = {
   name: string | null
   status: EvalCaseStatus
   sourceType: EvalCaseSourceType
-  sourceId: string
+  sourceId: string | null
   agentDefinitionId: string
   processType: string | null
   input: unknown
@@ -93,7 +106,7 @@ function mapDetail(record: Record<string, unknown>): EvalCaseDetail | null {
     id,
     name: readString(record, 'name') || null,
     status: statusRaw === 'approved' ? 'approved' : statusRaw === 'archived' ? 'archived' : 'draft',
-    sourceType: sourceTypeRaw === 'correction' ? 'correction' : 'golden_run',
+    sourceType: parseSourceType(sourceTypeRaw),
     sourceId: readString(record, 'source_id', 'sourceId'),
     agentDefinitionId: readString(record, 'agent_definition_id', 'agentDefinitionId'),
     processType: readString(record, 'process_type', 'processType') || null,
@@ -123,6 +136,8 @@ function MetaRow({ label, value }: { label: string; value: React.ReactNode }) {
 export function EvalCaseDrawer({ open, onOpenChange, mode, caseId, agentId, agentLabel, onChanged }: EvalCaseDrawerProps) {
   const t = useT()
   const locale = useLocale()
+  const dateLocaleSettings = useDateLocaleSettings()
+  const scopeVersion = useOrganizationScopeVersion()
   const [detail, setDetail] = React.useState<EvalCaseDetail | null>(null)
   const [isLoading, setIsLoading] = React.useState(false)
   const [isBusy, setIsBusy] = React.useState(false)
@@ -154,8 +169,12 @@ export function EvalCaseDrawer({ open, onOpenChange, mode, caseId, agentId, agen
       setDetail(null)
       return
     }
+    setDetail(null)
     void load()
-  }, [open, mode, caseId, load])
+    return () => {
+      loadGenerationRef.current += 1
+    }
+  }, [open, mode, caseId, load, scopeVersion])
 
   const changeStatus = React.useCallback(async (action: 'approve' | 'archive') => {
     if (!detail) return
@@ -359,11 +378,7 @@ export function EvalCaseDrawer({ open, onOpenChange, mode, caseId, agentId, agen
                       {t(`agent_orchestrator.evalCases.status.${detail.status}`)}
                     </StatusBadge>
                     <span className="text-xs text-muted-foreground">
-                      {t(
-                        detail.sourceType === 'correction'
-                          ? 'agent_orchestrator.evalCases.sourceType.correction'
-                          : 'agent_orchestrator.evalCases.sourceType.goldenRun',
-                      )}
+                      {t(SOURCE_TYPE_LABEL_KEY[detail.sourceType])}
                     </span>
                     <span className="font-mono text-xs text-muted-foreground">{detail.id}</span>
                   </div>
@@ -408,11 +423,7 @@ export function EvalCaseDrawer({ open, onOpenChange, mode, caseId, agentId, agen
                     <div className="grid gap-3 sm:grid-cols-2">
                       <MetaRow
                         label={t('agent_orchestrator.evalCases.col.sourceType')}
-                        value={t(
-                          detail.sourceType === 'correction'
-                            ? 'agent_orchestrator.evalCases.sourceType.correction'
-                            : 'agent_orchestrator.evalCases.sourceType.goldenRun',
-                        )}
+                        value={t(SOURCE_TYPE_LABEL_KEY[detail.sourceType])}
                       />
                       <MetaRow
                         label={t('agent_orchestrator.evalCases.col.sourceId')}
@@ -428,11 +439,11 @@ export function EvalCaseDrawer({ open, onOpenChange, mode, caseId, agentId, agen
                       />
                       <MetaRow
                         label={t('agent_orchestrator.evalCases.col.created')}
-                        value={formatDateTime(detail.createdAt, locale) ?? '—'}
+                        value={formatDateTime(detail.createdAt, locale, dateLocaleSettings) ?? '—'}
                       />
                       <MetaRow
                         label={t('agent_orchestrator.evalCases.detail.updated')}
-                        value={formatDateTime(detail.updatedAt, locale) ?? '—'}
+                        value={formatDateTime(detail.updatedAt, locale, dateLocaleSettings) ?? '—'}
                       />
                     </div>
                   </section>

@@ -6,6 +6,8 @@
 - **Package:** `@open-mercato/documents` (workspace package) · module id `documents`
 - **Author:** Platform team
 
+The [managed collaboration specification](2026-12-21-managed-documents-collaboration.md) updates the startup, endpoint discovery, diagnostics and recovery behavior below. Existing external sidecars remain supported.
+
 ## TLDR
 
 A tenant/organization-scoped backoffice module where staff author rich-text documents together in **real time**. Word-like editing (headings, bold/italic, lists, tables, links, images, alignment, highlight, colour) on a **TipTap v3** surface, backed by a **Yjs** CRDT synced over a **Hocuspocus** WebSocket sidecar with **live-cursor presence**. Documents live in **folders**, are shared **per document** (owner / editor / commenter / viewer), carry **inline comments + @mentions** that fire Open Mercato notifications, keep **version history**, and export to **.docx** and **PDF**.
@@ -456,7 +458,11 @@ A second interceptor family guards undo against archive state: undoing `document
 
 Hocuspocus over WebSocket at `NEXT_PUBLIC_DOCUMENTS_COLLAB_URL`. Not an HTTP route. Auth via the short-lived v2 collab token; `onAuthenticate` enforces scope, origin, and tier; read-only is enforced at the message level. The message protocol is the standard Yjs sync + awareness protocol (opaque binary), bounded by `DOCUMENTS_COLLAB_MAX_PAYLOAD_BYTES`.
 
-### Named version save protocol
+The URL returned by the token route pins a collaboration generation for the lifetime of the local Y.Doc. The sidecar checks it against the loaded room before sync. An unversioned connection can join only generation 1. A stale connection must start again with a fresh document. A pending plain-text copy is offered for manual recovery and never merged automatically.
+
+### Save before archive, export or named version
+
+Before archiving or exporting an editable document, await the same save acknowledgement used by named versions. A failed save cancels the action. Read-only exports remain available and warn when uploaded images will be omitted. On a single-user conflict the editor keeps the latest local text read-only until the user can download a copy and explicitly reload.
 
 Named versions first await the active editor's durable-content save barrier. Single-user fallback drains its debounced/in-flight content writes using each returned optimistic-lock token. Collaboration sends a correlated `documents.content.save` stateless message (`requestId`: UUID); the authenticated sidecar expedites the normal store queue, preserving its mutex, CAS merge and Redis fanout. It responds only to that connection with `documents.content.saved` (`requestId`, `saved`: boolean). Success requires a confirmed materialized durable snapshot containing the requested Yjs state vector **and deletions**, even with concurrent collaborator edits. Socket sync or completion of a failed store hook is insufficient. Save failure, unavailable editor, disconnect or a 15-second acknowledgement timeout prevents the versions POST and success notification. Existing HTTP payloads and routes stay compatible; older sidecars time out safely until upgraded.
 
@@ -544,6 +550,8 @@ Inserted peer values are **deliberate static snapshots**: later source-record ch
 `document` is a registry entry, not a new mechanism: `document_entity_links.linked_document_id` reuses the table's per-target-column design, and verification uses the same HTTP self-lookup every other type uses, forwarding the caller's credentials to `GET /api/documents?id=<uuid>`. Per-document sharing is therefore enforced by definition — the list route only returns documents visible to the caller. Self-links are rejected at the picker, the link-create command, and the DB CHECK.
 
 The related-records rail gains a **"Referenced by"** section backed by the M6-shipped `entityType`/`entityId` relation filters, so visibility filtering, pagination, and safe labels are inherited. A user with no access to a referencing document never sees its title or existence — it is absent, not redacted-but-present.
+
+Document backlink targets are authorized locally with the same tenant/organization-scoped viewer check as the document detail, so the rail does not depend on an HTTP request back to `APP_URL`. Other record types retain their peer-module access verification. The offline editor notice links to the collaboration setup guide while preserving single-user save and read-only behavior.
 
 The `archived=exclude` default applies to the documents list, the related-documents injection widget, and the backlinks section (all three consume the list route). It does **not** apply to the exact-`id` verification lookup or the outgoing links rail, where a link to an archived target resolves with its normal label plus a localized "Archived" badge (the verification response additively carries `archivedAt`). Chips in content stay plain — they are static content, not live relation state.
 
@@ -723,9 +731,15 @@ Integration fixtures are created and cleaned up by each test and never rely on s
 
 ## Changelog
 
+- **2026-12-21** — [#13685](https://github.com/open-mercato/open-mercato/issues/13685) adds managed startup in new standalone apps, runtime endpoint selection, a readiness command and safe retry after initial sync failure.
+
+- **2026-12-21** — [#13536](https://github.com/open-mercato/open-mercato/issues/13536) covers restore and draft recovery, save ordering, linked record insertion, comment links, mention identity, share pagination, template search and list ordering. List search is explicitly title-only. `lastActivityAt` includes body edits while `updatedAt` remains the metadata lock token. Share lists expose an optional `nextCursor` for the next bounded page.
+
 - **2026-10-26** — Issue #7837: require effective scoped `documents.view` for watch and mention recipients, including owners and retained shares, and revalidate at notification persistence. Missing authorization fails closed. Preserve hierarchical organization grants through the existing fresh scope resolver and consolidated feature policy. Keep mention grant decisions on the document relationship tier so revoked module access cannot downgrade retained editor shares or add redundant direct shares. Unit coverage includes owners, direct/role shares, managers, wildcard grants, inherited and denied organization access, service failure, share preservation, and real sidecar authorization; API regression coverage retains shares and subscriptions across view revocation, including an explicit mention grant request. Existing public signatures and database schema remain unchanged.
 
 - **2026-10-26** — Fix #7839: named-version creation awaits fallback persistence or a correlated durable collaboration acknowledgement; failed or unavailable saves cannot create a misleading successful snapshot. Existing HTTP contracts remain unchanged.
+
+- **2026-10-18** — Fixed document backlinks failing when the application's self-HTTP lookup is unavailable, preserving scoped viewer authorization. Added localized realtime setup guidance and administrator troubleshooting steps; regression coverage extends the route, editor, and `TC-DOCUMENTS-017` fallback flow (#5596).
 
 - **2026-07-08** — Spec created from the approved design and hardened by a pre-implementation backward-compatibility audit: concrete sidecar auth handshake (collab-token mint and verify), post-connect write enforcement and revocation, document-tier-gated image proxy, `DocumentContentService` search-freshness contract, explicit encryption and search field policy, epoch-reset version-restore protocol, shared editor config, local entity-id constants, re-share upsert, and a real PDF export endpoint. **M1–M4 implemented and verified**: shared-docs core (11 entities across the milestone set, per-document sharing, folders, CRUD APIs, image proxy, TipTap editor), the Hocuspocus realtime sidecar with collab-token handshake and live cursors, comments/@mentions with version history, and docx/PDF export.
 - **2026-07-09** — **M5 implemented and verified**: TipTap keep-verdict recorded with sourced licensing and performance research; naked-GUID elimination via a shared `resolveUserLabels` and out-of-band comment mentions; Google-Docs UX (alignment, highlight, colour, undo/redo, outline, word count, inline rename); the `entityRef` chip node with an `@`-trigger EntityPicker; and `document_templates` with client-side instantiation and seeded defaults.

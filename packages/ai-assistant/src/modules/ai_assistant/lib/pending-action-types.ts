@@ -23,13 +23,23 @@ export const AI_PENDING_ACTION_QUEUE_MODES = ['inline', 'stack'] as const
 
 export type AiPendingActionQueueMode = (typeof AI_PENDING_ACTION_QUEUE_MODES)[number]
 
+export const AI_PENDING_ACTION_CHANNELS = ['agent', 'mcp', 'tools-api'] as const
+
+export type AiPendingActionChannel = (typeof AI_PENDING_ACTION_CHANNELS)[number]
+
+export const AI_RAW_TOOL_AGENT_ID = 'ai_assistant.raw_tool'
+
+export const AI_PENDING_ACTION_APPROVE_FEATURE = 'ai_assistant.pending_actions.approve'
+
+export const NO_RESOLVER_SIDE_EFFECTS_MESSAGE =
+  'Tool did not declare a field-diff resolver; action will proceed without a preview.'
+
 /**
  * Allowed state-machine edges for `AiPendingAction.status`:
  *
  * ```
- *     pending ──┬─▶ confirmed ──▶ executing ──▶ failed
- *               │                        └──▶ (terminal success keeps status = 'confirmed'
- *               │                               and stores executionResult.recordId)
+ *     pending ──┬─▶ confirmed ──▶ executing ──┬─▶ failed
+ *               │                             └─▶ confirmed (terminal success with executionResult)
  *               ├─▶ cancelled
  *               └─▶ expired
  * ```
@@ -114,6 +124,16 @@ export type AiPendingActionExecutionErrorDetails = {
   [key: string]: unknown
 }
 
+export type AiPendingActionReconciliationOutcome = 'applied' | 'not_applied'
+
+export type AiPendingActionReconciliationMetadata = {
+  outcome: AiPendingActionReconciliationOutcome
+  auditVerified: true
+  reconciledByUserId: string
+  reconciledAt: string
+  reason?: string
+}
+
 export type AiPendingActionExecutionResult = {
   recordId?: string
   commandName?: string
@@ -125,6 +145,7 @@ export type AiPendingActionExecutionResult = {
     input?: unknown
     stack?: string
   }
+  reconciliation?: AiPendingActionReconciliationMetadata
 }
 
 /**
@@ -162,6 +183,15 @@ export function isAiPendingActionQueueMode(
   )
 }
 
+export function isAiPendingActionChannel(
+  value: unknown,
+): value is AiPendingActionChannel {
+  return (
+    typeof value === 'string' &&
+    (AI_PENDING_ACTION_CHANNELS as readonly string[]).includes(value)
+  )
+}
+
 export function isTerminalAiPendingActionStatus(
   status: AiPendingActionStatus,
 ): boolean {
@@ -192,6 +222,41 @@ export function resolveAiPendingActionTtlSeconds(
   const parsed = Number.parseInt(String(raw), 10)
   if (!Number.isFinite(parsed) || parsed <= 0) {
     return AI_PENDING_ACTION_DEFAULT_TTL_SECONDS
+  }
+  return parsed
+}
+
+export const MCP_PENDING_ACTION_DEFAULT_TTL_SECONDS = 86400
+export const MCP_PENDING_ACTION_TTL_ENV_VAR = 'OM_MCP_PENDING_ACTION_TTL_SECONDS'
+
+export function resolveMcpPendingActionTtlSeconds(
+  env: NodeJS.ProcessEnv = process.env,
+): number {
+  const raw = env[MCP_PENDING_ACTION_TTL_ENV_VAR]
+  if (raw == null) return MCP_PENDING_ACTION_DEFAULT_TTL_SECONDS
+  const parsed = Number.parseInt(String(raw), 10)
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    return MCP_PENDING_ACTION_DEFAULT_TTL_SECONDS
+  }
+  return parsed
+}
+
+/**
+ * Conservative default age threshold before an unresolved `executing` pending
+ * action becomes eligible for explicit, audit-verified operator reconciliation.
+ * Elapsed time alone never transitions, expires, cancels, or replays a row.
+ */
+export const AI_PENDING_ACTION_EXECUTING_STALE_DEFAULT_SECONDS = 1800
+export const AI_PENDING_ACTION_EXECUTING_STALE_ENV_VAR = 'AI_PENDING_ACTION_EXECUTING_STALE_SECONDS'
+
+export function resolveAiPendingActionExecutingStaleSeconds(
+  env: NodeJS.ProcessEnv = process.env,
+): number {
+  const raw = env[AI_PENDING_ACTION_EXECUTING_STALE_ENV_VAR]
+  if (raw == null) return AI_PENDING_ACTION_EXECUTING_STALE_DEFAULT_SECONDS
+  const parsed = Number.parseInt(String(raw), 10)
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    return AI_PENDING_ACTION_EXECUTING_STALE_DEFAULT_SECONDS
   }
   return parsed
 }

@@ -2,12 +2,15 @@ import { NextResponse } from 'next/server'
 import { loadCustomFieldValues } from '@open-mercato/shared/lib/crud/custom-fields'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CheckoutLink } from '../../../data/entities'
 import { CHECKOUT_ENTITY_IDS } from '../../../lib/constants'
 import { resolveCheckoutPublicCustomFields } from '../../../lib/customFields'
+import { resolveTenantLegalEntityName } from '../../../lib/optionalLegalServices'
 import { checkoutPublicViewRateLimitConfig, enforceCheckoutRateLimit } from '../../../lib/rateLimiter'
 import { handleCheckoutRouteError, readCheckoutAccessCookie, requirePreviewContext } from '../../helpers'
 import {
+  buildCheckoutPublicLogoUrl,
   isCheckoutLinkPublic,
   resolveLoadedCheckoutCustomFields,
   serializePublicPayLink,
@@ -27,6 +30,16 @@ export async function GET(req: Request, { params }: { params: Promise<{ slug: st
     const previewRequested = url.searchParams.get('preview') === 'true'
     const previewContext = previewRequested ? await requirePreviewContext(req) : null
     const container = previewContext?.container ?? await createRequestContainer()
+    const previewScope = previewContext ? {
+      tenantId: previewContext.auth.tenantId,
+      organizationId: previewContext.auth.orgId,
+    } : undefined
+    let linkLookup: Promise<CheckoutLink | null> | undefined
+    const loadLink = () => linkLookup ??= findOneWithDecryption(container.resolve('em'), CheckoutLink, {
+      slug: resolvedParams.slug,
+      deletedAt: null,
+      ...previewScope,
+    }, undefined, previewScope)
     if (!previewRequested) {
       // Fail-open: this endpoint is read-only.
       const rateLimitResponse = await enforceCheckoutRateLimit({
@@ -36,21 +49,18 @@ export async function GET(req: Request, { params }: { params: Promise<{ slug: st
         namespace: 'checkout-public-view',
         errorMessage: 'Too many checkout page requests. Please try again later.',
         posture: 'fail-open',
+        resolveResource: async () => {
+          const link = await loadLink()
+          return link && isCheckoutLinkPublic(link.status) ? link : null
+        },
       })
       if (rateLimitResponse) return rateLimitResponse
     }
     const em = container.resolve('em')
-    const previewScope = previewContext ? {
-      tenantId: previewContext.auth.tenantId,
-      organizationId: previewContext.auth.orgId,
-    } : undefined
-    const link = await findOneWithDecryption(em, CheckoutLink, {
-      slug: resolvedParams.slug,
-      deletedAt: null,
-      ...previewScope,
-    }, undefined, previewScope)
+    const link = await loadLink()
     if (!link || (!previewRequested && !isCheckoutLinkPublic(link.status))) {
-      return NextResponse.json({ error: 'Payment link not found' }, { status: 404 })
+      const { t } = await resolveTranslations()
+      return NextResponse.json({ error: t('checkout.errors.links.notFound', 'Payment link not found') }, { status: 404 })
     }
     const available = link.maxCompletions == null
       ? true
@@ -83,9 +93,14 @@ export async function GET(req: Request, { params }: { params: Promise<{ slug: st
       customValues: normalizedCustomValues,
       displayCustomFieldsOnPage: link.displayCustomFieldsOnPage,
     })
+    const legalEntity = await resolveTenantLegalEntityName(container, link.tenantId)
     return NextResponse.json({
       ...serializePublicPayLink(link),
+      logoPreviewUrl: link.logoAttachmentId
+        ? buildCheckoutPublicLogoUrl(link.slug, { preview: previewRequested })
+        : link.logoUrl ?? null,
       publicCustomFields,
+      legalEntity,
       available: previewRequested ? false : available,
       remainingUses: link.maxCompletions == null
         ? null

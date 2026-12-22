@@ -1,22 +1,41 @@
 /**
  * @jest-environment jsdom
  */
+import * as React from 'react'
+import { ActivityLogTab } from '../ActivityLogTab'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
+import { clearAllOperations, markUndoSuccess, pushOperation, setOperationOwner } from '@open-mercato/ui/backend/operations/store'
 import { ActivitiesSection as CustomerActivitiesSection } from '../ActivitiesSection'
 
-const activityTimelineMock = jest.fn(() => null)
+const activityTimelineMock = jest.fn((_props: unknown) => null)
+const activityTimelineFiltersMock = jest.fn((_props: { refreshKey?: number }) => null)
 const readApiResultOrThrowMock = jest.fn()
+const apiCallOrThrowMock = jest.fn()
 const scopedHeadersMock = jest.fn()
+const confirmMock = jest.fn(async (..._args: unknown[]) => true)
 const surfaceRecordConflictMock = jest.fn<boolean, unknown[]>(() => false)
 
+let mockCanDeleteActivity = true
+
+jest.mock('../hooks/useActivityDeleteAccess', () => ({
+  useActivityDeleteAccess: () => () => mockCanDeleteActivity,
+}))
+
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
-  apiCallOrThrow: jest.fn(),
+  apiCallOrThrow: (...args: unknown[]) => apiCallOrThrowMock(...args),
   readApiResultOrThrow: (...args: unknown[]) => readApiResultOrThrowMock(...args),
   withScopedApiRequestHeaders: (headers: Record<string, string>, operation: () => unknown) => {
     scopedHeadersMock(headers)
     return operation()
   },
+}))
+
+jest.mock('@open-mercato/ui/backend/confirm-dialog', () => ({
+  useConfirmDialog: () => ({
+    confirm: (...args: unknown[]) => confirmMock(...args),
+    ConfirmDialogElement: null,
+  }),
 }))
 
 jest.mock('@open-mercato/ui/backend/conflicts', () => ({
@@ -58,7 +77,7 @@ jest.mock('../CustomFieldValuesList', () => ({
 }))
 
 jest.mock('../ActivityTimelineFilters', () => ({
-  ActivityTimelineFilters: () => null,
+  ActivityTimelineFilters: (props: { refreshKey?: number }) => activityTimelineFiltersMock(props),
 }))
 
 const sampleActivity = (overrides: Record<string, unknown>) => ({
@@ -70,6 +89,10 @@ const sampleActivity = (overrides: Record<string, unknown>) => ({
   ...overrides,
 })
 
+jest.mock('../hooks/useCanManageInteractions', () => ({ useCanManageInteractions: () => true }))
+jest.mock('../InlineActivityComposer', () => ({ InlineActivityComposer: () => null }))
+jest.mock('../PlannedActivitiesSection', () => ({ PlannedActivitiesSection: () => null }))
+
 jest.mock('../ActivityTimeline', () => ({
   ActivityTimeline: (props: unknown) => {
     activityTimelineMock(props)
@@ -80,7 +103,16 @@ jest.mock('../ActivityTimeline', () => ({
 describe('Customer ActivitiesSection wrapper', () => {
   beforeEach(() => {
     activityTimelineMock.mockClear()
+    activityTimelineFiltersMock.mockClear()
+    act(() => {
+      setOperationOwner('user', { tenantId: 'tenant', organizationId: 'organization' })
+      clearAllOperations()
+    })
     readApiResultOrThrowMock.mockReset()
+    apiCallOrThrowMock.mockReset()
+    scopedHeadersMock.mockClear()
+    confirmMock.mockClear()
+    confirmMock.mockResolvedValue(true)
   })
 
   it('loads canonical interactions without hitting the legacy activities route', async () => {
@@ -230,7 +262,7 @@ describe('Customer ActivitiesSection wrapper', () => {
       expect(screen.getByRole('button', { name: 'Load more' })).toBeInTheDocument()
     })
 
-    fireEvent.click(screen.getByRole('button', { name: 'Load more' }))
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Load more' })) })
 
     await waitFor(() => {
       expect(readApiResultOrThrowMock).toHaveBeenCalledWith(
@@ -335,9 +367,7 @@ describe('Customer ActivitiesSection wrapper', () => {
     expect(document.activeElement).not.toBe(searchInput)
   })
 
-  it('fetches legacy fallback pages in parallel rather than one at a time', async () => {
-    let legacyInFlight = 0
-    let legacyMaxInFlight = 0
+  it('appends each legacy page once and skips an exhausted canonical stream', async () => {
     const legacyPagesRequested: number[] = []
     readApiResultOrThrowMock.mockImplementation((url: string) => {
       if (url.startsWith('/api/customers/interactions?')) {
@@ -354,11 +384,7 @@ describe('Customer ActivitiesSection wrapper', () => {
       if (url.startsWith('/api/customers/activities?')) {
         const page = Number(new URL(url, 'http://localhost').searchParams.get('page'))
         legacyPagesRequested.push(page)
-        legacyInFlight += 1
-        legacyMaxInFlight = Math.max(legacyMaxInFlight, legacyInFlight)
-        return Promise.resolve({ items: [], totalPages: 5 }).finally(() => {
-          legacyInFlight -= 1
-        })
+        return Promise.resolve({ items: [], totalPages: 5 })
       }
       return Promise.resolve({})
     })
@@ -372,16 +398,13 @@ describe('Customer ActivitiesSection wrapper', () => {
       />,
     )
 
-    // First load (loadedPages=1) must finish and reveal the "Load more" control.
     const loadMore = await screen.findByRole('button', { name: 'Load more' })
-    fireEvent.click(loadMore)
-
-    // Loading a second page requests legacy page 2 in both the old and new code…
-    await waitFor(() => {
-      expect(legacyPagesRequested.filter((page) => page === 2)).toHaveLength(1)
-    })
-    // …but the two legacy page fetches must overlap (parallel), not run one-at-a-time.
-    expect(legacyMaxInFlight).toBeGreaterThanOrEqual(2)
+    for (let page = 2; page <= 5; page++) {
+      await act(async () => { fireEvent.click(loadMore) })
+    }
+    expect(legacyPagesRequested).toEqual([1, 2, 3, 4, 5])
+    expect(readApiResultOrThrowMock.mock.calls.filter(([url]) => url.includes('/interactions?'))).toHaveLength(2)
+    expect(screen.queryByRole('button', { name: 'Load more' })).not.toBeInTheDocument()
   })
 
   describe('mark done', () => {
@@ -485,6 +508,52 @@ describe('Customer ActivitiesSection wrapper', () => {
       expect(onDataRefresh).not.toHaveBeenCalled()
     })
 
+    it.each(['standalone', 'keyed'])('refreshes %s history and counts once after a successful conflict retry', async (host) => {
+      let replayOnSuccess: (() => void | Promise<void>) | undefined
+      const runGuardedMutation = jest.fn(async (
+        _operation: () => Promise<unknown>,
+        _payload?: Record<string, unknown>,
+        onSuccess?: () => void | Promise<void>,
+      ) => {
+        replayOnSuccess = onSuccess
+        throw new Error('[internal] blocked by a mutation guard')
+      })
+      const onDataRefresh = jest.fn()
+      function Host() {
+        const [key, setKey] = React.useState(0)
+        return (
+          <CustomerActivitiesSection
+            entityId="record-1"
+            useCanonicalInteractions
+            addActionLabel="Log activity"
+            emptyState={{ title: 'No activities logged yet' }}
+            runGuardedMutation={runGuardedMutation}
+            refreshKey={host === 'keyed' ? key : undefined}
+            onDataRefresh={() => {
+              onDataRefresh()
+              if (host === 'keyed') setKey((previous) => previous + 1)
+            }}
+          />
+        )
+      }
+      readApiResultOrThrowMock.mockResolvedValue({ items: [plannedActivity] })
+      renderWithProviders(<Host />)
+      await waitFor(() => expect(readApiResultOrThrowMock).toHaveBeenCalledTimes(1))
+      await act(async () => {
+        await latestOnMarkDone()('activity-1')
+      })
+      expect(onDataRefresh).not.toHaveBeenCalled()
+      readApiResultOrThrowMock.mockClear()
+
+      await act(async () => {
+        await replayOnSuccess?.()
+      })
+
+      expect(readApiResultOrThrowMock).toHaveBeenCalledTimes(1)
+      expect(activityTimelineFiltersMock.mock.calls.at(-1)?.[0].refreshKey).toBe(1)
+      expect(onDataRefresh).toHaveBeenCalledTimes(1)
+    })
+
     it('keeps the completed state when the parent refresh fails', async () => {
       const runGuardedMutation = jest.fn(async (operation: () => Promise<unknown>) => operation())
       const onDataRefresh = jest.fn(async () => {
@@ -498,5 +567,259 @@ describe('Customer ActivitiesSection wrapper', () => {
 
       expect(onDataRefresh).toHaveBeenCalledTimes(1)
     })
+  })
+
+  it('deletes an activity after confirmation with the optimistic-lock header', async () => {
+    const activity = sampleActivity({
+      id: 'interaction-9',
+      interactionType: 'call',
+      updatedAt: '2026-07-10T08:30:00.000Z',
+    })
+    readApiResultOrThrowMock.mockResolvedValue({ items: [activity] })
+    apiCallOrThrowMock.mockResolvedValue({ ok: true })
+
+    renderWithProviders(
+      <CustomerActivitiesSection
+        entityId="company-123"
+        useCanonicalInteractions
+        addActionLabel="Log activity"
+        emptyState={{ title: 'No activities logged yet', actionLabel: 'Log activity' }}
+      />,
+    )
+
+    await waitFor(() => expect(activityTimelineMock).toHaveBeenCalled())
+    const timelineProps = activityTimelineMock.mock.calls.at(-1)?.[0] as {
+      onDelete?: (item: Record<string, unknown>) => Promise<void>
+    }
+    expect(typeof timelineProps.onDelete).toBe('function')
+
+    readApiResultOrThrowMock.mockClear()
+    await timelineProps.onDelete?.(activity)
+
+    expect(confirmMock).toHaveBeenCalledTimes(1)
+    expect(scopedHeadersMock).toHaveBeenCalledWith(
+      expect.objectContaining({ 'x-om-ext-optimistic-lock-expected-updated-at': '2026-07-10T08:30:00.000Z' }),
+    )
+    expect(apiCallOrThrowMock).toHaveBeenCalledWith(
+      '/api/customers/interactions',
+      expect.objectContaining({ method: 'DELETE', body: JSON.stringify({ id: 'interaction-9' }) }),
+    )
+    await waitFor(() => expect(readApiResultOrThrowMock).toHaveBeenCalled())
+  })
+
+  it.each(['person', 'company'] as const)('uses the %s host key once per completion, deletion and undo', async (entityType) => {
+    const activity = sampleActivity({ id: 'interaction-9', interactionType: 'call', status: 'planned' })
+    readApiResultOrThrowMock.mockResolvedValue({ items: [activity] })
+    apiCallOrThrowMock.mockResolvedValue({ ok: true })
+    const refreshPlanned = jest.fn()
+    function Host() {
+      const [key, setKey] = React.useState(0)
+      return (
+        <ActivityLogTab
+          entityId="record-1"
+          entityType={entityType}
+          useCanonicalInteractions
+          refreshKey={key}
+          plannedActivities={[]}
+          onScheduleRequested={jest.fn()}
+          onEditActivity={jest.fn()}
+          onActivityCreated={() => {
+            refreshPlanned()
+            setKey((value) => value + 1)
+          }}
+        />
+      )
+    }
+    renderWithProviders(<Host />)
+    await waitFor(() => expect(readApiResultOrThrowMock).toHaveBeenCalledTimes(1))
+    const actions = () => activityTimelineMock.mock.calls.at(-1)?.[0] as {
+      onMarkDone: (id: string) => Promise<void>
+      onDelete: (item: Record<string, unknown>) => Promise<void>
+    }
+    await act(() => actions().onMarkDone('interaction-9'))
+    expect(readApiResultOrThrowMock).toHaveBeenCalledTimes(2)
+    await act(() => actions().onDelete(activity))
+    expect(readApiResultOrThrowMock).toHaveBeenCalledTimes(3)
+    await act(async () => {
+      pushOperation({
+        id: 'log-1', undoToken: 'undo-1', commandId: 'customers.interactions.delete',
+        actionLabel: null, resourceKind: 'customers.interaction', resourceId: 'interaction-9',
+        executedAt: new Date().toISOString(),
+      })
+      markUndoSuccess('undo-1')
+    })
+    expect(readApiResultOrThrowMock).toHaveBeenCalledTimes(4)
+    expect(refreshPlanned).toHaveBeenCalledTimes(3)
+    expect(activityTimelineFiltersMock.mock.calls.at(-1)?.[0].refreshKey).toBe(3)
+  })
+
+  it('reloads the filter chip counts after a delete so they stop counting the removed activity (#9487)', async () => {
+    const activity = sampleActivity({ id: 'interaction-9', interactionType: 'call' })
+    readApiResultOrThrowMock.mockResolvedValue({ items: [activity] })
+    apiCallOrThrowMock.mockResolvedValue({ ok: true })
+
+    renderWithProviders(
+      <CustomerActivitiesSection
+        entityId="company-123"
+        useCanonicalInteractions
+        addActionLabel="Log activity"
+        emptyState={{ title: 'No activities logged yet', actionLabel: 'Log activity' }}
+      />,
+    )
+
+    await waitFor(() => expect(activityTimelineMock).toHaveBeenCalled())
+    const timelineProps = activityTimelineMock.mock.calls.at(-1)?.[0] as {
+      onDelete?: (item: Record<string, unknown>) => Promise<void>
+    }
+    const countsKeyBeforeDelete = activityTimelineFiltersMock.mock.calls.at(-1)?.[0].refreshKey
+
+    await act(async () => {
+      await timelineProps.onDelete?.(activity)
+    })
+
+    await waitFor(() =>
+      expect(activityTimelineFiltersMock.mock.calls.at(-1)?.[0].refreshKey).not.toBe(countsKeyBeforeDelete),
+    )
+  })
+
+  it('reloads the filter chip counts when the host refresh key changes after a create', async () => {
+    readApiResultOrThrowMock.mockResolvedValue({ items: [] })
+    const props = {
+      entityId: 'company-123',
+      useCanonicalInteractions: true,
+      addActionLabel: 'Log activity',
+      emptyState: { title: 'No activities logged yet', actionLabel: 'Log activity' },
+    }
+
+    const { rerender } = renderWithProviders(<CustomerActivitiesSection {...props} refreshKey={0} />)
+    await waitFor(() => expect(activityTimelineFiltersMock).toHaveBeenCalled())
+    const countsKeyBeforeCreate = activityTimelineFiltersMock.mock.calls.at(-1)?.[0].refreshKey
+
+    rerender(<CustomerActivitiesSection {...props} refreshKey={1} />)
+
+    await waitFor(() =>
+      expect(activityTimelineFiltersMock.mock.calls.at(-1)?.[0].refreshKey).not.toBe(countsKeyBeforeCreate),
+    )
+  })
+
+  it('reloads the timeline and notifies the host when an activity delete is undone (#9488)', async () => {
+    readApiResultOrThrowMock.mockResolvedValue({ items: [] })
+    const onDataRefresh = jest.fn()
+    act(() => {
+      pushOperation({
+        id: 'log-1',
+        undoToken: 'undo-token-1',
+        commandId: 'customers.interactions.delete',
+        actionLabel: null,
+        resourceKind: 'customers.interaction',
+        resourceId: 'interaction-9',
+        executedAt: new Date().toISOString(),
+      })
+    })
+
+    renderWithProviders(
+      <CustomerActivitiesSection
+        entityId="company-123"
+        useCanonicalInteractions
+        addActionLabel="Log activity"
+        emptyState={{ title: 'No activities logged yet', actionLabel: 'Log activity' }}
+        onDataRefresh={onDataRefresh}
+      />,
+    )
+    await waitFor(() => expect(readApiResultOrThrowMock).toHaveBeenCalled())
+    await waitFor(() => expect(activityTimelineMock).toHaveBeenCalled())
+    const countsKeyBeforeUndo = activityTimelineFiltersMock.mock.calls.at(-1)?.[0].refreshKey
+    readApiResultOrThrowMock.mockClear()
+    readApiResultOrThrowMock.mockResolvedValue({
+      items: [sampleActivity({ id: 'interaction-9', interactionType: 'note', title: 'Restored note' })],
+    })
+
+    act(() => {
+      markUndoSuccess('undo-token-1')
+    })
+
+    await waitFor(() =>
+      expect(
+        readApiResultOrThrowMock.mock.calls.some(([url]) => String(url).includes('/api/customers/interactions?')),
+      ).toBe(true),
+    )
+    await waitFor(() => {
+      const timelineProps = activityTimelineMock.mock.calls.at(-1)?.[0] as { activities?: Array<{ id: string }> }
+      expect(timelineProps.activities?.map((item) => item.id)).toEqual(['interaction-9'])
+    })
+    await waitFor(() => expect(onDataRefresh).toHaveBeenCalledTimes(1))
+    expect(activityTimelineFiltersMock.mock.calls.at(-1)?.[0].refreshKey).not.toBe(countsKeyBeforeUndo)
+  })
+
+  it('deletes a legacy-only activity through the activities adapter when canonical mode is off', async () => {
+    readApiResultOrThrowMock.mockImplementation((url: string) => {
+      if (url.startsWith('/api/customers/activities?')) {
+        return Promise.resolve({
+          items: [
+            {
+              id: 'legacy-only-7',
+              activityType: 'call',
+              subject: 'Historical call',
+              occurredAt: '2025-01-15T09:00:00.000Z',
+              createdAt: '2025-01-15T09:00:00.000Z',
+              entityId: 'company-123',
+            },
+          ],
+          totalPages: 1,
+        })
+      }
+      return Promise.resolve({ items: [] })
+    })
+    apiCallOrThrowMock.mockResolvedValue({ ok: true })
+
+    renderWithProviders(
+      <CustomerActivitiesSection
+        entityId="company-123"
+        useCanonicalInteractions={false}
+        addActionLabel="Log activity"
+        emptyState={{ title: 'No activities logged yet', actionLabel: 'Log activity' }}
+      />,
+    )
+
+    type TimelineProps = {
+      activities: Array<Record<string, unknown>>
+      onDelete?: (item: Record<string, unknown>) => Promise<void>
+    }
+    const latestTimelineProps = () => activityTimelineMock.mock.calls.at(-1)?.[0] as TimelineProps
+    await waitFor(() => expect(latestTimelineProps()?.activities).toHaveLength(1))
+    const legacyRow = latestTimelineProps().activities[0]!
+    expect(legacyRow).toMatchObject({ id: 'legacy-only-7', source: 'legacy-activity' })
+
+    await latestTimelineProps().onDelete?.(legacyRow)
+
+    expect(apiCallOrThrowMock).toHaveBeenCalledTimes(1)
+    expect(apiCallOrThrowMock).toHaveBeenCalledWith(
+      '/api/customers/activities',
+      expect.objectContaining({ method: 'DELETE', body: JSON.stringify({ id: 'legacy-only-7' }) }),
+    )
+    expect(scopedHeadersMock).toHaveBeenLastCalledWith({})
+  })
+
+  it('does not delete when the confirmation is dismissed', async () => {
+    const activity = sampleActivity({ id: 'interaction-9', interactionType: 'call' })
+    readApiResultOrThrowMock.mockResolvedValue({ items: [activity] })
+    confirmMock.mockResolvedValue(false)
+
+    renderWithProviders(
+      <CustomerActivitiesSection
+        entityId="company-123"
+        useCanonicalInteractions
+        addActionLabel="Log activity"
+        emptyState={{ title: 'No activities logged yet', actionLabel: 'Log activity' }}
+      />,
+    )
+
+    await waitFor(() => expect(activityTimelineMock).toHaveBeenCalled())
+    const timelineProps = activityTimelineMock.mock.calls.at(-1)?.[0] as {
+      onDelete?: (item: Record<string, unknown>) => Promise<void>
+    }
+    await timelineProps.onDelete?.(activity)
+
+    expect(apiCallOrThrowMock).not.toHaveBeenCalled()
   })
 })

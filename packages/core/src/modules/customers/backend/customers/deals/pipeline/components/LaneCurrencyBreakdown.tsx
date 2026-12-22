@@ -9,7 +9,8 @@ import {
 import { Button } from '@open-mercato/ui/primitives/button'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
 import { X } from 'lucide-react'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { formatDisplayDate, todayInZone } from '@open-mercato/ui/primitives/date-format'
 import { translateWithFallback } from '@open-mercato/shared/lib/i18n/translate'
 import { CurrencyBreakdownTable, type CurrencyBreakdownRow } from './CurrencyBreakdownTable'
 
@@ -46,7 +47,7 @@ type LaneCurrencyBreakdownProps = {
  *
  * Visual design from SPEC-048 Figma node 1251:610 — bordered white header bar with bold title +
  * close button, overline heading + large total amount, currency table with thin row dividers,
- * BASE pill on the base-currency row, and a muted "NBP mid rate · {date}" footer credit.
+ * BASE pill on the base-currency row, and a muted "NBP mid rate, {date}" footer credit.
  *
  * The body (column header + currency rows + BASE pill + footer credit) lives in
  * `CurrencyBreakdownTable` so the filter variant (`CurrencyFilterPopover`) can reuse the same
@@ -64,6 +65,7 @@ export function LaneCurrencyBreakdown({
   headingCount,
 }: LaneCurrencyBreakdownProps): React.ReactElement {
   const t = useT()
+  const locale = useLocale()
   const [open, setOpen] = React.useState(false)
 
   const closeLabel = translateWithFallback(t, 'customers.deals.kanban.filter.close', 'Close')
@@ -152,8 +154,8 @@ export function LaneCurrencyBreakdown({
               {translateWithFallback(
                 t,
                 'customers.deals.kanban.currencyBreakdown.footerCredit',
-                'NBP mid rate · {date}',
-                { date: formatToday() },
+                'NBP mid rate, {date}',
+                { date: formatToday(locale) },
               )}
             </p>
             {!convertedAll && missingRateCurrencies.length > 0 ? (
@@ -181,12 +183,8 @@ function formatAmount(amount: number): string {
   }).format(Math.round(amount))
 }
 
-function formatToday(): string {
-  return new Intl.DateTimeFormat(undefined, {
-    year: 'numeric',
-    month: 'short',
-    day: '2-digit',
-  }).format(new Date())
+function formatToday(locale: string): string {
+  return formatDisplayDate(todayInZone(), locale) ?? ''
 }
 
 export default LaneCurrencyBreakdown

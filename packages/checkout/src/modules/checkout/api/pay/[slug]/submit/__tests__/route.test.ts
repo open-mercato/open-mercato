@@ -13,6 +13,7 @@ const TENANT_ID = '55555555-5555-4555-8555-555555555555'
 const mockCreatePaymentSession = jest.fn()
 const mockCommandExecute = jest.fn()
 const mockEmFindOne = jest.fn()
+const mockCurrencyDecimalPlaces = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(),
@@ -83,6 +84,7 @@ describe('POST /api/checkout/pay/[slug]/submit', () => {
 
   beforeEach(() => {
     jest.clearAllMocks()
+    mockCurrencyDecimalPlaces.mockResolvedValue(null)
     process.env.APP_URL = 'https://merchant.example'
     delete process.env.NEXT_PUBLIC_APP_URL
 
@@ -93,6 +95,7 @@ describe('POST /api/checkout/pay/[slug]/submit', () => {
         if (name === 'rateLimiterService') return { trustProxyDepth: 0 }
         if (name === 'em') return { findOne: mockEmFindOne }
         if (name === 'commandBus') return { execute: mockCommandExecute }
+        if (name === 'currencyPrecisionService') return { getDecimalPlaces: mockCurrencyDecimalPlaces }
         if (name === 'paymentGatewayService') {
           return { createPaymentSession: mockCreatePaymentSession }
         }
@@ -116,6 +119,103 @@ describe('POST /api/checkout/pay/[slug]/submit', () => {
           redirectUrl: 'https://payments.example/session',
         },
       },
+    })
+  })
+
+  describe('provider amount precision', () => {
+    async function submitAmount(amount: string) {
+      return POST(new Request('https://merchant.example/api/checkout/pay/donate/submit', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'Idempotency-Key': 'precision-check-key-1234',
+          origin: 'https://merchant.example',
+        },
+        body: JSON.stringify({ customerData: {}, acceptedLegalConsents: {}, amount }),
+      }), { params: { slug: 'donate' } })
+    }
+
+    it('rejects configured USD precision above the provider unit before reserving a transaction', async () => {
+      mockCurrencyDecimalPlaces.mockResolvedValue(4)
+      ;(findOneWithDecryption as jest.Mock)
+        .mockResolvedValueOnce({ ...createLink(), pricingMode: 'fixed', fixedPriceAmount: '10.0051', fixedPriceCurrencyCode: 'USD' })
+        .mockResolvedValueOnce(null)
+
+      const response = await submitAmount('10.0051')
+
+      expect(response.status).toBe(400)
+      expect(mockCommandExecute).not.toHaveBeenCalled()
+      expect(mockCreatePaymentSession).not.toHaveBeenCalled()
+    })
+
+    it('rejects a replayed stored amount even when the newly submitted amount is valid', async () => {
+      mockCurrencyDecimalPlaces.mockResolvedValue(4)
+      ;(findOneWithDecryption as jest.Mock)
+        .mockResolvedValueOnce(createLink())
+        .mockResolvedValueOnce(createTransaction({ amount: '10.0051' }))
+
+      const response = await submitAmount('10.01')
+
+      expect(response.status).toBe(400)
+      expect(mockCommandExecute).not.toHaveBeenCalled()
+      expect(mockCreatePaymentSession).not.toHaveBeenCalled()
+    })
+
+    it('rejects an over-precise USD amount even when tenant precision is 2', async () => {
+      mockCurrencyDecimalPlaces.mockResolvedValue(2)
+      ;(findOneWithDecryption as jest.Mock)
+        .mockResolvedValueOnce({ ...createLink(), customAmountCurrencyCode: 'USD' })
+        .mockResolvedValueOnce(null)
+
+      const response = await submitAmount('10.0051')
+
+      expect(response.status).toBe(400)
+      expect(mockCommandExecute).not.toHaveBeenCalled()
+      expect(mockCreatePaymentSession).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      { currencyCode: 'USD', decimalPlaces: 4, amount: '10.01', storedAmount: '10.01' },
+      { currencyCode: 'ETH', decimalPlaces: 18, amount: '1.123456789012345678', storedAmount: '1.123456789012345678' },
+    ])('accepts $currencyCode amount $amount within the currency precision', async ({ currencyCode, decimalPlaces, amount, storedAmount }) => {
+      mockCurrencyDecimalPlaces.mockResolvedValue(decimalPlaces)
+      const transaction = createTransaction({ currencyCode, amount: storedAmount })
+      ;(findOneWithDecryption as jest.Mock)
+        .mockResolvedValueOnce({ ...createLink(), customAmountCurrencyCode: currencyCode })
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(transaction)
+        .mockResolvedValueOnce({ ...transaction, gatewayTransactionId: GATEWAY_TRANSACTION_ID })
+      mockCommandExecute.mockResolvedValue({ result: { id: TRANSACTION_ID } })
+
+      const response = await submitAmount(amount)
+
+      expect(response.status).toBe(201)
+      expect(mockCommandExecute).toHaveBeenCalledWith('checkout.transaction.create', expect.anything())
+      expect(mockCreatePaymentSession).toHaveBeenCalledWith(expect.objectContaining({ currencyCode, amountExact: storedAmount }))
+    })
+
+    it('preserves exact amounts while ignoring undeclared invalid payer fields', async () => {
+      mockCurrencyDecimalPlaces.mockResolvedValue(18)
+      const amount = '1.123456789012345678'
+      const transaction = createTransaction({ currencyCode: 'ETH', amount })
+      ;(findOneWithDecryption as jest.Mock)
+        .mockResolvedValueOnce({ ...createLink(), customAmountCurrencyCode: 'ETH', collectCustomerDetails: true, customerFieldsSchema: [{ key: 'custom' }] })
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(transaction)
+        .mockResolvedValueOnce({ ...transaction, gatewayTransactionId: GATEWAY_TRANSACTION_ID })
+      mockCommandExecute.mockResolvedValue({ result: { id: TRANSACTION_ID } })
+
+      const response = await POST(new Request('https://merchant.example/api/checkout/pay/donate/submit', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'Idempotency-Key': 'exact-filtered-key-123456', origin: 'https://merchant.example' },
+        body: JSON.stringify({ customerData: { email: 'invalid', custom: 'kept' }, amount }),
+      }), { params: { slug: 'donate' } })
+
+      expect(response.status).toBe(201)
+      expect(mockCommandExecute).toHaveBeenCalledWith('checkout.transaction.create', expect.objectContaining({
+        input: expect.objectContaining({ customerData: { custom: 'kept' } }),
+      }))
+      expect(mockCreatePaymentSession).toHaveBeenCalledWith(expect.objectContaining({ amountExact: amount }))
     })
   })
 
@@ -160,7 +260,9 @@ describe('POST /api/checkout/pay/[slug]/submit', () => {
 
   it('forwards the collected payer email and name to the gateway session metadata', async () => {
     ;(findOneWithDecryption as jest.Mock)
-      .mockResolvedValueOnce({ ...createLink(), collectCustomerDetails: true })
+      .mockResolvedValueOnce({ ...createLink(), collectCustomerDetails: true, customerFieldsSchema: [
+        { key: 'email' }, { key: 'firstName' }, { key: 'lastName' },
+      ] })
       .mockResolvedValueOnce(createTransaction())
       .mockResolvedValueOnce(createTransaction())
       .mockResolvedValueOnce(createTransaction({ gatewayTransactionId: GATEWAY_TRANSACTION_ID }))
@@ -193,6 +295,121 @@ describe('POST /api/checkout/pay/[slug]/submit', () => {
         },
       }),
     )
+  })
+
+  it('drops undeclared customer fields before persistence and gateway metadata', async () => {
+    ;(findOneWithDecryption as jest.Mock)
+      .mockResolvedValueOnce({ ...createLink(), collectCustomerDetails: true, customerFieldsSchema: [{ key: 'custom' }] })
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(createTransaction())
+      .mockResolvedValueOnce(createTransaction({ gatewayTransactionId: GATEWAY_TRANSACTION_ID }))
+    mockCommandExecute.mockResolvedValueOnce({ result: { id: TRANSACTION_ID } })
+    const response = await POST(new Request('https://merchant.example/api/checkout/pay/donate/submit', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'Idempotency-Key': 'filtered-key-123456', origin: 'https://merchant.example' },
+      body: JSON.stringify({ customerData: {
+        email: 'invalid', firstName: 'Injected'.repeat(20), lastName: 'Name', phone: '+123456789', custom: 'kept', unexpected: true,
+      }, amount: 1 }),
+    }), { params: { slug: 'donate' } })
+    expect(response.status).toBe(201)
+    expect(mockCommandExecute).toHaveBeenCalledWith('checkout.transaction.create', expect.objectContaining({
+      input: expect.objectContaining({ customerData: { custom: 'kept' }, firstName: null, lastName: null, email: null, phone: null }),
+    }))
+    expect(mockCreatePaymentSession).toHaveBeenCalledWith(expect.objectContaining({
+      metadata: { checkoutLinkId: LINK_ID, checkoutSlug: 'donate' },
+    }))
+  })
+
+  it('returns all declared field errors with 422 before creating a transaction or gateway session', async () => {
+    ;(findOneWithDecryption as jest.Mock).mockResolvedValueOnce({
+      ...createLink(), collectCustomerDetails: true, customerFieldsSchema: [
+        { key: 'email' }, { key: 'phone' }, { key: 'firstName' },
+      ],
+    })
+    const response = await POST(new Request('https://merchant.example/api/checkout/pay/donate/submit', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'Idempotency-Key': 'invalid-email-123456', origin: 'https://merchant.example' },
+      body: JSON.stringify({ customerData: { email: 'invalid', phone: 'invalid', firstName: 'A'.repeat(101) }, amount: 1 }),
+    }), { params: { slug: 'donate' } })
+    expect(response.status).toBe(422)
+    expect(await response.json()).toEqual(expect.objectContaining({
+      fieldErrors: {
+        'customerData.email': 'checkout.payPage.validation.invalidEmail',
+        'customerData.phone': 'checkout.payPage.validation.invalidPhone',
+        'customerData.firstName': 'checkout.payPage.validation.nameTooLong',
+      },
+    }))
+    expect(mockCommandExecute).not.toHaveBeenCalled()
+    expect(mockCreatePaymentSession).not.toHaveBeenCalled()
+  })
+
+  it('returns localized invalidName errors for non-string declared names', async () => {
+    ;(findOneWithDecryption as jest.Mock).mockResolvedValueOnce({
+      ...createLink(), collectCustomerDetails: true, customerFieldsSchema: [
+        { key: 'firstName' }, { key: 'lastName' },
+      ],
+    })
+    const response = await POST(new Request('https://merchant.example/api/checkout/pay/donate/submit', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'Idempotency-Key': 'invalid-name-type-1234', origin: 'https://merchant.example' },
+      body: JSON.stringify({ customerData: { firstName: 123, lastName: { nested: true } }, amount: 1 }),
+    }), { params: { slug: 'donate' } })
+    expect(response.status).toBe(422)
+    expect(await response.json()).toEqual(expect.objectContaining({
+      fieldErrors: {
+        'customerData.firstName': 'checkout.payPage.validation.invalidName',
+        'customerData.lastName': 'checkout.payPage.validation.invalidName',
+      },
+    }))
+    expect(mockCommandExecute).not.toHaveBeenCalled()
+    expect(mockCreatePaymentSession).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { email: { toString: null }, phone: 'invalid' },
+    { email: 'invalid', phone: { toString: null } },
+  ])('returns combined 422 errors for structured customer values: %p', async (customerData) => {
+    ;(findOneWithDecryption as jest.Mock).mockResolvedValueOnce({
+      ...createLink(), collectCustomerDetails: true, customerFieldsSchema: [
+        { key: 'email' }, { key: 'phone' }, { key: 'firstName' }, { key: 'lastName' },
+      ],
+    })
+    const response = await POST(new Request('https://merchant.example/api/checkout/pay/donate/submit', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'Idempotency-Key': 'structured-email-123456', origin: 'https://merchant.example' },
+      body: JSON.stringify({ customerData: { ...customerData, firstName: 'Jan', lastName: 'Kowalski' }, amount: 1 }),
+    }), { params: { slug: 'donate' } })
+
+    expect(response.status).toBe(422)
+    expect(await response.json()).toEqual(expect.objectContaining({
+      fieldErrors: {
+        'customerData.email': 'checkout.payPage.validation.invalidEmail',
+        'customerData.phone': 'checkout.payPage.validation.invalidPhone',
+      },
+    }))
+    expect(mockCommandExecute).not.toHaveBeenCalled()
+    expect(mockCreatePaymentSession).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { company: [] }, { company: {} }, { company: { toString: null } },
+  ])('rejects unsupported required custom field values: %p', async ({ company }) => {
+    ;(findOneWithDecryption as jest.Mock).mockResolvedValueOnce({
+      ...createLink(), collectCustomerDetails: true,
+      customerFieldsSchema: [{ key: 'company', kind: 'text', required: true }],
+    })
+    const response = await POST(new Request('https://merchant.example/api/checkout/pay/donate/submit', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'Idempotency-Key': 'required-company-123456', origin: 'https://merchant.example' },
+      body: JSON.stringify({ customerData: { company }, amount: 1 }),
+    }), { params: { slug: 'donate' } })
+
+    expect(response.status).toBe(422)
+    expect(await response.json()).toEqual(expect.objectContaining({
+      fieldErrors: { 'customerData.company': 'checkout.payPage.validation.requiredField' },
+    }))
+    expect(mockCommandExecute).not.toHaveBeenCalled()
+    expect(mockCreatePaymentSession).not.toHaveBeenCalled()
   })
 
   it('omits payer metadata when the link does not collect customer details', async () => {
@@ -446,6 +663,102 @@ describe('POST /api/checkout/pay/[slug]/submit', () => {
     expect(payload.transactionId).toBe(TRANSACTION_ID)
   })
 
+  describe('payment amount precision', () => {
+    function useCurrencyDecimalPlaces(decimalPlaces: number) {
+      ;(createRequestContainer as jest.Mock).mockResolvedValue({
+        resolve: (name: string) => {
+          if (name === 'rateLimiterService') return { trustProxyDepth: 0 }
+          if (name === 'em') return { findOne: mockEmFindOne }
+          if (name === 'commandBus') return { execute: mockCommandExecute }
+          if (name === 'paymentGatewayService') return { createPaymentSession: mockCreatePaymentSession }
+          if (name === 'currencyPrecisionService') return { getDecimalPlaces: async () => decimalPlaces }
+          throw new Error(`Unknown dependency: ${name}`)
+        },
+      })
+    }
+
+    function submitPrecisionRequest(idempotencyKey: string, body: Record<string, unknown>) {
+      return POST(
+        new Request('https://merchant.example/api/checkout/pay/donate/submit', {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'Idempotency-Key': idempotencyKey,
+            origin: 'https://merchant.example',
+          },
+          body: JSON.stringify({ customerData: {}, acceptedLegalConsents: {}, ...body }),
+        }),
+        { params: { slug: 'donate' } },
+      )
+    }
+
+    it('rejects a fixed price the provider cannot charge exactly before reserving the link or calling the provider', async () => {
+      useCurrencyDecimalPlaces(4)
+      ;(findOneWithDecryption as jest.Mock)
+        .mockResolvedValueOnce({
+          ...createLink(),
+          pricingMode: 'fixed',
+          fixedPriceAmount: '10.0051',
+          fixedPriceCurrencyCode: 'USD',
+        })
+        .mockResolvedValueOnce(null)
+
+      const response = await submitPrecisionRequest('precision-fixed-key-1', {})
+
+      expect(response.status).toBe(400)
+      const payload = await response.json()
+      expect(typeof payload.error).toBe('string')
+      expect(payload.error).toContain('10.0051')
+      expect(mockCommandExecute).not.toHaveBeenCalled()
+      expect(mockCreatePaymentSession).not.toHaveBeenCalled()
+    })
+
+    it('rejects a replayed transaction whose stored amount the provider cannot charge exactly', async () => {
+      useCurrencyDecimalPlaces(4)
+      ;(findOneWithDecryption as jest.Mock)
+        .mockResolvedValueOnce(createLink())
+        .mockResolvedValueOnce(createTransaction({ amount: '10.0051' }))
+
+      const response = await submitPrecisionRequest('precision-replay-key-1', { amount: 10 })
+
+      expect(response.status).toBe(400)
+      expect(mockCommandExecute).not.toHaveBeenCalled()
+      expect(mockCreatePaymentSession).not.toHaveBeenCalled()
+    })
+
+    it('rejects an over-precise custom amount before rounding or reserving the link', async () => {
+      useCurrencyDecimalPlaces(2)
+      ;(findOneWithDecryption as jest.Mock)
+        .mockResolvedValueOnce(createLink())
+        .mockResolvedValueOnce(null)
+
+      const response = await submitPrecisionRequest('precision-rounded-key-1', { amount: 10.00001 })
+
+      expect(response.status).toBe(400)
+      const payload = await response.json()
+      expect(typeof payload.error).toBe('string')
+      expect(payload.error).toContain('10.00001')
+      expect(mockCommandExecute).not.toHaveBeenCalled()
+      expect(mockCreatePaymentSession).not.toHaveBeenCalled()
+    })
+
+    it('rejects 12.345 PLN instead of rounding to 12.35', async () => {
+      useCurrencyDecimalPlaces(2)
+      ;(findOneWithDecryption as jest.Mock)
+        .mockResolvedValueOnce({ ...createLink(), customAmountCurrencyCode: 'PLN' })
+        .mockResolvedValueOnce(null)
+
+      const response = await submitPrecisionRequest('precision-pln-key-1', { amount: '12.345' })
+
+      expect(response.status).toBe(400)
+      const payload = await response.json()
+      expect(payload.error).toContain('12.345')
+      expect(payload.error).toContain('PLN')
+      expect(mockCommandExecute).not.toHaveBeenCalled()
+      expect(mockCreatePaymentSession).not.toHaveBeenCalled()
+    })
+  })
+
   describe('rate limiting is fail-closed', () => {
     function submitRequest() {
       return POST(
@@ -503,10 +816,7 @@ describe('POST /api/checkout/pay/[slug]/submit', () => {
       expect(mockCommandExecute).not.toHaveBeenCalled()
     })
 
-    // A rate limiter that is not registered at all is a configuration error, not a
-    // transient outage: the request is served (as it was before rate limiting was made
-    // fail-closed) instead of being rejected as "temporarily unavailable" indefinitely.
-    it('serves the request when no rate limiter is registered', async () => {
+    it('rejects with 503 when no rate limiter is registered', async () => {
       ;(findOneWithDecryption as jest.Mock)
         .mockResolvedValueOnce(createLink())
         .mockResolvedValueOnce(createTransaction())
@@ -538,9 +848,9 @@ describe('POST /api/checkout/pay/[slug]/submit', () => {
         { params: { slug: 'donate' } },
       )
 
-      expect(response.status).toBe(201)
+      expect(response.status).toBe(503)
       expect(checkRateLimit).not.toHaveBeenCalled()
-      expect(mockCommandExecute).toHaveBeenCalled()
+      expect(mockCommandExecute).not.toHaveBeenCalled()
     })
   })
 })

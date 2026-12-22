@@ -23,7 +23,7 @@ import { Textarea } from '@open-mercato/ui/primitives/textarea'
 import { ComboboxInput, type ComboboxOption } from '@open-mercato/ui/backend/inputs/ComboboxInput'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useCurrentOrganization } from '@open-mercato/ui/backend/BackendChromeProvider'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { ICON_SUGGESTIONS } from '@open-mercato/core/modules/dictionaries/components/dictionaryAppearance'
 import {
   DictionaryForm,
@@ -37,6 +37,10 @@ import {
   fetchAssignableStaffMembersPage,
   type AssignableStaffMember,
 } from '@open-mercato/core/modules/customers/lib/assignableStaff'
+import {
+  formatAutoApproveMaxAmountInput,
+  parseAutoApproveMaxAmountInput,
+} from '../../../lib/autoApproveMaxAmount'
 import { localizeDictionaryLabel, type DictionaryLabelKind } from '../../../lib/dictionaryLabels'
 import { parseEscalationTiers, type EscalationTier } from '../../../lib/escalation'
 import type { BusinessWeekday } from '../../../lib/businessHours'
@@ -85,6 +89,7 @@ type GeneralSettingsResult = {
   slaAtRiskThresholdPct: number
   autoApproveEnabled: boolean
   autoApproveMaxAmount: number | null
+  autoApproveMaxAmountExact?: string | null
   autoApproveCurrencyCode: string | null
   autoApproveRequireInWarranty: boolean
   defaultWarrantyMonths: number | null
@@ -379,13 +384,15 @@ function normalizeEntry(item: unknown): DictionaryTableEntry | null {
   }
 }
 
-function buildGeneralFormValues(settings: GeneralSettingsResult): GeneralSettingsFormValues {
+function buildGeneralFormValues(settings: GeneralSettingsResult, locale?: string): GeneralSettingsFormValues {
   return {
     slaHours: String(settings.slaHours),
     slaPauseOnInfoRequested: settings.slaPauseOnInfoRequested,
     slaAtRiskThresholdPct: String(settings.slaAtRiskThresholdPct),
     autoApproveEnabled: settings.autoApproveEnabled,
-    autoApproveMaxAmount: settings.autoApproveMaxAmount === null ? '' : String(settings.autoApproveMaxAmount),
+    autoApproveMaxAmount: settings.autoApproveMaxAmount === null
+      ? ''
+      : formatAutoApproveMaxAmountInput(settings.autoApproveMaxAmount, settings.autoApproveMaxAmountExact, locale),
     autoApproveCurrencyCode: settings.autoApproveCurrencyCode ?? '',
     autoApproveRequireInWarranty: settings.autoApproveRequireInWarranty,
     defaultWarrantyMonths: settings.defaultWarrantyMonths === null ? '' : String(settings.defaultWarrantyMonths),
@@ -472,6 +479,7 @@ function GeneralTextField({
   description,
   value,
   maxLength,
+  inputMode,
   disabled,
   onChange,
 }: {
@@ -480,6 +488,7 @@ function GeneralTextField({
   description: string
   value: string
   maxLength?: number
+  inputMode?: React.HTMLAttributes<HTMLInputElement>['inputMode']
   disabled?: boolean
   onChange: (value: string) => void
 }) {
@@ -488,6 +497,8 @@ function GeneralTextField({
       <Label htmlFor={id}>{label}</Label>
       <Input
         id={id}
+        type="text"
+        inputMode={inputMode}
         value={value}
         maxLength={maxLength}
         disabled={disabled}
@@ -1006,6 +1017,7 @@ function GeneralSettingsSubsection({
 
 export default function WarrantyClaimSettingsPage() {
   const t = useT()
+  const locale = useLocale()
   const scopeVersion = useOrganizationScopeVersion()
   const activeOrgId = useCurrentOrganization()?.id ?? null
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
@@ -1157,9 +1169,9 @@ export default function WarrantyClaimSettingsPage() {
 
   const applyGeneralSettings = React.useCallback((settings: GeneralSettingsResult) => {
     setGeneralSettings(settings)
-    setGeneralForm(buildGeneralFormValues(settings))
+    setGeneralForm(buildGeneralFormValues(settings, locale))
     setGeneralFieldErrors({})
-  }, [])
+  }, [locale])
 
   const loadGeneralSettings = React.useCallback(async () => {
     setGeneralLoading(true)
@@ -1279,8 +1291,7 @@ export default function WarrantyClaimSettingsPage() {
 
     const slaHours = Number(generalForm.slaHours)
     const slaAtRiskThresholdPct = Number(generalForm.slaAtRiskThresholdPct)
-    const amountText = generalForm.autoApproveMaxAmount.trim()
-    const autoApproveMaxAmount = amountText.length ? Number(amountText) : null
+    const autoApproveMaxAmountResult = parseAutoApproveMaxAmountInput(generalForm.autoApproveMaxAmount, locale)
     const warrantyMonthsText = generalForm.defaultWarrantyMonths.trim()
     const defaultWarrantyMonths = warrantyMonthsText.length ? Number(warrantyMonthsText) : null
     const returnWindowDaysText = generalForm.returnWindowDays.trim()
@@ -1318,7 +1329,7 @@ export default function WarrantyClaimSettingsPage() {
       !Number.isInteger(slaAtRiskThresholdPct) ||
       slaAtRiskThresholdPct < 1 ||
       slaAtRiskThresholdPct > 100 ||
-      (autoApproveMaxAmount !== null && (!Number.isFinite(autoApproveMaxAmount) || autoApproveMaxAmount < 0)) ||
+      !autoApproveMaxAmountResult.ok ||
       (defaultWarrantyMonths !== null && (!Number.isInteger(defaultWarrantyMonths) || defaultWarrantyMonths < 0 || defaultWarrantyMonths > 600)) ||
       (returnWindowDays !== null && (!Number.isInteger(returnWindowDays) || returnWindowDays < 1 || returnWindowDays > 3650)) ||
       (currencyCode !== null && !/^[A-Z]{3}$/.test(currencyCode))
@@ -1332,7 +1343,7 @@ export default function WarrantyClaimSettingsPage() {
       slaPauseOnInfoRequested: generalForm.slaPauseOnInfoRequested,
       slaAtRiskThresholdPct,
       autoApproveEnabled: generalForm.autoApproveEnabled,
-      autoApproveMaxAmount,
+      autoApproveMaxAmount: autoApproveMaxAmountResult.value,
       autoApproveCurrencyCode: currencyCode,
       autoApproveRequireInWarranty: generalForm.autoApproveRequireInWarranty,
       defaultWarrantyMonths,
@@ -1387,6 +1398,7 @@ export default function WarrantyClaimSettingsPage() {
     generalTranslations.saveError,
     generalTranslations.success,
     loadGeneralSettings,
+    locale,
     runMutation,
     t,
   ])
@@ -1770,13 +1782,12 @@ export default function WarrantyClaimSettingsPage() {
                   </div>
 
                   <div className="grid gap-4 md:grid-cols-2">
-                    <GeneralNumberField
+                    <GeneralTextField
                       id="warranty-claims-auto-approve-max-amount"
                       label={generalTranslations.fields.autoApproveMaxAmount}
                       description={generalTranslations.fields.autoApproveMaxAmountHelp}
                       value={generalForm.autoApproveMaxAmount}
-                      min={0}
-                      step="0.01"
+                      inputMode="decimal"
                       disabled={generalSaving || !generalForm.autoApproveEnabled}
                       onChange={(value) => updateGeneralForm({ autoApproveMaxAmount: value })}
                     />

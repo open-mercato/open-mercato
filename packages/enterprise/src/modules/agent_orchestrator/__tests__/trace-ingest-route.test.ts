@@ -5,6 +5,7 @@ import { DEFAULT_WEBHOOK_BODY_LIMIT_BYTES } from '@open-mercato/shared/lib/webho
 import { traceIngestSchema } from '../data/validators'
 import { enforcePublicEndpointRateLimit } from '../lib/guardrails/publicEndpointRateLimit'
 import { signTraceIngest, TRACE_INGEST_HEADERS, verifyTraceIngestRequest } from '../lib/trace/ingestAuth'
+import { getTraceIngestAuthority } from '../lib/trace/ingestAuthority'
 import { POST } from '../api/trace/ingest/route'
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
@@ -20,8 +21,8 @@ jest.mock('../lib/trace/ingestAuth', () => {
   return { ...actual, verifyTraceIngestRequest: jest.fn(actual.verifyTraceIngestRequest) }
 })
 
-const tenantId = '11111111-1111-1111-1111-111111111111'
-const organizationId = '22222222-2222-2222-2222-222222222222'
+const tenantId = '11111111-1111-4111-8111-111111111111'
+const organizationId = '22222222-2222-4222-8222-222222222222'
 const encoder = new TextEncoder()
 const execute = jest.fn()
 const resolve = jest.fn()
@@ -43,7 +44,7 @@ function signedHeaders(body: string, contentLength?: string): Headers {
     [TRACE_INGEST_HEADERS.organization]: organizationId,
     [TRACE_INGEST_HEADERS.id]: 'message-1',
     [TRACE_INGEST_HEADERS.timestamp]: timestamp,
-    [TRACE_INGEST_HEADERS.signature]: signTraceIngest(tenantId, 'message-1', timestamp, body),
+    [TRACE_INGEST_HEADERS.signature]: signTraceIngest(tenantId, organizationId, 'message-1', timestamp, body),
   })
   if (contentLength !== undefined) headers.set('content-length', contentLength)
   return headers
@@ -112,7 +113,16 @@ describe('trace ingest request body limit', () => {
     expect(verifyTraceIngestRequest).toHaveBeenCalledWith(request.headers, body)
     expect(execute).toHaveBeenCalledWith('agent_orchestrator.trace.ingest', {
       input: { tenantId, organizationId, payload: JSON.parse(body) },
-      ctx: expect.objectContaining({ selectedOrganizationId: organizationId, organizationIds: [organizationId], systemActor: true }),
+      ctx: expect.objectContaining({ auth: null, selectedOrganizationId: organizationId, organizationIds: [organizationId] }),
+    })
+    const { ctx } = execute.mock.calls[0][1]
+    expect(ctx.systemActor).toBeUndefined()
+    expect(getTraceIngestAuthority(ctx)).toEqual({ source: 'webhook', tenantId, organizationId })
+    jest.isolateModules(() => {
+      const duplicate = jest.requireActual<typeof import('../lib/trace/ingestAuthority')>('../lib/trace/ingestAuthority')
+      expect(duplicate.getTraceIngestAuthority).not.toBe(getTraceIngestAuthority)
+      expect(duplicate.getTraceIngestAuthority(ctx)).toEqual({ source: 'webhook', tenantId, organizationId })
+      expect(duplicate.getTraceIngestAuthority({ ...ctx })).toBeUndefined()
     })
   })
 
@@ -200,5 +210,44 @@ describe('trace ingest request body limit', () => {
 
     await expect(POST(request)).rejects.toBe(failure)
     expectNoDownstreamWork()
+  })
+})
+
+describe('trace ingest span field lengths', () => {
+  function spanPayload(span: { externalSpanId: string; name: string }): string {
+    return JSON.stringify({
+      runtime: 'in-process',
+      externalRunId: 'external-1',
+      agentId: 'agent-1',
+      spans: [{ ...span, sequence: 0, kind: 'system', startedAt: '2026-12-16T10:00:00.000Z' }],
+    })
+  }
+
+  function signedRequest(body: string): Request {
+    return new Request('http://localhost/api/agent_orchestrator/trace/ingest', {
+      method: 'POST',
+      headers: signedHeaders(body),
+      body,
+    })
+  }
+
+  it.each([
+    ['name', { externalSpanId: 'span-1', name: 'n'.repeat(201) }],
+    ['externalSpanId', { externalSpanId: 's'.repeat(201), name: 'step' }],
+  ])('answers 422 with a validation error for a span %s longer than its varchar(200) column', async (_field, span) => {
+    const response = await POST(signedRequest(spanPayload(span)))
+
+    expect(response.status).toBe(422)
+    const json = (await response.json()) as { error: string; details: { fieldErrors: Record<string, string[]> } }
+    expect(json.error).toBe('Invalid trace payload')
+    expect(json.details.fieldErrors.spans?.join(' ')).toMatch(/200/)
+    expect(execute).not.toHaveBeenCalled()
+  })
+
+  it('accepts span name and externalSpanId at exactly 200 characters', async () => {
+    const response = await POST(signedRequest(spanPayload({ externalSpanId: 's'.repeat(200), name: 'n'.repeat(200) })))
+
+    expect(response.status).toBe(202)
+    expect(execute).toHaveBeenCalledTimes(1)
   })
 })

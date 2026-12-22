@@ -1,23 +1,16 @@
 import type { AnalyticsRegistry } from '../services/analyticsRegistry'
 import type { AnalyticsEntityTypeConfig, AnalyticsFieldMapping } from '@open-mercato/shared/modules/analytics'
+import { isValidGranularity, type DateGranularity } from '@open-mercato/shared/modules/analytics/granularity'
+import { assertSafeIdentifier, isSafeIdentifier, readOwnProperty } from './identifiers'
+import { buildDeclaredConditionSql, type DeclaredCondition } from './declaredFilters'
 
 export type AggregateFunction = 'count' | 'sum' | 'avg' | 'min' | 'max'
-export type DateGranularity = 'day' | 'week' | 'month' | 'quarter' | 'year'
+export { isValidGranularity, type DateGranularity } from '@open-mercato/shared/modules/analytics/granularity'
 
-const VALID_GRANULARITIES: readonly DateGranularity[] = ['day', 'week', 'month', 'quarter', 'year']
 const VALID_AGGREGATES: readonly AggregateFunction[] = ['count', 'sum', 'avg', 'min', 'max']
-const SAFE_IDENTIFIER_PATTERN = /^[a-zA-Z_][a-zA-Z0-9_]*$/
-
-export function isValidGranularity(value: unknown): value is DateGranularity {
-  return typeof value === 'string' && VALID_GRANULARITIES.includes(value as DateGranularity)
-}
 
 export function isValidAggregate(value: unknown): value is AggregateFunction {
   return typeof value === 'string' && VALID_AGGREGATES.includes(value as AggregateFunction)
-}
-
-function isSafeIdentifier(value: string): boolean {
-  return SAFE_IDENTIFIER_PATTERN.test(value)
 }
 
 // Re-export types from shared module for convenience
@@ -25,30 +18,59 @@ export type EntityTypeConfig = AnalyticsEntityTypeConfig
 export type FieldMapping = AnalyticsFieldMapping
 
 export function buildAggregateExpression(aggregate: AggregateFunction, column: string): string {
+  if (!isValidAggregate(aggregate)) {
+    throw new Error(`Invalid aggregate: ${String(aggregate)}`)
+  }
+  const safeColumn = assertSafeIdentifier(column, 'column name')
   switch (aggregate) {
     case 'count':
-      return column === 'id' ? 'COUNT(*)' : `COUNT(${column})`
+      return safeColumn === 'id' ? 'COUNT(*)' : `COUNT(${safeColumn})`
     case 'sum':
-      return `COALESCE(SUM(${column}::numeric), 0)`
+      return `COALESCE(SUM(${safeColumn}::numeric), 0)`
     case 'avg':
-      return `COALESCE(AVG(${column}::numeric), 0)`
+      return `COALESCE(AVG(${safeColumn}::numeric), 0)`
     case 'min':
-      return `MIN(${column}::numeric)`
+      return `MIN(${safeColumn}::numeric)`
     case 'max':
-      return `MAX(${column}::numeric)`
-    default:
-      return `COUNT(*)`
+      return `MAX(${safeColumn}::numeric)`
   }
 }
 
-export function buildDateTruncExpression(column: string, granularity: DateGranularity): string {
+/**
+ * `DATE_TRUNC` for a date bucket. Postgres weeks always start on Monday, so for another
+ * `weekStartsOn` (0 = Sunday … 6 = Saturday) the value is shifted forward to the next Monday
+ * boundary, truncated, and shifted back: each bucket then starts on the configured day, matching
+ * the `this_week` / `last_week` ranges. Monday or no week start keeps the plain ISO expression.
+ */
+export function buildDateTruncExpression(column: string, granularity: DateGranularity, weekStartsOn?: number): string {
   if (!isValidGranularity(granularity)) {
     throw new Error(`Invalid granularity: ${granularity}`)
   }
-  return `DATE_TRUNC('${granularity}', ${column})`
+  const safeColumn = assertSafeIdentifier(column, 'column name')
+  if (granularity === 'week' && weekStartsOn !== undefined) {
+    if (!Number.isInteger(weekStartsOn) || weekStartsOn < 0 || weekStartsOn > 6) {
+      throw new Error(`[internal] Invalid weekStartsOn: ${weekStartsOn}`)
+    }
+    const shiftDays = (8 - weekStartsOn) % 7
+    if (shiftDays > 0) {
+      return `(DATE_TRUNC('week', ${safeColumn} + INTERVAL '${shiftDays} days') - INTERVAL '${shiftDays} days')`
+    }
+  }
+  return `DATE_TRUNC('${granularity}', ${safeColumn})`
+}
+
+/**
+ * Group key for a date bucket. `DATE_TRUNC` on a timestamptz column starts each bucket at
+ * midnight in the database session zone, so the raw instant reads as a different calendar day
+ * (or month, quarter, year) in any other zone. Re-anchoring the bucket's wall-clock start at UTC
+ * midnight makes the key carry the bucket's calendar date, which clients label in UTC.
+ */
+function buildDateBucketExpression(column: string, granularity: DateGranularity, weekStartsOn?: number): string {
+  return `((${buildDateTruncExpression(column, granularity, weekStartsOn)})::timestamp AT TIME ZONE 'UTC')`
 }
 
 export function buildJsonbFieldExpression(column: string, path: string): string {
+  const safeColumn = assertSafeIdentifier(column, 'column name')
   const parts = path.split('.')
   for (const part of parts) {
     if (!isSafeIdentifier(part)) {
@@ -56,11 +78,16 @@ export function buildJsonbFieldExpression(column: string, path: string): string 
     }
   }
   if (parts.length === 1) {
-    return `${column}->>'${parts[0]}'`
+    return `${safeColumn}->>'${parts[0]}'`
   }
   const intermediate = parts.slice(0, -1).map((p) => `'${p}'`).join('->')
   const lastPart = parts[parts.length - 1]
-  return `${column}->${intermediate}->>'${lastPart}'`
+  return `${safeColumn}->${intermediate}->>'${lastPart}'`
+}
+
+export type GroupSort = {
+  by: 'value' | 'label'
+  direction: 'asc' | 'desc'
 }
 
 export type AggregationQuery = {
@@ -78,7 +105,10 @@ export type BuildAggregationQueryOptions = {
     field: string
     granularity?: DateGranularity
     limit?: number
+    sort?: GroupSort
   }
+  /** First day of a `week` bucket (0 = Sunday … 6 = Saturday); Monday when omitted. */
+  weekStartsOn?: number
   dateRange?: {
     field: string
     start: Date
@@ -89,6 +119,9 @@ export type BuildAggregationQueryOptions = {
     operator: 'eq' | 'neq' | 'gt' | 'gte' | 'lt' | 'lte' | 'in' | 'not_in' | 'is_null' | 'is_not_null'
     value?: unknown
   }>
+  /** Conditions resolved from declared dashboard filters; combined with `filters` using AND. */
+  declaredConditions?: DeclaredCondition[]
+  authorizationPredicate?: { sql: string; params: unknown[] }
   scope: {
     tenantId: string
     organizationIds?: string[]
@@ -113,6 +146,7 @@ export function resolveGroupExpression(
   registry: AnalyticsRegistry,
   entityType: string,
   groupBy: { field: string; granularity?: DateGranularity },
+  weekStartsOn?: number,
 ): ResolvedGroupExpression | null {
   const groupMapping = registry.getFieldMapping(entityType, groupBy.field)
 
@@ -120,26 +154,30 @@ export function resolveGroupExpression(
   if (!groupMapping && groupBy.field.includes('.')) {
     const [baseField, ...pathParts] = groupBy.field.split('.')
     const baseMapping = registry.getFieldMapping(entityType, baseField)
-    if (baseMapping?.type !== 'jsonb') return null
+    if (readOwnProperty(baseMapping, 'type') !== 'jsonb') return null
+    const baseColumn = assertSafeIdentifier(readOwnProperty(baseMapping, 'dbColumn'), 'column name')
     const jsonPath = pathParts.join('.')
     return {
-      expression: buildJsonbFieldExpression(baseMapping.dbColumn, jsonPath),
-      dbColumn: baseMapping.dbColumn,
+      expression: buildJsonbFieldExpression(baseColumn, jsonPath),
+      dbColumn: baseColumn,
       jsonPath,
     }
   }
 
   if (!groupMapping) return null
 
-  if (groupMapping.type === 'timestamp' && groupBy.granularity) {
+  const groupColumn = assertSafeIdentifier(readOwnProperty(groupMapping, 'dbColumn'), 'column name')
+  const groupType = readOwnProperty(groupMapping, 'type')
+
+  if (groupType === 'timestamp' && groupBy.granularity) {
     return {
-      expression: buildDateTruncExpression(groupMapping.dbColumn, groupBy.granularity),
-      dbColumn: groupMapping.dbColumn,
+      expression: buildDateBucketExpression(groupColumn, groupBy.granularity, weekStartsOn),
+      dbColumn: groupColumn,
       jsonPath: null,
     }
   }
 
-  return { expression: groupMapping.dbColumn, dbColumn: groupMapping.dbColumn, jsonPath: null }
+  return { expression: groupColumn, dbColumn: groupColumn, jsonPath: null }
 }
 
 /**
@@ -189,7 +227,10 @@ function normalizeSetFilterValues(value: unknown): unknown[] {
  * `normalizeSetFilterValues`.
  */
 function buildWhereClause(
-  options: Pick<BuildAggregationQueryOptions, 'entityType' | 'dateRange' | 'filters' | 'scope' | 'registry'>,
+  options: Pick<
+    BuildAggregationQueryOptions,
+    'entityType' | 'dateRange' | 'filters' | 'declaredConditions' | 'authorizationPredicate' | 'scope' | 'registry'
+  >,
 ): { clause: string; params: unknown[] } {
   const { registry } = options
   const params: unknown[] = []
@@ -205,12 +246,18 @@ function buildWhereClause(
 
   whereClauses.push(`deleted_at IS NULL`)
 
+  if (options.authorizationPredicate) {
+    whereClauses.push(`(${options.authorizationPredicate.sql})`)
+    params.push(...options.authorizationPredicate.params)
+  }
+
   if (options.dateRange) {
     const dateMapping = registry.getFieldMapping(options.entityType, options.dateRange.field)
     if (dateMapping) {
-      whereClauses.push(`${dateMapping.dbColumn} >= ?`)
+      const dateColumn = assertSafeIdentifier(readOwnProperty(dateMapping, 'dbColumn'), 'column name')
+      whereClauses.push(`${dateColumn} >= ?`)
       params.push(options.dateRange.start)
-      whereClauses.push(`${dateMapping.dbColumn} <= ?`)
+      whereClauses.push(`${dateColumn} <= ?`)
       params.push(options.dateRange.end)
     }
   }
@@ -219,38 +266,39 @@ function buildWhereClause(
     for (const filter of options.filters) {
       const filterMapping = registry.getFieldMapping(options.entityType, filter.field)
       if (!filterMapping) continue
+      const filterColumn = assertSafeIdentifier(readOwnProperty(filterMapping, 'dbColumn'), 'column name')
 
       switch (filter.operator) {
         case 'eq':
           if (filter.value === null) {
-            whereClauses.push(`${filterMapping.dbColumn} IS NULL`)
+            whereClauses.push(`${filterColumn} IS NULL`)
             break
           }
-          whereClauses.push(`${filterMapping.dbColumn} = ?`)
+          whereClauses.push(`${filterColumn} = ?`)
           params.push(filter.value)
           break
         case 'neq':
           if (filter.value === null) {
-            whereClauses.push(`${filterMapping.dbColumn} IS NOT NULL`)
+            whereClauses.push(`${filterColumn} IS NOT NULL`)
             break
           }
-          whereClauses.push(`${filterMapping.dbColumn} != ?`)
+          whereClauses.push(`${filterColumn} != ?`)
           params.push(filter.value)
           break
         case 'gt':
-          whereClauses.push(`${filterMapping.dbColumn} > ?`)
+          whereClauses.push(`${filterColumn} > ?`)
           params.push(filter.value)
           break
         case 'gte':
-          whereClauses.push(`${filterMapping.dbColumn} >= ?`)
+          whereClauses.push(`${filterColumn} >= ?`)
           params.push(filter.value)
           break
         case 'lt':
-          whereClauses.push(`${filterMapping.dbColumn} < ?`)
+          whereClauses.push(`${filterColumn} < ?`)
           params.push(filter.value)
           break
         case 'lte':
-          whereClauses.push(`${filterMapping.dbColumn} <= ?`)
+          whereClauses.push(`${filterColumn} <= ?`)
           params.push(filter.value)
           break
         case 'in':
@@ -262,30 +310,42 @@ function buildWhereClause(
           }
           const keyword = filter.operator === 'in' ? 'IN' : 'NOT IN'
           const placeholders = values.map(() => '?').join(', ')
-          whereClauses.push(`${filterMapping.dbColumn} ${keyword} (${placeholders})`)
+          whereClauses.push(`${filterColumn} ${keyword} (${placeholders})`)
           params.push(...values)
           break
         }
         case 'is_null':
-          whereClauses.push(`${filterMapping.dbColumn} IS NULL`)
+          whereClauses.push(`${filterColumn} IS NULL`)
           break
         case 'is_not_null':
-          whereClauses.push(`${filterMapping.dbColumn} IS NOT NULL`)
+          whereClauses.push(`${filterColumn} IS NOT NULL`)
           break
       }
     }
+  }
+
+  for (const condition of options.declaredConditions ?? []) {
+    const declared = buildDeclaredConditionSql(condition)
+    whereClauses.push(declared.clause)
+    params.push(...declared.params)
   }
 
   return { clause: whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '', params }
 }
 
 function resolveTableName(config: EntityTypeConfig): string {
-  return config.schema ? `"${config.schema}"."${config.tableName}"` : `"${config.tableName}"`
+  const tableName = assertSafeIdentifier(readOwnProperty(config, 'tableName'), 'table name')
+  const schema = readOwnProperty(config, 'schema')
+  if (schema !== undefined) {
+    assertSafeIdentifier(schema, 'schema name')
+    return `"${schema}"."${tableName}"`
+  }
+  return `"${tableName}"`
 }
 
 export type BuildDistinctCurrencyQueryOptions = Pick<
   BuildAggregationQueryOptions,
-  'entityType' | 'dateRange' | 'filters' | 'scope' | 'registry'
+  'entityType' | 'dateRange' | 'filters' | 'declaredConditions' | 'authorizationPredicate' | 'scope' | 'registry'
 >
 
 /**
@@ -299,16 +359,19 @@ export function buildDistinctCurrencyQuery(
 ): AggregationQuery | null {
   const { registry } = options
   const config = registry.getEntityTypeConfig(options.entityType)
-  if (!config?.currencyField) return null
+  const currencyField = readOwnProperty(config, 'currencyField')
+  if (!config || typeof currencyField !== 'string' || !currencyField) return null
 
-  const currencyMapping = registry.getFieldMapping(options.entityType, config.currencyField)
-  if (!currencyMapping || !isSafeIdentifier(currencyMapping.dbColumn)) return null
+  const currencyMapping = registry.getFieldMapping(options.entityType, currencyField)
+  if (!currencyMapping) return null
+  const currencyColumn = assertSafeIdentifier(readOwnProperty(currencyMapping, 'dbColumn'), 'currency column')
 
+  const tableName = resolveTableName(config)
   const where = buildWhereClause(options)
-  const normalizedCurrencyExpression = `UPPER(NULLIF(BTRIM(${currencyMapping.dbColumn}), ''))`
+  const normalizedCurrencyExpression = `UPPER(NULLIF(BTRIM(${currencyColumn}), ''))`
   const sql = [
     `SELECT DISTINCT ${normalizedCurrencyExpression} AS code`,
-    `FROM ${resolveTableName(config)}`,
+    `FROM ${tableName}`,
     where.clause,
     'LIMIT 2',
   ]
@@ -316,6 +379,15 @@ export function buildDistinctCurrencyQuery(
     .join(' ')
 
   return { sql, params: where.params }
+}
+
+export const MAX_WIDGET_GROUPS = 100
+const MAX_CALENDAR_WIDGET_GROUPS = 366
+
+export function resolveWidgetGroupLimit(limit: number | undefined, calendarRange = false): number {
+  return typeof limit === 'number' && Number.isInteger(limit) && limit > 0
+    ? Math.min(limit, MAX_WIDGET_GROUPS)
+    : calendarRange ? MAX_CALENDAR_WIDGET_GROUPS : MAX_WIDGET_GROUPS
 }
 
 export function buildAggregationQuery(options: BuildAggregationQueryOptions): AggregationQuery | null {
@@ -327,7 +399,8 @@ export function buildAggregationQuery(options: BuildAggregationQueryOptions): Ag
   if (!metricMapping) return null
 
   const tableName = resolveTableName(config)
-  const aggregateExpr = buildAggregateExpression(options.metric.aggregate, metricMapping.dbColumn)
+  const metricColumn = assertSafeIdentifier(readOwnProperty(metricMapping, 'dbColumn'), 'column name')
+  const aggregateExpr = buildAggregateExpression(options.metric.aggregate, metricColumn)
 
   let selectClause = `SELECT ${aggregateExpr} AS value`
   let groupByClause = ''
@@ -335,7 +408,7 @@ export function buildAggregationQuery(options: BuildAggregationQueryOptions): Ag
   let limitClause = ''
 
   if (options.groupBy) {
-    const resolved = resolveGroupExpression(registry, options.entityType, options.groupBy)
+    const resolved = resolveGroupExpression(registry, options.entityType, options.groupBy, options.weekStartsOn)
 
     if (resolved) {
       selectClause = `SELECT ${resolved.expression} AS group_key, ${aggregateExpr} AS value`
@@ -343,11 +416,18 @@ export function buildAggregationQuery(options: BuildAggregationQueryOptions): Ag
       // NULLS LAST is stated explicitly (PostgreSQL defaults DESC to NULLS FIRST) so a group limit
       // keeps the highest-value buckets instead of the empty ones, and so the application-side
       // encrypted path can mirror the same ordering (#4622).
-      orderByClause = `ORDER BY value DESC NULLS LAST`
+      const isTimeSeries = Boolean(options.groupBy.granularity)
+        && registry.getFieldMapping(options.entityType, options.groupBy.field)?.type === 'timestamp'
+      const ascendingByValue = options.groupBy.sort?.by === 'value' && options.groupBy.sort.direction === 'asc'
+      orderByClause = isTimeSeries
+        ? 'ORDER BY group_key ASC'
+        : ascendingByValue
+          ? 'ORDER BY value ASC NULLS LAST'
+          : 'ORDER BY value DESC NULLS LAST'
 
-      if (options.groupBy.limit && options.groupBy.limit > 0) {
-        limitClause = `LIMIT ${Math.min(options.groupBy.limit, 100)}`
-      }
+      const calendarRange = Boolean(options.groupBy.granularity && options.dateRange?.field === options.groupBy.field)
+      const limit = resolveWidgetGroupLimit(options.groupBy.limit, calendarRange)
+      limitClause = `LIMIT ${limit + (options.groupBy.limit === undefined ? 1 : 0)}`
     }
   }
 
@@ -380,14 +460,14 @@ export function buildGroupSourceRowsQuery(options: BuildGroupSourceRowsQueryOpti
   const metricMapping = registry.getFieldMapping(options.entityType, options.metric.field)
   if (!metricMapping) return null
 
-  if (!isSafeIdentifier(options.groupColumn)) {
-    throw new Error(`Invalid group column: ${options.groupColumn}`)
-  }
+  const groupColumn = assertSafeIdentifier(options.groupColumn, 'group column')
+  const metricColumn = assertSafeIdentifier(readOwnProperty(metricMapping, 'dbColumn'), 'column name')
+  const tableName = resolveTableName(config)
 
   const where = buildWhereClause(options)
   const sql = [
-    `SELECT ${options.groupColumn} AS group_source, ${metricMapping.dbColumn} AS metric_value`,
-    `FROM ${resolveTableName(config)}`,
+    `SELECT ${groupColumn} AS group_source, ${metricColumn} AS metric_value`,
+    `FROM ${tableName}`,
     where.clause,
     `LIMIT ${Math.max(1, Math.floor(options.rowLimit)) + 1}`,
   ]

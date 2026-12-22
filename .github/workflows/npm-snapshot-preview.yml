@@ -34,7 +34,7 @@ jobs:
     steps:
       - name: Resolve pull request
         id: pr
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           PR_NUMBER: ${{ github.event.inputs.pr_number }}
         with:
@@ -292,12 +292,12 @@ jobs:
 
     steps:
       - name: Checkout monorepo
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.resolve-pr.outputs.head_sha }}
 
       - name: Setup Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24.19.0'
 
@@ -334,6 +334,11 @@ jobs:
           bash "$GITHUB_WORKSPACE/scripts/ci/npm-retry-on-quarantine.sh" \
             npx "create-mercato-app@${{ needs.snapshot.outputs.snapshot_version }}" /tmp/standalone-app --skip-agentic-setup --registry https://registry.npmjs.org
 
+      - name: Generate test encryption key
+        run: |
+          encryption_key=$(openssl rand -hex 32)
+          printf 'TENANT_DATA_ENCRYPTION_FALLBACK_KEY=%s\n' "$encryption_key" >> "$GITHUB_ENV"
+
       - name: Configure standalone app environment
         working-directory: /tmp/standalone-app
         run: |
@@ -350,7 +355,6 @@ jobs:
           AUTH_SECRET=ci-standalone-test-auth-secret
           JWT_SECRET=ci-standalone-test-jwt-secret-32-chars-min
           OM_SECURITY_MFA_SETUP_SECRET=ci-standalone-test-mfa-setup-secret
-          TENANT_DATA_ENCRYPTION_FALLBACK_KEY=ci-standalone-test-fallback-key
           NODE_ENV=test
           OM_TEST_MODE=1
           OM_TEST_AUTH_RATE_LIMIT_MODE=opt-in
@@ -402,6 +406,7 @@ jobs:
           CACHE_SQLITE_PATH=/tmp/standalone-app/.mercato/cache/cache.db
           OM_OPTIMISTIC_LOCK=all
           EOF
+          printf 'TENANT_DATA_ENCRYPTION_FALLBACK_KEY=%s\n' "$TENANT_DATA_ENCRYPTION_FALLBACK_KEY" >> .env
           # The app writes captured test emails here and the Playwright specs read
           # them back; the two processes have different working directories, so the
           # path must be absolute and identical on both sides (see the matching
@@ -464,7 +469,7 @@ jobs:
           exit 1
 
       - name: Install Playwright
-        run: npx playwright install --with-deps chromium
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/playwright-install-with-retry.sh" npx playwright install --with-deps chromium
 
       - name: Run integration tests
         env:
@@ -481,7 +486,6 @@ jobs:
           OM_TEST_EMAIL_CAPTURE_PATH: ${{ github.workspace }}/.ai/qa/email-capture.jsonl
           AUTH_SECRET: ci-standalone-test-auth-secret
           JWT_SECRET: ci-standalone-test-jwt-secret-32-chars-min
-          TENANT_DATA_ENCRYPTION_FALLBACK_KEY: ci-standalone-test-fallback-key
           OM_SECURITY_MFA_SETUP_SECRET: ci-standalone-test-mfa-setup-secret
           MOCK_GATEWAY_WEBHOOK_SECRET: open-mercato-mock-dev-webhook-secret
           MOCK_CARRIER_WEBHOOK_SECRET: open-mercato-mock-dev-carrier-webhook-secret
@@ -511,7 +515,7 @@ jobs:
 
       - name: Upload test artifacts
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: standalone-integration-results
           path: |
@@ -522,7 +526,7 @@ jobs:
 
       - name: Upload standalone app log
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: standalone-app-log
           path: /tmp/standalone-app.log

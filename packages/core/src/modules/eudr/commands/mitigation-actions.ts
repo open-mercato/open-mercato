@@ -35,6 +35,7 @@ import {
   type MitigationActionUpdateInput,
 } from '../data/validators'
 import { isUnchangedSince, lockForUndo, throwUndoConflict } from '../lib/undo-guard'
+import { guardUpdateRedo, withUpdateRedoLog } from '../lib/redo-guard'
 
 const MITIGATION_ACTION_ENTITY_ID = 'eudr:eudr_mitigation_action'
 
@@ -237,6 +238,7 @@ const createMitigationActionCommand: CommandHandler<ScopedMitigationActionCreate
       action: 'created',
       scope,
       customFields: custom,
+      atomicCustomFields: true,
       events: mitigationActionCrudEvents,
       indexer: mitigationActionCrudIndexer,
       sideEffect: () => ({
@@ -276,7 +278,7 @@ const createMitigationActionCommand: CommandHandler<ScopedMitigationActionCreate
         organizationId: record.organizationId,
         title: record.title,
         riskAssessmentId: record.riskAssessmentId,
-      })
+      }, record)
     }
 
     return { entityId: record.id }
@@ -374,6 +376,7 @@ const updateMitigationActionCommand: CommandHandler<ScopedMitigationActionUpdate
       const record = await lockForUndo(entityManager, EudrMitigationAction, unlockedRecord)
       if (!record || record.deletedAt) throw new CrudHttpError(404, { error: 'eudr.errors.mitigationActionNotFound' })
       const before = structuredClone(await buildMitigationActionSnapshot(entityManager, record))
+      await guardUpdateRedo(ctx, before)
       const scope = { tenantId: record.tenantId, organizationId: record.organizationId }
       const wasCompleted = record.status === 'completed'
 
@@ -384,6 +387,7 @@ const updateMitigationActionCommand: CommandHandler<ScopedMitigationActionUpdate
         action: 'updated',
         scope,
         customFields: custom,
+      atomicCustomFields: true,
         events: mitigationActionCrudEvents,
         indexer: mitigationActionCrudIndexer,
         sideEffect: () => ({
@@ -419,6 +423,7 @@ const updateMitigationActionCommand: CommandHandler<ScopedMitigationActionUpdate
 
       const lifecycleEvent = record.status === 'completed' && !wasCompleted
         ? {
+          scope: { tenantId: record.tenantId, organizationId: record.organizationId },
           eventId: 'eudr.mitigation_action.completed' as const,
           payload: {
             id: record.id,
@@ -436,10 +441,11 @@ const updateMitigationActionCommand: CommandHandler<ScopedMitigationActionUpdate
       return { result, lifecycleEvent }
     })
     if (lifecycleEvent) {
-      await emitEudrLifecycleEvent(ctx.container, lifecycleEvent.eventId, lifecycleEvent.payload)
+      await emitEudrLifecycleEvent(ctx.container, lifecycleEvent.eventId, lifecycleEvent.payload, lifecycleEvent.scope)
     }
     return result
   },
+  redo: ({ input, ctx, logEntry }) => updateMitigationActionCommand.execute(input, withUpdateRedoLog(ctx, logEntry)),
   captureAfter: async (_rawInput, result) => updateMitigationActionSnapshots.get(result)?.after,
   buildLog: async ({ result }) => {
     const lockedSnapshots = updateMitigationActionSnapshots.get(result)

@@ -1,15 +1,20 @@
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
+import type { CommandBus } from '@open-mercato/shared/lib/commands/command-bus'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import { buildCustomFieldResetMap, loadCustomFieldSnapshot } from '@open-mercato/shared/lib/commands/customFieldSnapshots'
 import { setCustomFieldsIfAny } from '@open-mercato/shared/lib/commands/helpers'
 import { resolveRedoSnapshot } from '@open-mercato/shared/lib/commands/redo'
 import { loadCustomFieldValues } from '@open-mercato/shared/lib/crud/custom-fields'
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import type { PaymentGatewayService } from '@open-mercato/core/modules/payment_gateways/lib/gateway-service'
 import { CheckoutLink, CheckoutLinkTemplate, CheckoutTransaction } from '../data/entities'
 import { createLinkSchema, updateLinkSchema } from '../data/validators'
 import { CHECKOUT_ENTITY_IDS } from '../lib/constants'
@@ -28,10 +33,10 @@ import {
   pickExplicitParsedOverrides,
   resolveLoadedCheckoutCustomFields,
   serializeTemplateOrLink,
-  toMoneyString,
   toTemplateOrLinkMutationInput,
   validateDescriptorCurrencies,
 } from '../lib/utils'
+import { roundCheckoutConfiguredAmountsWithReport, toStoredCheckoutAmounts, type CheckoutRoundedAmount } from '../lib/amountPrecision'
 import {
   captureLinkSnapshot,
   createLinkFromSnapshot,
@@ -45,6 +50,7 @@ import {
 } from './shared'
 
 const ACTIVE_TRANSACTION_STATUSES = ['pending', 'processing']
+const logger = createLogger('checkout').child({ component: 'links' })
 
 type CheckoutLinkUndoPayload = {
   before?: CheckoutLinkSnapshot | null
@@ -67,7 +73,7 @@ async function resolveRestoredLinkSlug(
   )
 }
 
-const createLinkCommand: CommandHandler<Record<string, unknown>, { id: string; slug: string }> = {
+const createLinkCommand: CommandHandler<Record<string, unknown>, { id: string; slug: string; roundedAmounts?: CheckoutRoundedAmount[] }> = {
   id: 'checkout.link.create',
   async execute(rawInput, ctx) {
     const { parsed, customFields } = parseCheckoutInput(rawInput, createLinkSchema.parse)
@@ -112,17 +118,15 @@ const createLinkCommand: CommandHandler<Record<string, unknown>, { id: string; s
       sourceValues.slug ?? null,
       sourceValues.title ?? sourceValues.name,
     )
+    const { values: roundedValues, roundedAmounts } = await roundCheckoutConfiguredAmountsWithReport(ctx.container, scope, sourceValues)
     const link = em.create(CheckoutLink, {
-      ...sourceValues,
+      ...roundedValues,
       organizationId: scope.organizationId,
       tenantId: scope.tenantId,
       completionCount: 0,
       activeReservationCount: 0,
       isLocked: false,
-      fixedPriceAmount: toMoneyString(sourceValues.fixedPriceAmount),
-      fixedPriceOriginalAmount: toMoneyString(sourceValues.fixedPriceOriginalAmount),
-      customAmountMin: toMoneyString(sourceValues.customAmountMin),
-      customAmountMax: toMoneyString(sourceValues.customAmountMax),
+      ...toStoredCheckoutAmounts(roundedValues),
       slug,
       passwordHash: await hashCheckoutPassword(sourceValues.password),
     } as any)
@@ -142,7 +146,7 @@ const createLinkCommand: CommandHandler<Record<string, unknown>, { id: string; s
       status: link.status,
       tenantId: scope.tenantId,
       organizationId: scope.organizationId,
-    }).catch(() => undefined)
+    }, organizationEventScope(scope)).catch(() => undefined)
     if (link.status === 'active') {
       await emitCheckoutEvent('checkout.link.published', {
         id: link.id,
@@ -151,7 +155,7 @@ const createLinkCommand: CommandHandler<Record<string, unknown>, { id: string; s
         organizationId: scope.organizationId,
       }).catch(() => undefined)
     }
-    return { id: link.id, slug: link.slug }
+    return { id: link.id, slug: link.slug, ...(roundedAmounts.length > 0 ? { roundedAmounts } : {}) }
   },
   captureAfter: async (_input, result, ctx) => {
     const em = (ctx.container.resolve('em') as EntityManager).fork()
@@ -242,7 +246,7 @@ const createLinkCommand: CommandHandler<Record<string, unknown>, { id: string; s
       status: link.status,
       tenantId: after.tenantId,
       organizationId: after.organizationId,
-    }).catch(() => undefined)
+    }, organizationEventScope(after)).catch(() => undefined)
     if (link.status === 'active') {
       await emitCheckoutEvent('checkout.link.published', {
         id: link.id,
@@ -255,7 +259,7 @@ const createLinkCommand: CommandHandler<Record<string, unknown>, { id: string; s
   },
 }
 
-const updateLinkCommand: CommandHandler<Record<string, unknown>, { ok: true; slug: string }> = {
+const updateLinkCommand: CommandHandler<Record<string, unknown>, { ok: true; slug: string; roundedAmounts?: CheckoutRoundedAmount[] }> = {
   id: 'checkout.link.update',
   async prepare(rawInput, ctx) {
     const { parsed } = parseCheckoutInput(rawInput, updateLinkSchema.parse)
@@ -304,7 +308,9 @@ const updateLinkCommand: CommandHandler<Record<string, unknown>, { ok: true; slu
     )
     const descriptorService = ctx.container.resolve('paymentGatewayDescriptorService') as PaymentGatewayDescriptorService
     await ensureGatewayProviderConfigured(nextValues.gatewayProviderKey ?? null, descriptorService, scope)
-    ensurePayerFieldsCollected(nextValues)
+    const isStatusOnlyDeactivation = parsed.status === 'inactive'
+      && Object.keys(rawInput).every((key) => key === 'id' || key === 'status')
+    if (!isStatusOnlyDeactivation) ensurePayerFieldsCollected(nextValues)
     if (isCheckoutLinkPublic(nextValues.status) && !nextValues.gatewayProviderKey) {
       throw new CrudHttpError(422, { error: 'A payment gateway must be configured before this link can be published' })
     }
@@ -313,12 +319,11 @@ const updateLinkCommand: CommandHandler<Record<string, unknown>, { ok: true; slu
       : link.slug
     const passwordHash = parsed.password !== undefined ? await hashCheckoutPassword(parsed.password) : link.passwordHash
     const previousStatus = link.status
+    const { values: roundedValues, roundedAmounts } = await roundCheckoutConfiguredAmountsWithReport(ctx.container, scope, nextValues)
     Object.assign(link, {
       ...parsed,
-      fixedPriceAmount: parsed.fixedPriceAmount !== undefined ? toMoneyString(parsed.fixedPriceAmount) : link.fixedPriceAmount,
-      fixedPriceOriginalAmount: parsed.fixedPriceOriginalAmount !== undefined ? toMoneyString(parsed.fixedPriceOriginalAmount) : link.fixedPriceOriginalAmount,
-      customAmountMin: parsed.customAmountMin !== undefined ? toMoneyString(parsed.customAmountMin) : link.customAmountMin,
-      customAmountMax: parsed.customAmountMax !== undefined ? toMoneyString(parsed.customAmountMax) : link.customAmountMax,
+      ...toStoredCheckoutAmounts(roundedValues),
+      priceListItems: roundedValues.priceListItems,
       slug,
       passwordHash,
     })
@@ -338,7 +343,7 @@ const updateLinkCommand: CommandHandler<Record<string, unknown>, { ok: true; slu
       previousStatus,
       tenantId: scope.tenantId,
       organizationId: scope.organizationId,
-    }).catch(() => undefined)
+    }, organizationEventScope(scope)).catch(() => undefined)
     if (previousStatus !== 'active' && link.status === 'active') {
       await emitCheckoutEvent('checkout.link.published', {
         id: link.id,
@@ -347,7 +352,7 @@ const updateLinkCommand: CommandHandler<Record<string, unknown>, { ok: true; slu
         organizationId: scope.organizationId,
       }).catch(() => undefined)
     }
-    return { ok: true, slug: link.slug }
+    return { ok: true, slug: link.slug, ...(roundedAmounts.length > 0 ? { roundedAmounts } : {}) }
   },
   captureAfter: async (_input, result, ctx) => {
     const em = (ctx.container.resolve('em') as EntityManager).fork()
@@ -470,7 +475,7 @@ const deleteLinkCommand: CommandHandler<Record<string, unknown>, { ok: true }> =
       slug: link.slug,
       tenantId: scope.tenantId,
       organizationId: scope.organizationId,
-    }).catch(() => undefined)
+    }, organizationEventScope(scope)).catch(() => undefined)
     return { ok: true }
   },
   buildLog: async ({ snapshots, input }) => {
@@ -523,9 +528,298 @@ const deleteLinkCommand: CommandHandler<Record<string, unknown>, { ok: true }> =
   },
 }
 
+type ReleaseLinkReservationsResult = {
+  ok: true
+  releasedCount: number
+  activeReservationCount: number
+  isLocked: boolean
+}
+
+function isStatusConflictError(error: unknown): boolean {
+  if (!isCrudHttpError(error) || error.status !== 409) return false
+  const code = (error.body as Record<string, unknown> | undefined)?.code
+  return code === 'concurrent_status_update' || code === 'invalid_status_transition'
+}
+
+function tryResolvePaymentGatewayService(container: { resolve: (name: string) => unknown }): PaymentGatewayService | null {
+  try {
+    return (container.resolve('paymentGatewayService') as PaymentGatewayService | null) ?? null
+  } catch {
+    return null
+  }
+}
+
+const releaseLinkReservationsCommand: CommandHandler<Record<string, unknown>, ReleaseLinkReservationsResult> = {
+  id: 'checkout.link.releaseReservations',
+  async prepare(rawInput, ctx) {
+    const linkId = readCommandId(rawInput, 'Link id is required')
+    const scope = resolveCommandScope(ctx)
+    const em = ctx.container.resolve('em') as EntityManager
+    const link = await findOneWithDecryption(em, CheckoutLink, {
+      id: linkId,
+      organizationId: scope.organizationId,
+      tenantId: scope.tenantId,
+      deletedAt: null,
+    }, undefined, scope)
+    if (!link) return {}
+    return { before: captureLinkSnapshot(link) }
+  },
+  async execute(rawInput, ctx) {
+    const linkId = readCommandId(rawInput, 'Link id is required')
+    const scope = resolveCommandScope(ctx)
+    const em = ctx.container.resolve('em') as EntityManager
+    const commandBus = ctx.container.resolve('commandBus') as CommandBus
+    const link = await findOneWithDecryption(em, CheckoutLink, {
+      id: linkId,
+      organizationId: scope.organizationId,
+      tenantId: scope.tenantId,
+      deletedAt: null,
+    }, undefined, scope)
+    if (!link) {
+      const { translate } = await resolveTranslations()
+      throw new CrudHttpError(404, { error: translate('checkout.errors.links.notFound', 'Payment link not found') })
+    }
+    await enforceCommandOptimisticLockWithGuards(ctx.container, {
+      resourceKind: 'checkout.link',
+      resourceId: link.id,
+      current: link.updatedAt ?? null,
+      request: ctx.request ?? null,
+    })
+
+    const unpaidReservations = await findWithDecryption(
+      em,
+      CheckoutTransaction,
+      {
+        linkId: link.id,
+        organizationId: scope.organizationId,
+        tenantId: scope.tenantId,
+        $or: [
+          { status: 'pending' },
+          { status: 'processing', gatewayTransactionId: null },
+          { status: 'processing', paymentStatus: 'pending' },
+        ],
+      },
+      { orderBy: { createdAt: 'ASC', id: 'ASC' }, limit: 500 },
+      scope,
+    )
+
+    let releasedCount = 0
+    for (const transaction of unpaidReservations) {
+      let paymentStatus = 'expired'
+      let cancelledAtGateway = false
+      if (transaction.gatewayTransactionId) {
+        const paymentGatewayService = tryResolvePaymentGatewayService(ctx.container)
+        if (!paymentGatewayService) {
+          logger.warn('Payment gateway service unavailable; skipping staff reservation release for gateway-backed transaction', {
+            linkId: link.id,
+            transactionId: transaction.id,
+            gatewayTransactionId: transaction.gatewayTransactionId,
+          })
+          continue
+        }
+        try {
+          const polledStatus = await paymentGatewayService.getPaymentStatus(transaction.gatewayTransactionId, scope)
+          const gatewayTransaction = typeof paymentGatewayService.findTransaction === 'function'
+            ? await paymentGatewayService.findTransaction(transaction.gatewayTransactionId, scope)
+            : null
+          const recordedStatus = gatewayTransaction?.unifiedStatus
+          const gatewayStatus = recordedStatus === 'refunded'
+            || (recordedStatus === 'partially_refunded' && polledStatus.status !== 'refunded')
+            ? recordedStatus
+            : polledStatus.status
+
+          if (gatewayStatus === 'captured' || gatewayStatus === 'authorized') {
+            try {
+              await commandBus.execute('checkout.transaction.updateStatus', {
+                input: {
+                  id: transaction.id,
+                  status: 'completed',
+                  paymentStatus: gatewayStatus,
+                  gatewayTransactionId: transaction.gatewayTransactionId,
+                  organizationId: scope.organizationId,
+                  tenantId: scope.tenantId,
+                },
+                ctx,
+              })
+            } catch (error) {
+              if (!isStatusConflictError(error)) throw error
+            }
+            continue
+          }
+          if (gatewayStatus === 'partially_captured' || gatewayStatus === 'partially_refunded') {
+            logger.warn('Gateway session has captured funds; skipping staff reservation release', {
+              linkId: link.id,
+              transactionId: transaction.id,
+              gatewayTransactionId: transaction.gatewayTransactionId,
+              gatewayStatus,
+            })
+            continue
+          }
+          if (gatewayStatus === 'refunded') {
+            paymentStatus = 'refunded'
+          } else if (gatewayStatus === 'cancelled') {
+            cancelledAtGateway = true
+          } else if (!['failed', 'expired'].includes(gatewayStatus)) {
+            const cancellation = await paymentGatewayService.cancelPayment(
+              transaction.gatewayTransactionId,
+              'Checkout reservation released by staff',
+              scope,
+              `checkout-release-${transaction.id}`,
+            )
+            if (cancellation.status === 'captured' || cancellation.status === 'authorized') {
+              try {
+                await commandBus.execute('checkout.transaction.updateStatus', {
+                  input: {
+                    id: transaction.id,
+                    status: 'completed',
+                    paymentStatus: cancellation.status,
+                    gatewayTransactionId: transaction.gatewayTransactionId,
+                    organizationId: scope.organizationId,
+                    tenantId: scope.tenantId,
+                  },
+                  ctx,
+                })
+              } catch (error) {
+                if (!isStatusConflictError(error)) throw error
+              }
+              continue
+            }
+            if (cancellation.status !== 'cancelled') {
+              logger.warn('Gateway session was not confirmed cancelled; skipping staff reservation release', {
+                linkId: link.id,
+                transactionId: transaction.id,
+                gatewayTransactionId: transaction.gatewayTransactionId,
+                gatewayStatus: cancellation.status,
+              })
+              continue
+            }
+            cancelledAtGateway = true
+          }
+        } catch (error) {
+          logger.warn('Gateway verification/cancellation failed during staff reservation release; failing closed', {
+            linkId: link.id,
+            transactionId: transaction.id,
+            gatewayTransactionId: transaction.gatewayTransactionId,
+            err: error,
+          })
+          try {
+            getTelemetryRuntime()?.reportError(error, {
+              module: 'checkout',
+              code: 'checkout.release_reservations_gateway_failed',
+            })
+          } catch {
+            // Never let telemetry reporting mask fail-closed reservation handling.
+          }
+          continue
+        }
+      }
+
+      try {
+        await commandBus.execute('checkout.transaction.updateStatus', {
+          input: {
+            id: transaction.id,
+            status: 'expired',
+            paymentStatus,
+            organizationId: scope.organizationId,
+            tenantId: scope.tenantId,
+          },
+          ctx,
+        })
+        releasedCount += 1
+      } catch (error) {
+        if (isStatusConflictError(error)) {
+          const currentStatus = isCrudHttpError(error)
+            ? (error.body as Record<string, unknown> | undefined)?.currentStatus
+            : undefined
+          if (cancelledAtGateway && currentStatus === 'cancelled') {
+            releasedCount += 1
+          }
+          continue
+        }
+        throw error
+      }
+    }
+
+    const remainingActiveCount = await em.count(CheckoutTransaction, {
+      linkId: link.id,
+      organizationId: scope.organizationId,
+      tenantId: scope.tenantId,
+      status: { $in: ACTIVE_TRANSACTION_STATUSES as Array<CheckoutTransaction['status']> },
+    })
+
+    if (remainingActiveCount === 0) {
+      await em.transactional(async (tx) => {
+        const scopeParams = [link.id, scope.organizationId, scope.tenantId]
+        await tx.execute(
+          `SELECT id FROM checkout_links
+           WHERE id = ? AND organization_id = ? AND tenant_id = ? AND deleted_at IS NULL
+           FOR UPDATE`,
+          scopeParams,
+        )
+        await tx.execute(
+          `
+            UPDATE checkout_links
+            SET active_reservation_count = 0,
+                is_locked = false,
+                updated_at = clock_timestamp()
+            WHERE id = ?
+              AND organization_id = ?
+              AND tenant_id = ?
+              AND deleted_at IS NULL
+              AND NOT EXISTS (
+                SELECT 1
+                FROM checkout_transactions
+                WHERE link_id = checkout_links.id
+                  AND organization_id = checkout_links.organization_id
+                  AND tenant_id = checkout_links.tenant_id
+                  AND status IN ('pending', 'processing')
+              )
+          `,
+          scopeParams,
+        )
+      })
+    }
+
+    const refreshedLink = await findOneWithDecryption(em, CheckoutLink, {
+      id: link.id,
+      organizationId: scope.organizationId,
+      tenantId: scope.tenantId,
+      deletedAt: null,
+    }, { refresh: true }, scope)
+
+    const activeReservationCount = refreshedLink?.activeReservationCount ?? remainingActiveCount
+    const isLocked = refreshedLink?.isLocked ?? (remainingActiveCount > 0)
+
+    return {
+      ok: true,
+      releasedCount,
+      activeReservationCount,
+      isLocked,
+    }
+  },
+  buildLog: async ({ result, snapshots, input }) => {
+    const { translate } = await resolveTranslations()
+    const before = snapshots.before as CheckoutLinkSnapshot | null | undefined
+    return {
+      actionLabel: translate('checkout.audit.links.releaseReservations', 'Release unpaid pay-link reservations'),
+      resourceKind: 'checkout.link',
+      resourceId: before?.id ?? readCommandId(input, 'Link id is required'),
+      tenantId: before?.tenantId ?? null,
+      organizationId: before?.organizationId ?? null,
+      snapshotBefore: before ? toCheckoutAuditSnapshot(before) : null,
+      context: {
+        releasedCount: result.releasedCount,
+        activeReservationCount: result.activeReservationCount,
+        isLocked: result.isLocked,
+      },
+    }
+  },
+}
+
 registerCommand(createLinkCommand)
 registerCommand(updateLinkCommand)
 registerCommand(deleteLinkCommand)
+registerCommand(releaseLinkReservationsCommand)
 
 export function serializeLinkRecord(record: CheckoutLink) {
   // completionCount is link-only state (templates have no completions), so it is

@@ -5,6 +5,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { expect, test, type APIRequestContext, type Browser, type BrowserContext, type Page } from '@playwright/test';
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures';
 import { lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes';
+import { pollOnboardingStatus } from './helpers/statusPolling';
 
 export const integrationMeta = {
   dependsOnModules: ['onboarding'],
@@ -69,12 +70,17 @@ async function readPreparationState(requestId: string): Promise<{
 }
 
 // Budget the wait from what the chain can actually take, not from a round number. Deferred
-// provisioning runs every module's `seedExamples` sequentially under its own
-// SEED_EXAMPLES_TIMEOUT_MS (15s) cap — a dozen such modules ship today, so one chain's
-// worst case is ~180s, and this test drives two of them concurrently on a shared CI runner
+// provisioning runs every module's `seedExamples` sequentially to completion (15s only logs a
+// slow-step warning) — a dozen such modules ship today, so one slow chain can take minutes,
+// and this test drives two of them concurrently on a shared CI runner
 // under V8 coverage. The old 60s deadline asserted a bound the implementation never offered
 // and expired mid-chain (the lease was still being renewed one second before it fired).
 const PREPARATION_DEADLINE_MS = 180_000;
+// Match PreparingPageClient's 3s status cadence. Every status poll that finds the lease
+// stale schedules another deferred chain, so polling faster than the real page piles extra
+// seed chains onto the shared app's 20-connection pool while two workspaces seed at once.
+const STATUS_POLL_INTERVAL_MS = 3_000;
+const STATE_READ_INTERVAL_MS = 500;
 
 async function waitForPreparationComplete(
   request: APIRequestContext,
@@ -82,15 +88,18 @@ async function waitForPreparationComplete(
 ): Promise<void> {
   const deadline = Date.now() + PREPARATION_DEADLINE_MS;
   let lastState: Awaited<ReturnType<typeof readPreparationState>> | null = null;
+  let nextStatusPollAt = 0;
   while (Date.now() < deadline) {
-    // Drive the same recovery the real preparing page provides: it polls the
-    // status endpoint every ~1s, and each poll re-schedules deferred
-    // provisioning when no fresh claim is held. Watching only the DB would never
-    // recover a deferred runner that crashed after claiming its lease.
-    await pollOnboardingStatus(request, tenant.tenantId!).catch(() => undefined);
+    // Drive the same recovery the real preparing page provides: each status poll
+    // re-schedules deferred provisioning when no fresh claim is held. Watching only
+    // the DB would never recover a deferred runner that crashed after claiming its lease.
+    if (Date.now() >= nextStatusPollAt) {
+      nextStatusPollAt = Date.now() + STATUS_POLL_INTERVAL_MS;
+      await pollOnboardingStatus(request, tenant.tenantId!).catch(() => undefined);
+    }
     lastState = await readPreparationState(tenant.requestId!);
     if (lastState.preparation_completed_at && !lastState.preparation_started_at) return;
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    await new Promise((resolve) => setTimeout(resolve, STATE_READ_INTERVAL_MS));
   }
   // Completion first: a chain that simply has not finished yet still holds a freshly renewed
   // lease, so asserting the lease first reports "lease should be cleared" for what is really
@@ -133,14 +142,6 @@ async function verifyTenantInBrowser(browser: Browser, token: string): Promise<B
     /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,
   );
   return { context, page, refreshRequests, tenantId: tenantId! };
-}
-
-async function pollOnboardingStatus(request: APIRequestContext, tenantId: string) {
-  return request.get(`${BASE_URL}/api/onboarding/onboarding/status?tenantId=${encodeURIComponent(tenantId)}`, {
-    headers: {
-      Cookie: `om_login_tenant=${encodeURIComponent(tenantId)}`,
-    },
-  });
 }
 
 async function loginAndAssertBackend(session: BrowserTenantSession, tenant: OnboardingTenant): Promise<void> {
@@ -202,15 +203,25 @@ test.describe('TC-ONB-002: multi-tenant onboarding parallel login', () => {
 
     try {
       const statusResponses = await Promise.all(
-        tenants.flatMap((tenant) =>
-          Array.from({ length: 6 }, () => pollOnboardingStatus(request, tenant.tenantId!)),
+        browserSessions.flatMap(({ context, tenantId }) =>
+          Array.from({ length: 6 }, () => pollOnboardingStatus(context.request, tenantId)),
         ),
       );
       for (const response of statusResponses) {
         expect(response.status(), 'status polling should not exhaust the app DB pool').toBe(200);
       }
 
-      await Promise.all(tenants.map((tenant) => waitForPreparationComplete(request, tenant)));
+      const crossTenantResponses = await Promise.all(
+        browserSessions.map(({ context }, index) =>
+          pollOnboardingStatus(context.request, browserSessions[(index + 1) % browserSessions.length].tenantId),
+        ),
+      );
+      for (const response of crossTenantResponses) {
+        expect(response.status(), 'a verified context must not poll another tenant').toBe(403);
+        expect(await response.json()).toMatchObject({ ok: false });
+      }
+
+      await Promise.all(tenants.map((tenant, index) => waitForPreparationComplete(browserSessions[index].context.request, tenant)));
       await Promise.all(
         tenants.map((tenant, index) => loginAndAssertBackend(browserSessions[index], tenant)),
       );

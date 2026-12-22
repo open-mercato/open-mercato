@@ -1,3 +1,4 @@
+import { loadEvidence } from '../lib/evidence'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import type { RequiredEntityData } from '@mikro-orm/core'
@@ -23,13 +24,12 @@ import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { CrudEventsConfig, CrudIndexerConfig } from '@open-mercato/shared/lib/crud/types'
-import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { E } from '#generated/entities.ids.generated'
 import { randomUUID } from 'crypto'
 import { z } from 'zod'
 import {
   EudrDueDiligenceStatement,
-  EudrEvidenceSubmission,
   EudrMitigationAction,
   EudrRiskAssessment,
 } from '../data/entities'
@@ -40,7 +40,8 @@ import {
   type RiskAssessmentUpdateInput,
 } from '../data/validators'
 import { isUnchangedSince, lockForUndo, throwUndoConflict } from '../lib/undo-guard'
-import { getCountryRiskTier } from '../lib/reference-data'
+import { guardUpdateRedo, withUpdateRedoLog } from '../lib/redo-guard'
+import { EUDR_RISK_CRITERIA_KEYS, getCountryRiskTier } from '../lib/reference-data'
 
 const RISK_ASSESSMENT_ENTITY_ID = 'eudr:eudr_risk_assessment'
 
@@ -66,6 +67,7 @@ type RiskAssessmentSnapshot = {
   organizationId: string
   tenantId: string
   statementId: string
+  evidenceDigest?: string | null
   countryRisks: CountryRisk[]
   overallTier: string
   criteria: RiskCriteria
@@ -95,6 +97,7 @@ type RiskAssessmentCommandResult = {
 }
 
 type RiskSummary = {
+  evidenceDigest: string
   countryRisks: CountryRisk[]
   overallTier: string
   isSimplified: boolean
@@ -174,6 +177,12 @@ function hasConcernAnswer(criteria: RiskCriteria): boolean {
   return Object.values(criteria).some((entry) => entry.answer === 'concern')
 }
 
+function requireDocumentedConclusion(conclusion: string, criteria: RiskCriteria) {
+  if (conclusion === 'negligible' && !EUDR_RISK_CRITERIA_KEYS.every((key) => criteria[key]?.answer)) {
+    throw new CrudHttpError(400, { error: 'eudr.gate.riskConclusionMissing' })
+  }
+}
+
 function computeOverallTier(countryRisks: CountryRisk[]): string {
   if (countryRisks.length === 0) return 'unknown'
   const tiers = countryRisks.map((risk) => risk.tier)
@@ -201,34 +210,17 @@ async function requireStatementInScope(
 
 async function computeRiskSummary(
   em: EntityManager,
-  statementId: string,
+  statement: EudrDueDiligenceStatement,
   scope: ScopedCommandInput,
 ): Promise<RiskSummary> {
-  const submissions = await findWithDecryption(
-    em,
-    EudrEvidenceSubmission,
-    {
-      statementId,
-      tenantId: scope.tenantId,
-      organizationId: scope.organizationId,
-      deletedAt: null,
-    },
-    undefined,
-    scope,
-  )
-  const countries = Array.from(
-    new Set(
-      submissions
-        .map((submission) => submission.originCountry?.trim().toUpperCase() ?? '')
-        .filter((country) => country.length > 0),
-    ),
-  ).sort((left, right) => left.localeCompare(right))
+  const { countries, evidenceDigest } = await loadEvidence(em, statement, scope)
   const countryRisks = countries.map((country) => ({
     country,
     tier: getCountryRiskTier(country),
   }))
 
   return {
+    evidenceDigest,
     countryRisks,
     overallTier: computeOverallTier(countryRisks),
     isSimplified: countryRisks.length > 0 && countryRisks.every((risk) => risk.tier === 'low'),
@@ -261,6 +253,7 @@ function riskAssessmentSeedFromSnapshot(snapshot: RiskAssessmentSnapshot): Requi
     organizationId: snapshot.organizationId,
     tenantId: snapshot.tenantId,
     statementId: snapshot.statementId,
+    evidenceDigest: snapshot.evidenceDigest ?? null,
     countryRisks: cloneCountryRisks(snapshot.countryRisks),
     overallTier: snapshot.overallTier,
     criteria: cloneCriteria(snapshot.criteria),
@@ -304,6 +297,7 @@ async function buildRiskAssessmentSnapshot(em: EntityManager, record: EudrRiskAs
     organizationId: record.organizationId,
     tenantId: record.tenantId,
     statementId: record.statementId,
+    ...(record.evidenceDigest ? { evidenceDigest: record.evidenceDigest } : {}),
     countryRisks: cloneCountryRisks(record.countryRisks),
     overallTier: record.overallTier,
     criteria: cloneCriteria(record.criteria),
@@ -324,6 +318,7 @@ function restoreRiskAssessment(record: EudrRiskAssessment, snapshot: RiskAssessm
   record.organizationId = snapshot.organizationId
   record.tenantId = snapshot.tenantId
   record.statementId = snapshot.statementId
+  record.evidenceDigest = snapshot.evidenceDigest ?? null
   record.countryRisks = cloneCountryRisks(snapshot.countryRisks)
   record.overallTier = snapshot.overallTier
   record.criteria = cloneCriteria(snapshot.criteria)
@@ -375,6 +370,7 @@ const createRiskAssessmentCommand: CommandHandler<ScopedRiskAssessmentCreateInpu
       action: 'created',
       scope,
       customFields: custom,
+      atomicCustomFields: true,
       events: riskAssessmentCrudEvents,
       indexer: riskAssessmentCrudIndexer,
       sideEffect: () => ({
@@ -389,22 +385,24 @@ const createRiskAssessmentCommand: CommandHandler<ScopedRiskAssessmentCreateInpu
         async () => {
           const statement = await requireStatementInScope(entityManager, parsed.statementId, scope)
           statementTitle = statement.title
-          const summary = await computeRiskSummary(entityManager, parsed.statementId, scope)
+          const summary = await computeRiskSummary(entityManager, statement, scope)
           const assessedAt = parsed.assessedAt ?? new Date()
           assertNotFuture(assessedAt, 'eudr.errors.assessedAtInFuture')
           if (parsed.conclusion === 'negligible' && hasConcernAnswer(parsed.criteria)) {
             throw new CrudHttpError(400, { error: 'eudr.errors.mitigationRequired' })
           }
+          requireDocumentedConclusion(parsed.conclusion, parsed.criteria)
           record = entityManager.create(EudrRiskAssessment, {
             id: randomUUID(),
             organizationId: scope.organizationId,
             tenantId: scope.tenantId,
             statementId: parsed.statementId,
+            evidenceDigest: summary.evidenceDigest,
             countryRisks: summary.countryRisks,
             overallTier: summary.overallTier,
             criteria: cloneCriteria(parsed.criteria),
             conclusion: parsed.conclusion,
-            isSimplified: summary.isSimplified,
+            isSimplified: summary.isSimplified && parsed.conclusion === 'negligible',
             assessedAt,
             assessedByName: resolveActorDisplayName(ctx),
             reviewDueAt: parsed.reviewDueAt ?? defaultReviewDueAt(assessedAt),
@@ -422,7 +420,7 @@ const createRiskAssessmentCommand: CommandHandler<ScopedRiskAssessmentCreateInpu
       statementId: record.statementId,
       statementTitle,
       conclusion: record.conclusion,
-    })
+    }, record)
 
     return { entityId: record.id }
   },
@@ -519,6 +517,7 @@ const updateRiskAssessmentCommand: CommandHandler<ScopedRiskAssessmentUpdateInpu
       const record = await lockForUndo(entityManager, EudrRiskAssessment, unlockedRecord)
       if (!record || record.deletedAt) throw new CrudHttpError(404, { error: 'eudr.errors.riskAssessmentNotFound' })
       const before = structuredClone(await buildRiskAssessmentSnapshot(entityManager, record))
+      await guardUpdateRedo(ctx, before)
       const scope = { tenantId: record.tenantId, organizationId: record.organizationId }
       const previousConclusion = record.conclusion
       let statementTitle = ''
@@ -530,6 +529,7 @@ const updateRiskAssessmentCommand: CommandHandler<ScopedRiskAssessmentUpdateInpu
         action: 'updated',
         scope,
         customFields: custom,
+      atomicCustomFields: true,
         events: riskAssessmentCrudEvents,
         indexer: riskAssessmentCrudIndexer,
         sideEffect: () => ({
@@ -545,26 +545,25 @@ const updateRiskAssessmentCommand: CommandHandler<ScopedRiskAssessmentUpdateInpu
             const nextStatementId = parsed.statementId ?? record.statementId
             const statement = await requireStatementInScope(entityManager, nextStatementId, scope)
             statementTitle = statement.title
-            const summary = await computeRiskSummary(entityManager, nextStatementId, scope)
             const nextCriteria = parsed.criteria ? cloneCriteria(parsed.criteria) : cloneCriteria(record.criteria)
             const nextConclusion = parsed.conclusion ?? record.conclusion
             const nextAssessedAt = parsed.assessedAt ?? record.assessedAt
             assertNotFuture(nextAssessedAt, 'eudr.errors.assessedAtInFuture')
             await assertCompletedMitigationIfRequired(entityManager, record.id, scope, nextCriteria, nextConclusion)
 
-            record.statementId = nextStatementId
-            record.countryRisks = summary.countryRisks
-            record.overallTier = summary.overallTier
-            record.criteria = nextCriteria
-            record.conclusion = nextConclusion
-            record.isSimplified = summary.isSimplified
-            record.assessedAt = nextAssessedAt
-            record.assessedByName = resolveActorDisplayName(ctx)
-            if (parsed.reviewDueAt !== undefined) {
-              record.reviewDueAt = parsed.reviewDueAt
-            } else if (parsed.assessedAt !== undefined || !record.reviewDueAt) {
-              record.reviewDueAt = defaultReviewDueAt(nextAssessedAt)
+            if (nextStatementId !== record.statementId) throw new CrudHttpError(400, { error: 'eudr.gate.evidenceMismatch' })
+            // Editing notes or echoing the form cannot certify replacement evidence.
+            // A new decision on changed evidence requires a new assessment.
+            if (nextConclusion !== record.conclusion || !snapshotsEqual(record.criteria, nextCriteria)) {
+              requireDocumentedConclusion(nextConclusion, nextCriteria)
+              record.isSimplified = nextConclusion === 'negligible' && !hasConcernAnswer(nextCriteria)
+                && record.countryRisks.length > 0 && record.countryRisks.every((risk) => risk.tier === 'low')
+              record.criteria = nextCriteria
+              record.conclusion = nextConclusion
+              record.assessedAt = parsed.assessedAt ?? new Date()
+              record.assessedByName = resolveActorDisplayName(ctx)
             }
+            if (parsed.reviewDueAt) record.reviewDueAt = parsed.reviewDueAt
             if (parsed.notes !== undefined) record.notes = parsed.notes ?? null
           },
         ],
@@ -572,6 +571,7 @@ const updateRiskAssessmentCommand: CommandHandler<ScopedRiskAssessmentUpdateInpu
 
       const lifecycleEvent = record.conclusion !== previousConclusion
         ? {
+          scope: { tenantId: record.tenantId, organizationId: record.organizationId },
           eventId: 'eudr.risk_assessment.concluded' as const,
           payload: {
             id: record.id,
@@ -590,10 +590,11 @@ const updateRiskAssessmentCommand: CommandHandler<ScopedRiskAssessmentUpdateInpu
       return { result, lifecycleEvent }
     })
     if (lifecycleEvent) {
-      await emitEudrLifecycleEvent(ctx.container, lifecycleEvent.eventId, lifecycleEvent.payload)
+      await emitEudrLifecycleEvent(ctx.container, lifecycleEvent.eventId, lifecycleEvent.payload, lifecycleEvent.scope)
     }
     return result
   },
+  redo: ({ input, ctx, logEntry }) => updateRiskAssessmentCommand.execute(input, withUpdateRedoLog(ctx, logEntry)),
   captureAfter: async (_rawInput, result) => updateRiskAssessmentSnapshots.get(result)?.after,
   buildLog: async ({ result }) => {
     const lockedSnapshots = updateRiskAssessmentSnapshots.get(result)
@@ -626,15 +627,17 @@ const updateRiskAssessmentCommand: CommandHandler<ScopedRiskAssessmentUpdateInpu
     const entityManager = (ctx.container.resolve('em') as EntityManager).fork()
     return entityManager.transactional(async (entityManager) => {
       let record = await lockForUndo(entityManager, EudrRiskAssessment, before)
+      if (record && !isUnchangedSince(await buildRiskAssessmentSnapshot(entityManager, record), after)) {
+        await throwUndoConflict()
+      }
+      await assertCompletedMitigationIfRequired(entityManager, before.id, before, before.criteria, before.conclusion)
       if (!record) {
         record = entityManager.create(EudrRiskAssessment, riskAssessmentSeedFromSnapshot(before))
         entityManager.persist(record)
-        await entityManager.flush()
       } else {
-        if (!isUnchangedSince(await buildRiskAssessmentSnapshot(entityManager, record), after)) await throwUndoConflict()
         restoreRiskAssessment(record, before)
-        await entityManager.flush()
       }
+      await entityManager.flush()
 
       const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
       const resetValues = buildCustomFieldResetMap(before.custom ?? undefined, after.custom ?? undefined)

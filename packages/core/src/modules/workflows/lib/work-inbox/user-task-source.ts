@@ -11,8 +11,12 @@
  */
 
 import type { EntityManager, FilterQuery } from '@mikro-orm/core'
+import type { EntityManager as SqlEntityManager } from '@mikro-orm/postgresql'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { UserTask } from '../../data/entities'
 import { serializeUserTask, USER_TASK_INBOX_KIND } from '../../api/tasks/serialize'
+import { resolveTaskCompletionHref } from '../task-completion'
+import { resolveEntityRecordHref } from './entity-links'
 import {
   WORK_INBOX_TERMINAL_STATUSES,
   deriveWorkInboxOverdue,
@@ -24,6 +28,8 @@ import {
 } from '../task-visibility-request'
 import type {
   WorkInboxAction,
+  WorkInboxBoundedPreparation,
+  WorkInboxBoundedSource,
   WorkInboxEntityBinding,
   WorkInboxQuery,
   WorkInboxRow,
@@ -82,7 +88,7 @@ function asBindings(value: unknown): WorkInboxEntityBinding[] {
     const entityId = record.entityId
     if (typeof entityType !== 'string' || typeof entityId !== 'string') continue
     const label = typeof record.label === 'string' ? record.label : null
-    bindings.push({ entityType, entityId, label })
+    bindings.push({ entityType, entityId, label, href: resolveEntityRecordHref(entityType, entityId) })
   }
   return bindings
 }
@@ -188,15 +194,65 @@ export function toUserTaskWorkInboxRow(task: UserTask, now: Date): WorkInboxRow 
     claimedBy: details.claimedBy ?? null,
     entityTypes: [...new Set(bindings.map((binding) => binding.entityType))],
     entityBindings: bindings,
-    detailHref: `/backend/tasks/${details.id}`,
+    // A host-owned task (issue #7179) deep-links to where the work happens.
+    detailHref: resolveTaskCompletionHref(details.completion) ?? `/backend/tasks/${details.id}`,
     actions: USER_TASK_WORK_INBOX_ACTIONS,
     details,
   }
 }
 
 /**
+ * Bounded capability (#8165): the candidate relation is exactly the rows
+ * `buildUserTaskWorkInboxWhere` admits — the same builder, so no second copy of
+ * the §6.4 rule exists — and hydration re-applies that WHERE plus `id IN ids`.
+ * `partitionTaskPage` then runs over the selected page only, so entity-hidden
+ * markers are page-scoped.
+ */
+async function prepareUserTaskWorkItems(
+  query: WorkInboxQuery,
+  context: WorkInboxSourceContext,
+): Promise<WorkInboxBoundedPreparation> {
+  const options: UserTaskWorkInboxOptions = {
+    administrativeQueueFeature: context.administrativeQueueFeature ?? null,
+  }
+  const where = buildUserTaskWorkInboxWhere(query, context.scope, options)
+  return {
+    keys: {
+      entity: UserTask,
+      where: where as FilterQuery<object>,
+      columns: { id: 'id', priority: 'priority', dueAt: 'dueDate', createdAt: 'createdAt' },
+    },
+    hydrate: async (ids, hydrationContext) => {
+      if (ids.length === 0) return { rows: [], total: 0 }
+      const em = hydrationContext.resolve<SqlEntityManager>('em')
+      const tasks = await findWithDecryption(
+        em,
+        UserTask,
+        { $and: [where, { id: { $in: [...ids] } }] } as FilterQuery<UserTask>,
+        undefined,
+        { tenantId: hydrationContext.scope.tenantId },
+      )
+      const { visible, entityHidden } = partitionTaskPage(hydrationContext.scope.visibility, tasks, options)
+      return {
+        rows: visible.map((task) => toUserTaskWorkInboxRow(task, query.now)),
+        total: tasks.length,
+        ...(entityHidden.length > 0 ? { entityHidden } : {}),
+      }
+    },
+  }
+}
+
+export const userTaskWorkInboxBoundedSource: WorkInboxBoundedSource = {
+  prepare: prepareUserTaskWorkItems,
+}
+
+/**
+ * @deprecated Prefix listing, kept for direct callers of
+ * `userTaskWorkInboxSource.list`; the Work Inbox reads through `bounded` (#8165).
+ *
  * SQL orders by due date (Postgres puts NULLs last on ASC, which is what the
- * inbox wants) and then by recency; the canonical priority → due → created
+ * inbox wants), then by recency, then by `id` so the window is a total order
+ * and tied rows cannot shift between requests; the canonical priority → due → created
  * ordering is applied by the merge service over the returned window, because
  * `priority` is an authored label with no ordinal column to sort on. Phase 1 is
  * a projection — a persisted sort key belongs with the `Task` entity, which
@@ -213,7 +269,7 @@ async function listUserTaskWorkItems(
   const where = buildUserTaskWorkInboxWhere(query, context.scope, options)
 
   const [tasks, total] = await em.findAndCount(UserTask, where, {
-    orderBy: [{ dueDate: 'ASC' }, { createdAt: 'DESC' }],
+    orderBy: [{ dueDate: 'ASC' }, { createdAt: 'DESC' }, { id: 'ASC' }],
     limit: query.offset + query.limit,
     offset: 0,
   })
@@ -236,5 +292,6 @@ export const userTaskWorkInboxSource: WorkInboxSourceProvider = {
   moduleId: WORKFLOWS_MODULE_ID,
   render: 'work-inbox:user_task:detail',
   actions: USER_TASK_WORK_INBOX_ACTIONS,
+  bounded: userTaskWorkInboxBoundedSource,
   list: listUserTaskWorkItems,
 }

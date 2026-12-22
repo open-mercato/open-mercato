@@ -14,8 +14,8 @@ export type ComboboxOption = {
 }
 
 export type ComboboxInputProps = {
-  id?: string
   value: string
+  id?: string
   onChange: (next: string) => void
   placeholder?: string
   suggestions?: Array<string | ComboboxOption>
@@ -260,6 +260,9 @@ export function ComboboxInput({
   // including it would re-run the effect on every render when the prop is an inline function
   }, [value, knownLabelValues, coveredOptionValues, eagerResolveLabel, loadSuggestions])
 
+  const selectedLabel = optionMap.get(value)?.label ?? value ?? ''
+  const selectedValueCovered = coveredOptionValues.has(value)
+
   // Sync input with a value that changed outside the component. A focused field is
   // synced too, because `autoFocus` can focus the control before an async default value
   // arrives and a focus-only guard then leaves the control rendering an empty label for
@@ -271,11 +274,9 @@ export function ComboboxInput({
   //     misses the picked entry — a failed request, a debounce race, a composite label
   //     the route's `?search=` cannot match — drops it back to the placeholder).
   React.useEffect(() => {
-    const option = optionMap.get(value)
-    const hasRealLabel = Boolean(option && option.label !== option.value)
-    if (document.activeElement === inputRef.current && (userTypedRef.current || !hasRealLabel)) return
-    setInput(option?.label ?? value ?? '')
-  }, [value, optionMap])
+    if (document.activeElement === inputRef.current && (userTypedRef.current || !selectedValueCovered)) return
+    setInput(selectedLabel)
+  }, [value, selectedLabel, selectedValueCovered])
 
   const selectValue = React.useCallback(
     (nextValue: string) => {
@@ -284,6 +285,12 @@ export function ComboboxInput({
       const trimmed = nextValue.trim()
       onChange(trimmed)
       const option = optionMap.get(trimmed)
+      if (option && option.label !== option.value) {
+        setResolvedOptions((previous) => {
+          const retained = previous.filter((entry) => entry.value !== option.value)
+          return [...retained, option]
+        })
+      }
       setInput(option?.label ?? trimmed)
       setShowSuggestions(false)
       setSelectedIndex(-1)
@@ -323,7 +330,7 @@ export function ComboboxInput({
         // would freeze a placeholder (e.g. a UUID) into the visible input.
         setShowSuggestions(false)
         const currentOption = optionMap.get(value)
-        if (currentOption && currentOption.label !== currentOption.value) {
+        if (currentOption && coveredOptionValues.has(value)) {
           setInput(currentOption.label)
         } else if (!value) {
           setInput('')
@@ -332,7 +339,7 @@ export function ComboboxInput({
       }
       selectValue(raw)
     },
-    [allowCustomValues, clearable, disabled, findOptionForInput, optionMap, selectValue, value]
+    [allowCustomValues, clearable, coveredOptionValues, disabled, findOptionForInput, optionMap, selectValue, value]
   )
 
   const handleClear = React.useCallback(() => {
@@ -345,7 +352,8 @@ export function ComboboxInput({
     blurCloseTimerRef.current = null
     if (disabled) return
     blurClosePendingRef.current = false
-    confirmSelection(input)
+    if (userTypedRef.current) confirmSelection(input)
+    userTypedRef.current = false
     setShowSuggestions(false)
     setSelectedIndex(-1)
   }, [confirmSelection, disabled, input])
@@ -374,6 +382,7 @@ export function ComboboxInput({
       if (event.key === 'ArrowDown') {
         event.preventDefault()
         if (!showSuggestions) {
+          setTouched(true)
           setShowSuggestions(true)
           setSelectedIndex(0)
         } else {
@@ -434,8 +443,8 @@ export function ComboboxInput({
               input element. The DS wrapper introduces a <div> that desyncs autocomplete
               on this specific surface. Keeps the rest of the form on Input primitive. */}
           <input
-            ref={inputRef}
             id={id}
+            ref={inputRef}
             type="text"
             className={[
               'w-full h-9 rounded-md border border-input bg-background px-3 text-sm shadow-xs transition-colors outline-none placeholder:text-muted-foreground focus-visible:shadow-focus focus-visible:border-foreground disabled:bg-bg-disabled disabled:border-border-disabled disabled:text-muted-foreground disabled:cursor-not-allowed',
@@ -460,11 +469,23 @@ export function ComboboxInput({
             aria-required={ariaRequired}
             aria-activedescendant={listboxVisible && selectedIndex >= 0 ? optionDomId(selectedIndex) : undefined}
             onFocus={() => {
-              setTouched(true)
               if (suppressOpenOnFocusRef.current) {
                 suppressOpenOnFocusRef.current = false
                 return
               }
+              setTouched(true)
+              resetBlurCloseState()
+              if (loadSuggestions && availableOptions.length === 0) {
+                setLoading(true)
+              }
+              setShowSuggestions(true)
+            }}
+            // With `autoFocus` the mount-time focus is suppressed, so a later click fires
+            // no `focus` event and the list would only open on typing. Open it here for
+            // a pointer interaction with an already-focused input (issue #12043).
+            onClick={() => {
+              if (disabled || showSuggestions) return
+              setTouched(true)
               resetBlurCloseState()
               if (loadSuggestions && availableOptions.length === 0) {
                 setLoading(true)
@@ -479,11 +500,11 @@ export function ComboboxInput({
               setSelectedIndex(-1)
             }}
             onKeyDown={handleKeyDown}
-            onBlur={() => {
+            onBlur={(event) => {
+              if (event.currentTarget.disabled) return
               // Delay closing so clicks on the popup can resolve first. If async
               // suggestions are still loading, keep the dropdown open instead of
               // closing before the first payload arrives.
-              userTypedRef.current = false
               blurClosePendingRef.current = true
               clearBlurCloseTimer()
               if (loadingRef.current) {

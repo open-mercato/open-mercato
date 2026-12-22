@@ -11,24 +11,33 @@ import {
   writeVersionedIdSet,
   clearVersionedPreference,
 } from '@open-mercato/shared/lib/browser/versionedPreference'
-import { isOpenDealStatus, isWonDealStatus } from '../../lib/dealStatus'
+import { isOpenDealStatus, isWonDealStatus, type DealStatusVocabulary } from '../../lib/dealStatus'
+import { useDealStatusVocabulary } from '../hooks/useDealStatusVocabulary'
 import type { CompanyOverview, DealSummary, InteractionSummary } from '../formConfig'
 import { formatCurrency } from './utils'
 
 const STORAGE_KEY = 'om:company-detail-kpi-hidden'
 const STORAGE_VERSION = 1
 
-function sumActiveDeals(deals: DealSummary[]): number {
+function sumActiveDeals(deals: DealSummary[], vocabulary: DealStatusVocabulary): number {
   return deals
-    .filter((d) => isOpenDealStatus(d.status))
+    .filter((d) => isOpenDealStatus(d.status, vocabulary))
     .reduce((sum, d) => {
       const amount = typeof d.valueAmount === 'number' ? d.valueAmount : parseFloat(String(d.valueAmount ?? '0'))
       return sum + (Number.isFinite(amount) ? amount : 0)
     }, 0)
 }
 
-function getActiveDeals(deals: DealSummary[]): DealSummary[] {
-  return deals.filter((d) => isOpenDealStatus(d.status))
+function firstDealCurrency(deals: DealSummary[]): string | null {
+  for (const deal of deals) {
+    const code = typeof deal.valueCurrency === 'string' ? deal.valueCurrency.trim() : ''
+    if (code) return code
+  }
+  return null
+}
+
+function getActiveDeals(deals: DealSummary[], vocabulary: DealStatusVocabulary): DealSummary[] {
+  return deals.filter((d) => isOpenDealStatus(d.status, vocabulary))
 }
 
 function computeActivityTrend(interactions: InteractionSummary[]): KpiTrend | undefined {
@@ -51,8 +60,8 @@ function computeActivityTrend(interactions: InteractionSummary[]): KpiTrend | un
   return { value: Math.abs(pct), direction: pct > 0 ? 'up' : 'down' }
 }
 
-function computeDealTrend(deals: DealSummary[]): KpiTrend | undefined {
-  const active = deals.filter((d) => isOpenDealStatus(d.status))
+function computeDealTrend(deals: DealSummary[], vocabulary: DealStatusVocabulary): KpiTrend | undefined {
+  const active = deals.filter((d) => isOpenDealStatus(d.status, vocabulary))
   if (active.length === 0) return undefined
   const now = Date.now()
   const monthMs = 30 * 86_400_000
@@ -63,33 +72,42 @@ function computeDealTrend(deals: DealSummary[]): KpiTrend | undefined {
 
 type CompanyKpiBarProps = {
   data: CompanyOverview
+  canViewDeals?: boolean
 }
 
-export function CompanyKpiBar({ data }: CompanyKpiBarProps) {
+export function CompanyKpiBar({ data, canViewDeals = true }: CompanyKpiBarProps) {
   const t = useT()
   const locale = useLocale()
+  const { vocabulary, isLoading: vocabularyLoading, isError: vocabularyError } = useDealStatusVocabulary()
 
-  const activeDeals = React.useMemo(() => getActiveDeals(data.deals), [data.deals])
+  const needsVocabulary = data.kpis === undefined
+  const fallbackLoading = needsVocabulary && vocabularyLoading
+  const fallbackError = needsVocabulary && vocabularyError
+
+  const activeDeals = React.useMemo(() => getActiveDeals(data.deals, vocabulary), [data.deals, vocabulary])
   const activeDealsValue = React.useMemo(
-    () => data.kpis?.activeDealsValue ?? sumActiveDeals(data.deals),
-    [data.deals, data.kpis?.activeDealsValue],
+    () => data.kpis?.activeDealsValue ?? sumActiveDeals(data.deals, vocabulary),
+    [data.deals, data.kpis?.activeDealsValue, vocabulary],
   )
-  const dealCurrency = data.kpis?.dealCurrency ?? activeDeals[0]?.valueCurrency ?? data.deals[0]?.valueCurrency ?? 'PLN'
+  const dealCurrency = data.kpis?.dealCurrency ?? firstDealCurrency(activeDeals) ?? firstDealCurrency(data.deals)
+  const ltvCurrency = data.kpis?.ltvCurrency !== undefined
+    ? data.kpis.ltvCurrency
+    : firstDealCurrency(data.deals.filter((d) => isWonDealStatus(d.status, vocabulary)))
   const activityTrend = React.useMemo(
     () => data.kpis?.activityTrend ?? computeActivityTrend(data.interactions),
     [data.interactions, data.kpis?.activityTrend],
   )
-  const dealTrend = React.useMemo(() => computeDealTrend(data.deals), [data.deals])
+  const dealTrend = React.useMemo(() => computeDealTrend(data.deals, vocabulary), [data.deals, vocabulary])
 
   const ltvValue = React.useMemo(() => {
     if (data.kpis?.ltvValue !== undefined) return data.kpis.ltvValue
-    const wonDeals = data.deals.filter((d) => isWonDealStatus(d.status))
+    const wonDeals = data.deals.filter((d) => isWonDealStatus(d.status, vocabulary))
     if (wonDeals.length === 0) return null
     return wonDeals.reduce((sum, d) => {
       const amt = typeof d.valueAmount === 'number' ? d.valueAmount : parseFloat(String(d.valueAmount ?? '0'))
       return sum + (Number.isFinite(amt) ? amt : 0)
     }, 0)
-  }, [data.deals, data.kpis?.ltvValue])
+  }, [data.deals, data.kpis?.ltvValue, vocabulary])
 
   const clientTenureYears = React.useMemo(() => {
     if (data.kpis?.clientTenureYears !== undefined) return data.kpis.clientTenureYears
@@ -121,14 +139,21 @@ export function CompanyKpiBar({ data }: CompanyKpiBarProps) {
     clearVersionedPreference(STORAGE_KEY)
   }, [])
 
+  const activeDealsCount = data.kpis?.activeDealsCount ?? activeDeals.length
+
   const kpiTiles = React.useMemo(() => [
     {
       id: 'activeDeals',
+      requiresDealsAccess: true,
       title: t('customers.companies.dashboard.kpi.activeDeals', 'ACTIVE DEALS'),
       value: activeDealsValue,
       trend: dealTrend,
       formatValue: (v: number) => formatCurrency(v, dealCurrency, locale),
-      comparisonLabel: `${data.kpis?.activeDealsCount ?? activeDeals.length} ${(data.kpis?.activeDealsCount ?? activeDeals.length) === 1 ? 'pipeline' : 'pipelines'}`,
+      comparisonLabel: t(
+        `customers.companies.dashboard.kpi.pipelineCount.${new Intl.PluralRules(locale).select(activeDealsCount)}`,
+        activeDealsCount === 1 ? '{count} pipeline' : '{count} pipelines',
+        { count: activeDealsCount },
+      ),
     },
     {
       id: 'activities',
@@ -139,9 +164,10 @@ export function CompanyKpiBar({ data }: CompanyKpiBarProps) {
     },
     {
       id: 'ltv',
+      requiresDealsAccess: true,
       title: t('customers.companies.dashboard.kpi.ltv', 'CUSTOMER VALUE (LTV)'),
       value: ltvValue,
-      formatValue: ltvValue !== null ? (v: number) => formatCurrency(v, dealCurrency, locale) : undefined,
+      formatValue: ltvValue !== null ? (v: number) => formatCurrency(v, ltvCurrency, locale) : undefined,
       comparisonLabel: ltvValue !== null
         ? t('customers.companies.dashboard.kpi.wonDeals', 'won deals total')
         : t('customers.companies.dashboard.kpi.noWonDeals', 'No won deals'),
@@ -155,13 +181,19 @@ export function CompanyKpiBar({ data }: CompanyKpiBarProps) {
           ? `< 1 ${t('customers.companies.dashboard.kpi.year', 'year')}`
           : `${v} ${v === 1 ? t('customers.companies.dashboard.kpi.year', 'year') : t('customers.companies.dashboard.kpi.years', 'years')}`
         : undefined,
-      comparisonLabel: clientTenureYears !== null
-        ? `${data.kpis?.completedDealsCount ?? data.deals.filter((d) => isWonDealStatus(d.status)).length} ${t('customers.companies.dashboard.kpi.completedDeals', 'completed deals')}`
-        : t('customers.companies.dashboard.kpi.noInteractions', 'No interactions yet'),
+      comparisonLabel: fallbackLoading || fallbackError
+        ? undefined
+        : clientTenureYears === null
+          ? t('customers.companies.dashboard.kpi.noInteractions', 'No interactions yet')
+          : canViewDeals
+            ? `${data.kpis?.completedDealsCount ?? data.deals.filter((d) => isWonDealStatus(d.status, vocabulary)).length} ${t('customers.companies.dashboard.kpi.completedDeals', 'completed deals')}`
+            : undefined,
     },
-  ], [t, locale, activeDealsValue, dealTrend, dealCurrency, activeDeals.length, activityTrend, ltvValue, clientTenureYears, data.deals, data.interactions.length, data.kpis])
+  ], [t, locale, activeDealsValue, dealTrend, dealCurrency, ltvCurrency, activeDealsCount, activityTrend, ltvValue, clientTenureYears, data.deals, data.interactions.length, data.kpis, canViewDeals, vocabulary, fallbackError, fallbackLoading])
 
-  const visibleTiles = kpiTiles.filter((tile) => !hiddenTiles.has(tile.id))
+  const availableTiles = kpiTiles.filter((tile) => canViewDeals || !tile.requiresDealsAccess)
+  const visibleTiles = availableTiles.filter((tile) => !hiddenTiles.has(tile.id))
+  const hiddenTileCount = availableTiles.length - visibleTiles.length
 
   return (
     <div className="space-y-2">
@@ -174,6 +206,10 @@ export function CompanyKpiBar({ data }: CompanyKpiBarProps) {
               trend={tile.trend}
               formatValue={tile.formatValue}
               comparisonLabel={tile.comparisonLabel}
+              loading={(tile.id === 'activeDeals' || tile.id === 'ltv') && fallbackLoading}
+              error={(tile.id === 'activeDeals' || tile.id === 'ltv') && fallbackError
+                ? t('customers.settings.dealStatusVocabulary.errorLoad', 'Failed to load deal status vocabulary.')
+                : null}
               className="w-full"
             />
             <IconButton
@@ -189,10 +225,10 @@ export function CompanyKpiBar({ data }: CompanyKpiBarProps) {
           </div>
         ))}
       </div>
-      {hiddenTiles.size > 0 && (
+      {hiddenTileCount > 0 && (
         <div className="flex items-center gap-2">
           <span className="text-xs text-muted-foreground">
-            {t('customers.companies.dashboard.hiddenTiles', '{{count}} tiles hidden', { count: hiddenTiles.size })}
+            {t('customers.companies.dashboard.hiddenTiles', '{{count}} tiles hidden', { count: hiddenTileCount })}
           </span>
           <Button
             type="button"

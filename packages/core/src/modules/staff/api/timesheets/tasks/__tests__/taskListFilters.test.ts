@@ -14,6 +14,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 
 import { SUPPORT_FILTER_MAX_TASK_IDS, buildTaskListFilters, markTaskListTotalCapped } from '../route'
 import { resolveProjectAccess } from '../../../../lib/time-tracking/access'
+import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 
 const mockResolveProjectAccess = resolveProjectAccess as jest.Mock
 
@@ -334,5 +335,11 @@ describe('buildTaskListFilters — support filters', () => {
   it('narrows to nothing rather than widening when the lookup fails', async () => {
     const { ctx } = ctxWithTicketRows(new Error('[internal] db down'))
     await expect(buildTaskListFilters({ supportCategory: 'billing' } as never, ctx)).resolves.toEqual({ id: { $in: [IMPOSSIBLE_ID] } })
+  })
+
+  it('rethrows an encryption outage instead of narrowing to nothing (D37)', async () => {
+    const unavailable = new EncryptionUnavailableError()
+    const { ctx } = ctxWithTicketRows(unavailable)
+    await expect(buildTaskListFilters({ supportCategory: 'billing' } as never, ctx)).rejects.toBe(unavailable)
   })
 })

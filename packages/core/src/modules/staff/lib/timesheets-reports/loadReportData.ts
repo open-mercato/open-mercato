@@ -12,6 +12,7 @@
  * `resolveProjectAccess` before they arrive.
  */
 
+import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
@@ -23,6 +24,7 @@ import {
   StaffTimeTask,
 } from '../../data/entities'
 import type { FrozenEntryValues, ReportDirectory, ReportInputEntry, ReportInputProject } from './reportTotals'
+import { decimalToString, parseDecimal } from '@open-mercato/shared/lib/decimal'
 
 export type ReportDataScope = {
   tenantId: string
@@ -40,6 +42,7 @@ export type LoadReportDataInput = {
    * quote resolves to THIS report's freeze record when it has one.
    */
   currentReportId?: string | null
+  lockEntries?: boolean
 }
 
 export type ReportData = {
@@ -54,6 +57,11 @@ function toNumberOrNull(value: unknown): number | null {
   if (value === null || value === undefined) return null
   const parsed = typeof value === 'number' ? value : Number.parseFloat(String(value))
   return Number.isFinite(parsed) ? parsed : null
+}
+
+function toExactOrNull(value: unknown): string | null {
+  const parsed = parseDecimal(value)
+  return parsed ? decimalToString(parsed) : null
 }
 
 function toIsoDate(value: Date | string | null | undefined): string {
@@ -105,7 +113,7 @@ export async function loadReportData(input: LoadReportDataInput): Promise<Report
     organizationId: scope.organizationId,
     deletedAt: null,
     date: { $gte: periodFrom, $lte: periodTo },
-  })
+  }, input.lockEntries ? { lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { id: 'asc' }, refresh: true } : {})
 
   const taskIds = Array.from(
     new Set(entryRows.map((entry) => entry.taskId).filter((id): id is string => typeof id === 'string' && id.length > 0)),
@@ -186,6 +194,7 @@ export async function loadReportData(input: LoadReportDataInput): Promise<Report
     roundedMinutes: entry.roundedMinutes ?? null,
     isBillable: entry.isBillable ?? true,
     rateOverrideAmount: toNumberOrNull(entry.rateOverrideAmount),
+    rateOverrideAmountExact: toExactOrNull(entry.rateOverrideAmount),
     description: entry.notes ?? null,
     frozen: frozenByEntryId.get(entry.id) ?? null,
   }))
@@ -194,6 +203,7 @@ export async function loadReportData(input: LoadReportDataInput): Promise<Report
     id: project.id,
     name: project.name,
     hourlyRate: toNumberOrNull(project.hourlyRate),
+    hourlyRateExact: toExactOrNull(project.hourlyRate),
     currencyCode: project.currencyCode ?? null,
   }))
 
@@ -302,8 +312,10 @@ export async function loadFrozenValues(
       rawMinutes: row.frozenRawMinutes ?? 0,
       roundedMinutes: row.frozenRoundedMinutes ?? 0,
       rateAmount: toNumberOrNull(row.frozenRateAmount),
+      rateAmountExact: toExactOrNull(row.frozenRateAmount),
       currencyCode: row.frozenCurrencyCode ?? null,
       amount: toNumberOrNull(row.frozenAmount),
+      amountExact: toExactOrNull(row.frozenAmount),
       isBillable: row.frozenIsBillable ?? true,
     })
   }

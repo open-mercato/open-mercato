@@ -9,10 +9,12 @@ import { apiCall } from '../../backend/utils/apiCall'
 import { AiAssistantLauncher, AI_ASSISTANT_LAUNCHER_OPEN_EVENT } from '../AiAssistantLauncher'
 import { useAiAssistantAvailable } from '../useAiAssistantAvailable'
 
+let mockSearch = ''
+
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ replace: jest.fn() }),
   usePathname: () => '/',
-  useSearchParams: () => new URLSearchParams(),
+  useSearchParams: () => new URLSearchParams(mockSearch),
 }))
 
 jest.mock('../../backend/utils/apiCall', () => ({
@@ -28,6 +30,7 @@ const aiAvailableMock = useAiAssistantAvailable as jest.MockedFunction<typeof us
 
 describe('<AiAssistantLauncher>', () => {
   beforeEach(() => {
+    mockSearch = ''
     apiCallMock.mockReset()
     aiAvailableMock.mockReset()
     aiAvailableMock.mockReturnValue(true)
@@ -127,5 +130,26 @@ describe('<AiAssistantLauncher>', () => {
       ([url]) => url === '/api/ai_assistant/ai/agents',
     )
     expect(agentsCalls).toHaveLength(1)
+  }, 60_000)
+
+  it('AC-1: encodes the openAiConversation deep-link id as a single path segment', async () => {
+    mockSearch = `openAiConversation=${encodeURIComponent('../../auth/users')}`
+
+    renderWithProviders(<AiAssistantLauncher />)
+
+    await waitFor(() => {
+      const conversationCalls = apiCallMock.mock.calls.filter(([url]) =>
+        String(url).startsWith('/api/ai_assistant/ai/conversations/'),
+      )
+      expect(conversationCalls).toHaveLength(1)
+    })
+
+    const [conversationUrl] = apiCallMock.mock.calls.find(([url]) =>
+      String(url).startsWith('/api/ai_assistant/ai/conversations/'),
+    )!
+    expect(conversationUrl).toBe('/api/ai_assistant/ai/conversations/..%2F..%2Fauth%2Fusers')
+    expect(new URL(conversationUrl, 'http://localhost').pathname).toBe(
+      '/api/ai_assistant/ai/conversations/..%2F..%2Fauth%2Fusers',
+    )
   }, 60_000)
 })

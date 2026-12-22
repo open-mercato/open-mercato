@@ -6,6 +6,8 @@ import { createProductFixture, deleteCatalogProductIfExists } from '@open-mercat
 import { getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures';
 import { seedPendingActionInDb, deletePendingActionInDb } from './helpers/aiAssistantFixtures';
 
+export const integrationMeta = { dependsOnModules: ['catalog'] };
+
 const ACTIONS = '/api/ai_assistant/ai/actions';
 const AGENT_ID = 'catalog.merchandising_assistant';
 const BULK_TOOL = 'catalog.bulk_update_products';

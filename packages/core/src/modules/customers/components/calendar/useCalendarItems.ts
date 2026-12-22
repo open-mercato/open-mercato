@@ -1,97 +1,23 @@
 "use client"
 
 import * as React from 'react'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { useDisplayTimeZone } from '@open-mercato/ui/primitives/date-locale-settings'
 import { expandOccurrences } from '../../lib/calendar/recurrence'
 import { getFetchWindow } from '../../lib/calendar/range'
 import { mapInteractionToCalendarItem } from '../../lib/calendar/mapItem'
-import {
-  calendarInteractionPayloadSchema,
-  type CalendarInteractionPayload,
-  type CalendarItem,
-  type CalendarRange,
-} from './types'
+import { fetchExternalCalendarItems, type CalendarItemSource } from '../../lib/calendar/externalItems'
+import { fetchCalendarCandidates, MAX_WINDOW_ITEMS } from '@open-mercato/core/helpers/calendar/interactionCandidates'
+import { calendarDayStartInstant } from '@open-mercato/core/helpers/calendar/timezone'
+import type { CalendarInteractionPayload, CalendarItem, CalendarRange } from './types'
 
-const PAGE_LIMIT = 100
-export const MAX_WINDOW_ITEMS = 500
-
-type FetchInteractionWindowOptions = {
-  recurrenceMasters?: boolean
-}
-
-/**
- * Cursor-follows `/api/customers/interactions` across the given window (already
- * padded by the caller) up to `MAX_WINDOW_ITEMS`. Shared by the grid data hook
- * and the editor's conflict probe so both see the exact same candidate set.
- */
-export async function fetchInteractionWindow(
-  window: CalendarRange,
-  signal?: AbortSignal,
-  options: FetchInteractionWindowOptions = {},
-): Promise<{ payloads: CalendarInteractionPayload[]; truncated: boolean }> {
-  const collected: CalendarInteractionPayload[] = []
-  let cursor: string | undefined
-  let truncated = false
-  do {
-    const params = new URLSearchParams({
-      from: window.from.toISOString(),
-      to: window.to.toISOString(),
-      limit: String(PAGE_LIMIT),
-    })
-    if (options.recurrenceMasters) params.set('recurrenceMasters', 'true')
-    if (cursor) params.set('cursor', cursor)
-    const call = await apiCall<{ items?: unknown[]; nextCursor?: string }>(
-      `/api/customers/interactions?${params.toString()}`,
-      { signal },
-    )
-    if (!call.ok) throw new Error(`[internal] calendar interactions fetch failed (${call.status})`)
-    const pageItems = Array.isArray(call.result?.items) ? call.result.items : []
-    for (const rawItem of pageItems) {
-      const parsed = calendarInteractionPayloadSchema.safeParse(rawItem)
-      if (parsed.success) collected.push(parsed.data)
-    }
-    cursor = typeof call.result?.nextCursor === 'string' ? call.result.nextCursor : undefined
-    if (cursor && collected.length >= MAX_WINDOW_ITEMS) {
-      truncated = true
-      cursor = undefined
-    }
-  } while (cursor)
-  return { payloads: collected.slice(0, MAX_WINDOW_ITEMS), truncated }
-}
-
-export function mergeInteractionPayloads(
-  windowPayloads: CalendarInteractionPayload[],
-  recurringPayloads: CalendarInteractionPayload[],
-): { payloads: CalendarInteractionPayload[]; truncated: boolean } {
-  const windowById = new Map(windowPayloads.map((payload) => [payload.id, payload]))
-  const byId = new Map<string, CalendarInteractionPayload>()
-  for (const payload of recurringPayloads) {
-    byId.set(payload.id, windowById.get(payload.id) ?? payload)
-  }
-  for (const payload of windowPayloads) {
-    if (!byId.has(payload.id)) byId.set(payload.id, payload)
-  }
-  const payloads = Array.from(byId.values())
-  return {
-    payloads: payloads.slice(0, MAX_WINDOW_ITEMS),
-    truncated: payloads.length > MAX_WINDOW_ITEMS,
-  }
-}
-
-export async function fetchCalendarCandidates(
-  window: CalendarRange,
-  signal?: AbortSignal,
-): Promise<{ payloads: CalendarInteractionPayload[]; truncated: boolean }> {
-  const [windowResult, recurringResult] = await Promise.all([
-    fetchInteractionWindow(window, signal),
-    fetchInteractionWindow(window, signal, { recurrenceMasters: true }),
-  ])
-  const merged = mergeInteractionPayloads(windowResult.payloads, recurringResult.payloads)
-  return {
-    payloads: merged.payloads,
-    truncated: windowResult.truncated || recurringResult.truncated || merged.truncated,
-  }
-}
+export {
+  fetchCalendarCandidates,
+  fetchInteractionWindow,
+  MAX_WINDOW_ITEMS,
+  mergeInteractionPayloads,
+} from '@open-mercato/core/helpers/calendar/interactionCandidates'
 
 type ActivityTypeDictionaryEntry = {
   value?: unknown
@@ -100,29 +26,69 @@ type ActivityTypeDictionaryEntry = {
   icon?: unknown
 }
 
+export type UseCalendarItemsOptions = {
+  maxItems?: number
+  externalSources?: readonly CalendarItemSource[]
+}
+
 export type UseCalendarItemsResult = {
   items: CalendarItem[]
   isLoading: boolean
   error: string | null
   truncated: boolean
+  externalSourceFailures: Array<{ id: string; labelKey: string }>
   typeLabels: Record<string, string>
   typeColors: Record<string, string | null>
   typeIcons: Record<string, string | null>
   refetch: () => void
 }
 
-export function useCalendarItems(range: CalendarRange): UseCalendarItemsResult {
-  const [payloads, setPayloads] = React.useState<CalendarInteractionPayload[]>([])
-  const [isLoading, setIsLoading] = React.useState(true)
-  const [error, setError] = React.useState<string | null>(null)
-  const [truncated, setTruncated] = React.useState(false)
-  const [typeLabels, setTypeLabels] = React.useState<Record<string, string>>({})
-  const [typeColors, setTypeColors] = React.useState<Record<string, string | null>>({})
-  const [typeIcons, setTypeIcons] = React.useState<Record<string, string | null>>({})
+const emptyExternalWindow = { items: [], truncated: false, failedSources: [] }
+const EMPTY_EXTERNAL_SOURCES: readonly CalendarItemSource[] = []
+
+function projectDateOnlyExternalItem(item: CalendarItem, timeZone: string): CalendarItem {
+  if (!item.allDay) return item
+  const startIso = item.start.toISOString()
+  const endIso = item.end.toISOString()
+  if (!startIso.endsWith('T00:00:00.000Z') || !endIso.endsWith('T00:00:00.000Z')) return item
+
+  const start = calendarDayStartInstant(startIso.slice(0, 10), timeZone)
+  const end = calendarDayStartInstant(endIso.slice(0, 10), timeZone)
+  return start && end && end > start ? { ...item, start, end } : item
+}
+
+type ActivityTypes = Pick<UseCalendarItemsResult, 'typeLabels' | 'typeColors' | 'typeIcons'>
+type InteractionWindow = Pick<UseCalendarItemsResult, 'isLoading' | 'error' | 'truncated'> & {
+  payloads: CalendarInteractionPayload[]
+}
+
+const emptyActivityTypes: ActivityTypes = { typeLabels: {}, typeColors: {}, typeIcons: {} }
+const loadingWindow: InteractionWindow = { payloads: [], isLoading: true, error: null, truncated: false }
+
+export function useCalendarItems(
+  range: CalendarRange,
+  { maxItems = MAX_WINDOW_ITEMS, externalSources = EMPTY_EXTERNAL_SOURCES }: UseCalendarItemsOptions = {},
+): UseCalendarItemsResult {
+  const timeZone = useDisplayTimeZone()
+  const scopeVersion = useOrganizationScopeVersion()
+  const [activityTypes, setActivityTypes] = React.useState<(ActivityTypes & { scopeVersion: number }) | null>(null)
+  const [interactionWindow, setInteractionWindow] = React.useState<(InteractionWindow & { scopeVersion: number }) | null>(null)
+  const [externalWindow, setExternalWindow] = React.useState<(Awaited<ReturnType<typeof fetchExternalCalendarItems>> & { scopeVersion: number }) | null>(null)
+  const [externalLoading, setExternalLoading] = React.useState(false)
+  const { items: externalItems, truncated: externalTruncated, failedSources: externalSourceFailures } =
+    externalWindow?.scopeVersion === scopeVersion ? externalWindow : emptyExternalWindow
   const [reloadToken, setReloadToken] = React.useState(0)
+
+  const { typeLabels, typeColors, typeIcons } = activityTypes?.scopeVersion === scopeVersion
+    ? activityTypes
+    : emptyActivityTypes
+  const { payloads, isLoading, error, truncated } = interactionWindow?.scopeVersion === scopeVersion
+    ? interactionWindow
+    : loadingWindow
 
   const fromTime = range.from.getTime()
   const toTime = range.to.getTime()
+  const itemLimit = Number.isSafeInteger(maxItems) && maxItems > 0 ? maxItems : MAX_WINDOW_ITEMS
 
   React.useEffect(() => {
     const controller = new AbortController()
@@ -143,41 +109,38 @@ export function useCalendarItems(range: CalendarRange): UseCalendarItemsResult {
         colors[entry.value] = typeof entry.color === 'string' && entry.color.length > 0 ? entry.color : null
         icons[entry.value] = typeof entry.icon === 'string' && entry.icon.length > 0 ? entry.icon : null
       }
-      setTypeLabels(labels)
-      setTypeColors(colors)
-      setTypeIcons(icons)
+      setActivityTypes({ scopeVersion, typeLabels: labels, typeColors: colors, typeIcons: icons })
     }
     loadActivityTypes().catch(() => {
       if (cancelled || controller.signal.aborted) return
-      setTypeLabels({})
-      setTypeColors({})
-      setTypeIcons({})
+      setActivityTypes({ scopeVersion, ...emptyActivityTypes })
     })
     return () => {
       cancelled = true
       controller.abort()
     }
-  }, [])
+  }, [scopeVersion])
 
   React.useEffect(() => {
     const controller = new AbortController()
     let cancelled = false
     async function loadInteractions() {
-      setIsLoading(true)
-      setError(null)
+      setInteractionWindow((previous) => previous?.scopeVersion === scopeVersion
+        ? { ...previous, isLoading: true, error: null }
+        : { scopeVersion, ...loadingWindow })
       try {
         const fetchWindow = getFetchWindow({ from: new Date(fromTime), to: new Date(toTime) })
-        const result = await fetchCalendarCandidates(fetchWindow, controller.signal)
+        const result = await fetchCalendarCandidates(fetchWindow, controller.signal, itemLimit)
         if (cancelled) return
-        setPayloads(result.payloads)
-        setTruncated(result.truncated)
+        setInteractionWindow({ scopeVersion, ...result, isLoading: false, error: null })
       } catch (err) {
         if (cancelled || controller.signal.aborted) return
-        setPayloads([])
-        setTruncated(false)
-        setError(err instanceof Error ? err.message : '[internal] calendar interactions fetch failed')
-      } finally {
-        if (!cancelled) setIsLoading(false)
+        setInteractionWindow({
+          scopeVersion,
+          ...loadingWindow,
+          isLoading: false,
+          error: err instanceof Error ? err.message : '[internal] calendar interactions fetch failed',
+        })
       }
     }
     void loadInteractions()
@@ -185,7 +148,34 @@ export function useCalendarItems(range: CalendarRange): UseCalendarItemsResult {
       cancelled = true
       controller.abort()
     }
-  }, [fromTime, toTime, reloadToken])
+  }, [fromTime, toTime, itemLimit, reloadToken, scopeVersion])
+
+  const sourceKey = JSON.stringify(externalSources.map(source => [source.id, source.labelKey]))
+  const sourcesRef = React.useRef(externalSources)
+  React.useEffect(() => { sourcesRef.current = externalSources }, [externalSources])
+  React.useEffect(() => {
+    const controller = new AbortController()
+    const sources = sourcesRef.current
+    const fetchWindow = getFetchWindow({ from: new Date(fromTime), to: new Date(toTime) })
+    setExternalLoading(sources.length > 0)
+    void fetchExternalCalendarItems(sources, fetchWindow, controller.signal)
+      .then(externalResult => {
+        if (controller.signal.aborted) return
+        setExternalWindow({ scopeVersion, ...externalResult })
+      })
+      .catch(() => {
+        if (controller.signal.aborted) return
+        setExternalWindow({
+          scopeVersion,
+          ...emptyExternalWindow,
+          failedSources: sources.map(({ id, labelKey }) => ({ id, labelKey })),
+        })
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setExternalLoading(false)
+      })
+    return () => controller.abort()
+  }, [fromTime, toTime, reloadToken, sourceKey, scopeVersion])
 
   const items = React.useMemo(() => {
     const expansionWindow = getFetchWindow({ from: new Date(fromTime), to: new Date(toTime) })
@@ -195,12 +185,23 @@ export function useCalendarItems(range: CalendarRange): UseCalendarItemsResult {
       if (!item) continue
       mapped.push(...expandOccurrences(item, expansionWindow))
     }
+    mapped.push(...externalItems.map((item) => projectDateOnlyExternalItem(item, timeZone)))
     return mapped
-  }, [payloads, typeColors, fromTime, toTime])
+  }, [payloads, externalItems, typeColors, fromTime, toTime, timeZone])
 
   const refetch = React.useCallback(() => {
     setReloadToken((token) => token + 1)
   }, [])
 
-  return { items, isLoading, error, truncated, typeLabels, typeColors, typeIcons, refetch }
+  return {
+    items,
+    isLoading: isLoading || externalLoading,
+    error,
+    truncated: truncated || externalTruncated,
+    externalSourceFailures,
+    typeLabels,
+    typeColors,
+    typeIcons,
+    refetch,
+  }
 }

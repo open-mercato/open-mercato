@@ -24,8 +24,12 @@
  */
 
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { StaffTimeEntry, StaffTimeEntryTag, StaffTimeProject, StaffTimeTag } from '../../data/entities'
-import { entryAmount } from '../time-tracking/cost'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { StaffTeamMember, StaffTimeEntry, StaffTimeEntryTag, StaffTimeProject, StaffTimeTag } from '../../data/entities'
+import { DEFAULT_STAFF_AMOUNT_DECIMAL_PLACES, entryAmountExact } from '../time-tracking/cost'
+import { decimalToNumber } from '@open-mercato/shared/lib/decimal'
+import { resolveCurrencyDecimalPlaces } from '@open-mercato/shared/lib/currencyPrecision'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
 export type TimeEntryTagSummary = {
   id: string
@@ -39,6 +43,8 @@ export type TimeEntryDecorationScope = {
   tenantId: string | null
   organizationId: string | null
   canSeeRates: boolean
+  /** Resolves each currency's decimals for `cost`; without it amounts round to 2. */
+  container?: Parameters<typeof resolveCurrencyDecimalPlaces>[0]
   /** Called with a decoration failure; the rows themselves are already correct and scoped. */
   onError?: (err: unknown) => void
 }
@@ -47,6 +53,7 @@ type EntryRow = Record<string, unknown>
 
 const FIELD = {
   id: ['id', 'id'],
+  staffMemberId: ['staff_member_id', 'staffMemberId'],
   roundedMinutes: ['rounded_minutes', 'roundedMinutes'],
   notes: ['notes', 'notes'],
   timeProjectId: ['time_project_id', 'timeProjectId'],
@@ -140,7 +147,7 @@ async function loadEntryMoney(
   return byId
 }
 
-type ProjectMoney = { hourlyRate: number | null; currencyCode: string | null }
+type ProjectMoney = { hourlyRate: string | null; currencyCode: string | null }
 
 async function loadProjectMoney(
   em: EntityManager,
@@ -158,9 +165,54 @@ async function loadProjectMoney(
   })
   for (const project of projects) {
     byId.set(project.id, {
-      hourlyRate: toNullableNumber(project.hourlyRate),
+      hourlyRate: project.hourlyRate ?? null,
       currencyCode: toNullableString(project.currencyCode),
     })
+  }
+  return byId
+}
+
+async function loadCurrencyDecimalPlaces(
+  container: TimeEntryDecorationScope['container'],
+  currencyCodes: readonly (string | null)[],
+  tenantId: string,
+  organizationId: string,
+): Promise<Record<string, number>> {
+  if (!container) return {}
+  const codes = Array.from(new Set(currencyCodes.filter((code): code is string => Boolean(code))))
+  const resolved = await Promise.all(
+    codes.map(async (code) => {
+      const decimalPlaces = await resolveCurrencyDecimalPlaces(container, { code, tenantId, organizationId })
+      return [code, decimalPlaces ?? DEFAULT_STAFF_AMOUNT_DECIMAL_PLACES] as const
+    }),
+  )
+  return Object.fromEntries(resolved)
+}
+
+async function loadStaffMemberNames(
+  em: EntityManager,
+  staffMemberIds: string[],
+  tenantId: string,
+  organizationId: string,
+): Promise<Map<string, string>> {
+  const byId = new Map<string, string>()
+  if (staffMemberIds.length === 0) return byId
+  const scope = { tenantId, organizationId }
+  const members = await findWithDecryption(
+    em,
+    StaffTeamMember,
+    {
+      id: { $in: staffMemberIds },
+      tenantId,
+      organizationId,
+      deletedAt: null,
+    },
+    undefined,
+    scope,
+  )
+  for (const member of members) {
+    const displayName = toNullableString(member.displayName)?.trim()
+    if (displayName) byId.set(member.id, displayName)
   }
   return byId
 }
@@ -177,12 +229,31 @@ export async function decorateTimeEntryRows(
 
   const { tenantId, organizationId, canSeeRates } = scope
   let tagsByEntryId = new Map<string, TimeEntryTagSummary[]>()
+  let memberNamesById = new Map<string, string>()
   let moneyByEntryId = new Map<string, EntryMoney>()
   let moneyByProjectId = new Map<string, ProjectMoney>()
+  let decimalPlacesByCurrency: Record<string, number> = {}
 
   if (tenantId && organizationId) {
+    // Isolate read-only decoration queries (tags, optional rates, +1 batched staff_team_members lookup)
+    // from the caller's unit-of-work identity map.
+    const em = scope.em.fork()
+    const staffMemberIds = Array.from(
+      new Set(
+        rows
+          .map((row) => readValue(row, FIELD.staffMemberId))
+          .filter((value): value is string => typeof value === 'string' && value.length > 0),
+      ),
+    )
+    if (staffMemberIds.length > 0) {
+      try {
+        memberNamesById = await loadStaffMemberNames(em, staffMemberIds, tenantId, organizationId)
+      } catch (err) {
+        getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.time_entry_member_names_failed' })
+        scope.onError?.(err)
+      }
+    }
     try {
-      const em = scope.em.fork()
       const entryIds = rows
         .map((row) => readValue(row, FIELD.id))
         .filter((value): value is string => typeof value === 'string')
@@ -197,6 +268,15 @@ export async function decorateTimeEntryRows(
           ),
         )
         moneyByProjectId = await loadProjectMoney(em, projectIds, tenantId, organizationId)
+        decimalPlacesByCurrency = await loadCurrencyDecimalPlaces(
+          scope.container,
+          [
+            ...Array.from(moneyByEntryId.values(), (money) => money.rateCurrencyCode),
+            ...Array.from(moneyByProjectId.values(), (money) => money.currencyCode),
+          ],
+          tenantId,
+          organizationId,
+        )
       }
     } catch (err) {
       // A decoration failure must not fail the list; the entry rows themselves are
@@ -207,6 +287,7 @@ export async function decorateTimeEntryRows(
 
   for (const row of rows) {
     const entryId = readValue(row, FIELD.id)
+    const staffMemberId = readValue(row, FIELD.staffMemberId)
     const lockedReportId = toNullableString(readValue(row, FIELD.lockedReportId))
     const roundedMinutes = toNullableNumber(readValue(row, FIELD.roundedMinutes))
     const isBillable = toBoolean(readValue(row, FIELD.isBillable), true)
@@ -217,6 +298,10 @@ export async function decorateTimeEntryRows(
     row.isLocked = lockedReportId !== null
     row.lockedReportId = lockedReportId
     row.tags = typeof entryId === 'string' ? tagsByEntryId.get(entryId) ?? [] : []
+    row.staffMemberName =
+      typeof staffMemberId === 'string' && staffMemberId.length > 0
+        ? memberNamesById.get(staffMemberId) ?? null
+        : null
 
     if (!canSeeRates) {
       // Belt and braces: the projection selects neither column, so there is
@@ -241,16 +326,21 @@ export async function decorateTimeEntryRows(
 
     row[FIELD.rateOverrideAmount[0]] = rateOverrideAmount
     row[FIELD.rateCurrencyCode[0]] = rateCurrencyCode
-    row.currencyCode = toNullableString(rateCurrencyCode) ?? money?.currencyCode ?? null
+    const currencyCode = toNullableString(rateCurrencyCode) ?? money?.currencyCode ?? null
+    row.currencyCode = currencyCode
     // A non-billable entry has no price at all — `null`, never `0`, which would
     // read as free work rather than work that is out of scope.
-    row.cost = entryAmount(
+    const cost = entryAmountExact(
       {
         isBillable,
         roundedMinutes: roundedMinutes ?? 0,
-        rateOverrideAmount: toNullableNumber(rateOverrideAmount),
+        rateOverrideAmount,
       },
       { hourlyRate: money?.hourlyRate ?? null },
+      null,
+      (currencyCode ? decimalPlacesByCurrency[currencyCode] : undefined) ?? DEFAULT_STAFF_AMOUNT_DECIMAL_PLACES,
     )
+    row.cost = cost === null ? null : decimalToNumber(cost)
+    row.costExact = cost
   }
 }

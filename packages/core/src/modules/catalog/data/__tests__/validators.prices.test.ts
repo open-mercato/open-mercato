@@ -12,6 +12,28 @@ const basePrice = {
   priceKindId: '55555555-5555-4555-8555-555555555555',
 }
 
+describe('price validity window clearing', () => {
+  it.each([null, ''])('maps %j to null instead of the epoch date on update', (empty) => {
+    const result = priceUpdateSchema.safeParse({
+      id: '66666666-6666-4666-8666-666666666666',
+      ...scope,
+      startsAt: empty,
+      endsAt: empty,
+    })
+    expect(result.success).toBe(true)
+    if (result.success) {
+      expect(result.data.startsAt).toBeNull()
+      expect(result.data.endsAt).toBeNull()
+    }
+  })
+
+  it('still coerces ISO strings to dates and rejects garbage', () => {
+    const ok = priceCreateSchema.safeParse({ ...basePrice, startsAt: '2026-01-01T00:00:00.000Z' })
+    expect(ok.success && ok.data.startsAt instanceof Date).toBe(true)
+    expect(priceCreateSchema.safeParse({ ...basePrice, endsAt: 'not-a-date' }).success).toBe(false)
+  })
+})
+
 describe('price cross-field validators', () => {
   it('accepts a full payload with a quantity tier and validity window', () => {
     const result = priceCreateSchema.safeParse({
@@ -85,6 +107,39 @@ describe('price cross-field validators', () => {
       unitPriceNet: '12.50',
     })
     expect(result.success).toBe(true)
+  })
+})
+
+describe('price customer group clearing', () => {
+  const priceId = '66666666-6666-4666-8666-666666666666'
+  const groupId = '88888888-8888-4888-8888-888888888888'
+
+  it('accepts customerGroupId: null on update so a deleted or unwanted group can be cleared', () => {
+    const result = priceUpdateSchema.safeParse({
+      id: priceId,
+      customerGroupId: null,
+    })
+    expect(result.success).toBe(true)
+    if (result.success) {
+      expect(result.data.customerGroupId).toBeNull()
+    }
+  })
+
+  it('keeps customerGroupId optional and validates UUIDs on update', () => {
+    const omitted = priceUpdateSchema.safeParse({ id: priceId })
+    expect(omitted.success).toBe(true)
+    if (omitted.success) {
+      expect(omitted.data).not.toHaveProperty('customerGroupId')
+    }
+
+    const withUuid = priceUpdateSchema.safeParse({ id: priceId, customerGroupId: groupId })
+    expect(withUuid.success).toBe(true)
+    if (withUuid.success) {
+      expect(withUuid.data.customerGroupId).toBe(groupId)
+    }
+
+    expect(priceUpdateSchema.safeParse({ id: priceId, customerGroupId: '' }).success).toBe(false)
+    expect(priceUpdateSchema.safeParse({ id: priceId, customerGroupId: 'not-a-uuid' }).success).toBe(false)
   })
 })
 

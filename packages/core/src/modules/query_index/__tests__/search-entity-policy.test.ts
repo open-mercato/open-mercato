@@ -1,8 +1,12 @@
 import {
   CUSTOMERS_BASE_ENTITY_TYPE,
+  createSearchTokenGateQueryEngine,
   indexesCustomerBaseEntity,
   listSearchTokenExcludedEntityTypes,
+  passesSearchTokenIndexGates,
+  resolveSearchTokenIndexGates,
 } from '../lib/search-entity-policy'
+import { registerSearchModuleConfigs } from '@open-mercato/shared/modules/search'
 import { buildSearchTokenRows } from '../lib/search-tokens'
 
 const PERSON_PROFILE = 'customers:customer_person_profile'
@@ -65,4 +69,45 @@ describe('the base-entity exclusion never touches the token writer', () => {
     delete process.env.OM_SEARCH_CUSTOMERS_INDEX_BASE_ENTITY
     expect(buildRows(PERSON_PROFILE).length).toBeGreaterThan(0)
   })
+})
+
+describe('search token index gates', () => {
+  afterEach(() => registerSearchModuleConfigs([]))
+
+  const input = { recordId: 'rec-1', record: { id: 'rec-1' }, tenantId: 't1', organizationId: null }
+
+  it('resolves no gate for entities without shouldIndex', () => {
+    registerSearchModuleConfigs([{ entities: [{ entityId: 'example:todo' }] }])
+    expect(resolveSearchTokenIndexGates('example:todo')).toEqual([])
+  })
+
+  it('resolves the gate even when the entity config is disabled', () => {
+    const gate = () => true
+    registerSearchModuleConfigs([{ entities: [{ entityId: 'example:todo', enabled: false, shouldIndex: gate }] }])
+    expect(resolveSearchTokenIndexGates('example:todo')).toEqual([gate])
+    expect(resolveSearchTokenIndexGates('example:other')).toEqual([])
+  })
+
+  it('accepts only a strict true from every gate', async () => {
+    await expect(passesSearchTokenIndexGates('example:todo', [() => true, async () => true], input)).resolves.toBe(true)
+    await expect(passesSearchTokenIndexGates('example:todo', [() => true, () => false], input)).resolves.toBe(false)
+    await expect(passesSearchTokenIndexGates('example:todo', [() => 'yes' as unknown as boolean], input)).resolves.toBe(false)
+  })
+
+  it('fails closed when a gate throws', async () => {
+    const throwing = () => {
+      throw new Error('lookup failed')
+    }
+    await expect(passesSearchTokenIndexGates('example:todo', [throwing], input)).resolves.toBe(false)
+  })
+})
+
+it('the gate query engine binds the sort-candidate decryptor to its EntityManager and executor', async () => {
+  const createFieldDecryptor = jest.fn(async () => ({ decrypt: (payload: Record<string, unknown>) => ({ payload, needsSlowPath: false }) }))
+  const em = { id: 'gate-em' }
+  const executor = { id: 'gate-executor' }
+  const engine = createSearchTokenGateQueryEngine(em as never, executor as never, { createFieldDecryptor } as never)
+  const service = (engine as unknown as { resolveEncryptionService: () => { createFieldDecryptor: typeof createFieldDecryptor } }).resolveEncryptionService()
+  await (service.createFieldDecryptor as (...args: unknown[]) => Promise<unknown>)(CUSTOMERS_BASE_ENTITY_TYPE, 't1', null)
+  expect(createFieldDecryptor).toHaveBeenCalledWith(CUSTOMERS_BASE_ENTITY_TYPE, 't1', null, { em, trx: executor })
 })

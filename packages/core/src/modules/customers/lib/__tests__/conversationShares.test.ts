@@ -9,8 +9,13 @@
 import {
   canShareConversation,
   listGrantsForViewer,
+  loadConversationVisibilityForViewers,
   listGrantsForViewerOnPerson,
   listSharedChannelIds,
+  resolveSharedChannelRelation,
+  loadLiveInteractionAuthority,
+  LIVE_INTERACTION_ARM_MAX,
+  SHARE_ARM_MAX,
   SHARED_CHANNEL_ARM_MAX,
 } from '../conversationShares'
 
@@ -83,6 +88,49 @@ describe('malformed and hostile query results fail closed', () => {
   })
 })
 
+describe('resolveSharedChannelRelation', () => {
+  const properties = {
+    id: { fieldNames: ['mailbox_id'] },
+    tenantId: { fieldNames: ['tenant_key'] },
+    organizationId: { fieldNames: ['org_key'] },
+    visibility: { fieldNames: ['sharing'] },
+    deletedAt: { fieldNames: ['removed_at'] },
+    userId: { fieldNames: ['owner_id', 'unused'] },
+  }
+
+  it('uses the registered table and first physical field of each property', () => {
+    const getByClassName = jest.fn(() => ({ tableName: 'crm.mailboxes', properties }))
+    expect(resolveSharedChannelRelation(em({ getMetadata: () => ({ getByClassName }) }))).toEqual({
+      table: 'crm.mailboxes',
+      columns: {
+        id: 'mailbox_id',
+        tenantId: 'tenant_key',
+        organizationId: 'org_key',
+        visibility: 'sharing',
+        deletedAt: 'removed_at',
+        userId: 'owner_id',
+      },
+    })
+    expect(getByClassName).toHaveBeenCalledWith('CommunicationChannel', false)
+  })
+
+  it('returns null when the channel module is absent', () => {
+    expect(resolveSharedChannelRelation(em({ getMetadata: () => ({ getByClassName: () => undefined }) }))).toBeNull()
+  })
+
+  it.each([
+    { tableName: undefined, properties },
+    { tableName: 'mailboxes', properties: { ...properties, organizationId: undefined } },
+    { tableName: 'mailboxes', properties: { ...properties, visibility: { fieldNames: [] } } },
+    { tableName: 'mailboxes', properties: { ...properties, userId: { fieldNames: [' '] } } },
+  ])('rejects incomplete metadata %#', (metadata) => {
+    const manager = em({ getMetadata: () => ({ getByClassName: () => metadata }) })
+    expect(() => resolveSharedChannelRelation(manager)).toThrow(
+      '[internal] communication channel metadata is missing an expected property',
+    )
+  })
+})
+
 describe('listSharedChannelIds scoping', () => {
   it("excludes the caller's own channels — the author arm already admits those rows", async () => {
     const manager = em({
@@ -105,6 +153,25 @@ describe('listSharedChannelIds scoping', () => {
   })
 })
 
+describe('conversation visibility in multiple organizations', () => {
+  it.each([
+    { load: listGrantsForViewer, limit: SHARE_ARM_MAX },
+    { load: listSharedChannelIds, limit: SHARED_CHANNEL_ARM_MAX },
+  ])('filters $load.name before applying the row limit', async ({ load, limit }) => {
+    const find = jest.fn(async () => [])
+    const scope = { tenantId: 'tenant-1', organizationId: null, organizationIds: ['org-1', 'org-2'] }
+
+    await load(em({ find }), scope, 'viewer')
+
+    expect(find).toHaveBeenCalledTimes(1)
+    expect(find).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ tenantId: 'tenant-1', organizationId: { $in: ['org-1', 'org-2'] } }),
+      expect.objectContaining({ limit: limit + 1 }),
+    )
+  })
+})
+
 describe('canShareConversation', () => {
   it('is true only when the caller authors a PRIVATE email for the person', async () => {
     const count = jest.fn(async () => 1)
@@ -124,5 +191,146 @@ describe('canShareConversation', () => {
 
   it('is false without a person id', async () => {
     await expect(canShareConversation(em(), SCOPE, 'owner-1', '')).resolves.toBe(false)
+  })
+})
+
+describe('loadLiveInteractionAuthority', () => {
+  it('returns an empty map without querying when no ids are given', async () => {
+    const find = jest.fn(async () => [])
+    await expect(loadLiveInteractionAuthority(em({ find }), SCOPE, [])).resolves.toEqual(new Map())
+    expect(find).not.toHaveBeenCalled()
+  })
+
+  it('dedupes ids and maps the CURRENT visibility/author/channel/parent by id', async () => {
+    const find = jest.fn(async () => [
+      { id: 'int-1', visibility: 'private', authorUserId: 'owner-1', channelId: 'chan-1', entity: 'person-1' },
+      { id: 'int-2', visibility: null, authorUserId: null, channelId: null, entity: null },
+    ])
+    const result = await loadLiveInteractionAuthority(em({ find }), SCOPE, ['int-1', 'int-1', 'int-2'])
+    expect(result).toEqual(
+      new Map([
+        ['int-1', { visibility: 'private', authorUserId: 'owner-1', channelId: 'chan-1', entityId: 'person-1' }],
+        ['int-2', { visibility: null, authorUserId: null, channelId: null, entityId: null }],
+      ]),
+    )
+    expect(find).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ id: { $in: ['int-1', 'int-2'] }, tenantId: SCOPE.tenantId, deletedAt: null }),
+      expect.anything(),
+    )
+  })
+
+  it('resolves the parent entity id from either a raw FK string or a Reference-shaped object', async () => {
+    const find = jest.fn(async () => [
+      { id: 'int-1', visibility: 'private', authorUserId: 'owner-1', channelId: null, entity: 'person-raw-fk' },
+      { id: 'int-2', visibility: 'private', authorUserId: 'owner-1', channelId: null, entity: { id: 'person-ref' } },
+    ])
+    const result = await loadLiveInteractionAuthority(em({ find }), SCOPE, ['int-1', 'int-2'])
+    expect(result.get('int-1')?.entityId).toBe('person-raw-fk')
+    expect(result.get('int-2')?.entityId).toBe('person-ref')
+  })
+
+  it('omits a deleted/missing interaction — the caller falls back to its own conservative default', async () => {
+    const find = jest.fn(async () => [
+      { id: 'int-1', visibility: 'shared', authorUserId: 'owner-1', channelId: null, entity: 'person-1' },
+    ])
+    const result = await loadLiveInteractionAuthority(em({ find }), SCOPE, ['int-1', 'int-deleted'])
+    expect(result.has('int-deleted')).toBe(false)
+    expect(result.get('int-1')).toEqual({
+      visibility: 'shared',
+      authorUserId: 'owner-1',
+      channelId: null,
+      entityId: 'person-1',
+    })
+  })
+
+  it('fails closed to an empty map when the lookup throws', async () => {
+    const find = jest.fn(async () => {
+      throw new Error('connection reset')
+    })
+    await expect(loadLiveInteractionAuthority(em({ find }), SCOPE, ['int-1'])).resolves.toEqual(new Map())
+  })
+
+  // Regression for @pkarw's review on #8978 (pullrequestreview-5909684050) —
+  // the batch query MUST always scope by tenantId, and by organizationId
+  // whenever the caller's scope carries one, so a row from a different
+  // tenant/organization can never surface through this lookup.
+  it('always scopes the query by tenantId, and by organizationId when the caller scope carries one', async () => {
+    const find = jest.fn(async () => [])
+    await loadLiveInteractionAuthority(em({ find }), SCOPE, ['int-1'])
+    expect(find).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ tenantId: SCOPE.tenantId, organizationId: SCOPE.organizationId }),
+      expect.anything(),
+    )
+  })
+
+  it('omits organizationId from the query when the caller scope has none (tenant-wide read)', async () => {
+    const find = jest.fn(async () => [])
+    await loadLiveInteractionAuthority(em({ find }), { tenantId: 'tenant-1', organizationId: null }, ['int-1'])
+    const [, where] = find.mock.calls[0]
+    expect(where).not.toHaveProperty('organizationId')
+    expect(where).toMatchObject({ tenantId: 'tenant-1' })
+  })
+
+  it.each([499, 500, 501, 1001])('resolves every requested interaction across bounded batches (%s rows)', async (count) => {
+    const rows = Array.from({ length: count }, (_value, index) => ({
+      id: `int-${index}`,
+      visibility: 'shared',
+      authorUserId: 'owner-1',
+      channelId: null,
+    }))
+    const find = jest.fn(async (_entity: unknown, where: { id: { $in: string[] } }) =>
+      rows.filter((row) => where.id.$in.includes(row.id)),
+    )
+    const result = await loadLiveInteractionAuthority(em({ find }), SCOPE, rows.map((row) => row.id))
+    expect([...result.keys()]).toEqual(rows.map((row) => row.id))
+    expect(result.get(`int-${count - 1}`)?.visibility).toBe('shared')
+    expect(find).toHaveBeenCalledTimes(Math.ceil(count / LIVE_INTERACTION_ARM_MAX))
+    for (const [, where] of find.mock.calls) {
+      expect(where.id.$in.length).toBeLessThanOrEqual(LIVE_INTERACTION_ARM_MAX)
+      expect(where).toMatchObject({ tenantId: SCOPE.tenantId, organizationId: SCOPE.organizationId, deletedAt: null })
+    }
+  })
+
+  it('fails closed for every batch when a later batch lookup fails', async () => {
+    const ids = Array.from({ length: 501 }, (_value, index) => `int-${index}`)
+    const find = jest.fn()
+      .mockResolvedValueOnce([{ id: ids[0], visibility: 'shared', authorUserId: 'owner-1' }])
+      .mockRejectedValueOnce(new Error('[internal] authority lookup failed'))
+    await expect(loadLiveInteractionAuthority(em({ find }), SCOPE, ids)).resolves.toEqual(new Map())
+    expect(find).toHaveBeenCalledTimes(2)
+  })
+})
+
+
+describe('batched conversation visibility', () => {
+  it('uses two scoped queries and applies each viewer cap independently before shared-channel own exclusion', async () => {
+    const execute = jest.fn(async () => [
+      ...Array.from({ length: SHARE_ARM_MAX + 1 }, (_, index) => ({ viewer_id: 'a', person_entity_id: `a-${index}`, owner_user_id: 'b' })),
+      { viewer_id: 'b', person_entity_id: 'b-first-after-own-exclusion', owner_user_id: 'a' },
+    ])
+    const find = jest.fn(async () => [{ id: 'a-own', userId: 'a' }, { id: 'b-own', userId: 'b' }])
+    const result = await loadConversationVisibilityForViewers(em({ getConnection: () => ({ execute }), find }), SCOPE, ['a', 'b', 'a', 'api_key:x'])
+    expect(result.get('a')!.sharedConversations).toHaveLength(SHARE_ARM_MAX)
+    expect(result.get('b')!.sharedConversations).toEqual([{ personEntityId: 'b-first-after-own-exclusion', ownerUserId: 'a' }])
+    expect(result.get('a')!.sharedChannelIds).toEqual(['b-own'])
+    expect(result.get('b')!.sharedChannelIds).toEqual(['a-own'])
+    expect(execute).toHaveBeenCalledTimes(1)
+    expect(find).toHaveBeenCalledTimes(1)
+    const [query, parameters] = execute.mock.calls[0] as unknown as [string, unknown[]]
+    expect(query).toContain('cross join lateral')
+    expect(query.indexOf('share.owner_user_id::text <> viewer.value')).toBeLessThan(query.indexOf('limit ?'))
+    expect(parameters).toEqual([JSON.stringify(['a', 'b']), SCOPE.tenantId, SCOPE.organizationId, SHARE_ARM_MAX + 1])
+  })
+
+  it('propagates required grant failures to the canonical fail-closed boundary and retains empty organization scoping', async () => {
+    const execute = jest.fn().mockRejectedValue(new Error('offline'))
+    const find = jest.fn().mockRejectedValue(new Error('offline'))
+    await expect(loadConversationVisibilityForViewers(em({ getConnection: () => ({ execute }), find }), {
+      tenantId: SCOPE.tenantId, organizationId: null, organizationIds: [],
+    }, ['viewer'])).rejects.toThrow('offline')
+    expect(execute.mock.calls[0][1]).toEqual([JSON.stringify(['viewer']), SCOPE.tenantId, '[]', SHARE_ARM_MAX + 1])
+    expect(find).not.toHaveBeenCalled()
   })
 })

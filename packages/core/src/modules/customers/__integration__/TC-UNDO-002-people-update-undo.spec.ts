@@ -3,6 +3,8 @@ import { getAuthToken, apiRequest } from '@open-mercato/core/helpers/integration
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { skipIfUndoTestsDisabled } from '@open-mercato/core/helpers/integration/undoHarness'
 
+export const integrationMeta = { dependsOnModules: ['audit_logs'] }
+
 /**
  * TC-UNDO-002 — Regression for issue #2498: `customers.people.update` undo silently did nothing.
  *

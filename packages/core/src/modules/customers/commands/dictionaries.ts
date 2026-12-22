@@ -2,13 +2,14 @@ import { isDeepStrictEqual } from 'node:util'
 import { registerCommand, type CommandHandler } from '@open-mercato/shared/lib/commands'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { buildChanges } from '@open-mercato/shared/lib/commands/helpers'
-import { CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, isUniqueViolation, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { invalidateDictionaryCache } from '../api/dictionaries/cache'
 import type { CacheStrategy } from '@open-mercato/cache'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { loadRoleTypeUsage } from '../lib/roleTypeUsage'
+import { COMPANY_RELATIONSHIP_TYPE_KIND } from '../lib/companyRelationshipTypeConstants'
 import {
   customerDictionaryEntryCreateSchema,
   customerDictionaryEntryDeleteSchema,
@@ -19,18 +20,21 @@ import {
 } from '../data/validators'
 import { CustomerDictionaryEntry } from '../data/entities'
 import {
+  ensureOrganizationBelongsToTenant,
   ensureOrganizationScope,
   ensureTenantScope,
   extractUndoPayload,
-  normalizeDictionaryColor,
+  normalizeDictionaryEntryColor,
   normalizeDictionaryIcon,
 } from './shared'
 import { resolveRedoSnapshot } from '@open-mercato/shared/lib/commands/redo'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import { buildOptimisticLockConflictBody, enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { calendarEventTypeBehaviorSchema, type CalendarEventTypeBehavior } from '../calendar-event-types'
+import { DEAL_TYPE_KIND } from '../lib/dealTypeConstants'
 
 const logger = createLogger('customers')
+const dictionaryEntryResourceKind = 'customers.dictionary_entry'
 
 type CustomerDictionaryEntrySnapshot = {
   id: string
@@ -80,12 +84,6 @@ function normalizeValue(input: string): { value: string; normalized: string } {
   return { value: trimmed, normalized: trimmed.toLowerCase() }
 }
 
-function sanitizeColor(input: string | null | undefined): string | null | undefined {
-  if (input === undefined) return undefined
-  if (input === null) return null
-  return normalizeDictionaryColor(input)
-}
-
 function sanitizeIcon(input: string | null | undefined): string | null | undefined {
   if (input === undefined) return undefined
   if (input === null) return null
@@ -127,9 +125,9 @@ function buildDictionaryChanges(
 async function loadSnapshot(
   em: EntityManager,
   id: string,
-  scope: { tenantId: string | null; organizationId: string | null },
+  scope: { tenantId: string; organizationId: string },
 ): Promise<CustomerDictionaryEntrySnapshot | null> {
-  const entry = await findOneWithDecryption(em, CustomerDictionaryEntry, { id }, {}, scope)
+  const entry = await findOneWithDecryption(em, CustomerDictionaryEntry, { id, ...scope }, {}, scope)
   return entry ? toSnapshot(entry) : null
 }
 
@@ -173,6 +171,11 @@ type CreateResult = {
   before?: CustomerDictionaryEntrySnapshot | null
 }
 
+function activityTypeCreateConflict(entry: CustomerDictionaryEntry): CrudHttpError {
+  const currentVersion = entry.updatedAt.toISOString()
+  return new CrudHttpError(409, buildOptimisticLockConflictBody(currentVersion, currentVersion))
+}
+
 const createDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryCreateInput, CreateResult> = {
   id: 'customers.dictionaryEntries.create',
   async execute(rawInput, ctx) {
@@ -181,31 +184,42 @@ const createDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryCreate
     ensureOrganizationScope(ctx, parsed.organizationId)
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
+    await ensureOrganizationBelongsToTenant(em, parsed)
     const value = normalizeValue(parsed.value)
     const label = parsed.label?.trim() || value.value
-    const color = sanitizeColor(parsed.color)
+    const color = normalizeDictionaryEntryColor(parsed.kind, parsed.color)
     const icon = sanitizeIcon(parsed.icon)
     const behavior = parsed.behavior
+    const scope = { tenantId: parsed.tenantId, organizationId: parsed.organizationId }
+    const entryFilter = { ...scope, kind: parsed.kind, normalizedValue: value.normalized }
+    const existing = await findOneWithDecryption(em, CustomerDictionaryEntry, entryFilter, {}, scope)
 
-    const existing = await findOneWithDecryption(
-      em,
-      CustomerDictionaryEntry,
-      {
-        tenantId: parsed.tenantId,
-        organizationId: parsed.organizationId,
-        kind: parsed.kind,
-        normalizedValue: value.normalized,
-      },
-      {},
-      {
-        tenantId: parsed.tenantId,
-        organizationId: parsed.organizationId,
-      },
-    )
+    if (parsed.expectedOperation === 'create' && existing && !parsed.createOnly) {
+      const { translate } = await resolveTranslations()
+      throw new CrudHttpError(409, {
+        error: translate(
+          'customers.errors.dictionary_guard_target_changed',
+          'Dictionary target changed while validating mutation guards; retry the request.',
+        ),
+      })
+    }
+    if (
+      parsed.expectedOperation === 'update' &&
+      (!existing || (parsed.expectedEntryId !== undefined && existing.id !== parsed.expectedEntryId))
+    ) {
+      const { translate } = await resolveTranslations()
+      throw new CrudHttpError(409, {
+        error: translate(
+          'customers.errors.dictionary_guard_target_changed',
+          'Dictionary target changed while validating mutation guards; retry the request.',
+        ),
+      })
+    }
 
     if (existing) {
+      if (parsed.createOnly) throw activityTypeCreateConflict(existing)
       await enforceCommandOptimisticLockWithGuards(ctx.container, {
-        resourceKind: 'customers.dictionary_entry',
+        resourceKind: dictionaryEntryResourceKind,
         resourceId: existing.id,
         current: existing.updatedAt,
         request: ctx.request ?? null,
@@ -264,7 +278,25 @@ const createDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryCreate
       activityTypeBehavior: behavior ?? null,
     })
     em.persist(entry)
-    await em.flush()
+    try {
+      await em.flush()
+    } catch (error) {
+      if (isUniqueViolation(error, 'customer_dictionary_entries_unique')) {
+        if (parsed.createOnly) {
+          const winner = await findOneWithDecryption(em.fork(), CustomerDictionaryEntry, entryFilter, {}, scope)
+          if (winner) throw activityTypeCreateConflict(winner)
+        } else if (parsed.expectedOperation === 'create') {
+          const { translate } = await resolveTranslations()
+          throw new CrudHttpError(409, {
+            error: translate(
+              'customers.errors.dictionary_guard_target_changed',
+              'Dictionary target changed while validating mutation guards; retry the request.',
+            ),
+          })
+        }
+      }
+      throw error
+    }
     await invalidateCache(ctx, toSnapshot(entry))
 
     return {
@@ -342,7 +374,7 @@ const createDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryCreate
       const entry = await findOneWithDecryption(
         em,
         CustomerDictionaryEntry,
-        { id: after.id },
+        { id: after.id, tenantId: after.tenantId, organizationId: after.organizationId },
         {},
         { tenantId: after.tenantId, organizationId: after.organizationId },
       )
@@ -351,7 +383,11 @@ const createDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryCreate
         await invalidateCache(ctx, after)
         return
       }
-      await em.nativeDelete(CustomerDictionaryEntry, { id: after.id })
+      await em.nativeDelete(CustomerDictionaryEntry, {
+        id: after.id,
+        tenantId: after.tenantId,
+        organizationId: after.organizationId,
+      })
       await invalidateCache(ctx, after)
       return
     }
@@ -367,7 +403,7 @@ const createDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryCreate
       let entry = await findOneWithDecryption(
         em,
         CustomerDictionaryEntry,
-        { id: before.id },
+        { id: before.id, tenantId: before.tenantId, organizationId: before.organizationId },
         {},
         { tenantId: before.tenantId, organizationId: before.organizationId },
       )
@@ -404,7 +440,7 @@ const createDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryCreate
     let entry = await findOneWithDecryption(
       em,
       CustomerDictionaryEntry,
-      { id: after.id },
+      { id: after.id, tenantId: after.tenantId, organizationId: after.organizationId },
       {},
       { tenantId: after.tenantId, organizationId: after.organizationId },
     )
@@ -468,7 +504,7 @@ const updateDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryUpdate
     const entry = await findOneWithDecryption(
       em,
       CustomerDictionaryEntry,
-      { id: parsed.id },
+      { id: parsed.id, tenantId: parsed.tenantId, organizationId: parsed.organizationId },
       {},
       {
         tenantId: parsed.tenantId,
@@ -490,7 +526,14 @@ const updateDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryUpdate
 
     if (parsed.value !== undefined) {
       const value = normalizeValue(parsed.value)
-      if (value.normalized !== entry.normalizedValue) {
+      const normalizedChanged = value.normalized !== entry.normalizedValue
+      const dealTypeSpellingChanged = entry.kind === DEAL_TYPE_KIND && value.value !== entry.value
+      if (normalizedChanged || dealTypeSpellingChanged) {
+        if (entry.kind === COMPANY_RELATIONSHIP_TYPE_KIND) {
+          const { translate } = await resolveTranslations()
+          const error = translate('customers.companies.relationshipTypes.errors.valueImmutable')
+          throw new CrudHttpError(400, { error, fieldErrors: { value: error } })
+        }
         if (entry.kind === 'person_company_role') {
           const usage = await loadRoleTypeUsage(em, {
             tenantId: parsed.tenantId,
@@ -505,7 +548,7 @@ const updateDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryUpdate
             )
           }
         }
-        const duplicate = await findOneWithDecryption(
+        const duplicate = normalizedChanged && await findOneWithDecryption(
           em,
           CustomerDictionaryEntry,
           {
@@ -526,9 +569,12 @@ const updateDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryUpdate
         }
         entry.value = value.value
         entry.normalizedValue = value.normalized
-        if (parsed.label === undefined) {
+        if (parsed.label === undefined && normalizedChanged) {
           entry.label = value.value
         }
+        changed = true
+      } else if (entry.kind === COMPANY_RELATIONSHIP_TYPE_KIND && value.value !== entry.value) {
+        entry.value = value.value
         changed = true
       }
     }
@@ -541,12 +587,10 @@ const updateDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryUpdate
       }
     }
 
-    if (parsed.color !== undefined) {
-      const color = sanitizeColor(parsed.color)
-      if (entry.color !== (color ?? null)) {
-        entry.color = color ?? null
-        changed = true
-      }
+    const color = normalizeDictionaryEntryColor(parsed.kind, parsed.color)
+    if (color !== undefined && entry.color !== color) {
+      entry.color = color
+      changed = true
     }
 
     if (parsed.icon !== undefined) {
@@ -623,7 +667,7 @@ const updateDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryUpdate
     let entry = await findOneWithDecryption(
       em,
       CustomerDictionaryEntry,
-      { id: before.id },
+      { id: before.id, tenantId: before.tenantId, organizationId: before.organizationId },
       {},
       { tenantId: before.tenantId, organizationId: before.organizationId },
     )
@@ -671,7 +715,7 @@ const deleteDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryDelete
     const entry = await findOneWithDecryption(
       em,
       CustomerDictionaryEntry,
-      { id: parsed.id },
+      { id: parsed.id, tenantId: parsed.tenantId, organizationId: parsed.organizationId },
       {},
       {
         tenantId: parsed.tenantId,
@@ -735,7 +779,7 @@ const deleteDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryDelete
     let entry = await findOneWithDecryption(
       em,
       CustomerDictionaryEntry,
-      { id: before.id },
+      { id: before.id, tenantId: before.tenantId, organizationId: before.organizationId },
       {},
       { tenantId: before.tenantId, organizationId: before.organizationId },
     )

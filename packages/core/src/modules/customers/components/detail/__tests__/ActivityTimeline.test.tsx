@@ -42,6 +42,15 @@ const locales = [
   { locale: 'pl', dict: plDict as Record<string, string>, label: 'Anulowana' },
 ]
 
+it('formats the history date and time using the app locale', () => {
+  const localTimestamp = new Date(2036, 10, 10, 16, 5).toISOString()
+  const activity = createActivity({ scheduledAt: null, occurredAt: localTimestamp })
+  renderWithProviders(<ActivityTimeline activities={[activity]} />, { locale: 'pl', dict: plDict })
+
+  expect(screen.getByText('10 lis')).toBeInTheDocument()
+  expect(screen.getByText('16:05')).toBeInTheDocument()
+})
+
 describe('ActivityTimeline canceled status', () => {
   it.each(locales)('labels a canceled activity and strikes its title through ($locale)', ({ locale, dict, label }) => {
     renderWithProviders(
@@ -101,6 +110,57 @@ it.each([
   expect(screen.getByText(label)).toBeInTheDocument()
   expect(screen.queryByText('2035')).not.toBeInTheDocument()
   expect(screen.queryByText(/12:34/)).not.toBeInTheDocument()
+})
+
+describe('ActivityTimeline delete affordance', () => {
+  it('keeps delete inside the overflow menu and forwards the activity to onDelete', async () => {
+    const onDelete = jest.fn()
+    const onEdit = jest.fn()
+    const activity = createActivity({ interactionType: 'call', title: 'Intro call' })
+    renderWithProviders(<ActivityTimeline activities={[activity]} onEdit={onEdit} onDelete={onDelete} />)
+
+    expect(screen.queryByRole('menuitem', { name: 'Delete activity' })).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open actions' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete activity' }))
+
+    await waitFor(() => {
+      expect(onDelete).toHaveBeenCalledWith(activity)
+    })
+    expect(onEdit).not.toHaveBeenCalled()
+  })
+
+  it('offers Edit in the same menu and opens the activity for editing', async () => {
+    const onEdit = jest.fn()
+    const activity = createActivity()
+    renderWithProviders(<ActivityTimeline activities={[activity]} onEdit={onEdit} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open actions' }))
+    expect(screen.queryByRole('menuitem', { name: 'Delete activity' })).toBeNull()
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Edit' }))
+
+    expect(onEdit).toHaveBeenCalledTimes(1)
+    expect(onEdit).toHaveBeenCalledWith(activity)
+  })
+
+  it('leaves Delete out of the menu for a row the user may not delete, and keeps Edit', async () => {
+    const onDelete = jest.fn()
+    const onEdit = jest.fn()
+    const activity = createActivity({ status: 'done' })
+    renderWithProviders(
+      <ActivityTimeline activities={[activity]} onEdit={onEdit} onDelete={onDelete} canDelete={() => false} />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open actions' }))
+    expect(await screen.findByRole('menuitem', { name: 'Edit' })).toBeTruthy()
+    expect(screen.queryByRole('menuitem', { name: 'Delete activity' })).toBeNull()
+    expect(onDelete).not.toHaveBeenCalled()
+  })
+
+  it('does not render the overflow menu when the row has no actions', () => {
+    renderWithProviders(<ActivityTimeline activities={[createActivity()]} />)
+    expect(screen.queryByRole('button', { name: 'Open actions' })).toBeNull()
+  })
 })
 
 describe('ActivityTimeline Mark done version', () => {

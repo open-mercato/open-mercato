@@ -8,8 +8,17 @@ import {
   type GuardResults,
 } from '../../data/validators'
 import type { AgentResultKind } from '../sdk/defineAgent'
-import { normalizeProposalEnvelope } from '../../data/proposalEnvelope'
+import { hasProposalOptions, normalizeProposalEnvelope } from '../../data/proposalEnvelope'
+import { AgentOutputInvalidError } from './errors'
 import { withAuditedCommand } from '../identity/agentWriteScope'
+import { resolveRunAgentVersion } from '../trace/definitionHash'
+import type { RunManifestEntryPoint } from '../trace/runManifest'
+import type { AgentRunInvokerKind } from '../../data/entities'
+import type { IntegrityOutcome } from '../guardrails/integrity/summary'
+import type {
+  AiAgentCallSettings,
+  AiAgentRunChannel,
+} from '@open-mercato/ai-assistant/modules/ai_assistant/lib/agent-call-contract'
 
 /**
  * Shared persistence + scope helpers used by BOTH agent runtimes (in-process
@@ -81,13 +90,111 @@ export type AgentRunCtx = {
    * delegations inherit the tag automatically because they inherit this ctx.
    */
   source?: 'runtime' | 'eval'
+  /**
+   * The identity whose ACL decides whether this agent may be invoked, distinct
+   * from the execution identity. Absent ⇒ derived from `userId` as
+   * `{ kind: 'user' }` (BC for third-party callers of `agentRuntime.run`).
+   */
+  invoker?: AgentInvoker
+  /** Which door started the run; recorded for observability. */
+  entryPoint?: AgentEntryPoint
+  /** The ai-assistant door when the run came through it (`ai_assistant` / `tool`). */
+  channel?: AiAgentRunChannel
+  /** Shared correlation id across the run tree and its audit rows. */
+  correlationId?: string
+  /** Per-call model settings, forwarded to `runAiAgentObject` by the native runner. */
+  callSettings?: AiAgentCallSettings
+  /**
+   * Optional caller cancellation signal (e.g. MCP timeout or client disconnect).
+   * Propagated through admission, provider budget waits, and AI SDK calls so an
+   * aborted run stops burning tokens and settles cleanly as `'cancelled'`.
+   */
+  abortSignal?: AbortSignal
 }
 
+export type AgentInvoker =
+  | { kind: 'user'; userId: string }
+  | { kind: 'api_key'; apiKeyId: string; ownerUserId: string | null }
+  | { kind: 'workflow'; actingUserId: string }
+  | { kind: 'agent_token'; agentUserId: string; onBehalfOfUserId: string | null; grantId: string }
+
+export type AgentEntryPoint = RunManifestEntryPoint
+
 export type AgentRunAs = {
+  /** The provisioned `agent_principals` row id, when the runner resolved one. */
+  agentPrincipalId?: string | null
   /** The provisioned agent principal's `auth.User` id — actor on every write. */
   agentUserId: string
   /** The invoking human's `auth.User` id, or null for system-invoked agent runs. */
   onBehalfOfUserId?: string | null
+}
+
+/**
+ * The invocation facts stamped on `agent_runs` at creation — who invoked the run,
+ * under which principal, through which door — independent of trace capture, so
+ * they survive `OM_AGENT_TRACE_CAPTURE=off` and are filterable in SQL.
+ */
+export type RunInvocationStamp = {
+  invokerKind: AgentRunInvokerKind
+  invokerUserId: string | null
+  invokerApiKeyId: string | null
+  invokerOwnerUserId: string | null
+  principalId: string | null
+  principalUserId: string | null
+  onBehalfOfUserId: string | null
+  entryPoint: AgentEntryPoint | null
+  channel: string | null
+  correlationId: string | null
+}
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const CORRELATION_ID_MAX_LENGTH = 128
+const CHANNEL_ENTRY_POINTS: ReadonlySet<AgentEntryPoint> = new Set<AgentEntryPoint>(['ai_assistant', 'tool'])
+
+function uuidOrNull(value: string | null | undefined): string | null {
+  return typeof value === 'string' && UUID_PATTERN.test(value) ? value : null
+}
+
+function resolveInvokerColumns(ctx: AgentRunCtx): Pick<
+  RunInvocationStamp,
+  'invokerKind' | 'invokerUserId' | 'invokerApiKeyId' | 'invokerOwnerUserId'
+> {
+  const invoker = ctx.invoker ?? { kind: 'user' as const, userId: ctx.userId }
+  switch (invoker.kind) {
+    case 'user':
+      return { invokerKind: 'user', invokerUserId: uuidOrNull(invoker.userId), invokerApiKeyId: null, invokerOwnerUserId: null }
+    case 'api_key':
+      return {
+        invokerKind: 'api_key',
+        invokerUserId: null,
+        invokerApiKeyId: uuidOrNull(invoker.apiKeyId),
+        invokerOwnerUserId: uuidOrNull(invoker.ownerUserId),
+      }
+    case 'workflow':
+      return { invokerKind: 'workflow', invokerUserId: uuidOrNull(invoker.actingUserId), invokerApiKeyId: null, invokerOwnerUserId: null }
+    case 'agent_token':
+      return {
+        invokerKind: 'agent_token',
+        invokerUserId: uuidOrNull(invoker.agentUserId),
+        invokerApiKeyId: null,
+        invokerOwnerUserId: uuidOrNull(invoker.onBehalfOfUserId),
+      }
+  }
+}
+
+export function buildRunInvocationStamp(ctx: AgentRunCtx): RunInvocationStamp {
+  const entryPoint = ctx.entryPoint ?? null
+  const correlationId =
+    ctx.correlationId && ctx.correlationId.length <= CORRELATION_ID_MAX_LENGTH ? ctx.correlationId : null
+  return {
+    ...resolveInvokerColumns(ctx),
+    principalId: uuidOrNull(ctx.runAs?.agentPrincipalId),
+    principalUserId: uuidOrNull(ctx.runAs?.agentUserId),
+    onBehalfOfUserId: uuidOrNull(ctx.runAs?.onBehalfOfUserId),
+    entryPoint,
+    channel: entryPoint && ctx.channel && CHANNEL_ENTRY_POINTS.has(entryPoint) ? ctx.channel : null,
+    correlationId,
+  }
 }
 
 export function buildCommandContext(
@@ -116,6 +223,46 @@ export function buildCommandContext(
           },
         }
       : {}),
+  }
+}
+
+/** Which agent, at which version, produced the run — stamped so an audit row names it without a join. */
+export type RunAuditAgent = {
+  agentId: string
+  agentVersion?: string | null
+}
+
+/**
+ * Correlation ids stamped on every action log a run's command context writes, so
+ * the audit trail can answer "what did this run change" and "which agent, at which
+ * version". Ids only, present values only; attached after `createRun` because the
+ * run id does not exist before it.
+ */
+export function buildRunAuditCorrelation(
+  ctx: AgentRunCtx,
+  runId: string,
+  agent?: RunAuditAgent | null,
+): Record<string, string> {
+  const correlation: Record<string, string> = { agentRunId: runId }
+  if (agent?.agentId) correlation.agentId = agent.agentId
+  if (agent?.agentVersion) correlation.agentVersion = agent.agentVersion
+  if (ctx.parentRunId) correlation.parentAgentRunId = ctx.parentRunId
+  if (ctx.workflowInstanceId) correlation.workflowInstanceId = ctx.workflowInstanceId
+  if (ctx.correlationId) correlation.correlationId = ctx.correlationId
+  if (ctx.invoker?.kind === 'api_key') correlation.apiKeyId = ctx.invoker.apiKeyId
+  if (ctx.invoker?.kind === 'agent_token') correlation.grantId = ctx.invoker.grantId
+  return correlation
+}
+
+export function withRunAuditCorrelation(
+  commandCtx: CommandRuntimeContext,
+  ctx: AgentRunCtx,
+  runId: string,
+  agent?: RunAuditAgent | null,
+): CommandRuntimeContext {
+  return {
+    ...commandCtx,
+    auditCorrelation: { ...(commandCtx.auditCorrelation ?? {}), ...buildRunAuditCorrelation(ctx, runId, agent) },
   }
 }
 
@@ -170,15 +317,30 @@ export async function createRun(
     source?: 'runtime' | 'eval'
     /** The agent's declared type (authoring fact); null when it declares none. */
     agentType?: AgentType | null
+    /** Explicit published agent version; wins over the definition-hash short version. */
+    agentVersion?: string | null
+    /** `sha256:<hex>` definition hash; stamped on the run and as `sha256:<first 16 hex>` when no explicit version is set. */
+    definitionHash?: string | null
+    /** Invoker / principal / entry-point facts (`buildRunInvocationStamp`). */
+    invocation?: RunInvocationStamp | null
+    /** Resolved trace content capture level; null when trace capture is disabled. */
+    captureLevel?: 'off' | 'metadata' | 'full' | null
   },
 ): Promise<string> {
+  const { definitionHash, agentVersion, invocation, ...runInput } = input
+  const commandInput = {
+    ...runInput,
+    ...(invocation ?? {}),
+    definitionHash: definitionHash ?? null,
+    agentVersion: resolveRunAgentVersion({ agentVersion, definitionHash }),
+  }
   // Audited-command scope (Phase 3, layer B-b): the agent's own AgentRun write
   // goes through the audited Command path, so it passes the flush-time no-bypass
   // guard while a raw `em.flush()` under the same agent actor would throw.
   const { result } = await withAuditedCommand(() =>
-    commandBus.execute<typeof input, { runId: string }>(
+    commandBus.execute<typeof commandInput, { runId: string }>(
       'agent_orchestrator.runs.create',
-      { input, ctx: commandCtx },
+      { input: commandInput, ctx: commandCtx },
     ),
   )
   return result.runId
@@ -195,6 +357,21 @@ export type RunUsageStamp = {
   outputTokens?: number | null
   costMinor?: number | null
   currency?: string | null
+  /** Sub-cent precise cost (micros), per-meter breakdown, usage split and pricing version (cost accounting spec). */
+  costMicros?: number | null
+  pricingVersionId?: string | null
+  usageDetail?: Record<string, unknown> | null
+  costBreakdown?: Record<string, unknown> | null
+}
+
+/**
+ * Run-level integrity facts stamped at the terminal transition: the summary
+ * outcome of the output integrity checks and the raw-output artifact key.
+ * Absent fields leave the run columns untouched.
+ */
+export type RunIntegrityStamp = {
+  integrityOutcome?: IntegrityOutcome | null
+  rawOutputKey?: string | null
 }
 
 export async function completeRun(
@@ -206,7 +383,8 @@ export async function completeRun(
     resultKind: AgentResultKind
     /** Proposal confidence for proposal results; researcher runs have no confidence semantics. */
     confidence?: number | null
-  } & RunUsageStamp,
+  } & RunUsageStamp &
+    RunIntegrityStamp,
 ): Promise<void> {
   await withAuditedCommand(() =>
     commandBus.execute<
@@ -216,7 +394,8 @@ export async function completeRun(
         output: AgentResult
         resultKind: AgentResultKind
         confidence?: number | null
-      } & RunUsageStamp,
+      } & RunUsageStamp &
+        RunIntegrityStamp,
       { runId: string }
     >('agent_orchestrator.runs.complete', {
       input: {
@@ -226,6 +405,7 @@ export async function completeRun(
         resultKind: input.resultKind,
         ...(input.confidence !== undefined ? { confidence: input.confidence } : {}),
         ...pickUsageStamp(input),
+        ...pickIntegrityStamp(input),
       },
       ctx: commandCtx,
     }),
@@ -235,13 +415,45 @@ export async function completeRun(
 export async function failRun(
   commandBus: CommandBus,
   commandCtx: CommandRuntimeContext,
-  input: { runId: string; errorMessage: string } & RunUsageStamp,
+  input: { runId: string; errorMessage: string } & RunUsageStamp & RunIntegrityStamp,
 ): Promise<void> {
   await withAuditedCommand(() =>
-    commandBus.execute<{ runId: string; errorMessage: string } & RunUsageStamp, { runId: string }>(
+    commandBus.execute<{ runId: string; errorMessage: string } & RunUsageStamp & RunIntegrityStamp, { runId: string }>(
       'agent_orchestrator.runs.fail',
       {
-        input: { runId: input.runId, errorMessage: input.errorMessage, ...pickUsageStamp(input) },
+        input: {
+          runId: input.runId,
+          errorMessage: input.errorMessage,
+          ...pickUsageStamp(input),
+          ...pickIntegrityStamp(input),
+        },
+        ctx: commandCtx,
+      },
+    ),
+  )
+}
+
+function pickIntegrityStamp(input: RunIntegrityStamp): RunIntegrityStamp {
+  const stamp: RunIntegrityStamp = {}
+  if (input.integrityOutcome !== undefined) stamp.integrityOutcome = input.integrityOutcome
+  if (input.rawOutputKey !== undefined) stamp.rawOutputKey = input.rawOutputKey
+  return stamp
+}
+
+export async function cancelRun(
+  commandBus: CommandBus,
+  commandCtx: CommandRuntimeContext,
+  input: { runId: string; reason?: string } & RunUsageStamp,
+): Promise<void> {
+  await withAuditedCommand(() =>
+    commandBus.execute<{ runId: string; reason?: string } & RunUsageStamp, { runId: string }>(
+      'agent_orchestrator.runs.cancel',
+      {
+        input: {
+          runId: input.runId,
+          ...(input.reason !== undefined ? { reason: input.reason } : {}),
+          ...pickUsageStamp(input),
+        },
         ctx: commandCtx,
       },
     ),
@@ -254,6 +466,10 @@ function pickUsageStamp(input: RunUsageStamp): RunUsageStamp {
   if (input.outputTokens !== undefined) stamp.outputTokens = input.outputTokens
   if (input.costMinor !== undefined) stamp.costMinor = input.costMinor
   if (input.currency !== undefined) stamp.currency = input.currency
+  if (input.costMicros !== undefined) stamp.costMicros = input.costMicros
+  if (input.pricingVersionId !== undefined) stamp.pricingVersionId = input.pricingVersionId
+  if (input.usageDetail !== undefined) stamp.usageDetail = input.usageDetail
+  if (input.costBreakdown !== undefined) stamp.costBreakdown = input.costBreakdown
   return stamp
 }
 
@@ -305,10 +521,15 @@ export function shapeResult(
       ? { kind: 'artifact', artifacts: parsed.data.artifacts, ...(parsed.data.summary ? { summary: parsed.data.summary } : {}) }
       : { kind: 'artifact', artifacts: [] }
   }
-  // An agent's OUTCOME schema is authored per agent and may still declare the
-  // pre-envelope `{ actions, confidence, rationale }` shape. Lifting it here — by the
-  // SAME rule the backfill migration applies — is what makes the option envelope the
-  // one persisted contract without rewriting every agent's declared OUTCOME.
-  const proposal = normalizeProposalEnvelope(record.proposal ?? data, agentId)
-  return { kind: 'proposal', proposal }
+  // The option envelope is the one proposal contract. An OUTCOME that still declares
+  // the retired `{ actions, confidence, rationale }` shape fails the run loudly rather
+  // than persisting as an empty option set the operator would read as "nothing proposed".
+  const raw = record.proposal ?? data
+  if (!hasProposalOptions(raw)) {
+    throw new AgentOutputInvalidError(
+      agentId ?? 'unknown',
+      'a proposal must be the { options[], rationale? } envelope; top-level `actions` is no longer accepted',
+    )
+  }
+  return { kind: 'proposal', proposal: normalizeProposalEnvelope(raw, agentId) }
 }

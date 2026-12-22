@@ -22,6 +22,8 @@ function runEntrypoint(env = {}) {
       ...process.env,
       PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ''}`,
       OPENCODE_CONFIG_DIR: configDir,
+      OPENCODE_SERVER_PASSWORD: 'test-only-opencode-password',
+      OPENCODE_PASSWORD: '',
       OPENROUTER_BASE_URL: '',
       ...env,
     },
@@ -29,7 +31,7 @@ function runEntrypoint(env = {}) {
   })
 
   const configPath = path.join(configDir, 'opencode.jsonc')
-  const config = JSON.parse(fs.readFileSync(configPath, 'utf8'))
+  const config = fs.existsSync(configPath) ? JSON.parse(fs.readFileSync(configPath, 'utf8')) : null
 
   fs.rmSync(tempDir, { recursive: true, force: true })
 
@@ -63,4 +65,76 @@ test('opencode entrypoint omits OpenRouter baseURL option when unset', () => {
     'meta-llama/llama-3.3-70b-instruct': {},
   })
   assert.equal(config.provider.openrouter.options, undefined)
+})
+
+const nativeEgressAndDelegationTools = ['webfetch', 'websearch', 'codesearch', 'list', 'task']
+const fileTools = ['read', 'write', 'edit', 'patch']
+const lockedDefaultAgentPermission = {
+  read: 'deny',
+  edit: 'deny',
+  external_directory: 'deny',
+  task: 'deny',
+  webfetch: 'deny',
+  websearch: 'deny',
+}
+
+test('OpenCode entrypoint disables native web egress, listing and task delegation', () => {
+  const { config, result } = runEntrypoint({ OM_OPENCODE_FILES_ENABLED: '' })
+
+  assert.equal(result.status, 0, result.stderr)
+  for (const tool of nativeEgressAndDelegationTools) {
+    assert.equal(config.tools[tool], false, `tools.${tool}`)
+  }
+  for (const tool of fileTools) {
+    assert.equal(config.tools[tool], false, `tools.${tool}`)
+  }
+  assert.equal(config.permission.webfetch, 'deny')
+  assert.equal(config.permission.websearch, 'deny')
+  assert.deepEqual(config.permission.bash, { '*': 'deny' })
+  assert.deepEqual(config.agent.build.permission, lockedDefaultAgentPermission)
+})
+
+test('OpenCode entrypoint keeps file tools for file agents but never for the default chat agent', () => {
+  const { config, result } = runEntrypoint({ OM_OPENCODE_FILES_ENABLED: 'true' })
+
+  assert.equal(result.status, 0, result.stderr)
+  for (const tool of fileTools) {
+    assert.equal(config.tools[tool], true, `tools.${tool}`)
+  }
+  for (const tool of nativeEgressAndDelegationTools) {
+    assert.equal(config.tools[tool], false, `tools.${tool}`)
+  }
+  assert.equal(config.permission.webfetch, 'deny')
+  assert.deepEqual(config.agent.build.permission, lockedDefaultAgentPermission)
+  assert.deepEqual(Object.keys(config.agent), ['build'])
+})
+
+test('OpenCode example config mirrors the generated tool lockdown', () => {
+  const example = JSON.parse(fs.readFileSync(path.join(repoRoot, 'docker/opencode/opencode.jsonc.example'), 'utf8'))
+
+  for (const tool of [...nativeEgressAndDelegationTools, ...fileTools]) {
+    assert.equal(example.tools[tool], false, `tools.${tool}`)
+  }
+  assert.equal(example.permission.webfetch, 'deny')
+  assert.equal(example.permission.websearch, 'deny')
+  assert.deepEqual(example.agent.build.permission, lockedDefaultAgentPermission)
+})
+
+test('create-app template ships the same OpenCode entrypoint and example config', () => {
+  const templateDir = path.join(repoRoot, 'packages/create-app/template/docker/opencode')
+  for (const file of ['entrypoint.sh', 'opencode.jsonc.example']) {
+    assert.equal(
+      fs.readFileSync(path.join(templateDir, file), 'utf8'),
+      fs.readFileSync(path.join(repoRoot, 'docker/opencode', file), 'utf8'),
+      file,
+    )
+  }
+})
+
+test('OpenCode entrypoint rejects empty credentials before configuring or starting the server', () => {
+  const { config, result } = runEntrypoint({ OPENCODE_SERVER_PASSWORD: ' ' })
+
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /Set OPENCODE_PASSWORD/)
+  assert.equal(config, null)
 })

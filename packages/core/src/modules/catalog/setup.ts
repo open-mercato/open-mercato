@@ -14,13 +14,16 @@ export const setup: ModuleSetupConfig = {
   },
 
   defaultRoleFeatures: {
-    admin: ['catalog.*', 'catalog.variants.manage', 'catalog.pricing.manage'],
+    admin: ['catalog.*', 'catalog.variants.manage', 'catalog.pricing.view', 'catalog.pricing.manage'],
     employee: [
       'catalog.products.view',
       'catalog.products.manage',
+      'catalog.services.view',
+      'catalog.services.manage',
       'catalog.categories.view',
       'catalog.categories.manage',
       'catalog.variants.manage',
+      'catalog.pricing.view',
       'catalog.pricing.manage',
       'catalog.price_history.view',
       'catalog.settings.view',

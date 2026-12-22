@@ -5,6 +5,7 @@ import {
   selectCustomFieldKindMap,
   type CustomFieldKindRow,
 } from '../../custom-fields/kinds'
+import { withRequireWriteDek } from '@open-mercato/shared/lib/testing/encryptionServiceDouble'
 
 function buildCustomFieldKindMap(rows: CustomFieldKindRow[]) {
   return selectCustomFieldKindMap(buildCustomFieldKindIndex(rows), null, null)
@@ -21,10 +22,11 @@ function buildCustomFieldKindMap(rows: CustomFieldKindRow[]) {
 
 const fixedKey = Buffer.alloc(32, 7).toString('base64')
 
-const service = {
+const service = withRequireWriteDek({
   isEnabled: () => true,
-  getDek: async () => ({ key: fixedKey }),
-} as any
+  getWriteDek: async () => ({ key: fixedKey }),
+  getCurrentReadDek: async () => ({ key: fixedKey }), getReadDeks: async () => [{ key: fixedKey }],
+}) as any
 
 const scope = { tenantId: 'tenant-1', organizationId: 'org-1' }
 

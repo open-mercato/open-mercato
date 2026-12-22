@@ -75,6 +75,9 @@ describe('run outcome write site', () => {
         return this
       }),
       flush: jest.fn(),
+      transactional: jest.fn(async (callback: (transactionEm: EntityManager) => Promise<unknown>) =>
+        callback(mockEm)
+      ),
     } as never
 
     mockContainer = { resolve: jest.fn() } as never

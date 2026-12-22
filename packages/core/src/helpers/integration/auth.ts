@@ -63,34 +63,77 @@ function decodeJwtClaims(token: string): { tenantId?: string; orgId?: string | n
   }
 }
 
-export async function acknowledgeGlobalNotices(page: Page): Promise<void> {
-  const baseUrl = process.env.BASE_URL || 'http://localhost:3000';
+export async function acknowledgeGlobalNotices(page: Page, baseUrl?: string): Promise<void> {
+  const resolvedBaseUrl = baseUrl || process.env.BASE_URL || 'http://localhost:3000';
   await page.context().addCookies([
     {
       name: 'om_demo_notice_ack',
       value: 'ack',
-      url: baseUrl,
+      url: resolvedBaseUrl,
       sameSite: 'Lax',
     },
     {
       name: 'om_cookie_notice_ack',
       value: 'ack',
-      url: baseUrl,
+      url: resolvedBaseUrl,
       sameSite: 'Lax',
     },
     {
       name: 'om_feedback_suppress',
       value: '1',
-      url: baseUrl,
+      url: resolvedBaseUrl,
       sameSite: 'Lax',
     },
     {
       name: 'om_feedback_shown',
       value: new Date().toISOString().slice(0, 10),
-      url: baseUrl,
+      url: resolvedBaseUrl,
       sameSite: 'Lax',
     },
   ]);
+}
+
+export async function setAuthSessionCookies(
+  page: Page,
+  token: string,
+  options?: { baseUrl?: string; locale?: string },
+): Promise<void> {
+  const resolvedBaseUrl = options?.baseUrl || process.env.BASE_URL || 'http://localhost:3000';
+  const claims = decodeJwtClaims(token);
+  const cookies: Array<{ name: string; value: string; url: string; sameSite: 'Lax' }> = [
+    {
+      name: 'auth_token',
+      value: token,
+      url: resolvedBaseUrl,
+      sameSite: 'Lax',
+    },
+  ];
+  if (claims?.tenantId) {
+    cookies.push({
+      name: 'om_selected_tenant',
+      value: claims.tenantId,
+      url: resolvedBaseUrl,
+      sameSite: 'Lax',
+    });
+  }
+  if (claims?.orgId) {
+    cookies.push({
+      name: 'om_selected_org',
+      value: claims.orgId,
+      url: resolvedBaseUrl,
+      sameSite: 'Lax',
+    });
+  }
+  if (options?.locale) {
+    cookies.push({
+      name: 'locale',
+      value: options.locale,
+      url: resolvedBaseUrl,
+      sameSite: 'Lax',
+    });
+  }
+  await page.context().addCookies(cookies);
+  await acknowledgeGlobalNotices(page, resolvedBaseUrl);
 }
 
 async function dismissGlobalNoticesIfPresent(page: Page): Promise<void> {

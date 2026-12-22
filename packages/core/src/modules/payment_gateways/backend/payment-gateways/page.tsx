@@ -1,11 +1,16 @@
 "use client"
 import * as React from 'react'
+import Link from 'next/link'
+import type { CaptureResult } from '@open-mercato/shared/modules/payment_gateways/types'
+import { useUrlSearchState } from '@open-mercato/ui/backend/hooks/useUrlSearchState'
 import { extensionPoints } from '@open-mercato/core/modules/payment_gateways/extension-points'
 import { useSearchParams } from 'next/navigation'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
+import type { SortingState } from '@tanstack/react-table'
 import type { FilterDef, FilterValues } from '@open-mercato/ui/backend/FilterBar'
 import { Page, PageHeader, PageBody } from '@open-mercato/ui/backend/Page'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
+import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { JsonDisplay } from '@open-mercato/ui/backend/JsonDisplay'
 import { LoadingMessage, ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { RowActions } from '@open-mercato/ui/backend/RowActions'
@@ -14,13 +19,19 @@ import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuarde
 import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import type { MoneyInput } from '@open-mercato/shared/lib/money'
+import { formatLocaleDecimalInput } from '@open-mercato/shared/lib/number'
+import { hasFeature } from '@open-mercato/shared/security/features'
+import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
+import { Alert, AlertDescription, AlertTitle } from '@open-mercato/ui/primitives/alert'
 import { Badge } from '@open-mercato/ui/primitives/badge'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@open-mercato/ui/primitives/card'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { LogList, type LogListEntry } from '@open-mercato/ui/backend/LogList'
 import { CreditCard, HandCoins, RefreshCw, Webhook } from 'lucide-react'
+import { MANUAL_RESULT_NOT_APPLIED_CODE } from '@open-mercato/core/modules/payment_gateways/lib/log-codes'
 
 type TransactionRow = {
   id: string
@@ -53,6 +64,14 @@ type TransactionLogEntry = {
   createdAt: string | null
 }
 
+type PaymentReconciliationOperation = {
+  operationId: string
+  action: string
+  settledStatus: string | null
+  resultStatus: string | null
+  updatedAt: string | null
+}
+
 type TransactionDetail = {
   transaction: {
     id: string
@@ -66,6 +85,8 @@ type TransactionDetail = {
     redirectUrl?: string | null
     amount: string
     currencyCode: string
+    captured?: MoneyInput | null
+    refundable?: MoneyInput | null
     gatewayMetadata?: Record<string, unknown> | null
     webhookLog?: Array<{
       eventType: string
@@ -81,6 +102,7 @@ type TransactionDetail = {
     updatedAt: string | null
   }
   logs: TransactionLogEntry[]
+  reconciliationOperations?: PaymentReconciliationOperation[]
 }
 
 type TransactionsResponse = {
@@ -105,11 +127,9 @@ const STATUS_STYLES: Record<string, string> = {
   unknown: 'bg-purple-100 text-purple-800',
 }
 
-function formatDateTime(value: string | null | undefined): string {
+function formatDateTime(value: string | null | undefined, locale: string): string {
   if (!value) return '—'
-  const parsed = new Date(value)
-  if (Number.isNaN(parsed.getTime())) return value
-  return parsed.toLocaleString()
+  return formatDisplayDateTime(value, locale) ?? value
 }
 
 function formatAmount(value: string, currencyCode: string): string {
@@ -123,6 +143,10 @@ function formatAmount(value: string, currencyCode: string): string {
   } catch {
     return `${amount.toFixed(2)} ${currencyCode}`
   }
+}
+
+function formatRecordedAmount(money: MoneyInput | null | undefined, locale: string | undefined, unavailable: string): string {
+  return money ? `${formatLocaleDecimalInput(money.amount, locale)} ${money.currencyCode}` : unavailable
 }
 
 function formatTypeLabel(value: string): string {
@@ -178,6 +202,10 @@ function DetailStat({ label, value }: { label: string; value: React.ReactNode })
 
 export default function PaymentTransactionsPage() {
   const t = useT()
+  const locale = useLocale()
+  const { payload: chromePayload } = useBackendChrome()
+  const canManagePayments = hasFeature(chromePayload?.grantedFeatures, 'payment_gateways.manage')
+  const canCapturePayments = hasFeature(chromePayload?.grantedFeatures, 'payment_gateways.capture')
   const searchParams = useSearchParams()
   const scopeVersion = useOrganizationScopeVersion()
   const [rows, setRows] = React.useState<TransactionRow[]>([])
@@ -185,8 +213,9 @@ export default function PaymentTransactionsPage() {
   const [total, setTotal] = React.useState(0)
   const [totalPages, setTotalPages] = React.useState(1)
   const [totalIsCapped, setTotalIsCapped] = React.useState(false)
-  const [search, setSearch] = React.useState('')
+  const [search, setSearch] = useUrlSearchState()
   const [filterValues, setFilterValues] = React.useState<FilterValues>({})
+  const [sorting, setSorting] = React.useState<SortingState>([])
   const [isLoading, setIsLoading] = React.useState(true)
   const [loadError, setLoadError] = React.useState<string | null>(null)
   const [selectedId, setSelectedId] = React.useState<string | null>(null)
@@ -202,6 +231,7 @@ export default function PaymentTransactionsPage() {
     contextId: 'payment_gateways:transactions-detail',
   })
   const noneLabel = t('common.none', 'None')
+  const unavailableAmount = t('payment_gateways.transactions.detail.summary.amountUnavailable', 'Unavailable')
   const requestedTransactionId = React.useMemo(() => {
     const raw = searchParams.get('transactionId')
     return raw && raw.trim().length > 0 ? raw.trim() : null
@@ -219,6 +249,11 @@ export default function PaymentTransactionsPage() {
       page: String(page),
       pageSize: '20',
     })
+    const selectedSort = sorting[0]
+    if (selectedSort) {
+      params.set('sortField', selectedSort.id)
+      params.set('sortDir', selectedSort.desc ? 'desc' : 'asc')
+    }
     if (search.trim()) params.set('search', search.trim())
     if (typeof filterValues.providerKey === 'string' && filterValues.providerKey) {
       params.set('providerKey', filterValues.providerKey)
@@ -243,7 +278,7 @@ export default function PaymentTransactionsPage() {
       setTotalPages(1)
     }
     setIsLoading(false)
-  }, [filterValues.providerKey, filterValues.status, page, search, t])
+  }, [filterValues.providerKey, filterValues.status, page, search, sorting, t])
 
   const loadDetail = React.useCallback(async (transactionId: string) => {
     setIsLoadingDetail(true)
@@ -331,14 +366,16 @@ export default function PaymentTransactionsPage() {
   const handleCapturePayment = React.useCallback(async () => {
     if (!selectedId) return
     setIsCapturing(true)
+    let reconciliationRequired = false
     try {
       await runMutation({
         operation: async () => {
-          await apiCallOrThrow('/api/payment_gateways/capture', {
+          const completion = await apiCallOrThrow<CaptureResult>('/api/payment_gateways/capture', {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({ transactionId: selectedId }),
           })
+          reconciliationRequired = Boolean(completion.result?.reconciliation)
         },
         context: {
           entityType: 'payment_gateways:gateway_transaction',
@@ -350,7 +387,11 @@ export default function PaymentTransactionsPage() {
         loadRows(),
         loadDetail(selectedId),
       ])
-      flash(t('payment_gateways.transactions.success.capture', 'Payment captured'), 'success')
+      if (reconciliationRequired) {
+        flash(t('payment_gateways.reconciliation.actionRequired'), 'warning')
+      } else {
+        flash(t('payment_gateways.transactions.success.capture', 'Payment captured'), 'success')
+      }
     } catch (error) {
       const message = error instanceof Error && error.message
         ? error.message
@@ -402,6 +443,7 @@ export default function PaymentTransactionsPage() {
   const columns = React.useMemo<ColumnDef<TransactionRow>[]>(() => [
     {
       accessorKey: 'paymentId',
+      enableSorting: false,
       header: t('payment_gateways.transactions.columns.paymentId', 'Payment'),
       cell: ({ row }) => (
         <div className="space-y-1">
@@ -413,6 +455,7 @@ export default function PaymentTransactionsPage() {
     },
     {
       accessorKey: 'providerKey',
+      enableSorting: true,
       header: t('payment_gateways.transactions.columns.provider', 'Provider'),
       cell: ({ row }) => (
         <div className="flex items-center gap-2">
@@ -423,6 +466,7 @@ export default function PaymentTransactionsPage() {
     },
     {
       accessorKey: 'unifiedStatus',
+      enableSorting: true,
       header: t('payment_gateways.transactions.columns.status', 'Status'),
       cell: ({ row }) => (
         <Badge variant="secondary" className={STATUS_STYLES[row.original.unifiedStatus] ?? ''}>
@@ -432,11 +476,13 @@ export default function PaymentTransactionsPage() {
     },
     {
       accessorKey: 'amount',
+      enableSorting: true,
       header: t('payment_gateways.transactions.columns.amount', 'Amount'),
       cell: ({ row }) => formatAmount(row.original.amount, row.original.currencyCode),
     },
     {
       accessorKey: 'providerSessionId',
+      enableSorting: false,
       header: t('payment_gateways.transactions.columns.session', 'Session'),
       cell: ({ row }) => (
         <span className="font-mono text-xs text-muted-foreground">
@@ -447,10 +493,11 @@ export default function PaymentTransactionsPage() {
     },
     {
       accessorKey: 'updatedAt',
+      enableSorting: true,
       header: t('payment_gateways.transactions.columns.updatedAt', 'Updated'),
-      cell: ({ row }) => formatDateTime(row.original.updatedAt),
+      cell: ({ row }) => formatDateTime(row.original.updatedAt, locale),
     },
-  ], [t])
+  ], [locale, t])
 
   const selectedSummary = React.useMemo(
     () => rows.find((row) => row.id === selectedId) ?? null,
@@ -468,12 +515,17 @@ export default function PaymentTransactionsPage() {
         description={t('payment_gateways.transactions.description', 'Track all payment-gateway transactions, inspect webhook activity, and review provider logs from one place.')}
       />
       <PageBody className="space-y-6">
+        <Link href="/backend/payment-gateways/reconciliations" className="text-sm underline">{t('payment_gateways.reconciliation.title')}</Link>
         <DataTable
           stickyActionsColumn
           title={t('payment_gateways.transactions.tableTitle', 'Transactions')}
           titleHeadingLevel={2}
           columns={columns}
           data={rows}
+          sortable
+          manualSorting
+          sorting={sorting}
+          onSortingChange={(nextSorting) => { setSorting(nextSorting.slice(0, 1)); setPage(1) }}
           filters={filters}
           filterValues={filterValues}
           onFiltersApply={handleFiltersApply}
@@ -515,17 +567,19 @@ export default function PaymentTransactionsPage() {
                   </div>
                 ) : null}
               </div>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => void handleRefreshStatus()}
-                disabled={isRefreshingStatus || isLoadingDetail || isCapturing}
-              >
-                {isRefreshingStatus ? <Spinner className="mr-2 h-4 w-4" /> : <RefreshCw className="mr-2 h-4 w-4" />}
-                {t('payment_gateways.transactions.actions.refreshStatus', 'Refresh status')}
-              </Button>
-              {canCaptureSelected ? (
+              {canManagePayments ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void handleRefreshStatus()}
+                  disabled={isRefreshingStatus || isLoadingDetail || isCapturing}
+                >
+                  {isRefreshingStatus ? <Spinner className="mr-2 h-4 w-4" /> : <RefreshCw className="mr-2 h-4 w-4" />}
+                  {t('payment_gateways.transactions.actions.refreshStatus', 'Refresh status')}
+                </Button>
+              ) : null}
+              {canCapturePayments && canCaptureSelected ? (
                 <Button
                   type="button"
                   size="sm"
@@ -542,6 +596,53 @@ export default function PaymentTransactionsPage() {
               {!isLoadingDetail && detailError ? <ErrorMessage label={detailError} /> : null}
               {!isLoadingDetail && !detailError && detail ? (
                 <>
+                  {detail.reconciliationOperations && detail.reconciliationOperations.length > 0 ? (
+                    <Alert status="warning" style="lighter" size="default" data-testid="reconciliation-alert">
+                      <AlertTitle>
+                        {t('payment_gateways.transactions.detail.reconciliation.title', 'Reconciliation required')}
+                      </AlertTitle>
+                      <AlertDescription className="space-y-2">
+                        <p>
+                          {t(
+                            'payment_gateways.transactions.detail.reconciliation.description',
+                            'A manual provider operation completed after this transaction moved to an incompatible status. Review the provider dashboard and reconcile the transaction.',
+                          )}
+                        </p>
+                        <ul className="list-disc space-y-1 pl-5">
+                          {detail.reconciliationOperations.map((operation) => {
+                            const actionLabel = operation.action === 'capture'
+                              ? t('payment_gateways.transactions.operationAction.capture', 'Capture')
+                              : operation.action === 'refund'
+                                ? t('payment_gateways.transactions.operationAction.refund', 'Refund')
+                                : operation.action === 'cancel'
+                                  ? t('payment_gateways.transactions.operationAction.cancel', 'Cancel')
+                                  : formatTypeLabel(operation.action)
+                            const resultStatusLabel = operation.resultStatus
+                              ? t(`payment_gateways.status.${operation.resultStatus}`, formatTypeLabel(operation.resultStatus))
+                              : noneLabel
+                            const settledStatusLabel = operation.settledStatus
+                              ? t(`payment_gateways.status.${operation.settledStatus}`, formatTypeLabel(operation.settledStatus))
+                              : noneLabel
+                            return (
+                              <li key={operation.operationId} className="break-all">
+                                {t(
+                                  'payment_gateways.transactions.detail.reconciliation.item',
+                                  'Operation {operationId} ({action}): provider returned {resultStatus} while transaction status was {settledStatus}',
+                                  {
+                                    operationId: operation.operationId,
+                                    action: actionLabel,
+                                    resultStatus: resultStatusLabel,
+                                    settledStatus: settledStatusLabel,
+                                  },
+                                )}
+                              </li>
+                            )
+                          })}
+                        </ul>
+                      </AlertDescription>
+                    </Alert>
+                  ) : null}
+
                   <div className="grid gap-4 lg:grid-cols-4">
                     <DetailStat
                       label={t('payment_gateways.transactions.detail.summary.status', 'Status')}
@@ -558,6 +659,14 @@ export default function PaymentTransactionsPage() {
                     <DetailStat
                       label={t('payment_gateways.transactions.detail.summary.amount', 'Amount')}
                       value={formatAmount(detail.transaction.amount, detail.transaction.currencyCode)}
+                    />
+                    <DetailStat
+                      label={t('payment_gateways.transactions.detail.summary.captured', 'Captured amount')}
+                      value={formatRecordedAmount(detail.transaction.captured, locale, unavailableAmount)}
+                    />
+                    <DetailStat
+                      label={t('payment_gateways.transactions.detail.summary.refundable', 'Refundable amount')}
+                      value={formatRecordedAmount(detail.transaction.refundable, locale, unavailableAmount)}
                     />
                     <DetailStat
                       label={t('payment_gateways.transactions.detail.summary.provider', 'Provider')}
@@ -577,10 +686,10 @@ export default function PaymentTransactionsPage() {
                             [t('payment_gateways.transactions.columns.gatewayPaymentId', 'Gateway payment ID'), detail.transaction.gatewayPaymentId ?? '—'],
                             [t('payment_gateways.transactions.columns.gatewayRefundId', 'Gateway refund ID'), detail.transaction.gatewayRefundId ?? '—'],
                             [t('payment_gateways.transactions.columns.redirectUrl', 'Redirect URL'), detail.transaction.redirectUrl ?? '—'],
-                            [t('payment_gateways.transactions.columns.createdAt', 'Created at'), formatDateTime(detail.transaction.createdAt)],
-                            [t('payment_gateways.transactions.columns.updatedAt', 'Updated at'), formatDateTime(detail.transaction.updatedAt)],
-                            [t('payment_gateways.transactions.columns.lastWebhookAt', 'Last webhook'), formatDateTime(detail.transaction.lastWebhookAt)],
-                            [t('payment_gateways.transactions.columns.lastPolledAt', 'Last poll'), formatDateTime(detail.transaction.lastPolledAt)],
+                            [t('payment_gateways.transactions.columns.createdAt', 'Created at'), formatDateTime(detail.transaction.createdAt, locale)],
+                            [t('payment_gateways.transactions.columns.updatedAt', 'Updated at'), formatDateTime(detail.transaction.updatedAt, locale)],
+                            [t('payment_gateways.transactions.columns.lastWebhookAt', 'Last webhook'), formatDateTime(detail.transaction.lastWebhookAt, locale)],
+                            [t('payment_gateways.transactions.columns.lastPolledAt', 'Last poll'), formatDateTime(detail.transaction.lastPolledAt, locale)],
                           ].map(([label, value]) => (
                             <div key={label} className="rounded-lg border bg-muted/30 px-4 py-3">
                               <dt className="text-overline font-medium uppercase tracking-wide text-muted-foreground">{label}</dt>
@@ -616,7 +725,7 @@ export default function PaymentTransactionsPage() {
                                       </Badge>
                                     </td>
                                     <td className="px-4 py-2">{entry.processed ? t('common.yes', 'Yes') : t('common.no', 'No')}</td>
-                                    <td className="px-4 py-2 text-muted-foreground">{formatDateTime(entry.receivedAt)}</td>
+                                    <td className="px-4 py-2 text-muted-foreground">{formatDateTime(entry.receivedAt, locale)}</td>
                                   </tr>
                                 ))}
                               </tbody>
@@ -632,7 +741,7 @@ export default function PaymentTransactionsPage() {
                         <LogList
                           entries={detail.logs.map<LogListEntry>((log) => {
                             const metadataEntries = [
-                              [t('payment_gateways.transactions.log.time', 'Time'), formatDateTime(log.createdAt)],
+                              [t('payment_gateways.transactions.log.time', 'Time'), formatDateTime(log.createdAt, locale)],
                               [t('payment_gateways.transactions.log.level', 'Level'), t(`payment_gateways.transactions.level.${log.level}`, log.level)],
                               [t('payment_gateways.transactions.log.code', 'Code'), log.code ?? null],
                               [t('payment_gateways.transactions.log.runId', 'Run ID'), log.runId ?? null],
@@ -640,13 +749,16 @@ export default function PaymentTransactionsPage() {
                               [t('payment_gateways.transactions.log.entityId', 'Entity ID'), log.scopeEntityId ?? null],
                             ].filter((entry): entry is [string, string] => typeof entry[1] === 'string' && entry[1].trim().length > 0)
                             const { inlineEntries, nestedEntries } = splitLogPayload(log.payload)
+                            const localizedMessage = log.code === MANUAL_RESULT_NOT_APPLIED_CODE
+                              ? t('payment_gateways.transactions.log.manualResultNotApplied', 'Provider payment operation completed. Reconciliation required.')
+                              : log.message
 
                             return {
                               id: log.id,
-                              time: formatDateTime(log.createdAt),
+                              time: formatDateTime(log.createdAt, locale),
                               level: log.level,
                               levelLabel: t(`payment_gateways.transactions.level.${log.level}`, log.level),
-                              message: log.message,
+                              message: localizedMessage,
                               body: (
                                 <div className="space-y-4">
                                   {metadataEntries.length > 0 ? (

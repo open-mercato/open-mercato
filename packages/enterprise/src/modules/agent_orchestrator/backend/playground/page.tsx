@@ -6,6 +6,7 @@ import { Play, Plug, RotateCw, Server, ShieldAlert, SquareCode } from 'lucide-re
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Textarea } from '@open-mercato/ui/primitives/textarea'
+import { Input } from '@open-mercato/ui/primitives/input'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { Alert } from '@open-mercato/ui/primitives/alert'
 import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
@@ -22,6 +23,7 @@ import { JsonDisplay } from '@open-mercato/ui/backend/JsonDisplay'
 import { SectionHeader, CollapsibleSection } from '@open-mercato/ui/backend/SectionHeader'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { hasFeature } from '@open-mercato/shared/security/features'
 import { ProposeOnlyNotice } from '../../components/ProposeOnlyNotice'
@@ -33,6 +35,22 @@ import { toolPanelStateFromResponse, type ToolPanelState } from '../../component
 import { runErrorStateFromBody } from '../../components/playgroundRunError'
 import { Chip, TYPE_ICON, RUNTIME_ICON, resolveAgentIcon } from '../../components/agentChips'
 import { PlaygroundEvalPanel } from './PlaygroundEvalPanel'
+import {
+  EMPTY_PLAYGROUND_CALL_SETTINGS,
+  buildPlaygroundCallSettings,
+  type PlaygroundCallSettingsDraft,
+} from '../../components/playgroundCallSettings'
+
+const MODEL_SETTING_FIELDS: ReadonlyArray<{
+  field: keyof PlaygroundCallSettingsDraft
+  labelKey: string
+  step: string
+}> = [
+  { field: 'temperature', labelKey: 'agent_orchestrator.playground.modelSettings.temperature', step: '0.1' },
+  { field: 'topP', labelKey: 'agent_orchestrator.playground.modelSettings.topP', step: '0.05' },
+  { field: 'maxOutputTokens', labelKey: 'agent_orchestrator.playground.modelSettings.maxOutputTokens', step: '1' },
+  { field: 'seed', labelKey: 'agent_orchestrator.playground.modelSettings.seed', step: '1' },
+]
 
 type AgentsResponse = { items?: Array<Record<string, unknown>> }
 
@@ -107,10 +125,14 @@ function connectionsFromHealth(result: HealthResponse | null): Omit<Extract<Conn
 
 function ConnectionBadges() {
   const t = useT()
+  const scopeVersion = useOrganizationScopeVersion()
+  const requestSeqRef = React.useRef(0)
   const [state, setState] = React.useState<ConnectionsState>({ mode: 'loading' })
 
   const load = React.useCallback(async () => {
+    const seq = ++requestSeqRef.current
     const call = await apiCall<HealthResponse>('/api/ai_assistant/health', undefined, { fallback: null })
+    if (seq !== requestSeqRef.current) return
     if (!call.ok) {
       // 401/403 → the caller cannot read health at all; hide instead of guessing.
       if (call.status === 401 || call.status === 403) {
@@ -133,7 +155,10 @@ function ConnectionBadges() {
 
   React.useEffect(() => {
     void load()
-  }, [load])
+    return () => {
+      requestSeqRef.current += 1
+    }
+  }, [load, scopeVersion])
 
   if (state.mode === 'hidden') return null
   if (state.mode === 'loading') {
@@ -214,6 +239,8 @@ function ConnectionBadges() {
 export default function AgentPlaygroundPage() {
   const t = useT()
   const searchParams = useSearchParams()
+  const scopeVersion = useOrganizationScopeVersion()
+  const lastScopeVersionRef = React.useRef(scopeVersion)
   const { payload: chromePayload } = useBackendChrome()
   // The automation CTAs are hidden, not disabled, for a runner who cannot author
   // one — a dead button teaches nothing.
@@ -221,6 +248,7 @@ export default function AgentPlaygroundPage() {
   const [agents, setAgents] = React.useState<AgentView[]>([])
   const [agentId, setAgentId] = React.useState<string>('')
   const [input, setInput] = React.useState<string>('{\n  \n}')
+  const [modelSettings, setModelSettings] = React.useState<PlaygroundCallSettingsDraft>(EMPTY_PLAYGROUND_CALL_SETTINGS)
   const [running, setRunning] = React.useState(false)
   const [result, setResult] = React.useState<AgentResult | null>(null)
   const [runId, setRunId] = React.useState<string | null>(null)
@@ -231,28 +259,51 @@ export default function AgentPlaygroundPage() {
 
   React.useEffect(() => {
     let cancelled = false
+    const scopeChanged = lastScopeVersionRef.current !== scopeVersion
+    lastScopeVersionRef.current = scopeVersion
+    if (scopeChanged) {
+      setAgents([])
+      setAgentId('')
+      setInput('{\n  \n}')
+      setModelSettings(EMPTY_PLAYGROUND_CALL_SETTINGS)
+      setRunning(false)
+      setResult(null)
+      setRunId(null)
+      setProposalId(null)
+      setToolPanel({ mode: 'idle' })
+      setError(null)
+      setGuardrailBlock(null)
+    }
     async function load() {
       const call = await apiCall<AgentsResponse>('/api/agent_orchestrator/agents', undefined, {
         fallback: { items: [] },
       })
-      if (cancelled || !call.ok) return
+      if (cancelled) return
+      if (!call.ok) {
+        setAgents([])
+        setAgentId('')
+        return
+      }
       const items = Array.isArray(call.result?.items) ? call.result!.items : []
       const mapped = items
         .map((item) => mapAgent(item as Record<string, unknown>))
         .filter((agent): agent is AgentView => !!agent)
       setAgents(mapped)
       const requested = searchParams?.get('agent')
-      if (requested && mapped.some((agent) => agent.id === requested)) {
+      const firstInvocable = mapped.find((agent) => agent.invocable)
+      if (requested && mapped.some((agent) => agent.id === requested && agent.invocable)) {
         setAgentId(requested)
-      } else if (mapped[0]) {
-        setAgentId(mapped[0].id)
+      } else if (firstInvocable) {
+        setAgentId(firstInvocable.id)
+      } else {
+        setAgentId('')
       }
     }
     load()
     return () => {
       cancelled = true
     }
-  }, [searchParams])
+  }, [searchParams, scopeVersion])
 
   const selectedAgent = React.useMemo(
     () => agents.find((agent) => agent.id === agentId) ?? null,
@@ -277,6 +328,15 @@ export default function AgentPlaygroundPage() {
       setError(t('agent_orchestrator.playground.invalidJson'))
       return
     }
+    const settingsSupported = selectedAgent?.runtime !== 'opencode'
+    const builtSettings = settingsSupported
+      ? buildPlaygroundCallSettings(modelSettings)
+      : { ok: true as const, callSettings: null }
+    if (!builtSettings.ok) {
+      setError(t('agent_orchestrator.playground.modelSettings.invalid'))
+      return
+    }
+    const runScope = lastScopeVersionRef.current
     setError(null)
     setGuardrailBlock(null)
     setRunning(true)
@@ -290,10 +350,13 @@ export default function AgentPlaygroundPage() {
         {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ input: parsed }),
+          body: JSON.stringify(
+            builtSettings.callSettings ? { input: parsed, callSettings: builtSettings.callSettings } : { input: parsed },
+          ),
         },
         { fallback: null },
       )
+      if (runScope !== lastScopeVersionRef.current) return
       if (!call.ok || !call.result) {
         // A guardrail block is a policy verdict with a typed reason — surface
         // it as its own alert, never the generic run-failed message (§3.6).
@@ -314,18 +377,22 @@ export default function AgentPlaygroundPage() {
       setRunId(typeof data.runId === 'string' ? data.runId : null)
       setProposalId(typeof data.proposalId === 'string' ? data.proposalId : null)
     } catch (err) {
+      if (runScope !== lastScopeVersionRef.current) return
       setError(err instanceof Error ? err.message : t('agent_orchestrator.playground.error'))
     } finally {
-      setRunning(false)
+      if (runScope === lastScopeVersionRef.current) setRunning(false)
     }
-  }, [agentId, input, t])
+  }, [agentId, input, modelSettings, selectedAgent, t])
 
   // Fetch the run's ACTUAL tool calls from the trace-detail route once the run
   // id is known. That route gates `trace.view` while this page gates
   // `agents.run`; a 403 (or any failure) degrades to the declared-tools list
   // under a "Declared tools" heading — never the false "Tools used" framing.
   React.useEffect(() => {
-    if (!runId) return
+    if (!runId) {
+      setToolPanel({ mode: 'idle' })
+      return
+    }
     let cancelled = false
     async function loadToolCalls(id: string) {
       setToolPanel({ mode: 'loading' })
@@ -414,9 +481,14 @@ export default function AgentPlaygroundPage() {
                     {agents.map((agent) => {
                       const Glyph = resolveAgentIcon(agent.icon, agent.resultKind)
                       return (
-                        <SelectItem key={agent.id} value={agent.id}>
+                        <SelectItem key={agent.id} value={agent.id} disabled={!agent.invocable}>
                           {Glyph ? <Glyph className="size-4 text-muted-foreground" /> : null}
                           {agent.label}
+                          {agent.invocable ? null : (
+                            <span className="text-xs text-muted-foreground">
+                              {t('agent_orchestrator.agents.list.notInvocable')}
+                            </span>
+                          )}
                         </SelectItem>
                       )
                     })}
@@ -452,6 +524,43 @@ export default function AgentPlaygroundPage() {
                   className="font-mono"
                 />
               </div>
+
+              <CollapsibleSection
+                title={t('agent_orchestrator.playground.modelSettings.title')}
+                defaultCollapsed
+              >
+                {selectedAgent?.runtime === 'opencode' ? (
+                  <p className="text-xs text-muted-foreground">
+                    {t('agent_orchestrator.playground.modelSettings.unsupported')}
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    <p className="text-xs text-muted-foreground">
+                      {t('agent_orchestrator.playground.modelSettings.hint')}
+                    </p>
+                    <div className="grid grid-cols-2 gap-3">
+                      {MODEL_SETTING_FIELDS.map(({ field, labelKey, step }) => (
+                        <div key={field} className="space-y-1">
+                          <label className="text-xs font-medium" htmlFor={`ao-pg-setting-${field}`}>
+                            {t(labelKey)}
+                          </label>
+                          <Input
+                            id={`ao-pg-setting-${field}`}
+                            type="number"
+                            inputMode="decimal"
+                            step={step}
+                            value={modelSettings[field]}
+                            onChange={(event) => {
+                              const next = event.target.value
+                              setModelSettings((prev) => ({ ...prev, [field]: next }))
+                            }}
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </CollapsibleSection>
             </div>
             <div className="space-y-2 border-t border-border px-4 py-3">
               <ProposeOnlyNotice />
@@ -552,7 +661,7 @@ export default function AgentPlaygroundPage() {
               ) : null}
 
               {result?.kind === 'proposal' ? (
-                <ProposalCard adHoc={mapAdHocProposal(agentId, result.proposal)} />
+                <ProposalCard adHoc={mapAdHocProposal(agentId, result.proposal)} agentLabel={selectedAgent?.label} />
               ) : null}
 
               {result?.kind === 'research' ? (

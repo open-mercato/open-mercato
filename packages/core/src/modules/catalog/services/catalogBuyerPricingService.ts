@@ -1,11 +1,19 @@
-import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
-import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { SalesTaxRate } from '@open-mercato/core/modules/sales/data/entities'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import {
+  compareDecimals,
+  decimalToNumber,
+  decimalToString,
+  decimalsEqual,
+  parseDecimal,
+  resolveAmountDecimalPlaces,
+  resolveIsoCurrencyDecimalPlaces,
+} from '@open-mercato/shared/lib/decimal'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { deriveBuyerPriceSide, type BuyerPriceSide } from '../lib/buyerPriceDerivation'
 import { isPromotionPriceKind } from '../lib/omnibusPresentedEntry'
 import type { PriceRow, PricingContext } from '../lib/pricing'
 import type { CatalogPricingService } from './catalogPricingService'
-
-const AMOUNT_PRECISION = 4
+import type { CatalogCommerceLookup } from './catalogCommerceLookup'
 
 /**
  * Pricing context for a single cart/order line: the buyer's scoping dimensions plus the
@@ -16,6 +24,8 @@ export type BuyerPricingContext = PricingContext & {
   currencyCode: string
   quantity: number
   date: Date
+  /** The tenant's configured decimal places for `currencyCode`; the ISO 4217 minor units when omitted. */
+  currencyDecimalPlaces?: number | null
 }
 
 export type BuyerPricingScope = {
@@ -34,6 +44,8 @@ export type LinePriceTier = {
   maxQuantity: number | null
   amountNet: number | null
   amountGross: number | null
+  amountNetExact?: string | null
+  amountGrossExact?: string | null
 }
 
 export type ResolvedLinePrice = {
@@ -41,8 +53,17 @@ export type ResolvedLinePrice = {
   priceRow: PriceRow | null
   amountNet: number | null
   amountGross: number | null
+  amountNetExact?: string | null
+  amountGrossExact?: string | null
   /** The percentage rate used to derive whichever side the winning row did not carry; `null` when neither side needed deriving or no rate could be resolved. */
   taxRatePercent: number | null
+  /**
+   * The authored price basis of the winning `priceRow`: `'net'` when the row carries only a
+   * net price (gross was derived) or uses an `excluding-tax` price kind; `'gross'` when the
+   * row carries only a gross price (net was derived) or uses an `including-tax` price kind;
+   * `null` when no row matched or the basis cannot be determined.
+   */
+  priceBasis?: BuyerPriceSide | null
   /** `true` when the winning row's price kind is a promotional kind (same semantic as `EvaluateItem.priceIsPromotional`, SPEC-055 D-R4-16). */
   priceIsPromotional: boolean
   /** The tier `context.quantity` currently falls into, or `null` when there is no tiering. */
@@ -76,20 +97,9 @@ export interface CatalogBuyerPricingService {
   ): Promise<ResolvedLinePrice>
 }
 
-function roundAmount(value: number): number {
-  const factor = 10 ** AMOUNT_PRECISION
-  return Math.round(value * factor) / factor
-}
-
-function parseAmount(value: string | number | null | undefined): number | null {
-  if (value === null || value === undefined || value === '') return null
-  const numeric = typeof value === 'number' ? value : Number(value)
-  return Number.isFinite(numeric) ? numeric : null
-}
-
-function deriveSide(other: number, ratePercent: number, target: 'net' | 'gross'): number {
-  const factor = 1 + ratePercent / 100
-  return roundAmount(target === 'gross' ? other * factor : other / factor)
+function parseExactAmount(value: string | number | null | undefined): string | null {
+  const parsed = parseDecimal(value)
+  return parsed ? decimalToString(parsed) : null
 }
 
 type AmountSource = {
@@ -102,88 +112,98 @@ function rowAmountSource(row: PriceRow): AmountSource {
   return { net: row.unitPriceNet, gross: row.unitPriceGross, rowTaxRate: row.taxRate }
 }
 
-type TaxRateCandidate = Pick<
-  SalesTaxRate,
-  'rate' | 'customerGroupId' | 'channelId' | 'priority' | 'isDefault' | 'code' | 'startsAt' | 'endsAt'
->
-
-function compareTaxRates(left: TaxRateCandidate, right: TaxRateCandidate): number {
-  const channelDiff = (right.channelId ? 1 : 0) - (left.channelId ? 1 : 0)
-  if (channelDiff !== 0) return channelDiff
-  const defaultDiff = (right.isDefault ? 1 : 0) - (left.isDefault ? 1 : 0)
-  if (defaultDiff !== 0) return defaultDiff
-  const priorityDiff = (right.priority ?? 0) - (left.priority ?? 0)
-  if (priorityDiff !== 0) return priorityDiff
-  return left.code < right.code ? -1 : left.code > right.code ? 1 : 0
-}
-
-/**
- * Same multi-group rule as the storefront's `selectStorefrontTaxRate`: `sales_tax_rates.customer_group_id`
- * is single-valued, so the rate of the highest-priority group (in `customerGroupIds` order) that
- * has one wins; otherwise the ungrouped rate applies.
- */
-function selectBuyerTaxRate(rates: TaxRateCandidate[], customerGroupIds: string[], date: Date): number | null {
-  const active = rates.filter(
-    (rate) => (!rate.startsAt || rate.startsAt <= date) && (!rate.endsAt || rate.endsAt >= date),
-  )
-  const pick = (candidates: TaxRateCandidate[]): number | null => {
-    if (!candidates.length) return null
-    const [best] = [...candidates].sort(compareTaxRates)
-    return parseAmount(best.rate)
+function resolveRowPriceBasis(row: PriceRow | null): BuyerPriceSide | null {
+  if (!row) return null
+  const hasNet = parseExactAmount(row.unitPriceNet) !== null
+  const hasGross = parseExactAmount(row.unitPriceGross) !== null
+  if (!hasNet && !hasGross) return null
+  if (hasNet && !hasGross) return 'net'
+  if (hasGross && !hasNet) return 'gross'
+  const priceKind = row.priceKind
+  if (priceKind && typeof priceKind !== 'string') {
+    if (priceKind.displayMode === 'excluding-tax') return 'net'
+    if (priceKind.displayMode === 'including-tax') return 'gross'
   }
-  for (const groupId of customerGroupIds) {
-    const groupRate = pick(active.filter((rate) => rate.customerGroupId === groupId))
-    if (groupRate !== null) return groupRate
-  }
-  return pick(active.filter((rate) => !rate.customerGroupId))
+  return null
 }
 
 function createFallbackTaxRateLoader(
+  lookup: CatalogCommerceLookup | undefined,
   em: EntityManager,
   scope: BuyerPricingScope,
   context: BuyerPricingContext,
 ): () => Promise<number | null> {
   let pending: Promise<number | null> | null = null
   return () => {
-    if (!pending) {
-      pending = (async () => {
-        if (!em.getMetadata().has(SalesTaxRate)) return null
-        const groupIds = context.customerGroupIds
-        const where: FilterQuery<SalesTaxRate> = {
-          tenantId: scope.tenantId,
-          organizationId: scope.organizationId,
-          deletedAt: null,
-          productCategoryId: null,
-          $and: [
-            context.channelId
-              ? { $or: [{ channelId: null }, { channelId: context.channelId }] }
-              : { channelId: null },
-            groupIds.length
-              ? { $or: [{ customerGroupId: null }, { customerGroupId: { $in: groupIds } }] }
-              : { customerGroupId: null },
-          ],
-        }
-        const rates = await findWithDecryption(em, SalesTaxRate, where, undefined, scope)
-        return selectBuyerTaxRate(rates, groupIds, context.date)
-      })()
-    }
+    pending ??= lookup?.resolveBuyerTaxRate(em, scope, context) ?? Promise.resolve(null)
     return pending
+  }
+}
+
+type ResolvedSides = {
+  unpriceable: boolean
+  net: number | null
+  gross: number | null
+  netExact: string | null
+  grossExact: string | null
+  taxRatePercent: number | null
+}
+
+function toSides(
+  netExact: string | null,
+  grossExact: string | null,
+  taxRatePercent: number | null,
+  unpriceable = false,
+): ResolvedSides {
+  return {
+    unpriceable,
+    net: netExact === null ? null : decimalToNumber(netExact),
+    gross: grossExact === null ? null : decimalToNumber(grossExact),
+    netExact,
+    grossExact,
+    taxRatePercent,
   }
 }
 
 async function resolveBothSides(
   source: AmountSource,
   fallbackRate: () => Promise<number | null>,
-): Promise<{ net: number | null; gross: number | null; taxRatePercent: number | null }> {
-  const net0 = parseAmount(source.net)
-  const gross0 = parseAmount(source.gross)
-  const rowRate = parseAmount(source.rowTaxRate)
-  if (net0 !== null && gross0 !== null) return { net: net0, gross: gross0, taxRatePercent: rowRate }
-  if (net0 === null && gross0 === null) return { net: null, gross: null, taxRatePercent: rowRate }
-  const rate = rowRate ?? (await fallbackRate())
-  if (rate === null) return { net: net0, gross: gross0, taxRatePercent: null }
-  if (net0 !== null) return { net: net0, gross: deriveSide(net0, rate, 'gross'), taxRatePercent: rate }
-  return { net: deriveSide(gross0 as number, rate, 'net'), gross: gross0, taxRatePercent: rate }
+  decimalPlaces: number,
+): Promise<ResolvedSides> {
+  const net0 = parseExactAmount(source.net)
+  const gross0 = parseExactAmount(source.gross)
+  const rowRate = parseExactAmount(source.rowTaxRate)
+  if (rowRate !== null && compareDecimals(rowRate, 0) < 0) return toSides(null, null, null, true)
+  const rowRatePercent = rowRate === null ? null : decimalToNumber(rowRate)
+  if (net0 !== null && gross0 !== null) return toSides(net0, gross0, rowRatePercent)
+  if (net0 === null && gross0 === null) return toSides(null, null, rowRatePercent)
+  const fallback = rowRate === null ? await fallbackRate() : null
+  const rate = rowRate ?? (fallback === null ? null : parseExactAmount(fallback))
+  if (rate === null) return toSides(net0, gross0, null)
+  if (compareDecimals(rate, 0) < 0) return toSides(null, null, null, true)
+  const ratePercent = decimalToNumber(rate)
+  try {
+    if (net0 !== null) {
+      return toSides(net0, deriveBuyerPriceSide({ amount: net0, ratePercent: rate, target: 'gross', decimalPlaces }), ratePercent)
+    }
+    return toSides(
+      deriveBuyerPriceSide({ amount: gross0 as string, ratePercent: rate, target: 'net', decimalPlaces }),
+      gross0,
+      ratePercent,
+    )
+  } catch (error) {
+    if (!(error instanceof Error) || error.message !== '[internal] Decimal result out of range') throw error
+    getTelemetryRuntime()?.reportError(error, {
+      module: 'catalog',
+      code: 'catalog.buyer_price_out_of_range',
+    })
+    return toSides(null, null, null, true)
+  }
+}
+
+function sameExactAmount(left: string | null, right: string | null): boolean {
+  if (left === null || right === null) return left === right
+  return decimalsEqual(left, right)
 }
 
 function collectTierQuantities(rows: PriceRow[]): number[] {
@@ -199,16 +219,34 @@ async function buildLineTiers(
   quantities: number[],
   rows: Array<PriceRow | null>,
   fallbackRate: () => Promise<number | null>,
+  decimalPlaces: number,
 ): Promise<LinePriceTier[]> {
-  const collapsed: Array<{ minQuantity: number; amountNet: number | null; amountGross: number | null }> = []
+  const collapsed: Array<{
+    minQuantity: number
+    amountNet: number | null
+    amountGross: number | null
+    amountNetExact: string | null
+    amountGrossExact: string | null
+  }> = []
   for (let index = 0; index < quantities.length; index += 1) {
     const row = rows[index]
     if (!row) continue
-    const { net, gross } = await resolveBothSides(rowAmountSource(row), fallbackRate)
-    if (net === null && gross === null) continue
+    const sides = await resolveBothSides(rowAmountSource(row), fallbackRate, decimalPlaces)
+    if (sides.unpriceable) return []
+    if (sides.netExact === null && sides.grossExact === null) continue
     const previous = collapsed[collapsed.length - 1]
-    if (previous && previous.amountNet === net && previous.amountGross === gross) continue
-    collapsed.push({ minQuantity: quantities[index], amountNet: net, amountGross: gross })
+    if (
+      previous &&
+      sameExactAmount(previous.amountNetExact, sides.netExact) &&
+      sameExactAmount(previous.amountGrossExact, sides.grossExact)
+    ) continue
+    collapsed.push({
+      minQuantity: quantities[index],
+      amountNet: sides.net,
+      amountGross: sides.gross,
+      amountNetExact: sides.netExact,
+      amountGrossExact: sides.grossExact,
+    })
   }
   if (collapsed.length < 2) return []
   return collapsed.map((tier, index) => {
@@ -218,6 +256,8 @@ async function buildLineTiers(
       maxQuantity: next ? next.minQuantity - 1 : null,
       amountNet: tier.amountNet,
       amountGross: tier.amountGross,
+      amountNetExact: tier.amountNetExact,
+      amountGrossExact: tier.amountGrossExact,
     }
   })
 }
@@ -238,7 +278,10 @@ function selectCurrentAndNextTier(
 }
 
 export class DefaultCatalogBuyerPricingService implements CatalogBuyerPricingService {
-  constructor(private readonly pricingService: CatalogPricingService) {}
+  constructor(
+    private readonly pricingService: CatalogPricingService,
+    private readonly commerceLookup?: CatalogCommerceLookup,
+  ) {}
 
   async resolveLinePrice(
     em: EntityManager,
@@ -246,25 +289,35 @@ export class DefaultCatalogBuyerPricingService implements CatalogBuyerPricingSer
     context: BuyerPricingContext,
     scope: BuyerPricingScope,
   ): Promise<ResolvedLinePrice> {
-    const fallbackRate = createFallbackTaxRateLoader(em, scope, context)
-    const selected = await this.pricingService.resolvePrice(rows, context)
-    const priceIsPromotional = isPromotionPriceKind(selected)
-    const { net: amountNet, gross: amountGross, taxRatePercent } = selected
-      ? await resolveBothSides(rowAmountSource(selected), fallbackRate)
-      : { net: null, gross: null, taxRatePercent: null }
-
-    const quantities = collectTierQuantities(rows)
-    const tierRows = await this.pricingService.resolvePriceMany(
-      quantities.map((quantity) => ({ rows, context: { ...context, quantity } })),
+    const fallbackRate = createFallbackTaxRateLoader(this.commerceLookup, em, scope, context)
+    const decimalPlaces = resolveAmountDecimalPlaces(
+      context.currencyDecimalPlaces ?? resolveIsoCurrencyDecimalPlaces(context.currencyCode),
     )
-    const tiers = await buildLineTiers(quantities, tierRows, fallbackRate)
+    const selected = await this.pricingService.resolvePrice(rows, context)
+    const sides = selected
+      ? await resolveBothSides(rowAmountSource(selected), fallbackRate, decimalPlaces)
+      : toSides(null, null, null)
+    const priceRow = sides.unpriceable ? null : selected
+    const priceIsPromotional = isPromotionPriceKind(priceRow)
+
+    let tiers: LinePriceTier[] = []
+    if (!sides.unpriceable) {
+      const quantities = collectTierQuantities(rows)
+      const tierRows = await this.pricingService.resolvePriceMany(
+        quantities.map((quantity) => ({ rows, context: { ...context, quantity } })),
+      )
+      tiers = await buildLineTiers(quantities, tierRows, fallbackRate, decimalPlaces)
+    }
     const { currentTier, nextTier } = selectCurrentAndNextTier(tiers, context.quantity)
 
     return {
-      priceRow: selected,
-      amountNet,
-      amountGross,
-      taxRatePercent,
+      priceRow,
+      amountNet: sides.net,
+      amountGross: sides.gross,
+      amountNetExact: sides.netExact,
+      amountGrossExact: sides.grossExact,
+      taxRatePercent: sides.taxRatePercent,
+      priceBasis: resolveRowPriceBasis(priceRow),
       priceIsPromotional,
       currentTier,
       nextTier,

@@ -11,15 +11,17 @@ import { CustomerSessionService } from '../services/customerSessionService'
 import { CustomerTokenService } from '../services/customerTokenService'
 import { CustomerInvitationService } from '../services/customerInvitationService'
 import { isCustomerTenantActive } from '../lib/tenantEligibility'
-import { getCustomerAuthFromRequest } from '../lib/customerAuth'
+import { getCustomerAuthFromRequest, resolveCustomerAuthFromRequestDetailed } from '../lib/customerAuth'
 import { getCustomerAuthFromCookies } from '../lib/customerAuthServer'
 import { POST as login } from '../api/login'
 import { POST as verifyMagicLink } from '../api/magic-link/verify'
+import { GET as getPortalProfile } from '../api/portal/profile'
 import { signAudienceJwt } from '@open-mercato/shared/lib/auth/jwt'
 
 const mockFindOneWithDecryption = jest.fn()
 const mockCookies = jest.fn()
 const mockResolve = jest.fn()
+const mockGetBoolConfig = jest.fn()
 const mockBcryptCompare = jest.fn(async (..._args: unknown[]) => false)
 const mockEmit = jest.fn(async (..._args: unknown[]) => undefined)
 
@@ -30,6 +32,9 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: async () => ({ resolve: (name: string) => mockResolve(name) }),
 }))
 jest.mock('next/headers', () => ({ cookies: () => mockCookies() }))
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: async () => ({ translate: (key: string) => key }),
+}))
 jest.mock('bcryptjs', () => ({
   compare: (...args: unknown[]) => mockBcryptCompare(...args),
   hash: jest.fn(async () => 'password-hash'),
@@ -126,6 +131,7 @@ beforeAll(() => {
 
 beforeEach(() => {
   jest.clearAllMocks()
+  mockGetBoolConfig.mockResolvedValue({ ok: true, value: true })
   currentTenant = { id: tenantId, isActive: true, deletedAt: null }
   mockFindOneWithDecryption.mockImplementation(async (_em: unknown, entity: unknown, where: Record<string, unknown>) => {
     if (entity === Tenant) {
@@ -147,9 +153,12 @@ beforeEach(() => {
   })
   mockCreateSession.mockResolvedValue({ rawToken: 'raw-token', jwt: 'jwt', session })
   mockResolve.mockImplementation((name: string) => {
-    if (name === 'em') return em
+    if (name === 'featureTogglesService') return { getBoolConfig: mockGetBoolConfig }
+    if (name === 'em') return { ...em, transactional: (operation: (tx: EntityManager) => unknown) => operation(em) }
     if (name === 'customerUserService') return {
       findByEmail: async () => user,
+      findById: async () => user,
+      resetFailedAttempts: async () => undefined,
       checkLockout: () => false,
       verifyPassword: async () => true,
       resetFailedAttemptsUnlessLocked: async () => true,
@@ -169,6 +178,65 @@ beforeEach(() => {
 })
 
 describe('portal tenant suspension authentication (#7813)', () => {
+  it.each(['cookie', 'bearer'])('rejects existing %s JWTs when the portal is disabled (#9162)', async (credential) => {
+    mockGetBoolConfig.mockResolvedValue({ ok: true, value: false })
+    const token = customerToken()
+    const request = new Request('http://localhost/api/customer_accounts/portal/profile', {
+      headers: credential === 'cookie'
+        ? { cookie: `customer_auth_token=${token}` }
+        : { authorization: `Bearer ${token}` },
+    })
+
+    await expect(getCustomerAuthFromRequest(request)).resolves.toBeNull()
+    await expect(resolveCustomerAuthFromRequestDetailed(request)).resolves.toEqual({
+      auth: null,
+      status: 'unauthenticated',
+    })
+    await expect(getPortalProfile(request)).rejects.toMatchObject({ status: 403 })
+    expect(mockGetBoolConfig).toHaveBeenCalledWith('portal_enabled', tenantId)
+    expect(mockGetEffectiveFeatures).not.toHaveBeenCalled()
+
+    mockGetBoolConfig.mockResolvedValue({ ok: true, value: true })
+    await expect(getCustomerAuthFromRequest(request)).resolves.toMatchObject({ sub: userId, tenantId })
+  })
+
+  it('rejects SSR JWTs when the portal is disabled (#9162)', async () => {
+    mockGetBoolConfig.mockResolvedValue({ ok: true, value: false })
+    mockCookies.mockResolvedValue({ get: () => ({ value: customerToken() }) })
+
+    await expect(getCustomerAuthFromCookies()).resolves.toBeNull()
+    expect(mockGetEffectiveFeatures).not.toHaveBeenCalled()
+  })
+
+  it('does not consume a magic link or authenticate while the portal is disabled (#9162)', async () => {
+    mockGetBoolConfig.mockResolvedValue({ ok: true, value: false })
+    const request = new Request('http://localhost/api/customer_accounts/magic-link/verify', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ token: 'raw-magic-link' }),
+    })
+
+    await expect(verifyMagicLink(request)).rejects.toMatchObject({ status: 403 })
+    expect(database.updateTable).not.toHaveBeenCalled()
+    expect(mockCreateSession).not.toHaveBeenCalled()
+    expect(emMock.nativeUpdate).not.toHaveBeenCalled()
+  })
+
+  it('does not accept an invitation while the portal is disabled (#9162)', async () => {
+    mockGetBoolConfig.mockResolvedValue({ ok: true, value: false })
+    const service = new CustomerInvitationService(em)
+    const { requireCustomerPortalEnabled } = await import('../lib/portalAccess')
+    const { createRequestContainer } = await import('@open-mercato/shared/lib/di/container')
+    const container = await createRequestContainer()
+
+    await expect(service.acceptInvitation('raw-invitation', 'Secret123!', 'Invitee', undefined,
+      (resolvedTenantId) => requireCustomerPortalEnabled(container, resolvedTenantId),
+    )).rejects.toMatchObject({ status: 403 })
+    expect(invitation.acceptedAt).toBeNull()
+    expect(emMock.create).not.toHaveBeenCalled()
+    expect(emMock.flush).not.toHaveBeenCalled()
+  })
+
   it('rechecks live tenant state and accepts reactivation', async () => {
     await expect(isCustomerTenantActive(em, tenantId)).resolves.toBe(true)
     currentTenant = { id: tenantId, isActive: false, deletedAt: null }
@@ -243,6 +311,25 @@ describe('portal tenant suspension authentication (#7813)', () => {
 
     await expect(service.verifyEmailToken('raw-magic-link', 'magic_link')).resolves.toEqual({ userId, tenantId })
     expect(tokenUpdate.set).toHaveBeenCalledWith({ used_at: expect.any(Date) })
+  })
+
+  it('consumes the magic-link token and emits scoped login success for an active tenant', async () => {
+    const request = new Request('http://localhost/api/customer_accounts/magic-link/verify', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ token: 'raw-magic-link' }),
+    })
+
+    const response = await verifyMagicLink(request)
+
+    expect(response.status).toBe(200)
+    expect(tokenUpdate.set).toHaveBeenCalledWith({ used_at: expect.any(Date) })
+    expect(mockCreateSession).toHaveBeenCalledTimes(1)
+    expect(mockEmit).toHaveBeenCalledWith(
+      'customer_accounts.login.success',
+      { id: userId, email: user.email, tenantId, organizationId },
+      { tenantId, organizationId },
+    )
   })
 
   it.each(unavailableTenants)('leaves an invitation unaccepted for a %s tenant', async (_state, tenant) => {

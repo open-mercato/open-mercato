@@ -236,4 +236,37 @@ describe('agent run admission gate', () => {
     first()
     second()
   })
+
+  it('rejects immediately when abortSignal is already aborted without consuming a slot', async () => {
+    setAdmissionEnv({ OM_AGENT_MAX_CONCURRENT_RUNS: '1' })
+    const controller = new AbortController()
+    controller.abort(new Error('already cancelled'))
+
+    await expect(acquireAgentRunSlot('tenant-a', controller.signal)).rejects.toThrow('already cancelled')
+
+    const slot = await acquireAgentRunSlot('tenant-a')
+    slot()
+  })
+
+  it('removes a queued waiter when its abortSignal fires without blocking later waiters', async () => {
+    setAdmissionEnv({ OM_AGENT_MAX_CONCURRENT_RUNS: '1', OM_AGENT_MAX_CONCURRENT_RUNS_PER_TENANT: '5' })
+    const held = await acquireAgentRunSlot('tenant-a')
+    const controller = new AbortController()
+    const abortedWaiter = track(acquireAgentRunSlot('tenant-b', controller.signal))
+    const nextWaiter = track(acquireAgentRunSlot('tenant-c'))
+    await flushMicrotasks()
+    expect(abortedWaiter.status).toBe('pending')
+    expect(nextWaiter.status).toBe('pending')
+
+    controller.abort(new Error('waiter cancelled'))
+    await flushMicrotasks()
+    expect(abortedWaiter.status).toBe('rejected')
+    expect((abortedWaiter.error as Error).message).toBe('waiter cancelled')
+    expect(nextWaiter.status).toBe('pending')
+
+    held()
+    await flushMicrotasks()
+    expect(nextWaiter.status).toBe('resolved')
+    nextWaiter.value?.()
+  })
 })

@@ -14,6 +14,7 @@ jest.mock('@open-mercato/shared/lib/logger', () => {
   return { createLogger: jest.fn(() => mocked) }
 })
 const loggerDebug = createLogger('shared').debug as jest.Mock
+const loggerWarn = createLogger('shared').warn as jest.Mock
 
 
 describe('command registry registration', () => {
@@ -25,20 +26,45 @@ describe('command registry registration', () => {
     jest.restoreAllMocks()
   })
 
-  it('throws on duplicate command ids outside development', () => {
-    process.env.NODE_ENV = 'test'
+  it('keeps the first handler and warns once on duplicate command ids outside development', () => {
+    process.env.NODE_ENV = 'production'
+    loggerWarn.mockClear()
+    const firstExecute = jest.fn(async () => 'first')
 
-    registerCommand({
-      id: 'test.command.duplicate',
-      execute: jest.fn(),
+    registerCommand({ id: 'test.command.duplicate', execute: firstExecute })
+
+    expect(() => {
+      registerCommand({ id: 'test.command.duplicate', execute: jest.fn(async () => 'second') })
+      registerCommand({ id: 'test.command.duplicate', execute: jest.fn(async () => 'third') })
+    }).not.toThrow()
+
+    expect(commandRegistry.get('test.command.duplicate')?.execute).toBe(firstExecute)
+    expect(loggerWarn).toHaveBeenCalledTimes(1)
+    expect(loggerWarn).toHaveBeenCalledWith(
+      expect.stringContaining('registered more than once'),
+      expect.objectContaining({ commandId: 'test.command.duplicate' }),
+    )
+  })
+
+  it('keeps the first loader and warns once on duplicate loader registration outside development', async () => {
+    process.env.NODE_ENV = 'production'
+    loggerWarn.mockClear()
+    const firstLoad = jest.fn(async () => {
+      registerCommand({ id: 'test.loader.duplicate', execute: jest.fn() })
     })
+    const secondLoad = jest.fn(async () => undefined)
 
-    expect(() =>
-      registerCommand({
-        id: 'test.command.duplicate',
-        execute: jest.fn(),
-      })
-    ).toThrow('Duplicate command registration for id test.command.duplicate')
+    expect(() => {
+      registerCommandLoaders([{ id: 'test.loader.duplicate', moduleId: 'test', key: 'test:commands:a', load: firstLoad }])
+      registerCommandLoaders([{ id: 'test.loader.duplicate', moduleId: 'test', key: 'test:commands:a', load: secondLoad }])
+      registerCommandLoaders([{ moduleId: 'test', key: 'test:commands:a', load: firstLoad }])
+      registerCommandLoaders([{ moduleId: 'test', key: 'test:commands:a', load: secondLoad }])
+    }).not.toThrow()
+
+    await commandRegistry.load('test.loader.duplicate')
+    expect(firstLoad).toHaveBeenCalled()
+    expect(secondLoad).not.toHaveBeenCalled()
+    expect(loggerWarn).toHaveBeenCalledTimes(2)
   })
 
   it('overwrites duplicate command ids in development to tolerate HMR re-evaluation', () => {
@@ -168,5 +194,89 @@ describe('command registry registration', () => {
 
     expect(commandRegistry.get('test.command.primary')).not.toBeNull()
     expect(commandRegistry.get('test.command.sibling')).not.toBeNull()
+  })
+
+  describe('development loader re-registration (#12447)', () => {
+    const exactLoader = (load: () => Promise<unknown>) => ({
+      moduleId: 'test',
+      id: 'test.command.edited',
+      key: 'test:commands:edited',
+      load,
+    })
+
+    it('re-runs a re-registered exact loader so the edited module replaces the cached handler', async () => {
+      process.env.NODE_ENV = 'development'
+      const firstExecute = jest.fn(async () => ({ version: 1 }))
+      const secondExecute = jest.fn(async () => ({ version: 2 }))
+      registerCommandLoaders([exactLoader(async () => registerCommand({ id: 'test.command.edited', execute: firstExecute }))])
+      expect((await commandRegistry.load('test.command.edited'))?.execute).toBe(firstExecute)
+
+      registerCommandLoaders([exactLoader(async () => registerCommand({ id: 'test.command.edited', execute: secondExecute }))])
+
+      expect((await commandRegistry.load('test.command.edited'))?.execute).toBe(secondExecute)
+      expect(commandRegistry.get('test.command.edited')?.execute).toBe(secondExecute)
+    })
+
+    it('keeps the previous handler when the re-registered loader resolves a cached module', async () => {
+      process.env.NODE_ENV = 'development'
+      const execute = jest.fn(async () => ({ version: 1 }))
+      registerCommandLoaders([exactLoader(async () => registerCommand({ id: 'test.command.edited', execute }))])
+      await commandRegistry.load('test.command.edited')
+
+      const cachedModuleLoad = jest.fn(async () => undefined)
+      registerCommandLoaders([exactLoader(cachedModuleLoad)])
+
+      expect((await commandRegistry.load('test.command.edited'))?.execute).toBe(execute)
+      expect(cachedModuleLoad).toHaveBeenCalledTimes(1)
+      await commandRegistry.load('test.command.edited')
+      expect(cachedModuleLoad).toHaveBeenCalledTimes(1)
+    })
+
+    it('re-runs a re-registered fallback loader before returning a handler it registered', async () => {
+      process.env.NODE_ENV = 'development'
+      const registerFallback = (version: number) => registerCommandLoaders([
+        {
+          moduleId: 'test',
+          key: 'test:commands:shared',
+          load: async () => {
+            registerCommand({ id: 'test.shared.a', execute: async () => ({ version }) })
+            registerCommand({ id: 'test.shared.b', execute: async () => ({ version }) })
+          },
+        },
+      ])
+      registerFallback(1)
+      await commandRegistry.load('test.shared.a')
+
+      registerFallback(2)
+
+      const handlerA = await commandRegistry.load('test.shared.a')
+      const handlerB = await commandRegistry.load('test.shared.b')
+      expect(await handlerA?.execute({}, {} as never)).toEqual({ version: 2 })
+      expect(await handlerB?.execute({}, {} as never)).toEqual({ version: 2 })
+    })
+
+    it('does not re-run loaders that were never re-registered', async () => {
+      process.env.NODE_ENV = 'development'
+      const load = jest.fn(async () => registerCommand({ id: 'test.command.edited', execute: jest.fn() }))
+      registerCommandLoaders([exactLoader(load)])
+
+      await commandRegistry.load('test.command.edited')
+      await commandRegistry.load('test.command.edited')
+
+      expect(load).toHaveBeenCalledTimes(1)
+    })
+
+    it('keeps serving the first loaded handler outside development', async () => {
+      process.env.NODE_ENV = 'production'
+      const firstExecute = jest.fn(async () => ({ version: 1 }))
+      const secondLoad = jest.fn(async () => registerCommand({ id: 'test.command.edited', execute: jest.fn() }))
+      registerCommandLoaders([exactLoader(async () => registerCommand({ id: 'test.command.edited', execute: firstExecute }))])
+      await commandRegistry.load('test.command.edited')
+
+      registerCommandLoaders([exactLoader(secondLoad)])
+
+      expect((await commandRegistry.load('test.command.edited'))?.execute).toBe(firstExecute)
+      expect(secondLoad).not.toHaveBeenCalled()
+    })
   })
 })

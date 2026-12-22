@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { useUrlSearchState } from '@open-mercato/ui/backend/hooks/useUrlSearchState'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import type { SortingState } from '@tanstack/react-table'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -17,7 +18,8 @@ import { CrudForm, type CrudField, type CrudFormGroup, type CrudCustomFieldRende
 import { collectCustomFieldValues } from '@open-mercato/ui/backend/utils/customFieldValues'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 import { hasFeature } from '@open-mercato/shared/security/features'
 import { z } from 'zod'
 import { E } from '#generated/entities.ids.generated'
@@ -70,9 +72,7 @@ function formatFileSize(value: number): string {
 }
 
 function humanDate(value: string, locale?: string): string {
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return value
-  return date.toLocaleString(locale ?? undefined)
+  return formatDisplayDateTime(value, locale) ?? value
 }
 
 function buildFilterSignature(values: FilterValues): string {
@@ -305,6 +305,7 @@ type AttachmentFilesFieldProps = CrudCustomFieldRenderProps & {
     choose: string
     uploading: string
     empty: string
+    removeFile: (fileName: string) => string
   }
   uploading: boolean
   uploadedFiles: ReadonlySet<File>
@@ -393,6 +394,8 @@ function AttachmentFilesField({
               size="icon"
               onClick={() => removeFile(candidate.name, candidate.size)}
               disabled={disabled || uploading}
+              aria-label={labels.removeFile(candidate.name)}
+              title={labels.removeFile(candidate.name)}
             >
               <Trash2 className="h-4 w-4" />
             </Button>
@@ -514,6 +517,8 @@ function AttachmentUploadForm({ partitions, availableTags, onUploaded, onCancel 
               choose: t('attachments.library.upload.choose', 'Choose files'),
               uploading: t('attachments.library.upload.submitting', 'Uploading…'),
               empty: t('attachments.library.upload.noFiles', 'No files selected yet.'),
+              removeFile: (fileName: string) =>
+                t('attachments.library.upload.removeFile', 'Remove {name}', { name: fileName }),
             }}
           />
         ),
@@ -653,7 +658,19 @@ function AttachmentUploadForm({ partitions, availableTags, onUploaded, onCancel 
   )
 
   return (
-    <div className="relative">
+    <div
+      className="relative"
+      onKeyDownCapture={(event) => {
+        if (event.key !== 'Enter' || !(event.ctrlKey || event.metaKey) || event.nativeEvent.isComposing) return
+        const target = event.target
+        if (!(target instanceof HTMLElement)) return
+        const form = target.closest('form')
+        if (!form) return
+        event.preventDefault()
+        event.stopPropagation()
+        if (!isUploading) form.requestSubmit()
+      }}
+    >
       <CrudForm<AttachmentUploadFormValues>
         embedded
         schema={formSchema}
@@ -754,9 +771,10 @@ function AttachmentUploadDialog({ open, onOpenChange, partitions, availableTags,
 
 export function AttachmentLibrary() {
   const t = useT()
+  const locale = useLocale()
   const queryClient = useQueryClient()
   const [page, setPage] = React.useState(1)
-  const [search, setSearch] = React.useState('')
+  const [search, setSearch] = useUrlSearchState()
   const [filterValues, setFilterValues] = React.useState<FilterValues>({})
   const [sorting, setSorting] = React.useState<SortingState>([{ id: 'createdAt', desc: true }])
   const [metadataDialogOpen, setMetadataDialogOpen] = React.useState(false)
@@ -961,7 +979,7 @@ export function AttachmentLibrary() {
           const createdAt = row.original.createdAt
           return (
             <div className="text-sm text-muted-foreground">
-              {createdAt ? humanDate(createdAt) : '—'}
+              {createdAt ? humanDate(createdAt, locale) : '—'}
             </div>
           )
         },
@@ -988,7 +1006,7 @@ export function AttachmentLibrary() {
         },
       },
     ]
-  }, [t])
+  }, [locale, t])
 
   const openMetadataDialog = React.useCallback((row: AttachmentRow) => {
     setSelectedRow(row)
@@ -1178,6 +1196,7 @@ export function AttachmentLibrary() {
         item={selectedRow}
         availableTags={availableTags}
         onSave={handleMetadataSave}
+        canManageStructure={canManage}
       />
       <AttachmentDeleteDialog
         open={deleteDialogOpen}

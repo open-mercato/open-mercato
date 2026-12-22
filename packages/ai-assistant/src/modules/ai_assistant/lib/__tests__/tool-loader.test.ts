@@ -2,11 +2,13 @@ import { z } from 'zod'
 import {
   applyAiToolOverrideEntries,
   loadAllModuleTools,
+  loadModuleTools,
   registerGeneratedAiToolEntries,
   resetAllModuleToolsLoadForTests,
   type AiToolConfigEntry,
 } from '../tool-loader'
 import { toolRegistry } from '../tool-registry'
+import type { AiToolDefinition } from '../types'
 import { convertMcpToolsToAiSdk } from '../mcp-tool-adapter'
 import type { InProcessMcpClient, ToolInfoWithSchema } from '../in-process-client'
 import * as codeModeTools from '../codemode-tools'
@@ -117,6 +119,27 @@ describe('registerGeneratedAiToolEntries', () => {
     warnSpy.mockRestore()
   })
 
+  it('isolates an entry that throws during registration so remaining modules still register', () => {
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {})
+    const registerSpy = jest
+      .spyOn(toolRegistry, 'registerTool')
+      .mockImplementationOnce(() => {
+        throw new Error('boom')
+      })
+
+    const entries: AiToolConfigEntry[] = [
+      { moduleId: 'broken_mod', tools: [makeTool('broken_tool')] },
+      { moduleId: 'healthy_mod', tools: [makeTool('healthy_tool')] },
+    ]
+
+    const registered = registerGeneratedAiToolEntries(entries)
+
+    expect(registered).toBe(1)
+    expect(toolRegistry.getTool('healthy_tool')).toBeDefined()
+    registerSpy.mockRestore()
+    errorSpy.mockRestore()
+  })
+
   it('keeps tools resolvable through mcp-tool-adapter with identical shape', async () => {
     const entries: AiToolConfigEntry[] = [
       { moduleId: 'search', tools: [makeTool('search_query')] },
@@ -150,6 +173,32 @@ describe('registerGeneratedAiToolEntries', () => {
     const out = await adapted.execute({ q: 'hello' })
     expect(callToolMock).toHaveBeenCalledWith('search_query', { q: 'hello' })
     expect(out).toContain('"ok": true')
+  })
+})
+
+describe('loadModuleTools', () => {
+  beforeEach(() => {
+    toolRegistry.clear()
+  })
+
+  afterAll(() => {
+    toolRegistry.clear()
+  })
+
+  it('keeps mcp and agentRef on loaded tools', () => {
+    const outputSchema = z.object({ answer: z.string() })
+    const agentTool: AiToolDefinition<{ q: string }> = {
+      ...makeTool('agent_customers_account_assistant'),
+      mcp: { expose: false, outputSchema },
+      agentRef: { agentId: 'customers.account_assistant', engine: 'ai-assistant' },
+    }
+
+    loadModuleTools('customers', [agentTool])
+
+    const loaded: AiToolDefinition | undefined = toolRegistry.getTool('agent_customers_account_assistant')
+    expect(loaded?.mcp).toEqual({ expose: false, outputSchema })
+    expect(loaded?.mcp?.outputSchema).toBe(outputSchema)
+    expect(loaded?.agentRef).toEqual({ agentId: 'customers.account_assistant', engine: 'ai-assistant' })
   })
 })
 

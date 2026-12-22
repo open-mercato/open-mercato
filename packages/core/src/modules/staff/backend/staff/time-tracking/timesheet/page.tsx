@@ -33,6 +33,7 @@ import { Button } from '@open-mercato/ui/primitives/button'
 import { ErrorMessage, LoadingMessage } from '@open-mercato/ui/backend/detail'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { apiCallOrThrow, readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { collectPaginatedPages } from '@open-mercato/shared/lib/crud/pagination'
 import { createCrud } from '@open-mercato/ui/backend/utils/crud'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
@@ -41,7 +42,7 @@ import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/u
 import { hasFeature } from '@open-mercato/shared/security/features'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { TimerBar } from '../../../../lib/timesheets-ui/TimerBar'
 import { readApiResultWithTimeout } from '../../../../lib/timesheets-ui/readApiResultWithTimeout'
 import { CreateProjectDialog } from '../../../../lib/timesheets-ui/CreateProjectDialog'
@@ -109,7 +110,7 @@ type TimesheetReadErrorCode = (typeof TIMESHEET_READ_ERROR_CODES)[keyof typeof T
 
 function reportTimesheetReadError(error: unknown, code: TimesheetReadErrorCode): void {
   try {
-    getTelemetryRuntime()?.reportError(error, { module: 'staff', code })
+    reportTelemetryError(error, { module: 'staff', code })
   } catch {}
 }
 
@@ -197,22 +198,34 @@ async function loadEntryPages(
   params: URLSearchParams,
   errorMessage: string,
 ): Promise<{ rows: Record<string, unknown>[]; truncated: boolean }> {
-  const rows: Record<string, unknown>[] = []
-  let truncated = false
-  for (let page = 1; page <= MAX_ENTRY_PAGES; page += 1) {
-    params.set('page', String(page))
-    const payload = await readApiResultWithTimeout<{ items?: Record<string, unknown>[]; totalPages?: number }>(
-      `/api/${ENTRIES_API_PATH}?${params.toString()}`,
-      undefined,
-      { errorMessage, fallback: { items: [], totalPages: 1 } },
-    )
-    const items = Array.isArray(payload.items) ? payload.items : []
-    rows.push(...items)
-    const totalPages = typeof payload.totalPages === 'number' ? payload.totalPages : 1
-    if (page >= totalPages) return { rows, truncated }
-    if (page === MAX_ENTRY_PAGES) truncated = true
-  }
-  return { rows, truncated }
+  const requestedPageSize = Number(params.get('pageSize') || PAGE_SIZE)
+  const effectiveRequestedPageSize = Number.isFinite(requestedPageSize) && requestedPageSize > 0
+    ? Math.floor(requestedPageSize)
+    : PAGE_SIZE
+  const collected = await collectPaginatedPages(
+    async (page) => {
+      const pageParams = new URLSearchParams(params.toString())
+      pageParams.set('page', String(page))
+      const payload = await readApiResultWithTimeout<{
+        items?: Record<string, unknown>[]
+        pageSize?: number
+        totalPages?: number
+        totalIsCapped?: boolean
+      }>(
+        `/api/${ENTRIES_API_PATH}?${pageParams.toString()}`,
+        undefined,
+        { errorMessage, fallback: { items: [], totalPages: 1 } },
+      )
+      return {
+        items: Array.isArray(payload.items) ? payload.items : [],
+        pageSize: typeof payload.pageSize === 'number' ? payload.pageSize : null,
+        totalPages: typeof payload.totalPages === 'number' ? payload.totalPages : null,
+        totalIsCapped: payload.totalIsCapped === true,
+      }
+    },
+    { pageSize: effectiveRequestedPageSize, maxPages: MAX_ENTRY_PAGES },
+  )
+  return { rows: collected.items, truncated: collected.truncated }
 }
 
 export default function TimesheetPage() {

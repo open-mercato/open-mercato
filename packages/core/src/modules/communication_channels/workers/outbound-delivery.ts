@@ -1,11 +1,24 @@
+import { LockMode } from '@mikro-orm/core'
+import type { EntityManager } from '@mikro-orm/postgresql'
 import type { JobContext, QueuedJob, WorkerMeta } from '@open-mercato/queue'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
+import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import {
   COMMUNICATION_CHANNELS_DELIVER_OUTBOUND_COMMAND_ID,
   type DeliverOutboundMessageInput,
   type DeliverOutboundMessageResult,
 } from '../commands/deliver-outbound-message'
-import { computeBackoffMs } from '../lib/error-classification'
+import { Message } from '../../messages/data/entities'
+import { MessageChannelLink } from '../data/entities'
+import {
+  AcceptedOutboundPersistenceError,
+  acceptedOutboundDeliverySchema,
+  reportAcceptedOutboundFailure,
+  type AcceptedOutboundDelivery,
+} from '../lib/accepted-outbound-delivery'
+import { classifyOutboundError, computeBackoffMs, isCredentialsKeyUnavailableError } from '../lib/error-classification'
 import { COMMUNICATION_CHANNELS_QUEUES, getCommunicationChannelsQueue } from '../lib/queue'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
@@ -27,9 +40,23 @@ export type OutboundDeliveryPayload = {
   attempt?: number
   /** Force credential refresh on this attempt — used after a 401 from the provider. */
   forceCredentialRefresh?: boolean
+  /** The exact outbound link written by the transaction sending a saved draft. */
+  draftLinkId?: string
+}
+
+type OutboundPersistencePayload = {
+  scope: OutboundDeliveryPayload['scope']
+  attempt?: number
+  acceptedDelivery: AcceptedOutboundDelivery
+}
+
+type WorkerPayload = (OutboundDeliveryPayload | OutboundPersistencePayload) & {
+  keyOutageRetryUntil?: number
 }
 
 export const OUTBOUND_DELIVERY_MAX_ATTEMPTS = 3
+const KEY_OUTAGE_RETRY_DELAY_MS = 60_000
+const KEY_OUTAGE_RETRY_WINDOW_MS = 60 * KEY_OUTAGE_RETRY_DELAY_MS
 
 export const metadata: WorkerMeta = {
   queue: COMMUNICATION_CHANNELS_QUEUES.outbound,
@@ -39,6 +66,26 @@ export const metadata: WorkerMeta = {
 
 type HandlerContext = JobContext & {
   resolve: <T = unknown>(name: string) => T
+}
+
+async function hasCommittedDraftDelivery(
+  em: EntityManager,
+  { messageId, scope }: OutboundDeliveryPayload,
+  draftLinkId: string,
+): Promise<boolean> {
+  let committed = false
+  await withAtomicFlush(em, [async () => {
+    const message = await findOneWithDecryption(
+      em, Message, { id: messageId, ...scope, deletedAt: null },
+      { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }, scope,
+    )
+    if (!message || message.isDraft) return
+    const link = await findOneWithDecryption(
+      em, MessageChannelLink, { id: draftLinkId, messageId, ...scope, direction: 'outbound' }, undefined, scope,
+    )
+    committed = Boolean(link)
+  }], { transaction: true })
+  return committed
 }
 
 /**
@@ -57,41 +104,86 @@ type HandlerContext = JobContext & {
  * We DO NOT throw on a recorded delivery-failure outcome — that would let the
  * queue apply its own retry policy on top of ours, double-retrying. Explicit
  * re-enqueue with delayMs is the portable, controllable pattern. The one
- * exception is an *unexpected* exception from the command itself (e.g. a DB blip
- * that stopped it from recording anything): we re-enqueue up to our max and then
- * rethrow so the infrastructure failure surfaces to the queue's dead-letter
- * instead of vanishing. The command's idempotency prevents a double-send.
+ * exception is an unexpected exception before provider acceptance: we
+ * re-enqueue up to our max and then rethrow for queue observability. Once the
+ * provider accepts a send, retries may only run with its persistence receipt.
  */
 export default async function handle(
-  job: QueuedJob<OutboundDeliveryPayload>,
+  job: QueuedJob<WorkerPayload>,
   ctx: HandlerContext,
 ): Promise<void> {
-  const { messageId, scope, attempt = 1, forceCredentialRefresh } = job.payload
+  const payload = job.payload
+  const { scope, attempt = 1 } = payload
+  const retryingPersistence = 'acceptedDelivery' in payload
+  const acceptedDelivery = retryingPersistence
+    ? acceptedOutboundDeliverySchema.safeParse(payload.acceptedDelivery).data
+    : undefined
+  if (retryingPersistence && !acceptedDelivery) {
+    reportAcceptedOutboundFailure('persistence', { jobId: job.id, attempt })
+    return
+  }
+  const messageId = retryingPersistence ? payload.acceptedDelivery.messageId : payload.messageId
+  const forceCredentialRefresh = retryingPersistence ? undefined : payload.forceCredentialRefresh
 
   const commandBus = ctx.resolve<CommandBus>('commandBus')
   const containerProxy = { resolve: ctx.resolve.bind(ctx) }
   const commandCtx = {
     container: containerProxy as never,
     auth: null,
+    tenantId: scope.tenantId,
     organizationScope: null,
     selectedOrganizationId: scope.organizationId ?? null,
     organizationIds: scope.organizationId ? [scope.organizationId] : null,
+    ...(retryingPersistence ? { systemActor: true } : {}),
   }
 
   let outcome: DeliverOutboundMessageResult
   try {
+    if (!retryingPersistence && payload.draftLinkId) {
+      const em = ctx.resolve<EntityManager>('em').fork()
+      if (!await hasCommittedDraftDelivery(em, payload, payload.draftLinkId)) return
+    }
     const { result } = await commandBus.execute<
       DeliverOutboundMessageInput,
       DeliverOutboundMessageResult
     >(
       COMMUNICATION_CHANNELS_DELIVER_OUTBOUND_COMMAND_ID,
       {
-        input: { messageId, scope, forceCredentialRefresh },
+        input: { messageId, scope, forceCredentialRefresh, ...(retryingPersistence ? { acceptedDelivery } : {}) },
         ctx: commandCtx as never,
       },
     )
     outcome = result
   } catch (err) {
+    const encryptionUnavailable = isEncryptionUnavailableError(err)
+    if (encryptionUnavailable || isCredentialsKeyUnavailableError(err)) {
+      const now = Date.now()
+      const keyOutageRetryUntil = payload.keyOutageRetryUntil ?? now + KEY_OUTAGE_RETRY_WINDOW_MS
+      const retryAfterSeconds = encryptionUnavailable ? Number(new Headers(err.headers).get('Retry-After')) : 0
+      const delayMs = Number.isFinite(retryAfterSeconds)
+        ? Math.max(KEY_OUTAGE_RETRY_DELAY_MS, Math.ceil(retryAfterSeconds * 1_000))
+        : KEY_OUTAGE_RETRY_DELAY_MS
+      if (now + delayMs > keyOutageRetryUntil) throw err
+      await enqueueDelivery({ ...payload, keyOutageRetryUntil }, delayMs)
+      return
+    }
+
+    if (err instanceof AcceptedOutboundPersistenceError || retryingPersistence) {
+      const persistenceError = err instanceof AcceptedOutboundPersistenceError ? err : undefined
+      const receipt = persistenceError ? persistenceError.receipt : acceptedDelivery
+      const transient = persistenceError?.transient ?? classifyOutboundError(err).transient
+      const attributes = { messageId, attempt, channelLinkId: receipt?.channelLinkId }
+      reportAcceptedOutboundFailure('persistence', attributes)
+      if (receipt && transient && attempt < OUTBOUND_DELIVERY_MAX_ATTEMPTS) {
+        try {
+          await reenqueue({ scope, acceptedDelivery: receipt }, attempt)
+        } catch {
+          // A retry of the original provider-send job has no acceptance receipt.
+          reportAcceptedOutboundFailure('retry_enqueue', attributes)
+        }
+      }
+      return
+    }
     // Unexpected error inside the command itself (e.g. DB blip). Re-enqueue
     // up to MAX_ATTEMPTS so we don't lose deliveries due to infrastructure flakes.
     const errorMessage = err instanceof Error ? err.message : String(err)
@@ -104,6 +196,8 @@ export default async function handle(
     // failure reaches the queue's dead-letter / observability (see header note).
     throw err
   }
+
+  if (retryingPersistence) return
 
   switch (outcome.status) {
     case 'delivered':
@@ -139,12 +233,13 @@ export default async function handle(
   }
 }
 
-async function reenqueue(payload: OutboundDeliveryPayload, attempt: number): Promise<void> {
-  const next: OutboundDeliveryPayload = {
-    ...payload,
-    attempt: attempt + 1,
-  }
-  const delayMs = computeBackoffMs(attempt)
-  const queue = getCommunicationChannelsQueue(COMMUNICATION_CHANNELS_QUEUES.outbound)
-  await queue.enqueue(next as unknown as Record<string, unknown>, { delayMs })
+async function reenqueue(payload: WorkerPayload, attempt: number): Promise<void> {
+  await enqueueDelivery({ ...payload, attempt: attempt + 1 }, computeBackoffMs(attempt))
+}
+
+async function enqueueDelivery(payload: WorkerPayload, delayMs: number): Promise<void> {
+  const queueName = 'draftLinkId' in payload && payload.draftLinkId
+    ? COMMUNICATION_CHANNELS_QUEUES.draftOutbound
+    : COMMUNICATION_CHANNELS_QUEUES.outbound
+  await getCommunicationChannelsQueue(queueName).enqueue(payload, { delayMs })
 }

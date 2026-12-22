@@ -62,6 +62,8 @@ Additive index only. No table, column, API route, event, DI key, or type changes
 
 ## Changelog
 
+- 2026-12-06 — #11482: perf tier M (~200M `search_tokens` rows) showed the planner skipping this index for large tenants — it estimated millions of matches and chose a `LIMIT 1` seq scan that read ~63M rows (~11 s). The probe now runs with `enable_seqscan` off: in its own short transaction with a 1 s `statement_timeout` on the pool, or with the caller's previous value restored inside a caller transaction. The index itself is unchanged; whether the probe survives the `search_tokens` redesign is tracked in #11826.
+
 - 2026-08-01 — Stabilized the routing integration test with two independently cached entity scopes and explicit token fixtures; this removes the false assumption that custom document-storage writes schedule token indexing and avoids timeout-based cache expiry.
 - 2026-08-01 — Re-review hardening: made the concurrent index migration retry-safe after an interrupted build and made the integration test establish its token-backed routing precondition before testing fallback.
 - 2026-07-31 — Initial version. Supersedes the same-day `search-token-presence-marker` draft: the marker table was implemented, then replaced by this index once the maintainer asked whether a third table was avoidable — the Phase 4 predicate reshape had made a purpose-ordered index sufficient, with zero drift risk and zero maintenance code.

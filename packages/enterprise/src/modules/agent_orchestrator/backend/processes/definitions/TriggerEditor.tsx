@@ -22,6 +22,8 @@ import {
   type ProcessTrigger,
 } from '../../../data/validators'
 import { parseGrantedFeaturesText, listTimeZones } from './formHelpers'
+import { formatDisplayDateTime, type DisplaySettings } from '@open-mercato/ui/primitives/date-format'
+import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
 
 const TIMEZONE_DATALIST_ID = 'om-process-trigger-timezones'
 
@@ -33,6 +35,7 @@ export type TriggerEditorProps = {
   /** Reported to the parent so it can block a save on a cron that would never fire. */
   onValidityChange?: (valid: boolean) => void
   disabled?: boolean
+  readOnly?: boolean
   locale: string
   t: Translate
 }
@@ -41,15 +44,22 @@ function replaceAt(list: ProcessTrigger[], index: number, next: ProcessTrigger):
   return list.map((item, position) => (position === index ? next : item))
 }
 
-function formatNextRuns(cron: string, timezoneRaw: string, locale: string): { ok: boolean; text: string } {
+function formatNextRuns(
+  cron: string,
+  timezoneRaw: string,
+  locale: string,
+  settings: DisplaySettings,
+): { ok: true; runs: { timestamp: string; formatted: string }[] } | { ok: false; text: string } {
   const timezone = timezoneRaw && isValidIanaTimeZone(timezoneRaw) ? timezoneRaw : 'UTC'
   const result = validateCronExpression(cron, { timezone, count: 3 })
   if (!result.ok || !result.nextRuns?.length) return { ok: false, text: result.error ?? '' }
   return {
     ok: true,
-    text: result.nextRuns
-      .map((run) => new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(run))
-      .join(' · '),
+    runs: result.nextRuns.flatMap((run) => {
+      const formatted = formatDisplayDateTime(run, locale, settings)
+      if (!formatted) return []
+      return [{ timestamp: run.toISOString(), formatted }]
+    }),
   }
 }
 
@@ -114,7 +124,8 @@ function TriggerCard({
  * (`filterConditions`, `contextMapping`) whose full expressiveness a two-field
  * form would quietly truncate.
  */
-export function TriggerEditor({ value, onChange, onValidityChange, disabled, locale, t }: TriggerEditorProps) {
+export function TriggerEditor({ value, onChange, onValidityChange, disabled, readOnly, locale, t }: TriggerEditorProps) {
+  const dateLocaleSettings = useDateLocaleSettings()
   const timeZones = React.useMemo(() => listTimeZones(), [])
   const [configDrafts, setConfigDrafts] = React.useState<Record<number, string>>({})
   const [configErrors, setConfigErrors] = React.useState<Record<number, boolean>>({})
@@ -170,7 +181,7 @@ export function TriggerEditor({ value, onChange, onValidityChange, disabled, loc
         <div className="flex items-center gap-2">
           <Switch
             checked={manual !== null}
-            disabled={disabled}
+            disabled={disabled || readOnly}
             onCheckedChange={setManual}
             aria-label={t('agent_orchestrator.processDefinitions.triggers.manual.toggle')}
           />
@@ -190,6 +201,7 @@ export function TriggerEditor({ value, onChange, onValidityChange, disabled, loc
               id="om-process-trigger-manual-features"
               rows={2}
               disabled={disabled}
+              readOnly={readOnly}
               className="font-mono text-xs"
               value={manual.requireFeatures.join('\n')}
               placeholder={t('agent_orchestrator.processDefinitions.triggers.manual.requireFeaturesHint')}
@@ -212,13 +224,13 @@ export function TriggerEditor({ value, onChange, onValidityChange, disabled, loc
 
       {value.map((trigger, index) => {
         if (trigger.kind === 'schedule') {
-          const preview = formatNextRuns(trigger.cron, trigger.timezone, locale)
+          const preview = formatNextRuns(trigger.cron, trigger.timezone, locale, dateLocaleSettings)
           return (
             <TriggerCard
               key={`schedule-${index}`}
               icon={CalendarClock}
               title={t('agent_orchestrator.processDefinitions.triggers.schedule.title')}
-              onRemove={() => removeAt(index)}
+              onRemove={readOnly ? undefined : () => removeAt(index)}
               removeLabel={t('agent_orchestrator.processDefinitions.triggers.remove')}
               disabled={disabled}
             >
@@ -226,6 +238,7 @@ export function TriggerEditor({ value, onChange, onValidityChange, disabled, loc
                 <Input
                   value={trigger.cron}
                   disabled={disabled}
+                  readOnly={readOnly}
                   className="w-40 font-mono"
                   aria-label={t('agent_orchestrator.processDefinitions.triggers.schedule.cron')}
                   placeholder="0 7 * * *"
@@ -235,6 +248,7 @@ export function TriggerEditor({ value, onChange, onValidityChange, disabled, loc
                   value={trigger.timezone}
                   list={TIMEZONE_DATALIST_ID}
                   disabled={disabled}
+                  readOnly={readOnly}
                   className="w-56"
                   aria-label={t('agent_orchestrator.processDefinitions.triggers.schedule.timezone')}
                   onChange={(event) => onChange(replaceAt(value, index, { ...trigger, timezone: event.target.value }))}
@@ -242,7 +256,7 @@ export function TriggerEditor({ value, onChange, onValidityChange, disabled, loc
                 <span className="inline-flex items-center gap-1.5">
                   <Switch
                     checked={trigger.enabled}
-                    disabled={disabled}
+                    disabled={disabled || readOnly}
                     onCheckedChange={(next) => onChange(replaceAt(value, index, { ...trigger, enabled: next }))}
                     aria-label={t('agent_orchestrator.processDefinitions.triggers.enabled')}
                   />
@@ -262,7 +276,12 @@ export function TriggerEditor({ value, onChange, onValidityChange, disabled, loc
                   <span className="font-medium text-foreground">
                     {t('agent_orchestrator.processDefinitions.form.nextRuns')}:
                   </span>{' '}
-                  {preview.text}
+                  {preview.runs.map(({ timestamp, formatted }, index) => (
+                    <React.Fragment key={timestamp}>
+                      {index > 0 ? ', ' : null}
+                      <time dateTime={timestamp}>{formatted}</time>
+                    </React.Fragment>
+                  ))}
                 </p>
               ) : (
                 <p className="inline-flex items-center gap-1 text-xs text-status-error-text">
@@ -275,13 +294,14 @@ export function TriggerEditor({ value, onChange, onValidityChange, disabled, loc
         }
 
         if (trigger.kind !== 'event') return null
-        const draft = configDrafts[index] ?? (trigger.config ? JSON.stringify(trigger.config, null, 2) : '')
+        const savedConfig = trigger.config ? JSON.stringify(trigger.config, null, 2) : ''
+        const draft = readOnly ? savedConfig : configDrafts[index] ?? savedConfig
         return (
           <TriggerCard
             key={`event-${index}`}
             icon={Radio}
             title={t('agent_orchestrator.processDefinitions.triggers.event.title')}
-            onRemove={() => removeAt(index)}
+            onRemove={readOnly ? undefined : () => removeAt(index)}
             removeLabel={t('agent_orchestrator.processDefinitions.triggers.remove')}
             disabled={disabled}
           >
@@ -289,6 +309,7 @@ export function TriggerEditor({ value, onChange, onValidityChange, disabled, loc
               <Input
                 value={trigger.eventPattern}
                 disabled={disabled}
+                readOnly={readOnly}
                 className="min-w-56 flex-1 font-mono"
                 placeholder="customers.deal.created"
                 aria-label={t('agent_orchestrator.processDefinitions.triggers.event.pattern')}
@@ -300,6 +321,7 @@ export function TriggerEditor({ value, onChange, onValidityChange, disabled, loc
                 type="number"
                 value={String(trigger.priority)}
                 disabled={disabled}
+                readOnly={readOnly}
                 className="w-24"
                 aria-label={t('agent_orchestrator.processDefinitions.triggers.event.priority')}
                 onChange={(event) =>
@@ -311,7 +333,7 @@ export function TriggerEditor({ value, onChange, onValidityChange, disabled, loc
               <span className="inline-flex items-center gap-1.5">
                 <Switch
                   checked={trigger.enabled}
-                  disabled={disabled}
+                  disabled={disabled || readOnly}
                   onCheckedChange={(next) => onChange(replaceAt(value, index, { ...trigger, enabled: next }))}
                   aria-label={t('agent_orchestrator.processDefinitions.triggers.enabled')}
                 />
@@ -326,6 +348,7 @@ export function TriggerEditor({ value, onChange, onValidityChange, disabled, loc
             <Textarea
               rows={4}
               disabled={disabled}
+              readOnly={readOnly}
               value={draft}
               className="font-mono text-xs"
               aria-label={t('agent_orchestrator.processDefinitions.triggers.event.config')}
@@ -357,7 +380,7 @@ export function TriggerEditor({ value, onChange, onValidityChange, disabled, loc
                 onChange(replaceAt(value, index, { ...trigger, config: parsed.data }))
               }}
             />
-            {configErrors[index] ? (
+            {!readOnly && configErrors[index] ? (
               <p className="inline-flex items-center gap-1 text-xs text-status-error-text">
                 <TriangleAlert className="size-3.5 shrink-0" />
                 {t('agent_orchestrator.processDefinitions.form.errors.invalidJson')}
@@ -371,21 +394,23 @@ export function TriggerEditor({ value, onChange, onValidityChange, disabled, loc
         )
       })}
 
-      <div className="flex flex-wrap items-center gap-2">
-        <Button type="button" variant="outline" size="sm" disabled={disabled || atCap} onClick={addSchedule}>
-          <Plus className="mr-2 size-4" />
-          {t('agent_orchestrator.processDefinitions.triggers.addSchedule')}
-        </Button>
-        <Button type="button" variant="outline" size="sm" disabled={disabled || atCap} onClick={addEvent}>
-          <Plus className="mr-2 size-4" />
-          {t('agent_orchestrator.processDefinitions.triggers.addEvent')}
-        </Button>
-        {atCap ? (
-          <span className="text-xs text-muted-foreground">
-            {t('agent_orchestrator.processDefinitions.triggers.cap', undefined, { max: String(PROCESS_TRIGGERS_MAX) })}
-          </span>
-        ) : null}
-      </div>
+      {readOnly ? null : (
+        <div className="flex flex-wrap items-center gap-2">
+          <Button type="button" variant="outline" size="sm" disabled={disabled || atCap} onClick={addSchedule}>
+            <Plus className="mr-2 size-4" />
+            {t('agent_orchestrator.processDefinitions.triggers.addSchedule')}
+          </Button>
+          <Button type="button" variant="outline" size="sm" disabled={disabled || atCap} onClick={addEvent}>
+            <Plus className="mr-2 size-4" />
+            {t('agent_orchestrator.processDefinitions.triggers.addEvent')}
+          </Button>
+          {atCap ? (
+            <span className="text-xs text-muted-foreground">
+              {t('agent_orchestrator.processDefinitions.triggers.cap', undefined, { max: String(PROCESS_TRIGGERS_MAX) })}
+            </span>
+          ) : null}
+        </div>
+      )}
     </div>
   )
 }

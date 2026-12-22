@@ -8,6 +8,10 @@ import { apiCall, apiCallOrThrow, withScopedApiRequestHeaders } from '@open-merc
 import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { autoColorFromName } from '../../timesheets-ui/colors'
+import { staffTimeEntryUpdateSchema } from '../../../data/validators'
+import { entryAmountExact } from '../../time-tracking/cost'
+import { formatCurrency } from '@open-mercato/ui/utils/format'
+import { resolveIsoCurrencyDecimalPlaces } from '@open-mercato/shared/lib/decimal'
 import { TimeEntryDialog } from '../TimeEntryDialog'
 
 const TASK_ID = '11111111-1111-4111-8111-111111111111'
@@ -35,7 +39,12 @@ const mockTranslate = (
   return interpolate(key, fallbackOrParams)
 }
 
-jest.mock('@open-mercato/shared/lib/i18n/context', () => ({ useT: () => mockTranslate }))
+let mockLocale = 'en'
+
+jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
+  useT: () => mockTranslate,
+  useLocale: () => mockLocale,
+}))
 
 jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
   useOrganizationScopeVersion: () => 1,
@@ -457,6 +466,7 @@ function lastWriteBody(): Record<string, unknown> {
 
 beforeEach(() => {
   jest.clearAllMocks()
+  mockLocale = 'en'
   mockInjection.calls = []
   mockInjection.beforeSave = { ok: true }
   mockInjection.fieldChange = null
@@ -475,6 +485,63 @@ beforeEach(() => {
   } as never)
   installApiRouter()
   ;(window as unknown as { open: jest.Mock }).open = jest.fn()
+})
+
+describe('TimeEntryDialog - exact rate overrides', () => {
+  const exactRate = '98.765432109876543212'
+
+  function installPreciseEntry() {
+    entryRows = [{
+      id: ENTRY_ID,
+      date: '2026-07-20',
+      duration_minutes: 60,
+      description: 'Original description',
+      task_id: TASK_ID,
+      time_project_id: PROJECT_ID,
+      is_billable: true,
+      rate_override_amount: exactRate,
+      updated_at: VERSION,
+      tags: [],
+    }]
+  }
+
+  it('preserves every rate digit when only the description is edited', async () => {
+    installPreciseEntry()
+    renderDialog({ entryId: ENTRY_ID })
+    const rateInput = await screen.findByTestId('entry-dialog-rate')
+    await waitFor(() => expect(rateInput).toHaveValue(exactRate))
+    fireEvent.change(screen.getByTestId('entry-dialog-description'), { target: { value: 'Updated description' } })
+    fireEvent.click(saveButton())
+    await waitFor(() => expect(mockApiCallOrThrow).toHaveBeenCalled())
+    expect(lastWriteBody().description).toBe('Updated description')
+    expect(lastWriteBody().rateOverrideAmount).toBe(exactRate)
+    expect(mockWithScopedHeaders).toHaveBeenCalledWith(
+      { [OPTIMISTIC_LOCK_HEADER_NAME]: VERSION },
+      expect.any(Function),
+    )
+  })
+
+  it('submits a comma-separated precise rate edit exactly', async () => {
+    installPreciseEntry()
+    renderDialog({ entryId: ENTRY_ID })
+    const rateInput = await screen.findByTestId('entry-dialog-rate')
+    await waitFor(() => expect(rateInput).toHaveValue(exactRate))
+    fireEvent.change(rateInput, { target: { value: '98,765432109876543213' } })
+    fireEvent.click(saveButton())
+    await waitFor(() => expect(mockApiCallOrThrow).toHaveBeenCalled())
+    expect(lastWriteBody().rateOverrideAmount).toBe('98.765432109876543213')
+  })
+
+  it('keeps an oversized rate invalid at the API boundary instead of clearing it', async () => {
+    installPreciseEntry()
+    renderDialog({ entryId: ENTRY_ID })
+    const rateInput = await screen.findByTestId('entry-dialog-rate')
+    fireEvent.change(rateInput, { target: { value: '1e305' } })
+    fireEvent.click(saveButton())
+    await waitFor(() => expect(mockApiCallOrThrow).toHaveBeenCalled())
+    expect(lastWriteBody().rateOverrideAmount).toBe('1e305')
+    expect(staffTimeEntryUpdateSchema.safeParse({ ...lastWriteBody(), id: ENTRY_ID }).success).toBe(false)
+  })
 })
 
 describe('TimeEntryDialog — 2-of-3 arithmetic', () => {
@@ -635,6 +702,106 @@ describe('TimeEntryDialog — money', () => {
     expect(cost.value).toContain('400')
   })
 
+  function installCurrencyEntry(
+    currencyCode: string,
+    rate: string | null,
+    configuredCurrencies: Array<{ code: string; decimalPlaces: number }>,
+    projectRate?: string,
+  ) {
+    entryRows = [{
+      id: ENTRY_ID,
+      date: '2026-07-20',
+      duration_minutes: 60,
+      description: 'Precise cost',
+      task_id: TASK_ID,
+      time_project_id: PROJECT_ID,
+      is_billable: true,
+      rate_override_amount: rate,
+      updated_at: VERSION,
+      tags: [],
+    }]
+    const route = mockApiCall.getMockImplementation()
+    mockApiCall.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.includes('/timesheets/time-projects')) {
+        const rows = projectRows.map((row) => ({
+          ...row,
+          currency_code: currencyCode,
+          ...(projectRate === undefined ? {} : { hourly_rate: projectRate }),
+        }))
+        return ok({ items: rows, total: rows.length }) as never
+      }
+      if (url.includes('/api/currencies/currencies')) {
+        const code = new URLSearchParams(url.slice(url.indexOf('?') + 1)).get('code')
+        const items = configuredCurrencies.filter((item) => item.code === code)
+        return ok({ items, total: items.length }) as never
+      }
+      return route!(input, init)
+    })
+  }
+
+  async function renderedCost(): Promise<HTMLInputElement> {
+    renderDialog({ entryId: ENTRY_ID })
+    const cost = (await screen.findByTestId('entry-dialog-cost')) as HTMLInputElement
+    await waitFor(() => expect(cost.value).not.toBe(''))
+    return cost
+  }
+
+  it('previews a micro-rate cost at the configured 18 decimals instead of 0', async () => {
+    installCurrencyEntry('ETH', '0.00000001', [{ code: 'ETH', decimalPlaces: 18 }])
+    const saved = entryAmountExact(
+      { isBillable: true, roundedMinutes: 60, rateOverrideAmount: '0.00000001' },
+      null,
+      null,
+      18,
+    )
+    expect(saved).toBe('0.00000001')
+
+    const cost = await renderedCost()
+
+    await waitFor(() => expect(cost.value).toContain('0.00000001'))
+    expect(cost.value).toBe(formatCurrency(saved, 'ETH', undefined, 18))
+    expect(mockApiCall).toHaveBeenCalledWith(
+      expect.stringContaining('/api/currencies/currencies?code=ETH'),
+      expect.anything(),
+    )
+  })
+
+  it('previews a zero-decimal currency cost the way the server saves it', async () => {
+    installCurrencyEntry('JPY', '0.4996', [])
+    const saved = entryAmountExact(
+      { isBillable: true, roundedMinutes: 60, rateOverrideAmount: '0.4996' },
+      null,
+      null,
+      resolveIsoCurrencyDecimalPlaces('JPY') ?? 2,
+    )
+    expect(saved).toBe('0')
+
+    const cost = await renderedCost()
+
+    await waitFor(() => expect(cost.value).toBe(formatCurrency(saved, 'JPY', undefined, 0)))
+    expect(cost.value).toBe(formatCurrency('0', 'JPY'))
+    expect(cost.value).not.toBe(formatCurrency('1', 'JPY'))
+  })
+
+  it('previews the cost from the exact project rate when no override is set', async () => {
+    installCurrencyEntry('KWD', null, [{ code: 'KWD', decimalPlaces: 3 }], '1.234499999999999999')
+    const saved = entryAmountExact(
+      { isBillable: true, roundedMinutes: 60, rateOverrideAmount: null },
+      { hourlyRate: '1.234499999999999999' },
+      null,
+      3,
+    )
+    expect(saved).toBe('1.234')
+
+    const cost = await renderedCost()
+
+    await waitFor(() => expect(cost.value).toBe(formatCurrency(saved, 'KWD', undefined, 3)))
+    expect(cost.value).not.toBe(formatCurrency('1.235', 'KWD', undefined, 3))
+    expect(screen.getByTestId('entry-dialog-cost-hint').textContent).toContain(formatCurrency('1.234', 'KWD', undefined, 3))
+    expect(screen.getByTestId('entry-dialog-cost-hint').textContent).not.toContain(formatCurrency('1.235', 'KWD', undefined, 3))
+  })
+
   it('hides rates and cost without staff.timesheets.rates.view', async () => {
     mockUseBackendChrome.mockReturnValue({
       payload: { grantedFeatures: ['staff.timesheets.manage_own'] },
@@ -710,6 +877,89 @@ describe('TimeEntryDialog — saving', () => {
     expect(lastWriteBody().id).toBe(ENTRY_ID)
   })
 
+  it('sends the exact stored override rate back when only the description changes', async () => {
+    const preciseRate = '98.765432109876543212'
+    entryRows = [
+      {
+        id: ENTRY_ID,
+        date: '2026-07-20',
+        started_at: '2026-07-20T09:00:00.000Z',
+        ended_at: '2026-07-20T10:00:00.000Z',
+        duration_minutes: 60,
+        description: 'Analiza planów zapytań',
+        task_id: TASK_ID,
+        time_project_id: PROJECT_ID,
+        is_billable: true,
+        rate_override_amount: preciseRate,
+        isLocked: false,
+        updated_at: VERSION,
+        tags: [],
+      },
+    ]
+    renderDialog({ entryId: ENTRY_ID })
+
+    await waitFor(() => expect((screen.getByTestId('entry-dialog-rate') as HTMLInputElement).value).toBe(preciseRate))
+    fireEvent.change(screen.getByTestId('entry-dialog-description'), { target: { value: 'Nowy opis' } })
+    fireEvent.click(saveButton())
+
+    await waitFor(() => expect(mockApiCallOrThrow).toHaveBeenCalled())
+    expect(lastWriteBody()).toEqual(expect.objectContaining({ description: 'Nowy opis', rateOverrideAmount: preciseRate }))
+  })
+
+  it.each([Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY])(
+    'keeps the stored override rate when a widget answers %p',
+    async (injectedRate) => {
+      const preciseRate = '98.765432109876543212'
+      mockInjection.fieldChange = {}
+      entryRows = [
+        {
+          id: ENTRY_ID,
+          date: '2026-07-20',
+          started_at: '2026-07-20T09:00:00.000Z',
+          ended_at: '2026-07-20T10:00:00.000Z',
+          duration_minutes: 60,
+          description: 'Analiza planów zapytań',
+          task_id: TASK_ID,
+          time_project_id: PROJECT_ID,
+          is_billable: true,
+          rate_override_amount: preciseRate,
+          isLocked: false,
+          updated_at: VERSION,
+          tags: [],
+        },
+      ]
+      renderDialog({ entryId: ENTRY_ID })
+      const rateInput = (await screen.findByTestId('entry-dialog-rate')) as HTMLInputElement
+      await waitFor(() => expect(rateInput.value).toBe(preciseRate))
+
+      mockInjection.fieldChange = { sideEffects: { rateOverrideAmount: injectedRate } }
+      fireEvent.change(screen.getByTestId('entry-dialog-description'), { target: { value: 'Nowy opis' } })
+      await waitFor(() =>
+        expect(
+          mockInjection.calls.some((call) => call.event === 'onFieldChange' && call.fieldValue === 'Nowy opis'),
+        ).toBe(true),
+      )
+      await act(async () => {})
+      expect(rateInput.value).toBe(preciseRate)
+      fireEvent.click(saveButton())
+
+      await waitFor(() => expect(mockApiCallOrThrow).toHaveBeenCalled())
+      expect(lastWriteBody()).toEqual(expect.objectContaining({ description: 'Nowy opis', rateOverrideAmount: preciseRate }))
+    },
+  )
+
+  it('sends a typed decimal-comma override rate as an exact string', async () => {
+    renderDialog()
+    await pickTask()
+    fireEvent.change(durationInput(), { target: { value: '1h' } })
+    fireEvent.click(screen.getByRole('switch', { name: 'Custom rate for this entry' }))
+    fireEvent.change(await screen.findByTestId('entry-dialog-rate'), { target: { value: '123,123456789012345678' } })
+    fireEvent.click(saveButton())
+
+    await waitFor(() => expect(mockApiCallOrThrow).toHaveBeenCalled())
+    expect(lastWriteBody().rateOverrideAmount).toBe('123.123456789012345678')
+  })
+
   it('asks for the entry by `ids`, the parameter the list schema actually reads', async () => {
     entryRows = [
       {
@@ -768,7 +1018,15 @@ describe('TimeEntryDialog — saving', () => {
     expect(screen.queryByTestId('entry-dialog-description')).not.toBeInTheDocument()
   })
 
-  it('opens a locked entry read-only with a link to its report', async () => {
+  it.each([
+    [[], false],
+    [['staff.timesheets.manage_own'], false],
+    [['staff.timesheets.reports.view'], true],
+    [['staff.timesheets.*'], true],
+    [['staff.*'], true],
+    [['*'], true],
+  ] as const)('keeps locked entries read-only and gates report access for %j', async (features, canViewReports) => {
+    mockUseBackendChrome.mockReturnValue({ payload: { grantedFeatures: [...features] } } as never)
     entryRows = [
       {
         id: ENTRY_ID,
@@ -793,12 +1051,17 @@ describe('TimeEntryDialog — saving', () => {
     expect(taskSelect()).toBeDisabled()
     expect(screen.getByTestId('entry-dialog-description')).toBeDisabled()
 
-    fireEvent.click(screen.getByTestId('entry-dialog-locked-report'))
-    expect(window.open).toHaveBeenCalledWith(
-      `/backend/staff/time-tracking/reports/${REPORT_ID}`,
-      '_blank',
-      'noopener',
-    )
+    if (canViewReports) {
+      fireEvent.click(screen.getByTestId('entry-dialog-locked-report'))
+      expect(window.open).toHaveBeenCalledWith(
+        `/backend/staff/time-tracking/reports/${REPORT_ID}`,
+        '_blank',
+        'noopener',
+      )
+    } else {
+      expect(screen.queryByTestId('entry-dialog-locked-report')).not.toBeInTheDocument()
+      expect(window.open).not.toHaveBeenCalled()
+    }
   })
 
   it('saves on ⌘↵', async () => {
@@ -886,6 +1149,37 @@ describe('TimeEntryDialog — unsaved work', () => {
       expect((screen.getByTestId('entry-dialog-description') as HTMLInputElement).value).toBe(
         'Analiza planów zapytań',
       ),
+    )
+
+    fireEvent.keyDown(screen.getByTestId('entry-dialog'), { key: 'Escape' })
+
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
+    expect(mockConfirm).not.toHaveBeenCalled()
+  })
+
+  it('redisplays a custom rate with the locale decimal separator and keeps it clean', async () => {
+    mockLocale = 'pl'
+    entryRows = [
+      {
+        id: ENTRY_ID,
+        date: '2026-07-20',
+        started_at: '2026-07-20T09:00:00.000Z',
+        ended_at: '2026-07-20T10:00:00.000Z',
+        duration_minutes: 60,
+        description: 'Analiza planów zapytań',
+        task_id: TASK_ID,
+        time_project_id: PROJECT_ID,
+        is_billable: true,
+        rate_override_amount: 100.5,
+        isLocked: false,
+        updated_at: VERSION,
+        tags: [],
+      },
+    ]
+    const onOpenChange = jest.fn()
+    renderDialog({ entryId: ENTRY_ID, onOpenChange })
+    await waitFor(() =>
+      expect((screen.getByTestId('entry-dialog-rate') as HTMLInputElement).value).toBe('100,5'),
     )
 
     fireEvent.keyDown(screen.getByTestId('entry-dialog'), { key: 'Escape' })
@@ -1803,6 +2097,109 @@ describe('TimeEntryDialog — project mode (#6989)', () => {
     )
     expect(screen.getByTestId('entry-dialog-task-hint').textContent).toBe(
       'The project and the customer follow from the task — you do not pick them separately.',
+    )
+  })
+
+  it('shows the entry author instead of the viewer when editing another staff member entry', async () => {
+    entryRows = [
+      {
+        id: ENTRY_ID,
+        staff_member_id: '88888888-8888-4888-8888-888888888888',
+        staffMemberName: 'Priya Nair',
+        date: '2026-07-20',
+        duration_minutes: 60,
+        description: 'Priya entry',
+        task_id: null,
+        time_project_id: PROJECT_ID,
+        is_billable: true,
+        isLocked: false,
+        updated_at: VERSION,
+        tags: [],
+      },
+    ]
+    renderDialog({ entryId: ENTRY_ID })
+
+    await waitFor(() =>
+      expect(screen.getByTestId('entry-dialog-creator').textContent).toContain('Priya Nair'),
+    )
+    expect(screen.getByTestId('entry-dialog-creator').textContent).not.toContain('Anna Nowak')
+  })
+
+  it('falls back to unknown author instead of the viewer when another member name is unavailable', async () => {
+    entryRows = [
+      {
+        id: ENTRY_ID,
+        staff_member_id: '88888888-8888-4888-8888-888888888888',
+        staffMemberName: null,
+        date: '2026-07-20',
+        duration_minutes: 60,
+        description: 'Missing author name',
+        task_id: null,
+        time_project_id: PROJECT_ID,
+        is_billable: true,
+        isLocked: false,
+        updated_at: VERSION,
+        tags: [],
+      },
+    ]
+    renderDialog({ entryId: ENTRY_ID })
+
+    await waitFor(() =>
+      expect(screen.getByTestId('entry-dialog-creator').textContent).toBe(
+        'The entry author is assigned automatically and is not editable.',
+      ),
+    )
+    expect(screen.getByTestId('entry-dialog-creator').textContent).not.toContain('Anna Nowak')
+  })
+
+  it('shows the viewer when editing their own entry without staffMemberName', async () => {
+    entryRows = [
+      {
+        id: ENTRY_ID,
+        staff_member_id: SELF_ID,
+        date: '2026-07-20',
+        duration_minutes: 60,
+        description: 'Own entry',
+        task_id: null,
+        time_project_id: PROJECT_ID,
+        is_billable: true,
+        isLocked: false,
+        updated_at: VERSION,
+        tags: [],
+      },
+    ]
+    renderDialog({ entryId: ENTRY_ID })
+
+    await waitFor(() =>
+      expect(screen.getByTestId('entry-dialog-creator').textContent).toContain('Anna Nowak'),
+    )
+  })
+
+  it('saves an edited taskless timer entry without requiring a task', async () => {
+    entryRows = [
+      {
+        id: ENTRY_ID,
+        staff_member_id: SELF_ID,
+        date: '2026-07-20',
+        duration_minutes: 1,
+        description: 'Project-only timer entry',
+        task_id: null,
+        time_project_id: PROJECT_ID,
+        is_billable: true,
+        isLocked: false,
+        updated_at: VERSION,
+        tags: [],
+      },
+    ]
+    renderDialog({ entryId: ENTRY_ID })
+
+    await waitFor(() => expect(projectSelect().value).toBe(PROJECT_ID))
+    fireEvent.change(durationInput(), { target: { value: '45m' } })
+    fireEvent.click(saveButton())
+
+    await waitFor(() => expect(mockApiCallOrThrow).toHaveBeenCalled())
+    expect(lastWriteBody()).toEqual(
+      expect.objectContaining({ id: ENTRY_ID, timeProjectId: PROJECT_ID, durationMinutes: 45 }),
     )
   })
 })

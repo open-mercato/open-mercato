@@ -1,7 +1,10 @@
 import { z } from 'zod'
 import { parseBooleanFlag } from '@open-mercato/shared/lib/boolean'
 import { sanitizeRichTextHref } from '@open-mercato/shared/lib/html/sanitizeRichText'
+import { sanitizeMessageActionHref } from '../lib/action-href'
 import { channelTypeRequiresExternalEmail } from '../lib/channel-sender-identity'
+
+export const messageRouteIdSchema = z.guid()
 
 function collectDuplicateRecipientIds(
   recipients: Array<{ userId: string }>,
@@ -75,7 +78,7 @@ export const messageObjectSchema = z.object({
   actionLabel: z.string().optional(),
 })
 
-export const messageActionSchema = z.object({
+const messageActionResponseSchema = z.object({
   id: z.string().min(1),
   label: z.string().min(1),
   labelKey: z.string().optional(),
@@ -94,10 +97,21 @@ export const messageActionSchema = z.object({
   confirmMessage: z.string().optional(),
 })
 
+export const messageActionSchema = messageActionResponseSchema.extend({
+  href: z.string().optional().refine(
+    (value) => value == null || sanitizeMessageActionHref(value) != null,
+    { message: '[internal] message action href must be a same-origin relative path' },
+  ),
+})
+
 export const messageActionDataSchema = z.object({
   actions: z.array(messageActionSchema),
   primaryActionId: z.string().optional(),
   expiresAt: z.string().datetime().optional(),
+})
+
+export const messageActionDataResponseSchema = messageActionDataSchema.extend({
+  actions: z.array(messageActionResponseSchema),
 })
 
 const composeMessageBaseSchema = z.object({
@@ -267,7 +281,6 @@ export const updateDraftSchema = z.object({
   actionData: messageActionDataSchema.optional(),
   sendViaEmail: z.boolean().optional(),
   isDraft: z.literal(false).optional(),
-  /** Accepted only so the route can refuse it explicitly; zod would otherwise strip it and the send would fall back to the platform sender unnoticed. */
   senderChannelId: z.string().uuid().optional(),
 }).superRefine((value, ctx) => {
   if (value.recipients) {

@@ -57,7 +57,7 @@ const flush = jest.fn(async () => {})
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: async () => ({ resolve: (_: string) => {
-    const baseEm = { findOne, findOneOrFail, create, find, persist, flush }
+    const baseEm = { findOne, findOneOrFail, create, find, persist, flush, execute: async () => [] }
     return createTransactionalEntityManagerDouble(baseEm)
   } }),
 }))

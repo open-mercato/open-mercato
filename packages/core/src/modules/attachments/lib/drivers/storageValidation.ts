@@ -1,5 +1,6 @@
 import type { z } from 'zod'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { registerStorageValidatorBridge } from '@open-mercato/shared/lib/storage/storage-host'
 import { attachmentStorageConfigurationSchema, attachmentStorageScopeSchema } from '../../data/validators'
 
 export type AttachmentStoragePolicy = 'legacy' | 'strict'
@@ -23,6 +24,9 @@ export type AttachmentStorageConfigurationReason =
   | 'validator_missing'
   | 'validator_rejected'
   | 'enhancement_failed'
+  | 'edition_unavailable'
+  | 'driver_mismatch'
+  | 'driver_not_loaded'
 
 const ERROR_MARKER = Symbol.for('@open-mercato/AttachmentStorageConfigurationError')
 const VALIDATORS_KEY = Symbol.for('@open-mercato/AttachmentStorageValidators')
@@ -66,6 +70,10 @@ export function registerStorageDriverValidator(key: string, validator: Attachmen
     if (registry.get(key) === validator) registry.delete(key)
   }
 }
+
+registerStorageValidatorBridge((driverKey, validator) => {
+  registerStorageDriverValidator(driverKey, validator)
+})
 
 export function assertAttachmentStoragePartitionExists(exists: boolean): void {
   if (getAttachmentStoragePolicy() === 'strict' && !exists) {

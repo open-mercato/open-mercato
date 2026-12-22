@@ -8,6 +8,12 @@ import en from '../../../i18n/en.json'
 import pl from '../../../i18n/pl.json'
 
 const readApiMock = jest.fn()
+let mockCanDeleteActivity = true
+
+jest.mock('../hooks/useActivityDeleteAccess', () => ({
+  useActivityDeleteAccess: () => () => mockCanDeleteActivity,
+}))
+
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   readApiResultOrThrow: (url: string) => readApiMock(url),
   apiCallOrThrow: jest.fn(),
@@ -61,6 +67,30 @@ it('translates the unknown date and does not render creation time as a date or y
   renderWithProviders(<ActivitiesSection entityId="person-1" useCanonicalInteractions addActionLabel="Add" emptyState={{ title: 'Empty' }} />, { locale: 'pl', dict: pl })
   expect(await screen.findByText('Nieznana data')).toBeInTheDocument()
   expect(screen.queryByText('2035')).not.toBeInTheDocument()
+})
+
+it.each([
+  [1, '1 aktywność'],
+  [2, '2 aktywności'],
+  [5, '5 aktywności'],
+])('renders the Polish history count for %i activities', async (count, label) => {
+  readApiMock.mockResolvedValue({ items: mixed.slice(0, count) })
+  renderWithProviders(
+    <ActivitiesSection entityId="company-1" useCanonicalInteractions serverHistoryControls addActionLabel="Add" emptyState={{ title: 'Empty' }} />,
+    { locale: 'pl', dict: pl },
+  )
+
+  expect(await screen.findByText(label, { exact: true })).toBeInTheDocument()
+})
+
+it('uses the app locale’s base translation when it does not provide a singular variant', async () => {
+  readApiMock.mockResolvedValue({ items: [mixed[0]] })
+  renderWithProviders(
+    <ActivitiesSection entityId="company-1" useCanonicalInteractions serverHistoryControls addActionLabel="Add" emptyState={{ title: 'Empty' }} />,
+    { locale: 'cs', dict: { ...en, 'customers.activities.seeAll': 'Počet aktivit: {count}' } },
+  )
+
+  expect(await screen.findByText('Počet aktivit: 1')).toBeInTheDocument()
 })
 
 it('keeps upcoming scheduled entries first and orders equal schedules deterministically', async () => {

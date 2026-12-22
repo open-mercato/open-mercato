@@ -72,6 +72,12 @@ const crud = makeCrudRoute({
       defaultStrategy: 'default_strategy',
       reorderPoint: 'reorder_point',
       safetyStock: 'safety_stock',
+      catalog_product_id: 'catalog_product_id',
+      catalogProductId: 'catalog_product_id',
+      catalog_variant_id: 'catalog_variant_id',
+      catalogVariantId: 'catalog_variant_id',
+      default_uom: 'default_uom',
+      defaultUom: 'default_uom',
     },
     buildFilters: async (query) => {
       const filters: Record<string, unknown> = {}
@@ -155,6 +161,20 @@ const profileListItemSchema = z.object({
   updated_at: z.string().nullable().optional(),
 })
 
+const inventoryProfileValidationErrorSchema = z.object({
+  error: z.string(),
+  fieldErrors: z.object({
+    catalogProductId: z.string().optional(),
+    catalogVariantId: z.string().optional(),
+  }),
+})
+
+const inventoryProfileValidationError = {
+  status: 422,
+  description: 'catalogProductId is missing/unavailable for a product-level profile, or catalogVariantId is not a live variant of catalogProductId in the same tenant and organization.',
+  schema: inventoryProfileValidationErrorSchema,
+}
+
 export const openApi = createWmsCrudOpenApi({
   resourceName: 'Inventory profile',
   pluralName: 'Inventory profiles',
@@ -163,11 +183,13 @@ export const openApi = createWmsCrudOpenApi({
   create: {
     schema: productInventoryProfileCreateSchema,
     description: 'Creates a product inventory profile.',
+    errors: [inventoryProfileValidationError],
   },
   update: {
     schema: productInventoryProfileUpdateSchema,
     responseSchema: defaultOkResponseSchema,
-    description: 'Updates an inventory profile by id.',
+    description: 'Updates an inventory profile by id. Reuses the catalogProductId/catalogVariantId pairing check whenever either id changes.',
+    errors: [inventoryProfileValidationError],
   },
   del: {
     schema: z.object({ id: z.string().uuid() }),

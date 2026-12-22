@@ -25,7 +25,11 @@ import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
+import { useBackendChromePolicy } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+import { hasAllFeatures, hasFeature } from '@open-mercato/shared/security/features'
 import { formatDateTime } from '../../../../components/types'
 import { PROCESS_STATUS_LABEL_KEY, type ProcessInstanceStatus } from '../../../../components/processTypes'
 import {
@@ -38,10 +42,13 @@ import {
 import { manualTrigger, parseProcessTriggers, scheduleTriggers } from '../../../../lib/tasks/triggers'
 import { parseProcessMilestones } from '../../../../lib/tasks/milestones'
 import { readProcessOutcome, type ProcessOutcome } from '../../../../lib/tasks/outcome'
+import { parseKpis, parseValueModel } from '../../../../lib/processes/kpis/parse'
+import type { ProcessKpiDefinition, ProcessValueModel } from '../../../../lib/processes/kpis/indicators'
+import { ProcessKpiPanel } from '../../../../components/processKpis/ProcessKpiPanel'
+import { ProcessGoalEditor, type ProcessGoalDraft } from '../../../../components/processKpis/ProcessGoalEditor'
 import { ProcessOutcomeLink } from '../../../../components/ProcessOutcomeLink'
 import { TriggerEditor, invalidScheduleIndexes } from '../TriggerEditor'
 import { MilestoneEditor } from '../MilestoneEditor'
-import { generatedWorkflowId } from '../../../../lib/processes/materializeAgentWorkflow'
 
 type ProcessDefinitionDetail = {
   id: string
@@ -56,6 +63,9 @@ type ProcessDefinitionDetail = {
   grantedFeatures: string[]
   triggers: ProcessTrigger[]
   milestones: ProcessMilestone[]
+  goal: string | null
+  kpis: ProcessKpiDefinition[]
+  valueModel: ProcessValueModel | null
   enabled: boolean
   updatedAt: string | null
 }
@@ -107,7 +117,7 @@ function mapDetail(raw: Record<string, unknown>): ProcessDefinitionDetail | null
     id,
     name: asString(raw.name) ?? id,
     description: asString(raw.description),
-    workflowMode: workflowId === generatedWorkflowId(id) ? 'single_agent' : 'workflow',
+    workflowMode: (asString(raw.workflowMode) ?? asString(raw.workflow_mode)) === 'single_agent' ? 'single_agent' : 'workflow',
     workflowId,
     singleAgent: parsedSingleAgent?.success ? parsedSingleAgent.data : null,
     inputDefaults: raw.inputDefaults ?? raw.input_defaults ?? null,
@@ -116,6 +126,9 @@ function mapDetail(raw: Record<string, unknown>): ProcessDefinitionDetail | null
       : [],
     triggers: parseProcessTriggers(raw.triggers),
     milestones: parseProcessMilestones(raw.milestones),
+    goal: asString(raw.goal),
+    kpis: parseKpis(raw.kpis),
+    valueModel: parseValueModel(raw.valueModel ?? raw.value_model),
     enabled: (raw.enabled ?? true) !== false,
     updatedAt: asString(raw.updatedAt) ?? asString(raw.updated_at),
   }
@@ -150,12 +163,16 @@ function mapRun(raw: Record<string, unknown>): ProcessExecutionRow | null {
 export default function ProcessDefinitionDetailPage({ params }: { params?: { id?: string } }) {
   const t = useT()
   const locale = useLocale()
+  const dateLocaleSettings = useDateLocaleSettings()
   const router = useRouter()
+  const scopeVersion = useOrganizationScopeVersion()
+  const detailSeqRef = React.useRef(0)
+  const runsSeqRef = React.useRef(0)
   const taskId = params?.id ?? ''
 
   const [task, setTask] = React.useState<ProcessDefinitionDetail | null>(null)
-  const [triggerDraft, setTriggerDraft] = React.useState<ProcessTrigger[]>([])
-  const [milestoneDraft, setMilestoneDraft] = React.useState<ProcessMilestone[]>([])
+  const [triggerDraft, setTriggerDraft] = React.useState<ProcessTrigger[] | null>(null)
+  const [milestoneDraft, setMilestoneDraft] = React.useState<ProcessMilestone[] | null>(null)
   const [runs, setRuns] = React.useState<ProcessExecutionRow[]>([])
   const [isLoading, setIsLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
@@ -164,36 +181,55 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
   const [runBusy, setRunBusy] = React.useState(false)
   const [triggerBusy, setTriggerBusy] = React.useState(false)
   const [milestoneBusy, setMilestoneBusy] = React.useState(false)
+  const { features } = useBackendChromePolicy()
+  const canManage = hasFeature(features, 'agent_orchestrator.processes.manage')
+  const manual = task ? manualTrigger(task.triggers) : null
+  const canRunManual = hasFeature(features, 'agent_orchestrator.processes.run')
+    && hasAllFeatures(features, manual?.requireFeatures)
+  const canSubmitRun = Boolean(canRunManual && task?.enabled && manual)
+  const [goalOpen, setGoalOpen] = React.useState(false)
+  const [goalBusy, setGoalBusy] = React.useState(false)
+  const [kpiRefresh, setKpiRefresh] = React.useState(0)
 
   const { runMutation, retryLastMutation } = useGuardedMutation<{ retryLastMutation: () => Promise<boolean> }>({
     contextId: 'agent_orchestrator.processDefinitions',
     blockedMessage: t('agent_orchestrator.processDefinitions.flash.blocked'),
   })
 
-  const loadDetail = React.useCallback(async () => {
+  const loadDetail = React.useCallback(async (options?: { resetTriggers?: boolean; resetMilestones?: boolean }) => {
+    const seq = ++detailSeqRef.current
     const call = await apiCall<{ definition?: Record<string, unknown> }>(
       `/api/agent_orchestrator/processes/${encodeURIComponent(taskId)}`,
       undefined,
       { fallback: {} },
     )
+    if (seq !== detailSeqRef.current) return false
     if (!call.ok || !call.result?.definition) {
+      setTask(null)
+      setTriggerDraft([])
+      setMilestoneDraft([])
       setError(t('agent_orchestrator.processDefinitions.detail.error'))
       return false
     }
     const detail = mapDetail(call.result.definition)
     setTask(detail)
-    setTriggerDraft(detail?.triggers ?? [])
-    setMilestoneDraft(detail?.milestones ?? [])
+    if (options?.resetTriggers) setTriggerDraft(null)
+    if (options?.resetMilestones) setMilestoneDraft(null)
     return true
   }, [taskId, t])
 
   const loadRuns = React.useCallback(async () => {
+    const seq = ++runsSeqRef.current
     const call = await apiCall<{ items?: Array<Record<string, unknown>> }>(
       `/api/agent_orchestrator/executions?processDefinitionId=${encodeURIComponent(taskId)}&pageSize=50`,
       undefined,
       { fallback: { items: [] } },
     )
-    if (!call.ok) return
+    if (seq !== runsSeqRef.current) return
+    if (!call.ok) {
+      setRuns([])
+      return
+    }
     setRuns(
       (Array.isArray(call.result?.items) ? call.result.items : [])
         .map(mapRun)
@@ -206,14 +242,24 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
     async function load() {
       setIsLoading(true)
       setError(null)
-      const ok = await loadDetail()
+      setTask(null)
+      setTriggerDraft([])
+      setMilestoneDraft([])
+      setRuns([])
+      setRunOpen(false)
+      setGoalOpen(false)
+      const ok = await loadDetail({ resetTriggers: true, resetMilestones: true })
       if (cancelled) return
       if (ok) await loadRuns()
       if (!cancelled) setIsLoading(false)
     }
     if (taskId) void load()
-    return () => { cancelled = true }
-  }, [taskId, loadDetail, loadRuns])
+    return () => {
+      cancelled = true
+      detailSeqRef.current += 1
+      runsSeqRef.current += 1
+    }
+  }, [taskId, loadDetail, loadRuns, scopeVersion])
 
   useAppEvent('agent_orchestrator.process.execution.*', () => {
     void loadRuns()
@@ -225,7 +271,7 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
   }, [task])
 
   const submitRun = React.useCallback(async () => {
-    if (runBusy) return
+    if (!canSubmitRun || runBusy) return
     let parsed: Record<string, unknown> | undefined
     const trimmed = runInput.trim()
     if (trimmed) {
@@ -246,7 +292,7 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
     try {
       await runMutation({
         operation: () =>
-          apiCallOrThrow(`/api/agent_orchestrator/processes/${encodeURIComponent(taskId)}/run`, {
+          apiCallOrThrow(`/api/agent_orchestrator/processes/${encodeURIComponent(taskId)}/executions`, {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify(parsed ? { input: parsed } : {}),
@@ -262,15 +308,15 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
     } finally {
       setRunBusy(false)
     }
-  }, [runBusy, runInput, runMutation, retryLastMutation, taskId, t, loadRuns])
+  }, [canSubmitRun, runBusy, runInput, runMutation, retryLastMutation, taskId, t, loadRuns])
 
   /**
    * Trigger edits mutate the PARENT definition, so the parent's optimistic-lock
    * header applies — no per-child override (there is no child record any more).
    */
   const saveTriggers = React.useCallback(async () => {
-    if (triggerBusy || !task) return
-    if (invalidScheduleIndexes(triggerDraft).length > 0) {
+    if (!canManage || triggerBusy || !task) return
+    if (invalidScheduleIndexes(triggerDraft ?? task.triggers).length > 0) {
       flash(t('agent_orchestrator.processDefinitions.form.errors.cronInvalid'), 'error')
       return
     }
@@ -288,24 +334,24 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
                 workflowId: task.workflowId ?? undefined,
                 singleAgent: task.singleAgent ?? undefined,
                 grantedFeatures: task.grantedFeatures,
-                triggers: triggerDraft,
+                triggers: triggerDraft ?? task.triggers,
               }),
           ),
         context: { retryLastMutation },
         mutationPayload: { taskId },
       })
+      await loadDetail({ resetTriggers: true })
       flash(t('agent_orchestrator.processDefinitions.triggers.saved'), 'success')
-      await loadDetail()
     } catch (err) {
       if (surfaceRecordConflict(err, t)) {
-        await loadDetail()
+        await loadDetail({ resetTriggers: true })
         return
       }
       flash(err instanceof Error ? err.message : t('agent_orchestrator.processDefinitions.triggers.error'), 'error')
     } finally {
       setTriggerBusy(false)
     }
-  }, [triggerBusy, task, triggerDraft, runMutation, retryLastMutation, taskId, t, loadDetail])
+  }, [canManage, triggerBusy, task, triggerDraft, runMutation, retryLastMutation, taskId, t, loadDetail])
 
   /**
    * Milestone rows mutate the PARENT definition, so the parent's
@@ -313,7 +359,7 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
    * because there is no child record.
    */
   const saveMilestones = React.useCallback(async () => {
-    if (milestoneBusy || !task) return
+    if (!canManage || milestoneBusy || !task) return
     setMilestoneBusy(true)
     try {
       await runMutation({
@@ -328,24 +374,68 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
                 workflowId: task.workflowId ?? undefined,
                 singleAgent: task.singleAgent ?? undefined,
                 grantedFeatures: task.grantedFeatures,
-                milestones: milestoneDraft,
+                milestones: milestoneDraft ?? task.milestones,
               }),
           ),
         context: { retryLastMutation },
         mutationPayload: { taskId },
       })
+      await loadDetail({ resetMilestones: true })
       flash(t('agent_orchestrator.processDefinitions.milestones.saved'), 'success')
-      await loadDetail()
     } catch (err) {
       if (surfaceRecordConflict(err, t)) {
-        await loadDetail()
+        await loadDetail({ resetMilestones: true })
         return
       }
       flash(err instanceof Error ? err.message : t('agent_orchestrator.processDefinitions.milestones.error'), 'error')
     } finally {
       setMilestoneBusy(false)
     }
-  }, [milestoneBusy, task, milestoneDraft, runMutation, retryLastMutation, taskId, t, loadDetail])
+  }, [canManage, milestoneBusy, task, milestoneDraft, runMutation, retryLastMutation, taskId, t, loadDetail])
+
+  const saveGoal = React.useCallback(async (draft: ProcessGoalDraft) => {
+    if (goalBusy || !task) return
+    setGoalBusy(true)
+    try {
+      await runMutation({
+        operation: () =>
+          withScopedApiRequestHeaders(
+            buildOptimisticLockHeader(task.updatedAt),
+            () =>
+              updateCrud('agent_orchestrator/processes', {
+                id: task.id,
+                name: task.name,
+                workflowMode: task.workflowMode,
+                workflowId: task.workflowId ?? undefined,
+                singleAgent: task.singleAgent ?? undefined,
+                grantedFeatures: task.grantedFeatures,
+                goal: draft.goal,
+                kpis: draft.kpis,
+                valueModel: draft.valueModel,
+              }),
+          ),
+        context: { retryLastMutation },
+        mutationPayload: { taskId },
+      })
+      setGoalOpen(false)
+      await loadDetail()
+      setKpiRefresh((value) => value + 1)
+      flash(t('agent_orchestrator.kpi.flash.saved'), 'success')
+    } catch (err) {
+      if (surfaceRecordConflict(err, t)) {
+        await loadDetail()
+        return
+      }
+      flash(err instanceof Error ? err.message : t('agent_orchestrator.kpi.flash.error'), 'error')
+    } finally {
+      setGoalBusy(false)
+    }
+  }, [goalBusy, task, runMutation, retryLastMutation, taskId, t, loadDetail])
+
+  const goalDraft = React.useMemo<ProcessGoalDraft>(
+    () => ({ goal: task?.goal ?? null, kpis: task?.kpis ?? [], valueModel: task?.valueModel ?? null }),
+    [task],
+  )
 
   const runColumns = React.useMemo<ColumnDef<ProcessExecutionRow>[]>(
     () => [
@@ -379,12 +469,12 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
       {
         accessorKey: 'createdAt',
         header: t('agent_orchestrator.processDefinitions.runs.col.started'),
-        cell: ({ row }) => <span className="text-xs tabular-nums">{formatDateTime(row.original.createdAt, locale) ?? '—'}</span>,
+        cell: ({ row }) => <span className="text-xs tabular-nums">{formatDateTime(row.original.createdAt, locale, dateLocaleSettings) ?? '—'}</span>,
       },
       {
         accessorKey: 'completedAt',
         header: t('agent_orchestrator.processDefinitions.runs.col.completed'),
-        cell: ({ row }) => <span className="text-xs tabular-nums">{formatDateTime(row.original.completedAt, locale) ?? '—'}</span>,
+        cell: ({ row }) => <span className="text-xs tabular-nums">{formatDateTime(row.original.completedAt, locale, dateLocaleSettings) ?? '—'}</span>,
       },
       {
         id: 'outcome',
@@ -421,7 +511,7 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
         },
       },
     ],
-    [t, locale, router],
+    [t, locale, dateLocaleSettings, router],
   )
 
   const [origin, setOrigin] = React.useState('')
@@ -465,10 +555,6 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
     ? task.singleAgent?.agentId ?? task.workflowId
     : task.workflowId
   const schedules = scheduleTriggers(task.triggers)
-  // Run-now mirrors the server gate exactly: no declared manual trigger, no
-  // hand-start (the route 403s), so the button must not promise one.
-  const allowsManual = manualTrigger(task.triggers) !== null
-
   // API trigger facts — the primary machine entry point for process definitions.
   // `origin` resolves client-side only, so the snippet shows the real host.
   const apiPath = `/api/agent_orchestrator/processes/${task.id}/executions`
@@ -516,18 +602,20 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
                 ))}
               </div>
             </div>
-            <div className="flex flex-col items-end gap-1">
-              <Button size="sm" onClick={openRunDialog} disabled={!task.enabled || !allowsManual}>
-                <Play className="mr-2 size-4" />
-                {t('agent_orchestrator.processDefinitions.detail.runNow')}
-              </Button>
-              {!allowsManual ? (
-                <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
-                  <Hand className="size-3.5 shrink-0" />
-                  {t('agent_orchestrator.processDefinitions.triggers.manual.required')}
-                </span>
-              ) : null}
-            </div>
+            {canRunManual ? (
+              <div className="flex flex-col items-end gap-1">
+                <Button size="sm" onClick={openRunDialog} disabled={!canSubmitRun}>
+                  <Play className="mr-2 size-4" />
+                  {t('agent_orchestrator.processDefinitions.detail.runNow')}
+                </Button>
+                {!manual ? (
+                  <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
+                    <Hand className="size-3.5 shrink-0" />
+                    {t('agent_orchestrator.processDefinitions.triggers.manual.required')}
+                  </span>
+                ) : null}
+              </div>
+            ) : null}
           </div>
           {task.grantedFeatures.length > 0 ? (
             <div className="mt-4">
@@ -544,6 +632,22 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
             </div>
           ) : null}
         </section>
+
+        <ProcessKpiPanel
+          definitionId={task.id}
+          goal={task.goal}
+          hasKpis={task.kpis.length > 0}
+          canEdit={canManage}
+          onEdit={() => setGoalOpen(true)}
+          refreshKey={kpiRefresh}
+        />
+        <ProcessGoalEditor
+          open={goalOpen}
+          initial={goalDraft}
+          busy={goalBusy}
+          onOpenChange={setGoalOpen}
+          onSave={saveGoal}
+        />
 
         <section className="rounded-xl border border-border bg-card p-5 shadow-sm">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -586,28 +690,32 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
               <h2 className="text-base font-semibold text-foreground">{t('agent_orchestrator.processDefinitions.triggers.title')}</h2>
               <p className="mt-0.5 text-sm text-muted-foreground">{t('agent_orchestrator.processDefinitions.triggers.description')}</p>
             </div>
-            <Button size="sm" onClick={() => { void saveTriggers() }} disabled={triggerBusy}>
-              <Save className="mr-2 size-4" />
-              {t('agent_orchestrator.processDefinitions.triggers.save')}
-            </Button>
+            {canManage ? (
+              <Button size="sm" onClick={() => { void saveTriggers() }} disabled={triggerBusy}>
+                <Save className="mr-2 size-4" />
+                {t('agent_orchestrator.processDefinitions.triggers.save')}
+              </Button>
+            ) : null}
           </div>
           <div
             className="mt-3"
             onKeyDown={(event) => {
+              if (!canManage) return
               if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
                 event.preventDefault()
                 void saveTriggers()
               }
               if (event.key === 'Escape') {
                 event.preventDefault()
-                setTriggerDraft(task.triggers)
+                setTriggerDraft(null)
               }
             }}
           >
             <TriggerEditor
-              value={triggerDraft}
+              value={canManage && triggerDraft !== null ? triggerDraft : task.triggers}
               onChange={setTriggerDraft}
               disabled={triggerBusy}
+              readOnly={!canManage}
               locale={locale}
               t={t}
             />
@@ -626,29 +734,33 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
                   {t('agent_orchestrator.processDefinitions.milestones.description')}
                 </p>
               </div>
-              <Button size="sm" onClick={() => { void saveMilestones() }} disabled={milestoneBusy}>
-                <Save className="mr-2 size-4" />
-                {t('agent_orchestrator.processDefinitions.milestones.save')}
-              </Button>
+              {canManage ? (
+                <Button size="sm" onClick={() => { void saveMilestones() }} disabled={milestoneBusy}>
+                  <Save className="mr-2 size-4" />
+                  {t('agent_orchestrator.processDefinitions.milestones.save')}
+                </Button>
+              ) : null}
             </div>
             <div
               className="mt-3"
               onKeyDown={(event) => {
+                if (!canManage) return
                 if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
                   event.preventDefault()
                   void saveMilestones()
                 }
                 if (event.key === 'Escape') {
                   event.preventDefault()
-                  setMilestoneDraft(task.milestones)
+                  setMilestoneDraft(null)
                 }
               }}
             >
               <MilestoneEditor
-                value={milestoneDraft}
+                value={canManage && milestoneDraft !== null ? milestoneDraft : task.milestones}
                 onChange={setMilestoneDraft}
                 workflowId={task.workflowId}
                 disabled={milestoneBusy}
+                readOnly={!canManage}
                 t={t}
               />
             </div>
@@ -667,7 +779,7 @@ export default function ProcessDefinitionDetailPage({ params }: { params?: { id?
           )}
         </section>
 
-        <Dialog open={runOpen} onOpenChange={setRunOpen}>
+        <Dialog open={runOpen && canSubmitRun} onOpenChange={setRunOpen}>
           <DialogContent
             onKeyDown={(event) => {
               if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
