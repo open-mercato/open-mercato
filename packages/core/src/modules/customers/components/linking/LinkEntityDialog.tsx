@@ -12,7 +12,7 @@ import {
 } from 'lucide-react'
 import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
 import { cn } from '@open-mercato/shared/lib/utils'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { ErrorMessage } from '@open-mercato/ui/backend/detail/ErrorMessage'
 import { Avatar } from '@open-mercato/ui/primitives/avatar'
 import { Button } from '@open-mercato/ui/primitives/button'
@@ -136,6 +136,8 @@ export type LinkEntityDialogProps<TDetails = unknown, TLinkSettings = Record<str
   open: boolean
   onOpenChange: (open: boolean) => void
   trigger?: React.ReactElement
+  /** Current launcher when a controlled caller replaces its button while this dialog is open. */
+  returnFocusRef?: React.RefObject<HTMLElement | null>
   adapter: LinkEntityAdapter<TDetails, TLinkSettings>
   initialSelectedIds: string[]
   initialPrimaryId?: string | null
@@ -146,6 +148,49 @@ export type LinkEntityDialogProps<TDetails = unknown, TLinkSettings = Record<str
 }
 
 const SEARCH_DEBOUNCE_MS = 200
+
+type FooterPluralCategory = 'one' | 'few' | 'many' | 'other'
+
+const FOOTER_COUNT_LABELS: Record<
+  LinkEntityKind,
+  Record<FooterPluralCategory, readonly [string, string]>
+> = {
+  person: {
+    one: ['customers.linking.footer.person.one', '{{count}} person selected'],
+    few: ['customers.linking.footer.person.few', '{{count}} people selected'],
+    many: ['customers.linking.footer.person.many', '{{count}} people selected'],
+    other: ['customers.linking.footer.person.other', '{{count}} people selected'],
+  },
+  company: {
+    one: ['customers.linking.footer.company.one', '{{count}} company selected'],
+    few: ['customers.linking.footer.company.few', '{{count}} companies selected'],
+    many: ['customers.linking.footer.company.many', '{{count}} companies selected'],
+    other: ['customers.linking.footer.company.other', '{{count}} companies selected'],
+  },
+  deal: {
+    one: ['customers.linking.footer.deal.one', '{{count}} deal selected'],
+    few: ['customers.linking.footer.deal.few', '{{count}} deals selected'],
+    many: ['customers.linking.footer.deal.many', '{{count}} deals selected'],
+    other: ['customers.linking.footer.deal.other', '{{count}} deals selected'],
+  },
+}
+
+function selectFooterPluralCategory(locale: string, count: number): FooterPluralCategory {
+  try {
+    const category = new Intl.PluralRules(locale).select(count)
+    if (category === 'one' || category === 'few' || category === 'many') {
+      return category
+    }
+    return 'other'
+  } catch (error: unknown) {
+    reportTelemetryError(new Error('[internal] Linking selection pluralization failed'), {
+      module: 'customers',
+      code: 'customers.link_count_pluralization_failed',
+      attributes: { failure: error instanceof Error ? error.name : typeof error },
+    })
+    return count === 1 ? 'one' : 'other'
+  }
+}
 
 function diffSelection(initial: string[], next: string[]): { addedIds: string[]; removedIds: string[] } {
   const initialSet = new Set(initial)
@@ -240,6 +285,7 @@ export function LinkEntityDialog<TDetails = unknown, TLinkSettings = Record<stri
   open,
   onOpenChange,
   trigger,
+  returnFocusRef,
   adapter,
   initialSelectedIds,
   initialPrimaryId,
@@ -248,6 +294,9 @@ export function LinkEntityDialog<TDetails = unknown, TLinkSettings = Record<stri
   avatarVariant = 'monochrome',
 }: LinkEntityDialogProps<TDetails, TLinkSettings>) {
   const t = useT()
+  const locale = useLocale()
+  const returnFocusTargetRef = React.useRef<HTMLElement | null>(null)
+  const searchInputRef = React.useRef<HTMLInputElement | null>(null)
   const [query, setQuery] = React.useState('')
   const [activeFilter, setActiveFilter] = React.useState<string | undefined>(
     adapter.filters?.defaultId,
@@ -525,32 +574,10 @@ export function LinkEntityDialog<TDetails = unknown, TLinkSettings = Record<stri
   )
 
   const selectedCountLabel = React.useMemo(() => {
-    const kindLabels: Record<LinkEntityKind, [string, string, string, string]> = {
-      person: [
-        'customers.linking.footer.personSingular',
-        '{{count}} person selected',
-        'customers.linking.footer.personPlural',
-        '{{count}} people selected',
-      ],
-      company: [
-        'customers.linking.footer.companySingular',
-        '{{count}} company selected',
-        'customers.linking.footer.companyPlural',
-        '{{count}} companies selected',
-      ],
-      deal: [
-        'customers.linking.footer.dealSingular',
-        '{{count}} deal selected',
-        'customers.linking.footer.dealPlural',
-        '{{count}} deals selected',
-      ],
-    }
-    const [singularKey, singularDefault, pluralKey, pluralDefault] = kindLabels[adapter.kind]
-    if (draftIds.length === 1) {
-      return t(singularKey, singularDefault, { count: String(draftIds.length) })
-    }
-    return t(pluralKey, pluralDefault, { count: String(draftIds.length) })
-  }, [adapter.kind, draftIds.length, t])
+    const category = selectFooterPluralCategory(locale, draftIds.length)
+    const [key, fallback] = FOOTER_COUNT_LABELS[adapter.kind][category]
+    return t(key, fallback, { count: String(draftIds.length) })
+  }, [adapter.kind, draftIds.length, locale, t])
 
   const filterOptions = adapter.filters?.options ?? []
 
@@ -571,6 +598,21 @@ export function LinkEntityDialog<TDetails = unknown, TLinkSettings = Record<stri
             maxHeight: 'min(640px, calc(100vh - 4rem))',
           }}
           onKeyDown={handleKeyDown}
+          onOpenAutoFocus={(event) => {
+            const activeElement = document.activeElement
+            if (!trigger) {
+              returnFocusTargetRef.current = activeElement instanceof HTMLElement ? activeElement : null
+            }
+            if (!searchInputRef.current) return
+            event.preventDefault()
+            searchInputRef.current.focus()
+          }}
+          onCloseAutoFocus={(event) => {
+            const returnTarget = returnFocusRef?.current ?? returnFocusTargetRef.current
+            if (trigger || !returnTarget?.isConnected) return
+            event.preventDefault()
+            returnTarget.focus()
+          }}
           aria-hidden={nestedOpen ? 'true' : undefined}
         >
           <DialogHeader className="flex flex-row items-center gap-3 space-y-0 border-b border-border/70 bg-card px-6 py-5">
@@ -601,11 +643,11 @@ export function LinkEntityDialog<TDetails = unknown, TLinkSettings = Record<stri
               <div className="relative">
                 <Search className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
                 <Input
+                  ref={searchInputRef}
                   value={query}
                   onChange={(event) => setQuery(event.target.value)}
                   placeholder={adapter.searchPlaceholder}
                   className="h-10 rounded-md pl-9 pr-20 text-sm"
-                  autoFocus
                   aria-label={adapter.searchPlaceholder}
                 />
                 {searchTotal !== null && !searchLoading ? (
