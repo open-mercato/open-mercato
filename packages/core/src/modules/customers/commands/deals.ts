@@ -30,6 +30,7 @@ import {
   type DealUpdateInput,
 } from '../data/validators'
 import {
+  ensureOrganizationBelongsToTenant,
   ensureOrganizationScope,
   ensureTenantScope,
   requireCustomerEntity,
@@ -589,6 +590,7 @@ const createDealCommand: CommandHandler<DealCreateInput, { dealId: string }> = {
     ensureOrganizationScope(ctx, parsed.organizationId)
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
+    await ensureOrganizationBelongsToTenant(em, parsed)
     await requireInteractionUsersInScope(em, parsed, { ownerUserId: parsed.ownerUserId })
     const normalizedTransitionAuthorUserId = normalizeAuthorUserId(null, ctx.auth)
     let deal!: CustomerDeal

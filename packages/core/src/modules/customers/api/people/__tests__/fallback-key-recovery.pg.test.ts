@@ -1,3 +1,4 @@
+import { Organization, Tenant } from '@open-mercato/core/modules/directory/data/entities'
 /** @jest-environment node */
 import { randomUUID } from 'node:crypto'
 import { MikroORM, type PostgreSqlDriver } from '@mikro-orm/postgresql'
@@ -84,7 +85,7 @@ describeWithPostgres('people sealed with the env fallback key during a Vault out
       .withWaitStrategy(Wait.forLogMessage('database system is ready to accept connections', 2))
       .start()
     ormConfig = {
-      entities: [...Object.values(customerEntities), CustomEntity, CustomFieldDef, CustomFieldValue, EncryptionMap, User, CommunicationChannel],
+      entities: [...Object.values(customerEntities), CustomEntity, CustomFieldDef, CustomFieldValue, EncryptionMap, User, CommunicationChannel, Tenant, Organization],
       host: postgres.getHost(),
       port: postgres.getMappedPort(5432),
       dbName: 'fallback_test',
@@ -95,6 +96,8 @@ describeWithPostgres('people sealed with the env fallback key during a Vault out
     processes.push(schemaOrm)
     await schemaOrm.schema.create()
     const em = schemaOrm.em.fork()
+    const tenant = em.create(Tenant, { id: scope.tenantId, name: 'Encryption test tenant' })
+    em.create(Organization, { id: scope.organizationId, tenant, name: 'Encryption test organization' })
     for (const map of defaultEncryptionMaps.filter((entry) => ENCRYPTED_ENTITY_IDS.includes(entry.entityId))) {
       em.create(EncryptionMap, { ...scope, entityId: map.entityId, fieldsJson: map.fields, isActive: true })
     }
