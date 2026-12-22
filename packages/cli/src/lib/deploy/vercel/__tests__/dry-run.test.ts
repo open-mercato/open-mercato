@@ -65,13 +65,14 @@ describe('mercato deploy vercel', () => {
     const url = 'https://shop-123.vercel.app'
     const preview = jest.spyOn(live, 'runVercelPreview').mockRejectedValueOnce(new Error('Preview failed')).mockResolvedValue({ ...target, url })
     const promote = jest.spyOn(production, 'promoteVercelPreview').mockResolvedValue({
-      previous: { id: 'dpl_old', url }, staged: { id: 'dpl_new', url: 'https://production-123.vercel.app' },
+      productionUrl: 'https://shop.example.com', previous: { id: 'dpl_old', url }, staged: { id: 'dpl_new', url: 'https://production-123.vercel.app' },
     })
     try {
       const args = ['--environment=production', '--scope=commerce', '--project=shop', '--with-worker', '--allow-protection-bypass']
       await expect(runVercelDeploy(args, cwd)).rejects.toThrow('Preview failed')
       expect(promote).not.toHaveBeenCalled()
       await runVercelDeploy(args, cwd)
+      expect(output).toHaveBeenLastCalledWith(expect.stringContaining('Vercel Production: https://shop.example.com\nImmutable deployment: https://production-123.vercel.app'))
       expect(preview).toHaveBeenCalledWith(expect.objectContaining({ checkProductionIsolation: true, withWorker: true }))
       expect(promote).toHaveBeenCalledWith(cwd, target, url, true, undefined, true, { prepareProduction: true })
       await mkdir(join(cwd, '.vercel'))
@@ -80,7 +81,11 @@ describe('mercato deploy vercel', () => {
       await runVercelDeploy(['--env=production', '--promote', url], cwd)
       expect(preview).not.toHaveBeenCalled()
       expect(promote).toHaveBeenLastCalledWith(cwd, target, url, false, undefined, false, { prepareProduction: true })
+      promote.mockResolvedValueOnce({
+        productionUrl: undefined, previous: { id: 'dpl_old', url }, staged: { id: 'dpl_new', url: 'https://production-123.vercel.app' },
+      })
       await runVercelDeploy(['--promote', url], cwd)
+      expect(output).toHaveBeenLastCalledWith(expect.stringContaining('Vercel Project Settings → Domains.\nImmutable deployment: https://production-123.vercel.app'))
       expect(promote).toHaveBeenLastCalledWith(cwd, target, url, false, undefined, false, { prepareProduction: false })
     } finally {
       preview.mockRestore()

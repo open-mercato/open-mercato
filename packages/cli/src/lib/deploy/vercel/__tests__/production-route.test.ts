@@ -59,9 +59,33 @@ it.each([true, false])('confirms the exact staged ID through the active target e
   if (fail) run.mockRejectedValueOnce(new Error('timeout'))
   else run.mockResolvedValueOnce('')
   run.mockResolvedValueOnce(projectResponse(staged))
-  await expect(promoteStagedProduction(project, previous, staged, run)).resolves.toBeUndefined()
-  expect(run.mock.calls.map(call => call[1][0])).toEqual(['api', 'api', 'promote', 'api'])
+  const domain = { name: 'shop.example.com', projectId: project.projectId, verified: true }
+  run.mockResolvedValueOnce(JSON.stringify({ domains: [
+    { ...domain, name: 'shop.vercel.app' }, { ...domain, name: 'unassigned.example.com' }, domain,
+  ] })).mockResolvedValueOnce(JSON.stringify({ aliases: [{ alias: 'shop.vercel.app' }, { alias: domain.name }] }))
+  await expect(promoteStagedProduction(project, previous, staged, run)).resolves.toBe('https://shop.example.com')
+  expect(run.mock.calls.slice(4).map(call => call[1])).toEqual([
+    ['api', '/v9/projects/prj_example/domains?teamId=team_one&target=production&verified=true&redirects=false', '--scope', 'team_one'],
+    ['api', '/v2/deployments/dpl_new/aliases?teamId=team_one', '--scope', 'team_one'],
+  ])
   expect(run.mock.calls[2][1]).toEqual(['promote', staged.id, '--scope', project.orgId, '--yes', '--timeout', '3m'])
+})
+
+it.each([
+  { projectId: 'prj_other' }, { gitBranch: 'feature' }, { customEnvironmentId: 'env_custom' }, { verified: false },
+  { redirect: 'elsewhere.example.com' }, { name: 'shop.example.com/login' }, { name: 'unassigned.example.com' },
+])('omits uncertain domains after a successful promotion', async override => {
+  const run = runner().mockResolvedValueOnce(candidateResponse()).mockResolvedValueOnce(projectResponse())
+    .mockResolvedValueOnce('').mockResolvedValueOnce(projectResponse(staged))
+    .mockResolvedValueOnce(JSON.stringify({ domains: [{ projectId: project.projectId, verified: true, name: 'shop.example.com', ...override }] }))
+    .mockResolvedValueOnce(JSON.stringify({ aliases: [{ alias: 'shop.example.com' }] }))
+  await expect(promoteStagedProduction(project, previous, staged, run)).resolves.toBeUndefined()
+})
+
+it('preserves a confirmed promotion when domain metadata is unavailable', async () => {
+  const run = runner().mockResolvedValueOnce(candidateResponse()).mockResolvedValueOnce(projectResponse())
+    .mockResolvedValueOnce('').mockResolvedValueOnce(projectResponse(staged)).mockRejectedValue(new Error('unavailable'))
+  await expect(promoteStagedProduction(project, previous, staged, run)).resolves.toBeUndefined()
 })
 
 it('reports pending completion and gives a conditional rollback command after a timeout', async () => {

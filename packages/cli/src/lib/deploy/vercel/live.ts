@@ -13,7 +13,7 @@ import { fingerprintVercelSource } from './production-stage'
 import { verifyDeploymentHealth } from './health'
 import { neonProvisioning, pullProvisionedPreview } from './neon-provisioning'
 import { ensureFirstProduction } from './first-production'
-import { prepareVercelBuildProfile } from './build-profile'
+import { prepareVercelBuildProfile, readNeonProvisioningRegion } from './build-profile'
 import { resolveNeonDatabasePair, runVercelPreviewRelease } from './release'
 
 export type ProjectLink = { orgId: string; projectId: string; projectName?: string }
@@ -328,6 +328,7 @@ export async function runVercelPreview(options: Options, dependencies = {
         throw new Error('A matching Neon resource already exists. Verify its ownership and connect it to Preview before retrying.')
       }
       if (confirmedEndpoint) throw new Error('Connect the existing Neon database to Preview before deploying.')
+      const region = await readNeonProvisioningRegion(upload)
       if (saved && Object.entries(saved).some(([name, value]) => operator[name] !== value)) {
         throw new Error('The operator inputs differ from the saved Preview credentials. Restore the original values before retrying provisioning.')
       }
@@ -354,7 +355,7 @@ export async function runVercelPreview(options: Options, dependencies = {
       if (!provisioning) await neon.begin()
       provisioning = true
       try {
-        await vc(['integration', 'add', 'neon', '--name', neon.name, '--billing-plan', 'free_v3', '--meta', 'region=iad1', '--meta', 'auth=false', '--environment', 'preview', '--no-env-pull', '--json'])
+        await vc(['integration', 'add', 'neon', '--name', neon.name, '--billing-plan', 'free_v3', '--meta', `region=${region}`, '--meta', 'auth=false', '--environment', 'preview', '--no-env-pull', '--json'])
       } catch {
         throw new Error('Neon free Preview provisioning did not complete. Check the team’s Neon Marketplace installation, accept any pending terms at https://vercel.com/marketplace/neon, verify the resource and its Preview connection, then retry.')
       }

@@ -1,11 +1,19 @@
 ---
-title: Deploy a preview to Vercel
-description: Deploy a standalone Open Mercato app to Vercel Functions with a dedicated Neon preview database.
+title: Deploy to Vercel
+description: Deploy a standalone Open Mercato app to Vercel Functions with dedicated Neon databases for Preview and Production.
 ---
 
-# Deploy a preview to Vercel
+# Deploy to Vercel
 
-From a standalone app directory, select **Vercel (Preview)** in `yarn mercato deploy`, or name the provider in your command. Use a CLI release containing the live preview provider. The deployment targets a dedicated Preview environment and exercises the Next.js web app and PostgreSQL. For shared cache, connect a dedicated Redis endpoint as described below. For BullMQ background jobs, enable the worker profile below. Durable attachments, real-time events and enterprise tenant RLS require separate deployment support.
+From the root of an installed standalone app, deploy the current source to Production with one command:
+
+```bash
+yarn mercato deploy vercel --environment production
+```
+
+The CLI verifies a Preview first, prepares the Production database, checks the Production build, and switches the project domain to the new release. For Preview only, run `yarn mercato deploy vercel` or select **Vercel** in `yarn mercato deploy`. See [Production deployment](#deploy-the-standalone-app-to-production) for credentials and CI setup.
+
+For shared cache, connect a dedicated Redis endpoint as described below. For BullMQ background jobs, enable the worker profile below. Durable attachments, real-time events and enterprise tenant RLS require separate deployment support.
 
 ## Before the first deployment
 
@@ -58,11 +66,23 @@ For newly provisioned Neon, the CLI records the team, project and confirmed endp
 
 The provider prepares a temporary standalone source tree, installs locked dependencies, generates modules and route types, and checks TypeScript before submitting the hosted build. For current templates, the hosted build uses the scaffold’s CI settings and a 4 GiB Node heap after the local typecheck succeeds. The provider also limits Next.js page-data collection to one worker on supported standalone templates, including 0.10.1, to fit the standard 8 GB builder. Vercel uses `.mercato/next` as its Next.js output directory and includes the runtime PDF assets required at application startup.
 
+After a first deployment, sign in through the project domain and open `/backend`. Then open a page that reads organization data, such as `/backend/customers/companies`. A successful health response and API login can coexist with a broken dashboard. If a customized backend page repeatedly redirects to session refresh, verify that it calls the scaffold’s `bootstrap()` from `@/bootstrap` before reading staff auth in a fresh server process. The CLI applies this compatibility fix when staging recognized standalone pages.
+
 The release process acquires a PostgreSQL advisory lock on the direct connection. It initializes an empty database or applies pending migrations to an existing installation. A successful release is required before the CLI submits the deployment. The web app uses the pooled connection. The CLI reports each release phase. During initialization and migration, it prints elapsed time once per minute. For a first installation, migrations and search indexing can take substantially longer than the web build. Run CI near the database region where possible.
 
 If the initializer starts and exits before the provider records success, the provider leaves an empty PostgreSQL schema named `open_mercato_vercel_pending_init` in that database. Subsequent deployments stop, even from a new checkout. A superadmin account can exist before role, encryption and search setup finish. Preserve the interrupted database for diagnosis. To retry from scratch, use a separate dedicated Preview project and fresh database with the original keys retained in your secret manager. For recovery of existing data, validate a restored copy in isolation before reconnecting it to Preview.
 
 On success the command prints the deployment URL after checking `/api/healthz`. If Deployment Protection intercepts the health check, add `--allow-protection-bypass` to authorize the Vercel CLI to use or create a persistent automation bypass secret for this project. You can revoke it in Vercel’s Deployment Protection settings. [Vercel CLI](https://vercel.com/docs/cli/deploy) · [Neon integration](https://neon.com/docs/guides/vercel-managed-integration)
+
+### Choose a region for a new database
+
+Before the first deployment, set one Functions region in the standalone app's `vercel.json`. For example, to run the web app and its new Neon databases in Frankfurt:
+
+```json
+{ "regions": ["fra1"] }
+```
+
+The default is `iad1` (Northern Virginia). For new Preview and Production databases, the CLI supports the [Neon Marketplace](https://vercel.com/marketplace/neon) regions `cle1`, `iad1`, `pdx1`, `fra1`, `lhr1`, `syd1`, `sin1` and `gru1`. With multiple Functions regions or an unsupported region, select one supported region before automatic database creation. Changing `regions` on an existing deployment affects Functions placement and leaves existing databases in place. The optional managed worker runs in `iad1`. Choose Redis placement separately when connecting a cache or queue.
 
 ## Share a Redis cache across Preview instances
 
@@ -115,7 +135,7 @@ From the standalone app directory, run:
 yarn mercato deploy vercel --environment production
 ```
 
-The CLI deploys the current source to Preview first. It verifies the Preview, prepares a dedicated Neon database for Production, initializes the first administrator or applies pending migrations, then builds and checks the Production candidate. The existing Production URL switches only after the candidate passes. On a new Vercel project the first deployment is a static 404 placeholder. The same project URL serves the app after promotion.
+The CLI deploys the current source to Preview first. It verifies the Preview, prepares a dedicated Neon database for Production, initializes the first administrator or applies pending migrations, then builds and checks the Production candidate. The existing Production URL switches only after the candidate passes. On a new Vercel project the first deployment is a static 404 placeholder. The same project URL serves the app after promotion. The CLI prints a verified project domain assigned to the promoted deployment when available. It also prints the immutable deployment URL for diagnostics. Vercel Deployment Protection can require sign-in at that URL.
 
 To resume from a healthy Preview of the same local source, supply its immutable URL:
 

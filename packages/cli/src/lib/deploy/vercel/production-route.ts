@@ -24,8 +24,9 @@ function checkLink(project: Project) {
   }
 }
 
-async function readApi(project: Project, path: string, run: Run): Promise<unknown> {
-  const response = await run('vercel', ['api', `${path}?teamId=${project.orgId}`, '--scope', project.orgId], project.cwd, undefined, AbortSignal.timeout(30_000))
+async function readApi(project: Project, path: string, run: Run, filters: Record<string, string> = {}): Promise<unknown> {
+  const query = new URLSearchParams({ teamId: project.orgId, ...filters })
+  const response = await run('vercel', ['api', `${path}?${query}`, '--scope', project.orgId], project.cwd, undefined, AbortSignal.timeout(30_000))
   try {
     return JSON.parse(response)
   } catch {
@@ -45,7 +46,33 @@ export async function readActiveProduction(project: Project, run: Run): Promise<
   return { id, url: `https://${url}` }
 }
 
-export async function promoteStagedProduction(project: Project, previous: ProductionDeployment, staged: ProductionDeployment, run: Run): Promise<void> {
+const projectDomains = z.object({
+  domains: z.array(z.object({
+    name: z.string(), projectId: z.string(), verified: z.boolean(),
+    redirect: z.string().nullish(), gitBranch: z.string().nullish(), customEnvironmentId: z.string().nullish(),
+  })),
+})
+const assignedAliases = z.object({ aliases: z.array(z.object({ alias: z.string(), redirect: z.string().nullish() })) })
+const hostname = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/i
+
+async function findProductionUrl(project: Project, deployment: ProductionDeployment, run: Run): Promise<string | undefined> {
+  try {
+    const [domains, assigned] = await Promise.all([
+      readApi(project, `/v9/projects/${project.projectId}/domains`, run, { target: 'production', verified: 'true', redirects: 'false' }),
+      readApi(project, `/v2/deployments/${deployment.id}/aliases`, run),
+    ])
+    const aliases = new Set(assignedAliases.parse(assigned).aliases.filter(alias => !alias.redirect).map(alias => alias.alias))
+    const names = projectDomains.parse(domains).domains.filter(domain => domain.projectId === project.projectId
+      && domain.verified && !domain.redirect && !domain.gitBranch && !domain.customEnvironmentId
+      && domain.name.length <= 253 && hostname.test(domain.name) && aliases.has(domain.name)).map(domain => domain.name)
+    const domain = names.find(name => !name.endsWith('.vercel.app')) ?? names[0]
+    return domain ? `https://${domain}` : undefined
+  } catch {
+    return undefined
+  }
+}
+
+export async function promoteStagedProduction(project: Project, previous: ProductionDeployment, staged: ProductionDeployment, run: Run): Promise<string | undefined> {
   checkLink(project)
   if (staged.id === previous.id || !/^dpl_[\w-]+$/.test(staged.id)) throw new Error('Expected a separate staged Production deployment.')
   const response = await readApi(project, `/v13/deployments/${staged.id}`, run)
@@ -72,7 +99,7 @@ export async function promoteStagedProduction(project: Project, previous: Produc
   } catch {
     throw new Error(`Could not confirm the Production route after the promotion request. Check vercel promote status --scope ${project.orgId}. If ${staged.id} is current and needs recovery, run ${rollback}.`)
   }
-  if (current.id === staged.id && current.url === staged.url) return
+  if (current.id === staged.id && current.url === staged.url) return findProductionUrl(project, staged, run)
   if (current.id !== active.id || current.url !== active.url) {
     throw new Error(`Production now points to a different deployment (${current.id}). Review the active release before making further changes.`)
   }

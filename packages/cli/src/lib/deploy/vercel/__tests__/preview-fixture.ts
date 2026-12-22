@@ -1,4 +1,5 @@
-import { writeFile } from 'node:fs/promises'
+import { mkdir, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import type { runVercelPreviewRelease } from '../release'
 import type { stageSource as stageSourceType } from '../live'
 
@@ -31,7 +32,13 @@ export function setupPreviewFixture(cwd: string, fresh = false, exists = true) {
   const deployment: { url: string; readyState: string; target: string | null; environment?: string } = { url, readyState: 'READY', target: null, environment: 'preview' }
   const release = jest.fn(async (_options: Parameters<typeof runVercelPreviewRelease>[0]) => {})
   const fetch = jest.fn(async () => Response.json({ status: 'ok' }))
-  const stageSource = jest.fn(async (..._args: Parameters<typeof stageSourceType>) => 'a'.repeat(64))
+  const profile = { regions: ['iad1'] }
+  const stageSource = jest.fn(async (...[, scratch]: Parameters<typeof stageSourceType>) => {
+    const upload = join(scratch, 'upload')
+    await mkdir(upload)
+    await writeFile(join(upload, 'vercel.json'), JSON.stringify(profile))
+    return 'a'.repeat(64)
+  })
   const run = jest.fn(async (_command: string, args: string[], _app: string, input?: string) => {
     const [verb, sub] = args
     if (verb === 'api' && sub.startsWith('/v10/projects/prj_123/env?')) {
@@ -79,7 +86,7 @@ export function setupPreviewFixture(cwd: string, fresh = false, exists = true) {
     if (verb === 'integration' && sub === 'add') {
       if (provision.interrupted) throw new Error('provisioning interrupted')
       expect(bound).toBe(false)
-      expect(args).toEqual(expect.arrayContaining(['free_v3', 'region=iad1', 'auth=false', 'preview', '--no-env-pull']))
+      expect(args).toEqual(expect.arrayContaining(['free_v3', `region=${profile.regions[0]}`, 'auth=false', 'preview', '--no-env-pull']))
       bound = true
       resources.push({ name: args[args.indexOf('--name') + 1], id: 'store_1', projects: [serverProject.name] })
       Object.assign(bindings, database)
@@ -116,5 +123,5 @@ export function setupPreviewFixture(cwd: string, fresh = false, exists = true) {
   })
   const deps = { run, release, fetch, stageSource }
   const opts = { cwd, project: 'shop', scope: 'commerce', expectedNeonEndpointId: fresh ? undefined : ep }
-  return { deps, opts, bindings, prod, previewRecords, resources, deployment, provision, history, storeHints }
+  return { deps, opts, profile, bindings, prod, previewRecords, resources, deployment, provision, history, storeHints }
 }

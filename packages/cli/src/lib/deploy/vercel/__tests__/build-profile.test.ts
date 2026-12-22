@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
-import { mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { prepareVercelBuildProfile } from '../build-profile'
 
 const template = resolve(__dirname, '../../../../../../create-app/template/next.config.ts')
@@ -21,6 +21,38 @@ describe('the staged Vercel build profile', () => {
   })
 
   afterEach(async () => { await rm(appDir, { recursive: true, force: true }) })
+
+  it.each([
+    'src/app/page.tsx',
+    'src/app/(backend)/backend/layout.tsx',
+    'src/app/(backend)/backend/page.tsx',
+  ])('ships independent auth bootstrap in %s without rewriting it during staging', async name => {
+    const file = join(appDir, name)
+    const source = await readFile(join(dirname(template), name), 'utf8')
+    expect(source).toMatch(/bootstrap\(\)[\s\S]+const auth = await/)
+    await mkdir(dirname(file), { recursive: true })
+    await writeFile(file, source)
+    await prepareVercelBuildProfile(appDir)
+    expect(await readFile(file, 'utf8')).toBe(source)
+  })
+
+  it('repairs the published 0.10.1 dashboard entry once and leaves customized pages intact', async () => {
+    const file = join(appDir, 'src/app/(backend)/backend/page.tsx')
+    const legacy = (await readFile(join(__dirname, 'fixtures/standalone-0.10.1-backend-index.txt'), 'utf8')).replaceAll('\n', '\r\n')
+    await mkdir(dirname(file), { recursive: true })
+    await writeFile(file, legacy)
+    await prepareVercelBuildProfile(appDir)
+    const staged = await readFile(file, 'utf8')
+    expect(staged).toContain("import { bootstrap } from '@/bootstrap'")
+    expect(staged).toMatch(/  bootstrap\(\)\r\n  const auth = await getAuthFromCookies\(\)/)
+    expect(staged.replaceAll('\r\n', '')).not.toContain('\n')
+    await prepareVercelBuildProfile(appDir)
+    expect(await readFile(file, 'utf8')).toBe(staged)
+    const custom = legacy + '\r\nexport const preferredRegion = "fra1"\r\n'
+    await writeFile(file, custom)
+    await prepareVercelBuildProfile(appDir)
+    expect(await readFile(file, 'utf8')).toBe(custom)
+  })
 
   it('updates the shipped standalone resolver and retains its development behavior', async () => {
     await prepareVercelBuildProfile(appDir)

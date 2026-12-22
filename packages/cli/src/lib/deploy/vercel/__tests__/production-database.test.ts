@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Client } from 'pg'
@@ -7,7 +7,10 @@ import { ensureVercelProductionDatabase } from '../production-database'
 jest.mock('pg', () => ({ ...jest.requireActual('pg'), Client: jest.fn() }))
 
 let cwd: string
-beforeEach(async () => { cwd = await mkdtemp(join(tmpdir(), 'mercato-production-db-')) })
+beforeEach(async () => {
+  cwd = await mkdtemp(join(tmpdir(), 'mercato-production-db-'))
+  await writeFile(join(cwd, 'vercel.json'), JSON.stringify({ regions: ['fra1'] }))
+})
 afterEach(async () => { await rm(cwd, { force: true, recursive: true }) })
 
 function fixture() {
@@ -38,7 +41,7 @@ function fixture() {
     }
     if (args[0] === 'integration' && args[1] === 'add') {
       state.adds++
-      expect(args).toContain('free_v3')
+      expect(args).toEqual(expect.arrayContaining(['free_v3', 'region=fra1']))
       expect(args[args.indexOf('--environment') + 1]).toBe('production')
       state.name = args[args.indexOf('--name') + 1]
       if (state.cancelAdd) throw new Error('connection lost')
@@ -58,7 +61,7 @@ function fixture() {
       return {}
     } } as unknown as Client
   })
-  return { state, deploy: (preview = 'ep-preview-abc') => ensureVercelProductionDatabase(context, preview, run) }
+  return { state, deploy: (preview = 'ep-preview-abc') => ensureVercelProductionDatabase(context, preview, run, cwd) }
 }
 
 it('creates one Production-only resource, pins its identity without URLs and reuses it', async () => {
@@ -66,6 +69,7 @@ it('creates one Production-only resource, pins its identity without URLs and reu
   const first = await deploy()
   expect(first.expectedNeonEndpointId).toBe('ep-production-abc')
   expect(first.directDatabaseUrl).toContain('@ep-production-abc.')
+  await writeFile(join(cwd, 'vercel.json'), JSON.stringify({ regions: ['fra1', 'iad1'] }))
   expect(await deploy()).toEqual(first)
   expect(state.adds).toBe(1)
   expect(JSON.parse(await readFile(join(cwd, '.vercel', 'mercato-production-prj_test.json'), 'utf8'))).toEqual({

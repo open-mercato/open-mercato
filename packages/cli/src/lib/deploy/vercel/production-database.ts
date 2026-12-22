@@ -3,6 +3,7 @@ import { link, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { saveLink, type ProjectLink, type run as runCommand } from './live'
+import { readNeonProvisioningRegion } from './build-profile'
 import { neonProvisioning, pullProvisionedNeon } from './neon-provisioning'
 import { binding, checkVercelDatabaseIsolation, projectBindings } from './production-config'
 import { resolveNeonDatabasePair } from './release'
@@ -12,7 +13,7 @@ const resources = z.object({ resources: z.array(z.object({ id: z.string().min(1)
 const databaseKeys = ['DATABASE_URL', 'DATABASE_URL_UNPOOLED', 'POSTGRES_URL', 'POSTGRES_URL_NON_POOLING', 'POSTGRES_PRISMA_URL', 'PGHOST', 'PGHOST_UNPOOLED']
 
 export async function ensureVercelProductionDatabase(
-  ctx: ProjectLink & { cwd: string }, expectedPreviewEndpoint: string, run: typeof runCommand,
+  ctx: ProjectLink & { cwd: string }, expectedPreviewEndpoint: string, run: typeof runCommand, upload: string,
 ) {
   const { cwd, projectId, orgId } = ctx
   if (!/^prj_[\w-]+$/.test(projectId) || !/^team_[\w-]+$/.test(orgId)) throw new Error('Invalid Vercel project or team ID.')
@@ -42,9 +43,10 @@ export async function ensureVercelProductionDatabase(
       || inventory.some(record => databaseKeys.includes(record.key) && record.target?.includes('production'))) {
       throw new Error('Existing Production database resources require the original provisioning checkpoint. Use the existing Production promotion workflow for separately managed databases.')
     }
+    const region = await readNeonProvisioningRegion(upload)
     await checkpoint.begin()
     try {
-      await vc(['integration', 'add', 'neon', '--name', checkpoint.name, '--billing-plan', 'free_v3', '--meta', 'region=iad1', '--meta', 'auth=false', '--environment', 'production', '--no-env-pull', '--json'])
+      await vc(['integration', 'add', 'neon', '--name', checkpoint.name, '--billing-plan', 'free_v3', '--meta', `region=${region}`, '--meta', 'auth=false', '--environment', 'production', '--no-env-pull', '--json'])
     } catch {
       throw new Error('Production Neon provisioning did not complete. Check the named resource in Vercel Marketplace before retrying.')
     }

@@ -16,8 +16,14 @@ jest.mock('next/headers', () => ({
   headers: jest.fn(async () => headerStore),
 }))
 
+const mockBootstrap = jest.fn()
+jest.mock('@/bootstrap', () => ({ bootstrap: mockBootstrap }))
+
 jest.mock('@open-mercato/shared/lib/auth/server-render', () => ({
-  getStaffAuthForServerRender: jest.fn(async () => ({ sub: 'user-1', tenantId: 'tenant-1', features: [] })),
+  getStaffAuthForServerRender: jest.fn(async () => {
+    expect(mockBootstrap).toHaveBeenCalled()
+    return { sub: 'user-1', tenantId: 'tenant-1', features: [] }
+  }),
 }))
 
 jest.mock('@open-mercato/ui/backend/AppShell', () => ({
@@ -77,6 +83,7 @@ jest.mock('@/components/BackendHeaderChrome', () => ({ BackendHeaderChrome: () =
  */
 describe('Backend layout served locale set', () => {
   beforeEach(() => {
+    mockBootstrap.mockClear()
     resolveSupportedLocalesForServerRender.mockClear()
     resolveTranslations.mockClear()
   })

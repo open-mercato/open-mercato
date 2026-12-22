@@ -1,6 +1,8 @@
+import { createHash } from 'node:crypto'
 import { lstat, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { subset, validRange } from 'semver'
+import { z } from 'zod'
 
 const hostedBuild = 'corepack yarn generate && NODE_OPTIONS=--max-old-space-size=5120 corepack yarn next build'
 const verifiedCiBuild = 'corepack yarn generate && OM_SKIP_NEXT_BUILD_TYPECHECK="$OM_TYPES_VERIFIED" NODE_OPTIONS=--max-old-space-size=4096 corepack yarn next build'
@@ -51,6 +53,17 @@ function supportsCiBuildProfile(nextConfig: string): boolean {
     'typescript: { ignoreBuildErrors: isCiGateBuild },',
     '...(isCiGateBuild ? { turbopackFileSystemCacheForBuild: false } : {}),',
   ].every(line => lines.has(line))
+}
+
+const neonRegion = z.enum(['cle1', 'iad1', 'pdx1', 'fra1', 'lhr1', 'syd1', 'sin1', 'gru1'])
+const neonPlacement = z.object({ regions: z.tuple([neonRegion]) })
+
+export async function readNeonProvisioningRegion(upload: string): Promise<string> {
+  const placement = neonPlacement.safeParse(JSON.parse(await readFile(join(upload, 'vercel.json'), 'utf8')))
+  if (!placement.success) {
+    throw new Error(`Creating a Neon database requires one supported region in vercel.json. Set regions to a single value from: ${neonRegion.options.join(', ')}.`)
+  }
+  return placement.data.regions[0]
 }
 
 const workerDockerfile = 'Dockerfile.mercato-worker'
@@ -136,6 +149,39 @@ async function readOptionalFile(path: string): Promise<string | null> {
   return readFile(path, 'utf8')
 }
 
+// Only rewrite shipped standalone pages. Custom pages own their bootstrap order.
+const standaloneAuthPages = {
+  'src/app/page.tsx': ['c0a34e457a49748de6171a113383280e424992bbb8f70f97848a12762d23da26'],
+  'src/app/(backend)/backend/layout.tsx': [
+    'c7ee22555f6a72696d74140c9baeb998fe10af79eeb93e0fd92ddcb509900857',
+    'efa4a7fcfd683a32fa7b5a3d97e7996053b240a3547b489544a2d10d5079e2c0',
+  ],
+  'src/app/(backend)/backend/page.tsx': [
+    '1e04283b2b8162b04cb75cad433d848c0936bbca9eb869dadb3a52ec83d096d0',
+    '00152581140a277804acff24284eea16490c873fe8100151965ccdf724914ff6',
+  ],
+}
+
+async function prepareStandaloneAuthPages(appDir: string): Promise<void> {
+  for (const [name, knownSources] of Object.entries(standaloneAuthPages)) {
+    const file = join(appDir, name)
+    const source = await readOptionalFile(file)
+    if (source === null) continue
+    const normalized = source.replaceAll('\r\n', '\n')
+    if (!knownSources.includes(createHash('sha256').update(normalized).digest('hex'))) continue
+    const page = name === 'src/app/page.tsx'
+      ? normalized.replace('  const auth = await getAuthFromCookies()', [
+        "  if ((await cookies()).has('auth_token')) {",
+        "    const { bootstrap } = await import('@/bootstrap-api')",
+        '    bootstrap()',
+        '  }',
+        '  const auth = await getAuthFromCookies()',
+      ].join('\n'))
+      : "import { bootstrap } from '@/bootstrap'\n" + normalized.replace('  const auth = await ', '  bootstrap()\n  const auth = await ')
+    await writeFile(file, source.includes('\r\n') ? page.replaceAll('\n', '\r\n') : page)
+  }
+}
+
 /** Configure the upload source before generation and exact-source verification. */
 export async function prepareVercelBuildProfile(appDir: string, withWorker = false): Promise<void> {
   for (const name of ['vercel.ts', 'vercel.toml', 'next.config.js', 'next.config.mjs', 'next.config.mts', 'next.config.cjs']) {
@@ -165,4 +211,5 @@ export async function prepareVercelBuildProfile(appDir: string, withWorker = fal
   for (const [index, name] of names.entries()) {
     if (original[index] !== updated[index]) await writeFile(join(appDir, name), updated[index], { flag: original[index] === null ? 'wx' : 'w' })
   }
+  await prepareStandaloneAuthPages(appDir)
 }

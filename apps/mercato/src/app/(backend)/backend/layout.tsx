@@ -51,6 +51,8 @@ export default async function BackendLayout(props: BackendLayoutProps) {
 }
 
 async function renderBackendLayout({ children, params }: BackendLayoutProps) {
+  const { bootstrap } = await import('@/bootstrap')
+  bootstrap()
   const auth = await getStaffAuthForServerRender()
   const cookieStore = await cookies()
   const headerStore = await headers()

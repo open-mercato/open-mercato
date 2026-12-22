@@ -30,7 +30,7 @@ export async function promoteVercelPreview(
     let releaseEndpoint: string | undefined
     if (options.prepareProduction) {
       console.log('Preparing an isolated Production database for the verified source…')
-      const database = await dependencies.ensureVercelProductionDatabase(context, previewEndpoint, dependencies.run)
+      const database = await dependencies.ensureVercelProductionDatabase(context, previewEndpoint, dependencies.run, join(scratch, 'upload'))
       releaseEndpoint = database.expectedNeonEndpointId
       await dependencies.prepareVercelProductionRelease({
         ...context, app: join(scratch, 'app'), ...database, requestAdminEmail: options.requestAdminEmail, withWorker,
@@ -57,8 +57,8 @@ export async function promoteVercelPreview(
     if (releaseKeys && await dependencies.assertManagedProductionKeys(context, dependencies.run) !== releaseKeys) {
       throw new Error('Production release keys changed during the staged build. Verify the project configuration before retrying.')
     }
-    await dependencies.promoteStagedProduction(context, previous, staged, dependencies.run)
-    return { previous, staged }
+    const productionUrl = await dependencies.promoteStagedProduction(context, previous, staged, dependencies.run)
+    return { previous, staged, productionUrl }
   } finally {
     await rm(scratch, { recursive: true, force: true })
   }

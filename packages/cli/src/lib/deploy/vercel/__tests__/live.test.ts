@@ -62,6 +62,23 @@ it.each([false, true])('links an empty project and stops before all Preview oper
   expect(deps.fetch).not.toHaveBeenCalled()
 })
 
+it('places a new Preview database in the single configured region and preserves an existing binding with multiple regions', async () => {
+  const { deps, opts, profile } = setup(true)
+  profile.regions = ['fra1']
+  const result = await runVercelPreview(opts, deps)
+  expect(deps.run.mock.calls.find(([, args]) => args.includes('free_v3'))?.[1]).toContain('region=fra1')
+  profile.regions.push('iad1')
+  await runVercelPreview({ ...opts, link: { orgId: result.orgId, projectId: result.projectId } }, deps)
+  expect(deps.run.mock.calls.filter(([, args]) => args.includes('free_v3'))).toHaveLength(1)
+})
+
+it.each([['hnd1'], ['fra1', 'iad1']])('rejects unsupported or ambiguous placement before setting Preview secrets or creating Neon (%s)', async (...regions) => {
+  const { deps, opts, profile } = setup(true)
+  profile.regions = regions
+  await expect(runVercelPreview(opts, deps)).rejects.toThrow('one supported region')
+  expect(deps.run.mock.calls.some(([, args]) => args.includes('add'))).toBe(false)
+})
+
 it('provisions free Neon on a previously deployed project and reuses stable secrets on the next release', async () => {
   const { deps, opts, bindings } = setup(true)
   expect(await runVercelPreview(opts, deps)).toEqual({ url, orgId: team.id, projectId: serverProject.id, projectName: serverProject.name })

@@ -143,14 +143,18 @@ export async function runVercelDeploy(args: string[], cwd = process.cwd()): Prom
   }
   const promote = async (target: ProjectLink, source: string) => {
     const { promoteVercelPreview } = await import('./production')
-    const { previous, staged } = await promoteVercelPreview(cwd, target, source, allowProtectionBypass, undefined, options['with-worker'] === true, {
+    const { previous, staged, productionUrl } = await promoteVercelPreview(cwd, target, source, allowProtectionBypass, undefined, options['with-worker'] === true, {
       prepareProduction,
       ...(interactive && prepareProduction ? {
         requestAdminEmail: () => ask('Email for the first Production administrator: '),
         approveProtectionBypass,
       } : {}),
     })
-    console.log(`Vercel Production: ${staged.url}\nPrevious Production deployment: ${previous.id}`)
+    console.log([
+      productionUrl ? `Vercel Production: ${productionUrl}` : 'Production promoted. Find the project URL in Vercel Project Settings → Domains.',
+      `Immutable deployment: ${staged.url}`,
+      `Previous Production deployment: ${previous.id}`,
+    ].join('\n'))
   }
   if (options.promote !== undefined) {
     if (!link) throw new Error('--promote requires a linked standalone app with .vercel/project.json.')

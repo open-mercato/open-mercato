@@ -30,14 +30,14 @@ function setup(withWorker = false, prepareProduction = false) {
       return staged
     }),
     verifyDeploymentHealth: jest.fn(async () => { events.push('health') }),
-    promoteStagedProduction: jest.fn(async () => { events.push('route') }),
+    promoteStagedProduction: jest.fn(async () => { events.push('route'); return 'https://shop.example.com' }),
   }
   return { deps, events, execute: () => promoteVercelPreview(cwd, link, preview.url, true, deps, withWorker, { prepareProduction }) }
 }
 
 it('routes only the staged and health-checked release and retains the rollback ID', async () => {
   const { deps, execute, events } = setup()
-  await expect(execute()).resolves.toEqual({ previous: old, staged })
+  await expect(execute()).resolves.toEqual({ previous: old, staged, productionUrl: 'https://shop.example.com' })
   expect(events).toEqual(['baseline', 'preview', 'source', 'database', 'build', 'health', 'database', 'route'])
   expect(deps.verifyDeploymentHealth).toHaveBeenCalledWith(expect.objectContaining({ url: new URL(staged.url), scope: link.orgId }), deps)
   expect(deps.promoteStagedProduction).toHaveBeenCalledWith({ cwd, ...link }, old, staged, deps.run)
