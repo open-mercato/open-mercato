@@ -129,6 +129,7 @@ export async function reserveCaptureAmount(em: EntityManager, input: {
         tenantId: input.scope.tenantId,
         deletedAt: null,
         capturedAmount: previousCapturedAmount,
+        unifiedStatus: input.transaction.unifiedStatus,
       },
       { capturedAmount: nextCapturedAmount, updatedAt: new Date() },
     )

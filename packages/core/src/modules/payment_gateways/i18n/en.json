@@ -2,6 +2,7 @@
   "payment_gateways.captureMethod.automatic": "Automatic",
   "payment_gateways.captureMethod.manual": "Manual",
   "payment_gateways.column.gatewayStatus": "Gateway status",
+  "payment_gateways.errors.cancelCaptureConflict": "Cannot cancel a payment with captured funds or an outstanding capture reservation.",
   "payment_gateways.errors.cancelCapturedFunds": "This payment already has captured funds or a capture in progress, so it cannot be cancelled. To return the captured amount to the customer, refund it.",
   "payment_gateways.errors.cancelStatus": "Cannot cancel a payment in status \"{status}\"",
   "payment_gateways.errors.captureStatus": "Cannot capture a payment in status \"{status}\"",
