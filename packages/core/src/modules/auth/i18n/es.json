@@ -847,6 +847,7 @@
   "auth.users.errors.alreadyHasPassword": "El usuario ya tiene una contraseña",
   "auth.users.errors.destinationOrganizationOutsideScope": "No se puede asignar el usuario a una organización de destino fuera de su ámbito de acceso.",
   "auth.users.errors.emailExists": "El correo ya está en uso",
+  "auth.users.errors.emailReserved": "Esta dirección de correo está reservada para uso del sistema.",
   "auth.users.errors.invalidRoleAssignment": "El usuario tiene una asignación de rol no válida.",
   "auth.users.errors.lastHolderOfCriticalRole": "No se puede eliminar al último titular activo del rol \"{roleName}\"",
   "auth.users.errors.notFound": "Usuario no encontrado",

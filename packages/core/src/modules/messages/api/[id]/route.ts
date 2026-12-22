@@ -24,6 +24,7 @@ import {
   resolveMessageContext,
   resolveMessageReadAccess,
 } from '../../lib/routeHelpers'
+import { isTechnicalSenderMessage, resolveTechnicalSenderMessageIds } from '../../lib/technicalSender'
 import { resolveUserFeatures, runMessageMutationGuardAfterSuccess, runMessageMutationGuards } from '../guards'
 import {
   errorResponseSchema,
@@ -123,8 +124,15 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
   // Same polarity as the direct-read gate above — an absent visibility is
   // internal by the messages module's own convention, so only an explicitly
   // public message is shown to a non-participant.
+  const threadTechnicalSenderIds = await resolveTechnicalSenderMessageIds(
+    ctx.container,
+    em,
+    scope,
+    threadMessages.filter((threadMessage) => threadMessage.senderUserId === scope.userId),
+  )
   const isThreadMessageParticipant = (threadMessage: { id: string; senderUserId?: string | null }) => (
-    threadMessage.senderUserId === scope.userId || visibleRecipientMessageIds.has(threadMessage.id)
+    (threadMessage.senderUserId === scope.userId && !threadTechnicalSenderIds.has(threadMessage.id))
+    || visibleRecipientMessageIds.has(threadMessage.id)
   )
   const actorVisibleThreadMessages = hasChannelThreadAccess
     ? threadMessages.filter((threadMessage) => (
@@ -202,7 +210,7 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
     updatedAt: message.updatedAt ?? null,
     type: message.type,
     isDraft: message.isDraft,
-    canEditDraft: message.isDraft && message.senderUserId === scope.userId,
+    canEditDraft: message.isDraft && readAccess.isSender,
     canArchive: Boolean(recipient),
     isArchived: recipient?.status === 'archived',
     visibility: message.visibility,
@@ -326,7 +334,10 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
     return Response.json({ error: 'Access denied' }, { status: 403 })
   }
 
-  if (message.senderUserId !== scope.userId) {
+  if (
+    message.senderUserId !== scope.userId
+    || await isTechnicalSenderMessage(ctx.container, em, scope, message)
+  ) {
     return Response.json({ error: 'Access denied' }, { status: 403 })
   }
 
@@ -463,7 +474,8 @@ export async function DELETE(req: Request, { params }: { params: { id: string } 
   }
 
   const isSender = message.senderUserId === scope.userId
-  // Only look the recipient row up when the actor is not the sender: deleting one's own
+    && !(await isTechnicalSenderMessage(ctx.container, em, scope, message))
+  // Only look the recipient row up when the actor is not the author: deleting one's own
   // message is the common path, and the lookup is a decryption-aware query.
   const isRecipient = isSender
     ? false

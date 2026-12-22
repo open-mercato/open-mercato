@@ -668,10 +668,14 @@ const ingestInboundMessageCommand: CommandHandler<IngestInboundMessageInput, Ing
         : undefined,
       tenantId: input.scope.tenantId,
       organizationId: input.scope.organizationId,
+      // Always attribute inbound messages to the tenant's non-human system user
+      // (provisioning it server-side on first ingest) or the sentinel UUID —
+      // never a human assignee (#13873).
       userId: await resolveCommunicationChannelsSystemUserId(
         em,
         input.scope.tenantId,
-        mapping?.assignedUserId ?? null,
+        null,
+        { ensure: true },
       ),
     }
 

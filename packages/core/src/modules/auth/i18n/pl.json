@@ -847,6 +847,7 @@
   "auth.users.errors.alreadyHasPassword": "Użytkownik ma już ustawione hasło",
   "auth.users.errors.destinationOrganizationOutsideScope": "Nie można przypisać użytkownika do organizacji docelowej poza zakresem dostępu.",
   "auth.users.errors.emailExists": "Adres e-mail jest już używany",
+  "auth.users.errors.emailReserved": "Ten adres e-mail jest zarezerwowany do użytku systemowego.",
   "auth.users.errors.invalidRoleAssignment": "Użytkownik ma nieprawidłowo przypisaną rolę.",
   "auth.users.errors.lastHolderOfCriticalRole": "Nie można usunąć ostatniego aktywnego posiadacza roli \"{roleName}\"",
   "auth.users.errors.notFound": "Nie znaleziono użytkownika",

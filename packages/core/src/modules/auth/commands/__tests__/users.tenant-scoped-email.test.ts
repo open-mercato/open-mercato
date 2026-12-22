@@ -149,6 +149,24 @@ describe('auth.users.create — email uniqueness is scoped to the org tenant (#2
 
     expect(findDuplicateCheckWhere()).toMatchObject({ tenantId })
   })
+
+  it.each([
+    `system+communication_channels@${tenantId}.local`,
+    `employee@${tenantId}.local`,
+    'system+anything@custom.local',
+    'principal+wf+org@agent.internal',
+  ])('refuses reserved internal email %s on user create (#13873)', async (reservedEmail) => {
+    const { dataEngine, ctx } = buildContext()
+    mockFindOneWithDecryption.mockResolvedValueOnce({ id: orgId, tenant: { id: tenantId } })
+
+    await expect(handler.execute({
+      email: reservedEmail,
+      password: 'StrongSecret123!',
+      organizationId: orgId,
+    }, ctx)).rejects.toMatchObject({ status: 400 })
+
+    expect(dataEngine.createOrmEntity).not.toHaveBeenCalled()
+  })
 })
 
 describe('auth.users.update — email uniqueness is scoped to the user tenant (#2934)', () => {
@@ -183,5 +201,25 @@ describe('auth.users.update — email uniqueness is scoped to the user tenant (#
     const where = findDuplicateCheckWhere()
     expect(where).toBeDefined()
     expect(where).toMatchObject({ tenantId, id: { $ne: targetUserId } })
+  })
+
+  it.each([
+    `system+communication_channels@${tenantId}.local`,
+    `employee@${tenantId}.local`,
+    'system@foo.local',
+    'agent+task@agent.internal',
+  ])('refuses reserved internal email %s on user update (#13873)', async (reservedEmail) => {
+    const { ctx } = buildContext()
+    mockFindOneWithDecryption.mockImplementation(async (_em: unknown, entity: unknown, where: { id?: unknown }) => {
+      if (entity === User && where.id === targetUserId) {
+        return { id: targetUserId, tenantId, organizationId: orgId, deletedAt: null, email: 'current@example.com', kind: 'human' }
+      }
+      return null
+    })
+
+    await expect(handler.execute({
+      id: targetUserId,
+      email: reservedEmail,
+    }, ctx)).rejects.toMatchObject({ status: 400 })
   })
 })

@@ -1,7 +1,9 @@
 import { lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
+import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { computeEmailHash } from '@open-mercato/core/modules/auth/lib/emailHash'
 import {
   COMMUNICATION_CHANNELS_SYSTEM_USER_ID,
+  ensureCommunicationChannelsSystemUser,
   resolveCommunicationChannelsSystemUserId,
   systemUserEmail,
 } from '../system-user'
@@ -17,7 +19,7 @@ describe('communication_channels system-user helper', () => {
   })
 
   describe('resolveCommunicationChannelsSystemUserId', () => {
-    function makeEm(queryResult: { id?: string } | null): {
+    function makeEm(queryResult: { id?: string; kind?: string | null } | null): {
       getConnection: jest.Mock
       execute: jest.Mock
     } {
@@ -25,35 +27,40 @@ describe('communication_channels system-user helper', () => {
       return { getConnection: jest.fn(() => ({ execute })), execute }
     }
 
-    it('returns the channel-bot user id when the users table has one', async () => {
+    it('returns the channel-bot user id when the users table has a service user', async () => {
+      const em = makeEm({ id: 'channel-bot-user-id', kind: 'service' })
+      const id = await resolveCommunicationChannelsSystemUserId(em as any, 'tenant-1')
+      expect(id).toBe('channel-bot-user-id')
+    })
+
+    it('accepts a legacy mock row without kind (SQL filters non-human rows)', async () => {
       const em = makeEm({ id: 'channel-bot-user-id' })
       const id = await resolveCommunicationChannelsSystemUserId(em as any, 'tenant-1')
       expect(id).toBe('channel-bot-user-id')
     })
 
-    // #5599, first half: `users.email` is encrypted with a per-row IV, so an
-    // equality filter on the plaintext can never match and every caller silently
-    // fell through to its fallback. The lookup must key on the deterministic
-    // `email_hash`.
-    it('matches on email_hash, never on the encrypted email column', async () => {
-      const em = makeEm({ id: 'channel-bot-user-id' })
+    // #5599 + #13873: match on `email_hash` AND require `kind IN ('service', 'agent')`
+    // so a human account occupying the convention address is never adopted.
+    it('matches on email_hash and restricts to non-human service/agent kinds', async () => {
+      const em = makeEm({ id: 'channel-bot-user-id', kind: 'service' })
       await resolveCommunicationChannelsSystemUserId(em as any, 'tenant-1')
 
       const [sql, params] = em.execute.mock.calls[0]
       expect(sql).not.toMatch(/\bemail\s*(=|IN)/i)
       expect(sql).toMatch(/email_hash\s+IN/i)
+      expect(sql).toMatch(/kind\s+IN\s*\(\s*'service'\s*,\s*'agent'\s*\)/i)
       expect(sql).toMatch(/deleted_at\s+IS\s+NULL/i)
       expect(params).toEqual([...lookupHashCandidates(systemUserEmail('tenant-1')), 'tenant-1'])
     })
 
-    // #5599, second half: the previous implementation asked for `auth.users`.
-    // Nothing registers an entity under that name, so MikroORM reads the dot as
-    // a schema qualifier and looks in a schema this project never creates. The
-    // helper swallows the error, so the miss looked exactly like "no channel-bot
-    // user exists" — the same symptom as the encrypted-column defect, which is
-    // why fixing only that one would have left the issue open.
+    it('rejects a human user row even if returned by a mock connection (#13873)', async () => {
+      const em = makeEm({ id: 'human-hijacker-id', kind: 'human' })
+      const id = await resolveCommunicationChannelsSystemUserId(em as any, 'tenant-1', null)
+      expect(id).toBe(COMMUNICATION_CHANNELS_SYSTEM_USER_ID)
+    })
+
     it('names the users table without a schema qualifier', async () => {
-      const em = makeEm({ id: 'channel-bot-user-id' })
+      const em = makeEm({ id: 'channel-bot-user-id', kind: 'service' })
       await resolveCommunicationChannelsSystemUserId(em as any, 'tenant-1')
 
       const [sql] = em.execute.mock.calls[0]
@@ -61,22 +68,16 @@ describe('communication_channels system-user helper', () => {
       expect(sql).not.toMatch(/auth\.users/i)
     })
 
-    // The digests this helper matches on are written by `auth`, so the two sides
-    // must agree on how they are computed (no hash context, per `emailHash.ts`).
-    // A divergence here re-breaks #5599 without failing any other test.
     it('computes the same digest auth writes to users.email_hash', async () => {
-      const em = makeEm({ id: 'channel-bot-user-id' })
+      const em = makeEm({ id: 'channel-bot-user-id', kind: 'service' })
       await resolveCommunicationChannelsSystemUserId(em as any, 'tenant-1')
 
       const [, params] = em.execute.mock.calls[0]
       expect(params).toContain(computeEmailHash(systemUserEmail('tenant-1')))
     })
 
-    // One placeholder per digest — a mismatch would either bind the tenant id
-    // into the IN list or leave a digest unbound, and the fail-soft catch would
-    // turn either into a silent fallback.
     it('binds one placeholder per candidate digest plus the tenant', async () => {
-      const em = makeEm({ id: 'channel-bot-user-id' })
+      const em = makeEm({ id: 'channel-bot-user-id', kind: 'service' })
       await resolveCommunicationChannelsSystemUserId(em as any, 'tenant-1')
 
       const [sql, params] = em.execute.mock.calls[0]
@@ -107,6 +108,105 @@ describe('communication_channels system-user helper', () => {
       }
       const id = await resolveCommunicationChannelsSystemUserId(em as any, 'tenant-1')
       expect(id).toBe(COMMUNICATION_CHANNELS_SYSTEM_USER_ID)
+    })
+  })
+
+  describe('ensureCommunicationChannelsSystemUser (#13873)', () => {
+    const tenantId = '22222222-2222-4222-8222-222222222222'
+
+    function makeProvisionEm(options: {
+      queryRows?: Array<Array<{ id?: string; kind?: string | null }>>
+      flushError?: unknown
+      createdId?: string
+    } = {}) {
+      const calls = [...(options.queryRows ?? [[]])]
+      const execute = jest.fn(async () => calls.shift() ?? [])
+      const createdPayloads: Array<Record<string, unknown>> = []
+      const em: any = {
+        getConnection: jest.fn(() => ({ execute })),
+        getMetadata: jest.fn(() => ({
+          find: (entity: unknown) => (entity === User ? {} : undefined),
+        })),
+        create: jest.fn((_entity: unknown, data: Record<string, unknown>) => {
+          const row = { id: options.createdId ?? 'service-user-1', ...data }
+          createdPayloads.push(row)
+          return row
+        }),
+        persist: jest.fn(),
+        flush: jest.fn(async () => {
+          if (options.flushError) throw options.flushError
+        }),
+        transactional: jest.fn(async (cb: (trx: unknown) => Promise<unknown>) => cb(em)),
+      }
+      em.fork = jest.fn(() => em)
+      return { em, execute, createdPayloads }
+    }
+
+    it('creates a non-interactive kind=service user when none exists', async () => {
+      const { em, createdPayloads } = makeProvisionEm({
+        queryRows: [[]],
+        createdId: 'provisioned-service-user',
+      })
+
+      const id = await ensureCommunicationChannelsSystemUser(em, tenantId)
+
+      expect(id).toBe('provisioned-service-user')
+      expect(createdPayloads).toHaveLength(1)
+      expect(createdPayloads[0]).toMatchObject({
+        email: systemUserEmail(tenantId),
+        emailHash: computeEmailHash(systemUserEmail(tenantId)),
+        passwordHash: null,
+        isConfirmed: false,
+        kind: 'service',
+        tenantId,
+        organizationId: null,
+      })
+    })
+
+    it('returns an existing non-human service/agent user without writing', async () => {
+      const { em } = makeProvisionEm({
+        queryRows: [[{ id: 'existing-service-id', kind: 'service' }]],
+      })
+
+      const id = await ensureCommunicationChannelsSystemUser(em, tenantId)
+
+      expect(id).toBe('existing-service-id')
+      expect(em.create).not.toHaveBeenCalled()
+    })
+
+    it('refuses to adopt an existing human user holding the convention address', async () => {
+      const { em } = makeProvisionEm({
+        queryRows: [[{ id: 'human-hijacker-id', kind: 'human' }]],
+      })
+
+      const id = await ensureCommunicationChannelsSystemUser(em, tenantId)
+
+      expect(id).toBeNull()
+      expect(em.create).not.toHaveBeenCalled()
+      expect(em.persist).not.toHaveBeenCalled()
+    })
+
+    it('recovers from a concurrent 23505 race by returning the winning service user', async () => {
+      const { em } = makeProvisionEm({
+        queryRows: [[], [{ id: 'race-winner-service', kind: 'service' }]],
+        flushError: Object.assign(new Error('duplicate key'), { code: '23505' }),
+      })
+
+      const id = await ensureCommunicationChannelsSystemUser(em, tenantId)
+
+      expect(id).toBe('race-winner-service')
+    })
+
+    it('provisions on demand when resolveCommunicationChannelsSystemUserId is called with ensure=true', async () => {
+      const { em } = makeProvisionEm({
+        // 1st query: non-human lookup misses; 2nd query: ensure pre-check misses -> creates service user
+        queryRows: [[], []],
+        createdId: 'on-demand-service-id',
+      })
+
+      const id = await resolveCommunicationChannelsSystemUserId(em, tenantId, null, { ensure: true })
+
+      expect(id).toBe('on-demand-service-id')
     })
   })
 })

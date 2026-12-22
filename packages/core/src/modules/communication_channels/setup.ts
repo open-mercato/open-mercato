@@ -6,6 +6,7 @@ import { CommunicationChannel } from './data/entities'
 import { isAutomaticSyncAvailable, pollTickScheduleId, stableScheduleUuid } from './lib/automatic-sync'
 import { COMMUNICATION_CHANNELS_QUEUES } from './lib/queue'
 import { registerCommunicationChannelsRetentionSchedule } from './lib/retention'
+import { ensureCommunicationChannelsSystemUser } from './lib/system-user'
 import { isTestChannelSeedingEnabled, TEST_SEED_PROVIDER_KEY } from './lib/test-seed'
 
 const logger = createLogger('communication_channels')
@@ -173,7 +174,30 @@ export const setup: ModuleSetupConfig = {
     ],
   },
 
-  async seedDefaults({ container, organizationId, tenantId }) {
+  async onTenantCreated({ em, tenantId }) {
+    try {
+      await ensureCommunicationChannelsSystemUser(em, tenantId)
+    } catch (error) {
+      logger.warn('Failed to provision communication_channels system user during tenant creation', {
+        err: error,
+        tenantId,
+      })
+    }
+  },
+
+  async seedDefaults({ em, container, organizationId, tenantId }) {
+    try {
+      const resolvedEm = em ?? (container.resolve('em') as EntityManager | undefined)
+      if (resolvedEm) {
+        await ensureCommunicationChannelsSystemUser(resolvedEm, tenantId)
+      }
+    } catch (error) {
+      logger.warn('Failed to provision communication_channels system user during seedDefaults', {
+        err: error,
+        tenantId,
+      })
+    }
+
     if (isTestChannelSeedingEnabled() && process.env.SYSTEM_EMAIL_PROVIDER === TEST_SEED_PROVIDER_KEY) {
       const em = (container.resolve('em') as EntityManager).fork()
       const existing = await findOneWithDecryption(

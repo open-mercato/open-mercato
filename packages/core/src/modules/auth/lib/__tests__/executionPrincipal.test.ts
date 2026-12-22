@@ -284,4 +284,32 @@ describe('resolveExecutionPrincipalUserId', () => {
       resolved.userId,
     )
   })
+
+  it('ignores a human user occupying the deterministic execution principal email (#13873)', async () => {
+    storeFor('User').push({
+      id: 'human-impersonator',
+      emailHash: computeEmailHash(executionPrincipalEmail('workflow:hijack', ORG)),
+      tenantId: TENANT,
+      deletedAt: null,
+      kind: 'human',
+    })
+
+    expect(
+      await resolveExecutionPrincipalUserId(fakeEm as never, 'workflow:hijack', SCOPE),
+    ).toBeNull()
+  })
+
+  it('resolves both service and agent execution principals', async () => {
+    storeFor('User').push({
+      id: 'agent-principal-1',
+      emailHash: computeEmailHash(executionPrincipalEmail('task:agent-1', ORG, 'agent')),
+      tenantId: TENANT,
+      deletedAt: null,
+      kind: 'agent',
+    })
+
+    expect(
+      await resolveExecutionPrincipalUserId(fakeEm as never, 'task:agent-1', SCOPE, 'agent'),
+    ).toBe('agent-principal-1')
+  })
 })

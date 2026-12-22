@@ -21,6 +21,10 @@ import { resolveChannelThreadAccessSafely } from './lib/channel-thread-access'
 import { createChannelFolderCursorStore } from './lib/channel-folder-cursor-store'
 import { buildChannelInboxPredicate } from './lib/channel-inbox-predicate'
 import {
+  buildInboundMessagePredicate,
+  findInboundChannelMessageIds,
+} from './lib/inbound-message-predicate'
+import {
   createCommunicationChannelsPrivacyHandler,
   type IntegrationCredentialsDeleter,
 } from './lib/privacy'
@@ -78,6 +82,11 @@ function registerServices(container: AppContainer) {
     // inbound messages on unassigned conversations of channels the actor may work.
     // Same optional-module, fail-closed contract: absent module = no widening.
     communicationChannelsBuildChannelInboxPredicate: asValue(buildChannelInboxPredicate),
+    // Inbound technical-sender predicates (#13873): identify messages linked as
+    // inbound channel deliveries so `messages` never grants author-side rights
+    // to their technical sender (including legacy rows without `cc:` keys).
+    communicationChannelsBuildInboundMessagePredicate: asValue(buildInboundMessagePredicate),
+    communicationChannelsIsInboundMessage: asValue(findInboundChannelMessageIds),
     communicationChannelsPrivacyHandler: asScopedService((scope) =>
       createCommunicationChannelsPrivacyHandler(
         scope.resolve<EntityManager>('em'),

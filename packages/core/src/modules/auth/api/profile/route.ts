@@ -19,6 +19,7 @@ import { resolveUserDataSubject } from '@open-mercato/core/modules/auth/lib/user
 import { userTimeZoneSchema } from '@open-mercato/shared/lib/date-locale/validation'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { PROFILE_PASSWORD_PROOF, type ProfilePasswordProof } from '@open-mercato/core/modules/auth/lib/profilePasswordProof'
+import { isReservedInternalEmail } from '@open-mercato/core/modules/auth/lib/reservedEmails'
 import { isCrossSiteBrowserRequest } from '@open-mercato/shared/lib/url'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { sendStaffCredentialEmail } from '@open-mercato/core/modules/auth/lib/sendStaffCredentialEmail'
@@ -222,6 +223,20 @@ export async function PUT(req: Request) {
         email: String(user.email),
         updatedAt: user.updatedAt instanceof Date ? user.updatedAt.toISOString() : null,
       })
+    }
+    if (emailChanged && parsed.data.email) {
+      const targetTenantId = user.tenantId ? String(user.tenantId) : (actorTenantId ?? null)
+      if (isReservedInternalEmail(parsed.data.email, targetTenantId)) {
+        const message = translate('auth.users.errors.emailReserved', 'This email address is reserved for system use.')
+        return NextResponse.json(
+          {
+            error: message,
+            fieldErrors: { email: message },
+            issues: [{ path: ['email'], message }],
+          },
+          { status: 400 },
+        )
+      }
     }
     const previousIdentity = {
       id: String(user.id),

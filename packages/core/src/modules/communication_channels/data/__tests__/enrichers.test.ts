@@ -25,7 +25,9 @@ function makeParticipantQuery(rows: Array<{ id: string }>) {
     on: jest.fn(() => joinBuilder),
   }
   const expressionBuilder: any = jest.fn((...args: unknown[]) => args)
-  expressionBuilder.or = jest.fn((expressions: unknown[]) => expressions)
+  expressionBuilder.or = jest.fn((expressions: unknown[]) => ({ or: expressions }))
+  expressionBuilder.and = jest.fn((expressions: unknown[]) => ({ and: expressions }))
+  expressionBuilder.not = jest.fn((expression: unknown) => ({ not: expression }))
   const query: any = {
     selectFrom: jest.fn(() => query),
     leftJoin: jest.fn((_table: string, join: (builder: any) => unknown) => {
@@ -327,7 +329,9 @@ describe('message-channel enricher — participant scope agrees with the list ro
       on: (...args: unknown[]) => { on.push(args); return joinBuilder },
     }
     const expressionBuilder: any = (...args: unknown[]) => { or.push(args); return args }
-    expressionBuilder.or = (expressions: unknown[]) => expressions
+    expressionBuilder.or = (expressions: unknown[]) => ({ or: expressions })
+    expressionBuilder.and = (expressions: unknown[]) => ({ and: expressions })
+    expressionBuilder.not = (expression: unknown) => ({ not: expression })
     const query: any = {
       selectFrom: () => query,
       leftJoin: (_table: string, join: (builder: any) => unknown) => { join(joinBuilder); return query },
@@ -359,20 +363,16 @@ describe('message-channel enricher — participant scope agrees with the list ro
       container: { resolve: () => null },
     } as any)
 
-    // Both must emit the exact same sender-OR-recipient predicate — a drift in
+    // Both must emit the exact same author-OR-recipient predicate — a drift in
     // either call site would break this equality.
     expect(enricherRecorder.signature()).toEqual(routeRecorder.signature())
-    expect(routeRecorder.signature()).toEqual({
-      onRef: [['m.id', '=', 'r.message_id']],
-      on: [
-        ['r.recipient_user_id', '=', 'user-1'],
-        ['r.deleted_at', 'is', null],
-      ],
-      or: [
-        ['m.sender_user_id', '=', 'user-1'],
-        ['r.message_id', 'is not', null],
-      ],
-    })
+    expect(routeRecorder.signature().onRef).toEqual([['m.id', '=', 'r.message_id']])
+    expect(routeRecorder.signature().on).toEqual([
+      ['r.recipient_user_id', '=', 'user-1'],
+      ['r.deleted_at', 'is', null],
+    ])
+    expect(routeRecorder.signature().or).toContainEqual(['m.sender_user_id', '=', 'user-1'])
+    expect(routeRecorder.signature().or).toContainEqual(['r.message_id', 'is not', null])
   })
 })
 
