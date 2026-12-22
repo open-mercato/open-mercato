@@ -816,6 +816,7 @@
   "wms.backend.inventory.reserve.description": "Zablokuj towar z dostępnych zapasów. System przydzieli wg skonfigurowanej strategii rotacji.",
   "wms.backend.inventory.reserve.errors.failed": "Nie udało się zarezerwować towaru.",
   "wms.backend.inventory.reserve.errors.insufficientStock": "Niewystarczający stan dostępny do realizacji tej rezerwacji.",
+  "wms.backend.inventory.reserve.errors.lotNotFound": "Dla wybranego wariantu nie istnieje partia o tym numerze.",
   "wms.backend.inventory.reserve.errors.quantityInvalid": "Podaj dodatnią ilość.",
   "wms.backend.inventory.reserve.errors.serialRequired": "Wprowadź numer seryjny dla tego wariantu.",
   "wms.backend.inventory.reserve.errors.variantRequired": "Wybierz wariant.",

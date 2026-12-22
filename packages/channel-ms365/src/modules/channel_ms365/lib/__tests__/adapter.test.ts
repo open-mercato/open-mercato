@@ -1492,3 +1492,112 @@ describe('Ms365ChannelAdapter.resolveContact + normalizeInbound', () => {
     expect(normalized.channelMetadata).toMatchObject({ graphMessageId: 'g1' })
   })
 })
+
+describe('Ms365ChannelAdapter page byte budget', () => {
+  const largeBody = 'x'.repeat(1000)
+
+  beforeEach(() => {
+    process.env.OM_CHANNEL_MS365_MAX_PAGE_BYTES = '1500'
+  })
+
+  afterEach(() => {
+    delete process.env.OM_CHANNEL_MS365_MAX_PAGE_BYTES
+  })
+
+  function fetchHistory(channelState: Record<string, unknown> | undefined) {
+    return getMs365ChannelAdapter().fetchHistory!({ conversationId: 'inbox', credentials: userCredentials, scope, channelState })
+  }
+
+  it('AC-1: a delta page stops at the byte budget and the next call resumes after the consumed messages', async () => {
+    const mimeFetches: string[] = []
+    const followed: string[] = []
+    setGraphMailClient({
+      ...emptyGraph(),
+      continueDelta: async (_auth, link) => {
+        followed.push(link)
+        return {
+          value: [
+            { id: 'a', receivedDateTime: '2026-09-04T10:01:00Z' },
+            { id: 'b', receivedDateTime: '2026-09-04T10:04:00Z' },
+            { id: 'c', receivedDateTime: '2026-09-04T10:02:00Z' },
+            { id: 'd', receivedDateTime: '2026-09-04T10:03:00Z' },
+          ],
+          deltaLink: 'https://graph.microsoft.com/v1.0/delta?$deltatoken=advanced',
+        }
+      },
+      getMessageMime: async (_auth, id) => {
+        mimeFetches.push(id)
+        return buildRawMime(`${id}@example.com`, largeBody)
+      },
+    })
+    const first = await fetchHistory({
+      deltaLink: 'https://graph.microsoft.com/v1.0/delta?$deltatoken=current',
+      receivedWatermark: '2026-09-04T10:00:00.000Z',
+    })
+    expect(first.messages.map((m) => m.externalMessageId)).toEqual(['a@example.com', 'b@example.com'])
+    expect(first.hasMore).toBe(true)
+    const pinned = decodeCursor(first.nextCursor)
+    expect(pinned.deltaLink).toContain('$deltatoken=current')
+    expect(pinned.receivedWatermark).toBe('2026-09-04T10:00:00.000Z')
+
+    const second = await fetchHistory(pinned)
+    expect(second.messages.map((m) => m.externalMessageId)).toEqual(['c@example.com', 'd@example.com'])
+    expect(second.hasMore).toBe(false)
+    const finalState = decodeCursor(second.nextCursor)
+    expect(finalState.deltaLink).toContain('$deltatoken=advanced')
+    expect(finalState.receivedWatermark).toBe('2026-09-04T10:04:00.000Z')
+    expect(finalState.pageConsumedIds).toBeUndefined()
+    expect(followed).toEqual([
+      'https://graph.microsoft.com/v1.0/delta?$deltatoken=current',
+      'https://graph.microsoft.com/v1.0/delta?$deltatoken=current',
+    ])
+    expect(mimeFetches).toEqual(['a', 'b', 'c', 'd'])
+  })
+
+  it('AC-2: a bootstrap delta page stopped at the byte budget resumes after the consumed messages', async () => {
+    const mimeFetches: string[] = []
+    const recent = new Date(Date.now() - 30_000).toISOString()
+    setGraphMailClient({
+      ...emptyGraph(),
+      startInboxDelta: async () => ({
+        value: [
+          { id: 'a', receivedDateTime: recent },
+          { id: 'b', receivedDateTime: recent },
+          { id: 'c', receivedDateTime: recent },
+        ],
+        nextLink: 'https://graph.microsoft.com/v1.0/next?page=2',
+      }),
+      getMessageMime: async (_auth, id) => {
+        mimeFetches.push(id)
+        return buildRawMime(`${id}@example.com`, largeBody)
+      },
+    })
+    const first = await fetchHistory({})
+    expect(first.messages.map((m) => m.externalMessageId)).toEqual(['a@example.com', 'b@example.com'])
+    expect(first.hasMore).toBe(true)
+    const second = await fetchHistory(decodeCursor(first.nextCursor))
+    expect(second.messages.map((m) => m.externalMessageId)).toEqual(['c@example.com'])
+    expect(decodeCursor(second.nextCursor).nextLink).toContain('page=2')
+    expect(mimeFetches).toEqual(['a', 'b', 'c'])
+  })
+
+  it('AC-3: an import list page stops at the byte budget and the next call resumes after the consumed messages', async () => {
+    const mimeFetches: string[] = []
+    setGraphMailClient({
+      ...emptyGraph(),
+      listInboxMessages: async () => ({ value: [{ id: 'a' }, { id: 'b' }, { id: 'c' }] }),
+      getMessageMime: async (_auth, id) => {
+        mimeFetches.push(id)
+        return buildRawMime(`${id}@example.com`, largeBody)
+      },
+    })
+    const adapter = getMs365ChannelAdapter()
+    const first = await adapter.importHistory!({ credentials: userCredentials, scope, sinceDays: 7, maxMessages: 10 })
+    expect(first.messages.map((m) => m.externalMessageId)).toEqual(['a@example.com', 'b@example.com'])
+    expect(first.hasMore).toBe(true)
+    const second = await adapter.importHistory!({ credentials: userCredentials, scope, sinceDays: 7, maxMessages: 10, cursor: first.nextCursor })
+    expect(second.messages.map((m) => m.externalMessageId)).toEqual(['c@example.com'])
+    expect(second.hasMore).toBe(false)
+    expect(mimeFetches).toEqual(['a', 'b', 'c'])
+  })
+})
