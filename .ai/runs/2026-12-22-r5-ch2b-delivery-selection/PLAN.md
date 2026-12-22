@@ -24,7 +24,7 @@
 | 2 | 2.1 | POST /sessions/current/delivery through checkout.session.update | inline | done | 0ebca597e4 |
 | 2 | 2.2 | §5.2 invalidation: address change, cart change on GET, review entry re-pricing | inline | done | d6a8da711e |
 | 2 | 2.3 | Payment methods listing and POST /sessions/current/payment | inline | done | 0c082af642 |
-| 2 | 2.4 | Guards, generate and the upgrade-notes fragment | inline | todo | — |
+| 2 | 2.4 | Guards, generate and the upgrade-notes fragment | inline | done | d7e2b5432e |
 | 3 | 3.1 | Integration specs TC-CHKT-058 and TC-CHKT-059 | inline | todo | — |
 | 3 | 3.2 | Checkout spec §21 v2.4.20 and cart spec rev line | inline | todo | — |
 
