@@ -77,6 +77,8 @@ export const checkoutDeliveryOptionDocSchema = z.object({
   serviceCode: z.string().nullable(),
   label: z.string(),
   cost: moneyInputSchema,
+  costGross: moneyInputSchema,
+  deliveryDiscount: moneyInputSchema,
   currencyCode: z.string(),
   estimatedDays: z.number().nullable(),
   source: z.enum(['carrier', 'flat_rate']),
