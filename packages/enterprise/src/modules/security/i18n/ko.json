@@ -370,7 +370,6 @@
   "security.login.mfaChallenge.totp.description": "아래에 2단계 인증 앱 또는 브라우저 확장 프로그램에서 제공하는 코드를 입력하세요.",
   "security.login.mfaChallenge.totp.placeholder": "XXXXXX",
   "security.login.mfaChallenge.totp.title": "2단계 인증",
-  "security.menu.profile.securityMfa": "보안 및 MFA",
   "security.notifications.enforcementDeadline.bodyImmediate": "이제 조직에서 MFA를 요구합니다. 계정 접근을 유지하려면 즉시 MFA를 설정하세요.",
   "security.notifications.enforcementDeadline.bodyOverdue": "MFA 등록 마감일인 {deadline}이(가) 지났습니다. 계정 접근을 유지하려면 즉시 MFA를 설정하세요.",
   "security.notifications.enforcementDeadline.bodyWithDeadline": "이제 조직에서 MFA를 요구합니다. 계정 접근을 유지하려면 {deadline} 전까지 {days}일 이내에 설정하세요.",
