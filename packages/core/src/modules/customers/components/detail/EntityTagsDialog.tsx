@@ -1,6 +1,7 @@
 'use client'
 
 import * as React from 'react'
+import dynamic from 'next/dynamic'
 import { Check, Plus, Search, SearchX, SlidersHorizontal, Tag, X } from 'lucide-react'
 import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
 import { VisuallyHidden } from '@radix-ui/react-visually-hidden'
@@ -20,7 +21,6 @@ import {
   DialogTitle,
 } from '@open-mercato/ui/primitives/dialog'
 import type { TagSummary } from './types'
-import { ManageTagsDialog } from './ManageTagsDialog'
 import {
   readLegacyRelationshipHealth,
   resolveEffectiveRelationshipHealth,
@@ -35,6 +35,7 @@ import { isReservedTagCategoryKind } from '../../lib/reservedTagCategoryKinds'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('customers')
+const ManageTagsDialog = dynamic(() => import('./ManageTagsDialog').then((module) => module.ManageTagsDialog), { ssr: false })
 
 type DictEntry = { id: string; value: string; label: string; color?: string | null }
 
@@ -424,6 +425,7 @@ export function EntityTagsDialog({
   const [activeCategoryKind, setActiveCategoryKind] = React.useState<string | null>(null)
   const [newEntryInputByKind, setNewEntryInputByKind] = React.useState<Record<string, string | null>>({})
   const [creatingKind, setCreatingKind] = React.useState<string | null>(null)
+  const settingsButtonRef = React.useRef<HTMLButtonElement>(null)
   const [manageTagsOpen, setManageTagsOpen] = React.useState(false)
   const [activeCategoryPage, setActiveCategoryPage] = React.useState(1)
   // Short-page termination instead of `page < totalPages` — see
@@ -1228,6 +1230,7 @@ export function EntityTagsDialog({
                 variant="outline"
                 size="sm"
                 className="h-auto gap-2 rounded-lg px-3.5 py-2 text-sm font-medium"
+                ref={settingsButtonRef}
                 onClick={() => setManageTagsOpen(true)}
               >
                 <SlidersHorizontal className="size-3.5" />
@@ -1499,9 +1502,10 @@ export function EntityTagsDialog({
         </div>
       </DialogContent>
 
-      {canManageSettings ? (
+      {canManageSettings && manageTagsOpen ? (
         <ManageTagsDialog
-          open={manageTagsOpen}
+          open
+          returnFocusRef={settingsButtonRef}
           onClose={() => {
             setManageTagsOpen(false)
             void loadData()
