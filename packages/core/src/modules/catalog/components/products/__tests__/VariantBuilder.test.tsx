@@ -51,13 +51,15 @@ jest.mock('@open-mercato/ui/primitives/switch', () => ({
     />
   ),
 }))
+let mockLocale = 'en'
+
 jest.mock('@open-mercato/shared/lib/i18n/context', () => {
   const translate = (key: string, fallback?: string, vars?: Record<string, unknown>) => {
     const base = (fallback ?? key) as string
     if (vars) return base.replace(/\{\{(\w+)\}\}/g, (_, token) => String(vars[token] ?? ''))
     return base
   }
-  return { useT: () => translate }
+  return { useT: () => translate, useOptionalLocale: () => mockLocale }
 })
 
 jest.mock('../ProductMediaManager', () => ({
@@ -264,6 +266,10 @@ describe('VariantDimensionsSection', () => {
 })
 
 describe('VariantPricesSection', () => {
+  beforeEach(() => {
+    mockLocale = 'en'
+  })
+
   it('renders price inputs for each price kind', () => {
     const setValue = jest.fn()
     render(
@@ -351,6 +357,37 @@ describe('VariantPricesSection', () => {
     }} showHeader={false} embedded />)
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     expect(retailInput).not.toHaveAttribute('aria-invalid')
+  })
+
+  it('formats saved prices and empty placeholders in the active locale and currency precision', () => {
+    mockLocale = 'pl'
+    const setValue = jest.fn()
+    render(
+      <VariantPricesSection
+        values={createDefaultValues({
+          prices: {
+            'pk-1': { priceKindId: 'pk-1', amount: '246.0000', currencyCode: 'PLN', displayMode: 'excluding-tax' },
+          },
+        })}
+        setValue={setValue}
+        priceKinds={[
+          { id: 'pk-1', code: 'retail', title: 'Retail', currencyCode: 'PLN', displayMode: 'excluding-tax' },
+          { id: 'pk-2', code: 'kwd', title: 'Kuwait', currencyCode: 'KWD', displayMode: 'including-tax' },
+          { id: 'pk-3', code: 'jpy', title: 'Japan', currencyCode: 'JPY', displayMode: 'excluding-tax' },
+        ]}
+        taxRates={createTaxRates()}
+      />,
+    )
+    const retailInput = screen.getByLabelText<HTMLInputElement>('Retail')
+    const kwdInput = screen.getByLabelText<HTMLInputElement>('Kuwait')
+    const jpyInput = screen.getByLabelText<HTMLInputElement>('Japan')
+    expect(retailInput.value).toBe('246,00')
+    expect(retailInput.placeholder).toBe('0,00')
+    expect(kwdInput.value).toBe('')
+    expect(kwdInput.placeholder).toBe('0,000')
+    expect(jpyInput.value).toBe('')
+    expect(jpyInput.placeholder).toBe('0')
+    expect(setValue).not.toHaveBeenCalled()
   })
 })
 
