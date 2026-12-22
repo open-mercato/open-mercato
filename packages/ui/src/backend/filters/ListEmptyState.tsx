@@ -45,7 +45,7 @@ export function ListEmptyState({
   const resolvedCreateLabel = createLabel ?? t('ui.dataTable.empty.create', 'Create')
   const action = createHref ? (
     <Button asChild>
-      <Link href={createHref}>
+      <Link href={createHref} prefetch={false}>
         <Plus className="size-4" aria-hidden />
         {resolvedCreateLabel}
       </Link>

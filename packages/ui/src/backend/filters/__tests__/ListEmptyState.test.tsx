@@ -17,8 +17,8 @@ jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
 jest.mock('next/link', () => {
   const React = require('react')
   return React.forwardRef(
-    ({ children, href, ...rest }: any, ref: React.ForwardedRef<HTMLAnchorElement>) => (
-      <a href={typeof href === 'string' ? href : href?.toString?.()} ref={ref} {...rest}>
+    ({ children, href, prefetch, ...rest }: React.ComponentProps<'a'> & { prefetch?: boolean }, ref: React.ForwardedRef<HTMLAnchorElement>) => (
+      <a href={href} data-prefetch={String(prefetch)} ref={ref} {...rest}>
         {children}
       </a>
     ),
@@ -36,6 +36,7 @@ describe('ListEmptyState', () => {
     const link = screen.getByRole('link', { name: /new company/i })
     expect(link).toBeInTheDocument()
     expect(link).toHaveAttribute('href', '/backend/customers/companies/create')
+    expect(link).toHaveAttribute('data-prefetch', 'false')
   })
 
   it('renders a create button when onCreate is provided', () => {

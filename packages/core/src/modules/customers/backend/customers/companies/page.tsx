@@ -66,8 +66,8 @@ import {
 import { CollectionPreviewCell, normalizeCollectionLabels } from '../../../components/list/CollectionPreviewCell'
 import { appendCustomerListSortParams } from '../listSorting'
 import { expandCreatedAtDayRules } from '../../../lib/createdAtDayFilter'
-import { USER_TIMEZONE } from '../../../lib/localDay'
-import { formatInTimeZone } from 'date-fns-tz'
+import { USER_TIMEZONE, toLocalZonedDate } from '../../../lib/localDay'
+import { format } from 'date-fns/format'
 
 type DictionaryOptionWithTone = AdvancedFilterOption & FilterOption
 
@@ -87,7 +87,7 @@ function makeCompaniesPresets(): FilterPreset[] {
       labelKey: 'customers.companies.presets.recentlyCreated',
       iconName: 'clock',
       build: ({ now }) => {
-        const dayBeforeWindow = new Date(`${formatInTimeZone(now, USER_TIMEZONE, 'yyyy-MM-dd')}T00:00:00.000Z`)
+        const dayBeforeWindow = new Date(`${format(toLocalZonedDate(now), 'yyyy-MM-dd')}T00:00:00.000Z`)
         dayBeforeWindow.setUTCDate(dayBeforeWindow.getUTCDate() - 8)
         return makeRuleTree({ field: 'created_at', operator: 'is_after', value: dayBeforeWindow.toISOString().slice(0, 10) })
       },
@@ -983,7 +983,7 @@ export default function CustomersCompaniesPage() {
           }}
           actions={(
             <Button asChild>
-              <Link href="/backend/customers/companies/create">
+              <Link href="/backend/customers/companies/create" prefetch={false}>
                 {t('customers.companies.list.actions.new')}
               </Link>
             </Button>

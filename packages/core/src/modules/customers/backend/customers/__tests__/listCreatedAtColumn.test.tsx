@@ -26,8 +26,8 @@ let activeQuery = ''
 
 jest.mock('next/link', () => ({
   __esModule: true,
-  default: ({ children, href, ...props }: React.AnchorHTMLAttributes<HTMLAnchorElement> & { href: string }) => (
-    <a href={href} {...props}>{children}</a>
+  default: ({ children, href, prefetch, ...props }: React.AnchorHTMLAttributes<HTMLAnchorElement> & { href: string; prefetch?: boolean }) => (
+    <a href={href} data-prefetch={String(prefetch)} {...props}>{children}</a>
   ),
 }))
 
@@ -365,6 +365,15 @@ describe('companies list — Recently created preset', () => {
     filterPanelPropsCapture.current = null
     apiCallMock.mockReset()
     apiCallMock.mockResolvedValue({ ok: true, result: { items: [], total: 0, page: 1, totalPages: 1 }, cacheStatus: null })
+  })
+
+  it('only loads the create form when the visitor follows its link', async () => {
+    renderWithProviders(<CustomersCompaniesPage />)
+    await waitFor(() => expect(dataTablePropsCapture.current?.actions).toBeDefined())
+    const actions = render(<>{dataTablePropsCapture.current?.actions as React.ReactNode}</>)
+    const link = actions.getByRole('link')
+    expect(link).toHaveAttribute('href', '/backend/customers/companies/create')
+    expect(link).toHaveAttribute('data-prefetch', 'false')
   })
 
   it.each([

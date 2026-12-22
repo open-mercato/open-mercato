@@ -12,7 +12,7 @@
 // (issue #1964); when that lands, threading a configured zone through the detail
 // components is an edit to this file rather than a hunt through every component.
 
-import { toZonedTime } from 'date-fns-tz'
+import { toZonedTime } from 'date-fns-tz/toZonedTime'
 
 export const USER_TIMEZONE = (() => {
   try {
