@@ -12,6 +12,7 @@ import {
   buildWidgetDataCachePartitionKey,
   createWidgetDataService,
   type WidgetDataRequest,
+  WidgetDataForbiddenError,
   WidgetDataValidationError,
   WidgetDataScanLimitError,
   WidgetDataEncryptionUnavailableError,
@@ -137,6 +138,11 @@ export async function POST(req: Request) {
         cache,
         baseCurrencyResolver,
         recordReadGuard,
+        {
+          rbacService,
+          subject: auth.sub,
+          rbacOrganizationId: entityOrganizationIds?.length === 1 ? entityOrganizationIds[0] : rbacOrganizationId,
+        },
       )
       servicesByOrgScope.set(key, existing)
     }
@@ -217,7 +223,8 @@ export async function POST(req: Request) {
       },
 
       describeError: (error) =>
-        error instanceof WidgetDataValidationError
+        error instanceof WidgetDataForbiddenError
+        || error instanceof WidgetDataValidationError
         || error instanceof WidgetDataScanLimitError
         || error instanceof WidgetDataEncryptionUnavailableError
           ? error.message

@@ -65,6 +65,7 @@ import { resolveDealStatusVocabulary } from '@open-mercato/core/modules/customer
 import {
   buildWidgetDataCachePartitionKey,
   WidgetDataEncryptionUnavailableError,
+  WidgetDataForbiddenError,
   WidgetDataScanLimitError,
   WidgetDataValidationError,
 } from '../../../../../services/widgetDataService'
@@ -245,6 +246,7 @@ describe('widget data batch route error mapping', () => {
       cache,
       undefined,
       expect.objectContaining({ isActive: false }),
+      { rbacService, subject: userId, rbacOrganizationId: null },
     )
   })
 
@@ -289,6 +291,7 @@ describe('widget data batch route error mapping', () => {
       cache,
       undefined,
       expect.objectContaining({ isActive: false }),
+      { rbacService, subject: userId, rbacOrganizationId: organizationId },
     )
     expect(fetchWidgetData).toHaveBeenCalledTimes(2)
     expect(fetchWidgetData).toHaveBeenNthCalledWith(1, expect.objectContaining({
@@ -479,5 +482,16 @@ describe('widget data batch route error mapping', () => {
       { id: 'allowed', ok: true, data: { value: 1 } },
     ])
     expect(fetchWidgetData).toHaveBeenCalledTimes(1)
+  })
+
+  test('maps WidgetDataForbiddenError from the service to a per-widget Forbidden error', async () => {
+    fetchWidgetData
+      .mockRejectedValueOnce(new WidgetDataForbiddenError('Forbidden'))
+      .mockResolvedValueOnce({ value: 7 })
+
+    expect(await readResults(await POST(buildRequest(['denied', 'allowed'])))).toEqual([
+      { id: 'denied', ok: false, error: 'Forbidden' },
+      { id: 'allowed', ok: true, data: { value: 7 } },
+    ])
   })
 })
