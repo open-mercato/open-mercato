@@ -209,6 +209,7 @@
   "auth.acl.features.customers.deals.view": "View deals",
   "auth.acl.features.customers.email.compose": "Compose / send emails from CRM",
   "auth.acl.features.customers.email.share_conversation": "내 이메일 대화를 팀과 공유",
+  "auth.acl.features.customers.email.summarize": "AI 이메일 스레드 요약 생성",
   "auth.acl.features.customers.email.view_private": "View other users' private emails (reserved — inert in v1)",
   "auth.acl.features.customers.interactions.manage": "Manage interactions",
   "auth.acl.features.customers.interactions.view": "View interactions",
