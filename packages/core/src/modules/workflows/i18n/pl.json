@@ -1701,6 +1701,7 @@
   "workflows.steps.types.WAIT_FOR_TIMER": "Czekaj na Timer",
   "workflows.tasks.actions.claim": "Przejmij Zadanie",
   "workflows.tasks.actions.complete": "Zakończ Zadanie",
+  "workflows.tasks.actions.openToComplete": "Otwórz, aby zakończyć",
   "workflows.tasks.actions.reassign": "Przypisz ponownie",
   "workflows.tasks.actions.unclaim": "Zwolnij Zadanie",
   "workflows.tasks.actions.viewDetails": "Zobacz Szczegóły",
