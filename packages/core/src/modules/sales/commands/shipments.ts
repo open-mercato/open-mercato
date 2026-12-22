@@ -28,6 +28,7 @@ import {
   type ShipmentItemSnapshot,
   buildShipmentItemSnapshots,
 } from '../lib/shipments/snapshots'
+import { isActiveShipmentStatus, isDispatchedShipmentStatus } from '../lib/shipments/status'
 import {
   cloneJson,
   ensureOrganizationScope,
@@ -461,7 +462,9 @@ async function assertShipmentOrderStatusAllowed(
 async function recomputeFulfilledQuantities(em: EntityManager, order: SalesOrder): Promise<void> {
   const scope = { tenantId: order.tenantId, organizationId: order.organizationId }
   await lockOrderBeforeLines(em, order)
-  const shipments = await findWithDecryption(em, SalesShipment, { order, deletedAt: null }, {}, scope)
+  const shipments = (await findWithDecryption(em, SalesShipment, { order, deletedAt: null }, {}, scope)).filter(
+    (entry) => isDispatchedShipmentStatus(entry.status),
+  )
   const shipmentIds = shipments.map((entry) => entry.id)
   const shipmentItems = shipmentIds.length
     ? await findWithDecryption(em, SalesShipmentItem, { shipment: { $in: shipmentIds } }, {}, scope)
@@ -529,7 +532,9 @@ async function loadShippedTotals(
   excludeShipmentId?: string | null
 ): Promise<Map<string, number>> {
   const scope = { tenantId: order.tenantId, organizationId: order.organizationId }
-  const shipments = await findWithDecryption(em, SalesShipment, { order, deletedAt: null }, {}, scope)
+  const shipments = (await findWithDecryption(em, SalesShipment, { order, deletedAt: null }, {}, scope)).filter(
+    (entry) => isActiveShipmentStatus(entry.status),
+  )
   const shipmentIds = shipments
     .map((entry) => entry.id)
     .filter((id) => !excludeShipmentId || id !== excludeShipmentId)
@@ -1028,6 +1033,38 @@ const updateShipmentCommand: CommandHandler<ShipmentUpdateInput, { shipmentId: s
               id: shipmentEntity.id,
               status: resolvedShipmentStatus !== undefined ? resolvedShipmentStatus : shipmentEntity.status ?? null,
             },
+          })
+        }
+      }
+      if (
+        !validatedItems &&
+        input.statusEntryId !== undefined &&
+        !isActiveShipmentStatus(shipmentEntity.status) &&
+        isActiveShipmentStatus(resolvedShipmentStatus)
+      ) {
+        const existingForReactivation = await findWithDecryption(
+          tx,
+          SalesShipmentItem,
+          { shipment: shipmentEntity },
+          {},
+          scope,
+        )
+        const reactivationItems = existingForReactivation
+          .map((item) => {
+            const orderLineId =
+              typeof item.orderLine === 'string'
+                ? item.orderLine
+                : item.orderLine?.id ?? (item as any).orderLineId ?? null
+            return orderLineId ? { orderLineId, quantity: toNumber(item.quantity) } : null
+          })
+          .filter((entry): entry is { orderLineId: string; quantity: number } => Boolean(entry))
+        if (reactivationItems.length) {
+          await validateShipmentItems({
+            em: tx,
+            order,
+            items: reactivationItems,
+            excludeShipmentId: shipmentEntity.id,
+            lockOrderLines: true,
           })
         }
       }
