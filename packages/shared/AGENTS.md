@@ -47,7 +47,7 @@ yarn workspace @open-mercato/shared build
 | `crud/` | When building CRUD routes | `@open-mercato/shared/lib/crud` |
 | `custom-fields/` | When handling custom field payloads | `@open-mercato/shared/lib/custom-fields` |
 | `data/` | When you need `DataEngine` or `QueryEngine` types | `@open-mercato/shared/lib/data/engine` |
-| `db/` | Pool/ORM config (`resolvePoolConfig`); raw `pg` Client/Pool MUST spread `getPgSessionConfig()` (`db/session`) for `OM_DB_DEFAULT_TIMEZONE`; cross-process write serialization (`withAdvisoryXactLock` — pass request EM; `fn` uses `txEm`, flushes, ≤1 external call, no nested `transactional`/fork; `maxConcurrentHolders` caps per-process holders) | `@open-mercato/shared/lib/db/{mikro,session,advisoryLock}` |
+| `db/` | Pool/ORM config (`resolvePoolConfig`); raw `pg` Client/Pool MUST spread `getPgSessionConfig()` (`db/session`) for `OM_DB_DEFAULT_TIMEZONE`; cross-process write serialization (`withAdvisoryXactLock` — pass request EM; `fn` uses `txEm`, flushes, ≤1 external call, no nested `transactional`/fork; `maxConcurrentHolders` caps per-process holders); already in a transaction → `acquireAdvisoryXactLock(txEm, key)` / `tryAcquireAdvisoryXactLock`, never raw `pg_advisory_xact_lock` | `@open-mercato/shared/lib/db/{mikro,session,advisoryLock}` |
 | `decimal.ts` | When doing exact decimal math for EXISTING `number` + `<field>Exact` money contracts or FX rates (new money: `money/`) - exact add/subtract/multiply, division that keeps at least 17 significant digits, half-up rounding, and `decimalStringSchema` (accepts number or string, outputs a canonical decimal string). MUST NOT do money math on JS `number`; round amounts with `resolveAmountDecimalPlaces(currency.decimalPlaces)` | `@open-mercato/shared/lib/decimal` |
 | `money/` | For EVERY new monetary value: `Money` in domain code, `MoneyInput` in API payloads, `MoneySnapshot` in trusted messages, `MoneyColumns` in entities (see Money Value Objects below) | `@open-mercato/shared/lib/money` |
 | `delivery/` | When scheduling delivery/retry attempts — exponential backoff with jitter for delivery pipelines (currently the push delivery worker) | `@open-mercato/shared/lib/delivery/retry` (`calculateBackoffDelayMs`) |
@@ -63,6 +63,7 @@ yarn workspace @open-mercato/shared build
 | `search/` | Compact keyed `search_tokens` lookups/HKDF/dicts/policy (MUST use instead of raw Kysely; QueryEngine rewrites automatically) | `@open-mercato/shared/lib/search/{tokenLookup,tokenKey,dictionary,storageMode,fieldPolicy}` |
 | `scope/` | Selection cookies (`om_selected_org`, `om_selected_tenant`, `__all__`) & parsers (blank = no selection; `readScopeCookieRaw` when blank/absent differ) | `@open-mercato/shared/lib/scope/cookies` |
 | `string.ts` | When parsing comma-separated lists from CLI args/query params, or coercing a string to `undefined` when blank | `@open-mercato/shared/lib/string` |
+| `telemetry/` | Browser-safe runtime bridge (`withTelemetrySpan`, `recordTelemetryMetric`, `hasTelemetryMetricConsumer`, `withTelemetryTracingSuppressed`), single-slot observers (`registerTelemetry{Metric,Http,Job}Observer`), and worker starters (`registerWorkerTelemetryStarter` / `startWorkerTelemetryObservers`). No `node:*` imports. In APM-only mode (`getTelemetryRuntime()` unset), the metric-observer owner MUST drive `collectTelemetryMetrics()` on its own timer and skip ticks when an OTel runtime is active. `tenantId` on HTTP/job events is observability-only and MUST NEVER reach OTel metric labels | `@open-mercato/shared/lib/telemetry/runtime` |
 | `testing/` | When bootstrapping tests — register only what the test needs | `@open-mercato/shared/lib/testing/bootstrap` |
 
 ## Module Types (`src/modules/`)
@@ -202,33 +203,7 @@ The detection scripts (`yarn i18n:check-hardcoded`, `yarn i18n:check-values`) li
 
 ### Zod `.refine()`/`superRefine` messages — opt in to translation via `params.i18nKey`
 
-A zod schema's built-in messages (`z.uuid()`'s "Invalid UUID", `min`/`max`, etc.) are not
-translated — that is a separate, larger effort and out of scope here. A `.refine()` or
-`superRefine` call's own `message`, however, is business-rule text this codebase writes, and
-it CAN opt in to translation: attach `params: { i18nKey, i18nFallback }` alongside `message`,
-and `makeCrudRoute`'s `handleError` (via `translateZodIssues` in
-`packages/shared/src/lib/crud/factory.ts`) translates that issue's `message` through
-`translate(i18nKey, i18nFallback)` before it reaches the client.
-
-```typescript
-const schema = z.object({ /* ... */ }).refine(
-  (value) => /* business rule */,
-  {
-    message: 'Each journal entry line must have exactly one side (debit or credit) greater than zero.',
-    params: {
-      i18nKey: 'ledger.errors.journalEntryLineNotOneSided',
-      i18nFallback: 'Each journal entry line must have exactly one side (debit or credit) greater than zero.',
-    },
-  },
-)
-```
-
-This is per-schema, per-message and additive: an issue whose `params` has no `i18nKey` string
-is left exactly as `.refine()` produced it — zero behavior change for every schema that hasn't
-opted in. See `packages/ledger/src/modules/ledger/data/validators.ts` for the first real usage.
-
-MUST NOT rely on this for a schema's own built-in type/format messages — only a `.refine()`/
-`superRefine` custom `message` carries a `params` bag zod will pass through onto the issue.
+Built-in zod messages (`z.uuid()`, `min`/`max`, etc.) are not translated. A custom `.refine()`/`superRefine` `message` CAN opt in via `params: { i18nKey, i18nFallback }` — `makeCrudRoute`'s `handleError` (`translateZodIssues` in `lib/crud/factory.ts`) translates it before returning to the client (additive, per-message; no-op when `i18nKey` is absent; example: `packages/ledger/src/modules/ledger/data/validators.ts`). MUST NOT rely on this for built-in schema messages.
 
 ### Request Scoping — use for scoped API payloads
 

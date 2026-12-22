@@ -898,7 +898,7 @@ export function buildCartPromotionsAndTotalsPhases(params: {
     amountDecimalPlaces: resolveAmountDecimalPlaces(currencyDecimalPlaces),
   })
 
-  const totalsPhase = buildRecomputeCartTotalsPhase(container, cart, lines, now, changes, adjustments, currencyDecimalPlaces)
+  const totalsPhase = buildRecomputeCartTotalsPhase(container, cart, lines, now, changes, adjustments, currencyDecimalPlaces, em)
 
   return [fetchLinesPhase, promotionsPhase, totalsPhase]
 }

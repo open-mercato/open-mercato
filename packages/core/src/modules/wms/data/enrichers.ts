@@ -1,15 +1,24 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { runWithCacheTenant } from '@open-mercato/cache'
 import type { ResponseEnricher, EnricherContext } from '@open-mercato/shared/lib/crud/response-enricher'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { E } from '#generated/entities.ids.generated'
 import { ProductInventoryProfile } from './entities'
-import { loadInventoryBalances, type WarehouseInventoryBalance } from '../lib/inventoryRead'
+import {
+  hasAnyWmsInventoryData,
+  loadInventoryBalances,
+  type WarehouseInventoryBalance,
+} from '../lib/inventoryRead'
 import { isBalanceLocationReservable } from '../lib/inventoryPolicy'
 import {
   WMS_ENRICHER_CACHE_TTL_MS,
   WMS_INVENTORY_CACHE_TAG,
 } from '../lib/enricherCacheTags'
+
+const logger = createLogger('wms').child({ component: 'catalog-enrichers' })
 
 type CatalogProductRecord = Record<string, unknown> & { id?: string }
 type CatalogVariantRecord = Record<string, unknown> & { id?: string; product_id?: string; productId?: string }
@@ -62,6 +71,81 @@ type CatalogWmsEnrichment = {
 type EnricherScope = EnricherContext & { em: EntityManager }
 type Scope = { organizationId: string; tenantId: string }
 type BalanceAggregate = { onHand: number; reserved: number; allocated: number; available: number }
+type CacheLike = {
+  get: (key: string) => Promise<unknown>
+  set: (key: string, value: unknown, options?: { ttl?: number; tags?: string[] }) => Promise<unknown>
+}
+
+function resolveCache(context: EnricherContext): CacheLike | null {
+  const container = context.container as { resolve?: (name: string) => unknown } | undefined
+  if (!container?.resolve) return null
+  try {
+    const candidate = container.resolve('cache') as CacheLike
+    if (candidate && typeof candidate.get === 'function' && typeof candidate.set === 'function') {
+      return candidate
+    }
+  } catch {
+    return null
+  }
+  return null
+}
+
+function buildInventoryExistenceCacheKey(scope: Scope): string {
+  return `wms:inventory:has-data:${scope.tenantId}:${scope.organizationId}`
+}
+
+async function hasCachedWmsInventoryData(
+  context: EnricherScope,
+  scope: Scope,
+): Promise<boolean> {
+  if (!scope.tenantId || !scope.organizationId) return true
+  const cache = resolveCache(context)
+  if (!cache) return true
+
+  const cacheKey = buildInventoryExistenceCacheKey(scope)
+  return runWithCacheTenant(scope.tenantId, async () => {
+    try {
+      const cached = await cache.get(cacheKey)
+      if (typeof cached === 'boolean') return cached
+    } catch (err) {
+      logger.warn('Failed to read WMS inventory existence cache; failing open', {
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+        err,
+      })
+      reportTelemetryError(err, {
+        module: 'wms',
+        code: 'wms.inventory_existence_cache_failed',
+        attributes: { operation: 'get' },
+      })
+      return true
+    }
+
+    const hasData = await hasAnyWmsInventoryData(context.em, scope)
+    try {
+      await cache.set(cacheKey, hasData, {
+        ttl: WMS_ENRICHER_CACHE_TTL_MS,
+        tags: [
+          WMS_INVENTORY_CACHE_TAG,
+          `tenant:${scope.tenantId}`,
+          `organization:${scope.organizationId}`,
+        ],
+      })
+    } catch (err) {
+      logger.warn('Failed to write WMS inventory existence cache', {
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+        err,
+      })
+      reportTelemetryError(err, {
+        module: 'wms',
+        code: 'wms.inventory_existence_cache_failed',
+        attributes: { operation: 'set' },
+      })
+    }
+    return hasData
+  })
+}
 
 const EMPTY_CATALOG_ENRICHMENT: CatalogWmsEnrichment = {
   _wms: {
@@ -270,8 +354,12 @@ const catalogProductInventoryEnricher: ResponseEnricher<CatalogProductRecord, Ca
       return records.map((record) => ({ ...record, ...EMPTY_CATALOG_ENRICHMENT }))
     }
 
-    const em = context.em.fork()
     const scope = { organizationId: context.organizationId, tenantId: context.tenantId }
+    if (!(await hasCachedWmsInventoryData(context, scope))) {
+      return records.map((record) => ({ ...record, ...EMPTY_CATALOG_ENRICHMENT }))
+    }
+
+    const em = context.em.fork()
 
     const variants = await loadCatalogVariants(context, productIds, scope)
     const variantIds = variants
@@ -352,8 +440,12 @@ const catalogVariantInventoryEnricher: ResponseEnricher<CatalogVariantRecord, Ca
       return records.map((record) => ({ ...record, ...EMPTY_CATALOG_ENRICHMENT }))
     }
 
-    const em = context.em.fork()
     const scope = { organizationId: context.organizationId, tenantId: context.tenantId }
+    if (!(await hasCachedWmsInventoryData(context, scope))) {
+      return records.map((record) => ({ ...record, ...EMPTY_CATALOG_ENRICHMENT }))
+    }
+
+    const em = context.em.fork()
 
     const [profiles, balances] = await Promise.all([
       loadVariantInventoryProfiles(em, variantIds, scope),

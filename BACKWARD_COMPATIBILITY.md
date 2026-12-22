@@ -259,6 +259,7 @@ Module code resolves services by name from the Awilix container. Renaming a DI r
 - MAY add optional methods to existing service interfaces
 - `calendarEventTypeRegistry` (Customers): the registration key and the `upsert`, `replace`, `patch`, `remove`, `removeSource`, and `snapshot` operations are STABLE additive contracts. Contributor modules may resolve it softly when Customers is optional.
 - `databaseUsageRetentionProvider:<moduleId>` (`shared/lib/db/retentionProvider`): STABLE, additive.
+- `kmsReadinessSource:<id>`: STABLE, additive.
 - `tenantEncryptionService` ([record][p2]): with encryption on and no usable key, encrypt/decrypt throw `EncryptionUnavailableError` (503), never write plaintext or return ciphertext, unless `OM_ENCRYPTION_UNAVAILABLE_POLICY=plaintext` allows the write. A `getDek`/`createDek`- or `getWriteDek`-only replacement, or a `getDek` override, keeps legacy key selection via the `serviceKeys.ts` bridge until `getDek` is removed; callers MUST use it, not require Phase 2 methods.
 
 **OAuth2 grant core** ([full record](upgrade-notes/compatibility-records/0000-legacy-records.md#oauth2-grant-lifecycle-core-2026-10-12)):

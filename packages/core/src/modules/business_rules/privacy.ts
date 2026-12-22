@@ -14,7 +14,7 @@ export const privacy: PrivacyModuleDeclaration = {
   dataClasses: [],
   exemptTables: {
     business_rules: {
-      reason: 'Tenant business-rule definitions and expressions (staff created_by/updated_by references only); no subject personal data.',
+      reason: 'Tenant rule configuration references staff authors and editors. The audit module owns command history and undo payloads.',
     },
     rule_execution_logs: {
       reason: 'Operational rule-execution logs age-bounded under the operational retention pruner; no direct subject erasure.',

@@ -45,6 +45,9 @@ const errorSchema = z.object({
   error: z.string(),
 })
 
+const coded409ErrorSchema = errorSchema.extend({
+  code: z.string().optional(),
+})
 async function translateUndoError(key: string, fallback: string): Promise<string> {
   try {
     const { translate } = await resolveTranslations()
@@ -230,6 +233,12 @@ export const openApi: OpenApiRouteDoc = {
         { status: 400, description: 'Invalid or unavailable undo token', schema: errorSchema },
         { status: 401, description: 'Authentication required', schema: errorSchema },
         { status: 403, description: 'Undo blocked by organization or tenant scope', schema: errorSchema },
+        {
+          status: 409,
+          description:
+            'The record changed after the action being undone, so undo would overwrite newer data, or the command refuses the undo in the record\'s current state (for example restoring invoice lines while a payment is allocated to the invoice). The body carries a translated message and may carry a `code`.',
+          schema: coded409ErrorSchema,
+        },
         {
           status: 422,
           description:

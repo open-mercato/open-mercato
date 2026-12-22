@@ -52,6 +52,8 @@ function renderSavedView(element: React.ReactElement, tableId: string, settings:
     'customers.workPlan.customerTodos.table.column.customer': 'Customer',
     'customers.workPlan.customerTodos.table.column.todo': 'Task',
     'customers.workPlan.customerTodos.table.column.done': 'Done',
+    'customers.workPlan.customerTodos.table.column.dueAt': 'Due date',
+    'customers.workPlan.customerTodos.table.column.priority': 'Priority',
   } })
 }
 
@@ -97,19 +99,29 @@ describe('current-view CSV from saved DataTable perspectives', () => {
   })
 
   it('exports reordered Customer Tasks columns and keeps the full export independent', async () => {
-    const task = { id: 'task-1', todoTitle: 'Call back', todoIsDone: false, customer: { displayName: 'Acme' } }
+    const task = {
+      id: 'task-1', todoTitle: 'Call back', todoIsDone: false,
+      todoDueAt: '2026-11-10T09:00:00.000Z', todoPriority: 40,
+      customer: { displayName: 'Acme' },
+    }
+    const followUp = { ...task, id: 'task-2', todoTitle: 'Follow up', todoDueAt: '2026-11-11T09:00:00.000Z', todoPriority: 60 }
     mockRead.mockImplementation(async (path: string) => ({
-      items: path.includes('all=true') ? [task, { ...task, id: 'task-2', todoTitle: 'Follow up' }] : [task],
+      items: path.includes('all=true') ? [task, followUp] : [task],
       total: 2, page: 1, pageSize: 50, totalPages: 1,
     }))
     renderSavedView(<CustomerTodosTable />, 'customers.todos.list', {
-      columnOrder: ['todoIsDone', 'customer_displayName', 'todoTitle'], columnVisibility: { todoTitle: false },
+      columnOrder: ['todoIsDone', 'customer_displayName', 'todoTitle', 'todoPriority', 'todoDueAt'],
+      columnVisibility: { todoTitle: false },
     })
     await screen.findByText('Acme')
-    await waitFor(() => expectTableHeaders(['Done', 'Customer']))
+    await waitFor(() => expectTableHeaders(['Done', 'Customer', 'Priority', 'Due date']))
     expect(screen.queryByText('Call back')).not.toBeInTheDocument()
-    expect(await readDownload('view')).toBe('Done,Customer\nfalse,Acme')
-    expect(await readDownload('full')).toBe('Customer,Task,Done\nAcme,Call back,false\nAcme,Follow up,false')
+    expect(await readDownload('view')).toBe('Done,Customer,Priority,Due date\nfalse,Acme,40,2026-11-10T09:00:00.000Z')
+    expect(await readDownload('full')).toBe([
+      'Customer,Task,Due date,Priority,Done',
+      'Acme,Call back,2026-11-10T09:00:00.000Z,40,false',
+      'Acme,Follow up,2026-11-11T09:00:00.000Z,60,false',
+    ].join('\n'))
   })
 
   it('exports the re-enabled record ID in perspective order and omits the hidden field', async () => {
