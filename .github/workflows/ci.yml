@@ -1716,7 +1716,7 @@ jobs:
       fail-fast: false
       matrix:
         shard: ${{ fromJson(needs.prepare.outputs.shard_matrix) }}
-    env:
+    env: &integration-runtime
       # OM_ENABLE_ENTERPRISE_MODULES{,_SSO,_SECURITY,_AGENTS,_BACKUPS,_DATA_EXIT} are set at the
       # WORKFLOW level (top of this file), not here. They were job-level until
       # the build/runtime split was found: `prepare` never saw them, so the app
@@ -1859,10 +1859,81 @@ jobs:
             .ai/qa/test-results/coverage-shard-${{ steps.shard-meta.outputs.shard_index }}/
           if-no-files-found: ignore
 
+  integration-profile-checks:
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    needs: [prepare, audit-scope, audit, lint]
+    if: |
+      always() &&
+      !cancelled() &&
+      needs.prepare.result == 'success' &&
+      needs.audit-scope.result == 'success' &&
+      (needs.audit.result == 'success' || needs.audit.result == 'skipped') &&
+      needs.lint.result == 'success' &&
+      needs.prepare.outputs.skip_integration != 'true' &&
+      (needs.prepare.outputs.run_auth_rate_limit != 'false' ||
+       needs.prepare.outputs.run_configs_omitted != 'false')
+    env: *integration-runtime
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24.19.0
+
+      - name: Enable Corepack
+        run: corepack enable
+
+      - name: Cache Yarn packages
+        uses: actions/cache@v6
+        with:
+          path: .yarn/cache
+          key: yarn-${{ runner.os }}-${{ hashFiles('yarn.lock') }}
+          restore-keys: yarn-${{ runner.os }}-
+
+      - name: Cache node_modules
+        id: nm-cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            node_modules
+            packages/*/node_modules
+            apps/*/node_modules
+          key: node-modules-${{ runner.os }}-${{ hashFiles('yarn.lock') }}
+
+      - name: Install dependencies
+        if: steps.nm-cache.outputs.cache-hit != 'true'
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/yarn-retry-on-install-crash.sh" yarn install --immutable
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: build-artifacts
+
+      - name: Download app build
+        if: needs.prepare.outputs.run_auth_rate_limit != 'false'
+        uses: actions/download-artifact@v8
+        with:
+          name: app-build
+
+      - name: Extract app build
+        if: needs.prepare.outputs.run_auth_rate_limit != 'false'
+        run: tar -xf app-build.tar.* -C apps/mercato/
+
+      - name: Cache Playwright browsers
+        id: playwright-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-v1.50.0
+
+      - name: Install Playwright browser
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/playwright-install-with-retry.sh" npx playwright install --with-deps chromium
+
       - name: Verify staff and portal auth rate limits
-        if: >-
-          steps.shard-meta.outputs.shard_index == '1' &&
-          needs.prepare.outputs.run_auth_rate_limit != 'false'
+        if: needs.prepare.outputs.run_auth_rate_limit != 'false'
         env:
           OM_INTEGRATION_AUTH_RATE_LIMIT_FIXTURE: '1'
           OM_TEST_RATE_LIMIT_MODE: enabled
@@ -1875,27 +1946,38 @@ jobs:
 
       - name: Verify Entities settings with Configs omitted
         # Rebuild the registry and app after all steps using the default profile.
-        if: >-
-          steps.shard-meta.outputs.shard_index == '1' &&
-          needs.prepare.outputs.run_configs_omitted != 'false'
+        if: needs.prepare.outputs.run_configs_omitted != 'false'
         run: bash scripts/ci/test-configs-omitted.sh
 
   # ── Merge shard coverage ─────────────────────────────────────────────────────
-  # Final gate — runs after all integration shards AND the test job complete.
+  # Final gate after the integration shards, profile checks, and test job.
   # Ensures both typecheck/units and integration must pass before reporting green.
   # Downloads per-shard artifacts, merges coverage reports, writes the summary —
   # on PRs (module-scoped or full) and pushes alike. Skipped with integration.
   merge-coverage:
     runs-on: blacksmith-4vcpu-ubuntu-2404
-    needs: [prepare, test, documents-multi-instance, ephemeral-integration]
+    needs: [prepare, test, documents-multi-instance, ephemeral-integration, integration-profile-checks]
     if: |
       always() &&
       !cancelled() &&
       needs.prepare.result == 'success' &&
-      needs.test.result == 'success' &&
-      needs.documents-multi-instance.result == 'success' &&
-      needs.ephemeral-integration.result == 'success'
+      needs.prepare.outputs.skip_integration != 'true' &&
+      (needs.integration-profile-checks.result == 'failure' ||
+       needs.integration-profile-checks.result == 'cancelled' ||
+       (needs.test.result == 'success' &&
+        needs.documents-multi-instance.result == 'success' &&
+        needs.ephemeral-integration.result == 'success'))
     steps:
+      - name: Require in-scope integration profile checks to pass
+        if: |
+          needs.integration-profile-checks.result != 'success' &&
+          (needs.integration-profile-checks.result != 'skipped' ||
+           needs.prepare.outputs.run_auth_rate_limit != 'false' ||
+           needs.prepare.outputs.run_configs_omitted != 'false')
+        run: |
+          echo "::error::The required integration profile checks did not pass."
+          exit 1
+
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
