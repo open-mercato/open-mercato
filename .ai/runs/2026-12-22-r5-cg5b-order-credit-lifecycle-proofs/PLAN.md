@@ -20,8 +20,8 @@
 | 1 | 1.3 | Unit proofs for every lifecycle path and the four subscriber ids | inline | done | 1375aaf4d8 |
 | 2 | 2.1 | Real-Postgres proofs: cancel path, #9073 revivals, stale deliveries, race, two cycles, isolation | inline | done | e464aacafa |
 | 2 | 2.2 | Playwright TC-CGRP-041: real-command lifecycle with a primed credit-account list | inline | done | 790d3ad237 |
-| 2 | 2.3 | Drop the no-op cache flush: the credit-account list computes exposure on every read | inline | done | (this commit) |
-| 3 | 3.1 | Spec §18 changelog entry for CG5b | inline | todo | — |
+| 2 | 2.3 | Drop the no-op cache flush: the credit-account list computes exposure on every read | inline | done | af01438a41 |
+| 3 | 3.1 | Spec §18 changelog entry for CG5b | inline | done | (this commit) |
 
 ## Goal
 
@@ -80,7 +80,7 @@ Paths relative to `packages/customer-groups/src/modules/customer_groups/` at `or
 
 ## Finding: the stale-list defect does not exist (2026-12-22)
 
-The prompt's negative control (TC-CGRP-041 with the flush commented out, one-shot ephemeral, `ENABLE_CRUD_API_CACHE` on, sqlite cache) **passed 3/3** (`/tmp` evidence summarized in `checkpoint-1-checks.md`). Root cause: `makeCrudRoute` runs `hooks.afterList` on a cache hit too (`packages/shared/src/lib/crud/factory.ts:2731`, cache-hit branch), and the credit-account route's `afterList` (`api/customer-groups/credit-accounts/crud.ts:355-363`) replaces `exposure` and `available` with `getAccountExposures` from the ledger on every read. A lifecycle pass writes only ledger rows and leaves the account row (and its `updated_at`) unchanged (PG case (i)), so the cached payload holds nothing a lifecycle pass can make stale. The flush from Step 1.2 had no observable effect, so Step 2.3 removes it and corrects the spec bullet; TC-CGRP-041 now asserts the primed read is an `x-om-cache: hit` before each transition. Restoring the flush is `git revert` of Step 2.3's commit if the owner still wants it as hygiene.
+The prompt's negative control (TC-CGRP-041 without the flush, one-shot ephemeral, `ENABLE_CRUD_API_CACHE=true` exported — locally `apps/mercato/.env` sets it to `false`, which made the first attempt invalid — sqlite cache) **passed**, with every primed read answering `x-om-cache: hit` (`checkpoint-1-checks.md`). Root cause: `makeCrudRoute` runs `hooks.afterList` on a cache hit too (`packages/shared/src/lib/crud/factory.ts:2731`, cache-hit branch), and the credit-account route's `afterList` (`api/customer-groups/credit-accounts/crud.ts:355-363`) replaces `exposure` and `available` with `getAccountExposures` from the ledger on every read. A lifecycle pass writes only ledger rows and leaves the account row (and its `updated_at`) unchanged (PG case (i)), so the cached payload holds nothing a lifecycle pass can make stale. The flush from Step 1.2 had no observable effect, so Step 2.3 removes it and corrects the spec bullet; TC-CGRP-041 now asserts the primed read is an `x-om-cache: hit` before each transition. Restoring the flush is `git revert` of Step 2.3's commit if the owner still wants it as hygiene.
 
 ## Owner decisions
 

@@ -1380,6 +1380,20 @@ The buyer's own story for a refused on-account order is checkout's **US-B3**. Si
 
 ## 18) Changelog
 
+### 2026-12-22 (Release 5 re-landing step CG5b implemented, #13854)
+
+- CG5b (re-scoped, RL-33): the order-lifecycle credit code was already on main. Out-of-plan #13000 added the four persistent subscribers (`customer_groups:order-cancelled-credit`, `-deleted-credit`, `-confirmed-credit`, `-revived-credit`) and one handler, `lib/orderCreditLifecycle.ts`. The handler takes the per-order advisory lock, re-reads the status through `isCancelledOrderStatus` with `tx.execute`, reinstates `−release.amount` under `reinstate:{reserveKey}`, links on replay, and reports and notifies a refusal. #13000 also added TC-CGRP-8406 (#8406). CG5a (#13351) fixed the refusal's recipients (#8819). CG5b adds no runtime code and keeps the four ids.
+- Differences from the plan card (R4): the card's three `…-credit-release` / `…-credit-reinstate` files, `handleOrderCreditRelease` and the telemetry code `customer_groups.order_confirmed_credit_reinstate_refused` do not apply. The revived subscriber is D-R5-CG9, which the card predates. The card's release reason `<eventId>:<orderNumber>` is dropped: the note stays `order_cancelled` / `order_deleted`, which CG4 translates. The real-Postgres cases run in the customer-groups `test:pg-integration` suite (RL-2), not in `*.pg.test.ts`.
+- Credit-account list cache: the re-scope expected a stale exposure after a lifecycle pass while `ENABLE_CRUD_API_CACHE` is on, and planned a flush. The defect does not reproduce. TC-CGRP-041 still passed with the flush disabled, because `makeCrudRoute` runs the route's `afterList` on a cache hit too, and that hook computes `exposure` and `available` from the ledger. A lifecycle pass changes no account row. No flush ships, and §6.5 "Ledger note and list exposure" states why. TC-CGRP-041 asserts the primed read is a cache hit.
+- Exposure floor (RL-10, owner decision RL-68, D-CG5b-1 = A): there is no floor on a lifecycle release (§6.5 "No floor"). No code.
+- §6.5 now states how SA4d's create undo and redo, and SA4c's fenced cancel replay, reach the handlers. §13 gains the cached-list and create undo/redo lines.
+- Tests:
+  - Unit: every path, the four subscriber ids, and a rolled-back pass that emits nothing. The paths are both cancelled spellings, stale deliveries, delete on a live row, reinstatement, nesting, link-only replay, refusal, failures and invalid deliveries.
+  - Real Postgres: the cancel path (reserve 100, settle 40, release 60, reinstate 60), the #9073 revivals, stale deliveries, a 10-round race with the balance check, two cycles and organization isolation.
+  - Playwright TC-CGRP-041, through real sales commands: (a) cancel and its undo (#8404), (b) Canceled → On hold → Confirmed (#9073), (c) the create undo and redo (SA4d).
+- Issues: #9073 is closed here (credit half; the promotion half is TC-PROM-092 from PR1c). #8404 is credit-verified; its owner keeps it open for the release lines (#13336). #9183 stays open for its other owners; this step covers its lifecycle part.
+- Gap for CH6a: `linkCreditReservationToOrder` runs after the order exists. A staff cancel that lands before the link finds no linked reservation, and the credit stays held on a cancelled order. CH6a should link inside the create transaction, or take the `customer_groups_credit_lifecycle:{orderId}` lock and re-check the status when it links.
+
 ### 2026-12-21 (Credit panel extensions, #8421)
 
 - Added the credit section spot in §7. TC-CGRP-037 registers a browser-only test widget on an empty company account list. The component integration tests cover a populated list, switching to a person, loading and failed reads. No API changes.
