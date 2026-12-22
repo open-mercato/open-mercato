@@ -613,8 +613,9 @@ describe('FormVersionCompiler — JSON Schema keyword allowlist and ReDoS defens
     }
   })
 
-  it('sanitizeFormSchemaForAjv strips patternProperties, pattern, and x-om-* while preserving a field named pattern', () => {
+  it('sanitizeFormSchemaForAjv strips patternProperties, disallowed formats, $schema, and x-om-* while preserving pattern and a field named pattern', () => {
     const raw = {
+      $schema: 'http://json-schema.org/draft-07/schema#',
       type: 'object',
       'x-om-roles': ['admin'],
       patternProperties: { '^(a+)+$': { type: 'number' } },
@@ -623,7 +624,13 @@ describe('FormVersionCompiler — JSON Schema keyword allowlist and ReDoS defens
           type: 'string',
           minLength: 1,
           pattern: '^a+$',
+          format: 'url',
           'x-om-type': 'text',
+        },
+        date_field: {
+          type: 'string',
+          format: 'date',
+          'x-om-type': 'date',
         },
         a: {
           type: 'object',
@@ -640,6 +647,11 @@ describe('FormVersionCompiler — JSON Schema keyword allowlist and ReDoS defens
         pattern: {
           type: 'string',
           minLength: 1,
+          pattern: '^a+$',
+        },
+        date_field: {
+          type: 'string',
+          format: 'date',
         },
         a: {
           type: 'object',
@@ -649,9 +661,63 @@ describe('FormVersionCompiler — JSON Schema keyword allowlist and ReDoS defens
     })
   })
 
-  it('keeps linear pattern control working without backtracking', () => {
+  it.each(['url', 'uri', 'uri-reference', 'regex', 'email'])('rejects unsafe JSON Schema format "%s"', (fmt) => {
+    const schema = baseSchema()
+    ;(schema.properties.full_name as Record<string, unknown>).format = fmt
+    try {
+      compiler.compile({ id: `bad-fmt-${fmt}`, updatedAt: new Date(), schema, uiSchema: {} })
+      throw new Error('expected throw')
+    } catch (error) {
+      expect(error).toBeInstanceOf(FormCompilationError)
+      expect((error as FormCompilationError).code).toBe('INVALID_SCHEMA_SHAPE')
+      expect((error as FormCompilationError).path).toEqual(['properties', 'full_name', 'format'])
+    }
+  })
+
+  it('accepts proven linear JSON Schema formats like uuid and date', () => {
+    const schema = baseSchema()
+    ;(schema.properties.full_name as Record<string, unknown>).format = 'uuid'
+    const compiled = compiler.compile({
+      id: 'safe-fmt-uuid',
+      updatedAt: new Date('2026-06-01T00:00:00Z'),
+      schema,
+      uiSchema: {},
+    })
+    expect(compiled.ajv({ full_name: '11111111-1111-4111-8111-111111111111' })).toBe(true)
+    expect(compiled.ajv({ full_name: 'not-a-uuid' })).toBe(false)
+  })
+
+  it('rejects reserved prototype property keys in properties', () => {
+    const schema = baseSchema()
+    ;(schema.properties as Record<string, unknown>).constructor = {
+      type: 'string',
+      'x-om-type': 'text',
+    }
+    try {
+      compiler.compile({ id: 'reserved-key', updatedAt: new Date(), schema, uiSchema: {} })
+      throw new Error('expected throw')
+    } catch (error) {
+      expect(error).toBeInstanceOf(FormCompilationError)
+      expect((error as FormCompilationError).code).toBe('INVALID_SCHEMA_SHAPE')
+      expect((error as FormCompilationError).path).toEqual(['properties', 'constructor'])
+    }
+  })
+
+  it('keeps linear pattern control working for top-level and nested fields without backtracking', () => {
     const schema = baseSchema()
     ;(schema.properties.full_name as Record<string, unknown>).pattern = '^a+$'
+    ;(schema.properties as Record<string, unknown>).meds = {
+      type: 'array',
+      'x-om-type': 'group',
+      'x-om-editable-by': ['patient'],
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          code: { type: 'string', 'x-om-type': 'text', pattern: '^(a+)+$' },
+        },
+      },
+    }
 
     const compiled = compiler.compile({
       id: 'linear-control',
@@ -662,5 +728,12 @@ describe('FormVersionCompiler — JSON Schema keyword allowlist and ReDoS defens
 
     expect(compiled.fieldIndex.full_name.validations).toEqual([{ type: 'pattern', pattern: '^a+$' }])
     expect(compiled.ajv({ full_name: 'a'.repeat(25) })).toBe(true)
+    expect(compiled.ajv({ full_name: `${'a'.repeat(25)}!` })).toBe(false)
+
+    // Nested pattern runs through RE2 in linear time — no exponential backtracking.
+    const startedAt = Date.now()
+    expect(compiled.ajv({ full_name: 'aaa', meds: [{ code: `${'a'.repeat(30)}!` }] })).toBe(false)
+    expect(compiled.ajv({ full_name: 'aaa', meds: [{ code: 'a'.repeat(30) }] })).toBe(true)
+    expect(Date.now() - startedAt).toBeLessThan(500)
   })
 })

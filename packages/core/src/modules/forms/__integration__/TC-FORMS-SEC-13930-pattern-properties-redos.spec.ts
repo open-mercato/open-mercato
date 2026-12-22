@@ -69,13 +69,15 @@ test.describe('TC-FORMS-SEC-13930: forms patternProperties ReDoS protection', ()
           data: { schema: maliciousFieldSchema, uiSchema: {}, roles: ['admin', 'participant'] },
         },
       )
+      const patchMaliciousBody = await readJsonSafe<Record<string, unknown>>(patchMalicious)
       expect(
         patchMalicious.status(),
-        `patternProperties on a field must be rejected as 4xx (got ${patchMalicious.status()})`,
-      ).toBeGreaterThanOrEqual(400)
-      expect(patchMalicious.status(), 'rejection must not be a 5xx').toBeLessThan(500)
+        `patternProperties on a field must be rejected with 400 (got ${patchMalicious.status()}: ${JSON.stringify(patchMaliciousBody)})`,
+      ).toBe(400)
+      expect(patchMaliciousBody?.error).toBe('forms.errors.invalid_payload')
+      expect(JSON.stringify(patchMaliciousBody ?? {})).toContain('patternProperties')
 
-      // 2. Root-level patternProperties and disallowed combinator keywords must also be rejected.
+      // 2. Root-level patternProperties, unsafe format, and disallowed combinator keywords must also be rejected.
       const patchRootPatternProps = await apiRequest(
         request,
         'PATCH',
@@ -92,8 +94,9 @@ test.describe('TC-FORMS-SEC-13930: forms patternProperties ReDoS protection', ()
           },
         },
       )
-      expect(patchRootPatternProps.status()).toBeGreaterThanOrEqual(400)
-      expect(patchRootPatternProps.status()).toBeLessThan(500)
+      const patchRootBody = await readJsonSafe<Record<string, unknown>>(patchRootPatternProps)
+      expect(patchRootPatternProps.status()).toBe(400)
+      expect(JSON.stringify(patchRootBody ?? {})).toContain('patternProperties')
 
       const patchDisallowedRef = await apiRequest(
         request,
@@ -112,8 +115,30 @@ test.describe('TC-FORMS-SEC-13930: forms patternProperties ReDoS protection', ()
           },
         },
       )
-      expect(patchDisallowedRef.status()).toBeGreaterThanOrEqual(400)
-      expect(patchDisallowedRef.status()).toBeLessThan(500)
+      const patchRefBody = await readJsonSafe<Record<string, unknown>>(patchDisallowedRef)
+      expect(patchDisallowedRef.status()).toBe(400)
+      expect(JSON.stringify(patchRefBody ?? {})).toContain('$ref')
+
+      const patchUnsafeFormat = await apiRequest(
+        request,
+        'PATCH',
+        `/api/forms/${formId}/versions/${versionId}`,
+        {
+          token: adminToken,
+          data: {
+            schema: {
+              type: 'object',
+              'x-om-roles': ['admin', 'participant'],
+              properties: {
+                site: { type: 'string', 'x-om-type': 'text', format: 'url' },
+              },
+            },
+          },
+        },
+      )
+      const patchFormatBody = await readJsonSafe<Record<string, unknown>>(patchUnsafeFormat)
+      expect(patchUnsafeFormat.status()).toBe(400)
+      expect(JSON.stringify(patchFormatBody ?? {})).toContain('format')
 
       // Confirm nothing malicious persisted onto the draft.
       const draftRead = await apiRequest(request, 'GET', `/api/forms/${formId}/versions/${versionId}`, {

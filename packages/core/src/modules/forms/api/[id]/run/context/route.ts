@@ -21,7 +21,7 @@ import type { EntityManager } from '@mikro-orm/core'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { Form } from '../../../../data/entities'
 import { FormVersion } from '../../../../data/entities'
-import { FormVersionCompiler } from '../../../../services/form-version-compiler'
+import { FormVersionCompiler, isFormCompilationError } from '../../../../services/form-version-compiler'
 import { buildFormsRouteContext, jsonError } from '../../../helpers'
 
 export const metadata = {
@@ -72,12 +72,23 @@ export async function GET(
     return NextResponse.json({ error: 'NOT_FOUND', message: 'Form version not found.' }, { status: 404 })
   }
 
-  const compiled = compiler.compile({
-    id: formVersion.id,
-    updatedAt: formVersion.updatedAt,
-    schema: formVersion.schema,
-    uiSchema: formVersion.uiSchema,
-  })
+  let compiled: ReturnType<FormVersionCompiler['compile']>
+  try {
+    compiled = compiler.compile({
+      id: formVersion.id,
+      updatedAt: formVersion.updatedAt,
+      schema: formVersion.schema,
+      uiSchema: formVersion.uiSchema,
+    })
+  } catch (error) {
+    if (isFormCompilationError(error)) {
+      return NextResponse.json(
+        { error: 'INVALID_FORM_SCHEMA', code: error.code, message: error.message },
+        { status: 422 },
+      )
+    }
+    throw error
+  }
 
   return NextResponse.json({
     form: {

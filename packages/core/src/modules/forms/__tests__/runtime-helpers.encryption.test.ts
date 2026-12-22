@@ -1,5 +1,6 @@
 /** @jest-environment node */
 import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
+import { mapAttachmentError } from '../api/attachment-helpers'
 import { mapDistributionError, mapSubmissionError } from '../api/runtime-helpers'
 import { FormCompilationError } from '../services/form-version-compiler'
 
@@ -27,6 +28,7 @@ describe('forms error mappers', () => {
   it.each([
     ['mapSubmissionError', mapSubmissionError],
     ['mapDistributionError', mapDistributionError],
+    ['mapAttachmentError', mapAttachmentError],
   ] as const)('%s maps FormCompilationError to 422 INVALID_FORM_SCHEMA (#13930)', async (_name, map) => {
     const response = await map(
       new FormCompilationError(

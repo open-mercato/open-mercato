@@ -13,13 +13,13 @@ import {
   OM_FIELD_VALIDATORS,
   OM_ROOT_KEYWORDS,
   OM_ROOT_VALIDATORS,
-  addOmKeywords,
   validateOmCrossKeyword,
   type OmExtensionViolation,
   type OmSection,
   type OmValidationMessages,
 } from '../schema/jsonschema-extensions'
 import {
+  ALLOWED_FORM_JSON_SCHEMA_FORMATS,
   findDisallowedFormSchemaKeyword,
   findInvalidFormSchemaPattern,
   sanitizeFormSchemaForAjv,
@@ -279,15 +279,6 @@ export class FormVersionCompiler {
           `Field "${fieldKey}" must declare a JSON Schema "type" keyword.`,
           ['properties', fieldKey, 'type'],
         )
-      }
-      if (typeof fieldNode.pattern === 'string') {
-        if (!testLinearRegex(fieldNode.pattern, '').ok) {
-          throw new FormCompilationError(
-            'INVALID_REGEX_PATTERN',
-            `Field "${fieldKey}" has an invalid or unbounded regular expression pattern.`,
-            ['properties', fieldKey, 'pattern'],
-          )
-        }
       }
 
       const editableBy = readStringArray(fieldNode, OM_FIELD_KEYWORDS.editableBy, ['admin'])
@@ -735,22 +726,45 @@ function unique(values: string[]): string[] {
 
 function compileAjv(schema: Record<string, unknown>): ValidateFunction {
   const ajv = new Ajv({ allErrors: false, useDefaults: false, strict: false })
-  addFormats(ajv)
-  addOmKeywords(ajv)
+  addFormats(ajv, {
+    mode: 'fast',
+    formats: [...ALLOWED_FORM_JSON_SCHEMA_FORMATS],
+    keywords: false,
+  })
+  ajv.removeKeyword('pattern')
+  ajv.addKeyword({
+    keyword: 'pattern',
+    type: 'string',
+    schemaType: 'string',
+    compile(pattern: string) {
+      if (!testLinearRegex(pattern, '').ok) {
+        throw new FormCompilationError(
+          'INVALID_REGEX_PATTERN',
+          'Schema contains an invalid or unbounded regular expression pattern.',
+          [],
+        )
+      }
+      return (data: unknown) => {
+        if (typeof data !== 'string') return true
+        const result = testLinearRegex(pattern, data)
+        return result.ok && result.matched
+      }
+    },
+  })
   try {
     return ajv.compile(stripOmKeywordsForAjv(schema))
   } catch (error) {
+    if (isFormCompilationError(error)) throw error
     const message = error instanceof Error ? error.message : 'Unknown AJV error'
     throw new FormCompilationError('AJV_COMPILE_FAILED', `AJV failed to compile schema: ${message}`, [])
   }
 }
 
 /**
- * AJV doesn't enforce JSON-Schema-7 `additionalProperties: false` for OM
- * keywords because we register them as no-op annotations. To keep the schema
- * a clean JSON Schema 7 document and guarantee Ajv never compiles `pattern`,
- * `patternProperties`, or other disallowed keywords (defense in depth), we
- * structurally retain only allowlisted Ajv keywords before compilation.
+ * Structurally retains only allowlisted Ajv keywords and proven linear-time
+ * formats before compilation, stripping `x-om-*`, `patternProperties`, and any
+ * other unsupported keyword (defense in depth). `pattern` stays in place and
+ * executes through the linear-time RE2 keyword registered in `compileAjv`.
  */
 function stripOmKeywordsForAjv(schema: Record<string, unknown>): Record<string, unknown> {
   return sanitizeFormSchemaForAjv(schema)

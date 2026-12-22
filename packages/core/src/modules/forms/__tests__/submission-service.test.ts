@@ -1323,6 +1323,18 @@ describe('SubmissionService — already-published patternProperties protection (
     })
 
     const patient = randomUUID()
+    // Prefill failing the field pattern must be rejected by buildInitialPayload -> starts empty.
+    const startedWithBadPrefill = await service.start({
+      organizationId: ORG_ID,
+      tenantId: TENANT_ID,
+      formKey: FORM_KEY,
+      subjectType: 'patient',
+      subjectId: randomUUID(),
+      startedBy: patient,
+      prefill: { code: `${'a'.repeat(25)}!` },
+    })
+    expect(startedWithBadPrefill.decodedData).toEqual({})
+
     const started = await service.start({
       organizationId: ORG_ID,
       tenantId: TENANT_ID,

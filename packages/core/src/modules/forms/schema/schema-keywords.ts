@@ -16,6 +16,7 @@ import { testLinearRegex } from '@open-mercato/shared/lib/regex/linear'
  * stripped before Ajv compilation.
  */
 export const ALLOWED_FORM_JSON_SCHEMA_KEYWORDS: ReadonlySet<string> = new Set([
+  '$schema',
   'type',
   'properties',
   'required',
@@ -48,15 +49,42 @@ export const ALLOWED_FORM_JSON_SCHEMA_KEYWORDS: ReadonlySet<string> = new Set([
 ])
 
 /**
+ * Proven linear-time `ajv-formats` format names accepted when a schema declares
+ * a JSON Schema `format` keyword. Backtracking or regex-compiling formats such
+ * as `url`, `uri`, `uri-reference`, `uri-template`, `regex`, `ipv6`, `byte`,
+ * `hostname`, and `email` are excluded (forms validate email/phone/website
+ * through `x-om-type` and RE2 in `field-validation-service.ts`).
+ */
+export const ALLOWED_FORM_JSON_SCHEMA_FORMATS = [
+  'date',
+  'time',
+  'date-time',
+  'iso-time',
+  'iso-date-time',
+  'uuid',
+  'ipv4',
+] as const
+
+const ALLOWED_FORM_JSON_SCHEMA_FORMAT_SET: ReadonlySet<string> = new Set(
+  ALLOWED_FORM_JSON_SCHEMA_FORMATS,
+)
+
+/**
  * Subset of `ALLOWED_FORM_JSON_SCHEMA_KEYWORDS` forwarded to Ajv.
  *
- * `pattern` is intentionally excluded here because the forms runtime evaluates
- * `pattern` / `x-om-pattern` through the linear-time RE2 engine in
- * `field-validation-service.ts`, never through Ajv's native RegExp engine.
+ * `$schema` is metadata-only and omitted. `pattern` is retained because
+ * `compileAjv` replaces Ajv's built-in V8 `RegExp` `pattern` keyword with a
+ * linear-time RE2 implementation (`testLinearRegex`).
  */
 export const ALLOWED_AJV_SCHEMA_KEYWORDS: ReadonlySet<string> = new Set(
-  Array.from(ALLOWED_FORM_JSON_SCHEMA_KEYWORDS).filter((keyword) => keyword !== 'pattern'),
+  Array.from(ALLOWED_FORM_JSON_SCHEMA_KEYWORDS).filter((keyword) => keyword !== '$schema'),
 )
+
+const RESERVED_PROPERTY_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+])
 
 const MAX_FORM_SCHEMA_DEPTH = 16
 
@@ -103,25 +131,76 @@ function walkDisallowedKeywords(
     }
   }
 
+  if (node.format !== undefined) {
+    if (typeof node.format !== 'string' || !ALLOWED_FORM_JSON_SCHEMA_FORMAT_SET.has(node.format)) {
+      const violationPath = [...path, 'format']
+      return {
+        keyword: 'format',
+        path: violationPath,
+        message: `Unsupported JSON Schema format "${String(node.format)}" at "${violationPath.join('.')}".`,
+      }
+    }
+  }
+
   const properties = node.properties
-  if (isPlainObject(properties)) {
+  if (properties !== undefined) {
+    if (!isPlainObject(properties)) {
+      const violationPath = [...path, 'properties']
+      return {
+        keyword: 'properties',
+        path: violationPath,
+        message: `Keyword "properties" at "${violationPath.join('.')}" must be an object map.`,
+      }
+    }
     for (const [fieldKey, child] of Object.entries(properties)) {
-      if (!isPlainObject(child)) continue
+      if (RESERVED_PROPERTY_KEYS.has(fieldKey)) {
+        const violationPath = [...path, 'properties', fieldKey]
+        return {
+          keyword: fieldKey,
+          path: violationPath,
+          message: `Reserved property key "${fieldKey}" is not allowed at "${violationPath.join('.')}".`,
+        }
+      }
+      if (!isPlainObject(child)) {
+        const violationPath = [...path, 'properties', fieldKey]
+        return {
+          keyword: 'properties',
+          path: violationPath,
+          message: `Property schema at "${violationPath.join('.')}" must be an object.`,
+        }
+      }
       const violation = walkDisallowedKeywords(child, [...path, 'properties', fieldKey], depth + 1)
       if (violation) return violation
     }
   }
 
   const items = node.items
-  if (isPlainObject(items)) {
-    const violation = walkDisallowedKeywords(items, [...path, 'items'], depth + 1)
-    if (violation) return violation
-  } else if (Array.isArray(items)) {
-    for (let index = 0; index < items.length; index += 1) {
-      const entry = items[index]
-      if (!isPlainObject(entry)) continue
-      const violation = walkDisallowedKeywords(entry, [...path, 'items', String(index)], depth + 1)
+  if (items !== undefined && typeof items !== 'boolean') {
+    if (isPlainObject(items)) {
+      const violation = walkDisallowedKeywords(items, [...path, 'items'], depth + 1)
       if (violation) return violation
+    } else if (Array.isArray(items)) {
+      for (let index = 0; index < items.length; index += 1) {
+        const entry = items[index]
+        if (typeof entry === 'boolean') continue
+        if (!isPlainObject(entry)) {
+          const violationPath = [...path, 'items', String(index)]
+          return {
+            keyword: 'items',
+            path: violationPath,
+            message: `Array item schema at "${violationPath.join('.')}" must be a boolean or object.`,
+          }
+        }
+        const violation = walkDisallowedKeywords(entry, [...path, 'items', String(index)], depth + 1)
+        if (violation) return violation
+      }
+    } else {
+      const violationPath = [...path, 'items']
+      return {
+        keyword: 'items',
+        path: violationPath,
+        message: `Keyword "items" at "${violationPath.join('.')}" must be a boolean, schema object, or array of schema objects.`,
+      }
     }
   }
 
@@ -151,8 +230,8 @@ function walkDisallowedKeywords(
  * keyword violation, or `null` when every schema node uses only allowlisted
  * JSON Schema keywords and `x-om-*` extensions.
  *
- * Keys inside `properties` maps are treated as field names, never as JSON
- * Schema keywords.
+ * Keys inside `properties` maps are treated as field names (excluding reserved
+ * prototype keys), never as JSON Schema keywords.
  */
 export function findDisallowedFormSchemaKeyword(
   schema: unknown,
@@ -168,7 +247,7 @@ function walkInvalidPatterns(
 ): InvalidFormSchemaPatternViolation | null {
   if (depth > MAX_FORM_SCHEMA_DEPTH) return null
 
-  if ('pattern' in node) {
+  if (node.pattern !== undefined) {
     const patternPath = [...path, 'pattern']
     if (typeof node.pattern !== 'string' || !testLinearRegex(node.pattern, '').ok) {
       return {
@@ -240,22 +319,28 @@ function sanitizeSchemaNodeForAjv(
     if (!ALLOWED_AJV_SCHEMA_KEYWORDS.has(key)) continue
     if (value === undefined) continue
 
-    if (key === 'properties' && isPlainObject(value)) {
-      const nextProperties: Record<string, unknown> = {}
-      for (const [fieldKey, child] of Object.entries(value)) {
-        if (fieldKey === '__proto__' || fieldKey === 'constructor' || fieldKey === 'prototype') {
-          continue
-        }
-        Object.defineProperty(nextProperties, fieldKey, {
-          value: isPlainObject(child)
-            ? sanitizeSchemaNodeForAjv(child, depth + 1)
-            : cloneJsonValue(child),
-          enumerable: true,
-          writable: true,
-          configurable: true,
-        })
+    if (key === 'format') {
+      if (typeof value === 'string' && ALLOWED_FORM_JSON_SCHEMA_FORMAT_SET.has(value)) {
+        sanitized.format = value
       }
-      sanitized.properties = nextProperties
+      continue
+    }
+
+    if (key === 'properties') {
+      if (isPlainObject(value)) {
+        const nextProperties: Record<string, unknown> = {}
+        for (const [fieldKey, child] of Object.entries(value)) {
+          if (RESERVED_PROPERTY_KEYS.has(fieldKey)) continue
+          if (!isPlainObject(child)) continue
+          Object.defineProperty(nextProperties, fieldKey, {
+            value: sanitizeSchemaNodeForAjv(child, depth + 1),
+            enumerable: true,
+            writable: true,
+            configurable: true,
+          })
+        }
+        sanitized.properties = nextProperties
+      }
       continue
     }
 
@@ -264,7 +349,11 @@ function sanitizeSchemaNodeForAjv(
         sanitized.items = sanitizeSchemaNodeForAjv(value, depth + 1)
       } else if (Array.isArray(value)) {
         sanitized.items = value.map((entry) =>
-          isPlainObject(entry) ? sanitizeSchemaNodeForAjv(entry, depth + 1) : cloneJsonValue(entry),
+          isPlainObject(entry)
+            ? sanitizeSchemaNodeForAjv(entry, depth + 1)
+            : typeof entry === 'boolean'
+              ? entry
+              : {},
         )
       } else if (typeof value === 'boolean') {
         sanitized.items = value
@@ -289,9 +378,9 @@ function sanitizeSchemaNodeForAjv(
 
 /**
  * Produces a deep-cloned JSON Schema containing only safe, allowlisted Ajv
- * keywords (`ALLOWED_AJV_SCHEMA_KEYWORDS`). Strips `x-om-*`, `pattern`,
- * `patternProperties`, and any other disallowed keyword while preserving field
- * names inside `properties` maps verbatim.
+ * keywords (`ALLOWED_AJV_SCHEMA_KEYWORDS`) and proven linear-time `format`
+ * values. Strips `x-om-*`, `patternProperties`, and any other disallowed
+ * keyword while preserving safe field names inside `properties` maps verbatim.
  */
 export function sanitizeFormSchemaForAjv(
   schema: Record<string, unknown>,
