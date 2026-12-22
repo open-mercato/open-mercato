@@ -72,7 +72,8 @@ test.describe('TC-SALES-066: order invoices tab', () => {
       await tab.click()
       const section = page.getByTestId('sales-order-billing-documents')
       await expect(section).toBeVisible()
-      await expect(section.getByRole('row').filter({ hasText: invoiceNumber })).toBeVisible({ timeout: 60_000 })
+      const invoiceRow = section.getByRole('row').filter({ hasText: invoiceNumber }).filter({ hasNotText: creditMemoNumber })
+      await expect(invoiceRow).toBeVisible({ timeout: 60_000 })
       await expect(section.getByRole('row').filter({ hasText: creditMemoNumber })).toBeVisible()
       await section.getByRole('link', { name: creditMemoNumber }).click()
       await expect(page).toHaveURL(new RegExp(`/backend/sales/credit-memos/${creditMemoId}$`))
@@ -80,7 +81,7 @@ test.describe('TC-SALES-066: order invoices tab', () => {
 
       await page.goto(`/backend/sales/documents/${orderId}?kind=order`, { waitUntil: 'domcontentloaded' })
       await page.getByRole('button', { name: 'Invoices', exact: true }).click()
-      await page.getByTestId('sales-order-billing-documents').getByRole('link', { name: invoiceNumber }).click()
+      await invoiceRow.getByRole('link', { name: invoiceNumber }).click()
       await expect(page).toHaveURL(new RegExp(`/backend/sales/invoices/${invoiceId}$`))
 
       const email = `qa-sales-invoices-tab-${stamp}@acme.com`
@@ -96,7 +97,7 @@ test.describe('TC-SALES-066: order invoices tab', () => {
       })
       await page.context().clearCookies()
       await setAuthSessionCookies(page, await getAuthToken(request, email, password))
-      await page.goto(`/backend/sales/documents/${orderId}?kind=order`, { waitUntil: 'domcontentloaded' })
+      await page.goto(`/backend/sales/orders/${orderId}`, { waitUntil: 'domcontentloaded' })
       await expect(page.getByRole('button', { name: 'Items', exact: true })).toBeVisible({ timeout: 60_000 })
       await expect(page.getByRole('button', { name: 'Invoices', exact: true })).toHaveCount(0)
     } finally {
