@@ -182,7 +182,7 @@ test.describe('TC-DICT-011-UI: reserved-key conflict feedback in the browser', (
         const dictionaryTile = page.locator('[aria-pressed]').filter({ hasText: dictionaryName });
         await expect(dictionaryTile).toBeVisible();
 
-        const flash = page.locator('[data-slot="alert"]').filter({ has: page.locator('[data-slot="alert-dismiss"]') });
+        const flash = page.locator('.z-toast [data-slot="alert"]');
         if (locale === 'en') {
           await dictionaryTile.click();
           const editEntry = page.getByRole('button', { name: `Edit ${entryLabel}`, exact: true });
