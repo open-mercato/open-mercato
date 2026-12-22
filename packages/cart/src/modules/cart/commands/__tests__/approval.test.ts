@@ -11,8 +11,18 @@ jest.mock('@open-mercato/shared/lib/commands/helpers', () => ({
   emitCrudSideEffects: jest.fn(async () => undefined),
 }))
 
+const lockTimeouts = { remaining: 0 }
+
+class TestLockTimeoutError extends Error {}
+
 jest.mock('../../lib/lineMutationLock', () => ({
+  isCartLineMutationLockTimeoutError: (error: unknown) => error instanceof TestLockTimeoutError,
   withCartLineMutationLock: jest.fn(async (_em: unknown, _ids: unknown, phases: Array<() => Promise<void>>) => {
+    if (lockTimeouts.remaining > 0) {
+      lockTimeouts.remaining -= 1
+      trace.push('lock:timeout')
+      throw new TestLockTimeoutError('[test] cart lock wait deadline exceeded')
+    }
     lockState.held = true
     trace.push('lock:enter')
     try {
@@ -206,6 +216,7 @@ async function expectHttpError(promise: Promise<unknown>, status: number, code: 
 beforeEach(() => {
   trace.length = 0
   lockState.held = false
+  lockTimeouts.remaining = 0
   seededCart = cartFixture()
   emitCartEventMock.mockClear()
   emitCrudSideEffectsMock.mockClear()
@@ -237,6 +248,7 @@ describe('cart.approval.request', () => {
       'lock:exit',
       'service:requestApproval',
       'lock:enter',
+      'factory:getApproval',
       'lock:commit',
       'lock:exit',
     ])
@@ -397,6 +409,41 @@ describe('cart.approval.request', () => {
     expect(harness.service.withdrawApproval).toHaveBeenCalledWith({ scope: SCOPE, approvalId: 'approval-new', actor: REQUESTER })
     expect(trace.indexOf('service:withdrawApproval')).toBeGreaterThan(trace.lastIndexOf('lock:exit'))
     expect(emitCartEventMock).not.toHaveBeenCalled()
+  })
+
+  it('withdraws the new approval when step 2 times out waiting for the cart lock', async () => {
+    const harness = buildHarness()
+    harness.service.requestApproval.mockImplementationOnce(async () => {
+      trace.push('service:requestApproval')
+      lockTimeouts.remaining = 1
+      return { approval: approvalRow({ id: 'approval-new' }), created: true }
+    })
+    await expect(run(harness)).rejects.toBeInstanceOf(TestLockTimeoutError)
+    expect(seededCart!.approvalId).toBeNull()
+    expect(harness.service.withdrawApproval).toHaveBeenCalledWith({ scope: SCOPE, approvalId: 'approval-new', actor: REQUESTER })
+    expect(trace.indexOf('service:withdrawApproval')).toBeGreaterThan(trace.indexOf('lock:timeout'))
+    expect(emitCartEventMock).not.toHaveBeenCalled()
+  })
+
+  it('links an approval decided before step 2 without marking the basket as awaiting', async () => {
+    const harness = buildHarness()
+    harness.factoryReader.getApproval.mockImplementation(async ({ approvalId }: { approvalId: string }) => {
+      trace.push('factory:getApproval')
+      return approvalId === 'approval-new' ? approvalRow({ id: 'approval-new', status: 'approved' }) : null
+    })
+    const result = await run(harness)
+    expect(result.approvalId).toBe('approval-new')
+    expect(seededCart!.approvalId).toBe('approval-new')
+    expect(seededCart!.awaitingApprovalSince).toBeNull()
+  })
+
+  it('keeps the awaiting flag when the linked approval is still pending under the lock', async () => {
+    const harness = buildHarness()
+    harness.factoryReader.getApproval.mockImplementation(async ({ approvalId }: { approvalId: string }) =>
+      approvalId === 'approval-new' ? approvalRow({ id: 'approval-new' }) : null,
+    )
+    await run(harness)
+    expect(seededCart!.awaitingApprovalSince).toBeInstanceOf(Date)
   })
 
   it('does not withdraw an approval it did not create when step 2 refuses', async () => {

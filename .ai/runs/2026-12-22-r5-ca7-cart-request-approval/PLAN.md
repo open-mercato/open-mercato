@@ -31,6 +31,7 @@
 | 3 | 3.1 | Real-PostgreSQL suites: request approval, lifecycle, sweeps, LOCK-07 switch | inline | done | c4657532b8 |
 | 3 | 3.2 | Playwright TC-CART-APR-03-11 and the BIND-01 request-approval row | inline | done | 03c1975f3b |
 | 3 | 3.3 | Module AGENTS.md, module-dependencies docs page, upgrade note | inline | done | 94b6cedd7e |
+| 3 | 3.4-review-fix | Review: withdraw the new approval on a step-2 lock timeout; no awaiting flag for an approval decided before it is linked | inline | done | (this) |
 
 `Exec` is `inline` for every Step: the run is itself a delegated session and the Steps share `lib/approvalGate.ts`, `lib/approvalLifecycle.ts`, `commands/lock.ts` and the race harness.
 
@@ -66,7 +67,7 @@ An identified buyer requests purchase approval for a basket through `POST /api/c
 | 14 | Admin list without the filter | `awaitingApproval=true|false` filter and the `awaitingApprovalSince` row field (§10.2 Phase 4b) |
 | 15 | Spec §9a.4 "customer groups lists only the first three reasons" | Stale: `cart_converted_as_quote` is in customer_groups since CG6; spec text updated, no customer_groups change for it |
 | 16 | "No change in packages/customer-groups" (card) | One optional read `checkRequestEligibility` in `services/customerPurchaseApprovalService.ts` + its unit test + one spec line (RL-65). Nothing else in customer_groups |
-| 17 | APR-13 "merge rolled back after its locked step keeps the approval" and APR-08 "undo of a merge does not restore a withdrawn approval" on real PostgreSQL | Proven by unit tests (`commands/__tests__/merge.test.ts`, `lib/__tests__/approvalLifecycle.test.ts`); the PG suite covers the committed paths |
+| 17 | APR-13 "merge rolled back after its locked step keeps the approval" and APR-08 "undo of a merge does not restore a withdrawn approval" on real PostgreSQL | Proven by unit tests in `commands/__tests__/merge.test.ts` ("withdraws nothing when the merge is refused before commit", "undo does not restore a withdrawn approval"); the PG suite covers the committed paths |
 | 18 | APR-11 Playwright rows for `423 cart_locked` and `503 approval_service_unavailable` | Unit-tested in the command and route tests; the Playwright spec covers 200, repeat, 400, 404, 409 ×3 |
 | 19 | Playwright specs run locally | Not run (no running app in this worktree); CI is their first run |
 

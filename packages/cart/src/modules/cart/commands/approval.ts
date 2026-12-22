@@ -26,7 +26,7 @@ import {
 import type { CartApprovalRequester, CartApprovalService } from '../lib/approvalGate'
 import { recordBasketMutationActivity } from '../lib/cartActivity'
 import { assertCartBuyerIdentity } from '../lib/customerSession'
-import { withCartLineMutationLock } from '../lib/lineMutationLock'
+import { isCartLineMutationLockTimeoutError, withCartLineMutationLock } from '../lib/lineMutationLock'
 import { assertCartActiveUnderLock, assertCartNotLocked } from '../lib/lockGuard'
 import type { ResolvedCartRouteContext } from '../lib/routeContext'
 import { emitCartEvent } from '../events'
@@ -225,11 +225,17 @@ const requestApprovalCommand: CommandHandler<CartRequestApprovalInput, CartReque
             cart.approvalId = approval.id
             cart.awaitingApprovalSince = new Date()
           },
+          async () => {
+            const reader = tryResolveTransactionBoundApprovalService(ctx.container, em)
+            if (!reader) return
+            const linked = await reader.getApproval({ scope, approvalId: approval.id })
+            if (linked && linked.status !== 'pending') cart.awaitingApprovalSince = null
+          },
         ],
         CART_APPROVAL_REQUEST_COMMAND_ID,
       )
     } catch (error) {
-      if (created && isCrudHttpError(error)) {
+      if (created && (isCrudHttpError(error) || isCartLineMutationLockTimeoutError(error))) {
         await withdrawAsRequester(approvalService, scope, approval.id, requester).catch((withdrawError: unknown) => {
           reportTelemetryError(withdrawError, { module: 'cart', code: CART_REQUESTED_APPROVAL_WITHDRAW_FAILED })
         })
