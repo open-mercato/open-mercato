@@ -1,7 +1,7 @@
 "use client"
 import * as React from 'react'
 import { createContext, useContext } from 'react'
-import NextLink from 'next/link'
+import { ShellLink } from './ShellLink'
 import Image from 'next/image'
 import { ChevronDown, ChevronLeft, Home, PanelLeftClose, PanelLeftOpen, Search, X } from 'lucide-react'
 import { useIsomorphicLayoutEffect } from '@open-mercato/ui/hooks/useIsomorphicLayoutEffect'
@@ -69,25 +69,6 @@ import {
   GLOBAL_SIDEBAR_STATUS_BADGES_INJECTION_SPOT_ID,
   BACKEND_NAV_BADGES_INJECTION_SPOT_ID,
 } from './injection/spotIds'
-
-function ShellLink({ href, onMouseEnter, onFocus, ...props }: React.ComponentProps<typeof NextLink>) {
-  const [intendedHref, setIntendedHref] = React.useState<typeof href | null>(null)
-  return (
-    <NextLink
-      {...props}
-      href={href}
-      prefetch={intendedHref === href ? null : false}
-      onMouseEnter={event => {
-        setIntendedHref(href)
-        onMouseEnter?.(event)
-      }}
-      onFocus={event => {
-        setIntendedHref(href)
-        onFocus?.(event)
-      }}
-    />
-  )
-}
 
 // Versioned-envelope discriminator for the persisted sidebar open/closed group
 // map. This is a structured value (a record), so it carries a version so future

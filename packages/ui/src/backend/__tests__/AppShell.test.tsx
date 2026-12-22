@@ -5,6 +5,9 @@
 import * as React from 'react'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { AppShell, ApplyBreadcrumb } from '../AppShell'
+import { SettingsButton } from '../SettingsButton'
+import { IntegrationsButton } from '../IntegrationsButton'
+import { MessagesIcon } from '../messages/MessagesIcon'
 import { saveBrandStyle } from '../../theme/brand-style'
 import { dismissRecordConflict, showRecordConflict } from '../conflicts/store'
 import { clearNavBadge, setNavBadge } from '../nav/navBadges'
@@ -24,6 +27,8 @@ jest.mock('next/link', () => {
     </a>
   ))
 })
+
+jest.mock('../messages/useMessages', () => ({ useMessages: () => ({ unreadCount: 0, hasNew: false }) }))
 
 jest.mock('next/image', () => {
   const React = require('react')
@@ -230,6 +235,26 @@ describe('AppShell', () => {
       window.fetch = previousWindowFetch
       ;(window as Window & { __omOriginalFetch?: typeof fetch }).__omOriginalFetch = previousOriginalFetch
     }
+  })
+
+  it('waits for intent on desktop shortcuts and preserves customized destinations', () => {
+    renderWithProviders(
+      <>
+        <SettingsButton href="/backend/custom-settings" />
+        <IntegrationsButton href="/backend/custom-integrations" />
+        <MessagesIcon />
+      </>,
+    )
+    const links = screen.getAllByRole('link')
+    expect(links.map(link => link.getAttribute('href'))).toEqual([
+      '/backend/custom-settings', '/backend/custom-integrations', '/backend/messages',
+    ])
+    for (const link of links) expect(link).toHaveAttribute('data-prefetch', 'false')
+    fireEvent.focus(links[0])
+    fireEvent.mouseEnter(links[1])
+    expect(links[0]).toHaveAttribute('data-prefetch', 'null')
+    expect(links[1]).toHaveAttribute('data-prefetch', 'null')
+    expect(links[2]).toHaveAttribute('data-prefetch', 'false')
   })
 
   it('prefetches only the shell destination the user points to or focuses', () => {

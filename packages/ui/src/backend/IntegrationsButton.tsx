@@ -1,6 +1,6 @@
 'use client'
 
-import Link from 'next/link'
+import { ShellLink } from './ShellLink'
 import { PlugZap } from 'lucide-react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { IconButton } from '../primitives/icon-button'
@@ -21,9 +21,9 @@ export function IntegrationsButton({ href = '/backend/integrations' }: Integrati
       title={label}
       aria-label={label}
     >
-      <Link href={href}>
+      <ShellLink href={href}>
         <PlugZap className="size-4" />
-      </Link>
+      </ShellLink>
     </IconButton>
   )
 }
