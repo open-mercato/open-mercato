@@ -14,6 +14,7 @@ import { listEntityMergeParticipants, validateEntityMergeParticipantChoices, typ
 import { lockEntityReferences } from '@open-mercato/shared/lib/entities/reference-lock'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { CustomFieldValue } from '@open-mercato/core/modules/entities/data/entities'
@@ -25,6 +26,7 @@ import { customerMergeFields, customerMergeProfileEntityId, loadCustomerMergePre
 import { buildCustomerMergeNote, type CustomerMergeNoteSide } from '../lib/entityMergeNote'
 import { customerMergeFeatureCheck, customerMergePreflight } from '../lib/entityMergePreflight'
 import { mergeCustomerReferences } from '../lib/entityMergeReferences'
+import { emitEmailThreadSummaryIndexPurge, type EmailThreadSummaryEventBus } from '../lib/emailThreadSummaryStore'
 import { CUSTOMER_ENTITY_ID, resolvePersonCustomFieldRouting, resolveCompanyCustomFieldRouting } from '../lib/customFieldRouting'
 import { findInteractionUserInScope } from '../lib/interactionUsers'
 import {
@@ -76,6 +78,7 @@ export function createCustomerMergeCommand(kind: CustomerMergeKind): CommandHand
       let note!: CustomerInteraction
       let moved: DealMergeMovedRecords = { activities: [], comments: [], interactions: [] }
       let movedVersion: string | null = null
+      let droppedEmailSummaries = 0
       let childIndexChanges: Array<{ entityType: string; recordId: string; tenantId: string; organizationId: string }> = []
       let indexChanges: Array<{ entityType: string; recordId: string; tenantId: string; organizationId: string }> = []
       let identifierChanges: Awaited<ReturnType<typeof mergeCompanyIdentifiers>> = []
@@ -198,6 +201,7 @@ export function createCustomerMergeCommand(kind: CustomerMergeKind): CommandHand
           const refs = await mergeCustomerReferences({ em, ...scope, kind, sourceId: source.entity.id, survivorId: survivor.entity.id,
             survivorLabel: survivor.entity.displayName, primaryAddressId: input.primaryAddressId })
           moved = refs.moved
+          droppedEmailSummaries = refs.droppedEmailSummaries
           movedVersion = await readDealMergeMovedVersion(em)
           indexChanges = [
             ...childIndexChanges,
@@ -299,6 +303,9 @@ export function createCustomerMergeCommand(kind: CustomerMergeKind): CommandHand
       }
       await emitQueryIndexUpsertEvents(ctx, [{ entityType: CUSTOMER_ENTITY_ID, recordId: survivor.entity.id, ...scope }, ...indexChanges])
       await emitQueryIndexDeleteEvents(ctx, [{ entityType: CUSTOMER_ENTITY_ID, recordId: source.entity.id, ...scope }])
+      if (droppedEmailSummaries > 0) {
+        await emitEmailThreadSummaryIndexPurge(em, tryResolve<EmailThreadSummaryEventBus>(ctx.container, 'eventBus') ?? null, scope)
+      }
       const movedEffects = { ...scope, moved, movedVersion }
       let queued = false
       if (Object.values(moved).reduce((total, records) => total + records.length, 0) > 32 && hasDealMergeEffectsConsumer() && !ctx.bulkImport && !isReadProjectionAlwaysConsistent()) {

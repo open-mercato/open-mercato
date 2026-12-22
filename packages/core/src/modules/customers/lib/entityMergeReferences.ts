@@ -2,6 +2,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { EntityMergeScope } from '@open-mercato/shared/lib/entities/merge-participants'
 import type { CustomerMergeKind } from './entityMergeRecords'
 import type { DealMergeMovedRecords, MovedRecord } from './dealMergeEffects'
+import { deleteEmailThreadSummariesForEntity } from './emailThreadSummaryStore'
 
 type MergeReferencesInput = EntityMergeScope & {
   em: EntityManager
@@ -62,6 +63,7 @@ export async function mergeCustomerReferences(input: MergeReferencesInput): Prom
   changedAddresses: string[]
   changedDeals: string[]
   changedPeople: string[]
+  droppedEmailSummaries: number
 }> {
   const { em, sourceId, survivorId, tenantId, organizationId, kind } = input
   const scope = [tenantId, organizationId]
@@ -142,5 +144,9 @@ export async function mergeCustomerReferences(input: MergeReferencesInput): Prom
   const people = kind === 'company' ? await em.execute<Array<{ id: string }>>(
     `update customer_people set company_entity_id = ?, updated_at = now()
      where company_entity_id = ? and tenant_id = ? and organization_id = ? returning id`, [survivorId, sourceId, ...scope]) : []
-  return { moved, changedAddresses: addressRows.map((row) => row.id), changedDeals: dealRows.map((row) => row.id), changedPeople: people.map((row) => row.id) }
+  let droppedEmailSummaries = 0
+  for (const entityId of [sourceId, survivorId]) {
+    droppedEmailSummaries += await deleteEmailThreadSummariesForEntity(em, { tenantId, organizationId, entityId })
+  }
+  return { moved, droppedEmailSummaries, changedAddresses: addressRows.map((row) => row.id), changedDeals: dealRows.map((row) => row.id), changedPeople: people.map((row) => row.id) }
 }

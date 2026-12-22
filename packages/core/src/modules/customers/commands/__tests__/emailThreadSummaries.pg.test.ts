@@ -7,6 +7,7 @@ import type { StartedTestContainer } from 'testcontainers'
 import { CommandBus, type CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { decryptWithAesGcm, isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
 import { registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
+import { lockEntityReferences } from '@open-mercato/shared/lib/entities/reference-lock'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { registerTenantEncryptionSubscriber } from '@open-mercato/shared/lib/encryption/subscriber'
 import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
@@ -16,6 +17,7 @@ import type { EmailThreadSummaryCreateCommandInput } from '../../data/validators
 import {
   bumpEpochAndPurgeEmailThreadSummaries,
   countEmailThreadSummaries,
+  deleteEmailThreadSummariesForEntity,
   readSummaryEpoch,
 } from '../../lib/emailThreadSummaryStore'
 import { EMAIL_THREAD_SUMMARY_CREATE_COMMAND_ID, type EmailThreadSummaryCreateResult } from '../emailThreadSummaries'
@@ -97,6 +99,7 @@ describeWithPostgres('customers.email_thread_summaries.create against PostgreSQL
       debug: false,
     })
     await orm.schema.create()
+    await sqlRows('create table customer_entities (id uuid primary key, tenant_id uuid not null, organization_id uuid not null, deleted_at timestamptz)')
     registerTenantEncryptionSubscriber(orm.em, new TenantDataEncryptionService(orm.em, { kms }))
   }, 180_000)
 
@@ -165,6 +168,10 @@ describeWithPostgres('customers.email_thread_summaries.create against PostgreSQL
     input: EmailThreadSummaryCreateCommandInput,
     options: { withEncryptionService?: boolean } = {},
   ): Promise<EmailThreadSummaryCreateResult> {
+    await sqlRows(
+      'insert into customer_entities (id, tenant_id, organization_id) values (?, ?, ?) on conflict do nothing',
+      [input.entityId, input.tenantId, input.organizationId],
+    )
     const execution = await commandBus.execute<EmailThreadSummaryCreateCommandInput, EmailThreadSummaryCreateResult>(
       EMAIL_THREAD_SUMMARY_CREATE_COMMAND_ID,
       { input, ctx: buildCtx({ tenantId: input.tenantId, organizationId: input.organizationId }, options) },
@@ -426,6 +433,33 @@ describeWithPostgres('customers.email_thread_summaries.create against PostgreSQL
       inserted: false,
       reason: 'stale',
     })
+  })
+
+  it('makes an insert that races a customer merge wait and then refuses it for the merged-away record', async () => {
+    const scope = newScope()
+    const input = buildInput(scope)
+    expect(await executeCreate(input)).toMatchObject({ inserted: true })
+
+    const merge = orm.em.fork()
+    await merge.begin()
+    let pending: Promise<EmailThreadSummaryCreateResult> | undefined
+    try {
+      const [{ pid }] = await merge.execute<Array<{ pid: number }>>('select pg_backend_pid() as pid')
+      await lockEntityReferences(merge, [{ ...scope, entityId: 'customers:customer_entity', recordId: input.entityId }])
+      expect(await deleteEmailThreadSummariesForEntity(merge, { ...scope, entityId: input.entityId })).toBe(1)
+      await merge.execute('update customer_entities set deleted_at = now() where id = ?', [input.entityId])
+      pending = executeCreate({ ...input, threadKey: `${input.threadKey}-late` })
+      await waitUntilBlockedBy(pid, pending)
+      await merge.commit()
+    } catch (error) {
+      await merge.rollback()
+      await pending?.catch(() => undefined)
+      throw error
+    }
+
+    expect(await pending).toEqual({ id: null, inserted: false, reason: 'stale' })
+    expect(await summaryRows(scope)).toEqual([])
+    expect(await readSummaryEpoch(orm.em.fork(), scope.tenantId)).toBe(0)
   })
 
   it('makes the first insert of a tenant wait for an uncommitted first erasure and then see the bumped epoch', async () => {

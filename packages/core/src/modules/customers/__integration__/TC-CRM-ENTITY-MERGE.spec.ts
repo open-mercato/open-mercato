@@ -3,6 +3,7 @@ import { expect, test, type APIRequestContext } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { createCompanyFixture, createPersonFixture, createDealFixture, readJsonSafe } from '@open-mercato/core/helpers/integration/crmFixtures'
 import { createProductFixture } from '@open-mercato/core/helpers/integration/catalogFixtures'
+import { getTokenContext } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import type { EntityMergeParticipantChoice, EntityMergeParticipantChoiceSelection } from '@open-mercato/shared/lib/entities/merge-participants'
@@ -98,6 +99,55 @@ for (const kind of ['people', 'companies'] as const) {
         expect(links.rows.map((row) => row.entity_id)).toEqual([ids[0]])
       })
     } finally {
+      await cleanup(request, token, records)
+    }
+  })
+}
+
+for (const kind of ['people', 'companies'] as const) {
+  test(`${kind}: a merge drops the stored email thread summaries of both records and leaves the erasure epoch alone`, async ({ request }) => {
+    const token = await getAuthToken(request, 'admin')
+    const { tenantId, organizationId } = getTokenContext(token)
+    const records: OwnedRecord[] = []
+    const stamp = randomUUID()
+    const summaryIds = [randomUUID(), randomUUID(), randomUUID()]
+    try {
+      const ids: string[] = []
+      for (const side of ['left', 'right', 'other']) {
+        const name = `Merge summaries ${side} ${stamp}`
+        const id = kind === 'companies'
+          ? await createCompanyFixture(request, token, name)
+          : await createPersonFixture(request, token, { firstName: 'Merge', lastName: side, displayName: name })
+        ids.push(id)
+        records.push({ path: `/api/customers/${kind}`, id })
+      }
+      const readEpoch = () => withClient(async (client) => (await client.query<{ epoch: number }>(
+        'select epoch from customer_email_thread_summary_epochs where tenant_id = $1', [tenantId],
+      )).rows[0]?.epoch ?? 0)
+      await withClient(async (client) => {
+        for (const [index, entityId] of ids.entries()) {
+          await client.query(
+            `insert into customer_email_thread_summaries
+               (id, tenant_id, organization_id, entity_id, thread_key, message_set_digest, locale, summary, sentiment, message_count, created_at, updated_at)
+             values ($1, $2, $3, $4, $5, $6, 'en', 'QA summary', 'neutral', 1, now(), now())`,
+            [summaryIds[index], tenantId, organizationId, entityId, `thread-${stamp}`, 'a'.repeat(64)],
+          )
+        }
+      })
+      const epochBefore = await readEpoch()
+      const merged = await apiRequest(request, 'POST', `/api/customers/${kind}/merge`, {
+        token, data: bodyFor(await preview(request, token, kind, ids[0], ids[1])),
+      })
+      expect(merged.status(), await merged.text()).toBe(200)
+      await withClient(async (client) => {
+        const remaining = await client.query<{ entity_id: string }>(
+          'select entity_id from customer_email_thread_summaries where id = any($1::uuid[])', [summaryIds],
+        )
+        expect(remaining.rows.map((row) => row.entity_id)).toEqual([ids[2]])
+      })
+      expect(await readEpoch(), 'a merge is not an erasure').toBe(epochBefore)
+    } finally {
+      await withClient((client) => client.query('delete from customer_email_thread_summaries where id = any($1::uuid[])', [summaryIds]))
       await cleanup(request, token, records)
     }
   })

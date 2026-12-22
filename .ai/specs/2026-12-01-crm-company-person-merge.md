@@ -207,6 +207,7 @@ Build and test a writer inventory alongside the participant inventory. The imple
 | `customer_tag_assignments`, `customer_label_assignments` | `entity_id` | move + dedupe |
 | `customer_entity_roles` | `entity_id` | move; survivor wins per `role_type` |
 | `customer_email_conversation_shares` | `person_entity_id` | move + dedupe per `owner_user_id` |
+| `customer_email_thread_summaries` | `entity_id` | drop the rows of both records in the merge transaction; they are a cache and regenerate on demand. `customer_email_thread_summary_epochs` is keyed by tenant and is neither read nor bumped. `customers.email_thread_summaries.create` takes the shared customer lock and refuses a merged-away record as `stale` |
 | custom field values | `customers:customer_entity`, kind profile | field choice via data engine |
 
 ### Participants (owned by their modules, `entityId: 'customers:customer_entity'`)
@@ -452,3 +453,4 @@ All scenarios create and clean up their own fixtures through the API (no seeded 
 - 2026-12-12: Company merge handles the company hierarchy (`parent_company_id`: lock, child re-pointing, `hierarchy_cycle` and `hierarchy_too_deep` blockers) and the `relationshipType` list (`customer_company_relationship_types`) introduced by upstream. No migration.
 - 2026-12-15: QA fixes (#12460–#12464, #12466): merge snapshot note now writes a `customer_interactions` (`interactionType: 'note'`, `status: 'done'`, `bodyFormat: 'text'`) row visible on `/backend/customers/{people,companies}-v2/[id]` with consistent `-v2` redirects; `GET` preflight accepts optional `survivorId` and refreshes directionally on survivor switch; `EntityMergePage` separates `optimistic_lock_conflict`/`record_lock_conflict`, `merge_prices_changed`, and `merge_blocked` 409s; identical-record empty state, conditional `requirementsHint`, `aria-describedby` forwarding on submit, and per-field ARIA/focus validation added.
 - 2026-12-22: Merged upstream. Company merge also moves `customer_company_identifiers`. Purchase approvals, quote approval requirements, assisted-selling threads and calendar event links move to the survivor. A person merge keeps `do_not_contact` and `do_not_email` when either record has them. No migration.
+- 2026-12-22: Merged upstream again. Person and company merges drop the stored email thread summaries of both records, and storing a summary takes the shared customer lock. No migration.
