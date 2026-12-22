@@ -37,12 +37,14 @@ function createDictionaryRequestError(
   call: { status: number; result: Record<string, unknown> | null },
   fallbackMessage: string,
 ): Error {
-  const result = call.result && typeof call.result === 'object' ? call.result : {}
+  const result = call.result && typeof call.result === 'object' && !Array.isArray(call.result)
+    ? call.result
+    : {}
   const message =
     typeof result.error === 'string' && result.error.trim().length > 0
       ? result.error.trim()
       : fallbackMessage
-  return Object.assign(new Error(message), result, { status: call.status })
+  return Object.assign(new Error(message), result, { message, status: call.status })
 }
 
 function readDuplicateKeyConflictMessage(err: unknown, fallback: string): string | null {

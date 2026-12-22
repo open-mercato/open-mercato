@@ -182,6 +182,7 @@ test.describe('TC-DICT-011-UI: reserved-key conflict feedback in the browser', (
         const dictionaryTile = page.locator('[aria-pressed]').filter({ hasText: dictionaryName });
         await expect(dictionaryTile).toBeVisible();
 
+        const flash = page.locator('[data-slot="alert"]').filter({ has: page.locator('[data-slot="alert-dismiss"]') });
         if (locale === 'en') {
           await dictionaryTile.click();
           const editEntry = page.getByRole('button', { name: `Edit ${entryLabel}`, exact: true });
@@ -198,7 +199,7 @@ test.describe('TC-DICT-011-UI: reserved-key conflict feedback in the browser', (
           ]) {
             await page.route(endpoint, (route) => route.fulfill({ status: rejection.status, json: rejection.json }), { times: 1 });
             await editor.getByRole('button', { name: text.save, exact: true }).click();
-            await expect(page.locator('[data-slot="alert"]')).toContainText(rejection.message);
+            await expect(flash).toContainText(rejection.message);
             await expect(label).toHaveValue(draft);
           }
           await editor.getByRole('button', { name: text.entryCancel, exact: true }).click();
@@ -211,7 +212,7 @@ test.describe('TC-DICT-011-UI: reserved-key conflict feedback in the browser', (
         const confirmDialog = page.getByRole('alertdialog');
         await expect(confirmDialog).toBeVisible();
         await confirmDialog.getByRole('button', { name: text.confirm, exact: true }).click();
-        await expect(page.locator('[data-slot="alert"]')).toContainText(text.successDelete);
+        await expect(flash).toContainText(text.successDelete);
         await expect(page.locator('[aria-pressed]').filter({ hasText: dictionaryName })).toHaveCount(0);
 
         const rowAfterDelete = await loadDictionaryRow(dictionaryId);
@@ -237,7 +238,6 @@ test.describe('TC-DICT-011-UI: reserved-key conflict feedback in the browser', (
 
         // Both checks poll concurrently (not one after another) so neither assertion's
         // retry loop eats into the toast's fixed 3s auto-dismiss window on its own.
-        const flash = page.locator('[data-slot="alert"]');
         const flashDismissButton = flash.locator('[data-slot="alert-dismiss"]');
         const keyHint = createDialog.locator('#dictionary-key-hint');
         await Promise.all([
