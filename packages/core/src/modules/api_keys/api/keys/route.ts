@@ -92,14 +92,14 @@ async function prepareCreateCommandInput(
     throw json({ error: message, fieldErrors: { tenantId: message } }, { status: 400 })
   }
   const em = ctx.container.resolve('em') as EntityManager
+  const normalizedTargetTenantId = targetTenantId.toLowerCase()
   const creator = await findOneWithDecryption(
     em,
     User,
-    { id: auth.sub, tenantId: targetTenantId, deletedAt: null },
+    { id: auth.sub, tenantId: normalizedTargetTenantId, deletedAt: null },
     { fields: ['tenantId', 'organizationId'] },
-    { tenantId: targetTenantId, organizationId: null },
+    { tenantId: normalizedTargetTenantId, organizationId: null },
   )
-  const normalizedTargetTenantId = targetTenantId.toLowerCase()
   if (!creator || creator.tenantId?.toLowerCase() !== normalizedTargetTenantId) {
     const message = translate('api_keys.errors.tenantMustMatchCreator')
     throw json({ error: message, fieldErrors: { tenantId: message } }, { status: 400 })
@@ -116,7 +116,7 @@ async function prepareCreateCommandInput(
       const candidates = await em.find(Role, {
         name: value,
         deletedAt: null,
-        $or: [{ tenantId: targetTenantId }, { tenantId: null }],
+        $or: [{ tenantId: normalizedTargetTenantId }, { tenantId: null }],
       } as FilterQuery<Role>, { limit: 5 })
       role = candidates.find((candidate) => (
         candidate.tenantId !== null
@@ -136,7 +136,7 @@ async function prepareCreateCommandInput(
     em,
     rbacService: ctx.container.resolve('rbacService') as RbacService,
     actorUserId: auth.sub,
-    tenantId: targetTenantId,
+    tenantId: normalizedTargetTenantId,
     organizationId: auth.orgId ?? null,
     roles: roleEntities,
   })
@@ -161,7 +161,7 @@ async function prepareCreateCommandInput(
   return {
     name: input.name,
     description: input.description ?? null,
-    tenantId: targetTenantId,
+    tenantId: normalizedTargetTenantId,
     organizationId,
     roleIds: roleEntities.map((role) => String(role.id)),
     expiresAt: input.expiresAt ?? null,

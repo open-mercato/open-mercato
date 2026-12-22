@@ -455,6 +455,7 @@ describe('API Keys route', () => {
         name: 'Own-tenant superadmin key',
         tenantId: '123E4567-E89B-12D3-A456-426614174000',
         organizationId: null,
+        roles: ['manager'],
       }),
     }))
 
@@ -464,7 +465,8 @@ describe('API Keys route', () => {
       expect.objectContaining({
         input: expect.objectContaining({
           organizationId: null,
-          tenantId: '123E4567-E89B-12D3-A456-426614174000',
+          tenantId: '123e4567-e89b-12d3-a456-426614174000',
+          roleIds: ['role-123'],
         }),
       }),
     )
