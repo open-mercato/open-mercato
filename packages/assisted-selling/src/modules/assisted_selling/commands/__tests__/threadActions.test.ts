@@ -268,11 +268,18 @@ describe('assisted_selling.thread.leave', () => {
 })
 
 describe('assisted_selling.thread.assign', () => {
-  it('requires a version and answers 400 version_required before any read', async () => {
+  it('requires a version and answers 400 version_required before the lock or any write', async () => {
     const store = createActionStore({ threads: [thread(THREAD_ID)] })
     const error = await rejection(assignThreadCommand.execute(input, makeActionCtx({ em: store.em })))
     expect(error).toMatchObject({ status: 400, body: { code: 'version_required', error: 'assisted_selling.errors.version_required' } })
-    expect(store.em.findOne).not.toHaveBeenCalled()
+    expect(store.lockCalls()).toHaveLength(0)
+    expect(store.em.flush).not.toHaveBeenCalled()
+  })
+
+  it('answers 404 for an erased thread even without a version', async () => {
+    const store = createActionStore({ threads: [thread(THREAD_ID, { deletedAt: new Date() })] })
+    const error = await rejection(assignThreadCommand.execute(input, makeActionCtx({ em: store.em })))
+    expect(error).toMatchObject({ status: 404, body: { code: 'thread_not_found' } })
   })
 
   it('assigns the caller when actorId is omitted, re-locks and re-checks the version', async () => {
@@ -280,9 +287,23 @@ describe('assisted_selling.thread.assign', () => {
 
     const result = await assignThreadCommand.execute({ ...input, updatedAt: VERSION }, makeActionCtx({ em: store.em }))
 
-    expect(result).toEqual({ threadId: THREAD_ID, assignedActorId: REP_ID, updatedAt: expect.any(String) })
+    expect(result).toEqual({ threadId: THREAD_ID, organizationId: ORG_A, assignedActorId: REP_ID, updatedAt: expect.any(String) })
     expect(store.rows(AssistedSellingThread)[0]).toMatchObject({ assignedActorId: REP_ID, updatedAt: new Date(result.updatedAt) })
     expect(store.lockCalls()).toHaveLength(1)
+  })
+
+  it('returns the version the flush stored, so the next assign with it succeeds', async () => {
+    const store = createActionStore({ threads: [thread(THREAD_ID)] })
+    const flushed = new Date('2026-12-01T10:05:00.000Z')
+    store.em.flush.mockImplementationOnce(async () => {
+      store.rows(AssistedSellingThread)[0].updatedAt = flushed
+    })
+
+    const first = await assignThreadCommand.execute({ ...input, updatedAt: VERSION }, makeActionCtx({ em: store.em }))
+    expect(first.updatedAt).toBe(flushed.toISOString())
+
+    const second = await assignThreadCommand.execute({ ...input, updatedAt: first.updatedAt }, makeActionCtx({ em: store.em }))
+    expect(second.assignedActorId).toBe(REP_ID)
   })
 
   it('reads the version from the optimistic-lock header when the body has none', async () => {
@@ -360,13 +381,15 @@ describe('assisted_selling.thread.assign', () => {
   it('builds an audit log with the assignee', async () => {
     const log = await assignThreadCommand.buildLog!({
       input: { ...input, updatedAt: VERSION },
-      result: { threadId: THREAD_ID, assignedActorId: OTHER_REP_ID, updatedAt: VERSION },
+      result: { threadId: THREAD_ID, organizationId: ORG_A, assignedActorId: OTHER_REP_ID, updatedAt: VERSION },
       ctx: makeActionCtx({ em: {} }),
     } as never)
     expect(log).toMatchObject({
       actionLabel: 'Assign conversation',
       resourceKind: 'assisted_selling.thread',
       resourceId: THREAD_ID,
+      tenantId: TENANT_A,
+      organizationId: ORG_A,
       changes: { assignedActorId: OTHER_REP_ID },
     })
   })

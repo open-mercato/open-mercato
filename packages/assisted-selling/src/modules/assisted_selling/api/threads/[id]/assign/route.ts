@@ -76,7 +76,10 @@ export async function POST(req: Request, routeCtx?: StaffRouteContext) {
 
     await guarded.runAfterSuccess()
 
-    return NextResponse.json({ ok: true, result }, { status: 200 })
+    return NextResponse.json(
+      { ok: true, result: { threadId: result.threadId, assignedActorId: result.assignedActorId, updatedAt: result.updatedAt } },
+      { status: 200 },
+    )
   } catch (err) {
     const interceptorRejection = getCommandInterceptorHttpRejection(err)
     if (interceptorRejection) {

@@ -320,6 +320,12 @@ test('TC-ASSIST-006: staff thread detail, join, leave, assign and messages', asy
       expect(assigned.body.result).toMatchObject({ threadId, assignedActorId: repTwo!.userId, updatedAt: expect.any(String) });
       expect(await assignedActorOf(threadId)).toBe(repTwo!.userId);
       expect((await detailOf(request, wildcard!.token, threadId)).thread.assignedActorName).toBe(`QA Assist6 Second ${stamp}`);
+
+      const chained = await call(request, 'POST', actionPath(threadId, 'assign'), wildcard!.token, {
+        data: { updatedAt: (assigned.body.result as Json).updatedAt },
+      });
+      expect(chained.status, `the version an assign returns is the stored one (${chained.text})`).toBe(200);
+      expect(await assignedActorOf(threadId)).toBe(wildcard!.userId);
     });
 
     await test.step('messages: plain text only, encrypted at rest, implicit join once, mode off only for a rep who has not joined', async () => {

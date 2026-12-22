@@ -286,7 +286,7 @@ Standard scoped columns throughout (`id`, `tenant_id`, `organization_id`, `creat
 | `customer_user_id` | uuid, nullable | `customer_accounts.CustomerUser.id`; NULL for a guest |
 | `status` | text | `open \| closed` |
 | `mode_snapshot` | text | The store `mode` in force when the thread opened, so a later settings change does not rewrite history |
-| `assigned_actor_id` | uuid, nullable | The `auth.User` currently owning the conversation in the console. AS2a leaves it NULL; AS2b's `join` sets it on the first rep join (RL-49); reassignable through `assign`. A staff open counts as the opener's first join: the opener becomes the assignee when the thread has none (rev 6.8, RL-67). An open that returns a thread already assigned leaves it unchanged. |
+| `assigned_actor_id` | uuid, nullable | The `auth.User` currently owning the conversation in the console. AS2b's `join` sets it on the first rep join (RL-49); reassignable through `assign`. A staff open counts as the opener's first join: the opener becomes the assignee when the thread has none (rev 6.8, RL-67). An open that returns a thread already assigned leaves it unchanged. |
 | `live_proposal_count` | integer | Incremented by authoring (§6.3). Decremented by the §6.4 commands for author-initiated endings and by the §6.6 subscriber for buyer rejection, acceptance and expiry — one decrement per proposal, ownership split by who ended it (§5.4, D-R5-AS2). Exists so the inbox's "awaiting the buyer" filter is an indexed predicate rather than a join across a second module's table |
 | `last_activity_at` | timestamptz | Drives the console's inbox ordering and the idle sweeper |
 | `closed_at` | timestamptz, nullable | |

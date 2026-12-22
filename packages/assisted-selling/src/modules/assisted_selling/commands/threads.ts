@@ -437,6 +437,7 @@ export type AssistedSellingThreadAssignInput = AssistedSellingThreadActionInput 
 
 export type AssistedSellingThreadAssignResult = {
   threadId: string
+  organizationId: string
   assignedActorId: string
   updatedAt: string
 }
@@ -447,13 +448,13 @@ const assignThreadCommand: CommandHandler<AssistedSellingThreadAssignInput, Assi
   async execute(input, ctx: CommandRuntimeContext) {
     ensureTenantScope(ctx, input.tenantId)
     const callerId = requireActorId(ctx)
+    const em = ctx.container.resolve<EntityManager>('em').fork()
+    const thread = await resolveThreadForCaller(em, input, input.threadId)
+    await requireAssistedSellingFeatures(ctx, ASSISTED_SELLING_THREAD_PARTICIPATE_FEATURES, thread.organizationId)
     const expected = input.updatedAt?.trim() || readOptimisticLockExpected(ctx.request ?? null)
     if (!expected) {
       throw new CrudHttpError(400, { error: 'assisted_selling.errors.version_required', code: 'version_required' })
     }
-    const em = ctx.container.resolve<EntityManager>('em').fork()
-    const thread = await resolveThreadForCaller(em, input, input.threadId)
-    await requireAssistedSellingFeatures(ctx, ASSISTED_SELLING_THREAD_PARTICIPATE_FEATURES, thread.organizationId)
     await enforceAssistedSellingOptimisticLock(ctx, thread, ASSISTED_SELLING_THREAD_RESOURCE_KIND, expected)
 
     const assignedActorId = input.actorId ?? callerId
@@ -461,7 +462,6 @@ const assignThreadCommand: CommandHandler<AssistedSellingThreadAssignInput, Assi
       await requireAssistedSellingStaffAssignee(ctx, threadScope(thread), assignedActorId)
     }
 
-    const now = new Date()
     let locked: AssistedSellingThread = thread
     await withAtomicFlush(
       em,
@@ -470,14 +470,19 @@ const assignThreadCommand: CommandHandler<AssistedSellingThreadAssignInput, Assi
           locked = await lockThreadForWrite(em, thread)
           await enforceAssistedSellingOptimisticLock(ctx, locked, ASSISTED_SELLING_THREAD_RESOURCE_KIND, expected)
           locked.assignedActorId = assignedActorId
-          locked.updatedAt = now
+          locked.updatedAt = new Date()
           em.persist(locked)
         },
       ],
       { transaction: true, label: 'assisted_selling.thread.assign' },
     )
 
-    return { threadId: locked.id, assignedActorId, updatedAt: now.toISOString() }
+    return {
+      threadId: locked.id,
+      organizationId: locked.organizationId,
+      assignedActorId,
+      updatedAt: locked.updatedAt.toISOString(),
+    }
   },
   buildLog: async ({ input, result }) => {
     const { translate } = await resolveTranslations()
@@ -486,6 +491,7 @@ const assignThreadCommand: CommandHandler<AssistedSellingThreadAssignInput, Assi
       resourceKind: ASSISTED_SELLING_THREAD_RESOURCE_KIND,
       resourceId: result.threadId,
       tenantId: input.tenantId,
+      organizationId: result.organizationId,
       changes: { assignedActorId: result.assignedActorId },
     }
   },

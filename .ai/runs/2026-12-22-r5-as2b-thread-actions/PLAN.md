@@ -24,7 +24,8 @@
 | 2 | 2.6 | Thread detail route with labels, assignee name and priced proposals | inline | done | db5396ab64 |
 | 3 | 3.1 | Playwright TC-ASSIST-006 staff thread actions | inline | done | cbb66643ea |
 | 3 | 3.2 | Playwright TC-ASSIST-007 thread action races | inline | done | 57ae5b1e29 |
-| 3 | 3.3 | Upgrade note fragment assisted-selling-thread-actions | inline | done | pending |
+| 3 | 3.3 | Upgrade note fragment assisted-selling-thread-actions | inline | done | d2eb5ac17d |
+| 4 | 4.1-review-fix | Review fixes: assign returns the stored version, audit row carries the organization, 404 before version_required, spec §5.1 wording | inline | done | pending |
 
 ## Goal
 
@@ -139,6 +140,8 @@ Five concurrent joins; two concurrent first posts; two concurrent assigns; two r
 `upgrade-notes/unreleased/2026-12-22-assisted-selling-thread-actions.md`.
 
 ## Risks
+
+- Review finding (accepted gap): TC-ASSIST-006's detail 403 is answered by the route-metadata guard, because a role ACL grants features tenant-wide, so a fixture holding `cart.proposals.view` in one organization and not in another is not practical. The per-record check in the thread's organization is proven by the unit suite `api/threads/[id]/__tests__/route.test.ts`.
 
 - Row lock + flush-per-phase: all reads in a phase happen before its mutations (SPEC-018 #2453 family).
 - Playwright specs cannot run without a local ephemeral stack under parallel wave load; if not run, CI is their first run (stated in the PR body).
