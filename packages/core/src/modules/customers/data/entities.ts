@@ -16,6 +16,7 @@ export type CustomerAddressFormat = 'line_first' | 'street_first'
 
 @Entity({ tableName: 'customer_entities' })
 @Index({ name: 'customer_entities_primary_email_hash_idx', properties: ['tenantId', 'organizationId', 'primaryEmailHash'] })
+@Index({ name: 'customer_entities_relationship_health_hash_idx', properties: ['tenantId', 'organizationId', 'relationshipHealthHash'] })
 @Index({ name: 'customer_entities_org_tenant_kind_idx', properties: ['organizationId', 'tenantId', 'kind'] })
 @Index({
   name: 'customer_entities_phone_digits_hash_org_idx',
@@ -42,7 +43,7 @@ export type CustomerAddressFormat = 'line_first' | 'street_first'
     `create index "idx_ce_tenant_person_id" on "customer_entities" ("tenant_id", "id") where deleted_at is null and kind = 'person'`,
 })
 export class CustomerEntity {
-  [OptionalProps]?: 'isActive' | 'createdAt' | 'updatedAt' | 'deletedAt' | 'primaryEmailHash'
+  [OptionalProps]?: 'isActive' | 'createdAt' | 'updatedAt' | 'deletedAt' | 'primaryEmailHash' | 'relationshipHealthHash'
 
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -113,6 +114,12 @@ export class CustomerEntity {
 
   @Property({ name: 'renewal_quarter', type: 'text', nullable: true })
   renewalQuarter?: string | null
+
+  @Property({ name: 'relationship_health', type: 'text', nullable: true })
+  relationshipHealth?: string | null
+
+  @Property({ name: 'relationship_health_hash', type: 'text', nullable: true, hidden: true })
+  relationshipHealthHash: string | null = null
 
   @Property({ name: 'next_interaction_at', type: Date, nullable: true })
   nextInteractionAt?: Date | null
@@ -787,6 +794,16 @@ export type CustomerInteractionMeetingDetails = {
   name: 'customer_interactions_deal_idx',
   expression:
     `create index "customer_interactions_deal_idx" on "customer_interactions" ("tenant_id", "organization_id", "deal_id") where "deal_id" is not null and "deleted_at" is null`,
+})
+@Index({
+  name: 'customer_interactions_entity_last_contact_idx',
+  expression:
+    `create index "customer_interactions_entity_last_contact_idx" on "customer_interactions" ("tenant_id", "organization_id", "entity_id", "occurred_at" desc) where "deleted_at" is null and "occurred_at" is not null and "status" in ('done', 'completed') and "interaction_type" in ('call', 'email', 'meeting')`,
+})
+@Index({
+  name: 'customer_interactions_deal_last_contact_idx',
+  expression:
+    `create index "customer_interactions_deal_last_contact_idx" on "customer_interactions" ("tenant_id", "organization_id", "deal_id", "occurred_at" desc) where "deleted_at" is null and "occurred_at" is not null and "status" in ('done', 'completed') and "interaction_type" in ('call', 'email', 'meeting') and "deal_id" is not null`,
 })
 @Index({
   name: 'customer_interactions_linked_entities_gin_idx',
@@ -1593,4 +1610,79 @@ export class CustomerEmailConversationShare {
 
   @Property({ name: 'deleted_at', type: Date, nullable: true })
   deletedAt?: Date | null
+}
+
+export type CustomerEmailThreadSentiment = 'positive' | 'neutral' | 'negative'
+
+@Entity({ tableName: 'customer_email_thread_summaries' })
+@Unique({
+  name: 'customer_email_thread_summaries_key_uq',
+  properties: ['tenantId', 'organizationId', 'entityId', 'threadKey', 'messageSetDigest', 'locale'],
+})
+@Check({
+  name: 'customer_email_thread_summaries_sentiment_chk',
+  expression: `"sentiment" in ('positive', 'neutral', 'negative')`,
+})
+export class CustomerEmailThreadSummary {
+  [OptionalProps]?: 'createdAt' | 'updatedAt'
+
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @Property({ name: 'organization_id', type: 'uuid' })
+  organizationId!: string
+
+  /** The CRM record whose thread view this summarises. Plain id, deliberately no FK: cleanup is explicit. */
+  @Property({ name: 'entity_id', type: 'uuid' })
+  entityId!: string
+
+  @Property({ name: 'thread_key', type: 'text' })
+  threadKey!: string
+
+  /** SHA-256 over the prompt version and the viewer-readable message window; the cache key. */
+  @Property({ name: 'message_set_digest', type: 'text' })
+  messageSetDigest!: string
+
+  @Property({ name: 'locale', type: 'text' })
+  locale!: string
+
+  @Property({ name: 'summary', type: 'text' })
+  summary!: string
+
+  @Property({ name: 'sentiment', type: 'text' })
+  sentiment!: CustomerEmailThreadSentiment
+
+  @Property({ name: 'message_count', type: 'integer' })
+  messageCount!: number
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
+
+  @Property({ name: 'updated_at', type: Date, onCreate: () => new Date(), onUpdate: () => new Date() })
+  updatedAt: Date = new Date()
+}
+
+/** One row per tenant; bumped by GDPR erasure so a summary generated across an erasure is never stored. */
+@Entity({ tableName: 'customer_email_thread_summary_epochs' })
+@Unique({ name: 'customer_email_thread_summary_epochs_tenant_uq', properties: ['tenantId'] })
+export class CustomerEmailThreadSummaryEpoch {
+  [OptionalProps]?: 'epoch' | 'createdAt' | 'updatedAt'
+
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @Property({ name: 'epoch', type: 'integer', default: 0 })
+  epoch: number = 0
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
+
+  @Property({ name: 'updated_at', type: Date, onCreate: () => new Date(), onUpdate: () => new Date() })
+  updatedAt: Date = new Date()
 }

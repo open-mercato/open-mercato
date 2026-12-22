@@ -89,13 +89,15 @@ describe('dashboards data-exit GDPR return declaration', () => {
   it('covers 100% of dashboards ORM entities and snapshot tables with tenant/org scoping and safe columns', () => {
     const { entities, snapshotTables } = loadDashboardsOrmAndSnapshot()
     expect(entities).toHaveLength(snapshotTables.length)
-    expect(entities).toHaveLength(3)
+    expect(entities).toHaveLength(5)
 
     const declaredEntities = dashboardsDataExit.gdprReturn?.entities ?? {}
     expect(Object.keys(declaredEntities).sort()).toEqual([
+      'dashboards:dashboard_attention_state',
       'dashboards:dashboard_layout',
       'dashboards:dashboard_role_widgets',
       'dashboards:dashboard_user_widgets',
+      'dashboards:dashboard_view_share',
     ])
 
     for (const entry of entities) {
@@ -204,5 +206,67 @@ describe('dashboards data-exit GDPR return declaration', () => {
       deleted_at: null,
     })
     expect(userWidgetsProjection.omittedFields).toEqual(['extra_opaque', 'tenant_id'])
+  })
+
+  it('returns view shares and attention states in full apart from the tenant scope root', () => {
+    const viewShareProjection = projectGdprReturnRecord(
+      {
+        id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa4',
+        tenant_id: TENANT_ID,
+        organization_id: ORG_ID,
+        owner_user_id: USER_ID,
+        preset_id: 'sales-overview',
+        recipient_user_id: null,
+        recipient_role_id: ROLE_ID,
+        is_default: true,
+        hidden_at: null,
+        created_at: '2026-12-01T10:00:00.000Z',
+        updated_at: '2026-12-02T10:00:00.000Z',
+        deleted_at: null,
+      },
+      dashboardsDataExit.gdprReturn!.entities!['dashboards:dashboard_view_share'],
+    )
+    expect(viewShareProjection.projected).toEqual({
+      id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa4',
+      organization_id: ORG_ID,
+      owner_user_id: USER_ID,
+      preset_id: 'sales-overview',
+      recipient_user_id: null,
+      recipient_role_id: ROLE_ID,
+      is_default: true,
+      hidden_at: null,
+      created_at: '2026-12-01T10:00:00.000Z',
+      updated_at: '2026-12-02T10:00:00.000Z',
+      deleted_at: null,
+    })
+    expect(viewShareProjection.omittedFields).toEqual(['tenant_id'])
+
+    const attentionStateProjection = projectGdprReturnRecord(
+      {
+        id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa5',
+        tenant_id: TENANT_ID,
+        organization_id: ORG_ID,
+        user_id: USER_ID,
+        rule_id: 'sales.orders.overdue',
+        state: 'snoozed',
+        count_at_state: 4,
+        snoozed_until: '2026-12-05T10:00:00.000Z',
+        created_at: '2026-12-01T10:00:00.000Z',
+        updated_at: '2026-12-02T10:00:00.000Z',
+      },
+      dashboardsDataExit.gdprReturn!.entities!['dashboards:dashboard_attention_state'],
+    )
+    expect(attentionStateProjection.projected).toEqual({
+      id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa5',
+      organization_id: ORG_ID,
+      user_id: USER_ID,
+      rule_id: 'sales.orders.overdue',
+      state: 'snoozed',
+      count_at_state: 4,
+      snoozed_until: '2026-12-05T10:00:00.000Z',
+      created_at: '2026-12-01T10:00:00.000Z',
+      updated_at: '2026-12-02T10:00:00.000Z',
+    })
+    expect(attentionStateProjection.omittedFields).toEqual(['tenant_id'])
   })
 })

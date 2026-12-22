@@ -282,6 +282,7 @@ export async function POST(req: NextRequest, context: RouteContext): Promise<Res
           ownerUserId: callerCtx.userId,
           participantUserId: participant.userId,
           role: participant.role,
+          recipientUserIds: [callerCtx.userId, participant.userId],
         },
         { persistent: false },
       )

@@ -9,11 +9,18 @@
  *   docker run --rm -d -p 54329:5432 -e POSTGRES_PASSWORD=t postgres:16
  *   OM_COUNT_CAP_PG_URL=postgres://postgres:t@localhost:54329/postgres yarn jest empty-ids-filter.pg
  */
+import { membershipContract } from './membershipContract'
 import { Kysely, PostgresDialect, sql } from 'kysely'
+import { Pool } from 'pg'
 import { BasicQueryEngine } from '../engine'
+import { queryExportContinuation } from '../export-continuation'
+import { runScopedIdReadBatch } from '../scoped-id-read-batch'
+import { SortDir } from '../types'
 
 const PG_URL = process.env.OM_COUNT_CAP_PG_URL
 const maybe = PG_URL ? describe : describe.skip
+
+membershipContract(PG_URL, 'base', (db) => new BasicQueryEngine({} as never, () => db))
 
 const TENANT = '11111111-1111-4111-8111-111111111111'
 const OTHER_TENANT = '11111111-1111-4111-8111-111111111112'
@@ -27,11 +34,15 @@ const ID_B = '33333333-3333-4333-8333-000000000002'
 maybe('empty filter expressions against PostgreSQL', () => {
   jest.setTimeout(30_000)
   let db: Kysely<any>
+  const statements: string[] = []
 
   beforeAll(async () => {
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const { Pool } = require('pg')
-    db = new Kysely<any>({ dialect: new PostgresDialect({ pool: new Pool({ connectionString: PG_URL }) }) })
+    db = new Kysely<any>({
+      dialect: new PostgresDialect({ pool: new Pool({ connectionString: PG_URL }) }),
+      log(event) {
+        if (event.level === 'query') statements.push(event.query.sql)
+      },
+    })
     await sql`drop table if exists om_emptyids_orders`.execute(db)
     await sql`create table om_emptyids_orders (
       id uuid primary key,
@@ -60,37 +71,6 @@ maybe('empty filter expressions against PostgreSQL', () => {
     page: { page: 1, pageSize: 10 },
   }
 
-  test('?ids= with no valid id returns an empty page instead of a 500 (AND path)', async () => {
-    const result = await makeEngine().query(ENTITY, {
-      ...baseOpts,
-      filters: { id: { $in: [] } },
-    })
-    expect(result.items).toEqual([])
-    expect(result.total).toBe(0)
-  })
-
-  test('a disjoint ?id=&?ids= intersection inside an $or group still matches the other disjunct', async () => {
-    const result = await makeEngine().query(ENTITY, {
-      ...baseOpts,
-      filters: {
-        $or: [
-          { id: { $in: [] } },
-          { status: { $eq: 'closed' } },
-        ],
-      },
-    })
-    expect(result.items.map((row: any) => row.id)).toEqual([ID_B])
-    expect(result.total).toBe(1)
-  })
-
-  test('an empty $nin excludes nothing, matching every row', async () => {
-    const result = await makeEngine().query(ENTITY, {
-      ...baseOpts,
-      filters: { id: { $nin: [] } },
-    })
-    expect(result.total).toBe(2)
-  })
-
   test('an unconstrained OR alternative matches all rows in the selected tenant and organization', async () => {
     const result = await makeEngine().query(ENTITY, {
       ...baseOpts,
@@ -98,5 +78,43 @@ maybe('empty filter expressions against PostgreSQL', () => {
     })
     expect(result.items.map((row: { id: string }) => row.id).sort()).toEqual([ID_A, ID_B])
     expect(result.total).toBe(2)
+  })
+
+  test('batches scoped ID pages without pooling their filters or per-page limits', async () => {
+    const engine = makeEngine()
+    const queryOptions = {
+      ...baseOpts,
+      page: { page: 1, pageSize: 1 },
+      sort: [{ field: 'id', dir: SortDir.Asc }],
+      decryptEncryptedFields: false,
+    }
+    const firstStatement = statements.length
+    const pages = await runScopedIdReadBatch(['closed', 'open', 'missing'].map((status) =>
+      (readIds) => queryExportContinuation(engine, ENTITY, { ...queryOptions, filters: { status } }, { allowPageOne: true, readIds }),
+    ))
+
+    expect(pages.map((page) => page.items)).toEqual([[{ id: ID_B }], [{ id: ID_A }], []])
+    const reads = statements.slice(firstStatement).filter((statement) => statement.includes('from "om_emptyids_orders"'))
+    expect(reads).toHaveLength(1)
+    expect(reads[0].match(/array\(select/g)).toHaveLength(3)
+  })
+
+  test('a failed mixed statement lets the original readers recover independently', async () => {
+    const invalid = sql<{ entity_id: string }>`select cast('invalid' as uuid) as entity_id`
+    const candidate = sql<{ id: string }>`select ${ID_A}::uuid as id`
+    const candidateDirect = jest.fn(async () => (await candidate.execute(db)).rows.map(({ id }) => id))
+    const searchDirect = jest.fn(async () => (await invalid.execute(db)).rows.map(({ entity_id }) => entity_id))
+
+    const reads = await runScopedIdReadBatch([
+      (readIds) => readIds(db, candidate, 'id', candidateDirect),
+      async (readIds) => {
+        await expect(readIds(db, invalid, 'entity_id', searchDirect)).rejects.toMatchObject({ code: '22P02' })
+        return [ID_B]
+      },
+    ])
+
+    expect(reads).toEqual([[ID_A], [ID_B]])
+    expect(candidateDirect).toHaveBeenCalledTimes(1)
+    expect(searchDirect).toHaveBeenCalledTimes(1)
   })
 })

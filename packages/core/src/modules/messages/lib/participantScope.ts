@@ -44,6 +44,8 @@ export type MessagesParticipantScopeDatabase = {
   }
   message_objects: {
     message_id: string
+    action_required: boolean
+    action_type: string | null
   }
   attachments: {
     entity_id: string

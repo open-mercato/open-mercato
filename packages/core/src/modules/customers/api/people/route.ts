@@ -26,10 +26,20 @@ import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { buildAdvancedFilterFieldPolicy, consumeAuthorizedAdvancedFilterState, mergeAdvancedFilterTree } from '@open-mercato/shared/lib/crud/advanced-filter-integration'
 import { expandCreatedAtDayRules } from '../../lib/createdAtDayFilter'
 import {
+  applyRelationshipHealthFilters,
+  relationshipHealthFilterDescription,
+  relationshipHealthQuerySchema,
+} from '../../lib/relationshipHealthFilter'
+import {
   createCustomersCrudOpenApi,
   createPagedListResponseSchema,
   defaultOkResponseSchema,
+  lastContactedAtSchema,
+  lastContactedListParametersError,
+  lastContactedListUnavailableError,
+  withListGetErrors,
 } from '../openapi'
+import { applyLastContactedAtToExport, rememberLastContactContext, withListLastContactedAt } from '../../lib/interactionRecencyHttp'
 import {
   filterActivePersonCompanyLinks,
   withActiveCustomerPersonCompanyLinkFilter,
@@ -53,6 +63,7 @@ const listSchema = z
     emailContains: z.string().optional(),
     status: z.string().optional(),
     lifecycleStage: z.string().optional(),
+    relationshipHealth: relationshipHealthQuerySchema,
     source: z.string().optional(),
     hasEmail: z.string().optional(),
     hasPhone: z.string().optional(),
@@ -94,6 +105,7 @@ const personListFields = [
   'primary_phone',
   'status',
   'lifecycle_stage',
+  'relationship_health',
   'source',
   'next_interaction_at',
   'next_interaction_name',
@@ -342,6 +354,7 @@ const crud = makeCrudRoute({
           logger.warn('custom field filter resolution failed; falling back to base filters', { component: 'people.list', err })
         }
       }
+      await applyRelationshipHealthFilters(filters, advancedFilterTree, query.relationshipHealth)
       return ctx ? mergeAdvancedFilterTree(filters, advancedFilterTree) : filters
     },
     customFieldSources: [
@@ -436,6 +449,7 @@ const crud = makeCrudRoute({
   },
   hooks: {
     afterList: async (payload, ctx) => {
+      if (!ctx.exportFormat) rememberLastContactContext(ctx)
       const items = Array.isArray(payload?.items) ? payload.items : []
       const ids = items
         .map((item: unknown) => (
@@ -494,7 +508,7 @@ const crud = makeCrudRoute({
 
       payload.items = items.map((item: unknown) => {
         if (!item || typeof item !== 'object') return item
-        const record = item as Record<string, unknown>
+        const { relationship_health_hash: _hash, relationshipHealthHash: _entityHash, ...record } = item as Record<string, unknown>
         const entity = typeof record.id === 'string' ? entitiesById.get(record.id) : undefined
         const profile = typeof record.id === 'string' ? profilesByEntityId.get(record.id) : undefined
         if (!entity && !profile) {
@@ -513,6 +527,7 @@ const crud = makeCrudRoute({
           primary_phone: entity ? (entity.primaryPhone ?? null) : (record.primary_phone ?? null),
           status: entity ? (entity.status ?? null) : (record.status ?? null),
           lifecycle_stage: entity ? (entity.lifecycleStage ?? null) : (record.lifecycle_stage ?? null),
+          relationship_health: entity ? (entity.relationshipHealth ?? null) : (record.relationship_health ?? null),
           source: entity ? (entity.source ?? null) : (record.source ?? null),
           next_interaction_at: entity
             ? (entity.nextInteractionAt ? entity.nextInteractionAt.toISOString() : null)
@@ -538,6 +553,7 @@ const crud = makeCrudRoute({
               : profile?.company ?? null,
         }
       })
+      if (ctx.exportFormat) await applyLastContactedAtToExport(payload, ctx, { target: 'entity' })
     },
   },
 })
@@ -545,10 +561,11 @@ const crud = makeCrudRoute({
 const { POST, PUT, DELETE } = crud
 
 export { POST, PUT, DELETE }
-export const GET = crud.GET
+export const GET = withListLastContactedAt(crud.GET, { target: 'entity' })
 
 const personListItemSchema = z.object({
   id: z.string().uuid(),
+  last_contacted_at: lastContactedAtSchema,
   display_name: z.string().optional(),
   description: z.string().nullable().optional(),
   owner_user_id: z.string().uuid().nullable().optional(),
@@ -562,6 +579,7 @@ const personListItemSchema = z.object({
   primary_phone: z.string().nullable().optional(),
   status: z.string().nullable().optional(),
   lifecycle_stage: z.string().nullable().optional(),
+  relationship_health: z.string().nullable().optional(),
   source: z.string().nullable().optional(),
   next_interaction_at: z.string().nullable().optional(),
   next_interaction_name: z.string().nullable().optional(),
@@ -580,9 +598,10 @@ const personCreateResponseSchema = z.object({
   personId: z.string().uuid().nullable(),
 })
 
-export const openApi = createCustomersCrudOpenApi({
+export const openApi = withListGetErrors(createCustomersCrudOpenApi({
   resourceName: 'Person',
   pluralName: 'People',
+  description: `Returns a paginated collection of people scoped to the authenticated organization. ${relationshipHealthFilterDescription}`,
   querySchema: listSchema,
   listResponseSchema: createPagedListResponseSchema(personListItemSchema),
   create: {
@@ -610,4 +629,4 @@ export const openApi = createCustomersCrudOpenApi({
       },
     ],
   },
-})
+}), [lastContactedListParametersError, lastContactedListUnavailableError])

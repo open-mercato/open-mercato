@@ -24,6 +24,8 @@ const REVIEWED_TIPTAP_VERSION = '3.32.0'
 const DURATION_UNIT_IN_DAYS = { m: 1 / 1440, h: 1 / 24, d: 1, w: 7 }
 
 const COOLDOWN_DAY_KEYS = ['default-days', 'semver-major-days', 'semver-minor-days', 'semver-patch-days']
+// Set independently of AGREED_MINIMAL_AGE_GATE: actions sit outside yarn's dependency graph.
+const AGREED_GITHUB_ACTIONS_COOLDOWN_DAYS = 5
 
 function readText(filePath) {
   return fs.readFileSync(filePath, 'utf8')
@@ -105,9 +107,25 @@ test('dependabot applies a release-age cooldown to github actions as well', () =
   const cooldown = readDependabotEcosystem('github-actions').cooldown
 
   assert.ok(
-    cooldown?.['default-days'] >= 1,
-    'the github-actions entry in .github/dependabot.yml must declare a cooldown default-days — actions sit outside yarn\'s dependency graph, so this cooldown is the only release-age defence on that supply chain'
+    cooldown && typeof cooldown === 'object',
+    'the github-actions entry in .github/dependabot.yml must declare a cooldown — actions sit outside yarn\'s dependency graph, so this cooldown is the only release-age defence on that supply chain'
   )
+
+  const declaredKeys = COOLDOWN_DAY_KEYS.filter((key) => cooldown[key] !== undefined)
+
+  assert.ok(
+    declaredKeys.includes('default-days'),
+    `the github-actions cooldown must set default-days to at least ${AGREED_GITHUB_ACTIONS_COOLDOWN_DAYS} — actions sit outside yarn's dependency graph, so this cooldown is the only release-age defence on that supply chain`
+  )
+
+  for (const key of declaredKeys) {
+    assert.ok(
+      typeof cooldown[key] === 'number' &&
+        Number.isFinite(cooldown[key]) &&
+        cooldown[key] >= AGREED_GITHUB_ACTIONS_COOLDOWN_DAYS,
+      `the github-actions cooldown ${key} (${cooldown[key]}) must be at least ${AGREED_GITHUB_ACTIONS_COOLDOWN_DAYS} days — actions sit outside yarn's dependency graph, so this cooldown is the only release-age defence on that supply chain`
+    )
+  }
 })
 
 test('scaffolded apps preapprove the first-party scope against yarn minimum release age', () => {

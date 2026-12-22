@@ -6,6 +6,8 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { RuleSet, RuleSetMember } from '../../../data/entities'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { resolveDetailTenantScope } from '@open-mercato/shared/lib/crud/detailTenantScope'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 
 const paramsSchema = z.object({
   id: z.string().uuid('Invalid rule set id'),
@@ -57,31 +59,47 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
   const container = await createRequestContainer()
   const em = container.resolve('em') as EntityManager
 
-  const ruleSet = await em.findOne(RuleSet, {
-    id: parse.data.id,
-    tenantId: auth.tenantId,
-    organizationId: auth.orgId,
-    deletedAt: null,
-  })
+  const tenantScope = resolveDetailTenantScope(
+    {
+      id: parse.data.id,
+      organizationId: auth.orgId,
+      deletedAt: null,
+    },
+    auth,
+  )
+  if (!tenantScope.allowed) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json(
+      { error: translate('business_rules.errors.setNotFound', 'Rule set not found') },
+      { status: 404 },
+    )
+  }
+
+  const ruleSet = await em.findOne(RuleSet, tenantScope.where)
 
   if (!ruleSet) {
-    return NextResponse.json({ error: 'Rule set not found' }, { status: 404 })
+    const { translate } = await resolveTranslations()
+    return NextResponse.json(
+      { error: translate('business_rules.errors.setNotFound', 'Rule set not found') },
+      { status: 404 },
+    )
   }
 
   // Fetch members of this rule set
+  const membersTenantId = tenantScope.tenantId ?? ruleSet.tenantId ?? null
   const members = await findWithDecryption(
     em,
     RuleSetMember,
     {
       ruleSet: ruleSet.id,
-      tenantId: auth.tenantId,
+      ...(membersTenantId ? { tenantId: membersTenantId } : {}),
       organizationId: auth.orgId,
     },
     {
       orderBy: { sequence: 'asc', id: 'asc' },
       populate: ['rule'],
     },
-    { tenantId: auth.tenantId ?? null, organizationId: auth.orgId ?? null },
+    { tenantId: membersTenantId, organizationId: auth.orgId ?? null },
   )
 
   const response = {

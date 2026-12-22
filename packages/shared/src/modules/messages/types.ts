@@ -154,6 +154,7 @@ export type ObjectPreviewData = {
 export type LoadContext = {
   tenantId: string
   organizationId?: string | null
+  grantedFeatures?: readonly string[]
 }
 
 export type MessageObjectTypeDefinition = {

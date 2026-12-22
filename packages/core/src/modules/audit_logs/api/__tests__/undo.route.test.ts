@@ -3,6 +3,7 @@ import { POST } from '@open-mercato/core/modules/audit_logs/api/audit-logs/actio
 import { buildActionLogQueryHarness } from '@open-mercato/core/modules/audit_logs/services/__tests__/actionLogServiceQueryHarness'
 import { CommandInterceptorError } from '@open-mercato/shared/lib/commands/errors'
 import * as i18nServer from '@open-mercato/shared/lib/i18n/server'
+import * as telemetry from '@open-mercato/shared/lib/telemetry/runtime'
 
 const mockReplayEm = {
   find: jest.fn(async () => []),
@@ -584,6 +585,52 @@ describe('POST /api/audit_logs/audit-logs/actions/undo', () => {
         expect(res.status).toBe(400)
         await expect(res.json()).resolves.toEqual({ error: 'Nie udało się cofnąć operacji' })
       } finally {
+        translateSpy.mockRestore()
+      }
+    })
+
+    it('translates undo token unavailable and invalid token errors for the caller locale (#7010)', async () => {
+      const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+      ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' })
+      mockLogs.findByUndoToken.mockResolvedValue(null)
+      const translateSpy = jest.spyOn(i18nServer, 'resolveTranslations').mockResolvedValue({
+        translate: (key: string, fallback?: string) => {
+          if (key === 'audit_logs.error.undo_token_unavailable') return 'Token cofania jest niedostępny'
+          if (key === 'audit_logs.error.invalid_undo_token') return 'Nieprawidłowy token cofania'
+          return fallback ?? key
+        },
+      } as Awaited<ReturnType<typeof i18nServer.resolveTranslations>>)
+
+      try {
+        const missingRes = await POST(makeRequest({ undoToken: 'missing-token' }))
+        expect(missingRes.status).toBe(400)
+        await expect(missingRes.json()).resolves.toEqual({ error: 'Token cofania jest niedostępny' })
+
+        const emptyRes = await POST(makeRequest({ undoToken: '   ' }))
+        expect(emptyRes.status).toBe(400)
+        await expect(emptyRes.json()).resolves.toEqual({ error: 'Nieprawidłowy token cofania' })
+      } finally {
+        translateSpy.mockRestore()
+      }
+    })
+
+    it('reports a translation failure and keeps the invalid token fallback', async () => {
+      const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+      ;(getAuthFromRequest as jest.Mock).mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' })
+      const error = new Error('Translation resolver unavailable')
+      const translateSpy = jest.spyOn(i18nServer, 'resolveTranslations').mockRejectedValue(error)
+      const reportSpy = jest.spyOn(telemetry, 'reportTelemetryError').mockImplementation(() => {})
+
+      try {
+        const response = await POST(makeRequest({ undoToken: '   ' }))
+        expect(response.status).toBe(400)
+        await expect(response.json()).resolves.toEqual({ error: 'Invalid undo token' })
+        expect(reportSpy).toHaveBeenCalledWith(error, {
+          module: 'audit_logs',
+          code: 'audit_logs.undo_error_translation_failed',
+        })
+      } finally {
+        reportSpy.mockRestore()
         translateSpy.mockRestore()
       }
     })

@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { useDetailReadOnly } from './DetailReadOnly'
 import Link from 'next/link'
 import type { PluggableList } from 'unified'
 import { Pencil, X } from 'lucide-react'
@@ -113,6 +114,7 @@ export type CustomDataSectionProps = {
   loadFields?: (
     entityIds: string[],
   ) => Promise<{ fields: CrudField[]; definitions: CustomFieldDefDto[] }>
+  loadFieldsKey?: string
   labels: CustomDataLabels
   definitionHref?: string
 }
@@ -265,6 +267,7 @@ function CustomDataSectionImpl({
   title,
   scopeVersion: scopeVersionProp,
   loadFields,
+  loadFieldsKey,
   labels,
   definitionHref: explicitDefinitionHref,
 }: CustomDataSectionProps) {
@@ -311,7 +314,7 @@ function CustomDataSectionImpl({
   }, [entityId, entityIds])
   const primaryEntityId = resolvedEntityIds.length ? resolvedEntityIds[0] : undefined
   const customFieldFormsQuery = useQuery({
-    queryKey: ['customFieldForms', resolvedScopeVersion, ...resolvedEntityIds],
+    queryKey: ['customFieldForms', resolvedScopeVersion, ...resolvedEntityIds, ...(loadFieldsKey ? [{ loadFieldsKey }] : [])],
     enabled: resolvedEntityIds.length > 0,
     staleTime: 5 * 60 * 1000,
     gcTime: 30 * 60 * 1000,
@@ -354,7 +357,9 @@ function CustomDataSectionImpl({
   const [dictionaryLoading, setDictionaryLoading] = React.useState(false)
   const [relationLoading, setRelationLoading] = React.useState(false)
   const loading = customFieldFormsQuery.isLoading || dictionaryLoading || relationLoading
+  const readOnly = useDetailReadOnly()
   const hasFields = fields.length > 0
+  const canActivate = hasFields && !loading && !readOnly
   const definitionHref = explicitDefinitionHref ?? (primaryEntityId
     ? `/backend/entities/system/${encodeURIComponent(primaryEntityId)}`
     : undefined)
@@ -624,24 +629,26 @@ function CustomDataSectionImpl({
     <div className="space-y-3">
       <div className="flex items-center justify-between group">
         <h2 className="text-sm font-semibold">{title}</h2>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          onClick={() => {
-            if (!hasFields || loading) return
-            setEditing((prev) => !prev)
-          }}
-          disabled={loading || !hasFields}
-          className={
-            editing
-              ? 'opacity-100 transition-opacity duration-150'
-              : 'opacity-100 md:opacity-0 transition-opacity duration-150 md:group-hover:opacity-100 focus-visible:opacity-100'
-          }
-        >
-          {editing ? <X className="h-4 w-4" /> : <Pencil className="h-4 w-4" />}
-          <span className="sr-only">{editing ? labels.cancel ?? 'Cancel' : labels.edit ?? 'Edit'}</span>
-        </Button>
+        {!readOnly ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            onClick={() => {
+              if (!hasFields || loading) return
+              setEditing((prev) => !prev)
+            }}
+            disabled={loading || !hasFields}
+            className={
+              editing
+                ? 'opacity-100 transition-opacity duration-150'
+                : 'opacity-100 md:opacity-0 transition-opacity duration-150 md:group-hover:opacity-100 focus-visible:opacity-100'
+            }
+          >
+            {editing ? <X className="h-4 w-4" /> : <Pencil className="h-4 w-4" />}
+            <span className="sr-only">{editing ? labels.cancel ?? 'Cancel' : labels.edit ?? 'Edit'}</span>
+          </Button>
+        ) : null}
       </div>
       <DataLoader
         isLoading={loading}
@@ -670,17 +677,17 @@ function CustomDataSectionImpl({
           <div
             className={cn(
               'rounded-lg border bg-muted/30 p-3 sm:p-4 space-y-2 sm:space-y-3 transition hover:border-border/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-              hasFields && !loading ? 'cursor-pointer' : 'cursor-default',
+              canActivate ? 'cursor-pointer' : 'cursor-default',
             )}
-            role={hasFields && !loading ? 'button' : undefined}
-            tabIndex={hasFields && !loading ? 0 : -1}
-            onClick={hasFields && !loading ? handleActivate : undefined}
-            onKeyDown={hasFields && !loading ? handleReadOnlyKeyDown : undefined}
+            role={canActivate ? 'button' : undefined}
+            tabIndex={canActivate ? 0 : -1}
+            onClick={canActivate ? handleActivate : undefined}
+            onKeyDown={canActivate ? handleReadOnlyKeyDown : undefined}
           >
             {!hasFields ? (
               <p className="text-sm text-muted-foreground">
                 {labels.noFields}{' '}
-                {definitionHref && labels.defineFields ? (
+                {!readOnly && definitionHref && labels.defineFields ? (
                   <Link
                     href={definitionHref}
                     className="font-medium text-primary underline-offset-2 hover:underline focus-visible:underline"
