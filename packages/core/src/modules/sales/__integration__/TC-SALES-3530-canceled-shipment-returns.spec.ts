@@ -111,7 +111,7 @@ async function readFulfilledQuantity(orderLineId: string): Promise<number> {
 }
 
 test.describe('TC-SALES-3530 canceled and undispatched shipment status guards', () => {
-  test('excludes canceled, pending, and packed from returns/fulfilled while releasing shippable qty and line freeze only on canceled', async ({ request, page }) => {
+  test('excludes canceled, pending, and packed from returns/fulfilled while releasing shippable qty and line freeze only on canceled', async ({ request, page, baseURL }) => {
     test.slow()
     const token = await getAuthToken(request, 'admin')
     test.skip(!(await canManageSalesOrders(request, token)), 'sales.orders.manage not granted on this tenant')
@@ -185,7 +185,7 @@ test.describe('TC-SALES-3530 canceled and undispatched shipment status guards', 
       expect(canceledReturnRes.status(), 'canceled shipment must not be returnable').toBe(400)
 
       // Verify Return dialog UI shows no items available while only the canceled shipment exists.
-      await setAuthSessionCookies(page, request, token)
+      await setAuthSessionCookies(page, token, { baseUrl: baseURL, locale: 'en' })
       await page.goto(`/backend/sales/orders/${encodeURIComponent(orderId)}`, { waitUntil: 'domcontentloaded' })
       const returnsTab = page.locator('button[data-tab-id="returns"]')
       await expect(returnsTab).toBeVisible()
