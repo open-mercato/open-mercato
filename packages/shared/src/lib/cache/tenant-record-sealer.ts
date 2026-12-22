@@ -1,5 +1,6 @@
 import { isUtf8 } from 'node:buffer'
-import { createDecipheriv, hkdfSync, randomBytes } from 'node:crypto'
+import { createDecipheriv, hkdf, randomBytes } from 'node:crypto'
+import { promisify } from 'node:util'
 import type { CacheRecordSealer } from '@open-mercato/cache'
 import { encryptWithAesGcm } from '../encryption/aes'
 import type { KmsService, TenantDek } from '../encryption/kms'
@@ -17,6 +18,7 @@ const AES_GCM_IV_BYTES = 12
 const AES_GCM_TAG_BYTES = 16
 const AES_256_KEY_BYTES = 32
 const SALTED_ENVELOPE_PREFIX = 'v2:'
+const deriveHkdf = promisify(hkdf)
 
 class CacheEncryptionUnavailableError extends Error {
   readonly code = 'ENCRYPTION_UNAVAILABLE'
@@ -29,11 +31,12 @@ class CacheEncryptionUnavailableError extends Error {
   }
 }
 
-function cacheEncryptionKey(tenantDek: string, salt?: Buffer): string {
+async function cacheEncryptionKey(tenantDek: string, salt?: Buffer): Promise<string> {
   const key = Buffer.from(tenantDek, 'base64')
   if (key.length !== AES_256_KEY_BYTES) throw new Error('[internal] Invalid tenant cache encryption key')
   const info = salt ? 'open-mercato:cache-record:v2' : 'open-mercato:cache-record:v1'
-  return Buffer.from(hkdfSync('sha256', key, salt ?? '', info, AES_256_KEY_BYTES)).toString('base64')
+  const derived = await deriveHkdf('sha256', key, salt ?? '', info, AES_256_KEY_BYTES)
+  return Buffer.from(derived).toString('base64')
 }
 
 function decryptUtf8Payload(payload: string, keyBase64: string): string | null {
@@ -112,7 +115,8 @@ export function createTenantCacheRecordSealer(resolveKeys: () => Promise<TenantK
       const current = await keys.getDek(tenantId)
       if (!current) return null
       const salt = randomBytes(CACHE_SALT_BYTES)
-      const encrypted = encryptWithAesGcm(plaintext, cacheEncryptionKey(current.key, salt)).raw
+      const derivedKey = await cacheEncryptionKey(current.key, salt)
+      const encrypted = encryptWithAesGcm(plaintext, derivedKey).raw
       return `${SALTED_ENVELOPE_PREFIX}${salt.toString('base64')}:${encrypted}`
     },
     async open(tenantId, ciphertext) {
@@ -131,14 +135,14 @@ export function createTenantCacheRecordSealer(resolveKeys: () => Promise<TenantK
       const keys = await getKeys()
       const current = await keys.getDek(tenantId)
       if (current) {
-        const plaintext = decryptUtf8Payload(payload, cacheEncryptionKey(current.key, salt))
+        const plaintext = decryptUtf8Payload(payload, await cacheEncryptionKey(current.key, salt))
         if (plaintext !== null) return plaintext
       }
       const candidates = typeof keys.getReadDeks === 'function' ? await keys.getReadDeks(tenantId) : []
       if (!current && candidates.length === 0) throw new CacheEncryptionUnavailableError()
       for (const candidate of candidates) {
         if (candidate.key === current?.key) continue
-        const plaintext = decryptUtf8Payload(payload, cacheEncryptionKey(candidate.key, salt))
+        const plaintext = decryptUtf8Payload(payload, await cacheEncryptionKey(candidate.key, salt))
         if (plaintext !== null) return plaintext
       }
       return null

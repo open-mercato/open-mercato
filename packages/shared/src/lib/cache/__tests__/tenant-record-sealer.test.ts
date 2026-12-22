@@ -1,6 +1,9 @@
-import { createCipheriv, hkdfSync, randomBytes } from 'node:crypto'
+import { createCipheriv, hkdf, hkdfSync, randomBytes } from 'node:crypto'
+import { promisify } from 'node:util'
 import { createKmsTenantKeys, createTenantCacheRecordSealer } from '../tenant-record-sealer'
 import { encryptWithAesGcm, generateDek } from '../../encryption/aes'
+
+const deriveHkdf = promisify(hkdf)
 
 describe('tenant cache record sealer key resolution', () => {
   const priorEncryption = process.env.TENANT_DATA_ENCRYPTION
@@ -91,6 +94,44 @@ describe('tenant cache record envelopes', () => {
     )).toString('base64')
     const legacy = encryptWithAesGcm('legacy sample', key).raw
     await expect(sealer.open(tenantId, legacy)).resolves.toBe('legacy sample')
+  })
+
+  it('derives v2 and legacy v1 keys asynchronously with identical envelope parameters', async () => {
+    const sealed = await sealer.seal(tenantId, 'async-v2-payload')
+    if (sealed === null) throw new Error('[internal] Expected sealed record')
+    const [prefix, encodedSalt] = sealed.split(':')
+    expect(prefix).toBe('v2')
+    const salt = Buffer.from(encodedSalt, 'base64')
+    const expectedV2Key = Buffer.from(
+      await deriveHkdf('sha256', Buffer.from(dek.key, 'base64'), salt, 'open-mercato:cache-record:v2', 32),
+    ).toString('base64')
+    const manualV2 = `v2:${encodedSalt}:${encryptWithAesGcm('manual-v2-payload', expectedV2Key).raw}`
+    await expect(sealer.open(tenantId, sealed)).resolves.toBe('async-v2-payload')
+    await expect(sealer.open(tenantId, manualV2)).resolves.toBe('manual-v2-payload')
+
+    const expectedV1Key = Buffer.from(
+      await deriveHkdf('sha256', Buffer.from(dek.key, 'base64'), '', 'open-mercato:cache-record:v1', 32),
+    ).toString('base64')
+    const legacy = encryptWithAesGcm('async-v1-payload', expectedV1Key).raw
+    await expect(sealer.open(tenantId, legacy)).resolves.toBe('async-v1-payload')
+
+    const concurrent = await Promise.all([
+      sealer.seal(tenantId, 'concurrent-a'),
+      sealer.seal(tenantId, 'concurrent-b'),
+    ])
+    expect(concurrent[0]).toMatch(/^v2:/)
+    expect(concurrent[1]).toMatch(/^v2:/)
+    await expect(Promise.all([
+      sealer.open(tenantId, concurrent[0]!),
+      sealer.open(tenantId, concurrent[1]!),
+    ])).resolves.toEqual(['concurrent-a', 'concurrent-b'])
+  })
+
+  it('rejects invalid tenant DEK lengths cleanly', async () => {
+    const invalidSealer = createTenantCacheRecordSealer(async () => ({
+      getDek: async () => ({ tenantId, key: Buffer.from('short').toString('base64'), fetchedAt: 0 }),
+    }))
+    await expect(invalidSealer.seal(tenantId, 'sample')).rejects.toThrow('Invalid tenant cache encryption key')
   })
 
   it('supports optional getReadDeks fallback across rotation', async () => {
