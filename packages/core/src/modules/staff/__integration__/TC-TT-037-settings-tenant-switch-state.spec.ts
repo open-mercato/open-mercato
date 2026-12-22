@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test as base, type APIRequestContext, type Page } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
-import { acknowledgeGlobalNotices } from '@open-mercato/core/helpers/integration/auth'
+import { acknowledgeGlobalNotices, DEFAULT_CREDENTIALS } from '@open-mercato/core/helpers/integration/auth'
 import { createOrganizationFixture, deleteOrganizationIfExists } from '@open-mercato/core/helpers/integration/authFixtures'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { deleteGeneralEntityIfExists, expectId, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
@@ -135,9 +135,12 @@ const test = base.extend<{ tenants: TwoTenantFixture }>({
 })
 
 async function openSettingsInTenantA(page: Page, baseURL: string | undefined, tenants: TwoTenantFixture): Promise<void> {
-  await getAuthToken(page.request, 'superadmin')
-  await acknowledgeGlobalNotices(page)
   const origin = new URL(baseURL ?? 'http://localhost:3000').origin
+  // Authenticate the browser cookie jar directly because getAuthToken() caches bearer tokens
+  // across contexts without replaying Set-Cookie headers onto a new page context.
+  const loginResponse = await page.request.post('/api/auth/login', { form: DEFAULT_CREDENTIALS.superadmin })
+  expect(loginResponse.status(), 'Superadmin browser login').toBe(200)
+  await acknowledgeGlobalNotices(page, origin)
   await page.context().addCookies([
     { name: 'om_selected_tenant', value: tenants.tenantAId, url: origin },
     { name: 'om_selected_org', value: tenants.orgAId, url: origin },
@@ -196,19 +199,23 @@ test('TC-TT-037: first save after in-flight tenant-change warning shows Settings
   let releaseDelayedPut: () => void = () => undefined
   const delayedPutGate = new Promise<void>((resolve) => { releaseDelayedPut = resolve })
   let sawFirstPut = false
+  let firstPutStatus = 0
   await page.route(`**${SETTINGS}*`, async (route) => {
     const req = route.request()
     if (req.method() === 'PUT' && !sawFirstPut) {
       sawFirstPut = true
       await delayedPutGate
-      // Re-read live browser cookies so the delayed PUT arrives under the newly selected tenant
-      // cookie (matching a request queued behind a tenant switch in the real browser).
+      // Send the delayed PUT with live browser cookies through Playwright's HTTP client so the
+      // real server route sees the newly selected tenant cookie (Chromium ignores Cookie header
+      // overrides in route.continue).
       const liveCookies = await page.context().cookies(req.url())
       const headers = { ...req.headers() }
       if (liveCookies.length > 0) {
         headers.cookie = liveCookies.map((cookie) => `${cookie.name}=${cookie.value}`).join('; ')
       }
-      await route.continue({ headers })
+      const response = await route.fetch({ headers })
+      firstPutStatus = response.status()
+      await route.fulfill({ response })
       return
     }
     await route.continue()
@@ -225,6 +232,7 @@ test('TC-TT-037: first save after in-flight tenant-change warning shows Settings
   // Let the first PUT reach the server and receive 409 tenant_scope_changed.
   releaseDelayedPut()
   await expect(page.getByText(TENANT_CHANGED_WARNING, { exact: true })).toBeVisible()
+  expect(firstPutStatus).toBe(409)
   await expect(page.getByRole('button', { name: `Organization: ${tenants.orgBName}`, exact: true })).toBeVisible()
   await expect(dailyHours).toHaveValue('6')
   await expect(saveButton).toBeDisabled()
