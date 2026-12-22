@@ -175,7 +175,17 @@ export const openApi = {
       responses: [{
         status: 201,
         description: 'Created checkout link',
-        schema: z.object({ id: z.string().uuid(), slug: z.string() }),
+        schema: z.object({
+          id: z.string().uuid(),
+          slug: z.string(),
+          roundedAmounts: z.array(z.object({
+            field: z.string(),
+            from: z.string(),
+            to: z.string(),
+            currencyCode: z.string().nullable(),
+            decimalPlaces: z.number().int(),
+          })).optional(),
+        }),
       }],
     },
   },

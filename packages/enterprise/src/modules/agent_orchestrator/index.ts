@@ -32,6 +32,20 @@ export type {
   InvokeAgentForWorkflowArgs,
   InvokeAgentForWorkflowOutcome,
 } from './lib/runtime/invokeAgentForWorkflow'
+export {
+  AGENT_EXTERNAL_TOOL_GATEWAY_DI_KEY,
+  createAgentExternalToolGateway,
+} from './lib/runtime/externalToolGateway'
+export type {
+  AgentExternalToolGateway,
+  AgentExternalToolRequest,
+  AgentExternalToolResult,
+  AgentExternalToolScope,
+  AgentExternalToolSubject,
+  AgentExternalToolErrorCode,
+  AgentExternalToolGatewayErrorCode,
+  AgentExternalToolExecutorErrorCode,
+} from './lib/runtime/externalToolGateway'
 export { executeProposal } from './lib/runtime/executeProposal'
 export type { ExecuteProposalActionResult } from './lib/runtime/executeProposal'
 export {

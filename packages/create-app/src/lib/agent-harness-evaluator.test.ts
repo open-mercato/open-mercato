@@ -6,6 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { macSandboxProfile } from '../../agentic/shared/scripts/execution-sandbox.mjs'
 
 const sharedRoot = fileURLToPath(new URL('../../agentic/shared/', import.meta.url))
 const guidesRoot = fileURLToPath(new URL('../../agentic/guides/', import.meta.url))
@@ -19,8 +20,36 @@ const sourceFixturePreparer = path.join(sharedRoot, 'scripts', 'prepare-agent-ha
 const sourceFrameworkContext = path.join(sharedRoot, 'scripts', 'framework-context.mjs')
 const templateExampleModule = fileURLToPath(new URL('../../template/src/modules/example/', import.meta.url))
 const typescriptPackageRoot = path.dirname(fileURLToPath(import.meta.resolve('typescript-standalone/package.json')))
+
+function macSandboxAvailable(run = (profile: string) => spawnSync(
+  '/usr/bin/sandbox-exec', ['-p', profile, process.execPath, '-e', 'process.exit(0)'],
+  { cwd: sharedRoot, env: {}, timeout: 5000, encoding: 'utf8' },
+)) {
+  const profile = macSandboxProfile({
+    command: process.execPath, writableRoots: [], readOnlyRoots: [sharedRoot], networkMode: 'none', env: {},
+  })
+  const result = run(profile)
+  if (result.signal === 'SIGABRT' || result.error?.code === 'ENOENT') return false
+  if (result.error) throw result.error
+  assert.equal(result.status, 0, result.stderr || `Sandbox probe failed with ${result.signal}`)
+  return true
+}
+
 const targetSandboxAvailable = process.platform === 'darwin'
-  || (process.platform === 'linux' && spawnSync('bwrap', ['--version'], { encoding: 'utf8' }).status === 0)
+  ? macSandboxAvailable()
+  : process.platform === 'linux' && spawnSync('bwrap', ['--version'], { encoding: 'utf8' }).status === 0
+
+test('macOS sandbox probe checks the harness profile and skips only unavailable runners', { skip: process.platform === 'win32' }, () => {
+  const success = spawnSync(process.execPath, ['-e', 'process.exit(0)'], { encoding: 'utf8' })
+  assert.equal(macSandboxAvailable((profile) => {
+    assert.match(profile, /\(deny default\)/)
+    assert.ok(profile.includes(fs.realpathSync(sharedRoot)))
+    return success
+  }), true)
+  assert.equal(macSandboxAvailable(() => ({ ...success, status: null, signal: 'SIGABRT' })), false)
+  assert.equal(macSandboxAvailable(() => ({ ...success, status: null, error: Object.assign(new Error(), { code: 'ENOENT' }) })), false)
+  assert.throws(() => macSandboxAvailable(() => ({ ...success, status: 1, stderr: 'invalid profile' })), /invalid profile/)
+})
 
 type HarnessCase = {
   id: string
@@ -3418,8 +3447,7 @@ test('writable evidence fails when an oracle subprocess mutates the target after
   }
 })
 
-test('writable model sandbox denies out-of-root reads and writes while allowing target edits', { skip: process.platform !== 'darwin' && process.platform !== 'linux' }, () => {
-  if (process.platform === 'linux' && spawnSync('bwrap', ['--version'], { encoding: 'utf8' }).status !== 0) return
+test('writable model sandbox denies out-of-root reads and writes while allowing target edits', { skip: !targetSandboxAvailable }, () => {
   const controller = stageApp()
   const target = stageWritableTarget(controller)
   const outside = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'om-harness-model-secret-')))
@@ -3512,8 +3540,7 @@ process.exit(9)
   }
 })
 
-test('writable snapshots reject a model-created symlink before trusted after-oracles read it', { skip: process.platform !== 'darwin' && process.platform !== 'linux' }, () => {
-  if (process.platform === 'linux' && spawnSync('bwrap', ['--version'], { encoding: 'utf8' }).status !== 0) return
+test('writable snapshots reject a model-created symlink before trusted after-oracles read it', { skip: !targetSandboxAvailable }, () => {
   const controller = stageApp()
   const target = stageWritableTarget(controller)
   const outside = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'om-harness-created-link-')))

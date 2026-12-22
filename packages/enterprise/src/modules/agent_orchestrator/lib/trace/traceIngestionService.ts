@@ -8,6 +8,7 @@ import {
   type AgentSpanKind,
   type AgentSpanStatus,
   type AgentToolCallStatus,
+  isActiveAgentRunStatus,
 } from '../../data/entities'
 import { traceIngestSchema, type TraceIngest, type TraceSpanIngest } from '../../data/validators'
 import {
@@ -343,7 +344,7 @@ export async function ingestTrace(
   // run-level end time, so derive it from the newest span end. Set only when
   // the run is terminal and `completed_at` is still null — never overwrite the
   // command-stamped value (it is the flag-proof "Finished" fact).
-  if (!run.completedAt && run.status !== 'running') {
+  if (!run.completedAt && !isActiveAgentRunStatus(run.status)) {
     let newestEnd: Date | null = null
     for (const span of spansByExternal.values()) {
       if (span.endedAt && (!newestEnd || span.endedAt > newestEnd)) newestEnd = span.endedAt

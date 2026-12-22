@@ -27,10 +27,21 @@ const RESOURCE_PATHS: Record<string, string> = {
   'sales.order': '/backend/sales/orders',
 }
 
+const RESOURCE_LINK_BUILDERS: Record<string, (resourceId: string) => string> = {
+  'staff.timesheets.time_entry': (resourceId) =>
+    `/backend/staff/time-tracking/entries?ids=${encodeURIComponent(resourceId)}`,
+  'staff.timesheets.time.entry': (resourceId) =>
+    `/backend/staff/time-tracking/entries?ids=${encodeURIComponent(resourceId)}`,
+}
+
 export function resolveRecordResourceLink(resourceKind: string, resourceId: string): string | undefined {
+  const trimmedId = resourceId.trim()
+  if (!trimmedId) return undefined
+  const builder = RESOURCE_LINK_BUILDERS[resourceKind]
+  if (builder) return builder(trimmedId)
   const basePath = RESOURCE_PATHS[resourceKind]
   if (!basePath) return undefined
-  return `${basePath}/${resourceId}`
+  return `${basePath}/${encodeURIComponent(trimmedId)}`
 }
 
 export function resolveRecordLockNotificationType(type: string) {

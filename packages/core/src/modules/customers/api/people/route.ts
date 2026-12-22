@@ -34,7 +34,12 @@ import {
   createCustomersCrudOpenApi,
   createPagedListResponseSchema,
   defaultOkResponseSchema,
+  lastContactedAtSchema,
+  lastContactedListParametersError,
+  lastContactedListUnavailableError,
+  withListGetErrors,
 } from '../openapi'
+import { applyLastContactedAtToExport, rememberLastContactContext, withListLastContactedAt } from '../../lib/interactionRecencyHttp'
 import {
   filterActivePersonCompanyLinks,
   withActiveCustomerPersonCompanyLinkFilter,
@@ -444,6 +449,7 @@ const crud = makeCrudRoute({
   },
   hooks: {
     afterList: async (payload, ctx) => {
+      if (!ctx.exportFormat) rememberLastContactContext(ctx)
       const items = Array.isArray(payload?.items) ? payload.items : []
       const ids = items
         .map((item: unknown) => (
@@ -547,6 +553,7 @@ const crud = makeCrudRoute({
               : profile?.company ?? null,
         }
       })
+      if (ctx.exportFormat) await applyLastContactedAtToExport(payload, ctx, { target: 'entity' })
     },
   },
 })
@@ -554,10 +561,11 @@ const crud = makeCrudRoute({
 const { POST, PUT, DELETE } = crud
 
 export { POST, PUT, DELETE }
-export const GET = crud.GET
+export const GET = withListLastContactedAt(crud.GET, { target: 'entity' })
 
 const personListItemSchema = z.object({
   id: z.string().uuid(),
+  last_contacted_at: lastContactedAtSchema,
   display_name: z.string().optional(),
   description: z.string().nullable().optional(),
   owner_user_id: z.string().uuid().nullable().optional(),
@@ -590,7 +598,7 @@ const personCreateResponseSchema = z.object({
   personId: z.string().uuid().nullable(),
 })
 
-export const openApi = createCustomersCrudOpenApi({
+export const openApi = withListGetErrors(createCustomersCrudOpenApi({
   resourceName: 'Person',
   pluralName: 'People',
   description: `Returns a paginated collection of people scoped to the authenticated organization. ${relationshipHealthFilterDescription}`,
@@ -621,4 +629,4 @@ export const openApi = createCustomersCrudOpenApi({
       },
     ],
   },
-})
+}), [lastContactedListParametersError, lastContactedListUnavailableError])
