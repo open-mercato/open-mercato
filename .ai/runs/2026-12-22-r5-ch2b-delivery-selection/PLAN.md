@@ -16,7 +16,7 @@
 
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
-| 1 | 1.1 | Spec text: checkout §4.1, §5.2, §5.4, §5.5, §9.3, §11, §16, §17 and cart §3.1a docs prerequisites | inline | todo | — |
+| 1 | 1.1 | Spec text: checkout §4.1, §5.2, §5.4, §5.5, §9.3, §11, §16, §17 and cart §3.1a docs prerequisites | inline | done | 7456e0b3d7 |
 | 1 | 1.2 | cart: optional cartService.getCheckoutPricingInput read | inline | todo | — |
 | 1 | 1.3 | checkout plumbing: payment_method_unavailable, select schemas, Money view shapes, invalidation_reason column, async buildInput | inline | todo | — |
 | 1 | 1.4 | checkout lib/deliveryPricing.ts and lib/promotionsDeliveryEvaluation.ts | inline | todo | — |
