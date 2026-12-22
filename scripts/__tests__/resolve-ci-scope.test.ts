@@ -137,7 +137,19 @@ test('fullSuitePatterns keep FULL_SUITE_PATTERN from the pre-resolver prepare jo
   assert.ok(match, 'FULL_SUITE_PATTERN not found in the frozen pre-resolver script')
   const legacyPatterns = match[1].split('|^').map((pattern, index) => (index === 0 ? pattern : `^${pattern}`))
   assert.deepEqual(config.fullSuitePatterns.slice(0, legacyPatterns.length), legacyPatterns)
-  assert.deepEqual(config.fullSuitePatterns.slice(legacyPatterns.length), ['^scripts/ci/test-configs-omitted\\.sh$'])
+  assert.deepEqual(config.fullSuitePatterns.slice(legacyPatterns.length), [
+    '^scripts/ci/test-configs-omitted\\.sh$',
+    '^\\.github/actions/',
+  ])
+})
+
+test('composite Yarn setup changes exercise integration and both package-scoped jobs', () => {
+  const changedFiles = ['.github/actions/setup-yarn-deps/action.yml']
+  assert.equal(resolve({ changedFiles }).level, 'full')
+  const jobs = jobScope({ changedFiles })
+  for (const name of ['core-timezone', 'documents-multi-instance']) {
+    assert.equal(jobs[name].run, true, name)
+  }
 })
 
 test('the prepare job no longer carries inline scope rules', () => {
@@ -886,7 +898,7 @@ test('prepare exposes run_<job> and <job>_reason for every package-scoped job', 
   const jobScopeIndex = steps.findIndex((step) => step.id === 'job-scope')
   const integrationScopeIndex = steps.findIndex((step) => step.id === 'integration-scope')
   assert.ok(integrationScopeIndex >= 0 && integrationScopeIndex < jobScopeIndex)
-  for (const stepName of ['Enable Corepack', 'Cache Yarn packages', 'Cache node_modules', 'Cache Turbo build outputs', 'Install dependencies', 'Plan integration shards']) {
+  for (const stepName of ['Setup Yarn dependencies', 'Cache Turbo build outputs', 'Plan integration shards']) {
     assert.ok(jobScopeIndex < steps.findIndex((step) => step.name === stepName), stepName)
   }
   assert.ok(steps.findIndex((step) => step.uses?.startsWith('actions/cache@')) > jobScopeIndex)
