@@ -3,11 +3,14 @@ import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import {
   describeOptionsSchema,
+  filterDescribedOptions,
+  findUndescribedOptionKeys,
   resolveAdapterModules,
   SECRET_PLACEHOLDER,
   searchPolicySchema,
   unmaskSecrets,
   type AdapterRegistryEntry,
+  type OptionField,
 } from '@open-mercato/web-research'
 import type { StoredWebSearchSettingsPatch } from './policy'
 import { resolveWebSearchSettingsFromStored } from './policy'
@@ -77,7 +80,11 @@ export function redactWebSearchSecrets(value: unknown, fields: AdapterSecretFiel
  * takes the stored value of the same adapter field, so an undo never writes a
  * credential from history.
  */
-export function restoreRedactedWebSearchSecrets(redactedBefore: unknown, currentValue: unknown): unknown {
+export function restoreRedactedWebSearchSecrets(
+  redactedBefore: unknown,
+  currentValue: unknown,
+  describedFields?: Readonly<Record<string, readonly OptionField[]>>,
+): unknown {
   const document = asRecord(redactedBefore)
   if (!document) return redactedBefore ?? null
   const adapterOptions = asRecord(document.adapterOptions)
@@ -85,9 +92,10 @@ export function restoreRedactedWebSearchSecrets(redactedBefore: unknown, current
   const currentOptions = asRecord(asRecord(currentValue)?.adapterOptions) ?? {}
   const restored: Record<string, unknown> = {}
   for (const [adapterId, rawOptions] of Object.entries(adapterOptions)) {
+    if (describedFields && !Object.hasOwn(describedFields, adapterId)) continue
     const options = asRecord(rawOptions)
     if (!options) {
-      restored[adapterId] = rawOptions
+      if (!describedFields) restored[adapterId] = rawOptions
       continue
     }
     const live = asRecord(currentOptions[adapterId]) ?? {}
@@ -96,7 +104,9 @@ export function restoreRedactedWebSearchSecrets(redactedBefore: unknown, current
       if (fieldValue !== SECRET_PLACEHOLDER) next[name] = fieldValue
       else if (name in live) next[name] = live[name]
     }
-    restored[adapterId] = next
+    restored[adapterId] = describedFields
+      ? filterDescribedOptions(next, describedFields[adapterId])
+      : next
   }
   return { ...document, adapterOptions: restored }
 }
@@ -157,13 +167,61 @@ export async function mergeWebSearchSettingsPatch(input: {
   const { container, tenantId, stored, source, patch } = input
   const current = await resolveWebSearchSettingsFromStored(container, tenantId, stored, source)
   const registry = loadWebSearchRegistry(container)
+  const fieldsByAdapter = new Map<string, readonly OptionField[]>(
+    registry.loaded.map((entry) => [entry.module.id, describeOptionsSchema(entry.module)]),
+  )
   const incomingOptions = (patch.adapterOptions ?? {}) as Record<string, Record<string, unknown>>
-  const adapterOptions: Record<string, unknown> = { ...current.adapterOptions, ...incomingOptions }
+
+  for (const [adapterId, rawIncoming] of Object.entries(incomingOptions)) {
+    const fields = fieldsByAdapter.get(adapterId)
+    if (!fields) {
+      const { translate } = await resolveTranslations()
+      throw new CrudHttpError(400, {
+        error: translate(
+          'agent_orchestrator.webSearch.errors.unknownAdapterOptions',
+          'Cannot configure options for unknown adapter "{adapter}".',
+          { adapter: adapterId },
+        ),
+      })
+    }
+    const incoming = asRecord(rawIncoming)
+    if (!incoming) {
+      const { translate } = await resolveTranslations()
+      throw new CrudHttpError(400, {
+        error: translate(
+          'agent_orchestrator.webSearch.errors.unsupportedAdapterOption',
+          'Unsupported option "{option}" for adapter "{adapter}".',
+          { adapter: adapterId, option: adapterId },
+        ),
+      })
+    }
+    const unsupported = findUndescribedOptionKeys(incoming, fields)
+    if (unsupported.length > 0) {
+      const { translate } = await resolveTranslations()
+      throw new CrudHttpError(400, {
+        error: translate(
+          'agent_orchestrator.webSearch.errors.unsupportedAdapterOption',
+          'Unsupported option "{option}" for adapter "{adapter}".',
+          { adapter: adapterId, option: unsupported[0] },
+        ),
+      })
+    }
+  }
+
+  const adapterOptions: Record<string, unknown> = {}
+  for (const [adapterId, rawStored] of Object.entries(current.adapterOptions)) {
+    const fields = fieldsByAdapter.get(adapterId)
+    const storedRecord = asRecord(rawStored)
+    if (!fields || !storedRecord) continue
+    adapterOptions[adapterId] = filterDescribedOptions(storedRecord, fields)
+  }
+
   for (const entry of registry.loaded) {
-    const incoming = incomingOptions[entry.module.id]
+    if (!Object.hasOwn(incomingOptions, entry.module.id)) continue
+    const incoming = asRecord(incomingOptions[entry.module.id])
     if (!incoming) continue
-    const storedOptions = (current.adapterOptions[entry.module.id] as Record<string, unknown> | undefined) ?? {}
-    const fields = describeOptionsSchema(entry.module)
+    const storedOptions = (adapterOptions[entry.module.id] as Record<string, unknown> | undefined) ?? {}
+    const fields = fieldsByAdapter.get(entry.module.id) ?? []
     const urlChanged = fields.some(
       (field) => (field.format === 'url' || /url$/i.test(field.name)) && incoming[field.name] !== storedOptions[field.name],
     )
@@ -176,7 +234,10 @@ export async function mergeWebSearchSettingsPatch(input: {
         ),
       })
     }
-    adapterOptions[entry.module.id] = unmaskSecrets(incoming, storedOptions, fields)
+    adapterOptions[entry.module.id] = filterDescribedOptions(
+      unmaskSecrets(incoming, storedOptions, fields),
+      fields,
+    )
   }
 
   const { guardrails: incomingGuardrails, adapterOptions: _replacedAbove, ...incomingPolicy } = patch

@@ -15,6 +15,10 @@ export type SidecarStream = {
 export type SpawnFn = (scriptPath: string) => SidecarStream
 
 export type SidecarOptions = {
+  /**
+   * @deprecated Ignored for security (earliest-removal=0.13.0). The sidecar
+   * always spawns the bundled `sidecar.js` entry point.
+   */
   readonly sidecarPath?: string
   readonly spawnFn?: SpawnFn
   readonly callTimeoutMs?: number
@@ -34,13 +38,63 @@ const SIGKILL_GRACE_MS = 2_000
 const MAX_STDOUT_BUFFER = 64 * 1024 * 1024
 const STDERR_RING = 24
 
-function defaultSidecarPath(): string {
+/**
+ * Minimal allowlist passed to the Playwright sidecar child process.
+ *
+ * Never inherit the full server environment: the sidecar renders untrusted web
+ * pages, so database URLs, JWT keys, encryption secrets, KMS tokens, LLM/API
+ * keys, and `NODE_OPTIONS`/loader-injection variables must never enter its
+ * environment.
+ */
+export const SIDECAR_ENV_ALLOWLIST: readonly string[] = [
+  'PATH',
+  'HOME',
+  'USER',
+  'LOGNAME',
+  'TMPDIR',
+  'TEMP',
+  'TMP',
+  'XDG_CACHE_HOME',
+  'XDG_CONFIG_HOME',
+  'XDG_DATA_HOME',
+  'XDG_RUNTIME_DIR',
+  'SYSTEMROOT',
+  'SystemRoot',
+  'COMSPEC',
+  'ComSpec',
+  'USERPROFILE',
+  'APPDATA',
+  'LOCALAPPDATA',
+  'LANG',
+  'LC_ALL',
+  'LC_CTYPE',
+  'TZ',
+  'NODE_ENV',
+  'PLAYWRIGHT_BROWSERS_PATH',
+  'PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD',
+  'PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH',
+  'OM_WEB_RESEARCH_BROWSER_NO_SANDBOX',
+  'OM_WEB_RESEARCH_BROWSER_FILTER_SUBRESOURCES',
+]
+
+export function buildSidecarEnv(sourceEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {}
+  for (const key of SIDECAR_ENV_ALLOWLIST) {
+    const value = sourceEnv[key]
+    if (value !== undefined) env[key] = value
+  }
+  return env
+}
+
+export function resolveSidecarPath(): string {
   return path.join(path.dirname(fileURLToPath(import.meta.url)), 'sidecar.js')
 }
 
-function defaultSpawn(scriptPath: string): SidecarStream {
-  const child: ChildProcessWithoutNullStreams = spawn(process.execPath, [scriptPath], {
+function defaultSpawn(): SidecarStream {
+  const scriptPath = resolveSidecarPath()
+  const child: ChildProcessWithoutNullStreams = spawn(process.execPath, ['--', scriptPath], {
     stdio: ['pipe', 'pipe', 'pipe'],
+    env: buildSidecarEnv(),
   })
   return child as unknown as SidecarStream
 }
@@ -236,7 +290,7 @@ export class Sidecar {
 
 export function createSidecar(options: SidecarOptions = {}): Sidecar {
   return new Sidecar(
-    options.sidecarPath ?? defaultSidecarPath(),
+    resolveSidecarPath(),
     options.spawnFn ?? defaultSpawn,
     options.callTimeoutMs ?? DEFAULT_CALL_TIMEOUT_MS,
     options.closeTimeoutMs ?? DEFAULT_CLOSE_TIMEOUT_MS,

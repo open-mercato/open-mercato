@@ -2532,6 +2532,8 @@
   "agent_orchestrator.webSearch.activity.title": "Websuche",
   "agent_orchestrator.webSearch.errors.credentialUndoUnavailable": "Diese Änderung hat einen Adapterschlüssel ersetzt und kann nicht rückgängig gemacht werden. Speichern Sie stattdessen die vorherigen Einstellungen erneut.",
   "agent_orchestrator.webSearch.errors.reenterCredentials": "Geben Sie die Zugangsdaten erneut ein, wenn Sie eine Adapter-URL ändern.",
+  "agent_orchestrator.webSearch.errors.unknownAdapterOptions": "Optionen können für den unbekannten Adapter „{adapter}“ nicht konfiguriert werden.",
+  "agent_orchestrator.webSearch.errors.unsupportedAdapterOption": "Nicht unterstützte Option „{option}“ für den Adapter „{adapter}“.",
   "agent_orchestrator.workInbox.disposition.title": "Zu prüfender Agentenvorschlag: {agent}",
   "notifications.categories.agent_orchestrator": "KI-Agenten"
 }

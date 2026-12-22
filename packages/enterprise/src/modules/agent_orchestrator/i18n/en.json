@@ -2532,6 +2532,8 @@
   "agent_orchestrator.webSearch.activity.title": "Web search",
   "agent_orchestrator.webSearch.errors.credentialUndoUnavailable": "This change replaced an adapter key and cannot be undone. Save the previous settings again instead.",
   "agent_orchestrator.webSearch.errors.reenterCredentials": "Re-enter credentials when changing an adapter URL.",
+  "agent_orchestrator.webSearch.errors.unknownAdapterOptions": "Cannot configure options for unknown adapter \"{adapter}\".",
+  "agent_orchestrator.webSearch.errors.unsupportedAdapterOption": "Unsupported option \"{option}\" for adapter \"{adapter}\".",
   "agent_orchestrator.workInbox.disposition.title": "Agent proposal to review: {agent}",
   "notifications.categories.agent_orchestrator": "AI agents"
 }
