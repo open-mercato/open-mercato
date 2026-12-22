@@ -548,4 +548,80 @@ describe('LinkEntityDialog', () => {
       screen.getByText('Select an entry on the left to see details here.'),
     ).toBeInTheDocument()
   })
+
+  it.each([
+    {
+      kind: 'person' as const,
+      expectedPl: {
+        0: 'Wybrano 0 osób',
+        1: 'Wybrano 1 osobę',
+        2: 'Wybrano 2 osoby',
+        5: 'Wybrano 5 osób',
+        12: 'Wybrano 12 osób',
+        22: 'Wybrano 22 osoby',
+      },
+      expectedEn: { 0: '0 people selected', 1: '1 person selected', 2: '2 people selected' },
+    },
+    {
+      kind: 'company' as const,
+      expectedPl: {
+        0: 'Wybrano 0 firm',
+        1: 'Wybrano 1 firmę',
+        2: 'Wybrano 2 firmy',
+        5: 'Wybrano 5 firm',
+        12: 'Wybrano 12 firm',
+        22: 'Wybrano 22 firmy',
+      },
+      expectedEn: { 0: '0 companies selected', 1: '1 company selected', 2: '2 companies selected' },
+    },
+    {
+      kind: 'deal' as const,
+      expectedPl: {
+        0: 'Wybrano 0 szans',
+        1: 'Wybrano 1 szansę',
+        2: 'Wybrano 2 szanse',
+        5: 'Wybrano 5 szans',
+        12: 'Wybrano 12 szans',
+        22: 'Wybrano 22 szanse',
+      },
+      expectedEn: { 0: '0 deals selected', 1: '1 deal selected', 2: '2 deals selected' },
+    },
+  ])('formats localized footer counts with Polish and English plurals for $kind (#8113)', async ({ kind, expectedPl, expectedEn }) => {
+    const plDict = require('../../../i18n/pl.json') as Record<string, string>
+    const adapter = buildAdapter({ kind })
+
+    for (const [countStr, expectedText] of Object.entries(expectedPl)) {
+      const count = Number(countStr)
+      const ids = Array.from({ length: count }, (_, idx) => `id-${idx}`)
+      const { unmount } = renderWithProviders(
+        <LinkEntityDialog
+          open
+          onOpenChange={() => undefined}
+          adapter={adapter}
+          initialSelectedIds={ids}
+          onConfirm={async () => undefined}
+        />,
+        { locale: 'pl', dict: plDict },
+      )
+      expect(await screen.findByText(expectedText)).toBeInTheDocument()
+      unmount()
+    }
+
+    for (const [countStr, expectedText] of Object.entries(expectedEn)) {
+      const count = Number(countStr)
+      const ids = Array.from({ length: count }, (_, idx) => `id-${idx}`)
+      const { unmount } = renderWithProviders(
+        <LinkEntityDialog
+          open
+          onOpenChange={() => undefined}
+          adapter={adapter}
+          initialSelectedIds={ids}
+          onConfirm={async () => undefined}
+        />,
+        { locale: 'en' },
+      )
+      expect(await screen.findByText(expectedText)).toBeInTheDocument()
+      unmount()
+    }
+  })
 })
