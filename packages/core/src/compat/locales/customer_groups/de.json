@@ -17,6 +17,7 @@
   "customer_groups.audit.credit.adjust": "Kreditanpassung buchen",
   "customer_groups.audit.credit.adjustUndoNote": "Storno der Anpassung {entryId}",
   "customer_groups.audit.creditAccount.update": "Kreditkonto aktualisieren",
+  "customer_groups.customerMerge.creditAccount": "Der Datensatz, der stillgelegt werden soll, hat ein Kreditkonto und kann nicht stillgelegt werden. Behalten Sie stattdessen diesen Datensatz.",
   "customer_groups.customerMerge.participantLabel": "Kundengruppenmitgliedschaften",
   "customer_groups.errors.adoptConflict": "Eine andere Änderung hat die Kundengruppen während der Übernahme verändert. Laden Sie neu und versuchen Sie es erneut.",
   "customer_groups.errors.approvalAccessForbidden": "Sie haben keine Berechtigung für diese Aktion bei Kaufgenehmigungen.",

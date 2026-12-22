@@ -17,6 +17,7 @@
   "customer_groups.audit.credit.adjust": "Post credit adjustment",
   "customer_groups.audit.credit.adjustUndoNote": "Reversal of adjustment {entryId}",
   "customer_groups.audit.creditAccount.update": "Update credit account",
+  "customer_groups.customerMerge.creditAccount": "The record that will be retired has a credit account and cannot be retired. Keep that record instead.",
   "customer_groups.customerMerge.participantLabel": "Customer group memberships",
   "customer_groups.errors.adoptConflict": "Another change affected customer groups while adopting. Reload and try again.",
   "customer_groups.errors.approvalAccessForbidden": "You do not have permission for this purchase-approval action.",

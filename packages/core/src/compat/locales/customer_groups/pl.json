@@ -17,6 +17,7 @@
   "customer_groups.audit.credit.adjust": "Zaksięgowanie korekty kredytu",
   "customer_groups.audit.credit.adjustUndoNote": "Storno korekty {entryId}",
   "customer_groups.audit.creditAccount.update": "Aktualizacja konta kredytowego",
+  "customer_groups.customerMerge.creditAccount": "Rekord, który miałby zostać wycofany, ma konto kredytowe i nie można go wycofać. Zachowaj ten rekord.",
   "customer_groups.customerMerge.participantLabel": "Przynależność do grup klientów",
   "customer_groups.errors.adoptConflict": "Inna zmiana wpłynęła na grupy klientów podczas przejmowania. Odśwież i spróbuj ponownie.",
   "customer_groups.errors.approvalAccessForbidden": "Nie masz uprawnień do tej operacji na akceptacjach zakupów.",

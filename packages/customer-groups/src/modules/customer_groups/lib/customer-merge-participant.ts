@@ -1,10 +1,11 @@
 import {
   registerEntityMergeParticipant,
   type EntityMergeParticipantInput,
+  type EntityMergeParticipantPreflight,
   type EntityMergeParticipantPreview,
   type EntityMergeParticipantResult,
 } from '@open-mercato/shared/lib/entities/merge-participants'
-import { CustomerGroupMembership, CustomerPurchaseApproval } from '../data/entities'
+import { CustomerCreditAccount, CustomerGroupMembership, CustomerPurchaseApproval } from '../data/entities'
 
 const PARTICIPANT_ID = 'customer_groups.memberships'
 const LABEL = 'customer_groups.customerMerge.participantLabel'
@@ -23,6 +24,16 @@ export async function previewCustomerGroupMemberships(input: EntityMergeParticip
           and target.customer_id = ? and target.deleted_at is null)
   `, [input.tenantId, input.organizationId, input.sourceId, input.organizationId, input.survivorId])
   return { participantId: PARTICIPANT_ID, label: LABEL, sourceCount, survivorCount, overlapCount: overlaps.length }
+}
+
+export async function preflightCustomerCreditAccounts(input: EntityMergeParticipantInput): Promise<EntityMergeParticipantPreflight> {
+  const accounts = await input.em.count(CustomerCreditAccount, {
+    tenantId: input.tenantId, organizationId: input.organizationId, customerId: input.sourceId, deletedAt: null,
+  })
+  const blockers = accounts > 0
+    ? [{ participantId: PARTICIPANT_ID, code: 'customer_groups.credit_account', label: 'customer_groups.customerMerge.creditAccount' }]
+    : []
+  return { blockers, confirmations: [], choices: [], notes: [] }
 }
 
 export async function mergeCustomerGroupMemberships(input: EntityMergeParticipantInput): Promise<EntityMergeParticipantResult> {
@@ -53,6 +64,7 @@ export function registerCustomerGroupMergeParticipant(): () => void {
     entityId: 'customers:customer_entity',
     previewFeatures: ['customer_groups.memberships.view'],
     preview: previewCustomerGroupMemberships,
+    preflight: preflightCustomerCreditAccounts,
     merge: mergeCustomerGroupMemberships,
   })
 }

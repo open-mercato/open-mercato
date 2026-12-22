@@ -1,5 +1,5 @@
-import { CustomerPurchaseApproval } from '../../data/entities'
-import { mergeCustomerGroupMemberships } from '../customer-merge-participant'
+import { CustomerCreditAccount, CustomerPurchaseApproval } from '../../data/entities'
+import { mergeCustomerGroupMemberships, preflightCustomerCreditAccounts } from '../customer-merge-participant'
 import type { EntityMergeParticipantInput } from '@open-mercato/shared/lib/entities/merge-participants'
 it('retires duplicate live memberships before moving references, including tenant-only legacy rows', async () => {
   const em = { execute: jest.fn().mockResolvedValue([{ id: 'duplicate' }]), nativeUpdate: jest.fn().mockResolvedValue(3) }
@@ -15,4 +15,11 @@ it('moves purchase approvals without counting them as memberships', async () => 
   const input = { em, entityId: 'customers:customer_entity', sourceId: 'source', survivorId: 'target', tenantId: 'tenant', organizationId: 'org' } as unknown as EntityMergeParticipantInput
   await expect(mergeCustomerGroupMemberships(input)).resolves.toEqual({ moved: 1, deduplicated: 0 })
   expect(em.nativeUpdate).toHaveBeenCalledWith(CustomerPurchaseApproval, { tenantId: 'tenant', organizationId: 'org', customerId: 'source' }, { customerId: 'target', updatedAt: expect.any(Date) })
+})
+it.each([[0, []], [1, ['customer_groups.credit_account']]])('with %i live credit accounts on the retired customer reports blockers %j', async (count, codes) => {
+  const em = { count: jest.fn().mockResolvedValue(count) }
+  const input = { em, entityId: 'customers:customer_entity', sourceId: 'source', survivorId: 'target', tenantId: 'tenant', organizationId: 'org' } as unknown as EntityMergeParticipantInput
+  const preflight = await preflightCustomerCreditAccounts(input)
+  expect(preflight.blockers.map((finding) => finding.code)).toEqual(codes)
+  expect(em.count).toHaveBeenCalledWith(CustomerCreditAccount, { tenantId: 'tenant', organizationId: 'org', customerId: 'source', deletedAt: null })
 })

@@ -17,6 +17,7 @@
   "customer_groups.audit.credit.adjust": "신용 조정 등록",
   "customer_groups.audit.credit.adjustUndoNote": "조정 {entryId} 취소",
   "customer_groups.audit.creditAccount.update": "신용 계정 업데이트",
+  "customer_groups.customerMerge.creditAccount": "사용 중지할 레코드에 신용 계정이 있어 사용 중지할 수 없습니다. 대신 해당 레코드를 유지하세요.",
   "customer_groups.customerMerge.participantLabel": "고객 그룹 구성원",
   "customer_groups.errors.adoptConflict": "채택하는 동안 다른 변경 사항이 고객 그룹에 영향을 주었습니다. 새로 고친 후 다시 시도하세요.",
   "customer_groups.errors.approvalAccessForbidden": "이 구매 승인 작업에 대한 권한이 없습니다.",
