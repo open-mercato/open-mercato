@@ -876,7 +876,7 @@ export default function WarrantyClaimPortalNewPage({ params }: Props) {
         <ErrorMessage label={error} />
       ) : null}
 
-      <StepIndicator steps={wizardSteps} onStepClick={goToStep} />
+      <StepIndicator className="flex-wrap" steps={wizardSteps} onStepClick={goToStep} />
 
       {currentStep === 'order' ? (
         <PortalCard>

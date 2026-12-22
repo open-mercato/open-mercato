@@ -139,7 +139,17 @@ for (const role of ['viewer', 'buyer'] as const) {
       const detailPath = `/api/warranty_claims/portal/claims/${claimId}`
       await page.goto(`/${orgSlug}/portal/claims`, { waitUntil: 'domcontentloaded' })
       await expect(page.getByRole('heading', { name: 'My claims', exact: true })).toBeVisible()
-      await expect(page.getByRole('link', { name: 'New claim', exact: true })).toHaveCount(role === 'buyer' ? 1 : 0)
+      const newClaim = page.getByRole('link', { name: 'New claim', exact: true })
+      await expect(newClaim).toHaveCount(role === 'buyer' ? 1 : 0)
+      if (role === 'buyer') {
+        await newClaim.click()
+        const steps = page.locator('[data-slot="step-indicator"]')
+        await expect(steps.locator('[data-slot="step-indicator-item"]')).toHaveCount(4)
+        await expect.poll(() => steps.evaluate((element) => {
+          const bounds = element.getBoundingClientRect()
+          return element.scrollWidth <= element.clientWidth && bounds.right <= window.innerWidth
+        })).toBe(true)
+      }
       await page.goto(`/${orgSlug}/portal/claims/${claimId}`, { waitUntil: 'domcontentloaded' })
       await expect(page.getByText(claim.claimNumber!, { exact: true })).toBeVisible()
       if (role === 'viewer') {
