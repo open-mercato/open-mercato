@@ -1481,6 +1481,7 @@ Third-party modules need no migration to keep working. Consumers that want to:
 | Date | Change |
 | ---- | ------ |
 | 2026-12-21 | #12690 applies read-only controls to legacy person and company details. |
+| 2026-12-18 | Enhancement 7: the email `Summarize` / `Show email` placeholder chips become one toggle backed by an AI thread summary with sentiment — see `.ai/specs/2026-12-18-crm-email-thread-summary.md` |
 | 2026-11-26 | #9349 aligns People list and detail controls, related tabs, and Messages inbox actions with existing backoffice permissions. |
 | 2026-11-21 | #9149 applies related-data view permissions to person and company detail rows, counts, previews, KPIs, and cached responses. |
 | 2026-11-21 | #9335 uses the scoped company detail response to control the visibility of deal KPIs. |

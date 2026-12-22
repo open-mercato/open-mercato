@@ -1198,7 +1198,7 @@ const closeReportCommand: CommandHandler<StaffTimeReportCloseInput, StaffTimeRep
       lockedEntryCount: result.lockedEntryCount,
       totalBillableMinutes: result.totalBillableMinutes,
       totalNonbillableMinutes: result.totalNonbillableMinutes,
-    }).catch((err) => {
+    }, organizationEventScope(report)).catch((err) => {
       logger.error('staff.timesheets emit time_report.closed failed', { err })
     })
 
@@ -1454,7 +1454,7 @@ const unlockReportCommand: CommandHandler<StaffTimeReportUnlockInput, StaffTimeR
       reference: report.reference,
       actorUserId: actorId,
       unlockedEntryCount,
-    }).catch((err) => {
+    }, organizationEventScope(report)).catch((err) => {
       logger.error('staff.timesheets emit time_report.unlocked failed', { err })
     })
 

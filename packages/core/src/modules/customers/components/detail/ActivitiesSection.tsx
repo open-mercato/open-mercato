@@ -579,6 +579,7 @@ export function ActivitiesSection({
             onMarkDone={readOnly || !canMarkDone ? undefined : handleMarkDone}
             onDelete={readOnly ? undefined : deleteActivity}
             canDelete={canDeleteActivity}
+            runMutation={runGuardedMutation}
           />
           {totalCount > 0 || hasMore ? (
             <div className="flex items-center justify-between gap-3 border-t border-border/60 pt-3">
