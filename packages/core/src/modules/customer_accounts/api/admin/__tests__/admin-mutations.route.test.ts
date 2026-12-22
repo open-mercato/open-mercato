@@ -45,7 +45,12 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({ getAuthFromRequest: a
 jest.mock('@open-mercato/shared/lib/di/container', () => ({ createRequestContainer: async () => mockContainer }))
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
   resolveAuthorizedOrganizationIdForRequest: async () => mockAuth.orgId,
-  resolveOrganizationScopeForRequest: async () => ({ selectedId: mockAuth.orgId, tenantId: mockAuth.tenantId }),
+  resolveOrganizationScopeForRequest: async () => ({
+    selectedId: mockAuth.orgId,
+    filterIds: [mockAuth.orgId],
+    allowedIds: [mockAuth.orgId],
+    tenantId: mockAuth.tenantId,
+  }),
 }))
 jest.mock('@open-mercato/core/modules/customer_accounts/events', () => ({
   emitCustomerAccountsEvent: () => mockEmit(),
@@ -73,6 +78,7 @@ const beforeExecute = jest.fn()
 beforeEach(() => {
   jest.clearAllMocks()
   beforeExecute.mockReset()
+  mockEm.findOne.mockResolvedValue({ id, displayName: 'Buyer', tenantId, organizationId: orgId })
   mockEm.transactional.mockImplementation(async (work) => work(mockEm))
   registerMutationGuards([{
     moduleId: 'test',
@@ -148,13 +154,27 @@ it('rejects invalid transformations before invoking the command', async () => {
 it('prevents an interceptor redirecting a guarded record mutation', async () => {
   beforeExecute.mockResolvedValue({ modifiedInput: { id: roleId } })
   expect((await deleteUser(request('DELETE'), { params: { id } })).status).toBe(403)
-  expect(mockEm.findOne).not.toHaveBeenCalled()
+  expect(mockEm.findOne).toHaveBeenCalledTimes(1)
+  expect(mockEm.findOne).toHaveBeenCalledWith(
+    expect.anything(),
+    expect.objectContaining({ id, tenantId, deletedAt: null, organizationId: { $in: [orgId] } }),
+    undefined,
+  )
+  expect(mockEm.findOne).not.toHaveBeenCalledWith(
+    expect.anything(),
+    expect.objectContaining({ id: roleId }),
+    expect.anything(),
+  )
+  expect(mockEm.flush).not.toHaveBeenCalled()
+  expect(mockEmit).not.toHaveBeenCalled()
+  expect(mockLog).not.toHaveBeenCalled()
   expect(afterSuccess).not.toHaveBeenCalled()
 })
 
 it('keeps the profile flush inside the failed role transaction and suppresses success effects', async () => {
   const stored = { id, displayName: 'Original', tenantId, organizationId: orgId }
   const pending = { ...stored }
+  mockEm.findOne.mockResolvedValueOnce(stored)
   const tx = {
     ...mockEm,
     execute: jest.fn(async () => [{ person_entity_id: null, customer_entity_id: null }]),

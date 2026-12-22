@@ -61,6 +61,7 @@
       "customers.audit.resources.person.fields.linked_in_url": "LinkedIn",
       "customers.audit.resources.person.fields.twitter_url": "Twitter",
       "customers.deals.merge.field.status": "Status",
+      "customers.emailSummary.sentiment.neutral": "Neutral",
       "customers.merge.fields.domain": "Domain",
       "customers.merge.fields.status": "Status",
       "dashboard.v2.catalog.module.eudr": "EUDR",

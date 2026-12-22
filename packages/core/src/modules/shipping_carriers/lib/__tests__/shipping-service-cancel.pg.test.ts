@@ -304,10 +304,10 @@ postgresSuite('shipment cancellation versus delivery against PostgreSQL (#7402)'
     })
 
     const first = firstService.cancelShipment(input)
+    await firstStarted.promise
     const second = secondService.cancelShipment(input)
     const settledPromise = Promise.allSettled([first, second])
 
-    await firstStarted.promise
     await waitUntil(() => tryLockCalls >= 2)
     expect(callCount).toBe(1)
 

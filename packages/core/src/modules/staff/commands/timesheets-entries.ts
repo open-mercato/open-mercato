@@ -19,6 +19,7 @@ import {
   type StaffTimeEntrySource,
 } from '../data/entities'
 import { emitStaffEvent } from '../events'
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { deriveInterval, formatClock, parseClock } from '../lib/time-tracking/interval'
 import { roundMinutes } from '../lib/time-tracking/rounding'
 import { resolveBillability } from '../lib/time-tracking/billability'
@@ -1355,7 +1356,7 @@ const startTimerCommand: CommandHandler<StaffTimeEntryStartTimerInput, { timeEnt
       tenantId: parsed.tenantId,
       organizationId: parsed.organizationId,
       startedAt: startedAt.toISOString(),
-    }, { persistent: true }).catch((err) => {
+    }, { persistent: true, ...organizationEventScope(entry) }).catch((err) => {
       logger.error('staff.timesheets emit timer_started failed', { err })
     })
 
@@ -1596,7 +1597,7 @@ const stopTimerCommand: CommandHandler<StaffTimeEntryStopTimerInput, StopTimerRe
       organizationId: entry.organizationId,
       stoppedAt: stoppedAt.toISOString(),
       durationMinutes,
-    }, { persistent: true }).catch((err) => {
+    }, { persistent: true, ...organizationEventScope(entry) }).catch((err) => {
       logger.error('staff.timesheets emit timer_stopped failed', { err })
     })
 
@@ -1908,7 +1909,7 @@ const startTimerExistingCommand: CommandHandler<StaffTimeEntryStartTimerExisting
       tenantId: entry.tenantId,
       organizationId: entry.organizationId,
       startedAt: startedAt.toISOString(),
-    }, { persistent: true }).catch((err) => {
+    }, { persistent: true, ...organizationEventScope(entry) }).catch((err) => {
       logger.error('staff.timesheets emit timer_started failed', { err })
     })
 

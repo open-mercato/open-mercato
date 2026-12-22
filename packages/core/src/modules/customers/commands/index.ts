@@ -18,5 +18,5 @@ import './labels'
 import './personCompanyLinks'
 import './dictionaryKindSettings'
 import './emailConversationShares'
-
+import './emailThreadSummaries'
 import './entity-merge'

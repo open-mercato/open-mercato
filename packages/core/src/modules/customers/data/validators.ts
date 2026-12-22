@@ -1284,3 +1284,25 @@ export const companyMergeRequestSchema = entityMergeRequestBase.extend({ values:
   .strict().refine(validEntityMergePair, { message: 'customers.merge.errors.invalid_pair' })
 export type PersonMergeRequest = z.infer<typeof personMergeRequestSchema>
 export type CompanyMergeRequest = z.infer<typeof companyMergeRequestSchema>
+
+export const emailThreadSummarySentimentSchema = z.enum(['positive', 'neutral', 'negative'])
+
+export const emailThreadSummaryOutputSchema = z.object({
+  summary: z.string().trim().min(1).max(2000),
+  sentiment: emailThreadSummarySentimentSchema,
+})
+
+export const emailThreadSummaryCreateCommandSchema = scopedSchema.extend({
+  entityId: uuid(),
+  threadKey: z.string().min(1).max(200),
+  messageSetDigest: z.string().regex(/^[0-9a-f]{64}$/),
+  locale: z.string().min(2).max(16),
+  summary: emailThreadSummaryOutputSchema.shape.summary,
+  sentiment: emailThreadSummarySentimentSchema,
+  messageCount: z.number().int().min(1).max(12),
+  expectedEpoch: z.number().int().min(0),
+})
+
+export type EmailThreadSummarySentiment = z.infer<typeof emailThreadSummarySentimentSchema>
+export type EmailThreadSummaryOutput = z.infer<typeof emailThreadSummaryOutputSchema>
+export type EmailThreadSummaryCreateCommandInput = z.infer<typeof emailThreadSummaryCreateCommandSchema>

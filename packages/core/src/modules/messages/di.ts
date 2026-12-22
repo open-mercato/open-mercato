@@ -14,6 +14,7 @@ import {
 } from './lib/channelInboxRecipient'
 import { checkExternalEmailBudget } from './lib/externalEmailBudget'
 import { registerMessageDealMergeParticipant } from './lib/deal-merge-participant'
+import { MESSAGE_THREAD_READER, createMessageThreadReader, type MessageThreadReader } from './lib/messageThreadReader'
 import { createMessagesPrivacyHandler, createMessagesPrivacyService } from './lib/privacy'
 
 registerMessageDealMergeParticipant()
@@ -37,6 +38,9 @@ export function register(container: AppContainer) {
     ),
     messagesPrivacyService: asScopedService((scope) =>
       createMessagesPrivacyService(scope.resolve<EntityManager>('em')),
+    ),
+    [MESSAGE_THREAD_READER]: asScopedService<MessageThreadReader>((scope) =>
+      createMessageThreadReader(scope.resolve<EntityManager>('em')),
     ),
   })
 }

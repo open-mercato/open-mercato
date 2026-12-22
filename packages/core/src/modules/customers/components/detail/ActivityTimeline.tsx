@@ -10,6 +10,10 @@ import { RowActions } from '@open-mercato/ui/backend/RowActions'
 import { cn } from '@open-mercato/shared/lib/utils'
 import { AiActionChips } from './AiActionChips'
 import { ActivityBodyPreview } from './ActivityBodyPreview'
+import { EmailSummaryToggle } from './EmailSummaryToggle'
+import { EmailThreadSummaryView } from './EmailThreadSummaryView'
+import { useEmailThreadSummary } from './useEmailThreadSummary'
+import type { GuardedMutationRunner } from './hooks/useInteractionMutations'
 import type { InteractionSummary } from './types'
 import { isCanceledInteractionStatus, isOpenInteractionStatus } from '../../lib/interactionStatus'
 import { toLocalZonedDate } from '../../lib/localDay'
@@ -29,9 +33,14 @@ interface ActivityTimelineProps {
   onMarkDone?: (activityId: string, updatedAt?: string | null) => void | Promise<void>
   onDelete?: (activity: InteractionSummary) => void | Promise<void>
   canDelete?: (activity: InteractionSummary) => boolean
+  runMutation?: GuardedMutationRunner
 }
 
-export function ActivityTimeline({ activities, onEdit, onMarkDone, onDelete, canDelete }: ActivityTimelineProps) {
+function stopRowEvent(event: React.SyntheticEvent) {
+  event.stopPropagation()
+}
+
+export function ActivityTimeline({ activities, onEdit, onMarkDone, onDelete, canDelete, runMutation }: ActivityTimelineProps) {
   const t = useT()
   const locale = useLocale()
 
@@ -71,6 +80,7 @@ export function ActivityTimeline({ activities, onEdit, onMarkDone, onDelete, can
               onEdit={onEdit}
               onMarkDone={onMarkDone}
               onDelete={!canDelete || canDelete(activity) ? onDelete : undefined}
+              runMutation={runMutation}
             />
           </React.Fragment>
         )
@@ -87,6 +97,7 @@ function TimelineEntry({
   onEdit,
   onMarkDone,
   onDelete,
+  runMutation,
 }: {
   activity: InteractionSummary
   t: TranslateFn
@@ -95,6 +106,7 @@ function TimelineEntry({
   onEdit?: (activity: InteractionSummary) => void
   onMarkDone?: (activityId: string, updatedAt?: string | null) => void | Promise<void>
   onDelete?: (activity: InteractionSummary) => void | Promise<void>
+  runMutation?: GuardedMutationRunner
 }) {
   const dateStr = activity.scheduledAt ?? activity.occurredAt
   const TypeIcon = TYPE_ICONS[activity.interactionType]
@@ -104,6 +116,10 @@ function TimelineEntry({
   const isCanceled = isCanceledInteractionStatus(activity.status)
   const [markingDone, setMarkingDone] = React.useState(false)
   const deletingRef = React.useRef(false)
+  const isEmail = activity.interactionType === 'email'
+  const canSummarizeThread = isEmail && typeof activity.externalMessageId === 'string' && activity.externalMessageId.length > 0
+  const emailSummary = useEmailThreadSummary(activity.id, { runMutation })
+  const visibleSummary = canSummarizeThread && emailSummary.showSummary ? emailSummary.summary : null
 
   const handleMarkDone = React.useCallback(async (event: React.MouseEvent | React.KeyboardEvent) => {
     event.stopPropagation()
@@ -128,6 +144,7 @@ function TimelineEntry({
 
   return (
     <div
+      data-testid="activity-timeline-item"
       className={`@container py-2.5 ${withBorder ? 'border-b border-border/60' : ''} ${onEdit ? 'cursor-pointer hover:bg-accent/40 transition-colors' : ''}`}
       onClick={() => onEdit?.(activity)}
       role={onEdit ? 'button' : undefined}
@@ -183,7 +200,7 @@ function TimelineEntry({
                 </Button>
               ) : null}
               {onEdit || onDelete ? (
-                <div onClick={(event) => event.stopPropagation()} onKeyDown={(event) => event.stopPropagation()} role="presentation">
+                <div onClick={stopRowEvent} onKeyDown={stopRowEvent} role="presentation">
                   <RowActions
                     items={[
                       ...(onEdit ? [{
@@ -206,11 +223,15 @@ function TimelineEntry({
             </div>
           </div>
 
-          {activity.body && activity.title && (
+          {visibleSummary ? (
+            <div onClick={stopRowEvent} onKeyDown={stopRowEvent} role="presentation" className="cursor-auto">
+              <EmailThreadSummaryView summary={visibleSummary} />
+            </div>
+          ) : activity.body && activity.title ? (
             <div className="break-words whitespace-pre-line text-xs leading-snug text-muted-foreground">
               <ActivityBodyPreview activity={activity} />
             </div>
-          )}
+          ) : null}
 
           {activity.authorName && (
             <div className="flex items-center gap-1 text-[10px] text-muted-foreground">
@@ -219,7 +240,20 @@ function TimelineEntry({
             </div>
           )}
 
-          <AiActionChips activityType={activity.interactionType} />
+          <AiActionChips
+            activityType={activity.interactionType}
+            chipSize={isEmail ? 'sm' : 'compact'}
+            leading={canSummarizeThread ? (
+              <div onClick={stopRowEvent} onKeyDown={stopRowEvent} role="presentation" className="contents">
+                <EmailSummaryToggle
+                  showSummary={visibleSummary !== null}
+                  loading={emailSummary.loading}
+                  refusal={emailSummary.refusal}
+                  onToggle={emailSummary.toggle}
+                />
+              </div>
+            ) : undefined}
+          />
         </div>
       </div>
     </div>

@@ -1628,11 +1628,13 @@ describe('init command failure output', () => {
     databaseQuery = initDatabaseQuery([{ org_id: 'org-1', tenant_id: 'tenant-1' }]),
     restoreDefaults = jest.fn().mockResolvedValue(undefined),
     seedEncryption = jest.fn().mockResolvedValue(undefined),
+    extraModules = [],
   }: {
     authSetup: jest.Mock
     databaseQuery?: jest.Mock
     restoreDefaults?: jest.Mock
     seedEncryption?: jest.Mock
+    extraModules?: Array<Record<string, unknown>>
   }) {
     jest.doMock('child_process', () => ({
       execSync: jest.fn(),
@@ -1698,6 +1700,7 @@ describe('init command failure output', () => {
             id: 'query_index',
             cli: [{ command: 'reindex', run: jest.fn().mockResolvedValue(undefined) }],
           },
+          ...extraModules,
         ],
       }),
     }))
@@ -2251,6 +2254,64 @@ describe('init command failure output', () => {
 
     consoleErrorSpy.mockRestore()
     consoleLogSpy.mockRestore()
+  })
+
+  it('skips module seedExamples (including customer_accounts) and derived demo users with --no-examples --no-demo-users even when NODE_ENV is not production and OM_INIT_PORTAL_DEMO_PASSWORD is set', async () => {
+    const previousEnv = { ...process.env }
+    const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation()
+    const consoleLogSpy = jest.spyOn(console, 'log').mockImplementation()
+    const authSetup = jest.fn().mockResolvedValue(undefined)
+    const restoreDefaults = jest.fn().mockResolvedValue(undefined)
+    const seedEncryption = jest.fn().mockResolvedValue(undefined)
+    const seedDefaults = jest.fn().mockResolvedValue(undefined)
+    const seedExamples = jest.fn().mockResolvedValue(undefined)
+    mockInitDependencies({
+      authSetup,
+      restoreDefaults,
+      seedEncryption,
+      extraModules: [
+        {
+          id: 'customer_accounts',
+          setup: { seedDefaults, seedExamples },
+        },
+      ],
+    })
+
+    process.env.NODE_ENV = 'development'
+    process.env.OM_INIT_PORTAL_DEMO_PASSWORD = 'operator-supplied-demo-secret-value-24plus'
+    delete process.env.OM_INIT_ADMIN_EMAIL
+    delete process.env.OM_INIT_EMPLOYEE_EMAIL
+
+    try {
+      const mercato = await import('../mercato')
+      const exitCode = await mercato.run([
+        'node',
+        'mercato',
+        'init',
+        '--no-examples',
+        '--no-demo-users',
+        '--email=owner@company.example',
+        '--password=Strong-Pa55!!',
+      ])
+
+      expect(exitCode).toBe(0)
+      expect(restoreDefaults).toHaveBeenCalledTimes(1)
+      expect(seedEncryption).toHaveBeenCalledTimes(1)
+      expect(seedDefaults).toHaveBeenCalledTimes(1)
+      expect(seedExamples).not.toHaveBeenCalled()
+      expect(authSetup).toHaveBeenCalledTimes(1)
+      expect(authSetup.mock.calls[0][0]).not.toContain('--include-demo-users')
+      expect(process.env.OM_INIT_ADMIN_EMAIL).toBeUndefined()
+      expect(process.env.OM_INIT_EMPLOYEE_EMAIL).toBeUndefined()
+      expect(consoleLogSpy).toHaveBeenCalledWith('🚫 Example data seeding skipped (--no-examples)\n')
+      expect(consoleLogSpy).toHaveBeenCalledWith(
+        '👤 Demo accounts (admin@/employee@): skipped (--no-demo-users)',
+      )
+    } finally {
+      process.env = previousEnv
+      consoleErrorSpy.mockRestore()
+      consoleLogSpy.mockRestore()
+    }
   })
 
   it('derives admin/employee emails from the --email domain, not the acme.com default (#5806)', async () => {

@@ -330,7 +330,11 @@ export type ListConfig<TList> = {
    */
   tiebreakSortField?: string
   buildFilters?: (query: TList, ctx: CrudCtx) => Where<any> | Promise<Where<any>>
-  transformItem?: (item: any) => any
+  /**
+   * Synchronous per-row projection for Query Engine reads. The factory supplies
+   * `{ ...ctx, query }`. Use `cacheScope` for dependencies outside the default list cache key.
+   */
+  transformItem?: (item: any, ctx?: CrudCtx & { query: TList }) => any
   allowCsv?: boolean
   /** Permit an explicit `withDeleted` query flag. Defaults to false. */
   allowWithDeleted?: boolean
@@ -2918,6 +2922,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         const queryProfiler = profiler.child('query_engine', { entity: queryEntity })
         const res = await qe.query(opts.list.entityId as any, { ...queryOpts, profiler: queryProfiler })
 
+        const transformCtx = { ...ctx, query: validated as TList }
         const resolveExportTranslationOverlay = () => {
           if (!opts.list?.entityId || !request) return null
           try {
@@ -2945,7 +2950,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
             ? captureCustomFieldRecordScopes(batchRawItems, cfOrgField, cfTenantField)
             : undefined
           const stripped = stripScopeOnlyColumns(batchRawItems, scopeOnlyColumns)
-          let transformed = stripped.map(i => (opts.list!.transformItem ? opts.list!.transformItem(i) : i))
+          let transformed = stripped.map(i => (opts.list!.transformItem ? opts.list!.transformItem(i, transformCtx) : i))
           transformed = await decorateItemsWithCustomFields(
             transformed,
             ctx,
