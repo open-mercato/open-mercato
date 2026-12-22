@@ -11,11 +11,7 @@ import {
   getTokenScope,
   readJsonSafe,
 } from '@open-mercato/core/helpers/integration/generalFixtures'
-import {
-  createCrudFixture,
-  ensureRoleFeatures,
-  postAction,
-} from './helpers/wmsFixtures'
+import { createCrudFixture, postAction } from './helpers/wmsFixtures'
 
 export const integrationMeta = {
   dependsOnModules: ['wms', 'catalog'],
@@ -36,8 +32,9 @@ type StockAdjustment = {
   delta: number
 }
 
-async function readLowStockCounts(request: APIRequestContext, token: string) {
-  const response = await apiRequest(request, 'GET', '/api/wms/dashboard/operational', { token })
+async function readLowStockCounts(request: APIRequestContext, token: string, warehouseId?: string) {
+  const query = warehouseId ? `?${new URLSearchParams({ warehouseId }).toString()}` : ''
+  const response = await apiRequest(request, 'GET', `/api/wms/dashboard/operational${query}`, { token })
   expect(response.ok(), `Expected 200 from dashboard, got ${response.status()}`).toBeTruthy()
   const body = await readJsonSafe<OperationalDashboardResponse>(response)
   return {
@@ -68,23 +65,8 @@ async function countLowStockRows(
 test.describe('TC-WMS-LOWSTOCK-004 all-warehouses low stock uses the total across warehouses', () => {
   test('list filter and dashboard KPIs compare the variant total, not each warehouse', async ({ request }) => {
     const adminToken = await getAuthToken(request, 'admin')
-    const superadminToken = await getAuthToken(request, 'superadmin')
     const scope = getTokenScope(adminToken)
     const suffix = randomUUID().slice(0, 8)
-
-    const restoreAdminAcl = await ensureRoleFeatures(
-      request,
-      superadminToken,
-      scope.tenantId,
-      'admin',
-      [
-        'wms.view',
-        'wms.manage_warehouses',
-        'wms.manage_locations',
-        'wms.manage_inventory',
-        'wms.adjust_inventory',
-      ],
-    )
 
     let productId: string | null = null
     const warehouseIds: string[] = []
@@ -188,6 +170,7 @@ test.describe('TC-WMS-LOWSTOCK-004 all-warehouses low stock uses the total acros
       const after = await readLowStockCounts(request, adminToken)
       expect(after.lowStock - baseline.lowStock).toBe(1)
       expect(after.reorderCritical - baseline.reorderCritical).toBe(1)
+      expect(await readLowStockCounts(request, adminToken, warehouseA)).toEqual({ lowStock: 2, reorderCritical: 2 })
     } finally {
       for (const adjustment of adjustments.reverse()) {
         await apiRequest(request, 'POST', '/api/wms/inventory/adjust', {
@@ -216,7 +199,6 @@ test.describe('TC-WMS-LOWSTOCK-004 all-warehouses low stock uses the total acros
         await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/warehouses', warehouseId)
       }
       await deleteCatalogProductIfExists(request, adminToken, productId)
-      await restoreAdminAcl()
     }
   })
 })
