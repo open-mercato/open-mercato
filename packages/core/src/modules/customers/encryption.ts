@@ -20,6 +20,10 @@ export const defaultEncryptionMaps: ModuleEncryptionMap[] = [
     ],
   },
   {
+    entityId: 'customers:customer_contact_point',
+    fields: [{ field: 'value' }, { field: 'normalized_value' }, { field: 'delivery_source' }],
+  },
+  {
     entityId: 'customers:customer_entity',
     fields: [
       { field: 'display_name' },

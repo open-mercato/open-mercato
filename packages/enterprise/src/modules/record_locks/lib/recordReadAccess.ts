@@ -76,6 +76,7 @@ const policies: ReadonlyMap<string, ReadPolicy> = new Map(Object.entries({
   'customers.activity': { entity: 'CustomerActivity', feature: 'customers.activities.view' },
   'customers.comment': { entity: 'CustomerComment', feature: 'customers.activities.view' },
   'customers.company': { entity: 'CustomerEntity', feature: 'customers.companies.view', filters: { kind: 'company' } },
+  'customers.contact_point': { entity: 'CustomerContactPoint', feature: 'record_locks.view' },
   'customers.deal': { entity: 'CustomerDeal', feature: 'customers.deals.view' },
   'customers.interaction': { entity: 'CustomerInteraction', feature: 'customers.interactions.view' },
   'customers.person': { entity: 'CustomerEntity', feature: 'customers.people.view', filters: { kind: 'person' } },
@@ -205,6 +206,7 @@ type ReadBatchContext = {
   organizations: Organization[]
   checks: Map<string, Promise<boolean>>
   superAdminUsers?: Promise<Set<string>>
+  contactParent?: Promise<{ id: string; feature: string } | null>
   ownerTarget?: Promise<Record<string, unknown> | null>
   customTarget?: Promise<{ entityType: string; classification: Awaited<ReturnType<typeof classifyCustomEntity>> } | null>
   conversationInputs?: Promise<Map<string, ConversationVisibilityInputs>>
@@ -364,6 +366,37 @@ async function canReadTarget(
     }
 
     const recordAccess = batch?.access ?? resolveRecordAccess(readEm)
+    if (policy.entity === 'CustomerContactPoint') {
+      if (!organizationId) return false
+      const loadParent = async () => {
+        const parentMetadata = readEm.getMetadata().getByClassName('CustomerEntity', false)
+        if (!parentMetadata) return null
+        const liveScope = { tenantId, organizationId, deletedAt: null }
+        const point = await findOneWithDecryption(readEm, entity, {
+          ...liveScope, id: resourceId,
+        }, { fields: ['id', 'entity'] }, targetScope)
+        const relation = point?.entity
+        const parentId = uuid.safeParse(relation && typeof relation === 'object' && 'id' in relation ? relation.id : null)
+        if (!parentId.success) return null
+        const parent = await findOneWithDecryption(readEm, parentMetadata.class as EntityName<Record<string, unknown>>, {
+          ...liveScope, id: parentId.data,
+        }, { fields: ['id', 'kind'] }, targetScope)
+        if (parent?.kind !== 'person' && parent?.kind !== 'company') return null
+        const feature = policies.get(`customers.${parent.kind}`)?.feature
+        return feature ? { id: parentId.data, feature } : null
+      }
+      const pending = batch?.contactParent ?? loadParent()
+      if (batch) batch.contactParent = pending
+      const parent = await pending
+      if (!parent || !authorizeFeatures([parent.feature], grants)) return false
+      const contactSubject = buildAccessSubject({
+        auth: { sub: userId, tenantId, orgId: principal.organizationId ?? null },
+        effectiveOrganizationId: organizationId,
+        requiredFeatures: [parent.feature],
+      })
+      return await recordAccess.assertReadable('customers:customer_entity', contactSubject, [parent.id])
+        && await recordAccess.assertReadable('customers:customer_contact_point', contactSubject, [resourceId])
+    }
     const subject = buildAccessSubject({
       auth: { sub: userId, tenantId, orgId: principal.organizationId ?? null },
       effectiveOrganizationId: targetScope.organizationId,
@@ -568,7 +601,7 @@ async function projectNotificationChanges(
   const suppressed = { changedFields: '-', changedRowsJson: '' }
   const result = new Map(userIds.map((id) => [id, suppressed]))
   const policy = policies.get(input.resourceKind)
-  if (!policy) return result
+  if (!policy || policy.entity === 'CustomerContactPoint') return result
   const targetScope = targetReadScope(policy, input)
   try {
     const readEm = em.fork()

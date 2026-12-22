@@ -37,6 +37,23 @@ export const dataExit: DataExitModuleDeclaration = {
           'anonymized_at',
         ],
       },
+      'customers:customer_contact_point': {
+        allowFields: [
+          'id',
+          'organization_id',
+          'entity_id',
+          'kind',
+          'type',
+          'value',
+          'is_primary',
+          'delivery_status',
+          'delivery_status_at',
+          'delivery_source',
+          'created_at',
+          'updated_at',
+          'deleted_at',
+        ],
+      },
       'customers:customer_person_profile': {
         allowFields: [
           'id',

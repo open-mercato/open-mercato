@@ -2,14 +2,14 @@
 
 import * as React from 'react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { SquareCheckBig, Mail, Briefcase, Building2, Check, History, Paperclip, MapPin } from 'lucide-react'
+import { SquareCheckBig, Mail, Briefcase, Building2, Check, History, Paperclip, MapPin, ContactRound } from 'lucide-react'
 import type { SectionAction } from '@open-mercato/ui/backend/detail'
 import { registerComponent } from '@open-mercato/shared/modules/widgets/component-registry'
 import { useRegisteredComponent } from '@open-mercato/ui/backend/injection/useRegisteredComponent'
 import { resolveInjectedIcon } from '@open-mercato/ui/backend/injection/resolveInjectedIcon'
 import { DetailTabRail } from './DetailTabRail'
 
-export const PERSON_DETAIL_TAB_IDS = ['activities', 'emails', 'deals', 'companies', 'addresses', 'tasks', 'changelog', 'files'] as const
+export const PERSON_DETAIL_TAB_IDS = ['activities', 'emails', 'deals', 'companies', 'addresses', 'tasks', 'changelog', 'files', 'contact-points'] as const
 
 export type PersonTabId =
   | 'activities'
@@ -17,6 +17,7 @@ export type PersonTabId =
   | 'deals'
   | 'companies'
   | 'addresses'
+  | 'contact-points'
   | 'tasks'
   | 'changelog'
   | 'files'
@@ -38,6 +39,7 @@ export type PersonDetailTabsProps = {
   injectedTabs?: Array<{ id: string; label: string; icon?: string; priority?: number }>
   isLoadingInjectedTabs?: boolean
   hiddenTabIds?: string[]
+  showContactPoints?: boolean
   activitiesCount?: number
   dealsCount?: number
   companiesCount?: number
@@ -48,7 +50,7 @@ export type PersonDetailTabsProps = {
   children: React.ReactNode
 }
 
-const SUPPORTED_TAB_IDS = new Set<PersonTabId>(['activities', 'emails', 'deals', 'companies', 'addresses', 'tasks', 'changelog', 'files'])
+const SUPPORTED_TAB_IDS = new Set<PersonTabId>(PERSON_DETAIL_TAB_IDS)
 
 export function resolveLegacyTab(tab: string | null | undefined, knownTabIds?: Iterable<string>): PersonTabId {
   if (!tab) return 'activities'
@@ -68,6 +70,7 @@ function DefaultPersonDetailTabs({
   injectedTabs = [],
   isLoadingInjectedTabs = false,
   hiddenTabIds = [],
+  showContactPoints = false,
   activitiesCount = 0,
   dealsCount = 0,
   companiesCount = 0,
@@ -122,6 +125,11 @@ function DefaultPersonDetailTabs({
         icon: <MapPin className="size-4" />,
         count: formatTabCount(addressesCount),
       },
+      ...(showContactPoints ? [{
+        id: 'contact-points',
+        label: t('customers.contactPoints.tab'),
+        icon: <ContactRound className="size-4" aria-hidden />,
+      }] : []),
       {
         id: 'changelog',
         label: t('customers.people.detail.tabs.changelog', 'Change log'),
@@ -129,7 +137,7 @@ function DefaultPersonDetailTabs({
         count: 'NEW',
       },
     ],
-    [t, activitiesCount, dealsCount, companiesCount, addressesCount, tasksCount, filesCount],
+    [t, showContactPoints, activitiesCount, dealsCount, companiesCount, addressesCount, tasksCount, filesCount],
   )
 
   const allTabs: TabDef[] = React.useMemo(() => {
