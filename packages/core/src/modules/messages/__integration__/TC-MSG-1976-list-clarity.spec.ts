@@ -228,7 +228,8 @@ test.describe('TC-MSG-1976-list-clarity: Messages All-folder notice and draft st
         await deleteMessageIfExists(request, adminToken, draftId)
         await deleteMessageIfExists(request, adminToken, sentId)
         if (localeSwitched) {
-          await page.request.post('/api/auth/locale', { data: { locale: 'en' } }).catch(() => {})
+          const restoreResponse = await page.request.post('/api/auth/locale', { data: { locale: 'en' } })
+          expect(restoreResponse.ok(), `Failed to restore admin locale: ${restoreResponse.status()}`).toBe(true)
         }
       }
     })
