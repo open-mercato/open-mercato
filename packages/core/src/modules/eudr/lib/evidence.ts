@@ -140,7 +140,8 @@ export async function loadEvidenceBatch(em: EntityManager, statements: EudrDueDi
       .map(({ id, record_id, created_at, file_size, storage_path }) => ({
         id, submissionId: record_id, createdAt: created_at, size: file_size, version: digest([id, created_at, file_size, storage_path]),
       }))
-    const countries = [...new Set([...items, ...plots].map((row) => row.originCountry?.trim().toUpperCase() ?? '').filter(Boolean))].sort()
+    const countries = [...new Set([...items, ...plots].map((row) => row.originCountry?.trim().toUpperCase() ?? '').filter(Boolean))]
+      .sort((a, b) => a < b ? -1 : a > b ? 1 : 0)
     // Compare material evidence, independent of query ordering and projection refreshes.
     const sorted = <T extends { id: string }>(rows: T[]) => [...rows].sort((a, b) => a.id.localeCompare(b.id))
     const evidenceDigest = digest([
