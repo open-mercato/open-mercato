@@ -806,9 +806,11 @@ jobs:
         run: node scripts/check-deprecations.mts
 
       - name: Setup Yarn dependencies
+        id: lint-dependencies
         uses: ./.github/actions/setup-yarn-deps
         with:
           setup-node: 'false'
+          restore-turbo-cache: 'true'
 
       - name: Guard against an empty lint task graph
         # Fails when `turbo run lint` resolves to zero commands, so a future
@@ -817,6 +819,31 @@ jobs:
 
       - name: Lint
         run: yarn lint
+
+      - name: Prune stale Turbo lint cache entries
+        if: github.event_name == 'push' && steps.lint-dependencies.outputs.turbo-cache-hit != 'true'
+        shell: bash
+        run: |
+          if [ -d .turbo/cache ]; then
+            yarn lint --dry=json | node -e '
+              const { readFileSync, readdirSync, unlinkSync } = require("node:fs");
+              const directory = ".turbo/cache";
+              const { tasks } = JSON.parse(readFileSync(0, "utf8"));
+              const current = new Set(tasks.filter(({ command }) => command && command !== "<NONEXISTENT>").map(({ hash }) => hash));
+              if (!current.size) throw new Error("Lint task graph is empty");
+              for (const entry of readdirSync(directory, { withFileTypes: true })) {
+                const hash = /^([a-f0-9]{16})(?:-(?:meta|manifest)\.json|\.tar(?:\.zst)?)$/.exec(entry.name)?.[1];
+                if (entry.isFile() && hash && !current.has(hash)) unlinkSync(`${directory}/${entry.name}`);
+              }
+            '
+          fi
+
+      - name: Save Turbo lint cache
+        if: github.event_name == 'push' && steps.lint-dependencies.outputs.turbo-cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .turbo
+          key: turbo-lint-${{ runner.os }}-${{ github.base_ref || github.ref_name }}-${{ github.sha }}
 
       - name: Guard against unmet peer dependencies in published packages
         # A peer that only lives in devDependencies resolves fine through the
