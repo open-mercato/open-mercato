@@ -71,11 +71,21 @@ function makeCtxWithSearch(overrides: {
     query: jest.fn().mockResolvedValue({ items: [], total: 0 }),
   }
   const attachmentService = { describeScoped: jest.fn().mockResolvedValue(undefined) }
+  const userFeatures = ['catalog.products.view', 'catalog.categories.view', 'catalog.settings.manage']
+  const rbacService = {
+    loadAcl: jest.fn().mockResolvedValue({ isSuperAdmin: false, organizations: null, features: userFeatures }),
+    loadOrganizationAcls: jest.fn(async (_userId: string, _tenantId: string, orgIds: readonly string[] | null) => {
+      const targets = orgIds ?? ['org-1']
+      return new Map(targets.map((orgId) => [orgId, { isSuperAdmin: false, organizations: null, features: userFeatures }]))
+    }),
+    getEffectiveFeatures: jest.fn().mockResolvedValue(userFeatures),
+  }
   const container = {
     resolve: jest.fn((name: string) => {
       if (name === 'em') return em
       if (name === 'attachmentService') return attachmentService
       if (name === 'queryEngine') return queryEngine
+      if (name === 'rbacService') return rbacService
       if (name === 'searchService') {
         if (overrides.searchService === null) throw new Error('no searchService')
         return overrides.searchService ?? { search: jest.fn().mockResolvedValue([]) }
@@ -92,7 +102,7 @@ function makeCtxWithSearch(overrides: {
     organizationId: 'org-1',
     userId: 'user-1',
     container: container as any,
-    userFeatures: ['catalog.products.view', 'catalog.categories.view', 'catalog.settings.manage'],
+    userFeatures,
     isSuperAdmin: false,
     em,
     queryEngine,
@@ -496,5 +506,43 @@ describe('catalog.list_price_kinds (D18)', () => {
     const ctx = makeCtxWithSearch()
     const noTenant = { ...ctx, tenantId: null }
     await expect(tool.handler({}, noTenant as any)).rejects.toThrow(/Tenant context is required/)
+  })
+})
+
+describe('catalog.pricing.view enforcement in merchandising tools (#11670)', () => {
+  it('blocks priceMin/priceMax filtering in catalog.search_products without querying prices', async () => {
+    findWithDecryptionMock.mockReset()
+    const tool = findTool('catalog.search_products')
+    const ctx = makeCtxWithSearch()
+    const result = (await tool.handler({ priceMin: 10, priceMax: 50 }, ctx as any)) as Record<string, unknown>
+    expect(result.items).toEqual([])
+    expect(result.total).toBe(0)
+    expect(findWithDecryptionMock).not.toHaveBeenCalled()
+  })
+
+  it('omits bundle prices without querying prices in catalog.get_product_bundle', async () => {
+    findOneWithDecryptionMock.mockReset()
+    findWithDecryptionMock.mockReset()
+    loadCustomFieldValuesMock.mockReset()
+    loadCustomFieldDefinitionIndexMock.mockReset()
+    const productId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+    findOneWithDecryptionMock.mockResolvedValue({
+      id: productId,
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      title: 'Widget',
+      productType: 'simple',
+      isActive: true,
+    })
+    findWithDecryptionMock.mockResolvedValue([])
+    loadCustomFieldValuesMock.mockResolvedValue({})
+    loadCustomFieldDefinitionIndexMock.mockResolvedValue(new Map())
+    const tool = findTool('catalog.get_product_bundle')
+    const ctx = makeCtxWithSearch()
+    const result = (await tool.handler({ productId }, ctx as any)) as Record<string, unknown>
+    expect(result.found).toBe(true)
+    expect(result.prices).toEqual({ all: [], best: null })
+    expect(findWithDecryptionMock).toHaveBeenCalledTimes(5)
+    expect(findWithDecryptionMock.mock.calls.some(([, entity]) => entity?.name === 'CatalogProductPrice')).toBe(false)
   })
 })

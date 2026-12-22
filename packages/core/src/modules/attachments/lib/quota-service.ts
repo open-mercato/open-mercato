@@ -242,17 +242,19 @@ export class AttachmentQuotaService {
 
   async releaseCommittedByPath(input: {
     tenantId: string
+    organizationId?: string
     storageDriver: string
     storagePath: string
   }): Promise<void> {
     const db = this.em.getKysely<AttachmentQuotaDatabase>()
-    await db
+    let query = db
       .deleteFrom('attachment_quota_reservations')
       .where('tenant_id', '=', input.tenantId)
       .where('storage_driver', '=', input.storageDriver)
       .where('storage_path', '=', input.storagePath)
       .where('status', '=', 'committed')
-      .execute()
+    if (input.organizationId !== undefined) query = query.where('organization_id', '=', input.organizationId)
+    await query.execute()
   }
 
   async findPendingByUploadTokenHash(uploadTokenHash: string): Promise<AttachmentQuotaReservationRecord | null> {

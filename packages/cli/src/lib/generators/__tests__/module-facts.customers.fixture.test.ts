@@ -18,11 +18,12 @@ describe('module-facts customers fixture (T1 anti-drift guard)', () => {
 
   it('locks the source-derived customers entity surface in colon-form ids', () => {
     expect(facts.module).toBe('customers')
-    // 27 since CRM company types (#7700) added `CustomerCompanyRelationshipType`
-    // (per-company type assignments); 26 came from the email conversation-share
-    // feature's `CustomerEmailConversationShare`. Bump deliberately: this guard
-    // exists to make an entity-surface change visible, not to be silenced.
-    expect(facts.entities).toHaveLength(27)
+    expect(facts.entities).toHaveLength(28)
+    expect(facts.entities).toContainEqual(expect.objectContaining({
+      id: 'customers:customer_company_identifier',
+      class: 'CustomerCompanyIdentifier',
+      table: 'customer_company_identifiers',
+    }))
     expect(facts.entities.every((entity) => entity.id.startsWith('customers:'))).toBe(true)
     expect(facts.entities[0]).toMatchObject({ id: 'customers:customer_entity' })
     for (const entity of facts.entities) {
@@ -43,10 +44,19 @@ describe('module-facts customers fixture (T1 anti-drift guard)', () => {
     // share your OWN conversation, so the existing `customers.*` admin wildcard
     // grants no escalation).
     //
-    // 52 since Deal merge added `customers.deal.merged` (lifecycle event emitted
+    // 54 since company identifiers added the three `customers.company_identifier.*`
+    // CRUD events.
+    //
+    // 55 since Deal merge added `customers.deal.merged` (lifecycle event emitted
     // after two duplicate Deals are merged into a survivor; see
     // .ai/specs/2026-11-24-deal-merge.md).
-    expect(facts.events).toHaveLength(52)
+    expect(facts.events).toHaveLength(55)
+    expect(facts.events.map((event) => event.id)).toEqual(expect.arrayContaining([
+      'customers.company_identifier.created',
+      'customers.company_identifier.updated',
+      'customers.company_identifier.deleted',
+      'customers.deal.merged',
+    ]))
     expect(facts.aclFeatures).toHaveLength(23)
     expect(facts.aclFeatures).toContain('sales.reopen')
     // `customers:customer_entity` and `customers:customer_interaction` are policy-only
@@ -58,6 +68,7 @@ describe('module-facts customers fixture (T1 anti-drift guard)', () => {
       'customers:customer_deal',
       'customers:customer_activity',
       'customers:customer_todo_link',
+      'customers:customer_company_identifier',
       'customers:customer_entity',
       'customers:customer_interaction',
     ])
@@ -69,6 +80,7 @@ describe('module-facts customers fixture (T1 anti-drift guard)', () => {
       'seed-dictionaries',
       'seed-examples',
       'seed-stresstest',
+      'seed-perf',
       'interactions:backfill',
       'phone-digests:backfill',
       'lookup-hashes:backfill',

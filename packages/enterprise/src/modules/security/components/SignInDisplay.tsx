@@ -6,6 +6,8 @@ import { Monitor, Smartphone, Tablet, Bot } from 'lucide-react'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { formatRelativeTime } from '@open-mercato/shared/lib/time'
 import { Badge } from '@open-mercato/ui/primitives/badge'
+import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
+import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
 
 export type ProfileSignIn = z.infer<typeof profileSignInDtoSchema>
 export type AdminSignIn = z.infer<typeof adminSignInDtoSchema>
@@ -72,8 +74,8 @@ export function SignInDevice({ item, icon = false }: { item: ProfileSignIn; icon
 export function SignInTime({ value, absolute = false }: { value: string; absolute?: boolean }) {
   const t = useT()
   const locale = useLocale()
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return '—'
-  const formatted = date.toLocaleString(locale)
+  const dateLocaleSettings = useDateLocaleSettings()
+  const formatted = formatDisplayDateTime(value, locale, dateLocaleSettings)
+  if (!formatted) return '—'
   return <time dateTime={value} title={formatted}>{absolute ? formatted : formatRelativeTime(value, { locale, translate: t }) ?? formatted}</time>
 }

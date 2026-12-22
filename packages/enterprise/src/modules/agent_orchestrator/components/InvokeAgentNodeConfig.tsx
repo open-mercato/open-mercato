@@ -13,6 +13,7 @@ import {
 } from '@open-mercato/ui/primitives/select'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { mapAgent, type AgentView } from './types'
 
 type AgentsResponse = { items?: Array<Record<string, unknown>> }
@@ -44,6 +45,7 @@ export type InvokeAgentNodeConfigProps = {
  */
 export function InvokeAgentNodeConfig({ value, onChange }: InvokeAgentNodeConfigProps) {
   const t = useT()
+  const scopeVersion = useOrganizationScopeVersion()
   const [agents, setAgents] = React.useState<AgentView[]>([])
 
   React.useEffect(() => {
@@ -52,7 +54,11 @@ export function InvokeAgentNodeConfig({ value, onChange }: InvokeAgentNodeConfig
       const call = await apiCall<AgentsResponse>('/api/agent_orchestrator/agents', undefined, {
         fallback: { items: [] },
       })
-      if (cancelled || !call.ok) return
+      if (cancelled) return
+      if (!call.ok) {
+        setAgents([])
+        return
+      }
       const items = Array.isArray(call.result?.items) ? call.result!.items : []
       setAgents(
         items
@@ -64,7 +70,7 @@ export function InvokeAgentNodeConfig({ value, onChange }: InvokeAgentNodeConfig
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [scopeVersion])
 
   const mode: 'auto' | 'ask' = 'autoApproveThreshold' in value.onResult ? 'auto' : 'ask'
   const threshold = 'autoApproveThreshold' in value.onResult ? value.onResult.autoApproveThreshold : 0.8

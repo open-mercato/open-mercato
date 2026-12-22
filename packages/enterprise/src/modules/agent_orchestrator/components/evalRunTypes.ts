@@ -155,11 +155,9 @@ export function mapEvalRunRow(item: Record<string, unknown>): EvalRunRow | null 
   }
 }
 
-function readEvalSetSource(summary: unknown): EvalRunDetailView['evalSetSource'] {
-  if (!summary || typeof summary !== 'object' || Array.isArray(summary)) return null
-  const pointer = (summary as Record<string, unknown>).__evalSet
-  if (!pointer || typeof pointer !== 'object' || Array.isArray(pointer)) return null
-  const source = (pointer as Record<string, unknown>).source
+function readEvalSetSource(evalSet: unknown): EvalRunDetailView['evalSetSource'] {
+  if (!evalSet || typeof evalSet !== 'object' || Array.isArray(evalSet)) return null
+  const source = (evalSet as Record<string, unknown>).source
   return source === 'db' || source === 'file' ? source : null
 }
 
@@ -172,7 +170,7 @@ export function mapEvalRunDetail(item: Record<string, unknown>): EvalRunDetailVi
     evalSetVersion: readString(item, 'eval_set_version'),
     safetyRegressions: readStringList(item.safety_regressions),
     baselineSuiteRunId: readString(item, 'baseline_suite_run_id'),
-    evalSetSource: readEvalSetSource(item.summary),
+    evalSetSource: readEvalSetSource(item.eval_set),
     summary: item.summary ?? null,
   }
 }

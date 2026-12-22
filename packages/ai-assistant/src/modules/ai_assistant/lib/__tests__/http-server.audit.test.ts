@@ -267,6 +267,53 @@ describe('MCP HTTP server — tools/call audit', () => {
     expect(JSON.stringify(entry)).not.toContain(SECRET_ARG_VALUE)
   })
 
+  it('aborts the tool execution signal when the HTTP client disconnects', async () => {
+    aclBySubject.set(`api_key:${SESSION_KEY_ID}`, { features: ['customers.people.view'], isSuperAdmin: false })
+    let toolSignal: AbortSignal | undefined
+    let markStarted: () => void = () => undefined
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve
+    })
+    mockExecuteTool.mockImplementation(async (_name: string, _args: unknown, context: unknown) => {
+      toolSignal = (context as { abortSignal?: AbortSignal }).abortSignal
+      markStarted()
+      await new Promise<void>((resolve) => {
+        if (!toolSignal || toolSignal.aborted) return resolve()
+        toolSignal.addEventListener('abort', () => resolve(), { once: true })
+      })
+      return { success: false, error: 'cancelled' }
+    })
+    const baseUrl = await startHandler()
+    const client = new AbortController()
+    const request = fetch(`${baseUrl}/mcp`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+        'x-api-key': SERVER_SECRET,
+        'x-om-session-token': SESSION_TOKEN,
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: 'customers.list_people', arguments: { _sessionToken: SESSION_TOKEN } },
+      }),
+      signal: client.signal,
+    }).catch(() => null)
+
+    await started
+    expect(toolSignal).toBeInstanceOf(AbortSignal)
+    expect(toolSignal?.aborted).toBe(false)
+    client.abort()
+    await request
+    await new Promise<void>((resolve) => {
+      if (toolSignal?.aborted) return resolve()
+      toolSignal?.addEventListener('abort', () => resolve(), { once: true })
+    })
+    expect(toolSignal?.aborted).toBe(true)
+  })
+
   it('returns a pending_approval structured result and audits the pending action id', async () => {
     const pendingResult = {
       status: 'pending_approval',

@@ -9,11 +9,34 @@ export type DataExitMode = 'encrypted' | 'plain'
 export const DATA_EXIT_PROFILES = ['standard', 'gdpr_return'] as const
 export type DataExitProfile = (typeof DATA_EXIT_PROFILES)[number]
 
+export type DataExitGdprReturnDynamicResolution = {
+  /** Row-scoped allowlisted nested leaf paths per structured JSONB column (e.g. `{ doc: ['title'] }`). */
+  allowNestedPaths?: Record<string, string[]>
+  /** Explicit fail-closed unresolved source when a dynamic payload cannot be safely projected. */
+  unresolved?: {
+    target: string
+    reason: 'missing_projection' | 'unclassified_custom_entity_doc'
+  }
+}
+
+export type DataExitGdprReturnDynamicNestedPathsResolver = (ctx: {
+  em?: EntityManager | null
+  scope: DataExitScope
+  row: Record<string, unknown>
+}) => Promise<DataExitGdprReturnDynamicResolution | null>
+
 export type DataExitGdprReturnEntityPolicy = {
   /** Explicitly allowlisted top-level column names for `profile: 'gdpr_return'`. */
   allowFields: string[]
   /** Explicitly allowlisted dot-separated leaf paths per structured JSON column. */
   allowNestedPaths?: Record<string, string[]>
+  /**
+   * Additive: structured JSONB column names read internally for row-scoped dynamic leaf projection
+   * (never exported wholesale; omitted fail-closed unless `resolveDynamicNestedPaths` returns safe leaf paths).
+   */
+  dynamicNestedColumns?: string[]
+  /** Additive: owner-controlled row-scoped leaf allowlist / unresolved resolver for dynamic JSONB columns. */
+  resolveDynamicNestedPaths?: DataExitGdprReturnDynamicNestedPathsResolver
 }
 
 export type DataExitGdprReturnExternalObjectRef = {
@@ -113,6 +136,15 @@ export const dataExitGdprReturnEntityPolicySchema = z.object({
     .record(
       z.string().regex(FIELD_NAME, 'column name must be a valid identifier'),
       z.array(z.string().regex(NESTED_LEAF_PATH, 'nested leaf path must be dot-separated identifiers')),
+    )
+    .optional(),
+  dynamicNestedColumns: z
+    .array(z.string().regex(FIELD_NAME, 'column name must be a valid identifier'))
+    .optional(),
+  resolveDynamicNestedPaths: z
+    .custom<DataExitGdprReturnDynamicNestedPathsResolver>(
+      (value) => typeof value === 'function',
+      'resolveDynamicNestedPaths must be a function',
     )
     .optional(),
 })

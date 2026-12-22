@@ -39,19 +39,16 @@ const errorSchema = z.object({ error: z.string() })
 
 type FreshRollupSums = {
   runsTotal: number
-  /** Null when any fresh row predates the additive observability keys. */
-  errorRuns: number | null
-  evaluatedRuns: number | null
-  evalPassedRuns: number | null
+  errorRuns: number
+  evaluatedRuns: number
+  evalPassedRuns: number
 }
 
 /**
  * Sum the aggregatable COUNTS across the freshest matching rollup row of every
  * agent in the org. Returns null when no fresh rollup covers the requested
  * window (or a stored payload fails validation), signalling the caller to
- * live-compute. The additive keys (`errorRuns`, `evalPassedRuns`) may be
- * missing on rows written before the data-honesty upgrade — those sums come
- * back null so ONLY the affected metrics fall back to live (rollup key drift).
+ * live-compute.
  */
 async function sumFreshRollups(
   em: EntityManager,
@@ -66,18 +63,9 @@ async function sumFreshRollups(
     const parsed = agentMetricRollupMetricsSchema.safeParse(rollup.metrics)
     if (!parsed.success) return null
     sums.runsTotal += parsed.data.totalRuns
-    if (sums.errorRuns != null) {
-      sums.errorRuns = parsed.data.errorRuns == null ? null : sums.errorRuns + parsed.data.errorRuns
-    }
-    if (sums.evaluatedRuns != null && sums.evalPassedRuns != null) {
-      if (parsed.data.evalPassedRuns == null) {
-        sums.evaluatedRuns = null
-        sums.evalPassedRuns = null
-      } else {
-        sums.evaluatedRuns += parsed.data.evaluatedRuns
-        sums.evalPassedRuns += parsed.data.evalPassedRuns
-      }
-    }
+    sums.errorRuns += parsed.data.errorRuns
+    sums.evaluatedRuns += parsed.data.evaluatedRuns
+    sums.evalPassedRuns += parsed.data.evalPassedRuns
   }
   return sums
 }
@@ -134,26 +122,20 @@ export async function GET(req: Request) {
   const runsTotal = rollupSums?.runsTotal ?? (await em.count(AgentRun, windowedRunScope))
 
   // Traces KPI block (data-honesty pass). Error/eval-pass rates prefer fresh
-  // rollup COUNT sums (rates are not additive, counts are); rows written before
-  // the additive keys existed force a live fallback for just those metrics.
+  // rollup COUNT sums (rates are not additive, counts are).
   // p95 is always live because percentiles cannot be aggregated from per-agent rollups.
   let errorRate: number | null
-  let tracesFromRollup = false
-  if (rollupSums && rollupSums.errorRuns != null) {
+  let evalPassRate: number | null
+  const tracesFromRollup = rollupSums !== null
+  if (rollupSums) {
     errorRate = rollupSums.runsTotal > 0 ? rollupSums.errorRuns / rollupSums.runsTotal : null
-    tracesFromRollup = true
+    evalPassRate = rollupSums.evaluatedRuns > 0 ? rollupSums.evalPassedRuns / rollupSums.evaluatedRuns : null
   } else {
     const [windowedRuns, windowedErrors] = await Promise.all([
-      rollupSums ? Promise.resolve(rollupSums.runsTotal) : em.count(AgentRun, windowedRunScope),
+      em.count(AgentRun, windowedRunScope),
       em.count(AgentRun, { ...windowedRunScope, status: 'error' }),
     ])
     errorRate = windowedRuns > 0 ? windowedErrors / windowedRuns : null
-  }
-  let evalPassRate: number | null
-  if (rollupSums && rollupSums.evaluatedRuns != null && rollupSums.evalPassedRuns != null) {
-    evalPassRate = rollupSums.evaluatedRuns > 0 ? rollupSums.evalPassedRuns / rollupSums.evaluatedRuns : null
-  } else {
-    tracesFromRollup = false
     const [evaluated, passed] = await Promise.all([
       em.count(AgentRun, { ...windowedRunScope, evalPassed: { $ne: null } }),
       em.count(AgentRun, { ...windowedRunScope, evalPassed: true }),

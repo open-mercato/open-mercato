@@ -10,6 +10,7 @@ import type { MessageDetail } from '../../types'
 
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
   useT: () => (_key: string, fallback?: string) => fallback ?? _key,
+  useLocale: () => 'en',
 }))
 
 jest.mock('@open-mercato/ui/backend/forms', () => ({
@@ -129,11 +130,14 @@ describe('Message detail action permissions', () => {
     expect(screen.queryByRole('button', { name: 'Mark unread' })).not.toBeInTheDocument()
   })
 
-  function renderConversation(permissions: { canCompose: boolean; canUseMessageActions: boolean }) {
+  function renderConversation(
+    permissions: { canCompose: boolean; canUseMessageActions: boolean },
+    priority: 'low' | 'normal' | 'high' | 'urgent' = 'normal',
+  ) {
     render(
       <MainMessageHeader
         subject="Conversation subject"
-        priority="normal"
+        priority={priority}
         {...permissions}
         canReply
         canForwardAll
@@ -151,9 +155,20 @@ describe('Message detail action permissions', () => {
   it('shows the conversation subject without a mutation menu for a read-only recipient', () => {
     renderConversation(readOnly)
 
-    expect(screen.getByRole('heading', { name: /Conversation subject/ })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 1, name: 'Conversation subject' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Conversation actions' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Reply' })).not.toBeInTheDocument()
+  })
+
+  it('uses only the subject as the h1 accessible name while keeping the priority badge accessible', () => {
+    renderConversation(readOnly, 'high')
+
+    const heading = screen.getByRole('heading', { level: 1, name: 'Conversation subject' })
+    expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1)
+    expect(heading).not.toHaveTextContent(/Priority/i)
+    expect(heading.querySelector('[aria-label^="Priority:"]')).toBeNull()
+    expect(heading.querySelector('div')).toBeNull()
+    expect(screen.getByLabelText('Priority: High')).toBeVisible()
   })
 
   it('shows mailbox controls without compose actions for users with messages.view only', () => {

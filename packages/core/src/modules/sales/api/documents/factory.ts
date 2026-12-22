@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { decimalToString, parseDecimal } from '@open-mercato/shared/lib/decimal'
 import { makeCrudRoute, type CrudCtx } from '@open-mercato/shared/lib/crud/factory'
+import { resolveDetailTenantScope } from '@open-mercato/shared/lib/crud/detailTenantScope'
 import { splitCustomFieldPayload, extractAllCustomFieldEntries } from '@open-mercato/shared/lib/crud/custom-fields'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { E } from '#generated/entities.ids.generated'
@@ -69,6 +70,7 @@ type DocumentCreateResult = DocumentRecurrenceResult & {
   quoteId?: string
   id?: string
   warnings?: OrderPaymentLedgerWarning[]
+  duplicate?: boolean
 }
 
 function mapWriteRecurrence(result?: DocumentRecurrenceResult | null) {
@@ -116,6 +118,8 @@ const listSchema = z
     pageSize: z.coerce.number().min(1).max(100).default(50),
     search: z.string().optional(),
     id: z.string().uuid().optional(),
+    exactOrganizationId: z.string().uuid().optional(),
+    exactTenantId: z.string().uuid().optional(),
     customerId: z.string().uuid().optional(),
     channelId: z.string().uuid().optional(),
     channelIds: z
@@ -136,6 +140,8 @@ const listSchema = z
     totalNetMax: z.coerce.number().optional(),
     totalGrossMin: z.coerce.number().optional(),
     totalGrossMax: z.coerce.number().optional(),
+    placedAtFrom: z.string().date().optional(),
+    placedAtTo: z.string().date().optional(),
     dateFrom: z.string().optional(),
     dateTo: z.string().optional(),
     tagIds: z
@@ -156,6 +162,8 @@ type ListQuery = z.infer<typeof listSchema>
 function buildFilters(query: ListQuery, numberColumn: string, kind: DocumentKind) {
   const filters: Record<string, unknown> = {}
   if (query.id) filters.id = { $eq: query.id }
+  if (query.exactOrganizationId) filters.organization_id = { $eq: query.exactOrganizationId }
+  if (query.exactTenantId) filters.tenant_id = { $eq: query.exactTenantId }
   if (query.search && query.search.trim().length > 0) {
     const term = buildIlikeTerm(query.search.trim())
     filters[numberColumn] = { $ilike: term }
@@ -211,6 +219,12 @@ function buildFilters(query: ListQuery, numberColumn: string, kind: DocumentKind
   }
   if (Object.keys(dateRange).length) {
     filters.created_at = dateRange
+  }
+  if (kind === 'order' && (query.placedAtFrom || query.placedAtTo)) {
+    filters.placed_at = {
+      ...(query.placedAtFrom ? { $gte: new Date(query.placedAtFrom + 'T00:00:00.000Z') } : {}),
+      ...(query.placedAtTo ? { $lte: new Date(query.placedAtTo + 'T23:59:59.999Z') } : {}),
+    }
   }
   const tagIds = splitIdListParam(query.tagIds)
   if (parseBooleanToken(query.tagIdsEmpty) === true) {
@@ -290,6 +304,21 @@ function listOrganizationIds(ctx: Pick<CrudCtx, 'organizationIds' | 'selectedOrg
   return ctx?.selectedOrganizationId ? [ctx.selectedOrganizationId] : []
 }
 
+const resolveEnrichmentTenantScope = <TWhere extends Record<string, unknown>>(
+  baseWhere: TWhere,
+  ctx: Partial<Pick<CrudCtx, 'auth' | 'organizationScope'>> | null | undefined,
+) => {
+  const auth = ctx?.auth
+  const scopedTenantId =
+    auth?.isSuperAdmin === true && !auth.tenantId && ctx?.organizationScope?.tenantId
+      ? ctx.organizationScope.tenantId
+      : auth?.tenantId
+  return resolveDetailTenantScope(baseWhere, {
+    tenantId: scopedTenantId ?? null,
+    isSuperAdmin: auth?.isSuperAdmin === true,
+  })
+}
+
 const attachTags = async (payload: any, ctx: any) => {
   const items = Array.isArray(payload?.items) ? (payload.items as Array<Record<string, any>>) : []
   if (!items.length) return
@@ -299,16 +328,17 @@ const attachTags = async (payload: any, ctx: any) => {
   if (!ids.length) return
   const em = ctx?.container?.resolve ? (ctx.container.resolve('em') as any) : null
   if (!em) return
-  const where: Record<string, unknown> = {
+  const baseWhere: Record<string, unknown> = {
     documentId: { $in: ids },
     documentKind: ctx?.bindingKind ?? null,
   }
-  if (ctx?.auth?.tenantId) where.tenantId = ctx.auth.tenantId
   const orgIds = listOrganizationIds(ctx)
-  if (orgIds.length) where.organizationId = { $in: orgIds }
+  if (orgIds.length) baseWhere.organizationId = { $in: orgIds }
+  const tenantScope = resolveEnrichmentTenantScope(baseWhere, ctx)
+  if (!tenantScope.allowed) return
   const assignments = await em.find(
     SalesDocumentTagAssignment,
-    where,
+    tenantScope.where,
     { populate: ['tag'] },
   )
   const grouped = new Map<string, Array<{ id: string; label: string; color: string | null }>>()
@@ -418,26 +448,28 @@ export const attachContactEmails = async (
   const metadataById = new Map<string, Record<string, unknown> | null>()
   const em = ctx?.container?.resolve ? (ctx.container.resolve('em') as EntityManager) : null
   if (missingMetadataIds.length && em) {
-    const where: Record<string, unknown> = { id: { $in: missingMetadataIds }, deletedAt: null }
-    if (ctx?.auth?.tenantId) where.tenantId = ctx.auth.tenantId
+    const baseWhere: Record<string, unknown> = { id: { $in: missingMetadataIds }, deletedAt: null }
     const orgIds =
       Array.isArray(ctx?.organizationIds) && ctx.organizationIds.length
         ? ctx.organizationIds.filter((val: string | null) => !!val)
         : ctx?.selectedOrganizationId
           ? [ctx.selectedOrganizationId]
           : []
-    if (orgIds.length) where.organizationId = { $in: orgIds }
-    const records = await findWithDecryption(
-      em,
-      entity as typeof SalesQuote,
-      where as never,
-      { fields: ['id', 'metadata', 'tenantId', 'organizationId'] as never },
-      {
-        tenantId: ctx?.auth?.tenantId ?? null,
-        organizationId: ctx?.selectedOrganizationId ?? ctx?.auth?.orgId ?? null,
-      },
-    )
-    records.forEach((record) => metadataById.set(record.id, normalizeJsonRecord(record.metadata)))
+    if (orgIds.length) baseWhere.organizationId = { $in: orgIds }
+    const tenantScope = resolveEnrichmentTenantScope(baseWhere, ctx)
+    if (tenantScope.allowed) {
+      const records = await findWithDecryption(
+        em,
+        entity as typeof SalesQuote,
+        tenantScope.where as never,
+        { fields: ['id', 'metadata', 'tenantId', 'organizationId'] as never },
+        {
+          tenantId: tenantScope.tenantId,
+          organizationId: ctx?.selectedOrganizationId ?? ctx?.auth?.orgId ?? null,
+        },
+      )
+      records.forEach((record) => metadataById.set(record.id, normalizeJsonRecord(record.metadata)))
+    }
   }
   items.forEach((item) => {
     const metadata = item.metadata
@@ -489,10 +521,11 @@ export const attachChannelNames = async (
   const em = ctx?.container?.resolve ? (ctx.container.resolve('em') as EntityManager) : null
   if (!em) return
 
-  const where: Record<string, unknown> = { id: { $in: channelIds } }
-  if (ctx?.auth?.tenantId) where.tenantId = ctx.auth.tenantId
+  const baseWhere: Record<string, unknown> = { id: { $in: channelIds } }
   const orgIds = listOrganizationIds(ctx)
-  if (orgIds.length) where.organizationId = { $in: orgIds }
+  if (orgIds.length) baseWhere.organizationId = { $in: orgIds }
+  const tenantScope = resolveEnrichmentTenantScope(baseWhere, ctx)
+  if (!tenantScope.allowed) return
 
   // Only `name` and `code` are read. Without this projection the query loads the whole channel row,
   // and `sales/encryption.ts` declares eight of its columns encrypted (contact email/phone, the
@@ -501,10 +534,10 @@ export const attachChannelNames = async (
   const channels = await findWithDecryption(
     em,
     SalesChannel,
-    where,
+    tenantScope.where,
     { fields: ['id', 'name', 'code'] },
     {
-      tenantId: ctx?.auth?.tenantId ?? null,
+      tenantId: tenantScope.tenantId,
       organizationId: ctx?.selectedOrganizationId ?? ctx?.auth?.orgId ?? null,
     }
   )
@@ -736,6 +769,7 @@ export function buildDocumentCrudOptions(binding: DocumentBinding) {
             ...(binding.kind === 'order' && Array.isArray(result?.warnings)
               ? { warnings: result.warnings }
               : {}),
+            ...(result?.duplicate ? { duplicate: true } : {}),
           }
         },
         status: 201,
@@ -802,6 +836,36 @@ const recurrenceResponseSchema = z.object({
   scheduleVersion: z.number().int().nullable(),
   locked: z.boolean(),
 })
+
+export const orderStatusConflictResponseSchema = z.object({
+  error: z.string(),
+  code: z.literal('order_status_conflict'),
+  currentStatus: z.string().nullable(),
+  currentStatusEntryId: z.string().uuid().nullable(),
+})
+
+export const orderEventNotEnqueuedResponseSchema = z.object({
+  error: z.string(),
+  code: z.literal('order_event_not_enqueued'),
+})
+
+const orderUpdateErrors = [
+  {
+    status: 409,
+    description: 'expectedStatusEntryId did not match the status read under the order row lock; nothing was written. A cancel that finds the order already cancelled re-enqueues sales.order.cancelled before this answer.',
+    schema: orderStatusConflictResponseSchema,
+  },
+  {
+    status: 503,
+    description: 'A fenced cancel could not enqueue sales.order.cancelled. The status change is committed; retrying the same request re-enqueues the event and answers 409 order_status_conflict once it is accepted.',
+    schema: orderEventNotEnqueuedResponseSchema,
+  },
+]
+
+const duplicateCreateResponseField = z
+  .boolean()
+  .optional()
+  .describe('Set on a create replayed with an already-recorded creationKey: the existing document id, nothing written.')
 
 export function buildDocumentOpenApi(binding: DocumentBinding) {
   const createSchema = binding.kind === 'order' ? orderCreateSchema : quoteCreateSchema
@@ -889,8 +953,13 @@ export function buildDocumentOpenApi(binding: DocumentBinding) {
               code: z.literal(ORDER_PAYMENT_LEDGER_WARNING_CODE),
               fields: z.array(z.enum(ORDER_PAYMENT_LEDGER_FIELDS)),
             })).optional(),
+            duplicate: duplicateCreateResponseField,
           })
-        : z.object({ id: z.string().uuid().nullable(), recurrence: recurrenceResponseSchema.optional() }),
+        : z.object({
+            id: z.string().uuid().nullable(),
+            recurrence: recurrenceResponseSchema.optional(),
+            duplicate: duplicateCreateResponseField,
+          }),
       description: binding.kind === 'order'
         ? 'Creates a new sales order. paidTotalAmount, refundedTotalAmount, and outstandingAmount are deprecated compatibility inputs: supplied values are ignored and reported in warnings. Record payments through sales.payments.create or POST /api/sales/payments.'
         : 'Creates a new sales quote.',
@@ -902,6 +971,7 @@ export function buildDocumentOpenApi(binding: DocumentBinding) {
         recurrence: recurrenceResponseSchema.nullable(),
       }).passthrough(),
       description: 'Updates the document and returns its persisted recurrence, or null if none is configured.',
+      ...(binding.kind === 'order' ? { errors: orderUpdateErrors } : {}),
     },
     del: {
       schema: defaultDeleteRequestSchema,

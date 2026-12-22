@@ -205,12 +205,15 @@ describe('CompletePutawayTaskDialog', () => {
       />,
     )
 
-    fireEvent.click(screen.getByTestId('complete-putaway-submit'))
+    const submitButton = screen.getByTestId('complete-putaway-submit')
+    fireEvent.click(submitButton)
 
     await waitFor(() => expect(mockApiCall).toHaveBeenCalledTimes(1))
     expect(mockApiCall.mock.calls[0][1].headers[OPTIMISTIC_LOCK_HEADER_NAME]).toBe(task.updatedAt)
+    // Wait for handleSubmit's finally block to clear `submitting` and re-enable the button before clicking again.
+    await waitFor(() => expect(submitButton).not.toBeDisabled())
 
-    fireEvent.click(screen.getByTestId('complete-putaway-submit'))
+    fireEvent.click(submitButton)
 
     await waitFor(() => expect(mockApiCall).toHaveBeenCalledTimes(2))
     expect(mockApiCall.mock.calls[1][1].headers[OPTIMISTIC_LOCK_HEADER_NAME]).toBe(freshUpdatedAt)
@@ -251,11 +254,15 @@ describe('CompletePutawayTaskDialog', () => {
       />,
     )
 
-    fireEvent.click(screen.getByTestId('complete-putaway-submit'))
+    const submitButton = screen.getByTestId('complete-putaway-submit')
+    fireEvent.click(submitButton)
     await waitFor(() => expect(capturedOperation).toBeTruthy())
+    await waitFor(() => expect(submitButton).not.toBeDisabled())
     expect(mockApiCall.mock.calls[0][1].headers[OPTIMISTIC_LOCK_HEADER_NAME]).toBe(task.updatedAt)
 
-    await capturedOperation!()
+    await act(async () => {
+      await capturedOperation!()
+    })
     expect(mockApiCall).toHaveBeenCalledTimes(2)
     expect(mockApiCall.mock.calls[1][1].headers[OPTIMISTIC_LOCK_HEADER_NAME]).toBe(freshUpdatedAt)
   })
@@ -400,5 +407,64 @@ describe('CompletePutawayTaskDialog', () => {
     await act(async () => { await capturedLoadSuggestions['Select destination location']!('R2') })
     expect(screen.getByRole('alert')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'wms.backend.putaway.complete.retryLocations' })).toBeTruthy()
+  })
+
+  it('keeps the destination combobox mounted and its in-flight lookup alive when scope hydrates from null', async () => {
+    let resolveLookup: (options: Array<{ value: string; label: string }>) => void = () => {}
+    mockLoadPutawayTargetLocationOptions.mockImplementationOnce(() => new Promise((resolve) => {
+      resolveLookup = resolve
+    }))
+    const unhydratedAccess = {
+      ...access,
+      tenantId: null,
+      organizationId: null,
+      scopeReady: false,
+    }
+    const { rerender } = render(
+      <CompletePutawayTaskDialog open onOpenChange={jest.fn()} access={unhydratedAccess} task={task} />,
+    )
+    const inputBefore = screen.getByPlaceholderText('Select destination location')
+    const loaderBefore = capturedLoadSuggestions['Select destination location']!
+    const pending = loaderBefore('BIN-1')
+
+    rerender(<CompletePutawayTaskDialog open onOpenChange={jest.fn()} access={access} task={task} />)
+
+    expect(screen.getByPlaceholderText('Select destination location')).toBe(inputBefore)
+    expect(capturedLoadSuggestions['Select destination location']).toBe(loaderBefore)
+    let loaded: unknown
+    await act(async () => {
+      resolveLookup([{ value: 'loc-1', label: 'BIN-1' }])
+      loaded = await pending
+    })
+    expect(loaded).toEqual([{ value: 'loc-1', label: 'BIN-1' }])
+  })
+
+  it('remounts the destination combobox and drops stale lookups on an actual organization switch', async () => {
+    let resolveOldLookup: (options: Array<{ value: string; label: string }>) => void = () => {}
+    mockLoadPutawayTargetLocationOptions.mockImplementationOnce(() => new Promise((resolve) => {
+      resolveOldLookup = resolve
+    }))
+    const { rerender } = render(
+      <CompletePutawayTaskDialog open onOpenChange={jest.fn()} access={access} task={task} />,
+    )
+    const inputBefore = screen.getByPlaceholderText('Select destination location')
+    const pending = capturedLoadSuggestions['Select destination location']!('BIN-1')
+
+    rerender(
+      <CompletePutawayTaskDialog
+        open
+        onOpenChange={jest.fn()}
+        access={{ ...access, organizationId: 'org-2' }}
+        task={task}
+      />,
+    )
+
+    expect(screen.getByPlaceholderText('Select destination location')).not.toBe(inputBefore)
+    let loaded: unknown
+    await act(async () => {
+      resolveOldLookup([{ value: 'loc-1', label: 'BIN-1' }])
+      loaded = await pending
+    })
+    expect(loaded).toEqual([])
   })
 })

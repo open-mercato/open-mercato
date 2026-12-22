@@ -30,6 +30,8 @@ jest.mock('@open-mercato/core/modules/attachments/data/entities', () => ({
 jest.mock('@open-mercato/core/modules/attachments/lib/partitions', () => ({
   DEFAULT_ATTACHMENT_PARTITIONS: [{ code: 'privateAttachments' }],
   FORM_LOGO_PARTITION_CODE: 'formLogos',
+  DATA_EXIT_PARTITION_CODE: 'data_exit',
+  RESERVED_SYSTEM_PARTITION_CODES: new Set(['formLogos', 'data_exit']),
   ensureDefaultPartitions: jest.fn(async () => {}),
   sanitizePartitionCode: (input: unknown) => (typeof input === 'string' ? input.trim() : null),
   isPartitionSettingsLocked: () => false,

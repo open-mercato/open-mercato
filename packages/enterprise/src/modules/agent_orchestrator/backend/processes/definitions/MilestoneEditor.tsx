@@ -8,6 +8,7 @@ import { Input } from '@open-mercato/ui/primitives/input'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { PROCESS_MILESTONES_MAX, type ProcessMilestone } from '../../../data/validators'
 import {
   collectMilestoneIssues,
@@ -88,6 +89,7 @@ export function MilestoneEditor({
   readOnly,
   t,
 }: MilestoneEditorProps) {
+  const scopeVersion = useOrganizationScopeVersion()
   const [emitted, setEmitted] = React.useState<string[] | null>(null)
   // A workflow still in flight is NOT an unresolved one: reporting drift — or
   // saying the workflow could not be loaded — while the request is open would be
@@ -101,6 +103,7 @@ export function MilestoneEditor({
       setEmittedLoading(false)
       return () => { cancelled = true }
     }
+    setEmitted(null)
     setEmittedLoading(true)
     void fetchEmittedMilestoneKeys(workflowId).then((resolved) => {
       if (cancelled) return
@@ -108,7 +111,7 @@ export function MilestoneEditor({
       setEmittedLoading(false)
     })
     return () => { cancelled = true }
-  }, [workflowId])
+  }, [workflowId, scopeVersion])
 
   const emittedKeys = React.useMemo(() => (emitted ? new Set(emitted) : null), [emitted])
 

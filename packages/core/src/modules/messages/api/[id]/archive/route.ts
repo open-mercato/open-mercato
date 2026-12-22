@@ -3,6 +3,7 @@ import type { CommandBus } from '@open-mercato/shared/lib/commands/command-bus'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi/types'
 import { Message, MessageRecipient } from '../../../data/entities'
 import { attachOperationMetadataHeader } from '../../../lib/operationMetadata'
+import { ensureChannelInboxRecipient } from '../../../lib/channelInboxRecipient'
 import { hasOrganizationAccess, resolveMessageContext } from '../../../lib/routeHelpers'
 import type { MessageScope } from '../../../lib/routeHelpers'
 import { resolveUserFeatures, runMessageMutationGuardAfterSuccess, runMessageMutationGuards } from '../../guards'
@@ -24,7 +25,7 @@ async function resolveRecipientContext(
   req: Request,
   id: string,
 ): Promise<
-  | { ctx: ResolvedCtx; scope: MessageScope; em: EntityManager; recipient: MessageRecipient }
+  | { ctx: ResolvedCtx; scope: MessageScope; em: EntityManager }
   | { response: Response }
 > {
   const { ctx, scope } = await resolveMessageContext(req, id)
@@ -44,11 +45,12 @@ async function resolveRecipientContext(
     return { response: Response.json({ error: 'Access denied' }, { status: 403 }) }
   }
 
-  const recipient = await em.findOne(MessageRecipient, {
-    messageId: id,
-    recipientUserId: scope.userId,
-    deletedAt: null,
-  })
+  const recipient =
+    (await em.findOne(MessageRecipient, {
+      messageId: id,
+      recipientUserId: scope.userId,
+      deletedAt: null,
+    })) ?? (await ensureChannelInboxRecipient(ctx.container, em, scope, id))
 
   if (!recipient) {
     if (message.senderUserId === scope.userId) {
@@ -57,7 +59,7 @@ async function resolveRecipientContext(
     return { response: Response.json({ error: 'Access denied' }, { status: 403 }) }
   }
 
-  return { ctx, scope, em, recipient }
+  return { ctx, scope, em }
 }
 
 export async function PUT(req: Request, { params }: { params: { id: string } }) {

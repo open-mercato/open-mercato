@@ -1,6 +1,6 @@
 {
   "name": "@open-mercato/rate-limit-provider-redis",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "license": "MIT",
   "description": "Default Redis rate-limit provider for Open Mercato",
   "type": "module",

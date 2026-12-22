@@ -1,6 +1,7 @@
 import { Client, Pool } from 'pg'
 import { instrumentDatabasePool } from '@open-mercato/shared/lib/db/pool-instrumentation'
 import { configureDatabaseTransport, type DatabasePoolLifecycle } from '@open-mercato/shared/lib/db/runtime'
+import { getPgSessionConfig } from '@open-mercato/shared/lib/db/session'
 import { getSslConfig } from '@open-mercato/shared/lib/db/ssl'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -125,6 +126,7 @@ export function createPostgresEventTransport(
       connectionTimeoutMillis: settings.connectionTimeoutMillis,
       idleTimeoutMillis: settings.idleTimeoutMillis,
       ...(ssl ? { ssl } : {}),
+      ...getPgSessionConfig(env ?? process.env),
     })
     attachPublisherPoolErrorHandlers(pool)
     const disposeInstrumentation = instrumentDatabasePool(pool, 'events.publisher')
@@ -239,6 +241,7 @@ export function createPostgresEventTransport(
           connectionString,
           connectionTimeoutMillis: settings.connectionTimeoutMillis,
           ...(ssl ? { ssl } : {}),
+          ...getPgSessionConfig(env ?? process.env),
         })
 
         client.on('notification', (message: PgNotificationMessage) => {

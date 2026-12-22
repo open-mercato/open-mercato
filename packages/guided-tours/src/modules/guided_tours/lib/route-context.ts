@@ -1,10 +1,9 @@
 import type { AwilixContainer } from 'awilix'
 import { NextResponse } from 'next/server'
 import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
-import {
-  organizationScopeRequiredResponse,
-  resolveActiveOrganizationId,
-} from '@open-mercato/shared/lib/auth/organizationScope'
+import { organizationScopeRequiredResponse } from '@open-mercato/shared/lib/auth/organizationScope'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { loadGuidedTourRegistries } from '@open-mercato/shared/lib/guided-tours/registry-loader'
@@ -38,7 +37,19 @@ export async function resolveStandaloneRouteContext(req: Request): Promise<Stand
   const container = (await createRequestContainer()) as AwilixContainer
   if (!(await isStandaloneToggleOn(container, auth.tenantId))) return deny('Not found', 404)
   if (auth.isApiKey === true || typeof auth.sub !== 'string' || auth.sub.length === 0) return deny('Forbidden', 403)
-  const organizationId = resolveActiveOrganizationId(auth)
+  let organizationId: string | null
+  try {
+    organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
+  } catch (error) {
+    if (isCrudHttpError(error)) {
+      const headers = new Headers(error.headers)
+      for (const [key, value] of Object.entries(NO_STORE_HEADERS)) {
+        headers.set(key, value)
+      }
+      return { ok: false, response: NextResponse.json(error.body, { status: error.status, headers }) }
+    }
+    throw error
+  }
   if (!organizationId) return { ok: false, response: organizationScopeRequiredResponse() }
   const commandCtx: CommandRuntimeContext = {
     container,

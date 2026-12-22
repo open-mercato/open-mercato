@@ -57,10 +57,23 @@ export function priceRequests(requests: readonly NormalizedUsage[], schedule: Pr
 
 export async function computeRunCost(
   em: EntityManager | null,
-  input: { model: string | null | undefined; provider?: string | null; tenantId?: string | null; at?: Date; requests: readonly NormalizedUsage[] },
+  input: {
+    model: string | null | undefined
+    provider?: string | null
+    tenantId?: string | null
+    organizationId?: string | null
+    at?: Date
+    requests: readonly NormalizedUsage[]
+  },
 ): Promise<RunCostStamp & { schedule: PriceSchedule | null }> {
   if (input.requests.length === 0) return { ...EMPTY_RUN_COST, schedule: null }
-  const lookup = { model: input.model, provider: input.provider, tenantId: input.tenantId, at: input.at }
+  const lookup = {
+    model: input.model,
+    provider: input.provider,
+    tenantId: input.tenantId,
+    organizationId: input.organizationId,
+    at: input.at,
+  }
   const schedule = em ? await resolvePriceSchedule(em, lookup) : resolveStaticPriceSchedule(lookup)
   return { ...priceRequests(input.requests, schedule), schedule }
 }

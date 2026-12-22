@@ -3,22 +3,27 @@
 import Link from 'next/link'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { Alert, AlertDescription, AlertTitle } from '@open-mercato/ui/primitives/alert'
+import { formatDisplayDate, type DisplaySettings } from '@open-mercato/ui/primitives/date-format'
+import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
 
 type PortalMfaGraceNoticeProps = {
   deadline: string
   securityHref?: string
 }
 
-export function formatPortalMfaDeadline(deadline: string, locale: string): string {
-  const parsed = new Date(deadline)
-  if (Number.isNaN(parsed.getTime())) return deadline
-  return parsed.toLocaleDateString(locale || undefined, { year: 'numeric', month: 'long', day: 'numeric' })
+export function formatPortalMfaDeadline(
+  deadline: string,
+  locale: string,
+  settings?: DisplaySettings,
+): string {
+  return formatDisplayDate(deadline, locale || undefined, settings) ?? deadline
 }
 
 export default function PortalMfaGraceNotice({ deadline, securityHref }: PortalMfaGraceNoticeProps) {
   const t = useT()
   const locale = useLocale()
-  const date = formatPortalMfaDeadline(deadline, locale)
+  const dateLocaleSettings = useDateLocaleSettings()
+  const date = formatPortalMfaDeadline(deadline, locale, dateLocaleSettings)
 
   return (
     <Alert

@@ -1,5 +1,5 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { createEntitiesPrivacyHandler, createEntitiesPrivacyService } from '../privacy'
+import { createEntitiesPrivacyHandler, createEntitiesPrivacyService, mapSubjectKindToEntityIds } from '../privacy'
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
 const ORG_ID = '22222222-2222-4222-8222-222222222222'
@@ -51,5 +51,35 @@ describe('entities postErase driver', () => {
     expect(applied.pending).toBeNull()
     expect(applied.tableBreakdown).toEqual([{ table: 'custom_field_values', action: 'delete', count: 3 }])
     expect(em.nativeDelete).toHaveBeenCalledTimes(1)
+  })
+
+  it('never falls back to raw subject kind for unknown subject kinds in mapSubjectKindToEntityIds or postErase', async () => {
+    expect(mapSubjectKindToEntityIds('sales:sales_order')).toEqual([])
+    expect(mapSubjectKindToEntityIds('constructor')).toEqual([])
+    expect(mapSubjectKindToEntityIds('customers:person')).toEqual(['customers:customer_entity'])
+
+    const em = {
+      count: jest.fn(async () => 0),
+      nativeDelete: jest.fn(async () => 0),
+      find: jest.fn(async () => []),
+    } as unknown as EntityManager
+
+    const service = createEntitiesPrivacyService(em)
+    const handler = createEntitiesPrivacyHandler(em, service, null, { subjectLinks: [] })
+
+    const result = await handler.postErase!(
+      {
+        scope: { tenantId: TENANT_ID, organizationId: ORG_ID },
+        mode: 'hard_delete',
+        subjects: [{ kind: 'sales:sales_order', id: 'order-1' }],
+        touchedRefs: [],
+        deletedRefs: [],
+        anonymizedRefs: [],
+        filesToDelete: [],
+      },
+      { dryRun: false, mode: 'hard_delete' },
+    )
+    expect(result.deleted).toBe(0)
+    expect(em.nativeDelete).not.toHaveBeenCalled()
   })
 })

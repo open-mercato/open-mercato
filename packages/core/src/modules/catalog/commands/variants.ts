@@ -14,6 +14,7 @@ import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { loadCustomFieldSnapshot, buildCustomFieldResetMap } from '@open-mercato/shared/lib/commands/customFieldSnapshots'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
+import { assertCatalogDeletionStockSafe } from '../lib/catalogDeleteStock'
 import { resolveRedoSnapshot, restoreCreatedRow } from '@open-mercato/shared/lib/commands/redo'
 import { E } from '#generated/entities.ids.generated'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -27,6 +28,7 @@ import {
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { Attachment } from '@open-mercato/core/modules/attachments/data/entities'
 import { resolveAttachmentScopePair } from '@open-mercato/core/modules/attachments/lib/scope'
+import { refreshAttachmentCopySources } from '@open-mercato/core/modules/attachments/lib/storageReferences'
 import {
   variantCreateSchema,
   variantUpdateSchema,
@@ -576,41 +578,28 @@ async function aggregateVariantMediaToProduct(
       attachment.storageDriver ?? '',
       attachment.partitionCode ?? '',
     ].join('|')
-  const attachments = await em.find(
+  const scopeFilter = {
+    organizationId: variant.organizationId ?? undefined,
+    tenantId: variant.tenantId ?? undefined,
+  }
+  const sourceFilter = {
+    entityId: E.catalog.catalog_product_variant,
+    recordId: variant.id,
+    ...scopeFilter,
+  }
+  const candidates = await em.find(
     Attachment,
-    {
-      entityId: E.catalog.catalog_product_variant,
-      recordId: variant.id,
-      organizationId: variant.organizationId ?? undefined,
-      tenantId: variant.tenantId ?? undefined,
-    },
-    {
-      fields: [
-        'id',
-        'partitionCode',
-        'fileName',
-        'mimeType',
-        'fileSize',
-        'storageDriver',
-        'storagePath',
-        'storageMetadata',
-        'url',
-        'organizationId',
-        'tenantId',
-        'fileSize',
-        'storageDriver',
-        'partitionCode',
-      ],
-    }
+    sourceFilter,
+    { fields: ['id', 'partitionCode', 'storagePath'] },
   )
+  const attachments = await refreshAttachmentCopySources(em, candidates, sourceFilter, scopeFilter)
   if (!attachments.length) return
   const existing = await em.find(
     Attachment,
     {
       entityId: E.catalog.catalog_product,
       recordId: productId,
-      organizationId: variant.organizationId ?? undefined,
-      tenantId: variant.tenantId ?? undefined,
+      ...scopeFilter,
     },
     {
       fields: ['storagePath', 'fileName', 'fileSize', 'storageDriver', 'partitionCode'],
@@ -700,6 +689,7 @@ const createVariantCommand: CommandHandler<VariantCreateInput, { variantId: stri
       updatedAt: now,
     })
     em.persist(record)
+    const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
     let previousDefaultVariantId: string | null = null
     try {
       await withAtomicFlush(
@@ -713,20 +703,21 @@ const createVariantCommand: CommandHandler<VariantCreateInput, { variantId: stri
             }
           },
           () => aggregateVariantMediaToProduct(em, record),
+          ...(Object.keys(custom).length ? [() => setCustomFieldsIfAny({
+            dataEngine,
+            entityId: E.catalog.catalog_product_variant,
+            recordId: record.id,
+            organizationId: record.organizationId,
+            tenantId: record.tenantId,
+            values: custom,
+            transactionalEm: em,
+          })] : []),
         ],
         { transaction: true }
       )
     } catch (error) {
       await rethrowVariantUniqueConstraint(error)
     }
-    await setCustomFieldsIfAny({
-      dataEngine: ctx.container.resolve('dataEngine'),
-      entityId: E.catalog.catalog_product_variant,
-      recordId: record.id,
-      organizationId: record.organizationId,
-      tenantId: record.tenantId,
-      values: custom,
-    })
     await emitCatalogQueryIndexEvent(ctx, {
       entityType: E.catalog.catalog_product_variant,
       recordId: record.id,
@@ -735,7 +726,7 @@ const createVariantCommand: CommandHandler<VariantCreateInput, { variantId: stri
       action: 'created',
     })
     await emitCrudSideEffects({
-      dataEngine: ctx.container.resolve('dataEngine') as DataEngine,
+      dataEngine,
       action: 'created',
       entity: record,
       identifiers: {
@@ -960,6 +951,7 @@ const updateVariantCommand: CommandHandler<VariantUpdateInput, { variantId: stri
       }
     }
 
+    const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
     let previousDefaultVariantId: string | null = null
     try {
       await withAtomicFlush(
@@ -1009,21 +1001,20 @@ const updateVariantCommand: CommandHandler<VariantUpdateInput, { variantId: stri
             }
           },
           () => aggregateVariantMediaToProduct(em, record),
+          ...(Object.keys(custom).length ? [() => setCustomFieldsIfAny({
+            dataEngine,
+            entityId: E.catalog.catalog_product_variant,
+            recordId: record.id,
+            organizationId: record.organizationId,
+            tenantId: record.tenantId,
+            values: custom,
+            transactionalEm: em,
+          })] : []),
         ],
         { transaction: true }
       )
     } catch (error) {
       await rethrowVariantUniqueConstraint(error)
-    }
-    if (custom && Object.keys(custom).length) {
-      await setCustomFieldsIfAny({
-        dataEngine: ctx.container.resolve('dataEngine'),
-        entityId: E.catalog.catalog_product_variant,
-        recordId: record.id,
-        organizationId: record.organizationId,
-        tenantId: record.tenantId,
-        values: custom,
-      })
     }
     await emitCatalogQueryIndexEvent(ctx, {
       entityType: E.catalog.catalog_product_variant,
@@ -1033,7 +1024,7 @@ const updateVariantCommand: CommandHandler<VariantUpdateInput, { variantId: stri
       action: 'updated',
     })
     await emitCrudSideEffects({
-      dataEngine: ctx.container.resolve('dataEngine') as DataEngine,
+      dataEngine,
       action: 'updated',
       entity: record,
       identifiers: {
@@ -1200,6 +1191,7 @@ const deleteVariantCommand: CommandHandler<
         }
         priceSnapshots = await loadVariantPriceSnapshots(em.fork({ keepTransactionContext: true }), id, variantScope, true)
         await ctx.beforeTransactionalWrite?.(em, input)
+        await assertCatalogDeletionStockSafe(ctx, em, 'variant', variantScope, [id])
         await deleteLockedVariantPrices(em, id, variantScope, priceSnapshots)
         em.remove(locked)
       },

@@ -5,7 +5,7 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { POST as createExternalClaim } from '../api/external/claims/route'
 import { POST as createPortalClaim } from '../api/portal/claims/route'
-import { resolveLinkedCustomerAuth } from '../lib/portalAuthGuard'
+import { resolveAuthorizedLinkedCustomerAuth } from '../lib/portalAuthGuard'
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({ getAuthFromRequest: jest.fn() }))
 jest.mock('@open-mercato/shared/lib/di/container', () => ({ createRequestContainer: jest.fn() }))
@@ -19,7 +19,7 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
   resolveOrganizationScopeForRequest: async () => null,
 }))
-jest.mock('../lib/portalAuthGuard', () => ({ resolveLinkedCustomerAuth: jest.fn() }))
+jest.mock('../lib/portalAuthGuard', () => ({ resolveAuthorizedLinkedCustomerAuth: jest.fn() }))
 
 const tenantId = '11111111-1111-4111-8111-111111111111'
 const organizationId = '22222222-2222-4222-8222-222222222222'
@@ -52,7 +52,7 @@ function portalRequest() {
 
 beforeEach(() => {
   jest.resetAllMocks()
-  jest.mocked(resolveLinkedCustomerAuth).mockResolvedValue({
+  jest.mocked(resolveAuthorizedLinkedCustomerAuth).mockResolvedValue({
     sub: customerUserId,
     sid: 'fixture-session',
     type: 'customer',

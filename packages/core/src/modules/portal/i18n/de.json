@@ -145,12 +145,17 @@
   "portal.subtitle": "Ihr Self-Service-Hub",
   "portal.title": "Kundenportal",
   "portal.verify.description": "Bitte warten Sie, während wir Ihre E-Mail-Adresse verifizieren.",
+  "portal.verify.emailChange.description": "Bestätigen Sie Ihre aktualisierte E-Mail-Adresse, um sich im Portal anzumelden.",
+  "portal.verify.emailChange.submit": "E-Mail-Adresse bestätigen",
+  "portal.verify.emailChange.submitting": "Wird bestätigt...",
+  "portal.verify.emailChange.success.message": "Ihr bestehendes Passwort wurde nicht geändert. Sie können sich jetzt mit Ihrer neuen E-Mail-Adresse anmelden.",
   "portal.verify.error.backToLogin": "Zurück zur Anmeldung",
   "portal.verify.error.generic": "Die E-Mail-Bestätigung ist fehlgeschlagen. Bitte versuchen Sie es erneut.",
   "portal.verify.error.invalidToken": "Das Bestätigungs-Token fehlt.",
   "portal.verify.submit": "E-Mail-Adresse bestätigen und Passwort festlegen",
   "portal.verify.success.description": "Ihre E-Mail-Adresse wurde bestätigt. Sie können sich jetzt im Portal anmelden.",
   "portal.verify.success.loginLink": "Anmelden",
+  "portal.verify.success.passwordNotSet": "Es wurde kein neues Passwort festgelegt. Verwenden Sie Ihre bisherige Anmeldemethode oder setzen Sie Ihr Passwort zurück.",
   "portal.verify.success.title": "E-Mail bestätigt",
   "portal.verify.title": "E-Mail-Adresse bestätigen"
 }

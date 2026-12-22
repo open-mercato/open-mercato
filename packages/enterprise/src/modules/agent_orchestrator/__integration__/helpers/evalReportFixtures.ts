@@ -75,8 +75,8 @@ export async function insertEvalSuiteRunFixture(seed: EvalSuiteRunSeed): Promise
   await withClient(async (client) => {
     await client.query(
       `insert into agent_eval_suite_runs
-         (id, tenant_id, organization_id, agent_definition_id, trigger, status, judge_may_gate, repeat_count, case_count, error_count, started_at, created_at)
-       values ($1, $2, $3, $4, 'manual', $5, false, 1, 0, 0, now(), now())`,
+         (id, tenant_id, organization_id, agent_definition_id, trigger, status, judge_may_gate, repeat_count, case_count, error_count, started_at, created_at, updated_at)
+       values ($1, $2, $3, $4, 'manual', $5, false, 1, 0, 0, now(), now(), now())`,
       [id, seed.tenantId, seed.organizationId, seed.agentDefinitionId, seed.status],
     )
   })
@@ -107,7 +107,20 @@ export async function deleteEvalSuiteRunsByIds(ids: string[]): Promise<void> {
       [ids],
     )
     await client.query('delete from agent_eval_case_runs where suite_run_id = any($1::uuid[])', [ids])
+    const snapshots = await client.query<{ eval_set_snapshot_id: string }>(
+      'select distinct eval_set_snapshot_id from agent_eval_suite_runs where id = any($1::uuid[]) and eval_set_snapshot_id is not null',
+      [ids],
+    )
     await client.query('delete from agent_eval_suite_runs where id = any($1::uuid[])', [ids])
+    const snapshotIds = snapshots.rows.map((row) => row.eval_set_snapshot_id)
+    if (snapshotIds.length) {
+      await client.query(
+        `delete from agent_eval_set_snapshots
+          where id = any($1::uuid[])
+            and not exists (select 1 from agent_eval_suite_runs where eval_set_snapshot_id = agent_eval_set_snapshots.id)`,
+        [snapshotIds],
+      )
+    }
   })
 }
 

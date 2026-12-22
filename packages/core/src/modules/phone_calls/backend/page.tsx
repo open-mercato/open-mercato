@@ -12,8 +12,8 @@ import { RowActions } from '@open-mercato/ui/backend/RowActions'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
 import { useProgressPoll } from '@open-mercato/ui/backend/progress/useProgressPoll'
-import { formatDateTime } from '@open-mercato/shared/lib/time'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { PHONE_CALL_RESOURCE_KIND } from '@open-mercato/shared/modules/phone_calls/types'
 import {
   PHONE_CALL_DIRECTION_VALUES,
@@ -56,6 +56,7 @@ const SORT_FIELDS: Record<string, string> = {
 
 export default function PhoneCallsPage() {
   const t = useT()
+  const locale = useLocale()
   const [rows, setRows] = React.useState<PhoneCallRow[]>([])
   const [total, setTotal] = React.useState(0)
   const [totalPages, setTotalPages] = React.useState(1)
@@ -126,15 +127,16 @@ export default function PhoneCallsPage() {
   }, [page, pageSize, search, filterValues, sorting])
 
   React.useEffect(() => {
-    let cancelled = false
+    const controller = new AbortController()
+    const { signal } = controller
     async function load() {
       setIsLoading(true)
       setError(null)
-      const response = await apiCall<PhoneCallListResponse>(`/api/phone_calls/calls?${queryString}`).catch((err: unknown) => ({
+      const response = await apiCall<PhoneCallListResponse>(`/api/phone_calls/calls?${queryString}`, { signal }).catch((err: unknown) => ({
         ok: false as const,
         result: { error: err instanceof Error ? err.message : undefined },
       }))
-      if (cancelled) return
+      if (signal.aborted) return
       if (!response.ok) {
         const errBody = response.result as { error?: string } | undefined
         setError(errBody?.error ?? t('phone_calls.calls.list.error', 'Failed to load phone calls'))
@@ -152,7 +154,7 @@ export default function PhoneCallsPage() {
       setIsLoading(false)
     }
     void load()
-    return () => { cancelled = true }
+    return () => { controller.abort() }
   }, [queryString, reloadToken, t])
 
   const filters = React.useMemo<FilterDef[]>(() => [
@@ -225,7 +227,7 @@ export default function PhoneCallsPage() {
     {
       accessorKey: 'started_at',
       header: t('phone_calls.calls.columns.started', 'Started'),
-      cell: ({ row }) => <span className="text-sm text-muted-foreground">{formatDateTime(row.original.started_at) ?? '—'}</span>,
+      cell: ({ row }) => <span className="text-sm text-muted-foreground">{formatDisplayDateTime(row.original.started_at, locale) ?? '—'}</span>,
     },
     {
       accessorKey: 'duration_seconds',
@@ -244,7 +246,7 @@ export default function PhoneCallsPage() {
         )
       },
     },
-  ], [t])
+  ], [locale, t])
 
   return (
     <Page>

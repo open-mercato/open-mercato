@@ -1,6 +1,6 @@
 {
   "name": "@open-mercato/assisted-selling",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "license": "MIT",
   "type": "module",
   "main": "./dist/index.js",
@@ -82,6 +82,7 @@
     "@mikro-orm/core": "^7.1.14",
     "@mikro-orm/decorators": "^7.1.14",
     "@open-mercato/core": "workspace:*",
+    "@open-mercato/queue": "workspace:*",
     "zod": "^4.6.6"
   },
   "peerDependencies": {

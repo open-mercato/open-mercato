@@ -8,6 +8,7 @@ jest.mock('../../events', () => ({
 }))
 
 jest.mock('../../lib/thread-matcher', () => ({
+  ...jest.requireActual('../../lib/thread-matcher'),
   matchThread: jest.fn(async () => null),
 }))
 
@@ -117,7 +118,7 @@ describe('ingestInboundMessageCommand email admission', () => {
     ])
     expect(mockIngestEmit).toHaveBeenCalledWith('communication_channels.contact.resolved', expect.objectContaining({
       contactPersonId: 'crm-person', ...input.scope,
-    }), { persistent: true })
+    }), { persistent: true, ...input.scope })
   })
 
   it('consumes repeat skips without composing, writing, updating a conversation, or emitting', async () => {

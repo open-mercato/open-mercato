@@ -9,6 +9,7 @@
  * Functional API (no classes) following Open Mercato conventions.
  */
 
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { EntityManager } from '@mikro-orm/core'
 import type { EntityManager as PostgreSqlEntityManager } from '@mikro-orm/postgresql'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
@@ -40,19 +41,26 @@ import {
 import { logWorkflowEvent } from './event-logger'
 import { DRY_RUN_EVENT_TYPES, isDryRunInstance } from './dry-run'
 import { findDefinitionForInstance } from './find-definition'
-import type { WorkflowFailureCode } from './workflow-failure-message'
 import { resolveDefinitionInterpolationMode, type WorkflowInterpolationMode } from './interpolation-pipeline'
 import {
   collectResolvedEntityTypes,
   flattenTaskText,
   resolveTaskAssignment,
-  resolveTaskDeadlineDuration,
+  resolveTaskDeadline,
   resolveTaskDecisions,
   resolveTaskEntityBindings,
   resolveTaskText,
+  type ResolvedTaskDeadline,
   type TaskInterpolate,
 } from './task-resolution'
 import { scheduleUserTaskSla } from './task-sla'
+import { TASK_DEADLINE_MESSAGES } from '../data/task-primitives'
+import {
+  buildRuntimeErrorMessageDetail,
+  formatRuntimeErrorFallback,
+  readRuntimeErrorMessageRef,
+  type WorkflowFailureCode,
+} from './workflow-failure-message'
 import type { TaskQuickActionInput } from './task-quick-action'
 import { resolveTaskCompletion } from './task-completion'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -87,6 +95,8 @@ export interface StepExecutionResult {
   nextSteps?: string[] // For parallel forks (Phase 7)
   waitReason?: 'USER_TASK' | 'SIGNAL' | 'TIMER' | 'FORK' | 'CONDITION'
   error?: string
+  /** Set only for an error naming its translation (`lib/workflow-failure-message.ts`). */
+  details?: unknown
   errorCode?: WorkflowFailureCode
 }
 
@@ -225,7 +235,10 @@ async function emitStepMilestone(em: EntityManager, stepInstance: StepInstance):
       tenantId: instance.tenantId,
       organizationId: instance.organizationId,
     }
-    const publish = () => emitWorkflowsEvent('workflows.instance.milestone_reached', payload, { persistent: true })
+    const publish = () => emitWorkflowsEvent('workflows.instance.milestone_reached', payload, {
+      persistent: true,
+      ...organizationEventScope(instance),
+    })
     if (em.isInTransaction?.()) {
       await deferAfterTransactionCommit(em as PostgreSqlEntityManager, publish)
     } else {
@@ -416,7 +429,7 @@ export async function executeStep(
       await markStepInstanceFailed(em, stepInstance, {
         error: result.error ?? 'Step execution failed',
         code: result.errorCode,
-        details: result.outputData,
+        details: result.outputData ?? result.details,
         branchInstanceId: branch?.id ?? null,
         userId: context.userId,
       })
@@ -448,9 +461,11 @@ export async function executeStep(
       logger.error('Failed to update step instance with error', { err: updateError })
     }
 
+    const details = error instanceof StepExecutionError ? error.details : undefined
     return {
       status: 'FAILED',
       error: errorMessage,
+      ...(readRuntimeErrorMessageRef(details) ? { details } : {}),
     }
   }
 }
@@ -852,19 +867,45 @@ async function handleAutomatedStep(
 }
 
 /**
- * Resolve a user task's deadline from its authored duration.
- *
- * An unparseable duration fails the step with an actionable message instead of
- * quietly resolving to some default the author never asked for.
+ * Render a rejected `deadlineAt` value for the step error without ever invoking
+ * a context-supplied `toString`/`valueOf`: a single interpolation token keeps
+ * raw JSON values, and `String({ toString: 'x' })` throws, which would replace
+ * the `INVALID_USER_TASK_DEADLINE` diagnostic with a generic failure.
  */
-function resolveUserTaskDeadline(stepId: string, slaDuration: string): Date {
+export function formatResolvedDeadlineValue(value: unknown): string {
+  if (value === null) return 'null'
+  if (value === undefined) return 'undefined'
+  if (value instanceof Date) return 'Invalid Date'
+  if (Array.isArray(value)) return '[array]'
+  return `[${typeof value}]`
+}
+
+/**
+ * Resolve a user task's deadline — an authored duration anchored to now, or an
+ * absolute `deadlineAt` already resolved against the run context.
+ *
+ * Either one that does not parse fails the step with an actionable message
+ * instead of quietly resolving to some default the author never asked for.
+ */
+function resolveUserTaskDeadline(stepId: string, deadline: ResolvedTaskDeadline): Date {
+  if (deadline.kind === 'at') {
+    if (deadline.dueDate) return deadline.dueDate
+    const resolved = formatResolvedDeadlineValue(deadline.resolved)
+    const { key, fallback } = TASK_DEADLINE_MESSAGES.invalidResolvedAt
+    const params = { authored: deadline.authored, resolved }
+    throw new StepExecutionError(
+      formatRuntimeErrorFallback(fallback, params),
+      'INVALID_USER_TASK_DEADLINE',
+      { stepId, deadlineAt: deadline.authored, resolved, ...buildRuntimeErrorMessageDetail(key, params) }
+    )
+  }
   try {
-    return calculateDueDate(slaDuration)
+    return calculateDueDate(deadline.duration)
   } catch (error) {
     throw new StepExecutionError(
-      `Invalid user task deadline "${slaDuration}": ${error instanceof Error ? error.message : String(error)}`,
+      `Invalid user task deadline "${deadline.duration}": ${error instanceof Error ? error.message : String(error)}`,
       'INVALID_USER_TASK_DEADLINE',
-      { stepId, slaDuration }
+      { stepId, slaDuration: deadline.duration }
     )
   }
 }
@@ -911,7 +952,7 @@ async function emitTaskAssignedEvent(
         tenantId: instance.tenantId,
         organizationId: instance.organizationId ?? null,
       },
-      { persistent: true }
+      { persistent: true, ...organizationEventScope(instance) }
     )
   } catch (error) {
     logger.error('Failed to emit workflows.task.assigned', {
@@ -1009,7 +1050,8 @@ async function handleUserTaskStep(
   const taskName = String(interpolate(stepDef.stepName) ?? stepDef.stepName)
   const instructions = resolveTaskText(userTaskConfig.instructions, interpolate)
   const decisions = resolveTaskDecisions(userTaskConfig.decisions, interpolate)
-  const deadlineDuration = resolveTaskDeadlineDuration(userTaskConfig)
+  const deadline = resolveTaskDeadline(userTaskConfig, interpolate)
+  const dueDate = deadline ? resolveUserTaskDeadline(stepDef.stepId, deadline) : null
   const completion = resolveTaskCompletion(userTaskConfig.completion, interpolate)
 
   // Create user task
@@ -1036,7 +1078,8 @@ async function handleUserTaskStep(
         assigneeKind: assignment.assigneeKind,
         ...(bindings.length ? { entityBindings: bindings } : {}),
         ...(decisions.length ? { decisions } : {}),
-        ...(deadlineDuration ? { deadlineDuration } : {}),
+        ...(deadline?.kind === 'duration' ? { deadlineDuration: deadline.duration } : {}),
+        ...(deadline?.kind === 'at' && dueDate ? { deadlineAt: dueDate.toISOString() } : {}),
       },
       tenantId: instance.tenantId,
       organizationId: instance.organizationId,
@@ -1096,9 +1139,7 @@ async function handleUserTaskStep(
       entityTypes: bindings.length ? collectResolvedEntityTypes(bindings) : null,
       priority: userTaskConfig.priority ?? null,
       completion,
-      dueDate: deadlineDuration
-        ? resolveUserTaskDeadline(stepDef.stepId, deadlineDuration)
-        : null,
+      dueDate,
       tenantId: instance.tenantId,
       organizationId: instance.organizationId,
       createdAt: now,
@@ -1337,6 +1378,7 @@ async function handleSubWorkflowStep(
       return {
         status: 'FAILED',
         error: `Sub-workflow failed: ${result.errors?.join(', ')}`,
+        ...(readRuntimeErrorMessageRef(result.errorDetails) ? { details: result.errorDetails } : {}),
       }
     } else {
       // The child parked at its first async/agent step (RUNNING / PAUSED /

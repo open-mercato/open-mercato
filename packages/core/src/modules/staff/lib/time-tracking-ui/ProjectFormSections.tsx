@@ -370,7 +370,7 @@ export function ProjectDefaultAssigneeField({ projectId, value, onChange, disabl
       try {
         const [collection, settingsRes] = await Promise.all([
           collectProjectMemberships(async (page) => {
-            const membersRes = await apiCall<{ items?: unknown; totalPages?: unknown }>(
+            const membersRes = await apiCall<{ items?: unknown; pageSize?: unknown; totalPages?: unknown; totalIsCapped?: unknown }>(
               `/api/staff/timesheets/time-projects/${projectId}/employees?page=${page}&pageSize=${DEFAULT_ASSIGNEE_PAGE_SIZE}`,
             )
             return readProjectMembershipPage(membersRes)

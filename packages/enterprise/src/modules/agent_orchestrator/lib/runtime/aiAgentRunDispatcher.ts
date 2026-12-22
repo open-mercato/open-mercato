@@ -37,9 +37,10 @@ type DispatchPrincipal = {
  * native agents are already registered by then, because the ai-assistant agent
  * registry imports every module's `ai-agents.ts` before any door resolves one.
  *
- * Abort: the AO runtime takes no abort signal (its own deadline is
- * `runTimeoutMs`), so `signal` is raced: an aborted dispatch rejects at once
- * while the underlying run winds down under its wall-clock deadline.
+ * Abort: `dispatch.signal` is forwarded as `ctx.abortSignal` for cooperative
+ * cancellation inside `AgentRuntimeService` / `NativeAgentRunner`, and raced
+ * defensively at this seam so non-cooperative runtimes (OpenCode) still reject
+ * at once when aborted.
  */
 export function createAiAgentRunDispatcher(container: DispatcherContainer): AiAgentRunDispatcher {
   void ensureAgentsLoaded().catch(() => undefined)
@@ -69,6 +70,7 @@ export function createAiAgentRunDispatcher(container: DispatcherContainer): AiAg
         channel: dispatch.channel,
         correlationId: dispatch.correlationId,
         runTimeoutMs: dispatch.timeoutMs,
+        ...(dispatch.signal ? { abortSignal: dispatch.signal } : {}),
         ...(dispatch.callSettings ? { callSettings: dispatch.callSettings } : {}),
         onRunPersisted: (persistedRunId) => {
           if (!agentRunId) agentRunId = persistedRunId

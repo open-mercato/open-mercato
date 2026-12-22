@@ -249,7 +249,8 @@ export async function requireTimelineParentEntity(
   if (deal) {
     throw new CrudHttpError(422, { error: 'entityId must reference a person or company, not a deal' })
   }
-  throw notFound('Customer not found')
+  const { translate } = await resolveTranslations()
+  throw notFound(translate('customers.errors.customer_not_found', 'Customer not found'))
 }
 
 // Profile columns, custom fields, and tags all live outside CustomerEntity, so a
@@ -485,6 +486,7 @@ const DICTIONARY_KINDS = new Set([
   'industry',
   'temperature',
   'renewal_quarter',
+  'relationship_health',
   'person_company_role',
   'interaction_status',
 ])

@@ -68,6 +68,14 @@ function matchesValue(actual: unknown, expected: unknown): boolean {
   return (actual ?? null) === expected
 }
 
+function matchesWhere(row: Row, where: Row): boolean {
+  return Object.entries(where).every(([key, value]) =>
+    key === '$or'
+      ? (value as Row[]).some((branch) => matchesWhere(row, branch))
+      : matchesValue(row[key], value),
+  )
+}
+
 function createFakeEm() {
   const stores = new Map<unknown, Row[]>()
   const pending: Row[] = []
@@ -89,7 +97,7 @@ function createFakeEm() {
       }
     },
     async find(entity: unknown, where: Row) {
-      return storeFor(entity).filter((row) => Object.entries(where).every(([key, value]) => matchesValue(row[key], value)))
+      return storeFor(entity).filter((row) => matchesWhere(row, where))
     },
   }
   return { em: em as unknown as EntityManager, storeFor }

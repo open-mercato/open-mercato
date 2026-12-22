@@ -283,7 +283,9 @@ describe.each<Kind>(['person', 'company'])('customers %s audit snapshots', (kind
       snapshotBefore: before,
       snapshotAfter: renamed,
     })
-    expect(log?.payload).toEqual({ undo: { before: prepared.before, after } })
+    expect(log?.payload).toEqual({
+      undo: { before: prepared.before, after, ...(kind === 'company' ? { taxChange: null } : {}) },
+    })
     for (const snapshot of [prepared.before, after, log?.snapshotBefore, log?.snapshotAfter]) {
       for (const key of ['addresses', 'comments', 'activities', 'todos', 'interactions', 'companies']) {
         expect(snapshot).not.toHaveProperty(key)
@@ -331,7 +333,7 @@ it('retains the company deal and member links used by update undo', async () => 
   expect(before).not.toHaveProperty('members.0.personEntityId')
 
   await handler.undo!({ input, ctx, logEntry: { snapshotBefore: before } } as never)
-  expect(em.persist).toHaveBeenCalledWith({ id: 'existing-link', deal, company: state.entity, createdAt })
+  expect(em.persist).not.toHaveBeenCalledWith(expect.objectContaining({ id: 'existing-link' }))
   expect(member.company).toBe(state.entity)
 })
 

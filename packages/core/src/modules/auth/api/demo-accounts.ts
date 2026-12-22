@@ -2,7 +2,6 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
-import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
@@ -11,6 +10,7 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { AuthService } from '@open-mercato/core/modules/auth/services/authService'
 import {
+  isDemoInstance,
   resolveDemoAccountCandidates,
   resolveLocalDevLoginGuidance,
   type LocalDevContextOptions,
@@ -22,10 +22,6 @@ const demoScopeSchema = z.object({
   tenantId: z.string().uuid(),
   organizationId: z.string().uuid(),
 })
-
-function isDemoInstance(): boolean {
-  return process.env.NODE_ENV !== 'development' && parseBooleanWithDefault(process.env.DEMO_MODE, true)
-}
 
 async function detectMonorepoRuntime(): Promise<boolean> {
   const cwd = process.cwd().replace(/\\/g, '/')
@@ -40,6 +36,10 @@ function buildLocalDevContext(request?: Request): LocalDevContextOptions {
   return {
     host: request?.headers?.get('host') ?? undefined,
     forwardedHost: request?.headers?.get('x-forwarded-host') ?? undefined,
+    forwardedFor: request?.headers?.get('x-forwarded-for') ?? undefined,
+    realIp: request?.headers?.get('x-real-ip') ?? undefined,
+    cfConnectingIp: request?.headers?.get('cf-connecting-ip') ?? undefined,
+    forwarded: request?.headers?.get('forwarded') ?? undefined,
     requestUrl: request?.url ?? undefined,
   }
 }

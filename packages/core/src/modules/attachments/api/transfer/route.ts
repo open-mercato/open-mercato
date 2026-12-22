@@ -16,6 +16,7 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { mergeAttachmentMetadata, readAttachmentMetadata } from '../../lib/metadata'
 import { collectAttachmentDealIds, lockLiveAttachmentDealReferences } from '../../lib/dealReferenceGuard'
+import { ATTACHMENT_TRANSFER_MAX_IDS } from '../../lib/transferLimits'
 import {
   attachmentsTag,
   transferAttachmentsRequestSchema,
@@ -25,7 +26,7 @@ import {
 
 const transferSchema = z.object({
   entityId: z.string().min(1),
-  attachmentIds: z.array(z.string().uuid()).min(1),
+  attachmentIds: z.array(z.string().uuid()).min(1).max(ATTACHMENT_TRANSFER_MAX_IDS),
   fromRecordId: z.string().min(1).optional(),
   toRecordId: z.string().min(1),
 })

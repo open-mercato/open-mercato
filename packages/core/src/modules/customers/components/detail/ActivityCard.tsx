@@ -7,13 +7,16 @@ import { Button } from '@open-mercato/ui/primitives/button'
 import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
 import { RowActions } from '@open-mercato/ui/backend/RowActions'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { formatDisplayTime } from '@open-mercato/ui/primitives/date-format'
 import { apiCallOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
-import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { cn } from '@open-mercato/shared/lib/utils'
 import type { InteractionSummary } from './types'
 import { isCanceledInteractionStatus, isOpenInteractionStatus } from '../../lib/interactionStatus'
+import { toLocalZonedDate } from '../../lib/localDay'
+import { formatZonedDateParts } from '../../lib/displayDate'
 import { ActivityAiActions } from './ActivityAiActions'
 import { ActivityBodyPreview } from './ActivityBodyPreview'
 import { EmailCardActions, type EmailCardWidgetData } from './EmailCardActions'
@@ -54,22 +57,23 @@ const TYPE_ICONS: Record<string, React.ComponentType<{ className?: string }>> = 
   task: ListTodo,
 }
 
-function formatDayLabel(value: string, locale: string, t: ReturnType<typeof useT>): string {
+function formatDayLabel(value: string, t: ReturnType<typeof useT>, locale: string): string {
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return ''
-  const now = new Date()
+  const now = toLocalZonedDate(new Date())
+  const zoned = toLocalZonedDate(date)
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
-  const day = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime()
+  const day = new Date(zoned.getFullYear(), zoned.getMonth(), zoned.getDate()).getTime()
   const diffDays = Math.round((today - day) / 86400000)
   if (diffDays === 0) return t('customers.timeline.date.today', 'today')
   if (diffDays === 1) return t('customers.timeline.date.yesterday', 'yesterday')
-  return date.toLocaleDateString(locale, { day: 'numeric', month: 'short' })
+  return formatZonedDateParts(date, { day: 'numeric', month: 'short' }, locale)
 }
 
 function formatTimeLabel(value: string, locale: string): string {
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return ''
-  return date.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })
+  return formatDisplayTime(date, locale) ?? ''
 }
 
 function resolveTarget(activity: InteractionSummary): string | null {
@@ -198,7 +202,7 @@ export function ActivityCard({ activity, onOpen, onChanged, onDelete, runMutatio
       } : undefined}
     >
       <div className="pt-1 text-xs text-muted-foreground">
-        <div className="font-semibold text-foreground">{timestamp ? formatDayLabel(timestamp, locale, t) : t('customers.timeline.date.unknown', 'Unknown date')}</div>
+        <div className="font-semibold text-foreground">{timestamp ? formatDayLabel(timestamp, t, locale) : t('customers.timeline.date.unknown', 'Unknown date')}</div>
         <div>{timestamp ? formatTimeLabel(timestamp, locale) : null}</div>
       </div>
 

@@ -90,6 +90,7 @@ export default async function handle(payload: ShortfallPayload, ctx: ResolverCon
       sourceEntityType: 'sales:order',
       sourceEntityId: payload.orderId,
       linkHref: `/backend/sales/orders/${encodeURIComponent(payload.orderId)}`,
+      groupKey: `wms.inventory.reservation_shortfall:${payload.orderId}`,
     })
 
     await notificationService.createForFeature(notificationInput, {

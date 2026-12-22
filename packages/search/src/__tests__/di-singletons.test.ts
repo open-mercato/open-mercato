@@ -38,7 +38,7 @@ jest.mock('../vector', () => ({
 
 jest.mock('awilix', () => ({
   ...jest.requireActual<typeof import('awilix')>('awilix'),
-  asValue: (v: unknown) => ({ _value: v }),
+  asValue: (value: unknown) => ({ ...jest.requireActual<typeof import('awilix')>('awilix').asValue(value), _value: value }),
 }))
 
 jest.mock('../fulltext/drivers', () => ({
@@ -102,13 +102,22 @@ describe('search module DI — vector singleton cache', () => {
     clearSingletonGlobals()
   })
 
-  it('returns the same EmbeddingService instance on consecutive registrations', () => {
-    const c1 = makeMockContainer()
-    const c2 = makeMockContainer()
-    register(c1 as never)
-    register(c2 as never)
-
-    expect(c1._registered.vectorEmbeddingService).toBe(c2._registered.vectorEmbeddingService)
+  it.each([undefined, '1'])('isolates embedding state across child scopes (disable singleton cache: %s)', async (disableCache) => {
+    if (disableCache) process.env.SEARCH_DISABLE_SINGLETON_CACHE = disableCache
+    else delete process.env.SEARCH_DISABLE_SINGLETON_CACHE
+    const root = createContainer({ injectionMode: InjectionMode.CLASSIC })
+    register(root)
+    const first = root.createScope()
+    const second = root.createScope()
+    try {
+      const firstService = first.resolve('vectorEmbeddingService')
+      expect(first.resolve('vectorEmbeddingService')).toBe(firstService)
+      expect(second.resolve('vectorEmbeddingService')).not.toBe(firstService)
+    } finally {
+      await first.dispose()
+      await second.dispose()
+      await root.dispose()
+    }
   })
 
   it('resolves vector drivers under CLASSIC injection with singleton caching disabled', async () => {
@@ -159,14 +168,18 @@ describe('search module DI — vector singleton cache', () => {
     }
   })
 
-  it('returns fresh EmbeddingService instances when SEARCH_DISABLE_SINGLETON_CACHE=1', () => {
+  it('returns fresh EmbeddingService instances when SEARCH_DISABLE_SINGLETON_CACHE=1', async () => {
     process.env.SEARCH_DISABLE_SINGLETON_CACHE = '1'
-    const c1 = makeMockContainer()
-    const c2 = makeMockContainer()
-    register(c1 as never)
-    register(c2 as never)
-
-    expect(c1._registered.vectorEmbeddingService).not.toBe(c2._registered.vectorEmbeddingService)
+    const first = createContainer({ injectionMode: InjectionMode.CLASSIC })
+    const second = createContainer({ injectionMode: InjectionMode.CLASSIC })
+    try {
+      register(first)
+      register(second)
+      expect(first.resolve('vectorEmbeddingService')).not.toBe(second.resolve('vectorEmbeddingService'))
+    } finally {
+      await first.dispose()
+      await second.dispose()
+    }
   })
 
   it('reuses the same vectorDrivers array when cache is enabled', () => {
@@ -185,7 +198,9 @@ describe('registerSearchModule — fulltext driver canMemoize guard', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     clearSingletonGlobals()
-    process.env = { ...originalEnv }
+    process.env = { ...originalEnv, TENANT_DATA_ENCRYPTION: 'true' }
+    delete process.env.SEARCH_EXCLUDE_ENCRYPTED_FIELDS
+    delete process.env.SEARCH_DISABLE_SINGLETON_CACHE
   })
 
   afterAll(() => {
@@ -193,7 +208,8 @@ describe('registerSearchModule — fulltext driver canMemoize guard', () => {
     clearSingletonGlobals()
   })
 
-  it('reuses the cached fulltext driver when SEARCH_EXCLUDE_ENCRYPTED_FIELDS is not set', () => {
+  it('reuses the cached fulltext driver when exclusion is explicitly disabled', () => {
+    process.env.SEARCH_EXCLUDE_ENCRYPTED_FIELDS = 'false'
     const c1 = makeMockContainer()
     const c2 = makeMockContainer()
     registerSearchModule(c1 as never, { skipVector: true, skipTokens: true })
@@ -203,6 +219,7 @@ describe('registerSearchModule — fulltext driver canMemoize guard', () => {
   })
 
   it('does not cache fulltext driver when SEARCH_DISABLE_SINGLETON_CACHE=1', () => {
+    process.env.SEARCH_EXCLUDE_ENCRYPTED_FIELDS = 'false'
     process.env.SEARCH_DISABLE_SINGLETON_CACHE = '1'
     const c1 = makeMockContainer()
     const c2 = makeMockContainer()
@@ -222,8 +239,7 @@ describe('registerSearchModule — fulltext driver canMemoize guard', () => {
     expect(jest.mocked(createFulltextDriver)).toHaveBeenCalledTimes(2)
   })
 
-  it('installs a fail-closed resolver when encrypted-field filtering cannot reach the database', async () => {
-    process.env.SEARCH_EXCLUDE_ENCRYPTED_FIELDS = 'true'
+  it('fails closed by default when tenant encryption is enabled and the database is unavailable', async () => {
     const container = makeMockContainer()
 
     registerSearchModule(container as never, { skipVector: true, skipTokens: true })

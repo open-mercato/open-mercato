@@ -1,3 +1,4 @@
+import { FulltextProviderError, setFulltextProviderManifestLoader, type FulltextProviderRegistration } from '../search/fulltext-provider'
 import { asValue } from 'awilix'
 import type { BootstrapData } from './types'
 import type { AppDiRegistrar } from '../di/container'
@@ -100,6 +101,7 @@ import { pathToFileURL } from 'node:url'
 
 let activeBootstrapLoads = 0
 const sharedBootstrapBuilds = new Map<string, Promise<Set<string> | null>>()
+const apiRoutesBuilds = new Map<string, Promise<Record<string, unknown>>>()
 let esbuildRuntime: typeof import('esbuild') | null = null
 let esbuildStopPromise: Promise<void> | null = null
 
@@ -121,7 +123,10 @@ async function withEsbuildLifecycle<T>(load: () => Promise<T>): Promise<T> {
     return await load()
   } finally {
     activeBootstrapLoads -= 1
-    if (activeBootstrapLoads === 0) sharedBootstrapBuilds.clear()
+    if (activeBootstrapLoads === 0) {
+      sharedBootstrapBuilds.clear()
+      apiRoutesBuilds.clear()
+    }
     if (activeBootstrapLoads === 0 && esbuildRuntime) {
       // esbuild keeps a helper process alive after build(). Bootstrap compilation
       // is a bounded phase, so release it once every concurrent loader is done.
@@ -644,6 +649,7 @@ const BOOTSTRAP_GENERATED_ENTRIES = [
   'command-loaders.generated',
   'web-research-adapters.generated',
   'command-interceptors.generated',
+  'interceptors.generated',
   'workflows.generated',
   'events.generated',
   'crud-form-section-facts.generated',
@@ -907,6 +913,120 @@ function appValueRegistrar(key: string, value: unknown): BootstrapData['diRegist
   })
 }
 
+const API_ROUTES_WORKER_DIR = 'api-routes-worker'
+
+/**
+ * Compile and import `api-routes.generated.ts` into its own code-split bundle so
+ * standalone workers (e.g. events worker running CALL_OPEN_MERCATO rules) have the
+ * full API route manifest without eagerly evaluating app-local route modules
+ * (`next/server`, `@open-mercato/ui`, etc.) at process boot, and without letting a
+ * broken app-local route break the shared bootstrap chunk graph.
+ *
+ * Intentionally keeps `splitting: true` even when `OM_DYNAMIC_LOADER_SHARED_CHUNKS=0`
+ * so app-local route modules remain lazy until a route's `load()` is invoked.
+ */
+async function loadApiRoutesManifestWithActiveEsbuild(
+  appDir: string,
+  generatedDir: string,
+): Promise<Record<string, unknown>> {
+  const key = path.resolve(appDir)
+  let pending = apiRoutesBuilds.get(key)
+  if (!pending) {
+    pending = buildAndImportApiRoutesManifest(appDir, generatedDir)
+    apiRoutesBuilds.set(key, pending)
+  }
+  return pending
+}
+
+async function buildAndImportApiRoutesManifest(
+  appDir: string,
+  generatedDir: string,
+): Promise<Record<string, unknown>> {
+  const tsPath = path.join(generatedDir, 'api-routes.generated.ts')
+  if (!fs.existsSync(tsPath)) {
+    logger.debug('Optional generated registry not present, using empty fallback', {
+      file: path.basename(tsPath),
+    })
+    return { apiRoutes: [] }
+  }
+
+  const appTsconfig = path.join(appDir, 'tsconfig.json')
+  const outdir = path.join(generatedDir, API_ROUTES_WORKER_DIR)
+  const outFile = path.join(outdir, 'api-routes.generated.mjs')
+  const metadataPath = cacheMetadataPath(outFile)
+
+  try {
+    if (!fs.existsSync(appTsconfig)) {
+      throw new Error(`App TypeScript config not found: ${appTsconfig}`)
+    }
+    // `ensureMikroOrmV7GeneratedCacheCompatibility` already ran once in
+    // `loadBootstrapDataWithActiveEsbuild` before this runs in `Promise.all`;
+    // re-running it here would scan and potentially delete sibling `.mjs` files concurrently.
+    const tsconfigPaths = collectTsconfigPaths(appTsconfig)
+    const inputHash = cacheInputHash(tsPath, appDir, tsconfigPaths)
+    const isCached = cacheIsValid(appDir, outFile, metadataPath, inputHash)
+    let outputHash: string
+    if (isCached) {
+      const cachedMetadata = readCacheMetadata(metadataPath)
+      touchChunks(outdir, cachedMetadata?.chunks ?? [])
+      outputHash = cachedMetadata?.outputHash ?? contentHash(fs.readFileSync(outFile))
+    } else {
+      fs.mkdirSync(outdir, { recursive: true })
+      const esbuild = await getEsbuildRuntime()
+      const rewrittenPackageManifests = new Set<string>()
+      const result = await esbuild.build({
+        entryPoints: [{ in: tsPath, out: 'api-routes.generated' }],
+        outdir,
+        outExtension: { '.js': '.mjs' },
+        chunkNames: `${SHARED_CHUNK_DIR}/[name]-[hash]`,
+        absWorkingDir: appDir,
+        bundle: true,
+        splitting: true,
+        metafile: true,
+        format: 'esm',
+        logLevel: 'silent',
+        platform: 'node',
+        target: 'node18',
+        tsconfig: appTsconfig,
+        plugins: createCliBundlePlugins(appDir, {
+          onLegacySubpathRewrite: (manifestPath) => rewrittenPackageManifests.add(manifestPath),
+        }),
+        loader: { '.json': 'json' },
+      })
+      const entryOutput = path.resolve(outFile)
+      const chunkPaths = Object.keys(result.metafile.outputs)
+        .map((outputPath) => path.resolve(appDir, outputPath))
+        .filter((outputPath) => outputPath !== entryOutput)
+      outputHash = contentHash(fs.readFileSync(outFile))
+      const metadata: DynamicLoaderCacheMetadata = {
+        version: DYNAMIC_LOADER_CACHE_VERSION,
+        inputHash,
+        outputHash,
+        dependencies: {
+          ...collectDependencyHashes(appDir, result.metafile.inputs),
+          ...hashFilesRelativeTo(appDir, tsconfigPaths),
+          ...hashFilesRelativeTo(appDir, [...rewrittenPackageManifests]),
+          ...hashFilesRelativeTo(appDir, chunkPaths),
+        },
+        buildId: crypto.randomUUID(),
+        chunks: chunkPaths.map((chunkPath) => path.relative(outdir, chunkPath)),
+      }
+      fs.writeFileSync(metadataPath, JSON.stringify(metadata))
+      pruneStaleChunks(outdir, new Set(chunkPaths))
+    }
+
+    return await import(`${pathToFileURL(outFile).href}?cache=${outputHash}`)
+  } catch (error) {
+    logger.error('Failed to load generated registry', {
+      file: path.basename(tsPath),
+      filePath: tsPath,
+      err: error,
+    })
+    reportTelemetryError(error, { module: 'shared', code: 'shared.api_routes_load_failed' })
+    return { apiRoutes: [] }
+  }
+}
+
 /**
  * Load a generated registry that older apps may not have generated yet.
  *
@@ -937,7 +1057,7 @@ async function loadOptionalGeneratedModule(
       return fallback
     }
 
-    logger.error('Failed to load generated registry, continuing without its entries', {
+    logger.error('Failed to load generated registry', {
       file: path.basename(tsPath),
       filePath: tsPath,
       err: error,
@@ -1420,6 +1540,47 @@ export async function prepareSearchTokenProviderFromAppRoot(
   return prepareSearchTokenProvider()
 }
 
+const FULLTEXT_PROVIDERS_GENERATED_FILE = 'fulltext-providers.generated.ts'
+
+/** Load the generated full-text provider manifest from an app checkout. */
+export async function loadFulltextProviderManifestFromAppRoot(
+  appDir: string,
+  { generatedDir = path.join(appDir, '.mercato', 'generated'), format = 'esm' }: NodeKmsManifestOptions = {},
+): Promise<readonly FulltextProviderRegistration[]> {
+  const manifestPath = path.join(generatedDir, FULLTEXT_PROVIDERS_GENERATED_FILE)
+  if (!fs.existsSync(manifestPath)) return []
+  const outFile = path.join(
+    generatedDir,
+    `fulltext-providers.compiled.${format === 'cjs' ? 'cjs' : 'mjs'}`,
+  )
+  try {
+    let loaded: Record<string, unknown>
+    if (format === 'cjs') {
+      await compileAppSourceFile(manifestPath, { appRoot: appDir, outFile, format, silent: true })
+      const requireManifest = createRequire(outFile)
+      delete requireManifest.cache[outFile]
+      loaded = requireManifest(outFile) as Record<string, unknown>
+    } else {
+      loaded = await compileAndImport(manifestPath, {
+        appRoot: appDir,
+        outFile,
+        allowRecovery: false,
+        silent: true,
+      })
+    }
+    if (!loaded || typeof loaded !== 'object' || !Array.isArray(loaded.fulltextProviders)) {
+      throw new FulltextProviderError('contract_mismatch', { retryable: false })
+    }
+    return loaded.fulltextProviders as FulltextProviderRegistration[]
+  } catch (error) {
+    getTelemetryRuntime()?.reportError(error, {
+      module: 'shared',
+      code: 'shared.fulltext_provider_manifest_load_failed',
+    })
+    throw new FulltextProviderError('contract_mismatch', { retryable: false })
+  }
+}
+
 const RATE_LIMIT_ADMISSION_PROVIDERS_GENERATED_FILE = 'rate-limit-admission-providers.generated.ts'
 
 async function readNodeRateLimitAdmissionProviderManifest(
@@ -1595,9 +1756,11 @@ async function loadBootstrapDataWithActiveEsbuild(appRoot?: string): Promise<Boo
     commandLoadersModule,
     webResearchModule,
     commandInterceptorsModule,
+    interceptorsModule,
     workflowsModule,
     eventsModule,
     crudFormSectionModule,
+    apiRoutesModule,
   ] = await Promise.all([
     compileAndImport(path.join(generatedDir, 'modules.cli.generated.ts'), { bootstrapEntry: true }),
     compileAndImport(path.join(generatedDir, 'di.generated.ts'), { bootstrapEntry: true }),
@@ -1609,11 +1772,24 @@ async function loadBootstrapDataWithActiveEsbuild(appRoot?: string): Promise<Boo
     loadOptionalGeneratedModule(path.join(generatedDir, 'command-interceptors.generated.ts'), {
       commandInterceptorEntries: [],
     }),
+    loadOptionalGeneratedModule(
+      path.join(generatedDir, 'interceptors.generated.ts'),
+      { interceptorEntries: [] },
+      (error) => {
+        getTelemetryRuntime()?.reportError(error, { module: 'shared', code: 'shared.api_interceptors_load_failed' })
+        throw error
+      },
+    ),
     loadOptionalGeneratedModule(path.join(generatedDir, 'workflows.generated.ts'), { allCodeWorkflows: [] }),
     loadOptionalGeneratedModule(path.join(generatedDir, 'events.generated.ts'), {}),
     loadOptionalGeneratedModule(path.join(generatedDir, 'crud-form-section-facts.generated.ts'), {
       crudFormSectionServerModules: [],
     }),
+    // Standalone workers (e.g. events worker running CALL_OPEN_MERCATO rules) never
+    // execute the Next.js API catch-all dispatcher, so they need the API route manifest
+    // registered during bootstrap. Compile it in its own code-split bundle so app-local
+    // routes stay lazy and cannot break the shared bootstrap chunk graph.
+    loadApiRoutesManifestWithActiveEsbuild(resolved.appDir, generatedDir),
   ])
   const entitiesModule = crudFormSectionModule.crudFormSectionOrmEntities
     ? null
@@ -1626,6 +1802,7 @@ async function loadBootstrapDataWithActiveEsbuild(appRoot?: string): Promise<Boo
 
   return {
     modules: modulesModule.modules as BootstrapData['modules'],
+    apiRoutes: (Array.isArray(apiRoutesModule.apiRoutes) ? apiRoutesModule.apiRoutes : []) as BootstrapData['apiRoutes'],
     entities: entities as BootstrapData['entities'],
     ...(Array.isArray(entityOwnershipEntries) ? { entityOwnershipEntries } : {}),
     diRegistrars: [
@@ -1646,11 +1823,14 @@ async function loadBootstrapDataWithActiveEsbuild(appRoot?: string): Promise<Boo
     codeWorkflows: (workflowsModule.allCodeWorkflows ?? []) as BootstrapData['codeWorkflows'],
     eventModuleConfigs: eventsModule.eventModuleConfigs as BootstrapData['eventModuleConfigs'],
     crudFormSectionServerModules: (crudFormSectionModule.crudFormSectionServerModules ?? []) as BootstrapData['crudFormSectionServerModules'],
+    // API interceptors must apply in CLI/MCP processes too — API-backed AI tools
+    // execute CRUD routes in-process, so leaving interceptorEntries empty silently
+    // bypasses module API interceptors on MCP tool calls.
+    interceptorEntries: (interceptorsModule.interceptorEntries ?? []) as BootstrapData['interceptorEntries'],
     // Empty UI-related data - not needed for CLI
     dashboardWidgetEntries: [],
     injectionWidgetEntries: [],
     injectionTables: [],
-    interceptorEntries: [],
     componentOverrideEntries: [],
   }
 }
@@ -1692,13 +1872,19 @@ export async function bootstrapFromAppRoot(appRoot?: string): Promise<BootstrapD
     }
     if (readRateLimitEnabled(process.env) && readSelectedRateLimitProviderId(process.env)) {
       await loadRateLimitProviderManifestFromAppRoot(resolved.appDir, { generatedDir: resolved.generatedDir })
-      await prepareRateLimitProviderSelection()
+      await prepareRateLimitProviderSelection({ skipStartupHealthcheck: true })
     }
+    await prepareRateLimitAdmissionProviderFromAppRoot(resolved.appDir, { generatedDir: resolved.generatedDir })
     await prepareKmsDriverFromAppRoot(resolved.appDir)
     await prepareOcrProviderFromAppRoot(resolved.appDir)
     await prepareSearchTokenProviderFromAppRoot(resolved.appDir, {
       generatedDir: resolved.generatedDir,
     })
+    const fulltextSelected = Boolean(process.env.FULLTEXT_DRIVER?.trim() || process.env.MEILISEARCH_HOST?.trim())
+    const fulltextRegistrations = fulltextSelected
+      ? await loadFulltextProviderManifestFromAppRoot(resolved.appDir, { generatedDir: resolved.generatedDir })
+      : []
+    setFulltextProviderManifestLoader(async () => ({ fulltextProviders: fulltextRegistrations }))
     if (process.env[BACKUP_STORAGE_PROVIDER_ENV]?.trim()) {
       await loadBackupStorageProviderManifestFromAppRoot(resolved.appDir, {
         generatedDir: resolved.generatedDir,
