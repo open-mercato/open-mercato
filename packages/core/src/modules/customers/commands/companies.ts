@@ -98,6 +98,7 @@ import { resolveRedoSnapshot } from '@open-mercato/shared/lib/commands/redo'
 import { reviveSnapshotDates } from '@open-mercato/shared/lib/commands/undo'
 import { resolveExactDecimal, withExactAmounts } from '@open-mercato/shared/lib/decimal'
 import { assertValidCompanyParent, lockCompanyHierarchy } from '../lib/companyHierarchy'
+import { countActiveCompanyLinks, countRemovedCompanyLinks, deleteRemovedCompanyLinks } from '../lib/companyLinks'
 import { identifierConflict, initialCompanyIdentifiers } from '../lib/companyIdentifierValues'
 import {
   identifierScope,
@@ -143,6 +144,7 @@ type CompanyDeleteBlockerCounts = {
   dealLinks: number
   directPeople: number
   childCompanies: number
+  relationships?: number
 }
 
 function buildCompanyHasDependentsError(
@@ -168,6 +170,11 @@ function buildCompanyHasDependentsError(
   if (counts.childCompanies > 0) {
     blockers.push(
       translate('customers.companies.delete.blockers.childCompanies', 'child companies ({{count}})', { count: counts.childCompanies }),
+    )
+  }
+  if ((counts.relationships ?? 0) > 0) {
+    blockers.push(
+      translate('customers.companies.delete.blockers.relationships', 'company relationships ({{count}})', { count: counts.relationships ?? 0 }),
     )
   }
   const summary = blockers.join(', ')
@@ -198,10 +205,11 @@ async function assertCompanyHasNoBlockingDependents(
   const dealLinks = await em.count(CustomerDealCompanyLink, { company })
   const directPeople = await em.count(CustomerPersonProfile, { company, ...scope })
   const childCompanies = await countChildCompanies(em, company)
-  if (personLinks > 0 || dealLinks > 0 || directPeople > 0 || childCompanies > 0) {
+  const relationships = await countActiveCompanyLinks(em, scope, company.id)
+  if (personLinks > 0 || dealLinks > 0 || directPeople > 0 || childCompanies > 0 || relationships > 0) {
     if (undoContext) await requireEntityCleanupAccess(em, company, undoContext, 'customers.companies.manage')
     const { translate } = await resolveTranslations()
-    throw buildCompanyHasDependentsError(translate, { personLinks, dealLinks, directPeople, childCompanies })
+    throw buildCompanyHasDependentsError(translate, { personLinks, dealLinks, directPeople, childCompanies, relationships })
   }
 }
 
@@ -1055,7 +1063,8 @@ const createCompanyCommand: CommandHandler<
       await assertCompanyHasNoBlockingDependents(em, entity, ctx)
       const indexDeletes = await loadEntityChildIndexEntries(em, entity)
       if (indexDeletes.length || await em.count(CustomerLabelAssignment, { entity, ...scope })
-        || await em.count(CustomerPersonCompanyLink, deletedPersonLinks)) {
+        || await em.count(CustomerPersonCompanyLink, deletedPersonLinks)
+        || await countRemovedCompanyLinks(em, scope, entity.id)) {
         await requireEntityCleanupAccess(em, entity, ctx, 'customers.companies.manage')
       }
       const profile = await findOneWithDecryption(em, CustomerCompanyProfile, { entity, ...scope }, undefined, scope)
@@ -1067,6 +1076,7 @@ const createCompanyCommand: CommandHandler<
       const identifiers = await removeCompanyIdentifiers(em, identifierScope(entity), translate, payload?.identifiers ?? [])
       const labels = await removeEntityLabelAssignments(em, entity)
       await removeEntityChildren(em, entity)
+      await deleteRemovedCompanyLinks(em, scope, entity.id)
       await em.nativeDelete(CustomerPersonCompanyLink, deletedPersonLinks)
       await em.nativeDelete(CustomerCompanyRelationshipType, { company: entity.id, ...scope })
       await em.nativeDelete(CustomerCompanyProfile, { entity, ...scope })
@@ -1680,6 +1690,7 @@ const deleteCompanyCommand =
           ...dependentScope,
         })
         await em.nativeDelete(CustomerDealCompanyLink, { company: record })
+        await deleteRemovedCompanyLinks(em, dependentScope, record.id)
         if (rows.length) await em.nativeDelete(CustomerCompanyRelationshipType, { company: record.id, ...dependentScope })
         await em.nativeDelete(CustomerCompanyProfile, { entity: record, organizationId: record.organizationId, tenantId: record.tenantId })
         await removeEntityChildren(em, record)

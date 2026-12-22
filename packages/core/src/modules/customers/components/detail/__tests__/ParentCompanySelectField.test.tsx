@@ -3,6 +3,7 @@ import * as React from 'react'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+import { Dialog, DialogContent, DialogTitle } from '@open-mercato/ui/primitives/dialog'
 import { ParentCompanySelectField } from '../ParentCompanySelectField'
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({ readApiResultOrThrow: jest.fn() }))
@@ -64,8 +65,8 @@ it('pages past excluded records, sorts eligible names, and commits only a chosen
   await screen.findByRole('option', { name: 'Alpha' })
   expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual(['Alpha', 'Zulu'])
   const queries = read.mock.calls.map(([url]) => new URL(String(url), 'http://localhost').searchParams)
-  expect(queries.map((query) => [query.get('page'), query.get('pageSize'), query.get('search')])).toEqual([
-    ['1', '20', 'head office'], ['2', '20', 'head office'],
+  expect(queries.map((query) => [query.get('page'), query.get('pageSize'), query.get('search'), query.get('exactOrganizationId')])).toEqual([
+    ['1', '20', 'head office', 'local'], ['2', '20', 'head office', 'local'],
   ])
   fireEvent.click(screen.getByRole('option', { name: 'Alpha' }))
   expect(props.onChange).toHaveBeenCalledWith('a', 'Alpha')
@@ -166,4 +167,49 @@ it('keeps an inactive company selectable and labels it inactive', async () => {
   expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual(['Alpha', 'ArchivedInactive'])
   fireEvent.click(screen.getByRole('option', { name: /Archived/ }))
   expect(props.onChange).toHaveBeenCalledWith('b', 'Archived')
+})
+
+it('uses the caller labels in place of the parent-company texts', async () => {
+  read.mockRejectedValue(new TypeError('offline'))
+  const labels = { label: 'Company', placeholder: 'Search companies…', loadError: 'Companies failed to load.', clear: 'Clear company' }
+  render(<ParentCompanySelectField {...props} value="b" displayName="Beta" labels={labels} />)
+  expect(screen.getByRole('button', { name: 'Company: Beta' })).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Clear company' })).toBeEnabled()
+  fireEvent.click(screen.getByRole('button', { name: /^Company/ }))
+  expect(screen.getByRole('combobox')).toHaveAttribute('placeholder', 'Search companies…')
+  expect(await screen.findByText('Companies failed to load.')).toBeVisible()
+  expect(screen.queryByText(/parent company/i)).toBeNull()
+})
+
+it('uses the caller text when no organization is known', () => {
+  render(<ParentCompanySelectField {...props} organizationId={null} labels={{ label: 'Company', selectOrganization: 'Select an organization to choose a company' }} />)
+  expect(screen.getByRole('button', { name: 'Company' })).toHaveTextContent('Select an organization to choose a company')
+  expect(screen.getByRole('button', { name: 'Company' })).toBeDisabled()
+})
+
+it.each(['wheel', 'touchMove'] as const)('keeps %s events off the dialog scroll lock so a long company list stays scrollable', async (eventName) => {
+  read.mockResolvedValue({ items: [row('a', 'Alpha')], totalPages: 1 })
+  render(
+    <Dialog open>
+      <DialogContent>
+        <DialogTitle>Add relationship</DialogTitle>
+        <ParentCompanySelectField {...props} />
+      </DialogContent>
+    </Dialog>,
+  )
+  openPicker()
+  const option = await screen.findByRole('option', { name: 'Alpha' })
+  const init = eventName === 'wheel'
+    ? { deltaY: 120 }
+    : { touches: [{ clientX: 0, clientY: 0 }], changedTouches: [{ clientX: 0, clientY: 0 }] }
+  const onDocumentEvent = jest.fn()
+  document.addEventListener(eventName.toLowerCase(), onDocumentEvent)
+  try {
+    fireEvent[eventName](option, init)
+    expect(onDocumentEvent).not.toHaveBeenCalled()
+    fireEvent[eventName](screen.getByText('Add relationship'), init)
+    expect(onDocumentEvent).toHaveBeenCalledTimes(1)
+  } finally {
+    document.removeEventListener(eventName.toLowerCase(), onDocumentEvent)
+  }
 })
