@@ -3,7 +3,7 @@
  */
 
 import * as React from 'react'
-import { act, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { AppShell, ApplyBreadcrumb } from '../AppShell'
 import { saveBrandStyle } from '../../theme/brand-style'
 import { dismissRecordConflict, showRecordConflict } from '../conflicts/store'
@@ -18,8 +18,8 @@ let mockInjectedMenuItemsBySurface: Record<string, unknown[]> = {}
 
 jest.mock('next/link', () => {
   const React = require('react')
-  return React.forwardRef(({ children, href, ...rest }: any, ref: React.ForwardedRef<HTMLAnchorElement>) => (
-    <a href={typeof href === 'string' ? href : href?.toString?.()} ref={ref} {...rest}>
+  return React.forwardRef(({ children, href, prefetch, ...rest }: any, ref: React.ForwardedRef<HTMLAnchorElement>) => (
+    <a href={typeof href === 'string' ? href : href?.toString?.()} ref={ref} data-prefetch={String(prefetch)} {...rest}>
       {children}
     </a>
   ))
@@ -230,6 +230,19 @@ describe('AppShell', () => {
       window.fetch = previousWindowFetch
       ;(window as Window & { __omOriginalFetch?: typeof fetch }).__omOriginalFetch = previousOriginalFetch
     }
+  })
+
+  it('prefetches only the shell destination the user points to or focuses', () => {
+    renderWithProviders(<AppShell groups={groups}><div /></AppShell>, { dict })
+    const users = screen.getByText('Users List').closest('a')!
+    const terms = screen.getAllByRole('link', { name: 'Terms' })[0]
+    expect(users).toHaveAttribute('data-prefetch', 'false')
+    expect(terms).toHaveAttribute('data-prefetch', 'false')
+    fireEvent.mouseEnter(users)
+    expect(users).toHaveAttribute('data-prefetch', 'null')
+    expect(terms).toHaveAttribute('data-prefetch', 'false')
+    fireEvent.focus(terms)
+    expect(terms).toHaveAttribute('data-prefetch', 'null')
   })
 
   it('renders navigation and breadcrumbs with translations applied via ApplyBreadcrumb', async () => {
