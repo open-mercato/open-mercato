@@ -596,7 +596,8 @@ jobs:
         # files include colons (e.g. [externals]_node:fs_promises_*.js).
         # Tar the directory first so the artifact is a single clean file.
         if: steps.integration-scope.outputs.skip != 'true'
-        run: tar -czf app-build.tar.gz -C apps/mercato .mercato/next
+        shell: bash
+        run: tar -cf - -C apps/mercato .mercato/next | zstd -T0 -q -o app-build.tar.zst
 
       - name: Upload app build
         # Separate artifact so the test job (typecheck/unit tests) does not need
@@ -605,7 +606,8 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: app-build
-          path: app-build.tar.gz
+          path: app-build.tar.zst
+          compression-level: 0
           retention-days: 1
           if-no-files-found: error
 
@@ -1135,7 +1137,19 @@ jobs:
       - name: Check upgrade notes fragments
         run: node scripts/check-upgrade-notes-fragments.mjs
 
+      - name: Restore Turbo typecheck cache
+        id: typecheck-cache
+        if: needs.prepare.outputs.run_typecheck != 'false'
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/turbo-typecheck
+          key: turbo-typecheck-${{ runner.os }}-${{ github.base_ref || github.ref_name }}-${{ github.sha }}
+          restore-keys: |
+            turbo-typecheck-${{ runner.os }}-${{ github.base_ref || github.ref_name }}-
+            turbo-typecheck-${{ runner.os }}-
+
       - name: Checking types
+        id: checking-types
         # Stabilization PRs, workflow edits and protected branch pushes run the full gate.
         # Other PRs scope to packages/app that changed against the base commit they merge onto.
         if: needs.prepare.outputs.run_typecheck != 'false'
@@ -1152,8 +1166,36 @@ jobs:
             yarn typecheck --filter='[HEAD^1]...'
           fi
         env:
+          TURBO_CACHE_DIR: ${{ runner.temp }}/turbo-typecheck
           TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
           TURBO_TEAM: ${{ secrets.TURBO_TEAM }}
+
+      - name: Prune stale Turbo typecheck cache entries
+        if: github.event_name == 'push' && steps.checking-types.outcome == 'success' && steps.typecheck-cache.outputs.cache-hit != 'true'
+        shell: bash
+        env:
+          TURBO_CACHE_DIR: ${{ runner.temp }}/turbo-typecheck
+        run: |
+          if [ -d "$TURBO_CACHE_DIR" ]; then
+            yarn typecheck --dry=json | node -e '
+              const { readFileSync, readdirSync, unlinkSync } = require("node:fs");
+              const directory = process.env.TURBO_CACHE_DIR;
+              const { tasks } = JSON.parse(readFileSync(0, "utf8"));
+              const current = new Set(tasks.filter(({ command }) => command && command !== "<NONEXISTENT>").map(({ hash }) => hash));
+              if (!current.size) throw new Error("Typecheck task graph is empty");
+              for (const entry of readdirSync(directory, { withFileTypes: true })) {
+                const hash = /^([a-f0-9]{16})(?:-(?:meta|manifest)\.json|\.tar(?:\.zst)?)$/.exec(entry.name)?.[1];
+                if (entry.isFile() && hash && !current.has(hash)) unlinkSync(`${directory}/${entry.name}`);
+              }
+            '
+          fi
+
+      - name: Save Turbo typecheck cache
+        if: github.event_name == 'push' && steps.checking-types.outcome == 'success' && steps.typecheck-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/turbo-typecheck
+          key: ${{ steps.typecheck-cache.outputs.cache-primary-key }}
 
       - name: Test Redis cache against real Redis
         if: needs.prepare.outputs.run_redis_tests != 'false'
@@ -1581,7 +1623,7 @@ jobs:
           name: app-build
 
       - name: Extract app build
-        run: tar -xzf app-build.tar.gz -C apps/mercato/
+        run: tar -xf app-build.tar.zst -C apps/mercato/
 
       - name: Cache Playwright browsers
         id: playwright-cache
@@ -1764,7 +1806,7 @@ jobs:
       - name: Extract app build
         # Restore the tarball into apps/mercato/ so .mercato/next/ exists
         # at the path expected by the Next.js server.
-        run: tar -xzf app-build.tar.gz -C apps/mercato/
+        run: tar -xf app-build.tar.zst -C apps/mercato/
 
       - name: Cache Playwright browsers
         id: playwright-cache
