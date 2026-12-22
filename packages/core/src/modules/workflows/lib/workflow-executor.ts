@@ -529,7 +529,7 @@ export async function executeWorkflow(
     const errors: string[] = []
 
     try {
-      const instance = await getWorkflowInstanceForExecution(trx, instanceId)
+      const instance = await getWorkflowInstanceForExecution(trx, instanceId, { refresh: true })
       if (!instance) {
         throw new WorkflowExecutionError(
           `Workflow instance not found: ${instanceId}`,
@@ -549,19 +549,9 @@ export async function executeWorkflow(
         return skipInitialExecution()
       }
 
-      if (instance.status === 'COMPLETED') {
+      if (instance.status === 'COMPLETED' || instance.status === 'FAILED' || instance.status === 'COMPENSATED') {
         return {
-          status: 'COMPLETED',
-          currentStep: instance.currentStepId,
-          context: instance.context,
-          events: [],
-          executionTime: 0,
-        }
-      }
-
-      if (instance.status === 'FAILED') {
-        return {
-          status: 'FAILED',
+          status: instance.status,
           currentStep: instance.currentStepId,
           context: instance.context,
           events: [],

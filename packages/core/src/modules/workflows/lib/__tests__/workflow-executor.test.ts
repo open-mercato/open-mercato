@@ -1832,23 +1832,31 @@ describe('Workflow Executor (Unit Tests)', () => {
       )
     })
 
-    test('executeWorkflow returns early without running transitions when instance is already FAILED (#8693)', async () => {
-      const failedInstance = {
-        ...makeWaitingInstance([]),
-        status: 'FAILED',
-        currentStepId: 'approval',
-      } as unknown as WorkflowInstance
-      mockEm.findOne.mockResolvedValueOnce(failedInstance)
-      const transitionHandler = jest.requireMock('../transition-handler') as {
-        executeTransition: jest.Mock
-      }
-      transitionHandler.executeTransition.mockClear()
+    test.each(['FAILED', 'COMPENSATED'] as const)(
+      'executeWorkflow returns early without running transitions when instance is already %s (#8693)',
+      async (terminalStatus) => {
+        const terminalInstance = {
+          ...makeWaitingInstance([]),
+          status: terminalStatus,
+          currentStepId: 'approval',
+        } as unknown as WorkflowInstance
+        mockEm.findOne.mockResolvedValueOnce(terminalInstance)
+        const transitionHandler = jest.requireMock('../transition-handler') as {
+          executeTransition: jest.Mock
+        }
+        transitionHandler.executeTransition.mockClear()
 
-      const result = await workflowExecutor.executeWorkflow(mockEm, mockContainer, testInstanceId)
+        const result = await workflowExecutor.executeWorkflow(mockEm, mockContainer, testInstanceId)
 
-      expect(result).toMatchObject({ status: 'FAILED', currentStep: 'approval', events: [] })
-      expect(transitionHandler.executeTransition).not.toHaveBeenCalled()
-    })
+        expect(result).toMatchObject({ status: terminalStatus, currentStep: 'approval', events: [] })
+        expect(mockEm.findOne).toHaveBeenCalledWith(
+          WorkflowInstance,
+          { id: testInstanceId },
+          { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+        )
+        expect(transitionHandler.executeTransition).not.toHaveBeenCalled()
+      },
+    )
   })
 
   describe('getWorkflowInstance', () => {

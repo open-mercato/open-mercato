@@ -498,7 +498,7 @@ maybe('async activity resume race against PostgreSQL (#8693)', () => {
     const afterTransition = await orm.em.fork().findOneOrFail(WorkflowInstance, { id: instanceId })
     expect(afterTransition.status).toBe('FAILED')
 
-    const followUp = await executeWorkflow(orm.em.fork(), container, instanceId, { userId: USER_ID })
+    const followUp = await executeWorkflow(em, container, instanceId, { userId: USER_ID })
     expect(followUp.status).toBe('FAILED')
     expect(activityExecutor.executeActivities).toHaveBeenCalledTimes(1)
 
