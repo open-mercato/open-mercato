@@ -105,6 +105,10 @@ export const REPO_WIDE_GUARDS = [
         scans: 'every packages/* and apps/mercato module acl.ts — localized ACL feature catalog coverage and English title drift (#5500)',
       },
       {
+        path: 'src/modules/customers/commands/__tests__/emailThreadSummaries.test.ts',
+        scans: 'packages and apps — ensures customers.email_thread_summary.create stays excluded from unattended workflow/scheduler/agent allowlists (#13163)',
+      },
+      {
         path: 'src/modules/entities/lib/__tests__/entityAcl.firstPartyCoverage.test.ts',
         scans: 'first-party entity and ACL declarations across packages and apps — relation target permissions (#9106)',
       },

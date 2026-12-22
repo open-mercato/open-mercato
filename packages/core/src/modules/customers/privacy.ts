@@ -47,7 +47,6 @@ export const privacy: PrivacyModuleDeclaration = {
       erasePhase: 'post_erase',
       supportedEraseModes: ['anonymize', 'hard_delete'],
       capabilities: ['post_erase'],
-      derivedStores: ['customer_email_thread_summaries'],
     },
   ],
   exemptTables: {

@@ -35,9 +35,9 @@ describe('customers privacy declaration: AI email thread summaries', () => {
       erasePhase: 'post_erase',
       supportedEraseModes: ['anonymize', 'hard_delete'],
       capabilities: ['post_erase'],
-      derivedStores: ['customer_email_thread_summaries'],
       handler: 'customersEmailThreadSummaryPrivacyHandler',
     })
+    expect(dataClass?.derivedStores).toBeUndefined()
   })
 
   it('claims the summary table in exactly one data class', () => {
