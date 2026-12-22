@@ -287,6 +287,7 @@ export const cartAdminListQuerySchema = z
     storeId: uuid().optional(),
     customerId: uuid().optional(),
     requiresApproval: z.enum(['true', 'false']).optional(),
+    awaitingApproval: z.enum(['true', 'false']).optional(),
     lastActivityFrom: isoDateTimeSchema.optional(),
     lastActivityTo: isoDateTimeSchema.optional(),
     ids: z.string().optional(),
