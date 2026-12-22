@@ -1140,7 +1140,7 @@ jobs:
       - name: Restore Turbo typecheck cache
         id: typecheck-cache
         if: needs.prepare.outputs.run_typecheck != 'false'
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/turbo-typecheck
           key: turbo-typecheck-${{ runner.os }}-${{ github.base_ref || github.ref_name }}-${{ github.sha }}
@@ -1192,7 +1192,7 @@ jobs:
 
       - name: Save Turbo typecheck cache
         if: github.event_name == 'push' && steps.checking-types.outcome == 'success' && steps.typecheck-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/turbo-typecheck
           key: ${{ steps.typecheck-cache.outputs.cache-primary-key }}
