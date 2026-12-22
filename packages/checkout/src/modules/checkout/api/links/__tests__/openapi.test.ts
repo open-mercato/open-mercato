@@ -55,14 +55,39 @@ describe('checkout links OpenAPI success responses', () => {
     expect(JSON.stringify(generated)).not.toContain('Schema not declared')
   })
 
-  it('declares the 201 creation response with id and slug', () => {
+  it('declares the 201 creation response with id, slug, and optional roundedAmounts', () => {
     const result = { id: '11111111-1111-4111-8111-111111111111', slug: 'test-checkout' }
     expect(openApi.methods.POST.responses[0].schema.parse(result)).toEqual(result)
+    const withRounded = {
+      ...result,
+      roundedAmounts: [{ field: 'fixedPriceAmount', from: '12.345', to: '12.35', currencyCode: 'USD', decimalPlaces: 2 }],
+    }
+    expect(openApi.methods.POST.responses[0].schema.parse(withRounded)).toEqual(withRounded)
     const generated = successSchema('post', '201')
     expect(generated.properties).toEqual({
       id: expect.objectContaining({ type: 'string', format: 'uuid' }),
       slug: expect.objectContaining({ type: 'string' }),
+      roundedAmounts: expect.objectContaining({
+        type: 'array',
+        items: expect.objectContaining({
+          type: 'object',
+          properties: expect.objectContaining({
+            field: expect.objectContaining({ type: 'string' }),
+            from: expect.objectContaining({ type: 'string' }),
+            to: expect.objectContaining({ type: 'string' }),
+            currencyCode: expect.objectContaining({
+              anyOf: expect.arrayContaining([
+                expect.objectContaining({ type: 'string' }),
+                expect.objectContaining({ type: 'null' }),
+              ]),
+            }),
+            decimalPlaces: expect.objectContaining({ type: 'number' }),
+          }),
+          required: expect.arrayContaining(['field', 'from', 'to', 'currencyCode', 'decimalPlaces']),
+        }),
+      }),
     })
     expect(generated.required).toEqual(expect.arrayContaining(['id', 'slug']))
+    expect(generated.required).not.toContain('roundedAmounts')
   })
 })

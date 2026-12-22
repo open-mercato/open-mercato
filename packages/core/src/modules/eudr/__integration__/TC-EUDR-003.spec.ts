@@ -1,3 +1,4 @@
+import { createCocoaMapping, documentedCriteria, registerTestFiling, uploadEvidence } from './filingFixtures'
 import { expect, test, type APIRequestContext } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
@@ -5,7 +6,7 @@ import { createCompanyFixture, deleteEntityIfExists } from '@open-mercato/core/h
 import { expectId, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 
 export const integrationMeta = {
-  dependsOnModules: ['eudr', 'customers'],
+  dependsOnModules: ['attachments', 'eudr', 'customers'],
 }
 
 const STATEMENTS_PATH = '/api/eudr/statements'
@@ -48,7 +49,6 @@ function completeSubmissionFields(stamp: string, suffix: string): Record<string,
     harvestFrom: isoDaysAgo(90),
     harvestTo: isoDaysAgo(30),
     producerName: `TC-EUDR-003 Producer ${suffix} ${stamp}`,
-    attachmentIds: [randomUUID()],
   }
 }
 
@@ -59,7 +59,7 @@ async function createStatement(
 ): Promise<string> {
   const response = await apiRequest(request, 'POST', STATEMENTS_PATH, {
     token,
-    data: { title, commodity: 'cocoa' },
+    data: { title, commodity: 'cocoa', actorRole: 'operator', activityType: 'import', quantityKg: 3000 },
   })
   expect(response.status(), `create statement failed: ${response.status()}`).toBe(201)
   const body = await readJsonSafe<{ id?: string }>(response)
@@ -170,9 +170,12 @@ test.describe('TC-EUDR-003: Statements + export packet', () => {
 
       statementId = await createStatement(request, token, title)
 
+      registerTestFiling(statementId)
+      const productMappingId = await createCocoaMapping(request, token)
       submissionAId = await createSubmission(request, token, {
         supplierEntityId: supplierId,
         commodity: 'cocoa',
+        productMappingId,
         statementId,
         status: 'verified',
         ...completeSubmissionFields(stamp, 'A'),
@@ -180,9 +183,30 @@ test.describe('TC-EUDR-003: Statements + export packet', () => {
       submissionBId = await createSubmission(request, token, {
         supplierEntityId: supplierId,
         commodity: 'cocoa',
+        productMappingId,
         statementId,
       })
 
+      // Reuse the edit form's exact URL. A different query string would miss
+      // the cached version and hide a stale optimistic lock after upload.
+      const readEvidence = async () => {
+        const detail = await apiRequest(request, 'GET', `${EVIDENCE_SUBMISSIONS_PATH}?id=${submissionAId}`, { token })
+        expect(detail.status()).toBe(200)
+        const { items } = await detail.json() as { items: Array<{ completenessScore: number; updatedAt: string }> }
+        return items[0]
+      }
+      const beforeUpload = await readEvidence()
+      expect(beforeUpload.completenessScore).toBeLessThan(100)
+      const documentId = await uploadEvidence(request, token, submissionAId)
+      const afterUpload = await readEvidence()
+      expect(afterUpload.completenessScore).toBe(100)
+      expect(afterUpload.updatedAt).not.toBe(beforeUpload.updatedAt)
+      const edit = await apiRequest(request, 'PUT', EVIDENCE_SUBMISSIONS_PATH, {
+        token,
+        headers: { 'x-om-ext-optimistic-lock-expected-updated-at': afterUpload.updatedAt },
+        data: { id: submissionAId, batchNumber: `after-upload-${stamp}` },
+      })
+      expect(edit.status()).toBe(200)
       const firstExport = await exportStatement(request, token, statementId)
       expect(firstExport.status, `initial export failed: ${firstExport.status}`).toBe(200)
       expect(typeof firstExport.body?.generatedAt).toBe('string')
@@ -215,10 +239,11 @@ test.describe('TC-EUDR-003: Statements + export packet', () => {
       })
       expect(updateSubmissionBResponse.status(), `update submission B failed: ${updateSubmissionBResponse.status()}`).toBe(200)
 
+      await uploadEvidence(request, token, submissionBId)
       const readyExport = await exportStatement(request, token, statementId)
       expect(readyExport.status, `ready export failed: ${readyExport.status}`).toBe(200)
       expect(readyExport.body?.readiness).toEqual(expect.objectContaining({
-        ready: true,
+        ready: false,
         submissionCount: 2,
         verifiedCount: 2,
         completeCount: 2,
@@ -239,7 +264,7 @@ test.describe('TC-EUDR-003: Statements + export packet', () => {
 
       riskAssessmentId = await createRiskAssessment(request, token, {
         statementId,
-        criteria: {},
+        criteria: documentedCriteria,
         conclusion: 'negligible',
       })
 
@@ -248,6 +273,17 @@ test.describe('TC-EUDR-003: Statements + export packet', () => {
         data: { id: statementId, status: 'submitted' },
       })
       expect(submitResponse.status(), `submit statement after negligible risk assessment failed: ${submitResponse.status()}`).toBe(200)
+
+      const filed = await exportStatement(request, token, statementId)
+      expect(filed.body?.readiness?.ready).toBe(true)
+      const archived = await apiRequest(request, 'PUT', STATEMENTS_PATH, { token, data: { id: statementId, status: 'archived' } })
+      expect(archived.status()).toBe(200)
+      const removal = await apiRequest(request, 'DELETE', '/api/attachments?id=' + documentId, { token })
+      expect([403, 404]).toContain(removal.status())
+      const original = await apiRequest(request, 'GET', '/api/attachments/file/' + documentId, { token })
+      expect(await original.text()).toBe('Evidence ' + submissionAId)
+      await apiRequest(request, 'DELETE', EVIDENCE_SUBMISSIONS_PATH + '?id=' + submissionAId, { token })
+      expect((await exportStatement(request, token, statementId)).body?.submissions).toEqual(filed.body?.submissions)
 
       const missingExport = await exportStatement(request, token, randomUUID())
       expect(missingExport.status, 'exporting an unknown statement should return 404').toBe(404)
