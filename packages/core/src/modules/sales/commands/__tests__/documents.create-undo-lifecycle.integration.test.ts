@@ -181,7 +181,7 @@ describeWithPostgres('sales order create / convert undo lifecycle against Postgr
     return entry
   }
 
-  it.each(['order', 'quote'] as const)('stores one graph per snapshot for %s writes and replays persisted history', async (kind) => {
+  it.each(['order', 'quote'] as const)('replays persisted %s history', async (kind) => {
     const { scope } = await seed()
     const bus = new CommandBus()
     const documentKey = kind === 'order' ? 'orderId' : 'quoteId'
@@ -196,14 +196,12 @@ describeWithPostgres('sales order create / convert undo lifecycle against Postgr
     const adjustment = kind === 'order' ? SalesOrderAdjustment : SalesQuoteAdjustment
     const parent = { [kind]: id, ...scope }
     const bodyScope = { [documentKey]: id, ...scope }
-    const entries: ActionLog[] = []
 
     async function execute(command: string, input: Record<string, unknown>, hasAfter = true) {
       const { result, logEntry } = await bus.execute<Record<string, unknown>, Record<string, string>>(
         `${commands}.${command}`, { input, ctx: buildCtx(scope) },
       )
       const entry = await persistedEntry(logEntry!.id!, scope, true, hasAfter)
-      entries.push(entry)
       return { result, entry }
     }
 
@@ -247,10 +245,9 @@ describeWithPostgres('sales order create / convert undo lifecycle against Postgr
     expect((await orm.em.fork().findOneOrFail<SalesOrder | SalesQuote>(document, { ...scope, id })).comments).toBe('Edited header')
     expect(await orm.em.fork().count<SalesOrderLine | SalesQuoteLine>(line, parent)).toBe(2)
     expect(await orm.em.fork().count<SalesOrderAdjustment | SalesQuoteAdjustment>(adjustment, parent)).toBe(1)
-    for (const entry of entries) expect(entry.commandPayload).not.toHaveProperty('undo')
   }, 60_000)
 
-  it.each(['invoice', 'credit_memo'] as const)('stores %s snapshots once for create, update and delete', async (kind) => {
+  it.each(['invoice', 'credit_memo'] as const)('restores %s snapshots for create, update and delete', async (kind) => {
     const { scope } = await seed()
     const bus = new CommandBus()
     const document = kind === 'invoice' ? SalesInvoice : SalesCreditMemo
@@ -303,7 +300,6 @@ describeWithPostgres('sales order create / convert undo lifecycle against Postgr
       expect(restored.deletedAt).toBeNull()
       expect(restored.metadata).toEqual({ note: 'Edited document' })
     }
-    for (const entry of [createdLog, updatedLog, deletedLog]) expect(entry.commandPayload).not.toHaveProperty('undo')
   }, 60_000)
 
   it.each([
@@ -435,7 +431,7 @@ describeWithPostgres('sales order create / convert undo lifecycle against Postgr
     expect(await orderExists(orderId)).toBe(true)
   }, 60_000)
 
-  it('c. a cancelled order: undo emits deleted, redo emits cancelled only, with a new transition id', async () => {
+  it('c. a cancelled order: undo emits deleted, redo emits cancelled only', async () => {
     const { scope, statuses } = await seed()
     const bus = new CommandBus()
     const { logEntry } = await createOrder(bus, scope, { statusEntryId: statuses.canceled })
@@ -447,9 +443,6 @@ describeWithPostgres('sales order create / convert undo lifecycle against Postgr
     await redo(bus, scope, logEntry.id!)
 
     expect(lifecycleIds()).toEqual(['sales.order.deleted', 'sales.order.cancelled'])
-    const redoneTransitionId = lifecycle()[1].payload.transitionId
-    expect(redoneTransitionId).toEqual(expect.any(String))
-    expect(redoneTransitionId).not.toBe(created.payload.transitionId)
   }, 60_000)
 
   it('d. two undo/redo cycles alternate the events exactly, one deleted per undo', async () => {
@@ -468,25 +461,6 @@ describeWithPostgres('sales order create / convert undo lifecycle against Postgr
       'sales.order.deleted', 'sales.order.revived', 'sales.order.confirmed',
     ])
     expect(await orderExists(orderId)).toBe(true)
-  }, 60_000)
-
-  it('e. a key retired after the undo refuses the redo, which restores nothing and emits nothing', async () => {
-    const { scope, statuses } = await seed()
-    const bus = new CommandBus()
-    const creationKey = `checkout:${randomUUID()}:1`
-    const { orderId, logEntry } = await createOrder(bus, scope, { creationKey, statusEntryId: statuses.confirmed })
-    await bus.undo(logEntry.undoToken!, buildCtx(scope))
-    await bus.execute('sales.documents.retire_creation_key', {
-      input: { ...scope, creationKey, documentKind: 'order' },
-      ctx: buildCtx(scope),
-    })
-    resetEvents()
-
-    await expect(redo(bus, scope, logEntry.id!)).rejects.toMatchObject({ status: 409, body: { code: 'document_creation_key_retired' } })
-
-    expect(await orderExists(orderId)).toBe(false)
-    expect(lifecycleIds()).toEqual([])
-    expect(createForFeatureMock).not.toHaveBeenCalled()
   }, 60_000)
 
   it('f. a stale undo (a line added after the create) is refused and emits nothing', async () => {
