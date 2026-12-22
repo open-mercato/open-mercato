@@ -18,6 +18,7 @@ import { AclEditor } from '../AclEditor'
 
 const ok = (result: unknown) => ({ ok: true, status: 200, response: new Response(), result })
 const failed = { ok: false, status: 503, response: new Response(), result: null }
+const employeeRoles = ['employee']
 
 describe('AclEditor assigned roles loading', () => {
   let rolesResponses: Array<() => Promise<unknown>>
@@ -36,16 +37,18 @@ describe('AclEditor assigned roles loading', () => {
     })
   })
 
+  function editor(userRoles = employeeRoles, tenantId = 'tenant-1') {
+    return <AclEditor kind="user" targetId="user-1" canEditOrganizations={false} userRoles={userRoles} tenantId={tenantId} />
+  }
+
   function renderEditor() {
-    return renderWithProviders(
-      <AclEditor kind="user" targetId="user-1" canEditOrganizations={false} userRoles={['employee']} />,
-      { locale: 'en', dict: {} },
-    )
+    return renderWithProviders(editor(), { locale: 'en', dict: {} })
   }
 
   it.each([
     ['an error response', async () => failed],
     ['a network failure', async () => { throw new TypeError('Failed to fetch') }],
+    ['a response without a role list', async () => ok({})],
   ])('tells the user the roles could not be loaded after %s and recovers on retry', async (_label, failure) => {
     rolesResponses.push(failure, async () => ok({ items: [{ id: 'role-employee', name: 'employee' }] }))
     renderEditor()
@@ -65,5 +68,29 @@ describe('AclEditor assigned roles loading', () => {
 
     expect(await screen.findByRole('link', { name: 'employee' })).toBeInTheDocument()
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('does not show the previous tenant’s role links when the next lookup fails', async () => {
+    rolesResponses.push(async () => ok({ items: [{ id: 'role-employee', name: 'employee' }] }), async () => failed)
+    const { rerender } = renderEditor()
+
+    expect(await screen.findByRole('link', { name: 'employee' })).toBeInTheDocument()
+    rerender(editor(employeeRoles, 'tenant-2'))
+
+    expect(screen.queryByRole('link', { name: 'employee' })).not.toBeInTheDocument()
+    expect(await screen.findByRole('alert')).toHaveTextContent('Assigned roles could not be loaded.')
+    expect(apiCallMock).toHaveBeenCalledWith('/api/auth/roles?pageSize=100&tenantId=tenant-2')
+  })
+
+  it('clears the lookup error when the user has no assigned roles', async () => {
+    rolesResponses.push(async () => failed)
+    const { rerender } = renderEditor()
+
+    expect(await screen.findByRole('alert')).toBeInTheDocument()
+    rerender(editor([]))
+
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument()
+    expect(apiCallMock.mock.calls.filter(([url]) => url.startsWith('/api/auth/roles'))).toHaveLength(1)
   })
 })

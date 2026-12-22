@@ -1,5 +1,6 @@
 "use client"
 import * as React from 'react'
+import { Alert } from '@open-mercato/ui/primitives/alert'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import Link from 'next/link'
@@ -136,8 +137,14 @@ export function AclEditor({
   const [orgOptions, setOrgOptions] = React.useState<{ id: string; name: string }[]>([])
   const [hasCustomAcl, setHasCustomAcl] = React.useState(true)
   const [overrideEnabled, setOverrideEnabled] = React.useState(false)
-  const [roleDetails, setRoleDetails] = React.useState<RoleSummary[]>([])
-  const [roleDetailsFailed, setRoleDetailsFailed] = React.useState(false)
+  const roleRequest = React.useMemo(
+    () => kind === 'user' && userRoles?.length ? { targetId, tenantId, names: userRoles } : null,
+    [kind, targetId, tenantId, userRoles],
+  )
+  const [roleResult, setRoleResult] = React.useState<{
+    request: NonNullable<typeof roleRequest>
+    details: RoleSummary[] | null
+  } | null>(null)
   const [roleReloadToken, setRoleReloadToken] = React.useState(0)
 
   const actorSanitizeFeatures = React.useCallback(
@@ -235,28 +242,24 @@ export function AclEditor({
   }, [canEditOrganizations, tenantId])
 
   React.useEffect(() => {
-    if (kind !== 'user' || !userRoles || userRoles.length === 0) return
+    if (!roleRequest) return
     let cancelled = false
-    async function loadRoleDetails(roles: string[]) {
+    async function loadRoleDetails(request: NonNullable<typeof roleRequest>) {
       const roleQuery = new URLSearchParams({ pageSize: '100' })
-      if (tenantId) roleQuery.set('tenantId', tenantId)
+      if (request.tenantId) roleQuery.set('tenantId', request.tenantId)
       try {
         const call = await apiCall<RoleListResponse>(`/api/auth/roles?${roleQuery.toString()}`)
         if (cancelled) return
-        if (!call.ok) {
-          setRoleDetailsFailed(true)
-          return
-        }
         const items = call.result?.items
-        setRoleDetails(buildRoleSummaries(Array.isArray(items) ? items : [], roles))
-        setRoleDetailsFailed(false)
+        const details = call.ok && Array.isArray(items) ? buildRoleSummaries(items, request.names) : null
+        setRoleResult({ request, details })
       } catch {
-        if (!cancelled) setRoleDetailsFailed(true)
+        if (!cancelled) setRoleResult({ request, details: null })
       }
     }
-    loadRoleDetails(userRoles)
+    loadRoleDetails(roleRequest)
     return () => { cancelled = true }
-  }, [kind, userRoles, tenantId, roleReloadToken])
+  }, [roleRequest, roleReloadToken])
 
   // Notify parent of changes
   React.useEffect(() => {
@@ -356,6 +359,7 @@ export function AclEditor({
   }
 
   const showRoleBanner = kind === 'user' && !hasCustomAcl && !overrideEnabled
+  const roleDetails = roleResult && roleResult.request === roleRequest ? roleResult.details : undefined
 
   return (
     <div className="space-y-4">
@@ -364,9 +368,9 @@ export function AclEditor({
           <div className="text-sm font-medium text-status-info-text mb-2">
             {t('auth.acl.inherited.title', 'Permissions inherited from roles')}
           </div>
-          <div className="text-sm text-status-info-text mb-3">
+          <div className="mb-3 text-sm text-status-info-text wrap-anywhere">
             {t('auth.acl.inherited.description', 'This user currently inherits permissions from their assigned roles.')}
-            {roleDetails.length > 0 && (
+            {roleDetails && roleDetails.length > 0 && (
               <span>
                 {' '}{t('auth.acl.inherited.assignedRoles', 'Assigned roles:')}{' '}
                 {roleDetails.map((role, idx) => {
@@ -386,20 +390,26 @@ export function AclEditor({
                 })}
               </span>
             )}
-            {roleDetailsFailed && (
-              <span role="alert">
-                {' '}{t('auth.acl.inherited.rolesLoadFailed', 'Assigned roles could not be loaded.')}{' '}
+          </div>
+          {roleDetails === null && (
+            <Alert
+              status="error"
+              style="lighter"
+              className="mb-3"
+              action={
                 <Button
                   type="button"
                   variant="link"
-                  className="h-auto p-0 font-semibold text-status-info-text underline"
+                  className="h-auto p-0 text-status-error-text underline"
                   onClick={() => setRoleReloadToken((token) => token + 1)}
                 >
                   {t('auth.acl.inherited.rolesRetry', 'Try again')}
                 </Button>
-              </span>
-            )}
-          </div>
+              }
+            >
+              {t('auth.acl.inherited.rolesLoadFailed', 'Assigned roles could not be loaded.')}
+            </Alert>
+          )}
           <div className="flex items-center gap-2">
             <input 
               id="overrideAcl" 
