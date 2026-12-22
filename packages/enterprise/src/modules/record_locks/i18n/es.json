@@ -17,7 +17,7 @@
   "record_locks.conflict.current_label": "Actual",
   "record_locks.conflict.description": "El registro cambió después de que empezaste a editar.",
   "record_locks.conflict.display_value": "Valor mostrado",
-  "record_locks.conflict.empty_value": "(vacio)",
+  "record_locks.conflict.empty_value": "(vacío)",
   "record_locks.conflict.field": "Campo",
   "record_locks.conflict.incoming_label": "Entrante",
   "record_locks.conflict.incoming_value": "Valor entrante",

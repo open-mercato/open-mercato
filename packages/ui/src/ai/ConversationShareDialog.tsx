@@ -22,6 +22,7 @@ import {
 import { apiCall } from '../backend/utils/apiCall'
 import { useCurrentUserId } from '../backend/utils/useCurrentUserId'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { parseSafeConversationId } from './conversation-id'
 
 interface Participant {
   userId: string
@@ -57,9 +58,19 @@ export function ConversationShareDialog({ open, onOpenChange, conversationId }: 
   const [removingId, setRemovingId] = React.useState<string | null>(null)
   const [error, setError] = React.useState<string | null>(null)
 
-  const baseUrl = `/api/ai_assistant/ai/conversations/${conversationId}/participants`
+  const safeConversationId = parseSafeConversationId(conversationId)
+  const baseUrl = safeConversationId
+    ? `/api/ai_assistant/ai/conversations/${encodeURIComponent(safeConversationId)}/participants`
+    : null
 
   const fetchParticipants = React.useCallback(async () => {
+    if (!baseUrl) {
+      setParticipants([])
+      setOwnerUserId(null)
+      setLoading(false)
+      setError(t('common.error', 'Something went wrong.'))
+      return
+    }
     setLoading(true)
     setError(null)
     try {
@@ -72,7 +83,7 @@ export function ConversationShareDialog({ open, onOpenChange, conversationId }: 
     } finally {
       setLoading(false)
     }
-  }, [conversationId, t])
+  }, [baseUrl, t])
 
   const fetchUsers = React.useCallback(async () => {
     setLoadingUsers(true)
@@ -96,9 +107,18 @@ export function ConversationShareDialog({ open, onOpenChange, conversationId }: 
       setSelectedUserId('')
       setTextUserId('')
       setError(null)
+      if (!baseUrl) {
+        setParticipants([])
+        setOwnerUserId(null)
+        setUsers([])
+        setLoading(false)
+        setLoadingUsers(false)
+        setError(t('common.error', 'Something went wrong.'))
+        return
+      }
       void Promise.all([fetchParticipants(), fetchUsers()])
     }
-  }, [open, fetchParticipants, fetchUsers])
+  }, [open, baseUrl, fetchParticipants, fetchUsers, t])
 
   const participantIds = React.useMemo(
     () => new Set(participants.map((p) => p.userId)),
@@ -116,7 +136,7 @@ export function ConversationShareDialog({ open, onOpenChange, conversationId }: 
   const activeUserId = canListUsers ? selectedUserId : textUserId.trim()
 
   const handleAdd = React.useCallback(async () => {
-    if (!activeUserId) return
+    if (!activeUserId || !baseUrl) return
     setAdding(true)
     setError(null)
     try {
@@ -153,6 +173,7 @@ export function ConversationShareDialog({ open, onOpenChange, conversationId }: 
   }, [open, activeUserId, adding, handleAdd])
 
   const handleRemove = async (userId: string) => {
+    if (!baseUrl) return
     setRemovingId(userId)
     setError(null)
     try {
@@ -170,6 +191,19 @@ export function ConversationShareDialog({ open, onOpenChange, conversationId }: 
   const getUserLabel = (userId: string) => {
     const u = users.find((u) => u.id === userId)
     return u ? formatUserLabel(u) : userId
+  }
+
+  const formatRoleLabel = (role: string) => {
+    switch (role) {
+      case 'viewer':
+        return t('ai_assistant.share.roles.viewer', 'Viewer')
+      case 'commenter':
+        return t('ai_assistant.share.roles.commenter', 'Commenter')
+      case 'owner':
+        return t('ai_assistant.share.roles.owner', 'Owner')
+      default:
+        return role
+    }
   }
 
   return (
@@ -228,7 +262,7 @@ export function ConversationShareDialog({ open, onOpenChange, conversationId }: 
             <Button
               type="button"
               onClick={() => void handleAdd()}
-              disabled={!activeUserId || adding}
+              disabled={!activeUserId || !baseUrl || adding}
               size="default"
             >
               {adding ? (
@@ -264,7 +298,7 @@ export function ConversationShareDialog({ open, onOpenChange, conversationId }: 
                 >
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-sm text-foreground">{getUserLabel(p.userId)}</p>
-                    <p className="text-xs text-muted-foreground capitalize">{p.role}</p>
+                    <p className="text-xs text-muted-foreground">{formatRoleLabel(p.role)}</p>
                   </div>
                   <Button
                     type="button"

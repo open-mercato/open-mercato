@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { flushSync } from 'react-dom'
 import type { Editor } from '@tiptap/core'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
@@ -10,6 +11,7 @@ import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { DOCUMENTS_ENTITY_IDS } from '../../../lib/constants'
 import { useDocumentNavigationGuard } from './useDocumentNavigationGuard'
+import { readRecord, type DocumentContent } from '../documentUi'
 
 export const FALLBACK_AUTOSAVE_DELAY_MS = 1200
 
@@ -40,6 +42,8 @@ export function useFallbackContentPersistence(input: {
   const updatedAtRef = React.useRef<string | null>(input.initialUpdatedAt)
   const inFlightSaveRef = React.useRef<Promise<boolean> | null>(null)
   const conflictRef = React.useRef(false)
+  const retryRef = React.useRef<AbortController | null>(null)
+  const [retrying, setRetrying] = React.useState(false)
   const [conflictDraft, setConflictDraft] = React.useState<ContentSnapshot | null>(null)
   const mountedRef = React.useRef(true)
   const enabledRef = React.useRef(input.enabled)
@@ -147,6 +151,7 @@ export function useFallbackContentPersistence(input: {
 
   const onEditorUpdate = React.useCallback((editor: Editor) => {
     if (!input.enabled || conflictRef.current) return
+    retryRef.current?.abort()
     latestSnapshotRef.current = {
       contentHtml: editor.getHTML(),
       contentText: editor.getText(),
@@ -180,10 +185,54 @@ export function useFallbackContentPersistence(input: {
     || latestSnapshotRef.current !== null
     || inFlightSaveRef.current !== null
   ), [])
-  const saveBeforeNavigation = React.useCallback(async () => (
-    await saveNow() && !hasUnsavedContent()
-  ), [hasUnsavedContent, saveNow])
+  const saveBeforeNavigation = React.useCallback(async () => {
+    retryRef.current?.abort()
+    return await saveNow() && !hasUnsavedContent()
+  }, [hasUnsavedContent, saveNow])
   useDocumentNavigationGuard(input.enabled, hasUnsavedContent, saveBeforeNavigation)
+
+  const cancelRetry = React.useCallback(() => retryRef.current?.abort(), [])
+  React.useLayoutEffect(() => cancelRetry, [cancelRetry, input.documentId, input.enabled, input.initialUpdatedAt])
+
+  const retryCollaboration = async (
+    restart: (content: DocumentContent) => void,
+    hasPendingInsertions: () => boolean,
+  ) => {
+    if (retryRef.current || conflictRef.current) return
+    const controller = new AbortController()
+    retryRef.current = controller
+    const location = window.location.href
+    const stillCurrent = () => !controller.signal.aborted && window.location.href === location && !hasUnsavedContent()
+    const insertionPending = () => {
+      if (!hasPendingInsertions()) return false
+      flash(t('documents.editor.error.insertionPending'), 'warning')
+      return true
+    }
+    setRetrying(true)
+    try {
+      if (insertionPending() || !await saveNow() || !stillCurrent()) return
+      const call = await apiCall<unknown>(`/api/documents/${encodeURIComponent(input.documentId)}/content`, {
+        cache: 'no-store',
+        signal: controller.signal,
+        headers: { 'x-om-forbidden-redirect': '0', 'x-om-unauthorized-redirect': '0' },
+      })
+      if (!stillCurrent() || insertionPending()) return
+      const content = readRecord(call.result)
+      const html = content?.contentHtml
+      const revision = content?.updatedAt
+      const emptyDocument = html === '' && revision === null && updatedAtRef.current === null
+      if (!call.ok || typeof html !== 'string' || (!emptyDocument && (typeof revision !== 'string' || !Number.isFinite(Date.parse(revision))))) {
+        flash(t('documents.editor.error.loadContent'), 'error')
+        return
+      }
+      flushSync(() => restart({ contentHtml: html, updatedAt: revision }))
+    } catch {
+      if (stillCurrent()) flash(t('documents.editor.error.loadContent'), 'error')
+    } finally {
+      retryRef.current = null
+      if (mountedRef.current) setRetrying(false)
+    }
+  }
 
   React.useEffect(() => {
     mountedRef.current = true
@@ -198,5 +247,5 @@ export function useFallbackContentPersistence(input: {
     }
   }, [clearTimer])
 
-  return { status, conflictDraft, onEditorUpdate, saveNow }
+  return { status, conflictDraft, onEditorUpdate, saveNow, retryCollaboration, retrying, cancelRetry }
 }

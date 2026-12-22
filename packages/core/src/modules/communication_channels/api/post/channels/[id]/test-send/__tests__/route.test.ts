@@ -19,7 +19,10 @@ const afterSuccessMock = jest.fn()
 
 class ChannelAccessDeniedErrorMock extends Error {}
 
-const em = { fork: () => em }
+const em = {
+  fork: () => em,
+  find: async () => [{ id: ORGANIZATION_ID, descendantIds: [] }],
+}
 
 let credentialsService: { resolve: jest.Mock; resolveById?: jest.Mock } | null = null
 
@@ -48,6 +51,7 @@ jest.mock('../../../../../../lib/access-control', () => ({
   ChannelAccessDeniedError: ChannelAccessDeniedErrorMock,
   assertCanManageChannel: (...args: unknown[]) => assertCanManageChannelMock(...args),
   channelOrgScopeWhere: () => ({}),
+  channelOrgScopeWhereFromFilter: () => ({}),
 }))
 
 jest.mock('../../../../../../lib/adapter-registry-singleton', () => ({

@@ -27,6 +27,7 @@ type ExecuteWmsCustomPostRouteOptions<TInput, TResult> = {
   commandId: string
   describeResource: (input: TInput) => ResourceDescriptor
   mapSuccess: (result: TResult) => Record<string, unknown>
+  bindPerformedByToActor?: boolean
 }
 
 function resolveBodyOrganizationId(body: Record<string, unknown>): string | null {
@@ -84,6 +85,9 @@ export async function executeWmsCustomPostRoute<TInput, TResult>(
       ...body,
       tenantId: auth.tenantId,
       organizationId,
+      ...(options.bindPerformedByToActor
+        ? { performedBy: auth.isApiKey && auth.keyId ? auth.keyId : auth.sub }
+        : {}),
     }
     const parsed = options.inputSchema.parse(scopedBody)
     const resource = options.describeResource(parsed)

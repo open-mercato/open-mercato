@@ -205,7 +205,7 @@ describe('stop_timer command — transaction and lock (#2416)', () => {
     expect(mockEmitStaffEvent).toHaveBeenCalledWith(
       'staff.timesheets.time_entry.timer_stopped',
       expect.objectContaining({ id: ENTRY_ID, staffMemberId: STAFF_MEMBER_ID }),
-      expect.objectContaining({ persistent: true }),
+      { persistent: true, tenantId: TENANT_ID, organizationId: ORG_ID },
     )
   })
 

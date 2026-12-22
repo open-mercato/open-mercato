@@ -127,15 +127,16 @@ export default function PhoneCallsPage() {
   }, [page, pageSize, search, filterValues, sorting])
 
   React.useEffect(() => {
-    let cancelled = false
+    const controller = new AbortController()
+    const { signal } = controller
     async function load() {
       setIsLoading(true)
       setError(null)
-      const response = await apiCall<PhoneCallListResponse>(`/api/phone_calls/calls?${queryString}`).catch((err: unknown) => ({
+      const response = await apiCall<PhoneCallListResponse>(`/api/phone_calls/calls?${queryString}`, { signal }).catch((err: unknown) => ({
         ok: false as const,
         result: { error: err instanceof Error ? err.message : undefined },
       }))
-      if (cancelled) return
+      if (signal.aborted) return
       if (!response.ok) {
         const errBody = response.result as { error?: string } | undefined
         setError(errBody?.error ?? t('phone_calls.calls.list.error', 'Failed to load phone calls'))
@@ -153,7 +154,7 @@ export default function PhoneCallsPage() {
       setIsLoading(false)
     }
     void load()
-    return () => { cancelled = true }
+    return () => { controller.abort() }
   }, [queryString, reloadToken, t])
 
   const filters = React.useMemo<FilterDef[]>(() => [
