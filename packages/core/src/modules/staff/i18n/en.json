@@ -2400,11 +2400,14 @@
   "staff.timesheets.projects.table.type": "Type",
   "staff.timesheets.projects.table.updatedAt": "Updated",
   "staff.timesheets.sidebar.timerRunning": "Timer running — click to view",
+  "staff.timesheets.widgets.hoursByProject.description": "Tracked hours grouped by project for a selected period",
   "staff.timesheets.widgets.hoursByProject.empty": "No hours tracked in this period.",
   "staff.timesheets.widgets.hoursByProject.error": "Failed to load data",
   "staff.timesheets.widgets.hoursByProject.loading": "Loading...",
   "staff.timesheets.widgets.hoursByProject.settings.dateRange": "Date Range",
+  "staff.timesheets.widgets.hoursByProject.title": "Hours by Project",
   "staff.timesheets.widgets.hoursByProject.total": "Total",
+  "staff.timesheets.widgets.timeReporting.description": "Quick start/stop timer for the current work item",
   "staff.timesheets.widgets.timeReporting.error": "Failed to load timer state",
   "staff.timesheets.widgets.timeReporting.loading": "Loading...",
   "staff.timesheets.widgets.timeReporting.noProjects": "No projects assigned.",
@@ -2419,6 +2422,7 @@
   "staff.timesheets.widgets.timeReporting.stop": "Stop Timer",
   "staff.timesheets.widgets.timeReporting.stopError": "Failed to stop timer",
   "staff.timesheets.widgets.timeReporting.taskNote": "Task / Note",
+  "staff.timesheets.widgets.timeReporting.title": "Time Reporting",
   "staff.timesheets.widgets.timeReporting.unknownProject": "Unknown project",
   "staff.validation.nonNegativeAmount": "Enter a valid amount."
 }

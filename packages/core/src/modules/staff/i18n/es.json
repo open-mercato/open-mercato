@@ -2400,11 +2400,14 @@
   "staff.timesheets.projects.table.type": "Tipo",
   "staff.timesheets.projects.table.updatedAt": "Actualizado",
   "staff.timesheets.sidebar.timerRunning": "Temporizador activo — haz clic para ver",
+  "staff.timesheets.widgets.hoursByProject.description": "Horas registradas agrupadas por proyecto para el período seleccionado.",
   "staff.timesheets.widgets.hoursByProject.empty": "No se han registrado horas en este periodo.",
   "staff.timesheets.widgets.hoursByProject.error": "No se pudieron cargar los datos",
   "staff.timesheets.widgets.hoursByProject.loading": "Cargando...",
   "staff.timesheets.widgets.hoursByProject.settings.dateRange": "Intervalo de fechas",
+  "staff.timesheets.widgets.hoursByProject.title": "Horas por proyecto",
   "staff.timesheets.widgets.hoursByProject.total": "Total",
+  "staff.timesheets.widgets.timeReporting.description": "Inicia o detén rápidamente el temporizador para el elemento de trabajo actual.",
   "staff.timesheets.widgets.timeReporting.error": "No se pudo cargar el estado del temporizador",
   "staff.timesheets.widgets.timeReporting.loading": "Cargando...",
   "staff.timesheets.widgets.timeReporting.noProjects": "No hay proyectos asignados.",
@@ -2419,6 +2422,7 @@
   "staff.timesheets.widgets.timeReporting.stop": "Detener temporizador",
   "staff.timesheets.widgets.timeReporting.stopError": "No se pudo detener el temporizador",
   "staff.timesheets.widgets.timeReporting.taskNote": "Tarea / Nota",
+  "staff.timesheets.widgets.timeReporting.title": "Registro de tiempo",
   "staff.timesheets.widgets.timeReporting.unknownProject": "Proyecto desconocido",
   "staff.validation.nonNegativeAmount": "Introduce un importe válido."
 }

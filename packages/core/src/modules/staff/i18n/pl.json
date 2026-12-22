@@ -2400,11 +2400,14 @@
   "staff.timesheets.projects.table.type": "Typ",
   "staff.timesheets.projects.table.updatedAt": "Zaktualizowano",
   "staff.timesheets.sidebar.timerRunning": "Timer działa — kliknij, aby zobaczyć",
+  "staff.timesheets.widgets.hoursByProject.description": "Zarejestrowane godziny pogrupowane według projektu w wybranym okresie.",
   "staff.timesheets.widgets.hoursByProject.empty": "Nie zarejestrowano godzin w tym okresie.",
   "staff.timesheets.widgets.hoursByProject.error": "Nie udało się załadować danych",
   "staff.timesheets.widgets.hoursByProject.loading": "Ładowanie...",
   "staff.timesheets.widgets.hoursByProject.settings.dateRange": "Zakres dat",
+  "staff.timesheets.widgets.hoursByProject.title": "Godziny według projektu",
   "staff.timesheets.widgets.hoursByProject.total": "Razem",
+  "staff.timesheets.widgets.timeReporting.description": "Szybkie uruchamianie i zatrzymywanie minutnika dla bieżącego zadania.",
   "staff.timesheets.widgets.timeReporting.error": "Nie udało się wczytać stanu licznika czasu",
   "staff.timesheets.widgets.timeReporting.loading": "Ładowanie...",
   "staff.timesheets.widgets.timeReporting.noProjects": "Brak przypisanych projektów.",
@@ -2419,6 +2422,7 @@
   "staff.timesheets.widgets.timeReporting.stop": "Zatrzymaj stoper",
   "staff.timesheets.widgets.timeReporting.stopError": "Nie udało się zatrzymać licznika czasu",
   "staff.timesheets.widgets.timeReporting.taskNote": "Zadanie / Notatka",
+  "staff.timesheets.widgets.timeReporting.title": "Rejestrowanie czasu pracy",
   "staff.timesheets.widgets.timeReporting.unknownProject": "Nieznany projekt",
   "staff.validation.nonNegativeAmount": "Podaj prawidłową kwotę."
 }
