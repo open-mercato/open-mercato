@@ -114,6 +114,13 @@ function registerFieldWidgets(widgets: InjectionFieldWidget[], table: ModuleInje
   registerEnabledModuleIds(['customer_groups', 'custom_b2b'])
 }
 
+function clearRegistries() {
+  registerCoreInjectionWidgets([])
+  registerCoreInjectionTables([], [])
+  registerEnabledModuleIds([])
+  registerComponentOverrides([])
+}
+
 function getRenderedFieldIds(container: HTMLElement): string[] {
   return Array.from(container.querySelectorAll<HTMLElement>('[data-crud-field-id]')).map(
     (node) => node.getAttribute('data-crud-field-id') ?? '',
@@ -126,20 +133,29 @@ describe('CustomerGroupTermsSection real CrudForm extensibility (#11694)', () =>
   beforeEach(() => {
     updateCrudMock.mockReset()
     updateCrudMock.mockResolvedValue({ result: { terms: storedTerms } })
-    registerFieldWidgets([], {})
-    registerComponentOverrides([])
+    clearRegistries()
   })
 
   afterEach(async () => {
     await act(async () => {
-      registerFieldWidgets([], {})
-      registerComponentOverrides([])
+      clearRegistries()
     })
   })
 
-  it('exposes the terms CrudForm handle and lets a module add a field next to paymentTermsDays', async () => {
-    const onBeforeSave = jest.fn(async () => ({ ok: true }))
-    const onAfterSave = jest.fn(async () => {})
+  it('exposes the terms CrudForm handle, lets a module add a field next to paymentTermsDays, and finishes onAfterSave before remounting via onSaved', async () => {
+    const lifecycleOrder: string[] = []
+    const onLoad = jest.fn(() => {
+      lifecycleOrder.push('onLoad')
+    })
+    const onBeforeSave = jest.fn(async () => {
+      lifecycleOrder.push('onBeforeSave')
+      return { ok: true }
+    })
+    const onAfterSave = jest.fn(async () => {
+      lifecycleOrder.push('onAfterSave:start')
+      await new Promise((resolve) => setTimeout(resolve, 25))
+      lifecycleOrder.push('onAfterSave:end')
+    })
     const widget: InjectionFieldWidget = {
       metadata: { id: 'custom_b2b.payment-condition' },
       fields: [
@@ -152,6 +168,7 @@ describe('CustomerGroupTermsSection real CrudForm extensibility (#11694)', () =>
         },
       ],
       eventHandlers: {
+        onLoad,
         onBeforeSave,
         onAfterSave,
       },
@@ -160,16 +177,25 @@ describe('CustomerGroupTermsSection real CrudForm extensibility (#11694)', () =>
       [TERMS_FIELDS_SPOT]: 'custom_b2b.payment-condition',
     })
 
-    const onSaved = jest.fn()
-    const { container } = renderWithProviders(
-      <CustomerGroupTermsSection
-        groupId="group-1"
-        terms={null}
-        loading={false}
-        canManage
-        onSaved={onSaved}
-      />,
-    )
+    const onSavedSpy = jest.fn()
+    function StatefulHost() {
+      const [currentTerms, setCurrentTerms] = React.useState<CustomerGroupTermsDTO | null>(null)
+      return (
+        <CustomerGroupTermsSection
+          groupId="group-1"
+          terms={currentTerms}
+          loading={false}
+          canManage
+          onSaved={(next) => {
+            lifecycleOrder.push('onSaved')
+            onSavedSpy(next)
+            setCurrentTerms(next)
+          }}
+        />
+      )
+    }
+
+    const { container } = renderWithProviders(<StatefulHost />)
 
     fireEvent.click(screen.getByRole('button', { name: 'Set terms for this group' }))
 
@@ -187,7 +213,15 @@ describe('CustomerGroupTermsSection real CrudForm extensibility (#11694)', () =>
     fireEvent.submit(container.querySelector('form')!)
 
     await waitFor(() => expect(updateCrudMock).toHaveBeenCalledTimes(1))
-    await waitFor(() => expect(onAfterSave).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(onSavedSpy).toHaveBeenCalledWith(storedTerms))
+    await waitFor(() => expect(onLoad).toHaveBeenCalledTimes(2))
+
+    expect(lifecycleOrder.indexOf('onAfterSave:end')).toBeLessThan(
+      lifecycleOrder.indexOf('onSaved'),
+    )
+    expect(lifecycleOrder.indexOf('onSaved')).toBeLessThan(
+      lifecycleOrder.lastIndexOf('onLoad'),
+    )
 
     expect(onBeforeSave).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -213,7 +247,76 @@ describe('CustomerGroupTermsSection real CrudForm extensibility (#11694)', () =>
 
     const payload = updateCrudMock.mock.calls[0][1] as Record<string, unknown>
     expect(Object.prototype.hasOwnProperty.call(payload, 'companyPaymentCondition')).toBe(false)
-    expect(onSaved).toHaveBeenCalledWith(storedTerms)
+  })
+
+  it('omits hidden numeric/decimal fields from PUT while still sending null when a visible numeric field is cleared', async () => {
+    const termsWithNumbers: CustomerGroupTermsDTO = {
+      ...storedTerms,
+      paymentTermsDays: 30,
+      defaultCreditLimit: 5000,
+      defaultCreditLimitExact: '5000',
+      approvalRequiredAbove: 1000,
+      approvalRequiredAboveExact: '1000',
+      minOrderValue: 50,
+      minOrderValueExact: '50',
+    }
+    const hideNumericWidget: InjectionFieldWidget = {
+      metadata: { id: 'custom_b2b.hide-numeric-fields' },
+      fields: [
+        {
+          id: 'defaultCreditLimit',
+          label: 'Default credit limit',
+          type: 'text',
+          group: 'terms',
+          visibleWhen: () => false,
+        },
+        {
+          id: 'approvalRequiredAbove',
+          label: 'Approval required above',
+          type: 'text',
+          group: 'terms',
+          visibleWhen: () => false,
+        },
+        {
+          id: 'minOrderValue',
+          label: 'Minimum order value',
+          type: 'text',
+          group: 'terms',
+          visibleWhen: () => false,
+        },
+      ],
+    }
+    registerFieldWidgets([hideNumericWidget], {
+      [TERMS_FIELDS_SPOT]: 'custom_b2b.hide-numeric-fields',
+    })
+
+    const { container } = renderWithProviders(
+      <CustomerGroupTermsSection
+        groupId="group-1"
+        terms={termsWithNumbers}
+        loading={false}
+        canManage
+        onSaved={() => {}}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(container.querySelector('[data-crud-field-id="paymentTermsDays"] input')).toBeInTheDocument()
+      expect(container.querySelector('[data-crud-field-id="defaultCreditLimit"]')).toBeNull()
+      expect(container.querySelector('[data-crud-field-id="approvalRequiredAbove"]')).toBeNull()
+      expect(container.querySelector('[data-crud-field-id="minOrderValue"]')).toBeNull()
+    })
+
+    const paymentInput = container.querySelector<HTMLInputElement>('[data-crud-field-id="paymentTermsDays"] input')!
+    fireEvent.change(paymentInput, { target: { value: '' } })
+    fireEvent.submit(container.querySelector('form')!)
+
+    await waitFor(() => expect(updateCrudMock).toHaveBeenCalledTimes(1))
+    const payload = updateCrudMock.mock.calls[0][1] as Record<string, unknown>
+    expect(payload.paymentTermsDays).toBeNull()
+    expect(Object.prototype.hasOwnProperty.call(payload, 'defaultCreditLimit')).toBe(false)
+    expect(Object.prototype.hasOwnProperty.call(payload, 'approvalRequiredAbove')).toBe(false)
+    expect(Object.prototype.hasOwnProperty.call(payload, 'minOrderValue')).toBe(false)
   })
 
   it('lets a module hide allowQuoteRequests via field injection without failing validation or clobbering it', async () => {

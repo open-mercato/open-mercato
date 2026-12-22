@@ -155,6 +155,10 @@ function isEmptyAmount(value: unknown): boolean {
   return value === undefined || value === null || value === ''
 }
 
+function hasOwn(record: object, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(record, key)
+}
+
 function mapTermsToFormValues(terms: CustomerGroupTermsDTO | null, groupId: string): CustomerGroupTermsFormValues {
   return {
     ...(terms?.id ? { id: terms.id } : {}),
@@ -621,6 +625,7 @@ export function CustomerGroupTermsSection({
   )
 
   const initialValues = React.useMemo(() => mapTermsToFormValues(terms ?? null, groupId), [terms, groupId])
+  const pendingSavedTermsRef = React.useRef<CustomerGroupTermsDTO | null>(null)
 
   const handleSubmit = React.useCallback(
     async (values: CustomerGroupTermsFormValues) => {
@@ -637,11 +642,19 @@ export function CustomerGroupTermsSection({
           values.excludeTagIds !== undefined ? values.excludeTagIds : terms?.assortmentScope?.excludeTagIds,
       }
       const payload: Record<string, unknown> = {
-        paymentTermsDays: typeof values.paymentTermsDays === 'number' ? values.paymentTermsDays : null,
-        defaultCreditLimit: amountOrNull(values.defaultCreditLimit),
-        approvalRequiredAbove: amountOrNull(values.approvalRequiredAbove),
-        minOrderValue: amountOrNull(values.minOrderValue),
         assortmentScope: buildAssortmentScopePayload(assortmentValues),
+      }
+      if (hasOwn(values, 'paymentTermsDays')) {
+        payload.paymentTermsDays = typeof values.paymentTermsDays === 'number' ? values.paymentTermsDays : null
+      }
+      if (hasOwn(values, 'defaultCreditLimit')) {
+        payload.defaultCreditLimit = amountOrNull(values.defaultCreditLimit)
+      }
+      if (hasOwn(values, 'approvalRequiredAbove')) {
+        payload.approvalRequiredAbove = amountOrNull(values.approvalRequiredAbove)
+      }
+      if (hasOwn(values, 'minOrderValue')) {
+        payload.minOrderValue = amountOrNull(values.minOrderValue)
       }
       if (values.priceKindId !== undefined) {
         payload.priceKindId = values.priceKindId.trim().length ? values.priceKindId : null
@@ -672,12 +685,18 @@ export function CustomerGroupTermsSection({
       const call = await updateCrud<{ terms: CustomerGroupTermsDTO }>(`customer_groups/customer-groups/${groupId}/terms`, payload, {
         errorMessage: t('customer_groups.groups.form.terms.errors.save', 'Failed to save commercial terms.'),
       })
-      if (call.result?.terms) onSaved(call.result.terms)
+      pendingSavedTermsRef.current = call.result?.terms ?? null
       flash(t('customer_groups.groups.form.terms.flash.saved', 'Commercial terms saved.'), 'success')
       return call.result?.terms?.id ? { resourceId: call.result.terms.id } : undefined
     },
-    [groupId, onSaved, t, terms],
+    [groupId, t, terms],
   )
+
+  const handleSubmitSuccess = React.useCallback(() => {
+    const saved = pendingSavedTermsRef.current
+    pendingSavedTermsRef.current = null
+    if (saved) onSaved(saved)
+  }, [onSaved])
 
   return (
     <div className="rounded-md border border-border bg-card p-4 space-y-4">
@@ -731,6 +750,7 @@ export function CustomerGroupTermsSection({
           )}
           submitLabel={t('customer_groups.groups.form.terms.action.save', 'Save terms')}
           onSubmit={handleSubmit}
+          onSubmitSuccess={handleSubmitSuccess}
         />
       )}
     </div>

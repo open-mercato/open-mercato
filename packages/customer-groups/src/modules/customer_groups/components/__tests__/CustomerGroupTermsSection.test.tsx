@@ -40,6 +40,7 @@ type MockCrudFormProps = {
     component?: (props: { values?: Record<string, unknown> }) => React.ReactNode
   }>
   onSubmit?: (values: Record<string, unknown>) => Promise<unknown>
+  onSubmitSuccess?: () => void
 }
 
 let lastFormProps: MockCrudFormProps | null = null
@@ -549,24 +550,46 @@ describe('CustomerGroupTermsSection form extensibility wiring', () => {
     expect(lastFormProps?.initialValues).toMatchObject({ id: storedTerms.id, groupId: 'group-1' })
   })
 
-  it('returns the saved resourceId from onSubmit and preserves hidden fields omitted from values', async () => {
+  it('returns the saved resourceId from onSubmit, defers onSaved to onSubmitSuccess, and preserves omitted hidden fields while clearing explicit undefined numeric fields', async () => {
     const existingWithScope: CustomerGroupTermsDTO = {
       ...storedTerms,
+      defaultCreditLimit: 5000,
+      defaultCreditLimitExact: '5000',
+      approvalRequiredAbove: 1000,
+      approvalRequiredAboveExact: '1000',
+      minOrderValue: 50,
+      minOrderValueExact: '50',
       allowQuoteRequests: true,
       termsCurrencyCode: 'EUR',
       assortmentScope: { categoryIds: ['cat-1'], tagIds: ['tag-1'] },
     }
-    renderSection(existingWithScope, true)
+    const onSaved = jest.fn()
+    render(
+      <CustomerGroupTermsSection
+        groupId="group-1"
+        terms={existingWithScope}
+        loading={false}
+        canManage
+        onSaved={onSaved}
+      />,
+    )
     const parsed = lastFormProps?.schema?.safeParse({
       paymentTermsDays: 60,
+      minOrderValue: undefined,
       categoryIds: ['cat-2'],
     })
     expect(parsed?.success).toBe(true)
     const result = await lastFormProps?.onSubmit?.(parsed?.data ?? {})
     expect(result).toEqual({ resourceId: storedTerms.id })
+    expect(onSaved).not.toHaveBeenCalled()
+    lastFormProps?.onSubmitSuccess?.()
+    expect(onSaved).toHaveBeenCalledWith(storedTerms)
     await waitFor(() => expect(updateCrudMock).toHaveBeenCalledTimes(1))
     const payload = updateCrudMock.mock.calls[0][1] as Record<string, unknown>
     expect(payload.paymentTermsDays).toBe(60)
+    expect(payload.minOrderValue).toBeNull()
+    expect(Object.prototype.hasOwnProperty.call(payload, 'defaultCreditLimit')).toBe(false)
+    expect(Object.prototype.hasOwnProperty.call(payload, 'approvalRequiredAbove')).toBe(false)
     expect(Object.prototype.hasOwnProperty.call(payload, 'allowQuoteRequests')).toBe(false)
     expect(Object.prototype.hasOwnProperty.call(payload, 'termsCurrencyCode')).toBe(false)
     expect(payload.assortmentScope).toEqual({ categoryIds: ['cat-2'], tagIds: ['tag-1'] })
