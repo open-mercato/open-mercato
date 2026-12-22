@@ -16,8 +16,8 @@
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
 | 1 | 1.1 | Spec amendment: SA4c/SA4d delivery, no floor, ledger note and cache, §13 and §14 lines | inline | done | 9f72e3e29d |
-| 1 | 1.2 | Flush the credit-account CRUD cache after a committed lifecycle pass | inline | done | (this commit) |
-| 1 | 1.3 | Unit proofs for every lifecycle path and the four subscriber ids | inline | todo | — |
+| 1 | 1.2 | Flush the credit-account CRUD cache after a committed lifecycle pass | inline | done | 25ae8a6b05 |
+| 1 | 1.3 | Unit proofs for every lifecycle path and the four subscriber ids | inline | done | (this commit) |
 | 2 | 2.1 | Real-Postgres proofs: cancel path, #9073 revivals, stale deliveries, race, two cycles, isolation | inline | todo | — |
 | 2 | 2.2 | Playwright TC-CGRP-041: real-command lifecycle with a primed credit-account list | inline | todo | — |
 | 3 | 3.1 | Spec §18 changelog entry for CG5b | inline | todo | — |
