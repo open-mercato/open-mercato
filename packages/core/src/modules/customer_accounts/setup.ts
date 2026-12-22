@@ -13,8 +13,12 @@ import { tryGetModules } from '@open-mercato/shared/lib/modules/registry'
 import { syncDefaultCustomerRoleAcls } from './lib/customerRoleAclSync'
 import { DEFAULT_CUSTOMER_ROLE_FEATURES, provisionDefaultCustomerRoles } from './lib/defaultCustomerRoles'
 import { organizationCustomerRoleSlug } from './lib/customerRoleSlugs'
+import {
+  CUSTOMER_ACCOUNTS_DELETION_CLEANUP_QUEUE,
+  CUSTOMER_ACCOUNTS_DELETION_CLEANUP_SCHEDULE_KEY,
+} from './lib/deletionCleanup'
 import { registerCustomerAccountsRetentionSchedules } from './lib/retention'
-import type { RetentionScheduleContainer } from '@open-mercato/shared/lib/retention/schedule'
+import { stableScheduleUuid, type RetentionScheduleContainer } from '@open-mercato/shared/lib/retention/schedule'
 
 export { DEFAULT_CUSTOMER_ROLE_SLUGS } from './lib/customerRoleSlugs'
 
@@ -40,6 +44,7 @@ type SchedulerServiceLike = {
 // re-running setup re-upserts the same rows instead of creating duplicates.
 const DOMAIN_VERIFICATION_SCHEDULE_ID = '5e9ef5fc-1f4d-5b3d-8b58-8e1a5a4d1001'
 const DOMAIN_TLS_RETRY_SCHEDULE_ID = '5e9ef5fc-1f4d-5b3d-8b58-8e1a5a4d1002'
+const DELETION_CLEANUP_SCHEDULE_ID = stableScheduleUuid(CUSTOMER_ACCOUNTS_DELETION_CLEANUP_SCHEDULE_KEY)
 
 function intervalSecondsFromEnv(envName: string, fallbackSeconds: number): string {
   const parsed = Number.parseInt(process.env[envName] ?? '', 10)
@@ -88,6 +93,32 @@ async function registerDomainSchedules(
   })
 }
 
+async function registerDeletionCleanupSchedule(
+  container: { hasRegistration?: (name: string) => boolean; resolve: (name: string) => unknown },
+): Promise<void> {
+  if (typeof container.hasRegistration !== 'function' || !container.hasRegistration('schedulerService')) {
+    return
+  }
+  const schedulerService = container.resolve('schedulerService') as SchedulerServiceLike
+
+  await schedulerService.register({
+    id: DELETION_CLEANUP_SCHEDULE_ID,
+    name: 'Customer portal — pending deletion cleanup reconciliation',
+    description:
+      'Retries persistent customer_accounts.user.deleted event dispatch for soft-deleted portal users whose initial enqueue failed.',
+    scopeType: 'system',
+    scheduleType: 'interval',
+    scheduleValue: intervalSecondsFromEnv('CUSTOMER_DELETION_CLEANUP_INTERVAL_SECONDS', 60),
+    timezone: 'UTC',
+    targetType: 'queue',
+    targetQueue: CUSTOMER_ACCOUNTS_DELETION_CLEANUP_QUEUE,
+    targetPayload: {},
+    sourceType: 'module',
+    sourceModule: 'customer_accounts',
+    isEnabled: true,
+  })
+}
+
 export const setup: ModuleSetupConfig = {
   defaultRoleFeatures: {
     superadmin: ['customer_accounts.*'],
@@ -114,6 +145,14 @@ export const setup: ModuleSetupConfig = {
     // (or running it for additional tenants) just upserts the same rows.
     try {
       await registerDomainSchedules(
+        container as { hasRegistration?: (name: string) => boolean; resolve: (name: string) => unknown },
+      )
+    } catch {
+      // Scheduler may not be installed in this deployment; ignore.
+    }
+
+    try {
+      await registerDeletionCleanupSchedule(
         container as { hasRegistration?: (name: string) => boolean; resolve: (name: string) => unknown },
       )
     } catch {
