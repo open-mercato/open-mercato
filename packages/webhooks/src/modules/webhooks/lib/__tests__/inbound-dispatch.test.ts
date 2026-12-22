@@ -35,10 +35,13 @@ import {
   buildInboundReclaimJobId,
   buildInboundRecheckJobId,
   DEFAULT_INBOUND_DISPATCH_LEASE_MS,
+  INBOUND_DISPATCH_LEASE_ENV_VAR,
+  MAX_INBOUND_DISPATCH_LEASE_MS,
   maybeReclaimStaleInboundIngestions,
   processInboundDispatchJob,
   reclaimStaleInboundIngestions,
   resetInboundDispatchReclaimThrottle,
+  resolveInboundDispatchLeaseMs,
   type InboundDispatchJob,
 } from '../inbound-dispatch'
 import {
@@ -58,8 +61,8 @@ type IngestionRow = {
   processedAt: Date | null
   durationMs: number | null
   errorMessage: string | null
-  processingClaimToken: string | null
-  processingClaimExpiresAt: Date | null
+  claimToken: string | null
+  claimExpiresAt: Date | null
   tenantId: string
   organizationId: string
   updatedAt: Date
@@ -78,8 +81,8 @@ function makeIngestion(overrides: Partial<IngestionRow> = {}): IngestionRow {
     processedAt: null,
     durationMs: null,
     errorMessage: null,
-    processingClaimToken: null,
-    processingClaimExpiresAt: null,
+    claimToken: null,
+    claimExpiresAt: null,
     tenantId: 't1',
     organizationId: 'o1',
     updatedAt: new Date('2026-12-22T12:00:00.000Z'),
@@ -142,8 +145,8 @@ it('claims with scoped CAS, runs all matching handlers, and finalizes under the 
   expect(calls.sort()).toEqual(['a', 'b'])
   expect(ingestion.status).toBe('processed')
   expect(ingestion.handlerCount).toBe(2)
-  expect(ingestion.processingClaimToken).toBeNull()
-  expect(ingestion.processingClaimExpiresAt).toBeNull()
+  expect(ingestion.claimToken).toBeNull()
+  expect(ingestion.claimExpiresAt).toBeNull()
 
   // 1st call: CAS claim; 2nd call: mid-loop checkpoint after handler 1; 3rd call: fenced completion
   expect(em.nativeUpdate).toHaveBeenCalledTimes(3)
@@ -156,20 +159,20 @@ it('claims with scoped CAS, runs all matching handlers, and finalizes under the 
   expect(claimWhere.$or).toEqual([
     { status: 'received' },
     { status: 'failed' },
-    { status: 'processing', processingClaimExpiresAt: { $lte: now } },
+    { status: 'processing', claimExpiresAt: { $lte: now } },
     {
       status: 'processing',
-      processingClaimExpiresAt: null,
+      claimExpiresAt: null,
       updatedAt: { $lte: new Date(now.getTime() - DEFAULT_INBOUND_DISPATCH_LEASE_MS) },
     },
   ])
   expect(claimData).toMatchObject({
     status: 'processing',
-    processingClaimToken: expect.any(String),
-    processingClaimExpiresAt: new Date(now.getTime() + DEFAULT_INBOUND_DISPATCH_LEASE_MS),
+    claimToken: expect.any(String),
+    claimExpiresAt: new Date(now.getTime() + DEFAULT_INBOUND_DISPATCH_LEASE_MS),
     updatedAt: now,
   })
-  const claimToken = claimData.processingClaimToken as string
+  const claimToken = claimData.claimToken as string
 
   expect(findOneWithDecryption).toHaveBeenCalledWith(
     em,
@@ -178,7 +181,7 @@ it('claims with scoped CAS, runs all matching handlers, and finalizes under the 
       id: 'ing-1',
       tenantId: 't1',
       organizationId: 'o1',
-      processingClaimToken: claimToken,
+      claimToken,
     },
     { refresh: true },
     { tenantId: 't1', organizationId: 'o1' },
@@ -190,14 +193,14 @@ it('claims with scoped CAS, runs all matching handlers, and finalizes under the 
     tenantId: 't1',
     organizationId: 'o1',
     status: 'processing',
-    processingClaimToken: claimToken,
+    claimToken,
   })
   expect(finalData).toMatchObject({
     status: 'processed',
     handlerCount: 2,
     errorMessage: null,
-    processingClaimToken: null,
-    processingClaimExpiresAt: null,
+    claimToken: null,
+    claimExpiresAt: null,
   })
 
   expect(emitWebhooksEvent).toHaveBeenCalledWith(
@@ -275,8 +278,8 @@ it('does not double-dispatch an active unexpired processing lease and schedules 
     nativeUpdate: jest.fn(async () => 0),
     findOne: jest.fn(async () => makeIngestion({
       status: 'processing',
-      processingClaimToken: 'other-worker-token',
-      processingClaimExpiresAt: expiresAt,
+      claimToken: 'other-worker-token',
+      claimExpiresAt: expiresAt,
     })),
   })
   const handler = jest.fn(async () => ({ default: async () => undefined }))
@@ -295,7 +298,7 @@ it('does not double-dispatch an active unexpired processing lease and schedules 
   })
 })
 
-it('honors a fresh legacy processing row without processingClaimExpiresAt and schedules a recheck from updatedAt', async () => {
+it('honors a fresh legacy processing row without claimExpiresAt and schedules a recheck from updatedAt', async () => {
   const now = new Date('2026-12-22T12:00:30.000Z')
   const updatedAt = new Date('2026-12-22T12:00:00.000Z')
   const leaseMs = 60_000
@@ -303,8 +306,8 @@ it('honors a fresh legacy processing row without processingClaimExpiresAt and sc
     nativeUpdate: jest.fn(async () => 0),
     findOne: jest.fn(async () => makeIngestion({
       status: 'processing',
-      processingClaimToken: null,
-      processingClaimExpiresAt: null,
+      claimToken: null,
+      claimExpiresAt: null,
       updatedAt,
     })),
   })
@@ -325,7 +328,7 @@ it('suppresses recheck enqueue when scheduleRecheck is false and propagates rech
   const now = new Date('2026-12-22T12:00:00.000Z')
   const active = makeIngestion({
     status: 'processing',
-    processingClaimExpiresAt: new Date(now.getTime() + 10_000),
+    claimExpiresAt: new Date(now.getTime() + 10_000),
   })
   const em = makeEm({
     nativeUpdate: jest.fn(async () => 0),
@@ -420,19 +423,19 @@ it('releases its claim under the same token when an unexpected error occurs afte
   await expect(processInboundDispatchJob(em as unknown as EntityManager, job, ctx)).rejects.toThrow('KMS unreachable')
 
   expect(em.nativeUpdate).toHaveBeenCalledTimes(2)
-  const [, , claimData] = em.nativeUpdate.mock.calls[0] as [unknown, unknown, { processingClaimToken: string }]
+  const [, , claimData] = em.nativeUpdate.mock.calls[0] as [unknown, unknown, { claimToken: string }]
   const [, releaseWhere, releaseData] = em.nativeUpdate.mock.calls[1] as [unknown, Record<string, unknown>, Record<string, unknown>]
   expect(releaseWhere).toEqual({
     id: 'ing-1',
     tenantId: 't1',
     organizationId: 'o1',
     status: 'processing',
-    processingClaimToken: claimData.processingClaimToken,
+    claimToken: claimData.claimToken,
   })
   expect(releaseData).toMatchObject({
     status: 'received',
-    processingClaimToken: null,
-    processingClaimExpiresAt: null,
+    claimToken: null,
+    claimExpiresAt: null,
   })
 })
 
@@ -510,6 +513,93 @@ it('re-runs only the handlers that did not already succeed when retried after a 
   )
 })
 
+it('schedules a short fallback recheck when CAS retries are exhausted against a still-claimable row', async () => {
+  const now = new Date('2026-12-22T12:00:00.000Z')
+  const em = makeEm({
+    nativeUpdate: jest.fn(async () => 0),
+    findOne: jest.fn(async () => makeIngestion({ status: 'received' })),
+  })
+
+  await processInboundDispatchJob(em as unknown as EntityManager, job, ctx, { now: () => now })
+
+  expect(em.nativeUpdate).toHaveBeenCalledTimes(2)
+  expect(enqueueInboundDispatch).toHaveBeenCalledTimes(1)
+  expect(enqueueInboundDispatch).toHaveBeenCalledWith(job, {
+    startLocalWorker: false,
+    delayMs: 1_000,
+    jobId: buildInboundRecheckJobId('ing-1', now.getTime()),
+  })
+
+  enqueueInboundDispatch.mockClear()
+  await processInboundDispatchJob(em as unknown as EntityManager, job, ctx, {
+    now: () => now,
+    scheduleRecheck: false,
+  })
+  expect(enqueueInboundDispatch).not.toHaveBeenCalled()
+})
+
+it('caps lease duration and recheck delay within 32-bit timer bounds', async () => {
+  const previousEnv = process.env[INBOUND_DISPATCH_LEASE_ENV_VAR]
+  try {
+    expect(resolveInboundDispatchLeaseMs(Number.MAX_SAFE_INTEGER)).toBe(MAX_INBOUND_DISPATCH_LEASE_MS)
+    process.env[INBOUND_DISPATCH_LEASE_ENV_VAR] = '999999999999'
+    expect(resolveInboundDispatchLeaseMs()).toBe(MAX_INBOUND_DISPATCH_LEASE_MS)
+    process.env[INBOUND_DISPATCH_LEASE_ENV_VAR] = '50'
+    expect(resolveInboundDispatchLeaseMs()).toBe(DEFAULT_INBOUND_DISPATCH_LEASE_MS)
+  } finally {
+    if (previousEnv === undefined) delete process.env[INBOUND_DISPATCH_LEASE_ENV_VAR]
+    else process.env[INBOUND_DISPATCH_LEASE_ENV_VAR] = previousEnv
+  }
+
+  const now = new Date('2026-12-22T12:00:00.000Z')
+  const farFutureExpiry = new Date(now.getTime() + 365 * 24 * 60 * 60 * 1000)
+  const em = makeEm({
+    nativeUpdate: jest.fn(async () => 0),
+    findOne: jest.fn(async () => makeIngestion({
+      status: 'processing',
+      claimToken: 'active-token',
+      claimExpiresAt: farFutureExpiry,
+    })),
+  })
+
+  await processInboundDispatchJob(em as unknown as EntityManager, job, ctx, { now: () => now })
+
+  expect(enqueueInboundDispatch).toHaveBeenCalledWith(job, {
+    startLocalWorker: false,
+    delayMs: MAX_INBOUND_DISPATCH_LEASE_MS,
+    jobId: buildInboundRecheckJobId('ing-1', farFutureExpiry.getTime()),
+  })
+})
+
+it('skips mid-loop checkpoint update when all remaining handlers already succeeded', async () => {
+  const ingestion = makeIngestion({
+    status: 'failed',
+    handlerCount: 2,
+    handlerResults: [
+      { handlerId: 'payments:first', module: 'payments', status: 'failed', errorMessage: 'boom', durationMs: 1, startedAt: '2026-12-22T12:00:00.000Z' },
+      { handlerId: 'audit:second', module: 'audit', status: 'success', durationMs: 1, startedAt: '2026-12-22T12:00:00.000Z' },
+    ],
+  })
+  const em = makeEm()
+  findOneWithDecryption.mockResolvedValue(ingestion)
+  const calls: string[] = []
+  registerWebhookHandler({
+    meta: { source: 'stripe', event: '*', id: 'payments:first' },
+    handler: async () => ({ default: async () => { calls.push('first') } }),
+  })
+  registerWebhookHandler({
+    meta: { source: 'stripe', event: '*', id: 'audit:second' },
+    handler: async () => ({ default: async () => { calls.push('second') } }),
+  })
+
+  await processInboundDispatchJob(em as unknown as EntityManager, job, ctx)
+
+  expect(calls).toEqual(['first'])
+  // Only CAS claim + final completion (no redundant mid-loop checkpoint before skipped audit:second)
+  expect(em.nativeUpdate).toHaveBeenCalledTimes(2)
+  expect(ingestion.status).toBe('processed')
+})
+
 describe('reclaimStaleInboundIngestions & maybeReclaimStaleInboundIngestions', () => {
   it('enqueues scoped expired processing rows with deduplicated jobIds and isolates enqueue failures', async () => {
     const now = new Date('2026-12-22T12:10:00.000Z')
@@ -533,6 +623,16 @@ describe('reclaimStaleInboundIngestions & maybeReclaimStaleInboundIngestions', (
     })
 
     expect(result).toEqual({ scanned: 2, enqueued: 1, failed: 1 })
+    expect(em.find).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        tenantId: 't1',
+        organizationId: 'o1',
+        sourceKey: 'stripe',
+        status: 'processing',
+      }),
+      expect.objectContaining({ limit: 10, refresh: true }),
+    )
     const bucket = Math.floor(now.getTime() / leaseMs)
     expect(enqueueInboundDispatch).toHaveBeenNthCalledWith(
       2,

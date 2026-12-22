@@ -7,7 +7,7 @@ import type { DataExitModuleDeclaration } from '@open-mercato/shared/modules/dat
  * Preserves standard Data Exit table-json behavior (no custom strategies, no
  * exclusions, no tenant-shared opt-in, and defense-in-depth `denyFields` only
  * for columns already globally denied by `DENIED_COLUMNS`: `secret`,
- * `previous_secret`, `delivery_claim_token`, and `processing_claim_token`) and
+ * `previous_secret`, `delivery_claim_token`, and `claim_token`) and
  * leaves operational retention pruning of terminal `webhook_deliveries` and
  * `webhook_ingestions` untouched.
  *
@@ -55,7 +55,7 @@ import type { DataExitModuleDeclaration } from '@open-mercato/shared/modules/dat
  * - `webhooks:webhook_ingestion_entity.{handler_results,error_message}`:
  *   object array (`WebhookHandlerResult[]`, rejected fail-closed by the GDPR
  *   return row projector) and unredacted runtime processing error text.
- * - `webhooks:webhook_ingestion_entity.{processing_claim_token,processing_claim_expires_at}`:
+ * - `webhooks:webhook_ingestion_entity.{claim_token,claim_expires_at}`:
  *   ephemeral worker processing claim lease token (`denyFields` +
  *   `DENIED_COLUMNS`) and lease expiration.
  *
@@ -73,7 +73,7 @@ export const dataExit: DataExitModuleDeclaration = {
   denyFields: {
     'webhooks:webhook_entity': ['secret', 'previous_secret'],
     'webhooks:webhook_inbound_receipt_entity': ['delivery_claim_token'],
-    'webhooks:webhook_ingestion_entity': ['processing_claim_token'],
+    'webhooks:webhook_ingestion_entity': ['claim_token'],
   },
   gdprReturn: {
     entities: {

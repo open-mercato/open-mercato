@@ -210,8 +210,8 @@ describeWithPostgres('processInboundDispatchJob CAS & lease on real Postgres', (
     const row = await readIngestion(seeded.ingestionId)
     expect(row.status).toBe('processed')
     expect(row.handlerCount).toBe(1)
-    expect(row.processingClaimToken).toBeNull()
-    expect(row.processingClaimExpiresAt).toBeNull()
+    expect(row.claimToken).toBeNull()
+    expect(row.claimExpiresAt).toBeNull()
     expect(row.processedAt).toBeInstanceOf(Date)
 
     // Any loser that observed the active lease deduplicates onto a single deterministic recheck jobId
@@ -230,15 +230,15 @@ describeWithPostgres('processInboundDispatchJob CAS & lease on real Postgres', (
     const expiredAt = new Date(Date.now() - 60_000)
     const seeded = await seedIngestion({
       status: 'processing',
-      processingClaimToken: randomUUID(),
-      processingClaimExpiresAt: expiredAt,
+      claimToken: randomUUID(),
+      claimExpiresAt: expiredAt,
       updatedAt: expiredAt,
     })
     const legacyStaleAt = new Date(Date.now() - 600_000)
     const legacySeeded = await seedIngestion({
       status: 'processing',
-      processingClaimToken: null,
-      processingClaimExpiresAt: null,
+      claimToken: null,
+      claimExpiresAt: null,
       updatedAt: legacyStaleAt,
     })
 
@@ -268,13 +268,13 @@ describeWithPostgres('processInboundDispatchJob CAS & lease on real Postgres', (
 
     const row = await readIngestion(seeded.ingestionId)
     expect(row.status).toBe('processed')
-    expect(row.processingClaimToken).toBeNull()
-    expect(row.processingClaimExpiresAt).toBeNull()
+    expect(row.claimToken).toBeNull()
+    expect(row.claimExpiresAt).toBeNull()
 
     const legacyRow = await readIngestion(legacySeeded.ingestionId)
     expect(legacyRow.status).toBe('processed')
-    expect(legacyRow.processingClaimToken).toBeNull()
-    expect(legacyRow.processingClaimExpiresAt).toBeNull()
+    expect(legacyRow.claimToken).toBeNull()
+    expect(legacyRow.claimExpiresAt).toBeNull()
   }, 30_000)
 
   it('does not double-dispatch an active unexpired processing lease and schedules a recheck', async () => {
@@ -282,13 +282,13 @@ describeWithPostgres('processInboundDispatchJob CAS & lease on real Postgres', (
     const expiresAt = new Date(Date.now() + 60_000)
     const seeded = await seedIngestion({
       status: 'processing',
-      processingClaimToken: activeToken,
-      processingClaimExpiresAt: expiresAt,
+      claimToken: activeToken,
+      claimExpiresAt: expiresAt,
     })
     const legacyFresh = await seedIngestion({
       status: 'processing',
-      processingClaimToken: null,
-      processingClaimExpiresAt: null,
+      claimToken: null,
+      claimExpiresAt: null,
       updatedAt: new Date(),
     })
 
@@ -308,8 +308,8 @@ describeWithPostgres('processInboundDispatchJob CAS & lease on real Postgres', (
     expect(executions).toBe(0)
     const row = await readIngestion(seeded.ingestionId)
     expect(row.status).toBe('processing')
-    expect(row.processingClaimToken).toBe(activeToken)
-    expect(row.processingClaimExpiresAt?.getTime()).toBe(expiresAt.getTime())
+    expect(row.claimToken).toBe(activeToken)
+    expect(row.claimExpiresAt?.getTime()).toBe(expiresAt.getTime())
 
     expect(enqueueInboundDispatch).toHaveBeenCalledTimes(1)
     expect(enqueueInboundDispatch).toHaveBeenCalledWith(
@@ -323,7 +323,7 @@ describeWithPostgres('processInboundDispatchJob CAS & lease on real Postgres', (
 
     const legacyRow = await readIngestion(legacyFresh.ingestionId)
     expect(legacyRow.status).toBe('processing')
-    expect(legacyRow.processingClaimToken).toBeNull()
+    expect(legacyRow.claimToken).toBeNull()
   }, 30_000)
 
   it('fences a stalled zombie worker so it cannot overwrite a reclaiming successor or emit duplicate processed events', async () => {
@@ -364,7 +364,7 @@ describeWithPostgres('processInboundDispatchJob CAS & lease on real Postgres', (
     await requireOrm().em.fork().nativeUpdate(
       WebhookIngestionEntity,
       { id: seeded.ingestionId },
-      { processingClaimExpiresAt: new Date(Date.now() - 1_000) },
+      { claimExpiresAt: new Date(Date.now() - 1_000) },
     )
 
     // Worker B reclaims and completes both handlers
@@ -381,7 +381,7 @@ describeWithPostgres('processInboundDispatchJob CAS & lease on real Postgres', (
     expect(handlerCalls).toEqual(['step1#1', 'step1#2', 'step2'])
     const finalRow = await readIngestion(seeded.ingestionId)
     expect(finalRow.status).toBe('processed')
-    expect(finalRow.processingClaimToken).toBeNull()
+    expect(finalRow.claimToken).toBeNull()
     expect(emitWebhooksEvent).toHaveBeenCalledTimes(1)
   }, 30_000)
 
@@ -413,8 +413,8 @@ describeWithPostgres('processInboundDispatchJob CAS & lease on real Postgres', (
   it('enforces strict tenant and organization isolation on claim, dispatch, and reclaim', async () => {
     const seeded = await seedIngestion({
       status: 'processing',
-      processingClaimToken: randomUUID(),
-      processingClaimExpiresAt: new Date(Date.now() - 60_000),
+      claimToken: randomUUID(),
+      claimExpiresAt: new Date(Date.now() - 60_000),
     })
     const wrongTenant = { ...toJob(seeded), tenantId: randomUUID() }
     const wrongOrg = { ...toJob(seeded), organizationId: randomUUID() }
@@ -491,7 +491,7 @@ describeWithPostgres('processInboundDispatchJob CAS & lease on real Postgres', (
     await runDispatch(toJob(seeded), { scheduleRecheck: false })
     const failedRow = await readIngestion(seeded.ingestionId)
     expect(failedRow.status).toBe('failed')
-    expect(failedRow.processingClaimToken).toBeNull()
+    expect(failedRow.claimToken).toBeNull()
 
     // Retry reclaims the failed ingestion and only runs payments:second
     await runDispatch(toJob(seeded), { scheduleRecheck: false })
@@ -543,7 +543,7 @@ describeWithPostgres('processInboundDispatchJob CAS & lease on real Postgres', (
     await requireOrm().em.fork().nativeUpdate(
       WebhookIngestionEntity,
       { id: seeded.ingestionId },
-      { processingClaimExpiresAt: new Date(Date.now() - 1_000) },
+      { claimExpiresAt: new Date(Date.now() - 1_000) },
     )
 
     // Worker B reclaims the expired processing row and skips the already-checkpointed first handler
@@ -556,7 +556,7 @@ describeWithPostgres('processInboundDispatchJob CAS & lease on real Postgres', (
     const finalRow = await readIngestion(seeded.ingestionId)
     expect(finalRow.status).toBe('processed')
     expect(finalRow.handlerCount).toBe(2)
-    expect(finalRow.processingClaimToken).toBeNull()
+    expect(finalRow.claimToken).toBeNull()
     expect(emitWebhooksEvent).toHaveBeenCalledTimes(1)
   }, 30_000)
 
@@ -581,8 +581,8 @@ describeWithPostgres('processInboundDispatchJob CAS & lease on real Postgres', (
 
     const releasedRow = await readIngestion(seeded.ingestionId)
     expect(releasedRow.status).toBe('received')
-    expect(releasedRow.processingClaimToken).toBeNull()
-    expect(releasedRow.processingClaimExpiresAt).toBeNull()
+    expect(releasedRow.claimToken).toBeNull()
+    expect(releasedRow.claimExpiresAt).toBeNull()
 
     await runDispatch(toJob(seeded), { scheduleRecheck: false })
     expect(executions).toBe(1)
@@ -597,16 +597,16 @@ describeWithPostgres('processInboundDispatchJob CAS & lease on real Postgres', (
       organizationId,
       sourceKey: 'stripe',
       status: 'processing',
-      processingClaimToken: randomUUID(),
-      processingClaimExpiresAt: new Date(Date.now() - 10_000),
+      claimToken: randomUUID(),
+      claimExpiresAt: new Date(Date.now() - 10_000),
     })
     await seedIngestion({
       tenantId,
       organizationId,
       sourceKey: 'stripe',
       status: 'processing',
-      processingClaimToken: randomUUID(),
-      processingClaimExpiresAt: new Date(Date.now() + 60_000),
+      claimToken: randomUUID(),
+      claimExpiresAt: new Date(Date.now() + 60_000),
     })
     await seedIngestion({
       tenantId,
@@ -619,8 +619,8 @@ describeWithPostgres('processInboundDispatchJob CAS & lease on real Postgres', (
       organizationId,
       sourceKey: 'paypal',
       status: 'processing',
-      processingClaimToken: randomUUID(),
-      processingClaimExpiresAt: new Date(Date.now() - 10_000),
+      claimToken: randomUUID(),
+      claimExpiresAt: new Date(Date.now() - 10_000),
     })
 
     const result = await reclaimStaleInboundIngestions(requireOrm().em.fork(), {
@@ -689,16 +689,16 @@ describeWithPostgres('processInboundDispatchJob CAS & lease on real Postgres', (
       expect(migratedColumns).toEqual(
         [
           ...baseColumns,
-          { column_name: 'processing_claim_expires_at', data_type: 'timestamp with time zone', is_nullable: 'YES' },
-          { column_name: 'processing_claim_token', data_type: 'uuid', is_nullable: 'YES' },
+          { column_name: 'claim_expires_at', data_type: 'timestamp with time zone', is_nullable: 'YES' },
+          { column_name: 'claim_token', data_type: 'uuid', is_nullable: 'YES' },
         ].sort((a, b) => a.column_name.localeCompare(b.column_name)),
       )
 
-      const migratedRows = await em.execute<Array<{ id: string; processing_claim_token: string | null; processing_claim_expires_at: Date | null }>>(
-        `select id, processing_claim_token, processing_claim_expires_at from ${table}`,
+      const migratedRows = await em.execute<Array<{ id: string; claim_token: string | null; claim_expires_at: Date | null }>>(
+        `select id, claim_token, claim_expires_at from ${table}`,
       )
       expect(migratedRows).toEqual([
-        { id: historicalId, processing_claim_token: null, processing_claim_expires_at: null },
+        { id: historicalId, claim_token: null, claim_expires_at: null },
       ])
 
       // Down restores exact base schema and rows

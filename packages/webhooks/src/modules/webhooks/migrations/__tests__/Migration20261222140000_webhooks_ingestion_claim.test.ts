@@ -17,17 +17,17 @@ function collectSql(direction: 'up' | 'down'): string[] {
 }
 
 describe('Migration20261222140000_webhooks_ingestion_claim', () => {
-  it('adds nullable processing_claim_token and processing_claim_expires_at columns in up()', () => {
+  it('adds nullable claim_token and claim_expires_at columns in up()', () => {
     const statements = collectSql('up')
     expect(statements).toEqual([
-      'alter table "webhook_ingestions" add column if not exists "processing_claim_token" uuid null, add column if not exists "processing_claim_expires_at" timestamptz null;',
+      'alter table "webhook_ingestions" add column if not exists "claim_token" uuid null, add column if not exists "claim_expires_at" timestamptz null;',
     ])
   })
 
-  it('drops processing_claim_token and processing_claim_expires_at columns in down()', () => {
+  it('drops claim_token and claim_expires_at columns in down()', () => {
     const statements = collectSql('down')
     expect(statements).toEqual([
-      'alter table "webhook_ingestions" drop column if exists "processing_claim_token", drop column if exists "processing_claim_expires_at";',
+      'alter table "webhook_ingestions" drop column if exists "claim_token", drop column if exists "claim_expires_at";',
     ])
   })
 
@@ -35,13 +35,13 @@ describe('Migration20261222140000_webhooks_ingestion_claim', () => {
     const metadataEntries = Object.values(MetadataStorage.getMetadata())
     const ingestionMeta = metadataEntries.find((entry) => entry.className === WebhookIngestionEntity.name)
     expect(ingestionMeta).toBeDefined()
-    expect(ingestionMeta?.properties.processingClaimToken).toMatchObject({
-      fieldName: 'processing_claim_token',
+    expect(ingestionMeta?.properties.claimToken).toMatchObject({
+      fieldName: 'claim_token',
       type: 'uuid',
       nullable: true,
     })
-    expect(ingestionMeta?.properties.processingClaimExpiresAt).toMatchObject({
-      fieldName: 'processing_claim_expires_at',
+    expect(ingestionMeta?.properties.claimExpiresAt).toMatchObject({
+      fieldName: 'claim_expires_at',
       nullable: true,
     })
 
@@ -51,12 +51,12 @@ describe('Migration20261222140000_webhooks_ingestion_claim', () => {
     }
     const table = snapshot.tables.find((entry) => entry.name === 'webhook_ingestions')
     expect(table).toBeDefined()
-    expect(table?.columns.processing_claim_token).toMatchObject({
+    expect(table?.columns.claim_token).toMatchObject({
       type: 'uuid',
       nullable: true,
       mappedType: 'uuid',
     })
-    expect(table?.columns.processing_claim_expires_at).toMatchObject({
+    expect(table?.columns.claim_expires_at).toMatchObject({
       type: 'timestamptz(6)',
       nullable: true,
       mappedType: 'datetime',

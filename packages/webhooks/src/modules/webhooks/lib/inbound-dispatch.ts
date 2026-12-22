@@ -24,6 +24,7 @@ const MAX_RECLAIM_THROTTLE_ENTRIES = 1_000
 export const INBOUND_DISPATCH_LEASE_ENV_VAR = 'OM_WEBHOOKS_INBOUND_DISPATCH_LEASE_MS'
 export const DEFAULT_INBOUND_DISPATCH_LEASE_MS = 5 * 60 * 1000
 export const MIN_INBOUND_DISPATCH_LEASE_MS = 1_000
+export const MAX_INBOUND_DISPATCH_LEASE_MS = 24 * 60 * 60 * 1000
 export const DEFAULT_STALE_RECLAIM_LIMIT = 25
 export const DEFAULT_STALE_RECLAIM_INTERVAL_MS = 60_000
 
@@ -67,15 +68,16 @@ export type ReclaimStaleInboundIngestionsResult = {
 export function resolveInboundDispatchLeaseMs(overrideMs?: number): number {
   if (overrideMs !== undefined) {
     if (Number.isFinite(overrideMs) && overrideMs > 0) {
-      return Math.max(1, Math.floor(overrideMs))
+      return Math.min(MAX_INBOUND_DISPATCH_LEASE_MS, Math.max(1, Math.floor(overrideMs)))
     }
     return DEFAULT_INBOUND_DISPATCH_LEASE_MS
   }
-  return parseNumberWithDefault(
+  const parsed = parseNumberWithDefault(
     process.env[INBOUND_DISPATCH_LEASE_ENV_VAR],
     DEFAULT_INBOUND_DISPATCH_LEASE_MS,
     { integer: true, min: MIN_INBOUND_DISPATCH_LEASE_MS },
   )
+  return Math.min(MAX_INBOUND_DISPATCH_LEASE_MS, parsed)
 }
 
 function sanitizeJobIdSegment(value: string): string {
@@ -142,7 +144,10 @@ async function scheduleInboundDispatchClaimRecheck(
   remainingMs: number,
   leaseExpiresAtMs: number,
 ): Promise<void> {
-  const delayMs = Math.max(0, Math.ceil(remainingMs)) + CLAIM_RECHECK_MARGIN_MS
+  const delayMs = Math.min(
+    MAX_INBOUND_DISPATCH_LEASE_MS,
+    Math.max(0, Math.ceil(remainingMs)) + CLAIM_RECHECK_MARGIN_MS,
+  )
   await enqueueInboundDispatch(
     {
       ingestionId: job.ingestionId,
@@ -174,12 +179,12 @@ async function releaseInboundDispatchClaim(
         tenantId: job.tenantId,
         organizationId: job.organizationId,
         status: 'processing',
-        processingClaimToken: claimToken,
+        claimToken,
       },
       {
         status: fallbackStatus,
-        processingClaimToken: null,
-        processingClaimExpiresAt: null,
+        claimToken: null,
+        claimExpiresAt: null,
         updatedAt: releasedAt,
       },
     )
@@ -223,6 +228,7 @@ export async function processInboundDispatchJob(
 
   let claimedAt = nowFn()
   let claimed = false
+  let lastClaimableAtMs: number | null = null
 
   for (let attempt = 0; attempt < MAX_CLAIM_ATTEMPTS; attempt += 1) {
     claimedAt = nowFn()
@@ -238,14 +244,14 @@ export async function processInboundDispatchJob(
         $or: [
           { status: 'received' },
           { status: 'failed' },
-          { status: 'processing', processingClaimExpiresAt: { $lte: claimedAt } },
-          { status: 'processing', processingClaimExpiresAt: null, updatedAt: { $lte: staleLegacyBefore } },
+          { status: 'processing', claimExpiresAt: { $lte: claimedAt } },
+          { status: 'processing', claimExpiresAt: null, updatedAt: { $lte: staleLegacyBefore } },
         ],
       },
       {
         status: 'processing',
-        processingClaimToken: claimToken,
-        processingClaimExpiresAt: leaseExpiresAt,
+        claimToken,
+        claimExpiresAt: leaseExpiresAt,
         updatedAt: claimedAt,
       },
     )
@@ -263,7 +269,7 @@ export async function processInboundDispatchJob(
         organizationId: job.organizationId,
       },
       {
-        fields: ['id', 'status', 'processingClaimExpiresAt', 'updatedAt'],
+        fields: ['id', 'status', 'claimExpiresAt', 'updatedAt'],
         refresh: true,
       },
     )
@@ -273,8 +279,8 @@ export async function processInboundDispatchJob(
     }
 
     if (current.status === 'processing') {
-      const effectiveExpiresAtMs = current.processingClaimExpiresAt
-        ? current.processingClaimExpiresAt.getTime()
+      const effectiveExpiresAtMs = current.claimExpiresAt
+        ? current.claimExpiresAt.getTime()
         : current.updatedAt.getTime() + leaseMs
       const remainingMs = effectiveExpiresAtMs - claimedAt.getTime()
       if (remainingMs > 0) {
@@ -283,11 +289,19 @@ export async function processInboundDispatchJob(
         }
         return
       }
+      lastClaimableAtMs = claimedAt.getTime()
       continue
     }
+
+    lastClaimableAtMs = claimedAt.getTime()
   }
 
-  if (!claimed) return
+  if (!claimed) {
+    if (lastClaimableAtMs !== null && options.scheduleRecheck !== false) {
+      await scheduleInboundDispatchClaimRecheck(job, 0, lastClaimableAtMs)
+    }
+    return
+  }
 
   const startedAtMs = claimedAt.getTime()
   let fallbackReleaseStatus: 'received' | 'failed' = 'received'
@@ -303,7 +317,7 @@ export async function processInboundDispatchJob(
         id: job.ingestionId,
         tenantId: job.tenantId,
         organizationId: job.organizationId,
-        processingClaimToken: claimToken,
+        claimToken,
       },
       { refresh: true },
       { tenantId: job.tenantId, organizationId: job.organizationId },
@@ -384,7 +398,10 @@ export async function processInboundDispatchJob(
         })
       }
 
-      if (index < handlers.length - 1) {
+      const hasRemainingUnfinishedHandler = handlers
+        .slice(index + 1)
+        .some((next) => !alreadySucceeded.has(next.meta.id))
+      if (hasRemainingUnfinishedHandler) {
         const checkpointAt = nowFn()
         const checkpointResults = mergeHandlerResults(previousResults, results).slice(0, MAX_HANDLER_RESULTS)
         const checkpointed = await em.nativeUpdate(
@@ -394,12 +411,12 @@ export async function processInboundDispatchJob(
             tenantId: job.tenantId,
             organizationId: job.organizationId,
             status: 'processing',
-            processingClaimToken: claimToken,
+            claimToken,
           },
           {
             handlerCount: handlers.length,
             handlerResults: checkpointResults,
-            processingClaimExpiresAt: new Date(checkpointAt.getTime() + leaseMs),
+            claimExpiresAt: new Date(checkpointAt.getTime() + leaseMs),
             updatedAt: checkpointAt,
           },
         )
@@ -430,7 +447,7 @@ export async function processInboundDispatchJob(
         tenantId: job.tenantId,
         organizationId: job.organizationId,
         status: 'processing',
-        processingClaimToken: claimToken,
+        claimToken,
       },
       {
         handlerCount: handlers.length,
@@ -439,8 +456,8 @@ export async function processInboundDispatchJob(
         processedAt: finishedAt,
         durationMs,
         errorMessage: finalErrorMessage,
-        processingClaimToken: null,
-        processingClaimExpiresAt: null,
+        claimToken: null,
+        claimExpiresAt: null,
         updatedAt: finishedAt,
       },
     )
@@ -461,8 +478,8 @@ export async function processInboundDispatchJob(
     ingestion.processedAt = finishedAt
     ingestion.durationMs = durationMs
     ingestion.errorMessage = finalErrorMessage
-    ingestion.processingClaimToken = null
-    ingestion.processingClaimExpiresAt = null
+    ingestion.claimToken = null
+    ingestion.claimExpiresAt = null
     ingestion.updatedAt = finishedAt
 
     completedHandlers = handlers.length
@@ -510,14 +527,15 @@ export async function reclaimStaleInboundIngestions(
       ...(options.sourceKey ? { sourceKey: options.sourceKey } : {}),
       status: 'processing',
       $or: [
-        { processingClaimExpiresAt: { $lte: now } },
-        { processingClaimExpiresAt: null, updatedAt: { $lte: staleLegacyBefore } },
+        { claimExpiresAt: { $lte: now } },
+        { claimExpiresAt: null, updatedAt: { $lte: staleLegacyBefore } },
       ],
     },
     {
-      fields: ['id', 'sourceKey', 'eventType', 'tenantId', 'organizationId', 'processingClaimExpiresAt', 'updatedAt'],
+      fields: ['id', 'sourceKey', 'eventType', 'tenantId', 'organizationId', 'claimExpiresAt', 'updatedAt'],
       orderBy: { updatedAt: 'ASC' },
       limit,
+      refresh: true,
     },
   )
 
