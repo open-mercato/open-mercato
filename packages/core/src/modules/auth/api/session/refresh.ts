@@ -3,6 +3,15 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { AuthService } from '@open-mercato/core/modules/auth/services/authService'
 import { isMfaPendingJwtPayload, signJwt, verifyJwt } from '@open-mercato/shared/lib/auth/jwt'
+import {
+  STAFF_AUTH_COOKIE_NAME,
+  STAFF_SESSION_COOKIE_NAME,
+  buildClearSessionCookieOptions,
+  buildSessionCookieOptions,
+  getStaffAuthCookieName,
+  getStaffSessionCookieName,
+  readUniqueSessionCookieFromHeader,
+} from '@open-mercato/shared/lib/auth/cookies'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { refreshSessionRequestSchema } from '@open-mercato/core/modules/auth/data/validators'
 import { checkAuthRateLimit } from '@open-mercato/core/modules/auth/lib/rateLimitCheck'
@@ -26,26 +35,20 @@ const refreshIpRateLimitConfig = readEndpointRateLimitConfig('REFRESH_IP', {
   points: 60, duration: 60, blockDuration: 60, keyPrefix: 'refresh-ip',
 })
 
-function parseCookie(req: Request, name: string): string | null {
-  const cookie = req.headers.get('cookie') || ''
-  const m = cookie.match(new RegExp('(?:^|;\\s*)' + name + '=([^;]+)'))
-  if (!m) return null
-  try {
-    return decodeURIComponent(m[1])
-  } catch {
-    return null
-  }
-}
-
 // Both handlers are `requireAuth: false`, so the dispatcher's MFA-pending gate never inspects
 // this route's caller. Minting a full staff JWT for a browser that is still holding a provisional
 // `mfa_pending` token would hand it the access the outstanding second factor is meant to withhold,
 // so the pending credential is checked here directly. `refreshFromSessionToken` itself has no MFA
-// awareness — it validates only the token hash and expiry.
-function carriesMfaPendingToken(req: Request): boolean {
+// awareness — it validates only the token hash and expiry. Duplicate auth cookies are rejected too
+// so an ambiguous cookie header cannot bypass the check.
+function carriesDisallowedAuthToken(req: Request): boolean {
   const authHeader = (req.headers.get('authorization') || '').trim()
   const bearer = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : null
-  const token = bearer || parseCookie(req, 'auth_token')
+  const authRead = bearer
+    ? null
+    : readUniqueSessionCookieFromHeader(req.headers.get('cookie'), STAFF_AUTH_COOKIE_NAME, { decodeFallback: 'null' })
+  if (authRead?.status === 'duplicate') return true
+  const token = bearer || (authRead?.status === 'present' ? authRead.value : null)
   if (!token) return false
   try {
     return isMfaPendingJwtPayload(verifyJwt(token))
@@ -114,20 +117,9 @@ function buildStaffJwtClaims({ user, roles, session }: RefreshedSession) {
 }
 
 function clearStaffAuthCookies(response: NextResponse) {
-  response.cookies.set('auth_token', '', {
-    httpOnly: true,
-    path: '/',
-    sameSite: 'lax',
-    secure: process.env.NODE_ENV === 'production',
-    maxAge: 0,
-  })
-  response.cookies.set('session_token', '', {
-    httpOnly: true,
-    path: '/',
-    sameSite: 'lax',
-    secure: process.env.NODE_ENV === 'production',
-    maxAge: 0,
-  })
+  const clearOptions = buildClearSessionCookieOptions()
+  response.cookies.set(getStaffAuthCookieName(), '', clearOptions)
+  response.cookies.set(getStaffSessionCookieName(), '', clearOptions)
   return response
 }
 
@@ -135,12 +127,13 @@ export async function GET(req: Request) {
   const url = new URL(req.url)
   const baseUrl = resolveTrustedRedirectBase(req) ?? url.origin
   const redirectTo = sanitizeRedirectPath(url.searchParams.get('redirect'), baseUrl, '/')
-  if (carriesMfaPendingToken(req)) {
+  if (carriesDisallowedAuthToken(req)) {
     return clearStaffAuthCookies(
       buildSafeRedirectResponse(req, '/login?redirect=' + encodeURIComponent(redirectTo))
     )
   }
-  const token = parseCookie(req, 'session_token')
+  const sessionRead = readUniqueSessionCookieFromHeader(req.headers.get('cookie'), STAFF_SESSION_COOKIE_NAME, { decodeFallback: 'null' })
+  const token = sessionRead.status === 'present' ? sessionRead.value : null
   if (!token) {
     return clearStaffAuthCookies(
       buildSafeRedirectResponse(req, '/login?redirect=' + encodeURIComponent(redirectTo))
@@ -160,7 +153,7 @@ export async function GET(req: Request) {
   }
   const jwt = signJwt(buildStaffJwtClaims(ctx))
   const res = buildSafeRedirectResponse(req, redirectTo)
-  res.cookies.set('auth_token', jwt, { httpOnly: true, path: '/', sameSite: 'lax', secure: process.env.NODE_ENV === 'production', maxAge: 60 * 60 * 8 })
+  res.cookies.set(getStaffAuthCookieName(), jwt, buildSessionCookieOptions({ maxAge: 60 * 60 * 8 }))
   return res
 }
 
@@ -189,7 +182,7 @@ export async function POST(req: Request) {
   })
   if (rateLimitError) return rateLimitError
 
-  if (carriesMfaPendingToken(req)) {
+  if (carriesDisallowedAuthToken(req)) {
     return clearStaffAuthCookies(
       NextResponse.json({
         ok: false,
@@ -233,13 +226,11 @@ export async function POST(req: Request) {
     expiresIn: 60 * 60 * 8,
   })
 
-  res.cookies.set('auth_token', jwt, {
-    httpOnly: true,
-    path: '/',
-    sameSite: 'lax',
-    secure: process.env.NODE_ENV === 'production',
-    maxAge: 60 * 60 * 8,
-  })
+  res.cookies.set(
+    getStaffAuthCookieName(),
+    jwt,
+    buildSessionCookieOptions({ maxAge: 60 * 60 * 8 }),
+  )
 
   return res
 }

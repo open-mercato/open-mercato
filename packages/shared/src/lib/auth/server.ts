@@ -19,6 +19,11 @@ import {
   decodeScopeCookieValue,
   readScopeCookieRaw,
 } from '@open-mercato/shared/lib/scope/cookies'
+import {
+  STAFF_AUTH_COOKIE_NAME,
+  readUniqueSessionCookieFromHeader,
+  readUniqueSessionCookieFromStore,
+} from './cookies'
 import { isSuperAdminAuth } from './superAdmin'
 
 export { isSuperAdminAuth }
@@ -447,8 +452,10 @@ async function resolveCanonicalInteractiveAuthContext(
 
 export async function resolveAuthFromCookiesDetailed(container?: AppContainer): Promise<AuthResolution> {
   const cookieStore = await cookies()
-  const token = cookieStore.get('auth_token')?.value
-  if (!token) return { auth: null, status: 'missing' }
+  const tokenCookie = readUniqueSessionCookieFromStore(cookieStore, STAFF_AUTH_COOKIE_NAME)
+  if (tokenCookie.status === 'missing') return { auth: null, status: 'missing' }
+  if (tokenCookie.status === 'duplicate') return { auth: null, status: 'invalid' }
+  const token = tokenCookie.value
   try {
     const payload = verifyJwt(token) as AuthContext
     if (!payload) return { auth: null, status: 'invalid' }
@@ -493,8 +500,12 @@ export async function resolveAuthFromRequestDetailed(req: Request): Promise<Auth
   let hadUnavailableResolution = false
   if (authHeader.toLowerCase().startsWith('bearer ')) token = authHeader.slice(7).trim()
   if (!token) {
-    const match = cookieHeader.match(/(?:^|;\s*)auth_token=([^;]+)/)
-    if (match) token = decodeScopeCookieValue(match[1]) ?? undefined
+    const cookieRead = readUniqueSessionCookieFromHeader(cookieHeader, STAFF_AUTH_COOKIE_NAME)
+    if (cookieRead.status === 'duplicate') {
+      hadInvalidInteractiveToken = true
+    } else if (cookieRead.status === 'present') {
+      token = cookieRead.value
+    }
   }
   if (token) {
     try {

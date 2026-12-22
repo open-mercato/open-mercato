@@ -4,6 +4,11 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import {
+  buildClearSessionCookieOptions,
+  getStaffAuthCookieName,
+  getStaffSessionCookieName,
+} from '@open-mercato/shared/lib/auth/cookies'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
@@ -257,14 +262,9 @@ export async function PUT(req: Request) {
     if (emailChanged) {
       await notifyPreviousEmailAddress(em, previousIdentity, translate)
     }
-    for (const cookie of ['auth_token', 'session_token']) {
-      res.cookies.set(cookie, '', {
-        httpOnly: true,
-        path: '/',
-        sameSite: 'lax',
-        secure: process.env.NODE_ENV === 'production',
-        maxAge: 0,
-      })
+    const clearOptions = buildClearSessionCookieOptions()
+    for (const cookie of [getStaffAuthCookieName(), getStaffSessionCookieName()]) {
+      res.cookies.set(cookie, '', clearOptions)
     }
     return res
   } catch (err) {
