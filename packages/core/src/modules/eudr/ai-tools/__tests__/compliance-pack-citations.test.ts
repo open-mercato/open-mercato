@@ -32,6 +32,7 @@ function buildContext(options: { statements?: unknown[]; products?: unknown[] } 
     count: jest.fn().mockResolvedValue(0),
   }
   em.fork.mockReturnValue(em)
+  if (options.statements) mockFindWithDecryption.mockResolvedValueOnce(options.statements)
   const queryEngine = { query: jest.fn().mockResolvedValue({ items: options.products ?? [], total: 0 }) }
   const container = {
     resolve: (name: string) => (name === 'queryEngine' ? queryEngine : em),

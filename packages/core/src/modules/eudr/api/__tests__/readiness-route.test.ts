@@ -8,14 +8,12 @@ const mockStatement = {
   actorRole: null,
   referencedStatements: [],
 }
-const mockFirstFork = { id: 'first-fork' }
-const mockSecondFork = { id: 'second-fork' }
-const mockEm = {
-  findOne: jest.fn(async () => mockStatement),
-  fork: jest.fn(),
-}
-const mockLoadStatementSubmissionsForGate = jest.fn(async () => [])
-const mockLoadLatestAssessmentForGate = jest.fn(async () => null)
+const mockEm = {}
+const mockReadPacket = jest.fn(async () => ({ readiness: { ready: false, reasons: ['eudr.gate.manualReview'] } }))
+
+jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
+  findOneWithDecryption: jest.fn(async () => mockStatement),
+}))
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn(async () => ({
@@ -45,22 +43,14 @@ jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => 
   resolveOrganizationScopeForRequest: jest.fn(async () => ({ selectedId: 'org-1' })),
 }))
 
-jest.mock('../../commands/statements', () => ({
-  loadStatementSubmissionsForGate: (...args: unknown[]) => mockLoadStatementSubmissionsForGate(...args),
-  loadLatestAssessmentForGate: (...args: unknown[]) => mockLoadLatestAssessmentForGate(...args),
+jest.mock('../../lib/statement-packet', () => ({
+  readPacket: (...args: []) => mockReadPacket(...args),
 }))
 
 import { GET } from '../statements/[id]/readiness/route'
 
 describe('EUDR statement readiness route', () => {
-  beforeEach(() => {
-    jest.clearAllMocks()
-    mockEm.fork
-      .mockReturnValueOnce(mockFirstFork)
-      .mockReturnValueOnce(mockSecondFork)
-  })
-
-  it('uses an isolated entity manager for each parallel gate lookup', async () => {
+  it('uses the same scoped packet decision as export', async () => {
     const request = new Request(
       `http://localhost/api/eudr/statements/${mockStatement.id}/readiness`,
     ) as NextRequest
@@ -69,8 +59,7 @@ describe('EUDR statement readiness route', () => {
     })
 
     expect(response.status).toBe(200)
-    expect(mockEm.fork).toHaveBeenCalledTimes(2)
-    expect(mockLoadStatementSubmissionsForGate).toHaveBeenCalledWith(mockFirstFork, mockStatement)
-    expect(mockLoadLatestAssessmentForGate).toHaveBeenCalledWith(mockSecondFork, mockStatement)
+    expect(mockReadPacket).toHaveBeenCalledWith(mockEm, mockStatement)
+    expect(await response.json()).toMatchObject({ allowed: false, reasons: ['eudr.gate.manualReview'] })
   })
 })

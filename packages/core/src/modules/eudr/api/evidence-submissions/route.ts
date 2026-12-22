@@ -182,6 +182,7 @@ const crud = makeCrudRoute({
     entityId: E.eudr.eudr_evidence_submission,
     fields: (query) => (typeof query.id === 'string' && query.id.length ? allFields : gridFields),
     sortFieldMap: {
+      id: 'id',
       created_at: 'created_at',
       createdAt: 'created_at',
       updated_at: 'updated_at',

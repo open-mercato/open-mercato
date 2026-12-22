@@ -41,6 +41,7 @@ import type {
   EudrStatementStatus,
   EudrSubmissionStatus,
 } from '../../../../data/validators'
+import { loadLinkedRecords, loadStatementEvidence } from '../../../../lib/linked-records'
 import { hasMissingSpecies } from '../../../../lib/species'
 
 type StatementRecord = {
@@ -99,27 +100,15 @@ type LinkedSubmissionRow = {
   plotIds?: string[]
 }
 
-type LinkedSubmissionsResponse = {
-  items?: LinkedSubmissionRow[]
-}
-
 type ProductMappingRow = {
   commodity: EudrCommodity
   speciesScientificName?: string | null
   speciesCommonName?: string | null
 }
 
-type ProductMappingsResponse = {
-  items?: ProductMappingRow[]
-}
-
 type PlotRow = {
   id: string
   geometry: unknown
-}
-
-type PlotsResponse = {
-  items?: PlotRow[]
 }
 
 function optionalText(value: unknown): string | null {
@@ -198,6 +187,9 @@ export default function EditEudrStatementPage({ params }: { params?: { id?: stri
   const [submissionRows, setSubmissionRows] = React.useState<LinkedSubmissionRow[]>([])
   const [submissionsLoading, setSubmissionsLoading] = React.useState(false)
   const [submissionsError, setSubmissionsError] = React.useState<string | null>(null)
+  const [evidencePage, setEvidencePage] = React.useState(1)
+  const [mappingError, setMappingError] = React.useState(false)
+  const [plotError, setPlotError] = React.useState(false)
   const [speciesMissing, setSpeciesMissing] = React.useState(false)
   const [plotFeatures, setPlotFeatures] = React.useState<unknown[]>([])
   const [plotsLoading, setPlotsLoading] = React.useState(false)
@@ -246,32 +238,24 @@ export default function EditEudrStatementPage({ params }: { params?: { id?: stri
   }, [reloadToken, statementId, translate])
 
   React.useEffect(() => {
-    let cancelled = false
+    const controller = new AbortController()
     async function loadSubmissions() {
       if (!statementId) return
       setSubmissionsLoading(true)
+      setSubmissionRows([])
+      setEvidencePage(1)
       setSubmissionsError(null)
       try {
-        const call = await apiCall<LinkedSubmissionsResponse>(
-          `/api/eudr/evidence-submissions?statementId=${encodeURIComponent(statementId)}&pageSize=100`,
-          undefined,
-          { fallback: { items: [] } },
-        )
-        if (!call.ok) {
-          if (!cancelled) setSubmissionsError(translate('eudr.statements.detail.loadSubmissionsError'))
-          return
-        }
-        if (!cancelled) setSubmissionRows(Array.isArray(call.result?.items) ? call.result.items : [])
+        const rows = await loadStatementEvidence<LinkedSubmissionRow>(statementId, controller.signal)
+        if (!controller.signal.aborted) setSubmissionRows(rows)
       } catch {
-        if (!cancelled) setSubmissionsError(translate('eudr.statements.detail.loadSubmissionsError'))
+        if (!controller.signal.aborted) setSubmissionsError(translate('eudr.statements.detail.loadSubmissionsError'))
       } finally {
-        if (!cancelled) setSubmissionsLoading(false)
+        if (!controller.signal.aborted) setSubmissionsLoading(false)
       }
     }
-    loadSubmissions()
-    return () => {
-      cancelled = true
-    }
+    void loadSubmissions()
+    return () => controller.abort()
   }, [statementId, translate])
 
   React.useEffect(() => {
@@ -282,36 +266,22 @@ export default function EditEudrStatementPage({ params }: { params?: { id?: stri
           .filter((mappingId): mappingId is string => typeof mappingId === 'string' && mappingId.length > 0),
       ),
     )
-    if (!productMappingIds.length) {
-      setSpeciesMissing(false)
-      return
-    }
+    setMappingError(false)
     setSpeciesMissing(false)
-    let cancelled = false
+    if (!productMappingIds.length) return
+    const controller = new AbortController()
     async function loadProductMappings() {
       try {
-        const call = await apiCall<ProductMappingsResponse>(
-          `/api/eudr/product-mappings?ids=${encodeURIComponent(productMappingIds.join(','))}&pageSize=100`,
-          {
-            headers: {
-              'x-om-forbidden-redirect': '0',
-              'x-om-unauthorized-redirect': '0',
-            },
-          },
-          { fallback: { items: [] } },
-        )
-        if (!cancelled) {
-          const mappings = call.ok && Array.isArray(call.result?.items) ? call.result.items : []
-          setSpeciesMissing(mappings.some((mapping) => hasMissingSpecies(mapping)))
-        }
+        const mappings = await loadLinkedRecords<ProductMappingRow>('product-mappings', productMappingIds, controller.signal)
+        if (controller.signal.aborted) return
+        setMappingError(mappings.length !== productMappingIds.length)
+        setSpeciesMissing(mappings.some((mapping) => hasMissingSpecies(mapping)))
       } catch {
-        if (!cancelled) setSpeciesMissing(false)
+        if (!controller.signal.aborted) setMappingError(true)
       }
     }
     void loadProductMappings()
-    return () => {
-      cancelled = true
-    }
+    return () => controller.abort()
   }, [submissionRows])
 
   React.useEffect(() => {
@@ -322,43 +292,26 @@ export default function EditEudrStatementPage({ params }: { params?: { id?: stri
           .filter((plotId): plotId is string => typeof plotId === 'string' && plotId.trim().length > 0),
       ),
     )
-    if (!plotIds.length) {
-      setPlotFeatures([])
-      setPlotsLoading(false)
-      return
-    }
-    let cancelled = false
+    setPlotError(false)
+    setPlotFeatures([])
+    setPlotsLoading(plotIds.length > 0)
+    if (!plotIds.length) return
+    const controller = new AbortController()
     async function loadPlots() {
-      setPlotsLoading(true)
       try {
-        const call = await apiCall<PlotsResponse>(
-          `/api/eudr/plots?ids=${encodeURIComponent(plotIds.join(','))}&pageSize=100`,
-          {
-            headers: {
-              'x-om-forbidden-redirect': '0',
-              'x-om-unauthorized-redirect': '0',
-            },
-          },
-          { fallback: { items: [] } },
-        )
-        if (!call.ok) {
-          if (!cancelled) setPlotFeatures([])
-          return
-        }
-        const features = (Array.isArray(call.result?.items) ? call.result.items : [])
-          .map((plot) => plot.geometry)
-          .filter((geometry) => geometry !== null && geometry !== undefined)
-        if (!cancelled) setPlotFeatures(features)
+        const plots = await loadLinkedRecords<PlotRow>('plots', plotIds, controller.signal)
+        if (controller.signal.aborted) return
+        const features = plots.map((plot) => plot.geometry).filter((geometry) => geometry != null)
+        setPlotError(features.length !== plotIds.length)
+        setPlotFeatures(features)
       } catch {
-        if (!cancelled) setPlotFeatures([])
+        if (!controller.signal.aborted) setPlotError(true)
       } finally {
-        if (!cancelled) setPlotsLoading(false)
+        if (!controller.signal.aborted) setPlotsLoading(false)
       }
     }
-    loadPlots()
-    return () => {
-      cancelled = true
-    }
+    void loadPlots()
+    return () => controller.abort()
   }, [submissionRows])
 
   const refreshRecord = React.useCallback(() => {
@@ -646,6 +599,8 @@ export default function EditEudrStatementPage({ params }: { params?: { id?: stri
           backHref="/backend/eudr/statements"
           cancelHref="/backend/eudr/statements"
           deleteRedirect="/backend/eudr/statements"
+          readOnly={record.status !== 'draft'}
+          readOnlyDisplay="fields"
           deleteVisible={canDeleteStatement(record.status)}
           submitLabel={translate('eudr.statements.form.submitUpdate')}
           fields={fields}
@@ -717,7 +672,14 @@ export default function EditEudrStatementPage({ params }: { params?: { id?: stri
             title={translate('eudr.statements.detail.submissionsTableTitle')}
             titleHeadingLevel={2}
             columns={submissionColumns}
-            data={submissionRows}
+            data={submissionRows.slice((evidencePage - 1) * 100, evidencePage * 100)}
+            pagination={{
+              page: evidencePage,
+              pageSize: 100,
+              total: submissionRows.length,
+              totalPages: Math.max(1, Math.ceil(submissionRows.length / 100)),
+              onPageChange: setEvidencePage,
+            }}
             isLoading={submissionsLoading}
             error={submissionsError}
             emptyState={(
@@ -740,7 +702,10 @@ export default function EditEudrStatementPage({ params }: { params?: { id?: stri
           />
         </section>
 
-        {plotFeatures.length > 0 ? (
+        {mappingError || plotError ? (
+          <p role="alert" className="text-sm text-destructive">{translate('eudr.statements.detail.linkedRecordsError')}</p>
+        ) : null}
+        {plotFeatures.length > 0 || plotsLoading ? (
           <section className="space-y-3">
             <div className="flex items-center justify-between gap-3">
               <h2 className="text-lg font-semibold">{translate('eudr.statements.detail.plotMap')}</h2>
