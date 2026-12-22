@@ -161,6 +161,7 @@
       "elevenlabs.credentials.region.default": "Global (api.elevenlabs.io)",
       "elevenlabs.credentials.region.in": "India",
       "elevenlabs.wizard.steps.variables": "Variables",
+      "ledger.reports.trialBalance.export.no": "No",
       "ui.blocks.entityHeader.count": "Total: {count}"
     },
     "pl": {
@@ -238,7 +239,8 @@
       "dashboard.v2.sizeShort.md": "M",
       "dashboard.v2.sizeShort.sm": "S",
       "dashboards.catalog.fields.sku": "SKU",
-      "dashboards.widgets.ask.enter": "Enter"
+      "dashboards.widgets.ask.enter": "Enter",
+      "ledger.reports.trialBalance.export.filePrefix": "trial-balance"
     }
   }
 }

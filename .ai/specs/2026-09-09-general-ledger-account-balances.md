@@ -2707,3 +2707,9 @@ The account-currency design remains explicitly ⚠ NEEDS HUMAN CONFIRMATION and 
 - Selected account-type reporting for the pilot. Documented the fence condition, pilot token invalidation, distinct Phase 2 guarantees and outstanding accounting sign-off. [Owner decision](https://github.com/open-mercato/open-mercato/pull/9722#issuecomment-7103257601)
 
 - Clarified the pilot continuation contract for report-visible chart and period changes, concurrent page reads, and lost invalidation state.
+
+### 2026-12-22 — backend screens over the report routes (MVP)
+
+- Trial balance screen `/backend/ledger/reports/trial-balance` (`ledger.reports.view`) over `GET /api/ledger/reports/trial-balance`: period picker limited to the reported organization, account-type and account rows, period and year-to-date turnovers, totals and the zero-sum check; "All organizations" shows a one-organization notice. The account card shows the balance panel over `GET /api/ledger/accounts/:id/balance?asOf=` (same feature).
+- CSV export of the rows on screen, built in the browser: UTF-8 BOM, semicolon separator, CRLF, decimal comma independent of the browser locale, two decimals unless one amount needs four, text cells through the shared `formatCsvCell` (quoting and spreadsheet formula neutralization). The file carries the organization, period, fiscal year, currency, generation time (UTC) and the zero-sum check.
+- No route, response shape, entity or migration change; the screens only read the existing report contracts.
