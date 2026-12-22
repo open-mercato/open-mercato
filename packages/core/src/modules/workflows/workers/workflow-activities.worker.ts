@@ -346,9 +346,14 @@ async function checkAndResumeWorkflow(
   try {
     await resumeWorkflowAfterActivities(em, container, workflowInstanceId, branchInstanceId)
   } catch (error: any) {
-    // Ignore error if workflow not ready to resume yet (activities still pending)
-    if (!error.message?.includes('Activities still pending')) {
-      logger.error('Failed to resume workflow instance', { instanceId: workflowInstanceId, err: error })
+    // Ignore expected contention states (sibling still running or already resumed)
+    if (error.message?.includes('Activities still pending')) {
+      return
     }
+    if (error.message?.includes('Workflow instance not waiting for activities')) {
+      logger.debug('Workflow instance not waiting for activities during resume', { instanceId: workflowInstanceId })
+      return
+    }
+    logger.error('Failed to resume workflow instance', { instanceId: workflowInstanceId, err: error })
   }
 }
