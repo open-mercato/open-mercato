@@ -208,7 +208,10 @@ test('TC-TT-037: first save after in-flight tenant-change warning shows Settings
       // Send the delayed PUT with live browser cookies through Playwright's HTTP client so the
       // real server route sees the newly selected tenant cookie (Chromium ignores Cookie header
       // overrides in route.continue).
-      const liveCookies = await page.context().cookies(req.url())
+      const requestUrl = new URL(req.url())
+      const liveCookies = (await page.context().cookies()).filter((cookie) =>
+        cookie.domain.replace(/^\./, '') === requestUrl.hostname && requestUrl.pathname.startsWith(cookie.path),
+      )
       const headers = { ...req.headers() }
       if (liveCookies.length > 0) {
         headers.cookie = liveCookies.map((cookie) => `${cookie.name}=${cookie.value}`).join('; ')
@@ -231,8 +234,8 @@ test('TC-TT-037: first save after in-flight tenant-change warning shows Settings
 
   // Let the first PUT reach the server and receive 409 tenant_scope_changed.
   releaseDelayedPut()
+  await expect.poll(() => firstPutStatus, { message: 'The authenticated replay must reach the tenant precondition' }).toBe(409)
   await expect(page.getByText(TENANT_CHANGED_WARNING, { exact: true })).toBeVisible()
-  expect(firstPutStatus).toBe(409)
   await expect(page.getByRole('button', { name: `Organization: ${tenants.orgBName}`, exact: true })).toBeVisible()
   await expect(dailyHours).toHaveValue('6')
   await expect(saveButton).toBeDisabled()
