@@ -1,7 +1,7 @@
 /**
  * @jest-environment jsdom
  */
-import { screen, waitFor } from '@testing-library/react'
+import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import plDict from '../../../i18n/pl.json'
 import { MiniWeekCalendar } from '../MiniWeekCalendar'
@@ -76,6 +76,21 @@ describe('MiniWeekCalendar', () => {
     expect(screen.getByText(`Ten tydzień — ${month}`)).toBeInTheDocument()
     expect(await screen.findByText('Pricing call')).toBeInTheDocument()
     expect(screen.getByText('12:00')).toBeInTheDocument()
+  })
+
+  it('keeps the agenda action and Schedule prefill on the same day across weeks', () => {
+    const onSelectedDayChange = jest.fn()
+    const renderDayAction = jest.fn((day: Date) => <span>{day.toDateString()}</span>)
+    renderWithProviders(
+      <MiniWeekCalendar entityId="" renderDayAction={renderDayAction} onSelectedDayChange={onSelectedDayChange} />,
+    )
+
+    const nextDay = new Date(renderDayAction.mock.calls[0][0])
+    nextDay.setDate(nextDay.getDate() + 7)
+    fireEvent.click(screen.getByRole('button', { name: 'Next week' }))
+    expect(onSelectedDayChange).toHaveBeenLastCalledWith(nextDay)
+    expect(renderDayAction).toHaveBeenLastCalledWith(nextDay)
+    expect(screen.getByRole('button', { pressed: true })).toHaveTextContent(String(nextDay.getDate()))
   })
 
   it('does not reload while the host refresh key stays the same', async () => {
