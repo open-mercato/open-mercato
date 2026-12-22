@@ -40,6 +40,7 @@ jest.mock('../../lib/conversationShares', () => ({
 
 jest.mock('../shared', () => ({
   ensureTenantScope: jest.fn(),
+  ensureOrganizationBelongsToTenant: jest.fn(async () => {}),
   ensureOrganizationScope: jest.fn(),
 }))
 
