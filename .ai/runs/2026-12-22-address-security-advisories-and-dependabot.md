@@ -52,7 +52,7 @@ Resolve all remaining unaddressed Dependabot security alerts, open Dependabot PR
 
 ## Risks
 
-- `domutils@4.1.0` is ESM-only (`"type": "module"`) and depends on `domhandler@^6`, `dom-serializer@^3`, `domelementtype@^3`; verify Jest (`transformIgnorePatterns`), CJS consumers (`cheerio`, `css-select`, `html-to-text`, `renderkid`, `svgo`), and Next.js production build.
+- `domutils` 2.x/3.x consumers (`css-select@5`, `cheerio-select@2.1.0`, `renderkid@3.0.0`) call `DomUtils.isTag()`, which was removed in `domutils@4.0.0`, so forcing a global `domutils: 4.1.0` resolution throws `TypeError: adapter.isTag is not a function` at runtime. Therefore `domutils@^4.0.2` (used by `sanitize-html` -> `htmlparser2@12`) is upgraded to `4.1.2`, while `domutils@2.8.0`/`3.2.2` remain pinned until upstream `cheerio-select`/`html-to-text`/`renderkid`/`svgo@3` migrate to `domutils@4.x`.
 - Existing tests asserting `auth_token=` or `session_token=` cookies must stay 100% green when `OM_SESSION_COOKIE_PREFIX` is unset (the default).
 - Any edits to `apps/mercato/.env.example` must remain in sync with `packages/create-app/template/.env.example`.
 
@@ -62,9 +62,9 @@ Resolve all remaining unaddressed Dependabot security alerts, open Dependabot PR
 
 ### Phase 1: Dependabot alerts & open Dependabot PRs
 
-- [ ] 1.1 Upgrade vulnerable npm packages and verify resolution checks
-- [ ] 1.2 Bump korthout/backport-action in backport workflow
-- [ ] 1.3 Run targeted tests for upgraded DOM and scheduler dependencies
+- [x] 1.1 Upgrade vulnerable npm packages and verify resolution checks — 6c39c460ff
+- [x] 1.2 Bump korthout/backport-action in backport workflow — feb0e19fe0
+- [x] 1.3 Run targeted tests for upgraded DOM and scheduler dependencies — 6c39c460ff
 
 ### Phase 2: Session cookie prefix hardening & duplicate session-cookie rejection
 
