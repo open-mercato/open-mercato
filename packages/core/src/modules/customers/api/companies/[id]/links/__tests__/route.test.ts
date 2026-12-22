@@ -7,12 +7,12 @@ const mockLoadCompanyLinksView = jest.fn()
 const mockEm = {}
 const mockReportError = jest.fn()
 const mockCanRead = jest.fn()
-const mockFilterRows = jest.fn()
+const mockReadRows = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/access/route', () => ({
   resolveRouteRecordReadGuard: () => ({
     canRead: (...args: unknown[]) => mockCanRead(...args),
-    filterRows: (...args: unknown[]) => mockFilterRows(...args),
+    readRows: (...args: unknown[]) => mockReadRows(...args),
   }),
 }))
 
@@ -84,7 +84,7 @@ beforeEach(() => {
   mockFindOneWithDecryption.mockResolvedValue({ id: COMPANY_ID, organizationId: 'org-1', tenantId: 'tenant-1' })
   mockLoadCompanyLinksView.mockResolvedValue(VIEW)
   mockCanRead.mockResolvedValue(true)
-  mockFilterRows.mockImplementation(async (_entityId: string, rows: unknown[]) => rows)
+  mockReadRows.mockImplementation(async (_entityId: string, rows: unknown[]) => rows)
 })
 
 describe('GET /api/customers/companies/[id]/links', () => {
@@ -96,7 +96,7 @@ describe('GET /api/customers/companies/[id]/links', () => {
   it('returns the oriented view for a visible company with default query values', async () => {
     const result = await call()
     expect(result.status).toBe(200)
-    expect(result.body).toEqual(VIEW)
+    expect(result.body).toEqual({ ...VIEW, organizationInScope: true })
     expect(mockFindOneWithDecryption.mock.calls[0][2]).toEqual({ id: COMPANY_ID, kind: 'company', tenantId: 'tenant-1', deletedAt: null })
     expect(mockLoadCompanyLinksView).toHaveBeenCalledWith(
       mockEm,
@@ -107,6 +107,16 @@ describe('GET /api/customers/companies/[id]/links', () => {
     )
   })
 
+  it.each([
+    { selection: 'another organization', filterIds: ['org-2'], expected: false },
+    { selection: 'all organizations', filterIds: null, expected: true },
+  ])('tells whether the company is inside the selection when it is $selection', async ({ filterIds, expected }) => {
+    mockResolveOrganizationScopeForRequest.mockResolvedValue({ selectedId: filterIds?.[0] ?? null, filterIds, allowedIds: null, tenantId: 'tenant-1' })
+    const { status, body } = await call()
+    expect(status).toBe(200)
+    expect(body.organizationInScope).toBe(expected)
+  })
+
   it('answers 404 when record access denies the viewed company', async () => {
     mockCanRead.mockResolvedValue(false)
     const result = await call()
@@ -115,13 +125,13 @@ describe('GET /api/customers/companies/[id]/links', () => {
     expect(mockLoadCompanyLinksView).not.toHaveBeenCalled()
   })
 
-  it('filters related companies through record access before building the view', async () => {
+  it('reads related companies through record and field access before building the view', async () => {
     await call()
-    const filterReadable = mockLoadCompanyLinksView.mock.calls[0][4] as (rows: Array<{ id: string }>) => Promise<unknown>
+    const readCompanies = mockLoadCompanyLinksView.mock.calls[0][4] as (rows: Array<{ id: string }>) => Promise<unknown>
     const related = [{ id: 'company-a' }, { id: 'company-b' }]
-    mockFilterRows.mockResolvedValueOnce([related[1]])
-    await expect(filterReadable(related)).resolves.toEqual([related[1]])
-    expect(mockFilterRows).toHaveBeenCalledWith('customers:customer_entity', related, expect.any(Function))
+    mockReadRows.mockResolvedValueOnce([related[1]])
+    await expect(readCompanies(related)).resolves.toEqual([related[1]])
+    expect(mockReadRows).toHaveBeenCalledWith('customers:customer_entity', related)
   })
 
   it('passes search, type filter, sort and paging through, lowercasing ids', async () => {
@@ -130,7 +140,7 @@ describe('GET /api/customers/companies/[id]/links', () => {
     expect(mockLoadCompanyLinksView.mock.calls[0][3]).toEqual({ page: 2, pageSize: 10, search: 'acme', linkTypeId: TYPE_ID, sort: 'name-desc' })
   })
 
-  it.each(['?pageSize=101', '?page=0', '?sort=newest', '?linkTypeId=nope'])('rejects an invalid query %s with 400', async (query) => {
+  it.each(['?pageSize=101', '?page=0', '?page=1.5', '?pageSize=1.5', '?sort=newest', '?linkTypeId=nope'])('rejects an invalid query %s with 400', async (query) => {
     expect((await call({ query })).status).toBe(400)
     expect(mockLoadCompanyLinksView).not.toHaveBeenCalled()
   })

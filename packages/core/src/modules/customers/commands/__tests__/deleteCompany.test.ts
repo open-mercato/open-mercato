@@ -89,6 +89,7 @@ type Counts = {
   directPeople?: number
   softDeletedPersonLinks?: number
   relationships?: number
+  removedRelationships?: number
 }
 
 function isSoftDeletedLinkFilter(where: unknown): boolean {
@@ -117,12 +118,12 @@ function makeEm(entity: CustomerEntity, counts: Counts = {}, opLog: OperationLog
       return null
     }),
     find: jest.fn(async () => []),
-    count: jest.fn(async (ctor: any) => {
+    count: jest.fn(async (ctor: any, where?: any) => {
       opLog.push({ op: 'count', entity: ctor })
       if (ctor === CustomerPersonCompanyLink) return counts.personLinks ?? 0
       if (ctor === CustomerDealCompanyLink) return counts.dealLinks ?? 0
       if (ctor === CustomerPersonProfile) return counts.directPeople ?? 0
-      if (ctor === CustomerCompanyLink) return counts.relationships ?? 0
+      if (ctor === CustomerCompanyLink) return (where?.deletedAt === null ? counts.relationships : counts.removedRelationships) ?? 0
       return 0
     }),
     nativeDelete: jest.fn(async (ctor: any, where: any) => {
@@ -395,6 +396,25 @@ describe('customers.companies.delete — company relationships', () => {
       status: 422,
       body: { code: 'COMPANY_HAS_DEPENDENTS', error: expect.stringContaining('company relationships (1)') },
     })
+    expect(em.remove).not.toHaveBeenCalled()
+  })
+
+  it('needs the company manage feature to undo a create that would purge removed relationships', async () => {
+    const em = makeEm(makeCompanyEntity(), { removedRelationships: 1 })
+    const ctx = makeCtx(em)
+    const resolve = ctx.container.resolve.bind(ctx.container)
+    const userHasAllFeaturesWithEntityManager = jest.fn(async () => false)
+    ctx.container = {
+      resolve: (token: string) => (token === 'rbacService' ? { userHasAllFeaturesWithEntityManager } : resolve(token)),
+    } as never
+    const handler = commandRegistry.get('customers.companies.create') as CommandHandler
+
+    await expect(handler.undo!({
+      logEntry: { resourceId: COMPANY_ID, commandPayload: { undo: { after: { entity: { id: COMPANY_ID }, profile: { id: 'profile-1' } } } } },
+      ctx,
+    } as never)).rejects.toMatchObject({ status: 403 })
+    expect(userHasAllFeaturesWithEntityManager).toHaveBeenCalled()
+    expect(em.nativeDelete).not.toHaveBeenCalledWith(CustomerCompanyLink, expect.anything())
     expect(em.remove).not.toHaveBeenCalled()
   })
 })

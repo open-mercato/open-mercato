@@ -69,7 +69,7 @@ test.describe('TC-CRM-REL: company relationships UI', () => {
     const renamed = `QA Rel UI Network ${stamp}`
     try {
       await login(page, 'admin')
-      await page.goto('/backend/config/customers')
+      await page.goto(`/backend/config/customers?linkTypesOrganizationId=${getTokenContext(token).organizationId}`)
       const settings = page.getByTestId('company-link-type-settings')
       await expect(settings).toBeVisible({ timeout: 20_000 })
 

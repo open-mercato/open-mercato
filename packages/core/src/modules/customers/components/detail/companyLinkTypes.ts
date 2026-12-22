@@ -3,6 +3,13 @@ import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime
 export type CompanyLinkDependencyType = 'parent_child' | 'equal'
 
 export const COMPANY_LINK_TYPE_SETTINGS_ANCHOR = 'company-link-types'
+export const COMPANY_LINK_TYPE_SETTINGS_ORGANIZATION_PARAM = 'linkTypesOrganizationId'
+
+/** The settings section for relationship types, opened on the given organization when it is known. */
+export function companyLinkTypeSettingsHref(organizationId: string | null): string {
+  const query = organizationId ? `?${new URLSearchParams({ [COMPANY_LINK_TYPE_SETTINGS_ORGANIZATION_PARAM]: organizationId }).toString()}` : ''
+  return `/backend/config/customers${query}#${COMPANY_LINK_TYPE_SETTINGS_ANCHOR}`
+}
 
 export type CompanyLinkTypeOption = {
   id: string
@@ -58,7 +65,8 @@ export function normalizeCompanyLinkType(raw: Record<string, unknown>): CompanyL
   }
 }
 
-export function normalizeCompanyLinkRow(raw: Record<string, unknown>): CompanyLinkRow | null {
+/** `unnamedCompanyLabel` stands in for a name the caller may not see, so the row keeps a readable link. */
+export function normalizeCompanyLinkRow(raw: Record<string, unknown>, unnamedCompanyLabel: string): CompanyLinkRow | null {
   const id = readString(raw, 'id')
   const linkType = raw.linkType && typeof raw.linkType === 'object' ? (raw.linkType as Record<string, unknown>) : null
   const related =
@@ -79,7 +87,7 @@ export function normalizeCompanyLinkRow(raw: Record<string, unknown>): CompanyLi
     },
     relatedCompany: {
       id: readString(related, 'id') ?? '',
-      displayName: readString(related, 'displayName') ?? '',
+      displayName: readString(related, 'displayName')?.trim() || unnamedCompanyLabel,
     },
   }
 }

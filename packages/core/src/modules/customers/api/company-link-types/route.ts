@@ -23,8 +23,8 @@ const rawBodySchema = z.object({}).passthrough()
 
 const listSchema = z
   .object({
-    page: z.coerce.number().min(1).default(1),
-    pageSize: z.coerce.number().min(1).max(100).default(100),
+    page: z.coerce.number().int().min(1).default(1),
+    pageSize: z.coerce.number().int().min(1).max(100).default(100),
     search: z.string().max(200).optional(),
     organizationId: z.string().uuid().optional(),
     sortField: z.string().optional(),
@@ -166,12 +166,20 @@ const linkTypeBodySchema = z.object({
   childLabel: z.string().min(1).max(150).nullable().optional(),
 })
 
+const linkTypeCreateBodySchema = linkTypeBodySchema.extend({
+  organizationId: z
+    .string()
+    .uuid()
+    .optional()
+    .describe('Organization the type belongs to; defaults to the selected organization.'),
+})
+
 export const openApi = createCustomersCrudOpenApi({
   resourceName: 'CompanyLinkType',
   querySchema: listSchema,
   listResponseSchema: createPagedListResponseSchema(linkTypeListItemSchema),
   create: {
-    schema: linkTypeBodySchema,
+    schema: linkTypeCreateBodySchema,
     responseSchema: z.object({ id: z.string().uuid().nullable() }),
     description:
       'Creates a company relationship type. `parent_child` types require both labels; `equal` types ignore them. Errors: 409 `company_link_type_duplicate_name`.',

@@ -5,7 +5,7 @@ jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   readApiResultOrThrow: (...args: unknown[]) => mockReadApiResultOrThrow(...args),
 }))
 
-import { MAX_COMPANY_LINK_TYPE_PAGES, loadAllCompanyLinkTypes } from '../loadCompanyLinkTypes'
+import { loadAllCompanyLinkTypes } from '../loadCompanyLinkTypes'
 
 function typeRow(index: number) {
   return { id: `type-${index}`, name: `Type ${index}`, dependencyType: 'equal', organizationId: 'org-1', usageCount: index }
@@ -41,15 +41,21 @@ describe('loadAllCompanyLinkTypes', () => {
     expect(mockReadApiResultOrThrow.mock.calls[0][0]).toBe('/api/customers/company-link-types?page=1&pageSize=100')
   })
 
-  it('stops on an empty page and never walks past the page cap', async () => {
+  it('stops on an empty page', async () => {
     mockReadApiResultOrThrow.mockResolvedValueOnce({ items: [], totalPages: 5 })
     await expect(loadAllCompanyLinkTypes({ errorMessage: 'failed' })).resolves.toEqual([])
     expect(mockReadApiResultOrThrow).toHaveBeenCalledTimes(1)
+  })
 
-    mockReadApiResultOrThrow.mockReset()
-    mockReadApiResultOrThrow.mockImplementation(async () => ({ items: [typeRow(1)], totalPages: 1000 }))
-    await loadAllCompanyLinkTypes({ errorMessage: 'failed' })
-    expect(mockReadApiResultOrThrow).toHaveBeenCalledTimes(MAX_COMPANY_LINK_TYPE_PAGES)
+  it('keeps the types past page 50 instead of dropping them', async () => {
+    mockReadApiResultOrThrow.mockImplementation(async (url: string) => {
+      const page = Number(new URL(url, 'http://localhost').searchParams.get('page'))
+      return { items: page <= 51 ? [typeRow(page)] : [], totalPages: 51 }
+    })
+    const types = await loadAllCompanyLinkTypes({ errorMessage: 'failed' })
+    expect(types).toHaveLength(51)
+    expect(types[50].id).toBe('type-51')
+    expect(mockReadApiResultOrThrow).toHaveBeenCalledTimes(51)
   })
 
   it('propagates a failed page', async () => {

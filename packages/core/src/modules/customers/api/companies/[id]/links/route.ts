@@ -95,9 +95,10 @@ export async function GET(req: Request, ctx: { params?: { id?: string }; auth?: 
         linkTypeId: query.linkTypeId?.toLowerCase() ?? null,
         sort: query.sort,
       },
-      (companies) => recordAccess.filterRows(E.customers.customer_entity, companies, (row) => row.id),
+      (companies) => recordAccess.readRows(E.customers.customer_entity, companies),
     )
-    return NextResponse.json(view)
+    const organizationInScope = !Array.isArray(scope?.filterIds) || scope.filterIds.includes(company.organizationId)
+    return NextResponse.json({ ...view, organizationInScope })
   } catch (error) {
     if (isCrudHttpError(error)) {
       return NextResponse.json(error.body, { status: error.status })
@@ -154,6 +155,7 @@ export const openApi: OpenApiRouteDoc = {
             page: z.number().int().min(1),
             pageSize: z.number().int().min(1),
             totalPages: z.number().int().nonnegative(),
+            organizationInScope: z.boolean().describe('False when the company belongs to an organization outside the current organization selection. The relationship type and company lists follow that selection, so they do not offer the records of this company.'),
           }),
         },
       ],

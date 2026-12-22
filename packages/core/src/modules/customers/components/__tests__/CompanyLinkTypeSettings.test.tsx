@@ -1,6 +1,9 @@
 /** @jest-environment jsdom */
 
 import * as React from 'react'
+import { hydrateRoot, type Root } from 'react-dom/client'
+import { renderToString } from 'react-dom/server'
+import { createPortal } from 'react-dom'
 
 jest.mock('@open-mercato/shared/lib/i18n/context', () => {
   const translate = (_key: string, fallback?: string, params?: Record<string, unknown>) =>
@@ -13,11 +16,38 @@ jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
   useOrganizationScopeVersion: () => mockScopeVersion,
 }))
 
-const mockReadApiResultOrThrow = jest.fn()
+const mockLoadTypes = jest.fn()
+const mockLoadOrganizations = jest.fn()
+let mockSearch = ''
+let mockRenderPortaledOption = false
+jest.mock('next/navigation', () => ({
+  useSearchParams: () => new URLSearchParams(mockSearch),
+}))
+
+jest.mock('@open-mercato/ui/primitives/select', () => ({
+  Select: ({ value, onValueChange, children }: { value?: string; onValueChange?: (value: string) => void; children: React.ReactNode }) => {
+    const trigger = React.Children.toArray(children)[0] as React.ReactElement<{ 'data-testid'?: string }>
+    return (
+      <select data-testid={trigger.props['data-testid']} value={value} onChange={(event) => onValueChange?.(event.target.value)}>
+        <option value="" />
+        {children}
+        {mockRenderPortaledOption && trigger.props['data-testid'] === 'company-link-type-organization'
+          ? createPortal(<button type="button" data-testid="portaled-option" />, document.body)
+          : null}
+      </select>
+    )
+  },
+  SelectTrigger: () => null,
+  SelectValue: () => null,
+  SelectContent: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+  SelectItem: ({ value, children }: { value: string; children: React.ReactNode }) => <option value={value}>{children}</option>,
+}))
+
 const mockApiCall = jest.fn()
 const mockWithScopedApiRequestHeaders = jest.fn()
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
-  readApiResultOrThrow: (...args: unknown[]) => mockReadApiResultOrThrow(...args),
+  readApiResultOrThrow: (url: string, ...args: unknown[]) =>
+    url.startsWith('/api/directory/organization-switcher') ? mockLoadOrganizations(url, ...args) : mockLoadTypes(url, ...args),
   apiCall: (...args: unknown[]) => mockApiCall(...args),
   withScopedApiRequestHeaders: (...args: unknown[]) => mockWithScopedApiRequestHeaders(...args),
 }))
@@ -118,6 +148,7 @@ jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import CompanyLinkTypeSettings from '../CompanyLinkTypeSettings'
+import { resolveScopeOrganizations } from '../useCompanyLinkTypeOrganizations'
 
 const PARTNER = {
   id: 'type-partner',
@@ -162,8 +193,11 @@ function latestTableProps(): CapturedTableProps {
 beforeEach(() => {
   jest.clearAllMocks()
   mockScopeVersion = 0
+  mockSearch = ''
+  mockRenderPortaledOption = false
   mockTableProps.length = 0
-  mockReadApiResultOrThrow.mockResolvedValue({ items: [PARTNER, FRANCHISE] })
+  mockLoadOrganizations.mockResolvedValue({ items: [{ id: 'org-1', name: 'Acme', selectable: true, children: [] }], selectedId: 'org-1' })
+  mockLoadTypes.mockResolvedValue({ items: [PARTNER, FRANCHISE] })
   mockApiCall.mockResolvedValue({ ok: true, response: new Response('{}') })
   mockWithScopedApiRequestHeaders.mockImplementation(async (_headers: unknown, run: () => Promise<unknown>) => run())
   mockRaiseCrudError.mockImplementation(async () => {
@@ -191,7 +225,7 @@ describe('CompanyLinkTypeSettings', () => {
     expect(table.stickyActionsColumn).toBe(true)
     expect(table.refreshButton?.label).toBe('Refresh')
     expect(rowOrder()).toEqual(['row-type-franchise', 'row-type-partner'])
-    expect(mockReadApiResultOrThrow.mock.calls[0][0]).toBe('/api/customers/company-link-types?page=1&pageSize=100')
+    expect(mockLoadTypes.mock.calls[0][0]).toBe('/api/customers/company-link-types?page=1&pageSize=100')
   })
 
   it('follows the structure of the sibling settings sections and is reachable by its anchor', async () => {
@@ -221,7 +255,7 @@ describe('CompanyLinkTypeSettings', () => {
   })
 
   it('shows a load error with a retry instead of the empty state', async () => {
-    mockReadApiResultOrThrow.mockRejectedValueOnce(new Error('Failed to load relationship types.'))
+    mockLoadTypes.mockRejectedValueOnce(new Error('Failed to load relationship types.'))
     render(<CompanyLinkTypeSettings />)
     expect(await screen.findByText('Failed to load relationship types.')).toBeTruthy()
     expect(screen.queryByText('No relationship types yet.')).toBeNull()
@@ -231,12 +265,12 @@ describe('CompanyLinkTypeSettings', () => {
     )
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
     expect(await screen.findByTestId('company-link-type-row-type-partner')).toBeTruthy()
-    expect(mockReadApiResultOrThrow).toHaveBeenCalledTimes(2)
+    expect(mockLoadTypes).toHaveBeenCalledTimes(2)
   })
 
   it('keeps the types of the latest organization when an earlier load answers late', async () => {
     let answerFirstLoad: (value: unknown) => void = () => {}
-    mockReadApiResultOrThrow
+    mockLoadTypes
       .mockImplementationOnce(() => new Promise((resolve) => { answerFirstLoad = resolve }))
       .mockResolvedValueOnce({ items: [FRANCHISE] })
     const { rerender } = render(<CompanyLinkTypeSettings />)
@@ -294,7 +328,7 @@ describe('CompanyLinkTypeSettings', () => {
     await waitFor(() => expect(mockApiCall).toHaveBeenCalled())
     expect(mockApiCall).toHaveBeenCalledWith('/api/customers/company-link-types', expect.objectContaining({
       method: 'POST',
-      body: JSON.stringify({ name: 'Managed by', dependencyType: 'parent_child', parentLabel: 'Manager', childLabel: 'Managed' }),
+      body: JSON.stringify({ organizationId: 'org-1', name: 'Managed by', dependencyType: 'parent_child', parentLabel: 'Manager', childLabel: 'Managed' }),
     }))
     expect(mockWithScopedApiRequestHeaders).not.toHaveBeenCalled()
   })
@@ -325,11 +359,11 @@ describe('CompanyLinkTypeSettings', () => {
     expect(screen.getByLabelText('Name')).toBeTruthy()
     expect(mockFlash).not.toHaveBeenCalled()
     expect(mockReportTelemetryError).not.toHaveBeenCalled()
-    const loadsBefore = mockReadApiResultOrThrow.mock.calls.length
+    const loadsBefore = mockLoadTypes.mock.calls.length
     const conflictOptions = mockSurfaceRecordConflict.mock.calls[0][2] as { onRefresh: () => void }
     act(() => conflictOptions.onRefresh())
     await waitFor(() => expect(screen.queryByLabelText('Name')).toBeNull())
-    await waitFor(() => expect(mockReadApiResultOrThrow.mock.calls.length).toBe(loadsBefore + 1))
+    await waitFor(() => expect(mockLoadTypes.mock.calls.length).toBe(loadsBefore + 1))
   })
 
   it('reports a duplicate name on the Name field and keeps the dialog open', async () => {
@@ -350,6 +384,27 @@ describe('CompanyLinkTypeSettings', () => {
     expect(screen.queryByText('A relationship type with this name already exists.')).toBeNull()
   })
 
+  it('reloads the types when the dependency was locked by a relationship added meanwhile', async () => {
+    mockApiCall.mockResolvedValue({ ok: false, response: new Response('{}', { status: 409 }) })
+    mockRaiseCrudError.mockImplementation(async () => {
+      throw Object.assign(new Error('locked'), { status: 409, code: 'company_link_type_dependency_type_locked' })
+    })
+    render(<CompanyLinkTypeSettings />)
+    await screen.findByTestId('company-link-type-row-type-partner')
+    fireEvent.click(rowButton('type-partner', 'Edit'))
+    await screen.findByLabelText('Name')
+    const directional = () => screen.getByRole('radio', { name: 'Parent → child' })
+    expect(directional()).not.toBeDisabled()
+    fireEvent.click(directional())
+    fireEvent.change(await screen.findByLabelText('Parent label'), { target: { value: 'Franchisor' } })
+    fireEvent.change(screen.getByLabelText('Child label'), { target: { value: 'Franchisee' } })
+    mockLoadTypes.mockResolvedValue({ items: [{ ...PARTNER, usageCount: 1 }] })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(await screen.findByText('The dependency cannot change while relationships use this type.')).toBeTruthy()
+    expect(directional()).toBeDisabled()
+    expect(screen.queryByLabelText('Parent label')).toBeNull()
+  })
+
   it('explains why a type in use cannot be deleted without asking for a confirmation', async () => {
     render(<CompanyLinkTypeSettings />)
     await screen.findByTestId('company-link-type-row-type-franchise')
@@ -362,7 +417,7 @@ describe('CompanyLinkTypeSettings', () => {
       cancelText: 'Close',
     })
     expect(mockApiCall).not.toHaveBeenCalled()
-    await waitFor(() => expect(mockReadApiResultOrThrow).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(mockLoadTypes).toHaveBeenCalledTimes(2))
   })
 
   it('scrolls to the section when the page is opened on its anchor and stops retrying once unmounted', async () => {
@@ -402,5 +457,142 @@ describe('CompanyLinkTypeSettings', () => {
       body: JSON.stringify({ id: 'type-partner' }),
     }))
     await waitFor(() => expect(mockFlash).toHaveBeenCalledWith('Relationship type deleted', 'success'))
+  })
+})
+
+describe('CompanyLinkTypeSettings across organizations', () => {
+  const PARENT_AND_CHILD = {
+    items: [{ id: 'org-parent', name: 'Acme', selectable: true, children: [{ id: 'org-child', name: 'Retail', selectable: true, children: [] }] }],
+    selectedId: 'org-parent',
+  }
+  const PARENT_PARTNER = { ...PARTNER, id: 'partner-parent', organizationId: 'org-parent' }
+  const CHILD_PARTNER = { ...PARTNER, id: 'partner-child', organizationId: 'org-child' }
+
+  beforeEach(() => {
+    mockLoadOrganizations.mockResolvedValue(PARENT_AND_CHILD)
+    mockLoadTypes.mockImplementation(async (url: string) => {
+      const organizationId = new URL(url, 'http://localhost').searchParams.get('organizationId')
+      const items = [PARENT_PARTNER, CHILD_PARTNER].filter((type) => !organizationId || type.organizationId === organizationId)
+      return { items }
+    })
+  })
+
+  async function openCreateDialog() {
+    const addButton = screen.getByRole('button', { name: 'Add relationship type' })
+    await waitFor(() => expect(addButton).not.toBeDisabled())
+    fireEvent.click(addButton)
+    await screen.findByLabelText('Name')
+  }
+
+  it('tells identically named types of a parent and a child organization apart', async () => {
+    render(<CompanyLinkTypeSettings />)
+    await screen.findByTestId('company-link-type-row-partner-parent')
+    await waitFor(() => expect(latestTableProps().columns.map((column) => column.header)).toContain('Organization'))
+    const organizationColumn = latestTableProps().columns.find((column) => column.id === 'organization')
+    expect(render(<>{organizationColumn?.cell({ row: { original: PARENT_PARTNER } })}</>).container.textContent).toBe('Acme')
+    expect(render(<>{organizationColumn?.cell({ row: { original: CHILD_PARTNER } })}</>).container.textContent).toBe('Acme / Retail')
+  })
+
+  it('lists and creates in the organization the link came from', async () => {
+    mockSearch = 'linkTypesOrganizationId=org-child'
+    render(<CompanyLinkTypeSettings />)
+    await screen.findByTestId('company-link-type-row-partner-child')
+    expect(screen.queryByTestId('company-link-type-row-partner-parent')).toBeNull()
+    expect(mockLoadTypes.mock.calls.every((call) => String(call[0]).includes('organizationId=org-child'))).toBe(true)
+    await openCreateDialog()
+    expect((screen.getByTestId('company-link-type-organization') as HTMLSelectElement).value).toBe('org-child')
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Supplier' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(mockApiCall).toHaveBeenCalled())
+    expect(JSON.parse((mockApiCall.mock.calls[0][1] as { body: string }).body)).toMatchObject({ organizationId: 'org-child', name: 'Supplier' })
+  })
+
+  it('requires an explicit organization when the list spans several', async () => {
+    render(<CompanyLinkTypeSettings />)
+    await screen.findByTestId('company-link-type-row-partner-parent')
+    await openCreateDialog()
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Supplier' } })
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
+    fireEvent.change(screen.getByTestId('company-link-type-organization'), { target: { value: 'org-parent' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(mockApiCall).toHaveBeenCalled())
+    expect(JSON.parse((mockApiCall.mock.calls[0][1] as { body: string }).body)).toMatchObject({ organizationId: 'org-parent' })
+  })
+
+  it('does not save when Cmd/Ctrl+Enter chooses an option outside the dialog element', async () => {
+    mockSearch = 'linkTypesOrganizationId=org-child'
+    render(<CompanyLinkTypeSettings />)
+    await screen.findByTestId('company-link-type-row-partner-child')
+    await openCreateDialog()
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Supplier' } })
+    mockRenderPortaledOption = true
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Supplier ' } })
+    fireEvent.keyDown(screen.getByTestId('portaled-option'), { key: 'Enter', metaKey: true })
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(mockApiCall).not.toHaveBeenCalled()
+    fireEvent.keyDown(screen.getByLabelText('Name'), { key: 'Enter', metaKey: true })
+    await waitFor(() => expect(mockApiCall).toHaveBeenCalledTimes(1))
+  })
+
+  it('drops an organization outside the current scope from the filter', async () => {
+    mockSearch = 'linkTypesOrganizationId=org-elsewhere'
+    render(<CompanyLinkTypeSettings />)
+    expect(await screen.findByTestId('company-link-type-row-partner-parent')).toBeTruthy()
+    expect((screen.getByTestId('company-link-type-organization-filter') as HTMLSelectElement).value).toBe('all')
+  })
+
+  it('shows a retryable error instead of an ambiguous list when the organizations fail to load', async () => {
+    mockLoadOrganizations.mockRejectedValueOnce(new Error('down'))
+    render(<CompanyLinkTypeSettings />)
+    expect(await screen.findByText('Failed to load relationship types.')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByTestId('company-link-type-row-partner-parent')).toBeTruthy()
+    expect(mockLoadOrganizations).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('resolveScopeOrganizations', () => {
+  const tree = [
+    {
+      id: 'root',
+      name: 'Root',
+      selectable: false,
+      children: [
+        { id: 'north', name: 'North', selectable: true, children: [{ id: 'north-shop', name: 'Shop', selectable: true, children: [] }] },
+        { id: 'south', name: 'South', selectable: true, children: [{ id: 'south-shop', name: 'Shop', selectable: true, children: [] }] },
+      ],
+    },
+  ]
+
+  it('offers the selected organization with its descendants', () => {
+    expect(resolveScopeOrganizations({ items: tree, selectedId: 'north' }).options).toEqual([
+      { id: 'north', label: 'Root / North' },
+      { id: 'north-shop', label: 'Root / North / Shop' },
+    ])
+  })
+
+  it('offers every selectable organization when none is selected', () => {
+    const { options, labels } = resolveScopeOrganizations({ items: tree, selectedId: null })
+    expect(options.map((option) => option.id)).toEqual(['north', 'north-shop', 'south', 'south-shop'])
+    expect(labels.get('root')).toBe('Root')
+  })
+})
+
+describe('hydration', () => {
+  it('renders the same markup on the server and on the first client pass', async () => {
+    mockSearch = 'linkTypesOrganizationId=org-1'
+    const element = <CompanyLinkTypeSettings />
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    container.innerHTML = renderToString(element)
+    expect(container.innerHTML).not.toBe('')
+    const onRecoverableError = jest.fn()
+    let root: Root | undefined
+    await act(async () => {
+      root = hydrateRoot(container, element, { onRecoverableError })
+    })
+    expect(onRecoverableError).not.toHaveBeenCalled()
+    await act(async () => root?.unmount())
+    container.remove()
   })
 })

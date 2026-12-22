@@ -1175,8 +1175,11 @@ export const companyLinkTypeDeleteSchema = z.object({
   id: uuid(),
 })
 
+const companyLinkTypeVersionSchema = z.string().max(64).refine((value) => Number.isFinite(Date.parse(value))).optional()
+
 export const companyLinkCreateSchema = scopedSchema.extend({
   linkTypeId: uuid(),
+  linkTypeUpdatedAt: companyLinkTypeVersionSchema,
   sourceCompanyId: uuid(),
   targetCompanyId: uuid(),
 })
@@ -1184,6 +1187,7 @@ export const companyLinkCreateSchema = scopedSchema.extend({
 export const companyLinkUpdateSchema = z.object({
   id: uuid(),
   linkTypeId: uuid().optional(),
+  linkTypeUpdatedAt: companyLinkTypeVersionSchema,
   sourceCompanyId: uuid().optional(),
   targetCompanyId: uuid().optional(),
 })

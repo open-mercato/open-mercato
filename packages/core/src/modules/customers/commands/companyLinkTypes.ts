@@ -24,12 +24,14 @@ import {
 import {
   companyLinkError,
   countActiveLinksForType,
+  forkCompanyLinkWriteManager,
   lockCompanyLinkTypes,
   mapCompanyLinkWriteError,
   normalizeCompanyLinkTypeName,
   type CompanyLinkScope,
 } from '../lib/companyLinks'
 import {
+  ensureOrganizationBelongsToTenant,
   ensureOrganizationScope,
   ensureTenantScope,
   extractUndoPayload,
@@ -131,12 +133,44 @@ async function assertDependencyTypeChangeAllowed(
   if (count > 0) throw await companyLinkError('company_link_type_dependency_type_locked', { count })
 }
 
-async function assertUnchangedSince(
+/**
+ * Undo and redo run only over the state their action left behind. Every replay stamps a new
+ * `updatedAt`, so the locked row is compared by its values and by the exact moment it was
+ * removed; a timestamp comparison would refuse the second of two undos in a row.
+ */
+async function assertStateMatches(
   row: CustomerCompanyLinkType,
   snapshot: CompanyLinkTypeSnapshot | null | undefined,
 ): Promise<void> {
   if (!snapshot) return
-  if (row.updatedAt.toISOString() !== snapshot.updatedAt) throw await companyLinkError('company_link_replay_conflict')
+  const current = toSnapshot(row)
+  if (
+    current.name !== snapshot.name ||
+    current.normalizedName !== snapshot.normalizedName ||
+    current.dependencyType !== snapshot.dependencyType ||
+    current.parentLabel !== snapshot.parentLabel ||
+    current.childLabel !== snapshot.childLabel ||
+    current.deletedAt !== snapshot.deletedAt
+  ) {
+    throw await companyLinkError('company_link_replay_conflict')
+  }
+}
+
+async function lockTypeForRedo(
+  em: EntityManager,
+  ctx: CommandRuntimeContext,
+  before: CompanyLinkTypeSnapshot,
+): Promise<CustomerCompanyLinkType> {
+  const row = await lockSnapshotType(em, ctx, before)
+  if (!row || row.deletedAt) throw await companyLinkError('company_link_type_not_found')
+  await enforceCommandOptimisticLockWithGuards(ctx.container, {
+    resourceKind: COMPANY_LINK_TYPE_RESOURCE_KIND,
+    resourceId: row.id,
+    current: row.updatedAt,
+    request: ctx.request ?? null,
+  })
+  await assertStateMatches(row, before)
+  return row
 }
 
 function applySnapshot(row: CustomerCompanyLinkType, snapshot: CompanyLinkTypeSnapshot) {
@@ -242,7 +276,8 @@ const createCompanyLinkTypeCommand: CommandHandler<CompanyLinkTypeCreateInput, C
     ensureTenantScope(ctx, parsed.tenantId)
     ensureOrganizationScope(ctx, parsed.organizationId)
     const scope = { tenantId: parsed.tenantId, organizationId: parsed.organizationId }
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
+    const em = forkCompanyLinkWriteManager(ctx)
+    await ensureOrganizationBelongsToTenant(em, scope)
     const normalizedName = normalizeCompanyLinkTypeName(parsed.name)
     let row: CustomerCompanyLinkType | null = null
     await runTypeWrite(em, 'customers.company_link_types.create', async () => {
@@ -271,12 +306,12 @@ const createCompanyLinkTypeCommand: CommandHandler<CompanyLinkTypeCreateInput, C
   undo: async ({ logEntry, ctx }) => {
     const after = extractUndoPayload<CompanyLinkTypeUndoPayload>(logEntry)?.after
     if (!after) return
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
+    const em = forkCompanyLinkWriteManager(ctx)
     let removed: CustomerCompanyLinkType | null = null
     await runTypeWrite(em, 'customers.company_link_types.create.undo', async () => {
       const row = await lockSnapshotType(em, ctx, after)
-      if (!row || row.deletedAt) return
-      await assertUnchangedSince(row, after)
+      if (!row) throw await companyLinkError('company_link_type_not_found')
+      await assertStateMatches(row, after)
       await assertTypeUnused(em, row)
       row.deletedAt = new Date()
       removed = row
@@ -286,7 +321,7 @@ const createCompanyLinkTypeCommand: CommandHandler<CompanyLinkTypeCreateInput, C
   redo: async ({ logEntry, ctx }) => {
     const snapshot = resolveRedoSnapshot<CompanyLinkTypeSnapshot>(logEntry)
     if (!snapshot) throw await companyLinkError('company_link_type_not_found')
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
+    const em = forkCompanyLinkWriteManager(ctx)
     let restored: CustomerCompanyLinkType | null = null
     await runTypeWrite(em, 'customers.company_link_types.create.redo', async () => {
       const existing = await lockSnapshotType(em, ctx, snapshot)
@@ -319,7 +354,7 @@ const updateCompanyLinkTypeCommand: CommandHandler<CompanyLinkTypeUpdateInput, C
   id: 'customers.company_link_types.update',
   async execute(rawInput, ctx) {
     const parsed = companyLinkTypeUpdateSchema.parse(rawInput)
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
+    const em = forkCompanyLinkWriteManager(ctx)
     let before: CompanyLinkTypeSnapshot | null = null
     let updated: CustomerCompanyLinkType | null = null
     await runTypeWrite(em, 'customers.company_link_types.update', async () => {
@@ -358,12 +393,12 @@ const updateCompanyLinkTypeCommand: CommandHandler<CompanyLinkTypeUpdateInput, C
     const payload = extractUndoPayload<CompanyLinkTypeUndoPayload>(logEntry)
     const before = payload?.before
     if (!before) return
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
+    const em = forkCompanyLinkWriteManager(ctx)
     let restored: CustomerCompanyLinkType | null = null
     await runTypeWrite(em, 'customers.company_link_types.update.undo', async () => {
       const row = await lockSnapshotType(em, ctx, before)
       if (!row || row.deletedAt) throw await companyLinkError('company_link_type_not_found')
-      await assertUnchangedSince(row, payload?.after)
+      await assertStateMatches(row, payload?.after)
       await assertDependencyTypeChangeAllowed(em, row, before.dependencyType)
       if (before.normalizedName !== row.normalizedName) {
         await assertTypeNameAvailable(em, row, before.normalizedName, row.id)
@@ -374,13 +409,36 @@ const updateCompanyLinkTypeCommand: CommandHandler<CompanyLinkTypeUpdateInput, C
     })
     if (restored) await emitTypeSideEffects(ctx, 'updated', restored, true)
   },
+  redo: async ({ logEntry, ctx }) => {
+    const payload = extractUndoPayload<CompanyLinkTypeUndoPayload>(logEntry)
+    const undone = payload?.before
+    const target = payload?.after
+    if (!undone || !target) throw await companyLinkError('company_link_type_not_found')
+    const em = forkCompanyLinkWriteManager(ctx)
+    let before: CompanyLinkTypeSnapshot | null = null
+    let updated: CustomerCompanyLinkType | null = null
+    await runTypeWrite(em, 'customers.company_link_types.update.redo', async () => {
+      const row = await lockTypeForRedo(em, ctx, undone)
+      await assertDependencyTypeChangeAllowed(em, row, target.dependencyType)
+      if (target.normalizedName !== row.normalizedName) await assertTypeNameAvailable(em, row, target.normalizedName, row.id)
+      before = toSnapshot(row)
+      applySnapshot(row, target)
+      row.updatedAt = new Date()
+      updated = row
+    })
+    const row = updated as unknown as CustomerCompanyLinkType
+    await emitTypeSideEffects(ctx, 'updated', row)
+    const result = { linkTypeId: row.id }
+    lockedSnapshots.set(result, { before, after: toSnapshot(row) })
+    return result
+  },
 }
 
 const deleteCompanyLinkTypeCommand: CommandHandler<CompanyLinkTypeDeleteInput, CompanyLinkTypeResult> = {
   id: 'customers.company_link_types.delete',
   async execute(rawInput, ctx) {
     const parsed = companyLinkTypeDeleteSchema.parse(rawInput)
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
+    const em = forkCompanyLinkWriteManager(ctx)
     let before: CompanyLinkTypeSnapshot | null = null
     let deleted: CustomerCompanyLinkType | null = null
     await runTypeWrite(em, 'customers.company_link_types.delete', async () => {
@@ -405,13 +463,13 @@ const deleteCompanyLinkTypeCommand: CommandHandler<CompanyLinkTypeDeleteInput, C
     const payload = extractUndoPayload<CompanyLinkTypeUndoPayload>(logEntry)
     const before = payload?.before
     if (!before) return
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
+    const em = forkCompanyLinkWriteManager(ctx)
     let restored: CustomerCompanyLinkType | null = null
     await runTypeWrite(em, 'customers.company_link_types.delete.undo', async () => {
       const row = await lockSnapshotType(em, ctx, before)
       if (!row) throw await companyLinkError('company_link_type_not_found')
       if (!row.deletedAt) return
-      await assertUnchangedSince(row, payload?.after)
+      await assertStateMatches(row, payload?.after)
       await assertTypeNameAvailable(em, row, before.normalizedName, row.id)
       applySnapshot(row, before)
       row.deletedAt = null
@@ -419,6 +477,26 @@ const deleteCompanyLinkTypeCommand: CommandHandler<CompanyLinkTypeDeleteInput, C
       restored = row
     })
     if (restored) await emitTypeSideEffects(ctx, 'created', restored, true)
+  },
+  redo: async ({ logEntry, ctx }) => {
+    const undone = extractUndoPayload<CompanyLinkTypeUndoPayload>(logEntry)?.before
+    if (!undone) throw await companyLinkError('company_link_type_not_found')
+    const em = forkCompanyLinkWriteManager(ctx)
+    let before: CompanyLinkTypeSnapshot | null = null
+    let deleted: CustomerCompanyLinkType | null = null
+    await runTypeWrite(em, 'customers.company_link_types.delete.redo', async () => {
+      const row = await lockTypeForRedo(em, ctx, undone)
+      await assertTypeUnused(em, row)
+      before = toSnapshot(row)
+      row.deletedAt = new Date()
+      row.updatedAt = new Date()
+      deleted = row
+    })
+    const row = deleted as unknown as CustomerCompanyLinkType
+    await emitTypeSideEffects(ctx, 'deleted', row)
+    const result = { linkTypeId: row.id }
+    lockedSnapshots.set(result, { before, after: toSnapshot(row) })
+    return result
   },
 }
 

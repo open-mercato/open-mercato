@@ -1,6 +1,8 @@
 /** @jest-environment jsdom */
 
 import * as React from 'react'
+import { hydrateRoot, type Root } from 'react-dom/client'
+import { renderToString } from 'react-dom/server'
 
 jest.mock('@open-mercato/shared/lib/i18n/context', () => {
   const translate = (_key: string, fallback?: string, params?: Record<string, unknown>) =>
@@ -206,10 +208,17 @@ const CHILD_ROW = {
   relatedCompany: { id: 'company-related', displayName: 'Related Retail', deletedAt: null },
 }
 
-function mockApi(options: { types: unknown[]; links: unknown[]; total?: number }) {
+function mockApi(options: { types: unknown[]; links: unknown[]; total?: number; organizationInScope?: boolean }) {
   mockReadApiResultOrThrow.mockImplementation(async (url: string) => {
     if (url.startsWith('/api/customers/company-link-types')) return { items: options.types }
-    return { items: options.links, total: options.total ?? options.links.length, page: 1, pageSize: 20, totalPages: 1 }
+    return {
+      items: options.links,
+      total: options.total ?? options.links.length,
+      page: 1,
+      pageSize: 20,
+      totalPages: 1,
+      organizationInScope: options.organizationInScope ?? true,
+    }
   })
 }
 
@@ -446,6 +455,31 @@ describe('CompanyLinksSection', () => {
     expect(onActionChange.mock.calls.every((call) => call[0] === null)).toBe(true)
   })
 
+  it('keeps a readable link when the name of the related company is hidden', async () => {
+    mockApi({ types: [FRANCHISE_TYPE], links: [{ ...CHILD_ROW, relatedCompany: { ...CHILD_ROW.relatedCompany, displayName: '' } }] })
+    renderSection()
+    expect(await screen.findByRole('link', { name: 'Unnamed company' })).toBeTruthy()
+  })
+
+  it('carries the organization of the viewed company to the settings', async () => {
+    mockApi({ types: [], links: [] })
+    renderSection({ canOpenSettings: true, companyOrganizationId: 'org-child' })
+    const link = await screen.findByRole('link', { name: 'Open customer settings' })
+    expect(link.getAttribute('href')).toBe('/backend/config/customers?linkTypesOrganizationId=org-child#company-link-types')
+  })
+
+  it.each([{ rows: 'no rows', links: [] }, { rows: 'rows', links: [CHILD_ROW] }])(
+    'asks to switch the organization instead of claiming there are no types, with $rows',
+    async ({ links }) => {
+      mockApi({ types: [], links, organizationInScope: false })
+      renderSection({ canOpenSettings: true })
+      expect(await screen.findByText('This company belongs to an organization outside the current selection. Switch to its organization to add or edit relationships.')).toBeTruthy()
+      expect(screen.queryByText(/No relationship types are defined yet/)).toBeNull()
+      expect(screen.queryByRole('link', { name: 'Open customer settings' })).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Add relationship' })).toBeNull()
+    },
+  )
+
   it('tells users without settings access to ask an administrator', async () => {
     mockApi({ types: [], links: [] })
     renderSection()
@@ -547,7 +581,7 @@ describe('CompanyLinksSection add and edit', () => {
       null,
     )
     expect(result).toEqual({ ok: true })
-    const body = { organizationId: 'org-company', linkTypeId: 'type-partner', sourceCompanyId: COMPANY_ID, targetCompanyId: 'company-a' }
+    const body = { organizationId: 'org-company', linkTypeId: 'type-partner', linkTypeUpdatedAt: PARTNER_TYPE.updatedAt, sourceCompanyId: COMPANY_ID, targetCompanyId: 'company-a' }
     expect(mockApiCall).toHaveBeenCalledTimes(1)
     expect(mockApiCall).toHaveBeenCalledWith('/api/customers/company-links', expect.objectContaining({ method: 'POST', body: JSON.stringify(body) }))
     expect(mockWithScopedApiRequestHeaders).not.toHaveBeenCalled()
@@ -566,7 +600,7 @@ describe('CompanyLinksSection add and edit', () => {
     )
     expect(mockApiCall).toHaveBeenCalledWith('/api/customers/company-links', expect.objectContaining({
       method: 'POST',
-      body: JSON.stringify({ linkTypeId: 'type-franchise', sourceCompanyId: 'company-a', targetCompanyId: COMPANY_ID }),
+      body: JSON.stringify({ linkTypeId: 'type-franchise', linkTypeUpdatedAt: FRANCHISE_TYPE.updatedAt, sourceCompanyId: 'company-a', targetCompanyId: COMPANY_ID }),
     }))
   })
 
@@ -616,14 +650,60 @@ describe('CompanyLinksSection add and edit', () => {
     expect(mockWithScopedApiRequestHeaders.mock.calls[0][0]).toEqual({ [OPTIMISTIC_LOCK_HEADER_NAME]: CHILD_ROW.updatedAt })
     expect(mockApiCall).toHaveBeenLastCalledWith('/api/customers/company-links', expect.objectContaining({
       method: 'PUT',
-      body: JSON.stringify({ id: 'link-1', linkTypeId: 'type-franchise', sourceCompanyId: COMPANY_ID, targetCompanyId: 'company-related' }),
+      body: JSON.stringify({ id: 'link-1', linkTypeId: 'type-franchise', linkTypeUpdatedAt: FRANCHISE_TYPE.updatedAt, sourceCompanyId: COMPANY_ID, targetCompanyId: 'company-related' }),
     }))
     expect(mockFlash).toHaveBeenCalledWith('Relationship updated', 'success')
     await latestLinkDialogProps().onSubmit({ type: PARTNER_TYPE as CompanyLinkTypeOption, relatedRole: 'child', relatedCompany: related }, link)
     expect(mockApiCall).toHaveBeenLastCalledWith('/api/customers/company-links', expect.objectContaining({
       method: 'PUT',
-      body: JSON.stringify({ id: 'link-1', linkTypeId: 'type-partner' }),
+      body: JSON.stringify({ id: 'link-1', linkTypeId: 'type-partner', linkTypeUpdatedAt: PARTNER_TYPE.updatedAt }),
     }))
+  })
+
+  it('reloads the types and asks for the direction again when the type changed before the save', async () => {
+    mockApi({ types: [PARTNER_TYPE], links: [CHILD_ROW] })
+    renderSection()
+    await screen.findByRole('link', { name: 'Related Retail' })
+    await waitFor(() => expect(latestLinkDialogProps().types).toHaveLength(1))
+    const directional = { ...FRANCHISE_TYPE, id: 'type-partner', updatedAt: '2026-12-01T11:00:00.000Z' }
+    mockApi({ types: [directional], links: [CHILD_ROW] })
+    mockApiCall.mockResolvedValue({ ok: false, response: new Response('{}', { status: 409 }) })
+    mockRaiseCrudError.mockImplementation(async () => {
+      throw Object.assign(new Error('type changed'), { status: 409, code: 'company_link_type_changed' })
+    })
+    let result: unknown
+    await act(async () => {
+      result = await latestLinkDialogProps().onSubmit(
+        { type: PARTNER_TYPE as CompanyLinkTypeOption, relatedRole: 'child', relatedCompany: ALPHA },
+        null,
+      )
+    })
+    expect(result).toEqual({
+      ok: false,
+      directionOutdated: true,
+      message: 'This relationship type changed while the form was open. Check the type and the direction, then save again.',
+    })
+    await waitFor(() => expect(latestLinkDialogProps().types[0]).toMatchObject({ dependencyType: 'parent_child', updatedAt: directional.updatedAt }))
+    expect(mockFlash).not.toHaveBeenCalled()
+    expect(mockReportTelemetryError).not.toHaveBeenCalled()
+  })
+
+  it('stops offering a type that was deleted while the form was open', async () => {
+    mockApi({ types: [FRANCHISE_TYPE, PARTNER_TYPE], links: [CHILD_ROW] })
+    renderSection()
+    await screen.findByRole('link', { name: 'Related Retail' })
+    await waitFor(() => expect(latestLinkDialogProps().types).toHaveLength(2))
+    mockApi({ types: [FRANCHISE_TYPE], links: [CHILD_ROW] })
+    mockApiCall.mockResolvedValue({ ok: false, response: new Response('{}', { status: 404 }) })
+    mockRaiseCrudError.mockImplementation(async () => {
+      throw Object.assign(new Error('Relationship type not found.'), { status: 404, code: 'company_link_type_not_found' })
+    })
+    let result: unknown
+    await act(async () => {
+      result = await latestLinkDialogProps().onSubmit({ type: PARTNER_TYPE as CompanyLinkTypeOption, relatedRole: null, relatedCompany: ALPHA }, null)
+    })
+    expect(result).toEqual({ ok: false, message: 'Relationship type not found.' })
+    await waitFor(() => expect(latestLinkDialogProps().types).toHaveLength(1))
   })
 
   it('leaves a stale edit to the conflict bar without an inline message', async () => {
@@ -740,5 +820,24 @@ describe('buildCompanyLinkEndpoints', () => {
       sourceCompanyId: COMPANY_ID,
       targetCompanyId: 'company-related',
     })
+  })
+})
+
+describe('hydration', () => {
+  it('renders the same markup on the server and on the first client pass', async () => {
+    mockApi({ types: [FRANCHISE_TYPE], links: [CHILD_ROW] })
+    const element = <CompanyLinksSection companyId={COMPANY_ID} companyName="Self Co" companyOrganizationId="org-1" canManage canOpenSettings />
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    container.innerHTML = renderToString(element)
+    expect(container.innerHTML).not.toBe('')
+    const onRecoverableError = jest.fn()
+    let root: Root | undefined
+    await act(async () => {
+      root = hydrateRoot(container, element, { onRecoverableError })
+    })
+    expect(onRecoverableError).not.toHaveBeenCalled()
+    await act(async () => root?.unmount())
+    container.remove()
   })
 })

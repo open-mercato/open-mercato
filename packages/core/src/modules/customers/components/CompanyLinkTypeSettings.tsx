@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { useSearchParams } from 'next/navigation'
 import type { SortingState } from '@tanstack/react-table'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import { Button } from '@open-mercato/ui/primitives/button'
@@ -20,10 +21,10 @@ import { raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
-import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import {
   COMPANY_LINK_TYPE_SETTINGS_ANCHOR,
+  COMPANY_LINK_TYPE_SETTINGS_ORGANIZATION_PARAM,
   type CompanyLinkDependencyType,
   type CompanyLinkTypeOption,
   isCompanyLinkRuleRejection,
@@ -31,6 +32,8 @@ import {
   reportCompanyLinkFailure,
 } from './detail/companyLinkTypes'
 import { COMPANY_LINK_TYPES_ENDPOINT, loadAllCompanyLinkTypes } from './detail/loadCompanyLinkTypes'
+import { CompanyLinkTypeOrganizationSelect } from './CompanyLinkTypeOrganizationSelect'
+import { useCompanyLinkTypeOrganizations } from './useCompanyLinkTypeOrganizations'
 
 type DialogState = { open: boolean } & ({ mode: 'create' } | { mode: 'edit'; entry: CompanyLinkTypeOption })
 
@@ -42,11 +45,13 @@ type FormState = {
   dependencyType: CompanyLinkDependencyType
   parentLabel: string
   childLabel: string
+  organizationId: string | null
 }
 
-const EMPTY_FORM: FormState = { name: '', dependencyType: 'equal', parentLabel: '', childLabel: '' }
+const EMPTY_FORM: FormState = { name: '', dependencyType: 'equal', parentLabel: '', childLabel: '', organizationId: null }
 const PAGE_SIZE = 50
 const DEFAULT_SORTING: SortingState = [{ id: 'name', desc: false }]
+const DEPENDENCY_LOCKED_CODE = 'company_link_type_dependency_type_locked'
 const DUPLICATE_NAME_CODE = 'company_link_type_duplicate_name'
 
 function compareTypes(
@@ -64,7 +69,12 @@ function compareTypes(
 
 export default function CompanyLinkTypeSettings(): React.ReactElement {
   const t = useT()
-  const scopeVersion = useOrganizationScopeVersion()
+  const searchParams = useSearchParams()
+  const loadFailedLabel = t('customers.companyLinkTypes.errors.loadFailed', 'Failed to load relationship types.')
+  const organizations = useCompanyLinkTypeOrganizations(loadFailedLabel)
+  const [organizationFilter, setOrganizationFilter] = React.useState<string | null>(
+    () => searchParams?.get(COMPANY_LINK_TYPE_SETTINGS_ORGANIZATION_PARAM) ?? null,
+  )
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const sectionRef = React.useRef<HTMLElement | null>(null)
   const [types, setTypes] = React.useState<CompanyLinkTypeOption[]>([])
@@ -97,24 +107,32 @@ export default function CompanyLinkTypeSettings(): React.ReactElement {
     const requestId = ++loadRequestRef.current
     setLoading(true)
     setLoadError(null)
-    const loadFailed = t('customers.companyLinkTypes.errors.loadFailed', 'Failed to load relationship types.')
     try {
-      const loaded = await loadAllCompanyLinkTypes({ errorMessage: loadFailed })
+      const loaded = await loadAllCompanyLinkTypes({ organizationId: organizationFilter, errorMessage: loadFailedLabel })
       if (requestId !== loadRequestRef.current) return
       setTypes(loaded)
     } catch (error) {
       if (requestId !== loadRequestRef.current) return
       reportCompanyLinkFailure('customers.company_link_types_load_failed', error)
       setTypes([])
-      setLoadError(error instanceof Error && error.message.trim() ? error.message : loadFailed)
+      setLoadError(error instanceof Error && error.message.trim() ? error.message : loadFailedLabel)
     } finally {
       if (requestId === loadRequestRef.current) setLoading(false)
     }
-  }, [t])
+  }, [loadFailedLabel, organizationFilter])
 
+  const scopeVersion = organizations.scopeVersion
   React.useEffect(() => {
     void loadTypes()
   }, [loadTypes, scopeVersion])
+
+  const organizationOptions = organizations.options
+  const organizationsReady = organizations.status === 'ready'
+  const spansOrganizations = organizationOptions.length > 1
+  React.useEffect(() => {
+    if (!organizationsReady || !organizationFilter) return
+    if (!organizationOptions.some((option) => option.id === organizationFilter)) setOrganizationFilter(null)
+  }, [organizationFilter, organizationOptions, organizationsReady])
 
   React.useEffect(() => {
     if (typeof window === 'undefined' || window.location.hash !== `#${COMPANY_LINK_TYPE_SETTINGS_ANCHOR}`) return
@@ -140,10 +158,11 @@ export default function CompanyLinkTypeSettings(): React.ReactElement {
   )
 
   const openCreate = React.useCallback(() => {
-    setForm(EMPTY_FORM)
+    const onlyOrganizationId = organizationOptions.length === 1 ? organizationOptions[0].id : null
+    setForm({ ...EMPTY_FORM, organizationId: organizationFilter ?? onlyOrganizationId })
     setNameError(null)
     setDialog({ open: true, mode: 'create' })
-  }, [])
+  }, [organizationFilter, organizationOptions])
 
   const openEdit = React.useCallback((entry: CompanyLinkTypeOption) => {
     setForm({
@@ -151,14 +170,17 @@ export default function CompanyLinkTypeSettings(): React.ReactElement {
       dependencyType: entry.dependencyType,
       parentLabel: entry.parentLabel ?? '',
       childLabel: entry.childLabel ?? '',
+      organizationId: entry.organizationId ?? null,
     })
     setNameError(null)
     setDialog({ open: true, mode: 'edit', entry })
   }, [])
 
   const isParentChild = form.dependencyType === 'parent_child'
+  const organizationChosen =
+    dialog.mode === 'edit' || !spansOrganizations || organizationOptions.some((option) => option.id === form.organizationId)
   const canSubmit =
-    form.name.trim().length > 0 && (!isParentChild || (form.parentLabel.trim().length > 0 && form.childLabel.trim().length > 0))
+    organizationChosen && form.name.trim().length > 0 && (!isParentChild || (form.parentLabel.trim().length > 0 && form.childLabel.trim().length > 0))
 
   const handleSubmit = React.useCallback(async () => {
     if (!dialog.open || !canSubmit || submitting) return
@@ -168,6 +190,10 @@ export default function CompanyLinkTypeSettings(): React.ReactElement {
       parentLabel: isParentChild ? form.parentLabel.trim() : null,
       childLabel: isParentChild ? form.childLabel.trim() : null,
     }
+    const body =
+      dialog.mode === 'create'
+        ? { ...(form.organizationId ? { organizationId: form.organizationId } : {}), ...payload }
+        : { id: dialog.entry.id, ...payload }
     const failure =
       dialog.mode === 'create'
         ? t('customers.companyLinkTypes.errors.createFailed', 'Failed to create the relationship type.')
@@ -181,7 +207,7 @@ export default function CompanyLinkTypeSettings(): React.ReactElement {
             apiCall(COMPANY_LINK_TYPES_ENDPOINT, {
               method: dialog.mode === 'create' ? 'POST' : 'PUT',
               headers: { 'content-type': 'application/json' },
-              body: JSON.stringify(dialog.mode === 'create' ? payload : { id: dialog.entry.id, ...payload }),
+              body: JSON.stringify(body),
             })
           const res =
             dialog.mode === 'create'
@@ -190,7 +216,7 @@ export default function CompanyLinkTypeSettings(): React.ReactElement {
           if (!res.ok) await raiseCrudError(res.response, failure)
         },
         context: mutationContext,
-        mutationPayload: { action: dialog.mode, ...payload },
+        mutationPayload: { action: dialog.mode, ...body },
       })
       flash(
         dialog.mode === 'create'
@@ -201,7 +227,13 @@ export default function CompanyLinkTypeSettings(): React.ReactElement {
       closeDialog()
       await loadTypes()
     } catch (error) {
-      if (readCompanyLinkErrorCode(error) === DUPLICATE_NAME_CODE) {
+      const errorCode = readCompanyLinkErrorCode(error)
+      if (errorCode === DEPENDENCY_LOCKED_CODE && dialog.mode === 'edit') {
+        const { dependencyType, parentLabel, childLabel } = dialog.entry
+        setForm((prev) => ({ ...prev, dependencyType, parentLabel: parentLabel ?? '', childLabel: childLabel ?? '' }))
+        void loadTypes()
+      }
+      if (errorCode === DUPLICATE_NAME_CODE) {
         setNameError(
           error instanceof Error && error.message.trim()
             ? error.message
@@ -265,6 +297,8 @@ export default function CompanyLinkTypeSettings(): React.ReactElement {
   )
 
   const handleKeyDown = (event: React.KeyboardEvent) => {
+    // An open select bubbles here through its React portal; Enter there chooses an option, it does not submit.
+    if (!(event.target instanceof Node) || !event.currentTarget.contains(event.target)) return
     if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
       event.preventDefault()
       void handleSubmit()
@@ -302,6 +336,7 @@ export default function CompanyLinkTypeSettings(): React.ReactElement {
   )
 
   const title = t('customers.companyLinkTypes.title', 'Company relationship types')
+  const organizationLabels = organizations.labels
 
   const columns = React.useMemo<ColumnDef<CompanyLinkTypeOption>[]>(
     () => [
@@ -315,6 +350,21 @@ export default function CompanyLinkTypeSettings(): React.ReactElement {
           </span>
         ),
       },
+      ...(spansOrganizations
+        ? [
+            {
+              id: 'organization',
+              header: t('customers.companyLinkTypes.columns.organization', 'Organization'),
+              enableSorting: false,
+              meta: { priority: 2, truncate: false },
+              cell: ({ row }) => (
+                <span className="block max-w-sm whitespace-normal break-words">
+                  {row.original.organizationId ? organizationLabels.get(row.original.organizationId) ?? '—' : '—'}
+                </span>
+              ),
+            } satisfies ColumnDef<CompanyLinkTypeOption>,
+          ]
+        : []),
       {
         accessorKey: 'dependencyType',
         header: t('customers.companyLinkTypes.columns.dependency', 'Dependency'),
@@ -342,10 +392,18 @@ export default function CompanyLinkTypeSettings(): React.ReactElement {
         cell: ({ row }) => <span>{row.original.usageCount}</span>,
       },
     ],
-    [dependencyLabels, t],
+    [dependencyLabels, organizationLabels, spansOrganizations, t],
   )
 
-  const lockedDependency = dialog.mode === 'edit' && dialog.entry.usageCount > 0
+  const loadFailure = loadError ?? (organizations.status === 'failed' ? loadFailedLabel : null)
+  const reloadOrganizations = organizations.reload
+  const handleRetry = React.useCallback(() => {
+    if (organizations.status === 'failed') reloadOrganizations()
+    void loadTypes()
+  }, [loadTypes, organizations.status, reloadOrganizations])
+
+  const lockedDependency =
+    dialog.mode === 'edit' && (types.find((entry) => entry.id === dialog.entry.id)?.usageCount ?? dialog.entry.usageCount) > 0
 
   return (
     <section
@@ -361,11 +419,11 @@ export default function CompanyLinkTypeSettings(): React.ReactElement {
         </p>
       </div>
       <div className="px-2 py-4 sm:px-4">
-        {loadError ? (
+        {loadFailure ? (
           <ErrorMessage
-            label={loadError}
+            label={loadFailure}
             action={(
-              <Button type="button" variant="outline" size="sm" onClick={() => void loadTypes()}>
+              <Button type="button" variant="outline" size="sm" onClick={handleRetry}>
                 {t('customers.companyLinks.retry', 'Retry')}
               </Button>
             )}
@@ -381,9 +439,27 @@ export default function CompanyLinkTypeSettings(): React.ReactElement {
               title={title}
               titleHeadingLevel={2}
               actions={(
-                <Button size="sm" onClick={openCreate}>
-                  {t('customers.companyLinkTypes.actions.create', 'Add relationship type')}
-                </Button>
+                <>
+                  {spansOrganizations ? (
+                    <CompanyLinkTypeOrganizationSelect
+                      value={organizationFilter}
+                      options={organizationOptions}
+                      onChange={(next) => {
+                        setOrganizationFilter(next)
+                        setPage(1)
+                      }}
+                      allLabel={t('customers.companyLinkTypes.filters.allOrganizations', 'All organizations')}
+                      triggerProps={{
+                        'aria-label': t('customers.companyLinkTypes.filters.organization', 'Organization'),
+                        className: 'w-40 sm:w-56',
+                        'data-testid': 'company-link-type-organization-filter',
+                      }}
+                    />
+                  ) : null}
+                  <Button size="sm" onClick={openCreate} disabled={!organizationsReady}>
+                    {t('customers.companyLinkTypes.actions.create', 'Add relationship type')}
+                  </Button>
+                </>
               )}
               columns={columns}
               data={pageRows}
@@ -442,6 +518,27 @@ export default function CompanyLinkTypeSettings(): React.ReactElement {
             </DialogTitle>
           </DialogHeader>
           <div className="space-y-4 py-2">
+            {spansOrganizations ? (
+              <div className="space-y-2">
+                <Label htmlFor={dialog.mode === 'edit' ? undefined : 'company-link-type-organization'}>{t('customers.companyLinkTypes.form.organization', 'Organization')}</Label>
+                {dialog.mode === 'edit' ? (
+                  <p className="break-words text-sm text-foreground" data-testid="company-link-type-organization">
+                    {form.organizationId ? organizationLabels.get(form.organizationId) ?? '—' : '—'}
+                  </p>
+                ) : (
+                  <CompanyLinkTypeOrganizationSelect
+                    value={form.organizationId}
+                    options={organizationOptions}
+                    onChange={(next) => {
+                      setNameError(null)
+                      setForm((prev) => ({ ...prev, organizationId: next }))
+                    }}
+                    placeholder={t('customers.companyLinkTypes.form.organizationPlaceholder', 'Choose an organization')}
+                    triggerProps={{ id: 'company-link-type-organization', 'data-testid': 'company-link-type-organization' }}
+                  />
+                )}
+              </div>
+            ) : null}
             <FormField
               id="company-link-type-name"
               label={t('customers.companyLinkTypes.form.name', 'Name')}

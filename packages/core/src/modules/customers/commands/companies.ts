@@ -98,7 +98,7 @@ import { resolveRedoSnapshot } from '@open-mercato/shared/lib/commands/redo'
 import { reviveSnapshotDates } from '@open-mercato/shared/lib/commands/undo'
 import { resolveExactDecimal, withExactAmounts } from '@open-mercato/shared/lib/decimal'
 import { assertValidCompanyParent, lockCompanyHierarchy } from '../lib/companyHierarchy'
-import { countActiveCompanyLinks, deleteRemovedCompanyLinks } from '../lib/companyLinks'
+import { countActiveCompanyLinks, countRemovedCompanyLinks, deleteRemovedCompanyLinks } from '../lib/companyLinks'
 import { identifierConflict, initialCompanyIdentifiers } from '../lib/companyIdentifierValues'
 import {
   identifierScope,
@@ -1063,7 +1063,8 @@ const createCompanyCommand: CommandHandler<
       await assertCompanyHasNoBlockingDependents(em, entity, ctx)
       const indexDeletes = await loadEntityChildIndexEntries(em, entity)
       if (indexDeletes.length || await em.count(CustomerLabelAssignment, { entity, ...scope })
-        || await em.count(CustomerPersonCompanyLink, deletedPersonLinks)) {
+        || await em.count(CustomerPersonCompanyLink, deletedPersonLinks)
+        || await countRemovedCompanyLinks(em, scope, entity.id)) {
         await requireEntityCleanupAccess(em, entity, ctx, 'customers.companies.manage')
       }
       const profile = await findOneWithDecryption(em, CustomerCompanyProfile, { entity, ...scope }, undefined, scope)

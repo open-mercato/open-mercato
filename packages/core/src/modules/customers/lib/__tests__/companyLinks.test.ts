@@ -12,6 +12,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: (...args: unknown[]) => mockFindWithDecryption(...args),
 }))
 
+import { DummyDriver, Kysely, PostgresAdapter, PostgresIntrospector, PostgresQueryCompiler } from 'kysely'
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -105,40 +106,56 @@ describe('companyLinkError', () => {
 })
 
 describe('lockCompanyLinkTypes', () => {
-  it('locks the types in id order and re-reads them from the database', async () => {
-    mockFindOneWithDecryption.mockReset()
-    mockFindOneWithDecryption.mockImplementation(async (_em: unknown, _entity: unknown, where: { id: string }) => ({ id: where.id }))
+  it('locks the types with one statement in id order and re-reads them from the database', async () => {
+    mockFindWithDecryption.mockReset()
+    mockFindWithDecryption.mockResolvedValue([{ id: LOWER_ID }, { id: HIGHER_ID }])
     const locked = await lockCompanyLinkTypes({} as EntityManager, SCOPE, [HIGHER_ID, LOWER_ID.toUpperCase(), LOWER_ID])
     expect(Array.from(locked.keys())).toEqual([LOWER_ID, HIGHER_ID])
-    expect(mockFindOneWithDecryption).toHaveBeenCalledTimes(2)
-    for (const call of mockFindOneWithDecryption.mock.calls) {
-      expect(call[1]).toBe(CustomerCompanyLinkType)
-      expect(call[3]).toMatchObject({ lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
-    }
+    expect(mockFindWithDecryption).toHaveBeenCalledTimes(1)
+    const [, entity, where, options] = mockFindWithDecryption.mock.calls[0]
+    expect(entity).toBe(CustomerCompanyLinkType)
+    expect(where).toEqual({ id: { $in: [LOWER_ID, HIGHER_ID] }, tenantId: SCOPE.tenantId, organizationId: SCOPE.organizationId })
+    expect(options).toEqual({ lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true, orderBy: { id: 'asc' } })
   })
 })
 
 describe('lockCompanyRows', () => {
-  it('locks the live company rows in id order with a row lock', async () => {
-    mockFindOneWithDecryption.mockReset()
-    mockFindOneWithDecryption.mockImplementation(async (_em: unknown, _entity: unknown, where: { id: string }) => ({ id: where.id }))
-    const locked = await lockCompanyRows({} as EntityManager, SCOPE, [HIGHER_ID, LOWER_ID.toUpperCase(), LOWER_ID])
-    expect(Array.from(locked.keys())).toEqual([LOWER_ID, HIGHER_ID])
-    expect(mockFindOneWithDecryption.mock.calls.map((call) => (call[2] as { id: string }).id)).toEqual([LOWER_ID, HIGHER_ID])
-    for (const call of mockFindOneWithDecryption.mock.calls) {
-      expect(call[1]).toBe(CustomerEntity)
-      expect(call[2]).toMatchObject({ kind: 'company', deletedAt: null, tenantId: SCOPE.tenantId, organizationId: SCOPE.organizationId })
-      expect(call[3]).toEqual({ lockMode: LockMode.PESSIMISTIC_WRITE })
-    }
+  function makeLockEm(found: string[]) {
+    const statements: Array<{ sql: string; parameters: readonly unknown[] }> = []
+    const database = new Kysely<unknown>({
+      dialect: {
+        createAdapter: () => new PostgresAdapter(),
+        createDriver: () => ({
+          ...new DummyDriver(),
+          init: async () => undefined,
+          acquireConnection: async () => ({
+            executeQuery: async (query) => {
+              statements.push({ sql: query.sql, parameters: query.parameters })
+              return { rows: found.map((id) => ({ id })) as never[] }
+            },
+            streamQuery: () => { throw new Error('[internal] streaming is not supported') },
+          }),
+          releaseConnection: async () => undefined,
+        }) as unknown as DummyDriver,
+        createIntrospector: (db) => new PostgresIntrospector(db),
+        createQueryCompiler: () => new PostgresQueryCompiler(),
+      },
+    })
+    return { em: { getKysely: () => database } as unknown as EntityManager, statements }
+  }
+
+  it('locks the live company rows with one statement in id order and leaves their keys shareable', async () => {
+    const { em, statements } = makeLockEm([LOWER_ID, HIGHER_ID])
+    const locked = await lockCompanyRows(em, SCOPE, [HIGHER_ID, LOWER_ID.toUpperCase(), LOWER_ID])
+    expect(Array.from(locked)).toEqual([LOWER_ID, HIGHER_ID])
+    expect(statements).toHaveLength(1)
+    expect(statements[0].sql).toMatch(/"deleted_at" is null.* order by "id" for no key update$/)
+    expect(statements[0].parameters).toEqual([LOWER_ID, HIGHER_ID, 'company', SCOPE.tenantId, SCOPE.organizationId])
   })
 
   it('leaves out companies that are missing or deleted', async () => {
-    mockFindOneWithDecryption.mockReset()
-    mockFindOneWithDecryption.mockImplementation(async (_em: unknown, _entity: unknown, where: { id: string }) =>
-      where.id === LOWER_ID ? { id: where.id } : null,
-    )
-    const locked = await lockCompanyRows({} as EntityManager, SCOPE, [LOWER_ID, HIGHER_ID])
-    expect(Array.from(locked.keys())).toEqual([LOWER_ID])
+    const { em } = makeLockEm([LOWER_ID])
+    expect(Array.from(await lockCompanyRows(em, SCOPE, [LOWER_ID, HIGHER_ID]))).toEqual([LOWER_ID])
   })
 })
 
@@ -238,15 +255,12 @@ type InvariantEmOptions = {
 }
 
 function makeInvariantEm(options: InvariantEmOptions = {}) {
-  const count = jest.fn(async (_ctor: unknown, where: Record<string, unknown>) => {
-    if ('$or' in where) {
-      const branches = where.$or as Array<Record<string, string>>
-      const companyId = branches[0].sourceCompanyEntityId
-      return options.activeLinks?.[companyId] ?? 0
-    }
-    return options.duplicates ?? 0
-  })
-  const execute = jest.fn(async () => [options.cycleRow ?? { reaches_child: null, max_depth: null }])
+  const count = jest.fn(async (_ctor: unknown, _where: Record<string, unknown>) => options.duplicates ?? 0)
+  const execute = jest.fn(async (sql: string, _params: unknown[]): Promise<unknown[]> =>
+    sql.includes('as company_id')
+      ? Object.entries(options.activeLinks ?? {}).map(([companyId, links]) => ({ company_id: companyId, count: String(links) }))
+      : [options.cycleRow ?? { reaches_child: null, max_depth: null }],
+  )
   return { em: { count, execute } as unknown as EntityManager, count, execute }
 }
 
@@ -317,7 +331,7 @@ describe('assertCompanyLinkInvariants', () => {
 
   it('skips the single-parent and cycle checks for equal types', async () => {
     const { em, execute } = makeInvariantEm()
-    await assertCompanyLinkInvariants(em, baseInput(makeType('equal')))
+    await assertCompanyLinkInvariants(em, baseInput(makeType('equal'), { checkCardinality: false }))
     expect(execute).not.toHaveBeenCalled()
     expect(mockFindOneWithDecryption).not.toHaveBeenCalled()
   })
@@ -478,6 +492,26 @@ describe('loadCompanyLinksView', () => {
     expect(view.items.map((item) => item.relatedCompany.id)).toEqual(['company-b'])
     expect(view.total).toBe(1)
     expect(filterReadable).toHaveBeenCalledTimes(1)
+  })
+
+  it('searches and returns only the names field access leaves visible', async () => {
+    setupLinksView({
+      links: [
+        { id: 'link-1', linkTypeId: 'type-partner', sourceCompanyEntityId: VIEWED_ID, targetCompanyEntityId: 'company-a', updatedAt },
+        { id: 'link-2', linkTypeId: 'type-partner', sourceCompanyEntityId: 'company-b', targetCompanyEntityId: VIEWED_ID, updatedAt },
+      ],
+      companies: [
+        { id: 'company-a', displayName: 'Alpha' },
+        { id: 'company-b', displayName: 'Beta' },
+      ],
+      types: [partner],
+    })
+    const readCompanies = async (companies: Array<{ id: string; displayName?: string | null; organizationId: string }>) =>
+      companies.map(({ displayName, ...company }) => (company.id === 'company-a' ? company : { ...company, displayName }))
+    const all = await loadCompanyLinksView(em, SCOPE, VIEWED_ID, defaultQuery, readCompanies)
+    expect(all.items.map((item) => item.relatedCompany.displayName)).toEqual(['', 'Beta'])
+    const search = await loadCompanyLinksView(em, SCOPE, VIEWED_ID, { ...defaultQuery, search: 'alpha' }, readCompanies)
+    expect(search.total).toBe(0)
   })
 
   it('sorts by related name in the requested direction, then type name, and searches case-insensitively', async () => {

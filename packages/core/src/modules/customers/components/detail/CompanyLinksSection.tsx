@@ -17,6 +17,7 @@ import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { useLiveRefetch } from '@open-mercato/ui/backend/injection/useLiveRefetch'
 import type { AppEventPayload } from '@open-mercato/shared/modules/widgets/injection'
+import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@open-mercato/ui/primitives/select'
 import { Tag } from '@open-mercato/ui/primitives/tag'
@@ -27,7 +28,7 @@ import {
   type CompanyLinkSubmitResult,
 } from './CompanyLinkDialog'
 import {
-  COMPANY_LINK_TYPE_SETTINGS_ANCHOR,
+  companyLinkTypeSettingsHref,
   isCompanyLinkRuleRejection,
   normalizeCompanyLinkRow,
   readCompanyLinkErrorCode,
@@ -39,11 +40,10 @@ import { loadAllCompanyLinkTypes } from './loadCompanyLinkTypes'
 
 const PAGE_SIZE = 20
 const MAX_SEARCH_LENGTH = 200
+const LIVE_REFRESH_WINDOW_MS = 500
 const LINKS_ENDPOINT = '/api/customers/company-links'
 const ALL_LINK_TYPES = 'all'
 const DEFAULT_SORTING: SortingState = [{ id: 'relatedCompany', desc: false }]
-
-const COMPANY_LINK_TYPE_SETTINGS_HREF = `/backend/config/customers#${COMPANY_LINK_TYPE_SETTINGS_ANCHOR}`
 
 function relatedCompanyHref(companyId: string): string {
   return `/backend/customers/companies-v2/${encodeURIComponent(companyId)}?tab=relationships`
@@ -51,7 +51,7 @@ function relatedCompanyHref(companyId: string): string {
 
 type GuardedMutationRunner = <T,>(operation: () => Promise<T>, mutationPayload?: Record<string, unknown>) => Promise<T>
 
-type LinksPayload = { items?: unknown[]; total?: number; page?: number; pageSize?: number; totalPages?: number }
+type LinksPayload = { items?: unknown[]; total?: number; page?: number; pageSize?: number; totalPages?: number; organizationInScope?: boolean }
 
 type LinkDialogState = { open: boolean; link: CompanyLinkRow | null }
 
@@ -76,6 +76,7 @@ function sameLinkTypes(left: CompanyLinkTypeOption[], right: CompanyLinkTypeOpti
     const other = right[index]
     return (
       type.id === other.id &&
+      type.updatedAt === other.updatedAt &&
       type.name === other.name &&
       type.dependencyType === other.dependencyType &&
       type.parentLabel === other.parentLabel &&
@@ -107,9 +108,11 @@ export function CompanyLinksSection({
   const [sorting, setSorting] = React.useState<SortingState>(DEFAULT_SORTING)
   const [loading, setLoading] = React.useState(true)
   const [loaded, setLoaded] = React.useState(false)
+  const [organizationInScope, setOrganizationInScope] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
   const [reloadToken, setReloadToken] = React.useState(0)
   const [dialog, setDialog] = React.useState<LinkDialogState>({ open: false, link: null })
+  const unnamedCompanyLabel = t('customers.deals.list.unnamedCompany', 'Unnamed company')
   const loadErrorLabel = t('customers.companyLinks.errors.loadFailed', 'Failed to load the company relationships.')
   const typesLoadErrorLabel = t('customers.companyLinkTypes.errors.loadFailed', 'Failed to load relationship types.')
   const appliedSearch = search.trim().slice(0, MAX_SEARCH_LENGTH)
@@ -181,10 +184,11 @@ export function CompanyLinksSection({
       .then((payload) => {
         if (cancelled) return
         const items = Array.isArray(payload?.items) ? payload.items : []
-        setRows(items.map((item) => normalizeCompanyLinkRow(item as Record<string, unknown>)).filter((row): row is CompanyLinkRow => row !== null))
+        setRows(items.map((item) => normalizeCompanyLinkRow(item as Record<string, unknown>, unnamedCompanyLabel)).filter((row): row is CompanyLinkRow => row !== null))
         const nextTotal = typeof payload?.total === 'number' ? payload.total : 0
         setTotal(nextTotal)
         setTotalIsFiltered(Boolean(appliedSearch || linkTypeFilter))
+        setOrganizationInScope(payload?.organizationInScope !== false)
         if (typeof payload?.page === 'number' && payload.page !== page) setPage(payload.page)
         if (!appliedSearch && !linkTypeFilter) reportTotal(nextTotal)
         setLoaded(true)
@@ -200,7 +204,7 @@ export function CompanyLinksSection({
     return () => {
       cancelled = true
     }
-  }, [appliedSearch, companyId, linkTypeFilter, loadErrorLabel, page, reloadToken, reportTotal, sortParam])
+  }, [appliedSearch, companyId, linkTypeFilter, loadErrorLabel, page, reloadToken, reportTotal, sortParam, unnamedCompanyLabel])
 
   const involvesCompany = React.useCallback(
     (event: AppEventPayload) => {
@@ -210,7 +214,7 @@ export function CompanyLinksSection({
     [companyId],
   )
 
-  useLiveRefetch('customers.company_link.*', reload, { filter: involvesCompany, deps: [involvesCompany, reload] })
+  useLiveRefetch('customers.company_link.*', reload, { filter: involvesCompany, deps: [involvesCompany, reload], coalesceMs: LIVE_REFRESH_WINDOW_MS })
 
   const canAdd = canManage && types.length > 0
   const openAdd = React.useCallback(() => setDialog({ open: true, link: null }), [])
@@ -224,9 +228,13 @@ export function CompanyLinksSection({
     async (input: CompanyLinkSubmitInput, link: CompanyLinkRow | null): Promise<CompanyLinkSubmitResult> => {
       const endpoints = buildCompanyLinkEndpoints(companyId, input.relatedCompany.id, input.type, input.relatedRole)
       const directed = input.type.dependencyType === 'parent_child'
+      const displayedType = {
+        linkTypeId: input.type.id,
+        ...(input.type.updatedAt ? { linkTypeUpdatedAt: input.type.updatedAt } : {}),
+      }
       const body: Record<string, unknown> = link
-        ? { id: link.id, linkTypeId: input.type.id, ...(directed ? endpoints : {}) }
-        : { ...(companyOrganizationId ? { organizationId: companyOrganizationId } : {}), linkTypeId: input.type.id, ...endpoints }
+        ? { id: link.id, ...displayedType, ...(directed ? endpoints : {}) }
+        : { ...(companyOrganizationId ? { organizationId: companyOrganizationId } : {}), ...displayedType, ...endpoints }
       const failure = link
         ? t('customers.companyLinks.errors.updateFailed', 'Failed to update the relationship.')
         : t('customers.companyLinks.errors.createFailed', 'Failed to add the relationship.')
@@ -250,7 +258,20 @@ export function CompanyLinksSection({
         }
         if (surfaceRecordConflict(err, t, { onRefresh: refreshAfterConflict })) return { ok: false }
         if (!isCompanyLinkRuleRejection(err)) reportCompanyLinkFailure('customers.company_link_save_failed', err)
-        if (readCompanyLinkErrorCode(err) === 'company_link_parent_exists') {
+        const errorCode = readCompanyLinkErrorCode(err)
+        if (errorCode === 'company_link_type_changed') {
+          reload()
+          return {
+            ok: false,
+            directionOutdated: true,
+            message: t(
+              'customers.companyLinks.errors.typeChanged',
+              'This relationship type changed while the form was open. Check the type and the direction, then save again.',
+            ),
+          }
+        }
+        if (errorCode === 'company_link_type_not_found') reload()
+        if (errorCode === 'company_link_parent_exists') {
           return {
             ok: false,
             message: t('customers.companyLinks.errors.parentExistsFor', '{{name}} already has a parent of this relationship type.', {
@@ -423,6 +444,11 @@ export function CompanyLinksSection({
     </Button>
   )
 
+  const organizationOutOfScopeLabel = t(
+    'customers.companyLinks.organizationOutOfScope',
+    'This company belongs to an organization outside the current selection. Switch to its organization to add or edit relationships.',
+  )
+
   return (
     <section
       aria-label={t('customers.companyLinks.title', 'Relationships')}
@@ -434,12 +460,22 @@ export function CompanyLinksSection({
           <ErrorMessage label={typesLoadErrorLabel} action={retryButton} />
         </div>
       ) : null}
+      {canManage && !organizationInScope && !error && rows.length > 0 ? (
+        <Alert status="information">
+          <AlertDescription>{organizationOutOfScopeLabel}</AlertDescription>
+        </Alert>
+      ) : null}
       {!loaded && loading ? (
         <LoadingMessage label={t('customers.companyLinks.loading', 'Loading relationships…')} />
       ) : error ? (
         <ErrorMessage label={error} action={retryButton} />
       ) : total === 0 && !isFiltered && !totalIsFiltered ? (
-        typesStatus === 'failed' ? null : typesStatus === 'ready' && types.length === 0 ? (
+        typesStatus === 'failed' ? null : canManage && !organizationInScope ? (
+          <TabEmptyState
+            title={t('customers.companyLinks.emptyTitle', 'No relationships yet')}
+            description={organizationOutOfScopeLabel}
+          />
+        ) : typesStatus === 'ready' && types.length === 0 ? (
           <TabEmptyState
             title={t('customers.companyLinks.emptyTitle', 'No relationships yet')}
             description={
@@ -450,7 +486,7 @@ export function CompanyLinksSection({
           >
             {canOpenSettings ? (
               <Button asChild variant="outline" size="sm">
-                <Link href={COMPANY_LINK_TYPE_SETTINGS_HREF} data-testid="company-links-open-settings">
+                <Link href={companyLinkTypeSettingsHref(companyOrganizationId)} data-testid="company-links-open-settings">
                   {t('customers.companyLinks.actions.openSettings', 'Open customer settings')}
                 </Link>
               </Button>

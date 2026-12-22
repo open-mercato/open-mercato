@@ -79,6 +79,18 @@ beforeEach(() => {
   mockFindWithDecryption.mockReset()
 })
 
+describe.each(['../company-link-types/route', '../company-links/route'] as const)('paging of %s', (routePath) => {
+  it.each([{ pageSize: '1.5' }, { page: '1.5' }, { pageSize: '0' }, { pageSize: '101' }])('rejects %o', async (query) => {
+    const options = await loadOptions(routePath)
+    expect(options.list.schema.safeParse(query).success).toBe(false)
+  })
+
+  it('accepts whole numbers', async () => {
+    const options = await loadOptions(routePath)
+    expect(options.list.schema.safeParse({ page: '2', pageSize: '100' }).success).toBe(true)
+  })
+})
+
 describe('/api/customers/company-link-types', () => {
   it('guards reads with companies.view and writes with settings.manage, with soft delete and indexing', async () => {
     const options = await loadOptions('../company-link-types/route')

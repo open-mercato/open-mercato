@@ -1,5 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { LockMode } from '@mikro-orm/core'
+import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -22,6 +23,10 @@ export type CompanyLinkScope = {
   organizationId: string
 }
 
+type CompanyLockDatabase = {
+  customer_entities: { id: string; kind: string; tenant_id: string; organization_id: string; deleted_at: Date | null }
+}
+
 export type CompanyLinkRole = 'parent' | 'child' | 'peer'
 
 export type CompanyLinkErrorCode =
@@ -41,6 +46,7 @@ export type CompanyLinkErrorCode =
   | 'company_link_not_found'
   | 'company_link_replay_conflict'
   | 'company_link_changed'
+  | 'company_link_type_changed'
 
 type ErrorDefinition = { status: number; key: string; fallback: string }
 
@@ -118,12 +124,17 @@ const ERRORS: Record<CompanyLinkErrorCode, ErrorDefinition> = {
   company_link_replay_conflict: {
     status: 409,
     key: 'customers.companyLinks.errors.replayConflict',
-    fallback: 'This record changed after the action you are undoing. Reload it and try again.',
+    fallback: 'This record changed after the action you are undoing or redoing. Reload it and try again.',
   },
   company_link_changed: {
     status: 409,
     key: 'customers.companyLinks.errors.changed',
     fallback: 'Someone else changed this relationship. Reload it and try again.',
+  },
+  company_link_type_changed: {
+    status: 409,
+    key: 'customers.companyLinks.errors.typeChanged',
+    fallback: 'This relationship type changed while the form was open. Check the type and the direction, then save again.',
   },
 }
 
@@ -187,50 +198,59 @@ function uniqueSorted(ids: string[]): string[] {
 }
 
 /**
- * Locks link-type rows (`SELECT … FOR UPDATE`) one by one in ascending id order, so two
- * writers that touch the same types always queue in the same order. Soft-deleted rows are
- * locked too (undo of a type delete needs them); callers decide what a deleted type means.
+ * Opens the unit of work of one relationship command. It is separate from the request manager
+ * on purpose: the command flushes inside its own transaction, which must not carry pending
+ * changes of other code, and its locked reads must not be answered from an older identity map.
+ */
+export function forkCompanyLinkWriteManager(ctx: Pick<CommandRuntimeContext, 'container'>): EntityManager {
+  return (ctx.container.resolve('em') as EntityManager).fork()
+}
+
+/**
+ * Locks link-type rows with one `SELECT … ORDER BY id FOR UPDATE`. Postgres locks the rows in
+ * the sorted order, so two writers that touch the same types always queue in the same order.
+ * Soft-deleted rows are locked too (undo of a type delete needs them); callers decide what a
+ * deleted type means.
  */
 export async function lockCompanyLinkTypes(
   em: EntityManager,
   scope: CompanyLinkScope,
   typeIds: string[],
 ): Promise<Map<string, CustomerCompanyLinkType>> {
-  const locked = new Map<string, CustomerCompanyLinkType>()
-  for (const id of uniqueSorted(typeIds)) {
-    const row = await findOneWithDecryption(
-      em,
-      CustomerCompanyLinkType,
-      { id, tenantId: scope.tenantId, organizationId: scope.organizationId },
-      { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
-      scope,
-    )
-    if (row) locked.set(id, row)
-  }
-  return locked
+  const rows = await findWithDecryption(
+    em,
+    CustomerCompanyLinkType,
+    { id: { $in: uniqueSorted(typeIds) }, tenantId: scope.tenantId, organizationId: scope.organizationId },
+    { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true, orderBy: { id: 'asc' } },
+    scope,
+  )
+  return new Map(rows.map((row) => [row.id.toLowerCase(), row]))
 }
 
 /**
- * Locks the live company rows of the given ids in ascending id order. The company delete
- * command locks the same row, so a relationship insert and a company delete serialize.
+ * Locks the live company rows of the given ids with one `SELECT … ORDER BY id FOR NO KEY UPDATE`
+ * and returns the ids it found. The mode conflicts with the lock of the company delete command,
+ * so a relationship insert and a company delete serialize, but not with the key-share lock a
+ * foreign key takes, so a company or deal write that refers to the same companies in another
+ * order cannot deadlock with it.
  */
 export async function lockCompanyRows(
   em: EntityManager,
   scope: CompanyLinkScope,
   companyIds: string[],
-): Promise<Map<string, CustomerEntity>> {
-  const locked = new Map<string, CustomerEntity>()
-  for (const id of uniqueSorted(companyIds)) {
-    const row = await findOneWithDecryption(
-      em,
-      CustomerEntity,
-      { id, kind: 'company', deletedAt: null, tenantId: scope.tenantId, organizationId: scope.organizationId },
-      { lockMode: LockMode.PESSIMISTIC_WRITE },
-      scope,
-    )
-    if (row) locked.set(id, row)
-  }
-  return locked
+): Promise<Set<string>> {
+  const rows = await em.getKysely<CompanyLockDatabase>()
+    .selectFrom('customer_entities')
+    .select('id')
+    .where('id', 'in', uniqueSorted(companyIds))
+    .where('kind', '=', 'company')
+    .where('deleted_at', 'is', null)
+    .where('tenant_id', '=', scope.tenantId)
+    .where('organization_id', '=', scope.organizationId)
+    .orderBy('id')
+    .forNoKeyUpdate()
+    .execute()
+  return new Set(rows.map((row) => row.id.toLowerCase()))
 }
 
 const CYCLE_SQL = `
@@ -296,6 +316,43 @@ export async function countActiveCompanyLinks(
   })
 }
 
+/** Counts the active relationships of several companies in one statement; a company without any is absent. */
+export async function countActiveLinksByCompany(
+  em: EntityManager,
+  scope: CompanyLinkScope,
+  companyIds: string[],
+): Promise<Map<string, number>> {
+  const ids = uniqueSorted(companyIds)
+  const counts = new Map<string, number>()
+  if (!ids.length) return counts
+  const placeholders = ids.map(() => '?').join(', ')
+  const side = (column: string) =>
+    `select ${column} as company_id from customer_company_links
+     where tenant_id = ? and organization_id = ? and deleted_at is null and ${column} in (${placeholders})`
+  const params = [scope.tenantId, scope.organizationId, ...ids]
+  const rows = await em.execute<Array<{ company_id: string; count: number | string }>>(
+    `select company_id, count(*) as count
+     from (${side('source_company_entity_id')} union all ${side('target_company_entity_id')}) sides
+     group by company_id`,
+    [...params, ...params],
+  )
+  for (const row of rows) counts.set(String(row.company_id).toLowerCase(), Number(row.count))
+  return counts
+}
+
+function removedCompanyLinksWhere(scope: CompanyLinkScope, companyId: string) {
+  return {
+    tenantId: scope.tenantId,
+    organizationId: scope.organizationId,
+    deletedAt: { $ne: null },
+    $or: [{ sourceCompanyEntityId: companyId }, { targetCompanyEntityId: companyId }],
+  }
+}
+
+export async function countRemovedCompanyLinks(em: EntityManager, scope: CompanyLinkScope, companyId: string): Promise<number> {
+  return em.count(CustomerCompanyLink, removedCompanyLinksWhere(scope, companyId))
+}
+
 /**
  * Hard-deletes the soft-deleted relationship rows of a company that is about to be removed,
  * so the foreign keys let the company row go. Callers must have proven no active row remains.
@@ -305,12 +362,7 @@ export async function deleteRemovedCompanyLinks(
   scope: CompanyLinkScope,
   companyId: string,
 ): Promise<void> {
-  await em.nativeDelete(CustomerCompanyLink, {
-    tenantId: scope.tenantId,
-    organizationId: scope.organizationId,
-    deletedAt: { $ne: null },
-    $or: [{ sourceCompanyEntityId: companyId }, { targetCompanyEntityId: companyId }],
-  })
+  await em.nativeDelete(CustomerCompanyLink, removedCompanyLinksWhere(scope, companyId))
 }
 
 export async function countActiveLinksByType(
@@ -401,11 +453,9 @@ export async function assertCompanyLinkInvariants(
   }
 
   if (input.checkCardinality) {
-    for (const companyId of [sourceCompanyId, targetCompanyId]) {
-      const count = await countActiveCompanyLinks(em, scope, companyId)
-      if (count >= MAX_COMPANY_LINKS) {
-        throw await companyLinkError('company_link_cardinality_limit', { limit: MAX_COMPANY_LINKS }, { limit: MAX_COMPANY_LINKS })
-      }
+    const counts = await countActiveLinksByCompany(em, scope, [sourceCompanyId, targetCompanyId])
+    if (Array.from(counts.values()).some((count) => count >= MAX_COMPANY_LINKS)) {
+      throw await companyLinkError('company_link_cardinality_limit', { limit: MAX_COMPANY_LINKS }, { limit: MAX_COMPANY_LINKS })
     }
   }
 }
@@ -451,23 +501,24 @@ export type CompanyLinksViewQuery = {
   sort: 'name-asc' | 'name-desc'
 }
 
-type RelatedCompanyRef = Pick<CustomerEntity, 'id' | 'displayName'>
+type RelatedCompanyRef = { id: string; displayName?: string | null; organizationId: string }
 
 /**
  * Reads every active relationship of one company in keyset batches (the write-side cap
  * bounds the walk), decrypts the related company names and then searches, sorts and pages
  * the complete set in memory, because `display_name` is encrypted at rest. Relationships to
- * companies that `filterReadableCompanies` drops are left out before counting and paging.
+ * companies that `readCompanies` drops are left out before counting and paging, and the names
+ * it hides or masks are the ones searched, sorted and returned.
  */
 export async function loadCompanyLinksView(
   em: EntityManager,
   scope: CompanyLinkScope,
   companyId: string,
   query: CompanyLinksViewQuery,
-  filterReadableCompanies?: (companies: RelatedCompanyRef[]) => Promise<RelatedCompanyRef[]>,
+  readCompanies?: (companies: RelatedCompanyRef[]) => Promise<RelatedCompanyRef[]>,
 ): Promise<CompanyLinksView> {
   const links: CustomerCompanyLink[] = []
-  const relatedById = new Map<string, RelatedCompanyRef>()
+  const relatedNames = new Map<string, string>()
   let lastId: string | null = null
   for (;;) {
     const batch: CustomerCompanyLink[] = await findWithDecryption(
@@ -488,7 +539,7 @@ export async function loadCompanyLinksView(
       const relatedIds = batch.map((link) =>
         link.sourceCompanyEntityId === companyId ? link.targetCompanyEntityId : link.sourceCompanyEntityId,
       )
-      const related: RelatedCompanyRef[] = await findWithDecryption(
+      const companies = await findWithDecryption(
         em,
         CustomerEntity,
         {
@@ -501,8 +552,9 @@ export async function loadCompanyLinksView(
         { fields: ['id', 'displayName', 'tenantId', 'organizationId'] },
         scope,
       )
-      const readable = filterReadableCompanies ? await filterReadableCompanies(related) : related
-      for (const company of readable) relatedById.set(company.id, company)
+      const related: RelatedCompanyRef[] = companies.map(({ id, displayName, organizationId }) => ({ id, displayName, organizationId }))
+      const readable = readCompanies ? await readCompanies(related) : related
+      for (const company of readable) relatedNames.set(company.id, company.displayName ?? '')
       links.push(...batch)
       lastId = batch[batch.length - 1].id
     }
@@ -526,8 +578,8 @@ export async function loadCompanyLinksView(
     const type = typesById.get(link.linkTypeId)
     if (!type) continue
     const orientation = resolveCompanyLinkOrientation(link, companyId, type)
-    const related = relatedById.get(orientation.relatedCompanyId)
-    if (!related) continue
+    const relatedName = relatedNames.get(orientation.relatedCompanyId)
+    if (relatedName === undefined) continue
     items.push({
       id: link.id,
       updatedAt: link.updatedAt.toISOString(),
@@ -540,7 +592,7 @@ export async function loadCompanyLinksView(
         parentLabel: type.parentLabel ?? null,
         childLabel: type.childLabel ?? null,
       },
-      relatedCompany: { id: related.id, displayName: related.displayName, deletedAt: null },
+      relatedCompany: { id: orientation.relatedCompanyId, displayName: relatedName, deletedAt: null },
     })
   }
 

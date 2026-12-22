@@ -23,7 +23,7 @@ export type CompanyLinkSubmitInput = {
   relatedCompany: CompanyLinkCompanyRef
 }
 
-export type CompanyLinkSubmitResult = { ok: true } | { ok: false; message?: string }
+export type CompanyLinkSubmitResult = { ok: true } | { ok: false; message?: string; directionOutdated?: boolean }
 
 type CompanyLinkFormValue = {
   linkTypeId: string | null
@@ -121,6 +121,18 @@ export function CompanyLinkDialog({
   }, [])
 
   const selectedType = types.find((type) => type.id === value.linkTypeId) ?? null
+  const shownTypeRef = React.useRef<CompanyLinkTypeOption | null>(null)
+  React.useEffect(() => {
+    const shownType = shownTypeRef.current
+    shownTypeRef.current = open ? selectedType : null
+    if (!open || !shownType || !selectedType || shownType.id !== selectedType.id) return
+    const directionMeaningChanged =
+      shownType.dependencyType !== selectedType.dependencyType ||
+      shownType.parentLabel !== selectedType.parentLabel ||
+      shownType.childLabel !== selectedType.childLabel
+    if (directionMeaningChanged) setValue((current) => ({ ...current, relatedRole: null }))
+  }, [open, selectedType])
+
   const isDirected = selectedType?.dependencyType === 'parent_child'
   const canSubmit = Boolean(selectedType && value.relatedCompany && (!isDirected || value.relatedRole))
   const companyRole = value.relatedRole === 'parent' ? 'child' : value.relatedRole === 'child' ? 'parent' : ''
@@ -150,7 +162,10 @@ export function CompanyLinkDialog({
         link,
       )
       if (result.ok) onOpenChange(false)
-      else if (result.message) setError(result.message)
+      else {
+        if (result.directionOutdated) setValue((current) => ({ ...current, relatedRole: null }))
+        if (result.message) setError(result.message)
+      }
     } finally {
       setSubmitting(false)
     }
@@ -181,6 +196,7 @@ export function CompanyLinkDialog({
             <Select
               value={value.linkTypeId ?? ''}
               onValueChange={(next) => update(link ? { linkTypeId: next } : { linkTypeId: next, relatedRole: null })}
+              disabled={submitting}
             >
               <SelectTrigger id="company-link-type" data-testid="company-link-type">
                 <SelectValue placeholder={t('customers.companyLinks.form.typePlaceholder', 'Choose a relationship type')} />

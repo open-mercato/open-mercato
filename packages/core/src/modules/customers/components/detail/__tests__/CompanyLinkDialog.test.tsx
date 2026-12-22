@@ -9,8 +9,8 @@ jest.mock('@open-mercato/shared/lib/i18n/context', () => {
 })
 
 jest.mock('@open-mercato/ui/primitives/select', () => ({
-  Select: ({ value, onValueChange, children }: { value?: string; onValueChange?: (value: string) => void; children: React.ReactNode }) => (
-    <select data-testid="company-link-type" value={value ?? ''} onChange={(event) => onValueChange?.(event.target.value)}>
+  Select: ({ value, onValueChange, disabled, children }: { value?: string; onValueChange?: (value: string) => void; disabled?: boolean; children: React.ReactNode }) => (
+    <select data-testid="company-link-type" value={value ?? ''} disabled={disabled} onChange={(event) => onValueChange?.(event.target.value)}>
       <option value="" />
       {children}
     </select>
@@ -160,6 +160,20 @@ describe('CompanyLinkDialog add mode', () => {
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
   })
 
+  it('locks the relationship type while the save is running', async () => {
+    let finish: (result: { ok: true }) => void = () => undefined
+    const onSubmit = jest.fn(() => new Promise<{ ok: true }>((resolve) => { finish = resolve }))
+    const { onOpenChange } = renderDialog({ types: [PARTNER], onSubmit })
+    await screen.findByTestId('company-link-dialog')
+    fireEvent.click(screen.getByTestId('company-picker'))
+    const select = screen.getByTestId('company-link-type') as HTMLSelectElement
+    expect(select.disabled).toBe(false)
+    fireEvent.click(submitButton())
+    await waitFor(() => expect(select.disabled).toBe(true))
+    finish({ ok: true })
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
+  })
+
   it('preselects the type only when it is the single one available', async () => {
     renderDialog({ types: [PARTNER] })
     await screen.findByTestId('company-link-dialog')
@@ -179,6 +193,31 @@ describe('CompanyLinkDialog add mode', () => {
     expect(onOpenChange).not.toHaveBeenCalledWith(false)
     fireEvent.change(screen.getByTestId('company-link-type'), { target: { value: 'type-franchise' } })
     expect(screen.queryByTestId('company-link-error')).toBeNull()
+  })
+
+  it('requires a fresh direction when the save reports a changed type', async () => {
+    const onSubmit = jest.fn(async () => ({ ok: false as const, message: 'type changed', directionOutdated: true }))
+    renderDialog({ onSubmit })
+    await screen.findByTestId('company-link-dialog')
+    fireEvent.change(screen.getByTestId('company-link-type'), { target: { value: 'type-franchise' } })
+    fireEvent.click(screen.getByTestId('company-link-company-is-parent'))
+    fireEvent.click(screen.getByTestId('company-picker'))
+    fireEvent.click(submitButton())
+    expect((await screen.findByTestId('company-link-error')).textContent).toContain('type changed')
+    expect(screen.getByTestId('company-link-company-is-parent').getAttribute('data-state')).toBe('unchecked')
+    expect(submitButton().disabled).toBe(true)
+  })
+
+  it('drops the chosen direction when the labels of the selected type change while the form is open', async () => {
+    const props = { open: true, companyId: 'company-self', companyName: 'Self Co', organizationId: 'org-1', link: LINK, onOpenChange: jest.fn(), onSubmit: jest.fn() }
+    const { rerender } = render(<CompanyLinkDialog {...props} types={[FRANCHISE]} />)
+    await screen.findByTestId('company-link-dialog')
+    expect(submitButton().disabled).toBe(false)
+    rerender(<CompanyLinkDialog {...props} types={[{ ...FRANCHISE, name: 'Franchising', updatedAt: '2026-12-01T10:30:00.000Z' }]} />)
+    expect(submitButton().disabled).toBe(false)
+    rerender(<CompanyLinkDialog {...props} types={[{ ...FRANCHISE, parentLabel: 'Franchisee', childLabel: 'Franchisor' }]} />)
+    expect(screen.getByTestId('company-link-company-is-parent').getAttribute('data-state')).toBe('unchecked')
+    expect(submitButton().disabled).toBe(true)
   })
 
   it('does not submit with Cmd/Ctrl+Enter while the form is incomplete', async () => {

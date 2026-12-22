@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
-import { expectOperation, undoByToken, undoOk, undoTestsDisabled } from '@open-mercato/core/helpers/integration/undoHarness'
+import { expectOperation, redoByLogId, redoOk, undoByToken, undoOk, undoTestsDisabled } from '@open-mercato/core/helpers/integration/undoHarness'
 import {
   COMPANIES_PATH,
   LINKS_PATH,
@@ -16,7 +16,7 @@ import {
 } from './helpers/companyLinksFixtures'
 
 /**
- * TC-CRM-REL-001, 003, 004, 005, 006 and 010 (API): relationship types and company relationships.
+ * TC-CRM-REL-001, 003, 004, 005, 006, 010 and 015 (API): relationship types and company relationships.
  * Spec: .ai/specs/2026-10-26-crm-company-relationships.md
  *
  * Every fixture is created here and removed in `finally`: relationships, then types, then companies.
@@ -208,7 +208,8 @@ test.describe('TC-CRM-REL: company relationships API', () => {
       expect(await readJsonSafe(typeInUse)).toMatchObject({ code: 'company_link_type_in_use', count: 1 })
 
       const companyBlocked = await apiRequest(request, 'DELETE', COMPANIES_PATH, { token, data: { id: left } })
-      expect(companyBlocked.status()).toBeGreaterThanOrEqual(400)
+      expect(companyBlocked.status()).toBe(422)
+      expect(await readErrorCode(companyBlocked)).toBe('COMPANY_HAS_DEPENDENTS')
       const stillThere = await apiRequest(request, 'GET', `${COMPANIES_PATH}/${left}`, { token })
       expect(stillThere.status()).toBe(200)
 
@@ -225,7 +226,7 @@ test.describe('TC-CRM-REL: company relationships API', () => {
     }
   })
 
-  test('TC-CRM-REL-003 (undo): undoing a relationship create and refusing a stale undo', async ({ request }) => {
+  test('TC-CRM-REL-003 (undo): undo and redo of a relationship, and their refusal over another user edit', async ({ request }) => {
     test.skip(undoTestsDisabled(), 'undo/redo integration tests disabled')
     const token = await getAuthToken(request, 'admin')
     const stamp = Date.now()
@@ -251,14 +252,44 @@ test.describe('TC-CRM-REL: company relationships API', () => {
       const second = await postLink(request, token, { linkTypeId: franchise, sourceCompanyId: left, targetCompanyId: right })
       expect(second.status()).toBe(201)
       const secondId = (await readJsonSafe<{ id?: string }>(second))?.id as string
-      const flipped = await apiRequest(request, 'PUT', LINKS_PATH, {
-        token,
-        data: { id: secondId, sourceCompanyId: right, targetCompanyId: left },
-      })
-      expect(flipped.status()).toBe(200)
+      const otherToken = await getAuthToken(request, 'superadmin')
+      const flip = async (actorToken: string, sourceCompanyId: string, targetCompanyId: string) => {
+        const response = await apiRequest(request, 'PUT', LINKS_PATH, {
+          token: actorToken,
+          data: { id: secondId, sourceCompanyId, targetCompanyId },
+        })
+        expect(response.status()).toBe(200)
+        return response
+      }
+      await flip(otherToken, right, left)
       const staleUndo = await undoByToken(request, token, expectOperation(second, 'second link create').undoToken)
-      expect(staleUndo.ok(), 'undoing a create after a later edit must be refused').toBe(false)
+      expect(staleUndo.status(), 'undoing a create after another user edit must be refused').toBe(409)
+      expect(await readErrorCode(staleUndo)).toBe('company_link_replay_conflict')
       expect((await readLinks(request, token, left)).items[0]).toMatchObject({ role: 'parent', relatedCompany: { id: right } })
+
+      const ownFlip = expectOperation(await flip(token, left, right), 'link flip')
+      const undoneLogId = await undoOk(request, token, ownFlip.undoToken, 'link flip')
+      expect((await readLinks(request, token, left)).items[0]).toMatchObject({ role: 'parent' })
+      const repeated = await redoOk(request, token, undoneLogId, 'link flip')
+      expect((await readLinks(request, token, left)).items[0]).toMatchObject({ role: 'child' })
+
+      const undoneAgainLogId = await undoOk(request, token, repeated.undoToken as string, 'repeated link flip')
+      await flip(otherToken, left, right)
+      const staleRedo = await redoByLogId(request, token, undoneAgainLogId)
+      expect(staleRedo.status(), 'repeating an update after another user edit must be refused').toBe(409)
+      expect(await readErrorCode(staleRedo)).toBe('company_link_replay_conflict')
+
+      for (const companyId of [left, right]) {
+        const changelog = await apiRequest(
+          request,
+          'GET',
+          `/api/audit_logs/audit-logs/actions?resourceKind=customers.company&resourceId=${companyId}&includeRelated=true&limit=50`,
+          { token },
+        )
+        expect(changelog.status()).toBe(200)
+        const entries = (await readJsonSafe<{ items?: Array<{ resourceId?: string | null }> }>(changelog))?.items ?? []
+        expect(entries.some((entry) => entry.resourceId === secondId), 'the changelog of both companies shows the relationship').toBe(true)
+      }
     } finally {
       await cleanupRelationshipFixtures(request, token, { companyIds, typeIds })
     }
@@ -270,5 +301,49 @@ test.describe('TC-CRM-REL: company relationships API', () => {
     expect(missing.status()).toBe(404)
     const tooLarge = await apiRequest(request, 'GET', `${COMPANIES_PATH}/${MISSING_ID}/links?pageSize=101`, { token })
     expect(tooLarge.status()).toBe(400)
+  })
+  test('TC-CRM-REL-015: a relationship is refused when its type changed after it was displayed', async ({ request }) => {
+    const token = await getAuthToken(request, 'admin')
+    const stamp = Date.now()
+    const companyIds: Array<string | null> = []
+    const typeIds: Array<string | null> = []
+    const readType = async (id: string) => {
+      const response = await apiRequest(request, 'GET', `${LINK_TYPES_PATH}?ids=${id}`, { token })
+      expect(response.status()).toBe(200)
+      return (await readJsonSafe<{ items?: LinkTypeListItem[] }>(response))?.items?.[0] as LinkTypeListItem
+    }
+    try {
+      for (const name of ['Left', 'Right']) companyIds.push(await createCompany(request, token, `QA Rel Version ${name} ${stamp}`))
+      const [left, right] = companyIds as string[]
+      const partner = await createLinkType(request, token, { name: `QA Rel Version Partner ${stamp}`, dependencyType: 'equal' })
+      typeIds.push(partner)
+      const displayed = await readType(partner)
+      expect(displayed.updatedAt).toBeTruthy()
+
+      const toDirectional = await apiRequest(request, 'PUT', LINK_TYPES_PATH, {
+        token,
+        data: { id: partner, dependencyType: 'parent_child', parentLabel: 'Franchisor', childLabel: 'Franchisee' },
+      })
+      expect(toDirectional.status()).toBe(200)
+      const pair = { linkTypeId: partner, sourceCompanyId: left, targetCompanyId: right }
+      const stale = await apiRequest(request, 'POST', LINKS_PATH, { token, data: { ...pair, linkTypeUpdatedAt: displayed.updatedAt } })
+      expect(stale.status()).toBe(409)
+      expect(await readErrorCode(stale)).toBe('company_link_type_changed')
+      expect(await readLinks(request, token, left)).toMatchObject({ total: 0 })
+
+      const current = await apiRequest(request, 'POST', LINKS_PATH, {
+        token,
+        data: { ...pair, linkTypeUpdatedAt: (await readType(partner)).updatedAt },
+      })
+      expect(current.status(), 'the listed version is the version the write compares').toBe(201)
+      expect(await readLinks(request, token, left)).toMatchObject({ total: 1, items: [{ role: 'child', label: 'Franchisee' }] })
+
+      for (const path of [LINKS_PATH, LINK_TYPES_PATH]) {
+        const fractional = await apiRequest(request, 'GET', `${path}?pageSize=1.5`, { token })
+        expect(fractional.status(), `fractional pageSize on ${path}`).toBe(400)
+      }
+    } finally {
+      await cleanupRelationshipFixtures(request, token, { companyIds, typeIds })
+    }
   })
 })

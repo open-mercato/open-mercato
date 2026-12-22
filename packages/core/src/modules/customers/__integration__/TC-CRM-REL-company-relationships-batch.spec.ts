@@ -11,7 +11,8 @@ import {
 /**
  * TC-CRM-REL-011: the per-company read covers the complete set past one read batch (250 rows).
  * Spec: .ai/specs/2026-10-26-crm-company-relationships.md (decision D6: 260 relationships instead of 1,001;
- * the 2,000-relationship cap is covered by command unit tests).
+ * the 2,000-relationship cap is covered by command unit tests and, with two competing writes on
+ * PostgreSQL, by commands/__tests__/companyLinks.concurrency.integration.test.ts).
  *
  * Every fixture is created here and removed in `finally`.
  */

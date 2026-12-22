@@ -40,6 +40,7 @@ postgres('CRM company relationship queries and indexes on PostgreSQL', () => {
   const organizationId = randomUUID()
   const otherOrganizationId = randomUUID()
   const scope = { tenantId, organizationId }
+  let databaseUrl: string
   let pool: Pool
   let em: EntityManager
   let container: StartedTestContainer | undefined
@@ -56,12 +57,12 @@ postgres('CRM company relationship queries and indexes on PostgreSQL', () => {
     return `postgres://company_links:fixture@${container.getHost()}:${container.getMappedPort(5432)}/company_links`
   }
 
-  async function runMigration(direction: 'up' | 'down') {
+  async function runMigration(direction: 'up' | 'down', target: Pool = pool) {
     const statements: string[] = []
     const migration = Object.create(Migration20261202190419_customers.prototype) as Migration
     Object.defineProperty(migration, 'addSql', { value: (statement: string) => statements.push(statement) })
     await migration[direction]()
-    for (const statement of statements) await pool.query(statement)
+    for (const statement of statements) await target.query(statement)
   }
 
   async function insertCompany(organization = organizationId): Promise<string> {
@@ -100,7 +101,7 @@ postgres('CRM company relationship queries and indexes on PostgreSQL', () => {
   }
 
   beforeAll(async () => {
-    const databaseUrl = await resolveDatabaseUrl()
+    databaseUrl = await resolveDatabaseUrl()
     const admin = new Pool({ connectionString: databaseUrl })
     await admin.query(`create schema ${schema}`)
     await admin.end()
@@ -260,6 +261,62 @@ postgres('CRM company relationship queries and indexes on PostgreSQL', () => {
       const counts = await countActiveLinksByType(em, tenantId, null, [typeId.toUpperCase(), unusedTypeId])
       expect(counts.get(typeId)).toBe(2)
       expect(counts.has(unusedTypeId)).toBe(false)
+    })
+  })
+  describe('migration rollback on a populated database', () => {
+    it('keeps the existing companies through up, down and up again, and accepts relationships afterwards', async () => {
+      const rollbackSchema = `${schema}_rollback`
+      const target = new Pool({ connectionString: databaseUrl, options: `-c search_path=${rollbackSchema}` })
+      const relationTables = async () => {
+        const { rows } = await target.query(
+          `select table_name from information_schema.tables where table_schema = $1 and table_name like 'customer_company_link%' order by table_name`,
+          [rollbackSchema],
+        )
+        return rows.map((row) => row.table_name)
+      }
+      const readCompanies = async () => (await target.query('select * from customer_entities order by id')).rows
+      const relateCompanies = async () => {
+        const typeId = randomUUID()
+        await target.query(
+          `insert into customer_company_link_types (id, organization_id, tenant_id, name, normalized_name, dependency_type, created_at, updated_at)
+           values ($1, $2, $3, 'Partner', 'partner', 'equal', now(), now())`,
+          [typeId, organizationId, tenantId],
+        )
+        await target.query(
+          `insert into customer_company_links
+             (id, organization_id, tenant_id, link_type_id, dependency_type, source_company_entity_id, target_company_entity_id, created_at, updated_at)
+           select $1, $2, $3, $4, 'equal', min(id::text)::uuid, max(id::text)::uuid, now(), now() from customer_entities`,
+          [randomUUID(), organizationId, tenantId, typeId],
+        )
+      }
+      try {
+        await target.query(`create schema ${rollbackSchema}`)
+        await target.query(`create table customer_entities (
+          id uuid primary key, tenant_id uuid not null, organization_id uuid not null, kind text not null, display_name text not null
+        )`)
+        for (const name of ['Acme', 'Globex', 'Initech']) {
+          await target.query('insert into customer_entities values ($1, $2, $3, $4, $5)', [randomUUID(), tenantId, organizationId, 'company', name])
+        }
+        const before = await readCompanies()
+        expect(before).toHaveLength(3)
+
+        await runMigration('up', target)
+        expect(await relationTables()).toEqual(['customer_company_link_types', 'customer_company_links'])
+        await relateCompanies()
+        expect(await readCompanies()).toEqual(before)
+
+        await runMigration('down', target)
+        expect(await relationTables()).toEqual([])
+        expect(await readCompanies()).toEqual(before)
+
+        await runMigration('up', target)
+        expect(await readCompanies()).toEqual(before)
+        await relateCompanies()
+        expect((await target.query('select count(*)::int as count from customer_company_links')).rows[0].count).toBe(1)
+      } finally {
+        await target.query(`drop schema if exists ${rollbackSchema} cascade`)
+        await target.end()
+      }
     })
   })
 })

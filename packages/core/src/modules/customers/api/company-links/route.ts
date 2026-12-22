@@ -23,8 +23,8 @@ const rawBodySchema = z.object({}).passthrough()
 
 const listSchema = z
   .object({
-    page: z.coerce.number().min(1).default(1),
-    pageSize: z.coerce.number().min(1).max(100).default(50),
+    page: z.coerce.number().int().min(1).default(1),
+    pageSize: z.coerce.number().int().min(1).max(100).default(50),
     id: z.string().uuid().optional(),
     companyId: z.string().uuid().optional(),
     linkTypeId: z.string().uuid().optional(),
@@ -193,6 +193,10 @@ const linkCreateBodySchema = z.object({
     .optional()
     .describe('Organization to create the relationship in; defaults to the selected organization. Both companies and the type must belong to it.'),
   linkTypeId: z.string().uuid(),
+  linkTypeUpdatedAt: z
+    .string()
+    .optional()
+    .describe('The `updatedAt` of the relationship type the direction was chosen for. When sent, a type that changed since then answers 409 `company_link_type_changed` and nothing is stored.'),
   sourceCompanyId: z.string().uuid(),
   targetCompanyId: z.string().uuid(),
 })
@@ -205,13 +209,13 @@ export const openApi = createCustomersCrudOpenApi({
     schema: linkCreateBodySchema,
     responseSchema: z.object({ id: z.string().uuid().nullable() }),
     description:
-      'Creates a relationship between two companies. For `parent_child` types the source company is the parent and the target is the child; `equal` pairs are stored in a canonical order. Errors: 409 `company_link_self`, `company_link_duplicate`, `company_link_parent_exists`, `company_link_cycle`, `company_link_cardinality_limit`; 404 `company_link_type_not_found`, `company_link_company_not_found`.',
+      'Creates a relationship between two companies. For `parent_child` types the source company is the parent and the target is the child; `equal` pairs are stored in a canonical order. Errors: 409 `company_link_self`, `company_link_duplicate`, `company_link_parent_exists`, `company_link_cycle`, `company_link_cardinality_limit`, `company_link_type_changed`; 404 `company_link_type_not_found`, `company_link_company_not_found`.',
   },
   update: {
     schema: companyLinkUpdateSchema,
     responseSchema: defaultOkResponseSchema,
     description:
-      'Changes the relationship type or flips its direction; the company pair cannot change. Errors: 400 `company_link_direction_required`, `company_link_pair_changed`; 404 `company_link_not_found`; 409 as for create, plus `company_link_changed` when a request without a version header races a type change.',
+      'Changes the relationship type or flips its direction; the company pair cannot change. Errors: 400 `company_link_direction_required`, `company_link_pair_changed`; 404 `company_link_not_found`; 409 as for create (`linkTypeUpdatedAt` is checked against the resulting type), plus `company_link_changed` when a request without a version header races a type change.',
   },
   del: {
     schema: z.object({ id: z.string().uuid() }),
