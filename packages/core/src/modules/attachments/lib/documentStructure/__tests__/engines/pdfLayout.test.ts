@@ -34,19 +34,22 @@ const RUNNING_HEADER = 'Rulebook of Synthetic Testing'
 
 const CHILD_SCRIPT = `
 import { pathToFileURL } from 'node:url'
-const [enginePath, ...files] = process.argv.slice(1)
+const [enginePath, rawSpecs] = process.argv.slice(1)
 const { createPdfLayoutEngine } = await import(pathToFileURL(enginePath).href)
-const engine = createPdfLayoutEngine()
+const specs = JSON.parse(rawSpecs)
 const results = []
-for (const filePath of files) {
+for (const spec of specs) {
+  const engine = createPdfLayoutEngine(spec.options)
   try {
-    results.push({ ok: true, result: await engine.extract({ filePath, mimeType: 'application/pdf', extension: 'pdf' }) })
+    results.push({ ok: true, result: await engine.extract({ filePath: spec.filePath, mimeType: 'application/pdf', extension: 'pdf' }) })
   } catch (error) {
     results.push({ ok: false, name: error && error.name, code: error && error.code })
   }
 }
 process.stdout.write(JSON.stringify(results))
 `
+
+type ChildSpec = { filePath: string; options?: { maxTextChars?: number; maxTextRuns?: number } }
 
 type ChildResult = { ok: true; result: DocumentEngineResult } | { ok: false; name?: string; code?: string }
 
@@ -194,10 +197,10 @@ function writeFixture(name: string, bytes: Uint8Array): string {
   return filePath
 }
 
-function extractInChildProcess(filePaths: readonly string[]): ChildResult[] {
+function extractInChildProcess(specs: readonly ChildSpec[]): ChildResult[] {
   const output = execFileSync(
     process.execPath,
-    ['--import', 'tsx', '--input-type=module', '-e', CHILD_SCRIPT, ENGINE_MODULE_PATH, ...filePaths],
+    ['--import', 'tsx', '--input-type=module', '-e', CHILD_SCRIPT, ENGINE_MODULE_PATH, JSON.stringify(specs)],
     { cwd: CORE_PACKAGE_ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000 },
   )
   return JSON.parse(output) as ChildResult[]
@@ -210,6 +213,7 @@ function expectOk(result: ChildResult): DocumentEngineResult {
 
 describe('pdf layout engine on synthesized PDFs (real pdfjs)', () => {
   let rulebook: DocumentEngineResult
+  let budgetedRulebook: DocumentEngineResult
   let plain: DocumentEngineResult
   let notPdf: ChildResult
 
@@ -217,8 +221,14 @@ describe('pdf layout engine on synthesized PDFs (real pdfjs)', () => {
     const rulebookPath = writeFixture('rulebook.pdf', await buildRulebookPdf())
     const plainPath = writeFixture('plain.pdf', await buildPlainPdf())
     const notPdfPath = writeFixture('broken.pdf', new TextEncoder().encode('not a pdf at all'))
-    const [rulebookResult, plainResult, brokenResult] = extractInChildProcess([rulebookPath, plainPath, notPdfPath])
+    const [rulebookResult, budgetedResult, plainResult, brokenResult] = extractInChildProcess([
+      { filePath: rulebookPath },
+      { filePath: rulebookPath, options: { maxTextChars: 600 } },
+      { filePath: plainPath },
+      { filePath: notPdfPath },
+    ])
     rulebook = expectOk(rulebookResult)
+    budgetedRulebook = expectOk(budgetedResult)
     plain = expectOk(plainResult)
     notPdf = brokenResult
   }, 90_000)
@@ -289,6 +299,13 @@ describe('pdf layout engine on synthesized PDFs (real pdfjs)', () => {
 
   it('surfaces a non-PDF payload as an extraction error', () => {
     expect(notPdf.ok).toBe(false)
+  })
+
+  it('bounds real pdfjs text streaming and keeps only completed pages within the budget', () => {
+    expect(budgetedRulebook.pageCount).toBe(4)
+    expect(budgetedRulebook.pageCharCounts).toEqual([rulebook.pageCharCounts[0]])
+    expect(budgetedRulebook.blocks.every((block) => block.page === 1)).toBe(true)
+    expect(budgetedRulebook.blocks.some((block) => block.text === 'Chapter 1 General Provisions')).toBe(true)
   })
 
   it('structures the rulebook end to end into the golden outline', () => {
@@ -534,6 +551,30 @@ describe('pdf layout engine', () => {
     expect(cancel).not.toHaveBeenCalled()
     expect(stream.locked).toBe(false)
     expect(page.cleanup).toHaveBeenCalledTimes(1)
+    expect(destroy).toHaveBeenCalledTimes(1)
+  })
+
+  it('stops when a single page exceeds the per-page run cap even within the document run budget', async () => {
+    const first = mockPdfPage(['Hello'])
+    const oversizedPage = mockPdfPage(Array.from({ length: 8_001 }, () => 'x'), ['trailing'])
+    const third = mockPdfPage(['Welcome'])
+    const { getPage, destroy } = mockPdfDocument(first.page, oversizedPage.page, third.page)
+    const engine = createPdfLayoutEngine({ maxTextChars: 100_000, maxTextRuns: 20_000, ocrMinCharsPerPage: () => 1 })
+
+    const result = await engine.extract({ filePath: pdfFile(), mimeType: 'application/pdf' })
+
+    expect(result).toMatchObject({
+      pageCount: 3,
+      pageCharCounts: [5],
+      unreadablePages: [],
+      blocks: [{ text: 'Hello', page: 1, x: 72, y: PAGE_HEIGHT - 100, fontSize: BODY_SIZE }],
+    })
+    expect(getPage.mock.calls).toEqual([[1], [2]])
+    expect(oversizedPage.pull).toHaveBeenCalledTimes(3)
+    expect(oversizedPage.cancel).not.toHaveBeenCalled()
+    expect(oversizedPage.page.getOperatorList).not.toHaveBeenCalled()
+    expect(oversizedPage.page.cleanup).toHaveBeenCalledTimes(1)
+    expect(oversizedPage.stream.locked).toBe(false)
     expect(destroy).toHaveBeenCalledTimes(1)
   })
 

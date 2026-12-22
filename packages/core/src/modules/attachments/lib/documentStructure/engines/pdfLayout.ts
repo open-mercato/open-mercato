@@ -478,11 +478,15 @@ async function readPdfTextItems(
     while (true) {
       const { done, value } = await reader.read()
       if (done) break
-      if (budgetExceeded || signal?.aborted) continue
+      if (budgetExceeded || signal?.aborted) {
+        items.length = 0
+        continue
+      }
       for (const item of value.items) {
         if (!isTextItem(item) || !item.str.trim()) continue
         if (item.str.length > budget.chars || budget.runs === 0 || items.length === MAX_LAYOUT_TEXT_RUNS_PER_PAGE) {
           budgetExceeded = true
+          items.length = 0
           break
         }
         budget.chars -= item.str.length
