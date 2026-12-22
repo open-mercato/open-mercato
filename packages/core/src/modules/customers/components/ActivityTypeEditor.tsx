@@ -214,18 +214,25 @@ export function ActivityTypeEditor({ title, description }: { title: string; desc
     <div className="space-y-1 border-b px-6 py-4"><h2 className="text-lg font-medium">{title}</h2><p className="text-sm text-muted-foreground">{description}</p></div>
     <div className="px-2 py-4 sm:px-4">
       {status === 'error' ? <div className="space-y-3"><ErrorMessage label={t('customers.config.activityTypes.loadFailed', 'Failed to load activity types.')} /><Button type="button" onClick={() => { void load() }}>{t('customers.config.activityTypes.retry', 'Retry')}</Button></div> :
-        <DataTable<ScopedCalendarEventType> embedded columns={columns} data={items} isLoading={status === 'loading'}
-          title={title} titleHeadingLevel={2} emptyState={t('customers.config.activityTypes.empty', 'No activity types available.')}
-          actions={<Button type="button" size="sm" onClick={() => openEditor(null)}>{t('customers.config.activityTypes.new', 'New activity type')}</Button>}
-          refreshButton={{ label: t('customers.config.activityTypes.refresh', 'Refresh'), onRefresh: load, isRefreshing: status === 'loading' }}
-          rowActions={(item) => {
-            const actions: RowActionItem[] = [{ id: 'edit', label: item.adminConfigurable
-              ? t('customers.config.activityTypes.configure', 'Configure') : t('customers.config.activityTypes.view', 'View'), onSelect: () => openEditor(item) }]
-            if (localRow(item.key)) actions.push({ id: 'delete', label: item.source === 'dictionary'
-              ? t('customers.config.activityTypes.delete', 'Delete') : t('customers.config.activityTypes.reset', 'Reset override'),
-              destructive: true, onSelect: () => { void remove(item) } })
-            return <RowActions items={actions} />
-          }} />}
+        <div
+          role="region"
+          aria-label={title}
+          tabIndex={0}
+          className="w-full min-w-0 max-w-full overflow-x-auto focus-visible:outline-none focus-visible:shadow-focus"
+        >
+          <DataTable<ScopedCalendarEventType> embedded columns={columns} data={items} isLoading={status === 'loading'}
+            title={title} titleHeadingLevel={2} emptyState={t('customers.config.activityTypes.empty', 'No activity types available.')}
+            actions={<Button type="button" size="sm" onClick={() => openEditor(null)}>{t('customers.config.activityTypes.new', 'New activity type')}</Button>}
+            refreshButton={{ label: t('customers.config.activityTypes.refresh', 'Refresh'), onRefresh: load, isRefreshing: status === 'loading' }}
+            rowActions={(item) => {
+              const actions: RowActionItem[] = [{ id: 'edit', label: item.adminConfigurable
+                ? t('customers.config.activityTypes.configure', 'Configure') : t('customers.config.activityTypes.view', 'View'), onSelect: () => openEditor(item) }]
+              if (localRow(item.key)) actions.push({ id: 'delete', label: item.source === 'dictionary'
+                ? t('customers.config.activityTypes.delete', 'Delete') : t('customers.config.activityTypes.reset', 'Reset override'),
+                destructive: true, onSelect: () => { void remove(item) } })
+              return <RowActions items={actions} />
+            }} />
+        </div>}
     </div>
     <Dialog open={selected !== undefined} onOpenChange={(open) => { if (!open) setSelected(undefined) }}>
       <DialogContent className="max-h-screen overflow-y-auto sm:max-w-2xl">
