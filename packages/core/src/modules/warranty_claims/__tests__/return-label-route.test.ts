@@ -39,6 +39,7 @@ jest.mock('../lib/returnLabelOperations', () => {
 
 import { POST } from '../api/return-label/route'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { registerTelemetryErrorReporter } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
 const ORG_ID = '22222222-2222-4222-8222-222222222222'
@@ -474,5 +475,44 @@ describe('POST /api/warranty_claims/return-label provider orchestration', () => 
       errorCode: 'invalid_provider_result',
     }))
     expect(mockCommandExecute).not.toHaveBeenCalled()
+  })
+
+  test('reports provider and reconciliation-write failures through telemetry without breaking error handling', async () => {
+    const reported: Array<{ err: unknown; meta: unknown }> = []
+    const unregister = registerTelemetryErrorReporter((err, meta) => {
+      reported.push({ err, meta })
+      throw new Error('telemetry sink offline')
+    })
+
+    try {
+      mockReserve.mockResolvedValue({
+        kind: 'reserved',
+        operationId: OP_ID,
+        idempotencyKey: 'telemetry-fail-key',
+        leaseToken: LEASE_TOKEN,
+        expectedUpdatedAt: new Date(VERSION),
+        claim: { id: CLAIM_ID, status: 'approved' } as WarrantyClaim,
+        lines: [] as WarrantyClaimLine[],
+      })
+      ;(provider.createReturnLabel as jest.Mock).mockRejectedValue(new Error('carrier outage'))
+      mockReconciling.mockRejectedValue(new Error('reconcile write failed'))
+
+      const res = await POST(makeReq({ claimId: CLAIM_ID, idempotencyKey: 'telemetry-fail-key', updatedAt: VERSION }))
+      expect(res.status).toBe(500)
+      expect(reported.map((entry) => entry.meta)).toEqual([
+        {
+          module: 'warranty_claims',
+          code: 'warranty_claims.return_label.reconcile_mark_failed',
+          attributes: { operationId: OP_ID },
+        },
+        {
+          module: 'warranty_claims',
+          code: 'warranty_claims.return_label.provider_failed',
+          attributes: { operationId: OP_ID },
+        },
+      ])
+    } finally {
+      unregister()
+    }
   })
 })

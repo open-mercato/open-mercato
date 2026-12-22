@@ -28,8 +28,28 @@ import {
 } from '../../lib/returnLabelOperations'
 import { WARRANTY_CLAIM_RESOURCE_KIND } from '../../commands/shared'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('warranty_claims')
+
+function reportReturnLabelError(err: unknown, code: string, operationId?: string): void {
+  try {
+    reportTelemetryError(
+      err instanceof Error ? err : new Error(code),
+      {
+        module: 'warranty_claims',
+        code,
+        ...(operationId ? { attributes: { operationId } } : {}),
+      },
+    )
+  } catch (telemetryErr) {
+    logger.debug('warranty_claims.return-label.telemetry_report_failed', {
+      code,
+      operationId,
+      errorName: telemetryErr instanceof Error ? telemetryErr.name : typeof telemetryErr,
+    })
+  }
+}
 
 type ActionRouteContext = {
   ctx: CommandRuntimeContext
@@ -340,11 +360,13 @@ export async function POST(req: Request) {
           scope,
           errorCode: 'provider_error',
         }).catch((recordErr) => {
+          reportReturnLabelError(recordErr, 'warranty_claims.return_label.reconcile_mark_failed', reservation.operationId)
           logger.error('warranty_claims.return-label.reconcile_mark_failed', {
             operationId: reservation.operationId,
             errorName: recordErr instanceof Error ? recordErr.name : typeof recordErr,
           })
         })
+        reportReturnLabelError(providerErr, 'warranty_claims.return_label.provider_failed', reservation.operationId)
         logger.error('warranty_claims.return-label.provider_failed', {
           operationId: reservation.operationId,
           errorCode: 'provider_error',
@@ -399,6 +421,7 @@ export async function POST(req: Request) {
         scope,
         errorCode: 'invalid_provider_result',
       }).catch((recordErr) => {
+        reportReturnLabelError(recordErr, 'warranty_claims.return_label.reconcile_mark_failed', reservation.operationId)
         logger.error('warranty_claims.return-label.reconcile_mark_failed', {
           operationId: reservation.operationId,
           errorName: recordErr instanceof Error ? recordErr.name : typeof recordErr,
@@ -425,6 +448,7 @@ export async function POST(req: Request) {
         errorCode,
         label: createdPayload,
       }).catch((recordErr) => {
+        reportReturnLabelError(recordErr, 'warranty_claims.return_label.reconcile_mark_failed', reservation.operationId)
         logger.error('warranty_claims.return-label.reconcile_mark_failed', {
           operationId: reservation.operationId,
           errorName: recordErr instanceof Error ? recordErr.name : typeof recordErr,
@@ -443,6 +467,7 @@ export async function POST(req: Request) {
     if (err instanceof z.ZodError) {
       return NextResponse.json({ error: translate(firstTranslatableIssueKey(err), 'Invalid input') }, { status: 400 })
     }
+    reportReturnLabelError(err, 'warranty_claims.return_label.post_failed')
     logger.error('warranty_claims.return-label.post failed', {
       errorName: err instanceof Error ? err.name : typeof err,
     })

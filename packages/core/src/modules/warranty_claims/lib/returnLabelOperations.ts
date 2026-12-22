@@ -117,7 +117,7 @@ export function computeReturnLabelPayloadFingerprint(input: {
     claimId: input.claim.id,
     status: input.claim.status,
     updatedAt: toNormalizedIso(input.claim.updatedAt),
-    lineIds: input.lines.map((line) => line.id).sort(),
+    lineIds: input.lines.map((line) => line.id).sort((left, right) => (left < right ? -1 : left > right ? 1 : 0)),
   })
 }
 
