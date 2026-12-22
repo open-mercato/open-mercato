@@ -241,10 +241,34 @@ describe('POST /api/communication_channels/webhook/[provider]', () => {
         expect(mockEmitEvent.mock.calls[0][1]).toMatchObject({ channelId: 'channel-1', tenantId: 'tenant-1', organizationId: 'org-1' })
       })
 
-      it('records an untagged delivery status when only channels of one tenant verify it', async () => {
+      it.each([
+        ['two organizations', 'org-2', 'org-1'],
+        ['a tenant-wide channel, then an organization channel', null, 'org-1'],
+        ['an organization channel, then a tenant-wide channel', 'org-1', null],
+      ])('never records an untagged delivery status verified in one tenant by %s', async (_label, first, second) => {
         mockFindWithDecryption.mockResolvedValue([
-          systemEmailChannel({ id: 'channel-org-2', organizationId: 'org-2' }),
-          systemEmailChannel(),
+          systemEmailChannel({ id: 'channel-newest', organizationId: first }),
+          systemEmailChannel({ organizationId: second }),
+        ])
+        mockRegistryGet.mockReturnValue(sharedSecretAdapter(null))
+
+        const response = await postWebhook()
+
+        expect(response.status).toBe(202)
+        await expect(response.json()).resolves.toEqual({
+          received: true,
+          queued: false,
+          kind: 'delivery_status',
+          reason: 'ambiguous_scope',
+        })
+        expect(mockEmitEvent).not.toHaveBeenCalled()
+        expect(mockEnqueue).not.toHaveBeenCalled()
+      })
+
+      it.each([['org-1'], [null]])('records an untagged delivery status when only channels of one scope verify it (organization %s)', async (organizationId) => {
+        mockFindWithDecryption.mockResolvedValue([
+          systemEmailChannel({ id: 'channel-newest', organizationId }),
+          systemEmailChannel({ organizationId }),
         ])
         mockRegistryGet.mockReturnValue(sharedSecretAdapter(null))
 
@@ -252,7 +276,7 @@ describe('POST /api/communication_channels/webhook/[provider]', () => {
 
         expect(response.status).toBe(202)
         expect(mockEmitEvent).toHaveBeenCalledTimes(1)
-        expect(mockEmitEvent.mock.calls[0][1]).toMatchObject({ channelId: 'channel-org-2', tenantId: 'tenant-1' })
+        expect(mockEmitEvent.mock.calls[0][1]).toMatchObject({ channelId: 'channel-newest', tenantId: 'tenant-1', organizationId })
       })
     })
 

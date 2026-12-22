@@ -28,8 +28,8 @@ const logger = createLogger('communication_channels').child({ component: 'inboun
  * deleted_at IS NULL)` across tenants and asks each adapter to verify the
  * signature with that channel's credentials. The first successful verification
  * pins the request to that channel's tenant scope; we then enqueue an inbound
- * processor job and return 202. A delivery status is recorded only when no channel
- * of another tenant also verifies it (tenants can share one provider signing secret);
+ * processor job and return 202. A delivery status is recorded only when no channel of
+ * another tenant or organization also verifies it (scopes can share one provider signing secret);
  * otherwise it is acknowledged with 202 and dropped (`ambiguous_scope`).
  *
  * Fail-closed: if no candidate verifies, we return 401 — never 200. This mirrors
@@ -178,25 +178,27 @@ export async function POST(req: Request, { params }: RouteContext): Promise<Resp
     //   - 'status_update' with `deliveryStatus` → `communication_channels.message.delivery_status`
     //   - other 'status_update' / 'other' → 202 not handled
     if (event.eventType === 'status_update' && event.deliveryStatus) {
-      // A delivery status carries a tenant-scoped fact, and tenants may share one provider
-      // signing secret (one provider account and webhook per instance). When the event also
-      // verifies for a channel of ANOTHER tenant (e.g. an untagged event the adapter cannot
-      // attribute), its owner is unknown: fail closed and record nothing. 202, because a
-      // provider retry would be just as ambiguous.
+      // A delivery status carries a tenant- and organization-scoped fact, and scopes may share
+      // one provider signing secret (one provider account and webhook per instance). When the
+      // event also verifies for a channel of ANOTHER tenant or organization (e.g. an untagged
+      // event the adapter cannot attribute), its owner is unknown: fail closed and record
+      // nothing. A tenant-wide channel (null organization) is a scope of its own here. 202,
+      // because a provider retry would be just as ambiguous.
       const matchedTenantId = matchedScope.tenantId
+      const matchedOrganizationId = matchedChannel.organizationId ?? null
       let ambiguous = false
       for (const other of channels.slice(matchedIndex + 1)) {
-        if (other.tenantId === matchedTenantId) continue
+        if (other.tenantId === matchedTenantId && (other.organizationId ?? null) === matchedOrganizationId) continue
         try {
           await verifyAgainst(other)
           ambiguous = true
           break
         } catch {
-          // Does not verify for this tenant: not a competing owner.
+          // Does not verify for this scope: not a competing owner.
         }
       }
       if (ambiguous) {
-        logger.warn('delivery status verified for channels of several tenants; not recorded', { providerKey })
+        logger.warn('delivery status verified for channels of several scopes; not recorded', { providerKey })
         return NextResponse.json(
           { received: true, queued: false, kind: 'delivery_status', reason: 'ambiguous_scope' },
           { status: 202 },
@@ -308,7 +310,7 @@ export const openApi = {
       summary: 'Process an inbound channel webhook (Slack, WhatsApp, Email, ...)',
       tags: ['CommunicationChannels'],
       responses: [
-        { status: 202, description: 'Webhook accepted for async processing; a delivery status that verifies for channels of several tenants is acknowledged but not recorded (reason ambiguous_scope)' },
+        { status: 202, description: 'Webhook accepted for async processing; a delivery status that verifies for channels of several tenants or organizations is acknowledged but not recorded (reason ambiguous_scope)' },
         { status: 500, description: 'Delivery status verified but could not be recorded; the provider should retry' },
         { status: 401, description: 'Signature verification failed against every candidate channel' },
         { status: 413, description: 'Webhook payload too large' },

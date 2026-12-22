@@ -42,7 +42,7 @@
 - Credentials gain optional `webhookSecret` (`whsec_...`), also seeded from `RESEND_WEBHOOK_SECRET` by the env preset.
 - `verifyWebhook()` verifies `svix-id` / `svix-timestamp` / `svix-signature` (or `webhook-*`) with the shared Standard Webhooks verifier (constant-time compare, 5 minute timestamp tolerance). It throws when the channel has no secret, a header is missing or the signature fails (fail-closed contract).
 - Event mapping: `email.delivered` to `delivered`, `email.bounced` to `bounced`, `email.complained` to `complained`, `email.delivery_delayed` to `delayed`, `email.failed` and `email.suppressed` to `failed`. Other events return `eventType: 'other'`.
-- `sendMessage()` tags every email with `om_tenant_id` and `om_organization_id` (Resend tags come back in webhook payloads). `verifyWebhook()` rejects an event tagged for another tenant, or for another organization on an organization-scoped channel, so the route moves on to the channel that owns it. Untagged events (sent before this change) still verify, but the generic route records a delivery status only when no channel of another tenant also verifies it; otherwise it answers 202 with `reason: ambiguous_scope` and records nothing (fail closed).
+- `sendMessage()` tags every email with `om_tenant_id` and `om_organization_id` (Resend tags come back in webhook payloads). `verifyWebhook()` rejects an event tagged for another tenant, or for another organization on an organization-scoped channel, so the route moves on to the channel that owns it. Untagged events (sent before this change) still verify, but the generic route records a delivery status only when no channel of another tenant or organization also verifies it (a tenant-wide channel counts as its own scope, so an event verified by both a tenant-wide and an organization channel is ambiguous too); otherwise it answers 202 with `reason: ambiguous_scope` and records nothing (fail closed).
 
 ## Architecture
 
@@ -94,7 +94,7 @@ New optional field `webhookSecret`. New optional env `RESEND_WEBHOOK_SECRET` (do
 
 ## Integration Coverage
 
-- Unit: signature verification (valid, other secret, tampered body, stale timestamp, missing secret, missing headers), scope tags (other tenant, other organization, tenant-wide channel), event mapping, route dispatch and scope, shared-secret ambiguity (untagged event verifying for two tenants is never recorded; tagged event goes to its tenant), tenant-wide credential resolution, 500 on emit failure, `sendEmailWithResult` results, `sendEmail` still `void`, queued worker `sent` event.
+- Unit: signature verification (valid, other secret, tampered body, stale timestamp, missing secret, missing headers), scope tags (other tenant, other organization, tenant-wide channel), event mapping, route dispatch and scope, shared-secret ambiguity (untagged event verifying for two tenants, two organizations, or a tenant-wide and an organization channel is never recorded; tagged event goes to its tenant), tenant-wide credential resolution, 500 on emit failure, `sendEmailWithResult` results, `sendEmail` still `void`, queued worker `sent` event.
 - Integration (Playwright) coverage is not added: exercising the route end to end needs a connected Resend channel with stored credentials and a signed provider payload. The route, adapter and worker paths are covered by the unit tests above; the existing webhook route integration tests keep covering the unchanged `message` path.
 
 ## Risks & Impact Review
@@ -102,7 +102,7 @@ New optional field `webhookSecret`. New optional env `RESEND_WEBHOOK_SECRET` (do
 | Risk | Severity | Mitigation | Residual |
 |---|---|---|---|
 | A channel without a secret makes `verifyWebhook` fail-open | High | Resend `verifyWebhook` throws without a secret; the route then tries the next candidate or answers 401 | None known |
-| Shared secret attributes an event to the wrong tenant | High | Scope tags on every send; verify rejects mismatched tags | Untagged events (emails sent before this change) that verify for several tenants are not recorded (`ambiguous_scope`); their status is lost, never misattributed |
+| Shared secret attributes an event to the wrong tenant or organization | High | Scope tags on every send; verify rejects mismatched tags | Untagged events (emails sent before this change) that verify for several tenants or organizations are not recorded (`ambiguous_scope`); their status is lost, never misattributed |
 | Tenant-wide channels now receive their real credentials during verification | Low | `resolveChannelCredentials` already handles `userId = null`; adapters that ignored credentials keep ignoring them | None known |
 | `sendSystemEmail` now returns a value | Low | Return value is additive at runtime; `sendEmail()` keeps `Promise<void>` so `return sendEmail(...)` in a `Promise<void>` function still compiles | None known |
 | Bounce reason text may contain an address | Low | Truncated, delivered only in the verifying channel's scope | Same data the provider dashboard shows the tenant |
