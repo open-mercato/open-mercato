@@ -1,17 +1,12 @@
-import { expect, test, type APIRequestContext } from '@playwright/test';
-import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api';
+import { expect, test } from '@playwright/test';
+import { getAuthToken } from '@open-mercato/core/helpers/integration/api';
 import {
-  apiRequestWithSelectedOrg,
   createOrganizationFixture,
-  createRoleFixture,
-  createUserFixture,
   deleteOrganizationIfExists,
   deleteRoleIfExists,
   deleteUserIfExists,
-  setRoleAclFeatures,
 } from '@open-mercato/core/helpers/integration/authFixtures';
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures';
-import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures';
 import {
   cleanupCartStorefrontFixture,
   cleanupSecondTenantCartActor,
@@ -25,6 +20,24 @@ import {
   type SecondTenantCartActor,
 } from '@open-mercato/cart/modules/cart/__integration__/helpers';
 
+import {
+  THREADS_PATH,
+  call,
+  createActor,
+  setMode,
+  openThread,
+  listIds,
+  threadRowsForCart,
+  childRows,
+  assignedActorOf,
+  setCartColumns,
+  insertThreadFixture,
+  deleteConversationRows,
+  deleteSettingsFixtures,
+  type Json,
+  type Actor,
+} from './helpers';
+
 export const integrationMeta = {
   dependsOnModules: ['cart', 'ecommerce'],
 };
@@ -36,152 +49,6 @@ export const integrationMeta = {
  * cross-tenant boundary and the encrypted message body. A staff open assigns the opener (RL-67), so
  * the unassigned and foreign-assignee rows are DB fixtures, as are live-proposal rows (AS3 writes them).
  */
-const THREADS_PATH = '/api/assisted_selling/threads';
-const SETTINGS_PATH = (storeId: string) => `/api/assisted_selling/settings/${storeId}`;
-
-type Json = Record<string, unknown>;
-type Actor = { roleId: string; userId: string; token: string };
-type CallResult = { status: number; body: Json; text: string };
-
-async function call(
-  request: APIRequestContext,
-  method: string,
-  path: string,
-  token: string,
-  options: { data?: unknown; selectedOrgId?: string } = {},
-): Promise<CallResult> {
-  const response = options.selectedOrgId
-    ? await apiRequestWithSelectedOrg(request, method, path, { token, selectedOrgId: options.selectedOrgId, data: options.data })
-    : await apiRequest(request, method, path, { token, data: options.data, retryTransport: false });
-  const text = await response.text();
-  return { status: response.status(), body: (await readJsonSafe<Json>(response)) ?? {}, text };
-}
-
-async function createActor(
-  request: APIRequestContext,
-  superadminToken: string,
-  input: { tenantId: string; organizationId: string; organizations: string[] | null; features: string[]; stamp: string; label: string; name?: string },
-): Promise<Actor> {
-  const roleId = await createRoleFixture(request, superadminToken, { name: `QA ASSIST ${input.label} ${input.stamp}`, tenantId: input.tenantId });
-  await setRoleAclFeatures(request, superadminToken, { roleId, features: input.features, organizations: input.organizations });
-  const email = `qa-assist-${input.label}-${input.stamp}@test.invalid`.toLowerCase();
-  const password = 'QaValid1!Pass';
-  const userId = await createUserFixture(request, superadminToken, {
-    email,
-    password,
-    organizationId: input.organizationId,
-    roles: [roleId],
-    ...(input.name ? { name: input.name } : {}),
-  });
-  return { roleId, userId, token: await getAuthToken(request, email, password) };
-}
-
-async function setMode(request: APIRequestContext, token: string, storeId: string, mode: 'rep' | 'off') {
-  const saved = await call(request, 'PUT', SETTINGS_PATH(storeId), token, { data: { mode } });
-  expect(saved.status, `settings save should be 200 (${saved.text})`).toBe(200);
-}
-
-async function openThread(request: APIRequestContext, token: string, data: Json, selectedOrgId?: string) {
-  return call(request, 'POST', THREADS_PATH, token, { data, selectedOrgId });
-}
-
-async function listIds(request: APIRequestContext, token: string, query = '', selectedOrgId?: string): Promise<string[]> {
-  const listed = await call(request, 'GET', `${THREADS_PATH}?pageSize=100${query}`, token, { selectedOrgId });
-  expect(listed.status, listed.text).toBe(200);
-  return (listed.body.items as Json[]).map((row) => row.id as string);
-}
-
-async function threadRowsForCart(cartId: string) {
-  return withClient(async (client) => {
-    const { rows } = await client.query<{ id: string; organization_id: string; store_id: string; status: string }>(
-      `select id, organization_id, store_id, status from assisted_selling_threads where buyer_cart_id = $1`,
-      [cartId],
-    );
-    return rows;
-  });
-}
-
-async function childRows(threadId: string) {
-  return withClient(async (client) => {
-    const participants = await client.query<{ actor_type: string; actor_id: string; organization_id: string }>(
-      `select actor_type, actor_id, organization_id from assisted_selling_participants where thread_id = $1`,
-      [threadId],
-    );
-    const messages = await client.query<{ body: string; participant_id: string | null }>(
-      `select body, participant_id from assisted_selling_messages where thread_id = $1`,
-      [threadId],
-    );
-    return { participants: participants.rows, messages: messages.rows };
-  });
-}
-
-async function assignedActorOf(threadId: string): Promise<string | null> {
-  return withClient(async (client) => {
-    const { rows } = await client.query<{ assigned_actor_id: string | null }>(
-      `select assigned_actor_id from assisted_selling_threads where id = $1`,
-      [threadId],
-    );
-    return rows[0]?.assigned_actor_id ?? null;
-  });
-}
-
-async function setCartColumns(cartId: string, columns: { kind?: string; proposedToCartId?: string; clearStore?: boolean }) {
-  await withClient(async (client) => {
-    if (columns.kind) await client.query(`update carts set kind = $2, proposed_to_cart_id = $3 where id = $1`, [cartId, columns.kind, columns.proposedToCartId ?? null]);
-    if (columns.clearStore) await client.query(`update carts set store_id = null where id = $1`, [cartId]);
-  });
-}
-
-async function insertThreadFixture(input: {
-  tenantId: string;
-  organizationId: string;
-  storeId: string;
-  status: 'open' | 'closed';
-  assignedActorId?: string | null;
-  liveProposalCount?: number;
-  minutesAgo: number;
-}): Promise<string> {
-  return withClient(async (client) => {
-    const { rows } = await client.query<{ id: string }>(
-      `insert into assisted_selling_threads
-         (id, organization_id, tenant_id, store_id, buyer_cart_id, status, mode_snapshot, assigned_actor_id,
-          live_proposal_count, last_activity_at, closed_at, created_at, updated_at)
-       values (gen_random_uuid(), $1, $2, $3, gen_random_uuid(), $4, 'rep', $5, $6,
-          now() - make_interval(mins => $7), case when $4 = 'closed' then now() else null end, now(), now())
-       returning id`,
-      [input.organizationId, input.tenantId, input.storeId, input.status, input.assignedActorId ?? null, input.liveProposalCount ?? 0, input.minutesAgo],
-    );
-    return rows[0].id;
-  });
-}
-
-async function deleteConversationRows(where: { tenantId?: string | null; cartIds?: string[] }) {
-  await withClient(async (client) => {
-    const threadIds = `select id from assisted_selling_threads where tenant_id = $1 or buyer_cart_id = any($2::uuid[])`;
-    const params = [where.tenantId ?? null, where.cartIds ?? []];
-    await client.query(`delete from assisted_selling_messages where thread_id in (${threadIds})`, params);
-    await client.query(`delete from assisted_selling_participants where thread_id in (${threadIds})`, params);
-    await client.query(`delete from assisted_selling_threads where tenant_id = $1 or buyer_cart_id = any($2::uuid[])`, params);
-  });
-}
-
-async function deleteSettingsFixtures(storeIds: Array<string | null | undefined>) {
-  const ids = storeIds.filter((id): id is string => typeof id === 'string');
-  if (ids.length === 0) return;
-  await withClient(async (client) => {
-    await client.query(
-      `with settings as (
-         delete from assisted_selling_store_settings where store_id = any($1::uuid[]) returning id, tenant_id
-       )
-       delete from action_logs as logs using settings
-       where logs.tenant_id = settings.tenant_id
-         and logs.resource_kind = 'assisted_selling.store_settings'
-         and logs.resource_id = settings.id::text`,
-      [ids],
-    );
-  });
-}
-
 test('TC-ASSIST-002: staff open and list of selling conversations', async ({ request }) => {
   test.setTimeout(300_000);
   const superadminToken = await getAuthToken(request, 'superadmin');
