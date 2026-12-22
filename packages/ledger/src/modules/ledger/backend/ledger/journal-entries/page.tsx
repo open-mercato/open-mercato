@@ -6,7 +6,11 @@ import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
 import { ListEmptyState } from '@open-mercato/ui/backend/filters/ListEmptyState'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
+import { Plus } from 'lucide-react'
 import { Badge } from '@open-mercato/ui/primitives/badge'
+import { Button } from '@open-mercato/ui/primitives/button'
+import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
+import { hasFeature } from '@open-mercato/shared/security/features'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import type { TranslateFn } from '@open-mercato/shared/lib/i18n/context'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
@@ -74,6 +78,9 @@ export default function JournalEntriesPage() {
   const [isLoading, setIsLoading] = React.useState(true)
   const scopeVersion = useOrganizationScopeVersion()
   const organizationId = useSelectedOrganizationId()
+  const { payload } = useBackendChrome()
+  const canPost =
+    hasFeature(payload?.grantedFeatures, 'ledger.entries.post') && hasFeature(payload?.grantedFeatures, 'ledger.accounts.view')
 
   React.useEffect(() => {
     if (organizationId === undefined) return
@@ -196,6 +203,16 @@ export default function JournalEntriesPage() {
         <DataTable
           title={t('ledger.journal_entries.list.title', 'Journal Entries')}
           titleHeadingLevel={1}
+          actions={
+            canPost ? (
+              <Button asChild>
+                <Link href="/backend/ledger/journal-entries/create" data-testid="ledger-journal-entries-create">
+                  <Plus className="mr-2 h-4 w-4" aria-hidden="true" />
+                  {t('ledger.journal_entries.list.actions.create', 'New journal entry')}
+                </Link>
+              </Button>
+            ) : null
+          }
           columns={columns}
           data={rows}
           filters={filterDefs}

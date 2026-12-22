@@ -578,8 +578,8 @@ export default function LedgerAccountsPage() {
               aria-label={t('ledger.accounts.list.segments.label', 'Account side')}
             >
               <SegmentedControlItem value="all">{t('ledger.accounts.list.segments.all', 'All')}</SegmentedControlItem>
-              <SegmentedControlItem value="debit">{t('ledger.accounts.list.segments.debit', 'Assets')}</SegmentedControlItem>
-              <SegmentedControlItem value="credit">{t('ledger.accounts.list.segments.credit', 'Liabilities')}</SegmentedControlItem>
+              <SegmentedControlItem value="debit">{t('ledger.accounts.list.segments.debit', 'Debit')}</SegmentedControlItem>
+              <SegmentedControlItem value="credit">{t('ledger.accounts.list.segments.credit', 'Credit')}</SegmentedControlItem>
             </SegmentedControl>
           )}
           columns={columns}

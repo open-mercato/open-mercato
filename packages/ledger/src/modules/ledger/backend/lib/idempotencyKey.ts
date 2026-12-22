@@ -1,6 +1,6 @@
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 
-export type LedgerIdempotentIntent = 'ledger.accounts.create' | 'ledger.accounts.import_default_chart'
+export type LedgerIdempotentIntent = 'ledger.accounts.create' | 'ledger.accounts.import_default_chart' | 'ledger.journal_entries.post'
 
 type SavedKey = { digest: string; key: string }
 

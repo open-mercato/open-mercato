@@ -4,7 +4,9 @@
 // account-create migration". Covered operations: `POST /api/ledger/accounts`
 // (`ledger.accounts.create`) and the default chart-of-accounts import
 // (`ledger.accounts.import_default_chart`, PR 6439), which creates accounts
-// without going through `ledger.createLedgerAccount`.
+// without going through `ledger.createLedgerAccount`, and the manual journal
+// entry (`ledger.journal_entries.post`, `POST /api/ledger/journal-entries`),
+// whose receipt `ledger.postJournalEntry` completes in its own transaction.
 //
 // Protocol:
 // 1. The key has the form `<epoch>.<issue date YYYY-MM-DD>.<random>` with at
@@ -48,7 +50,7 @@ export const IDEMPOTENCY_ATTEMPT_LEASE_SECONDS = 30
 export const IDEMPOTENCY_PENDING_WAIT_MS = 5000
 export const IDEMPOTENCY_RETRY_AFTER_SECONDS = 2
 
-export const IDEMPOTENT_OPERATIONS = ['ledger.accounts.create', 'ledger.accounts.import_default_chart'] as const
+export const IDEMPOTENT_OPERATIONS = ['ledger.accounts.create', 'ledger.accounts.import_default_chart', 'ledger.journal_entries.post'] as const
 export type IdempotentOperation = (typeof IDEMPOTENT_OPERATIONS)[number]
 
 const KEY_PATTERN = /^([1-9]\d{0,17})\.(\d{4}-\d{2}-\d{2})\.([A-Za-z0-9_-]{22,128})$/
