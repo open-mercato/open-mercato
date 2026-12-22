@@ -4,6 +4,8 @@ import { isRoleEffectivelySuperAdmin, listSuperAdminUserIds } from '@open-mercat
 import { resolveOrganizationScope } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { isOrmBackedSystemEntityId } from '@open-mercato/shared/lib/data/engine'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { getModules } from '@open-mercato/shared/lib/i18n/server'
+import { registerTelemetryRuntime, resetTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { canReadRecordLockTarget, createRecordAccess, type ReadTarget } from '../lib/recordReadAccess'
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
@@ -83,6 +85,7 @@ function makeRbac(features: string[], options?: { isSuperAdmin?: boolean; organi
 describe('canReadRecordLockTarget', () => {
   beforeEach(() => {
     jest.resetAllMocks()
+    resetTelemetryRuntime()
     jest.mocked(resolveOrganizationScope).mockResolvedValue({
       selectedId: target.organizationId,
       filterIds: [target.organizationId!],
@@ -92,6 +95,11 @@ describe('canReadRecordLockTarget', () => {
     jest.mocked(isRoleEffectivelySuperAdmin).mockResolvedValue(false)
     jest.mocked(listSuperAdminUserIds).mockResolvedValue(new Set())
     jest.mocked(isOrmBackedSystemEntityId).mockReturnValue(false)
+    jest.mocked(getModules).mockReturnValue([])
+  })
+
+  afterEach(() => {
+    resetTelemetryRuntime()
   })
 
   test('fails closed when rbac is missing, resourceKind is unknown, or IDs are not UUIDs', async () => {
@@ -216,5 +224,35 @@ describe('canReadRecordLockTarget', () => {
       .mockResolvedValueOnce({ id: 'reg-1', accessRestricted: true })
 
     expect(await canReadRecordLockTarget(em, rbac, { ...target, resourceKind: 'entities.record' })).toBe(false)
+  })
+
+  test('reports telemetry and fails closed without DB fallback when module registry throws', async () => {
+    const { em } = makeEm()
+    const rbac = makeRbac(['record_locks.view', 'entities.records.view'])
+    const reportError = jest.fn()
+    registerTelemetryRuntime({
+      canUseGlobalTracePropagation: () => false,
+      captureTraceContext: () => ({}),
+      continueTrace: (_carrier, _name, fn) => fn(),
+      recordHttpDuration: () => {},
+      reportError,
+      shutdown: async () => {},
+    })
+    const registryError = new Error('module registry unavailable')
+    jest.mocked(getModules).mockImplementationOnce(() => {
+      throw registryError
+    })
+    jest.mocked(findWithDecryption).mockResolvedValueOnce([{ id: '1', entityType: 'custom:secret' }])
+    jest.mocked(findOneWithDecryption)
+      .mockResolvedValueOnce({ id: target.userId, organizationId: target.organizationId })
+      .mockResolvedValueOnce({ id: 'reg-1', accessRestricted: false })
+
+    expect(await canReadRecordLockTarget(em, rbac, { ...target, resourceKind: 'entities.record' })).toBe(false)
+    expect(reportError).toHaveBeenCalledTimes(1)
+    expect(reportError).toHaveBeenCalledWith(registryError, {
+      module: 'record_locks',
+      code: 'record_locks.module_registry_failed',
+    })
+    expect(findOneWithDecryption).toHaveBeenCalledTimes(1)
   })
 })

@@ -207,19 +207,23 @@ function targetReadScope(policy: ReadPolicy, input: Omit<ReadTarget, 'userId'>) 
 
 const uuid = z.string().uuid()
 
-function readDeclaredCustomEntities(): Map<string, boolean> {
-  const map = new Map<string, boolean>()
+function readDeclaredCustomEntities(): Map<string, boolean> | null {
   try {
+    const map = new Map<string, boolean>()
     const mods = getModules() as Array<{ customEntities?: Array<{ id?: string; accessRestricted?: boolean }> }>
     for (const mod of mods ?? []) {
       for (const spec of mod?.customEntities ?? []) {
         if (spec?.id) map.set(spec.id, spec.accessRestricted === true)
       }
     }
-  } catch {
-    // Module registry unavailable in isolated unit tests; fall through to DB classification.
+    return map
+  } catch (error) {
+    getTelemetryRuntime()?.reportError(error, {
+      module: 'record_locks',
+      code: 'record_locks.module_registry_failed',
+    })
+    return null
   }
-  return map
 }
 
 async function classifyCustomEntity(
@@ -229,6 +233,7 @@ async function classifyCustomEntity(
 ): Promise<{ kind: 'system' | 'custom' | 'unknown'; restricted: boolean }> {
   if (isOrmBackedSystemEntityId(readEm, entityType)) return { kind: 'system', restricted: false }
   const declared = readDeclaredCustomEntities()
+  if (!declared) return { kind: 'unknown', restricted: true }
   if (declared.get(entityType) === true) return { kind: 'custom', restricted: true }
 
   const customEntityMeta = readEm.getMetadata().getByClassName('CustomEntity', false)
