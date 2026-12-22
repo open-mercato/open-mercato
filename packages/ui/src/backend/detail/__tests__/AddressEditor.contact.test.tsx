@@ -62,8 +62,27 @@ describe('shared AddressEditor — recipient name + phone (#5232)', () => {
     }
   })
 
-  it('characterizes current manage address types link rendering without manageHref', () => {
-    render()
-    expect(screen.getByRole('link', { name: 'Manage address types' })).toBeInTheDocument()
+  it('hides manage address types link when manageHref is omitted or editor is readOnly, and renders disabled button while submitting', () => {
+    const { unmount } = render()
+    expect(screen.queryByRole('link', { name: 'Manage address types' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Manage address types' })).toBeNull()
+    unmount()
+
+    const adapter = {
+      list: jest.fn(async () => []),
+      manageHref: '/backend/config/customers',
+    }
+    const { unmount: unmountEditable } = render({ addressTypesAdapter: adapter })
+    expect(screen.getByRole('link', { name: 'Manage address types' })).toHaveAttribute('href', expect.stringContaining('/backend/config/customers'))
+    unmountEditable()
+
+    const { unmount: unmountSubmitting } = render({ addressTypesAdapter: adapter, disabled: true })
+    expect(screen.queryByRole('link', { name: 'Manage address types' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Manage address types' })).toBeDisabled()
+    unmountSubmitting()
+
+    render({ addressTypesAdapter: adapter, readOnly: true })
+    expect(screen.queryByRole('link', { name: 'Manage address types' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Manage address types' })).toBeNull()
   })
 })

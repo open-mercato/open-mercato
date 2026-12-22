@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { useEffectiveDetailReadOnly } from './DetailReadOnly'
 import dynamic from 'next/dynamic'
 import { z } from 'zod'
 import { Button } from '../../primitives/button'
@@ -109,6 +110,7 @@ type AttachmentMetadataDialogProps = {
   availableTags: string[]
   onSave: (id: string, payload: AttachmentMetadataSavePayload) => Promise<void>
   canManageStructure?: boolean
+  readOnly?: boolean
 }
 
 function formatFileSize(value: number): string {
@@ -176,12 +178,14 @@ function AssignmentInputRow({
   onChange,
   labels,
   disabled,
+  readOnly,
   onRemove,
 }: {
   value: AssignmentDraft
   onChange: (next: AssignmentDraft) => void
   labels: AssignmentEditorLabels
   disabled?: boolean
+  readOnly?: boolean
   onRemove: () => void
 }) {
   const trimmedLabel = value.label?.trim() ?? ''
@@ -206,17 +210,19 @@ function AssignmentInputRow({
             <p className="truncate text-xs text-muted-foreground">{secondaryLabel}</p>
           ) : null}
         </div>
-        <IconButton
-          type="button"
-          variant="ghost"
-          size="default"
-          aria-label={labels.remove}
-          onClick={onRemove}
-          disabled={disabled}
-          className="shrink-0"
-        >
-          <Trash2 className="size-4" />
-        </IconButton>
+        {!readOnly ? (
+          <IconButton
+            type="button"
+            variant="ghost"
+            size="default"
+            aria-label={labels.remove}
+            onClick={onRemove}
+            disabled={disabled}
+            className="shrink-0"
+          >
+            <Trash2 className="size-4" />
+          </IconButton>
+        ) : null}
       </div>
       <div className="grid min-w-0 grid-cols-1 gap-3 md:grid-cols-2">
         <div className="min-w-0 space-y-1">
@@ -268,32 +274,40 @@ export function AttachmentAssignmentsEditor({
   value,
   onChange,
   labels,
-  disabled,
+  disabled: disabledProp,
+  readOnly: readOnlyProp = false,
 }: {
   value: AssignmentDraft[]
   onChange: (next: AssignmentDraft[]) => void
   labels: AssignmentEditorLabels
   disabled?: boolean
+  readOnly?: boolean
 }) {
+  const effectiveReadOnly = useEffectiveDetailReadOnly(readOnlyProp)
+  const disabled = Boolean(disabledProp) || effectiveReadOnly
+
   const handleAdd = React.useCallback(() => {
+    if (disabled) return
     onChange([...value, { type: '', id: '', href: '', label: '' }])
-  }, [onChange, value])
+  }, [disabled, onChange, value])
 
   const handleChange = React.useCallback(
     (index: number, next: AssignmentDraft) => {
+      if (disabled) return
       const draft = [...value]
       draft[index] = next
       onChange(draft)
     },
-    [onChange, value],
+    [disabled, onChange, value],
   )
 
   const handleRemove = React.useCallback(
     (index: number) => {
+      if (disabled) return
       const next = value.filter((_, idx) => idx !== index)
       onChange(next)
     },
-    [onChange, value],
+    [disabled, onChange, value],
   )
 
   return (
@@ -309,6 +323,7 @@ export function AttachmentAssignmentsEditor({
             value={entry}
             labels={labels}
             disabled={disabled}
+            readOnly={effectiveReadOnly}
             onChange={(next) => handleChange(idx, next)}
             onRemove={() => handleRemove(idx)}
           />
@@ -318,9 +333,11 @@ export function AttachmentAssignmentsEditor({
           </div>
         )}
       </div>
-      <Button type="button" variant="outline" size="sm" onClick={handleAdd} disabled={disabled}>
-        {labels.add}
-      </Button>
+      {!effectiveReadOnly ? (
+        <Button type="button" variant="outline" size="sm" onClick={handleAdd} disabled={disabled}>
+          {labels.add}
+        </Button>
+      ) : null}
     </div>
   )
 }
@@ -332,7 +349,9 @@ export function AttachmentMetadataDialog({
   availableTags,
   onSave,
   canManageStructure,
+  readOnly: readOnlyProp = false,
 }: AttachmentMetadataDialogProps) {
+  const effectiveReadOnly = useEffectiveDetailReadOnly(readOnlyProp)
   const t = useT()
   const [dialogTab, setDialogTab] = React.useState<AttachmentDialogTab>('details')
   const [sizeWidth, setSizeWidth] = React.useState<string>('')
@@ -448,7 +467,7 @@ export function AttachmentMetadataDialog({
             onChange={(next) => setValue(next)}
             suggestions={availableTags}
             placeholder={t('attachments.library.metadata.tagsPlaceholder', 'Add tags')}
-            disabled={Boolean(disabled) || loading}
+            disabled={Boolean(disabled) || effectiveReadOnly || loading}
           />
         ),
       },
@@ -461,12 +480,13 @@ export function AttachmentMetadataDialog({
             value={Array.isArray(value) ? (value as AssignmentDraft[]) : []}
             onChange={(next) => setValue(next)}
             labels={assignmentLabels}
-            disabled={Boolean(disabled) || loading}
+            disabled={Boolean(disabled) || effectiveReadOnly || loading}
+            readOnly={effectiveReadOnly}
           />
         ),
       },
     ]
-  }, [assignmentLabels, availableTags, loading, t])
+  }, [assignmentLabels, availableTags, effectiveReadOnly, loading, t])
 
   const metadataGroups = React.useMemo<CrudFormGroup[]>(() => {
     return [
@@ -508,7 +528,7 @@ export function AttachmentMetadataDialog({
 
   const handleSubmit = React.useCallback(
     async (values: AttachmentMetadataFormValues) => {
-      if (!item) return
+      if (effectiveReadOnly || !item) return
       const tags = Array.isArray(values.tags)
         ? values.tags.map((tag) => (typeof tag === 'string' ? tag.trim() : '')).filter((tag) => tag.length > 0)
         : []
@@ -534,7 +554,7 @@ export function AttachmentMetadataDialog({
       }
       await onSave(item.id, payload)
     },
-    [item, onSave],
+    [effectiveReadOnly, item, onSave],
   )
 
   const handleKeyDown = useDialogKeyHandler({
@@ -545,6 +565,7 @@ export function AttachmentMetadataDialog({
 
   const handleSubmitShortcut = React.useCallback(
     (event: React.KeyboardEvent<HTMLDivElement>) => {
+      if (effectiveReadOnly) return
       if (event.key !== 'Enter' || !(event.ctrlKey || event.metaKey) || event.nativeEvent.isComposing) return
       if (dialogTab !== 'details') return
       const dialogRoot = dialogContentRef.current
@@ -555,7 +576,7 @@ export function AttachmentMetadataDialog({
       event.stopPropagation()
       form.requestSubmit()
     },
-    [dialogTab],
+    [dialogTab, effectiveReadOnly],
   )
 
   const handleCopyResizedUrl = React.useCallback(async () => {
@@ -615,7 +636,11 @@ export function AttachmentMetadataDialog({
               </TabsList>
             </Tabs>
             {dialogTab === 'structure' ? (
-              <DocumentStructurePanel attachmentId={item.id} canManage={canManageStructure} />
+              <DocumentStructurePanel
+                attachmentId={item.id}
+                canManage={canManageStructure}
+                readOnly={effectiveReadOnly}
+              />
             ) : null}
             <div className="space-y-4" hidden={dialogTab !== 'details'}>
               <div className="flex items-start justify-between gap-3">
@@ -737,8 +762,10 @@ export function AttachmentMetadataDialog({
                 initialValues={initialValues ?? undefined}
                 isLoading={!initialValues || loading}
                 loadingMessage={loadMessage}
+                readOnly={effectiveReadOnly}
+                readOnlyDisplay="fields"
                 submitLabel={t('attachments.library.metadata.save', 'Save')}
-                hideFooterActions={dialogTab !== 'details'}
+                hideFooterActions={dialogTab !== 'details' || effectiveReadOnly}
                 extraActions={
                   <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
                     {t('attachments.library.metadata.cancel', 'Cancel')}
@@ -746,6 +773,13 @@ export function AttachmentMetadataDialog({
                 }
                 onSubmit={handleSubmit}
               />
+              {effectiveReadOnly && dialogTab === 'details' ? (
+                <div className="flex justify-end">
+                  <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+                    {t('attachments.library.metadata.cancel', 'Cancel')}
+                  </Button>
+                </div>
+              ) : null}
             </div>
           </div>
         ) : (

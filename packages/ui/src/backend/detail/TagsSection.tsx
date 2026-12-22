@@ -9,6 +9,7 @@ import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { ComponentReplacementHandles } from '@open-mercato/shared/modules/widgets/component-registry'
 import { useRegisteredComponent } from '../injection/useRegisteredComponent'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { useEffectiveDetailReadOnly } from './DetailReadOnly'
 
 const logger = createLogger('ui')
 
@@ -45,6 +46,7 @@ export type TagsSectionProps = {
   onChange?: (next: TagOption[]) => void
   isSubmitting?: boolean
   canEdit?: boolean
+  readOnly?: boolean
   autoSave?: boolean
   controllerRef?: React.MutableRefObject<TagsSectionController | null>
   loadOptions: (query?: string) => Promise<TagOption[]>
@@ -76,7 +78,8 @@ function TagsSectionImpl({
   tags,
   onChange,
   isSubmitting = false,
-  canEdit = true,
+  canEdit: canEditProp = true,
+  readOnly: readOnlyProp = false,
   autoSave = false,
   loadOptions,
   createTag,
@@ -84,6 +87,8 @@ function TagsSectionImpl({
   labels,
   controllerRef,
 }: TagsSectionProps) {
+  const effectiveReadOnly = useEffectiveDetailReadOnly(readOnlyProp)
+  const canEdit = canEditProp && !effectiveReadOnly
   const [editing, setEditing] = React.useState(autoSave && canEdit)
   const [draft, setDraft] = React.useState<string[]>([])
   const [saving, setSaving] = React.useState(false)
@@ -364,7 +369,7 @@ function TagsSectionImpl({
         </h2>
         {autoSave ? (
           canEdit && autoSaveStatusLabel ? <p className="text-xs text-muted-foreground">{autoSaveStatusLabel}</p> : null
-        ) : (
+        ) : canEdit ? (
           <Button
             type="button"
             variant="ghost"
@@ -382,7 +387,7 @@ function TagsSectionImpl({
               {editing ? labels.cancel ?? 'Cancel' : labels.edit ?? 'Edit'}
             </span>
           </Button>
-        )}
+        ) : null}
       </div>
 
       {editing ? (

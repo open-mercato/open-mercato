@@ -28,6 +28,7 @@ jest.mock('@open-mercato/ui/backend/CrudForm', () => ({
 }))
 
 import { AttachmentMetadataDialog, type AttachmentItem } from '../AttachmentMetadataDialog'
+import { DetailReadOnly } from '../DetailReadOnly'
 
 const item: AttachmentItem = {
   id: 'att-1',
@@ -84,5 +85,28 @@ describe('AttachmentMetadataDialog tabs', () => {
     const panel = await screen.findByTestId('structure-panel')
     fireEvent.keyDown(panel, { key: 'Escape' })
     expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+
+  it('hides Save while preserving tabs and download in DetailReadOnly mode', async () => {
+    const onSave = jest.fn(async () => undefined)
+    renderWithProviders(
+      <DetailReadOnly readOnly>
+        <AttachmentMetadataDialog
+          open
+          onOpenChange={jest.fn()}
+          item={item}
+          availableTags={[]}
+          onSave={onSave}
+        />
+      </DetailReadOnly>,
+    )
+
+    expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: /Download/ })).toBeInTheDocument()
+
+    selectTab(/Structure/)
+    await waitFor(() => expect(screen.getByTestId('structure-panel')).toBeInTheDocument())
+    expect(onSave).not.toHaveBeenCalled()
   })
 })
