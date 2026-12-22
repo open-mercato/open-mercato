@@ -46,7 +46,7 @@ Operators enabling a prefix must first configure HTTPS and deploy the setting co
 
 Unit regressions cover prefix options and clearing, header uniqueness, active-name matching, staff/portal issuance, refresh and logout, and actual Next RequestCookies deduplication before server-page authentication.
 
-`TC-AUTH-SESSION-COOKIE-UNIQUENESS.spec.ts` creates its own user and role, obtains a real session, verifies single-cookie API and backend profile access, rejects both duplicate orderings on those boundaries, and cleans up fixtures. The test discovers the issued active name and also runs on prefixed HTTPS environments. Portal issuance and real-parser rejection have focused consuming unit coverage; full portal/MFA/SSO scenarios remain in the human QA checklist and hosted regression suite.
+`TC-AUTH-SESSION-COOKIE-UNIQUENESS.spec.ts` creates its own user and role, obtains a real session, verifies single-cookie API and backend profile access, rejects both duplicate orderings on those boundaries, and cleans up fixtures. The test discovers the issued active name and also runs on prefixed HTTPS environments. The existing TC-PORTAL-013-canonical-auth-scope.spec.ts also verifies real portal API/server-page single-cookie access and both duplicate-cookie orderings before its persisted organization/tenant boundary checks. Portal issuance and real-parser rejection also have focused consuming unit coverage. Actual browser HTTPS-prefix enforcement, MFA and external-IdP SSO scenarios remain in the human QA checklist and hosted regression suite.
 
 ## Changelog
 
