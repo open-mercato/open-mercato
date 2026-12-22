@@ -12,6 +12,7 @@ import { DataTable, type DataTableExportFormat, withDataTableNamespaces } from '
 import type { FilterDef, FilterValues } from '@open-mercato/ui/backend/FilterBar'
 import { RowActions } from '@open-mercato/ui/backend/RowActions'
 import { Button } from '@open-mercato/ui/primitives/button'
+import { Badge } from '@open-mercato/ui/primitives/badge'
 import { formatDisplayDate, toUtcDateInputValue } from '@open-mercato/ui/primitives/date-format'
 import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
@@ -32,6 +33,8 @@ import { SALES_DOCUMENT_NUMBER_COLUMN_META } from './salesDocumentsColumns'
 import { PriceWithCurrency } from '../PriceWithCurrency'
 import { useSalesChannelsEnabled } from '../useSalesChannelsEnabled'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { SALES_RECURRENCE_FREQUENCIES, type SalesRecurrenceFrequency } from '../../lib/recurrence'
+import { formatRecurrenceFrequency } from '../../lib/recurrenceLabel'
 
 const logger = createLogger('sales')
 
@@ -72,6 +75,7 @@ type ApiDocument = {
   validFrom?: string | null
   createdAt?: string | null
   updatedAt?: string | null
+  recurrence?: { frequency?: unknown } | null
 }
 
 type DocumentsResponse = {
@@ -98,6 +102,7 @@ type SalesDocumentRow = {
   date?: string | null
   dateIsPlacedAt: boolean
   updatedAt?: string | null
+  recurrenceFrequency: SalesRecurrenceFrequency | null
 }
 
 function formatDocumentRowDate(row: Pick<SalesDocumentRow, 'date' | 'dateIsPlacedAt'>, locale: string): string {
@@ -158,6 +163,13 @@ function mergeOptions(existing: FilterOption[], next: FilterOption[]): FilterOpt
   existing.forEach((opt) => map.set(opt.value, opt))
   next.forEach((opt) => map.set(opt.value, opt))
   return Array.from(map.values()).sort((a, b) => a.label.localeCompare(b.label))
+}
+
+function readRecurrenceFrequency(recurrence: ApiDocument['recurrence']): SalesRecurrenceFrequency | null {
+  const frequency = recurrence?.frequency
+  return typeof frequency === 'string' && (SALES_RECURRENCE_FREQUENCIES as readonly string[]).includes(frequency)
+    ? (frequency as SalesRecurrenceFrequency)
+    : null
 }
 
 function normalizeNumberInput(value: unknown): number | null {
@@ -441,6 +453,11 @@ export function SalesDocumentsTable({ kind, placedAt }: { kind: SalesDocumentKin
       },
     } satisfies FilterDef] : []),
     {
+      id: 'recurring',
+      label: t('sales.documents.list.filters.recurringOnly', 'Recurring only'),
+      type: 'checkbox',
+    },
+    {
       id: 'tagIds',
       label: t('sales.documents.list.filters.tags', 'Tags'),
       type: 'tags',
@@ -501,6 +518,7 @@ export function SalesDocumentsTable({ kind, placedAt }: { kind: SalesDocumentKin
     if (tagIds.length > 0) {
       params.set('tagIds', tagIds.join(','))
     }
+    if (filterValues.recurring === true) params.set('recurring', 'true')
     Object.entries(filterValues).forEach(([key, value]) => {
       if (!key.startsWith('cf_') || value == null) return
       if (Array.isArray(value)) {
@@ -568,6 +586,7 @@ export function SalesDocumentsTable({ kind, placedAt }: { kind: SalesDocumentKin
         date,
         dateIsPlacedAt: placedAt !== null,
         updatedAt: doc.updatedAt ?? null,
+        recurrenceFrequency: readRecurrenceFrequency(doc.recurrence),
       }, item)
     },
     [kind]
@@ -746,6 +765,18 @@ export function SalesDocumentsTable({ kind, placedAt }: { kind: SalesDocumentKin
       },
       enableSorting: false,
     } satisfies ColumnDef<SalesDocumentRow>] : []),
+    {
+      id: 'recurrence',
+      accessorKey: 'recurrenceFrequency',
+      header: t('sales.documents.list.table.recurring', 'Recurring'),
+      cell: ({ row }) => {
+        const frequency = row.original.recurrenceFrequency
+        return frequency ? (
+          <Badge variant="outline" className="text-xs">{formatRecurrenceFrequency(frequency, t)}</Badge>
+        ) : null
+      },
+      enableSorting: false,
+    },
     {
       id: 'lineItemCount',
       accessorKey: 'lineItemCount',

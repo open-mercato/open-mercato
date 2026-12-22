@@ -126,6 +126,32 @@ export const injectionTable: ModuleInjectionTable = {
   'crud-form:catalog.variant': 'example.injection.crud-validation',
   'crud-form:catalog.catalog_variant': 'example.injection.crud-validation',
 
+  // Ledger posting examples for the invoice and credit memo pages and lists
+  'detail:sales.invoice:header': {
+    widgetId: 'example.injection.billing-ledger-status',
+    priority: 30,
+  },
+  'detail:sales.credit_memo:header': {
+    widgetId: 'example.injection.billing-ledger-status',
+    priority: 30,
+  },
+  'data-table:sales.invoices:columns': {
+    widgetId: 'example.injection.billing-ledger-column',
+    priority: 30,
+  },
+  'data-table:sales.credit_memos:columns': {
+    widgetId: 'example.injection.billing-ledger-column',
+    priority: 30,
+  },
+  'data-table:sales.invoices:row-actions': {
+    widgetId: 'example.injection.billing-ledger-row-action',
+    priority: 30,
+  },
+  'data-table:sales.credit_memos:row-actions': {
+    widgetId: 'example.injection.billing-ledger-row-action',
+    priority: 30,
+  },
+
   // Add example todos tab to sales quote/order detail pages
   'sales.document.detail.quote:tabs': [
     {

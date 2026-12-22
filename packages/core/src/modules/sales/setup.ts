@@ -65,7 +65,9 @@ export const setup: ModuleSetupConfig = {
       'sales.returns.view',
       'sales.returns.create',
       'sales.returns.manage',
+      'sales.invoices.view',
       'sales.invoices.manage',
+      'sales.credit_memos.view',
       'sales.credit_memos.manage',
     ],
   },
@@ -123,7 +125,7 @@ export const setup: ModuleSetupConfig = {
     }
   },
 
-  async seedDefaults({ em, tenantId, organizationId }) {
+  async seedDefaults({ em, tenantId, organizationId, container }) {
     const { seedSalesStatusDictionaries, seedSalesAdjustmentKinds } = await import('./lib/dictionaries')
     const { ensureExampleShippingMethods, ensureExamplePaymentMethods } = await import('./seed/examples-data')
     const { seedSalesChannelsToggle } = await import('./lib/salesChannelsToggleSeed')
@@ -134,6 +136,10 @@ export const setup: ModuleSetupConfig = {
     await ensureExampleShippingMethods(em, scope)
     await ensureExamplePaymentMethods(em, scope)
     await seedSalesChannelsToggle(em)
+    if (container) {
+      const { registerRecurringInvoicingScheduleSafely } = await import('./lib/recurringSchedule')
+      await registerRecurringInvoicingScheduleSafely(container)
+    }
   },
 
   async seedExamples({ em, container, tenantId, organizationId }) {

@@ -9,8 +9,8 @@ import {
   invoiceUpdateInputSchema,
   invoiceUpdateSchema,
 } from '../../data/validators'
-import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
 import { withScopedPayload } from '../utils'
+import { billingListFilterSchema, buildBillingListFilters, enrichInvoiceListResponse } from '../../lib/billingDocuments'
 import { withExactInvoiceInput } from '../../lib/exactAmountFields'
 import {
   createPagedListResponseSchema,
@@ -39,11 +39,12 @@ const listSchema = z
     orderId: z.string().uuid().optional(),
     sortField: z.string().optional(),
     sortDir: z.enum(['asc', 'desc']).optional(),
+    ...billingListFilterSchema,
   })
   .passthrough()
 
 const routeMetadata = {
-  GET: { requireAuth: true, requireFeatures: ['sales.invoices.manage'] },
+  GET: { requireAuth: true, requireFeatures: ['sales.invoices.view'], legacyRequireFeatures: [['sales.invoices.manage']] },
   POST: { requireAuth: true, requireFeatures: ['sales.invoices.manage'] },
   PUT: { requireAuth: true, requireFeatures: ['sales.invoices.manage'] },
   DELETE: { requireAuth: true, requireFeatures: ['sales.invoices.manage'] },
@@ -93,19 +94,15 @@ const crud = makeCrudRoute({
       grandTotalGrossAmount: 'grand_total_gross_amount',
       createdAt: 'created_at',
     },
-    buildFilters: async (query: z.infer<typeof listSchema>) => {
-      const filters: Record<string, unknown> = {}
+    buildFilters: async (query: z.infer<typeof listSchema>, ctx) => {
+      const filters = await buildBillingListFilters(query, ctx, ['invoice_number', 'status'])
       if (query.id) filters.id = { $eq: query.id }
       if (query.orderId) filters.order_id = { $eq: query.orderId }
-      if (query.search) {
-        const term = `%${escapeLikePattern(query.search.trim())}%`
-        filters.$or = [
-          { invoice_number: { $ilike: term } },
-          { status: { $ilike: term } },
-        ]
-      }
       return filters
     },
+  },
+  hooks: {
+    afterList: (payload, ctx) => enrichInvoiceListResponse(payload, ctx),
   },
   actions: {
     create: {

@@ -5,6 +5,8 @@ import { CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+import { checkFeatureSetsWithLegacy } from '@open-mercato/shared/security/featurePolicy'
+import { legacyNoteFeatureSets, requiredNoteFeatures, type NoteAction } from '../../lib/noteAccess'
 import { SalesNote, type SalesDocumentKind } from '../../data/entities'
 import { noteCreateSchema, noteUpdateSchema } from '../../data/validators'
 import { withScopedPayload } from '../utils'
@@ -31,32 +33,12 @@ const listSchema = z
   .passthrough()
 
 type NoteListQuery = z.infer<typeof listSchema>
-type NoteAction = 'view' | 'manage'
-
-const noteFeatureByContext: Record<SalesDocumentKind, Record<NoteAction, string>> = {
-  order: { view: 'sales.orders.view', manage: 'sales.orders.manage' },
-  quote: { view: 'sales.quotes.view', manage: 'sales.quotes.manage' },
-  invoice: { view: 'sales.invoices.manage', manage: 'sales.invoices.manage' },
-  credit_memo: { view: 'sales.credit_memos.manage', manage: 'sales.credit_memos.manage' },
-}
-
-const allNoteViewFeatures = Array.from(
-  new Set(Object.values(noteFeatureByContext).map((features) => features.view)),
-)
-const allNoteManageFeatures = Array.from(
-  new Set(Object.values(noteFeatureByContext).map((features) => features.manage)),
-)
 
 function resolveNoteListContextType(query: NoteListQuery): SalesDocumentKind | null {
   if (query.contextType) return query.contextType
   if (query.orderId) return 'order'
   if (query.quoteId) return 'quote'
   return null
-}
-
-function requiredNoteFeatures(action: NoteAction, contextType: SalesDocumentKind | null): string[] {
-  if (contextType) return [noteFeatureByContext[contextType][action]]
-  return action === 'view' ? allNoteViewFeatures : allNoteManageFeatures
 }
 
 async function ensureNotePermission(
@@ -72,10 +54,16 @@ async function ensureNotePermission(
 
   const requiredFeatures = requiredNoteFeatures(action, contextType)
   const rbac = ctx.container.resolve<RbacService>('rbacService')
-  const ok = await rbac.userHasAllFeatures(auth.sub, requiredFeatures, {
+  const userId = auth.sub
+  const scope = {
     tenantId: auth.tenantId ?? null,
     organizationId: ctx.selectedOrganizationId ?? auth.orgId ?? null,
-  })
+  }
+  const ok = await checkFeatureSetsWithLegacy(
+    requiredFeatures,
+    legacyNoteFeatureSets(action, contextType),
+    (features) => rbac.userHasAllFeatures(userId, features, scope),
+  )
 
   if (!ok) {
     throw new CrudHttpError(403, {

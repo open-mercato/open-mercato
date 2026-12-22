@@ -811,7 +811,7 @@ export class SalesOrderAdjustment {
 @Entity({ tableName: 'sales_settings' })
 @Unique({ name: 'sales_settings_scope_unique', properties: ['organizationId', 'tenantId'] })
 export class SalesSettings {
-  [OptionalProps]?: 'createdAt' | 'updatedAt' | 'defaultQuoteValidityDays'
+  [OptionalProps]?: 'createdAt' | 'updatedAt' | 'defaultQuoteValidityDays' | 'recurringCancelSettlement'
 
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -830,6 +830,9 @@ export class SalesSettings {
 
   @Property({ name: 'default_quote_validity_days', type: 'integer', default: DEFAULT_QUOTE_VALID_FOR_DAYS })
   defaultQuoteValidityDays: number = DEFAULT_QUOTE_VALID_FOR_DAYS
+
+  @Property({ name: 'recurring_cancel_settlement', type: 'text', default: 'keep' })
+  recurringCancelSettlement: SalesRecurringCancelSettlement = 'keep'
 
   @Property({ name: 'order_customer_editable_statuses', type: 'jsonb', nullable: true })
   orderCustomerEditableStatuses?: string[] | null
@@ -2309,6 +2312,8 @@ export class SalesOrderRecurrence {
 
 @Entity({ tableName: 'sales_recurring_periods' })
 @Index({ name: 'sales_recurring_periods_scope_idx', properties: ['organizationId', 'tenantId'] })
+@Index({ name: 'sales_recurring_periods_invoice_idx', properties: ['invoice'] })
+@Index({ name: 'sales_recurring_periods_credit_memo_idx', properties: ['creditMemo'] })
 @Unique({ name: 'sales_recurring_periods_order_period_unique', properties: ['order', 'periodIndex'] })
 export class SalesRecurringPeriod {
   [OptionalProps]?: 'createdAt' | 'updatedAt' | 'billedFactor'

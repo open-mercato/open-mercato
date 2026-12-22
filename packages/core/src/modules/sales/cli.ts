@@ -214,6 +214,48 @@ const seedExamplesCommand: ModuleCli = {
   },
 }
 
+const runRecurringInvoicingCommand: ModuleCli = {
+  command: 'run-recurring-invoicing',
+  async run(rest) {
+    const args = parseArgs(rest)
+    const organizationId = typeof (args.organizationId ?? args.org) === 'string' ? String(args.organizationId ?? args.org) : undefined
+    const tenantId = typeof (args.tenantId ?? args.tenant) === 'string' ? String(args.tenantId ?? args.tenant) : undefined
+    const orderId = typeof (args.orderId ?? args.order) === 'string' ? String(args.orderId ?? args.order) : undefined
+    const parsedLimit = Number.parseInt(String(args.limit ?? ''), 10)
+    const limit = Number.isFinite(parsedLimit) && parsedLimit > 0 ? parsedLimit : undefined
+    const { isDatabaseRuntimeEnabled, runWithFreshDatabaseExecutionContext } = await import('@open-mercato/shared/lib/db/runtime')
+    const { runRecurringInvoicing } = await import('./lib/recurringInvoicing')
+    const { runSalesMaintenanceTenant } = await import('./database')
+    const sweep = async () => {
+      const container = await createRequestContainer()
+      try {
+        const result = await runRecurringInvoicing({
+          container,
+          runTenant: (scope, callback) => runSalesMaintenanceTenant(scope, container, callback),
+          organizationId,
+          tenantId,
+          orderId,
+          limit,
+        })
+        console.log(JSON.stringify({ action: 'run-recurring-invoicing', ...result }))
+      } finally {
+        const disposable = container as unknown as { dispose?: () => Promise<void> }
+        if (typeof disposable.dispose === 'function') {
+          await disposable.dispose()
+        }
+      }
+    }
+    if (!isDatabaseRuntimeEnabled()) {
+      await sweep()
+      return
+    }
+    await runWithFreshDatabaseExecutionContext(
+      { kind: 'maintenance', tenantId: null, source: 'maintenance', operation: 'sales-recurring-invoicing' },
+      sweep,
+    )
+  },
+}
+
 const seedRevenueScenariosCommand: ModuleCli = {
   command: 'seed-revenue-scenarios',
   async run(rest) {
@@ -243,6 +285,7 @@ const seedRevenueScenariosCommand: ModuleCli = {
 }
 
 export default [
+  runRecurringInvoicingCommand,
   seedTaxRatesCommand,
   seedStatusesCommand,
   seedAdjustmentKindsCommand,

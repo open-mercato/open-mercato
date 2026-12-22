@@ -26,6 +26,7 @@
     "design_system.gallery.screens.recordDetail.fields.addressValue": "18 Quarry Lane, Riverton",
     "directory.legalEntity.placeholders.email": "privacy@example.com",
     "gateway_autopay.credentials.hashAlgorithm.options.sha512": "SHA-512",
+    "sales.recurring.periods.range": "{start} – {end}",
     "sales.recurring.totalLabel": "{label} ({interval})",
     "storage_s3.credentials.accessKeyId.placeholder": "AKIAIOSFODNN7EXAMPLE",
     "storage_s3.credentials.region.placeholder": "eu-central-1",
@@ -107,6 +108,8 @@
       "design_system.gallery.variantTitles.Minimal": "Minimal",
       "example.portal.dashboard.quickLinks.support.label": "Support",
       "finance_previews.screen.dashboardPeriod": "September 2026",
+      "sales.billing.filters.status": "Status",
+      "sales.billing.table.status": "Status",
       "security.admin.portalMfa.enforcement.optional": "Optional",
       "security.admin.portalMfa.fields.status": "Status",
       "security.admin.portalMfa.methods.passkey": "Passkey",
@@ -143,6 +146,7 @@
       "data_exit.common.no": "No",
       "design_system.foundations.typeset.total": "Total",
       "design_system.gallery.variantTitles.Editable": "Editable",
+      "sales.billing.table.total": "Total",
       "ui.blocks.entityHeader.count": "Total: {count}"
     },
     "pl": {
@@ -199,6 +203,8 @@
       "design_system.gallery.screens.setupWizard.fields.region": "Region",
       "finance_previews.screen.dashboardPlan": "Plan",
       "finance_previews.summary.bank": "Bank",
+      "sales.billing.filters.status": "Status",
+      "sales.billing.table.status": "Status",
       "security.admin.portalMfa.fields.status": "Status"
     },
     "ko": {

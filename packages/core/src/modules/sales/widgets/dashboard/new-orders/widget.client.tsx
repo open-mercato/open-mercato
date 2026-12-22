@@ -17,6 +17,8 @@ import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { DEFAULT_SETTINGS, hydrateSalesNewOrdersSettings, type DatePeriodOption, type SalesNewOrdersSettings } from './config'
 import { readString, toDateInputValue, openNativeDatePicker, formatAmount } from '../shared'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { SALES_RECURRENCE_FREQUENCIES, type SalesRecurrenceFrequency } from '../../../lib/recurrence'
+import { formatRecurringTotalLabel } from '../../../lib/recurrenceLabel'
 import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
 import { EmptyStateIllustration } from '@open-mercato/ui/primitives/empty-state-illustration'
 
@@ -32,6 +34,13 @@ type NewOrderItem = {
   grossAmount: string
   currency: string | null
   createdAt: string
+  recurrenceFrequency: SalesRecurrenceFrequency | null
+}
+
+function readRecurrenceFrequency(value: unknown): SalesRecurrenceFrequency | null {
+  return typeof value === 'string' && (SALES_RECURRENCE_FREQUENCIES as readonly string[]).includes(value)
+    ? (value as SalesRecurrenceFrequency)
+    : null
 }
 
 type NewOrdersApiPayload = {
@@ -59,6 +68,7 @@ function parseNewOrderItems(payload: NewOrdersApiPayload | null): NewOrderItem[]
         grossAmount: readString(data.grossAmount) ?? '0',
         currency: readString(data.currency),
         createdAt,
+        recurrenceFrequency: readRecurrenceFrequency(data.recurrenceFrequency),
       }
     })
     .filter((item): item is NewOrderItem => !!item)
@@ -239,7 +249,15 @@ const SalesNewOrdersWidget: React.FC<DashboardWidgetComponentProps<SalesNewOrder
             title={item.orderNumber}
             titleBadge={item.status ? <Tag variant="neutral">{formatGroupValueLabel(item.status, translate, item.status)}</Tag> : null}
             subtitle={item.customerName ?? translate('sales.widgets.newOrders.noCustomer', 'No customer')}
-            value={formatAmount(item.grossAmount, item.currency, locale)}
+            value={
+              <span data-testid={`sales-new-orders-amount-${item.id}`}>
+                {formatRecurringTotalLabel(
+                  formatAmount(item.grossAmount, item.currency, locale),
+                  item.recurrenceFrequency ?? undefined,
+                  translate,
+                )}
+              </span>
+            }
             timestamp={formatWidgetRowTimestamp(item.createdAt, locale)}
           />
         ))}

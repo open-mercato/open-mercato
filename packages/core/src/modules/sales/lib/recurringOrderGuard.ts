@@ -6,6 +6,7 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { SalesOrderRecurrence } from '../data/entities'
 import { compareIsoDates, localToday, type RecurrenceSchedule } from './recurrence'
 import { findOrderRecurrence, hasRecurringPeriods, schedulesEqual } from './recurrenceStore'
+import { isRecurringLedgerCreditMemo, isRecurringLedgerInvoice } from './recurringMoney'
 
 export type RecurringErrorCode =
   | 'recurring_quote_started'
@@ -14,14 +15,24 @@ export type RecurringErrorCode =
   | 'recurring_order_use_cancel'
   | 'recurring_order_invoiced'
   | 'recurring_order_invoiced_stop'
+  | 'recurring_invoice'
+  | 'recurring_order_stale'
+  | 'recurring_order_cancel_later'
+  | 'recurring_order_already_cancelled'
+  | 'recurring_order_finished'
 
 const FALLBACK_MESSAGES: Record<RecurringErrorCode, string> = {
   recurring_quote_started: 'This recurring quote starts in the past. Create a new quote with a current start date.',
   recurring_quote_no_lines: 'Add at least one line before sending or converting a recurring quote.',
   recurring_order_locked: 'This recurring order has been invoiced. Create a new recurring order instead of editing it.',
-  recurring_order_use_cancel: "A canceled, rejected, or on-hold order can't keep a recurring schedule. Remove the schedule first.",
-  recurring_order_invoiced: 'A recurring order with issued invoices cannot be deleted.',
-  recurring_order_invoiced_stop: "A recurring order with issued invoices can't be canceled, rejected, or put on hold.",
+  recurring_order_use_cancel: "A canceled, rejected, or on-hold order can't keep a recurring schedule. Use Cancel recurring order, or remove the schedule first.",
+  recurring_order_invoiced: 'A recurring order with issued invoices cannot be deleted. Use Cancel recurring order instead.',
+  recurring_order_invoiced_stop: "A recurring order with issued invoices can't be canceled, rejected, or put on hold. Use Cancel recurring order instead.",
+  recurring_invoice: 'This document was issued by a recurring order. Correct it with a credit memo instead.',
+  recurring_order_stale: 'The recurring schedule changed since you opened it. Refresh and try again.',
+  recurring_order_cancel_later: 'A cancellation is already pending. You can only move it to an earlier date.',
+  recurring_order_already_cancelled: 'This recurring order is already cancelled.',
+  recurring_order_finished: 'This recurring order has no remaining billing to cancel.',
 }
 
 const STATUS_BY_CODE: Record<RecurringErrorCode, number> = {
@@ -31,6 +42,11 @@ const STATUS_BY_CODE: Record<RecurringErrorCode, number> = {
   recurring_order_use_cancel: 409,
   recurring_order_invoiced: 409,
   recurring_order_invoiced_stop: 409,
+  recurring_invoice: 409,
+  recurring_order_stale: 409,
+  recurring_order_cancel_later: 409,
+  recurring_order_already_cancelled: 409,
+  recurring_order_finished: 409,
 }
 
 export async function recurringError(code: RecurringErrorCode, operation?: 'return'): Promise<CrudHttpError> {
@@ -63,6 +79,21 @@ export async function assertRecurringQuoteConvertible(
 }
 
 type OrderScope = { id: string; tenantId: string; organizationId: string }
+
+type DocumentScope = { tenantId: string; organizationId: string }
+
+/**
+ * Invoices issued by a recurrence cannot be deleted, undone or have their money changed: the
+ * period would lose its invoice and look skipped. MUST run inside the write's transaction.
+ */
+export async function assertNotRecurringInvoice(em: EntityManager, invoiceId: string, scope: DocumentScope): Promise<void> {
+  if (await isRecurringLedgerInvoice(em, invoiceId, scope)) throw await recurringError('recurring_invoice')
+}
+
+/** Same protection for the credit memos a recurring cancellation created. */
+export async function assertNotRecurringCreditMemo(em: EntityManager, creditMemoId: string, scope: DocumentScope): Promise<void> {
+  if (await isRecurringLedgerCreditMemo(em, creditMemoId, scope)) throw await recurringError('recurring_invoice')
+}
 
 const STOPPING_ORDER_STATUSES = new Set(['canceled', 'cancelled', 'on_hold', 'rejected'])
 const UNFINISHED_RECURRENCE_STATUSES = new Set(['scheduled', 'active', 'cancelling'])

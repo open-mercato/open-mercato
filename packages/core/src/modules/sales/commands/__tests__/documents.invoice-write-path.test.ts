@@ -14,7 +14,9 @@
 import { LockMode } from '@mikro-orm/core'
 import { asValue, createContainer, InjectionMode } from 'awilix'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
+import { getTransactionLifetime } from '@open-mercato/shared/lib/commands/transaction-lifetime'
 import { sanitizeRichTextHtml } from '@open-mercato/shared/lib/html/sanitizeRichText'
 import { E } from '#generated/entities.ids.generated'
 import {
@@ -24,6 +26,7 @@ import {
   SalesNote,
   SalesOrderLine,
   SalesPaymentAllocation,
+  SalesRecurringPeriod,
 } from '../../data/entities'
 import { CustomFieldValue } from '@open-mercato/core/modules/entities/data/entities'
 import { CatalogService } from '@open-mercato/core/modules/catalog/data/entities'
@@ -1539,6 +1542,90 @@ describe('sales invoice write path (#7336)', () => {
       const { ctx: deletedCtx } = makeCtx(makeFakeEm(state))
       await expectStatus(runUndo('sales.invoices.create', undo, deletedCtx), 409)
       expect(state.invoice).not.toBeNull()
+    })
+  })
+
+  describe('invoices issued by a recurring order', () => {
+    function makeRecurringEm(state: FakeState) {
+      const em = makeFakeEm(state)
+      const find = em.find.getMockImplementation()
+      em.find.mockImplementation(async (entity: unknown, where: Row) => {
+        if (entity === SalesRecurringPeriod) return [{ id: 'period-1' }]
+        return find ? find(entity, where) : []
+      })
+      return em
+    }
+
+    it.each([
+      ['an amount change', { grandTotalGrossAmount: 999 }],
+      [
+        'a line replacement',
+        {
+          ...zeroTotals,
+          replaceLines: true,
+          lines: [{ quantity: 1, currencyCode: 'EUR', totalNetAmount: 0, totalGrossAmount: 0 }],
+        },
+      ],
+    ])('refuses %s and leaves the invoice as issued', async (_label, input) => {
+      const state = baseState()
+      const { ctx } = makeCtx(makeRecurringEm(state))
+
+      await expect(
+        handler('sales.invoices.update').execute({ ...updateScope, ...input } as never, ctx),
+      ).rejects.toMatchObject({ status: 409, body: { code: 'recurring_invoice' } })
+
+      expect(state.invoice?.grandTotalGrossAmount).toBe('123')
+      expect(state.lines).toEqual([makeLine()])
+    })
+
+    it('undoes a header update after a later payment and keeps the recomputed amounts', async () => {
+      const state = baseState()
+      const { log } = await runUpdate(
+        { ...updateScope, metadata: { note: 'edited' } },
+        makeCtx(makeRecurringEm(state)).ctx,
+      )
+      Object.assign(state.invoice!, { paidTotalAmount: '50', outstandingAmount: '73' })
+
+      await runUndo(
+        'sales.invoices.update',
+        { before: log?.snapshotBefore, after: log?.snapshotAfter },
+        makeCtx(makeRecurringEm(state)).ctx,
+      )
+
+      expect(state.invoice).toMatchObject({ metadata: null, paidTotalAmount: '50', outstandingAmount: '73' })
+    })
+
+    it("does not clear the caller's manager when it joins the caller's transaction", async () => {
+      const state = baseState({ invoice: null, lines: [] })
+      const fake = makeFakeEm(state)
+      const em = Object.assign(fake, {
+        isInTransaction: () => fake.begin.mock.calls.length > 0,
+        getContext: () => ({ getTransactionContext: () => undefined }),
+      })
+      const { ctx } = makeCtx(em)
+      const create = handler('sales.invoices.create')
+      const input = { organizationId: ORG_ID, tenantId: TENANT_ID, currencyCode: 'EUR' }
+
+      await withAtomicFlush(
+        em as never,
+        [
+          async () => {
+            const ambientCtx = {
+              ...ctx,
+              transactionalEm: em as never,
+              transactionLifetime: getTransactionLifetime(em as never) ?? undefined,
+            }
+            const result = await create.execute(input as never, ambientCtx)
+            await expect(create.captureAfter?.(input as never, result, ambientCtx)).resolves.toMatchObject({
+              invoice: { id: result.invoiceId },
+            })
+          },
+        ],
+        { transaction: true },
+      )
+
+      expect(em.clear).not.toHaveBeenCalled()
+      expect(em.begin).toHaveBeenCalledTimes(1)
     })
   })
 })

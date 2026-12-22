@@ -53,17 +53,47 @@ describe('invoice and credit memo route modules', () => {
     expect(creditMemoRoute.metadata).toBeDefined()
   })
 
-  it('invoice route metadata requires auth and invoices.manage feature', () => {
+  it('invoice route reads with invoices.view (or legacy manage) and writes with invoices.manage', () => {
     const { metadata } = require('../../api/invoices/route')
     expect(metadata.GET.requireAuth).toBe(true)
-    expect(metadata.GET.requireFeatures).toContain('sales.invoices.manage')
+    expect(metadata.GET.requireFeatures).toEqual(['sales.invoices.view'])
+    expect(metadata.GET.legacyRequireFeatures).toEqual([['sales.invoices.manage']])
     expect(metadata.POST.requireFeatures).toContain('sales.invoices.manage')
+    expect(metadata.PUT.requireFeatures).toContain('sales.invoices.manage')
+    expect(metadata.DELETE.requireFeatures).toContain('sales.invoices.manage')
   })
 
-  it('credit memo route metadata requires auth and credit_memos.manage feature', () => {
+  it('credit memo route reads with credit_memos.view (or legacy manage) and writes with credit_memos.manage', () => {
     const { metadata } = require('../../api/credit-memos/route')
     expect(metadata.GET.requireAuth).toBe(true)
-    expect(metadata.GET.requireFeatures).toContain('sales.credit_memos.manage')
+    expect(metadata.GET.requireFeatures).toEqual(['sales.credit_memos.view'])
+    expect(metadata.GET.legacyRequireFeatures).toEqual([['sales.credit_memos.manage']])
     expect(metadata.POST.requireFeatures).toContain('sales.credit_memos.manage')
+    expect(metadata.PUT.requireFeatures).toContain('sales.credit_memos.manage')
+    expect(metadata.DELETE.requireFeatures).toContain('sales.credit_memos.manage')
+  })
+})
+
+describe('invoice and credit memo detail routes', () => {
+  it('read one invoice with invoices.view, or the legacy manage feature', () => {
+    const route = require('../../api/invoices/[id]/route')
+    expect(route.metadata.GET).toEqual({
+      requireAuth: true,
+      requireFeatures: ['sales.invoices.view'],
+      legacyRequireFeatures: [['sales.invoices.manage']],
+    })
+    expect(typeof route.GET).toBe('function')
+    expect(route.openApi.methods.GET).toBeDefined()
+  })
+
+  it('read one credit memo with credit_memos.view, or the legacy manage feature', () => {
+    const route = require('../../api/credit-memos/[id]/route')
+    expect(route.metadata.GET).toEqual({
+      requireAuth: true,
+      requireFeatures: ['sales.credit_memos.view'],
+      legacyRequireFeatures: [['sales.credit_memos.manage']],
+    })
+    expect(typeof route.GET).toBe('function')
+    expect(route.openApi.methods.GET).toBeDefined()
   })
 })

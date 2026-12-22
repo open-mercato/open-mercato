@@ -4,6 +4,10 @@ import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { SalesOrder } from '../../data/entities'
 import { paymentCountsTowardOrderBalance, recomputeOrderPaymentTotals } from '../payments'
 
+jest.mock('../../lib/recurringMoney', () => ({
+  deriveRecurringOrderMoney: jest.fn().mockResolvedValue(null),
+}))
+
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: jest.fn().mockResolvedValue(null),
   findWithDecryption: jest.fn().mockResolvedValue([]),

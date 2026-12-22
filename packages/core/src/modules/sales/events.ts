@@ -23,6 +23,38 @@ const totalsCalculatedPayloadSchema: EventPayloadSchema = {
   ],
 }
 
+const recurringInvoiceIssuedPayloadSchema: EventPayloadSchema = {
+  fields: [
+    { path: 'orderId', type: 'text' },
+    { path: 'invoiceId', type: 'text' },
+    { path: 'periodIndex', type: 'number' },
+    { path: 'periodStart', type: 'text' },
+    { path: 'periodEnd', type: 'text' },
+    { path: 'tenantId', type: 'text' },
+    { path: 'organizationId', type: 'text' },
+  ],
+}
+
+const recurringOrderCancelledPayloadSchema: EventPayloadSchema = {
+  fields: [
+    { path: 'orderId', type: 'text' },
+    { path: 'effectiveOn', type: 'text' },
+    { path: 'settlement', type: 'text' },
+    { path: 'creditMemoIds', type: 'object' },
+    { path: 'final', type: 'boolean' },
+    { path: 'tenantId', type: 'text' },
+    { path: 'organizationId', type: 'text' },
+  ],
+}
+
+const recurringOrderCompletedPayloadSchema: EventPayloadSchema = {
+  fields: [
+    { path: 'orderId', type: 'text' },
+    { path: 'tenantId', type: 'text' },
+    { path: 'organizationId', type: 'text' },
+  ],
+}
+
 const events = [
   // Orders
   { id: 'sales.order.created', label: 'Sales Order Created', entity: 'order', category: 'crud' },
@@ -31,6 +63,11 @@ const events = [
   { id: 'sales.order.confirmed', label: 'Sales Order Confirmed', entity: 'order', category: 'lifecycle' },
   { id: 'sales.order.cancelled', label: 'Sales Order Cancelled', entity: 'order', category: 'lifecycle' },
   { id: 'sales.order.revived', label: 'Sales Order Revived', entity: 'order', category: 'lifecycle' },
+
+  // Recurring orders
+  { id: 'sales.recurring_order.invoice_issued', label: 'Recurring Order Invoice Issued', entity: 'recurring_order', category: 'lifecycle', payloadSchema: recurringInvoiceIssuedPayloadSchema },
+  { id: 'sales.recurring_order.cancelled', label: 'Recurring Order Cancelled', entity: 'recurring_order', category: 'lifecycle', payloadSchema: recurringOrderCancelledPayloadSchema },
+  { id: 'sales.recurring_order.completed', label: 'Recurring Order Completed', entity: 'recurring_order', category: 'lifecycle', payloadSchema: recurringOrderCompletedPayloadSchema },
 
   { id: 'sales.order.approval.approved', label: 'Sales Order Approval Approved', category: 'lifecycle', workflowEmittable: true },
   { id: 'sales.order.approval.rejected', label: 'Sales Order Approval Rejected', category: 'lifecycle', workflowEmittable: true },

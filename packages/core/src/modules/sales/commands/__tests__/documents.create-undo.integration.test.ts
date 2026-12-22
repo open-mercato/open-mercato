@@ -224,7 +224,7 @@ describeWithPostgres('sales document undo against PostgreSQL', () => {
       ? await commandRegistry
           .get('sales.invoices.create')
           ?.captureAfter?.({}, { invoiceId: documentId }, runtimeContext(orm.em.fork()))
-      : { creditMemo: { id: documentId } }
+      : { creditMemo: { id: documentId, ...scope } }
     const log = em.create(ActionLog, {
       ...scope,
       actorUserId,

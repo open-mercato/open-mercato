@@ -22,7 +22,7 @@ type SalesDocumentPreviewRecord = {
   quoteNumber?: string
 }
 
-function resolveCustomerName(snapshot: Record<string, unknown> | null): string | null {
+export function resolveCustomerName(snapshot: Record<string, unknown> | null): string | null {
   if (!snapshot) return null
   const customer = snapshot.customer as Record<string, unknown> | undefined
   const contact = snapshot.contact as Record<string, unknown> | undefined
