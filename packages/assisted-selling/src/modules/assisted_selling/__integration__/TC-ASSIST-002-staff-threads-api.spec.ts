@@ -33,8 +33,8 @@ export const integrationMeta = {
  * TC-ASSIST-002: staff open and list of selling conversations (spec §10.1 rows `GET /threads`
  * and `POST /threads`, step AS2a). The main fixtures live in a fresh tenant so the list is
  * deterministic; the seeded `employee` of the default tenant covers the employee role, the
- * cross-tenant boundary and the encrypted message body. Assignee and live-proposal rows are DB
- * fixtures: no writer exists before AS2b and AS3.
+ * cross-tenant boundary and the encrypted message body. A staff open assigns the opener (RL-67), so
+ * the unassigned and foreign-assignee rows are DB fixtures, as are live-proposal rows (AS3 writes them).
  */
 const THREADS_PATH = '/api/assisted_selling/threads';
 const SETTINGS_PATH = (storeId: string) => `/api/assisted_selling/settings/${storeId}`;
@@ -112,6 +112,16 @@ async function childRows(threadId: string) {
       [threadId],
     );
     return { participants: participants.rows, messages: messages.rows };
+  });
+}
+
+async function assignedActorOf(threadId: string): Promise<string | null> {
+  return withClient(async (client) => {
+    const { rows } = await client.query<{ assigned_actor_id: string | null }>(
+      `select assigned_actor_id from assisted_selling_threads where id = $1`,
+      [threadId],
+    );
+    return rows[0]?.assigned_actor_id ?? null;
   });
 }
 
@@ -236,6 +246,7 @@ test('TC-ASSIST-002: staff open and list of selling conversations', async ({ req
       const children = await childRows(firstThreadId);
       expect(children.participants).toEqual([{ actor_type: 'rep', actor_id: wildcard!.userId, organization_id: organizationId }]);
       expect(children.messages).toHaveLength(1);
+      expect(await assignedActorOf(firstThreadId), 'a staff open assigns the opener (RL-67)').toBe(wildcard!.userId);
 
       const silent = await openThread(request, wildcard!.token, { cartId: withoutMessage });
       expect(silent.status, silent.text).toBe(201);
@@ -353,11 +364,14 @@ test('TC-ASSIST-002: staff open and list of selling conversations', async ({ req
 
       const closed = await call(request, 'GET', `${THREADS_PATH}?status=closed&pageSize=100`, wildcard!.token);
       expect((closed.body.items as Json[]).map((row) => row.id)).toEqual([closedId]);
-      expect(await listIds(request, wildcard!.token, '&assignedActorId=me')).toEqual([assignedLiveId]);
+      const mine = await listIds(request, wildcard!.token, '&assignedActorId=me');
+      expect(mine).toEqual(expect.arrayContaining([assignedLiveId, firstThreadId, racedThreadId]));
+      expect(mine).not.toContain(closedId);
+      expect(mine).not.toContain(otherStoreAssignedId);
       expect(await listIds(request, wildcard!.token, `&assignedActorId=${viewOnly!.userId}`)).toEqual([otherStoreAssignedId]);
       const unassigned = await listIds(request, wildcard!.token, '&assignedActorId=unassigned');
-      expect(unassigned).toEqual(expect.arrayContaining([firstThreadId, racedThreadId, closedId]));
-      expect(unassigned).not.toContain(assignedLiveId);
+      expect(unassigned).toContain(closedId);
+      for (const id of [firstThreadId, racedThreadId, assignedLiveId]) expect(unassigned).not.toContain(id);
       expect(unassigned).not.toContain(otherStoreAssignedId);
       expect(await listIds(request, wildcard!.token, '&hasLiveProposals=true')).toEqual([assignedLiveId]);
       expect(await listIds(request, wildcard!.token, '&hasLiveProposals=false')).toEqual(expect.arrayContaining([assignedLiveId, firstThreadId]));

@@ -11,10 +11,12 @@
 
 > Authoritative status table. `Status` is one of `todo` or `done`. On landing a Step, flip `Status` to `done` and fill the `Commit` column with the short SHA. The first row whose `Status` is not `done` is the resume point for `om-auto-continue-pr-loop`. Step ids and `Exec` cells are immutable once the plan is committed — per-Step commits touch only `Status` and `Commit`.
 
+> Commit column: a Step's own commit flips its row to `done` with `pending`; the next Step's commit fills in the short SHA (a commit cannot contain its own hash).
+
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
-| 1 | 1.1 | Spec rev 6.8: labels, opener assignment, join and erase rules, assign errors, AS2b proofs, changelog | inline | done | pending |
-| 2 | 2.1 | Staff open assigns the opener (RL-67) with the TC-ASSIST-002 fixture update | inline | todo | — |
+| 1 | 1.1 | Spec rev 6.8: labels, opener assignment, join and erase rules, assign errors, AS2b proofs, changelog | inline | done | 0403a2c541 |
+| 2 | 2.1 | Staff open assigns the opener (RL-67) with the TC-ASSIST-002 fixture update | inline | done | pending |
 | 2 | 2.2 | Request schemas, staff assignee check, role labels, staff names, shared route helpers and locale keys | inline | todo | — |
 | 2 | 2.3 | Join, leave and assign commands with the thread lookup, row lock and join path | inline | todo | — |
 | 2 | 2.4 | Staff message post command with the implicit join and race retry | inline | todo | — |

@@ -144,6 +144,7 @@ const openThreadCommand: CommandHandler<AssistedSellingThreadOpenInput, Assisted
       customerUserId: cart.customerUserId ?? null,
       status: 'open' as const,
       modeSnapshot: settings.mode,
+      assignedActorId: actorId,
       liveProposalCount: 0,
       lastActivityAt: now,
       createdAt: now,
