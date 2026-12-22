@@ -6,6 +6,7 @@ const mockReportError = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   getTelemetryRuntime: () => ({ reportError: (...args: unknown[]) => mockReportError(...args) }),
+  reportTelemetryError: (...args: unknown[]) => mockReportError(...args),
 }))
 
 jest.mock('@open-mercato/shared/lib/logger', () => {
@@ -29,12 +30,18 @@ function compareDates(actual: unknown, operator: string, expected: unknown): boo
   return false
 }
 
+function matchesOperator(actual: unknown, operator: string, operand: unknown): boolean {
+  if (operator === '$in') return (operand as unknown[]).includes(actual)
+  if (operator === '$ne') return (actual ?? null) !== operand
+  return compareDates(actual, operator, operand)
+}
+
 function matchesWhere(row: FakeRow, where: Record<string, unknown>): boolean {
   return Object.entries(where).every(([key, value]) => {
     if (value === undefined) return true
     if (value && typeof value === 'object' && !(value instanceof Date)) {
       return Object.entries(value as Record<string, unknown>).every(([operator, operand]) =>
-        operator === '$in' ? (operand as unknown[]).includes(row[key]) : compareDates(row[key], operator, operand),
+        matchesOperator(row[key], operator, operand),
       )
     }
     return row[key] === value
@@ -352,6 +359,8 @@ function makeCtx(opts: {
   storeContextService?: unknown
   customerGroupsService?: unknown
   customerPurchaseApprovalServiceFactory?: unknown
+  customerPurchaseApprovalService?: unknown
+  cartQuoteConversionApprovalPolicy?: unknown
 }): CommandRuntimeContext {
   const dataEngine = opts.dataEngine ?? makeDataEngine()
   const salesCalculationService = opts.salesCalculationService ?? makeSalesCalculationService()
@@ -370,6 +379,8 @@ function makeCtx(opts: {
         if (token === 'storeContextService') return opts.storeContextService
         if (token === 'customerGroupsService') return opts.customerGroupsService
         if (token === 'customerPurchaseApprovalServiceFactory') return opts.customerPurchaseApprovalServiceFactory
+        if (token === 'customerPurchaseApprovalService') return opts.customerPurchaseApprovalService
+        if (token === 'cartQuoteConversionApprovalPolicy') return opts.cartQuoteConversionApprovalPolicy
         throw new Error(`Unexpected DI token: ${token}`)
       },
       register: jest.fn(),
@@ -1245,6 +1256,115 @@ describe('cart.lock on a lapsed lock of the same session (§9.1 lapsed-lock tabl
     seedLockedCart({ checkoutSessionId: 'other-session', lockExpiresAt: new Date(Date.now() - 1_000) })
     const attempt = await attemptLock()
     expect(attempt.error?.status).toBe(423)
+  })
+})
+
+describe('cart.markConverted pending approval (§9a.4, RL-37, I9)', () => {
+  const SESSION = 'checkout-session-1'
+  const QUOTE_ID = '00000000-0000-4000-8000-00000000b001'
+  const ORDER_ID = '00000000-0000-4000-8000-00000000a001'
+  const FLAGGED_AT = new Date('2026-12-20T00:00:00.000Z')
+
+  async function convert(input: Partial<CartMarkConvertedInput>, opts: { policy?: unknown } = {}) {
+    const handler = getHandler<CartMarkConvertedInput, CartMarkConvertedResult>('cart.markConverted')
+    const approvalService = { withdrawApproval: jest.fn(async () => ({})) }
+    const em = makeEm()
+    const ctx = makeCtx({
+      em,
+      promotionsService: { releaseCode: jest.fn(async () => undefined) },
+      customerPurchaseApprovalService: approvalService,
+      cartQuoteConversionApprovalPolicy: opts.policy,
+    })
+    const result = await handler.execute({ cartId: CART_ID, tenantId: TENANT_ID, organizationId: ORG_ID, checkoutSessionId: SESSION, ...input }, ctx)
+    return { result, approvalService, em }
+  }
+
+  beforeEach(() => {
+    mockReportError.mockClear()
+  })
+
+  it('withdraws with cart_converted_as_quote after the quote conversion commits, then clears the flag', async () => {
+    const row = seedHeldLock({ lockPurpose: 'quote', approvalId: 'approval-q', awaitingApprovalSince: FLAGGED_AT })
+    const { approvalService, em } = await convert({ salesQuoteId: QUOTE_ID })
+
+    expect(approvalService.withdrawApproval).toHaveBeenCalledWith({
+      scope: { tenantId: TENANT_ID, organizationId: ORG_ID },
+      approvalId: 'approval-q',
+      actor: { actorType: 'system', reason: 'cart_converted_as_quote' },
+    })
+    const commits = em.commit.mock.invocationCallOrder
+    expect(approvalService.withdrawApproval.mock.invocationCallOrder[0]).toBeGreaterThan(commits[commits.length - 1])
+    expect(row.status).toBe('converted')
+    expect(row.awaitingApprovalSince).toBeNull()
+  })
+
+  it("keeps the approval when the policy answers 'keep'", async () => {
+    const row = seedHeldLock({ lockPurpose: 'quote', approvalId: 'approval-q', awaitingApprovalSince: FLAGGED_AT })
+    const policy = jest.fn(async () => 'keep')
+    const { approvalService } = await convert({ salesQuoteId: QUOTE_ID }, { policy })
+
+    expect(policy).toHaveBeenCalledWith({
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      cartId: CART_ID,
+      approvalId: 'approval-q',
+      salesQuoteId: QUOTE_ID,
+    })
+    expect(approvalService.withdrawApproval).not.toHaveBeenCalled()
+    expect(row.awaitingApprovalSince).toEqual(FLAGGED_AT)
+  })
+
+  it('withdraws when the policy throws, and reports it', async () => {
+    seedHeldLock({ lockPurpose: 'quote', approvalId: 'approval-q', awaitingApprovalSince: FLAGGED_AT })
+    const failure = new Error('policy failed')
+    const { approvalService, result } = await convert({ salesQuoteId: QUOTE_ID }, {
+      policy: () => {
+        throw failure
+      },
+    })
+
+    expect(result.cart.status).toBe('converted')
+    expect(approvalService.withdrawApproval).toHaveBeenCalledTimes(1)
+    expect(mockReportError).toHaveBeenCalledWith(failure, { module: 'cart', code: 'cart.quote_conversion_approval_policy_failed' })
+  })
+
+  it('never fails the conversion when the withdrawal fails', async () => {
+    const row = seedHeldLock({ lockPurpose: 'quote', approvalId: 'approval-q', awaitingApprovalSince: FLAGGED_AT })
+    const handler = getHandler<CartMarkConvertedInput, CartMarkConvertedResult>('cart.markConverted')
+    const failure = new Error('approval store down')
+    const ctx = makeCtx({
+      em: makeEm(),
+      promotionsService: { releaseCode: jest.fn(async () => undefined) },
+      customerPurchaseApprovalService: { withdrawApproval: jest.fn(async () => Promise.reject(failure)) },
+    })
+    const result = await handler.execute({ cartId: CART_ID, tenantId: TENANT_ID, organizationId: ORG_ID, checkoutSessionId: SESSION, salesQuoteId: QUOTE_ID }, ctx)
+
+    expect(result.cart.status).toBe('converted')
+    expect(row.awaitingApprovalSince).toEqual(FLAGGED_AT)
+    expect(mockReportError).toHaveBeenCalledWith(failure, { module: 'cart', code: 'cart.approval_withdraw_failed' })
+  })
+
+  it('leaves the approval alone on the order outcome', async () => {
+    const row = seedHeldLock({ lockPurpose: 'order', approvalId: 'approval-o', awaitingApprovalSince: FLAGGED_AT })
+    const { approvalService } = await convert({ salesOrderId: ORDER_ID })
+
+    expect(approvalService.withdrawApproval).not.toHaveBeenCalled()
+    expect(row.approvalId).toBe('approval-o')
+  })
+
+  it('withdraws nothing on a replay', async () => {
+    seedHeldLock({
+      lockPurpose: 'quote',
+      status: 'converted',
+      convertedCheckoutAttempt: null,
+      convertedDocumentId: QUOTE_ID,
+      convertedDocumentKind: 'quote',
+      approvalId: 'approval-q',
+    })
+    const { result, approvalService } = await convert({ salesQuoteId: QUOTE_ID })
+
+    expect(result.alreadyConverted).toBe(true)
+    expect(approvalService.withdrawApproval).not.toHaveBeenCalled()
   })
 })
 

@@ -3,7 +3,7 @@ import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import type { SoftResolver } from '@open-mercato/shared/lib/di/tryResolve'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { Cart } from '../data/entities'
-import { isApprovalServiceError } from './approvalGate'
+import { isApprovalServiceError, tryResolveCustomerPurchaseApprovalService } from './approvalGate'
 import type { CartApprovalService, CartApprovalSystemWithdrawReason } from './approvalGate'
 
 export type CartApprovalWithdrawReason = CartApprovalSystemWithdrawReason
@@ -15,6 +15,8 @@ export type CartForApprovalWithdrawal = {
 }
 
 export const CART_APPROVAL_WITHDRAW_FAILED = 'cart.approval_withdraw_failed'
+export const CART_APPROVAL_FLAG_CLEAR_FAILED = 'cart.approval_flag_clear_failed'
+export const CART_APPROVAL_SERVICE_RESOLVE_FAILED = 'cart.approval_service_resolve_failed'
 export const CART_QUOTE_CONVERSION_POLICY_FAILED = 'cart.quote_conversion_approval_policy_failed'
 
 /**
@@ -68,6 +70,39 @@ export async function clearAwaitingApproval(
   )
 }
 
+/** The request-root approval service for a best-effort caller: a failing resolution is reported, never thrown. */
+export function resolveCartApprovalServiceBestEffort(container: SoftResolver): CartApprovalService | null {
+  try {
+    return tryResolveCustomerPurchaseApprovalService(container)
+  } catch (error) {
+    reportTelemetryError(error, { module: 'cart', code: CART_APPROVAL_SERVICE_RESOLVE_FAILED })
+    return null
+  }
+}
+
+/**
+ * §9a.4, I9: after the caller's own commit, withdraws the cart's pending approval and, once it is
+ * settled, clears `awaiting_approval_since`. Best effort: failures are reported, never thrown.
+ * `true` when the approval is settled. The service is resolved only for a cart with an approval.
+ */
+export async function withdrawAndClearCartApproval(
+  container: SoftResolver,
+  em: EntityManager,
+  cart: { id: string; tenantId: string; organizationId: string; approvalId?: string | null },
+  reason: CartApprovalWithdrawReason,
+): Promise<boolean> {
+  const approvalId = cart.approvalId
+  if (!approvalId) return false
+  const approvalService = resolveCartApprovalServiceBestEffort(container)
+  if (!(await withdrawPendingCartApproval(approvalService, cart, reason))) return false
+  try {
+    await clearAwaitingApproval(em, cart, approvalId)
+  } catch (error) {
+    reportTelemetryError(error, { module: 'cart', code: CART_APPROVAL_FLAG_CLEAR_FAILED })
+  }
+  return true
+}
+
 export type CartQuoteConversionApprovalDecision = 'withdraw' | 'keep'
 
 export type CartQuoteConversionApprovalPolicyInput = {
@@ -96,9 +131,9 @@ export async function resolveQuoteConversionApprovalDecision(
   container: SoftResolver,
   input: CartQuoteConversionApprovalPolicyInput,
 ): Promise<CartQuoteConversionApprovalDecision> {
-  const policy = tryResolve<CartQuoteConversionApprovalPolicy>(container, CART_QUOTE_CONVERSION_APPROVAL_POLICY_KEY)
-  if (typeof policy !== 'function') return 'withdraw'
   try {
+    const policy = tryResolve<CartQuoteConversionApprovalPolicy>(container, CART_QUOTE_CONVERSION_APPROVAL_POLICY_KEY)
+    if (typeof policy !== 'function') return 'withdraw'
     return (await policy(input)) === 'keep' ? 'keep' : 'withdraw'
   } catch (error) {
     reportTelemetryError(error, { module: 'cart', code: CART_QUOTE_CONVERSION_POLICY_FAILED })

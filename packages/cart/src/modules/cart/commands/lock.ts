@@ -29,6 +29,7 @@ import {
   computeGoodsGrossExact,
   tryResolveTransactionBoundApprovalService,
 } from '../lib/approvalGate'
+import { resolveQuoteConversionApprovalDecision, withdrawAndClearCartApproval } from '../lib/approvalLifecycle'
 import { withCartLineMutationLock } from '../lib/lineMutationLock'
 import { resolveCartLockTimeoutMs } from '../lib/sweepConfig'
 import { assertCartNotLocked } from '../lib/lockGuard'
@@ -740,6 +741,29 @@ async function releaseConvertedCartCodes(ctx: CommandRuntimeContext, cart: Cart,
 }
 
 /**
+ * §9a.4 (RL-37): a quote-outcome conversion withdraws the cart's pending approval after commit,
+ * unless `cartQuoteConversionApprovalPolicy` keeps it. The order outcome never calls this.
+ */
+async function settleQuoteConversionApproval(
+  ctx: CommandRuntimeContext,
+  em: EntityManager,
+  cart: Cart,
+  salesQuoteId: string,
+): Promise<void> {
+  const approvalId = cart.approvalId
+  if (!approvalId) return
+  const decision = await resolveQuoteConversionApprovalDecision(ctx.container, {
+    tenantId: cart.tenantId,
+    organizationId: cart.organizationId,
+    cartId: cart.id,
+    approvalId,
+    salesQuoteId,
+  })
+  if (decision === 'keep') return
+  await withdrawAndClearCartApproval(ctx.container, em, cart, 'cart_converted_as_quote')
+}
+
+/**
  * §9.1 "Conversion replay" (D-R5-CA12): the same session, attempt (`converted_checkout_attempt`,
  * both null when unversioned) and document kind and id as the recorded conversion.
  */
@@ -835,6 +859,7 @@ const markConvertedCommand: CommandHandler<CartMarkConvertedInput, CartMarkConve
     )
     if (replay) return { cart: toCartSummary(cart), alreadyConverted: true }
     await releaseConvertedCartCodes(ctx, cart, codeIds)
+    if (document?.kind === 'quote') await settleQuoteConversionApproval(ctx, em, cart, document.id)
 
     const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
     await emitCrudSideEffects({

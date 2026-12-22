@@ -23,8 +23,8 @@
 | 1 | 1.4 | customer_groups: optional read-only `checkRequestEligibility` | inline | done | e1761252e9 |
 | 1 | 1.5 | `cart.approval.request` command in two locked steps | inline | done | b1d2ffa94c |
 | 1 | 1.6 | `POST /api/cart/current/request-approval` route and coverage rows | inline | done | 99da4d7451 |
-| 2 | 2.1 | Four persistent approval subscribers on one shared handler | inline | done | (this) |
-| 2 | 2.2 | Post-commit withdrawals: merge source and quote conversion (RL-37 policy) | inline | todo | — |
+| 2 | 2.1 | Four persistent approval subscribers on one shared handler | inline | done | 3ec8ab840f |
+| 2 | 2.2 | Post-commit withdrawals: merge source and quote conversion (RL-37 policy) | inline | done | (this) |
 | 2 | 2.3 | Sweeps: stale-flag bound in abandonment, expiry and purge withdrawals, workers | inline | todo | — |
 | 2 | 2.4 | RL-62: a same-holder lock with a different purpose switches it after fresh checks | inline | todo | — |
 | 2 | 2.5 | Live `CartView.approval`, `approvalRequest`, `awaitingApprovalSince`; admin list filter and detail | inline | todo | — |

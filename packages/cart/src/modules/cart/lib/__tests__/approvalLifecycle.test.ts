@@ -5,10 +5,14 @@ import { Cart } from '../../data/entities'
 import {
   CART_APPROVAL_WITHDRAW_FAILED,
   CART_QUOTE_CONVERSION_POLICY_FAILED,
+  CART_APPROVAL_SERVICE_RESOLVE_FAILED,
   clearAwaitingApproval,
+  defaultCartQuoteConversionApprovalPolicy,
   resolveQuoteConversionApprovalDecision,
+  withdrawAndClearCartApproval,
   withdrawPendingCartApproval,
 } from '../approvalLifecycle'
+import { register } from '../../di'
 
 const scopeCart = { tenantId: 'tenant-1', organizationId: 'org-1', approvalId: 'approval-1' }
 const policyInput = {
@@ -134,5 +138,69 @@ describe('resolveQuoteConversionApprovalDecision (RL-37)', () => {
     } finally {
       telemetry.unregister()
     }
+  })
+})
+
+describe('withdrawAndClearCartApproval (I9)', () => {
+  const cart = { id: 'cart-1', tenantId: 'tenant-1', organizationId: 'org-1', approvalId: 'approval-1' }
+
+  function containerWith(service?: unknown) {
+    const container = createContainer({ injectionMode: InjectionMode.PROXY })
+    if (service !== undefined) container.register({ customerPurchaseApprovalService: asValue(service) })
+    return container
+  }
+
+  it('withdraws, then clears the flag', async () => {
+    const service = { withdrawApproval: jest.fn(async () => ({})) }
+    const nativeUpdate = jest.fn(async () => 1)
+    await expect(
+      withdrawAndClearCartApproval(containerWith(service), { nativeUpdate } as unknown as EntityManager, cart, 'cart_expired'),
+    ).resolves.toBe(true)
+    expect(service.withdrawApproval.mock.invocationCallOrder[0]).toBeLessThan(nativeUpdate.mock.invocationCallOrder[0])
+  })
+
+  it('keeps the flag when the withdrawal fails', async () => {
+    const telemetry = withTelemetryReporter()
+    try {
+      const service = { withdrawApproval: jest.fn(async () => Promise.reject(new Error('down'))) }
+      const nativeUpdate = jest.fn(async () => 1)
+      await expect(
+        withdrawAndClearCartApproval(containerWith(service), { nativeUpdate } as unknown as EntityManager, cart, 'cart_merged'),
+      ).resolves.toBe(false)
+      expect(nativeUpdate).not.toHaveBeenCalled()
+    } finally {
+      telemetry.unregister()
+    }
+  })
+
+  it('does not resolve the service for a cart without an approval', async () => {
+    const resolve = jest.fn()
+    await expect(
+      withdrawAndClearCartApproval({ resolve }, {} as EntityManager, { ...cart, approvalId: null }, 'cart_merged'),
+    ).resolves.toBe(false)
+    expect(resolve).not.toHaveBeenCalled()
+  })
+
+  it('reports a failing resolution instead of throwing', async () => {
+    const telemetry = withTelemetryReporter()
+    try {
+      const failure = new Error('cannot build the approval service')
+      const resolve = () => {
+        throw failure
+      }
+      await expect(withdrawAndClearCartApproval({ resolve }, {} as EntityManager, cart, 'cart_purged')).resolves.toBe(false)
+      expect(telemetry.reportError).toHaveBeenCalledWith(failure, { module: 'cart', code: CART_APPROVAL_SERVICE_RESOLVE_FAILED })
+    } finally {
+      telemetry.unregister()
+    }
+  })
+})
+
+describe('cartQuoteConversionApprovalPolicy registration (RL-37)', () => {
+  it('registers the default withdraw policy', async () => {
+    const container = createContainer({ injectionMode: InjectionMode.PROXY })
+    register(container as never)
+    expect(container.resolve('cartQuoteConversionApprovalPolicy')).toBe(defaultCartQuoteConversionApprovalPolicy)
+    await expect(resolveQuoteConversionApprovalDecision(container, policyInput)).resolves.toBe('withdraw')
   })
 })
