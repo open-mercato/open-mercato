@@ -13,6 +13,7 @@ import { Button } from '@open-mercato/ui/primitives/button'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { buildPasswordSchema, formatPasswordRequirements, getPasswordPolicy } from '@open-mercato/shared/lib/auth/passwordPolicy'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { buildProfileFormFields } from '@open-mercato/core/modules/auth/components/profileFormFields'
 
 const logger = createLogger('auth').child({ component: 'profile-page' })
 
@@ -67,28 +68,14 @@ export default function AuthProfilePage() {
     return () => { cancelled = true }
   }, [t])
 
-  const fields = React.useMemo<CrudField[]>(() => [
-    { id: 'email', label: t('auth.profile.form.email', 'Email'), type: 'text', required: true },
-    {
-      id: 'currentPassword',
-      label: t('auth.profile.form.currentPassword', 'Current password'),
-      type: 'password',
-      autoComplete: 'current-password',
-    },
-    {
-      id: 'password',
-      label: t('auth.profile.form.password', 'New password'),
-      type: 'password',
-      autoComplete: 'new-password',
-      description: passwordDescription,
-    },
-    {
-      id: 'confirmPassword',
-      label: t('auth.profile.form.confirmPassword', 'Confirm new password'),
-      type: 'password',
-      autoComplete: 'new-password',
-    },
-  ], [passwordDescription, t])
+  const fields = React.useMemo<CrudField[]>(() => buildProfileFormFields({
+    formId,
+    emailLabel: t('auth.profile.form.email', 'Email'),
+    currentPasswordLabel: t('auth.profile.form.currentPassword', 'Current password'),
+    passwordLabel: t('auth.profile.form.password', 'New password'),
+    confirmPasswordLabel: t('auth.profile.form.confirmPassword', 'Confirm new password'),
+    passwordDescription,
+  }), [formId, passwordDescription, t])
 
   const schema = React.useMemo(() => {
     const passwordSchema = buildPasswordSchema({
