@@ -394,8 +394,10 @@ function buildMergeOutcome(
         // §6a.2 whole-cart pass (trigger 2) to resolve, same as any other line's.
         flagState: sourceLine.flagState ?? null,
         configuration: sourceLine.configuration ?? null,
-        addedByActorType: 'merge' as const,
-        addedByActorId: null,
+        // Preserved rather than reset so line attribution survives a merge unchanged
+        // (assisted-selling §6.7: a rep/ai_agent/buyer line keeps its original actor).
+        addedByActorType: sourceLine.addedByActorType,
+        addedByActorId: sourceLine.addedByActorId ?? null,
         metadata: sourceLine.metadata ?? null,
       })
       nextLineNumber += 1
