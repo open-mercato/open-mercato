@@ -151,6 +151,7 @@ test.describe('TC-CRM-8113: CRM linking dialogs localization and footer inset', 
 
       await peopleDialog.getByRole('button', { name: 'Anuluj', exact: true }).click();
       await expect(peopleDialog).toBeHidden();
+      await expect(page.getByRole('button', { name: 'Podepnij istniejącą osobę', exact: true })).toBeFocused();
 
       // 2) Deal -> Companies linking dialog in Polish.
       await page.goto(`/backend/customers/deals/${dealId}?tab=companies`, {
@@ -189,6 +190,7 @@ test.describe('TC-CRM-8113: CRM linking dialogs localization and footer inset', 
 
       await companiesDialog.getByRole('button', { name: 'Anuluj', exact: true }).click();
       await expect(companiesDialog).toBeHidden();
+      await expect(page.getByRole('button', { name: 'Zarządzaj powiązaniami', exact: true })).toBeFocused();
     } finally {
       await page.context().clearCookies({ name: 'locale' }).catch(() => {});
       await deleteEntityIfExists(request, adminToken, '/api/customers/deals', dealId);

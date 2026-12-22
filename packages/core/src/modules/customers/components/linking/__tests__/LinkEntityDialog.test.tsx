@@ -48,6 +48,62 @@ function getSearchResultRow(label: string): HTMLElement {
 }
 
 describe('LinkEntityDialog', () => {
+  it.each(['Escape', 'Cancel'])('returns focus to an external controlled launcher after %s', async (action) => {
+    function ControlledDialog() {
+      const [open, setOpen] = React.useState(false)
+      return (
+        <>
+          <button type="button" onClick={() => setOpen(true)}>Open controlled link dialog</button>
+          <LinkEntityDialog
+            open={open}
+            onOpenChange={setOpen}
+            adapter={buildAdapter()}
+            initialSelectedIds={[]}
+            onConfirm={async () => undefined}
+          />
+        </>
+      )
+    }
+
+    renderWithProviders(<ControlledDialog />)
+    const launcher = screen.getByRole('button', { name: 'Open controlled link dialog' })
+    launcher.focus()
+    fireEvent.click(launcher)
+    const dialog = await screen.findByRole('dialog', { name: 'Link company' })
+    expect(screen.getByRole('textbox', { name: 'Search…' })).toHaveFocus()
+
+    if (action === 'Escape') fireEvent.keyDown(dialog, { key: 'Escape' })
+    else fireEvent.click(screen.getByRole('button', { name: 'Cancel', exact: true }))
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    await waitFor(() => expect(launcher).toHaveFocus())
+  })
+
+  it('preserves search and return focus for an explicit dialog trigger', async () => {
+    function TriggeredDialog() {
+      const [open, setOpen] = React.useState(false)
+      return (
+        <LinkEntityDialog
+          open={open}
+          onOpenChange={setOpen}
+          trigger={<button type="button">Open triggered link dialog</button>}
+          adapter={buildAdapter()}
+          initialSelectedIds={[]}
+          onConfirm={async () => undefined}
+        />
+      )
+    }
+
+    renderWithProviders(<TriggeredDialog />)
+    const launcher = screen.getByRole('button', { name: 'Open triggered link dialog' })
+    fireEvent.click(launcher)
+    const dialog = await screen.findByRole('dialog', { name: 'Link company' })
+    expect(screen.getByRole('textbox', { name: 'Search…' })).toHaveFocus()
+    fireEvent.keyDown(dialog, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    await waitFor(() => expect(launcher).toHaveFocus())
+  })
+
   it.each([1, 2])('reports pluralization failures without exposing locale input and preserves the fallback for %i selections', async (count) => {
     const reporter = jest.fn()
     const unregisterReporter = registerTelemetryErrorReporter(reporter)

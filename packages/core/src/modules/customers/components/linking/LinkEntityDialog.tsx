@@ -292,6 +292,8 @@ export function LinkEntityDialog<TDetails = unknown, TLinkSettings = Record<stri
 }: LinkEntityDialogProps<TDetails, TLinkSettings>) {
   const t = useT()
   const locale = useLocale()
+  const returnFocusTargetRef = React.useRef<HTMLElement | null>(null)
+  const searchInputRef = React.useRef<HTMLInputElement | null>(null)
   const [query, setQuery] = React.useState('')
   const [activeFilter, setActiveFilter] = React.useState<string | undefined>(
     adapter.filters?.defaultId,
@@ -591,6 +593,21 @@ export function LinkEntityDialog<TDetails = unknown, TLinkSettings = Record<stri
             maxHeight: 'min(640px, calc(100vh - 4rem))',
           }}
           onKeyDown={handleKeyDown}
+          onOpenAutoFocus={(event) => {
+            const activeElement = document.activeElement
+            if (!trigger) {
+              returnFocusTargetRef.current = activeElement instanceof HTMLElement ? activeElement : null
+            }
+            if (!searchInputRef.current) return
+            event.preventDefault()
+            searchInputRef.current.focus()
+          }}
+          onCloseAutoFocus={(event) => {
+            const returnTarget = returnFocusTargetRef.current
+            if (trigger || !returnTarget?.isConnected) return
+            event.preventDefault()
+            returnTarget.focus()
+          }}
           aria-hidden={nestedOpen ? 'true' : undefined}
         >
           <DialogHeader className="flex flex-row items-center gap-3 space-y-0 border-b border-border/70 bg-card px-6 py-5">
@@ -621,11 +638,11 @@ export function LinkEntityDialog<TDetails = unknown, TLinkSettings = Record<stri
               <div className="relative">
                 <Search className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
                 <Input
+                  ref={searchInputRef}
                   value={query}
                   onChange={(event) => setQuery(event.target.value)}
                   placeholder={adapter.searchPlaceholder}
                   className="h-10 rounded-md pl-9 pr-20 text-sm"
-                  autoFocus
                   aria-label={adapter.searchPlaceholder}
                 />
                 {searchTotal !== null && !searchLoading ? (
