@@ -87,6 +87,14 @@ export type RequestApprovalInput = {
 
 export type RequestApprovalResult = { approval: ApprovalView; created: boolean }
 
+export type CheckRequestEligibilityInput = {
+  scope: CommerceScope
+  buyer: { customerIds: string[] }
+  requestedBy: { actorType: 'customer_user'; actorId: string }
+}
+
+export type RequestEligibility = { eligible: true } | { eligible: false; reason: 'company_required' }
+
 export type GetApprovalInput = { scope: CommerceScope; approvalId: string }
 
 export type GetActiveApprovalForSubjectInput = {
@@ -109,6 +117,8 @@ export type DecideApprovalInput = {
 export interface CustomerPurchaseApprovalService {
   requestApproval(input: RequestApprovalInput): Promise<RequestApprovalResult>
   getApproval(input: GetApprovalInput): Promise<ApprovalView | null>
+  /** Read-only: the buyer checks of `requestApproval` that end in `invalid_buyer`, without a write or an event. */
+  checkRequestEligibility?(input: CheckRequestEligibilityInput): Promise<RequestEligibility>
   getActiveApprovalForSubject(input: GetActiveApprovalForSubjectInput): Promise<ApprovalView | null>
   withdrawApproval(input: WithdrawApprovalInput): Promise<ApprovalView>
   decideApproval(input: DecideApprovalInput): Promise<ApprovalView>
@@ -435,16 +445,33 @@ export class DefaultCustomerPurchaseApprovalService implements TransactionalCust
     return drained
   }
 
-  async requestApproval(input: RequestApprovalInput): Promise<RequestApprovalResult> {
+  async checkRequestEligibility(input: CheckRequestEligibilityInput): Promise<RequestEligibility> {
+    const buyer = await this.resolveRequestBuyer(input)
+    return buyer.eligible ? { eligible: true } : { eligible: false, reason: 'company_required' }
+  }
+
+  private async resolveRequestBuyer(
+    input: Pick<RequestApprovalInput, 'scope' | 'buyer'> & { requestedBy: { actorType: string; actorId: string } },
+  ): Promise<{ eligible: true; customerId: string; customerIds: string[] } | { eligible: false; detail: string }> {
     const { scope } = input
     const customerIds = Array.isArray(input.buyer?.customerIds) ? input.buyer.customerIds : []
-    if (!customerIds.length) throw invalidBuyer('buyer.customerIds must not be empty')
+    if (!customerIds.length) return { eligible: false, detail: 'buyer.customerIds must not be empty' }
     const customerId = await resolveCompanyCustomerId(this.em, customerIds, scope)
-    if (!customerId) throw invalidBuyer('buyer.customerIds name no live company of the scope')
+    if (!customerId) return { eligible: false, detail: 'buyer.customerIds name no live company of the scope' }
     if (input.requestedBy.actorType === 'customer_user') {
       const requesterCompanyId = await resolveCustomerUserCompanyId(this.em, input.requestedBy.actorId, scope)
-      if (requesterCompanyId !== customerId) throw invalidBuyer('the requesting customer user does not belong to the buyer company')
+      if (requesterCompanyId !== customerId) {
+        return { eligible: false, detail: 'the requesting customer user does not belong to the buyer company' }
+      }
     }
+    return { eligible: true, customerId, customerIds }
+  }
+
+  async requestApproval(input: RequestApprovalInput): Promise<RequestApprovalResult> {
+    const { scope } = input
+    const buyer = await this.resolveRequestBuyer(input)
+    if (!buyer.eligible) throw invalidBuyer(buyer.detail)
+    const { customerId, customerIds } = buyer
     if (input.expiresAt && !(input.expiresAt.getTime() > (await readDatabaseNow(this.em)).getTime())) {
       throw new CustomerPurchaseApprovalServiceError('invalid_expires_at', '[internal] requestApproval: expiresAt must lie in the future')
     }

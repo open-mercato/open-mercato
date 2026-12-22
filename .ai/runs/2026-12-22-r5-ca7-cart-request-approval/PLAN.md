@@ -19,8 +19,8 @@
 |-------|------|-------|------|--------|--------|
 | 1 | 1.1 | Spec rev 10.19 (cart) and the customer-groups §6 eligibility line (docs prerequisites) | inline | done | 3a70820a45 |
 | 1 | 1.2 | `carts.awaiting_approval_since`: entity, migration, snapshot, data-exit, CartSummary | inline | done | 7c03e02519 |
-| 1 | 1.3 | `lib/approvalGate.ts` request-root reader, error shape, `approvalCovers`; `lib/approvalLifecycle.ts` | inline | done | (this) |
-| 1 | 1.4 | customer_groups: optional read-only `checkRequestEligibility` | inline | todo | — |
+| 1 | 1.3 | `lib/approvalGate.ts` request-root reader, error shape, `approvalCovers`; `lib/approvalLifecycle.ts` | inline | done | f05077ca62 |
+| 1 | 1.4 | customer_groups: optional read-only `checkRequestEligibility` | inline | done | (this) |
 | 1 | 1.5 | `cart.approval.request` command in two locked steps | inline | todo | — |
 | 1 | 1.6 | `POST /api/cart/current/request-approval` route and coverage rows | inline | todo | — |
 | 2 | 2.1 | Four persistent approval subscribers on one shared handler | inline | todo | — |
