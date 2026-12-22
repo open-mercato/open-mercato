@@ -295,4 +295,17 @@ describe('validateValuesAgainstDefs', () => {
     expect(result.ok).toBe(false)
     expect(result.fieldErrors['cf_code']).toBe('pattern too large')
   })
+
+  it('checks only the keys present in values when partial is set (#12444)', () => {
+    const defs = [
+      { key: 'name', kind: 'text', configJson: { validation: [{ rule: 'required', message: 'name required' }] } },
+      { key: 'progress', kind: 'integer', configJson: { validation: [{ rule: 'lte', param: 100, message: 'too high' }] } },
+    ]
+    expect(validateValuesAgainstDefs({ progress: 50 }, defs).fieldErrors).toEqual({ cf_name: 'name required' })
+    expect(validateValuesAgainstDefs({ progress: 50 }, defs, { partial: true })).toEqual({ ok: true, fieldErrors: {} })
+    expect(validateValuesAgainstDefs({ progress: 101 }, defs, { partial: true }).fieldErrors).toEqual({ cf_progress: 'too high' })
+    for (const cleared of ['', null, undefined]) {
+      expect(validateValuesAgainstDefs({ name: cleared }, defs, { partial: true }).fieldErrors).toEqual({ cf_name: 'name required' })
+    }
+  })
 })
