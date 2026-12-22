@@ -23,6 +23,7 @@ import {
   optionChoiceLabelTranslationField,
   optionLabelTranslationField,
 } from '@open-mercato/core/modules/catalog/lib/optionSchemaTranslations'
+import { CATALOG_PRODUCT_FILTER_JOINS } from '@open-mercato/core/modules/catalog/lib/productFilters'
 import { compareCodeUnits } from '@open-mercato/core/modules/catalog/lib/productScopeKeys'
 import { catalogCategoryTag, catalogProductsTag, storefrontCache, storefrontCacheValueHash } from './cacheKeys'
 import {
@@ -242,6 +243,7 @@ export async function queryStorefrontProductUniverse(
     tenantId: runtime.scope.tenantId,
     organizationId: runtime.scope.organizationId,
     withDeleted: runtime.scope.withDeleted,
+    joins: CATALOG_PRODUCT_FILTER_JOINS,
     filters,
     fields: ['id', 'product_type', 'option_schema_id'],
     page: { page: 1, pageSize: Math.max(1, cap) },

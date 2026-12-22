@@ -449,6 +449,58 @@ describe('PATCH /api/inbox_ops/proposals/[id]/actions/[actionId]', () => {
     )
   })
 
+  it('keeps the case-sensitive payload of another registered action unchanged on edit', async () => {
+    mockGetInboxAction.mockReturnValue({
+      type: 'vendor_route_shipment',
+      payloadSchema: z.object({
+        type: z.enum(['B2B', 'B2C']),
+        contactType: z.enum(['Carrier', 'Broker']),
+        note: z.string().optional(),
+      }),
+    })
+    const action = {
+      id: 'action-1',
+      proposalId: 'proposal-1',
+      actionType: 'vendor_route_shipment',
+      status: 'pending',
+      payload: { type: 'B2B', contactType: 'Carrier' },
+    } as unknown as InboxProposalAction
+
+    mockFindOneWithDecryption
+      .mockResolvedValueOnce(action)
+      .mockResolvedValueOnce({ id: 'proposal-1', isActive: true } as unknown as InboxProposal)
+
+    const response = await PATCH(makeRequest({ payload: { note: 'Call before delivery' } }))
+
+    expect(response.status).toBe(200)
+    expect(action.payload).toEqual({ type: 'B2B', contactType: 'Carrier', note: 'Call before delivery' })
+    expect(mockTransactionEm.flush).toHaveBeenCalled()
+  })
+
+  it('stores the edited contact type of a link_contact action in its normalized form', async () => {
+    const action = {
+      id: 'action-1',
+      proposalId: 'proposal-1',
+      actionType: 'link_contact',
+      status: 'pending',
+      payload: {
+        emailAddress: 'buyer@example.com',
+        contactId: 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d',
+        contactType: 'person',
+        contactName: 'Acme Wholesale',
+      },
+    } as unknown as InboxProposalAction
+
+    mockFindOneWithDecryption
+      .mockResolvedValueOnce(action)
+      .mockResolvedValueOnce({ id: 'proposal-1', isActive: true } as unknown as InboxProposal)
+
+    const response = await PATCH(makeRequest({ payload: { contactType: 'Company' } }))
+
+    expect(response.status).toBe(200)
+    expect(action.payload).toEqual(expect.objectContaining({ contactType: 'company' }))
+  })
+
   it('validates the edit against an overridden action payloadSchema (#6279)', async () => {
     mockGetInboxAction.mockReturnValue({
       type: 'create_quote',
