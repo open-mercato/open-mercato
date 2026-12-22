@@ -18,7 +18,11 @@ import {
 import { emitCustomerGroupsEvent } from '../events'
 import { normalizeResolvedTerms, type CustomerGroupsService } from './customerGroupsService'
 import { resolveCompanyCustomerId, resolveCustomerUserCompanyId } from '../lib/creditIdentity'
-import { resolveApprovalPortalRecipientIds, type PortalApprovalRbac } from '../lib/approvalPortalAudience'
+import {
+  resolveApprovalPortalRecipientIds,
+  type ApprovalAudienceCache,
+  type PortalApprovalRbac,
+} from '../lib/approvalPortalAudience'
 
 // Purchase approvals (spec §5.6, §6, §6.6). Their own DI keys, never a method on
 // `CustomerGroupsService` (G26). The amount is a `Money` stored exactly at the precision the
@@ -152,7 +156,11 @@ export type PendingApprovalEvent = {
   options: ApprovalEventEmitOptions
 }
 
-export type ApprovalEventAudience = { em: EntityManager; rbac: PortalApprovalRbac | null }
+export type ApprovalEventAudience = {
+  em: EntityManager
+  rbac: PortalApprovalRbac | null
+  cache?: ApprovalAudienceCache | null
+}
 
 export interface TransactionalCustomerPurchaseApprovalService extends CustomerPurchaseApprovalService {
   drainPendingEvents(): PendingApprovalEvent[]
@@ -348,6 +356,7 @@ export async function emitPendingApprovalEvents(
     const recipientUserIds = await resolveApprovalPortalRecipientIds({
       em: audience.em,
       rbac: audience.rbac,
+      cache: audience.cache ?? null,
       approval: {
         tenantId: event.payload.tenantId,
         organizationId: event.payload.organizationId,
