@@ -25,7 +25,7 @@
 | 3 | 3.1 | Playwright TC-ASSIST-006 staff thread actions | inline | done | cbb66643ea |
 | 3 | 3.2 | Playwright TC-ASSIST-007 thread action races | inline | done | 57ae5b1e29 |
 | 3 | 3.3 | Upgrade note fragment assisted-selling-thread-actions | inline | done | d2eb5ac17d |
-| 4 | 4.1-review-fix | Review fixes: assign returns the stored version, audit row carries the organization, 404 before version_required, spec §5.1 wording | inline | done | pending |
+| 4 | 4.1-review-fix | Review fixes: assign returns the stored version, audit row carries the organization, 404 before version_required, spec §5.1 wording | inline | done | 1bdb517272 |
 
 ## Goal
 

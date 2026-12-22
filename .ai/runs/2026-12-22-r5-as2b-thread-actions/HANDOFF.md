@@ -1,26 +1,25 @@
 # Handoff — 2026-12-22-r5-as2b-thread-actions
 
-**Last updated:** 2026-12-22T11:45:00Z
+**Last updated:** 2026-12-22T14:55:00Z
 **Branch:** feat/r5-as2b-thread-actions
-**PR:** #13853 (draft)
-**Current phase/step:** final gate (every Tasks row done)
-**Last commit:** d2eb5ac17d (3.3 upgrade note)
+**PR:** https://github.com/open-mercato/open-mercato/pull/13853 (ready for review)
+**Current phase/step:** complete. Every Tasks row is done.
+**Last commit:** 1bdb517272 (4.1 review fixes)
 
 ## What just happened
-- Steps 1.1–3.3 landed: spec rev 6.8, opener assignment, schemas/helpers/locales, join/leave/assign commands, message post command, four action routes, detail route, TC-ASSIST-006/007, upgrade note.
-- Checkpoint 1 recorded (package tests, typecheck, core guard suites, generate) — all green.
+- Final gate recorded in `final-gate-checks.md`. Every command passes except `yarn test`, whose failures are pre-existing (locale-dependent suites in core, customer-groups and cli; the module-facts CPU cap; the create-app bwrap sandbox).
+- The `om-auto-review-pr` pass found one major issue (assign returned a stale version) and two minors. Both are fixed in 1bdb517272, and Playwright TC-ASSIST-006 and -007 were re-run green.
 
 ## Next concrete action
-- Record the final gate in `final-gate-checks.md`, run Playwright TC-ASSIST-00[67] in an ephemeral env, then om-auto-review-pr.
+- An independent human approval (the automation cannot approve its own PR), then QA (`needs-qa`), using the API QA steps in the PR body.
 
 ## Blockers / open questions
 - none
 
 ## Environment caveats
-- Dev runtime runnable: no compose app; Docker available for the ephemeral integration runner.
-- Browser / UI checks: skipped — API-only change, no screen
-- Database/migration state: no migration in this card; never `db:migrate` the shared DB.
+- No compose app. The Playwright runs used `yarn test:integration:ephemeral:start` with its own DB, which needs `OM_BUILD_NODE_OPTIONS=--max-old-space-size=16384` on this machine.
+- Browser / UI checks: skipped, because the change is API-only.
+- Database/migration state: no migration.
 
 ## Worktree
-- Path: /home/bernard/workspace/OpenMercatoTest/.ai/tmp/om-auto-create-pr-loop/r5-as2b-thread-actions-20261222-114515
-- Created this run: yes
+- Path: /home/bernard/workspace/OpenMercatoTest/.ai/tmp/om-auto-create-pr-loop/r5-as2b-thread-actions-20261222-114515 (removed at run end)
