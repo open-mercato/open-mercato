@@ -233,6 +233,35 @@ function isCatalogEntry(value: unknown): value is CatalogEntry {
   )
 }
 
+// C0 controls (U+0000–U+001F), DEL (U+007F), and C1 controls (U+0080–U+009F).
+// Rejecting them blocks 7-bit ESC-prefixed and 8-bit C1 ANSI/CSI/OSC/DCS/APC/PM/SOS
+// sequences, BEL, CR, and LF line-spoofing across every catalog and built-in field.
+const TERMINAL_CONTROL_CHAR = /[\u0000-\u001f\u007f-\u009f]/
+
+function hasTerminalControlChar(root: unknown): boolean {
+  const stack: unknown[] = [root]
+  const seen = new Set<object>()
+  while (stack.length > 0) {
+    const current = stack.pop()
+    if (typeof current === 'string') {
+      if (TERMINAL_CONTROL_CHAR.test(current)) return true
+      continue
+    }
+    if (current === null || typeof current !== 'object') continue
+    if (seen.has(current)) continue
+    seen.add(current)
+    if (Array.isArray(current)) {
+      for (const item of current) stack.push(item)
+      continue
+    }
+    for (const [key, item] of Object.entries(current)) {
+      if (TERMINAL_CONTROL_CHAR.test(key)) return true
+      stack.push(item)
+    }
+  }
+  return false
+}
+
 export function parseCatalogIndex(value: unknown): CatalogIndex | null {
   if (!isRecord(value) || value.schemaVersion !== 1) return null
   if (!isString(value.generatedAt) || !isString(value.dataVersion) || !isString(value.site)) return null
@@ -242,6 +271,7 @@ export function parseCatalogIndex(value: unknown): CatalogIndex | null {
     return null
   }
   if (!value.entries.every(isCatalogEntry)) return null
+  if (hasTerminalControlChar(value)) return null
   const lines = value.lines.filter(
     (line): line is CatalogIndex['lines'][number] =>
       line.source === 'latest' || line.source === 'previous' || line.source === 'develop',
@@ -267,12 +297,14 @@ export function parseBuiltInIndex(value: unknown): BuiltInIndex | null {
       isAbsentOr(coreModule.inEmptyPreset, isStringArray) &&
       isAnatomy(coreModule.anatomy),
   )
-  return valid ? (value as BuiltInIndex) : null
+  if (!valid || hasTerminalControlChar(value)) return null
+  return value as BuiltInIndex
 }
 
 function parseCacheFile(value: unknown): CacheFile | null {
   if (!isRecord(value) || value.cacheVersion !== 1) return null
   if (!isString(value.url) || !isString(value.builtInUrl) || !isString(value.fetchedAt)) return null
+  if (hasTerminalControlChar(value.fetchedAt)) return null
   const index = parseCatalogIndex(value.index)
   if (!index) return null
   const builtIn = value.builtIn === null ? null : parseBuiltInIndex(value.builtIn)
