@@ -2,7 +2,7 @@
 spec: .ai/specs/2026-12-22-session-cookie-prefix-and-uniqueness.md
 ---
 
-## Optional session-cookie prefixes and duplicate rejection
+## Optional session-cookie prefixes and duplicate rejection (#14049)
 
 `OM_SESSION_COOKIE_PREFIX` defaults to empty and accepts `__Host-` or `__Secure-`. Prefixing requires HTTPS; all instances must use the same value. Enabling or reverting it requires users to sign in again because old cookie names are not accepted as fallbacks. `__Host-` uses Secure and Path=/ without Domain.
 
