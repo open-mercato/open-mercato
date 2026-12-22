@@ -4,7 +4,7 @@ import {
   type EntityMergeParticipantPreview,
   type EntityMergeParticipantResult,
 } from '@open-mercato/shared/lib/entities/merge-participants'
-import { CustomerGroupMembership } from '../data/entities'
+import { CustomerGroupMembership, CustomerPurchaseApproval } from '../data/entities'
 
 const PARTICIPANT_ID = 'customer_groups.memberships'
 const LABEL = 'customer_groups.customerMerge.participantLabel'
@@ -40,6 +40,9 @@ export async function mergeCustomerGroupMemberships(input: EntityMergeParticipan
     tenantId: input.tenantId,
     $or: [{ organizationId: input.organizationId }, { organizationId: null }],
     customerId: input.sourceId,
+  }, { customerId: input.survivorId, updatedAt: new Date() })
+  await input.em.nativeUpdate(CustomerPurchaseApproval, {
+    tenantId: input.tenantId, organizationId: input.organizationId, customerId: input.sourceId,
   }, { customerId: input.survivorId, updatedAt: new Date() })
   return { moved: moved - duplicates.length, deduplicated: duplicates.length }
 }

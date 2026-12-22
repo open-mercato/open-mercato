@@ -57,7 +57,7 @@ postgres('sales customer merge participant on PostgreSQL', () => {
       await pool.query(`create table ${table} (
         id uuid primary key, tenant_id uuid not null, organization_id uuid not null,
         customer_entity_id uuid null, customer_contact_id uuid null,
-        updated_at timestamptz null, deleted_at timestamptz null
+        updated_at timestamptz null, deleted_at timestamptz null, approval_requirement jsonb null
       )`)
     }
     em = {
@@ -111,5 +111,24 @@ postgres('sales customer merge participant on PostgreSQL', () => {
 
     expect(result.moved).toBe(1)
     expect(await readDocument('sales_quotes', legacyQuote)).toEqual({ entity: null, contact: survivorId })
+  })
+
+  it('keeps the quote approval requirement on the surviving customer', async () => {
+    const sourceId = randomUUID()
+    const survivorId = randomUUID()
+    const otherId = randomUUID()
+    const setRequirement = (id: string, value: object) =>
+      pool.query('update sales_quotes set approval_requirement = $1 where id = $2', [JSON.stringify(value), id])
+    const readRequirement = async (id: string) =>
+      (await pool.query('select approval_requirement as value from sales_quotes where id = $1', [id])).rows[0].value
+    const own = await insertDocument('sales_quotes', sourceId, null)
+    const foreign = await insertDocument('sales_quotes', sourceId, null, otherOrganizationId)
+    await setRequirement(own, { approvalCustomerId: sourceId, buyerCustomerEntityId: otherId, approvalId: 'approval' })
+    await setRequirement(foreign, { approvalCustomerId: sourceId })
+
+    await mergeSalesCustomerDocuments({ em, tenantId, organizationId, entityId: 'customers:customer_entity', sourceId, survivorId })
+
+    expect(await readRequirement(own)).toEqual({ approvalCustomerId: survivorId, buyerCustomerEntityId: otherId, approvalId: 'approval' })
+    expect(await readRequirement(foreign)).toEqual({ approvalCustomerId: sourceId })
   })
 })

@@ -55,6 +55,14 @@ export async function mergeSalesCustomerDocuments(input: EntityMergeParticipantI
     )
     moved += rows.length
   }
+  // The quote approval gate compares these ids with the quote and its approval, which move to the survivor too.
+  for (const key of ['approvalCustomerId', 'buyerCustomerEntityId']) {
+    await input.em.execute(
+      `update sales_quotes set approval_requirement = jsonb_set(approval_requirement, array[?]::text[], to_jsonb(lower(?::text)))
+       where tenant_id = ? and organization_id = ? and lower(approval_requirement->>?::text) = lower(?::text)`,
+      [key, input.survivorId, input.tenantId, input.organizationId, key, input.sourceId],
+    )
+  }
   return { moved, deduplicated: 0 }
 }
 

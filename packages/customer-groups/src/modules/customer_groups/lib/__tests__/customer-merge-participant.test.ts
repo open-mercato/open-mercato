@@ -1,3 +1,4 @@
+import { CustomerPurchaseApproval } from '../../data/entities'
 import { mergeCustomerGroupMemberships } from '../customer-merge-participant'
 import type { EntityMergeParticipantInput } from '@open-mercato/shared/lib/entities/merge-participants'
 it('retires duplicate live memberships before moving references, including tenant-only legacy rows', async () => {
@@ -8,4 +9,10 @@ it('retires duplicate live memberships before moving references, including tenan
   expect(em.execute.mock.calls[0][1]).toEqual(['tenant', 'org', 'source', 'org', 'target'])
   expect(em.nativeUpdate).toHaveBeenCalledWith(expect.anything(), { tenantId: 'tenant', $or: [{ organizationId: 'org' }, { organizationId: null }], customerId: 'source' }, { customerId: 'target', updatedAt: expect.any(Date) })
   expect(em.execute.mock.invocationCallOrder[0]).toBeLessThan(em.nativeUpdate.mock.invocationCallOrder[0])
+})
+it('moves purchase approvals without counting them as memberships', async () => {
+  const em = { execute: jest.fn().mockResolvedValue([]), nativeUpdate: jest.fn(async (entity: unknown) => (entity === CustomerPurchaseApproval ? 5 : 1)) }
+  const input = { em, entityId: 'customers:customer_entity', sourceId: 'source', survivorId: 'target', tenantId: 'tenant', organizationId: 'org' } as unknown as EntityMergeParticipantInput
+  await expect(mergeCustomerGroupMemberships(input)).resolves.toEqual({ moved: 1, deduplicated: 0 })
+  expect(em.nativeUpdate).toHaveBeenCalledWith(CustomerPurchaseApproval, { tenantId: 'tenant', organizationId: 'org', customerId: 'source' }, { customerId: 'target', updatedAt: expect.any(Date) })
 })
