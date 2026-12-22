@@ -3,26 +3,38 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { CustomerSessionService } from '@open-mercato/core/modules/customer_accounts/services/customerSessionService'
-import { readCookieFromHeader } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
+import { getCustomerAuthFromRequest, readCookieFromHeader } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
 
 export const metadata: { path?: string; requireAuth?: boolean } = { requireAuth: false }
+
+function decodeSessionToken(value: string): string {
+  try {
+    return decodeURIComponent(value)
+  } catch {
+    return value
+  }
+}
 
 export async function POST(req: Request) {
   const cookieHeader = req.headers.get('cookie') || ''
   const sessionToken = readCookieFromHeader(cookieHeader, 'customer_session_token')
 
-  if (sessionToken) {
-    try {
-      const decodedToken = decodeURIComponent(sessionToken)
-      const container = await createRequestContainer()
-      const customerSessionService = container.resolve('customerSessionService') as CustomerSessionService
+  try {
+    const container = await createRequestContainer()
+    const customerSessionService = container.resolve('customerSessionService') as CustomerSessionService
+    const decodedToken = sessionToken ? decodeSessionToken(sessionToken) : null
+    if (decodedToken) {
       const session = await customerSessionService.findByToken(decodedToken)
       if (session) {
         await customerSessionService.revokeSession(session.id)
       }
-    } catch {
-      // Best effort — clear cookies regardless
     }
+    const auth = await getCustomerAuthFromRequest(req)
+    if (auth?.sid) {
+      await customerSessionService.revokeSession(auth.sid)
+    }
+  } catch {
+    // Best effort — clear cookies regardless
   }
 
   const res = NextResponse.json({ ok: true })

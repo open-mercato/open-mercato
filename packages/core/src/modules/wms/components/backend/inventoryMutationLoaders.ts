@@ -222,6 +222,42 @@ export async function findLotIdByNumber(
   return typeof match?.id === 'string' ? match.id : null
 }
 
+export type LotNumberLookupResult =
+  | { status: 'found'; lotId: string }
+  | { status: 'not_found' }
+  | { status: 'inconclusive' }
+  | { status: 'failed'; response: Response }
+
+const LOT_NUMBER_LOOKUP_PAGE_SIZE = 100
+const LOT_NUMBER_LOOKUP_MAX_PAGES = 5
+
+export async function lookupLotIdByNumber(
+  catalogVariantId: string,
+  lotNumber: string,
+): Promise<LotNumberLookupResult> {
+  const variantId = catalogVariantId.trim()
+  const normalizedLotNumber = lotNumber.trim()
+  if (!variantId || !normalizedLotNumber) return { status: 'not_found' }
+  const target = normalizedLotNumber.toLowerCase()
+
+  for (let page = 1; page <= LOT_NUMBER_LOOKUP_MAX_PAGES; page += 1) {
+    const params = buildQuery({
+      page,
+      pageSize: LOT_NUMBER_LOOKUP_PAGE_SIZE,
+      catalogVariantId: variantId,
+      search: normalizedLotNumber,
+    })
+    const call = await apiCall<PagedResponse<InventoryLotListRow>>(`/api/wms/lots?${params}`)
+    if (!call.ok) return { status: 'failed', response: call.response }
+    const items = call.result?.items ?? []
+    const match = items.find((item) => item.lot_number?.trim().toLowerCase() === target)
+    if (typeof match?.id === 'string') return { status: 'found', lotId: match.id }
+    const totalPages = call.result?.totalPages ?? 1
+    if (items.length === 0 || page >= totalPages) return { status: 'not_found' }
+  }
+  return { status: 'inconclusive' }
+}
+
 export class InventoryLotMutationError extends Error {
   constructor(message = 'Failed to resolve inventory lot.') {
     super(message)

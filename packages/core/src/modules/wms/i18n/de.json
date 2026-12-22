@@ -816,6 +816,7 @@
   "wms.backend.inventory.reserve.description": "Ware aus verfügbarem Bestand sperren. Das System verteilt gemäß der konfigurierten Rotationsstrategie.",
   "wms.backend.inventory.reserve.errors.failed": "Reservierung fehlgeschlagen.",
   "wms.backend.inventory.reserve.errors.insufficientStock": "Nicht genügend verfügbarer Bestand für diese Reservierung.",
+  "wms.backend.inventory.reserve.errors.lotNotFound": "Für die ausgewählte Variante gibt es keine Charge mit dieser Nummer.",
   "wms.backend.inventory.reserve.errors.quantityInvalid": "Geben Sie eine positive Menge ein.",
   "wms.backend.inventory.reserve.errors.serialRequired": "Seriennummer für diese Variante eingeben.",
   "wms.backend.inventory.reserve.errors.variantRequired": "Variante auswählen.",
