@@ -35,6 +35,7 @@ import { createTranslatorWithFallback } from '@open-mercato/shared/lib/i18n/tran
 import { ActivityLogTab } from '../../../../components/detail/ActivityLogTab'
 import { PersonEmailThreadsTab } from '../../../../components/detail/PersonEmailThreadsTab'
 import { usePlannedActivities } from '../../../../components/detail/hooks/usePlannedActivities'
+import { useInteractionUndoRefresh } from '../../../../components/detail/hooks/useInteractionUndoRefresh'
 import { DealsSection } from '../../../../components/detail/DealsSection'
 import { TasksSection } from '../../../../components/detail/TasksSection'
 import type { TagSummary } from '../../../../components/detail/types'
@@ -250,10 +251,15 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
     [currentPersonId, data, isDirty, isSaving, id, mutationContextId, retryLastMutation],
   )
   const runMutationWithContext = React.useCallback(
-    async <T,>(operation: () => Promise<T>, mutationPayload?: Record<string, unknown>): Promise<T> => {
+    async <T,>(
+      operation: () => Promise<T>,
+      mutationPayload?: Record<string, unknown>,
+      onSuccess?: () => void | Promise<void>,
+    ): Promise<T> => {
       return runMutation({
         operation,
         mutationPayload,
+        onSuccess,
         context: injectionContext,
       })
     },
@@ -375,6 +381,7 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
     if (!isActivityTabActive) return
     void loadPlannedActivities({ cache: true })
   }, [isActivityTabActive, loadPlannedActivities])
+  useInteractionUndoRefresh(isActivityTabActive ? undefined : reloadAfterActivityChange, 'customers.people-v2')
 
   const handleTabChange = React.useCallback(
     (tab: PersonTabId) => {
@@ -742,7 +749,6 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
                     return (
                       <TasksSection
                         entityId={personId}
-                        initialTasks={[]}
                         useLegacyReadEndpoint={!canViewInteractions}
                         readOnly={!canManageInteractions}
                         useCanonicalInteractions={useCanonicalInteractions}

@@ -20,6 +20,7 @@ type FormProps = {
 
 let mockForm: FormProps | null = null
 let mockStoredPrice = '246.0000'
+let mockLocale = 'en'
 const mockTranslate = (key: string, fallback?: string) => fallback ?? key
 
 jest.mock('@open-mercato/core/modules/catalog/components/useCatalogCommercialLookups', () => ({
@@ -33,7 +34,10 @@ jest.mock('next/navigation', () => ({
   useRouter: () => ({ push: jest.fn(), replace: jest.fn() }),
   usePathname: () => '/backend/catalog/products/product-1/variants/variant-1',
 }))
-jest.mock('@open-mercato/shared/lib/i18n/context', () => ({ useT: () => mockTranslate }))
+jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
+  useT: () => mockTranslate,
+  useOptionalLocale: () => mockLocale,
+}))
 jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({ flash: jest.fn() }))
 jest.mock('@open-mercato/ui/backend/utils/crud', () => ({
   createCrud: jest.fn(), updateCrud: jest.fn(), deleteCrud: jest.fn(),
@@ -51,6 +55,7 @@ describe.each(['create', 'edit'] as const)('Variant %s price submission', (mode)
     jest.clearAllMocks()
     mockForm = null
     mockStoredPrice = '246.0000'
+    mockLocale = 'en'
     jest.mocked(createCrud).mockResolvedValue({ result: { id: 'variant-1' } } as never)
     jest.mocked(readApiResultOrThrow).mockResolvedValue({ items: [
       { id: 'retail', code: 'regular', title: 'Retail', currency_code: 'USD', display_mode: 'including-tax' },
@@ -77,22 +82,26 @@ describe.each(['create', 'edit'] as const)('Variant %s price submission', (mode)
 
   if (mode === 'edit') {
     it.each([
-      ['en', '19.99'], ['pl', '19.99'], ['pl', '0.000000000000000001'],
-    ])('reopens the exact stored decimal string in the %s text input (%s)', async (locale, exact) => {
-      const previousLanguage = document.documentElement.lang
-      document.documentElement.lang = locale
-      mockStoredPrice = exact
-      try {
-        const form = await loadForm()
-        const pricesGroup = form.groups.find((group) => group.id === 'prices')!
-        render(<>{pricesGroup.component!({ values: form.initialValues, setValue: jest.fn(), errors: {} })}</>)
-        const amount = screen.getByLabelText('Retail')
-        expect(amount).toHaveAttribute('type', 'text')
-        expect(amount).toHaveAttribute('inputmode', 'decimal')
-        expect(amount).toHaveValue(exact)
-      } finally {
-        document.documentElement.lang = previousLanguage
-      }
+      ['en', '19.99', '19.99', '19.99'],
+      ['pl', '19.99', '19,99', '19.99'],
+      ['pl', '246.0000', '246,00', '246'],
+      ['pl', '0.000000000000000001', '0,000000000000000001', '0.000000000000000001'],
+    ])('reopens %s stored price %s as %s and submits %s unchanged', async (locale, stored, displayed, saved) => {
+      mockLocale = locale
+      mockStoredPrice = stored
+      const form = await loadForm()
+      const pricesGroup = form.groups.find((group) => group.id === 'prices')!
+      render(<>{pricesGroup.component!({ values: form.initialValues, setValue: jest.fn(), errors: {} })}</>)
+      const amount = screen.getByLabelText('Retail')
+      expect(amount).toHaveAttribute('type', 'text')
+      expect(amount).toHaveAttribute('inputmode', 'decimal')
+      expect(amount).toHaveValue(displayed)
+      expect(amount).toHaveAttribute('placeholder', locale === 'pl' ? '0,00' : '0.00')
+      await act(async () => form.onSubmit({ ...form.initialValues, name: 'Variant' }))
+      expect(updateCrud).toHaveBeenCalledWith('catalog/prices', expect.objectContaining({
+        id: 'price-1',
+        unitPriceGross: saved,
+      }))
     })
 
     it('omits historical tax fields when saving a variant without a tax lookup provider', async () => {

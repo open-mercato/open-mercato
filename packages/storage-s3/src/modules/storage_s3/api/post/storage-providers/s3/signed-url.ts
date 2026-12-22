@@ -133,11 +133,11 @@ export default POST
 
 export const openApi: OpenApiRouteDoc = {
   tag: 'Storage',
-  summary: 'Generate S3 pre-signed URL',
+  summary: 'Generate S3 signed download URL or upload proxy URL',
   methods: {
     POST: {
-      summary: 'Generate a pre-signed URL for direct browser upload or download',
-      description: 'Returns a time-limited URL that allows a browser to directly upload or download a file from S3.',
+      summary: 'Generate a provider-signed download URL or a one-time application upload proxy URL',
+      description: 'Returns a time-limited provider-signed S3 URL for downloads, or a one-time application upload proxy URL (/api/storage-providers/s3/signed-upload/{token}) that enforces tenant quota, size limits, and content checks before writing to S3.',
       requestBody: { contentType: 'application/json', schema: requestSchema },
       responses: [{ status: 200, description: 'Pre-signed URL and expiry', schema: responseSchema }],
       errors: [

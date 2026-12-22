@@ -1,5 +1,10 @@
 import type { ModuleEncryptionMap } from '@open-mercato/shared/modules/encryption'
 
+export const emailThreadSummaryEncryptionMap: ModuleEncryptionMap = {
+  entityId: 'customers:customer_email_thread_summary',
+  fields: [{ field: 'summary' }],
+}
+
 export const defaultEncryptionMaps: ModuleEncryptionMap[] = [
   {
     entityId: 'customers:customer_address',
@@ -93,6 +98,7 @@ export const defaultEncryptionMaps: ModuleEncryptionMap[] = [
     entityId: 'customers:customer_company_identifier',
     fields: [{ field: 'value' }, { field: 'raw_value' }],
   },
+  emailThreadSummaryEncryptionMap,
 ]
 
 export default defaultEncryptionMaps

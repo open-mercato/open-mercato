@@ -422,4 +422,23 @@ describe('customers people check-phone route', () => {
     expect(await response.json()).toEqual({ match: null })
     expect(mockFindWithDecryption).not.toHaveBeenCalled()
   })
+
+  it('denies non-super-admin principals with null tenantId before querying or decrypting (#2825)', async () => {
+    mockGetAuthFromRequest.mockResolvedValueOnce({
+      tenantId: null,
+      orgId: 'org-1',
+      userId: 'user-1',
+      isSuperAdmin: false,
+    })
+    mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
+      selectedId: 'org-1',
+      filterIds: ['org-1'],
+    })
+
+    const response = await GET(requestFor('14155550148'))
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ match: null })
+    expect(mockFindWithDecryption).not.toHaveBeenCalled()
+  })
 })

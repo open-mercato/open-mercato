@@ -66,6 +66,7 @@ import { isReadReplicaEligible, registerReadReplicaRouter } from '@open-mercato/
 import {
   buildWidgetDataCachePartitionKey,
   WidgetDataEncryptionUnavailableError,
+  WidgetDataForbiddenError,
   WidgetDataScanLimitError,
   WidgetDataValidationError,
 } from '../../../../services/widgetDataService'
@@ -151,6 +152,15 @@ describe('widget data route error mapping', () => {
 
     expect(response.status).toBe(400)
     await expect(response.json()).resolves.toEqual({ error: 'Invalid groupBy field: nope' })
+  })
+
+  test('maps WidgetDataForbiddenError from the service to 403 Forbidden', async () => {
+    fetchWidgetData.mockRejectedValue(new WidgetDataForbiddenError('Forbidden'))
+
+    const response = await POST(buildRequest())
+
+    expect(response.status).toBe(403)
+    await expect(response.json()).resolves.toEqual({ error: 'Forbidden' })
   })
 
   // The payload is valid in every respect except the null filter value, so the 400 can only come
@@ -357,6 +367,7 @@ describe('widget data organization scope', () => {
       cache,
       undefined,
       expect.objectContaining({ isActive: false }),
+      { rbacService, subject: userId, rbacOrganizationId: null },
     )
   })
 
@@ -424,6 +435,7 @@ describe('widget data organization scope', () => {
         cache,
         undefined,
         expect.anything(),
+        { rbacService, subject: userId, rbacOrganizationId: organizationId },
       )
       expect(runApiInterceptorsBefore).toHaveBeenLastCalledWith(expect.objectContaining({
         context: expect.objectContaining({
@@ -480,6 +492,7 @@ describe('widget data organization scope', () => {
       cache,
       undefined,
       expect.anything(),
+      { rbacService, subject: userId, rbacOrganizationId: siblingOrgId },
     )
   })
 

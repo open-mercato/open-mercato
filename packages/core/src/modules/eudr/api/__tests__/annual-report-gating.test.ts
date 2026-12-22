@@ -70,6 +70,11 @@ describe('eudr annual report per-block feature gating', () => {
     expect(payload).not.toHaveProperty('countries')
     expect(payload).not.toHaveProperty('risk')
     expect(payload).not.toHaveProperty('mitigation')
+    expect(payload.disclosure).toMatchObject({
+      kind: 'summary',
+      omittedBlocks: ['countries', 'risk', 'mitigation'],
+      narrativeRequiredWhereApplicable: expect.arrayContaining(['consultation', 'mitigationMeasures']),
+    })
   })
 
   it('returns every block for a full-feature caller', async () => {
@@ -83,6 +88,7 @@ describe('eudr annual report per-block feature gating', () => {
     expect(payload).toHaveProperty('countries')
     expect(payload).toHaveProperty('risk')
     expect(payload).toHaveProperty('mitigation')
+    expect(payload.disclosure).toMatchObject({ omittedBlocks: [], legacyStatements: 0 })
   })
 
   it('rejects an out-of-range year', async () => {
