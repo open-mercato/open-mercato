@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 import * as React from 'react'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { format } from 'date-fns/format'
 import type { CrudField } from '@open-mercato/ui/backend/CrudForm'
 import { DealCustomFieldControl } from '../dealCustomFieldControl'
@@ -442,7 +442,7 @@ describe('DealCustomFieldControl', () => {
       expect(group).toHaveAttribute('aria-describedby', errorEl.id)
     })
 
-    it.each(['date', 'datetime'] as const)('syncs aria-required, aria-invalid, and aria-describedby onto %s trigger', (type) => {
+    it.each(['date', 'datetime'] as const)('exposes localized required text in aria-describedby without placing aria-required on %s button triggers', (type) => {
       render(
         <DealCustomFieldControl
           field={makeField({ id: `cf_${type}`, type, label: 'When', required: true })}
@@ -452,10 +452,116 @@ describe('DealCustomFieldControl', () => {
         />,
       )
       const trigger = screen.getByTestId('dp-trigger')
+      const requiredEl = screen.getByText('Required')
       const errorEl = screen.getByText('Date required')
-      expect(trigger).toHaveAttribute('aria-required', 'true')
+      expect(trigger).not.toHaveAttribute('aria-required')
       expect(trigger).toHaveAttribute('aria-invalid', 'true')
-      expect(trigger).toHaveAttribute('aria-describedby', errorEl.id)
+      expect(requiredEl).toHaveClass('sr-only')
+      expect(trigger.getAttribute('aria-describedby')?.split(' ')).toEqual([requiredEl.id, errorEl.id])
+    })
+
+    it('syncs accessibility attributes onto a late-mounted custom control once its input mounts', async () => {
+      let mountInput: (() => void) | null = null
+      function LateMountedInput({ id, value, setValue }: { id: string; value: unknown; setValue: (v: unknown) => void }) {
+        const [ready, setReady] = React.useState(false)
+        mountInput = () => setReady(true)
+        if (!ready) {
+          return <span data-testid="late-loading">Loading…</span>
+        }
+        return (
+          <input
+            id={id}
+            data-testid="late-input"
+            value={typeof value === 'string' ? value : ''}
+            onChange={(event) => setValue(event.target.value)}
+          />
+        )
+      }
+
+      render(
+        <DealCustomFieldControl
+          field={makeField({
+            id: 'cf_late',
+            type: 'custom',
+            label: 'Late field',
+            required: true,
+            description: 'Appears after loading',
+            component: (props) => <LateMountedInput {...props} />,
+          })}
+          value=""
+          onChange={() => {}}
+          error="Late value required"
+        />,
+      )
+
+      expect(screen.getByTestId('late-loading')).toBeInTheDocument()
+      act(() => {
+        mountInput?.()
+      })
+
+      const input = await screen.findByTestId('late-input')
+      const descriptionEl = screen.getByText('Appears after loading')
+      const errorEl = screen.getByText('Late value required')
+      await waitFor(() => {
+        expect(input).toHaveAttribute('aria-required', 'true')
+        expect(input).toHaveAttribute('aria-invalid', 'true')
+        expect(input.getAttribute('aria-describedby')?.split(' ')).toEqual([descriptionEl.id, errorEl.id])
+      })
+    })
+
+    it('targets the control owning field.id even when another combobox precedes it and cleans up fallback controls', async () => {
+      let mountPrimary: (() => void) | null = null
+      function CompositeLateControl({ id }: { id: string }) {
+        const [showPrimary, setShowPrimary] = React.useState(false)
+        mountPrimary = () => setShowPrimary(true)
+        return (
+          <div>
+            <button
+              type="button"
+              role="combobox"
+              aria-label="Prefix selector"
+              aria-controls="prefix-list"
+              aria-expanded={false}
+            >
+              US
+            </button>
+            {showPrimary ? <input id={id} type="tel" data-testid="primary-tel" /> : null}
+          </div>
+        )
+      }
+
+      render(
+        <DealCustomFieldControl
+          field={makeField({
+            id: 'cf_composite',
+            type: 'custom',
+            label: 'Composite phone',
+            required: true,
+            component: (props) => <CompositeLateControl id={props.id} />,
+          })}
+          value=""
+          onChange={() => {}}
+          error="Phone required"
+        />,
+      )
+
+      const prefix = screen.getByRole('combobox', { name: 'Prefix selector' })
+      expect(prefix).toHaveAttribute('aria-required', 'true')
+
+      act(() => {
+        mountPrimary?.()
+      })
+
+      const tel = await screen.findByTestId('primary-tel')
+      const errorEl = screen.getByText('Phone required')
+      await waitFor(() => {
+        expect(prefix).not.toHaveAttribute('aria-required')
+        expect(prefix).not.toHaveAttribute('aria-invalid')
+        expect(prefix).not.toHaveAttribute('aria-describedby')
+        expect(tel).toHaveAttribute('aria-required', 'true')
+        expect(tel).toHaveAttribute('aria-invalid', 'true')
+        expect(tel).toHaveAttribute('aria-describedby', errorEl.id)
+      })
     })
 
     it('syncs aria-required, aria-invalid, and merges aria-describedby onto tags input', () => {
