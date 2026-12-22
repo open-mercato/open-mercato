@@ -147,6 +147,163 @@ describe('directory organizations GET — cross-tenant ?ids= guard (#2696)', () 
   })
 })
 
+describe('directory organizations GET — scoped views & options hierarchy (#7367)', () => {
+  const childOrgId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+  const siblingOrgId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    authMock.mockResolvedValue({ sub: tenantlessUserId, tenantId: foreignTenantId, orgId: allowedOrgId })
+    resolveIsSuperAdminMock.mockResolvedValue(false)
+    resolveOrganizationScopeMock.mockResolvedValue({
+      selectedId: allowedOrgId,
+      filterIds: [allowedOrgId],
+      allowedIds: [allowedOrgId, childOrgId],
+      tenantId: foreignTenantId,
+    })
+    emFind.mockResolvedValue([
+      { id: allowedOrgId, name: 'Parent', parentId: null, isActive: false },
+      { id: childOrgId, name: 'Child', parentId: allowedOrgId, isActive: true },
+    ])
+  })
+
+  it.each([`ids=${childOrgId.toUpperCase()}`, 'status=active'])(
+    'preserves an authorized parent when filtering options by %s',
+    async (filter) => {
+      const response = await GET(new Request(`http://localhost/api/directory/organizations?view=options&${filter}`))
+
+      expect(response.status).toBe(200)
+      expect(await response.json()).toMatchObject({
+        items: [{ id: childOrgId, parentId: allowedOrgId, depth: 1, treePath: `${allowedOrgId}/${childOrgId}` }],
+      })
+      expect(emFind).toHaveBeenCalledWith(
+        expect.anything(),
+        { tenant: foreignTenantId, deletedAt: null, id: { $in: [allowedOrgId, childOrgId] } },
+        { orderBy: { name: 'ASC' } },
+      )
+    },
+  )
+
+  it('scopes tree and manage views to allowedIds instead of filterIds', async () => {
+    for (const view of ['tree', 'manage'] as const) {
+      emFind.mockClear()
+      const response = await GET(new Request(`http://localhost/api/directory/organizations?view=${view}`))
+      expect(response.status).toBe(200)
+      expect(emFind).toHaveBeenCalledWith(
+        expect.anything(),
+        { tenant: foreignTenantId, deletedAt: null, id: { $in: [allowedOrgId, childOrgId] } },
+        { orderBy: { name: 'ASC' } },
+      )
+    }
+  })
+
+  it('omits out-of-scope parent pointers when only a child organization is allowed', async () => {
+    resolveOrganizationScopeMock.mockResolvedValue({
+      selectedId: childOrgId,
+      filterIds: [childOrgId],
+      allowedIds: [childOrgId],
+      tenantId: foreignTenantId,
+    })
+    emFind.mockResolvedValue([
+      { id: childOrgId, name: 'Child', parentId: allowedOrgId, isActive: true },
+    ])
+
+    const treeRes = await GET(new Request('http://localhost/api/directory/organizations?view=tree'))
+    expect(treeRes.status).toBe(200)
+    const treeBody = (await treeRes.json()) as { items: Array<{ id: string; parentId: string | null; depth: number }> }
+    expect(treeBody.items).toHaveLength(1)
+    expect(treeBody.items[0]).toMatchObject({ id: childOrgId, parentId: null, depth: 0 })
+
+    const optsRes = await GET(new Request(`http://localhost/api/directory/organizations?view=options&ids=${childOrgId}`))
+    expect(optsRes.status).toBe(200)
+    const optsBody = (await optsRes.json()) as { items: Array<{ id: string; parentId: string | null; depth: number; treePath: string }> }
+    expect(optsBody.items).toEqual([
+      expect.objectContaining({ id: childOrgId, parentId: null, depth: 0, treePath: childOrgId }),
+    ])
+  })
+
+  it('returns empty results for deny-all allowedIds across options, tree, and manage views', async () => {
+    resolveOrganizationScopeMock.mockResolvedValue({
+      selectedId: null,
+      filterIds: [],
+      allowedIds: [],
+      tenantId: foreignTenantId,
+    })
+    emFind.mockResolvedValue([])
+
+    for (const view of ['options', 'tree', 'manage'] as const) {
+      emFind.mockClear()
+      const response = await GET(new Request(`http://localhost/api/directory/organizations?view=${view}`))
+      expect(response.status).toBe(200)
+      const body = (await response.json()) as { items: unknown[]; total?: number }
+      expect(body.items).toEqual([])
+      if (view === 'manage') expect(body.total).toBe(0)
+      expect(emFind).toHaveBeenCalledWith(
+        expect.anything(),
+        { tenant: foreignTenantId, deletedAt: null, id: { $in: [] } },
+        { orderBy: { name: 'ASC' } },
+      )
+    }
+  })
+
+  it('returns empty items when a scoped caller requests an out-of-scope id in options view', async () => {
+    const response = await GET(
+      new Request(`http://localhost/api/directory/organizations?view=options&ids=${siblingOrgId}`),
+    )
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ items: [] })
+  })
+
+  it('keeps DB-level filters for unrestricted callers (allowedIds: null) and bypasses scope for super-admins', async () => {
+    resolveOrganizationScopeMock.mockResolvedValue({
+      selectedId: allowedOrgId,
+      filterIds: null,
+      allowedIds: null,
+      tenantId: foreignTenantId,
+    })
+    emFind.mockResolvedValue([
+      { id: allowedOrgId, name: 'Parent', parentId: null, isActive: true, depth: 0, treePath: allowedOrgId },
+    ])
+
+    const unrestrictedRes = await GET(
+      new Request(`http://localhost/api/directory/organizations?view=options&status=active&ids=${allowedOrgId}`),
+    )
+    expect(unrestrictedRes.status).toBe(200)
+    expect(emFind).toHaveBeenCalledWith(
+      expect.anything(),
+      { tenant: foreignTenantId, deletedAt: null, isActive: true, id: { $in: [allowedOrgId] } },
+      { orderBy: { name: 'ASC' } },
+    )
+
+    jest.clearAllMocks()
+    authMock.mockResolvedValue({ sub: superAdminUserId, tenantId: foreignTenantId, orgId: null })
+    resolveIsSuperAdminMock.mockResolvedValue(true)
+    emFind.mockResolvedValue([])
+
+    const superRes = await GET(new Request('http://localhost/api/directory/organizations?view=tree'))
+    expect(superRes.status).toBe(200)
+    expect(resolveOrganizationScopeMock).not.toHaveBeenCalled()
+    expect(emFind).toHaveBeenCalledWith(
+      expect.anything(),
+      { tenant: foreignTenantId, deletedAt: null },
+      { orderBy: { name: 'ASC' } },
+    )
+  })
+
+  it('rejects a non-super-admin whose auth tenant does not match the resolved tenant', async () => {
+    const otherTenantId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+    authMock.mockResolvedValue({ sub: tenantlessUserId, tenantId: foreignTenantId, orgId: allowedOrgId })
+    resolveIsSuperAdminMock.mockResolvedValue(false)
+
+    const response = await GET(
+      new Request(`http://localhost/api/directory/organizations?view=tree&tenantId=${otherTenantId}`),
+    )
+    expect(response.status).toBe(400)
+    expect(await response.json()).toEqual({ items: [], error: 'Tenant scope required' })
+    expect(emFind).not.toHaveBeenCalled()
+  })
+})
+
 describe('directory organizations GET — manage view exposes updatedAt for optimistic locking (#2989)', () => {
   const tenantOrgId = '66666666-6666-4666-8666-666666666666'
   const orgUpdatedAt = new Date('2026-06-01T10:20:30.000Z')
