@@ -158,6 +158,42 @@ describe('DataTable single view customization entry point (#2035)', () => {
     }
   })
 
+  it.each([null, false] as const)(
+    'treats falsy toolbar (%s) like the default FilterBar and renders exactly one Views control',
+    (falsyToolbar) => {
+      const rendered = renderTable({
+        title: 'Categories',
+        toolbar: falsyToolbar,
+        onSearchChange: () => {},
+      })
+      try {
+        expect(screen.getAllByTestId('data-table-open-views-sidebar')).toHaveLength(1)
+        expect(screen.queryByRole('button', { name: 'Customize columns' })).not.toBeInTheDocument()
+      } finally {
+        rendered.cleanup()
+      }
+    },
+  )
+
+  it.each(['left', 'right'] as const)(
+    'renders exactly one Views control on a minimal table (no title/actions/search) with align="%s"',
+    (align) => {
+      const rendered = renderTable({
+        perspective: { tableId: 'test-table', align },
+      })
+      try {
+        const viewsButtons = screen.getAllByTestId('data-table-open-views-sidebar')
+        expect(viewsButtons).toHaveLength(1)
+        expect(screen.queryByRole('button', { name: 'Customize columns' })).not.toBeInTheDocument()
+
+        fireEvent.click(viewsButtons[0])
+        expect(screen.getByRole('button', { name: 'Close' })).toBeInTheDocument()
+      } finally {
+        rendered.cleanup()
+      }
+    },
+  )
+
   it('renders no view customization controls when perspectives are disabled', () => {
     const rendered = renderTable(
       { title: 'Users', actions: <button type="button">Add</button> },

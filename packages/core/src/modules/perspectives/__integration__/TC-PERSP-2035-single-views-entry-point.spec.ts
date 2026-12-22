@@ -18,12 +18,11 @@ const TARGET_PAGES = [
 ] as const
 
 test.describe('TC-PERSP-2035: single table view customization entry point', () => {
-  test('list pages render one Views button, no Customize columns button, and open the Views sidebar', async ({ page }) => {
-    test.skip(isStandaloneIntegration(), 'Standalone smoke runs omit this monorepo-only DataTable toolbar check.')
+  for (const target of TARGET_PAGES) {
+    test(`${target.name} renders one Views button, no Customize columns button, and opens the Views sidebar`, async ({ page }) => {
+      test.skip(isStandaloneIntegration(), 'Standalone smoke runs omit this monorepo-only DataTable toolbar check.')
 
-    await login(page, 'admin')
-
-    for (const target of TARGET_PAGES) {
+      await login(page, 'admin')
       await page.goto(target.path, { waitUntil: 'domcontentloaded' })
       await page
         .getByText('Loading table', { exact: false })
@@ -44,6 +43,6 @@ test.describe('TC-PERSP-2035: single table view customization entry point', () =
       await expect(closeButton, `${target.name} Views button should open the Views sidebar`).toBeVisible({ timeout: 10_000 })
       await closeButton.click()
       await expect(closeButton).toBeHidden({ timeout: 5_000 })
-    }
-  })
+    })
+  }
 })
