@@ -112,6 +112,41 @@ export async function POST(req: Request) {
   const { organizationIds, rbacOrganizationId } = resolveOrganizationScopeFilter(scope, auth)
 
   const rbacService = container.resolve<RbacService>('rbacService')
+  const featureCheckCache = new Map<string, Promise<boolean>>()
+  const orgAccessCheckCache = new Map<
+    string,
+    Promise<Awaited<ReturnType<RbacService['resolveFeatureOrganizationAccess']>>>
+  >()
+  const requestRbacService: Pick<RbacService, 'userHasAllFeatures'> & Partial<Pick<RbacService, 'resolveFeatureOrganizationAccess'>> = {
+    userHasAllFeatures(subject, required, checkScope) {
+      const key = JSON.stringify([subject, checkScope.tenantId ?? null, checkScope.organizationId ?? null, [...new Set(required)].sort()])
+      let pending = featureCheckCache.get(key)
+      if (!pending) {
+        pending = rbacService.userHasAllFeatures(subject, required, checkScope).catch((err) => {
+          featureCheckCache.delete(key)
+          throw err
+        })
+        featureCheckCache.set(key, pending)
+      }
+      return pending
+    },
+    ...(typeof rbacService.resolveFeatureOrganizationAccess === 'function'
+      ? {
+          resolveFeatureOrganizationAccess(subject, required, input) {
+            const key = JSON.stringify([subject, input.tenantId ?? null, [...new Set(required)].sort()])
+            let pending = orgAccessCheckCache.get(key)
+            if (!pending) {
+              pending = rbacService.resolveFeatureOrganizationAccess(subject, required, input).catch((err) => {
+                orgAccessCheckCache.delete(key)
+                throw err
+              })
+              orgAccessCheckCache.set(key, pending)
+            }
+            return pending
+          },
+        }
+      : {}),
+  }
   const userFeatures = await rbacService.getGrantedFeatures(auth.sub, {
     tenantId,
     organizationId: rbacOrganizationId,
@@ -139,7 +174,7 @@ export async function POST(req: Request) {
         baseCurrencyResolver,
         recordReadGuard,
         {
-          rbacService,
+          rbacService: requestRbacService,
           subject: auth.sub,
           rbacOrganizationId: entityOrganizationIds?.length === 1 ? entityOrganizationIds[0] : rbacOrganizationId,
         },
@@ -160,7 +195,7 @@ export async function POST(req: Request) {
     if (!pending) {
       pending = resolveEntityApprovedOrganizationScope({
         em,
-        rbacService,
+        rbacService: requestRbacService,
         subject: auth.sub,
         tenantId,
         organizationIds,
@@ -175,7 +210,7 @@ export async function POST(req: Request) {
 
   const checkFeatures = (features: string[]): Promise<boolean> => {
     if (!features.length) return Promise.resolve(true)
-    return rbacService.userHasAllFeatures(auth.sub, features, {
+    return requestRbacService.userHasAllFeatures(auth.sub, features, {
       tenantId,
       organizationId: rbacOrganizationId,
     })
