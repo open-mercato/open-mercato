@@ -1,3 +1,4 @@
+import type { TranslateWithFallbackFn } from '@open-mercato/shared/lib/i18n/translate'
 import { randomUUID } from 'node:crypto'
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -54,10 +55,20 @@ const PAYMENT_SESSION_CLAIM_STALE_MS = 30_000
 const PAYMENT_SESSION_WAIT_INTERVAL_MS = 25
 const logger = createLogger('payment_gateways').child({ component: 'gateway-service' })
 
-function assertManualActionAllowed(action: ManualGatewayAction, transaction: GatewayTransaction): void {
+const manualActionStatusErrors = {
+  capture: ['payment_gateways.errors.captureStatus', 'Cannot capture a payment in status "{status}"'],
+  refund: ['payment_gateways.errors.refundStatus', 'Cannot refund a payment in status "{status}"'],
+  cancel: ['payment_gateways.errors.cancelStatus', 'Cannot cancel a payment in status "{status}"'],
+} as const
+
+function assertManualActionAllowed(action: ManualGatewayAction, transaction: GatewayTransaction, translate: TranslateWithFallbackFn): void {
   const current = transaction.unifiedStatus as UnifiedPaymentStatus
   if (!canApplyManualAction(action, current)) {
-    throw conflict(`Cannot ${action} a payment in status "${current}"`)
+    const [key, fallback] = manualActionStatusErrors[action]
+    throw new CrudHttpError(409, {
+      code: 'payment_invalid_status',
+      error: translate(key, fallback, { status: translate(`payment_gateways.status.${current}`, current) }),
+    })
   }
 }
 
@@ -237,6 +248,7 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
     afterCommit: (transaction: GatewayTransaction, result: TResult) => Promise<void>
   }): Promise<TResult> {
     const transaction = await findTransactionOrThrow(input.transactionId, input.scope)
+    const translate = await resolveConflictTranslator()
     const prepared = await preparePaymentOperation({
       em,
       transactionId: transaction.id,
@@ -246,7 +258,7 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
       payload: input.payload,
       scope: input.scope,
       assertInitialAllowed: () => {
-        assertManualActionAllowed(input.action, transaction)
+        assertManualActionAllowed(input.action, transaction, translate)
         input.assertInitialAllowed?.(transaction)
       },
     })

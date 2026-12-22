@@ -416,7 +416,7 @@ describe('payment gateway service — status-machine guard (#3271)', () => {
       capture: { status: 'captured', capturedAmount: 45 },
     })
 
-    await expect(service.capturePayment(transaction.id, undefined, scope)).rejects.toMatchObject({ status: 409 })
+    await expect(service.capturePayment(transaction.id, undefined, scope)).rejects.toMatchObject({ status: 409, body: { code: 'payment_invalid_status' } })
 
     expect(captureFn).not.toHaveBeenCalled()
     expect(transaction.unifiedStatus).toBe('cancelled')
@@ -429,7 +429,7 @@ describe('payment gateway service — status-machine guard (#3271)', () => {
       refund: { status: 'refunded', refundedAmount: 20, refundId: 're_x' },
     })
 
-    await expect(service.refundPayment(transaction.id, undefined, undefined, scope)).rejects.toMatchObject({ status: 409 })
+    await expect(service.refundPayment(transaction.id, undefined, undefined, scope)).rejects.toMatchObject({ status: 409, body: { code: 'payment_invalid_status' } })
 
     expect(refundFn).not.toHaveBeenCalled()
     expect(transaction.unifiedStatus).toBe('pending')
@@ -442,7 +442,7 @@ describe('payment gateway service — status-machine guard (#3271)', () => {
       cancel: { status: 'cancelled' },
     })
 
-    await expect(service.cancelPayment(transaction.id, undefined, scope)).rejects.toMatchObject({ status: 409 })
+    await expect(service.cancelPayment(transaction.id, undefined, scope)).rejects.toMatchObject({ status: 409, body: { code: 'payment_invalid_status' } })
 
     expect(cancelFn).not.toHaveBeenCalled()
     expect(transaction.unifiedStatus).toBe('refunded')

@@ -5,6 +5,7 @@ import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { registerCommand } from "@open-mercato/shared/lib/commands";
 import type { CommandHandler, CommandRuntimeContext } from "@open-mercato/shared/lib/commands";
+import { deriveGrossUnitPriceForDiscountedLine } from "../lib/calculations";
 import { withAtomicFlush } from "@open-mercato/shared/lib/commands/flush";
 import {
   buildChanges,
@@ -109,6 +110,7 @@ import {
   reconcileLinePersistedTotals,
   deriveLineNetFromGross,
   enforceSalesDocumentOptimisticLock,
+  SALES_RESOURCE_KIND_CREDIT_MEMO,
   SALES_RESOURCE_KIND_ORDER,
   SALES_RESOURCE_KIND_QUOTE,
 } from "./shared";
@@ -2153,7 +2155,7 @@ async function loadInvoiceSnapshot(
       organizationId: invoice.organizationId,
       tenantId: invoice.tenantId,
       invoiceNumber: invoice.invoiceNumber,
-      orderId: invoice.orderId ?? null,
+      orderId: invoice.order?.id ?? null,
       statusEntryId: invoice.statusEntryId ?? null,
       status: invoice.status ?? null,
       issueDate: invoice.issueDate ?? null,
@@ -3050,7 +3052,10 @@ async function emitTotalsCalculated(
   },
 ): Promise<void> {
   if (!eventBus) return;
-  await eventBus.emitEvent("sales.document.totals.calculated", payload);
+  await eventBus.emitEvent("sales.document.totals.calculated", payload, {
+    tenantId: payload.tenantId,
+    organizationId: payload.organizationId,
+  });
 }
 
 function isStoredRowSourcedLine(line: DocumentLineCreateInput): boolean {
@@ -3199,6 +3204,7 @@ function convertLineCalculationToEntityInput(
     unitPriceGross:
       toNumericString(
         line.unitPriceGross ??
+          deriveGrossUnitPriceForDiscountedLine(lineResult) ??
           lineResult.grossAmount / Math.max(line.quantity || 1, 1),
       ) ?? "0",
     discountAmount: toNumericString(lineResult.discountAmount) ?? "0",
@@ -4647,6 +4653,10 @@ async function undoOrderGraph(
     },
   );
   if (!restored) return;
+  const previousStatus = normalizeStatusValue(after?.order.status);
+  if (isCancelledOrderStatus(previousStatus) && isConfirmedOrderStatus(normalizeStatusValue(restored.status))) {
+    await emitOrderLifecycleEvent({ eventId: "sales.order.confirmed", order: restored, previousStatus });
+  }
   const dataEngine = ctx.container.resolve("dataEngine") as DataEngine;
   await emitCrudUndoSideEffects({
     dataEngine,
@@ -6764,6 +6774,16 @@ const convertQuoteToOrderCommand: CommandHandler<
           ),
         });
       }
+      if (isCancelledOrderStatus(quote.status)) {
+        logger.warn(
+          "[deprecated] sales.quotes.convert_to_order is converting a canceled quote; this will be refused with 409 in the next minor release",
+          {
+            quoteId: quote.id,
+            tenantId: quote.tenantId,
+            organizationId: quote.organizationId,
+          },
+        );
+      }
 
       const generator = ctx.container.resolve(
         "salesDocumentNumberGenerator",
@@ -7725,19 +7745,19 @@ const orderLineUpsertCommand: CommandHandler<
             existingLines,
           });
           applyOrderTotals(order, calculation.totals, calculation.lines.length);
-          await emitTotalsCalculated(eventBus, {
-            documentKind: "order",
-            documentId: order.id,
-            organizationId: order.organizationId,
-            tenantId: order.tenantId,
-            customerId: order.customerEntityId ?? null,
-            totals: calculation.totals,
-            lineCount: calculation.lines.length,
-          });
         },
       ],
       { transaction: true },
     );
+    await emitTotalsCalculated(eventBus, {
+      documentKind: "order",
+      documentId: order.id,
+      organizationId: order.organizationId,
+      tenantId: order.tenantId,
+      customerId: order.customerEntityId ?? null,
+      totals: calculation.totals,
+      lineCount: calculation.lines.length,
+    });
     return { orderId: order.id, lineId };
   },
   captureAfter: async (_input, result, ctx) => {
@@ -7904,19 +7924,19 @@ const orderLineDeleteCommand: CommandHandler<
             existingLines,
           });
           applyOrderTotals(order, calculation.totals, calculation.lines.length);
-          await emitTotalsCalculated(eventBus, {
-            documentKind: "order",
-            documentId: order.id,
-            organizationId: order.organizationId,
-            tenantId: order.tenantId,
-            customerId: order.customerEntityId ?? null,
-            totals: calculation.totals,
-            lineCount: calculation.lines.length,
-          });
         },
       ],
       { transaction: true },
     );
+    await emitTotalsCalculated(eventBus, {
+      documentKind: "order",
+      documentId: order.id,
+      organizationId: order.organizationId,
+      tenantId: order.tenantId,
+      customerId: order.customerEntityId ?? null,
+      totals: calculation.totals,
+      lineCount: calculation.lines.length,
+    });
     return { orderId: order.id, lineId: parsed.id };
   },
   captureAfter: async (_input, result, ctx) => {
@@ -9382,7 +9402,7 @@ const createInvoiceCommand: CommandHandler<
       organizationId: parsed.organizationId,
       tenantId: parsed.tenantId,
       invoiceNumber: ensuredInvoiceNumber,
-      orderId: parsed.orderId ?? null,
+      order: parsed.orderId ? em.getReference(SalesOrder, parsed.orderId) : null,
       statusEntryId: parsed.statusEntryId ?? null,
       status,
       issueDate: parsed.issueDate ?? new Date(),
@@ -9712,12 +9732,12 @@ const updateInvoiceCommand: CommandHandler<
     const before = payload?.before;
     if (!before) return;
     const em = (ctx.container.resolve("em") as EntityManager).fork();
-    const invoice = await em.findOne(SalesInvoice, { id: before.invoice.id });
+    const scope = { tenantId: before.invoice.tenantId, organizationId: before.invoice.organizationId };
+    ensureOrganizationScope(ctx, scope.organizationId);
+    ensureTenantScope(ctx, scope.tenantId);
+    const invoice = await findOneWithDecryption(em, SalesInvoice, { id: before.invoice.id, ...scope }, {}, scope);
     if (!invoice) return;
-    ensureOrganizationScope(ctx, invoice.organizationId);
-    ensureTenantScope(ctx, invoice.tenantId);
     invoice.invoiceNumber = before.invoice.invoiceNumber;
-    invoice.orderId = before.invoice.orderId;
     invoice.statusEntryId = before.invoice.statusEntryId;
     invoice.status = before.invoice.status;
     invoice.issueDate = before.invoice.issueDate ? new Date(before.invoice.issueDate as string) : null;
@@ -9757,12 +9777,18 @@ const deleteInvoiceCommand: CommandHandler<
     ensureOrganizationScope(ctx, rawInput.organizationId);
     ensureTenantScope(ctx, rawInput.tenantId);
     const em = (ctx.container.resolve("em") as EntityManager).fork();
-    const invoice = await em.findOneOrFail(SalesInvoice, {
-      id,
-      organizationId: rawInput.organizationId,
-      tenantId: rawInput.tenantId,
-      deletedAt: null,
-    });
+    const scope = { organizationId: rawInput.organizationId, tenantId: rawInput.tenantId };
+    const invoice = await findOneWithDecryption(
+      em,
+      SalesInvoice,
+      { id, ...scope, deletedAt: null },
+      undefined,
+      scope,
+    );
+    if (!invoice) {
+      const { translate } = await resolveTranslations();
+      throw notFound(translate("sales.documents.detail.notFound", "Document not found."));
+    }
     invoice.deletedAt = new Date();
     invoice.updatedAt = new Date();
     await em.flush();
@@ -9816,66 +9842,36 @@ const deleteInvoiceCommand: CommandHandler<
     const before = payload?.before;
     if (!before) return;
     const em = (ctx.container.resolve("em") as EntityManager).fork();
-    ensureOrganizationScope(ctx, before.invoice.organizationId);
-    ensureTenantScope(ctx, before.invoice.tenantId);
-    const restored = em.create(SalesInvoice, {
-      id: before.invoice.id,
-      organizationId: before.invoice.organizationId,
-      tenantId: before.invoice.tenantId,
-      invoiceNumber: before.invoice.invoiceNumber,
-      orderId: before.invoice.orderId,
-      statusEntryId: before.invoice.statusEntryId,
-      status: before.invoice.status,
-      issueDate: before.invoice.issueDate ? new Date(before.invoice.issueDate as string) : new Date(),
-      dueDate: before.invoice.dueDate ? new Date(before.invoice.dueDate as string) : null,
-      currencyCode: before.invoice.currencyCode,
-      subtotalNetAmount: before.invoice.subtotalNetAmount,
-      subtotalGrossAmount: before.invoice.subtotalGrossAmount,
-      discountTotalAmount: before.invoice.discountTotalAmount,
-      taxTotalAmount: before.invoice.taxTotalAmount,
-      grandTotalNetAmount: before.invoice.grandTotalNetAmount,
-      grandTotalGrossAmount: before.invoice.grandTotalGrossAmount,
-      paidTotalAmount: before.invoice.paidTotalAmount,
-      outstandingAmount: before.invoice.outstandingAmount,
-      metadata: before.invoice.metadata,
-      customFieldSetId: before.invoice.customFieldSetId,
-      deletedAt: null,
-      createdAt: new Date(),
-      updatedAt: new Date(),
+    const scope = { tenantId: before.invoice.tenantId, organizationId: before.invoice.organizationId };
+    ensureOrganizationScope(ctx, scope.organizationId);
+    ensureTenantScope(ctx, scope.tenantId);
+    const identifiers = { id: before.invoice.id, ...scope };
+    let restored!: SalesInvoice;
+    await withAtomicFlush(
+      em,
+      [async () => {
+        const deleted = await findOneWithDecryption(
+          em, SalesInvoice, { ...identifiers, deletedAt: { $ne: null } },
+          { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }, scope,
+        );
+        if (!deleted) {
+          const { translate } = await resolveTranslations();
+          throw badRequest(translate("sales.documents.detail.notFound", "Document not found."));
+        }
+        deleted.deletedAt = null;
+        deleted.updatedAt = new Date();
+        restored = deleted;
+      }],
+      { transaction: true },
+    );
+
+    await emitCrudUndoSideEffects({
+      dataEngine: ctx.container.resolve("dataEngine") as DataEngine,
+      action: "created",
+      entity: restored,
+      identifiers,
+      indexer: { entityType: E.sales.sales_invoice },
     });
-    em.persist(restored);
-    for (const line of before.lines) {
-      em.persist(em.create(SalesInvoiceLine, {
-        id: line.id,
-        invoice: restored,
-        orderLineId: line.orderLineId,
-        organizationId: before.invoice.organizationId,
-        tenantId: before.invoice.tenantId,
-        lineNumber: line.lineNumber,
-        kind: line.kind,
-        name: line.name,
-        sku: line.sku,
-        description: line.description,
-        quantity: line.quantity,
-        quantityUnit: line.quantityUnit,
-        normalizedQuantity: line.normalizedQuantity,
-        normalizedUnit: line.normalizedUnit,
-        uomSnapshot: line.uomSnapshot,
-        currencyCode: line.currencyCode,
-        unitPriceNet: line.unitPriceNet,
-        unitPriceGross: line.unitPriceGross,
-        discountAmount: line.discountAmount,
-        discountPercent: line.discountPercent,
-        taxRate: line.taxRate,
-        taxAmount: line.taxAmount,
-        totalNetAmount: toNumericString(
-          deriveLineNetFromGross(line.totalNetAmount, line.totalGrossAmount, line.taxRate),
-        ),
-        totalGrossAmount: line.totalGrossAmount,
-        metadata: line.metadata,
-      }));
-    }
-    await em.flush();
   },
 };
 
@@ -10141,6 +10137,15 @@ function applyCreditMemoHeaderUpdate(
   if (input.metadata !== undefined) creditMemo.metadata = input.metadata;
 }
 
+function findCreditMemoHeader(
+  em: EntityManager,
+  id: string,
+  scope: Pick<SalesCreditMemo, "organizationId" | "tenantId">,
+  options: { refresh: true; lockMode: LockMode.PESSIMISTIC_WRITE },
+) {
+  return findOneWithDecryption(em, SalesCreditMemo, { id, ...scope, deletedAt: null }, options, scope);
+}
+
 const updateCreditMemoCommand: CommandHandler<
   z.infer<typeof creditMemoUpdateSchema>,
   { creditMemoId: string }
@@ -10162,24 +10167,36 @@ const updateCreditMemoCommand: CommandHandler<
     ensureOrganizationScope(ctx, parsed.organizationId);
     ensureTenantScope(ctx, parsed.tenantId);
     const em = (ctx.container.resolve("em") as EntityManager).fork();
-    const creditMemo = await em.findOneOrFail(SalesCreditMemo, {
-      id,
-      organizationId: parsed.organizationId,
-      tenantId: parsed.tenantId,
-      deletedAt: null,
-    });
-    if (parsed.creditMemoNumber !== undefined && parsed.creditMemoNumber !== creditMemo.creditMemoNumber) {
-      await ensureDocumentNumberEditPermission(ctx, creditMemo);
-    }
-
-    let resolvedStatus: string | null | undefined;
-    if (parsed.statusEntryId !== undefined) {
-      resolvedStatus = await resolveDictionaryEntryValue(em, parsed.statusEntryId ?? null, { tenantId: creditMemo.tenantId });
-    }
-
-    applyCreditMemoHeaderUpdate(creditMemo, parsed, resolvedStatus);
-    creditMemo.updatedAt = new Date();
-    await em.flush();
+    const scope = { organizationId: parsed.organizationId, tenantId: parsed.tenantId };
+    let creditMemo!: SalesCreditMemo;
+    await withAtomicFlush(
+      em,
+      [
+        async () => {
+          const locked = await findCreditMemoHeader(em, id, scope, {
+            lockMode: LockMode.PESSIMISTIC_WRITE,
+            refresh: true,
+          });
+          if (!locked) {
+            const { translate } = await resolveTranslations();
+            throw notFound(translate("sales.documents.detail.notFound", "Document not found."));
+          }
+          ensureOrganizationScope(ctx, locked.organizationId);
+          ensureTenantScope(ctx, locked.tenantId);
+          await enforceSalesDocumentOptimisticLock(ctx, locked, SALES_RESOURCE_KIND_CREDIT_MEMO);
+          if (parsed.creditMemoNumber !== undefined && parsed.creditMemoNumber !== locked.creditMemoNumber) {
+            await ensureDocumentNumberEditPermission(ctx, locked);
+          }
+          const resolvedStatus = parsed.statusEntryId === undefined
+            ? undefined
+            : await resolveDictionaryEntryValue(em, parsed.statusEntryId ?? null, { tenantId: locked.tenantId });
+          applyCreditMemoHeaderUpdate(locked, parsed, resolvedStatus);
+          locked.updatedAt = new Date();
+          creditMemo = locked;
+        },
+      ],
+      { transaction: true },
+    );
 
     const dataEngine = ctx.container.resolve("dataEngine") as DataEngine;
     await emitCrudSideEffects({
@@ -10291,15 +10308,28 @@ const deleteCreditMemoCommand: CommandHandler<
     ensureOrganizationScope(ctx, rawInput.organizationId);
     ensureTenantScope(ctx, rawInput.tenantId);
     const em = (ctx.container.resolve("em") as EntityManager).fork();
-    const creditMemo = await em.findOneOrFail(SalesCreditMemo, {
-      id,
-      organizationId: rawInput.organizationId,
-      tenantId: rawInput.tenantId,
-      deletedAt: null,
-    });
-    creditMemo.deletedAt = new Date();
-    creditMemo.updatedAt = new Date();
-    await em.flush();
+    const scope = { organizationId: rawInput.organizationId, tenantId: rawInput.tenantId };
+    let creditMemo!: SalesCreditMemo;
+    await withAtomicFlush(
+      em,
+      [
+        async () => {
+          const locked = await findCreditMemoHeader(em, id, scope, {
+            lockMode: LockMode.PESSIMISTIC_WRITE,
+            refresh: true,
+          });
+          if (!locked) {
+            const { translate } = await resolveTranslations();
+            throw notFound(translate("sales.documents.detail.notFound", "Document not found."));
+          }
+          await enforceSalesDocumentOptimisticLock(ctx, locked, SALES_RESOURCE_KIND_CREDIT_MEMO);
+          locked.deletedAt = new Date();
+          locked.updatedAt = new Date();
+          creditMemo = locked;
+        },
+      ],
+      { transaction: true },
+    );
 
     const dataEngine = ctx.container.resolve("dataEngine") as DataEngine;
     await emitCrudSideEffects({

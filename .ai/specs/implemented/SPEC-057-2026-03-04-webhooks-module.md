@@ -1515,3 +1515,9 @@ No existing spec contracts are broken. The updates are additive cross-references
 - Module lives in `packages/webhooks/` (dedicated npm workspace package) rather than `packages/core/src/modules/webhooks/` per the integration package convention
 - Enabled in `apps/mercato/src/modules.ts` as `{ id: 'webhooks', from: '@open-mercato/webhooks' }`
 - Delivery strategy limited to `http` in Phase 1; `sqs`/`sns` deferred to Phase 2
+
+### Outbound custom header visibility and updates
+
+All outbound custom header values are treated as secrets on this release line. Detail and update responses retain header names and mask the values unless the caller has `webhooks.secrets` for the webhook organization. Clients can omit the header map or send the returned markers during unrelated edits. A caller without that permission must replace or remove stored values before changing the destination. Delivery continues to use the stored header values.
+
+TC-WEBHOOK-013 covers detail and update responses, editor round trips, and destination changes. TC-WEBHOOK-017 covers organization-specific access.

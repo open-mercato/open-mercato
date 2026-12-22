@@ -107,7 +107,7 @@ test.describe('TC-STAFF-047: time-entries totals for the whole filtered set', ()
             durationMinutes: DURATIONS[index],
             source: 'manual',
             isBillable: true,
-            notes: `QA028 entry ${index} ${stamp}`,
+            notes: [`QA028 Bug triage meeting ${stamp}`, `QA028 prefix-note-42 ${stamp}`, `QA028 QA review ${stamp}`][index],
           },
         })
         expect(entryResponse.status(), `POST ${ENTRIES_PATH} should create entry ${index}`).toBe(201)
@@ -117,6 +117,18 @@ test.describe('TC-STAFF-047: time-entries totals for the whole filtered set', ()
       }
 
       const filter = `projectId=${projectId}&from=${ENTRY_DATES[0]}&to=${ENTRY_DATES[2]}`
+
+      for (const [term, expected] of [
+        ['QA meeting', []],
+        ['Bug meeting', []],
+        ['triage meeting', [entryIds[0]]],
+        ['fix-note-4', [entryIds[1]]],
+        ['te-42', [entryIds[1]]],
+      ] as const) {
+        const matches = await readList(request, token, `${filter}&q=${encodeURIComponent(term)}&includeTotals=true`)
+        expect(matches.items?.map((row) => row.id), term).toEqual(expected)
+        expect(matches.totals?.entryCount, term).toBe(expected.length)
+      }
 
       const withoutTotals = await readList(request, token, `${filter}&pageSize=1`)
       expect(withoutTotals.totals, 'totals stay off unless requested').toBeUndefined()

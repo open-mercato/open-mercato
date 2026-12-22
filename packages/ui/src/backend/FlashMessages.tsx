@@ -195,7 +195,7 @@ function FlashMessagesInner() {
 
   // Read flash from URL on any navigation change (client-side too)
   React.useEffect(() => {
-    if (typeof window === 'undefined') return
+    if (typeof window === 'undefined' || !isPrimaryHost) return
     const url = new URL(window.location.href)
     const message = url.searchParams.get('flash')
     const type = normalizeFlashKind(url.searchParams.get('type'))
@@ -207,10 +207,10 @@ function FlashMessagesInner() {
       url.searchParams.delete('type')
       window.history.replaceState({}, '', url.toString())
       if (trusted) {
-        showFlash(message, type)
+        flash(message, type)
       }
     }
-  }, [locationKey, showFlash])
+  }, [locationKey, isPrimaryHost])
 
   // Listen for programmatic flash events
   React.useEffect(() => {

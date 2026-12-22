@@ -11,13 +11,14 @@ type BreadcrumbItem = {
 }
 
 type ContentLayoutProps = {
+  isAuthenticated?: boolean
   title: string
   intro?: string
   breadcrumb?: BreadcrumbItem[]
   children: ReactNode
 }
 
-export function ContentLayout({ title, intro, breadcrumb, children }: ContentLayoutProps) {
+export function ContentLayout({ isAuthenticated, title, intro, breadcrumb, children }: ContentLayoutProps) {
   return (
     <div className="flex min-h-svh flex-col bg-muted/30">
       <header className="border-b bg-background/80 backdrop-blur supports-[backdrop-filter]:bg-background/80">
@@ -36,9 +37,11 @@ export function ContentLayout({ title, intro, breadcrumb, children }: ContentLay
             <Button asChild variant="ghost" size="sm">
               <Link href="/">Home</Link>
             </Button>
-            <Button asChild size="sm">
-              <Link href="/login">Login</Link>
-            </Button>
+            {!isAuthenticated && (
+              <Button asChild size="sm">
+                <Link href="/login">Login</Link>
+              </Button>
+            )}
           </nav>
         </div>
       </header>
@@ -111,9 +114,11 @@ export function ContentLayout({ title, intro, breadcrumb, children }: ContentLay
             <Link className="transition hover:text-foreground" href="/">
               Home
             </Link>
-            <Link className="transition hover:text-foreground" href="/login">
-              Login
-            </Link>
+            {!isAuthenticated && (
+              <Link className="transition hover:text-foreground" href="/login">
+                Login
+              </Link>
+            )}
             <Link className="transition hover:text-foreground" href="/terms">
               Terms
             </Link>

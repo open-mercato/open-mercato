@@ -6,6 +6,7 @@ import { actionLogListSchema } from '@open-mercato/core/modules/audit_logs/data/
 const mockRbac = { userHasAllFeatures: jest.fn(), getGrantedFeatures: jest.fn(), resolveFeatureOrganizationAccess: jest.fn() }
 const mockActionLogs = { list: jest.fn() }
 const mockEm = {}
+let mockMessageRedactionProvider: { loadContext: jest.Mock; redactEntry: jest.Mock } | null = null
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn(),
@@ -13,10 +14,15 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => ({
+    hasRegistration: (token: string) => token !== 'actionLogRedactionProvider.messages' || mockMessageRedactionProvider !== null,
     resolve: (token: string) => {
       if (token === 'rbacService') return mockRbac
       if (token === 'actionLogService') return mockActionLogs
       if (token === 'em') return mockEm
+      if (token === 'actionLogRedactionProvider.messages') {
+        if (!mockMessageRedactionProvider) throw new Error('AwilixResolutionError: Could not resolve actionLogRedactionProvider.messages')
+        return mockMessageRedactionProvider
+      }
       return null
     },
   })),
@@ -63,6 +69,7 @@ function makeActionLogEntry(overrides: Record<string, unknown> = {}) {
 describe('GET /api/audit_logs/audit-logs/actions', () => {
   beforeEach(async () => {
     jest.clearAllMocks()
+    mockMessageRedactionProvider = null
     mockRbac.resolveFeatureOrganizationAccess.mockResolvedValue({ unrestricted: true, filterOrganizationIds: () => [] })
     delete (mockEm as Record<string, unknown>).find
     const { resolveFeatureCheckContext } = await import('@open-mercato/core/modules/directory/utils/organizationScope')
@@ -302,5 +309,95 @@ describe('GET /api/audit_logs/audit-logs/actions', () => {
 
     expect(res.status).toBe(200)
     expect(mockActionLogs.list).toHaveBeenCalledWith(expect.objectContaining({ tenantId: 'tenant-1' }))
+  })
+
+  it('redacts messages.message payloads when provider is absent while preserving unrelated entries', async () => {
+    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+    ;(getAuthFromRequest as jest.Mock).mockResolvedValue({
+      sub: 'user-3',
+      tenantId: 'tenant-1',
+      orgId: 'org-1',
+    })
+    mockRbac.userHasAllFeatures.mockResolvedValue(true)
+    const msgEntry = makeActionLogEntry({
+      id: 'action-msg',
+      resourceKind: 'messages.message',
+      resourceId: 'msg-1',
+      snapshotBefore: { message: { subject: 'Secret', body: 'Before secret' } },
+      snapshotAfter: { message: { subject: 'Secret', body: 'After secret' } },
+      changesJson: { body: ['Before secret', 'After secret'] },
+    })
+    const customerEntry = makeActionLogEntry({
+      id: 'action-crm',
+      resourceKind: 'customers.person',
+      snapshotAfter: { name: 'Jane Doe' },
+    })
+    const orderEntry = makeActionLogEntry({
+      id: 'action-order',
+      resourceKind: 'sales.order',
+      snapshotAfter: { number: 'ORD-1' },
+    })
+    mockActionLogs.list.mockResolvedValue({
+      items: [msgEntry, customerEntry, orderEntry],
+      total: 3,
+      page: 1,
+      pageSize: 50,
+      totalPages: 1,
+    })
+
+    const res = await GET(makeRequest('http://localhost/api/audit_logs/audit-logs/actions'))
+    expect(res.status).toBe(200)
+    const data = await res.json()
+    expect(data.items[0]).toMatchObject({
+      id: 'action-msg',
+      snapshotBefore: null,
+      snapshotAfter: null,
+      changes: null,
+    })
+    expect(data.items[1]).toMatchObject({
+      id: 'action-crm',
+      snapshotAfter: { name: 'Jane Doe' },
+    })
+    expect(data.items[2]).toMatchObject({
+      id: 'action-order',
+      snapshotAfter: { number: 'ORD-1' },
+    })
+  })
+
+  it('delegates messages.message redaction to the registered provider with tenant/org/viewer scope', async () => {
+    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+    ;(getAuthFromRequest as jest.Mock).mockResolvedValue({
+      sub: 'user-sender',
+      tenantId: 'tenant-1',
+      orgId: 'org-1',
+    })
+    mockRbac.userHasAllFeatures.mockResolvedValue(true)
+    const msgEntry = makeActionLogEntry({
+      id: 'action-msg',
+      resourceKind: 'messages.message',
+      snapshotAfter: { message: { subject: 'Hello', body: 'World' } },
+    })
+    mockMessageRedactionProvider = {
+      loadContext: jest.fn().mockResolvedValue(new Set([msgEntry])),
+      redactEntry: jest.fn((entry, allowed) => (allowed.has(entry) ? entry : { ...entry, snapshotBefore: null, snapshotAfter: null, changesJson: null })),
+    }
+    mockActionLogs.list.mockResolvedValue({
+      items: [msgEntry],
+      total: 1,
+      page: 1,
+      pageSize: 50,
+      totalPages: 1,
+    })
+
+    const res = await GET(makeRequest('http://localhost/api/audit_logs/audit-logs/actions?resourceKind=messages.message'))
+    expect(res.status).toBe(200)
+    const data = await res.json()
+    expect(mockMessageRedactionProvider.loadContext).toHaveBeenCalledWith(
+      mockEm,
+      { tenantId: 'tenant-1', organizationId: 'org-1' },
+      'user-sender',
+      [msgEntry],
+    )
+    expect(data.items[0].snapshotAfter).toEqual({ message: { subject: 'Hello', body: 'World' } })
   })
 })

@@ -1732,12 +1732,14 @@ function DataTableImpl<T extends RowData>({
     return result
   }, [columns, injectedColumnDefs])
   const resolvedRowActions = React.useCallback((row: T) => {
-    const injectedItems: (RowActionItem & { placement?: InjectionRowActionDefinition['placement'] })[] = injectedRowActions.map((action) => ({
-      id: action.id,
-      label: t(action.label, action.label),
-      onSelect: () => action.onSelect(row, { navigate: (href: string) => router.push(href) }),
-      placement: action.placement,
-    }))
+    const injectedItems: (RowActionItem & { placement?: InjectionRowActionDefinition['placement'] })[] = injectedRowActions
+      .filter((action) => !('isVisible' in action) || typeof action.isVisible !== 'function' || action.isVisible(row))
+      .map((action) => ({
+        id: action.id,
+        label: t(action.label, action.label),
+        onSelect: () => action.onSelect(row, { navigate: (href: string) => router.push(href) }),
+        placement: action.placement,
+      }))
     const baseNode = rowActions ? rowActions(row) : null
     if (!injectedItems.length) return baseNode
     if (React.isValidElement(baseNode)) {

@@ -4,7 +4,8 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { Attachment, AttachmentPartition } from '@open-mercato/core/modules/attachments/data/entities'
+import { Attachment } from '@open-mercato/core/modules/attachments/data/entities'
+import { canUseAttachmentPartition, resolveAttachmentPartition } from '@open-mercato/core/modules/attachments/lib/partitionScope'
 import {
   buildThumbnailCacheKey,
   readThumbnailCache,
@@ -64,8 +65,12 @@ export async function GET(
   const scopedAuth = auth ? { ...auth, orgId: requestScope.organizationId } : auth
   const findFilter: Record<string, unknown> = { id }
   if (scopedAuth && !isSuperAdminAuth(scopedAuth)) {
-    if (scopedAuth.tenantId) findFilter.tenantId = scopedAuth.tenantId
-    if (scopedAuth.orgId) findFilter.organizationId = scopedAuth.orgId
+    const scopedBranch: Record<string, unknown> = {}
+    if (scopedAuth.tenantId) scopedBranch.tenantId = scopedAuth.tenantId
+    if (scopedAuth.orgId) scopedBranch.organizationId = scopedAuth.orgId
+    if (Object.keys(scopedBranch).length > 0) {
+      findFilter.$or = [scopedBranch, { tenantId: null, organizationId: null }]
+    }
   }
   const attachment = await em.findOne(Attachment, findFilter)
   if (!attachment) {
@@ -74,9 +79,13 @@ export async function GET(
   if (!canRenderInlineAttachment(attachment.mimeType)) {
     return NextResponse.json({ error: 'Unsupported media type' }, { status: 400 })
   }
-  const partition = await em.findOne(AttachmentPartition, { code: attachment.partitionCode })
-  if (!partition) {
+  const partition = await resolveAttachmentPartition(em, attachment.partitionCode, attachment)
+  if (!partition || !canUseAttachmentPartition(partition, attachment)) {
     return NextResponse.json({ error: 'Partition misconfigured' }, { status: 500 })
+  }
+  if (scopedAuth && !isSuperAdminAuth(scopedAuth) && !partition.isPublic &&
+      attachment.tenantId === null && attachment.organizationId === null) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403, headers: { 'Cache-Control': 'private, no-store' } })
   }
   const access = checkAttachmentAccess(scopedAuth, attachment, partition)
   if (!access.ok) {

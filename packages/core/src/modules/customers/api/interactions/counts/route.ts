@@ -72,7 +72,10 @@ export async function GET(req: Request) {
     }
 
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-    const { organizationIds } = resolveOrganizationScopeFilter(scope, auth)
+    const { organizationIds: scopedOrganizationIds } = resolveOrganizationScopeFilter(scope, auth)
+    const organizationIds = Array.isArray(scope?.filterIds)
+      ? scope.filterIds
+      : scopedOrganizationIds
     if (organizationIds?.length === 0) {
       return NextResponse.json({
         ok: true,

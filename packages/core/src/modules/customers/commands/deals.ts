@@ -1,3 +1,4 @@
+import { requireInteractionUsersInScope } from '../lib/interactionUsers'
 import { z } from 'zod'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
@@ -569,6 +570,7 @@ const createDealCommand: CommandHandler<DealCreateInput, { dealId: string }> = {
     ensureOrganizationScope(ctx, parsed.organizationId)
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
+    await requireInteractionUsersInScope(em, parsed, { ownerUserId: parsed.ownerUserId })
     const normalizedTransitionAuthorUserId = normalizeAuthorUserId(null, ctx.auth)
     let deal!: CustomerDeal
     let stageSnapshot: PipelineStageSnapshot | null = null
@@ -818,6 +820,7 @@ const updateDealCommand: CommandHandler<DealUpdateInput, { dealId: string }> = {
       phases: [
         async () => {
           requestedClosureOutcome = resolveRequestedClosureOutcome(parsed)
+          await requireInteractionUsersInScope(em, record, { ownerUserId: parsed.ownerUserId }, { ownerUserId: record.ownerUserId })
           const requestedPipelineId =
             parsed.pipelineId !== undefined ? parsed.pipelineId ?? null : record.pipelineId ?? null
           const closureStageSnapshot =

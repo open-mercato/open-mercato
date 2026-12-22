@@ -763,6 +763,94 @@ describe('Action Executor', () => {
         expect(result.error).toContain('currently available /api/* endpoint')
         expect(mockFetch).not.toHaveBeenCalled()
       })
+
+      it('resolves the endpoint from registered API route manifests when openMercatoEndpointOptions is omitted', async () => {
+        const { registerApiRouteManifests } = await import('@open-mercato/shared/modules/registry')
+        const { registerModules } = await import('@open-mercato/shared/lib/modules/registry')
+        const loadTarget = jest.fn(async () => ({
+          openApi: { methods: { GET: { summary: 'List people' } } },
+        }))
+        const loadOther = jest.fn(async () => ({}))
+        registerModules([{ id: 'customers' }])
+        registerApiRouteManifests([
+          { moduleId: 'customers', kind: 'route-file', path: '/customers/people', methods: ['GET'], load: loadTarget },
+          { moduleId: 'sales', kind: 'route-file', path: '/sales/orders', methods: ['GET'], load: loadOther },
+        ])
+        mockFetch.mockResolvedValue(new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } }))
+        const { context, createdApiKeys } = createOpenMercatoContext({
+          openMercatoEndpointOptions: undefined,
+        })
+
+        try {
+          const result = await executeAction({
+            type: 'CALL_OPEN_MERCATO',
+            config: {
+              endpoint: '/api/customers/people',
+              method: 'GET',
+              apiKeyId: apiKeyProfileId,
+            },
+          }, context)
+
+          expect(result.success).toBe(true)
+          expect(loadTarget).toHaveBeenCalledTimes(1)
+          expect(loadOther).not.toHaveBeenCalled()
+          expect(createdApiKeys).toHaveLength(1)
+          expect(mockFetch).toHaveBeenCalledTimes(1)
+          expect(mockFetch.mock.calls[0]?.[0]).toBe('http://localhost:3000/api/customers/people')
+        } finally {
+          registerApiRouteManifests([])
+        }
+      })
+
+      it('fails closed when route.load() throws or endpoint is excluded with openMercatoEndpointOptions omitted', async () => {
+        const { registerApiRouteManifests } = await import('@open-mercato/shared/modules/registry')
+        const { registerModules } = await import('@open-mercato/shared/lib/modules/registry')
+        const loadExcluded = jest.fn(async () => ({}))
+        registerModules([{ id: 'customers' }])
+        registerApiRouteManifests([
+          {
+            moduleId: 'customers',
+            kind: 'route-file',
+            path: '/customers/broken',
+            methods: ['GET'],
+            load: async () => {
+              throw new Error('broken route')
+            },
+          },
+          {
+            moduleId: 'business_rules',
+            kind: 'route-file',
+            path: '/business_rules/execute',
+            methods: ['POST'],
+            load: loadExcluded,
+          },
+        ])
+        mockFetch.mockResolvedValue(new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } }))
+        const { context, createdApiKeys } = createOpenMercatoContext({
+          openMercatoEndpointOptions: undefined,
+        })
+
+        try {
+          const brokenResult = await executeAction({
+            type: 'CALL_OPEN_MERCATO',
+            config: { endpoint: '/api/customers/broken', method: 'GET', apiKeyId: apiKeyProfileId },
+          }, context)
+          expect(brokenResult.success).toBe(false)
+          expect(brokenResult.error).toContain('currently available /api/* endpoint')
+
+          const excludedResult = await executeAction({
+            type: 'CALL_OPEN_MERCATO',
+            config: { endpoint: '/api/business_rules/execute', method: 'POST', apiKeyId: apiKeyProfileId },
+          }, context)
+          expect(excludedResult.success).toBe(false)
+          expect(excludedResult.error).toContain('currently available /api/* endpoint')
+          expect(loadExcluded).not.toHaveBeenCalled()
+          expect(createdApiKeys).toHaveLength(0)
+          expect(mockFetch).not.toHaveBeenCalled()
+        } finally {
+          registerApiRouteManifests([])
+        }
+      })
     })
 
     describe('EMIT_EVENT', () => {

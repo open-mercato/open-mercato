@@ -54,6 +54,7 @@ import type {
   CommandRuntimeContext,
 } from '@open-mercato/shared/lib/commands'
 import { lockReplayAuthorizationState } from '@open-mercato/core/modules/auth/lib/commandReplay'
+import { computeEmailHash } from '@open-mercato/core/modules/auth/lib/emailHash'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 
 const tenantA = '11111111-1111-4111-8111-111111111111'
@@ -924,6 +925,34 @@ describe('auth command replay authorization', () => {
     )
     expect(harness.updateOrmEntity).not.toHaveBeenCalled()
     expect(harness.actionLogService.log).not.toHaveBeenCalled()
+  })
+
+  it('restores the email lookup hash on undo of hard delete', async () => {
+    const harness = makeHarness({ user: null })
+    const before = userSnapshot({})
+    const handler = commandRegistry.get('auth.users.delete') as CommandHandler
+    const logEntry = {
+      commandId: 'auth.users.delete',
+      resourceId: userId,
+      tenantId: tenantA,
+      commandPayload: { undo: { before } },
+    }
+    harness.dataEngine.createOrmEntity.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => {
+      harness.state.user = data
+      return data
+    })
+
+    await handler.undo!({ input: { id: userId }, logEntry, ctx: harness.ctx })
+
+    expect(harness.dataEngine.createOrmEntity).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ emailHash: computeEmailHash(before.email) }),
+    }))
+    await expect(handler.authorizeReplay!({
+      operation: 'redo',
+      input: { id: userId },
+      logEntry,
+      ctx: { ...harness.ctx, transactionalEm: harness.em as never },
+    })).resolves.toBeUndefined()
   })
 
   it('keeps password-bearing create logs undoable while omitting every credential', async () => {

@@ -1,4 +1,5 @@
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { timingSafeEqual } from 'node:crypto'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
@@ -17,6 +18,49 @@ import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacS
 const logger = createLogger('ai_assistant')
 
 const DEFAULT_PORT = 3001
+const DEFAULT_DEV_HOST = '127.0.0.1'
+
+function isLoopbackHost(host: string): boolean {
+  const normalized = host.trim().toLowerCase().replace(/^\[|\]$/g, '')
+  return normalized === 'localhost' || normalized === '127.0.0.1' || normalized === '::1'
+}
+
+function resolveDevHost(rawHost: string | undefined): string {
+  const trimmed = rawHost?.trim()
+  return trimmed && trimmed.length > 0 ? trimmed : DEFAULT_DEV_HOST
+}
+
+function isMatchingApiKey(expected: string, provided: string): boolean {
+  const expectedBuffer = Buffer.from(expected, 'utf-8')
+  const providedBuffer = Buffer.from(provided, 'utf-8')
+  if (expectedBuffer.length !== providedBuffer.length) {
+    return false
+  }
+  return timingSafeEqual(expectedBuffer, providedBuffer)
+}
+
+function createPerRequestAuthContainer(container: McpToolContext['container']): McpToolContext['container'] {
+  let freshEm: unknown
+  let hasFreshEm = false
+  return Object.create(container, {
+    resolve: {
+      value(name: string, resolveOptions?: unknown) {
+        if (name === 'em') {
+          if (!hasFreshEm) {
+            const baseEm = (container.resolve as (token: string, opts?: unknown) => unknown)('em', resolveOptions)
+            freshEm =
+              baseEm && typeof baseEm === 'object' && typeof (baseEm as { fork?: unknown }).fork === 'function'
+                ? (baseEm as { fork: (opts: { clear: boolean }) => unknown }).fork({ clear: true })
+                : baseEm
+            hasFreshEm = true
+          }
+          return freshEm
+        }
+        return (container.resolve as (token: string, opts?: unknown) => unknown)(name, resolveOptions)
+      },
+    },
+  }) as McpToolContext['container']
+}
 
 const log = (message: string, ...args: unknown[]) => {
   logger.info(message, args.length > 0 ? { details: args.map((arg) => String(arg)).join(' ') } : undefined)
@@ -171,6 +215,7 @@ function createDevMcpServer(
 export async function runMcpDevServer(): Promise<void> {
   const apiKey = await getApiKeyFromMcpJson()
   const port = parseInt(process.env.MCP_DEV_PORT ?? '', 10) || DEFAULT_PORT
+  const host = resolveDevHost(process.env.MCP_DEV_HOST)
   const debug = process.env.MCP_DEBUG === 'true'
 
   if (!apiKey) {
@@ -277,16 +322,7 @@ export async function runMcpDevServer(): Promise<void> {
   log(`Session ID: ${devSessionId} (stable for this server instance)`)
 
   // Create tool context from auth result
-  const toolContext: McpToolContext = {
-    tenantId: authResult.tenantId,
-    organizationId: authResult.organizationId,
-    userId: authResult.userId,
-    container,
-    userFeatures: authResult.features,
-    isSuperAdmin: authResult.isSuperAdmin,
-    apiKeySecret: apiKey,
-    sessionId: devSessionId,
-  }
+  const startupTenantId = authResult.tenantId
 
   const httpServer = createServer(async (req: IncomingMessage, res: ServerResponse) => {
     const url = new URL(req.url || '/', `http://localhost:${port}`)
@@ -298,7 +334,7 @@ export async function runMcpDevServer(): Promise<void> {
         status: 'ok',
         mode: 'development',
         tools: getToolRegistry().listToolNames().length,
-        tenant: authResult.tenantId,
+        tenant: startupTenantId,
         timestamp: new Date().toISOString(),
       }))
       return
@@ -323,11 +359,66 @@ export async function runMcpDevServer(): Promise<void> {
       return
     }
 
-    // Validate against the configured API key
-    if (providedApiKey !== apiKey) {
+    // Validate against the configured API key (constant-time; see isMatchingApiKey)
+    if (!isMatchingApiKey(apiKey, providedApiKey)) {
       res.writeHead(401, { 'Content-Type': 'application/json' })
       res.end(JSON.stringify({ error: 'Invalid API key' }))
       return
+    }
+
+    // Re-authenticate on every request so revocation, expiration, deletion, and ACL changes
+    // take effect immediately without reusing the startup auth result.
+    let requestAuth: Awaited<ReturnType<typeof authenticateMcpRequest>>
+    try {
+      requestAuth = await authenticateMcpRequest(apiKey, createPerRequestAuthContainer(container))
+    } catch (error) {
+      if (res.destroyed) {
+        res.destroy()
+        return
+      }
+      logger.error('MCP dev authentication lookup failed', { err: error })
+      res.writeHead(503, { 'Content-Type': 'application/json', 'Retry-After': '1' })
+      res.end(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          error: { code: -32603, message: 'Service temporarily unavailable' },
+          id: null,
+        })
+      )
+      return
+    }
+
+    if (res.destroyed) {
+      res.destroy()
+      return
+    }
+
+    if (!requestAuth.success) {
+      if (requestAuth.error === 'Authentication failed') {
+        res.writeHead(503, { 'Content-Type': 'application/json', 'Retry-After': '1' })
+        res.end(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            error: { code: -32603, message: 'Service temporarily unavailable' },
+            id: null,
+          })
+        )
+        return
+      }
+      res.writeHead(401, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ error: 'Invalid or expired API key' }))
+      return
+    }
+
+    const toolContext: McpToolContext = {
+      tenantId: requestAuth.tenantId,
+      organizationId: requestAuth.organizationId,
+      userId: requestAuth.userId,
+      container,
+      userFeatures: requestAuth.features,
+      isSuperAdmin: requestAuth.isSuperAdmin,
+      apiKeySecret: apiKey,
+      sessionId: devSessionId,
     }
 
     if (debug) {
@@ -341,8 +432,8 @@ export async function runMcpDevServer(): Promise<void> {
         enableJsonResponse: req.method === 'POST',
       })
 
-      // Create server with pre-authenticated context (no session tokens needed)
-      const mcpServer = createDevMcpServer(toolContext, authResult.features, authResult.isSuperAdmin, debug)
+      // Create server with the fresh per-request context (no session tokens needed)
+      const mcpServer = createDevMcpServer(toolContext, requestAuth.features, requestAuth.isSuperAdmin, debug)
 
       // Connect server to transport
       await mcpServer.connect(transport)
@@ -394,9 +485,13 @@ export async function runMcpDevServer(): Promise<void> {
   log(`Health: http://localhost:${port}/health`)
   log(`Mode: Development (API key auth, no session tokens)`)
 
+  if (!isLoopbackHost(host)) {
+    log(`WARNING: binding to ${host} instead of loopback — this dev server authenticates callers with a single API key and grants that key's current permissions`)
+  }
+
   return new Promise<void>((resolve) => {
-    httpServer.listen(port, () => {
-      log(`Server listening on port ${port}`)
+    httpServer.listen(port, host, () => {
+      log(`Server listening on ${host}:${port}`)
       log('Ready for Claude Code connections')
     })
 

@@ -1,3 +1,4 @@
+import { isEntityIndexStrategyAllowed } from '../../lib/entity-strategy-policy'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
@@ -399,6 +400,15 @@ export class VectorIndexService {
     raw: Record<string, any>,
     opts: { skipDelete?: boolean } = {},
   ): Promise<VectorIndexOperationResult> {
+    if (!isEntityIndexStrategyAllowed(args.entityId, 'vector')) {
+      return {
+        action: 'skipped',
+        existed: false,
+        tenantId: args.tenantId,
+        organizationId: args.organizationId ?? null,
+        reason: 'unsupported',
+      }
+    }
     const scopeOrg = args.organizationId ?? null
     const { record, customFields } = this.extractRecordPayload(args.entityId, raw)
     const resolvedOrgId = scopeOrg ?? (record.organization_id ?? record.organizationId ?? null)
@@ -478,7 +488,7 @@ export class VectorIndexService {
     })
 
     const metadataRecord = extractSearchableFields(record, { fieldPolicy: entry.config.fieldPolicy })
-    const metadataCustomFields = extractSearchableFields(customFields, { fieldPolicy: entry.config.fieldPolicy })
+    const metadataCustomFields = extractSearchableFields(customFields, { fieldPolicy: entry.config.fieldPolicy, customFieldKeys: true })
     const normalizedPresenter = this.ensurePresenter(presenter, metadataRecord, metadataCustomFields, args.recordId, args.entityId)
     const normalizedLinks = Array.isArray(links) && links.length ? links : null
     const snapshot = this.deriveSnapshot(metadataRecord, metadataCustomFields)

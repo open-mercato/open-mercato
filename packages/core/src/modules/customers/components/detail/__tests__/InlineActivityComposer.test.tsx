@@ -4,6 +4,7 @@
 import * as React from 'react'
 import { act, fireEvent, screen } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
+import { apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { InlineActivityComposer } from '../InlineActivityComposer'
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
@@ -22,6 +23,15 @@ describe('InlineActivityComposer', () => {
   beforeEach(() => {
     localStorage.clear()
     jest.clearAllMocks()
+  })
+
+  it('saves the first line as the task title while preserving the description', async () => {
+    renderWithProviders(<InlineActivityComposer entityType="person" entityId="person-1" />)
+    fireEvent.click(screen.getByRole('button', { name: 'Task' }))
+    fireEvent.change(screen.getByLabelText('Description'), { target: { value: 'Follow up\nCall again' } })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Save activity' })) })
+    const body = jest.mocked(apiCallOrThrow).mock.calls[0]?.[1]?.body
+    expect(JSON.parse(String(body))).toMatchObject({ title: 'Follow up', body: 'Follow up\nCall again' })
   })
 
   it('renders a 3-row autosize description textarea with an explicit label', () => {

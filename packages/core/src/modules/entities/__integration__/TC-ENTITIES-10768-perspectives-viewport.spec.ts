@@ -56,7 +56,7 @@ for (const [locale, labels] of Object.entries(locales)) {
       await page.goto('/backend/customers/companies');
       await expect(selector).toHaveAccessibleName(labels.all);
       await expectToolbarFits();
-      const newCompany = page.locator('a[href="/backend/customers/companies/create"]');
+      const newCompany = page.locator('a[data-slot="button"][href="/backend/customers/companies/create"]');
       await expect(newCompany).toBeInViewport({ ratio: 1 });
       await expect(page.getByRole('button', { name: labels.filters, exact: true })).toBeInViewport({ ratio: 1 });
       await selector.press('Enter');

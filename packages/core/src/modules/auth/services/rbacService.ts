@@ -46,6 +46,45 @@ function intersectDelegatedAcl(keyAcl: AclData, ownerAcl: AclData): AclData {
   }
 }
 
+function userAclAllowsOrganizationScope(
+  organizations: readonly string[] | null,
+  organizationScope: ReadonlySet<string> | null,
+  organizationId: string | null,
+): boolean {
+  if (organizations === null || organizations.includes('__all__')) return true
+  if (!organizationId) return organizations.length > 0
+  if (organizationScope !== null) {
+    return organizations.some((id) => organizationScope.has(id))
+  }
+  return organizations.includes(organizationId)
+}
+
+function projectUserAcl(
+  acl: UserAcl,
+  organizationScope: ReadonlySet<string> | null,
+  organizationId: string | null,
+): AclData {
+  const organizations = acl.organizationsJson == null
+    ? null
+    : Array.isArray(acl.organizationsJson) ? [...acl.organizationsJson] : []
+  const allowedInScope = userAclAllowsOrganizationScope(organizations, organizationScope, organizationId)
+  if (
+    organizations !== null
+    && organizationId
+    && organizationScope !== null
+    && organizationScope.size > 0
+    && allowedInScope
+    && !organizations.includes(organizationId)
+  ) {
+    organizations.push(organizationId)
+  }
+  return {
+    isSuperAdmin: acl.isSuperAdmin === true,
+    features: Array.isArray(acl.featuresJson) ? [...acl.featuresJson] : [],
+    organizations,
+  }
+}
+
 async function resolveRoleOrganizationScopeWithEntityManager(
   em: EntityManager,
   tenantId: string | null,
@@ -675,11 +714,8 @@ export class RbacService {
       { orderBy: { createdAt: 'desc', id: 'desc' } } as const,
     )
     if (uacl) {
-      const result = {
-        isSuperAdmin: !!uacl.isSuperAdmin,
-        features: Array.isArray(uacl.featuresJson) ? (uacl.featuresJson as string[]) : [],
-        organizations: Array.isArray(uacl.organizationsJson) ? (uacl.organizationsJson as string[]) : null,
-      }
+      const userScope = await resolveRoleOrganizationScope(this.organizationHierarchyService, tenantId, scope.organizationId)
+      const result = projectUserAcl(uacl, userScope, scope.organizationId)
       await this.setCache(cacheKey, result, userId, scope)
       return result
     }
@@ -848,11 +884,8 @@ export class RbacService {
       { orderBy: { createdAt: 'desc', id: 'desc' } },
     )
     if (userAcl) {
-      return {
-        isSuperAdmin: userAcl.isSuperAdmin === true,
-        features: Array.isArray(userAcl.featuresJson) ? [...userAcl.featuresJson] : [],
-        organizations: Array.isArray(userAcl.organizationsJson) ? [...userAcl.organizationsJson] : null,
-      }
+      const userScope = await resolveRoleOrganizationScopeWithEntityManager(em, tenantId, scope.organizationId)
+      return projectUserAcl(userAcl, userScope, scope.organizationId)
     }
 
     const links = await findWithDecryption(
@@ -1076,11 +1109,23 @@ export class RbacService {
     const grants = await this.loadFeatureOrganizationGrants(userId, tenantId)
     if (grants.kind === 'none') return new Map()
     if (grants.kind === 'user_acl') {
-      return new Map(scopes
-        .filter((scope) => scope
-          ? aclAllowsOrganizationScope(grants, scope.id)
-          : grants.isSuperAdmin || grants.organizations === null || grants.organizations.includes('__all__'))
-        .map((scope) => [scope?.id ?? null, grants]))
+      const results = new Map<string | null, AclData>()
+      for (const scope of scopes) {
+        if (grants.isSuperAdmin || grants.organizations === null || grants.organizations.includes('__all__')) {
+          results.set(scope?.id ?? null, grants)
+          continue
+        }
+        if (!scope || !userAclAllowsOrganizationScope(grants.organizations, buildFeatureOrganizationScope(scope), scope.id)) {
+          continue
+        }
+        results.set(scope.id, {
+          ...grants,
+          organizations: grants.organizations.includes(scope.id)
+            ? grants.organizations
+            : [...grants.organizations, scope.id],
+        })
+      }
+      return results
     }
 
     const isKey = grants.kind === 'api_key'
@@ -1185,9 +1230,7 @@ export class RbacService {
         filterOrganizationIds: (candidates) => normalizeFeatureOrganizationCandidates(candidates)
           .filter((organization) => {
             const scopeAllowed = grants.isSuperAdmin
-              || allowedOrganizations === null
-              || allowedOrganizations.includes('__all__')
-              || allowedOrganizations.includes(organization.id)
+              || userAclAllowsOrganizationScope(allowedOrganizations, buildFeatureOrganizationScope(organization), organization.id)
             return authorizeFeatures([...required], {
               grantedFeatures,
               unrestricted: grants.isSuperAdmin,

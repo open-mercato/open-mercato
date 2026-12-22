@@ -6,7 +6,6 @@ import { extractPhoneDigits, validatePhoneNumber } from '@open-mercato/shared/li
 import type {
   DataMapping,
   DataSyncAdapter,
-  FieldMapping,
   ImportBatch,
   ImportItem,
   TenantScope,
@@ -17,7 +16,19 @@ import { CustomerAddress, CustomerEntity } from '../../../customers/data/entitie
 import { Attachment } from '../../../attachments/data/entities'
 import { CustomFieldDef } from '../../../entities/data/entities'
 import { SyncExcelUpload } from '../../data/entities'
-import { parseCsvDocumentBatches, parseCsvStreamMetadata, type CsvPreviewRow } from '../parser'
+import {
+  parseCsvDocumentBatches,
+  parseCsvStreamMetadata,
+  type CsvPreviewRow,
+  type CsvPreviewRowValues,
+} from '../parser'
+import {
+  assertResolvedSyncExcelMapping,
+  buildHeaderPositionsMap,
+  normalizeCsvHeaderLabel,
+  type ResolvedSyncExcelMapping,
+  type SyncExcelDataMapping,
+} from '../source-mapping'
 import { createSyncExcelUploadReadStream } from '../upload-storage'
 import { E } from '#generated/entities.ids.generated'
 
@@ -146,13 +157,30 @@ function normalizeCountryKey(value: unknown): string | null {
   return normalized.toLowerCase().replace(/[^a-z]/g, '')
 }
 
-function resolveCountryDialCode(row: CsvPreviewRow): string | null {
-  const countryCandidates = [
-    row.Country,
-    row.country,
-    row['Country/Region'],
-    row['country/region'],
-  ]
+function resolveCountryDialCode(
+  row: CsvPreviewRow | CsvPreviewRowValues,
+  mappedCountry: string | null | undefined,
+  headers?: string[],
+): string | null {
+  const countryCandidates: Array<string | null | undefined> = [mappedCountry]
+  if (Array.isArray(row)) {
+    if (headers) {
+      const positionsByHeader = buildHeaderPositionsMap(headers)
+      for (const candidateHeader of ['Country', 'country', 'Country/Region', 'country/region']) {
+        const positions = positionsByHeader.get(candidateHeader)
+        if (positions && positions.length === 1) {
+          countryCandidates.push(row[positions[0]])
+        }
+      }
+    }
+  } else {
+    countryCandidates.push(
+      row.Country,
+      row.country,
+      row['Country/Region'],
+      row['country/region'],
+    )
+  }
 
   for (const candidate of countryCandidates) {
     const countryKey = normalizeCountryKey(candidate)
@@ -172,7 +200,12 @@ function stripPhoneExtension(value: string): string {
     .trim()
 }
 
-function normalizeImportedPhone(value: unknown, row: CsvPreviewRow): string | null {
+function normalizeImportedPhone(
+  value: unknown,
+  row: CsvPreviewRow | CsvPreviewRowValues,
+  mappedCountry: string | null | undefined,
+  headers?: string[],
+): string | null {
   const normalized = normalizeOptionalString(value)
   if (!normalized) return null
 
@@ -198,7 +231,7 @@ function normalizeImportedPhone(value: unknown, row: CsvPreviewRow): string | nu
     }
   }
 
-  const dialCode = resolveCountryDialCode(row)
+  const dialCode = resolveCountryDialCode(row, mappedCountry, headers)
   if (!dialCode) return null
 
   let nationalDigits = digits
@@ -409,14 +442,42 @@ export function parseCursor(value: string | null | undefined): SyncExcelCursor |
   }
 }
 
-function mapRowValues(row: CsvPreviewRow, fields: FieldMapping[]): PersonRowValues {
+function mapRowValues(
+  row: CsvPreviewRow | CsvPreviewRowValues,
+  mapping: SyncExcelDataMapping,
+  options?: {
+    headers?: string[]
+    resolvedMapping?: Extract<ResolvedSyncExcelMapping, { ok: true }>
+  },
+): PersonRowValues {
   const values: PersonFieldValues = {}
   const customFields: Record<string, unknown> = {}
   const addressValues: AddressFieldValues = {}
+  const resolved = options?.resolvedMapping
+    ?? (options?.headers ? assertResolvedSyncExcelMapping(options.headers, mapping) : null)
+  const entries = resolved
+    ? resolved.fields
+    : mapping.fields.map((field) => ({ field, columnIndex: null as number | null }))
 
-  for (const field of fields) {
+  const readFieldValue = (field: (typeof mapping.fields)[number], columnIndex: number | null): string | null | undefined => {
+    if (Array.isArray(row)) {
+      if (columnIndex === null) return undefined
+      return row[columnIndex]
+    }
+    if (resolved) {
+      if (columnIndex === null) return undefined
+      const rawHeader = options?.headers?.[columnIndex]
+      const header = rawHeader !== undefined ? normalizeCsvHeaderLabel(rawHeader, columnIndex) : field.externalField
+      return Object.prototype.hasOwnProperty.call(row, header) ? row[header] : undefined
+    }
+    return Object.prototype.hasOwnProperty.call(row, field.externalField) ? row[field.externalField] : undefined
+  }
+
+  let pendingPhoneRaw: string | null = null
+
+  for (const { field, columnIndex } of entries) {
     if (field.mappingKind === 'ignore') continue
-    const rawValue = row[field.externalField]
+    const rawValue = readFieldValue(field, columnIndex)
     if (rawValue === undefined || rawValue === null) continue
     if (field.mappingKind === 'custom_field' || field.localField.startsWith('cf:')) {
       const customFieldKey = field.localField.startsWith('cf:') ? field.localField.slice(3) : field.localField
@@ -447,7 +508,7 @@ function mapRowValues(row: CsvPreviewRow, fields: FieldMapping[]): PersonRowValu
       continue
     }
     if (field.localField === 'person.primaryPhone') {
-      values.primaryPhone = normalizeImportedPhone(rawValue, row)
+      pendingPhoneRaw = rawValue
       continue
     }
     if (field.localField === 'person.jobTitle') {
@@ -520,6 +581,10 @@ function mapRowValues(row: CsvPreviewRow, fields: FieldMapping[]): PersonRowValu
     }
   }
 
+  if (pendingPhoneRaw !== null) {
+    values.primaryPhone = normalizeImportedPhone(pendingPhoneRaw, row, addressValues.country, options?.headers)
+  }
+
   return {
     values,
     customFields,
@@ -559,8 +624,16 @@ function derivePersonNames(values: PersonFieldValues): { firstName: string; last
   return null
 }
 
-export function buildPersonPayload(row: CsvPreviewRow, mapping: DataMapping, scope: TenantScope): BuiltPersonPayload {
-  const { values, customFields, addressValues } = mapRowValues(row, mapping.fields)
+export function buildPersonPayload(
+  row: CsvPreviewRow | CsvPreviewRowValues,
+  mapping: SyncExcelDataMapping,
+  scope: TenantScope,
+  options?: {
+    headers?: string[]
+    resolvedMapping?: Extract<ResolvedSyncExcelMapping, { ok: true }>
+  },
+): BuiltPersonPayload {
+  const { values, customFields, addressValues } = mapRowValues(row, mapping, options)
   const derivedNames = derivePersonNames(values)
   const sourceIdentifier = values.externalId ?? values.primaryEmail ?? values.displayName ?? null
 
@@ -786,7 +859,7 @@ async function resolveExistingPersonId(params: {
 }
 
 function mappingHasEmailField(mapping: DataMapping): boolean {
-  return mapping.fields.some((field) => field.localField === 'person.primaryEmail')
+  return mapping.fields.some((field) => field.mappingKind !== 'ignore' && field.localField === 'person.primaryEmail')
 }
 
 async function buildEmailDedupeIndex(params: {
@@ -823,14 +896,17 @@ async function buildEmailDedupeIndex(params: {
   return index
 }
 
-function isEmptyRow(row: CsvPreviewRow): boolean {
-  return !Object.values(row).some((value) => normalizeOptionalString(value))
+function isEmptyRow(row: CsvPreviewRow | CsvPreviewRowValues): boolean {
+  const values = Array.isArray(row) ? row : Object.values(row)
+  return !values.some((value) => normalizeOptionalString(value))
 }
 
 async function processRow(params: {
-  row: CsvPreviewRow
+  row: CsvPreviewRow | CsvPreviewRowValues
+  headers?: string[]
+  resolvedMapping?: Extract<ResolvedSyncExcelMapping, { ok: true }>
   rowNumber: number
-  mapping: DataMapping
+  mapping: SyncExcelDataMapping
   scope: TenantScope
   commandBus: CommandBus
   commandContext: CommandRuntimeContext
@@ -850,7 +926,10 @@ async function processRow(params: {
     }
   }
 
-  const payload = buildPersonPayload(params.row, params.mapping, params.scope)
+  const payload = buildPersonPayload(params.row, params.mapping, params.scope, {
+    headers: params.headers,
+    resolvedMapping: params.resolvedMapping,
+  })
   const externalId = payload.values.externalId ?? null
   const sourceIdentifier = payload.sourceIdentifier ?? `row:${params.rowNumber}`
   const customFieldResult = coerceCustomFields(payload.customFields, params.customFieldDefinitions)
@@ -1040,6 +1119,7 @@ export const syncExcelCustomersAdapter: DataSyncAdapter = {
       }
 
       const document = await parseCsvStreamMetadata(await createSyncExcelUploadReadStream(attachment))
+      const resolvedMapping = assertResolvedSyncExcelMapping(document.headers, input.mapping as SyncExcelDataMapping)
       const startOffset = cursor?.uploadId === upload.id ? cursor.offset : 0
       const commandContext = buildCommandContext(container, input.scope)
       const customFieldDefinitions = await loadImportCustomFieldDefinitions(em, input.scope)
@@ -1054,19 +1134,21 @@ export const syncExcelCustomersAdapter: DataSyncAdapter = {
         batchSize: input.batchSize,
         startOffset,
       })) {
-        const batchRows = batch.rows
+        const batchRowValues = batch.rowValues
         const items: ImportItem[] = []
 
-        for (let index = 0; index < batchRows.length; index += 1) {
+        for (let index = 0; index < batchRowValues.length; index += 1) {
           // Above the yield, so an abandoned page is never yielded and its cursor never committed —
           // the rows applied so far are re-applied on resume, which the replay-safety contract on
           // `streamImport` already requires. Each row goes through the command bus, so a large page
           // is exactly the case where the operator would otherwise wait out the whole batch.
           if (input.signal?.aborted) return
           items.push(await processRow({
-            row: batchRows[index],
+            row: batchRowValues[index],
+            headers: batch.headers,
+            resolvedMapping,
             rowNumber: batch.rowStart + index + 1,
-            mapping: input.mapping,
+            mapping: input.mapping as SyncExcelDataMapping,
             scope: input.scope,
             commandBus,
             commandContext,
@@ -1082,7 +1164,7 @@ export const syncExcelCustomersAdapter: DataSyncAdapter = {
           cursor: createCursor(upload.id, batch.nextOffset),
           hasMore: batch.nextOffset < document.totalRows,
           totalEstimate: document.totalRows,
-          processedCount: batchRows.length,
+          processedCount: batchRowValues.length,
           refreshCoverageEntityTypes: CUSTOMER_IMPORT_COVERAGE_ENTITY_TYPES,
           batchIndex,
           message: `Processed ${batch.nextOffset} of ${document.totalRows} CSV rows`,

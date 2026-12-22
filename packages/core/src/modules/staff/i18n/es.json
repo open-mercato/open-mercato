@@ -1805,6 +1805,7 @@
   "staff.timesheets.errors.projectRequired": "Se requiere el identificador del proyecto de tiempo.",
   "staff.timesheets.errors.projectsKpis": "Failed to load project KPIs.",
   "staff.timesheets.errors.segmentCreate": "No se pudo crear el segmento del registro de tiempo.",
+  "staff.timesheets.errors.segmentEndBeforeStart": "Un segmento no puede terminar antes de empezar.",
   "staff.timesheets.errors.staffMemberNotFound": "Miembro del personal no encontrado o no accesible.",
   "staff.timesheets.errors.taskNotFound": "Tarea no encontrada o no accesible.",
   "staff.timesheets.errors.timerAlreadyRunning": "Ya hay otro temporizador en marcha. Detenlo antes de iniciar uno nuevo.",

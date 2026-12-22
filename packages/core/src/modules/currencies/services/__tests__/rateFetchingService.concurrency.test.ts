@@ -15,6 +15,24 @@ describe('RateFetchingService - Concurrent provider fetching', () => {
     jest.clearAllMocks()
   })
 
+  it('drops stale provider pairs when a currency is renamed before the write lock is acquired', async () => {
+    const currencies = [createTestCurrency({ code: 'USD' }), createTestCurrency({ code: 'EUR' })]
+    const { em, persisted } = createMockEntityManager({ currencies })
+    const service = new RateFetchingService(em)
+    service.registerProvider(createMockProvider({
+      source: 'TEST',
+      rates: [createTestRate({ fromCurrencyCode: 'USD', toCurrencyCode: 'EUR', source: 'TEST' })],
+    }))
+    em.execute.mockImplementationOnce(async () => { currencies[0].code = 'CAD' })
+    const result = await service.fetchRatesForDate(TEST_DATE, TEST_SCOPE)
+    expect(em.execute).toHaveBeenCalledWith('select pg_advisory_xact_lock(hashtextextended(?, 0))', [
+      `currencies:base:${TEST_SCOPE.tenantId}:${TEST_SCOPE.organizationId}`,
+    ])
+    expect(result.errors).toEqual([])
+    expect(result.totalFetched).toBe(0)
+    expect(persisted).toHaveLength(0)
+  })
+
   it('dispatches all provider fetches concurrently instead of in a sequential waterfall', async () => {
     const currencies = [
       createTestCurrency({ code: 'USD' }),

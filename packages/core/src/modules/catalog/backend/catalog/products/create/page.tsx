@@ -1602,7 +1602,7 @@ function ProductBuilder({
               onValueChange={(next) => markDefaultVariant(next)}
             >
             <div className="w-full overflow-x-auto">
-              <table className="w-full min-w-[900px] table-fixed border-collapse text-sm">
+              <table className="w-full min-w-5xl table-auto border-collapse text-sm">
                 <thead className="bg-muted/50">
                   <tr>
                     <th className="px-3 py-2 text-left">
@@ -1624,7 +1624,7 @@ function ProductBuilder({
                       )}
                     </th>
                     {priceKinds.map((kind) => (
-                      <th key={kind.id} className="px-3 py-2 text-left">
+                      <th key={kind.id} className="min-w-48 px-3 py-2 text-left">
                         <div className="flex flex-col gap-1">
                           <div className="flex items-center gap-1">
                             <span>
@@ -1776,7 +1776,7 @@ function ProductBuilder({
                       {priceKinds.map((kind) => (
                         <td key={kind.id} className="px-3 py-2">
                           <div className="flex items-center gap-2">
-                            <span className="text-xs text-muted-foreground">
+                            <span className="shrink-0 text-xs text-muted-foreground">
                               {kind.currencyCode ?? "—"}
                             </span>
                             <Input
@@ -1789,6 +1789,7 @@ function ProductBuilder({
                                   event.target.value,
                                 )
                               }
+                              className="min-w-0 flex-1"
                               placeholder="0.00"
                               min={0}
                               step="any"

@@ -13,7 +13,9 @@ jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
 }))
 
 jest.mock('../ActivityCard', () => ({
-  ActivityCard: () => null,
+  ActivityCard: ({ activity }: { activity: { title: string; updatedAt?: string | null } }) => (
+    <div data-updated-at={activity.updatedAt ?? ''}>{activity.title}</div>
+  ),
 }))
 
 describe('ActivityHistorySection', () => {
@@ -126,5 +128,36 @@ describe('ActivityHistorySection', () => {
     })
     // …but the two legacy page fetches must overlap (parallel), not run one-at-a-time.
     expect(legacyMaxInFlight).toBeGreaterThanOrEqual(2)
+  })
+
+  it('forwards legacy activity updatedAt instead of overwriting it with createdAt', async () => {
+    readApiResultOrThrowMock.mockImplementation((url: string) => {
+      if (url.startsWith('/api/customers/interactions/counts?')) {
+        return Promise.resolve({ result: { call: 0, email: 0, meeting: 0, note: 1, total: 1 } })
+      }
+      if (url.startsWith('/api/customers/interactions?')) {
+        return Promise.resolve({ items: [] })
+      }
+      if (url.startsWith('/api/customers/activities?')) {
+        return Promise.resolve({
+          items: [
+            {
+              id: 'legacy-edited-1',
+              activityType: 'note',
+              subject: 'Edited legacy note',
+              occurredAt: '2026-04-10T09:00:00.000Z',
+              createdAt: '2026-04-10T09:00:00.000Z',
+              updatedAt: '2026-04-12T15:30:00.000Z',
+            },
+          ],
+          totalPages: 1,
+        })
+      }
+      return Promise.resolve({})
+    })
+
+    renderWithProviders(<ActivityHistorySection entityId="company-123" />)
+    const card = await screen.findByText('Edited legacy note')
+    expect(card).toHaveAttribute('data-updated-at', '2026-04-12T15:30:00.000Z')
   })
 })

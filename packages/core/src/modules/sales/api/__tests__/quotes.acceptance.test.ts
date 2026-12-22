@@ -1,3 +1,5 @@
+import { renderToStaticMarkup } from 'react-dom/server'
+import type { ReactElement } from 'react'
 /** @jest-environment node */
 import { POST as sendQuote } from '@open-mercato/core/modules/sales/api/quotes/send/route'
 import { GET as getPublicQuote } from '@open-mercato/core/modules/sales/api/quotes/public/[token]/route'
@@ -96,6 +98,43 @@ describe('quote send + accept flow', () => {
       filterIds: ['11111111-1111-4111-8111-111111111111'],
       allowedIds: ['11111111-1111-4111-8111-111111111111'],
     })
+  })
+
+  test('formats the quote total for the email locale without losing precision', async () => {
+    const quote = {
+      id: '22222222-2222-4222-8222-222222222222',
+      tenantId: '00000000-0000-4000-8000-000000000000',
+      organizationId: '11111111-1111-4111-8111-111111111111',
+      quoteNumber: 'SQ-8420',
+      currencyCode: 'EUR',
+      grandTotalGrossAmount: '9007199254740993.9994',
+      status: 'draft',
+      metadata: { customerEmail: 'customer@example.com' },
+    }
+    mockEm.findOne.mockImplementation(async (entity: unknown) => {
+      if (entity === SalesQuote) return quote
+      if (entity === Dictionary) return { id: 'dict-1' }
+      if (entity === DictionaryEntry) return { id: 'entry-sent' }
+      return null
+    })
+
+    const { detectLocale, resolveTranslations } = await import('@open-mercato/shared/lib/i18n/server')
+    const translations = await resolveTranslations()
+    jest.mocked(resolveTranslations).mockResolvedValueOnce(translations).mockResolvedValueOnce({
+      ...translations,
+      translate: (key, fallback, params) => key === 'sales.quotes.email.total'
+        ? `Suma: ${params?.amount} ${params?.currency}`
+        : translations.translate(key, fallback, params),
+    })
+    jest.mocked(detectLocale).mockResolvedValueOnce('pl')
+
+    const response = await sendQuote(makeRequest({ quoteId: quote.id, validForDays: 14 }))
+
+    expect(response.status).toBe(200)
+    const { sendEmail } = await import('@open-mercato/shared/lib/email/send')
+    const message = jest.mocked(sendEmail).mock.calls[0][0]
+    const markup = renderToStaticMarkup(message.react as ReactElement).replace(/[\u00a0\u202f]/g, ' ')
+    expect(markup).toContain('Suma: 9 007 199 254 740 993,9994 EUR')
   })
 
   test('send sets status=sent, token and validUntil', async () => {

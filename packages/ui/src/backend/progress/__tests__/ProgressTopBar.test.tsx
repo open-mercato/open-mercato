@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
 
 import * as React from 'react'
-import { render } from '@testing-library/react'
+import { fireEvent, render } from '@testing-library/react'
 
 import type { ProgressJobDto, UseProgressPollResult } from '../useProgressPoll'
 
@@ -79,5 +79,15 @@ describe('ProgressTopBar progress.view gating', () => {
     const { container } = render(<ProgressTopBar t={translate} />)
     expect(mockUseProgress).toHaveBeenCalled()
     expect(container.textContent).toContain('Bulk update')
+  })
+
+  it.each([true, false, undefined])('shows cancellation only for an authenticated capability: %s', (canCancel) => {
+    mockUseBackendChrome.mockReturnValue({ payload: { grantedFeatures: ['progress.view'] } })
+    mockUseProgress.mockReturnValue(progressResult({
+      activeJobs: [{ ...activeJob, cancellable: true, canCancel }],
+    }))
+    const { getByRole, queryByRole } = render(<ProgressTopBar t={translate} />)
+    fireEvent.click(getByRole('button', { name: /operation.*running/ }))
+    expect(queryByRole('button', { name: 'Cancel' }) !== null).toBe(canCancel === true)
   })
 })

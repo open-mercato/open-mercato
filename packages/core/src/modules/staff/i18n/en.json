@@ -1805,6 +1805,7 @@
   "staff.timesheets.errors.projectRequired": "Time project id is required.",
   "staff.timesheets.errors.projectsKpis": "Failed to load project KPIs.",
   "staff.timesheets.errors.segmentCreate": "Failed to create time entry segment.",
+  "staff.timesheets.errors.segmentEndBeforeStart": "A segment cannot end before it starts.",
   "staff.timesheets.errors.staffMemberNotFound": "Staff member not found or not accessible.",
   "staff.timesheets.errors.taskNotFound": "Task not found or not accessible.",
   "staff.timesheets.errors.timerAlreadyRunning": "Another timer is already running. Stop it before starting a new one.",

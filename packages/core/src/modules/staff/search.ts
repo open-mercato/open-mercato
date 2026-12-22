@@ -186,6 +186,12 @@ function buildTimeEntryPresenter(t: TranslateFn, record: Record<string, unknown>
   }
 }
 
+const timeEntryFieldPolicy = {
+  searchable: ['notes'],
+  literalSearchFields: ['notes'],
+  excluded: ['rate_override_amount', 'rate_currency_code'],
+}
+
 export const searchConfig: SearchModuleConfig = {
   entities: [
     {
@@ -412,10 +418,7 @@ export const searchConfig: SearchModuleConfig = {
       },
       resolveUrl: async (ctx) =>
         `/backend/staff/time-tracking/entries?ids=${encodeURIComponent(String(ctx.record.id))}`,
-      fieldPolicy: {
-        searchable: ['notes'],
-        excluded: ['rate_override_amount', 'rate_currency_code'],
-      },
+      fieldPolicy: timeEntryFieldPolicy,
     },
   ],
 }

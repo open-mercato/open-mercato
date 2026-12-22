@@ -1,4 +1,4 @@
-import { sanitizeAmount, sanitizeProbability } from '../dealNumericInput'
+import { parseDealAmount, sanitizeAmount, sanitizeProbability } from '../dealNumericInput'
 
 describe('sanitizeAmount', () => {
   it('strips non-numeric characters', () => {
@@ -35,4 +35,9 @@ describe('sanitizeProbability', () => {
     expect(sanitizeProbability('')).toBe('')
     expect(sanitizeProbability('abc')).toBe('')
   })
+})
+
+it.each(['pl','de','es'])('parses dot-grouped deal amounts in %s', (locale) => {
+  expect(parseDealAmount('15.000', locale)).toBe(15000)
+  expect(sanitizeAmount('1.250,50', locale)).toBe('1250.50')
 })

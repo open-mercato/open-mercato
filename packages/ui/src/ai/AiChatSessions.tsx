@@ -67,6 +67,7 @@ export interface AiChatSession {
   createdAt: number
   lastUsedAt: number
   status: AiChatSessionStatus
+  isOwner?: boolean
 }
 
 interface AiChatSessionsState {
@@ -149,8 +150,10 @@ export function readPersisted(storageKey: string): AiChatSessionsState {
         .map((entry) => {
           const value = entry as unknown as Record<string, unknown>
           const candidate = value.name
+          const { isOwner: _omittedIsOwner, ...rest } = entry
+          void _omittedIsOwner
           return {
-            ...entry,
+            ...rest,
             name: typeof candidate === 'string' ? candidate : undefined,
           }
         })
@@ -168,7 +171,17 @@ export function readPersisted(storageKey: string): AiChatSessionsState {
 }
 
 export function writePersisted(storageKey: string, state: AiChatSessionsState): void {
-  writeVersionedPreference(storageKey, AI_CHAT_SESSIONS_VERSION, state)
+  // Keep `isOwner` in memory only — the storage key is tenant/org scoped (not
+  // per-user), so persisting ownership flags across account switches in the
+  // same browser would let a different user briefly inherit `isOwner: true`.
+  const sanitized: AiChatSessionsState = {
+    ...state,
+    sessions: state.sessions.map(({ isOwner: _omittedIsOwner, ...rest }) => {
+      void _omittedIsOwner
+      return rest
+    }),
+  }
+  writeVersionedPreference(storageKey, AI_CHAT_SESSIONS_VERSION, sanitized)
 }
 
 function serverConversationToSession(
@@ -177,6 +190,8 @@ function serverConversationToSession(
 ): AiChatSession {
   const createdAt = Date.parse(conversation.createdAt)
   const updatedAt = Date.parse(conversation.lastMessageAt ?? conversation.updatedAt)
+  const isOwner =
+    typeof conversation.isOwner === 'boolean' ? conversation.isOwner : existing?.isOwner
   return {
     id: existing?.id ?? conversation.conversationId,
     agentId: conversation.agentId,
@@ -185,6 +200,7 @@ function serverConversationToSession(
     createdAt: Number.isFinite(createdAt) ? createdAt : existing?.createdAt ?? Date.now(),
     lastUsedAt: Number.isFinite(updatedAt) ? updatedAt : existing?.lastUsedAt ?? Date.now(),
     status: conversation.status,
+    ...(isOwner !== undefined ? { isOwner } : {}),
   }
 }
 
@@ -325,6 +341,7 @@ export function AiChatSessionsProvider({ children }: { children: React.ReactNode
       createdAt: Date.now(),
       lastUsedAt: Date.now(),
       status: 'open',
+      isOwner: true,
     }
     void createAiServerConversation({
       agentId: session.agentId,
@@ -481,6 +498,7 @@ export function AiChatSessionsProvider({ children }: { children: React.ReactNode
             createdAt: Date.now(),
             lastUsedAt: Date.now(),
             status: 'open',
+            isOwner: true,
           }
           void createAiServerConversation({
             agentId: mintedSession.agentId,
@@ -551,6 +569,7 @@ export function useAiChatSessions(): AiChatSessionsApi {
       createdAt: Date.now(),
       lastUsedAt: Date.now(),
       status: 'open',
+      isOwner: true,
     }),
     closeSession: () => {},
     reopenSession: () => {},
@@ -564,6 +583,7 @@ export function useAiChatSessions(): AiChatSessionsApi {
       createdAt: Date.now(),
       lastUsedAt: Date.now(),
       status: 'open',
+      isOwner: true,
     }),
   }
 }

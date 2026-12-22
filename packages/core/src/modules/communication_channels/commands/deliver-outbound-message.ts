@@ -77,6 +77,70 @@ export type DeliverOutboundMessageResult =
 export const COMMUNICATION_CHANNELS_DELIVER_OUTBOUND_COMMAND_ID =
   'communication_channels.message.deliver_outbound'
 
+const OUTBOUND_SEND_CLAIM_TTL_MS = 5 * 60_000
+const DELIVERY_CLAIM_TOKEN_KEY = 'deliveryClaimToken'
+const DELIVERY_CLAIM_EXPIRES_AT_KEY = 'deliveryClaimExpiresAt'
+
+function omitDeliveryClaim(metadata: Record<string, unknown> | undefined): Record<string, unknown> {
+  if (!metadata) return {}
+  return Object.fromEntries(
+    Object.entries(metadata).filter(
+      ([key]) => key !== DELIVERY_CLAIM_TOKEN_KEY && key !== DELIVERY_CLAIM_EXPIRES_AT_KEY,
+    ),
+  )
+}
+
+async function executeScopedSql<T>(
+  em: EntityManager,
+  sql: string,
+  params: unknown[],
+): Promise<T[]> {
+  // Always prefer `em.execute` so queries bind to the EntityManager's active
+  // transaction context (e.g. `SELECT ... FOR UPDATE` inside `em.begin()`).
+  return (await em.execute<T[]>(sql, params)) as T[]
+}
+
+async function claimOutboundDeliveryLink(
+  em: EntityManager,
+  args: {
+    linkId: string
+    scope: DeliverOutboundMessageInput['scope']
+    claimToken: string
+  },
+): Promise<boolean> {
+  const now = new Date()
+  const nowIso = now.toISOString()
+  const expiresAtIso = new Date(now.getTime() + OUTBOUND_SEND_CLAIM_TTL_MS).toISOString()
+  const claimed = await executeScopedSql<{ id: string }>(
+    em,
+    `UPDATE message_channel_links
+        SET delivery_status = 'pending',
+            channel_metadata = (CASE WHEN jsonb_typeof(channel_metadata) = 'object' THEN channel_metadata ELSE '{}'::jsonb END) || jsonb_build_object(
+              'deliveryClaimToken', ?::text,
+              'deliveryClaimExpiresAt', ?::text
+            )
+      WHERE id = ?::uuid
+        AND tenant_id = ?::uuid
+        AND ((?::uuid IS NULL AND organization_id IS NULL) OR organization_id = ?::uuid)
+        AND delivery_status IN ('pending', 'failed')
+        AND (
+          (CASE WHEN jsonb_typeof(channel_metadata) = 'object' THEN channel_metadata->>'deliveryClaimExpiresAt' END) IS NULL
+          OR (CASE WHEN jsonb_typeof(channel_metadata) = 'object' THEN channel_metadata->>'deliveryClaimExpiresAt' END) <= ?::text
+        )
+      RETURNING id`,
+    [
+      args.claimToken,
+      expiresAtIso,
+      args.linkId,
+      args.scope.tenantId,
+      args.scope.organizationId,
+      args.scope.organizationId,
+      nowIso,
+    ],
+  )
+  return Array.isArray(claimed) && claimed.length > 0
+}
+
 type CredentialsServiceLike = {
   resolve: (
     integrationId: string,
@@ -343,6 +407,44 @@ const deliverOutboundMessageCommand: CommandHandler<
       })
     }
 
+    const claimToken = randomUUID()
+    const claimed = await claimOutboundDeliveryLink(em, { linkId: link.id, scope: input.scope, claimToken })
+    if (!claimed) return { status: 'already_delivered', messageId: message.id, channelLinkId: link.id }
+
+    const claimedLink = link
+    const persistClaimedDelivery = async () => {
+      await em.begin()
+      try {
+        const rows = await executeScopedSql<{ id: string }>(em,
+          `SELECT id FROM message_channel_links
+            WHERE id = ?::uuid AND tenant_id = ?::uuid
+              AND organization_id IS NOT DISTINCT FROM ?::uuid
+              AND channel_metadata->>'deliveryClaimToken' = ? AND delivery_status = 'pending'
+            FOR UPDATE`,
+          [claimedLink.id, input.scope.tenantId, input.scope.organizationId, claimToken],
+        )
+        if (!rows.length) {
+          await em.rollback()
+          return false
+        }
+        if (claimedLink.deliveryStatus === 'failed') {
+          await em.execute(
+            `UPDATE message_channel_links SET delivery_status = 'failed', channel_metadata = ?::jsonb
+              WHERE id = ?::uuid AND tenant_id = ?::uuid AND organization_id IS NOT DISTINCT FROM ?::uuid
+              AND channel_metadata->>'deliveryClaimToken' = ?`,
+            [JSON.stringify(claimedLink.channelMetadata), claimedLink.id, input.scope.tenantId, input.scope.organizationId, claimToken],
+          )
+        }
+        await em.flush()
+        await em.commit()
+        return true
+      } catch (error) {
+        if (em.isInTransaction()) await em.rollback()
+        throw error
+      }
+    }
+
+    let accepted = false
     // (5) + (6) Convert + send.
     try {
       const outboundPayload = (link.channelPayload as Record<string, unknown> | null) ?? {}
@@ -356,7 +458,7 @@ const deliverOutboundMessageCommand: CommandHandler<
       // Pre-existing channelMetadata.references (string[]) so we can extend
       // it with the synthetic thread-token id without disturbing other refs
       // (e.g. the recipient's own reply chain).
-      const baseMetadata = (link.channelMetadata as Record<string, unknown> | undefined) ?? {}
+      const baseMetadata = omitDeliveryClaim(link.channelMetadata ?? undefined)
       const existingRefs = Array.isArray(baseMetadata.references)
         ? (baseMetadata.references as unknown[]).filter(
             (value): value is string => typeof value === 'string',
@@ -435,6 +537,7 @@ const deliverOutboundMessageCommand: CommandHandler<
         throw new Error(sendResult.error ?? `Adapter '${adapter.providerKey}' reported send failure`)
       }
 
+      accepted = true
       // (7) Persist success records.
       //
       // Pre-generate the ExternalMessage PK client-side. The PK uses
@@ -468,8 +571,9 @@ const deliverOutboundMessageCommand: CommandHandler<
       link.deliveryStatus = sendResult.status === 'sent' ? 'sent' : 'queued'
       link.externalMessageId = externalMessageRowId
       link.channelMetadata = {
-        ...((link.channelMetadata as Record<string, unknown> | undefined) ?? {}),
+        ...omitDeliveryClaim(link.channelMetadata ?? undefined),
         ...(converted.metadata ?? {}),
+        providerMessageId: stringOrUndefined(sendResult.metadata?.providerMessageId) ?? sendResult.externalMessageId,
         externalMessageId: sendResult.externalMessageId,
         // Always persist the RFC2822 Message-ID so inbound reply matching (JWZ
         // strategy in lib/thread-matcher) and sent-folder dedup can resolve this
@@ -496,7 +600,7 @@ const deliverOutboundMessageCommand: CommandHandler<
         // conversation's ref.
         ...(providerConversationId ? { providerConversationId } : {}),
       }
-      await em.flush()
+      if (!await persistClaimedDelivery()) return { status: 'already_delivered', messageId: message.id, channelLinkId: link.id }
 
       // A first send through `sendAsUser` sits in an `outbound:<thread>` placeholder
       // conversation. Adopt the provider's own conversation id so the provider's copy
@@ -568,12 +672,13 @@ const deliverOutboundMessageCommand: CommandHandler<
         providerKey: channel.providerKey,
       }
     } catch (sendErr) {
+      if (accepted) throw sendErr
       // (8) Failure path — classify, persist, emit, return.
       const classification = classifyOutboundError(sendErr)
       const requiresReauth = isReauthError(classification)
       link.deliveryStatus = 'failed'
       link.channelMetadata = {
-        ...((link.channelMetadata as Record<string, unknown> | undefined) ?? {}),
+        ...omitDeliveryClaim(link.channelMetadata ?? undefined),
         lastError: classification.message,
         lastErrorAt: new Date().toISOString(),
         transient: classification.transient,
@@ -587,7 +692,7 @@ const deliverOutboundMessageCommand: CommandHandler<
       if (requiresReauth) {
         channel.status = 'requires_reauth'
       }
-      await em.flush()
+      if (!await persistClaimedDelivery()) return { status: 'already_delivered', messageId: message.id, channelLinkId: link.id }
 
       try {
         await integrationLog?.error?.({

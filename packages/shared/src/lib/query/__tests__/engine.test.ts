@@ -1,3 +1,4 @@
+import { getSearchModuleConfigs, registerSearchModuleConfigs } from '../../../modules/search'
 import { BasicQueryEngine } from '../engine'
 import { SortDir } from '../types'
 import { registerModules } from '../../i18n/server'
@@ -1435,6 +1436,34 @@ describe('BasicQueryEngine like/ilike routing by column encryption', () => {
       .filter((w: any) => Array.isArray(w) && String(w[0]).includes(column) && w[1] === 'ilike')
       .map((w: any) => String(w[2]))
   }
+
+  test.each(['true', 'false'])('literal fields keep one plaintext pattern with tokens and global flag %s', async (flag) => {
+    process.env.OM_SEARCH_USE_ILIKE_FOR_NON_ENCRYPTED_FIELDS = flag
+    const previous = getSearchModuleConfigs()
+    const fieldPolicy = { searchable: ['display_name'], literalSearchFields: ['display_name'] }
+    registerSearchModuleConfigs([{ entities: [{ entityId: 'customers:customer_entity', fieldPolicy }] }])
+    try {
+      for (const fields of [[], ['displayName'], null]) {
+        clearEncryptedLikeFieldsCache()
+        const db = fakeDbWithTokens()
+        const getEncryptedFieldNames = jest.fn(async () => fields ?? [])
+        if (!fields) getEncryptedFieldNames.mockRejectedValueOnce(new Error('[internal] map unavailable'))
+        const engine = new BasicQueryEngine({} as never, () => db as never, () => ({ getEncryptedFieldNames }))
+        const tokens = jest.spyOn(engine, 'applySearchTokens' as never)
+        const value = '%Bug meeting-42%'
+        await engine.query('customers:customer_entity', {
+          tenantId: 't1', fields: ['id'], filters: { display_name: { $ilike: value } },
+          page: { page: 1, pageSize: 10 },
+        })
+        const plaintext = fields?.length === 0
+        expect(ilikePatternsFor(db, 'customer_entities', 'display_name')).toEqual(plaintext ? [value] : [])
+        if (plaintext) expect(tokens).not.toHaveBeenCalled()
+        else expect(tokens).toHaveBeenCalled()
+      }
+    } finally {
+      registerSearchModuleConfigs(previous)
+    }
+  })
 
   test('a plaintext base column runs as SQL ILIKE even when tokens are available', async () => {
     const fakeDb = fakeDbWithTokens()

@@ -7,6 +7,8 @@ import {
   type CompiledQuery,
 } from 'kysely'
 
+const secondOrgId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+const resolveScope = jest.fn(() => ({ filterIds: [orgId], selectedId: orgId }))
 const tenantId = '11111111-1111-4111-8111-111111111111'
 const orgId = '22222222-2222-4222-8222-222222222222'
 
@@ -55,7 +57,7 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
 }))
 
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
-  resolveOrganizationScopeForRequest: async () => ({ filterIds: [orgId], selectedId: orgId }),
+  resolveOrganizationScopeForRequest: async () => resolveScope(),
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
@@ -167,5 +169,19 @@ describe('interaction disjunction isolation (#8883)', () => {
       expect(compiled.sql).toContain('"entity_id" =')
       expect(compiled.parameters).toEqual(expect.arrayContaining([tenantId, orgId, entityId]))
     }
+  })
+})
+
+describe('child organization scope', () => {
+  test('preserves descendant organizations from scope.filterIds when parent organization is selected (#11959)', async () => {
+    resolveScope.mockReturnValueOnce({ filterIds: [orgId, secondOrgId], selectedId: orgId })
+    const dealId = '55555555-5555-4555-8555-555555555555'
+    const response = await GET(new Request(
+      `https://example.test/api/customers/interactions?dealId=${dealId}`,
+    ))
+    expect(response.status).toBe(200)
+    const compiled = rowsQuery()!
+    expect(compiled.sql).toContain('"organization_id" in')
+    expect(compiled.parameters).toEqual(expect.arrayContaining([tenantId, orgId, secondOrgId, dealId]))
   })
 })

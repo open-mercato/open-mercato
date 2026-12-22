@@ -6,6 +6,7 @@
   "currencies.create.title": "Crear Moneda",
   "currencies.currencies.update": "Actualizar moneda",
   "currencies.edit.title": "Editar Moneda",
+  "currencies.errors.codeChangeHasRates": "No se puede cambiar el código de esta moneda mientras haya tipos de cambio activos que lo usen. Elimine o desactive primero esos tipos de cambio.",
   "currencies.exchange_rates.update": "Actualizar tipo de cambio",
   "currencies.fetch.description": "Gestionar la obtención automática de tipos de cambio desde proveedores externos",
   "currencies.fetch.disabled": "Deshabilitado",

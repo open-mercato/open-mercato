@@ -155,6 +155,22 @@ describe('wms inventory low stock event profile resolution', () => {
     ;(emitWmsEvent as jest.Mock).mockClear()
   })
 
+  it.each(['receive', 'adjust'])('enforces product-level lot tracking on %s', async (operation) => {
+    const { em } = createEm([{ product_id: PRODUCT_ID }])
+    const balance = buildBalance()
+    mockLookups(balance, {
+      variant: null,
+      product: { tenantId: TENANT, organizationId: ORG, catalogProductId: PRODUCT_ID, trackLot: true },
+    })
+    const run = async () => operation === 'adjust' ? adjustDown(em, -1) :
+      commandRegistry.get('wms.inventory.receive')!.execute({
+        organizationId: ORG, tenantId: TENANT, warehouseId: WAREHOUSE_ID, locationId: LOCATION_ID,
+        catalogVariantId: VARIANT_ID, quantity: 1, referenceType: 'manual', referenceId: REFERENCE_ID,
+        performedBy: USER_ID,
+      }, createCtx(em) as never)
+    await expect(run()).rejects.toMatchObject({ status: 422, body: { error: 'lot_required' } })
+  })
+
   it('emits low stock from a product-level profile when the variant has no profile of its own', async () => {
     const { em, execute } = createEm([{ product_id: PRODUCT_ID }])
     const balance = buildBalance()

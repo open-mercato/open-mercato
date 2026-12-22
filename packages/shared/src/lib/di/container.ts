@@ -74,7 +74,9 @@ function isBootstrapCacheEnabled(): boolean {
 function getBootstrapCache(): BootstrapCacheEntry | null {
   if (!isBootstrapCacheEnabled()) return null
   const existing = (globalThis as any)[BOOTSTRAP_CACHE_KEY]
-  return existing && typeof existing === 'object' ? (existing as BootstrapCacheEntry) : null
+  const entry = existing && typeof existing === 'object' ? (existing as BootstrapCacheEntry) : null
+  if (entry?.tenantEncryptionService && typeof (entry.tenantEncryptionService as Resolver<unknown>).resolve !== 'function') return null
+  return entry
 }
 
 function setBootstrapCache(entry: BootstrapCacheEntry): void {
@@ -86,6 +88,10 @@ function harvestBootstrapCache(container: AwilixContainer): BootstrapCacheEntry 
   const entry: BootstrapCacheEntry = {}
   for (const key of BOOTSTRAP_CACHE_KEYS) {
     try {
+      if (key === 'tenantEncryptionService') {
+        entry[key] = container.registrations[key]
+        continue
+      }
       const value: unknown = container.resolve(key as never)
       if (value !== undefined && value !== null) entry[key] = value
     } catch {
@@ -277,7 +283,7 @@ async function buildRequestContainer(): Promise<AppContainer> {
     if (cached) {
       const replay: Record<string, any> = {}
       for (const [key, value] of Object.entries(cached)) {
-        if (value !== undefined && value !== null) replay[key] = asValue(value)
+        if (value !== undefined && value !== null) replay[key] = key === 'tenantEncryptionService' ? value : asValue(value)
       }
       if (Object.keys(replay).length > 0) container.register(replay)
     } else {

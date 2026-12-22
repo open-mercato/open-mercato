@@ -72,6 +72,7 @@ import {
   type AiChatMessageUiPart,
   type AiChatToolCallSnapshot,
 } from './useAiChat'
+import { useAiChatSessions } from './AiChatSessions'
 import { useAiChatUpload } from './useAiChatUpload'
 import { useAiShortcuts } from './useAiShortcuts'
 import { LoopTracePanel, type LoopTracePanelTrace } from './LoopTracePanel'
@@ -1316,7 +1317,10 @@ export function AiChat({
     [agent],
   )
 
+  const sessionsApi = useAiChatSessions()
+  const session = sessionsApi.state.sessions.find((entry) => entry.conversationId === conversationId)
   const chat = useAiChat({
+    initialIsOwner: session?.isOwner,
     agent,
     apiPath,
     pageContext,
@@ -1429,7 +1433,7 @@ export function AiChat({
 
   const handleSendMessage = React.useCallback(
     (text: string) => {
-      if (!text.trim() || isBusy) return
+      if (!text.trim() || isBusy || chat.isOwner === false || chat.isHydratingOwnership) return
       // Block send while any attachment is still uploading. Without this guard
       // the message would ship with an empty attachmentIds list (the chip is
       // visible but the server hasn't returned an id yet), the model would
@@ -1665,7 +1669,7 @@ export function AiChat({
           <WelcomeState
             title={welcomeTitle}
             description={welcomeDescription}
-            suggestions={suggestions}
+            suggestions={chat.isOwner === false || chat.isHydratingOwnership ? undefined : suggestions}
             onSuggestionClick={handleSendMessage}
           />
         ) : (
@@ -1698,7 +1702,7 @@ export function AiChat({
         ) : null}
       </div>
 
-      {chat.error ? (
+      {chat.error && chat.error.code !== 'conversation_read_only' ? (
         <Alert status={errorStatus} data-ai-chat-error={chat.error.code ?? 'unknown'}>
           <AlertTitle>
             {t('ai_assistant.chat.errorTitle', 'Agent dispatch failed')}
@@ -1721,7 +1725,7 @@ export function AiChat({
         </div>
       ) : null}
       <form
-        className={cn('flex min-w-0 flex-col gap-2', chat.isOwner === false && 'hidden')}
+        className={cn('flex min-w-0 flex-col gap-2', (chat.isOwner === false || chat.isHydratingOwnership) && 'hidden')}
         onSubmit={(event) => {
           event.preventDefault()
           handleSubmit()

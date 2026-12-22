@@ -1,7 +1,7 @@
 import { describe, it, expect, jest, beforeEach, afterEach } from '@jest/globals'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
-import { executeCallApi } from '../activity-executor'
+import { executeActivity, executeCallApi } from '../activity-executor'
 import type { WorkflowInstance } from '../../data/entities'
 import { createTransactionalEntityManagerDouble } from '../../../../test-utils/transactionalEntityManagerDouble'
 
@@ -117,6 +117,29 @@ describe('executeCallApi', () => {
         },
       },
     }
+  })
+
+  const executeWithRetries = () => executeActivity(mockEm, mockContainer, {
+    activityId: 'call-api-refusal-retry',
+    activityType: 'CALL_API',
+    config: { endpoint: '/api/sales/orders' },
+    retryPolicy: { maxAttempts: 3, initialIntervalMs: 1, backoffCoefficient: 1, maxIntervalMs: 1 },
+  }, mockContext)
+
+  it('refuses missing roles without retrying', async () => {
+    jest.mocked(mockEm.find).mockResolvedValue([])
+    const result = await executeWithRetries()
+    expect(result.error).toMatch(/no traceable user roles/)
+    expect(result.retryCount).toBe(1)
+    expect(mockFetch).not.toHaveBeenCalled()
+  })
+
+  it('does not resend after a tenant mismatch', async () => {
+    mockFetch.mockResolvedValue(Response.json({ tenantId: 'tenant-other' }))
+    const result = await executeWithRetries()
+    expect(result.error).toMatch(/Tenant ID mismatch/)
+    expect(result.retryCount).toBe(1)
+    expect(mockFetch).toHaveBeenCalledTimes(1)
   })
 
   it('should create one-time API key, make request, and delete key', async () => {

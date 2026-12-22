@@ -213,6 +213,18 @@ describe.each(['create', 'update'] as const)('customers.deals.%s pipeline refere
     jest.clearAllMocks()
   })
 
+  it('rejects a missing deal owner before writing', async () => {
+    const harness = createHarness()
+    const input = action === 'create'
+      ? { tenantId: ids.tenant, organizationId: ids.organization, title: 'Rejected deal', ownerUserId: ids.stage }
+      : { id: ids.deal, ownerUserId: ids.stage }
+    await expect(command(`customers.deals.${action}`).execute(input, harness.ctx)).rejects.toMatchObject({
+      status: 400,
+      body: { error: 'User not found' },
+    })
+    expectNoWrites(harness)
+  })
+
   it.each(invalidReferences)('rejects $name before writing deal, dictionary, transitions, or events', async (reference) => {
     const harness = createHarness(reference)
     const input = action === 'create'

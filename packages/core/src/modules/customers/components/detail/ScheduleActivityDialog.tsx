@@ -117,6 +117,7 @@ interface ScheduleActivityDialogProps {
   onClose: () => void
   entityId: string
   dealId?: string | null
+  organizationId?: string | null
   entityName?: string
   companyName?: string | null
   entityType: 'company' | 'person' | 'deal'
@@ -132,6 +133,7 @@ export function ScheduleActivityDialog({
   onClose,
   entityId,
   dealId = null,
+  organizationId = null,
   entityName,
   companyName,
   entityType,
@@ -428,8 +430,10 @@ export function ScheduleActivityDialog({
       // the activity's record on multi-entity pages like the deal detail view. This
       // dialog has no entity picker, so an edit must never silently re-link (#6050).
       const payloadEntityId = isSaveEdit && editData?.entityId ? editData.entityId : entityId
+      const normalizedOrganizationId = organizationId?.trim() || null
       const payload = {
         ...(isSaveEdit ? { id: editData!.id } : {}),
+        ...(!isSaveEdit && normalizedOrganizationId ? { organizationId: normalizedOrganizationId } : {}),
         entityId: payloadEntityId,
         dealId,
         interactionType: state.activityType,

@@ -387,3 +387,14 @@ describe('computeAvailability — no policy service registered (availability eje
     expect(result.byItem['p2:v2'].canFulfil).toBe(true)
   })
 })
+
+it('excludes archived locations from the scoped stock aggregation', async () => {
+  const { em, execute } = makeEm()
+  await computeAvailability(em, makeContainer(jest.fn().mockResolvedValue([overlay()])), makeQuery([
+    { catalogProductId: 'p1', catalogVariantId: 'v1', quantity: 1 },
+  ]))
+  const sql = execute.mock.calls.find(([query]) => query.includes('wms_inventory_balances'))?.[0]
+  expect(sql).toContain('loc.deleted_at is null')
+  expect(sql).toContain('loc.tenant_id = b.tenant_id')
+  expect(sql).toContain('loc.organization_id = b.organization_id')
+})

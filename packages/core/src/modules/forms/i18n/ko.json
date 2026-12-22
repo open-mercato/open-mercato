@@ -352,6 +352,7 @@
   "forms.runner.signature.typed_placeholder": "Type your full name",
   "forms.runner.start.cta": "Start a new submission",
   "forms.runner.submit.error": "Could not submit the form. Try again.",
+  "forms.runner.title": "양식",
   "forms.runner.validation.address.required": "Please complete the required address fields.",
   "forms.runner.validation.email.default": "Please enter a valid email address.",
   "forms.runner.validation.matrix.rowRequired": "Please answer every required row.",

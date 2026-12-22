@@ -1,6 +1,7 @@
 // Note: Generated files and DI container are imported statically to avoid ESM/CJS interop issues.
 // Commands that need to run before generation (e.g., `init`) handle missing modules gracefully.
 
+import { assertTenantEncryptionKeyConfigured, DEV_SERVER_CHILD_ENV } from '@open-mercato/shared/lib/encryption/keyRequirement'
 import { registerWorkerShutdownHook, runWorker } from '@open-mercato/queue/worker'
 import { isProductionBuildPhase, startModuleRuntimes } from './lib/module-runtimes'
 import type { Module, ModuleWorker } from '@open-mercato/shared/modules/registry'
@@ -9,7 +10,8 @@ export { getCliModules, hasCliModules, registerCliModules }
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { getSslConfig } from '@open-mercato/shared/lib/db/ssl'
 import { getRedisUrl, getRedisUrlOrThrow, parseRedisUrl } from '@open-mercato/shared/lib/redis/connection'
-import { resolveInitDerivedSecrets, resolveInitSuperadminCredentials } from './lib/init-secrets'
+import { resolveInitDerivedSecrets, resolveInitSuperadminCredentials, createInitTranslator } from './lib/init-secrets'
+import { redactCliArgs, redactCliText } from './lib/cli-output'
 import { assertEphemeralDatabaseConnection, assertEphemeralDatabaseOwnership, readEphemeralDatabaseGuard } from './lib/testing/ephemeral-database-guard'
 import {
   resolveAutoSpawnWorkersMode,
@@ -251,18 +253,10 @@ const SENSITIVE_MODULE_CLI_OPTIONS_BY_COMMAND = new Map<string, string[]>([
   ['seeds:load', ['--key']],
 ])
 
-function redactSensitiveModuleCliArgs(args: string[], commandKey: string): string[] {
+function getSensitiveModuleCliOptions(commandKey: string): ReadonlySet<string> {
   const sensitive = new Set(SENSITIVE_MODULE_CLI_OPTIONS)
   for (const option of SENSITIVE_MODULE_CLI_OPTIONS_BY_COMMAND.get(commandKey) ?? []) sensitive.add(option)
-  return args.map((argument, index) => {
-    const separatorIndex = argument.indexOf('=')
-    if (separatorIndex > 0) {
-      const option = argument.slice(0, separatorIndex)
-      if (sensitive.has(option)) return `${option}=****`
-    }
-    if (index > 0 && sensitive.has(args[index - 1]!)) return '****'
-    return argument
-  })
+  return sensitive
 }
 
 function formatInitFailureMessage(error: unknown): string {
@@ -1370,7 +1364,7 @@ export async function run(argv = process.argv) {
       pushUser('Admin', '🧰', adminEmailDerived, adminPasswordOverride ?? password)
       pushUser('Employee', '👷', employeeEmailDerived, employeePasswordOverride ?? password)
       // Simplified success message: we know which users were created
-      console.log('🎉 App initialization complete!\n')
+      console.log(`🎉 ${createInitTranslator(process.env)('cli.init.complete')}\n`)
       console.log('╔══════════════════════════════════════════════════════════════╗')
       console.log('║  🚀 You\'re now ready to start development!                   ║')
       console.log('║                                                              ║')
@@ -1381,7 +1375,10 @@ export async function run(argv = process.argv) {
       for (const entry of createdUsers) {
         const label = `${entry.icon} ${entry.label}:`
         const labelPad = padByCodePointWidth(label, 13)
-        const entryPassword = createdPasswords.get(entry.email.toLowerCase()) ?? password
+        const originalPassword = createdPasswords.get(entry.email.toLowerCase()) ?? password
+        const entryPassword = parseBooleanToken(process.env.OM_INTEGRATION_TEST) === true
+          ? '[redacted]'
+          : (process.env.NODE_ENV ?? '').trim().toLowerCase() === 'production' ? '****' : originalPassword
         console.log(`║    ${labelPad}${entry.email.padEnd(42)} ║`)
         console.log(`║       Password: ${entryPassword.padEnd(44)} ║`)
       }
@@ -1391,7 +1388,7 @@ export async function run(argv = process.argv) {
 
       return 0
     } catch (error: unknown) {
-      console.error('❌ Initialization failed:', formatInitFailureMessage(error))
+      console.error('❌ Initialization failed:', redactCliText(formatInitFailureMessage(error), parts))
       return 1
     }
   }
@@ -2288,6 +2285,7 @@ export async function run(argv = process.argv) {
             while (!stopping) {
               envReloader.reload()
               const runtimeEnv = buildServerProcessEnvironment(process.env)
+              runtimeEnv[DEV_SERVER_CHILD_ENV] = String(process.pid)
               // buildServerProcessEnvironment forces NODE_ENV=production, so the
               // logging facade's dev defaults (pretty output, debug level) never
               // apply to the spawned Next.js/worker/scheduler processes on their
@@ -2490,6 +2488,8 @@ export async function run(argv = process.argv) {
           const autoSpawnSchedulerMode = resolveAutoSpawnSchedulerMode(process.env)
           const queueStrategy = process.env.QUEUE_STRATEGY || 'local'
           const runtimeEnv = buildServerProcessEnvironment(process.env)
+          delete runtimeEnv[DEV_SERVER_CHILD_ENV]
+          assertTenantEncryptionKeyConfigured(runtimeEnv)
           // Guard the default-on events single-delivery (see the dev `server`
           // command): fall back to safe inline dual-dispatch when this process
           // runs no events worker, keeping process.env and runtimeEnv in sync.
@@ -2566,7 +2566,9 @@ export async function run(argv = process.argv) {
 
           try {
             // Start Next.js production server
-            const nextProcess = spawn('node', [nextBin, 'start'], {
+            const hostname = runtimeEnv.OM_SERVER_HOSTNAME?.trim()
+            const nextArgs = hostname ? [nextBin, 'start', '--hostname', hostname] : [nextBin, 'start']
+            const nextProcess = spawn('node', nextArgs, {
               stdio: 'inherit',
               env: runtimeEnv,
               cwd: appDir,
@@ -2733,20 +2735,25 @@ export async function run(argv = process.argv) {
 
   console.log('')
   const started = Date.now()
+  const sensitiveOptions = getSensitiveModuleCliOptions(`${modName}:${cmdName}`)
   const commandArgs = modName === 'deploy' && cmdName === 'railway'
     ? (await import('./lib/deploy/railway/options')).redactRailwayCliArgs(rest)
     : rest
-  const loggedArgs = redactSensitiveModuleCliArgs(commandArgs, `${modName}:${cmdName}`)
-  console.log(`🚀 Running ${modName}:${cmdName} ${loggedArgs.join(' ')}`)
+  const loggedArgs = redactCliArgs(rest, sensitiveOptions)
+    .map((argument, index) => argument === rest[index] ? commandArgs[index]! : argument)
+  console.log(`🚀 Running ${modName}:${cmdName} ${redactCliText(loggedArgs.join(' '), [], {})}`)
   try {
+    if (['queue:worker', 'scheduler:start', 'search:worker', 'ai_assistant:mcp:serve', 'ai_assistant:mcp:serve-http', 'workflows:start-worker', 'channel_discord:start-gateway'].includes(`${modName}:${cmdName}`) && !rest.some(arg => arg === '--help' || arg === '-h')) {
+      assertTenantEncryptionKeyConfigured()
+    }
     await cmd.run(rest)
     if (modName !== 'deploy' || cmdName !== 'railway') {
       const ms = Date.now() - started
       console.log(`⏱️ Done in ${ms}ms`)
     }
     return 0
-  } catch (e: any) {
-    console.error(`💥 Failed: ${formatCliFailureMessage(modName, cmdName, e)}`)
+  } catch (error: unknown) {
+    console.error(`💥 Failed: ${redactCliText(formatCliFailureMessage(modName, cmdName, error), rest, process.env, sensitiveOptions)}`)
     return 1
   }
 }

@@ -16,6 +16,7 @@ import {
   createLocalizedUpdateBusinessRuleSchema,
   businessRuleFilterSchema,
   ruleTypeSchema,
+  isEffectiveDateRangeInverted,
 } from '../../data/validators'
 import {
   invalidateBusinessRuleDiscoveryCache,
@@ -354,6 +355,15 @@ export async function PUT(req: Request) {
   if (touchesOpenMercatoCall) {
     const accessError = await requireOpenMercatoCallConfiguratorAccess(container, auth)
     if (accessError) return accessError
+  }
+
+  const patchesEffectiveWindow = parsed.data.effectiveFrom !== undefined || parsed.data.effectiveTo !== undefined
+  if (patchesEffectiveWindow && isEffectiveDateRangeInverted(
+    parsed.data.effectiveFrom !== undefined ? parsed.data.effectiveFrom : rule.effectiveFrom,
+    parsed.data.effectiveTo !== undefined ? parsed.data.effectiveTo : rule.effectiveTo,
+  )) {
+    const details = `effectiveTo: ${t('business_rules.rules.form.errors.effectiveToBeforeFrom')}`
+    return NextResponse.json({ error: `Validation failed: ${details}` }, { status: 400 })
   }
 
   const actionErrors = [

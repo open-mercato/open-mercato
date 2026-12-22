@@ -1,5 +1,6 @@
 "use client"
 
+import { parseDealAmount } from './create/dealNumericInput'
 import * as React from 'react'
 import { z } from 'zod'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
@@ -1068,6 +1069,7 @@ export function DealForm({
       id: 'valueAmount',
       label: t('customers.people.detail.deals.fields.valueAmount', 'Amount'),
       type: 'number',
+      parseValue: parseDealAmount,
       layout: 'half',
     },
     {

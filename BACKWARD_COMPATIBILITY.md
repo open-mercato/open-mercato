@@ -644,3 +644,7 @@ history and rotate factors: [migration](UPGRADE_NOTES.md#mfa-removal-audit-histo
 ## #9118 (2026-11-13)
 
 The STABLE settings PUT rejects masked keys when an adapter URL changes. A compatibility bridge would retain the credential disclosure. The source change received a steps 1–3 waiver. The v0.9 backport requires named maintainer approval and personal security QA on the final head. [Migration](UPGRADE_NOTES.md#web-search-credentials-must-be-re-entered-when-urls-change-9118) · [Spec](.ai/specs/enterprise/2026-07-11-agent-web-search-tool.md#credential-retargeting-protection-9118) · [Source waiver by @kmrosiek](https://github.com/open-mercato/open-mercato/pull/9438#issuecomment-7583965661)
+
+### 2026-12-19 — Production tenant encryption (#10176)
+
+Proposed security exception for the STABLE default KMS startup behavior. Allowing production to fall back to a no-op provider without a key while encryption is enabled lets deployments with plaintext fallback continue writing sensitive fields unencrypted. A warning period leaves that path open. Configure the existing key or Vault before deployment as described in [Upgrade Notes](UPGRADE_NOTES.md#production-tenant-encryption-10176). Named maintainer acknowledgment is pending and required before merge.

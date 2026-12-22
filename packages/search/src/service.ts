@@ -8,9 +8,10 @@ import type {
   IndexableRecord,
   PresenterEnricherFn,
 } from './types'
-import { getSearchModuleConfigs } from '@open-mercato/shared/modules/search'
+import { resolveEntityIndexStrategies } from './lib/entity-strategy-policy'
 import { mergeAndRankResults } from './lib/merger'
 import { searchError } from './lib/debug'
+import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 
 /**
  * Default merge configuration.
@@ -25,6 +26,84 @@ const DEFAULT_MERGE_CONFIG: ResultMergeConfig = {
  * long enough to skip per-request RTT to remote backends on hot paths.
  */
 const STRATEGY_AVAILABILITY_CACHE_TTL_MS = 2_000
+
+/** @internal Marks the optional method returning a strategy's backend availability cache key. */
+export const STRATEGY_AVAILABILITY_CACHE_KEY = Symbol.for('@open-mercato/search.strategyAvailabilityCacheKey.v1')
+const GLOBAL_AVAILABILITY_CACHE_KEY = Symbol.for('@open-mercato/search.strategyAvailabilityCache.v1')
+
+/** @internal */
+export type StrategyAvailabilityCacheKey = {
+  /** Stable object or function identity representing the underlying driver or health probe. */
+  target: object
+  /** Optional sub-key separating availability preconditions that share the same target. */
+  variant?: string
+}
+
+type StrategyWithAvailabilityCacheKey = SearchStrategy & {
+  [STRATEGY_AVAILABILITY_CACHE_KEY]?: () => StrategyAvailabilityCacheKey
+}
+
+type AvailabilityCacheEntry = {
+  value: boolean
+  expiresAt: number
+}
+
+type AvailabilitySlot = {
+  entries: Map<string, AvailabilityCacheEntry>
+  inflight: Map<string, Promise<boolean>>
+}
+
+type AvailabilityStore = WeakMap<object, AvailabilitySlot>
+
+function isAvailabilitySingletonCacheEnabled(): boolean {
+  return !parseBooleanWithDefault(process.env.SEARCH_DISABLE_SINGLETON_CACHE, false)
+}
+
+function getProcessAvailabilityStore(): AvailabilityStore {
+  const globals = globalThis as Record<PropertyKey, unknown>
+  let store = globals[GLOBAL_AVAILABILITY_CACHE_KEY] as AvailabilityStore | undefined
+  if (!store) {
+    store = new WeakMap<object, AvailabilitySlot>()
+    globals[GLOBAL_AVAILABILITY_CACHE_KEY] = store
+  }
+  return store
+}
+
+function getOrCreateAvailabilitySlot(store: AvailabilityStore, target: object): AvailabilitySlot {
+  let slot = store.get(target)
+  if (!slot) {
+    slot = {
+      entries: new Map(),
+      inflight: new Map(),
+    }
+    store.set(target, slot)
+  }
+  return slot
+}
+
+function resolveStrategyAvailabilityCacheKey(strategy: SearchStrategy): { target: object; variant: string } {
+  const resolver = (strategy as StrategyWithAvailabilityCacheKey)[STRATEGY_AVAILABILITY_CACHE_KEY]
+  if (typeof resolver === 'function') {
+    try {
+      const key = resolver.call(strategy)
+      if (key && key.target && (typeof key.target === 'object' || typeof key.target === 'function')) {
+        return { target: key.target, variant: key.variant ?? '' }
+      }
+    } catch (error) {
+      searchError('SearchService', 'search.availability_cache_key_failed', {
+        strategyId: strategy.id,
+      })
+      return { target: strategy, variant: '' }
+    }
+  }
+  return { target: strategy, variant: '' }
+}
+
+function invalidateStrategyAvailability(store: AvailabilityStore, strategy: SearchStrategy): void {
+  const { target } = resolveStrategyAvailabilityCacheKey(strategy)
+  // Delete the whole backend slot so every variant (e.g. embedding-ready / embedding-unavailable) re-probes.
+  store.delete(target)
+}
 
 /**
  * Maximum records indexed at once when bulkIndex falls back to per-record writes
@@ -114,8 +193,7 @@ export class SearchService {
   private readonly mergeConfig: ResultMergeConfig
   private readonly presenterEnricher?: PresenterEnricherFn
   private readonly resolveEntityStrategies?: SearchServiceOptions['resolveEntityStrategies']
-  private readonly availabilityCache = new Map<SearchStrategyId, { value: boolean; expiresAt: number }>()
-  private readonly availabilityInflight = new Map<SearchStrategyId, Promise<boolean>>()
+  private readonly availabilityStore: AvailabilityStore
   private readonly availabilityCacheTtlMs: number
 
   constructor(options: SearchServiceOptions = {}) {
@@ -128,6 +206,9 @@ export class SearchService {
     this.mergeConfig = options.mergeConfig ?? DEFAULT_MERGE_CONFIG
     this.presenterEnricher = options.presenterEnricher
     this.resolveEntityStrategies = options.resolveEntityStrategies
+    this.availabilityStore = isAvailabilitySingletonCacheEnabled()
+      ? getProcessAvailabilityStore()
+      : new WeakMap<object, AvailabilitySlot>()
     this.availabilityCacheTtlMs = options.availabilityCacheTtlMs ?? STRATEGY_AVAILABILITY_CACHE_TTL_MS
   }
 
@@ -384,9 +465,12 @@ export class SearchService {
    * @param strategy - Strategy to register
    */
   registerStrategy(strategy: SearchStrategy): void {
+    const previous = this.strategies.get(strategy.id)
+    if (previous && previous !== strategy) {
+      invalidateStrategyAvailability(this.availabilityStore, previous)
+    }
     this.strategies.set(strategy.id, strategy)
-    this.availabilityCache.delete(strategy.id)
-    this.availabilityInflight.delete(strategy.id)
+    invalidateStrategyAvailability(this.availabilityStore, strategy)
   }
 
   /**
@@ -395,9 +479,11 @@ export class SearchService {
    * @param strategyId - Strategy ID to remove
    */
   unregisterStrategy(strategyId: SearchStrategyId): void {
+    const previous = this.strategies.get(strategyId)
     this.strategies.delete(strategyId)
-    this.availabilityCache.delete(strategyId)
-    this.availabilityInflight.delete(strategyId)
+    if (previous) {
+      invalidateStrategyAvailability(this.availabilityStore, previous)
+    }
   }
 
   /**
@@ -407,12 +493,15 @@ export class SearchService {
    */
   invalidateAvailabilityCache(strategyId?: SearchStrategyId): void {
     if (strategyId) {
-      this.availabilityCache.delete(strategyId)
-      this.availabilityInflight.delete(strategyId)
+      const strategy = this.strategies.get(strategyId)
+      if (strategy) {
+        invalidateStrategyAvailability(this.availabilityStore, strategy)
+      }
       return
     }
-    this.availabilityCache.clear()
-    this.availabilityInflight.clear()
+    for (const strategy of this.strategies.values()) {
+      invalidateStrategyAvailability(this.availabilityStore, strategy)
+    }
   }
 
   /**
@@ -456,32 +545,43 @@ export class SearchService {
    * thundering-herd on remote backends.
    */
   private async checkStrategyAvailability(strategy: SearchStrategy): Promise<boolean> {
+    const { target, variant } = resolveStrategyAvailabilityCacheKey(strategy)
+    const slot = getOrCreateAvailabilitySlot(this.availabilityStore, target)
     const now = Date.now()
-    const cached = this.availabilityCache.get(strategy.id)
-    if (cached && cached.expiresAt > now) return cached.value
+    if (this.availabilityCacheTtlMs > 0) {
+      const cached = slot.entries.get(variant)
+      if (cached && cached.expiresAt > now) return cached.value
+    }
 
-    const inflight = this.availabilityInflight.get(strategy.id)
+    const inflight = slot.inflight.get(variant)
     if (inflight) return inflight
 
-    const probe = (async () => {
+    let probe: Promise<boolean> | undefined
+    probe = (async () => {
       try {
         const value = await strategy.isAvailable()
-        this.availabilityCache.set(strategy.id, {
-          value,
-          expiresAt: Date.now() + this.availabilityCacheTtlMs,
-        })
+        if (this.availabilityCacheTtlMs > 0 && this.availabilityStore.get(target) === slot) {
+          slot.entries.set(variant, {
+            value,
+            expiresAt: Date.now() + this.availabilityCacheTtlMs,
+          })
+        }
         return value
       } catch {
-        this.availabilityCache.set(strategy.id, {
-          value: false,
-          expiresAt: Date.now() + this.availabilityCacheTtlMs,
-        })
+        if (this.availabilityCacheTtlMs > 0 && this.availabilityStore.get(target) === slot) {
+          slot.entries.set(variant, {
+            value: false,
+            expiresAt: Date.now() + this.availabilityCacheTtlMs,
+          })
+        }
         return false
       } finally {
-        this.availabilityInflight.delete(strategy.id)
+        if (probe && slot.inflight.get(variant) === probe) {
+          slot.inflight.delete(variant)
+        }
       }
     })()
-    this.availabilityInflight.set(strategy.id, probe)
+    slot.inflight.set(variant, probe)
     return probe
   }
 
@@ -490,12 +590,7 @@ export class SearchService {
       const allowedStrategies = this.resolveEntityStrategies(entityId)
       return allowedStrategies === undefined || allowedStrategies.includes(strategyId)
     }
-    let allowedStrategies: SearchStrategyId[] | undefined
-    for (const moduleConfig of getSearchModuleConfigs()) {
-      for (const entityConfig of moduleConfig.entities) {
-        if (entityConfig.entityId === entityId) allowedStrategies = entityConfig.strategies
-      }
-    }
+    const allowedStrategies = resolveEntityIndexStrategies(entityId)
     return allowedStrategies === undefined || allowedStrategies.includes(strategyId)
   }
 

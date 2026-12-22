@@ -4,7 +4,8 @@ import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { Attachment, AttachmentPartition } from '../data/entities'
+import { Attachment } from '../data/entities'
+import { canUseAttachmentPartition, resolveAttachmentPartition } from './partitionScope'
 import { attachmentCrudEvents, attachmentCrudIndexer } from './crud'
 import type { StorageDriverFactory } from './drivers'
 import { buildAttachmentFileUrl } from './imageUrls'
@@ -130,14 +131,10 @@ export class ScopedAttachmentUploadService {
     const { em, storageDriverFactory, attachmentQuotaService, attachmentQuotaRecoveryScheduler } = this.deps
     await ensureDefaultPartitions(em)
     const partitionCode = input.partitionCode ?? resolveDefaultPartitionCode(input.entityId)
-    const partition = await em.findOne(AttachmentPartition, {
-      code: partitionCode,
-      $or: [
-        { tenantId: null, organizationId: null },
-        { tenantId: input.tenantId, organizationId: input.organizationId },
-      ],
-    })
-    if (!partition) throw new ScopedAttachmentUploadError('partition_unavailable', 400)
+    const partition = await resolveAttachmentPartition(em, partitionCode, input)
+    if (!partition || !canUseAttachmentPartition(partition, input)) {
+      throw new ScopedAttachmentUploadError('partition_unavailable', 400)
+    }
     if (input.requirePrivatePartition && partition.isPublic) {
       throw new ScopedAttachmentUploadError('partition_unavailable', 403)
     }

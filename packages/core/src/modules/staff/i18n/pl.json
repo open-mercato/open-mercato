@@ -1805,6 +1805,7 @@
   "staff.timesheets.errors.projectRequired": "Identyfikator projektu czasu jest wymagany.",
   "staff.timesheets.errors.projectsKpis": "Nie udało się załadować wskaźników KPI projektów.",
   "staff.timesheets.errors.segmentCreate": "Nie udało się utworzyć segmentu wpisu czasu.",
+  "staff.timesheets.errors.segmentEndBeforeStart": "Segment nie może kończyć się przed jego rozpoczęciem.",
   "staff.timesheets.errors.staffMemberNotFound": "Pracownik nie został znaleziony lub jest niedostępny.",
   "staff.timesheets.errors.taskNotFound": "Nie znaleziono zadania lub brak dostępu.",
   "staff.timesheets.errors.timerAlreadyRunning": "Inny licznik czasu jest już uruchomiony. Zatrzymaj go przed rozpoczęciem nowego.",

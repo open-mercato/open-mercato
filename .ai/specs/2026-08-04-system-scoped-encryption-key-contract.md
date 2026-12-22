@@ -128,3 +128,9 @@ Deployments that skip step 3 are not broken: reads are plaintext-tolerant, `find
 
 - **2026-08-04** — spec created alongside PR #4160. Phases 1 and 2 implemented; Phase 3 open pending the answers above.
 - **2026-08-18** — recorded the follow-on schema relaxation from #4514 / PR #5336 in § Migration & Backward Compatibility: `onboarding_requests_email_unique` is dropped because Phase 1's non-deterministic `keyScope: 'system'` ciphertext made it unenforceable, and a non-unique `onboarding_requests_email_idx` replaces its implicit index so the resubmission `$or` stays indexable. Phase 3 is unaffected and still open.
+
+## Migration & Backward Compatibility
+
+### 2026-12-19 production startup guard (#10176)
+
+The v0.9 backport of #13016 checks for an encryption key source during production web and service startup. The default KMS factory refuses to silently substitute a no-op provider. Development, tests and Next.js builds retain their previous behavior. The KMS tests cover missing keys, Vault configuration, explicit opt-out and development children. Verify that a production server with encryption enabled refuses startup without a source and starts with its existing key. See the [operator instructions](../../UPGRADE_NOTES.md#production-tenant-encryption-10176).

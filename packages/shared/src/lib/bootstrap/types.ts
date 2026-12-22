@@ -1,7 +1,7 @@
 import type { AppDiRegistrar, DiRegistrar } from '../di/container'
 import type { EntityIds } from '../encryption/entityIds'
 import type { EntityFieldsRegistry } from '../encryption/entityFields'
-import type { Module, ModuleDashboardWidgetEntry, ModuleInjectionWidgetEntry } from '../../modules/registry'
+import type { ApiRouteManifestEntry, Module, ModuleDashboardWidgetEntry, ModuleInjectionWidgetEntry } from '../../modules/registry'
 import type { ModuleInjectionTable } from '../../modules/widgets/injection'
 import type { SearchModuleConfig } from '../../modules/search'
 import type { AnalyticsModuleConfig } from '../../modules/analytics'
@@ -48,6 +48,7 @@ export type CommandLoaderBootstrapEntry = import('../commands/registry').Command
 
 export interface BootstrapData {
   modules: Module[]
+  apiRoutes?: ApiRouteManifestEntry[]
   entities: OrmEntity[]
   diRegistrars: (DiRegistrar | undefined)[]
   entityIds: EntityIds
