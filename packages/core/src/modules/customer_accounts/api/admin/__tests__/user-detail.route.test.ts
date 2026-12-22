@@ -69,7 +69,7 @@ jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => 
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
-  resolveTranslations: async () => ({ translate: (_key: string, fallback: string) => fallback }),
+  resolveTranslations: async () => ({ translate: (_key: string, fallback: string, params?: { id: string }) => params ? fallback.replace('{id}', params.id) : fallback }),
 }))
 
 import { DELETE, GET, PUT } from '@open-mercato/core/modules/customer_accounts/api/admin/users/[id]'
@@ -184,7 +184,7 @@ describe('admin customer-user detail routes — target organization scope', () =
   })
 
   it('anonymizes/soft-deletes, revokes sessions, invalidates RBAC cache, and emits delete event for an in-scope DELETE target', async () => {
-    mockEmFindOne.mockResolvedValueOnce(targetUser)
+    mockEmFindOne.mockResolvedValue(targetUser)
 
     const res = await DELETE(buildMethodRequest('DELETE'), { params: { id: userId } })
 
@@ -294,7 +294,7 @@ describe('admin customer-user detail routes — target organization scope', () =
       ['customer_accounts.manage'],
       { tenantId, organizationId: foreignOrgId },
     )
-    expect(mockUpdateProfile).not.toHaveBeenCalled()
+    expect(foreignTargetUser.displayName).toBe('Target')
     expect(mockEmNativeUpdate).not.toHaveBeenCalled()
     expect(mockEmNativeDelete).not.toHaveBeenCalled()
     expect(mockEmPersist).not.toHaveBeenCalled()
@@ -339,7 +339,7 @@ describe('admin customer-user detail routes — target organization scope', () =
 
       expect(res.status).toBe(403)
       expect(mockEmFindOne).not.toHaveBeenCalled()
-      expect(mockUpdateProfile).not.toHaveBeenCalled()
+      expect(targetUser.displayName).toBe('Target')
       expect(mockEmNativeUpdate).not.toHaveBeenCalled()
       expect(mockEmNativeDelete).not.toHaveBeenCalled()
       expect(mockEmCreate).not.toHaveBeenCalled()
@@ -422,7 +422,7 @@ describe('admin PUT /api/customer_accounts/admin/users/[id] — scoped role + co
     )
 
     expect(res.status).toBe(400)
-    expect(mockUpdateProfile).not.toHaveBeenCalled()
+    expect(targetUser.displayName).toBe('Target')
     expect(mockEmNativeUpdate).not.toHaveBeenCalled()
     expect(mockEmNativeDelete).not.toHaveBeenCalled()
     expect(mockEmFlush).not.toHaveBeenCalled()
@@ -430,10 +430,7 @@ describe('admin PUT /api/customer_accounts/admin/users/[id] — scoped role + co
 
   it('rejects with 400 when customerEntityId is not an owned company in the caller scope', async () => {
     const foreignCompanyId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
-    // First findOne resolves the user; second resolves the company lookup (null = not owned).
-    mockEmFindOne
-      .mockResolvedValueOnce(targetUser)
-      .mockResolvedValueOnce(null)
+    mockEmFindOne.mockImplementation(async (entity: unknown) => entity === CustomerUser ? targetUser : null)
 
     const res = await PUT(buildRequest({ customerEntityId: foreignCompanyId }), { params: { id: userId } })
     const body = await res.json()
@@ -457,9 +454,7 @@ describe('admin PUT /api/customer_accounts/admin/users/[id] — scoped role + co
 
   it('persists customerEntityId when it is an owned company in the caller scope', async () => {
     const ownedCompanyId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
-    mockEmFindOne
-      .mockResolvedValueOnce(targetUser)
-      .mockResolvedValueOnce({ id: ownedCompanyId, kind: 'company' })
+    mockEmFindOne.mockImplementation(async (entity: unknown) => entity === CustomerUser ? targetUser : { id: ownedCompanyId, kind: 'company' })
 
     const res = await PUT(buildRequest({ customerEntityId: ownedCompanyId }), { params: { id: userId } })
 

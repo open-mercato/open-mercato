@@ -283,8 +283,8 @@ describe('POST /api/customer_accounts/admin/users/[id]/change-email', () => {
     })
     expect(mockEmFindOne).toHaveBeenCalledWith(
       expect.anything(),
-      { id: userId, tenantId, organizationId: orgId },
-      { fields: expect.arrayContaining(['createdAt', 'updatedAt']) },
+      { id: userId, tenantId, organizationId: { $in: [orgId] } },
+      undefined,
     )
     expect(mockChangeEmail).not.toHaveBeenCalled()
 
