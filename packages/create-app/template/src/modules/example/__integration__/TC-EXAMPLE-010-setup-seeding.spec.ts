@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url'
 import { expect, test } from '@playwright/test'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { bootstrapFromAppRoot } from '@open-mercato/shared/lib/bootstrap/dynamicLoader'
+import { installNextSubpathResolveHook } from '@open-mercato/shared/lib/bootstrap/next-subpath-resolve-hook'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { ensureRoles, ensureDefaultRoleAcls } from '@open-mercato/core/modules/auth/lib/setup-app'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
@@ -32,6 +33,7 @@ let bootstrapPromise: Promise<TargetAppBootstrap> | null = null
 
 async function getModules(): Promise<ModuleLike[]> {
   if (!bootstrapPromise) {
+    installNextSubpathResolveHook()
     bootstrapPromise = (async () => {
       const bootstrap = await bootstrapFromAppRoot(APP_ROOT) as TargetAppBootstrap
       const targetRequire = createRequire(path.join(APP_ROOT, 'package.json'))
