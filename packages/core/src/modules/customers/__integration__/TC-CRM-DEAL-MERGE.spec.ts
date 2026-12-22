@@ -23,6 +23,8 @@ import {
   expectId,
   getTokenContext,
 } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
+import { entityReferenceLockKey } from '@open-mercato/shared/lib/entities/reference-lock'
 
 export const integrationMeta = { dependsOnModules: ['customers', 'auth', 'directory', 'documents'] }
 
@@ -45,6 +47,33 @@ type CreatedRecord = { id?: string }
 type ItemPage = { items?: Array<Record<string, unknown>> }
 type DealState = { title: unknown; updatedAt: unknown }
 type DealDetail = { deal?: { title?: unknown; updatedAt?: unknown }; customFields?: Record<string, unknown> }
+
+async function holdingDealLock<T>(
+  scope: { tenantId: string; organizationId: string },
+  dealId: string,
+  run: (waitForQueued: (writers: number) => Promise<void>, release: () => Promise<void>) => Promise<T>,
+): Promise<T> {
+  const key = entityReferenceLockKey({ entityId: DEAL_ENTITY_ID, recordId: dealId, ...scope })
+  return withClient(async (client) => {
+    await client.query('begin')
+    await client.query('select pg_advisory_xact_lock(hashtextextended($1::text, 0))', [key])
+    const waitForQueued = (writers: number) => expect.poll(async () => {
+      const result = await client.query(
+        `select count(*)::int as queued from pg_locks
+         where locktype = 'advisory' and objsubid = 1 and not granted
+           and database = (select oid from pg_database where datname = current_database())
+           and ((classid::bigint << 32) | objid::bigint) = hashtextextended($1::text, 0)`,
+        [key],
+      )
+      return Number(result.rows[0].queued)
+    }, { message: `${writers} request(s) must queue on the Deal lock`, intervals: [25], timeout: 20_000 }).toBe(writers)
+    try {
+      return await run(waitForQueued, async () => { await client.query('commit') })
+    } finally {
+      await client.query('rollback')
+    }
+  })
+}
 
 function mergeBody(survivorId: string, sourceId: string, title: string, updatedAt: string) {
   return {
@@ -632,6 +661,7 @@ test.describe('TC-CRM-DEAL-MERGE: merge two Deals', () => {
     test.slow()
     test.setTimeout(240_000)
     const token = await getAuthToken(request, 'admin')
+    const { tenantId, organizationId } = getTokenContext(token)
     const stamp = randomUUID().slice(0, 8)
     const rounds = 3
     const writersPerKind = 6
@@ -662,6 +692,12 @@ test.describe('TC-CRM-DEAL-MERGE: merge two Deals', () => {
           commentIds.add(body!.id!)
         }
 
+        const control = await createComment(`QA comment race control ${stamp}-${round}`, { dealId: sourceId })
+        expect(control.status(), 'a comment on the source Deal must be accepted while no merge runs').toBe(201)
+        const controlId = expectId((await readJsonSafe<CreatedRecord>(control))?.id, 'control comment id')
+        commentIds.add(controlId)
+        targetedSource.add(controlId)
+
         const preview = await loadMergePreview(request, token, survivorId, sourceId)
         const startMerge = async () => {
           const startedAt = performance.now()
@@ -680,14 +716,25 @@ test.describe('TC-CRM-DEAL-MERGE: merge two Deals', () => {
           const response = await write()
           return { response, startedAt, finishedAt: performance.now() }
         }
-        const earlyMerge = round % 2 === 0 ? startMerge() : null
-        const writers = Array.from({ length: writersPerKind }, (_, index) => [
-          trackWriter(() => createComment(`QA comment race create ${stamp}-${round}-${index}`, { dealId: sourceId }))
+        const writerStarts = Array.from({ length: writersPerKind }, (_, index) => [
+          () => trackWriter(() => createComment(`QA comment race create ${stamp}-${round}-${index}`, { dealId: sourceId }))
             .then((result) => ({ ...result, existingId: null })),
-          trackWriter(() => apiRequest(request, 'PUT', commentPath, { token, data: { id: existing[index], dealId: sourceId } }))
+          () => trackWriter(() => apiRequest(request, 'PUT', commentPath, { token, data: { id: existing[index], dealId: sourceId } }))
             .then((result) => ({ ...result, existingId: existing[index] })),
         ]).flat()
-        const [merge, results] = await Promise.all([earlyMerge ?? startMerge(), Promise.all(writers)])
+        const runUnordered = () => Promise.all([startMerge(), Promise.all(writerStarts.map((start) => start()))])
+        const runWriterFirst = (leaderIndex: number) => holdingDealLock({ tenantId, organizationId }, sourceId, async (waitForQueued, release) => {
+          const leader = writerStarts[leaderIndex]()
+          await waitForQueued(1)
+          const mergeRun = startMerge()
+          await waitForQueued(2)
+          const others = writerStarts.filter((_, index) => index !== leaderIndex).map((start) => start())
+          await release()
+          const led = await leader
+          expect([200, 201], 'a comment write queued before the merge must be accepted').toContain(led.response.status())
+          return Promise.all([mergeRun, Promise.all([led, ...others])])
+        })
+        const [merge, results] = round === 0 ? await runUnordered() : await runWriterFirst(round - 1)
         expect(merge.response.status(), 'the merge must win or serialize with every comment writer').toBe(200)
 
         for (const writer of results) {
