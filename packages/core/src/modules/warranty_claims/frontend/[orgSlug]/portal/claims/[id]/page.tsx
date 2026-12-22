@@ -528,6 +528,7 @@ export default function WarrantyClaimPortalDetailPage({ params }: Props) {
     } catch (error) {
       if (requestSequence !== eventsRequestSequenceRef.current) return
       if (!cursor) throw error
+      reportTelemetryError(error, { module: 'warranty_claims', code: 'warranty_claims.portal_older_events_load_failed' })
       flash(t('warranty_claims.detail.error.loadEvents'), 'error')
     } finally {
       if (cursor && requestSequence === eventsRequestSequenceRef.current) setLoadingOlder(false)

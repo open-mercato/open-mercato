@@ -1,5 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { WarrantyClaimSettings } from '../data/entities'
 import { readOrganizationId } from './assigneeNames'
 import { slaAtRiskAt, type SlaPolicy } from './businessHours'
@@ -82,6 +83,7 @@ export async function decorateSlaRiskTimes(
       }),
     ])
   } catch (err) {
+    reportTelemetryError(err, { module: 'warranty_claims', code: 'warranty_claims.sla_badge_settings_load_failed' })
     logger.warn('Could not load SLA settings for claim badges', { err })
     return
   } finally {

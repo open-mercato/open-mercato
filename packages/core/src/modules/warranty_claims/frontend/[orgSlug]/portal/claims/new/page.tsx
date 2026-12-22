@@ -6,6 +6,7 @@ import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { ArrowLeft, ArrowRight, FileText, Plus, Send, Trash2 } from 'lucide-react'
 import { replaceWithPageReload } from '@open-mercato/core/modules/portal/lib/navigation'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Checkbox } from '@open-mercato/ui/primitives/checkbox'
@@ -282,8 +283,10 @@ function SerialDuplicateWarning({ serial }: { serial: string }) {
         setClaims(result.items
           .map((item) => item.claimNumber)
           .filter((value): value is string => typeof value === 'string' && value.length > 0))
-      }).catch(() => {
-        if (!cancelled) setClaims(null)
+      }).catch((error) => {
+        if (cancelled) return
+        reportTelemetryError(error, { module: 'warranty_claims', code: 'warranty_claims.portal_serial_lookup_failed' })
+        setClaims(null)
       })
     }, 300)
     return () => {

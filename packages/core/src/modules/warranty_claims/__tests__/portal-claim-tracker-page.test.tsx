@@ -521,6 +521,46 @@ describe('WarrantyClaimPortalDetailPage (portal claim tracker)', () => {
     expect(trackerStep(view.container, 'decision').textContent).toContain('Jun 18')
   })
 
+  it.each([true, false])('keeps loaded events after older-page rejection with telemetry enabled: %s', async (telemetryEnabled) => {
+    mockClaimResponses(buildClaim({ status: 'closed', closedAt: '2026-06-20T10:00:00.000Z' }))
+    const respond = apiCallMock.getMockImplementation()
+    const failure = new Error('[internal] Older timeline transport failed')
+    if (telemetryEnabled) disposeErrorReporter = registerTelemetryErrorReporter((...args) => reportErrorMock(...args))
+    apiCallMock.mockImplementation(async (url: string, options?: { method?: string }) => {
+      if (!url.startsWith('/api/warranty_claims/portal/events?')) return respond?.(url, options)
+      if (url.includes('&cursor=older')) throw failure
+      return {
+        ok: true,
+        result: {
+          items: [{ id: 'recent', kind: 'comment', body: 'Recent reply.' }],
+          nextCursor: 'older',
+          endingTransitions: [
+            statusChange('event-2', 'in_review', 'rejected', '2026-06-18T10:00:00.000Z'),
+            statusChange('event-3', 'rejected', 'closed', '2026-06-20T10:00:00.000Z'),
+          ],
+        },
+      }
+    })
+    const view = renderWithProviders(
+      <WarrantyClaimPortalDetailPage params={{ orgSlug: 'acme-corp', id: 'claim-1' }} />,
+      { dict: enDict },
+    )
+    expect(await view.findByText('This claim was rejected.')).toBeTruthy()
+    const button = view.getByRole('button', { name: 'Load older events' })
+    fireEvent.click(button)
+    await waitFor(() => expect(button.hasAttribute('disabled')).toBe(false))
+    expect(view.getByText('Recent reply.')).toBeTruthy()
+    expect(view.getByText('This claim was rejected.')).toBeTruthy()
+    expect(trackerStepIds(view.container)).toEqual(['received:complete', 'review:complete', 'decision:ended'])
+    expect(view.getByRole('button', { name: 'Load older events' })).toBe(button)
+    if (telemetryEnabled) {
+      expect(reportErrorMock).toHaveBeenCalledTimes(1)
+      expect(reportErrorMock).toHaveBeenCalledWith(failure, {
+        module: 'warranty_claims', code: 'warranty_claims.portal_older_events_load_failed',
+      })
+    } else expect(reportErrorMock).not.toHaveBeenCalled()
+  })
+
   it('shows every step complete for a claim closed after it was resolved, even if it was rejected earlier', async () => {
     mockClaimResponses(
       buildClaim({

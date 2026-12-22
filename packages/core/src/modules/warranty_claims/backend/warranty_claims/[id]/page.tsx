@@ -989,8 +989,10 @@ export default function WarrantyClaimDetailPage({ params }: { params?: { id?: st
       if (sequence !== dataRequestSequence.current) return
       setEvents((current) => [...page.items, ...current])
       setEventsCursor(page.nextCursor)
-    } catch {
-      if (sequence === dataRequestSequence.current) flash(t('warranty_claims.detail.error.loadEvents'), 'error')
+    } catch (error) {
+      if (sequence !== dataRequestSequence.current) return
+      reportTelemetryError(error, { module: 'warranty_claims', code: 'warranty_claims.older_events_load_failed' })
+      flash(t('warranty_claims.detail.error.loadEvents'), 'error')
     } finally {
       if (sequence === dataRequestSequence.current) setLoadingOlder(false)
     }

@@ -1,3 +1,4 @@
+import { registerTelemetryErrorReporter } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { attachAssigneeOrganizationId } from '../lib/assigneeNames'
 import { decorateSlaRiskTimes, loadFilterSlaPolicies } from '../lib/slaPolicies'
@@ -103,6 +104,31 @@ describe('claim badge settings', () => {
     await decorateSlaRiskTimes([row], { ...context, request: new Request('http://localhost') })
     expect(find).toHaveBeenCalledTimes(2)
     expect(row.slaAtRiskAt).toBe('2026-07-14T08:00:00.000Z')
+  })
+
+  it.each(['enabled', 'disabled', 'throwing'])('preserves the deadline after failed settings with %s reporting', async (mode) => {
+    const failure = new Error('[internal] Settings lookup failed')
+    const reporter = jest.fn(() => {
+      if (mode === 'throwing') throw new Error('[internal] Reporter unavailable')
+    })
+    const dispose = mode === 'disabled' ? undefined : registerTelemetryErrorReporter(reporter)
+    try {
+      const row = active()
+      const em = { find: jest.fn().mockRejectedValue(failure) }
+      await expect(decorateSlaRiskTimes([row], {
+        tenantId, organizationId, container: { resolve: () => em },
+      })).resolves.toBeUndefined()
+      expect(row).toMatchObject({ slaDueAt: '2026-07-14T10:00:00Z', slaAtRiskAt: null })
+      if (mode === 'disabled') expect(reporter).not.toHaveBeenCalled()
+      else {
+        expect(reporter).toHaveBeenCalledTimes(1)
+        expect(reporter).toHaveBeenCalledWith(failure, {
+          module: 'warranty_claims', code: 'warranty_claims.sla_badge_settings_load_failed',
+        })
+      }
+    } finally {
+      dispose?.()
+    }
   })
 
   it('keeps the original deadline usable while an optional settings request stalls', async () => {
