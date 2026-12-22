@@ -40,7 +40,7 @@ Authentication rejects duplicate active access-cookie names before parsing crede
 
 The shared `lib/auth/cookies` entry point and configuration are additive. Existing exported cookie constants keep their values. Empty prefix preserves existing names and normal single-cookie behavior. No route, schema, ACL, event, or response field is removed. Ambiguous credentials have no stable authentication semantics and are rejected consistently.
 
-Operators enabling a prefix must first configure HTTPS and deploy the setting consistently to every application instance. Existing browser sessions use the old names and require sign-in again; no fallback to unprefixed credentials is accepted after enabling a prefix. Reverting the setting also requires fresh sign-in. Clear old domain/path cookies when diagnosing a duplicate-cookie rejection. Clients should send exactly one active access/refresh cookie and update custom cookie readers to the configured names, or continue using bearer tokens.
+Operators enabling a prefix must first configure HTTPS and deploy the setting consistently to every application instance. Existing browser sessions use the old names and require sign-in again; no fallback to unprefixed credentials is accepted after enabling a prefix. Reverting the setting may make still-valid legacy unprefixed cookies active again; clear all historical cookie names and revoke old sessions when a clean session cutover is required. Clear old domain/path cookies when diagnosing a duplicate-cookie rejection. Clients should send exactly one active access/refresh cookie and update custom cookie readers to the configured names, or continue using bearer tokens.
 
 ## Coverage
 

@@ -46,7 +46,7 @@ describe('auth session cookie helpers', () => {
 
     it('throws on unsupported non-empty prefix values so misconfiguration fails closed', () => {
       const env = { OM_SESSION_COOKIE_PREFIX: 'custom_' } as unknown as NodeJS.ProcessEnv
-      expect(() => resolveSessionCookiePrefix(env)).toThrow(/OM_SESSION_COOKIE_PREFIX/)
+      expect(() => resolveSessionCookiePrefix(env)).toThrow(/\[internal\] Invalid OM_SESSION_COOKIE_PREFIX/)
     })
   })
 

@@ -47,7 +47,7 @@ export function resolveSessionCookiePrefix(
     return raw
   }
   throw new Error(
-    `Invalid ${SESSION_COOKIE_PREFIX_ENV} value "${raw}". Expected "", "__Host-", or "__Secure-".`,
+    `[internal] Invalid ${SESSION_COOKIE_PREFIX_ENV} value "${raw}". Expected "", "__Host-", or "__Secure-".`,
   )
 }
 
