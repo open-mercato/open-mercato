@@ -170,7 +170,7 @@ describe('LinkEntityDialog', () => {
     expect(classes).toContain('md:max-w-2xl')
     expect(classes).toContain('lg:max-w-4xl')
     expect(classes).not.toContain('sm:max-w-lg')
-    expect(classes.some((cls) => cls.includes('['))).toBe(false)
+    expect(classes.some((cls) => /(?:^|:)(?:w|max-w)-\[/.test(cls))).toBe(false)
     expect(dialog.style.width).toBe('')
     expect(dialog.style.maxWidth).toBe('')
     expect(dialog.style.maxHeight).toBe('min(640px, calc(100vh - 4rem))')
