@@ -355,4 +355,87 @@ describe('sales.shipments status-aware quantity guards and fulfilledQuantity (is
     expect(result).toEqual({ shipmentId: SHIPMENT_ID })
     expect(canceledShipment.status).toBe('shipped')
   })
+
+  it('allows editing notes and echoing items on a canceled shipment even when its released qty is already re-shipped', async () => {
+    const order = buildOrder()
+    const line = { id: LINE_ID, quantity: '10', fulfilledQuantity: '10' }
+    const canceledShipment = {
+      id: SHIPMENT_ID,
+      status: 'canceled',
+      order,
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+    }
+    setupWorld({
+      order,
+      line,
+      targetShipment: canceledShipment,
+      shipments: [
+        canceledShipment,
+        { id: OTHER_SHIPMENT_ID, status: 'shipped' },
+      ],
+      items: [
+        { id: 'i-canceled', shipment: { id: SHIPMENT_ID }, orderLine: { id: LINE_ID }, quantity: '10' },
+        { id: 'i-shipped', shipment: { id: OTHER_SHIPMENT_ID }, orderLine: { id: LINE_ID }, quantity: '10' },
+      ],
+    })
+    const tx = buildTx()
+
+    const result = await commandRegistry.get('sales.shipments.update')!.execute(
+      {
+        id: SHIPMENT_ID,
+        orderId: ORDER_ID,
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        notes: 'Canceled due to damaged carton',
+        items: [{ orderLineId: LINE_ID, quantity: 10 }],
+      },
+      buildCtx(tx),
+    )
+
+    expect(result).toEqual({ shipmentId: SHIPMENT_ID })
+    expect(line.fulfilledQuantity).toBe('10')
+  })
+
+  it('rejects editing a canceled shipment to an active status with items exceeding remaining qty', async () => {
+    const order = buildOrder()
+    const line = { id: LINE_ID, quantity: '10', fulfilledQuantity: '10' }
+    const canceledShipment = {
+      id: SHIPMENT_ID,
+      status: 'canceled',
+      order,
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+    }
+    setupWorld({
+      order,
+      line,
+      targetShipment: canceledShipment,
+      shipments: [
+        canceledShipment,
+        { id: OTHER_SHIPMENT_ID, status: 'shipped' },
+      ],
+      items: [
+        { id: 'i-canceled', shipment: { id: SHIPMENT_ID }, orderLine: { id: LINE_ID }, quantity: '4' },
+        { id: 'i-shipped', shipment: { id: OTHER_SHIPMENT_ID }, orderLine: { id: LINE_ID }, quantity: '10' },
+      ],
+    })
+    ;(resolveDictionaryEntryValue as jest.Mock).mockResolvedValue('shipped')
+    const tx = buildTx()
+
+    await expect(
+      commandRegistry.get('sales.shipments.update')!.execute(
+        {
+          id: SHIPMENT_ID,
+          orderId: ORDER_ID,
+          tenantId: TENANT_ID,
+          organizationId: ORG_ID,
+          statusEntryId: STATUS_SHIPPED_ID,
+          items: [{ orderLineId: LINE_ID, quantity: 4 }],
+        },
+        buildCtx(tx),
+      ),
+    ).rejects.toMatchObject({ status: 400 })
+    expect(tx.flush).not.toHaveBeenCalled()
+  })
 })

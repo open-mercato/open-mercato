@@ -575,6 +575,7 @@ async function validateShipmentItems(params: {
   items?: ShipmentCreateInput['items']
   excludeShipmentId?: string | null
   lockOrderLines?: boolean
+  checkCapacity?: boolean
 }): Promise<{
   items: Array<{
     orderLineId: string
@@ -584,7 +585,7 @@ async function validateShipmentItems(params: {
   }>
   lineMap: Map<string, SalesOrderLine>
 }> {
-  const { em, order, items, excludeShipmentId, lockOrderLines } = params
+  const { em, order, items, excludeShipmentId, lockOrderLines, checkCapacity = true } = params
   const { translate } = await resolveTranslations()
   if (!items || !items.length) {
     throw new CrudHttpError(400, { error: translate('sales.shipments.items_required', 'Add at least one line to ship.') })
@@ -599,7 +600,7 @@ async function validateShipmentItems(params: {
     scope,
   )
   const lineMap = new Map(orderLines.map((line) => [line.id, line]))
-  const shippedTotals = await loadShippedTotals(em, order, excludeShipmentId)
+  const shippedTotals = checkCapacity ? await loadShippedTotals(em, order, excludeShipmentId) : new Map<string, number>()
   const requestedTotals = new Map<string, number>()
 
   for (const item of items) {
@@ -621,13 +622,15 @@ async function validateShipmentItems(params: {
         ),
       })
     }
-    const lineTotal = toNumber(line.quantity)
-    const alreadyShipped = shippedTotals.get(lineId) ?? 0
-    const nextTotal = (requestedTotals.get(lineId) ?? 0) + quantity
-    if (nextTotal + alreadyShipped - 1e-6 > lineTotal) {
-      throw new CrudHttpError(400, { error: translate('sales.shipments.quantity_exceeded', 'Cannot ship more than the remaining quantity.') })
+    if (checkCapacity) {
+      const lineTotal = toNumber(line.quantity)
+      const alreadyShipped = shippedTotals.get(lineId) ?? 0
+      const nextTotal = (requestedTotals.get(lineId) ?? 0) + quantity
+      if (nextTotal + alreadyShipped - 1e-6 > lineTotal) {
+        throw new CrudHttpError(400, { error: translate('sales.shipments.quantity_exceeded', 'Cannot ship more than the remaining quantity.') })
+      }
+      requestedTotals.set(lineId, nextTotal)
     }
-    requestedTotals.set(lineId, nextTotal)
   }
 
   return {
@@ -996,25 +999,7 @@ const updateShipmentCommand: CommandHandler<ShipmentUpdateInput, { shipmentId: s
       if (isFullyPaid) {
         throw new CrudHttpError(422, { error: translate('sales.shipments.payment_completed', 'Cannot modify shipment: order payment is completed') })
       }
-      const validatedItems = input.items
-        ? await validateShipmentItems({
-            em: tx,
-            order,
-            items: input.items,
-            excludeShipmentId: shipmentEntity.id,
-          })
-        : null
-      const normalizedItems = validatedItems?.items ?? null
-      const lineMap = validatedItems?.lineMap ?? new Map<string, SalesOrderLine>()
       const scope = { tenantId: shipmentEntity.tenantId, organizationId: shipmentEntity.organizationId }
-      if (input.shippingMethodId) {
-        const method = await findOneWithDecryption(tx, SalesShippingMethod, {
-          id: input.shippingMethodId, ...scope, deletedAt: null,
-        }, {}, scope)
-        if (!method) {
-          throw new CrudHttpError(400, { error: translate('sales.documents.detail.shippingMethodInvalid', 'Selected shipping method could not be found.') })
-        }
-      }
       // Resolve the status label BEFORE mutating shipment scalars so this
       // dictionary read does not interleave with (and drop) the pending
       // shipment changeset under MikroORM v7 (SPEC-018 / #2453 class).
@@ -1024,6 +1009,28 @@ const updateShipmentCommand: CommandHandler<ShipmentUpdateInput, { shipmentId: s
       if (input.statusEntryId && !resolvedShipmentStatus) {
         throw new CrudHttpError(400, { error: translate('sales.documents.detail.statusInvalid', 'Selected status could not be found.') })
       }
+      const nextShipmentStatus =
+        resolvedShipmentStatus !== undefined ? resolvedShipmentStatus : shipmentEntity.status ?? null
+      const nextShipmentIsActive = isActiveShipmentStatus(nextShipmentStatus)
+      const validatedItems = input.items
+        ? await validateShipmentItems({
+            em: tx,
+            order,
+            items: input.items,
+            excludeShipmentId: shipmentEntity.id,
+            checkCapacity: nextShipmentIsActive,
+          })
+        : null
+      const normalizedItems = validatedItems?.items ?? null
+      const lineMap = validatedItems?.lineMap ?? new Map<string, SalesOrderLine>()
+      if (input.shippingMethodId) {
+        const method = await findOneWithDecryption(tx, SalesShippingMethod, {
+          id: input.shippingMethodId, ...scope, deletedAt: null,
+        }, {}, scope)
+        if (!method) {
+          throw new CrudHttpError(400, { error: translate('sales.documents.detail.shippingMethodInvalid', 'Selected shipping method could not be found.') })
+        }
+      }
       await assertShipmentOrderStatusAllowed(tx, order, input.documentStatusEntryId)
       if (input.documentStatusEntryId && !isCancelledOrderStatus(order.status)) {
         const requestedOrderStatus = await resolveDictionaryEntryValue(tx, input.documentStatusEntryId, { tenantId: shipmentEntity.tenantId, organizationId: shipmentEntity.organizationId })
@@ -1031,7 +1038,7 @@ const updateShipmentCommand: CommandHandler<ShipmentUpdateInput, { shipmentId: s
           await assertOrderCanBeCancelled(tx, order, {
             shipment: {
               id: shipmentEntity.id,
-              status: resolvedShipmentStatus !== undefined ? resolvedShipmentStatus : shipmentEntity.status ?? null,
+              status: nextShipmentStatus,
             },
           })
         }
@@ -1040,7 +1047,7 @@ const updateShipmentCommand: CommandHandler<ShipmentUpdateInput, { shipmentId: s
         !validatedItems &&
         input.statusEntryId !== undefined &&
         !isActiveShipmentStatus(shipmentEntity.status) &&
-        isActiveShipmentStatus(resolvedShipmentStatus)
+        nextShipmentIsActive
       ) {
         const existingForReactivation = await findWithDecryption(
           tx,

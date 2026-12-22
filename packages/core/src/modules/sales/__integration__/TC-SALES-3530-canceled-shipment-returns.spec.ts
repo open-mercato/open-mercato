@@ -215,6 +215,19 @@ test.describe('TC-SALES-3530 canceled and undispatched shipment status guards', 
 
       expect(await readFulfilledQuantity(orderLineId)).toBe(5)
 
+      // Editing notes while keeping the shipment canceled succeeds even when echoing items beyond remaining capacity.
+      const editCanceledNotesRes = await apiRequest(request, 'PUT', '/api/sales/shipments', {
+        token,
+        data: {
+          id: canceledShipmentId,
+          orderId,
+          notes: 'Canceled due to damaged carton',
+          items: [{ orderLineId, quantity: 4 }],
+        },
+      })
+      expect(editCanceledNotesRes.status(), 'editing a canceled shipment with echoed items must succeed').toBe(200)
+      expect(await readFulfilledQuantity(orderLineId)).toBe(5)
+
       // Reactivating the canceled shipment (qty 4) would exceed remaining capacity (10 - 7 active = 3).
       const reactivateRes = await updateShipmentStatus(request, token, orderId, canceledShipmentId, statusIds.shipped)
       expect(reactivateRes.status(), 'reactivating canceled shipment beyond remaining qty must fail').toBe(400)
