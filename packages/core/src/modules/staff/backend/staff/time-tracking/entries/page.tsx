@@ -278,6 +278,7 @@ export default function TimeTrackingEntriesPage() {
       durationAria: t('staff.time_tracking.entries.table.durationAria', 'Entry duration'),
       noTask: t('staff.time_tracking.entries.table.noTask', 'No task'),
       empty: t('staff.time_tracking.entries.empty', 'No time entries in this period.'),
+      entityPlural: t('staff.time_tracking.entries.entityPlural', 'time entries'),
       badges: {
         locked: t('staff.time_tracking.entries.badges.locked', 'locked'),
         nonBillable: t('staff.time_tracking.entries.badges.nonBillable', 'non-billable'),
@@ -1163,7 +1164,7 @@ export default function TimeTrackingEntriesPage() {
           }
           filterAwareEmptyState={{
             active: appliedChips.length > 0,
-            entityNamePlural: labels.title,
+            entityNamePlural: labels.entityPlural,
             canRemoveLast: appliedChips.length > 0,
             onClearAll: clearAllFilters,
             onRemoveLast: () => {
