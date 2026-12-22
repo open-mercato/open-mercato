@@ -3,7 +3,7 @@
  */
 
 import * as React from 'react'
-import { act, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { emitOrganizationScopeChanged } from '@open-mercato/shared/lib/frontend/organizationEvents'
 import InboxOpsProposalsPage from '../page'
@@ -36,7 +36,7 @@ jest.mock('@open-mercato/ui/backend/confirm-dialog', () => ({
 jest.mock('next/navigation', () => ({
   usePathname: () => '/backend',
   useSearchParams: () => new URLSearchParams(),
-  useRouter: () => ({ push: jest.fn() }),
+  useRouter: () => ({ push: jest.fn(), replace: jest.fn() }),
 }))
 
 function okResult<T>(result: T): ApiResult<T> {
@@ -63,6 +63,36 @@ beforeEach(() => {
 })
 
 describe('InboxOpsProposalsPage scope reload', () => {
+  it('keeps new search results when settings are pending and the old list completes last', async () => {
+    let resolveInitial!: (result: ApiResult<unknown>) => void
+    const initial = new Promise<ApiResult<unknown>>((resolve) => { resolveInitial = resolve })
+    let oldSignal: AbortSignal | undefined
+    apiCallMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/settings')) return new Promise(() => {})
+      if (url.endsWith('/counts')) throw new Error('Counts unavailable')
+      if (url.includes('search=next')) {
+        return okResult({ items: [{ id: '2', summary: 'Latest proposal', status: 'pending', confidence: '1', createdAt: '2026-01-05T12:00:00Z' }], total: 1 })
+      }
+      if (url.startsWith('/api/inbox_ops/proposals?')) {
+        oldSignal = init?.signal ?? undefined
+        return initial
+      }
+      return okResult({})
+    })
+    renderWithProviders(<InboxOpsProposalsPage />)
+    const input = await screen.findByPlaceholderText('Search proposals...')
+    fireEvent.change(input, { target: { value: 'next' } })
+    // FilterBar applies search after a one-second debounce.
+    await screen.findByText('Latest proposal', {}, { timeout: 4000 })
+    expect(oldSignal?.aborted).toBe(true)
+    await act(async () => {
+      resolveInitial(okResult({ items: [{ id: '1', summary: 'Old proposal' }], total: 1 }))
+      await initial
+    })
+    expect(screen.queryByText('Old proposal')).toBeNull()
+    expect(screen.getByText('Latest proposal')).toBeTruthy()
+  })
+
   it('reloads counts and settings when the organization scope changes', async () => {
     configureApi({ inboxAddress: 'org-a@inbox.example.com', pending: 0 })
 

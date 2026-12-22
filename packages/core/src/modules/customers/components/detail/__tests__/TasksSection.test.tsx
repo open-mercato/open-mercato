@@ -97,6 +97,27 @@ describe('TasksSection', () => {
     })
   })
 
+  it('still refreshes the legacy list after unlinking a task', async () => {
+    const unlinkTask = jest.fn()
+    const refresh = jest.fn()
+    const onDataRefresh = jest.fn()
+    usePersonTasksMock.mockReturnValue({ tasks: [sampleTask], unlinkTask, refresh })
+    renderWithProviders(
+      <TasksSection
+        entityId="customer-1"
+        initialTasks={[sampleTask]}
+        emptyLabel="No date"
+        addActionLabel="Add task"
+        emptyState={{ title: 'No tasks yet', actionLabel: 'Add task' }}
+        onDataRefresh={onDataRefresh}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1))
+    expect(unlinkTask).toHaveBeenCalledWith(sampleTask)
+    expect(onDataRefresh).toHaveBeenCalledTimes(1)
+  })
+
   it.each([false, true])('keeps tasks visible without offering writes in read-only mode (canonical=%s)', (useCanonicalInteractions) => {
     usePersonTasksMock.mockReturnValue({ tasks: [sampleTask] })
     useInteractionsMock.mockReturnValue({ interactions: [sampleTask] })

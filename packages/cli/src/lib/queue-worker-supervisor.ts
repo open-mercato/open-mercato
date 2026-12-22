@@ -31,7 +31,7 @@ import {
 } from '@open-mercato/queue'
 import { isExternalQueueSelected, resolveQueueSelection } from '@open-mercato/queue/driver-runtime'
 import type { ModuleWorker } from '@open-mercato/shared/modules/registry'
-import type { LazyWorkerSpawnMode } from './auto-spawn-workers'
+import { resolveLazyWorkerLimits, type LazyWorkerSpawnMode } from './auto-spawn-workers'
 
 export type SupervisorWorkerDescriptor = Pick<
   ModuleWorker,
@@ -117,12 +117,35 @@ function groupWorkersByQueue(workers: readonly SupervisorWorkerDescriptor[]): Qu
 
 const PROBE_ERROR_LOG_THROTTLE_MS = 60_000
 
+function buildQueueWorkerEnv(env: NodeJS.ProcessEnv, maxOldSpaceMb: number | undefined): NodeJS.ProcessEnv {
+  if (maxOldSpaceMb === undefined) return env
+
+  const inheritedOptions = env.NODE_OPTIONS?.match(/(?:[^\s"]|"(?:\\.|[^"\\])*")+/g) ?? []
+  const nodeOptions: string[] = []
+  for (let index = 0; index < inheritedOptions.length; index += 1) {
+    const option = inheritedOptions[index]
+    const [flag, value] = option.replaceAll('"', '').replaceAll('_', '-').split('=', 2)
+    if (flag === '--max-old-space-size-percentage') {
+      if (value === undefined) index += 1
+    } else {
+      nodeOptions.push(option)
+    }
+  }
+  nodeOptions.push(`--max-old-space-size=${maxOldSpaceMb}`)
+  return { ...env, NODE_OPTIONS: nodeOptions.join(' ') }
+}
+
 export function startLazyWorkerSupervisor(
   options: LazyWorkerSupervisorOptions,
 ): LazyWorkerSupervisorHandle {
   const logger = options.logger ?? console
   const strategy: QueueStrategyType = options.strategy ?? resolveQueueSelection(options.runtimeEnv).baseline
   const spawnMode: LazyWorkerSpawnMode = options.spawnMode ?? 'per-queue'
+  const { idleExitMs: configuredIdleExitMs, maxSpawnsPerTick, maxOldSpaceMb } = resolveLazyWorkerLimits(
+    spawnMode === 'per-queue' ? options.runtimeEnv : {},
+  )
+  const idleExitMs = process.platform === 'win32' ? undefined : configuredIdleExitMs
+  const queueWorkerEnv = buildQueueWorkerEnv(options.runtimeEnv, maxOldSpaceMb)
   const probe: LazySupervisorProbeFn = options.probeFn
     ?? ((queueName) => getQueuePendingProbe(queueName, strategy))
   const groups = groupWorkersByQueue(options.workers)
@@ -133,6 +156,10 @@ export function startLazyWorkerSupervisor(
   const startedQueues = new Set<string>()
   const activeChildren = new Map<string, ChildProcess>()
   const startingQueues = new Set<string>()
+  const idleSince = new WeakMap<ChildProcess, number>()
+  const reapingChildren = new WeakSet<ChildProcess>()
+  const pendingEagerStarts = maxSpawnsPerTick === undefined ? [] : [...eagerQueues]
+  let nextSpawnIndex = 0
   let activeSharedChild: ChildProcess | undefined
   let startingSharedWorker = false
   const probeErrorLastLoggedAt = new Map<string, number>()
@@ -183,6 +210,44 @@ export function startLazyWorkerSupervisor(
     logger.warn(`[lazy-supervisor] Probe failed for queue "${queueName}": ${message}`)
   }
 
+  function hasQueueDemand(result: QueuePendingProbeResult): boolean {
+    return result.ready > 0 || (idleExitMs !== undefined && strategy === 'async' && result.delayedFuture > 0)
+  }
+
+  function terminateChild(queueName: string, child: ChildProcess): boolean {
+    try {
+      return !child.killed && child.kill('SIGTERM')
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      logger.warn(`[lazy-supervisor] Failed to send SIGTERM to "${queueName}": ${message}`)
+      return false
+    }
+  }
+
+  function reapIdleChild(queueName: string, child: ChildProcess, result: QueuePendingProbeResult | null): void {
+    if (idleExitMs === undefined || activeChildren.get(queueName) !== child || child.killed) return
+    if (!result || result.error || result.ready !== 0 || result.active !== 0 || result.delayedFuture !== 0) {
+      idleSince.delete(child)
+      return
+    }
+
+    const now = performance.now()
+    const observedIdleAt = idleSince.get(child)
+    if (observedIdleAt === undefined) {
+      idleSince.set(child, now)
+      return
+    }
+    if (now - observedIdleAt < idleExitMs) return
+
+    reapingChildren.add(child)
+    if (terminateChild(queueName, child)) {
+      logger.log(`[lazy-supervisor] Stopping idle worker for queue "${queueName}"`)
+    } else {
+      reapingChildren.delete(child)
+      idleSince.delete(child)
+    }
+  }
+
   function spawnQueueWorker(queueName: string): void {
     if (stopping) return
     if (activeChildren.has(queueName)) return
@@ -190,6 +255,10 @@ export function startLazyWorkerSupervisor(
     startingQueues.add(queueName)
 
     logger.log(`[lazy-supervisor] Pending job detected — starting worker for queue "${queueName}"`)
+    const logSpawnFailure = (err: unknown): void => {
+      const message = err instanceof Error ? err.message : String(err)
+      logger.error(`[lazy-supervisor] Failed to spawn worker for "${queueName}": ${message}`)
+    }
     let child: ChildProcess
     try {
       child = spawnFn(
@@ -197,20 +266,23 @@ export function startLazyWorkerSupervisor(
         [options.mercatoBin, 'queue', 'worker', queueName],
         {
           stdio: 'inherit',
-          env: options.runtimeEnv,
+          env: queueWorkerEnv,
           cwd: options.appDir,
         },
       )
     } catch (err) {
+      logSpawnFailure(err)
+      return
+    } finally {
       startingQueues.delete(queueName)
-      const message = err instanceof Error ? err.message : String(err)
-      logger.error(`[lazy-supervisor] Failed to spawn worker for "${queueName}": ${message}`)
+    }
+    if (child.pid === undefined) {
+      child.once('error', logSpawnFailure)
       return
     }
 
     activeChildren.set(queueName, child)
     startedQueues.add(queueName)
-    startingQueues.delete(queueName)
     if (options.onSpawn) {
       try {
         options.onSpawn(queueName, child)
@@ -231,15 +303,15 @@ export function startLazyWorkerSupervisor(
         }
       }
       if (stopping) return
-      const expected = signal === 'SIGTERM' || signal === 'SIGINT'
+      const expected = reapingChildren.has(child) || signal === 'SIGTERM' || signal === 'SIGINT'
       if (expected) return
       const reason = code !== null ? `code ${code}` : `signal ${signal ?? 'unknown'}`
       logger.warn(`[lazy-supervisor] Worker for "${queueName}" exited (${reason}).`)
-      if (!options.restartOnUnexpectedExit || eagerQueues.has(queueName)) return
+      if (!options.restartOnUnexpectedExit || eagerQueues.has(queueName) || maxSpawnsPerTick !== undefined) return
       void (async () => {
         const result = await safeProbe(queueName)
         if (!result || result.error) return
-        if (result.ready > 0) {
+        if (hasQueueDemand(result)) {
           logger.warn(`[lazy-supervisor] Restarting worker for "${queueName}" because jobs remain pending.`)
           spawnQueueWorker(queueName)
         }
@@ -353,8 +425,16 @@ export function startLazyWorkerSupervisor(
     if (stopping) return
     if (groups.length === 0) return
     if (spawnMode === 'shared' && (activeSharedChild || startingSharedWorker)) return
+    if (maxSpawnsPerTick !== undefined && pendingEagerStarts.length > 0) {
+      for (const queueName of pendingEagerStarts.splice(0, maxSpawnsPerTick)) spawnQueueWorker(queueName)
+      return
+    }
 
-    const toCheck = groups.filter((g) => !activeChildren.has(g.queueName) && !startingQueues.has(g.queueName))
+    const toCheck = groups.filter(({ queueName }) => {
+      if (startingQueues.has(queueName)) return false
+      const child = activeChildren.get(queueName)
+      return !child || (idleExitMs !== undefined && !child.killed && !eagerQueues.has(queueName))
+    })
     if (toCheck.length === 0) return
 
     const eager = toCheck.filter(({ queueName }) =>
@@ -364,31 +444,41 @@ export function startLazyWorkerSupervisor(
       spawnSharedWorker(eager.map(({ queueName }) => queueName))
       return
     }
-    for (const { queueName } of eager) spawnQueueWorker(queueName)
+    const spawnCandidates = maxSpawnsPerTick === undefined ? undefined : new Set<string>()
+    function queueSpawn(queueName: string): void {
+      if (spawnCandidates) spawnCandidates.add(queueName)
+      else spawnQueueWorker(queueName)
+    }
+    for (const { queueName } of eager) queueSpawn(queueName)
     const probes = await Promise.all(
-      toCheck.filter(({ queueName }) => !eagerQueues.has(queueName)).map(async (group) => ({
-        group,
-        result: await safeProbe(group.queueName),
+      toCheck.filter(({ queueName }) => !eagerQueues.has(queueName)).map(async ({ queueName }) => ({
+        queueName,
+        child: activeChildren.get(queueName),
+        result: await safeProbe(queueName),
       })),
     )
 
     if (stopping) return
 
     const readySharedQueues: string[] = []
-    for (const { group, result } of probes) {
-      if (!result) continue
-      if (result.error) {
-        if (result.errorMessage) {
-          logProbeError(group.queueName, result.errorMessage)
-        }
+    for (const { queueName, child, result } of probes) {
+      if (result?.error && result.errorMessage) logProbeError(queueName, result.errorMessage)
+      if (child) {
+        reapIdleChild(queueName, child, result)
         continue
       }
-      if (result.ready > 0) {
-        if (spawnMode === 'shared') {
-          readySharedQueues.push(group.queueName)
-          continue
-        }
-        spawnQueueWorker(group.queueName)
+      if (!result || result.error || !hasQueueDemand(result)) continue
+      if (spawnMode === 'shared') readySharedQueues.push(queueName)
+      else queueSpawn(queueName)
+    }
+    if (spawnCandidates?.size && maxSpawnsPerTick !== undefined) {
+      let attempts = 0
+      for (let checked = 0; checked < groups.length && attempts < maxSpawnsPerTick; checked += 1) {
+        const { queueName } = groups[nextSpawnIndex]
+        nextSpawnIndex = (nextSpawnIndex + 1) % groups.length
+        if (!spawnCandidates.has(queueName)) continue
+        attempts += 1
+        spawnQueueWorker(queueName)
       }
     }
     if (spawnMode === 'shared') {
@@ -460,12 +550,7 @@ export function startLazyWorkerSupervisor(
           child.once('exit', () => resolve())
         }),
       )
-      try {
-        if (!child.killed) child.kill('SIGTERM')
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err)
-        logger.warn(`[lazy-supervisor] Failed to send SIGTERM to "${queueName}": ${message}`)
-      }
+      terminateChild(queueName, child)
     }
     await Promise.all(exitWaiters)
     activeChildren.clear()

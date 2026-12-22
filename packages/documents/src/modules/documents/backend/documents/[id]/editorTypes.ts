@@ -12,24 +12,28 @@ export type EditorSelectionRange = { from: number; to: number }
 export type EditorWordCount = { words: number; characters: number }
 export type EditorMode = 'edit' | 'preview'
 
+export type EditorSaveState = { readOnly: boolean; hasPendingInsertions: () => boolean }
+
 export type DocumentEditorIslandProps = {
   documentId: string
   title: string
   initialContentHtml: string
   contentUpdatedAt?: string | null
   documentUpdatedAt?: string | null
+  archiving?: boolean
   readOnly: boolean
   onEditorReady?: (editor: Editor | null) => void
-  onSaveReady?: (save: (() => Promise<boolean>) | null) => void
+  onSaveReady?: (save: (() => Promise<boolean>) | null, state?: EditorSaveState) => void
   onComment?: (anchor: CommentAnchor) => void
   onContentConflict?: () => void
   onTitleChange?: (title: string, updatedAt: string | null) => void
 }
 
+export type CollaborationDraftScope = { documentId: string; userId: string; generation: number }
 export type CollabState =
   | { mode: 'connecting' }
-  | { mode: 'fallback'; readOnly: boolean }
-  | { mode: 'collab'; resources: CollabResources; connectionStatus: ConnectionStatus; presenceUsers: PresenceUser[]; serverReadOnly: boolean }
+  | { mode: 'fallback'; readOnly: boolean; draftScope?: CollaborationDraftScope }
+  | { mode: 'collab'; draftScope: CollaborationDraftScope; resources: CollabResources; connectionStatus: ConnectionStatus; presenceUsers: PresenceUser[]; serverReadOnly: boolean }
 
 export function resolveEditorMode(readOnly: boolean, serverReadOnly: boolean, requested: EditorMode): EditorMode {
   return readOnly || serverReadOnly ? 'preview' : requested

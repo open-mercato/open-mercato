@@ -1,12 +1,9 @@
+import { dispatchExtraction } from '../../lib/extractionDispatch'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { InboxEmail } from '../../data/entities'
-import { emitInboxOpsEvent } from '../../events'
 import { resolveRequestContext, handleRouteError } from '../routeHelpers'
-import { createLogger } from '@open-mercato/shared/lib/logger'
-
-const logger = createLogger('inbox_ops').child({ component: 'extract' })
 
 export const metadata = {
   POST: { requireAuth: true, requireFeatures: ['inbox_ops.proposals.manage'] },
@@ -63,21 +60,7 @@ export async function POST(req: Request) {
     ctx.em.persist(email)
     await ctx.em.flush()
 
-    try {
-      await emitInboxOpsEvent('inbox_ops.email.received', {
-        emailId: email.id,
-        tenantId: ctx.tenantId,
-        organizationId: ctx.organizationId,
-        forwardedByAddress: submitterEmail,
-        subject: title || 'Text extraction',
-      }, {
-        persistent: true,
-        tenantId: ctx.tenantId,
-        organizationId: ctx.organizationId,
-      })
-    } catch (eventError) {
-      logger.error('Failed to emit email.received event', { err: eventError })
-    }
+    await dispatchExtraction(email)
 
     return NextResponse.json({ ok: true, emailId: email.id })
   } catch (err) {

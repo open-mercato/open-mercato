@@ -15,6 +15,7 @@ export interface PriceDiscrepancy {
 interface LineItem {
   productName: string
   productId?: string
+  variantId?: string
   unitPrice?: string
   quantity: string
   currencyCode?: string
@@ -29,6 +30,7 @@ interface PriceValidatorScope {
 
 interface CatalogProductPriceLike {
   product?: unknown
+  variant?: unknown
   priceKind?: unknown
   offer?: unknown
   unitPriceNet?: string | null
@@ -61,7 +63,7 @@ export interface CatalogPricingServiceLike {
   ): Promise<CatalogProductPriceLike | null>
 }
 
-interface PriceValidatorDeps {
+export interface PriceValidatorDeps {
   catalogProductPriceClass: EntityClass<CatalogProductPriceLike>
   catalogPricingService: CatalogPricingServiceLike
 }
@@ -83,7 +85,7 @@ export async function validatePrices(
   scope: PriceValidatorScope,
   deps?: PriceValidatorDeps,
 ): Promise<PriceDiscrepancy[]> {
-  if (!deps?.catalogProductPriceClass || !deps?.catalogPricingService) return []
+  const prices = await loadPriceRows(em, actions, scope, deps)
 
   const threshold = parseFloat(process.env.INBOX_OPS_PRICE_MISMATCH_THRESHOLD || String(DEFAULT_MISMATCH_THRESHOLD))
   const discrepancies: PriceDiscrepancy[] = []
@@ -109,6 +111,11 @@ export async function validatePrices(
     for (const line of lineItems) {
       if (!line.productId || !line.unitPrice) continue
 
+      const unavailable: PriceDiscrepancy = {
+        type: 'other', severity: 'warning',
+        description: 'inbox_ops.discrepancy.desc.price_unavailable',
+        actionIndex: action.index, foundValue: line.productName,
+      }
       try {
         const pricingContext: CatalogPricingContext = {
           channelId,
@@ -117,16 +124,19 @@ export async function validatePrices(
           quantity: parsePositiveQuantity(line.quantity),
           date: now,
         }
-        const catalogResult = await lookupCatalogPrice(
-          em,
-          line.productId,
-          scope,
-          deps.catalogProductPriceClass,
-          deps.catalogPricingService,
-          pricingContext,
-          orderCurrency,
-        )
-        if (catalogResult === null) continue
+        const rows = [
+          ...(prices.get(`product:${line.productId}`) ?? []),
+          ...(line.variantId ? prices.get(`variant:${line.variantId}`) ?? [] : []),
+        ]
+        const sameCurrency = rows.filter((row) => row.currencyCode?.toUpperCase() === orderCurrency)
+        const candidates = sameCurrency.length ? sameCurrency : rows
+        const catalogResult = candidates.length
+          ? await deps?.catalogPricingService.resolvePrice(candidates, pricingContext) : null
+        const price = catalogResult?.unitPriceNet ?? catalogResult?.unitPriceGross
+        if (!catalogResult || !price) {
+          discrepancies.push(unavailable)
+          continue
+        }
 
         if (orderCurrency && catalogResult.currencyCode && orderCurrency !== catalogResult.currencyCode.toUpperCase()) {
           discrepancies.push({
@@ -141,25 +151,30 @@ export async function validatePrices(
         }
 
         const extractedPrice = parseFloat(line.unitPrice)
-        const catPrice = parseFloat(catalogResult.price)
+        const catPrice = parseFloat(price)
 
-        if (isNaN(extractedPrice) || isNaN(catPrice) || catPrice === 0) continue
+        if (!Number.isFinite(extractedPrice) || !Number.isFinite(catPrice)) {
+          discrepancies.push(unavailable)
+          continue
+        }
 
-        const priceDiff = Math.abs(extractedPrice - catPrice) / catPrice
+        const priceDiff = catPrice === 0
+          ? (extractedPrice === 0 ? 0 : 1)
+          : Math.abs(extractedPrice - catPrice) / Math.abs(catPrice)
 
         if (priceDiff > threshold) {
           const percentDiff = (priceDiff * 100).toFixed(1)
           discrepancies.push({
             type: 'price_mismatch',
             severity: priceDiff > 0.2 ? 'error' : 'warning',
-            description: `Price for "${line.productName}": email says ${line.unitPrice} but catalog price is ${catalogResult.price} (${percentDiff}% difference)`,
-            expectedValue: catalogResult.price,
+            description: `Price for "${line.productName}": email says ${line.unitPrice} but catalog price is ${price} (${percentDiff}% difference)`,
+            expectedValue: price,
             foundValue: line.unitPrice,
             actionIndex: action.index,
           })
         }
       } catch {
-        // Skip price validation if lookup fails
+        discrepancies.push(unavailable)
       }
     }
   }
@@ -167,55 +182,43 @@ export async function validatePrices(
   return discrepancies
 }
 
-async function lookupCatalogPrice(
-  em: EntityManager,
-  productId: string,
-  scope: PriceValidatorScope,
-  entityClass: EntityClass<CatalogProductPriceLike>,
-  pricingService: CatalogPricingServiceLike,
-  pricingContext: CatalogPricingContext,
-  orderCurrency: string | null,
-): Promise<{ price: string; currencyCode: string | null } | null> {
-  try {
-    // Load all price rows for the product (populating the relations the pricing
-    // engine scores on), then let the engine pick the applicable one — never the
-    // "most recently created" row, which ignores every pricing dimension (#2737).
-    // CatalogProductPrice has no `deletedAt` column (price rows are hard-deleted), so
-    // the filter must not reference it: MikroORM rejects unknown properties, and the
-    // catch below would turn that into "no catalog price" for every line.
-    const rows = await findWithDecryption(
-      em,
-      entityClass,
-      {
-        product: productId,
-        organizationId: scope.organizationId,
-        tenantId: scope.tenantId,
-      },
-      { populate: ['priceKind', 'offer'] },
-      { tenantId: scope.tenantId, organizationId: scope.organizationId },
-    )
+function relationId(relation: unknown): string | undefined {
+  if (typeof relation === 'string') return relation
+  if (relation && typeof relation === 'object' && 'id' in relation) return String(relation.id)
+  return undefined
+}
 
-    if (!rows || rows.length === 0) return null
-
-    // Prefer rows in the order's currency so we compare like-for-like instead of
-    // raising a spurious currency mismatch against an unrelated-currency row; fall
-    // back to all rows (which surfaces a genuine mismatch when no match exists).
-    const sameCurrencyRows = orderCurrency
-      ? rows.filter((row) => (row.currencyCode ?? '').toUpperCase() === orderCurrency)
-      : rows
-    const candidateRows = sameCurrencyRows.length > 0 ? sameCurrencyRows : rows
-
-    const priceRecord = await pricingService.resolvePrice(candidateRows, pricingContext)
-    if (!priceRecord) return null
-
-    const priceValue = priceRecord.unitPriceNet ?? priceRecord.unitPriceGross ?? null
-    if (!priceValue) return null
-
-    return {
-      price: priceValue,
-      currencyCode: priceRecord.currencyCode ?? null,
+async function loadPriceRows(
+  em: EntityManager, actions: Parameters<typeof validatePrices>[1], scope: PriceValidatorScope, deps?: PriceValidatorDeps,
+) {
+  const grouped = new Map<string, CatalogProductPriceLike[]>()
+  if (!deps?.catalogProductPriceClass || !deps.catalogPricingService) return grouped
+  const products = new Set<string>()
+  const variants = new Set<string>()
+  for (const action of actions) {
+    if (action.actionType !== 'create_order' && action.actionType !== 'create_quote') continue
+    for (const line of (action.payload.lineItems as LineItem[] ?? [])) {
+      if (!line.productId || !line.unitPrice) continue
+      products.add(line.productId)
+      if (line.variantId) variants.add(line.variantId)
     }
-  } catch {
-    return null
   }
+  if (!products.size) return grouped
+
+  const lookupScope = { tenantId: scope.tenantId, organizationId: scope.organizationId }
+  const product = { $in: [...products] }
+  // Price rows have no soft-delete column. Never apply a sibling variant's
+  // price, even when the row also carries the parent product ID.
+  const rows = await findWithDecryption(em, deps.catalogProductPriceClass, {
+    ...lookupScope,
+    ...(variants.size ? { $or: [{ product }, { variant: { $in: [...variants] } }] } : { product }),
+  }, { populate: ['priceKind', 'offer'] }, lookupScope).catch(() => [])
+  for (const row of rows) {
+    const variantId = relationId(row.variant)
+    const key = variantId ? `variant:${variantId}` : `product:${relationId(row.product)}`
+    const bucket = grouped.get(key) ?? []
+    bucket.push(row)
+    grouped.set(key, bucket)
+  }
+  return grouped
 }
