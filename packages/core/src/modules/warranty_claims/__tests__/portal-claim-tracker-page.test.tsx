@@ -490,6 +490,77 @@ describe('WarrantyClaimPortalDetailPage (portal claim tracker)', () => {
     expect(trackerStep(view.container, 'decision').textContent).toContain('Jun 18')
   })
 
+  it('preserves the closure outcome outside the page and lets the customer read earlier comments', async () => {
+    mockClaimResponses(buildClaim({ status: 'closed', closedAt: '2026-06-20T10:00:00.000Z' }))
+    const respond = apiCallMock.getMockImplementation()
+    apiCallMock.mockImplementation(async (url: string, options?: { method?: string }) => {
+      if (!url.startsWith('/api/warranty_claims/portal/events?')) return respond?.(url, options)
+      const older = url.includes('&cursor=older')
+      const comment = { id: older ? '1' : '2', kind: 'comment', body: older ? 'Past reply.' : 'Recent reply.' }
+      return {
+        ok: true,
+        result: {
+          items: [comment],
+          nextCursor: older ? null : 'older',
+          endingTransitions: older ? undefined : [
+            statusChange('event-2', 'in_review', 'rejected', '2026-06-18T10:00:00.000Z'),
+            statusChange('event-3', 'rejected', 'closed', '2026-06-20T10:00:00.000Z'),
+          ],
+        },
+      }
+    })
+    const view = renderWithProviders(
+      <WarrantyClaimPortalDetailPage params={{ orgSlug: 'acme-corp', id: 'claim-1' }} />,
+      { dict: enDict },
+    )
+    expect(await view.findByText('This claim was rejected.')).toBeTruthy()
+    fireEvent.click(view.getByRole('button', { name: 'Load older events' }))
+    expect(await view.findByText('Past reply.')).toBeTruthy()
+    expect(view.getByText('Recent reply.')).toBeTruthy()
+    expect(view.queryByText('Load older events')).toBeNull()
+    expect(trackerStep(view.container, 'decision').textContent).toContain('Jun 18')
+  })
+
+  it.each([true, false])('keeps loaded events after older-page rejection with telemetry enabled: %s', async (telemetryEnabled) => {
+    mockClaimResponses(buildClaim({ status: 'closed', closedAt: '2026-06-20T10:00:00.000Z' }))
+    const respond = apiCallMock.getMockImplementation()
+    const failure = new Error('[internal] Older timeline transport failed')
+    if (telemetryEnabled) disposeErrorReporter = registerTelemetryErrorReporter((...args) => reportErrorMock(...args))
+    apiCallMock.mockImplementation(async (url: string, options?: { method?: string }) => {
+      if (!url.startsWith('/api/warranty_claims/portal/events?')) return respond?.(url, options)
+      if (url.includes('&cursor=older')) throw failure
+      return {
+        ok: true,
+        result: {
+          items: [{ id: 'recent', kind: 'comment', body: 'Recent reply.' }],
+          nextCursor: 'older',
+          endingTransitions: [
+            statusChange('event-2', 'in_review', 'rejected', '2026-06-18T10:00:00.000Z'),
+            statusChange('event-3', 'rejected', 'closed', '2026-06-20T10:00:00.000Z'),
+          ],
+        },
+      }
+    })
+    const view = renderWithProviders(
+      <WarrantyClaimPortalDetailPage params={{ orgSlug: 'acme-corp', id: 'claim-1' }} />,
+      { dict: enDict },
+    )
+    expect(await view.findByText('This claim was rejected.')).toBeTruthy()
+    const button = view.getByRole('button', { name: 'Load older events' })
+    fireEvent.click(button)
+    await waitFor(() => expect(button.hasAttribute('disabled')).toBe(false))
+    expect(view.getByText('Recent reply.')).toBeTruthy()
+    expect(view.getByText('This claim was rejected.')).toBeTruthy()
+    expect(trackerStepIds(view.container)).toEqual(['received:complete', 'review:complete', 'decision:ended'])
+    expect(view.getByRole('button', { name: 'Load older events' })).toBe(button)
+    if (telemetryEnabled) {
+      expect(reportErrorMock).toHaveBeenCalledTimes(1)
+      expect(reportErrorMock).toHaveBeenCalledWith(failure, {
+        module: 'warranty_claims', code: 'warranty_claims.portal_older_events_load_failed',
+      })
+    } else expect(reportErrorMock).not.toHaveBeenCalled()
+  })
+
   it('shows every step complete for a claim closed after it was resolved, even if it was rejected earlier', async () => {
     mockClaimResponses(
       buildClaim({
@@ -684,7 +755,7 @@ describe('WarrantyClaimPortalDetailPage (portal claim tracker)', () => {
     expect((textarea as HTMLTextAreaElement).value).toBe('My unfinished reply with more detail')
     expect(document.activeElement).toBe(textarea)
     expect(apiCallMock.mock.calls.filter(([url]) => url === '/api/warranty_claims/portal/claims/claim-1')).toHaveLength(1)
-    expect(apiCallMock.mock.calls.filter(([url]) => url === '/api/warranty_claims/portal/events?claimId=claim-1')).toHaveLength(1)
+    expect(apiCallMock.mock.calls.filter(([url]) => url === '/api/warranty_claims/portal/events?claimId=claim-1&pageSize=50')).toHaveLength(1)
   })
 
   it('refreshes only the timeline for a matching staff reply and preserves the comment draft', async () => {
@@ -702,7 +773,7 @@ describe('WarrantyClaimPortalDetailPage (portal claim tracker)', () => {
 
     expect(await view.findByText('Thank you, we received your photo.')).toBeTruthy()
     expect(apiCallMock).toHaveBeenCalledTimes(1)
-    expect(apiCallMock).toHaveBeenCalledWith('/api/warranty_claims/portal/events?claimId=claim-1')
+    expect(apiCallMock).toHaveBeenCalledWith('/api/warranty_claims/portal/events?claimId=claim-1&pageSize=50')
     expect(view.getByPlaceholderText('Write a message to our support team…')).toBe(textarea)
     expect((textarea as HTMLTextAreaElement).value).toBe('Still writing my reply')
   })
@@ -799,7 +870,7 @@ describe('WarrantyClaimPortalDetailPage (portal claim tracker)', () => {
     await act(async () => { olderRefresh.resolve(olderResponse) })
     expect(view.getByText('Final resolution confirmed.')).toBeTruthy()
     expect(view.getByText('Final review completed.')).toBeTruthy()
-    expect(apiCallMock.mock.calls.filter(([url]) => url === '/api/warranty_claims/portal/events?claimId=claim-1')).toHaveLength(1)
+    expect(apiCallMock.mock.calls.filter(([url]) => url === '/api/warranty_claims/portal/events?claimId=claim-1&pageSize=50')).toHaveLength(1)
   })
 
   it('keeps the newest timeline when an older comment refresh finishes last', async () => {

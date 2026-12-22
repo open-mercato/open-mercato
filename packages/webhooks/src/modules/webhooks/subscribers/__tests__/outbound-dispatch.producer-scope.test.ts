@@ -29,6 +29,15 @@ jest.mock('@open-mercato/core/modules/customer_accounts/lib/customerAuth', () =>
   getCustomerAuthFromRequest: jest.fn(),
   requireCustomerFeature: jest.fn(),
 }))
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  ...jest.requireActual('@open-mercato/core/modules/directory/utils/organizationScope'),
+  resolveOrganizationScopeForRequest: jest.fn(async ({ auth }: { auth: { tenantId?: string | null; orgId?: string | null } }) => ({
+    selectedId: auth.orgId ?? null,
+    filterIds: auth.orgId ? [auth.orgId] : null,
+    allowedIds: auth.orgId ? [auth.orgId] : null,
+    tenantId: auth.tenantId ?? null,
+  })),
+}))
 jest.mock('@open-mercato/checkout/modules/checkout/lib/rateLimiter', () => ({
   enforceCheckoutRateLimit: jest.fn(async () => null),
 }))

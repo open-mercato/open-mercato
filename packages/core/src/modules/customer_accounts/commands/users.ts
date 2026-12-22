@@ -37,6 +37,10 @@ function assignRoles(tx: EntityManager, user: CustomerUser, roles: CustomerRole[
   }
 }
 
+function nextUserVersion(current: Date | null): Date {
+  return new Date(Math.max(Date.now(), current ? current.getTime() + 1 : 0))
+}
+
 async function loadUser(em: EntityManager, ctx: CommandRuntimeContext, id: string, scope: AdminScope, forUpdate = false) {
   const { translate } = await resolveTranslations()
   const user = assertFound(await findOneWithDecryption(
@@ -45,7 +49,7 @@ async function loadUser(em: EntityManager, ctx: CommandRuntimeContext, id: strin
     scope,
   ), translate('customer_accounts.admin.detail.error.notFound', 'User not found'))
   await enforceCommandOptimisticLockWithGuards(ctx.container, {
-    resourceKind: 'customer_accounts.user', resourceId: id, current: user.updatedAt ?? null, request: ctx.request,
+    resourceKind: 'customer_accounts.user', resourceId: id, current: user.updatedAt ?? user.createdAt ?? null, request: ctx.request,
   })
   return user
 }
@@ -93,6 +97,7 @@ const updateUser: CommandHandler<unknown, AdminMutationResult> = {
     const { scope, actorId, em, translate } = await requireAdminScope(ctx, 'customer_accounts.manage', id)
     const { email, updatedAt } = await em.transactional(async (tx) => {
       const user = await loadUser(tx, ctx, id, scope, true)
+      const currentVersion = user.updatedAt ?? user.createdAt ?? null
       if (customerEntityId && !await isOwnedCompanyEntity(tx, customerEntityId, scope)
         && (customerEntityId !== user.customerEntityId || await isCustomerEntityRegistered(tx))) {
         throw badRequest(translate('customer_accounts.admin.errors.companyNotFound', 'Company not found'))
@@ -107,7 +112,7 @@ const updateUser: CommandHandler<unknown, AdminMutationResult> = {
         await tx.flush()
       }
 
-      const updatedAt = new Date()
+      const updatedAt = nextUserVersion(currentVersion)
       const updates: Record<string, unknown> = { updatedAt }
       if (isActive !== undefined) updates.isActive = isActive
       if (lockedUntil !== undefined) updates.lockedUntil = lockedUntil ? new Date(lockedUntil) : null

@@ -7,6 +7,10 @@ import { parseAvailabilityRuleWindow } from '@open-mercato/core/modules/planner/
 import { warnOnUnresolvableTimeZone, zonedDateKey, zonedDayBounds, zonedWallTimeToInstant } from '@open-mercato/core/modules/planner/lib/availabilityTimezone'
 import { PlannerAvailabilityRule } from '../data/entities'
 import {
+  PLANNER_DATE_SPECIFIC_MAX_DATES,
+  PLANNER_DATE_SPECIFIC_MAX_RULES,
+  PLANNER_DATE_SPECIFIC_MAX_WINDOWS,
+  isDateSpecificReplacementLimitError,
   plannerAvailabilityDateSpecificReplaceSchema,
   type PlannerAvailabilityDateSpecificReplaceInput,
 } from '../data/validators'
@@ -164,10 +168,10 @@ async function restoreAvailabilityRuleFromSnapshot(em: EntityManager, snapshot: 
 const replaceDateSpecificAvailabilityCommand: CommandHandler<PlannerAvailabilityDateSpecificReplaceInput, { ok: true }> = {
   id: 'planner.availability.date-specific.replace',
   async prepare(input, ctx) {
-    const parsed = plannerAvailabilityDateSpecificReplaceSchema.parse(input)
+    const parsed = await parseDateSpecificReplaceInput(input)
     ensureTenantScope(ctx, parsed.tenantId)
     ensureOrganizationScope(ctx, parsed.organizationId)
-    const dates = resolveDateSet(parsed)
+    const { dates } = await resolveBoundedReplacement(parsed)
     const em = (ctx.container.resolve('em') as EntityManager)
     const before = await loadDateSpecificSnapshots(em, {
       tenantId: parsed.tenantId,
@@ -179,13 +183,12 @@ const replaceDateSpecificAvailabilityCommand: CommandHandler<PlannerAvailability
     return { before }
   },
   async execute(input, ctx) {
-    const parsed = plannerAvailabilityDateSpecificReplaceSchema.parse(input)
+    const parsed = await parseDateSpecificReplaceInput(input)
     warnOnUnresolvableTimeZone(parsed.timezone, 'planner.availability.date-specific.replace')
     ensureTenantScope(ctx, parsed.tenantId)
     ensureOrganizationScope(ctx, parsed.organizationId)
-    const dates = resolveDateSet(parsed)
-    const windows = parsed.windows ?? []
-    const kind = parsed.kind ?? (parsed.isAvailable === false ? 'unavailability' : 'availability')
+    const { dates, kind } = await resolveBoundedReplacement(parsed)
+    const windows = parsed.windows
     const isAvailable = kind !== 'unavailability'
     const note = typeof parsed.note === 'string' && parsed.note.trim().length ? parsed.note.trim() : null
     const unavailabilityReasonEntryId = isAvailable ? null : parsed.unavailabilityReasonEntryId ?? null
@@ -335,6 +338,44 @@ const replaceDateSpecificAvailabilityCommand: CommandHandler<PlannerAvailability
       await trx.flush()
     })
   },
+}
+
+async function throwReplacementLimitError(): Promise<never> {
+  const { translate } = await resolveTranslations()
+  throw badRequest(translate(
+    'planner.availability.errors.dateSpecificReplacementLimit',
+    'Replace availability in smaller batches of up to {{dates}} dates, {{windows}} windows per day, and {{rules}} rules.',
+    {
+      dates: PLANNER_DATE_SPECIFIC_MAX_DATES,
+      windows: PLANNER_DATE_SPECIFIC_MAX_WINDOWS,
+      rules: PLANNER_DATE_SPECIFIC_MAX_RULES,
+    },
+  ))
+}
+
+async function parseDateSpecificReplaceInput(input: unknown): Promise<PlannerAvailabilityDateSpecificReplaceInput> {
+  const result = plannerAvailabilityDateSpecificReplaceSchema.safeParse(input)
+  if (!result.success) {
+    if (isDateSpecificReplacementLimitError(result.error)) {
+      await throwReplacementLimitError()
+    }
+    throw result.error
+  }
+  return result.data
+}
+
+async function resolveBoundedReplacement(input: PlannerAvailabilityDateSpecificReplaceInput) {
+  const dates = resolveDateSet(input)
+  const kind = input.kind ?? (input.isAvailable === false ? 'unavailability' : 'availability')
+  const ruleCount = dates.size * (kind === 'unavailability' ? 1 : input.windows.length)
+  if (
+    dates.size > PLANNER_DATE_SPECIFIC_MAX_DATES
+    || input.windows.length > PLANNER_DATE_SPECIFIC_MAX_WINDOWS
+    || ruleCount > PLANNER_DATE_SPECIFIC_MAX_RULES
+  ) {
+    await throwReplacementLimitError()
+  }
+  return { dates, kind }
 }
 
 function resolveDateSet(input: PlannerAvailabilityDateSpecificReplaceInput): Set<string> {

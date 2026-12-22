@@ -11,7 +11,7 @@ const consumers = [
   ['packages/core/src/bootstrap.ts', 2],
   ['packages/core/src/modules/business_rules/api/execute/[ruleId]/route.ts', 1],
   ['packages/core/src/modules/business_rules/api/execute/route.ts', 2],
-  ['packages/core/src/modules/business_rules/api/rules/route.ts', 3],
+  ['packages/core/src/modules/business_rules/commands/shared.ts', 1],
   ['packages/core/src/modules/workflows/setup.ts', 1],
   ['packages/search/src/modules/search/lib/worker-database.ts', 1],
 ]
