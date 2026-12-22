@@ -48,7 +48,7 @@ test.describe('TC-CRM-9230: Link deals mobile bottom sheet width', () => {
       await expect(desktopDialog).toBeVisible();
       const desktopBox = await desktopDialog.boundingBox();
       expect(desktopBox).not.toBeNull();
-      expect(Math.abs(desktopBox!.width - 920), 'desktop modal stays 920px wide').toBeLessThanOrEqual(1);
+      expect(Math.abs(desktopBox!.width - 896), 'desktop modal stays 896px (lg:max-w-4xl) wide').toBeLessThanOrEqual(1);
       expect(Math.abs(desktopBox!.x + desktopBox!.width / 2 - 640), 'desktop modal stays centered').toBeLessThanOrEqual(2);
       await desktopDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
       await expect(desktopDialog).toBeHidden();

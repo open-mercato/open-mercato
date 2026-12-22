@@ -564,7 +564,7 @@ export function LinkEntityDialog<TDetails = unknown, TLinkSettings = Record<stri
             fixed shell. Below `lg` the panes stack, and a fixed height would let a full
             results page collapse the right pane to its padding. */}
         <DialogContent
-          className="flex flex-col gap-0 overflow-hidden p-0 sm:w-[calc(100vw-2rem)] sm:max-w-[920px] lg:h-160"
+          className="flex flex-col gap-0 overflow-hidden p-0 sm:max-w-xl md:max-w-2xl lg:h-160 lg:max-w-4xl"
           style={{
             maxHeight: 'min(640px, calc(100vh - 4rem))',
           }}
