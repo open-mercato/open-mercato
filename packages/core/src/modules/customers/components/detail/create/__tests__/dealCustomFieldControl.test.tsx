@@ -18,9 +18,25 @@ jest.mock('@open-mercato/ui/primitives/select', () => {
   const React = require('react')
   const Ctx = React.createContext({ onValueChange: (_value: string) => {} })
   return {
-    Select: ({ onValueChange, children }: any) =>
-      React.createElement(Ctx.Provider, { value: { onValueChange } }, children),
-    SelectTrigger: ({ children }: any) => React.createElement('div', null, children),
+    Select: ({ onValueChange, required, children }: any) =>
+      React.createElement(
+        Ctx.Provider,
+        { value: { onValueChange } },
+        React.createElement('div', { 'data-testid': 'select-root', 'data-required': required ? 'true' : undefined }, children),
+      ),
+    SelectTrigger: ({ children, id, ...rest }: any) =>
+      React.createElement(
+        'button',
+        {
+          type: 'button',
+          role: 'combobox',
+          id,
+          'aria-required': rest['aria-required'],
+          'aria-invalid': rest['aria-invalid'],
+          'aria-describedby': rest['aria-describedby'],
+        },
+        children,
+      ),
     SelectTriggerLeading: ({ children }: any) => React.createElement('span', null, children),
     SelectValue: ({ placeholder, children }: any) =>
       React.createElement('span', null, children != null ? children : placeholder),
@@ -47,10 +63,14 @@ jest.mock('@open-mercato/ui/primitives/checkbox', () => {
 jest.mock('@open-mercato/ui/primitives/checkbox-field', () => {
   const React = require('react')
   return {
-    CheckboxField: ({ label, checked, onCheckedChange }: any) =>
+    CheckboxField: ({ label, checked, onCheckedChange, required, ...rest }: any) =>
       React.createElement('input', {
         type: 'checkbox',
         'aria-label': label,
+        required: !!required,
+        'aria-required': rest['aria-required'],
+        'aria-invalid': rest['aria-invalid'],
+        'aria-describedby': rest['aria-describedby'],
         checked: !!checked,
         onChange: (event: any) => onCheckedChange(event.target.checked),
       }),
@@ -60,10 +80,22 @@ jest.mock('@open-mercato/ui/primitives/checkbox-field', () => {
 jest.mock('@open-mercato/ui/primitives/date-picker', () => {
   const React = require('react')
   return {
-    DatePicker: ({ onChange }: any) =>
+    DatePicker: ({ id, onChange, required, ...rest }: any) =>
       React.createElement(
         'div',
         null,
+        React.createElement(
+          'button',
+          {
+            type: 'button',
+            id,
+            'data-slot': 'date-picker-trigger',
+            'data-testid': 'dp-trigger',
+            'aria-required': required ? 'true' : undefined,
+            'aria-describedby': rest['aria-describedby'],
+          },
+          'trigger',
+        ),
         React.createElement(
           'button',
           { type: 'button', 'data-testid': 'dp-set', onClick: () => onChange(mockFixedDate) },
@@ -81,9 +113,12 @@ jest.mock('@open-mercato/ui/primitives/date-picker', () => {
 jest.mock('@open-mercato/ui/primitives/tag-input', () => {
   const React = require('react')
   return {
-    TagInput: ({ value, onChange }: any) =>
+    TagInput: ({ id, value, onChange, ...rest }: any) =>
       React.createElement('input', {
+        id,
         'data-testid': 'tag-input',
+        'aria-invalid': rest['aria-invalid'],
+        'aria-describedby': 'tag-internal-hint',
         defaultValue: (Array.isArray(value) ? value : []).join(','),
         onChange: (event: any) => onChange(event.target.value ? event.target.value.split(',') : []),
       }),
@@ -242,5 +277,263 @@ describe('DealCustomFieldControl', () => {
 
     expect(screen.getByTestId('custom-error')).toHaveTextContent('Required')
     expect(container.querySelector('.text-xs.text-status-error-text')).toBeNull()
+  })
+
+  describe('accessibility attributes (#12466)', () => {
+    it('wires label and aria-required on required text fields without native required blocking form validation', () => {
+      render(
+        <DealCustomFieldControl
+          field={makeField({ id: 'cf_reason', type: 'text', label: 'Reason', required: true })}
+          value=""
+          onChange={() => {}}
+        />,
+      )
+      const input = screen.getByLabelText(/Reason/)
+      expect(input).toBe(screen.getByRole('textbox'))
+      expect(input).not.toHaveAttribute('required')
+      expect(input).toHaveAttribute('aria-required', 'true')
+      expect(input).not.toHaveAttribute('aria-invalid')
+      expect(input).not.toHaveAttribute('aria-describedby')
+    })
+
+    it('omits required and aria-required on optional text fields', () => {
+      render(
+        <DealCustomFieldControl
+          field={makeField({ id: 'cf_note', type: 'text', label: 'Note' })}
+          value=""
+          onChange={() => {}}
+        />,
+      )
+      const input = screen.getByRole('textbox')
+      expect(input).not.toHaveAttribute('required')
+      expect(input).not.toHaveAttribute('aria-required')
+    })
+
+    it('links invalid text controls to the rendered error element and clears attributes when resolved', () => {
+      const field = makeField({ id: 'cf_reason', type: 'text', label: 'Reason', required: true })
+      const { rerender } = render(
+        <DealCustomFieldControl field={field} value="" onChange={() => {}} error="This field is required" />,
+      )
+      const input = screen.getByRole('textbox')
+      const errorEl = screen.getByText('This field is required')
+      expect(errorEl.tagName).toBe('P')
+      expect(errorEl.id).toBeTruthy()
+      expect(input).toHaveAttribute('aria-invalid', 'true')
+      expect(input).toHaveAttribute('aria-describedby', errorEl.id)
+
+      rerender(<DealCustomFieldControl field={field} value="ok" onChange={() => {}} />)
+      expect(input).not.toHaveAttribute('aria-invalid')
+      expect(input).not.toHaveAttribute('aria-describedby')
+    })
+
+    it.each(['number', 'richtext', 'textarea'] as const)('wires aria-required, aria-invalid, and aria-describedby on %s fields', (type) => {
+      render(
+        <DealCustomFieldControl
+          field={makeField({ id: `cf_${type}`, type, label: 'Field', required: true })}
+          value=""
+          onChange={() => {}}
+          error="Bad value"
+        />,
+      )
+      const control = type === 'number' ? screen.getByRole('spinbutton') : screen.getByRole('textbox')
+      const errorEl = screen.getByText('Bad value')
+      expect(control).not.toHaveAttribute('required')
+      expect(control).toHaveAttribute('aria-required', 'true')
+      expect(control).toHaveAttribute('aria-invalid', 'true')
+      expect(control).toHaveAttribute('aria-describedby', errorEl.id)
+    })
+
+    it('includes both description and error ids in aria-describedby for built-in controls', () => {
+      render(
+        <DealCustomFieldControl
+          field={makeField({ id: 'cf_reason', type: 'text', label: 'Reason', description: 'Helpful note' })}
+          value=""
+          onChange={() => {}}
+          error="Invalid value"
+        />,
+      )
+      const input = screen.getByRole('textbox')
+      const descriptionEl = screen.getByText('Helpful note')
+      const errorEl = screen.getByText('Invalid value')
+      expect(descriptionEl.id).toBeTruthy()
+      expect(errorEl.id).toBeTruthy()
+      expect(input.getAttribute('aria-describedby')?.split(' ')).toEqual([descriptionEl.id, errorEl.id])
+    })
+
+    it('wires aria-required, aria-invalid, and error link on checkbox fields without dangling description id', () => {
+      const { rerender } = render(
+        <DealCustomFieldControl
+          field={makeField({ id: 'cf_ok', type: 'checkbox', label: 'Accept', description: 'Terms apply', required: true })}
+          value={false}
+          onChange={() => {}}
+        />,
+      )
+      const checkbox = screen.getByRole('checkbox', { name: 'Accept' })
+      expect(checkbox).not.toHaveAttribute('required')
+      expect(checkbox).toHaveAttribute('aria-required', 'true')
+      expect(checkbox).not.toHaveAttribute('aria-invalid')
+      expect(checkbox).not.toHaveAttribute('aria-describedby')
+
+      rerender(
+        <DealCustomFieldControl
+          field={makeField({ id: 'cf_ok', type: 'checkbox', label: 'Accept', description: 'Terms apply', required: true })}
+          value={false}
+          onChange={() => {}}
+          error="Must accept"
+        />,
+      )
+      const errorEl = screen.getByText('Must accept')
+      expect(checkbox).toHaveAttribute('aria-invalid', 'true')
+      expect(checkbox).toHaveAttribute('aria-describedby', errorEl.id)
+    })
+
+    it('wires aria-required, aria-invalid, and aria-describedby on single-select fields', () => {
+      render(
+        <DealCustomFieldControl
+          field={makeField({
+            id: 'cf_priority',
+            type: 'select',
+            label: 'Priority',
+            required: true,
+            options: [{ value: 'high', label: 'High' }],
+          })}
+          value=""
+          onChange={() => {}}
+          error="Pick a priority"
+        />,
+      )
+      expect(screen.getByTestId('select-root')).not.toHaveAttribute('data-required')
+      const trigger = screen.getByRole('combobox')
+      const label = screen.getByText('Priority').closest('label')
+      const errorEl = screen.getByText('Pick a priority')
+      expect(label).toHaveAttribute('for', trigger.id)
+      expect(trigger).toHaveAttribute('aria-required', 'true')
+      expect(trigger).toHaveAttribute('aria-invalid', 'true')
+      expect(trigger).toHaveAttribute('aria-describedby', errorEl.id)
+    })
+
+    it('wires group label and aria-describedby on multi-select fields without invalid role props', () => {
+      render(
+        <DealCustomFieldControl
+          field={makeField({
+            id: 'cf_multi',
+            type: 'select',
+            label: 'Categories',
+            multiple: true,
+            required: true,
+            options: [
+              { value: 'a', label: 'A' },
+              { value: 'b', label: 'B' },
+            ],
+          })}
+          value={[]}
+          onChange={() => {}}
+          error="Select at least one"
+        />,
+      )
+      const group = screen.getByRole('group')
+      const label = screen.getByText('Categories').closest('label')
+      const errorEl = screen.getByText('Select at least one')
+      expect(label?.id).toBeTruthy()
+      expect(label).not.toHaveAttribute('for')
+      expect(group).toHaveAttribute('aria-labelledby', label?.id)
+      expect(group).not.toHaveAttribute('aria-required')
+      expect(group).not.toHaveAttribute('aria-invalid')
+      expect(group).toHaveAttribute('aria-describedby', errorEl.id)
+    })
+
+    it.each(['date', 'datetime'] as const)('syncs aria-required, aria-invalid, and aria-describedby onto %s trigger', (type) => {
+      render(
+        <DealCustomFieldControl
+          field={makeField({ id: `cf_${type}`, type, label: 'When', required: true })}
+          value=""
+          onChange={() => {}}
+          error="Date required"
+        />,
+      )
+      const trigger = screen.getByTestId('dp-trigger')
+      const errorEl = screen.getByText('Date required')
+      expect(trigger).toHaveAttribute('aria-required', 'true')
+      expect(trigger).toHaveAttribute('aria-invalid', 'true')
+      expect(trigger).toHaveAttribute('aria-describedby', errorEl.id)
+    })
+
+    it('syncs aria-required, aria-invalid, and merges aria-describedby onto tags input', () => {
+      const field = makeField({ id: 'cf_tags', type: 'tags', label: 'Tags', required: true, description: 'Comma separated' })
+      const { rerender } = render(
+        <DealCustomFieldControl field={field} value={[]} onChange={() => {}} error="At least one tag" />,
+      )
+      const input = screen.getByTestId('tag-input')
+      const descriptionEl = screen.getByText('Comma separated')
+      const errorEl = screen.getByText('At least one tag')
+      expect(input).toHaveAttribute('aria-required', 'true')
+      expect(input).toHaveAttribute('aria-invalid', 'true')
+      expect(input.getAttribute('aria-describedby')?.split(' ')).toEqual([
+        'tag-internal-hint',
+        descriptionEl.id,
+        errorEl.id,
+      ])
+
+      rerender(<DealCustomFieldControl field={field} value={['ok']} onChange={() => {}} />)
+      expect(input).not.toHaveAttribute('aria-invalid')
+      expect(input.getAttribute('aria-describedby')?.split(' ')).toEqual([
+        'tag-internal-hint',
+        descriptionEl.id,
+      ])
+    })
+
+    it('links custom field controls and merges aria-describedby while keeping id backward-compatible', () => {
+      const component = ({ id, value, setValue }: { id: string; value: unknown; setValue: (v: unknown) => void }) => (
+        <input
+          id={id}
+          aria-describedby="custom-hint"
+          value={typeof value === 'string' ? value : ''}
+          onChange={(event) => setValue(event.target.value)}
+        />
+      )
+      render(
+        <DealCustomFieldControl
+          field={makeField({ id: 'cf_custom', type: 'custom', label: 'Custom Display', required: true, component })}
+          value=""
+          onChange={() => {}}
+          error="Required"
+        />,
+      )
+      const input = screen.getByLabelText(/Custom Display/)
+      const errorEl = screen.getByText('Required')
+      expect(input.id).toBe('cf_custom')
+      expect(input).toHaveAttribute('aria-required', 'true')
+      expect(input).toHaveAttribute('aria-invalid', 'true')
+      expect(input.getAttribute('aria-describedby')?.split(' ')).toEqual(['custom-hint', errorEl.id])
+    })
+
+    it('preserves custom component error ownership when rendersOwnError is true', () => {
+      const component = ({ id, error }: { id: string; error?: string }) => (
+        <div>
+          <input id={id} aria-describedby="own-err" aria-invalid={error ? true : undefined} />
+          {error ? <p id="own-err">{error}</p> : null}
+        </div>
+      )
+      const { container } = render(
+        <DealCustomFieldControl
+          field={makeField({
+            id: 'cf_owned',
+            type: 'custom',
+            label: 'Owned',
+            required: true,
+            component,
+            rendersOwnError: true,
+          })}
+          value=""
+          onChange={() => {}}
+          error="Owned error"
+        />,
+      )
+      const input = screen.getByLabelText(/Owned/)
+      expect(input).toHaveAttribute('aria-required', 'true')
+      expect(input).toHaveAttribute('aria-invalid', 'true')
+      expect(input).toHaveAttribute('aria-describedby', 'own-err')
+      expect(container.querySelector('.text-xs.text-status-error-text')).toBeNull()
+    })
   })
 })
