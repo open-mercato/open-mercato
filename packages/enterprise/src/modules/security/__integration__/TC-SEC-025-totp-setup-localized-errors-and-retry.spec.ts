@@ -44,6 +44,8 @@ type LocaleCode = 'en' | 'pl'
 
 type LocaleCopy = {
   locale: LocaleCode
+  backToList: string
+  methodsDescription: string
   totpTitle: string
   scanTitle: string
   qrAlt: string
@@ -67,6 +69,7 @@ type LocaleCopy = {
   sudoModalTitle: string
   sudoVerifyAction: string
   removeDialogTitle: string
+  removeDialogText: string
   loginPasswordLabel: string
   loginSubmitAction: string
   loginMfaHeading: string
@@ -74,12 +77,15 @@ type LocaleCopy = {
   loginMfaCodeLabel: string
   loginMfaVerifyAction: string
   loginMfaMoreOptions: string
+  loginMfaRecoveryOption: string
   accessDeniedTitle: string
 }
 
 const LOCALE_COPY: Record<LocaleCode, LocaleCopy> = {
   en: {
     locale: 'en',
+    backToList: 'Back to MFA settings',
+    methodsDescription: 'Manage your MFA methods for this provider.',
     totpTitle: 'Authenticator app',
     scanTitle: 'Scan the QR code',
     qrAlt: 'TOTP QR code',
@@ -103,6 +109,7 @@ const LOCALE_COPY: Record<LocaleCode, LocaleCopy> = {
     sudoModalTitle: 'Confirm sensitive action',
     sudoVerifyAction: 'Verify',
     removeDialogTitle: 'Remove MFA method?',
+    removeDialogText: 'This removes the selected MFA method. Continue?',
     loginPasswordLabel: 'Password',
     loginSubmitAction: 'Sign in',
     loginMfaHeading: 'Two-factor authentication',
@@ -110,10 +117,13 @@ const LOCALE_COPY: Record<LocaleCode, LocaleCopy> = {
     loginMfaCodeLabel: 'Verification code',
     loginMfaVerifyAction: 'Verify',
     loginMfaMoreOptions: 'More options',
+    loginMfaRecoveryOption: '2FA recovery code',
     accessDeniedTitle: 'Access Denied',
   },
   pl: {
     locale: 'pl',
+    backToList: 'Powrót do ustawień MFA',
+    methodsDescription: 'Zarządzaj metodami MFA dla tego providera.',
     totpTitle: 'Aplikacja uwierzytelniająca',
     scanTitle: 'Zeskanuj kod QR',
     qrAlt: 'Kod QR TOTP',
@@ -137,6 +147,7 @@ const LOCALE_COPY: Record<LocaleCode, LocaleCopy> = {
     sudoModalTitle: 'Potwierdź wrażliwą akcję',
     sudoVerifyAction: 'Zweryfikuj',
     removeDialogTitle: 'Usunąć metodę MFA?',
+    removeDialogText: 'To usuwa wybraną metodę MFA. Kontynuować?',
     loginPasswordLabel: 'Hasło',
     loginSubmitAction: 'Zaloguj się',
     loginMfaHeading: 'Uwierzytelnianie dwuskładnikowe',
@@ -144,6 +155,7 @@ const LOCALE_COPY: Record<LocaleCode, LocaleCopy> = {
     loginMfaCodeLabel: 'Kod weryfikacyjny',
     loginMfaVerifyAction: 'Zweryfikuj',
     loginMfaMoreOptions: 'Więcej opcji',
+    loginMfaRecoveryOption: 'Kod odzyskiwania 2FA',
     accessDeniedTitle: 'Brak dostępu',
   },
 }
@@ -157,26 +169,16 @@ type ReturnedMfaMethod = {
   createdAt: string
 }
 
-type ReturnedUserRecord = {
+type ReturnedUserRecord = Record<string, unknown> & {
   id: string
   email: string
-  name: string | null
-  organizationId: string | null
-  organizationName: string | null
-  tenantId: string | null
-  tenantName: string | null
-  roles: string[]
+  roles?: string[]
   roleIds?: string[]
-  hasPassword?: boolean
-  isConfirmed: boolean
-  updatedAt?: string | null
 }
 
-type UserProfileSnapshot = {
+type UserProfileSnapshot = Record<string, unknown> & {
   email: string
-  name: string | null
-  roles: string[]
-  timezone: string | null
+  roles?: string[]
 }
 
 type ActorSnapshot = {
@@ -281,8 +283,9 @@ async function teardownActorRegistry(
       if (response.status() !== 200) {
         failures.push(`DELETE /api/auth/users?id=${userId}: HTTP ${response.status()}`)
       }
-    } catch {
-      failures.push(`DELETE /api/auth/users?id=${userId}: request failed`)
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error)
+      failures.push(`DELETE /api/auth/users?id=${userId}: ${reason}`)
     }
   }
   for (const roleId of [...registry.roleIds].reverse()) {
@@ -293,13 +296,25 @@ async function teardownActorRegistry(
       if (response.status() !== 200) {
         failures.push(`DELETE /api/auth/roles?id=${roleId}: HTTP ${response.status()}`)
       }
-    } catch {
-      failures.push(`DELETE /api/auth/roles?id=${roleId}: request failed`)
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error)
+      failures.push(`DELETE /api/auth/roles?id=${roleId}: ${reason}`)
     }
   }
   registry.userIds.length = 0
   registry.roleIds.length = 0
   expect(failures, 'All created user and role fixtures must be removed cleanly').toEqual([])
+}
+
+function normalizeRecordForComparison<T extends Record<string, unknown>>(record: T): T {
+  const normalized: Record<string, unknown> = { ...record }
+  for (const arrayKey of ['roles', 'roleIds'] as const) {
+    const value = normalized[arrayKey]
+    if (Array.isArray(value)) {
+      normalized[arrayKey] = [...value].sort()
+    }
+  }
+  return normalized as T
 }
 
 async function readActorSnapshot(
@@ -322,34 +337,36 @@ async function readActorSnapshot(
     token: actor.token,
   })
   expect(profileResponse.status()).toBe(200)
-  const profileBody = await readJsonSafe<{
-    email: string
-    name?: string | null
-    roles: string[]
-    timezone?: string | null
-  }>(profileResponse)
+  const profileBody = await readJsonSafe<UserProfileSnapshot>(profileResponse)
   expect(profileBody, 'Profile record must be returned by GET /api/auth/profile').toBeTruthy()
 
   return {
-    user: {
-      id: user!.id,
-      email: user!.email,
-      name: user!.name ?? null,
-      organizationId: user!.organizationId ?? null,
-      organizationName: user!.organizationName ?? null,
-      tenantId: user!.tenantId ?? null,
-      tenantName: user!.tenantName ?? null,
-      roles: [...user!.roles].sort(),
-      ...(user!.roleIds ? { roleIds: [...user!.roleIds].sort() } : {}),
-      ...(user!.hasPassword !== undefined ? { hasPassword: user!.hasPassword } : {}),
-      isConfirmed: user!.isConfirmed,
-    },
-    profile: {
-      email: profileBody!.email,
-      name: profileBody!.name ?? null,
-      roles: [...profileBody!.roles].sort(),
-      timezone: profileBody!.timezone ?? null,
-    },
+    user: normalizeRecordForComparison(user!),
+    profile: normalizeRecordForComparison(profileBody!),
+  }
+}
+
+function stripUpdatedAt<T extends Record<string, unknown>>(record: T): Omit<T, 'updatedAt'> {
+  const copy: Record<string, unknown> = { ...record }
+  delete copy.updatedAt
+  return copy as Omit<T, 'updatedAt'>
+}
+
+function assertActorSnapshotUnchanged(
+  actual: ActorSnapshot,
+  expected: ActorSnapshot,
+  options?: { allowUpdatedAtAdvance?: boolean },
+): void {
+  if (!options?.allowUpdatedAtAdvance) {
+    expect(actual).toEqual(expected)
+    return
+  }
+  expect(stripUpdatedAt(actual.user)).toEqual(stripUpdatedAt(expected.user))
+  expect(stripUpdatedAt(actual.profile)).toEqual(stripUpdatedAt(expected.profile))
+  expect(actual.user.updatedAt).toMatch(ISO_DATE_PATTERN)
+  expect(actual.profile.updatedAt).toBe(actual.user.updatedAt)
+  if (typeof expected.user.updatedAt === 'string' && typeof actual.user.updatedAt === 'string') {
+    expect(Date.parse(actual.user.updatedAt)).toBeGreaterThanOrEqual(Date.parse(expected.user.updatedAt))
   }
 }
 
@@ -397,10 +414,14 @@ function assertReturnedMethodFields(
     expect(method.lastUsedAt).toBeNull()
   }
 
+  if (method.providerMetadata !== null) {
+    expect(method.providerMetadata).not.toHaveProperty('secret')
+    expect(method.providerMetadata).not.toHaveProperty('code')
+  }
+
   if (expected.expectTotpTimeStep) {
     expect(method.providerMetadata).toBeTruthy()
     expect(typeof method.providerMetadata?.lastAcceptedTimeStep).toBe('number')
-    expect(method.providerMetadata).not.toHaveProperty('secret')
   }
 
   if (expected.expectEmail !== undefined) {
@@ -552,24 +573,100 @@ function isTotpProviderPut(response: Response): boolean {
     && response.request().method() === 'PUT'
 }
 
-async function readActiveManualTotpSecret(page: Page, copy: LocaleCopy): Promise<string> {
+type TotpSetupTracker = {
+  readonly inFlight: number
+  readonly completedCount: number
+  dispose: () => void
+}
+
+function createTotpSetupTracker(page: Page): TotpSetupTracker {
+  let inFlight = 0
+  let completedCount = 0
+
+  const isTotpSetupPost = (url: string, method: string): boolean => {
+    try {
+      return method === 'POST' && new URL(url).pathname === '/api/security/mfa/provider/totp'
+    } catch {
+      return false
+    }
+  }
+
+  const onRequest = (req: { url: () => string; method: () => string }) => {
+    if (isTotpSetupPost(req.url(), req.method())) {
+      inFlight += 1
+    }
+  }
+
+  const onRequestFinished = (req: { url: () => string; method: () => string }) => {
+    if (isTotpSetupPost(req.url(), req.method())) {
+      inFlight = Math.max(0, inFlight - 1)
+      completedCount += 1
+    }
+  }
+
+  const onRequestFailed = (req: { url: () => string; method: () => string }) => {
+    if (isTotpSetupPost(req.url(), req.method())) {
+      inFlight = Math.max(0, inFlight - 1)
+    }
+  }
+
+  page.on('request', onRequest)
+  page.on('requestfinished', onRequestFinished)
+  page.on('requestfailed', onRequestFailed)
+
+  return {
+    get inFlight() {
+      return inFlight
+    },
+    get completedCount() {
+      return completedCount
+    },
+    dispose() {
+      page.off('request', onRequest)
+      page.off('requestfinished', onRequestFinished)
+      page.off('requestfailed', onRequestFailed)
+    },
+  }
+}
+
+async function readActiveManualTotpSecret(
+  page: Page,
+  copy: LocaleCopy,
+  tracker: TotpSetupTracker,
+  afterCompletedCount: number,
+): Promise<string> {
   await expect(page.getByRole('img', { name: copy.qrAlt, exact: true })).toBeVisible()
   const showManualButton = page.getByRole('button', { name: copy.showManual, exact: true })
   const secretCode = page.locator('section code').first()
   let stableSecret = ''
+  let stableCompletedCount = -1
+
   await expect.poll(async () => {
+    if (tracker.completedCount <= afterCompletedCount || tracker.inFlight > 0) {
+      stableSecret = ''
+      stableCompletedCount = -1
+      return false
+    }
+    const countBeforeRead = tracker.completedCount
     if (await showManualButton.isVisible().catch(() => false)) {
       await showManualButton.click()
     }
     const text = (await secretCode.textContent().catch(() => ''))?.trim() ?? ''
-    if (!/^[A-Z2-7]{16,}$/.test(text)) {
+    if (
+      tracker.inFlight > 0
+      || tracker.completedCount !== countBeforeRead
+      || !/^[A-Z2-7]{16,}$/.test(text)
+    ) {
       stableSecret = ''
+      stableCompletedCount = -1
       return false
     }
-    if (text === stableSecret) return true
+    if (text === stableSecret && countBeforeRead === stableCompletedCount) return true
     stableSecret = text
+    stableCompletedCount = countBeforeRead
     return false
   }, { intervals: [150, 250, 250, 500], timeout: 10_000 }).toBe(true)
+
   await page.getByRole('button', { name: copy.hideManual, exact: true }).click()
   await expect(secretCode).toBeHidden()
   return stableSecret
@@ -588,6 +685,7 @@ test.describe('TC-SEC-025: Localized TOTP setup errors, retry, negative controls
       const resolvedBaseUrl = baseURL ?? BASE_URL
       const registry = await createActorRegistry(request)
       const { superadminToken } = registry
+      const totpSetupTracker = createTotpSetupTracker(page)
       let loginContext: Awaited<ReturnType<typeof browser.newContext>> | null = null
 
       try {
@@ -603,15 +701,18 @@ test.describe('TC-SEC-025: Localized TOTP setup errors, retry, negative controls
           locale: localeCode,
         })
 
+        const setupCountBeforeGoto = totpSetupTracker.completedCount
         await page.goto('/backend/profile/security/mfa/totp')
 
+        await expect(page.getByRole('link', { name: copy.backToList, exact: true })).toBeVisible()
         await expect(page.getByRole('heading', { level: 1, name: copy.totpTitle, exact: true })).toBeVisible()
+        await expect(page.getByText(copy.methodsDescription, { exact: true })).toBeVisible()
         await expect(page.getByRole('heading', { name: copy.scanTitle, exact: true })).toBeVisible()
         await expect(page.getByText(copy.manualHint, { exact: true })).toBeVisible()
         await expect(page.getByRole('heading', { name: copy.verifyTitle, exact: true })).toBeVisible()
         await expect(page.getByRole('button', { name: copy.cancelAction, exact: true })).toBeVisible()
 
-        const setupSecret = await readActiveManualTotpSecret(page, copy)
+        const setupSecret = await readActiveManualTotpSecret(page, copy, totpSetupTracker, setupCountBeforeGoto)
 
         const pageText = await page.locator('main').innerText()
         expect(pageText).not.toContain('security.profile.mfa.')
@@ -709,8 +810,17 @@ test.describe('TC-SEC-025: Localized TOTP setup errors, retry, negative controls
         await expect(challengeCodeInput).toBeVisible()
         const moreOptionsButton = challengePanel.getByRole('button', { name: copy.loginMfaMoreOptions, exact: true })
         await expect(moreOptionsButton).toBeVisible()
+        const recoveryOptionButton = challengePanel.getByRole('button', {
+          name: copy.loginMfaRecoveryOption,
+          exact: true,
+        })
+        await expect(recoveryOptionButton).toBeHidden()
         await moreOptionsButton.click()
+        await expect(recoveryOptionButton).toBeVisible()
+        const challengeText = await challengePanel.innerText()
+        expect(challengeText).not.toContain('security.login.mfaChallenge.')
         await moreOptionsButton.click()
+        await expect(recoveryOptionButton).toBeHidden()
 
         const verifyResponsePromise = loginPage.waitForResponse(
           (response) => new URL(response.url()).pathname === '/api/security/mfa/verify' && response.request().method() === 'POST',
@@ -732,8 +842,13 @@ test.describe('TC-SEC-025: Localized TOTP setup errors, retry, negative controls
         })
         expect(verifiedMethod.id).toBe(enrolledMethod.id)
         expect(verifiedMethod.createdAt).toBe(enrolledMethod.createdAt)
-        expect(await readActorSnapshot(request, superadminToken, manager)).toEqual(initialSnapshot)
+        assertActorSnapshotUnchanged(
+          await readActorSnapshot(request, superadminToken, manager),
+          initialSnapshot,
+          { allowUpdatedAtAdvance: true },
+        )
       } finally {
+        totpSetupTracker.dispose()
         await loginContext?.close().catch(() => undefined)
         await teardownActorRegistry(request, registry)
       }
@@ -748,6 +863,7 @@ test.describe('TC-SEC-025: Localized TOTP setup errors, retry, negative controls
     const resolvedBaseUrl = baseURL ?? BASE_URL
     const registry = await createActorRegistry(request)
     const { superadminToken } = registry
+    const totpSetupTracker = createTotpSetupTracker(page)
     const copy = LOCALE_COPY.en
 
     try {
@@ -776,10 +892,11 @@ test.describe('TC-SEC-025: Localized TOTP setup errors, retry, negative controls
       await expect(page.getByText(copy.registeredLessThanMinute)).toBeVisible()
 
       const deleteButton = page.getByRole('button', { name: copy.deleteAction, exact: true })
-      const confirmDialog = page.getByRole('alertdialog')
+      const confirmDialog = page.getByRole('alertdialog', { name: copy.removeDialogTitle })
       await deleteButton.click()
       await expect(confirmDialog).toBeVisible()
       await expect(confirmDialog.getByText(copy.removeDialogTitle, { exact: true })).toBeVisible()
+      await expect(confirmDialog.getByText(copy.removeDialogText, { exact: true })).toBeVisible()
 
       await page.keyboard.press('Escape')
       await expect(confirmDialog).toBeHidden()
@@ -788,6 +905,7 @@ test.describe('TC-SEC-025: Localized TOTP setup errors, retry, negative controls
 
       await deleteButton.click()
       await expect(confirmDialog).toBeVisible()
+      const setupCountBeforeDelete = totpSetupTracker.completedCount
       const deleteResponsePromise = page.waitForResponse(
         (response) => new URL(response.url()).pathname === `/api/security/mfa/methods/${firstMethod.id}`
           && response.request().method() === 'DELETE'
@@ -822,7 +940,7 @@ test.describe('TC-SEC-025: Localized TOTP setup errors, retry, negative controls
       }
       expect(await listActorMethods(request, manager.token)).toEqual([])
 
-      const secondSecret = await readActiveManualTotpSecret(page, copy)
+      const secondSecret = await readActiveManualTotpSecret(page, copy, totpSetupTracker, setupCountBeforeDelete)
 
       const codeInput = page.getByPlaceholder(copy.codePlaceholder, { exact: true })
       await expect(codeInput).toBeVisible()
@@ -850,6 +968,7 @@ test.describe('TC-SEC-025: Localized TOTP setup errors, retry, negative controls
       })
       expect(await readActorSnapshot(request, superadminToken, manager)).toEqual(initialSnapshot)
     } finally {
+      totpSetupTracker.dispose()
       await teardownActorRegistry(request, registry)
     }
   })
@@ -1009,6 +1128,8 @@ test.describe('TC-SEC-025: Localized TOTP setup errors, retry, negative controls
           data: { setupId: otherSetup.body.setupId, payload: { code: '123456' } },
         })
         expect(unauthPut.status()).toBe(401)
+        const unauthDelete = await anonymousRequest.delete(`/api/security/mfa/methods/${otherMethods[0]!.id}`)
+        expect(unauthDelete.status()).toBe(401)
       })
 
       for (const localeCode of ['en', 'pl'] as const) {
@@ -1186,6 +1307,19 @@ test.describe('TC-SEC-025: Localized TOTP setup errors, retry, negative controls
         expectCredentialId: enrolled.credentialId,
       })
 
+      for (const localeCode of ['en', 'pl'] as const) {
+        const copy = LOCALE_COPY[localeCode]
+        await setAuthSessionCookies(page, manager.token, {
+          baseUrl: resolvedBaseUrl.origin,
+          locale: localeCode,
+        })
+        await page.goto(new URL('/backend/profile/security/mfa/passkey', resolvedBaseUrl).href)
+        const methodArticle = page.locator('article', { hasText: label })
+        await expect(methodArticle).toBeVisible()
+        await expect(methodArticle).toContainText(copy.registeredLessThanMinute)
+        await expect(methodArticle).toContainText(copy.lastUsedNever)
+      }
+
       const pendingLogin = await loginViaApi(request, manager.email, manager.password)
       expect(pendingLogin.mfa_required).toBe(true)
       const verified = await verifyPasskeyChallenge(
@@ -1222,7 +1356,11 @@ test.describe('TC-SEC-025: Localized TOTP setup errors, retry, negative controls
           await expect(methodArticle).not.toContainText('ago')
         }
       }
-      expect(await readActorSnapshot(request, superadminToken, manager)).toEqual(initialSnapshot)
+      assertActorSnapshotUnchanged(
+        await readActorSnapshot(request, superadminToken, manager),
+        initialSnapshot,
+        { allowUpdatedAtAdvance: true },
+      )
     } finally {
       await removeAuthenticator?.().catch(() => undefined)
       await teardownActorRegistry(request, registry)
@@ -1321,7 +1459,11 @@ test.describe('TC-SEC-025: Localized TOTP setup errors, retry, negative controls
           await expect(methodArticle).not.toContainText('ago')
         }
       }
-      expect(await readActorSnapshot(request, superadminToken, manager)).toEqual(initialSnapshot)
+      assertActorSnapshotUnchanged(
+        await readActorSnapshot(request, superadminToken, manager),
+        initialSnapshot,
+        { allowUpdatedAtAdvance: true },
+      )
     } finally {
       await teardownActorRegistry(request, registry)
     }
