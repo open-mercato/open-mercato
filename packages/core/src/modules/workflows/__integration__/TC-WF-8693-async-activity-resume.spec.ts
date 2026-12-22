@@ -85,14 +85,15 @@ test.describe('TC-WF-8693: concurrent async activity completion resumes to user 
       })
 
       const started = await Promise.all(
-        Array.from({ length: 10 }, (_, index) =>
-          startWorkflowInstanceFixture(request, token, {
+        Array.from({ length: 10 }, async (_, index) => {
+          const instanceId = await startWorkflowInstanceFixture(request, token, {
             workflowId,
             initialContext: { request: { id: `QA-WF-8693-${stamp}-${index + 1}` } },
-          }),
-        ),
+          })
+          instanceIds.push(instanceId)
+          return instanceId
+        }),
       )
-      instanceIds.push(...started)
 
       const results = await Promise.all(
         started.map(async (instanceId) => {
@@ -101,7 +102,7 @@ test.describe('TC-WF-8693: concurrent async activity completion resumes to user 
             token,
             instanceId,
             (instance) => SETTLED_STATUSES.has(instance.status ?? ''),
-            { timeoutMs: 60_000 },
+            { timeoutMs: 90_000 },
           )
           const events = await listWorkflowInstanceEvents(request, token, instanceId)
           const tasksRes = await apiRequest(

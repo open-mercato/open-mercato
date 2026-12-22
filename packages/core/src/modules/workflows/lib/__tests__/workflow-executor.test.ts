@@ -1831,6 +1831,24 @@ describe('Workflow Executor (Unit Tests)', () => {
         { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
       )
     })
+
+    test('executeWorkflow returns early without running transitions when instance is already FAILED (#8693)', async () => {
+      const failedInstance = {
+        ...makeWaitingInstance([]),
+        status: 'FAILED',
+        currentStepId: 'approval',
+      } as unknown as WorkflowInstance
+      mockEm.findOne.mockResolvedValueOnce(failedInstance)
+      const transitionHandler = jest.requireMock('../transition-handler') as {
+        executeTransition: jest.Mock
+      }
+      transitionHandler.executeTransition.mockClear()
+
+      const result = await workflowExecutor.executeWorkflow(mockEm, mockContainer, testInstanceId)
+
+      expect(result).toMatchObject({ status: 'FAILED', currentStep: 'approval', events: [] })
+      expect(transitionHandler.executeTransition).not.toHaveBeenCalled()
+    })
   })
 
   describe('getWorkflowInstance', () => {

@@ -691,40 +691,44 @@ export async function executeTransitionForToken(
       // pre-flush RUNNING status before `em.flush()` commits
       // WAITING_FOR_ACTIVITIES. Reconcile once now that the wait state is
       // persisted; the pessimistic lock ensures only one caller resumes.
-      const hasGetContext = typeof (em as { getContext?: unknown }).getContext === 'function'
-      const inTransaction = hasGetContext && Boolean(
-        (em as { getContext: (create?: boolean) => { getTransactionContext?: () => unknown } | undefined })
-          .getContext(false)?.getTransactionContext?.(),
-      )
-      let resumedImmediately = false
-      if (hasGetContext && !inTransaction && pendingJobIds.length > 0) {
-        const { resumeWorkflowAfterActivities } = await import('./workflow-executor')
-        try {
-          await resumeWorkflowAfterActivities(em, container, instance.id, branchInstanceId)
-          resumedImmediately = !branchInstanceId
-        } catch (resumeError: unknown) {
-          const message = resumeError instanceof Error ? resumeError.message : String(resumeError)
-          if (
-            !message.includes('Activities still pending') &&
-            !message.includes('Workflow instance not waiting for activities')
-          ) {
-            logger.warn('Failed to reconcile async activities after parking transition', {
-              instanceId: instance.id,
-              branchInstanceId,
-              err: resumeError,
-            })
-            reportError(resumeError, {
-              module: 'workflows',
-              code: 'workflows.async_activity_reconcile_failed',
-            })
-          }
+      const hasTransactionProbe =
+        typeof (em as { isInTransaction?: unknown }).isInTransaction === 'function' ||
+        typeof (em as { getContext?: unknown }).getContext === 'function'
+      const inTransaction =
+        typeof (em as { isInTransaction?: () => boolean }).isInTransaction === 'function'
+          ? (em as { isInTransaction: () => boolean }).isInTransaction()
+          : Boolean(
+              (em as { getContext?: (create?: boolean) => { getTransactionContext?: () => unknown } | undefined })
+                .getContext?.(false)?.getTransactionContext?.(),
+            )
+      let pausedForActivities = true
+      if (hasTransactionProbe && !inTransaction && pendingJobIds.length > 0) {
+        const { reconcileWorkflowAfterActivities } = await import('./workflow-executor')
+        const reconcile = await reconcileWorkflowAfterActivities(
+          em,
+          container,
+          instance.id,
+          branchInstanceId,
+        )
+        pausedForActivities = !reconcile.waitCleared && reconcile.outcome !== 'not_waiting'
+        if (reconcile.error !== undefined) {
+          logger.error('Failed to reconcile async activities after parking transition', {
+            instanceId: instance.id,
+            branchInstanceId,
+            waitCleared: reconcile.waitCleared,
+            err: reconcile.error,
+          })
+          reportError(reconcile.error, {
+            module: 'workflows',
+            code: 'workflows.async_activity_reconcile_failed',
+          })
         }
       }
 
       // Return WITHOUT executing step
       return {
         success: true,
-        pausedForActivities: !resumedImmediately,
+        pausedForActivities,
         nextStepId: toStepId,
         conditionsEvaluated: {
           preConditions: true,

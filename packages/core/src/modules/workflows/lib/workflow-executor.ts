@@ -559,6 +559,16 @@ export async function executeWorkflow(
         }
       }
 
+      if (instance.status === 'FAILED') {
+        return {
+          status: 'FAILED',
+          currentStep: instance.currentStepId,
+          context: instance.context,
+          events: [],
+          executionTime: 0,
+        }
+      }
+
       if (instance.status === 'CANCELLED') {
         throw new WorkflowExecutionError(
           'Cannot execute cancelled workflow',
@@ -1960,12 +1970,26 @@ async function enqueueSubWorkflowParentResume(
  * @param container - DI container
  * @param instanceId - Workflow instance ID
  */
-export async function resumeWorkflowAfterActivities(
+export type AsyncActivityReconcileOutcome = 'resumed' | 'failed' | 'pending' | 'not_waiting' | 'error'
+
+export interface AsyncActivityReconcileResult {
+  outcome: AsyncActivityReconcileOutcome
+  waitCleared: boolean
+  error?: unknown
+}
+
+/**
+ * Reconcile a WAITING_FOR_ACTIVITIES instance or branch after its async jobs
+ * may have finished without throwing on expected pending/not-waiting states.
+ * Tracks `waitCleared` before invoking `executeWorkflow` so callers can tell
+ * a post-commit execution error apart from a pre-commit failure.
+ */
+export async function reconcileWorkflowAfterActivities(
   em: EntityManager,
   container: AwilixContainer,
   instanceId: string,
-  branchInstanceId?: string | null
-): Promise<void> {
+  branchInstanceId?: string | null,
+): Promise<AsyncActivityReconcileResult> {
   const transactionalEm = em as EntityManager & {
     transactional?: <TResult>(callback: (trx: EntityManager) => Promise<TResult>) => Promise<TResult>
   }
@@ -1974,17 +1998,28 @@ export async function resumeWorkflowAfterActivities(
   // instance) is WAITING_FOR_ACTIVITIES. Resume just that branch, then let the
   // interleaved loop continue. Missing branchInstanceId → legacy instance path.
   if (branchInstanceId) {
-    const { resumeBranchAfterActivities } = await import('./parallel-handler')
-    const branchResume = typeof transactionalEm.transactional === 'function'
-      ? await transactionalEm.transactional((trx) => resumeBranchAfterActivities(trx, container, instanceId, branchInstanceId))
-      : await resumeBranchAfterActivities(em, container, instanceId, branchInstanceId)
-    if (branchResume.continueExecution) {
+    let waitCleared = false
+    try {
+      const { resumeBranchAfterActivities } = await import('./parallel-handler')
+      const branchResume = typeof transactionalEm.transactional === 'function'
+        ? await transactionalEm.transactional((trx) => resumeBranchAfterActivities(trx, container, instanceId, branchInstanceId))
+        : await resumeBranchAfterActivities(em, container, instanceId, branchInstanceId)
+      if (!branchResume.continueExecution) {
+        return { outcome: 'pending', waitCleared: false }
+      }
+      waitCleared = true
       await executeWorkflow(em, container, instanceId)
+      return { outcome: 'resumed', waitCleared: true }
+    } catch (error) {
+      return { outcome: waitCleared ? 'resumed' : 'error', waitCleared, error }
     }
-    return
   }
 
-  const runResume = async (trx: EntityManager): Promise<{ continueExecution: boolean }> => {
+  const runResume = async (trx: EntityManager): Promise<{
+    outcome: 'resumed' | 'failed' | 'pending' | 'not_waiting'
+    waitCleared: boolean
+    continueExecution: boolean
+  }> => {
     // Lock by id without filtering on status: under PostgreSQL READ COMMITTED,
     // `WHERE id = $1 AND status = 'WAITING_FOR_ACTIVITIES' FOR UPDATE` skips
     // waiting on a writer holding the lock on the pre-commit RUNNING row and
@@ -1995,7 +2030,7 @@ export async function resumeWorkflowAfterActivities(
     }, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
 
     if (!instance || instance.status !== 'WAITING_FOR_ACTIVITIES') {
-      throw new Error('Workflow instance not waiting for activities')
+      return { outcome: 'not_waiting', waitCleared: false, continueExecution: false }
     }
 
     const pendingJobIds = readPendingAsyncJobIds(instance.context._pendingAsyncActivities)
@@ -2014,7 +2049,7 @@ export async function resumeWorkflowAfterActivities(
     const wait = resolveAsyncActivityWait(pendingJobIds, outcomeEvents)
 
     if (!wait.settled) {
-      throw new Error('Activities still pending')
+      return { outcome: 'pending', waitCleared: false, continueExecution: false }
     }
 
     const completedEvents = wait.completed
@@ -2046,7 +2081,7 @@ export async function resumeWorkflowAfterActivities(
         organizationId: instance.organizationId,
       })
 
-      return { continueExecution: false }
+      return { outcome: 'failed', waitCleared: true, continueExecution: false }
     }
 
     for (const event of completedEvents) {
@@ -2078,7 +2113,7 @@ export async function resumeWorkflowAfterActivities(
         organizationId: instance.organizationId,
       })
 
-      return { continueExecution: true }
+      return { outcome: 'resumed', waitCleared: true, continueExecution: true }
     }
 
     logger.debug('Completing pending transition', {
@@ -2149,7 +2184,7 @@ export async function resumeWorkflowAfterActivities(
     )
 
     if (stepResult.status === 'FAILED') {
-      return await handleExecutedStepFailure(trx, container, instance, {
+      const handled = await handleExecutedStepFailure(trx, container, instance, {
         failedStepId: pendingTransition.toStepId,
         fromStepId: resumedFromStepId,
         error: stepResult.error,
@@ -2158,17 +2193,50 @@ export async function resumeWorkflowAfterActivities(
         userId: resumeUserId,
         definition,
       })
+      return {
+        outcome: handled.continueExecution ? 'resumed' : 'failed',
+        waitCleared: true,
+        continueExecution: handled.continueExecution,
+      }
     }
 
-    return { continueExecution: true }
+    return { outcome: 'resumed', waitCleared: true, continueExecution: true }
   }
 
-  const resumeResult = typeof transactionalEm.transactional === 'function'
-    ? await transactionalEm.transactional((trx) => runResume(trx))
-    : await runResume(em)
+  let waitCleared = false
+  let resumeOutcome: AsyncActivityReconcileOutcome = 'error'
+  try {
+    const resumeResult = typeof transactionalEm.transactional === 'function'
+      ? await transactionalEm.transactional((trx) => runResume(trx))
+      : await runResume(em)
 
-  if (resumeResult.continueExecution) {
-    await executeWorkflow(em, container, instanceId)
+    waitCleared = resumeResult.waitCleared
+    resumeOutcome = resumeResult.outcome
+
+    if (resumeResult.continueExecution) {
+      await executeWorkflow(em, container, instanceId)
+    }
+    return { outcome: resumeResult.outcome, waitCleared: resumeResult.waitCleared }
+  } catch (error) {
+    return { outcome: waitCleared ? resumeOutcome : 'error', waitCleared, error }
+  }
+}
+
+export async function resumeWorkflowAfterActivities(
+  em: EntityManager,
+  container: AwilixContainer,
+  instanceId: string,
+  branchInstanceId?: string | null
+): Promise<void> {
+  const result = await reconcileWorkflowAfterActivities(em, container, instanceId, branchInstanceId)
+  if (result.error !== undefined) throw result.error
+  if (!branchInstanceId) {
+    if (result.outcome === 'not_waiting') {
+      throw new Error('Workflow instance not waiting for activities')
+    }
+    if (result.outcome === 'pending') {
+      throw new Error('Activities still pending')
+    }
   }
 }
 

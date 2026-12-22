@@ -2,7 +2,9 @@
  * Real-PostgreSQL regression tests for issue #8693:
  * async activities completing before the transition commits
  * `WAITING_FOR_ACTIVITIES` must still resume the instance (or parallel branch)
- * into its next step / user task instead of stalling forever.
+ * into its next step / user task instead of stalling forever, and a run marked
+ * FAILED during immediate reconciliation must never be resurrected by a
+ * subsequent `executeWorkflow` call.
  *
  * Runs in the CI real-Postgres lane (`yarn workspace @open-mercato/core
  * test:pg-integration`), or against a throwaway database:
@@ -26,7 +28,7 @@ import {
 import * as activityExecutor from '../activity-executor'
 import { executeTransition } from '../transition-handler'
 import { resumeBranchAfterActivities } from '../parallel-handler'
-import { resumeWorkflowAfterActivities } from '../workflow-executor'
+import { executeWorkflow, resumeWorkflowAfterActivities } from '../workflow-executor'
 import { acquireWorkflowsPgDatabase, runsAgainstPostgres, type WorkflowsPgDatabase } from './workflowsPgDatabase'
 
 jest.mock('../activity-executor', () => {
@@ -45,6 +47,18 @@ const USER_ID = '33333333-3333-4333-8333-333333333333'
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+async function waitForLockWaiters(orm: MikroORM, expectedCount: number, timeoutMs = 5_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const rows = await orm.em.fork().getConnection().execute<Array<{ waiting: number }>>(
+      `SELECT count(*)::int AS waiting FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`,
+    )
+    if ((rows[0]?.waiting ?? 0) >= expectedCount) return
+    await sleep(15)
+  }
+  throw new Error(`Timed out waiting for ${expectedCount} PostgreSQL lock waiter(s)`)
 }
 
 function makeContainer(): AwilixContainer {
@@ -152,19 +166,20 @@ maybe('async activity resume race against PostgreSQL (#8693)', () => {
     return { definitionId: definition.id, instanceId: instance.id, branchId }
   }
 
-  async function commitActivityCompleted(
+  async function commitActivityEvent(
+    eventType: 'ACTIVITY_COMPLETED' | 'ACTIVITY_FAILED',
     instanceId: string,
     activityId: string,
     jobId: string,
-    output: Record<string, unknown>,
+    extra: Record<string, unknown>,
     branchInstanceId: string | null = null,
   ): Promise<void> {
     const em = orm.em.fork()
     const event = em.create(WorkflowEvent, {
       workflowInstanceId: instanceId,
       branchInstanceId,
-      eventType: 'ACTIVITY_COMPLETED',
-      eventData: { async: true, activityId, jobId, output },
+      eventType,
+      eventData: { async: true, activityId, jobId, ...extra },
       occurredAt: new Date(),
       tenantId: TENANT_ID,
       organizationId: ORG_ID,
@@ -183,8 +198,6 @@ maybe('async activity resume race against PostgreSQL (#8693)', () => {
     let writerLocked!: () => void
     const writerHasLock = new Promise<void>((resolve) => { writerLocked = resolve })
 
-    // Writer transaction mirrors executeWorkflow holding PESSIMISTIC_WRITE on
-    // the RUNNING row while enqueueing jobs and flushing WAITING_FOR_ACTIVITIES.
     const writerPromise = orm.em.fork().transactional(async (trx: EntityManager) => {
       const instance = await trx.findOneOrFail(
         WorkflowInstance,
@@ -194,7 +207,7 @@ maybe('async activity resume race against PostgreSQL (#8693)', () => {
       writerLocked()
 
       // Job 1 completes BEFORE WORKFLOW_WAITING_FOR_ACTIVITIES is logged.
-      await commitActivityCompleted(instanceId, 'notify_approver', job1, { sent: true })
+      await commitActivityEvent('ACTIVITY_COMPLETED', instanceId, 'notify_approver', job1, { output: { sent: true } })
 
       instance.status = 'WAITING_FOR_ACTIVITIES'
       instance.pendingTransition = {
@@ -223,13 +236,12 @@ maybe('async activity resume race against PostgreSQL (#8693)', () => {
 
       // Job 2 completes AFTER WORKFLOW_WAITING_FOR_ACTIVITIES is flushed but
       // BEFORE this transaction commits — matching #8693's exact timeline.
-      await commitActivityCompleted(instanceId, 'emit_approval_requested', job2, { emitted: true })
+      await commitActivityEvent('ACTIVITY_COMPLETED', instanceId, 'emit_approval_requested', job2, { output: { emitted: true } })
 
       await commitGate
     })
 
     await writerHasLock
-    await sleep(30)
 
     const worker1Settled = { done: false }
     const worker2Settled = { done: false }
@@ -242,8 +254,7 @@ maybe('async activity resume race against PostgreSQL (#8693)', () => {
       .catch((err: Error) => ({ ok: false as const, message: err.message }))
       .finally(() => { worker2Settled.done = true })
 
-    // Neither worker may bail early against the pre-commit RUNNING row.
-    await sleep(150)
+    await waitForLockWaiters(orm, 2)
     expect(worker1Settled.done).toBe(false)
     expect(worker2Settled.done).toBe(false)
 
@@ -294,7 +305,7 @@ maybe('async activity resume race against PostgreSQL (#8693)', () => {
         { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
       )
       writerLocked()
-      await commitActivityCompleted(instanceId, 'notify_approver', job1, { sent: true })
+      await commitActivityEvent('ACTIVITY_COMPLETED', instanceId, 'notify_approver', job1, { output: { sent: true } })
       instance.status = 'WAITING_FOR_ACTIVITIES'
       instance.pendingTransition = { toStepId: 'approval', activityResults: [], timestamp: new Date() }
       instance.context = {
@@ -312,7 +323,7 @@ maybe('async activity resume race against PostgreSQL (#8693)', () => {
       .then(() => 'resumed')
       .catch((err: Error) => err.message)
 
-    await sleep(100)
+    await waitForLockWaiters(orm, 1)
     releaseCommit()
     await writerPromise
     expect(await earlyWorker).toContain('Activities still pending')
@@ -321,7 +332,7 @@ maybe('async activity resume race against PostgreSQL (#8693)', () => {
     expect(midInstance.status).toBe('WAITING_FOR_ACTIVITIES')
     expect(midInstance.currentStepId).toBe('start')
 
-    await commitActivityCompleted(instanceId, 'emit_approval_requested', job2, { emitted: true })
+    await commitActivityEvent('ACTIVITY_COMPLETED', instanceId, 'emit_approval_requested', job2, { output: { emitted: true } })
     await resumeWorkflowAfterActivities(orm.em.fork(), container, instanceId)
 
     const finalInstance = await orm.em.fork().findOneOrFail(WorkflowInstance, { id: instanceId })
@@ -333,7 +344,7 @@ maybe('async activity resume race against PostgreSQL (#8693)', () => {
     })
   })
 
-  test('parallel branch resume waits for the parent instance lock before checking branch status', async () => {
+  test('parallel branch resume waits for the parent instance lock and resumes exactly once across racing callers', async () => {
     const { instanceId, branchId } = await seedInstance({ status: 'FORKED', forked: true })
     expect(branchId).toBeTruthy()
     const container = makeContainer()
@@ -354,8 +365,8 @@ maybe('async activity resume race against PostgreSQL (#8693)', () => {
       writerLocked()
 
       const branch = await trx.findOneOrFail(WorkflowBranchInstance, { id: branchId! })
-      await commitActivityCompleted(instanceId, 'notify_approver', job1, { sent: true }, branchId)
-      await commitActivityCompleted(instanceId, 'emit_approval_requested', job2, { emitted: true }, branchId)
+      await commitActivityEvent('ACTIVITY_COMPLETED', instanceId, 'notify_approver', job1, { output: { sent: true } }, branchId)
+      await commitActivityEvent('ACTIVITY_COMPLETED', instanceId, 'emit_approval_requested', job2, { output: { emitted: true } }, branchId)
       branch.status = 'WAITING_FOR_ACTIVITIES'
       branch.pendingTransition = { toStepId: 'approval', activityResults: [], timestamp: new Date() }
       branch.contextNamespace = {
@@ -369,19 +380,24 @@ maybe('async activity resume race against PostgreSQL (#8693)', () => {
     })
 
     await writerHasLock
-    const workerSettled = { done: false }
-    const branchResumePromise = orm.em.fork().transactional((trx) =>
+    const worker1Settled = { done: false }
+    const worker2Settled = { done: false }
+    const branchResume1 = orm.em.fork().transactional((trx) =>
       resumeBranchAfterActivities(trx, container, instanceId, branchId!),
-    ).finally(() => { workerSettled.done = true })
+    ).finally(() => { worker1Settled.done = true })
+    const branchResume2 = orm.em.fork().transactional((trx) =>
+      resumeBranchAfterActivities(trx, container, instanceId, branchId!),
+    ).finally(() => { worker2Settled.done = true })
 
-    await sleep(150)
-    expect(workerSettled.done).toBe(false)
+    await waitForLockWaiters(orm, 2)
+    expect(worker1Settled.done).toBe(false)
+    expect(worker2Settled.done).toBe(false)
 
     releaseCommit()
     await writerPromise
-    const branchResult = await branchResumePromise
+    const [r1, r2] = await Promise.all([branchResume1, branchResume2])
 
-    expect(branchResult).toEqual({ continueExecution: true })
+    expect([r1.continueExecution, r2.continueExecution].filter(Boolean)).toHaveLength(1)
     const verifyEm = orm.em.fork()
     const finalBranch = await verifyEm.findOneOrFail(WorkflowBranchInstance, { id: branchId! })
     expect(finalBranch.status).toBe('PAUSED')
@@ -403,8 +419,8 @@ maybe('async activity resume race against PostgreSQL (#8693)', () => {
       const job1 = `job-u1-${randomUUID()}`
       const job2 = `job-u2-${randomUUID()}`
       jest.mocked(activityExecutor.executeActivities).mockImplementationOnce(async () => {
-        await commitActivityCompleted(instanceId, 'notify_approver', job1, { sent: true })
-        await commitActivityCompleted(instanceId, 'emit_approval_requested', job2, { emitted: true })
+        await commitActivityEvent('ACTIVITY_COMPLETED', instanceId, 'notify_approver', job1, { output: { sent: true } })
+        await commitActivityEvent('ACTIVITY_COMPLETED', instanceId, 'emit_approval_requested', job2, { output: { emitted: true } })
         // Simulates workers attempting resume against the still-RUNNING row.
         await expect(resumeWorkflowAfterActivities(orm.em.fork(), container, instanceId))
           .rejects.toThrow('Workflow instance not waiting for activities')
@@ -435,7 +451,7 @@ maybe('async activity resume race against PostgreSQL (#8693)', () => {
       const job1 = `job-p1-${randomUUID()}`
       const job2 = `job-p2-${randomUUID()}`
       jest.mocked(activityExecutor.executeActivities).mockImplementationOnce(async () => {
-        await commitActivityCompleted(instanceId, 'notify_approver', job1, { sent: true })
+        await commitActivityEvent('ACTIVITY_COMPLETED', instanceId, 'notify_approver', job1, { output: { sent: true } })
         return [
           { activityId: 'notify_approver', activityType: 'SEND_EMAIL', success: true, async: true, jobId: job1, retryCount: 0, executionTimeMs: 0 },
           { activityId: 'emit_approval_requested', activityType: 'EMIT_EVENT', success: true, async: true, jobId: job2, retryCount: 0, executionTimeMs: 0 },
@@ -454,5 +470,41 @@ maybe('async activity resume race against PostgreSQL (#8693)', () => {
       expect(midInstance.status).toBe('WAITING_FOR_ACTIVITIES')
       expect(midInstance.currentStepId).toBe('start')
     }
+  })
+
+  test('unlocked executeTransition that reconciles to FAILED stays FAILED when caller invokes executeWorkflow', async () => {
+    const container = makeContainer()
+    const { instanceId } = await seedInstance()
+    const job1 = `job-f1-${randomUUID()}`
+    const job2 = `job-f2-${randomUUID()}`
+
+    jest.mocked(activityExecutor.executeActivities).mockImplementationOnce(async () => {
+      await commitActivityEvent('ACTIVITY_COMPLETED', instanceId, 'notify_approver', job1, { output: { sent: true } })
+      await commitActivityEvent('ACTIVITY_FAILED', instanceId, 'emit_approval_requested', job2, { error: 'boom' })
+      return [
+        { activityId: 'notify_approver', activityType: 'SEND_EMAIL', success: true, async: true, jobId: job1, retryCount: 0, executionTimeMs: 0 },
+        { activityId: 'emit_approval_requested', activityType: 'EMIT_EVENT', success: true, async: true, jobId: job2, retryCount: 0, executionTimeMs: 0 },
+      ]
+    })
+
+    const em = orm.em.fork()
+    const instance = await em.findOneOrFail(WorkflowInstance, { id: instanceId })
+    const result = await executeTransition(em, container, instance, 'start', 'approval', {
+      workflowContext: {},
+      userId: USER_ID,
+    })
+
+    expect(result).toMatchObject({ success: true, pausedForActivities: false })
+    const afterTransition = await orm.em.fork().findOneOrFail(WorkflowInstance, { id: instanceId })
+    expect(afterTransition.status).toBe('FAILED')
+
+    const followUp = await executeWorkflow(orm.em.fork(), container, instanceId, { userId: USER_ID })
+    expect(followUp.status).toBe('FAILED')
+    expect(activityExecutor.executeActivities).toHaveBeenCalledTimes(1)
+
+    const verifyEm = orm.em.fork()
+    const finalInstance = await verifyEm.findOneOrFail(WorkflowInstance, { id: instanceId })
+    expect(finalInstance.status).toBe('FAILED')
+    expect(await verifyEm.find(UserTask, { workflowInstanceId: instanceId })).toHaveLength(0)
   })
 })
