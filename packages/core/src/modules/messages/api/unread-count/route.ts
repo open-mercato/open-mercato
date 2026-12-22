@@ -8,7 +8,7 @@ import {
 } from '@open-mercato/shared/lib/crud/cache'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi/types'
 import { resolveMessageContext } from '../../lib/routeHelpers'
-import { unreadCountResponseSchema } from '../openapi'
+import { errorResponseSchema, unreadCountResponseSchema } from '../openapi'
 
 export const metadata = {
   GET: { requireAuth: true },
@@ -30,6 +30,9 @@ function getDb(em: EntityManager): Kysely<any> {
 
 export async function GET(req: Request) {
   const { ctx, scope } = await resolveMessageContext(req)
+  if (!scope.userId || !scope.tenantId) {
+    return Response.json({ error: ctx.translate('api.errors.unauthorized', 'Unauthorized') }, { status: 401 })
+  }
   const em = ctx.container.resolve('em') as EntityManager
   const db = getDb(em) as any
 
@@ -92,6 +95,7 @@ export const openApi: OpenApiRouteDoc = {
           description: 'Unread count',
           schema: unreadCountResponseSchema,
         },
+        { status: 401, description: 'Unauthorized', schema: errorResponseSchema },
       ],
     },
   },

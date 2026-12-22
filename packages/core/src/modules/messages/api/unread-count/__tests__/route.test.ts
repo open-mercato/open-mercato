@@ -7,6 +7,26 @@ jest.mock('@open-mercato/core/modules/messages/lib/routeHelpers', () => ({
 }))
 
 describe('messages /api/messages/unread-count', () => {
+  it.each([
+    { userId: '', tenantId: '' },
+    { userId: '', tenantId: 'tenant-1' },
+    { userId: 'user-1', tenantId: '' },
+  ])('returns 401 before any cache or database access for an incomplete scope %j', async (scope) => {
+    const resolve = jest.fn()
+    const translate = jest.fn(() => 'Unauthorized')
+    resolveMessageContextMock.mockResolvedValue({
+      ctx: { container: { resolve }, translate },
+      scope: { ...scope, organizationId: null },
+    })
+
+    const response = await GET(new Request('http://localhost/api/messages/unread-count'))
+
+    expect(response.status).toBe(401)
+    await expect(response.json()).resolves.toEqual({ error: 'Unauthorized' })
+    expect(translate).toHaveBeenCalledWith('api.errors.unauthorized', 'Unauthorized')
+    expect(resolve).not.toHaveBeenCalled()
+  })
+
   it('returns unread count scoped by tenant and organization', async () => {
     const whereCalls: any[] = []
     const chain: any = {}
