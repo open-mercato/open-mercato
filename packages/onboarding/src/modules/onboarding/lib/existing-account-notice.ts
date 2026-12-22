@@ -69,7 +69,27 @@ export type SendExistingAccountNoticeArgs = {
   now?: Date
 }
 
-function resolveConnection(args: SendExistingAccountNoticeArgs): SqlConnectionLike | null {
+export type ExistingAccountNoticeWindowArgs = {
+  container: ContainerLike
+  em?: EntityManagerLike
+  email: string
+  /** Optional explicit clock for deterministic tests. */
+  now?: Date
+}
+
+export type ExistingAccountNoticeClaimResult =
+  | { outcome: 'throttled' }
+  | { outcome: 'claimed'; claimedAt: Date; claimedInDb: true }
+  | { outcome: 'fail-open'; claimedAt: Date; claimedInDb: false }
+
+export type ReleaseExistingAccountNoticeWindowArgs = {
+  container: ContainerLike
+  em?: EntityManagerLike
+  email: string
+  claimedAt: Date
+}
+
+function resolveConnection(args: { container: ContainerLike; em?: EntityManagerLike }): SqlConnectionLike | null {
   let candidate: unknown = args.em
   if (!candidate) {
     try {
@@ -92,6 +112,68 @@ function resolveConnection(args: SendExistingAccountNoticeArgs): SqlConnectionLi
   }
 }
 
+export async function claimExistingAccountNoticeWindow(
+  args: ExistingAccountNoticeWindowArgs,
+): Promise<ExistingAccountNoticeClaimResult> {
+  const emailHash = hashForLookup(args.email)
+  const now = args.now ?? new Date()
+  const cutoff = new Date(now.getTime() - EXISTING_ACCOUNT_NOTICE_WINDOW_MS)
+  const connection = resolveConnection(args)
+
+  if (!connection) {
+    return { outcome: 'fail-open', claimedAt: now, claimedInDb: false }
+  }
+
+  try {
+    const claimed = await connection.execute(
+      CLAIM_NOTICE_WINDOW_SQL,
+      [emailHash, now, now, now, cutoff],
+      'all',
+    )
+    if (!Array.isArray(claimed) || claimed.length === 0) {
+      return { outcome: 'throttled' }
+    }
+    return { outcome: 'claimed', claimedAt: now, claimedInDb: true }
+  } catch (error) {
+    // Fail open on DB throttle errors to preserve HTTP response parity (#5505).
+    logger.warn('Existing account notice throttle store failed; failing open to preserve parity', {
+      err: error,
+    })
+    try {
+      getTelemetryRuntime()?.reportError(error, {
+        module: 'onboarding',
+        code: 'onboarding.existing_account_notice_throttle_failed',
+      })
+    } catch {
+      // Never let telemetry failures break fail-open parity.
+    }
+    return { outcome: 'fail-open', claimedAt: now, claimedInDb: false }
+  }
+}
+
+export async function releaseExistingAccountNoticeWindow(
+  args: ReleaseExistingAccountNoticeWindowArgs,
+): Promise<void> {
+  const connection = resolveConnection(args)
+  if (!connection) return
+  const emailHash = hashForLookup(args.email)
+  try {
+    await connection.execute(RELEASE_NOTICE_WINDOW_SQL, [new Date(), emailHash, args.claimedAt], 'run')
+  } catch (releaseError) {
+    logger.warn('Failed to release existing account notice window after email delivery failure', {
+      err: releaseError,
+    })
+    try {
+      getTelemetryRuntime()?.reportError(releaseError, {
+        module: 'onboarding',
+        code: 'onboarding.existing_account_notice_release_failed',
+      })
+    } catch {
+      // Never let telemetry failures mask the original email delivery error.
+    }
+  }
+}
+
 /**
  * Tell the address owner — out of band — that someone tried to create a workspace with an
  * email that already has an account. The HTTP caller never learns which branch ran, so the
@@ -104,37 +186,9 @@ function resolveConnection(args: SendExistingAccountNoticeArgs): SqlConnectionLi
 export async function sendExistingAccountNotice(
   args: SendExistingAccountNoticeArgs,
 ): Promise<ExistingAccountNoticeOutcome> {
-  const emailHash = hashForLookup(args.email)
-  const now = args.now ?? new Date()
-  const cutoff = new Date(now.getTime() - EXISTING_ACCOUNT_NOTICE_WINDOW_MS)
-  const connection = resolveConnection(args)
-
-  let claimedInDb = false
-  if (connection) {
-    try {
-      const claimed = await connection.execute(
-        CLAIM_NOTICE_WINDOW_SQL,
-        [emailHash, now, now, now, cutoff],
-        'all',
-      )
-      if (!Array.isArray(claimed) || claimed.length === 0) {
-        return 'throttled'
-      }
-      claimedInDb = true
-    } catch (error) {
-      // Fail open on DB throttle errors to preserve HTTP response parity (#5505).
-      logger.warn('Existing account notice throttle store failed; failing open to preserve parity', {
-        err: error,
-      })
-      try {
-        getTelemetryRuntime()?.reportError(error, {
-          module: 'onboarding',
-          code: 'onboarding.existing_account_notice_throttle_failed',
-        })
-      } catch {
-        // Never let telemetry failures break fail-open parity.
-      }
-    }
+  const claim = await claimExistingAccountNoticeWindow(args)
+  if (claim.outcome === 'throttled') {
+    return 'throttled'
   }
 
   try {
@@ -146,22 +200,13 @@ export async function sendExistingAccountNotice(
   } catch (error) {
     // Release the window the same way the verification branch clears `lastEmailSentAt` on a
     // failed send, so a retry behaves identically on both branches of a broken-mail instance.
-    if (claimedInDb && connection) {
-      try {
-        await connection.execute(RELEASE_NOTICE_WINDOW_SQL, [new Date(), emailHash, now], 'run')
-      } catch (releaseError) {
-        logger.warn('Failed to release existing account notice window after email delivery failure', {
-          err: releaseError,
-        })
-        try {
-          getTelemetryRuntime()?.reportError(releaseError, {
-            module: 'onboarding',
-            code: 'onboarding.existing_account_notice_release_failed',
-          })
-        } catch {
-          // Never let telemetry failures mask the original email delivery error.
-        }
-      }
+    if (claim.claimedInDb) {
+      await releaseExistingAccountNoticeWindow({
+        container: args.container,
+        em: args.em,
+        email: args.email,
+        claimedAt: claim.claimedAt,
+      })
     }
     throw error
   }

@@ -1,3 +1,4 @@
+import { registerExtractionRecovery } from './lib/extractionRecoverySchedule'
 import type { ModuleSetupConfig } from '@open-mercato/shared/modules/setup'
 import { ensureInboxSettings } from './lib/ensure-settings'
 import { registerInboxOpsRetentionSchedule } from './lib/retention'
@@ -25,6 +26,7 @@ export const setup: ModuleSetupConfig = {
 
   async seedDefaults({ container }) {
     await registerInboxOpsRetentionSchedule(container)
+    await registerExtractionRecovery(container)
   },
 }
 

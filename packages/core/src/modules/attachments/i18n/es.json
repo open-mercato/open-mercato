@@ -95,6 +95,7 @@
   "attachments.library.title": "Adjuntos",
   "attachments.library.upload.assignments.add": "Agregar asignación",
   "attachments.library.upload.assignments.description": "Opcionalmente vincule este archivo a registros existentes ahora o agréguelos después.",
+  "attachments.library.upload.assignments.empty": "Sin asignaciones aún.",
   "attachments.library.upload.assignments.href": "Enlace",
   "attachments.library.upload.assignments.id": "ID de registro",
   "attachments.library.upload.assignments.label": "Etiqueta",

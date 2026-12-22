@@ -1,3 +1,4 @@
+import { documentedCriteria, registerTestFiling, uploadEvidence } from './filingFixtures'
 import { expect, test, type APIRequestContext, type APIResponse } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
@@ -5,7 +6,7 @@ import { createCompanyFixture, deleteEntityIfExists } from '@open-mercato/core/h
 import { expectId, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 
 export const integrationMeta = {
-  dependsOnModules: ['eudr', 'customers'],
+  dependsOnModules: ['attachments', 'eudr', 'customers'],
 }
 
 const PRODUCT_MAPPINGS_PATH = '/api/eudr/product-mappings'
@@ -51,7 +52,6 @@ function completeSubmissionFields(stamp: string, originCountry: string): Record<
     harvestFrom: isoDaysAgo(90),
     harvestTo: isoDaysAgo(30),
     producerName: `TC-EUDR-007 Producer ${originCountry} ${stamp}`,
-    attachmentIds: [randomUUID()],
   }
 }
 
@@ -59,6 +59,7 @@ function statementCreatePayload(title: string, overrides: Record<string, unknown
   return {
     title,
     commodity: 'coffee',
+    actorRole: 'operator', activityType: 'import', quantityKg: 1500,
     ...overrides,
   }
 }
@@ -94,7 +95,9 @@ async function createStatement(
   })
   expect(response.status(), `create statement failed: ${response.status()}`).toBe(201)
   const body = await readJsonSafe<{ id?: string }>(response)
-  return expectId(body?.id, 'Statement create response should include id')
+  const id = expectId(body?.id, 'Statement create response should include id')
+  registerTestFiling(id)
+  return id
 }
 
 async function createSubmission(
@@ -113,17 +116,20 @@ async function createCompleteVerifiedSubmission(
   token: string,
   input: {
     supplierEntityId: string
+    productMappingId: string
     statementId: string
     originCountry: string
     stamp: string
   },
 ): Promise<string> {
   const submissionId = await createSubmission(request, token, {
+    productMappingId: input.productMappingId,
     supplierEntityId: input.supplierEntityId,
     commodity: 'coffee',
     statementId: input.statementId,
     ...completeSubmissionFields(input.stamp, input.originCountry),
   })
+  await uploadEvidence(request, token, submissionId)
   const verifyResponse = await apiRequest(request, 'PUT', EVIDENCE_SUBMISSIONS_PATH, {
     token,
     data: { id: submissionId, status: 'verified' },
@@ -142,7 +148,7 @@ async function createRiskAssessment(
     token,
     data: {
       statementId,
-      criteria: {},
+      criteria: documentedCriteria,
       conclusion: 'negligible',
       ...overrides,
     },
@@ -210,6 +216,7 @@ async function createSubmittedStatement(
   token: string,
   input: {
     supplierEntityId: string
+    productMappingId: string
     title: string
     stamp: string
     originCountry?: string
@@ -220,6 +227,7 @@ async function createSubmittedStatement(
   const originCountry = input.originCountry ?? 'BR'
   const statementId = await createStatement(request, token, input.title, input.statementOverrides ?? {})
   const submissionId = await createCompleteVerifiedSubmission(request, token, {
+    productMappingId: input.productMappingId,
     supplierEntityId: input.supplierEntityId,
     statementId,
     originCountry,
@@ -330,6 +338,7 @@ test.describe('TC-EUDR-007: Statement lifecycle', () => {
       await expectGateReason(noSubmissionsResponse, 'eudr.gate.noSubmissions')
 
       const incompleteSubmissionId = await createSubmission(request, token, {
+        productMappingId: mappingId,
         supplierEntityId: supplierId,
         commodity: 'coffee',
         statementId,
@@ -339,6 +348,7 @@ test.describe('TC-EUDR-007: Statement lifecycle', () => {
       const incompleteSubmitResponse = await updateStatement(request, token, { id: statementId, status: 'submitted' })
       await expectGateReason(incompleteSubmitResponse, 'eudr.gate.submissionsNotReady')
 
+      await uploadEvidence(request, token, incompleteSubmissionId)
       const completeSubmissionResponse = await apiRequest(request, 'PUT', EVIDENCE_SUBMISSIONS_PATH, {
         token,
         data: {
@@ -385,6 +395,7 @@ test.describe('TC-EUDR-007: Statement lifecycle', () => {
       const staleStatementId = await createStatement(request, token, `TC-EUDR-007 Stale ${stamp}`)
       statementIds.push(staleStatementId)
       submissionIds.push(await createCompleteVerifiedSubmission(request, token, {
+        productMappingId: mappingId,
         supplierEntityId: supplierId,
         statementId: staleStatementId,
         originCountry: 'BR',
@@ -392,6 +403,7 @@ test.describe('TC-EUDR-007: Statement lifecycle', () => {
       }))
       assessmentIds.push(await createRiskAssessment(request, token, staleStatementId))
       submissionIds.push(await createCompleteVerifiedSubmission(request, token, {
+        productMappingId: mappingId,
         supplierEntityId: supplierId,
         statementId: staleStatementId,
         originCountry: 'CI',
@@ -406,6 +418,7 @@ test.describe('TC-EUDR-007: Statement lifecycle', () => {
       const overdueStatementId = await createStatement(request, token, `TC-EUDR-007 Overdue ${stamp}`)
       statementIds.push(overdueStatementId)
       submissionIds.push(await createCompleteVerifiedSubmission(request, token, {
+        productMappingId: mappingId,
         supplierEntityId: supplierId,
         statementId: overdueStatementId,
         originCountry: 'BR',
@@ -420,20 +433,21 @@ test.describe('TC-EUDR-007: Statement lifecycle', () => {
       const simplifiedStatementId = await createStatement(request, token, `TC-EUDR-007 Simplified ${stamp}`)
       statementIds.push(simplifiedStatementId)
       submissionIds.push(await createCompleteVerifiedSubmission(request, token, {
+        productMappingId: mappingId,
         supplierEntityId: supplierId,
         statementId: simplifiedStatementId,
         originCountry: 'DE',
         stamp: `${stamp}-DE`,
       }))
       const simplifiedSubmitResponse = await updateStatement(request, token, { id: simplifiedStatementId, status: 'submitted' })
-      expect(simplifiedSubmitResponse.status(), `simplified low-risk submit failed: ${simplifiedSubmitResponse.status()}`).toBe(200)
+      await expectGateReason(simplifiedSubmitResponse, 'eudr.gate.riskConclusionMissing')
 
       const smeWithoutReferencesId = await createStatement(request, token, `TC-EUDR-007 SME missing ref ${stamp}`, {
         actorRole: 'sme_trader',
       })
       statementIds.push(smeWithoutReferencesId)
       const smeWithoutReferencesResponse = await updateStatement(request, token, { id: smeWithoutReferencesId, status: 'submitted' })
-      await expectGateReason(smeWithoutReferencesResponse, 'eudr.gate.referencedStatementsRequired')
+      await expectGateReason(smeWithoutReferencesResponse, 'eudr.gate.manualReview')
 
       const smeStatementId = await createStatement(request, token, `TC-EUDR-007 SME ok ${stamp}`, {
         actorRole: 'sme_trader',
@@ -441,7 +455,7 @@ test.describe('TC-EUDR-007: Statement lifecycle', () => {
       })
       statementIds.push(smeStatementId)
       const smeSubmitResponse = await updateStatement(request, token, { id: smeStatementId, status: 'submitted' })
-      expect(smeSubmitResponse.status(), `SME trader referenced submit failed: ${smeSubmitResponse.status()}`).toBe(200)
+      await expectGateReason(smeSubmitResponse, 'eudr.gate.manualReview')
     } finally {
       for (const id of assessmentIds.reverse()) await deleteByCrudPath(request, token, RISK_ASSESSMENTS_PATH, id)
       for (const id of submissionIds.reverse()) await deleteByCrudPath(request, token, EVIDENCE_SUBMISSIONS_PATH, id)
@@ -465,6 +479,7 @@ test.describe('TC-EUDR-007: Statement lifecycle', () => {
       mappingId = await createProductMapping(request, token, `${stamp}-C`)
 
       const submitted = await createSubmittedStatement(request, token, {
+        productMappingId: mappingId,
         supplierEntityId: supplierId,
         title: `TC-EUDR-007 Available gate ${stamp}`,
         stamp: `${stamp}-available`,
@@ -499,17 +514,19 @@ test.describe('TC-EUDR-007: Statement lifecycle', () => {
       await expectErrorKey(elapsedAmendResponse, 'The amendment window has elapsed.')
 
       // Regression: an unchanged numeric echo (PG returns scale-padded numerics,
-      // e.g. '100.000') must NOT count as an amendment — non-guarded fields stay
-      // editable after the window.
+      // e.g. '100.000') must NOT count as an amendment.
       const echoStatement = await readStatementById(request, token, submitted.statementId)
       expect(echoStatement?.quantityKg, 'fixture statement should carry a quantity for the echo check').not.toBeNull()
       const echoResponse = await updateStatement(request, token, {
         id: submitted.statementId,
         quantityKg: Number(echoStatement?.quantityKg),
-        notes: `still editable after window ${stamp}`,
       })
       expect(echoResponse.status(), `unchanged numeric echo should not trip the amend guard: ${echoResponse.status()}`).toBe(200)
 
+      for (const referenceNumber of [null, 'OTHER']) {
+        const replaced = await updateStatement(request, token, { id: submitted.statementId, referenceNumber })
+        expect(replaced.status()).toBe(409)
+      }
       const immutableIssuedAtResponse = await updateStatement(request, token, {
         id: submitted.statementId,
         referenceIssuedAt: new Date().toISOString(),
@@ -517,6 +534,7 @@ test.describe('TC-EUDR-007: Statement lifecycle', () => {
       await expectErrorKey(immutableIssuedAtResponse, 'Reference issue date cannot be changed.')
 
       const fresh = await createSubmittedStatement(request, token, {
+        productMappingId: mappingId,
         supplierEntityId: supplierId,
         title: `TC-EUDR-007 Fresh available ${stamp}`,
         stamp: `${stamp}-fresh`,
@@ -536,12 +554,13 @@ test.describe('TC-EUDR-007: Statement lifecycle', () => {
         id: fresh.statementId,
         quantityKg: 1700,
       })
-      expect(freshAmendResponse.status(), `fresh amendment inside window failed: ${freshAmendResponse.status()}`).toBe(200)
+      expect(freshAmendResponse.status(), 'filed quantities cannot change without reassessment').toBe(409)
       const withdrawnResponse = await updateStatement(request, token, { id: fresh.statementId, status: 'withdrawn' })
       expect(withdrawnResponse.status(), `withdraw available statement failed: ${withdrawnResponse.status()}`).toBe(200)
 
       const referenceNumber = `25TC007REF${stamp.slice(0, 8)}`
       const upstream = await createSubmittedStatement(request, token, {
+        productMappingId: mappingId,
         supplierEntityId: supplierId,
         title: `TC-EUDR-007 Upstream ${stamp}`,
         stamp: `${stamp}-upstream`,
@@ -612,6 +631,7 @@ test.describe('TC-EUDR-007: Statement lifecycle', () => {
       const assessedStatementId = await createStatement(request, token, `TC-EUDR-007 Latest risk ${stamp}`)
       statementIds.push(assessedStatementId)
       submissionIds.push(await createCompleteVerifiedSubmission(request, token, {
+        productMappingId: mappingId,
         supplierEntityId: supplierId,
         statementId: assessedStatementId,
         originCountry: 'BR',

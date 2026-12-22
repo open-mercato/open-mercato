@@ -2,17 +2,20 @@ const findOneWithDecryption = jest.fn()
 const createOrUpdateRequest = jest.fn()
 const clearLastEmailSent = jest.fn()
 const sendEmail = jest.fn()
+const enqueueOnboardingSignupEmail = jest.fn()
 const getSecurityEmailBaseUrl = jest.fn()
 const executeNoticeSql = jest.fn()
 const resolveRateLimiterService = jest.fn()
 const loadDictionary = jest.fn(async (_locale: string) => ({} as Record<string, string>))
 const mockResolvePublicLegalHost = jest.fn()
 const mockResolveCurrentLegalDocument = jest.fn()
+const mockHashPassword = jest.fn(async () => 'equalized-hash')
 
 const mockReportError = jest.fn()
 let mockEncryptionService: unknown = undefined
 
 const originalSelfServiceOnboardingEnabled = process.env.SELF_SERVICE_ONBOARDING_ENABLED
+const originalAdminEmail = process.env.ADMIN_EMAIL
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => ({
@@ -29,6 +32,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 }))
 
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/telemetry/runtime'),
   getTelemetryRuntime: () => ({ reportError: (...args: unknown[]) => mockReportError(...args) }),
 }))
 
@@ -55,6 +59,18 @@ jest.mock('@open-mercato/shared/lib/email/send', () => ({
   sendEmail: (...args: unknown[]) => sendEmail(...args),
 }))
 
+jest.mock('@open-mercato/shared/lib/auth/passwordHasher', () => ({
+  getPasswordHasher: () => ({
+    hash: (...args: unknown[]) => mockHashPassword(...args),
+  }),
+}))
+
+jest.mock('@open-mercato/onboarding/modules/onboarding/lib/signup-email-queue', () => ({
+  ONBOARDING_SIGNUP_EMAIL_QUEUE: 'onboarding-signup-email',
+  ONBOARDING_SIGNUP_EMAIL_WORKER_ID: 'onboarding:signup-email-delivery',
+  enqueueOnboardingSignupEmail: (...args: unknown[]) => enqueueOnboardingSignupEmail(...args),
+}))
+
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   loadDictionary: (locale: string) => loadDictionary(locale),
 }))
@@ -68,7 +84,7 @@ jest.mock('@open-mercato/core/modules/auth/data/entities', () => ({
 }))
 
 import { clearRegisteredLocales, registerLocales, restrictLocales } from '@open-mercato/shared/lib/i18n/locale-registry'
-import { POST } from '../modules/onboarding/api/post/onboarding'
+import { openApi, POST } from '../modules/onboarding/api/post/onboarding'
 import type { KmsService } from '@open-mercato/shared/lib/encryption/kms'
 import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import type { OnboardingStartInput } from '../modules/onboarding/data/validators'
@@ -78,6 +94,8 @@ type UserLookup = { $or?: Array<{ email?: string }> }
 const EXISTING_EMAIL = 'has-account@example.com'
 const NEW_EMAIL = 'no-account@example.com'
 const BASE_URL = 'https://app.example.com'
+const REQUEST_ID = 'req-new-1'
+const REQUESTED_AT = new Date('2026-12-21T11:00:00.000Z')
 
 type ProbeResult = { status: number; body: unknown }
 
@@ -104,43 +122,28 @@ async function probe(email: string, locale?: string): Promise<ProbeResult> {
   return { status: response.status, body: await response.json() }
 }
 
-type RenderedNode = { props?: { href?: unknown; children?: unknown } }
-
-function collectStrings(node: unknown, into: string[] = []): string[] {
-  if (node == null || typeof node === 'boolean') return into
-  if (typeof node === 'string' || typeof node === 'number') {
-    into.push(String(node))
-    return into
-  }
-  if (Array.isArray(node)) {
-    for (const child of node) collectStrings(child, into)
-    return into
-  }
-  if (typeof node === 'object') {
-    const props = (node as RenderedNode).props
-    if (!props) return into
-    if (typeof props.href === 'string') into.push(props.href)
-    collectStrings(props.children, into)
-  }
-  return into
+function noticeJob() {
+  return enqueueOnboardingSignupEmail.mock.calls.find((call) => call[0]?.kind === 'existing-account-notice')?.[0]
 }
 
-function noticeEmailCall() {
-  return sendEmail.mock.calls.find((call) => call[0]?.subject === 'About your Open Mercato account')
+function verificationJob() {
+  return enqueueOnboardingSignupEmail.mock.calls.find((call) => call[0]?.kind === 'verification')?.[0]
 }
 
-function verificationEmailCall() {
-  return sendEmail.mock.calls.find((call) => call[0]?.subject === 'Confirm your email to finish onboarding')
+function adminJob() {
+  return enqueueOnboardingSignupEmail.mock.calls.find((call) => call[0]?.kind === 'admin-notification')?.[0]
 }
 
 beforeEach(() => {
   jest.clearAllMocks()
   loadDictionary.mockImplementation(async () => ({}))
   process.env.SELF_SERVICE_ONBOARDING_ENABLED = 'true'
+  delete process.env.ADMIN_EMAIL
   getSecurityEmailBaseUrl.mockReturnValue(BASE_URL)
   mockResolvePublicLegalHost.mockResolvedValue({ class: 'unknown' })
   mockResolveCurrentLegalDocument.mockResolvedValue(null)
   sendEmail.mockResolvedValue(undefined)
+  enqueueOnboardingSignupEmail.mockResolvedValue('job-1')
   executeNoticeSql.mockImplementation(async (sql: string) => {
     if (sql.trim().toLowerCase().startsWith('insert into "onboarding_existing_account_notices"')) {
       return [{ id: 'notice-1', last_notice_sent_at: new Date() }]
@@ -152,16 +155,19 @@ beforeEach(() => {
   })
   findOneWithDecryption.mockImplementation(async (_em: unknown, _entity: unknown, where: UserLookup) => {
     const probed = where?.$or?.[0]?.email
-    return probed === EXISTING_EMAIL ? { id: 'user-1', email: EXISTING_EMAIL } : null
+    return probed === EXISTING_EMAIL
+      ? { id: 'user-1', email: EXISTING_EMAIL, tenantId: 'tenant-1', organizationId: 'org-1' }
+      : null
   })
   createOrUpdateRequest.mockImplementation(async (input: OnboardingStartInput) => ({
     request: {
+      id: REQUEST_ID,
       email: input.email,
       firstName: input.firstName,
       lastName: input.lastName,
       organizationName: input.organizationName,
       marketingConsent: false,
-      lastEmailSentAt: new Date(),
+      lastEmailSentAt: REQUESTED_AT,
     },
     token: 'verification-token',
   }))
@@ -173,10 +179,17 @@ afterAll(() => {
   } else {
     process.env.SELF_SERVICE_ONBOARDING_ENABLED = originalSelfServiceOnboardingEnabled
   }
+  if (originalAdminEmail === undefined) {
+    delete process.env.ADMIN_EMAIL
+  } else {
+    process.env.ADMIN_EMAIL = originalAdminEmail
+  }
 })
 
 describe('onboarding start does not disclose whether an email already has an account', () => {
-  it('answers identically for an address with an account and one without', async () => {
+  it('answers identically for an address with an account and one without without sending email inline', async () => {
+    process.env.ADMIN_EMAIL = 'admin@example.com'
+
     const existing = await probe(EXISTING_EMAIL)
     const fresh = await probe(NEW_EMAIL)
 
@@ -184,6 +197,8 @@ describe('onboarding start does not disclose whether an email already has an acc
     expect(existing.body).toEqual({ ok: true, email: EXISTING_EMAIL })
     expect(fresh.status).toBe(existing.status)
     expect(fresh.body).toEqual({ ok: true, email: NEW_EMAIL })
+    expect(sendEmail).not.toHaveBeenCalled()
+    expect(mockHashPassword).toHaveBeenCalledWith('Str0ng!Passw0rd')
   })
 
   it('answers identically inside the pending-verification window', async () => {
@@ -193,10 +208,12 @@ describe('onboarding start does not disclose whether an email already has an acc
 
     expect(throttled.status).toBe(200)
     expect(throttled.body).toEqual({ ok: true, email: NEW_EMAIL })
+    expect(sendEmail).not.toHaveBeenCalled()
+    expect(enqueueOnboardingSignupEmail).not.toHaveBeenCalled()
   })
 
-  it('answers identically when the outbound email fails on either branch', async () => {
-    sendEmail.mockRejectedValue(new Error('smtp down'))
+  it('answers identically when enqueueing outbound email fails on either branch', async () => {
+    enqueueOnboardingSignupEmail.mockRejectedValue(new Error('queue unavailable'))
 
     const existing = await probe(EXISTING_EMAIL)
     const fresh = await probe(NEW_EMAIL)
@@ -204,8 +221,18 @@ describe('onboarding start does not disclose whether an email already has an acc
     expect(existing.status).toBe(502)
     expect(fresh.status).toBe(502)
     expect(existing.body).toEqual(fresh.body)
+    expect(sendEmail).not.toHaveBeenCalled()
     expect(clearLastEmailSent).toHaveBeenCalledTimes(1)
     expect(clearLastEmailSent).toHaveBeenCalledWith(expect.objectContaining({ email: NEW_EMAIL }))
+    expect(executeNoticeSql).toHaveBeenCalledWith(
+      expect.stringContaining('update "onboarding_existing_account_notices"'),
+      expect.arrayContaining([`hash:${EXISTING_EMAIL}`]),
+      'run',
+    )
+    expect(mockReportError).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'queue unavailable' }),
+      expect.objectContaining({ module: 'onboarding', code: 'onboarding.start_email_enqueue_failed' }),
+    )
   })
 
   it('answers identically when the base URL is misconfigured on either branch', async () => {
@@ -219,32 +246,97 @@ describe('onboarding start does not disclose whether an email already has an acc
     expect(existing.status).toBe(500)
     expect(fresh.status).toBe(500)
     expect(existing.body).toEqual(fresh.body)
+    expect(enqueueOnboardingSignupEmail).not.toHaveBeenCalled()
+  })
+
+  it('documents queued outbound delivery and timing guarantees in OpenAPI', () => {
+    const description = openApi.methods?.POST?.description ?? ''
+    expect(description).toContain('onboarding-signup-email')
+    expect(description).toContain('queue')
+    expect(description).not.toContain('sends two emails where the existing-account branch sends one')
+    const error502 = openApi.methods?.POST?.errors?.find((item) => item.status === 502)
+    expect(error502?.description.toLowerCase()).toContain('queue')
   })
 })
 
-describe('onboarding start handles the existing account out of band', () => {
-  it('emails the address owner a neutral notice instead of a verification link', async () => {
-    await probe(EXISTING_EMAIL)
+describe('onboarding start queues outbound signup emails without inline SMTP or sensitive payloads', () => {
+  it('enqueues a neutral existing-account notice referencing only userId and trusted scope', async () => {
+    process.env.ADMIN_EMAIL = 'admin@example.com'
 
-    expect(verificationEmailCall()).toBeUndefined()
+    await probe(EXISTING_EMAIL, 'pl')
+
+    expect(sendEmail).not.toHaveBeenCalled()
+    expect(verificationJob()).toBeUndefined()
+    expect(adminJob()).toBeUndefined()
     expect(createOrUpdateRequest).not.toHaveBeenCalled()
 
-    const notice = noticeEmailCall()
-    expect(notice?.[0].to).toBe(EXISTING_EMAIL)
-
-    const rendered = collectStrings(notice?.[0].react)
-    expect(rendered).toContain(`${BASE_URL}/login`)
-    expect(rendered).toContain('You already have an account')
-    for (const submitterSupplied of ['Mallory', 'Prober', 'Probe Industries']) {
-      expect(rendered.some((text) => text.includes(submitterSupplied))).toBe(false)
+    const job = noticeJob()
+    expect(job).toEqual({
+      kind: 'existing-account-notice',
+      userId: 'user-1',
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      requestedAt: expect.any(String),
+    })
+    const serialized = JSON.stringify(job)
+    for (const secretOrPii of [EXISTING_EMAIL, 'Mallory', 'Prober', 'Probe Industries', 'Str0ng!Passw0rd', 'pl']) {
+      expect(serialized).not.toContain(secretOrPii)
     }
   })
 
-  it('sends the verification email for an address without an account', async () => {
-    await probe(NEW_EMAIL)
+  it('enqueues both verification and admin notification jobs for a new address when ADMIN_EMAIL is set', async () => {
+    process.env.ADMIN_EMAIL = 'admin@example.com'
 
-    expect(noticeEmailCall()).toBeUndefined()
-    expect(verificationEmailCall()?.[0].to).toBe(NEW_EMAIL)
+    const response = await probe(NEW_EMAIL, 'pl')
+
+    expect(response.status).toBe(200)
+    expect(sendEmail).not.toHaveBeenCalled()
+    expect(noticeJob()).toBeUndefined()
+
+    expect(verificationJob()).toEqual({
+      kind: 'verification',
+      requestId: REQUEST_ID,
+      locale: 'pl',
+      requestedAt: REQUESTED_AT.toISOString(),
+    })
+    expect(adminJob()).toEqual({
+      kind: 'admin-notification',
+      requestId: REQUEST_ID,
+      locale: 'pl',
+      requestedAt: REQUESTED_AT.toISOString(),
+    })
+
+    const serialized = JSON.stringify(enqueueOnboardingSignupEmail.mock.calls)
+    for (const secretOrPii of [NEW_EMAIL, 'verification-token', 'Mallory', 'Prober', 'Probe Industries', 'Str0ng!Passw0rd', 'admin@example.com']) {
+      expect(serialized).not.toContain(secretOrPii)
+    }
+  })
+
+  it('skips enqueueing the admin notification when ADMIN_EMAIL is unset', async () => {
+    delete process.env.ADMIN_EMAIL
+
+    const response = await probe(NEW_EMAIL)
+
+    expect(response.status).toBe(200)
+    expect(verificationJob()).toBeDefined()
+    expect(adminJob()).toBeUndefined()
+  })
+
+  it('still returns 200 when admin notification enqueue fails after verification is queued', async () => {
+    process.env.ADMIN_EMAIL = 'admin@example.com'
+    enqueueOnboardingSignupEmail
+      .mockResolvedValueOnce('job-verify')
+      .mockRejectedValueOnce(new Error('admin queue hiccup'))
+
+    const response = await probe(NEW_EMAIL)
+
+    expect(response.status).toBe(200)
+    expect(response.body).toEqual({ ok: true, email: NEW_EMAIL })
+    expect(clearLastEmailSent).not.toHaveBeenCalled()
+    expect(mockReportError).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'admin queue hiccup' }),
+      expect.objectContaining({ module: 'onboarding', code: 'onboarding.admin_email_enqueue_failed' }),
+    )
   })
 
   it('passes the terms snapshot for the request host to the onboarding request writer', async () => {
@@ -279,82 +371,37 @@ describe('onboarding start handles the existing account out of band', () => {
       expect.arrayContaining([`hash:${EXISTING_EMAIL}`]),
       'all',
     )
-    expect(noticeEmailCall()).toBeUndefined()
+    expect(noticeJob()).toBeUndefined()
+    expect(sendEmail).not.toHaveBeenCalled()
     expect(throttled.status).toBe(200)
     expect(throttled.body).toEqual({ ok: true, email: EXISTING_EMAIL })
   })
 
-  it('releases the persisted notice window when the send fails so a retry behaves like the other branch', async () => {
-    sendEmail.mockRejectedValueOnce(new Error('smtp down'))
-
-    await probe(EXISTING_EMAIL)
-
-    expect(executeNoticeSql).toHaveBeenCalledWith(
-      expect.stringContaining('update "onboarding_existing_account_notices"'),
-      expect.arrayContaining([`hash:${EXISTING_EMAIL}`]),
-      'run',
-    )
-  })
-
-  it('writes the notice in the instance default locale, not the one the submitter asked for', async () => {
-    loadDictionary.mockImplementation(async (requested: string) => ({
-      'onboarding.existingAccountEmail.heading': requested === 'en' ? 'Default locale heading' : 'Submitter locale heading',
-      'onboarding.email.heading': requested === 'en' ? 'Default locale welcome' : 'Submitter locale welcome',
-    }))
-
-    await probe(EXISTING_EMAIL, 'pl')
-
-    const rendered = collectStrings(noticeEmailCall()?.[0].react)
-    expect(rendered).toContain('Default locale heading')
-    expect(rendered).not.toContain('Submitter locale heading')
-  })
-
-  it('still writes the verification email in the locale the submitter asked for', async () => {
-    loadDictionary.mockImplementation(async (requested: string) => ({
-      'onboarding.email.heading': requested === 'en' ? 'Default locale welcome' : 'Submitter locale welcome',
-    }))
-
-    await probe(NEW_EMAIL, 'pl')
-
-    const rendered = collectStrings(verificationEmailCall()?.[0].react)
-    expect(rendered).toContain('Submitter locale welcome')
-  })
-
-  it('writes the verification email in the default locale when the app does not serve the requested one', async () => {
+  it('enqueues the verification job with the default locale when the app does not serve the requested one', async () => {
     restrictLocales(['en', 'pl'])
-    loadDictionary.mockImplementation(async (requested: string) => ({
-      'onboarding.email.heading': requested === 'en' ? 'Default locale welcome' : 'Submitter locale welcome',
-    }))
-
     try {
       await probe(NEW_EMAIL, 'de')
     } finally {
       restrictLocales(null)
     }
 
-    const rendered = collectStrings(verificationEmailCall()?.[0].react)
-    expect(rendered).toContain('Default locale welcome')
+    expect(verificationJob()?.locale).toBe('en')
     expect(loadDictionary).not.toHaveBeenCalledWith('de')
   })
 
-  it('writes the verification email in the default locale for an app-registered locale without an allow-list', async () => {
+  it('enqueues the verification job with the default locale for an app-registered locale without an allow-list', async () => {
     registerLocales(['cs'])
-    loadDictionary.mockImplementation(async (requested: string) => ({
-      'onboarding.email.heading': requested === 'en' ? 'Default locale welcome' : 'Submitter locale welcome',
-    }))
-
     try {
       await probe(NEW_EMAIL, 'cs')
     } finally {
       clearRegisteredLocales()
     }
 
-    const rendered = collectStrings(verificationEmailCall()?.[0].react)
-    expect(rendered).toContain('Default locale welcome')
+    expect(verificationJob()?.locale).toBe('en')
     expect(loadDictionary).not.toHaveBeenCalledWith('cs')
   })
 
-  it('records the rendered marketing wording for a served custom locale while using the default verification locale', async () => {
+  it('records the rendered marketing wording for a served custom locale while enqueueing the default verification locale', async () => {
     registerLocales(['cs'])
     const marketingLabelText = 'Localized marketing wording'
     loadDictionary.mockImplementation(async (requested: string): Promise<Record<string, string>> => requested === 'cs'
@@ -373,18 +420,22 @@ describe('onboarding start handles the existing account out of band', () => {
         expect.objectContaining({ locale: 'cs', marketingConsent: true }),
         expect.objectContaining({ renderedMarketingLabel: marketingLabelText }),
       )
-      expect(collectStrings(verificationEmailCall()?.[0].react)).toContain('Default locale welcome')
+      expect(verificationJob()?.locale).toBe('en')
     } finally {
       clearRegisteredLocales()
     }
   })
 
-  it('fails open and sends the notice when the DB throttle store errors', async () => {
+  it('fails open and enqueues the notice when the DB throttle store errors', async () => {
     executeNoticeSql.mockRejectedValueOnce(new Error('db unavailable'))
 
     const existing = await probe(EXISTING_EMAIL)
 
-    expect(noticeEmailCall()?.[0].to).toBe(EXISTING_EMAIL)
+    expect(noticeJob()).toEqual(expect.objectContaining({
+      kind: 'existing-account-notice',
+      userId: 'user-1',
+    }))
+    expect(sendEmail).not.toHaveBeenCalled()
     expect(existing.status).toBe(200)
   })
 
@@ -419,7 +470,7 @@ describe('onboarding start handles the existing account out of band', () => {
       process.env = { ...originalEnv }
     })
 
-    it('answers an existing and a new e-mail with the same generic error before the account lookup', async () => {
+    it('answers an existing and a new e-mail with the same generic error before lookup, hashing, or enqueueing', async () => {
       useEncryption(false)
 
       const existing = await probe(EXISTING_EMAIL)
@@ -429,7 +480,9 @@ describe('onboarding start handles the existing account out of band', () => {
       expect(existing.status).toBe(500)
       expect(existing.body).toEqual({ ok: false, error: 'Something went wrong. Please try again later.' })
       expect(findOneWithDecryption).not.toHaveBeenCalled()
+      expect(mockHashPassword).not.toHaveBeenCalled()
       expect(createOrUpdateRequest).not.toHaveBeenCalled()
+      expect(enqueueOnboardingSignupEmail).not.toHaveBeenCalled()
       expect(sendEmail).not.toHaveBeenCalled()
       expect(requestedKeys.every((keyId) => keyId === 'system:onboarding:onboarding_request')).toBe(true)
       expect(mockReportError).toHaveBeenCalledWith(
@@ -444,6 +497,7 @@ describe('onboarding start handles the existing account out of band', () => {
       expect((await probe(EXISTING_EMAIL)).status).toBe(200)
       expect((await probe(NEW_EMAIL)).status).toBe(200)
       expect(createOrUpdateRequest).toHaveBeenCalledTimes(1)
+      expect(enqueueOnboardingSignupEmail).toHaveBeenCalledTimes(2)
     })
 
     it('proceeds under the plaintext policy', async () => {

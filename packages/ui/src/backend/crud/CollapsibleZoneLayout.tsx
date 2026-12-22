@@ -181,6 +181,7 @@ export function CollapsibleZoneLayout({
         <div className="hidden lg:flex shrink-0 flex-col items-center gap-3">
           <Button
             ref={expandButtonRef}
+            data-zone-expand=""
             type="button"
             variant="default"
             size="sm"

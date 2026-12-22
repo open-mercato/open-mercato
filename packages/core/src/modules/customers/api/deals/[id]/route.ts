@@ -1,4 +1,5 @@
-import { enrichCustomerDetailResponse } from '../../../lib/detailResponseEnrichment'
+import { composeCustomerDetailResponse } from '../../../lib/interactionRecencyHttp'
+import { lastContactedAtSchema, lastContactedDetailUnavailableError } from '../../openapi'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -24,6 +25,8 @@ import { E } from '#generated/entities.ids.generated'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { findWithDecryption, findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
+import { resolveDetailTenantScope } from '@open-mercato/shared/lib/crud/detailTenantScope'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { denyCustomerDetailReadAsNotFound } from '../../../lib/detailReadAccess'
 import { dealReopenFeatures, isDealClosedForReopen } from '../../../lib/dealReopen'
 import { resolveDealStatusVocabulary } from '../../../lib/dealStatusVocabulary'
@@ -386,18 +389,20 @@ export async function GET(request: Request, context: { params?: Record<string, u
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request })
   const em = (container.resolve('em') as EntityManager)
 
+  const tenantScope = resolveDetailTenantScope({ id: parsedParams.data.id, deletedAt: null }, auth)
+  if (!tenantScope.allowed) {
+    const { translate } = await resolveTranslations()
+    return notFound(translate('customers.errors.deal_not_found', 'Deal not found'))
+  }
+
   const deal = await findOneWithDecryption(
     em,
     CustomerDeal,
-    { id: parsedParams.data.id, deletedAt: null, ...(auth.tenantId ? { tenantId: auth.tenantId } : {}) },
+    tenantScope.where,
     {},
-    { tenantId: auth.tenantId ?? null, organizationId: auth.orgId ?? null },
+    { tenantId: tenantScope.tenantId, organizationId: auth.orgId ?? null },
   )
   if (!deal) {
-    return notFound('Deal not found')
-  }
-
-  if (auth.tenantId && deal.tenantId && auth.tenantId !== deal.tenantId) {
     return notFound('Deal not found')
   }
 
@@ -468,6 +473,11 @@ export async function GET(request: Request, context: { params?: Record<string, u
 
   const cacheTenantId = deal.tenantId ?? auth.tenantId ?? null
   const cacheOrganizationId = deal.organizationId ?? null
+  const respond = (payload: Record<string, unknown>) => composeCustomerDetailResponse(payload, 'deal', {
+    request, auth, container, em,
+    record: { id: deal.id, organizationId: deal.organizationId, tenantId: cacheTenantId },
+    enrichment: { auth, container, em, tenantId: cacheTenantId, organizationId: cacheOrganizationId },
+  })
   const detailCache = isCrudCacheEnabled() && !recordAccess.isActive ? resolveCrudCache(container) : null
   const includeKey = includeFlags.size ? Array.from(includeFlags).sort((left, right) => (left < right ? -1 : left > right ? 1 : 0)).join(',') : 'none'
   const detailCacheKey = detailCache
@@ -498,10 +508,7 @@ export async function GET(request: Request, context: { params?: Record<string, u
   }
   if (cachedBody) {
     const viewer = await resolveViewer()
-    return NextResponse.json(await enrichCustomerDetailResponse({
-      ...cachedBody,
-      viewer,
-    }, 'deal', { auth, container, em, tenantId: cacheTenantId, organizationId: cacheOrganizationId }))
+    return respond({ ...cachedBody, viewer })
   }
 
   // Issue #3175: the reads below only depend on the already-resolved deal +
@@ -853,7 +860,7 @@ export async function GET(request: Request, context: { params?: Record<string, u
     }
   }
 
-  return NextResponse.json(await enrichCustomerDetailResponse({ ...cacheableBody, viewer }, 'deal', { auth, container, em, tenantId: cacheTenantId, organizationId: cacheOrganizationId }))
+  return respond({ ...cacheableBody, viewer })
 }
 
 const dealDetailQuerySchema = z.object({
@@ -879,6 +886,7 @@ const stageTransitionInfoSchema = z.object({
 const dealDetailResponseSchema = z.object({
   deal: z.object({
     id: z.string().uuid(),
+    lastContactedAt: lastContactedAtSchema,
     title: z.string().nullable().optional(),
     description: z.string().nullable().optional(),
     status: z.string().nullable().optional(),
@@ -963,6 +971,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 401, description: 'Unauthorized', schema: dealDetailErrorSchema },
         { status: 403, description: 'Forbidden — caller lacks the required feature', schema: dealDetailErrorSchema },
         { status: 404, description: 'Deal not found, or its organization is not in the caller’s scope', schema: dealDetailErrorSchema },
+        lastContactedDetailUnavailableError,
       ],
     },
   },

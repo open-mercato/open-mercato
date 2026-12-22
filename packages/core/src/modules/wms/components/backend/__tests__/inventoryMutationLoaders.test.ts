@@ -13,9 +13,11 @@ import {
   loadAssigneeOptions,
   loadInventoryProfileForVariant,
   loadLocationOptions,
+  loadLotOptions,
   loadLotOptionsForBalanceLocation,
   loadPutawayTargetLocationOptions,
   loadStagingLocationOptions,
+  lookupLotIdByNumber,
   resolveAssigneeLabel,
   resolveCatalogVariantLabel,
 } from '../inventoryMutationLoaders'
@@ -507,6 +509,32 @@ describe('loadLotOptionsForBalanceLocation', () => {
   })
 })
 
+describe('loadLotOptions', () => {
+  beforeEach(() => {
+    mockApiCall.mockReset()
+  })
+
+  it('uses the lot ID as the option value and the lot number with expiry as the label', async () => {
+    const response: Partial<Awaited<ReturnType<typeof apiCall>>> = {
+      ok: true,
+      result: {
+        items: [
+          {
+            id: '4b5a7a52-6f0c-4c55-9f0e-1f6f3c2d9a10',
+            lot_number: 'LOT-A',
+            expires_at: '2099-12-31T12:00:00.000Z',
+          },
+        ],
+      },
+    }
+    mockApiCall.mockResolvedValue(response as Awaited<ReturnType<typeof apiCall>>)
+
+    await expect(loadLotOptions('variant-1')).resolves.toEqual([
+      { value: '4b5a7a52-6f0c-4c55-9f0e-1f6f3c2d9a10', label: 'LOT-A · exp 2099-12-31' },
+    ])
+  })
+})
+
 describe('loadPutawayTargetLocationOptions', () => {
   beforeEach(() => {
     mockApiCall.mockReset()
@@ -713,5 +741,91 @@ describe('hasStagingLocations', () => {
     mockApiCall.mockResolvedValue({ ok: false, result: null } as any)
 
     await expect(hasStagingLocations('wh-1')).rejects.toBeInstanceOf(BalanceLookupError)
+  })
+})
+
+describe('lookupLotIdByNumber', () => {
+  beforeEach(() => {
+    mockApiCall.mockReset()
+  })
+
+  function pagedResult(
+    items: Array<Record<string, unknown>>,
+    totalPages: number,
+  ): ApiCallResult {
+    return { ok: true, status: 200, result: { items, totalPages } } as unknown as ApiCallResult
+  }
+
+  it('keeps paging until it finds the lot whose number matches exactly', async () => {
+    mockApiCall
+      .mockResolvedValueOnce(pagedResult([{ id: 'lot-10', lot_number: 'L10' }], 2))
+      .mockResolvedValueOnce(pagedResult([{ id: 'lot-1', lot_number: 'l1' }], 2))
+
+    await expect(lookupLotIdByNumber('variant-1', ' L1 ')).resolves.toEqual({
+      status: 'found',
+      lotId: 'lot-1',
+    })
+    expect(mockApiCall).toHaveBeenCalledTimes(2)
+    const secondUrl = String(mockApiCall.mock.calls[1][0])
+    expect(secondUrl).toContain('page=2')
+    expect(secondUrl).toContain('catalogVariantId=variant-1')
+    expect(secondUrl).toContain('search=L1')
+  })
+
+  it('reports not_found after the last page has no exact match', async () => {
+    mockApiCall.mockResolvedValueOnce(pagedResult([{ id: 'lot-10', lot_number: 'L10' }], 1))
+
+    await expect(lookupLotIdByNumber('variant-1', 'L1')).resolves.toEqual({ status: 'not_found' })
+    expect(mockApiCall).toHaveBeenCalledTimes(1)
+  })
+
+  it('stops after five pages and reports the lookup as inconclusive instead of not_found', async () => {
+    mockApiCall.mockImplementation(async () =>
+      pagedResult([{ id: 'lot-10', lot_number: 'L10' }], 50),
+    )
+
+    await expect(lookupLotIdByNumber('variant-1', 'L1')).resolves.toEqual({
+      status: 'inconclusive',
+    })
+    expect(mockApiCall).toHaveBeenCalledTimes(5)
+    expect(String(mockApiCall.mock.calls[4][0])).toContain('page=5')
+  })
+
+  it('reports not_found when the fifth page is the last page and has no exact match', async () => {
+    mockApiCall.mockImplementation(async () =>
+      pagedResult([{ id: 'lot-10', lot_number: 'L10' }], 5),
+    )
+
+    await expect(lookupLotIdByNumber('variant-1', 'L1')).resolves.toEqual({ status: 'not_found' })
+    expect(mockApiCall).toHaveBeenCalledTimes(5)
+  })
+
+  it('still finds an exact match on the last page it reads', async () => {
+    mockApiCall.mockImplementation(async (url) =>
+      String(url).includes('page=5')
+        ? pagedResult([{ id: 'lot-1', lot_number: 'L1' }], 50)
+        : pagedResult([{ id: 'lot-10', lot_number: 'L10' }], 50),
+    )
+
+    await expect(lookupLotIdByNumber('variant-1', 'L1')).resolves.toEqual({
+      status: 'found',
+      lotId: 'lot-1',
+    })
+    expect(mockApiCall).toHaveBeenCalledTimes(5)
+  })
+
+  it('reports a failed request separately from a missing lot', async () => {
+    const response = new Response(null, { status: 500 })
+    mockApiCall.mockResolvedValueOnce({
+      ok: false,
+      status: 500,
+      result: null,
+      response,
+    } as unknown as ApiCallResult)
+
+    await expect(lookupLotIdByNumber('variant-1', 'L1')).resolves.toEqual({
+      status: 'failed',
+      response,
+    })
   })
 })
