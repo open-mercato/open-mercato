@@ -4,7 +4,6 @@ import type {
   DecisionResult,
 } from '@open-mercato/shared/lib/ai/decision-model'
 import type { EnvLookup } from '@open-mercato/shared/lib/ai/llm-provider'
-import { countTokens } from '@open-mercato/shared/lib/ai/token-count'
 import { createLogger, type Logger } from '@open-mercato/shared/lib/logger'
 import { parseNumberWithDefault } from '@open-mercato/shared/lib/number'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -220,6 +219,7 @@ export function createDecisionModelService(deps: DecisionModelServiceDeps = {}):
       } catch {
         throw fail('invalid_request', 'Decision request state cannot be serialized')
       }
+      const { countTokens } = await import('@open-mercato/shared/lib/ai/token-count')
       if (countTokens(serialized ?? '') > resolveMaxInputTokens(env)) throw fail('payload_too_large')
 
       const resolution = getRegistry().resolve({ moduleId: input.moduleId, env })
