@@ -936,6 +936,8 @@
   "catalog.services.form.errors.workRequirementValue": "Gib für jede Arbeitsanforderung einen positiven Wert an.",
   "catalog.services.form.field.category": "Kategorie",
   "catalog.services.form.field.categoryEmpty": "Keine Kategorie",
+  "catalog.services.form.field.categoryPermissionEditHint": "Du kannst die aktuelle Kategorie beibehalten oder entfernen. Zum Auswählen einer anderen Kategorie ist die Berechtigung catalog.categories.view erforderlich.",
+  "catalog.services.form.field.categoryPermissionHint": "Zum Zuweisen einer Kategorie ist die Berechtigung catalog.categories.view erforderlich.",
   "catalog.services.form.field.currencyAdd": "Währung hinzufügen",
   "catalog.services.form.field.currencyDialogTitle": "Währung hinzufügen",
   "catalog.services.form.field.currencyEmptyError": "Bitte gib einen Währungscode an.",

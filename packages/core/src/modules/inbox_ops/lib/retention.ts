@@ -121,7 +121,7 @@ export async function clearEligibleInboxEmailPayloadsBatch(
            select 1
            from inbox_proposals p
            where p.inbox_email_id = e.id
-             and p.status in ('pending', 'partial')
+             and p.status in ('pending', 'partial') and p.reviewed_at is null
              and p.is_active = true
              and p.deleted_at is null
          )
@@ -139,7 +139,7 @@ export async function clearEligibleInboxEmailPayloadsBatch(
          select 1
          from inbox_proposals p
          where p.inbox_email_id = inbox_emails.id
-           and p.status in ('pending', 'partial')
+           and p.status in ('pending', 'partial') and p.reviewed_at is null
            and p.is_active = true
            and p.deleted_at is null
        )`,

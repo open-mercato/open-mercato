@@ -1096,6 +1096,10 @@ function CrudFormImpl<
     () => sectionCustomFields?.definitions ?? filterFormDefinitions(loadedCfDefinitions),
     [sectionCustomFields, filterFormDefinitions, loadedCfDefinitions],
   )
+  const bareCustomFieldIds = React.useMemo(
+    () => customEntity ? new Set(cfDefinitions.map((definition) => definition.key)) : null,
+    [customEntity, cfDefinitions],
+  )
   const sectionDefinitionsKey = sectionCustomFields?.needsDefinitions && resolvedEntityIds.length
     ? JSON.stringify([resolvedEntityIdsKey, customFieldDefsVersion, customEntity]) : undefined
   const sectionDefinitionsPending = Boolean(sectionDefinitionsKey && sectionDefinitionsSettled?.key !== sectionDefinitionsKey)
@@ -4299,6 +4303,7 @@ function CrudFormImpl<
               markRequired={widgetRequiredFieldIds.has(f.id)}
               formId={formId}
               accessLevel={recordAccess?.fields?.[f.id]}
+              bareCustomField={bareCustomFieldIds?.has(f.id) ?? false}
             />
           )
         })}
@@ -4944,6 +4949,7 @@ function CrudFormImpl<
                     markRequired={widgetRequiredFieldIds.has(f.id)}
                     formId={formId}
                     accessLevel={recordAccess?.fields?.[f.id]}
+                    bareCustomField={bareCustomFieldIds?.has(f.id) ?? false}
                   />
                 )
               })}
@@ -5495,6 +5501,7 @@ type FieldControlProps = {
   formId: string
   accessLevel?: FieldAccessLevel
   embeddedField?: boolean
+  bareCustomField?: boolean
 }
 
 const ignoreEmbeddedFieldEvent = () => {}
@@ -5713,11 +5720,18 @@ const FieldControl = React.memo(function FieldControlImpl({
   formId,
   accessLevel,
   embeddedField,
+  bareCustomField = false,
 }: FieldControlProps) {
   const { t, label, options } = useCrudFieldPresentation(field, presentedOptions)
   const fieldSetValue = React.useCallback(
     (nextValue: unknown) => setValue(field.id, nextValue),
     [setValue, field.id]
+  )
+  const isCustomFieldId = bareCustomField || field.id.startsWith('cf_') || field.id.startsWith('cf:')
+  const numberFieldSetValue = React.useCallback(
+    (nextValue: number | string | undefined) =>
+      setValue(field.id, nextValue === undefined && isCustomFieldId ? null : nextValue),
+    [setValue, field.id, isCustomFieldId],
   )
   const setFormValue = React.useCallback(
     (targetId: string, nextValue: unknown) => setValue(targetId, nextValue),
@@ -5956,7 +5970,7 @@ const FieldControl = React.memo(function FieldControlImpl({
           id={controlId}
           value={typeof value === 'number' || typeof value === 'string' ? value : null}
           placeholder={placeholder}
-          onChange={fieldSetValue}
+          onChange={numberFieldSetValue}
           autoFocus={autoFocusField}
           onSubmit={onSubmitRequest}
           exact={field.type === 'decimal'}
