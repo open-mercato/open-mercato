@@ -38,6 +38,7 @@ test.describe('TC-INBOX-020: inbound webhook ReDoS and pre-parse admission rate-
       env: {
         INBOX_OPS_WEBHOOK_SECRET: WEBHOOK_SECRET,
         CACHE_STRATEGY: 'memory',
+        CACHE_PROVIDER: '',
       },
     })
   })
@@ -101,20 +102,28 @@ test.describe('TC-INBOX-020: inbound webhook ReDoS and pre-parse admission rate-
       expect(normalRes.status(), await normalRes.text()).toBe(200)
       expect(await readJsonSafe(normalRes)).toEqual({ ok: true })
 
-      await withClient(async (client) => {
-        const rows = await client.query<{ forwarded_by_name: string | null; forwarded_by_address: string; to_address: string }>(
-          `select forwarded_by_name, forwarded_by_address, to_address
-           from inbox_emails
-           where tenant_id = $1 and organization_id = $2 and message_id = $3`,
-          [tenantId, orgId, messageId],
-        )
-        expect(rows.rows).toEqual([
-          {
-            forwarded_by_name: 'Doe, Jane',
-            forwarded_by_address: 'jane@example.test',
-            to_address: inboxAddress,
-          },
-        ])
+      const emailsResponse = await request.get(`${app.baseUrl}/api/inbox_ops/emails?page=1&pageSize=10`, {
+        headers: {
+          Authorization: `Bearer ${superadminToken}`,
+          'Content-Type': 'application/json',
+          Cookie: `om_selected_org=${orgId}`,
+        },
+      })
+      expect(emailsResponse.status(), await emailsResponse.text()).toBe(200)
+      const emailsPayload = await readJsonSafe<{
+        items?: Array<{
+          messageId?: string | null
+          forwardedByName?: string | null
+          forwardedByAddress?: string
+          toAddress?: string
+        }>
+      }>(emailsResponse)
+      const storedEmail = emailsPayload?.items?.find((item) => item.messageId === messageId)
+      expect(storedEmail).toMatchObject({
+        messageId,
+        forwardedByName: 'Doe, Jane',
+        forwardedByAddress: 'jane@example.test',
+        toAddress: inboxAddress,
       })
 
       // 2. Anonymous 32,000-space and 32,000-'<' payloads are refused immediately without blocking.
