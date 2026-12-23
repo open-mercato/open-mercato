@@ -18,7 +18,7 @@ Rotating signing keys invalidates tokens signed with retired keys. Persisted ses
 
 ## Architecture and data model
 
-The existing CLI module dispatcher supplies the database execution context: tenant or maintenance according to the explicit arguments. Compose the participating services in the CLI package, so staff and customer identity modules continue to own their own data. Pass both services the same transaction manager.
+Explicit owning-user predicates in the staff and customer session services enforce scoped writes as the baseline isolation boundary. When a database runtime adapter is enabled, the existing CLI module dispatcher ([`runDatabaseCliCommand`](../../packages/shared/src/lib/db/cli.ts)) adds a tenant or maintenance database execution context according to the explicit arguments; otherwise it invokes the command directly. Compose the participating services in the CLI package, so staff and customer identity modules continue to own their own data. Pass both services the same transaction manager.
 
 | Store | Existing per-user rule and matching bulk operation |
 | --- | --- |
@@ -42,7 +42,7 @@ Legacy staff JWTs issued without a session ID can remain accepted during the con
 
 | Scenario | Severity | Mitigation and residual risk |
 | --- | --- | --- |
-| Scoped command affects a second tenant | High | Tenant UUID validation, explicit owning-user predicates, existing tenant database context, and two-tenant PostgreSQL coverage. |
+| Scoped command affects a second tenant | High | Tenant UUID validation and explicit owning-user predicates enforce scoped writes as the baseline, with tenant database context as an additional safeguard where a database runtime adapter is enabled, plus two-tenant PostgreSQL coverage. |
 | One store fails after the other writes | High | One transaction and no counts until it commits. The operation has no undo after commit. |
 | Concurrent use during incident cutover | High | Quiesce sign-in and refresh during the cutover. The command does not fence ongoing application traffic. |
 | Legacy staff JWT has no session ID | High | Session-row deletion cannot revoke the token. Retire its trusted signing key during cutover; configured legacy grace may otherwise continue to admit it. |
@@ -60,9 +60,10 @@ These are references to shipped implementation and tests, not a claim that valid
 
 ## Final compliance report
 
-The shipped implementation reuses the established CLI dispatcher, service registrations, tenant/maintenance context, and session stores. Implementation #12967 records its validation evidence. This specification correction changes no runtime, public contract, migration or deployment state and does not repeat the shipped implementation plan.
+The shipped implementation reuses the established CLI dispatcher, service registrations, owning-user tenant predicates (with tenant/maintenance database context as an additional safeguard where a database runtime adapter is enabled), and session stores. Implementation #12967 records its validation evidence. This specification correction changes no runtime, public contract, migration or deployment state and does not repeat the shipped implementation plan.
 
 ## Changelog
 
 - 2026-12-17 — Specify explicit-scope incident-response session revocation for #12665.
 - 2026-12-20 — Record shipped implementation #12967, link command/reference/coverage, and document the legacy staff JWT cutover limitation.
+- 2026-12-23 — Qualify database execution context as conditional on an enabled database runtime adapter, with explicit owning-user predicates as the baseline isolation boundary.
