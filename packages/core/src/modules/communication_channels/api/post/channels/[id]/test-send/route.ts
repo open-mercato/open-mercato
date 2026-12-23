@@ -329,9 +329,22 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
     (channel.channelType === 'email' || adapter.channelType === 'email')
 
   if (isEmailChannel) {
-    const recipientEmail = body.to as string
+    const recipientEmail = typeof body.to === 'string' ? body.to : ''
+    if (!recipientEmail) {
+      return NextResponse.json({ error: 'Recipient is required' }, { status: 422 })
+    }
     if (isOperatorEmailCredentials(channel.providerKey, credentials)) {
-      const callerEmail = await resolveCallerEmail(em, auth, organizationId)
+      let callerEmail: string | null
+      try {
+        callerEmail = await resolveCallerEmail(em, auth, organizationId)
+      } catch (err) {
+        return toRouteErrorResponse(err, {
+          request: req,
+          module: 'communication_channels',
+          code: 'communication_channels.test_send_caller_email_failed',
+          status: 503,
+        })
+      }
       if (!callerEmail || recipientEmail.trim().toLowerCase() !== callerEmail) {
         const { t } = await resolveTranslations()
         return NextResponse.json(

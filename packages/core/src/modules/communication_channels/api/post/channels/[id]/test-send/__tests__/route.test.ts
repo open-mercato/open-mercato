@@ -745,4 +745,42 @@ describe('POST /api/communication_channels/channels/[id]/test-send — external 
       error: polish['communication_channels.errors.testSendOperatorOwnEmailOnly'],
     })
   })
+
+  it('rejects third-party recipients on SES even when extra keys exist and returns 503 if caller email lookup fails', async () => {
+    registerSystemEmailProviderConfigResolver({
+      providerKey: 'ses',
+      isConfigured: () => false,
+      resolveCredentials: ({ fromAddress }) => ({ fromAddress }),
+      usesOperatorCredentials: () => true,
+    })
+    credentialsService = {
+      resolve: jest.fn(async () => ({ region: 'us-east-1', fromAddress: 'a@b.com', apiKey: 'injected-dummy' })),
+    }
+    const sesChannel = {
+      ...emailChannel,
+      providerKey: 'ses',
+      userId: null,
+      credentialsRef: null,
+    }
+    const adapter = buildAdapter('email')
+    getChannelAdapterMock.mockReturnValue(adapter)
+
+    findOneWithDecryptionMock.mockResolvedValueOnce(sesChannel)
+    const denied = await invoke('victim@external.example')
+    expect(denied.status).toBe(403)
+    expect(reserveExternalEmailBudgetMock).not.toHaveBeenCalled()
+
+    // Transient failure looking up caller email returns 503 fail-closed.
+    getAuthFromRequestMock.mockResolvedValueOnce({
+      sub: USER_ID,
+      tenantId: TENANT_ID,
+      orgId: ORGANIZATION_ID,
+    })
+    findOneWithDecryptionMock
+      .mockResolvedValueOnce(sesChannel)
+      .mockRejectedValueOnce(new Error('kms unavailable'))
+    const lookupFailed = await invoke('caller@example.com')
+    expect(lookupFailed.status).toBe(503)
+    expect(adapter.sendMessage).not.toHaveBeenCalled()
+  })
 })

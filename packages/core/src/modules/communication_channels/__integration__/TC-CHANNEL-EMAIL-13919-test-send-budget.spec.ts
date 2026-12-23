@@ -12,6 +12,7 @@ import {
   setRoleAclFeatures,
 } from '@open-mercato/core/helpers/integration/authFixtures'
 import { withClient, type IntegrationDbClient } from '@open-mercato/core/helpers/integration/dbFixtures'
+import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
 import {
   clearCapturedSystemEmails,
   deleteChannelIfExists,
@@ -48,6 +49,14 @@ async function readBudgetLedger(tenantId: string) {
     )
     return { recipients: recipients.rows, windows: windows.rows }
   })
+}
+
+async function deleteMessageSafely(request: APIRequestContext, token: string, messageId: string) {
+  try {
+    await apiRequest(request, 'DELETE', `/api/messages/${messageId}`, { token })
+  } catch {
+    // Best-effort teardown so subsequent cleanup still runs.
+  }
 }
 
 async function createIsolatedTenantFixture(request: APIRequestContext) {
@@ -117,12 +126,13 @@ async function createIsolatedTenantFixture(request: APIRequestContext) {
       roles: [roleName],
     })
     const token = await getAuthToken(request, email, password)
+    // Call at most once per fixture tenant BEFORE any request reads module config
+    // so ModuleConfigService's 60s cache never holds a stale value.
     const setDailyLimit = async (limit: number) => {
       await withClient(async (client) => {
         await client.query(
           `insert into module_configs (id, module_id, name, value_json, tenant_id, organization_id, created_at, updated_at)
-           values ($1, 'messages', $2, to_jsonb($3::int), $4, null, now(), now())
-           on conflict (id) do update set value_json = excluded.value_json, updated_at = now()`,
+           values ($1, 'messages', $2, to_jsonb($3::int), $4, null, now(), now())`,
           [configId, DAILY_LIMIT_CONFIG, limit, tenantId],
         )
       })
@@ -134,7 +144,6 @@ async function createIsolatedTenantFixture(request: APIRequestContext) {
       email,
       token,
       setDailyLimit,
-      clearLedger: () => withClient((client) => clearBudgetLedger(client, tenantId)),
       cleanup,
     }
   } catch (error) {
@@ -145,6 +154,7 @@ async function createIsolatedTenantFixture(request: APIRequestContext) {
 
 test.describe('TC-CHANNEL-EMAIL-13919: channel test-send enforces external email budget and operator-credential policy', () => {
   let fixture: Awaited<ReturnType<typeof createIsolatedTenantFixture>> | null = null
+  let seedingEnabled = false
   let connectedChannelId: string | null = null
   let systemChannelId: string | null = null
   let chatChannelId: string | null = null
@@ -154,6 +164,7 @@ test.describe('TC-CHANNEL-EMAIL-13919: channel test-send enforces external email
   test.beforeEach(async ({ request }) => {
     test.slow()
     fixture = null
+    seedingEnabled = false
     connectedChannelId = null
     systemChannelId = null
     chatChannelId = null
@@ -162,6 +173,7 @@ test.describe('TC-CHANNEL-EMAIL-13919: channel test-send enforces external email
     fixture = await createIsolatedTenantFixture(request)
     const seedingAvailable = await isChannelSeedingAvailable(request, fixture.token)
     test.skip(!seedingAvailable, 'OM_ENABLE_TEST_CHANNEL_SEEDING is not enabled.')
+    seedingEnabled = true
     await clearCapturedSystemEmails(request, fixture.token)
   })
 
@@ -169,9 +181,13 @@ test.describe('TC-CHANNEL-EMAIL-13919: channel test-send enforces external email
     if (!fixture) return
     try {
       for (const messageId of createdMessageIds) {
-        await apiRequest(request, 'DELETE', `/api/messages/${messageId}`, { token: fixture.token })
+        await deleteMessageSafely(request, fixture.token, messageId)
       }
-      await clearCapturedSystemEmails(request, fixture.token)
+      await drainIntegrationQueue('events')
+      await drainIntegrationQueue('messages-email')
+      if (seedingEnabled) {
+        await clearCapturedSystemEmails(request, fixture.token)
+      }
       await deleteChannelIfExists(request, fixture.token, connectedChannelId)
       await deleteChannelIfExists(request, fixture.token, chatChannelId)
       if (systemChannelId) {
@@ -188,12 +204,13 @@ test.describe('TC-CHANNEL-EMAIL-13919: channel test-send enforces external email
     }
   })
 
-  test('enforces the daily external recipient limit on repeated test-send and shares the ledger with POST /api/messages', async ({
+  test('enforces the daily external recipient limit on repeated test-send and blocks subsequent POST /api/messages', async ({
     request,
   }) => {
     if (!fixture) throw new Error('[internal] Missing fixture')
     await fixture.setDailyLimit(2)
 
+    systemChannelId = await seedSystemEmailChannel(request, fixture.token)
     connectedChannelId = await seedConnectedChannel(request, fixture.token, {
       displayName: `QA test-send budget ${stamp}`,
       externalIdentifier: `qa-test-send-${stamp}@test-seed.local`,
@@ -260,10 +277,21 @@ test.describe('TC-CHANNEL-EMAIL-13919: channel test-send enforces external email
     const captured = await listCapturedSystemEmails(request, fixture.token)
     expect(captured.some((entry) => entry.metadata?.to === thirdRecipient)).toBe(false)
     expect(captured.some((entry) => entry.metadata?.to === fourthRecipient)).toBe(false)
+  })
 
-    // Reverse control: quota consumed by POST /api/messages also blocks test-send.
-    await fixture.clearLedger()
+  test('blocks channel test-send with 429 when POST /api/messages already exhausted the daily limit', async ({
+    request,
+  }) => {
+    if (!fixture) throw new Error('[internal] Missing fixture')
     await fixture.setDailyLimit(1)
+
+    systemChannelId = await seedSystemEmailChannel(request, fixture.token)
+    connectedChannelId = await seedConnectedChannel(request, fixture.token, {
+      displayName: `QA reverse budget ${stamp}`,
+      externalIdentifier: `qa-reverse-budget-${stamp}@test-seed.local`,
+    })
+    const testSendPath = `/api/communication_channels/channels/${encodeURIComponent(connectedChannelId)}/test-send`
+
     const msgRes = await apiRequest(request, 'POST', '/api/messages', {
       token: fixture.token,
       data: {
@@ -279,12 +307,18 @@ test.describe('TC-CHANNEL-EMAIL-13919: channel test-send enforces external email
     const msgBody = await readJsonSafe<{ id?: string }>(msgRes)
     if (msgBody?.id) createdMessageIds.push(msgBody.id)
 
+    const blockedRecipient = `qa-ts-after-msg-${stamp}@example.test`
     const testSendAfterMsg = await apiRequest(request, 'POST', testSendPath, {
       token: fixture.token,
-      data: { to: `qa-ts-after-msg-${stamp}@example.test`, subject: `Blocked after message ${stamp}`, body: 'Blocked' },
+      data: { to: blockedRecipient, subject: `Blocked after message ${stamp}`, body: 'Blocked' },
     })
     expect(testSendAfterMsg.status()).toBe(429)
     expect(Number(testSendAfterMsg.headers()['retry-after'])).toBeGreaterThan(0)
+
+    await drainIntegrationQueue('events')
+    await drainIntegrationQueue('messages-email')
+    const captured = await listCapturedSystemEmails(request, fixture.token)
+    expect(captured.some((entry) => entry.metadata?.to === blockedRecipient)).toBe(false)
   })
 
   test('restricts operator-credential system email channel test-send to the caller own address and preserves non-email controls', async ({

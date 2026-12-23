@@ -1,4 +1,4 @@
-import { timingSafeEqual } from 'node:crypto'
+import { createHash, timingSafeEqual } from 'node:crypto'
 import { normalizeEnvString, resolveDefaultEmailFromAddress } from '@open-mercato/shared/lib/email/config'
 
 type SystemEmailProviderConfigContext = {
@@ -17,11 +17,15 @@ const OPERATOR_CREDENTIAL_SECRET_KEYS = [
   'privateKey',
 ] as const
 
-function constantTimeEqual(left: string, right: string): boolean {
-  const leftBuf = Buffer.from(left, 'utf8')
-  const rightBuf = Buffer.from(right, 'utf8')
-  if (leftBuf.length !== rightBuf.length) return false
-  return timingSafeEqual(leftBuf, rightBuf)
+function sha256Digest(value: string): Buffer {
+  return createHash('sha256').update(value, 'utf8').digest()
+}
+
+export function matchesOperatorEmailSecret(candidate: unknown, operatorSecret: unknown): boolean {
+  const expected = typeof operatorSecret === 'string' ? normalizeEnvString(operatorSecret) : undefined
+  const provided = typeof candidate === 'string' ? normalizeEnvString(candidate) : undefined
+  if (!expected || !provided) return false
+  return timingSafeEqual(sha256Digest(provided), sha256Digest(expected))
 }
 
 /**
@@ -109,22 +113,10 @@ export function isOperatorEmailCredentials(
   if (resolver.usesOperatorCredentials) {
     return Boolean(resolver.usesOperatorCredentials(credentials))
   }
-  const hasCandidateSecret = OPERATOR_CREDENTIAL_SECRET_KEYS.some((key) => {
-    const raw = credentials[key]
-    return typeof raw === 'string' && Boolean(normalizeEnvString(raw))
+  if (!resolver.isConfigured()) return false
+  const operatorCredentials = resolver.resolveCredentials({
+    fromAddress: resolveDefaultEmailFromAddress() ?? '',
   })
-  const defaultFrom = resolveDefaultEmailFromAddress() ?? ''
-  if (!resolver.isConfigured()) {
-    if (!hasCandidateSecret && defaultFrom.length > 0) {
-      const fallbackCredentials = resolver.resolveCredentials({ fromAddress: defaultFrom })
-      if (fallbackCredentials?.testSeed === true) {
-        return credentials.testSeed === true
-      }
-      return true
-    }
-    return false
-  }
-  const operatorCredentials = resolver.resolveCredentials({ fromAddress: defaultFrom })
   if (!operatorCredentials || typeof operatorCredentials !== 'object') return false
 
   const operatorSecretEntries = OPERATOR_CREDENTIAL_SECRET_KEYS.flatMap((key) => {
@@ -134,13 +126,9 @@ export function isOperatorEmailCredentials(
     return normalized ? [[key, normalized] as const] : []
   })
   if (operatorSecretEntries.length > 0) {
-    return operatorSecretEntries.some(([key, expected]) => {
-      const candidate =
-        typeof credentials[key] === 'string'
-          ? normalizeEnvString(credentials[key] as string)
-          : undefined
-      return Boolean(candidate && constantTimeEqual(candidate, expected))
-    })
+    return operatorSecretEntries.some(([key, expected]) =>
+      matchesOperatorEmailSecret(credentials[key], expected),
+    )
   }
 
   if (operatorCredentials.testSeed === true) {

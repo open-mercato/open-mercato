@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from '@jest/globals'
 import {
   isOperatorEmailCredentials,
+  matchesOperatorEmailSecret,
   registerSystemEmailProviderConfigResolver,
 } from '../system-email-provider-config'
 
@@ -104,33 +105,38 @@ describe('isOperatorEmailCredentials', () => {
     ).toBe(false)
   })
 
-  it('classifies ambient-auth providers like SES as operator credentials with or without env region', () => {
-    registerSystemEmailProviderConfigResolver({
-      providerKey: 'ses',
-      isConfigured: () => true,
-      resolveCredentials: ({ fromAddress }) => ({
-        region: 'us-east-1',
-        fromAddress,
-      }),
-    })
-    expect(
-      isOperatorEmailCredentials('ses', {
-        region: 'us-east-1',
-        fromAddress: 'noreply@operator.example',
-      }),
-    ).toBe(true)
-
+  it('classifies ambient-auth providers like SES as operator credentials even with extra keys or missing env region', () => {
     registerSystemEmailProviderConfigResolver({
       providerKey: 'ses',
       isConfigured: () => false,
       resolveCredentials: ({ fromAddress }) => ({ fromAddress }),
+      usesOperatorCredentials: () => true,
     })
     expect(
       isOperatorEmailCredentials('ses', {
         region: 'eu-west-1',
         fromAddress: 'mail@tenant.example',
+        apiKey: 'dummy-extra-key',
       }),
     ).toBe(true)
+  })
+
+  it('returns false for unconfigured secret providers with empty credentials (no false positive)', () => {
+    registerSystemEmailProviderConfigResolver({
+      providerKey: 'resend',
+      isConfigured: () => false,
+      resolveCredentials: ({ fromAddress }) => ({ fromAddress }),
+    })
+    expect(isOperatorEmailCredentials('resend', {})).toBe(false)
+  })
+
+  it('compares normalized secrets in constant time with matchesOperatorEmailSecret', () => {
+    expect(matchesOperatorEmailSecret('secret-value', 'secret-value')).toBe(true)
+    expect(matchesOperatorEmailSecret('  secret-value  ', 'secret-value')).toBe(true)
+    expect(matchesOperatorEmailSecret('short', 'much-longer-secret')).toBe(false)
+    expect(matchesOperatorEmailSecret('', 'secret')).toBe(false)
+    expect(matchesOperatorEmailSecret('secret', '')).toBe(false)
+    expect(matchesOperatorEmailSecret(undefined, 'secret')).toBe(false)
   })
 
   it('distinguishes seeded system test channels from connected test channels', () => {
