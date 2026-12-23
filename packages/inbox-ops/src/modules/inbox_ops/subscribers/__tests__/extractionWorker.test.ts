@@ -23,6 +23,11 @@ const mockLogger = jest.requireMock('@open-mercato/shared/lib/logger').createLog
 }
 
 
+const mockReportError = jest.fn()
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError: (...args: unknown[]) => mockReportError(...args) }),
+}))
+
 const mockRunExtraction = jest.fn()
 jest.mock('@open-mercato/inbox-ops/modules/inbox_ops/lib/llmProvider', () => ({
   runExtractionWithConfiguredProvider: (...args: unknown[]) => mockRunExtraction(...args),
@@ -1401,6 +1406,42 @@ describe('extractionWorker', () => {
       for (const [, data] of actionCalls) {
         if ((data as { actionType: string }).actionType === 'draft_reply') continue
         expect((data as { sourceRefs: unknown }).sourceRefs).toBeNull()
+      }
+    })
+
+    it('falls back to default attachment prompt budgets and reports when attachment configuration is invalid', async () => {
+      const saved = process.env.INBOX_OPS_ATTACHMENT_LEASE_MS
+      process.env.INBOX_OPS_ATTACHMENT_LEASE_MS = 'not-a-duration'
+      mockReportError.mockReset()
+      try {
+        mockNativeUpdate.mockResolvedValue(1)
+        mockFindOneWithDecryption.mockResolvedValueOnce(makeEmail({ attachmentsStatus: 'completed' }))
+        mockFindWithDecryption.mockResolvedValueOnce([ledgerRow({})])
+        mockRunExtraction.mockResolvedValueOnce({
+          object: extractionWithRefs([]),
+          totalTokens: 1,
+          modelWithProvider: 'm',
+        })
+
+        await handle(basePayload, mockCtx as any)
+
+        const { INBOUND_ATTACHMENTS_CONFIG_DEFAULTS } = jest.requireActual(
+          '@open-mercato/inbox-ops/modules/inbox_ops/lib/inboundAttachmentsConfig',
+        ) as typeof import('../../lib/inboundAttachmentsConfig')
+        const [, options] = mockedPrompt.composeExtractionUserPrompt.mock.calls[0]
+        expect(options.maxAttachmentTextChars).toBe(INBOUND_ATTACHMENTS_CONFIG_DEFAULTS.maxTextChars)
+        expect(options.maxAttachmentTextCharsPerFile).toBe(INBOUND_ATTACHMENTS_CONFIG_DEFAULTS.maxTextCharsPerFile)
+        expect(mockReportError).toHaveBeenCalledWith(
+          expect.any(Error),
+          expect.objectContaining({
+            module: 'inbox_ops',
+            code: 'inbox_ops.attachment_config_invalid',
+            attributes: { step: 'extraction_budget' },
+          }),
+        )
+      } finally {
+        if (saved === undefined) delete process.env.INBOX_OPS_ATTACHMENT_LEASE_MS
+        else process.env.INBOX_OPS_ATTACHMENT_LEASE_MS = saved
       }
     })
   })

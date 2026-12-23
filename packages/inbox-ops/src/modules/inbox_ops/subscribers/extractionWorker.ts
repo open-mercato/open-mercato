@@ -22,6 +22,7 @@ import {
   hasVisiblePromptText,
   type ExtractionPromptAttachment,
 } from '../lib/extractionPrompt'
+import { reportInboundAttachmentError } from '../lib/inboundAttachments'
 import { INBOUND_ATTACHMENTS_CONFIG_DEFAULTS, readInboundAttachmentsConfig } from '../lib/inboundAttachmentsConfig'
 import { normalizeSourceRefs, type CitableAttachmentPart } from '../lib/sourceRefs'
 import { REQUIRED_FEATURES_MAP } from '../lib/constants'
@@ -655,6 +656,7 @@ function resolveAttachmentTextBudget(): { maxTextChars: number; maxTextCharsPerF
   } catch (err) {
     // An invalid ingest setting (e.g. the lease) must not fail extraction of mail already ingested.
     logger.warn('Invalid inbound attachment configuration; using default prompt budgets', { err })
+    reportInboundAttachmentError(err, 'inbox_ops.attachment_config_invalid', { step: 'extraction_budget' })
     return {
       maxTextChars: INBOUND_ATTACHMENTS_CONFIG_DEFAULTS.maxTextChars,
       maxTextCharsPerFile: INBOUND_ATTACHMENTS_CONFIG_DEFAULTS.maxTextCharsPerFile,

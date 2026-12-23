@@ -8,8 +8,13 @@ jest.mock('@open-mercato/shared/security/enabledModulesRegistry', () => ({
   isModuleEnabled: (name: string) => mockModuleEnabled(name),
 }))
 const mockGetAuth = jest.fn()
+const mockReportError = jest.fn()
 const mockState: { db: FakeInboxDb | null } = { db: null }
 const mockTranslationsFailure = { enabled: false }
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError: (...args: unknown[]) => mockReportError(...args) }),
+}))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: (...args: unknown[]) => require('../../../../../lib/__tests__/support/fakeInboxDb').fakeDecryption.findWithDecryption(...args),
@@ -51,6 +56,7 @@ function request(emailId: string): Request {
 
 beforeEach(() => {
   mockModuleEnabled.mockReturnValue(true)
+  mockReportError.mockReset()
   db = new FakeInboxDb()
   mockState.db = db
   mockTranslationsFailure.enabled = false
@@ -188,5 +194,9 @@ describe('GET /api/inbox_ops/emails/[id]/attachments', () => {
 
     expect(response.status).toBe(500)
     await expect(response.json()).resolves.toEqual({ error: 'Failed to load email attachments' })
+    expect(mockReportError).toHaveBeenCalledWith(
+      expect.objectContaining({ message: '[internal] auth backend unavailable' }),
+      expect.objectContaining({ module: 'inbox_ops', code: 'inbox_ops.attachments_list_failed' }),
+    )
   })
 })

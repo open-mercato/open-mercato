@@ -474,6 +474,9 @@ export type InboundAttachmentErrorCode =
   | 'inbox_ops.attachment_config_invalid'
   | 'inbox_ops.attachment_ingest_failed'
   | 'inbox_ops.attachment_service_unavailable'
+  | 'inbox_ops.attachments_list_failed'
+  | 'inbox_ops.attachment_in_flight_clear_failed'
+  | 'inbox_ops.attachment_reader_audit_failed'
 
 /** Reports through the telemetry funnel; a telemetry fault degrades to a warning. Attributes carry ids and codes only. */
 export function reportInboundAttachmentError(

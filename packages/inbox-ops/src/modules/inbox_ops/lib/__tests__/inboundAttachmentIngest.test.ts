@@ -893,6 +893,34 @@ describe('ingest: claims', () => {
     await expect(harness.run()).resolves.toEqual({ outcome: 'claim_lost' })
     expect(harness.db.partsOf(harness.email.id)[0]).toMatchObject({ status: 'pending', inFlightAt: null })
   })
+
+  it('reports when clearing in_flight_at after a lost claim fails and still aborts cleanly', async () => {
+    const harness = createHarness({ parts: [{ id: 'a' }] })
+    const partId = harness.db.partsOf(harness.email.id)[0].id
+    harness.fetchImpl.mockImplementation(async () => {
+      harness.db.email(harness.email.id).attachmentsClaimToken = 'someone-else'
+      return new Response('down', { status: 503 })
+    })
+    const em = harness.deps.em as unknown as {
+      nativeUpdate: (entity: unknown, where: Record<string, unknown>, data: Record<string, unknown>) => Promise<number>
+    }
+    const original = em.nativeUpdate
+    em.nativeUpdate = async (entity, where, data) => {
+      if (entity === InboxEmailAttachment && data.inFlightAt === null && Object.keys(data).length === 1) {
+        throw new Error('cleanup update failed')
+      }
+      return original(entity, where, data)
+    }
+    await expect(harness.run()).resolves.toEqual({ outcome: 'claim_lost' })
+    expect(mockReportError).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'cleanup update failed' }),
+      expect.objectContaining({
+        module: 'inbox_ops',
+        code: 'inbox_ops.attachment_in_flight_clear_failed',
+        attributes: { emailId: harness.email.id, partId },
+      }),
+    )
+  })
 })
 
 describe('ingest: deletion', () => {

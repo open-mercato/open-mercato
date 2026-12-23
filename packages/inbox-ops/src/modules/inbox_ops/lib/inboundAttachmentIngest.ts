@@ -487,6 +487,10 @@ async function abortLostClaimPart(run: IngestRunContext, rowId: string, inFlight
     )
   } catch (error) {
     logger.warn('Failed to clear in_flight_at of an inbound attachment part after a lost claim', { emailId: run.ref.id, partId: rowId, err: error })
+    reportInboundAttachmentError(error, 'inbox_ops.attachment_in_flight_clear_failed', {
+      emailId: run.ref.id,
+      partId: rowId,
+    })
   }
   run.inFlightRowId = null
   return 'aborted'

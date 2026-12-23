@@ -585,10 +585,12 @@ export function createInboxOpsPrivacyHandler(
 
         if (erasedEmailIds.length > 0) {
           const ledgerScope = { ...scopeWhere(request.scope), inboxEmailId: { $in: erasedEmailIds } }
-          const storedParts = await ownerEm.find(
+          const storedParts = await findWithDecryption(
+            ownerEm,
             InboxEmailAttachment,
             { ...ledgerScope, status: 'stored', attachmentId: { $ne: null } },
             { fields: ['id', 'attachmentId'] },
+            { tenantId: request.scope.tenantId, organizationId: request.scope.organizationId },
           )
           const knownFiles = new Set(filesToDelete)
           for (const part of storedParts) {

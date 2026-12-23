@@ -10,7 +10,7 @@ import {
   type InboxEmailAttachmentListItem,
   type InboxEmailAttachmentListResponse,
 } from '../../../../data/validators'
-import { INBOUND_ATTACHMENT_LEDGER_MAX_ROWS } from '../../../../lib/inboundAttachments'
+import { INBOUND_ATTACHMENT_LEDGER_MAX_ROWS, reportInboundAttachmentError } from '../../../../lib/inboundAttachments'
 import { extractPathSegment, resolveRequestContext, UnauthorizedError } from '../../../routeHelpers'
 import { resolveErrorTranslate } from '../../../../lib/errorTranslate'
 
@@ -104,6 +104,7 @@ export async function GET(req: Request) {
       return NextResponse.json({ error: translate('inbox_ops.errors.unauthorized', 'Unauthorized') }, { status: 401 })
     }
     logger.error('Failed to list email attachments', { err })
+    reportInboundAttachmentError(err, 'inbox_ops.attachments_list_failed')
     return NextResponse.json(
       { error: translate('inbox_ops.errors.attachmentsLoadFailed', 'Failed to load email attachments') },
       { status: 500 },

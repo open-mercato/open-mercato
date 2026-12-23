@@ -210,6 +210,24 @@ describe('maintenance sweep: releases', () => {
     expect(listUnguardedReaders).not.toHaveBeenCalled()
     expect((await sweep(db, { listUnguardedReaders, isAccessRegistryInvalid: () => false })).storedReadableByUnguardedReader).toBe(true)
   })
+
+  it('reports when checking stored attachments against unguarded readers fails and keeps the sweep result', async () => {
+    const db = new FakeInboxDb()
+    const result = await sweep(db, {
+      listUnguardedReaders: () => {
+        throw new Error('registry read failed')
+      },
+    })
+    expect(result.storedReadableByUnguardedReader).toBe(false)
+    expect(mockReportError).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'registry read failed' }),
+      expect.objectContaining({
+        module: 'inbox_ops',
+        code: 'inbox_ops.attachment_reader_audit_failed',
+        attributes: { step: 'unguarded_readers' },
+      }),
+    )
+  })
 })
 
 describe('releaseInboundEmailAttachments', () => {

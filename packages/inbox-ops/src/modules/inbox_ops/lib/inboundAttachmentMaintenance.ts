@@ -192,6 +192,7 @@ export async function runInboundAttachmentMaintenance(
     }
   } catch (error) {
     logger.warn('Failed to check stored inbound attachments against unguarded readers', { err: error })
+    reportInboundAttachmentError(error, 'inbox_ops.attachment_reader_audit_failed', { step: 'unguarded_readers' })
   }
 
   return result
