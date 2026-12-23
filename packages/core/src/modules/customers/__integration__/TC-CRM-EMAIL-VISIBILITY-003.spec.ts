@@ -24,7 +24,7 @@ import {
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue';
 import { useRaisedExternalEmailBudget } from '@open-mercato/core/modules/messages/__integration__/scheduledSendFixtures';
 
-export const integrationMeta = { dependsOnModules: ['communication_channels'] }
+export const integrationMeta = { dependsOnModules: ['communication_channels', 'messages'] }
 
 /**
  * TC-CRM-EMAIL-VISIBILITY-003: owner-initiated CONVERSATION sharing

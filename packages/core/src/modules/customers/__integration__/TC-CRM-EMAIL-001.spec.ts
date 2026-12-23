@@ -25,7 +25,7 @@ import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures';
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue';
 import { useRaisedExternalEmailBudget } from '@open-mercato/core/modules/messages/__integration__/scheduledSendFixtures';
 
-export const integrationMeta = { dependsOnModules: ['communication_channels'] }
+export const integrationMeta = { dependsOnModules: ['communication_channels', 'messages'] }
 
 /**
  * TC-CRM-EMAIL-001: Outbound compose → subscriber → cross-user visibility chain

@@ -27,7 +27,7 @@ import { drainIntegrationQueue, shouldDrainIntegrationQueues } from '@open-merca
 import { useRaisedExternalEmailBudget } from '@open-mercato/core/modules/messages/__integration__/scheduledSendFixtures'
 import { waitForEmailQueuesToSettle } from './helpers/emailQueueSettle'
 
-export const integrationMeta = { dependsOnModules: ['communication_channels'] }
+export const integrationMeta = { dependsOnModules: ['communication_channels', 'messages'] }
 
 /**
  * TC-CRM-EMAIL-008: a CRM reply may only name a parent the caller can read on

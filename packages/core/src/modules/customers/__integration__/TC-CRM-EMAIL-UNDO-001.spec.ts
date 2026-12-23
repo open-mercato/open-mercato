@@ -24,7 +24,7 @@ import { expectOperation, redoOk, undoOk } from '@open-mercato/core/helpers/inte
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
 import { useRaisedExternalEmailBudget } from '@open-mercato/core/modules/messages/__integration__/scheduledSendFixtures'
 
-export const integrationMeta = { dependsOnModules: ['communication_channels'] }
+export const integrationMeta = { dependsOnModules: ['communication_channels', 'messages'] }
 
 /**
  * TC-CRM-EMAIL-UNDO-001: deleting a Person or Company and undoing the delete restores
