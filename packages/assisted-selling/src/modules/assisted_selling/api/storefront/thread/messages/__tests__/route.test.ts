@@ -54,7 +54,7 @@ describe('POST /api/assisted_selling/storefront/thread/messages', () => {
     const [commandId, { input, ctx }] = mockCommandExecute.mock.calls[0] as [string, { input: Record<string, unknown>; ctx: Record<string, unknown> }]
     expect(commandId).toBe('assisted_selling.message.postAsBuyer')
     expect(input).toEqual({ tenantId: TENANT_A, organizationId: ORG_A, buyerCartId: GUEST_CART_ID, customerUserId: null, body: 'Do you ship to Kraków?' })
-    expect(ctx).toMatchObject({ auth: null, selectedOrganizationId: ORG_A, organizationIds: null })
+    expect(ctx).toMatchObject({ auth: null, tenantId: TENANT_A, selectedOrganizationId: ORG_A, organizationIds: null })
   })
 
   it('posts as the identified customer with its own session', async () => {

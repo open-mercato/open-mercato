@@ -224,7 +224,7 @@ describe('POST /api/assisted_selling/storefront/thread', () => {
       customerId: null,
       customerUserId: null,
     })
-    expect(ctx).toMatchObject({ auth: null, selectedOrganizationId: ORG_A, organizationIds: null })
+    expect(ctx).toMatchObject({ auth: null, tenantId: TENANT_A, selectedOrganizationId: ORG_A, organizationIds: null })
   })
 
   it('answers 200 for the already open thread', async () => {

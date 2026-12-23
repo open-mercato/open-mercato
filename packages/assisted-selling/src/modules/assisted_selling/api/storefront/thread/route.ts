@@ -153,6 +153,7 @@ export async function POST(request: Request) {
     const ctx: CommandRuntimeContext = {
       container,
       auth: null,
+      tenantId: basket.tenantId,
       organizationScope: null,
       selectedOrganizationId: basket.organizationId,
       organizationIds: null,
