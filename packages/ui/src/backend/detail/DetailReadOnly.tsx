@@ -20,7 +20,7 @@ export function useEffectiveDetailReadOnly(readOnly?: boolean): boolean {
 
 export function DetailReadOnly({ readOnly, children }: DetailReadOnlyProps) {
   const inherited = useDetailReadOnly()
-  const effective = inherited || readOnly
+  const effective = inherited || Boolean(readOnly)
   return (
     <DetailReadOnlyContext.Provider key={effective ? 'view' : 'edit'} value={effective}>
       {children}

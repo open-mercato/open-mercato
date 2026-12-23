@@ -464,8 +464,10 @@ export function AttachmentMetadataDialog({
         component: ({ value, setValue, disabled }) => (
           <TagsInput
             value={Array.isArray(value) ? (value as string[]) : []}
-            onChange={(next) => setValue(next)}
-            suggestions={availableTags}
+            onChange={(next) => {
+              if (!effectiveReadOnly) setValue(next)
+            }}
+            suggestions={effectiveReadOnly ? [] : availableTags}
             placeholder={t('attachments.library.metadata.tagsPlaceholder', 'Add tags')}
             disabled={Boolean(disabled) || effectiveReadOnly || loading}
           />

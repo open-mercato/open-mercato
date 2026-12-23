@@ -11,6 +11,7 @@ import { CompanyDetailHeader } from '../CompanyDetailHeader'
 import { DealDetailHeader } from '../DealDetailHeader'
 import { CompanyKpiBar } from '../CompanyKpiBar'
 import { PersonEmailShareControl } from '../PersonEmailShareControl'
+import { ParentCompanySelectField } from '../ParentCompanySelectField'
 
 const useDealStatusVocabularyMock = jest.fn(() => ({
   vocabulary: { open: ['open'], won: ['won'], lost: ['lost'] },
@@ -218,5 +219,25 @@ describe('CRM detail read-only — Phase 2 enforcement', () => {
       expect(screen.getByText(/Alice Teammate/i)).toBeInTheDocument()
     })
     expect(screen.queryByRole('switch')).not.toBeInTheDocument()
+  })
+
+  it('disables ParentCompanySelectField trigger and hides Clear button under DetailReadOnly', () => {
+    renderWithProviders(
+      <DetailReadOnly readOnly>
+        <ParentCompanySelectField
+          companyId="comp-1"
+          organizationId="org-1"
+          value="parent-1"
+          displayName="Parent Holdings"
+          onChange={jest.fn()}
+        />
+      </DetailReadOnly>,
+      { dict: {} },
+    )
+
+    const trigger = screen.getByRole('button', { name: /parentCompany\.selectedAria/i })
+    expect(trigger).toBeDisabled()
+    expect(screen.getByText('Parent Holdings')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /clear/i })).not.toBeInTheDocument()
   })
 })

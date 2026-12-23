@@ -83,8 +83,8 @@ export function CompanyKpiBar({ data, canViewDeals = true, canViewActivities = t
   const { vocabulary, isLoading: vocabularyLoading, isError: vocabularyError } = useDealStatusVocabulary({
     enabled: canViewDeals && needsVocabulary,
   })
-  const fallbackLoading = needsVocabulary && vocabularyLoading
-  const fallbackError = needsVocabulary && vocabularyError
+  const fallbackLoading = canViewDeals && needsVocabulary && vocabularyLoading
+  const fallbackError = canViewDeals && needsVocabulary && vocabularyError
 
   const activeDeals = React.useMemo(() => getActiveDeals(data.deals, vocabulary), [data.deals, vocabulary])
   const activeDealsValue = React.useMemo(

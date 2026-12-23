@@ -93,6 +93,11 @@ export function DealLinkedEntitiesTab({
   const [remoteLinkedTotalPages, setRemoteLinkedTotalPages] = React.useState(1)
   const [remoteLinkedLoading, setRemoteLinkedLoading] = React.useState(false)
   const [dialogOpen, setDialogOpen] = React.useState(false)
+  React.useEffect(() => {
+    if (effectiveReadOnly && dialogOpen) {
+      setDialogOpen(false)
+    }
+  }, [dialogOpen, effectiveReadOnly])
   const selectedIdsKey = React.useMemo(() => selectedIds.join('|'), [selectedIds])
 
   const refreshRemoteLinkedList = React.useCallback(

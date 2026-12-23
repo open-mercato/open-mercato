@@ -87,7 +87,7 @@ describe('AttachmentMetadataDialog tabs', () => {
     expect(onOpenChange).toHaveBeenCalledWith(false)
   })
 
-  it('hides Save while preserving tabs and download in DetailReadOnly mode', async () => {
+  it('hides Save and tag suggestions while preserving tabs and download in DetailReadOnly mode', async () => {
     const onSave = jest.fn(async () => undefined)
     renderWithProviders(
       <DetailReadOnly readOnly>
@@ -95,13 +95,15 @@ describe('AttachmentMetadataDialog tabs', () => {
           open
           onOpenChange={jest.fn()}
           item={item}
-          availableTags={[]}
+          availableTags={['urgent', 'reviewed']}
           onSave={onSave}
         />
       </DetailReadOnly>,
     )
 
     expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'urgent' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'reviewed' })).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Cancel' })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: /Download/ })).toBeInTheDocument()
 

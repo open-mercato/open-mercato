@@ -75,9 +75,7 @@ export function PersonEmailShareControl({
   const hasShareGrant = !readOnly && (
     canShareConversationProp !== undefined
       ? canShareConversationProp
-      : chrome
-        ? isChromeReady && hasFeature(chrome.grantedFeatures, 'customers.email.share_conversation')
-        : true
+      : isChromeReady && (!chrome || hasFeature(chrome.grantedFeatures, 'customers.email.share_conversation'))
   )
   const [state, setState] = React.useState<ShareState>(EMPTY_STATE)
   const [busy, setBusy] = React.useState(false)

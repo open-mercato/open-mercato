@@ -85,8 +85,8 @@ function DefaultCompanyDetailTabs({
   children,
 }: CompanyDetailTabsProps) {
   const t = useT()
-  const { canViewDeals, isReady: isDealsAccessReady } = useDealsAccess()
-  const { canViewPeople } = usePeopleAccess()
+  const { canViewDeals, isReady: isDealsAccessReady = true } = useDealsAccess()
+  const { canViewPeople, isReady: isPeopleAccessReady = true } = usePeopleAccess()
 
   const builtInTabs: TabDef[] = React.useMemo(
     () => [
@@ -163,10 +163,10 @@ function DefaultCompanyDetailTabs({
   }, [builtInTabs, hiddenTabIds, injectedTabs])
 
   React.useEffect(() => {
-    if (isLoadingInjectedTabs || !isAccessReady || !isDealsAccessReady || allTabs.some((tab) => tab.id === activeTab)) return
+    if (isLoadingInjectedTabs || !isAccessReady || !isDealsAccessReady || !isPeopleAccessReady || allTabs.some((tab) => tab.id === activeTab)) return
     const fallback = allTabs[0]?.id
     if (fallback) onTabChange(fallback)
-  }, [activeTab, allTabs, isAccessReady, isLoadingInjectedTabs, onTabChange, isDealsAccessReady])
+  }, [activeTab, allTabs, isAccessReady, isLoadingInjectedTabs, onTabChange, isDealsAccessReady, isPeopleAccessReady])
 
   return (
     <DetailTabRail

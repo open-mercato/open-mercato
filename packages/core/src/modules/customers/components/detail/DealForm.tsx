@@ -931,7 +931,7 @@ export function DealForm({
   const canDelete = mode === 'edit' && typeof onDelete === 'function'
   const { payload: chrome, isReady: isChromeReady = true } = useBackendChrome()
   const hasChromeFeature = (feature: string) =>
-    chrome ? isChromeReady && hasFeature(chrome.grantedFeatures, feature) : true
+    isChromeReady && (!chrome || hasFeature(chrome.grantedFeatures, feature))
   const canViewPipelines = hasChromeFeature('customers.pipelines.view')
   const canManageCustomerSettings = hasChromeFeature('customers.settings.manage')
   const canManageDictionaries = hasChromeFeature('dictionaries.manage')
@@ -1146,7 +1146,7 @@ export function DealForm({
       id: 'personIds',
       label: t('customers.people.detail.deals.fields.people', 'People'),
       type: 'custom',
-      component: ({ value, setValue, autoFocus }) => (
+      component: ({ value, setValue, autoFocus, disabled: fieldDisabled }) => (
         <EntityMultiSelect
           value={Array.isArray(value) ? value : []}
           onChange={(next) => setValue(next)}
@@ -1158,7 +1158,7 @@ export function DealForm({
           errorLabel={t('customers.deals.form.people.error', 'Failed to load people.')}
           search={searchPeople}
           fetchByIds={fetchPeopleByIds}
-          disabled={disabled}
+          disabled={disabled || Boolean(fieldDisabled)}
           autoFocus={autoFocus}
         />
       ),
@@ -1167,7 +1167,7 @@ export function DealForm({
       id: 'companyIds',
       label: t('customers.people.detail.deals.fields.companies', 'Companies'),
       type: 'custom',
-      component: ({ value, setValue }) => (
+      component: ({ value, setValue, disabled: fieldDisabled }) => (
         <EntityMultiSelect
           value={Array.isArray(value) ? value : []}
           onChange={(next) => setValue(next)}
@@ -1179,7 +1179,7 @@ export function DealForm({
           errorLabel={t('customers.deals.form.companies.error', 'Failed to load companies.')}
           search={searchCompanies}
           fetchByIds={fetchCompaniesByIds}
-          disabled={disabled}
+          disabled={disabled || Boolean(fieldDisabled)}
         />
       ),
     } as CrudField,

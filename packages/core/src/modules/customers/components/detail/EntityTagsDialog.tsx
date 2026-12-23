@@ -417,12 +417,8 @@ export function EntityTagsDialog({
 }: EntityTagsDialogProps) {
   const t = useT()
   const { payload: chrome, isReady: isChromeReady = true } = useBackendChrome()
-  const canViewLabels = chrome
-    ? isChromeReady && hasFeature(chrome.grantedFeatures, 'customers.people.view')
-    : true
-  const canManageLabels = chrome
-    ? isChromeReady && hasFeature(chrome.grantedFeatures, 'customers.people.manage')
-    : true
+  const canViewLabels = isChromeReady && (!chrome || hasFeature(chrome.grantedFeatures, 'customers.people.view'))
+  const canManageLabels = isChromeReady && (!chrome || hasFeature(chrome.grantedFeatures, 'customers.people.manage'))
   const effectiveHealth = resolveEffectiveRelationshipHealth({
     native: entityData.relationshipHealth,
     legacy: entityType === 'company' ? readLegacyRelationshipHealth(entityData.customFields) : null,

@@ -63,9 +63,7 @@ export function DealPeopleSection({
   const canCreatePerson = !effectiveReadOnly && (
     canCreatePersonProp !== undefined
       ? canCreatePersonProp
-      : chrome
-        ? isChromeReady && hasFeature(chrome.grantedFeatures, 'customers.people.manage')
-        : true
+      : isChromeReady && (!chrome || hasFeature(chrome.grantedFeatures, 'customers.people.manage'))
   )
   const tHook = useT()
   const fallbackTranslator = React.useMemo<Translator>(

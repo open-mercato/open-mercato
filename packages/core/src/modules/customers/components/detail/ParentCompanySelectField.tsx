@@ -80,7 +80,13 @@ export function ParentCompanySelectField({ companyId, organizationId, value, dis
   }, [targetOrganizationId, companyId, value, onChange])
 
   React.useEffect(() => {
-    if (!open || !targetOrganizationId) return
+    if (effectiveDisabled && open) {
+      setOpen(false)
+    }
+  }, [effectiveDisabled, open])
+
+  React.useEffect(() => {
+    if (!open || !targetOrganizationId || effectiveDisabled) return
     const controller = new AbortController()
     setResult(null)
     setFailed(false)
@@ -106,12 +112,22 @@ export function ParentCompanySelectField({ companyId, organizationId, value, dis
 
   return (
     <div className="flex items-center gap-2">
-      <Dropdown open={open} onOpenChange={(next) => { setOpen(next); setQuery('') }}>
+      <Dropdown
+        open={open && !effectiveDisabled}
+        onOpenChange={(next) => {
+          if (effectiveDisabled) {
+            setOpen(false)
+            return
+          }
+          setOpen(next)
+          setQuery('')
+        }}
+      >
         <DropdownTrigger asChild>
           <Button
             type="button"
             variant="outline"
-            disabled={disabled || !targetOrganizationId}
+            disabled={effectiveDisabled || !targetOrganizationId}
             aria-label={selectedName ? t('customers.companies.form.parentCompany.selectedAria', { label, name: selectedName }) : label}
             aria-invalid={invalid}
             className="min-w-0 flex-1 justify-between font-normal"
@@ -133,7 +149,7 @@ export function ParentCompanySelectField({ companyId, organizationId, value, dis
                   value={option.id}
                   checked={option.id === value}
                   onSelect={(id) => {
-                    if (id !== option.id) return
+                    if (effectiveDisabled || id !== option.id) return
                     onChange(id, option.displayName)
                     setOpen(false)
                   }}

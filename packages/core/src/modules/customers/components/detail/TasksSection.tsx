@@ -246,16 +246,18 @@ export function TasksSection({
   }, [dialogContextFallback, dialogContextKey, entityName, t])
 
   const openCreateDialog = React.useCallback(() => {
+    if (readOnly) return
     setEditingTask(null)
     setDialogMode('create')
     setDialogOpen(true)
-  }, [])
+  }, [readOnly])
 
   const openEditDialog = React.useCallback((task: TodoLinkSummary) => {
+    if (readOnly) return
     setEditingTask(task)
     setDialogMode('edit')
     setDialogOpen(true)
-  }, [])
+  }, [readOnly])
 
   const closeDialog = React.useCallback(() => {
     setDialogOpen(false)
@@ -316,6 +318,7 @@ export function TasksSection({
 
   const handleCreate = React.useCallback(
     async (payload: TaskFormPayload) => {
+      if (readOnly) return
       try {
         await runWriteMutation(
           () => createTask(payload),
@@ -331,11 +334,12 @@ export function TasksSection({
         throw reportTaskMutationError(err, t('customers.people.detail.tasks.error', 'Failed to create task'), t)
       }
     },
-    [createTask, entityId, onDataRefresh, runWriteMutation, t],
+    [createTask, entityId, onDataRefresh, readOnly, runWriteMutation, t],
   )
 
   const handleUpdate = React.useCallback(
     async (task: TodoLinkSummary, payload: TaskFormPayload) => {
+      if (readOnly) return
       try {
         await runWriteMutation(
           () => updateTask(task, payload),
@@ -353,11 +357,12 @@ export function TasksSection({
         throw reportTaskMutationError(err, t('customers.people.detail.tasks.updateError', 'Failed to update task'), t)
       }
     },
-    [onDataRefresh, runWriteMutation, t, updateTask],
+    [onDataRefresh, readOnly, runWriteMutation, t, updateTask],
   )
 
   const handleToggle = React.useCallback(
     async (task: TodoLinkSummary, nextIsDone: boolean) => {
+      if (readOnly) return
       try {
         await runWriteMutation(
           () => toggleTask(task, nextIsDone),
@@ -379,11 +384,12 @@ export function TasksSection({
         reportTaskMutationError(err, t('customers.people.detail.tasks.toggleError', 'Failed to update task status'), t)
       }
     },
-    [onDataRefresh, runWriteMutation, t, toggleTask],
+    [onDataRefresh, readOnly, runWriteMutation, t, toggleTask],
   )
 
   const handleDelete = React.useCallback(
     async (task: TodoLinkSummary) => {
+      if (readOnly) return
       const approved = await confirm({
         title: t('customers.people.detail.tasks.deleteConfirmTitle', 'Remove task?'),
         description: t(
@@ -411,12 +417,12 @@ export function TasksSection({
         reportTaskMutationError(err, t('customers.people.detail.tasks.deleteError', 'Failed to remove task'), t)
       }
     },
-    [confirm, legacyResult, onDataRefresh, runWriteMutation, t, unlinkTask, useCanonicalInteractions],
+    [confirm, legacyResult, onDataRefresh, readOnly, runWriteMutation, t, unlinkTask, useCanonicalInteractions],
   )
 
   const handleCancel = React.useCallback(
     async (task: TodoLinkSummary) => {
-      if (!useCanonicalInteractions) return
+      if (readOnly || !useCanonicalInteractions) return
       try {
         await runWriteMutation(
           () => canonicalResult.cancelInteraction(task.todoId),
@@ -429,7 +435,7 @@ export function TasksSection({
         reportTaskMutationError(err, t('customers.people.detail.tasks.cancelError', 'Failed to cancel task'), t)
       }
     },
-    [canonicalResult, onDataRefresh, runWriteMutation, t, useCanonicalInteractions],
+    [canonicalResult, onDataRefresh, readOnly, runWriteMutation, t, useCanonicalInteractions],
   )
 
   const renderTaskMeta = React.useCallback(

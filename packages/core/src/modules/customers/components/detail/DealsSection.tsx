@@ -334,9 +334,7 @@ export function DealsSection({
   const inheritedReadOnly = useDetailReadOnly()
   const canManage = canManageProp && !inheritedReadOnly
   const { payload: chrome, isReady: isChromeReady = true } = useBackendChrome()
-  const canViewDictionaries = chrome
-    ? isChromeReady && hasFeature(chrome.grantedFeatures, 'dictionaries.view')
-    : true
+  const canViewDictionaries = isChromeReady && (!chrome || hasFeature(chrome.grantedFeatures, 'dictionaries.view'))
   const tHook = useT()
   const { vocabulary } = useDealStatusVocabulary()
   const locale = useLocale()
@@ -361,6 +359,11 @@ export function DealsSection({
   const pageRef = React.useRef(0)
   const hasMoreRef = React.useRef(true)
   const [dialogOpen, setDialogOpen] = React.useState(false)
+  React.useEffect(() => {
+    if (!canManage && dialogOpen) {
+      setDialogOpen(false)
+    }
+  }, [canManage, dialogOpen])
   const [initialValues, setInitialValues] = React.useState<
     Partial<DealFormBaseValues & Record<string, unknown>> | undefined
   >(undefined)

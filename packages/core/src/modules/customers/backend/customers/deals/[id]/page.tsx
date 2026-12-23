@@ -74,6 +74,7 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
   const canViewChangelog = isChromeReady && hasFeature(payload?.grantedFeatures, 'audit_logs.view_self')
   const canSendMessage = isChromeReady && hasFeature(payload?.grantedFeatures, 'messages.compose')
   const canViewCompanies = isChromeReady && hasFeature(payload?.grantedFeatures, 'customers.companies.view')
+  const canViewPeople = isChromeReady && hasFeature(payload?.grantedFeatures, 'customers.people.view')
   const canCreatePerson = isChromeReady && hasFeature(payload?.grantedFeatures, 'customers.people.manage')
   const hiddenTabIds = isChromeReady ? [
     ...(!canViewActivities ? ['activities'] : []),
@@ -604,7 +605,7 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
               onSaveSelection={(next) => handlePeopleAssociationsChange(next)}
               addActionLabel={t('customers.deals.detail.peopleAdd', 'Add person')}
               disabled={peopleSaving || isSaving}
-              readOnly={!canEditDeal}
+              readOnly={!canEditDeal || !canViewPeople}
               canCreatePerson={canCreatePerson}
               emptyLabel={t('customers.deals.detail.peopleEmpty', 'No people linked to this deal yet.')}
               emptyState={{

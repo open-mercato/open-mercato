@@ -390,7 +390,7 @@ function TagsSectionImpl({
         ) : null}
       </div>
 
-      {editing ? (
+      {editing && canEdit ? (
         <div className="rounded-lg border bg-card p-4 space-y-3">
           <DataLoader
             isLoading={loadingOptions}
