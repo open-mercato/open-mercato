@@ -124,4 +124,20 @@ describe('tenant cache record envelopes', () => {
     }))
     await expect(keyless.open(tenantId, 'not-openable')).rejects.toMatchObject({ code: 'ENCRYPTION_UNAVAILABLE' })
   })
+
+  it('opens records sealed with a rotated prior DEK via getReadDeks', async () => {
+    const priorDek = { tenantId, key: generateDek(), fetchedAt: 0 }
+    const nextDek = { tenantId, key: generateDek(), fetchedAt: 1 }
+    const priorSealer = createTenantCacheRecordSealer(async () => ({
+      getDek: async () => priorDek,
+      getReadDeks: async () => [priorDek],
+    }))
+    const rotatedSealer = createTenantCacheRecordSealer(async () => ({
+      getDek: async () => nextDek,
+      getReadDeks: async () => [nextDek, priorDek],
+    }))
+    const sealed = await priorSealer.seal(tenantId, 'rotated-payload')
+    if (sealed === null) throw new Error('[internal] Expected sealed record')
+    await expect(rotatedSealer.open(tenantId, sealed)).resolves.toBe('rotated-payload')
+  })
 })
