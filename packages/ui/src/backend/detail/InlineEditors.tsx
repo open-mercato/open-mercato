@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from 'react'
-import { useDetailReadOnly } from './DetailReadOnly'
+import { useEffectiveDetailReadOnly } from './DetailReadOnly'
 import { FileCode, Loader2, Mail, Pencil, Phone, X } from 'lucide-react'
 import type { PluggableList } from 'unified'
 import { PhoneNumberField } from '@open-mercato/ui/backend/inputs/PhoneNumberField'
@@ -113,6 +113,7 @@ export type InlineTextEditorProps = {
   }) => React.ReactNode
   followUntouchedDraft?: boolean
   draftEquals?: (draft: string, seed: string) => boolean
+  readOnly?: boolean
 }
 
 export function InlineTextEditor({
@@ -137,9 +138,10 @@ export function InlineTextEditor({
   renderBelowInput,
   followUntouchedDraft = false,
   draftEquals,
+  readOnly: readOnlyProp = false,
 }: InlineTextEditorProps) {
   const t = useT()
-  const readOnly = useDetailReadOnly()
+  const readOnly = useEffectiveDetailReadOnly(readOnlyProp)
   const activateOnClick = requestedActivation && !readOnly
   const [editing, setEditing] = React.useState(false)
   const [draft, setDraft] = React.useState(value ?? '')
@@ -211,15 +213,24 @@ export function InlineTextEditor({
 
   const setEditingSafe = React.useCallback(
     (next: boolean) => {
+      if (next && readOnly) return
       setEditing(next)
       if (onEditingChange) onEditingChange(next)
     },
-    [onEditingChange],
+    [onEditingChange, readOnly],
   )
 
+  React.useEffect(() => {
+    if (!readOnly || !editing) return
+    setEditing(false)
+    setError(null)
+    if (onEditingChange) onEditingChange(false)
+  }, [editing, onEditingChange, readOnly])
+
   const handleActivate = React.useCallback(() => {
+    if (readOnly) return
     if (!editing) setEditingSafe(true)
-  }, [editing, setEditingSafe])
+  }, [editing, readOnly, setEditingSafe])
 
   const handleInteractiveClick = React.useCallback(
     (event: React.MouseEvent<HTMLDivElement>) => {
@@ -254,6 +265,7 @@ export function InlineTextEditor({
   )
 
   const handleSave = React.useCallback(async () => {
+    if (readOnly) return
     const trimmed = draft.trim()
     if (validator) {
       const validationError = validator(trimmed)
@@ -272,7 +284,7 @@ export function InlineTextEditor({
     } finally {
       setSaving(false)
     }
-  }, [draft, fallbackError, onSave, setEditingSafe, t, validator])
+  }, [draft, fallbackError, onSave, readOnly, setEditingSafe, t, validator])
 
   const interactiveProps: React.HTMLAttributes<HTMLDivElement> =
     activateOnClick && !editing
@@ -346,7 +358,7 @@ export function InlineTextEditor({
       <div className="flex items-start justify-between gap-2 min-w-0">
         <div className={readOnlyWrapperClasses} {...interactiveProps}>
           {hideLabel ? null : <p className="text-xs uppercase tracking-wide text-muted-foreground">{label}</p>}
-          {editing ? (
+          {editing && !readOnly ? (
             <form
               className={editingContainerClass}
               onSubmit={(event) => {
@@ -395,6 +407,7 @@ export function InlineTextEditor({
                     <DatePicker
                       value={parsed}
                       onChange={(date) => {
+                        if (readOnly) return
                         if (error) setError(null)
                         const formatted = !date
                           ? ''
@@ -458,7 +471,7 @@ export function InlineTextEditor({
             <div className={variant === 'plain' ? '' : 'mt-1'}>{displayContent}</div>
           )}
         </div>
-        {renderActions ? <div className="flex items-center gap-2">{renderActions}</div> : null}
+        {!readOnly && renderActions ? <div className="flex items-center gap-2">{renderActions}</div> : null}
         {!readOnly ? (
           <Button
             type="button"
@@ -495,6 +508,7 @@ export type InlineMultilineEditorProps = {
   renderDisplay?: (params: { value: string | null | undefined; emptyLabel: string }) => React.ReactNode
   followUntouchedDraft?: boolean
   draftEquals?: (draft: string, seed: string) => boolean
+  readOnly?: boolean
 }
 
 const isTestEnv =
@@ -527,9 +541,10 @@ export function InlineMultilineEditor({
   renderDisplay,
   followUntouchedDraft = false,
   draftEquals,
+  readOnly: readOnlyProp = false,
 }: InlineMultilineEditorProps) {
   const t = useT()
-  const readOnly = useDetailReadOnly()
+  const readOnly = useEffectiveDetailReadOnly(readOnlyProp)
   const activateOnClick = requestedActivation && !readOnly
   const [editing, setEditing] = React.useState(false)
   const [draft, setDraft] = React.useState(value ?? '')
@@ -595,9 +610,16 @@ export function InlineMultilineEditor({
     }
   }, [draft, draftEquals, editing, followUntouchedDraft, value])
 
+  React.useEffect(() => {
+    if (!readOnly || !editing) return
+    setEditing(false)
+    setError(null)
+  }, [editing, readOnly])
+
   const handleActivate = React.useCallback(() => {
+    if (readOnly) return
     if (!editing) setEditing(true)
-  }, [editing])
+  }, [editing, readOnly])
 
   const handleInteractiveClick = React.useCallback(
     (event: React.MouseEvent<HTMLDivElement>) => {
@@ -658,6 +680,7 @@ export function InlineMultilineEditor({
     : t('ui.detail.inline.edit', 'Edit')
 
   const handleSave = React.useCallback(async () => {
+    if (readOnly) return
     const trimmed = draft.trim()
     const validationError = adjustError(draft)
     if (validationError) {
@@ -673,7 +696,7 @@ export function InlineMultilineEditor({
     } finally {
       setSaving(false)
     }
-  }, [adjustError, draft, fallbackError, onSave, t])
+  }, [adjustError, draft, fallbackError, onSave, readOnly, t])
 
   return (
     <div className={containerClasses} onClick={handleInteractiveClick}>
@@ -685,7 +708,7 @@ export function InlineMultilineEditor({
             : {})}
         >
           <p className="text-xs uppercase tracking-wide text-muted-foreground">{label}</p>
-          {editing ? (
+          {editing && !readOnly ? (
             <form
               className="mt-2 space-y-3"
               onSubmit={(event) => {
@@ -817,6 +840,7 @@ export type InlineSelectEditorProps = {
   renderDisplay?: (params: { value: string | null | undefined; emptyLabel: string }) => React.ReactNode
   followUntouchedDraft?: boolean
   draftEquals?: (draft: string, seed: string) => boolean
+  readOnly?: boolean
 }
 
 export function InlineSelectEditor({
@@ -834,9 +858,10 @@ export function InlineSelectEditor({
   renderDisplay,
   followUntouchedDraft = false,
   draftEquals,
+  readOnly: readOnlyProp = false,
 }: InlineSelectEditorProps) {
   const t = useT()
-  const readOnly = useDetailReadOnly()
+  const readOnly = useEffectiveDetailReadOnly(readOnlyProp)
   const activateOnClick = requestedActivation && !readOnly
   const [editing, setEditing] = React.useState(false)
   const [draft, setDraft] = React.useState<string>(value ?? '')
@@ -880,7 +905,13 @@ export function InlineSelectEditor({
     ? t('ui.detail.inline.cancel', 'Cancel')
     : t('ui.detail.inline.edit', 'Edit')
 
+  React.useEffect(() => {
+    if (!readOnly || !editing) return
+    setEditing(false)
+  }, [editing, readOnly])
+
   const handleSave = React.useCallback(async () => {
+    if (readOnly) return
     setSaving(true)
     try {
       await onSave(draft.length ? draft : null)
@@ -891,7 +922,7 @@ export function InlineSelectEditor({
     } finally {
       setSaving(false)
     }
-  }, [draft, onSave, t])
+  }, [draft, onSave, readOnly, t])
 
   const selected = options.find((option) => option.value === value)
 
@@ -915,7 +946,7 @@ export function InlineSelectEditor({
       <div className="flex items-start justify-between gap-2">
         <div className="flex-1 min-w-0" {...interactiveProps}>
           {hideLabel ? null : <p className="text-xs uppercase tracking-wide text-muted-foreground">{label}</p>}
-          {editing ? (
+          {editing && !readOnly ? (
             <div className={variant === 'plain' ? 'space-y-2 pt-1' : 'mt-2 space-y-2'}>
               {renderEditor ? (
                 renderEditor({ value: draft, onChange: setDraft })

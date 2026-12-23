@@ -331,6 +331,20 @@ describe('rate-limit provider contract v1', () => {
     expect(insured.allowed).toBe(true)
     expect(insured.degraded).toBeFalsy()
 
+    // Deleting while the provider is still down clears the active local insurance counter
+    sharedStore.failNext = new RateLimitProviderError('unavailable', 'backend timeout')
+    expect((await replicaA.consume('public-user', limit)).allowed).toBe(true)
+    sharedStore.failNext = new RateLimitProviderError('unavailable', 'backend timeout')
+    expect((await replicaA.consume('public-user', limit)).allowed).toBe(false)
+
+    sharedStore.failNext = new RateLimitProviderError('unavailable', 'backend timeout')
+    await replicaA.delete('public-user', limit)
+
+    sharedStore.failNext = new RateLimitProviderError('unavailable', 'backend timeout')
+    const afterReset = await replicaA.consume('public-user', limit)
+    expect(afterReset.allowed).toBe(true)
+    expect(afterReset.consumedPoints).toBe(1)
+
     await replicaA.destroy()
     expect(sharedStore.closed).toBe(true)
   })

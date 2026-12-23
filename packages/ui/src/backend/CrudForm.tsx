@@ -4869,7 +4869,7 @@ function CrudFormImpl<
             <form
               key={identityResetVersion}
               id={formId}
-              aria-busy={recordGuardsLoading || undefined}
+              aria-busy={recordGuardsLoading || isLoadingCustomFields || undefined}
               onSubmit={handleSubmit}
               onKeyDownCapture={handleFormKeyDownCapture}
               onKeyDown={handleFormKeyDown}
@@ -4968,7 +4968,7 @@ function CrudFormImpl<
           <form
             key={identityResetVersion}
             id={formId}
-            aria-busy={recordGuardsLoading || undefined}
+            aria-busy={recordGuardsLoading || isLoadingCustomFields || undefined}
             onSubmit={handleSubmit}
             onKeyDownCapture={handleFormKeyDownCapture}
             onKeyDown={handleFormKeyDown}
@@ -5233,6 +5233,15 @@ function TextInput({
   )
 }
 
+// The box must keep showing the separator the rest of the UI displays, which is
+// the application locale's — not the dot String() always emits (issues #5552, #7387).
+function formatForLocaleInput(value: number | string | null | undefined, locale?: string): string {
+  if (value === undefined || value === null) return ''
+  if (!isDecimalInput(value)) return String(value)
+  const { decimal } = resolveLocaleNumberSeparators(locale)
+  return decimal === '.' ? String(value) : String(value).replace('.', decimal)
+}
+
 // Local-buffer number input to avoid focus loss when parent re-renders
 function NumberInput({
   id,
@@ -5260,12 +5269,7 @@ function NumberInput({
   bubbleModifiedEnter?: boolean
 }) {
   const locale = useOptionalLocale()
-  const serializedValue = React.useMemo(() => {
-    if (value === undefined || value === null) return ''
-    if (!isDecimalInput(value)) return String(value)
-    const { decimal } = resolveLocaleNumberSeparators(locale)
-    return decimal === '.' ? String(value) : String(value).replace('.', decimal)
-  }, [value, locale])
+  const serializedValue = React.useMemo(() => formatForLocaleInput(value, locale), [value, locale])
   const [local, setLocal] = React.useState<string>(serializedValue)
   const isFocusedRef = React.useRef(false)
   // Users type the separator the surrounding UI displays, which follows the application
@@ -5320,10 +5324,7 @@ function NumberInput({
       const stepped = exact
         ? decimalToString(addDecimals(base, step))
         : Number((Number(base) + step).toFixed(10))
-      // The box must keep showing the separator the rest of the UI displays, which is
-      // the application locale's — not the dot String() always emits (issue #5552).
-      const { decimal } = resolveLocaleNumberSeparators(locale)
-      setLocal(decimal === '.' ? String(stepped) : String(stepped).replace('.', decimal))
+      setLocal(formatForLocaleInput(stepped, locale))
       onChange(stepped)
     }
   }, [bubbleModifiedEnter, commitIfChanged, exact, local, locale, onChange, onSubmit, parse])

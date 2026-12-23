@@ -31,7 +31,12 @@
 import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
-import { withRequiredFeatures } from './featureGuard'
+import {
+  assertRecordCommandFeatures,
+  resolveInputFeatureScope,
+  withRequiredFeatures,
+  type CommandFeatureRequirement,
+} from './featureGuard'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import {
   emitCrudSideEffects,
@@ -96,6 +101,11 @@ import {
 } from './shared'
 import { emitWmsEvent } from '../events'
 
+const WAREHOUSE_FEATURES = [['wms.manage_warehouses']] as const
+const ZONE_FEATURES = [['wms.manage_zones']] as const
+const LOCATION_FEATURES = [['wms.manage_locations']] as const
+const INVENTORY_FEATURES = [['wms.manage_inventory']] as const
+
 function resolveScope(ctx: CommandRuntimeContext, fallback?: { tenantId?: string | null; organizationId?: string | null }) {
   return {
     tenantId: fallback?.tenantId ?? ctx.auth?.tenantId ?? null,
@@ -150,7 +160,7 @@ async function loadWarehouse(
   em: EntityManager,
   ctx: CommandRuntimeContext,
   id: string,
-  options?: { lock?: boolean },
+  options?: { lock?: boolean; requiredFeatures?: CommandFeatureRequirement },
 ) {
   const warehouse = await findOneWithDecryption(
     em,
@@ -160,16 +170,14 @@ async function loadWarehouse(
     resolveScope(ctx),
   )
   if (!warehouse) throw new CrudHttpError(404, { error: 'Warehouse not found.' })
-  ensureTenantScope(ctx, warehouse.tenantId)
-  ensureOrganizationScope(ctx, warehouse.organizationId)
+  await assertRecordCommandFeatures(ctx, warehouse, options?.requiredFeatures ?? WAREHOUSE_FEATURES)
   return warehouse
 }
 
 async function loadZone(em: EntityManager, ctx: CommandRuntimeContext, id: string) {
   const zone = await findOneWithDecryption(em, WarehouseZone, { id, deletedAt: null }, undefined, resolveScope(ctx))
   if (!zone) throw new CrudHttpError(404, { error: 'Warehouse zone not found.' })
-  ensureTenantScope(ctx, zone.tenantId)
-  ensureOrganizationScope(ctx, zone.organizationId)
+  await assertRecordCommandFeatures(ctx, zone, ZONE_FEATURES)
   return zone
 }
 
@@ -187,24 +195,21 @@ async function loadLocation(
     resolveScope(ctx),
   )
   if (!location) throw new CrudHttpError(404, { error: 'Warehouse location not found.' })
-  ensureTenantScope(ctx, location.tenantId)
-  ensureOrganizationScope(ctx, location.organizationId)
+  await assertRecordCommandFeatures(ctx, location, LOCATION_FEATURES)
   return location
 }
 
 async function loadProfile(em: EntityManager, ctx: CommandRuntimeContext, id: string) {
   const profile = await findOneWithDecryption(em, ProductInventoryProfile, { id, deletedAt: null }, undefined, resolveScope(ctx))
   if (!profile) throw new CrudHttpError(404, { error: 'Inventory profile not found.' })
-  ensureTenantScope(ctx, profile.tenantId)
-  ensureOrganizationScope(ctx, profile.organizationId)
+  await assertRecordCommandFeatures(ctx, profile, INVENTORY_FEATURES)
   return profile
 }
 
 async function loadLot(em: EntityManager, ctx: CommandRuntimeContext, id: string) {
   const lot = await findOneWithDecryption(em, InventoryLot, { id, deletedAt: null }, undefined, resolveScope(ctx))
   if (!lot) throw new CrudHttpError(404, { error: 'Inventory lot not found.' })
-  ensureTenantScope(ctx, lot.tenantId)
-  ensureOrganizationScope(ctx, lot.organizationId)
+  await assertRecordCommandFeatures(ctx, lot, INVENTORY_FEATURES)
   return lot
 }
 
@@ -364,6 +369,7 @@ async function loadWarehouseSnapshot(
 ): Promise<WarehouseSnapshot | null> {
   const record = await findOneWithDecryption(em, Warehouse, { id }, undefined, resolveScope(ctx))
   if (!record) return null
+  await assertRecordCommandFeatures(ctx, record, WAREHOUSE_FEATURES)
   const snapshot = snapshotWarehouse(record)
   const custom = await loadCustomFieldSnapshot(em, {
     entityId: E.wms.warehouse,
@@ -398,6 +404,7 @@ async function loadWarehouseZoneSnapshot(
 ): Promise<WarehouseZoneSnapshot | null> {
   const record = await findOneWithDecryption(em, WarehouseZone, { id }, undefined, resolveScope(ctx))
   if (!record) return null
+  await assertRecordCommandFeatures(ctx, record, ZONE_FEATURES)
   const snapshot = snapshotWarehouseZone(record)
   // The snapshot always carries custom values because undo has to restore them, and
   // every caller (prepare on update/delete, captureAfter on create/update) feeds undo.
@@ -514,7 +521,9 @@ async function loadWarehouseLocationSnapshot(
   id: string,
 ): Promise<WarehouseLocationSnapshot | null> {
   const record = await findOneWithDecryption(em, WarehouseLocation, { id }, undefined, resolveScope(ctx))
-  return record ? snapshotWarehouseLocation(record) : null
+  if (!record) return null
+  await assertRecordCommandFeatures(ctx, record, LOCATION_FEATURES)
+  return snapshotWarehouseLocation(record)
 }
 
 function snapshotInventoryProfile(record: ProductInventoryProfile): ProductInventoryProfileSnapshot {
@@ -543,7 +552,9 @@ async function loadInventoryProfileSnapshot(
   id: string,
 ): Promise<ProductInventoryProfileSnapshot | null> {
   const record = await findOneWithDecryption(em, ProductInventoryProfile, { id }, undefined, resolveScope(ctx))
-  return record ? snapshotInventoryProfile(record) : null
+  if (!record) return null
+  await assertRecordCommandFeatures(ctx, record, INVENTORY_FEATURES)
+  return snapshotInventoryProfile(record)
 }
 
 function snapshotInventoryLot(record: InventoryLot): InventoryLotSnapshot {
@@ -571,7 +582,9 @@ async function loadInventoryLotSnapshot(
   id: string,
 ): Promise<InventoryLotSnapshot | null> {
   const record = await findOneWithDecryption(em, InventoryLot, { id }, undefined, resolveScope(ctx))
-  return record ? snapshotInventoryLot(record) : null
+  if (!record) return null
+  await assertRecordCommandFeatures(ctx, record, INVENTORY_FEATURES)
+  return snapshotInventoryLot(record)
 }
 
 async function ensureWarehouseCodeUnique(
@@ -1586,7 +1599,7 @@ const createWarehouseZoneCommand: CommandHandler<WarehouseZoneCreateInput, { zon
     ensureTenantScope(ctx, parsed.tenantId)
     ensureOrganizationScope(ctx, parsed.organizationId)
     const em = resolveEm(ctx)
-    const warehouse = await loadWarehouse(em, ctx, parsed.warehouseId)
+    const warehouse = await loadWarehouse(em, ctx, parsed.warehouseId, { requiredFeatures: ZONE_FEATURES })
     await ensureZoneCodeUnique(em, warehouse.id, warehouse.tenantId, warehouse.organizationId, parsed.code)
     const zone = em.create(WarehouseZone, {
       organizationId: parsed.organizationId,
@@ -1653,7 +1666,9 @@ const updateWarehouseZoneCommand: CommandHandler<WarehouseZoneUpdateInput, { zon
     const em = resolveEm(ctx)
     const zone = await loadZone(em, ctx, parsed.id)
     const currentWarehouseId = typeof zone.warehouse === 'string' ? zone.warehouse : zone.warehouse.id
-    const warehouse = parsed.warehouseId !== undefined ? await loadWarehouse(em, ctx, parsed.warehouseId) : null
+    const warehouse = parsed.warehouseId !== undefined
+      ? await loadWarehouse(em, ctx, parsed.warehouseId, { requiredFeatures: ZONE_FEATURES })
+      : null
     const warehouseId = warehouse ? warehouse.id : currentWarehouseId
     const warehouseChanged = warehouseId !== currentWarehouseId
     const code = parsed.code ?? zone.code
@@ -1831,7 +1846,10 @@ const createWarehouseLocationCommand: CommandHandler<WarehouseLocationCreateInpu
         async () => {
           // Lock order: warehouse row first, then parent location row — serializes
           // child creation with parent location moves and archives.
-          const warehouse = await loadWarehouse(em, ctx, parsed.warehouseId, { lock: true })
+          const warehouse = await loadWarehouse(em, ctx, parsed.warehouseId, {
+            lock: true,
+            requiredFeatures: LOCATION_FEATURES,
+          })
           await ensureLocationCodeUnique(em, warehouse.id, warehouse.tenantId, warehouse.organizationId, parsed.code)
           const parent = await resolveParentLocation(em, ctx, warehouse.id, parsed.parentId ?? null, { lock: true })
           location = em.create(WarehouseLocation, {
@@ -2647,18 +2665,18 @@ const deleteInventoryLotCommand: CommandHandler<{ id?: string }, { lotId: string
   },
 }
 
-registerCommand(withRequiredFeatures(createWarehouseCommand, [['wms.manage_warehouses']]))
-registerCommand(withRequiredFeatures(updateWarehouseCommand, [['wms.manage_warehouses']]))
-registerCommand(withRequiredFeatures(deleteWarehouseCommand, [['wms.manage_warehouses']]))
-registerCommand(withRequiredFeatures(createWarehouseZoneCommand, [['wms.manage_zones']]))
-registerCommand(withRequiredFeatures(updateWarehouseZoneCommand, [['wms.manage_zones']]))
-registerCommand(withRequiredFeatures(deleteWarehouseZoneCommand, [['wms.manage_zones']]))
-registerCommand(withRequiredFeatures(createWarehouseLocationCommand, [['wms.manage_locations']]))
-registerCommand(withRequiredFeatures(updateWarehouseLocationCommand, [['wms.manage_locations']]))
-registerCommand(withRequiredFeatures(deleteWarehouseLocationCommand, [['wms.manage_locations']]))
-registerCommand(withRequiredFeatures(createProductInventoryProfileCommand, [['wms.manage_inventory']]))
-registerCommand(withRequiredFeatures(updateProductInventoryProfileCommand, [['wms.manage_inventory']]))
-registerCommand(withRequiredFeatures(deleteProductInventoryProfileCommand, [['wms.manage_inventory']]))
-registerCommand(withRequiredFeatures(createInventoryLotCommand, [['wms.manage_inventory']]))
-registerCommand(withRequiredFeatures(updateInventoryLotCommand, [['wms.manage_inventory']]))
-registerCommand(withRequiredFeatures(deleteInventoryLotCommand, [['wms.manage_inventory']]))
+registerCommand(withRequiredFeatures(createWarehouseCommand, WAREHOUSE_FEATURES, resolveInputFeatureScope))
+registerCommand(withRequiredFeatures(updateWarehouseCommand, WAREHOUSE_FEATURES, resolveInputFeatureScope))
+registerCommand(withRequiredFeatures(deleteWarehouseCommand, WAREHOUSE_FEATURES, resolveInputFeatureScope))
+registerCommand(withRequiredFeatures(createWarehouseZoneCommand, ZONE_FEATURES, resolveInputFeatureScope))
+registerCommand(withRequiredFeatures(updateWarehouseZoneCommand, ZONE_FEATURES, resolveInputFeatureScope))
+registerCommand(withRequiredFeatures(deleteWarehouseZoneCommand, ZONE_FEATURES, resolveInputFeatureScope))
+registerCommand(withRequiredFeatures(createWarehouseLocationCommand, LOCATION_FEATURES, resolveInputFeatureScope))
+registerCommand(withRequiredFeatures(updateWarehouseLocationCommand, LOCATION_FEATURES, resolveInputFeatureScope))
+registerCommand(withRequiredFeatures(deleteWarehouseLocationCommand, LOCATION_FEATURES, resolveInputFeatureScope))
+registerCommand(withRequiredFeatures(createProductInventoryProfileCommand, INVENTORY_FEATURES, resolveInputFeatureScope))
+registerCommand(withRequiredFeatures(updateProductInventoryProfileCommand, INVENTORY_FEATURES, resolveInputFeatureScope))
+registerCommand(withRequiredFeatures(deleteProductInventoryProfileCommand, INVENTORY_FEATURES, resolveInputFeatureScope))
+registerCommand(withRequiredFeatures(createInventoryLotCommand, INVENTORY_FEATURES, resolveInputFeatureScope))
+registerCommand(withRequiredFeatures(updateInventoryLotCommand, INVENTORY_FEATURES, resolveInputFeatureScope))
+registerCommand(withRequiredFeatures(deleteInventoryLotCommand, INVENTORY_FEATURES, resolveInputFeatureScope))

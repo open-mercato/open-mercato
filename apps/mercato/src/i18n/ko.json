@@ -1663,6 +1663,8 @@
   "ui.perspectives.form.columns": "열",
   "ui.perspectives.form.confirmCreate": "보기 만들기",
   "ui.perspectives.form.makeDefault": "기본값으로 설정",
+  "ui.perspectives.form.makeDefaultRequiresSavedView": "기본값으로 설정하기 전에 저장된 보기를 만들거나 선택하세요.",
+  "ui.perspectives.form.makeDefaultSharedViewHint": "공유 보기는 개인 기본 보기로 직접 설정할 수 없습니다. 먼저 이 보기를 복제해 개인 사본을 저장하세요.",
   "ui.perspectives.form.nameLabel": "이름",
   "ui.perspectives.form.namePlaceholder": "보기 이름...",
   "ui.perspectives.form.nameRequired": "보기를 만들려면 이름을 입력하세요",

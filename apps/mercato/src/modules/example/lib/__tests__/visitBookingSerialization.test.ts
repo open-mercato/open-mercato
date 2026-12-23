@@ -52,6 +52,7 @@ const VISIT_BEHAVIOR = {
 
 function visitContainer() {
   return {
+    hasRegistration: (token: string) => ['calendarEventTypeCatalogService'].includes(token),
     resolve: (token: string) => {
       if (token === 'calendarEventTypeCatalogService') {
         return { resolveBehavior: async () => VISIT_BEHAVIOR }
@@ -376,6 +377,7 @@ describe('Visit booking command serialization', () => {
         organizationIds: [ORGANIZATION_ID],
         organizationScope: null,
         container: {
+          hasRegistration: (token: string) => token === 'rbacService',
           resolve: (token: string) => token === 'rbacService'
             ? { getGrantedFeatures, getGrantedFeaturesWithEntityManager }
             : undefined,
@@ -560,6 +562,7 @@ describe('Visit booking command serialization', () => {
       }
       const encryptionService = { decryptEntityPayload: jest.fn() }
       const container = {
+        hasRegistration: (token: string) => ['tenantEncryptionService', 'accessScopeQueryHook'].includes(token) || visitContainer().hasRegistration(token),
         resolve: (token: string) => {
           if (token === 'tenantEncryptionService') return encryptionService
           return token === 'accessScopeQueryHook' ? hook : visitContainer().resolve(token)

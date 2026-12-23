@@ -17,6 +17,12 @@ export const injectionTable: ModuleInjectionTable = {
       priority: 30,
     },
   ],
+  'detail:sales.order:shipping': [
+    {
+      widgetId: 'shipping_carriers.injection.order-carrier-shipments',
+      priority: 40,
+    },
+  ],
 }
 
 export default injectionTable

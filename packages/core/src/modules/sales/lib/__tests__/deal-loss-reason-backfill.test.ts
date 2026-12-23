@@ -1,5 +1,5 @@
 /** @jest-environment node */
-import { backfillDealLossReasonDictionary } from '../dictionaries'
+import { backfillDealLossReasonDictionary } from '@open-mercato/core/modules/customers/lib/dealLossReasons'
 
 jest.mock('@open-mercato/core/modules/dictionaries/data/entities', () => ({
   Dictionary: 'Dictionary',

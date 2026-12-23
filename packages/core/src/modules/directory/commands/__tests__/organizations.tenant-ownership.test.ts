@@ -226,6 +226,7 @@ function makeContext(
       }
   return {
     container: {
+      hasRegistration: (token: string) => ['em', 'dataEngine', 'actionLogService', 'rbacService', 'tenantEncryptionService'].includes(token),
       resolve: (token: string) => {
         if (token === 'em') return harness.em
         if (token === 'dataEngine') return harness.dataEngine

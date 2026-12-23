@@ -132,8 +132,36 @@ describe('messages /api/messages/[id]/attachments', () => {
       getMessageAttachmentsMock.mockResolvedValue(attachments)
 
       em.findOne.mockImplementation(async (entity: unknown) => {
-        if (entity === Message) return { id: 'msg-1', organizationId: 'org-1', senderUserId: 'user-2' }
+        if (entity === Message) return { id: 'msg-1', organizationId: 'org-1', senderUserId: 'user-2', isDraft: false }
         if (entity === MessageRecipient) return { messageId: 'msg-1', recipientUserId: 'user-1' }
+        return null
+      })
+
+      const response = await GET(new Request('http://localhost'), { params: { id: 'msg-1' } })
+
+      expect(response.status).toBe(200)
+      await expect(response.json()).resolves.toEqual({ attachments })
+    })
+
+    it('returns 403 for a named recipient on an unsent draft (#13912)', async () => {
+      em.findOne.mockImplementation(async (entity: unknown) => {
+        if (entity === Message) return { id: 'msg-1', organizationId: 'org-1', senderUserId: 'user-2', isDraft: true }
+        if (entity === MessageRecipient) return { messageId: 'msg-1', recipientUserId: 'user-1' }
+        return null
+      })
+
+      const response = await GET(new Request('http://localhost'), { params: { id: 'msg-1' } })
+
+      expect(response.status).toBe(403)
+      expect(getMessageAttachmentsMock).not.toHaveBeenCalled()
+    })
+
+    it('returns attachments for the author of an unsent draft (#13912)', async () => {
+      const attachments = [{ id: 'att-draft', filename: 'draft.pdf' }]
+      getMessageAttachmentsMock.mockResolvedValue(attachments)
+
+      em.findOne.mockImplementation(async (entity: unknown) => {
+        if (entity === Message) return { id: 'msg-1', organizationId: 'org-1', senderUserId: 'user-1', isDraft: true }
         return null
       })
 
