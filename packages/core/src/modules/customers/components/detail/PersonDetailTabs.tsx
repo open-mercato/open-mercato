@@ -38,6 +38,7 @@ export type PersonDetailTabsProps = {
   onTabChange: (tab: PersonTabId) => void
   injectedTabs?: Array<{ id: string; label: string; icon?: string; priority?: number }>
   isLoadingInjectedTabs?: boolean
+  isAccessReady?: boolean
   hiddenTabIds?: string[]
   showContactPoints?: boolean
   activitiesCount?: number
@@ -69,6 +70,7 @@ function DefaultPersonDetailTabs({
   onTabChange,
   injectedTabs = [],
   isLoadingInjectedTabs = false,
+  isAccessReady = true,
   hiddenTabIds = [],
   showContactPoints = false,
   activitiesCount = 0,
@@ -156,10 +158,10 @@ function DefaultPersonDetailTabs({
   }, [builtInTabs, hiddenTabIds, injectedTabs])
 
   React.useEffect(() => {
-    if (isLoadingInjectedTabs || allTabs.some((tab) => tab.id === activeTab)) return
+    if (isLoadingInjectedTabs || !isAccessReady || allTabs.some((tab) => tab.id === activeTab)) return
     const fallback = allTabs[0]?.id
     if (fallback) onTabChange(fallback)
-  }, [activeTab, allTabs, isLoadingInjectedTabs, onTabChange])
+  }, [activeTab, allTabs, isAccessReady, isLoadingInjectedTabs, onTabChange])
 
   return (
     <DetailTabRail

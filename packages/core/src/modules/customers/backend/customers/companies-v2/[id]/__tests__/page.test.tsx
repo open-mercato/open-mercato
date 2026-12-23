@@ -329,7 +329,17 @@ describe('CompanyDetailV2Page', () => {
     mockPeopleRefresh = undefined
     mockEndEmployment.mockReset().mockResolvedValue({ ok: true })
     mockCreateCompanyEditFields.mockClear()
-    mockGrantedFeatures = ['customers.companies.manage']
+    mockGrantedFeatures = [
+      'customers.companies.manage',
+      'customers.interactions.view',
+      'customers.interactions.manage',
+      'customers.activities.view',
+      'customers.activities.manage',
+      'attachments.view',
+      'attachments.manage',
+      'audit_logs.view_self',
+      'messages.compose',
+    ]
     readApiResultOrThrowMock.mockReset()
     readApiResultOrThrowMock.mockResolvedValue({
       company: {
@@ -795,7 +805,11 @@ describe('CompanyDetailV2Page', () => {
 
   it('keeps a newly selected tab mounted when injected tabs load before searchParams catch up', async () => {
     activeTabParam = null
-    mockGrantedFeatures = ['customers.companies.manage', 'customers.deals.view']
+    mockGrantedFeatures = [
+      'customers.companies.manage',
+      'customers.deals.view',
+      'customers.interactions.view',
+    ]
     mockRouterReplace.mockReset()
     const { rerender } = renderWithProviders(<CompanyDetailV2Page params={{ id: 'company-123' }} />)
 
@@ -827,5 +841,31 @@ describe('CompanyDetailV2Page', () => {
 
     expect(companyDetailTabsPropsCapture.current?.activeTab).toBe('activity-log')
     expect(screen.getByTestId('activity-log-scope')).toBeInTheDocument()
+  })
+
+  it('hides ungranted tabs and does not mount ActivityLogTab, AttachmentsSection, or ScheduleActivityDialog for a company viewer', async () => {
+    activeTabParam = 'activity-log'
+    mockGrantedFeatures = ['customers.companies.view']
+    readApiResultOrThrowMock.mockResolvedValue({
+      company: { id: 'company-123', displayName: 'Acme Corp' },
+      interactionMode: 'canonical',
+      tags: [],
+      todos: [],
+      people: [],
+      deals: [],
+      interactions: [],
+    })
+
+    renderWithProviders(<CompanyDetailV2Page params={{ id: 'company-123' }} />)
+
+    await waitFor(() => {
+      expect(crudFormPropsCapture.current?.readOnly).toBe(true)
+    })
+    expect(screen.queryByTestId('activity-log-scope')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('attachments-section')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('schedule-dialog-mode')).not.toBeInTheDocument()
+    expect(readApiResultOrThrowMock).not.toHaveBeenCalledWith(
+      expect.stringContaining('/api/customers/interactions'),
+    )
   })
 })

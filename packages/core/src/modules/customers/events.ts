@@ -113,8 +113,8 @@ const events = [
   { id: 'customers.person.company_assignment.detached', label: 'Legacy Company Assignment Detached', entity: 'person_company_link', category: 'lifecycle', clientBroadcast: true },
 
   // ── Email integration (2026-05-27) ────────────────────────────────────────
-  { id: 'customers.email.linked', label: 'Email Linked To Person', entity: 'email_link', category: 'lifecycle', clientBroadcast: true },
-  { id: 'customers.email.visibility_changed', label: 'Email Visibility Changed', entity: 'email_link', category: 'lifecycle', clientBroadcast: true },
+  { id: 'customers.email.linked', label: 'Email Linked To Person', entity: 'email_link', category: 'lifecycle', clientBroadcast: true, clientPayloadFields: ['tenantId', 'organizationId', 'refreshId'] },
+  { id: 'customers.email.visibility_changed', label: 'Email Visibility Changed', entity: 'email_link', category: 'lifecycle', clientBroadcast: true, clientPayloadFields: ['tenantId', 'organizationId', 'refreshId'] },
   // Audit only, deliberately NOT clientBroadcast: the payload names a Person and
   // a mailbox owner with no recipient hint, so the SSE bridge would fan it out to
   // the whole tenant/org audience — telling every connected client that user X had

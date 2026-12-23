@@ -13,6 +13,9 @@ const logger = createLogger('communication_channels').child({ component: 'email-
  */
 const TOTAL_INBOUND_ATTACHMENTS_MAX_BYTES = EMAIL_MAX_ATTACHMENT_BYTES * 2
 
+export const MAX_OUTBOUND_EMAIL_PLAIN_BODY_CHARS = 50_000
+export const MAX_OUTBOUND_EMAIL_HTML_BODY_CHARS = 100_000
+
 /**
  * Shared email MIME helpers for the email channel providers (Gmail, IMAP).
  * Outbound assembly, inbound parsing, header/address normalization,
@@ -48,40 +51,142 @@ export function referencesFromMeta(value: unknown): string[] | undefined {
   return value.filter((entry): entry is string => typeof entry === 'string')
 }
 
+function isAsciiWordChar(code: number): boolean {
+  return (
+    (code >= 48 && code <= 57) || // 0-9
+    (code >= 65 && code <= 90) || // A-Z
+    (code >= 97 && code <= 122) || // a-z
+    code === 95 // _
+  )
+}
+
+function matchesAsciiIgnoreCase(source: string, index: number, lowerNeedle: string): boolean {
+  if (index + lowerNeedle.length > source.length) return false
+  for (let offset = 0; offset < lowerNeedle.length; offset++) {
+    let code = source.charCodeAt(index + offset)
+    if (code >= 65 && code <= 90) code += 32
+    if (code !== lowerNeedle.charCodeAt(offset)) return false
+  }
+  return true
+}
+
 /**
- * Strip every `<tag>…</tag>` block (and its contents) for a single tag name.
- * Inbound HTML is untrusted, so the matcher must resist evasion: the close tag
- * allows trailing attributes/whitespace (`</script >`, `</style foo>`), the `i`
- * flag covers mixed case, and the replacement loops until the string is stable
- * so a payload split across nested or reconstructed tags cannot survive a
- * single pass (`<scr<script>ipt>` collapsing back into `<script>`).
+ * Strip every `<tag>…</tag>` block (and its contents) for a single ASCII tag
+ * name in one linear left-to-right scan (O(n) time, no regex backtracking).
  *
- * The opening tag is also matched when it is truncated or never closed — a bare
- * `<script` or an unterminated `<script>…` running to end-of-input is removed
- * outright — so no prefix of the element name can leak into the output.
+ * Inbound and outbound HTML is untrusted, so matching is ASCII case-insensitive,
+ * requires a word boundary after the opening/closing tag name, allows trailing
+ * attributes/whitespace before `>` (`</script >`, `</style foo>`), and removes
+ * truncated or unterminated blocks running to end-of-input (`<script`,
+ * `<script>…`). Because each removed block is replaced by a single space `' '`
+ * and neither `<tag` nor `</tag` contains a space, a single pass cannot
+ * reconstruct a split tag (`<scr<script>ipt>` becomes `<scr ipt>`, stripped
+ * afterwards by `stripRemainingTags`).
  */
 function stripTagBlocks(html: string, tag: string): string {
-  const blockPattern = new RegExp(
-    `<${tag}\\b[^>]*(?:>[\\s\\S]*?(?:<\\/${tag}[^>]*>|$)|$)`,
-    'gi',
-  )
-  let previous: string
-  let current = html
-  do {
-    previous = current
-    current = current.replace(blockPattern, ' ')
-  } while (current !== previous)
-  return current
+  const firstLt = html.indexOf('<')
+  if (firstLt === -1) return html
+
+  const tagLower = tag.toLowerCase()
+  const openNeedle = `<${tagLower}`
+  const closeNeedle = `</${tagLower}`
+  const chunks: string[] = []
+  let emitFrom = 0
+  let scan = firstLt
+
+  while (scan < html.length) {
+    const openIdx = html.indexOf('<', scan)
+    if (openIdx === -1) break
+
+    const afterOpen = openIdx + openNeedle.length
+    if (
+      !matchesAsciiIgnoreCase(html, openIdx, openNeedle) ||
+      (afterOpen < html.length && isAsciiWordChar(html.charCodeAt(afterOpen)))
+    ) {
+      scan = openIdx + 1
+      continue
+    }
+
+    if (openIdx > emitFrom) {
+      chunks.push(html.slice(emitFrom, openIdx))
+    }
+    chunks.push(' ')
+
+    const openEnd = html.indexOf('>', afterOpen)
+    if (openEnd === -1) {
+      emitFrom = html.length
+      break
+    }
+
+    let closeSearch = openEnd + 1
+    let closedAt = -1
+    while (closeSearch < html.length) {
+      const candidate = html.indexOf('<', closeSearch)
+      if (candidate === -1) break
+      const afterClose = candidate + closeNeedle.length
+      if (
+        matchesAsciiIgnoreCase(html, candidate, closeNeedle) &&
+        (afterClose >= html.length || !isAsciiWordChar(html.charCodeAt(afterClose)))
+      ) {
+        const closeEnd = html.indexOf('>', afterClose)
+        if (closeEnd !== -1) {
+          closedAt = closeEnd + 1
+        }
+        // If `closeEnd === -1`, no `>` remains anywhere in `html`, so no later
+        // closing tag can terminate either.
+        break
+      }
+      closeSearch = candidate + 1
+    }
+
+    if (closedAt === -1) {
+      emitFrom = html.length
+      break
+    }
+    emitFrom = closedAt
+    scan = closedAt
+  }
+
+  if (chunks.length === 0) return html
+  if (emitFrom < html.length) {
+    chunks.push(html.slice(emitFrom))
+  }
+  return chunks.join('')
 }
 
 /**
  * Drop HTML comments (`<!-- … -->`), including an unterminated comment running
- * to end-of-input. Comments are stripped first because they can wrap content
- * that would otherwise survive tag removal (`<!--<script-->`), and a naive
- * filter that ignores them leaves a tag fragment behind.
+ * to end-of-input, in a single linear left-to-right scan. Comments are stripped
+ * first because they can wrap content that would otherwise survive tag removal
+ * (`<!--<script-->`), and a naive filter that ignores them leaves a tag
+ * fragment behind.
  */
 function stripHtmlComments(html: string): string {
-  return html.replace(/<!--[\s\S]*?(?:-->|$)/g, ' ')
+  const firstOpen = html.indexOf('<!--')
+  if (firstOpen === -1) return html
+
+  const chunks: string[] = []
+  let cursor = 0
+  let openIdx = firstOpen
+
+  while (openIdx !== -1) {
+    if (openIdx > cursor) {
+      chunks.push(html.slice(cursor, openIdx))
+    }
+    chunks.push(' ')
+    const closeIdx = html.indexOf('-->', openIdx + 4)
+    if (closeIdx === -1) {
+      cursor = html.length
+      break
+    }
+    cursor = closeIdx + 3
+    openIdx = html.indexOf('<!--', cursor)
+  }
+
+  if (cursor < html.length) {
+    chunks.push(html.slice(cursor))
+  }
+  return chunks.join('')
 }
 
 const BASIC_HTML_ENTITIES: Record<string, string> = {
@@ -106,34 +211,55 @@ function decodeBasicEntities(input: string): string {
 }
 
 /**
- * Remove every remaining `<…>` tag, looping until the string is stable so a tag
- * reconstructed by a single pass (`<<div>div>`) cannot survive — the same
- * loop-until-stable shape `stripTagBlocks` uses. A raw `<` that is not part of a
- * tag (`a < b`) has no closing `>`, never matches, and is intentionally kept.
+ * Remove every remaining `<…>` tag in a single left-to-right scan (O(n) time).
+ * Stops immediately once no `>` remains, so a long run of unmatched `<`
+ * characters or nested `<<<…>>>` cannot cause quadratic backtracking or
+ * repeated loop passes. Because every `<` with a following `>` is skipped
+ * through that `>`, no `<` in the output precedes a `>`, while a raw `<` that
+ * is not part of a tag (`a < b`) is intentionally kept.
  */
 function stripRemainingTags(html: string): string {
-  let previous: string
-  let current = html
-  do {
-    previous = current
-    current = current.replace(/<[^>]*>/g, '')
-  } while (current !== previous)
-  return current
+  const firstOpen = html.indexOf('<')
+  if (firstOpen === -1) return html
+  let closeIdx = html.indexOf('>', firstOpen + 1)
+  if (closeIdx === -1) return html
+
+  const chunks: string[] = []
+  let cursor = 0
+  let openIdx = firstOpen
+
+  while (openIdx !== -1) {
+    if (openIdx > cursor) {
+      chunks.push(html.slice(cursor, openIdx))
+    }
+    cursor = closeIdx + 1
+    openIdx = html.indexOf('<', cursor)
+    if (openIdx === -1) break
+    closeIdx = html.indexOf('>', openIdx + 1)
+    if (closeIdx === -1) break
+  }
+
+  if (cursor < html.length) {
+    chunks.push(html.slice(cursor))
+  }
+  return chunks.join('')
 }
 
 /**
- * Convert untrusted inbound HTML to plaintext. Entities are decoded FIRST so any
- * entity-encoded markup (e.g. `&lt;script&gt;`) is normalized into real tag
- * syntax before the strippers run — otherwise decoding last would reintroduce a
- * `<script` fragment into the final output after sanitization had finished
- * (CodeQL `js/incomplete-multi-character-sanitization`). After decoding, all
- * tag removal (script/style blocks, then remaining tags) happens via
- * loop-until-stable passes, so no `<tag` prefix can leak into the plaintext.
+ * Convert untrusted HTML to plaintext in linear time. Entities are decoded
+ * FIRST so any entity-encoded markup (e.g. `&lt;script&gt;`) is normalized into
+ * real tag syntax before the strippers run — otherwise decoding last would
+ * reintroduce a `<script` fragment into the final output after sanitization had
+ * finished (CodeQL `js/incomplete-multi-character-sanitization`). After
+ * decoding, comment, script/style block, and remaining-tag removal each run in
+ * a single O(n) pass so no `<tag` prefix can leak into the plaintext and
+ * adversarial inputs (such as hundreds of thousands of `<` characters) cannot
+ * stall the event loop.
  */
 export function htmlToText(html: string): string {
   const decoded = decodeBasicEntities(html)
   const stripped = stripTagBlocks(stripTagBlocks(stripHtmlComments(decoded), 'style'), 'script')
-    .replace(/<br\s*\/?>(?=\s*)/gi, '\n')
+    .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<\/p\s*>/gi, '\n\n')
   return stripRemainingTags(stripped)
     .replace(/\n{3,}/g, '\n\n')

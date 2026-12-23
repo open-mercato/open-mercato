@@ -26,7 +26,11 @@ import {
 import { ChannelMutationBlockedError, guardOutboundCreate } from './mutation-guards'
 import { COMMUNICATION_CHANNELS_QUEUES, getCommunicationChannelsQueue } from './queue'
 import type { OutboundDeliveryPayload } from '../workers/outbound-delivery'
-import { htmlToText } from './email-mime'
+import {
+  htmlToText,
+  MAX_OUTBOUND_EMAIL_HTML_BODY_CHARS,
+  MAX_OUTBOUND_EMAIL_PLAIN_BODY_CHARS,
+} from './email-mime'
 import type { ChannelAdapterRegistry } from './registry'
 import {
   OUTBOUND_ATTACHMENTS_MAX_COUNT,
@@ -57,6 +61,9 @@ import {
 const logger = createLogger('communication_channels')
 const OUTBOUND_REQUIRED_POLICY_IDS_METADATA_KEY = 'outboundRequiredPolicyIds'
 const OUTBOUND_POLICY_CONTEXT_METADATA_KEY = 'outboundPolicyContext'
+
+export const MAX_SEND_AS_USER_PLAIN_BODY_CHARS = MAX_OUTBOUND_EMAIL_PLAIN_BODY_CHARS
+export const MAX_SEND_AS_USER_HTML_BODY_CHARS = MAX_OUTBOUND_EMAIL_HTML_BODY_CHARS
 
 function omitHubOwnedMetadataKeys(metadata: Record<string, unknown> | undefined): Record<string, unknown> {
   const sanitized = omitOutboundAttachments(metadata)
@@ -222,6 +229,24 @@ export async function sendAsUser(
       error: t('communication_channels.errors.sendBodyRequired', 'Either body.plain or body.html is required'),
     }
   }
+  if (typeof input.body.plain === 'string' && input.body.plain.length > MAX_SEND_AS_USER_PLAIN_BODY_CHARS) {
+    const { t } = await resolveTranslations()
+    const error = t(
+      'communication_channels.errors.sendBodyTooLong',
+      'Message body exceeds the maximum length of {max} characters.',
+      { max: MAX_SEND_AS_USER_PLAIN_BODY_CHARS },
+    )
+    return { ok: false, status: 422, error, fieldErrors: { body: error } }
+  }
+  if (typeof input.body.html === 'string' && input.body.html.length > MAX_SEND_AS_USER_HTML_BODY_CHARS) {
+    const { t } = await resolveTranslations()
+    const error = t(
+      'communication_channels.errors.sendBodyTooLong',
+      'Message body exceeds the maximum length of {max} characters.',
+      { max: MAX_SEND_AS_USER_HTML_BODY_CHARS },
+    )
+    return { ok: false, status: 422, error, fieldErrors: { body: error } }
+  }
   // Re-validate here (not only in the HTTP route's zod schema) because this
   // facade is also reachable via DI; `input.to[0]` below would otherwise become
   // `undefined` for an empty recipient list.
@@ -372,6 +397,15 @@ export async function sendAsUser(
   // subscriber picks it up via `messages.message.sent` and routes through the
   // adapter chain.
   const messageBody = input.body.plain ?? htmlToText(input.body.html ?? '')
+  if (messageBody.length > MAX_SEND_AS_USER_PLAIN_BODY_CHARS) {
+    const { t } = await resolveTranslations()
+    const error = t(
+      'communication_channels.errors.sendBodyTooLong',
+      'Message body exceeds the maximum length of {max} characters.',
+      { max: MAX_SEND_AS_USER_PLAIN_BODY_CHARS },
+    )
+    return { ok: false, status: 422, error, fieldErrors: { body: error } }
+  }
   const composeInput = {
     type: `channel.${channel.providerKey}`,
     visibility: 'public' as const,

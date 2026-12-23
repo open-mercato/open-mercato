@@ -104,9 +104,6 @@
   "scheduler-provider-postgres": {
     "reason": "PostgreSQL advisory-lock and polling scheduler trigger provider using local PostgreSQL only."
   },
-  "scheduler-trigger-postgres": {
-    "reason": "Deprecated compatibility re-export of scheduler-provider-postgres using local PostgreSQL only."
-  },
   "search-token-provider-postgres": {
     "reason": "PostgreSQL HMAC search token index provider using the local application database only."
   },
