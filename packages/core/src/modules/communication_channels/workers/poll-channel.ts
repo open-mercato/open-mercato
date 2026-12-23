@@ -66,6 +66,7 @@ export const metadata: WorkerMeta = {
 
 type HandlerContext = JobContext & {
   resolve: <T = unknown>(name: string) => T
+  container?: unknown
 }
 
 type CredentialsServiceLike = {
@@ -261,7 +262,7 @@ export default async function handle(
 
   // Dispatch ingest commands for each message.
   const commandBus = ctx.resolve<CommandBus>('commandBus')
-  const containerProxy = { resolve: ctx.resolve.bind(ctx) }
+  const containerProxy = ctx.container ?? { resolve: ctx.resolve.bind(ctx) }
   const commandCtx = {
     container: containerProxy as never,
     auth: null,

@@ -76,7 +76,7 @@ import { ReceivingPanel } from '../../components/ReceivingPanel'
 import { loadClaimLines } from '../../../lib/claimLines'
 import { ReturnLabelPanel } from '../../components/ReturnLabelPanel'
 import { VendorRecoverySuggestionsPanel } from '../../components/VendorRecoverySuggestionsPanel'
-import { ClaimStageProgress } from '../../components/ClaimStageProgress'
+import { ClaimStageProgress, type ClaimStageTransitionEvent } from '../../components/ClaimStageProgress'
 import { claimTypeAllowsLineFinancialAdjustments, resolveClaimTypeUiConfig } from '../../../lib/claimTypeConfig'
 import { isTerminal } from '../../../lib/stateMachine'
 import { isCustomerVisibleAttachment } from '../../../lib/attachmentVisibility'
@@ -159,6 +159,8 @@ type ClaimRecord = {
   slaAtRiskAt: string | null
   slaPausedAt: string | null
   submittedAt: string | null
+  resolvedAt: string | null
+  closedAt: string | null
   assigneeUserId: string | null
   assigneeName: string | null
   createdAt: string | null
@@ -543,6 +545,8 @@ function normalizeClaim(value: unknown): ClaimRecord | null {
     slaAtRiskAt: toStringOrNull(value.slaAtRiskAt),
     slaPausedAt: toStringOrNull(value.slaPausedAt),
     submittedAt: toStringOrNull(value.submittedAt),
+    resolvedAt: toStringOrNull(value.resolvedAt),
+    closedAt: toStringOrNull(value.closedAt),
     assigneeUserId: toStringOrNull(value.assigneeUserId),
     assigneeName: toStringOrNull(value.assigneeName),
     createdAt: toStringOrNull(value.createdAt),
@@ -607,6 +611,17 @@ function normalizeEvent(value: unknown): ClaimEvent | null {
     payload: isRecord(value.payload) ? value.payload : null,
     actorUserId: toStringOrNull(value.actorUserId),
     actorCustomerId: toStringOrNull(value.actorCustomerId),
+    createdAt: toStringOrNull(value.createdAt),
+  }
+}
+
+function normalizeStageTransition(value: unknown): ClaimStageTransitionEvent | null {
+  if (!isRecord(value)) return null
+  const kind = toStringOrNull(value.kind)
+  if (!kind) return null
+  return {
+    kind,
+    payload: isRecord(value.payload) ? value.payload : null,
     createdAt: toStringOrNull(value.createdAt),
   }
 }
@@ -812,6 +827,7 @@ export default function WarrantyClaimDetailPage({ params }: { params?: { id?: st
   const [claim, setClaim] = React.useState<ClaimRecord | null>(null)
   const [lines, setLines] = React.useState<ClaimLine[]>([])
   const [events, setEvents] = React.useState<ClaimEvent[]>([])
+  const [endingTransitions, setEndingTransitions] = React.useState<ClaimStageTransitionEvent[] | null>(null)
   const [eventsCursor, setEventsCursor] = React.useState<string | null>(null)
   const [loadingOlder, setLoadingOlder] = React.useState(false)
   const dataRequestSequence = React.useRef(0)
@@ -969,7 +985,7 @@ export default function WarrantyClaimDetailPage({ params }: { params?: { id?: st
 
   const loadEvents = React.useCallback(async (cursor?: string) => {
     const suffix = cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''
-    const result = await readApiResultOrThrow<{ items?: unknown[]; nextCursor?: string | null }>(
+    const result = await readApiResultOrThrow<{ items?: unknown[]; nextCursor?: string | null; endingTransitions?: unknown[] }>(
       `/api/warranty_claims/events?claimId=${encodeURIComponent(id)}&pageSize=50${suffix}`,
       undefined,
       { fallback: { items: [] }, errorMessage: t('warranty_claims.detail.error.loadEvents') },
@@ -977,6 +993,9 @@ export default function WarrantyClaimDetailPage({ params }: { params?: { id?: st
     return {
       items: (result.items ?? []).map(normalizeEvent).filter((item): item is ClaimEvent => item !== null),
       nextCursor: result.nextCursor ?? null,
+      endingTransitions: Array.isArray(result.endingTransitions)
+        ? result.endingTransitions.map(normalizeStageTransition).filter((item): item is ClaimStageTransitionEvent => item !== null)
+        : null,
     }
   }, [id, t])
 
@@ -1029,6 +1048,7 @@ export default function WarrantyClaimDetailPage({ params }: { params?: { id?: st
         setClaim(null)
         setLines([])
         setEvents([])
+        setEndingTransitions(null)
         setEventsCursor(null)
         setAttachmentCount(0)
         setClaimAttachments([])
@@ -1039,6 +1059,7 @@ export default function WarrantyClaimDetailPage({ params }: { params?: { id?: st
       setClaim(nextClaim)
       setLines((linesPayload.items ?? []).map(normalizeLine).filter((item): item is ClaimLine => item !== null))
       setEvents(eventsPayload.items)
+      setEndingTransitions(eventsPayload.endingTransitions)
       setEventsCursor(eventsPayload.nextCursor)
       setRiskAssessment(normalizeRiskResponse(riskPayload))
     } catch (err) {
@@ -2166,7 +2187,13 @@ export default function WarrantyClaimDetailPage({ params }: { params?: { id?: st
                 </div>
               ) : null}
             </div>
-            <ClaimStageProgress status={claim.status} />
+            <ClaimStageProgress
+              status={claim.status}
+              submittedAt={claim.submittedAt}
+              resolvedAt={claim.resolvedAt}
+              closedAt={claim.closedAt}
+              events={endingTransitions ?? events}
+            />
           <Tabs
             value={activeTab === 'attachments' && !featureAccess.attachmentsView ? 'lines' : activeTab}
             onValueChange={(value) => {

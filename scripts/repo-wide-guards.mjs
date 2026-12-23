@@ -310,6 +310,10 @@ export const REPO_WIDE_GUARDS = [
         path: 'src/lib/retention/__tests__/schedule-uuid-guard.test.ts',
         scans: 'every apps/* and packages/* source file — forbids new local stableScheduleUuid or stableUuidFromString declarations outside packages/shared/src/lib/retention/schedule.ts (#11210)',
       },
+      {
+        path: 'src/modules/__tests__/setup-integration-presets.test.ts',
+        scans: 'every module setup.ts under packages/ and apps/ — environment preset providers must stay wired through applyIntegrationPresets rather than onTenantCreated or seedDefaults (#13871)',
+      },
     ],
   },
   {
@@ -451,6 +455,10 @@ export const REPO_WIDE_GUARDS = [
       {
         path: 'src/modules/privacy/__tests__/decoupling-and-privacy.test.ts',
         scans: 'apps/mercato/src/modules.ts and packages/create-app/template/src/modules.ts — Enterprise privacy module flag gating and secrets denylist contract',
+      },
+      {
+        path: 'src/modules/data_exit/__tests__/gdpr-return.test.ts',
+        scans: 'packages/core/src/modules/audit_logs/migrations/.snapshot-open-mercato.json — recovery ledger tables keep empty GDPR return projection across physical snapshot columns',
       },
       {
         path: 'src/modules/privacy/__tests__/tenant-purge-inventory.test.ts',

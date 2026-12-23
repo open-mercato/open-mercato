@@ -292,6 +292,151 @@ describeWithPostgres('customerCreditService on PostgreSQL', () => {
       expect(mockNotifyRefusal).toHaveBeenCalledTimes(1)
       expect(mockNotifyRefusal).toHaveBeenCalledWith(ctx, expect.anything(), SCOPE, payload.orderId, account.customerId)
     }, CASE_TIMEOUT_MS)
+
+    async function setStatus(em: EntityManager, orderId: string, status: string) {
+      await em.execute('update sales_orders set status = ? where id = ?', [status, orderId])
+    }
+
+    async function latestBalanceMatchesSum(creditAccountId: string): Promise<boolean> {
+      const rows = await database().em.fork().execute<Array<{ matches: boolean }>>(
+        `select bool_or(balance_after_amount = (select coalesce(sum(amount_amount), 0) from customer_credit_ledger_entries where credit_account_id = ?)) as matches
+           from customer_credit_ledger_entries
+          where credit_account_id = ?
+            and created_at = (select max(created_at) from customer_credit_ledger_entries where credit_account_id = ?)`,
+        [creditAccountId, creditAccountId, creditAccountId],
+      )
+      return rows[0].matches === true
+    }
+
+    async function amountOf(idempotencyKey: string): Promise<Money> {
+      const [entry] = await entriesFor({ idempotencyKey })
+      return moneyFromColumns(entry.amount)
+    }
+
+    it('cancel after reserve 100 and settle 40 releases 60 once and the revival reinstates 60', async () => {
+      const { em, account, credit, payload, ctx, key } = await prepareOrder()
+      await credit.settleCredit({
+        scope: SCOPE, buyer: { customerId: account.customerId }, amount: usd('40'),
+        sourceType: 'payment', sourceId: randomUUID(), idempotencyKey: `payment:${key}`,
+        reserveIdempotencyKey: key,
+      })
+      await setStatus(em, payload.orderId, 'cancelled')
+      await Promise.all([onOrderCancelled(payload, ctx), onOrderCancelled(payload, ctx)])
+
+      const releases = await entriesFor({ idempotencyKey: `release:${key}` })
+      expect(releases).toHaveLength(1)
+      expect(releases[0].note).toBe('order_cancelled')
+      expect(moneyEquals(moneyFromColumns(releases[0].amount), usd('-60'))).toBe(true)
+      expect(moneyEquals(await sqlExposure(account.id), usd('0'))).toBe(true)
+
+      await setStatus(em, payload.orderId, 'confirmed')
+      await onOrderRevived(payload, ctx)
+      const reinstated = await entriesFor({ idempotencyKey: `reinstate:${key}` })
+      expect(reinstated).toHaveLength(1)
+      expect(reinstated[0].linkedOrderId).toBe(payload.orderId)
+      expect(reinstated[0].sourceType).toBe('order')
+      expect(reinstated[0].sourceId).toBe(payload.orderId)
+      expect(moneyEquals(moneyFromColumns(reinstated[0].amount), usd('60'))).toBe(true)
+      expect(moneyEquals(await sqlExposure(account.id), usd('60'))).toBe(true)
+      expect(await latestBalanceMatchesSum(account.id)).toBe(true)
+    }, CASE_TIMEOUT_MS)
+
+    it('Canceled, then On hold, then Confirmed reinstates exactly once (#9073)', async () => {
+      const { em, account, payload, ctx, key } = await prepareOrder()
+      await setStatus(em, payload.orderId, 'canceled')
+      await onOrderCancelled(payload, ctx)
+      expect(moneyEquals(await sqlExposure(account.id), usd('0'))).toBe(true)
+
+      await setStatus(em, payload.orderId, 'on_hold')
+      await onOrderRevived(payload, ctx)
+      await setStatus(em, payload.orderId, 'confirmed')
+      await onOrderConfirmed(payload, ctx)
+
+      expect(await entriesFor({ idempotencyKey: `reinstate:${key}` })).toHaveLength(1)
+      expect(await entriesFor({ idempotencyKey: `reinstate:reinstate:${key}` })).toHaveLength(0)
+      expect(moneyEquals(await sqlExposure(account.id), usd('100'))).toBe(true)
+    }, CASE_TIMEOUT_MS)
+
+    it('a revival from cancelled to draft delivered only as sales.order.revived reinstates', async () => {
+      const { em, account, payload, ctx, key } = await prepareOrder()
+      await setStatus(em, payload.orderId, 'cancelled')
+      await onOrderCancelled(payload, ctx)
+      await setStatus(em, payload.orderId, 'draft')
+      await onOrderRevived(payload, ctx)
+
+      expect(moneyEquals(await amountOf(`reinstate:${key}`), usd('100'))).toBe(true)
+      expect(moneyEquals(await sqlExposure(account.id), usd('100'))).toBe(true)
+    }, CASE_TIMEOUT_MS)
+
+    it('a stale confirmation after a second cancellation and a stale cancellation after a revival write nothing', async () => {
+      const { em, account, payload, ctx, key } = await prepareOrder()
+      await setStatus(em, payload.orderId, 'cancelled')
+      await onOrderCancelled(payload, ctx)
+      await setStatus(em, payload.orderId, 'confirmed')
+      await onOrderRevived(payload, ctx)
+      await setStatus(em, payload.orderId, 'cancelled')
+      await onOrderCancelled(payload, ctx)
+      expect(moneyEquals(await sqlExposure(account.id), usd('0'))).toBe(true)
+
+      await onOrderConfirmed(payload, ctx)
+      expect(await entriesFor({ idempotencyKey: `reinstate:reinstate:${key}` })).toHaveLength(0)
+      expect(moneyEquals(await sqlExposure(account.id), usd('0'))).toBe(true)
+
+      await setStatus(em, payload.orderId, 'on_hold')
+      await onOrderRevived(payload, ctx)
+      expect(moneyEquals(await sqlExposure(account.id), usd('100'))).toBe(true)
+      const entryCount = (await entriesFor({ creditAccountId: account.id })).length
+      await onOrderCancelled(payload, ctx)
+      expect(await entriesFor({ creditAccountId: account.id })).toHaveLength(entryCount)
+      expect(moneyEquals(await sqlExposure(account.id), usd('100'))).toBe(true)
+    }, CASE_TIMEOUT_MS)
+
+    it('racing cancel, revive and confirm deliveries over 10 status flips leave exposure equal to the final status', async () => {
+      const { em, account, credit, payload, ctx, key } = await prepareOrder()
+      await credit.settleCredit({
+        scope: SCOPE, buyer: { customerId: account.customerId }, amount: usd('30'),
+        sourceType: 'payment', sourceId: randomUUID(), idempotencyKey: `payment:${key}`,
+        reserveIdempotencyKey: key,
+      })
+      for (let round = 0; round < 10; round += 1) {
+        const status = round % 2 === 0 ? 'cancelled' : 'confirmed'
+        await setStatus(em, payload.orderId, status)
+        await Promise.all([onOrderCancelled(payload, ctx), onOrderRevived(payload, ctx), onOrderConfirmed(payload, ctx)])
+        const expected = status === 'cancelled' ? usd('0') : usd('70')
+        expect({ round, matches: moneyEquals(await sqlExposure(account.id), expected) }).toEqual({ round, matches: true })
+        expect({ round, balance: await latestBalanceMatchesSum(account.id) }).toEqual({ round, balance: true })
+      }
+    }, CASE_TIMEOUT_MS)
+
+    it('two full cancel and revive cycles nest the reinstatement key and restore the open amount', async () => {
+      const { em, account, payload, ctx, key } = await prepareOrder()
+      for (const expectedKey of [`reinstate:${key}`, `reinstate:reinstate:${key}`]) {
+        await setStatus(em, payload.orderId, 'cancelled')
+        await onOrderCancelled(payload, ctx)
+        expect(moneyEquals(await sqlExposure(account.id), usd('0'))).toBe(true)
+        await setStatus(em, payload.orderId, 'confirmed')
+        await onOrderRevived(payload, ctx)
+        const [entry] = await entriesFor({ idempotencyKey: expectedKey })
+        expect(entry?.linkedOrderId).toBe(payload.orderId)
+        expect(moneyEquals(await sqlExposure(account.id), usd('100'))).toBe(true)
+      }
+      expect(await entriesFor({ idempotencyKey: `release:reinstate:${key}` })).toHaveLength(1)
+    }, CASE_TIMEOUT_MS)
+
+    it('deliveries in another organization of the tenant write nothing', async () => {
+      const { em, account, payload, ctx, key } = await prepareOrder()
+      await setStatus(em, payload.orderId, 'cancelled')
+      await onOrderCancelled(payload, { ...ctx, ...SCOPE_B })
+      expect(await entriesFor({ idempotencyKey: `release:${key}` })).toHaveLength(0)
+      expect(moneyEquals(await sqlExposure(account.id), usd('100'))).toBe(true)
+
+      await onOrderCancelled(payload, ctx)
+      await setStatus(em, payload.orderId, 'confirmed')
+      await onOrderRevived(payload, { ...ctx, ...SCOPE_B })
+      await onOrderConfirmed(payload, { ...ctx, ...SCOPE_B })
+      expect(await entriesFor({ idempotencyKey: `reinstate:${key}` })).toHaveLength(0)
+      expect(moneyEquals(await sqlExposure(account.id), usd('0'))).toBe(true)
+    }, CASE_TIMEOUT_MS)
   })
 
   it(`(a) ${PARALLEL} standalone reserves with pool = ${PARALLEL} and the real terms read reserve exactly 3`, async () => {

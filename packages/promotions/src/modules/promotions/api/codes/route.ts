@@ -1,5 +1,6 @@
 import { z } from 'zod'
-import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { makeCrudRoute, type CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
@@ -7,6 +8,7 @@ import { buildIlikeTerm } from '@open-mercato/shared/lib/db/buildIlikeTerm'
 import { E } from '#generated/entities.ids.generated'
 import * as F from '#generated/entities/code'
 import { Code } from '../../data/entities'
+import { resolveGeneratedCodesForSearch, type MatchedGeneratedCodeInfo } from '../../lib/code-service'
 import {
   promotionCodeCreateSchema,
   promotionCodeUpdateSchema,
@@ -47,12 +49,36 @@ const routeMetadata = {
 
 export const metadata = routeMetadata
 
+// Per-request map keyed by the request-scoped DI container so `buildCodeListFilters`
+// can pass resolved generated-code matches to `afterList` without shared mutable state.
+const matchedGeneratedCodesByRequest = new WeakMap<object, Map<string, MatchedGeneratedCodeInfo>>()
+
 // §API Contracts `GET /api/promotions/codes`: `page`, `pageSize`, `search`, `type`, `active`.
-function buildCodeListFilters(query: CodeListQuery): Record<string, unknown> {
+export async function buildCodeListFilters(query: CodeListQuery, ctx?: CrudCtx): Promise<Record<string, unknown>> {
   const filters: Record<string, unknown> = {}
-  if (query.search) {
-    const pattern = buildIlikeTerm(query.search)
-    filters.$or = [{ name: { $ilike: pattern } }, { code: { $ilike: pattern } }]
+  const trimmedSearch = query.search?.trim() ?? ''
+  if (ctx?.container) {
+    matchedGeneratedCodesByRequest.delete(ctx.container)
+  }
+  if (trimmedSearch.length > 0) {
+    const pattern = buildIlikeTerm(trimmedSearch)
+    const orBranches: Record<string, unknown>[] = [{ name: { $ilike: pattern } }, { code: { $ilike: pattern } }]
+    if (ctx?.auth?.tenantId && ctx.container) {
+      const em = (ctx.container.resolve('em') as EntityManager).fork()
+      const matches = await resolveGeneratedCodesForSearch(em, trimmedSearch, {
+        tenantId: ctx.auth.tenantId,
+        organizationId: ctx.selectedOrganizationId ?? null,
+        organizationIds: ctx.organizationIds,
+      })
+      if (matches.length > 0) {
+        matchedGeneratedCodesByRequest.set(
+          ctx.container,
+          new Map(matches.map((match) => [match.codeId, match])),
+        )
+        orBranches.push({ id: { $in: matches.map((match) => match.codeId) } })
+      }
+    }
+    filters.$or = orBranches
   }
   if (query.type && (promotionCodeTypeValues as readonly string[]).includes(query.type)) {
     filters.type = { $eq: query.type }
@@ -61,6 +87,34 @@ function buildCodeListFilters(query: CodeListQuery): Record<string, unknown> {
   if (active !== null) filters.active = { $eq: active }
   return filters
 }
+
+export function attachMatchedGeneratedCodesToListPayload(
+  payload: { items?: unknown[] } | null | undefined,
+  ctx?: Pick<CrudCtx, 'container'> & { exportFormat?: unknown },
+): void {
+  if (!payload || !Array.isArray(payload.items) || ctx?.exportFormat || !ctx?.container) return
+  const matches = matchedGeneratedCodesByRequest.get(ctx.container)
+  if (!matches || matches.size === 0) return
+  for (const item of payload.items) {
+    if (!item || typeof item !== 'object') continue
+    const record = item as Record<string, unknown>
+    if (typeof record.id !== 'string') continue
+    const match = matches.get(record.id)
+    if (match) {
+      record.matchedGeneratedCode = {
+        id: match.id,
+        code: match.code,
+        active: match.active,
+      }
+    }
+  }
+}
+
+const matchedGeneratedCodeSchema = z.object({
+  id: z.string().uuid(),
+  code: z.string(),
+  active: z.boolean(),
+})
 
 // §API Contracts "Optimistic locking" (default-on, root AGENTS.md): list/detail responses
 // carry `updatedAt` so `CrudForm` can auto-derive its conflict header.
@@ -81,6 +135,7 @@ const codeListItemSchema = z.object({
   usageAmount: z.number().nullable().optional(),
   usagePerCustomer: z.number().nullable().optional(),
   active: z.boolean(),
+  matchedGeneratedCode: matchedGeneratedCodeSchema.nullable().optional(),
   createdAt: z.string().nullable().optional(),
   updatedAt: z.string().nullable().optional(),
 })
@@ -129,7 +184,7 @@ const crud = makeCrudRoute<unknown, unknown, CodeListQuery>({
       createdAt: F.created_at,
       updatedAt: F.updated_at,
     },
-    buildFilters: async (query) => buildCodeListFilters(query),
+    buildFilters: async (query, ctx) => buildCodeListFilters(query, ctx),
     transformItem: (item: any) => ({
       id: item.id,
       organizationId: item.organization_id ?? null,
@@ -150,6 +205,11 @@ const crud = makeCrudRoute<unknown, unknown, CodeListQuery>({
       createdAt: item.created_at,
       updatedAt: item.updated_at,
     }),
+  },
+  hooks: {
+    afterList: async (res, ctx) => {
+      attachMatchedGeneratedCodesToListPayload(res, ctx)
+    },
   },
   // Command-driven writes (per `packages/core/AGENTS.md` → "### CRUD Routes" /
   // "Command Side Effects"): create/update/delete all delegate to `commands/codes.ts`

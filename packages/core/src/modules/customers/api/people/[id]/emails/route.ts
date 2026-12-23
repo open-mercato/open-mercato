@@ -25,6 +25,9 @@ export const metadata = {
   },
 }
 
+const MAX_COMPOSE_PLAIN_BODY_CHARS = 50_000
+const MAX_COMPOSE_HTML_BODY_CHARS = 100_000
+
 const composeSchema = z
   .object({
     userChannelId: z.string().uuid(),
@@ -32,14 +35,24 @@ const composeSchema = z
     cc: z.array(z.string().email()).max(50).optional(),
     bcc: z.array(z.string().email()).max(50).optional(),
     subject: z.string().min(1).max(500),
-    body: z.string().min(1).max(200_000),
+    body: z.string().min(1).max(MAX_COMPOSE_HTML_BODY_CHARS),
     bodyFormat: z.enum(['text', 'html']).default('html'),
     visibility: z.enum(['private', 'shared']).default('private'),
     inReplyTo: z.string().max(500).optional(),
     references: z.array(z.string().max(500)).max(50).optional(),
     parentMessageId: z.string().uuid().optional(),
+    scheduledAt: z.coerce.date().optional(),
   })
   .strict()
+  .superRefine((data, ctx) => {
+    if (data.bodyFormat === 'text' && data.body.length > MAX_COMPOSE_PLAIN_BODY_CHARS) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['body'],
+        message: `Plain-text email body must contain at most ${MAX_COMPOSE_PLAIN_BODY_CHARS} characters`,
+      })
+    }
+  })
 
 type RbacService = {
   userHasAllFeatures: (
@@ -215,6 +228,7 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
       inReplyTo: body.inReplyTo,
       references: body.references,
       parentMessageId: body.parentMessageId,
+      scheduledAt: body.scheduledAt,
       channelMetadata: {
         crmVisibility: body.visibility,
         crmPersonId: personId,
@@ -235,12 +249,21 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
         ...(sendResult.code ? { code: sendResult.code } : {}),
         ...(sendResult.reasonCode ? { reasonCode: sendResult.reasonCode } : {}),
         ...(sendResult.recipients ? { recipients: sendResult.recipients } : {}),
+        ...(sendResult.fieldErrors ? { fieldErrors: sendResult.fieldErrors } : {}),
       },
       { status: sendResult.status, headers: sendResult.headers },
     )
   }
 
   await guardResult.runAfterSuccess()
+
+  if (sendResult.scheduledAt) {
+    return NextResponse.json({
+      messageId: sendResult.messageId,
+      threadId: sendResult.threadId,
+      scheduledAt: sendResult.scheduledAt,
+    })
+  }
 
   // Delivery is async (handled by the outbound queue worker), so this is the
   // enqueue time — not the provider send time — and the provider's external
@@ -259,13 +282,13 @@ export const openApi = {
       summary: 'Compose + send an email anchored to a Person',
       tags: ['Customers', 'Email'],
       responses: [
-        { status: 200, description: 'Email queued for send' },
-        { status: 400, description: 'Invalid person id' },
+        { status: 200, description: 'Email queued for send, or scheduled when `scheduledAt` is set (response carries `scheduledAt` instead of `queuedAt`)' },
+        { status: 400, description: 'Invalid person id, or `scheduledAt` is in the past, too far ahead or not a whole minute (`fieldErrors.scheduledAt`)' },
         { status: 401, description: 'Unauthorized' },
         { status: 403, description: 'Missing customers.email.compose feature or mutation guard rejection' },
         { status: 404, description: 'Person or channel not found, or the reply parent is not an email the caller can see on this Person' },
         { status: 409, description: 'Channel not connected or CRM outreach suppressed (do_not_contact / do_not_email)' },
-        { status: 422, description: 'Invalid request body' },
+        { status: 422, description: 'Invalid request body, or `scheduledAt` set while scheduled sending is unavailable' },
         { status: 500, description: 'Send failed' },
       ],
     },

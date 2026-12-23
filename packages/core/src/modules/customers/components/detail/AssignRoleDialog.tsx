@@ -22,7 +22,7 @@ import {
 import type { DictionaryEntryOption } from '@open-mercato/core/modules/dictionaries/lib/clientEntries'
 import type { RoleAssignment } from './RoleAssignmentRow'
 import { useCurrentOrganization } from '@open-mercato/ui/backend/BackendChromeProvider'
-import { fetchAssignableStaffMembersPage } from './assignableStaff'
+import { fetchAssignableStaffMembersPage } from '@open-mercato/core/modules/customers/lib/assignableStaff'
 
 const MANAGE_ROLE_TYPES_HREF = '/backend/config/customers'
 

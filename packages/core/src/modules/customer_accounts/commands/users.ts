@@ -10,6 +10,7 @@ import { CustomerRole, CustomerUser, CustomerUserRole } from '../data/entities'
 import { adminCreateUserSchema, adminRecordSchema, adminUserUpdateCommandSchema } from '../data/validators'
 import { emitCustomerAccountsEvent } from '../events'
 import { isCustomerEntityRegistered, isOwnedCompanyEntity, isOwnedPersonEntity } from '../lib/customerEntityOwnership'
+import { dispatchUserDeletionCleanup, erasedEmailForCustomerUser } from '../lib/deletionCleanup'
 import type { CustomerRbacService } from '../services/customerRbacService'
 import type { CustomerSessionService } from '../services/customerSessionService'
 import type { CustomerUserService } from '../services/customerUserService'
@@ -145,14 +146,65 @@ const deleteUser: CommandHandler<unknown, AdminMutationResult> = {
   async execute(input, ctx) {
     const { id } = adminRecordSchema.parse(input)
     const { scope, actorId, em } = await requireAdminScope(ctx, 'customer_accounts.manage', id)
-    const user = await loadUser(em, ctx, id, scope)
-    await ctx.container.resolve<CustomerUserService>('customerUserService').softDelete(id, scope)
+    const activeUser = await findOneWithDecryption(
+      em,
+      CustomerUser,
+      { ...scope, id, deletedAt: null },
+      undefined,
+      scope,
+    )
+
+    if (activeUser) {
+      await enforceCommandOptimisticLockWithGuards(ctx.container, {
+        resourceKind: 'customer_accounts.user',
+        resourceId: id,
+        current: activeUser.updatedAt ?? activeUser.createdAt ?? null,
+        request: ctx.request,
+      })
+      await ctx.container.resolve<CustomerUserService>('customerUserService').softDelete(id, scope, {
+        deletedBy: actorId,
+      })
+      await ctx.container.resolve<CustomerSessionService>('customerSessionService').revokeAllUserSessions(id)
+      await ctx.container.resolve<CustomerRbacService>('customerRbacService')?.invalidateUserCache(id)
+
+      await dispatchUserDeletionCleanup(
+        em,
+        {
+          id,
+          email: activeUser.email,
+          ...scope,
+          deletedBy: actorId,
+        },
+        { rethrowOnError: true },
+      )
+      return { id }
+    }
+
+    const { translate } = await resolveTranslations()
+    const pendingUser = assertFound(
+      await findOneWithDecryption(
+        em,
+        CustomerUser,
+        { ...scope, id, deletedAt: { $ne: null }, deletionCleanupPendingAt: { $ne: null } },
+        undefined,
+        scope,
+      ),
+      translate('customer_accounts.admin.detail.error.notFound', 'User not found'),
+    )
     await ctx.container.resolve<CustomerSessionService>('customerSessionService').revokeAllUserSessions(id)
     await ctx.container.resolve<CustomerRbacService>('customerRbacService')?.invalidateUserCache(id)
 
-    void emitCustomerAccountsEvent('customer_accounts.user.deleted', {
-      id, email: user.email, ...scope, deletedBy: actorId,
-    }, organizationEventScope(scope)).catch(() => undefined)
+    await dispatchUserDeletionCleanup(
+      em,
+      {
+        id,
+        email: erasedEmailForCustomerUser(id),
+        ...scope,
+        deletedBy: pendingUser.deletionCleanupDeletedBy ?? actorId,
+        attempts: pendingUser.deletionCleanupAttempts,
+      },
+      { rethrowOnError: true },
+    )
     return { id }
   },
   buildLog: adminLog('customer_accounts.user', 'customer_accounts.actions.deleteUser'),

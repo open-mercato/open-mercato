@@ -1,7 +1,9 @@
 {
   "notifications.categories.wms": "Lager",
+  "search.entityType.wms.asn": "Lieferavis",
   "search.entityType.wms.inventory_lot": "Lagerbestand",
   "search.entityType.wms.product_inventory_profile": "Bestandsprofil",
+  "search.entityType.wms.putaway_task": "Einlagerungsaufgabe",
   "search.entityType.wms.warehouse": "Lager",
   "search.entityType.wms.warehouse_location": "Lagerort",
   "wms.api.catalogVariantLabels.errors.tooManyIds": "Zu viele IDs",

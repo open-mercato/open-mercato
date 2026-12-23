@@ -93,6 +93,10 @@
       "types": "./src/lib/bootstrap/dynamicLoader.ts",
       "default": "./dist/lib/bootstrap/dynamicLoader.js"
     },
+    "./lib/auth/cookies": {
+      "types": "./src/lib/auth/cookies.ts",
+      "default": "./dist/lib/auth/cookies.js"
+    },
     "./lib/auth/principal-service": {
       "types": "./src/lib/auth/principal-service.ts",
       "default": "./dist/lib/auth/principal-service.js"

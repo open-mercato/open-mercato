@@ -24,7 +24,7 @@ import { createProfiler, shouldEnableProfiler, type Profiler } from '@open-merca
 import type { VectorIndexService } from '@open-mercato/search/vector'
 import { decryptIndexDocCustomFields } from '@open-mercato/shared/lib/encryption/indexDoc'
 import { canResolveServiceReadDeks, type TenantKeyService } from '@open-mercato/shared/lib/encryption/serviceKeys'
-import { decryptCustomEntityDocument, isCustomEntityDocumentCiphertext } from '@open-mercato/shared/lib/encryption/customEntityDoc'
+import { decryptCustomEntityDocument, isCustomEntityDocumentCiphertext, type CustomEntityDocumentField } from '@open-mercato/shared/lib/encryption/customEntityDoc'
 import type { TenantDataEncryptionService, TenantFieldDecryptor } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import {
   DECLINED_ENCRYPTED_SORT_LOG_MESSAGE,
@@ -99,7 +99,6 @@ import {
   resolveEncryptedSortFields,
   resolveEncryptedSortMaxRows,
   selectSortedPage,
-  sortRowsInMemory,
 } from '@open-mercato/shared/lib/query/encrypted-sort'
 import { LIST_COUNT_ALIAS, resolveListCountCap, takeListCount } from '@open-mercato/shared/lib/query/count-cap'
 import { queryExportContinuation, registerExportContinuation, type ExportPage } from '@open-mercato/shared/lib/query/export-continuation'
@@ -2678,7 +2677,7 @@ export class HybridQueryEngine implements QueryEngine {
   ): AnyBuilder {
     if (authorizedCustomFields && !authorizedCustomFields.includes(key.slice(3))) return q.where(sql<boolean>`false`)
     const textExpr = this.cfTextExprAlias(alias, key, authorizedCustomFields !== undefined)
-    const arrExpr = sql<unknown>`(${sql.ref(alias + '.doc')} -> ${key})`
+    const arrExpr = this.jsonbSqlAlias(alias, key, authorizedCustomFields !== undefined)
     const arrContains = (val: unknown) => sql<boolean>`${arrExpr} @> ${JSON.stringify([val])}::jsonb`
 
     if ((op === 'like' || op === 'ilike') && search?.enabled && typeof value === 'string' && !isPlaintextCfPolicyBypass(search, key)) {
@@ -3324,13 +3323,102 @@ export class HybridQueryEngine implements QueryEngine {
     const serviceReportsDisabled = (): boolean =>
       typeof encryptionService?.isEnabled === 'function' && encryptionService.isEnabled() === false
     let sealedDocumentServiceError: Error | null = null
-    const assertDocumentOpened = (doc: Record<string, unknown>): void => {
-      if (documentEncryptionService || !encryptedKeys.size) return
-      const sealed = Object.entries(doc).some(([key, value]) => isProtected(key)
+    const hasProtectedCiphertext = (doc: Record<string, unknown>): boolean => {
+      if (!encryptedKeys.size) return false
+      return Object.entries(doc).some(([key, value]) => isProtected(key)
         && (isCustomEntityDocumentCiphertext(value) || (Array.isArray(value) && value.some(isCustomEntityDocumentCiphertext))))
-      if (!sealed || serviceReportsDisabled()) return
+    }
+    const assertDocumentOpened = (doc: Record<string, unknown>): void => {
+      if (documentEncryptionService || !hasProtectedCiphertext(doc) || serviceReportsDisabled()) return
       sealedDocumentServiceError ??= createSealedDocumentServiceError(entity)
       throw sealedDocumentServiceError
+    }
+
+    const fieldsByScope = new Map<string | null, Map<string | null, readonly CustomEntityDocumentField[]>>()
+    const resolveScopeFields = (organizationId: string | null, tenantId: string | null): readonly CustomEntityDocumentField[] => {
+      let orgMap = fieldsByScope.get(tenantId)
+      if (!orgMap) {
+        orgMap = new Map()
+        fieldsByScope.set(tenantId, orgMap)
+      }
+      const cached = orgMap.get(organizationId)
+      if (cached) return cached
+      const fields = Object.entries(resolveKinds(organizationId, tenantId)).map(([key, kind]) => ({
+        key,
+        kind,
+        encrypted: encryptedKeys.has(key),
+      }))
+      orgMap.set(organizationId, fields)
+      return fields
+    }
+
+    const dekCache = new Map<string | null, string | null>()
+    const dekInFlight = new Map<string, Promise<void>>()
+
+    const runSingleFlightDecrypt = async (
+      item: Record<string, unknown>,
+      fields: readonly CustomEntityDocumentField[],
+      tenantId: string,
+    ): Promise<Record<string, unknown>> => {
+      let finishInFlight!: () => void
+      const inFlight = new Promise<void>((resolve) => {
+        finishInFlight = resolve
+      })
+      dekInFlight.set(tenantId, inFlight)
+      try {
+        const rowCache = new Map<string | null, string | null>()
+        const next = await decryptCustomEntityDocument(item, fields, tenantId, documentEncryptionService, rowCache)
+        const resolvedKey = rowCache.get(tenantId)
+        if (typeof resolvedKey === 'string' && resolvedKey.length > 0) {
+          dekCache.set(tenantId, resolvedKey)
+        }
+        return next
+      } finally {
+        if (dekInFlight.get(tenantId) === inFlight) dekInFlight.delete(tenantId)
+        finishInFlight()
+      }
+    }
+
+    const decryptDocumentWithScanCache = async (
+      item: Record<string, unknown>,
+      fields: readonly CustomEntityDocumentField[],
+      tenantId: string | null,
+    ): Promise<Record<string, unknown>> => {
+      if (!documentEncryptionService || !tenantId) {
+        return decryptCustomEntityDocument(item, fields, tenantId, documentEncryptionService)
+      }
+      while (!dekCache.has(tenantId) && dekInFlight.has(tenantId)) {
+        await dekInFlight.get(tenantId)
+      }
+      const cachedKey = dekCache.get(tenantId)
+      if (typeof cachedKey === 'string' && cachedKey.length > 0) {
+        const rowCache = new Map<string | null, string | null>([[tenantId, cachedKey]])
+        let needsRetry = false
+        let next: Record<string, unknown> | undefined
+        try {
+          next = await decryptCustomEntityDocument(item, fields, tenantId, documentEncryptionService, rowCache)
+          needsRetry = hasProtectedCiphertext(next)
+        } catch {
+          needsRetry = true
+        }
+        if (!needsRetry) return next!
+        if (dekCache.get(tenantId) === cachedKey) dekCache.delete(tenantId)
+        while (!dekCache.has(tenantId) && dekInFlight.has(tenantId)) {
+          await dekInFlight.get(tenantId)
+        }
+        const refreshedKey = dekCache.get(tenantId)
+        if (typeof refreshedKey === 'string' && refreshedKey.length > 0 && refreshedKey !== cachedKey) {
+          return decryptCustomEntityDocument(
+            item,
+            fields,
+            tenantId,
+            documentEncryptionService,
+            new Map<string | null, string | null>([[tenantId, refreshedKey]]),
+          )
+        }
+        return runSingleFlightDecrypt(item, fields, tenantId)
+      }
+      return runSingleFlightDecrypt(item, fields, tenantId)
     }
 
     const decryptRow = async (item: Record<string, unknown>): Promise<Record<string, unknown>> => {
@@ -3344,8 +3432,8 @@ export class HybridQueryEngine implements QueryEngine {
           callerOrganizationId: hasOrganizationScope ? null : opts.organizationId ?? null,
         })
         if (decision.decrypt) {
-          const fields = Object.entries(resolveKinds(decision.organizationId, decision.tenantId)).map(([key, kind]) => ({ key, kind, encrypted: encryptedKeys.has(key) }))
-          next = await decryptCustomEntityDocument(item, fields, decision.tenantId, documentEncryptionService)
+          const fields = resolveScopeFields(decision.organizationId, decision.tenantId)
+          next = await decryptDocumentWithScanCache(item, fields, decision.tenantId)
           assertDocumentOpened(next)
         }
       }
@@ -3384,9 +3472,12 @@ export class HybridQueryEngine implements QueryEngine {
           if (isProtected(sort.field)) assertCustomDocumentPlaintext(customDocumentValue(row, sort.field, authorizedCustomFields !== undefined))
         }
       }
-      candidates = sortRowsInMemory(candidates, (opts.sort ?? []).map((sort) => ({ ...sort, field: sort.field.startsWith('cf:') ? this.sanitize(sort.field) : sort.field })))
       const total = candidates.length
-      const items = candidates.slice((page - 1) * pageSize, page * pageSize).map((row) => {
+      const resolvedSorts = (opts.sort ?? []).map((sort) => ({
+        ...sort,
+        field: sort.field.startsWith('cf:') ? this.sanitize(sort.field) : sort.field,
+      }))
+      const items = selectSortedPage(candidates, resolvedSorts, page, pageSize).map((row) => {
         const projected = { ...row }
         for (const field of hiddenFields) delete projected[field]
         for (const comparisonAlias of jsonComparisonAliases.values()) delete projected[comparisonAlias]

@@ -327,6 +327,42 @@ describe('requestApproval', () => {
   })
 })
 
+describe('checkRequestEligibility', () => {
+  const requester = { actorType: 'customer_user' as const, actorId: REQUESTER_ID }
+
+  it('is eligible for a customer user of the buyer company, with no write and no event', async () => {
+    const { em, service } = setup()
+    await expect(
+      service.checkRequestEligibility!({ scope: SCOPE, buyer: { customerIds: [PERSON_ID, COMPANY_ID] }, requestedBy: requester }),
+    ).resolves.toEqual({ eligible: true })
+    expect(em.rows).toEqual([])
+    expect(emitted()).toEqual([])
+  })
+
+  it('answers company_required where requestApproval answers invalid_buyer', async () => {
+    const { em, service } = setup()
+    const refusals = [
+      { buyer: { customerIds: [PERSON_ID] }, requestedBy: requester },
+      { buyer: { customerIds: [] }, requestedBy: requester },
+      { buyer: { customerIds: [COMPANY_ID] }, requestedBy: { ...requester, actorId: OTHER_COMPANY_USER_ID } },
+    ]
+    for (const refusal of refusals) {
+      await expect(service.checkRequestEligibility!({ scope: SCOPE, ...refusal })).resolves.toEqual({
+        eligible: false,
+        reason: 'company_required',
+      })
+      await expectServiceError(
+        service.requestApproval(
+          requestInput({ buyer: refusal.buyer, requestedBy: { ...refusal.requestedBy, customerEntityId: COMPANY_ID } }),
+        ),
+        'invalid_buyer',
+      )
+    }
+    expect(em.rows).toEqual([])
+    expect(emitted()).toEqual([])
+  })
+})
+
 describe('reads with derived expiry', () => {
   it('reports a pending row past expires_at as expired and hides it from getActiveApprovalForSubject', async () => {
     const { em, service } = setup()

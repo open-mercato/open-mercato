@@ -1,7 +1,12 @@
 import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
-import { withRequiredFeatures, type CommandFeatureScope } from './featureGuard'
+import {
+  assertRecordCommandFeatures,
+  resolveInputFeatureScope,
+  withRequiredFeatures,
+  type CommandFeatureRequirement,
+} from './featureGuard'
 import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { LockMode } from '@mikro-orm/core'
@@ -94,6 +99,8 @@ type PutawayTaskSnapshot = {
   updatedAt: string
 }
 
+const PUTAWAY_MANAGE_FEATURES = [['wms.manage_putaway']] as const
+
 function resolveScope(
   ctx: CommandRuntimeContext,
   fallback?: { tenantId?: string | null; organizationId?: string | null },
@@ -155,19 +162,6 @@ async function resolvePutawayExecutionAuthorization(
   }
 }
 
-function resolvePutawayExecutionFeatureScope(
-  input: { tenantId?: string | null; organizationId?: string | null } | undefined,
-  ctx: CommandRuntimeContext,
-): CommandFeatureScope {
-  const tenantId = input?.tenantId ?? ctx.organizationScope?.tenantId ?? ctx.auth?.tenantId ?? null
-  const organizationId = input?.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
-  if (ctx.auth) {
-    if (input?.tenantId) ensureTenantScope(ctx, input.tenantId)
-    if (input?.organizationId) ensureOrganizationScope(ctx, input.organizationId)
-  }
-  return { tenantId, organizationId }
-}
-
 function toJsonValue(value: Record<string, unknown> | null | undefined): JsonValue | null | undefined {
   if (value === undefined) return undefined
   return (value ?? null) as JsonValue | null
@@ -203,6 +197,7 @@ async function loadPutawayTask(
   em: EntityManager,
   ctx: CommandRuntimeContext,
   id: string,
+  requiredFeatures: CommandFeatureRequirement = PUTAWAY_MANAGE_FEATURES,
 ): Promise<PutawayTask> {
   const task = await findOneWithDecryption(
     em,
@@ -212,8 +207,7 @@ async function loadPutawayTask(
     resolveScope(ctx),
   )
   if (!task) throw new CrudHttpError(404, { error: 'Putaway task not found.' })
-  ensureTenantScope(ctx, task.tenantId)
-  ensureOrganizationScope(ctx, task.organizationId)
+  await assertRecordCommandFeatures(ctx, task, requiredFeatures)
   return task
 }
 
@@ -257,7 +251,13 @@ async function withLockedPutawayTask<T>(
   })
 }
 
-async function requireWarehouse(em: EntityManager, ctx: CommandRuntimeContext, warehouseId: string, scope: Scope) {
+async function requireWarehouse(
+  em: EntityManager,
+  ctx: CommandRuntimeContext,
+  warehouseId: string,
+  scope: Scope,
+  requiredFeatures: CommandFeatureRequirement = PUTAWAY_MANAGE_FEATURES,
+) {
   const warehouse = await findOneWithDecryption(
     em,
     Warehouse,
@@ -266,8 +266,7 @@ async function requireWarehouse(em: EntityManager, ctx: CommandRuntimeContext, w
     scope,
   )
   if (!warehouse) throw new CrudHttpError(404, { error: 'Warehouse not found.' })
-  ensureTenantScope(ctx, warehouse.tenantId)
-  ensureOrganizationScope(ctx, warehouse.organizationId)
+  await assertRecordCommandFeatures(ctx, warehouse, requiredFeatures)
   return warehouse
 }
 
@@ -277,7 +276,7 @@ async function requireActiveLocation(
   locationId: string,
   warehouseId: string,
   scope: Scope,
-  options?: { lock?: boolean },
+  options?: { lock?: boolean; requiredFeatures?: CommandFeatureRequirement },
 ) {
   const location = await findOneWithDecryption(
     em,
@@ -287,8 +286,7 @@ async function requireActiveLocation(
     scope,
   )
   if (!location) throw new CrudHttpError(404, { error: 'Warehouse location not found.' })
-  ensureTenantScope(ctx, location.tenantId)
-  ensureOrganizationScope(ctx, location.organizationId)
+  await assertRecordCommandFeatures(ctx, location, options?.requiredFeatures ?? PUTAWAY_MANAGE_FEATURES)
   const locationWarehouseId = typeof location.warehouse === 'string' ? location.warehouse : location.warehouse.id
   if (locationWarehouseId !== warehouseId) {
     throw new CrudHttpError(422, { error: 'invalid_location' })
@@ -1120,14 +1118,16 @@ const completePutawayTaskCommand: CommandHandler<
         }
       }
 
-      await requireActiveLocation(trx, ctx, task.sourceLocationId, warehouseId, scope)
+      await requireActiveLocation(trx, ctx, task.sourceLocationId, warehouseId, scope, {
+        requiredFeatures: PUTAWAY_EXECUTION_FEATURES,
+      })
       const targetLocation = await requireActiveLocation(
         trx,
         ctx,
         input.targetLocationId,
         warehouseId,
         scope,
-        { lock: true },
+        { lock: true, requiredFeatures: PUTAWAY_EXECUTION_FEATURES },
       )
       assertPutawayTargetLocationType(targetLocation.type)
       await assertDestinationHasRemainingCapacity(
@@ -1252,23 +1252,23 @@ const cancelPutawayTaskCommand: CommandHandler<PutawayTaskCancelInput, { taskId:
     buildCrudLog(ctx, input, result?.taskId ?? null, 'wms.audit.putaway.cancel', 'Cancel putaway task'),
 }
 
-registerCommand(withRequiredFeatures(createPutawayTaskCommand, [['wms.manage_putaway']]))
-registerCommand(withRequiredFeatures(updatePutawayTaskCommand, [['wms.manage_putaway']]))
-registerCommand(withRequiredFeatures(deletePutawayTaskCommand, [['wms.manage_putaway']]))
-registerCommand(withRequiredFeatures(createPutawayTaskFromBalanceCommand, [['wms.manage_putaway']]))
-registerCommand(withRequiredFeatures(assignPutawayTaskCommand, [['wms.manage_putaway']]))
+registerCommand(withRequiredFeatures(createPutawayTaskCommand, PUTAWAY_MANAGE_FEATURES, resolveInputFeatureScope))
+registerCommand(withRequiredFeatures(updatePutawayTaskCommand, PUTAWAY_MANAGE_FEATURES, resolveInputFeatureScope))
+registerCommand(withRequiredFeatures(deletePutawayTaskCommand, PUTAWAY_MANAGE_FEATURES, resolveInputFeatureScope))
+registerCommand(withRequiredFeatures(createPutawayTaskFromBalanceCommand, PUTAWAY_MANAGE_FEATURES, resolveInputFeatureScope))
+registerCommand(withRequiredFeatures(assignPutawayTaskCommand, PUTAWAY_MANAGE_FEATURES, resolveInputFeatureScope))
 registerCommand(
   withRequiredFeatures(
     startPutawayTaskCommand,
     PUTAWAY_EXECUTION_FEATURES,
-    resolvePutawayExecutionFeatureScope,
+    resolveInputFeatureScope,
   ),
 )
 registerCommand(
   withRequiredFeatures(
     completePutawayTaskCommand,
     PUTAWAY_EXECUTION_FEATURES,
-    resolvePutawayExecutionFeatureScope,
+    resolveInputFeatureScope,
   ),
 )
-registerCommand(withRequiredFeatures(cancelPutawayTaskCommand, [['wms.manage_putaway']]))
+registerCommand(withRequiredFeatures(cancelPutawayTaskCommand, PUTAWAY_MANAGE_FEATURES, resolveInputFeatureScope))
