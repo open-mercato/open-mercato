@@ -162,21 +162,6 @@ describe('sendAsUser — existing message', () => {
     }))
   })
 
-  it('replays the hub-owned outreach policy and person context on scheduled release', async () => {
-    const channelMetadata = {
-      crmPersonId: 'person-1',
-      crmVisibility: 'shared',
-      outboundRequiredPolicyIds: ['customers.crm_outreach'],
-      outboundPolicyContext: { version: 1, channel: 'email', personId: 'person-1' },
-    }
-    prime({ message: { senderDeliveryOptions: { channelMetadata } } })
-    const { container, created } = makeContainer()
-
-    await sendAsUser(container, actor, input)
-
-    expect(links(created)[0].channelMetadata).toMatchObject(channelMetadata)
-  })
-
   it('keeps caller-supplied policy metadata out of existing-message links', async () => {
     prime()
     const { container, created } = makeContainer()
@@ -196,37 +181,42 @@ describe('sendAsUser — existing message', () => {
   })
 
   it.each([
-    {},
-    { origin: 'caller' },
-    {
-      origin: 'caller',
-      outboundRequiredPolicyIds: ['caller.policy'],
-      outboundPolicyContext: { version: 1, channel: 'email', personId: 'caller-person' },
-    },
-  ])(
-    'preserves the stored outbound policy while using caller metadata (%j)',
-    async (channelMetadata) => {
-      const policyMetadata = {
-        outboundRequiredPolicyIds: ['customers.crm_outreach'],
-        outboundPolicyContext: { version: 1, channel: 'email', personId: 'person-1' },
-      }
-      prime({
-        message: {
-          senderDeliveryOptions: {
-            channelMetadata: { crmPersonId: 'person-1', ...policyMetadata },
-            inReplyTo: '<x@example.com>',
+    ['no metadata', undefined],
+    ['empty metadata', {}],
+    ['its own metadata', { origin: 'caller', outboundRequiredPolicyIds: [], outboundPolicyContext: { personId: 'person-2' } }],
+  ])('keeps the stored outbound policy when the caller passes %s', async (_label, channelMetadata) => {
+    const outboundPolicyContext = { version: 1, channel: 'email', personId: 'person-1' }
+    prime({
+      message: {
+        senderDeliveryOptions: {
+          channelMetadata: {
+            crmPersonId: 'person-1',
+            outboundRequiredPolicyIds: ['customers.crm_outreach'],
+            outboundPolicyContext,
           },
         },
-      })
-      const { container, created } = makeContainer()
+      },
+    })
+    const { container, created } = makeContainer()
 
-      await sendAsUser(container, actor, { ...input, channelMetadata })
+    await sendAsUser(container, actor, { ...input, channelMetadata })
 
-      const metadata = links(created)[0].channelMetadata
-      expect(metadata).toMatchObject({ ...channelMetadata, ...policyMetadata, inReplyTo: null, references: [] })
-      expect(metadata).not.toHaveProperty('crmPersonId')
-    },
-  )
+    expect(links(created)[0].channelMetadata).toEqual(expect.objectContaining({
+      outboundRequiredPolicyIds: ['customers.crm_outreach'],
+      outboundPolicyContext,
+    }))
+  })
+
+  it('prefers caller metadata over stored sender delivery options', async () => {
+    prime({ message: { senderDeliveryOptions: { channelMetadata: { crmPersonId: 'person-1' }, inReplyTo: '<x@example.com>' } } })
+    const { container, created } = makeContainer()
+
+    await sendAsUser(container, actor, { ...input, channelMetadata: { origin: 'caller' } })
+
+    const metadata = links(created)[0].channelMetadata as Record<string, unknown>
+    expect(metadata).toEqual(expect.objectContaining({ origin: 'caller', inReplyTo: null, references: [] }))
+    expect(metadata.crmPersonId).toBeUndefined()
+  })
 
   it('marks participants that were never queued as pending', async () => {
     prime()

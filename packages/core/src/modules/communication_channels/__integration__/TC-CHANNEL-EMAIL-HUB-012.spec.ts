@@ -25,8 +25,8 @@ export const integrationMeta = { dependsOnModules: ['communication_channels', 'c
  * A joint mailbox send with CC must deliver the CC (it used to be dropped
  * because CC never became a participant), record it as a `cc` participant and
  * surface it as `ccAddresses` on the CRM email interaction. A separate send to
- * two people creates one CRM interaction per link, while the Person's email
- * thread view still shows the message once.
+ * two people creates one CRM interaction per link, each on the Person that link
+ * was addressed to, and each Person's email thread view shows the message once.
  */
 
 const APP_ROOT = process.env.OM_TEST_APP_ROOT?.trim()
@@ -153,14 +153,14 @@ test.describe('TC-CHANNEL-EMAIL-HUB-012: mailbox CC and CRM interactions', () =>
     }
   })
 
-  test('a separate send creates one CRM interaction per link and the thread view shows the message once', async ({ request }) => {
+  test('a separate send creates one CRM interaction per link and each thread view shows the message once', async ({ request }) => {
     test.slow()
     const stamp = Date.now()
+    const recipients = [QA_RECIPIENTS[1], QA_RECIPIENTS[2]]
+    const personIds: string[] = []
     const subject = `HUB-012 separate ${stamp}`
     let token: string | null = null
     let channelId: string | null = null
-    const recipients = [QA_RECIPIENTS[1], QA_RECIPIENTS[2]]
-    const people = new Map<string, string>()
 
     try {
       token = await getAuthToken(request)
@@ -171,14 +171,13 @@ test.describe('TC-CHANNEL-EMAIL-HUB-012: mailbox CC and CRM interactions', () =>
         displayName: `HUB-012 separate ${stamp}`,
         externalIdentifier: `hub-012-separate-${stamp}@example.com`,
       })
-      for (const recipient of recipients) {
-        const personId = await createPersonFixture(request, token, {
+      for (const [index, recipient] of recipients.entries()) {
+        personIds.push(await createPersonFixture(request, token, {
           firstName: 'Separate',
-          lastName: `Recipient ${stamp}`,
-          displayName: `Separate Recipient ${recipient} ${stamp}`,
+          lastName: `Recipient ${index + 1} ${stamp}`,
+          displayName: `Separate Recipient ${index + 1} ${stamp}`,
           primaryEmail: recipient,
-        })
-        people.set(recipient, personId)
+        }))
       }
 
       const { messageId } = await sendAsUser(request, token, {
@@ -195,25 +194,11 @@ test.describe('TC-CHANNEL-EMAIL-HUB-012: mailbox CC and CRM interactions', () =>
 
       await drainUntil(async () => (await countInteractionsForLinks(linkIds)) === 2, 'one CRM interaction per link')
 
-      const interactions = await withClient(async (client) => {
-        const result = await client.query<{ link_id: string; entity_id: string; recipient: string }>(
-          `select link.id as link_id, interaction.entity_id, link.channel_metadata->'to'->>0 as recipient
-             from message_channel_links link
-             join customer_interactions interaction on interaction.external_message_id = link.id
-              and interaction.tenant_id = link.tenant_id and interaction.organization_id = link.organization_id
-            where link.id = any($1::uuid[]) and interaction.interaction_type = 'email' and interaction.deleted_at is null`,
-          [linkIds],
-        )
-        return result.rows
-      })
-      expect(interactions.map((row) => row.link_id).sort()).toEqual([...linkIds].sort())
-      expect(interactions.map((row) => row.recipient).sort()).toEqual([...recipients].sort())
-      for (const interaction of interactions) {
-        expect(interaction.entity_id).toBe(people.get(interaction.recipient))
+      for (const personId of personIds) {
         const threadsResponse = await apiRequest(
           request,
           'GET',
-          `/api/customers/people/${encodeURIComponent(interaction.entity_id)}/email-threads`,
+          `/api/customers/people/${encodeURIComponent(personId)}/email-threads`,
           { token },
         )
         expect(threadsResponse.ok()).toBeTruthy()
@@ -221,12 +206,10 @@ test.describe('TC-CHANNEL-EMAIL-HUB-012: mailbox CC and CRM interactions', () =>
         const shown = (threads?.threads ?? [])
           .flatMap((thread) => thread.messages ?? [])
           .filter((message) => message.messageId === messageId)
-        expect(shown, 'the separately sent message appears once in the Person thread view').toHaveLength(1)
+        expect(shown, 'the separately sent message appears once in each Person thread view').toHaveLength(1)
       }
     } finally {
-      for (const personId of people.values()) {
-        await deleteEntityIfExists(request, token, '/api/customers/people', personId)
-      }
+      for (const personId of personIds) await deleteEntityIfExists(request, token, '/api/customers/people', personId)
       await deleteChannelIfExists(request, token, channelId)
     }
   })

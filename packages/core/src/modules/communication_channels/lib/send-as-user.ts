@@ -75,6 +75,17 @@ function omitHubOwnedMetadataKeys(metadata: Record<string, unknown> | undefined)
   return rest
 }
 
+function readStoredOutboundPolicy(
+  metadata: Record<string, unknown> | undefined,
+): Pick<OutboundDeliveryContent, 'requiredPolicyIds' | 'policyContext'> {
+  const policyIds = metadata?.[OUTBOUND_REQUIRED_POLICY_IDS_METADATA_KEY]
+  const policyContext = metadata?.[OUTBOUND_POLICY_CONTEXT_METADATA_KEY]
+  return {
+    requiredPolicyIds: Array.isArray(policyIds) ? policyIds.filter((id): id is string => typeof id === 'string') : [],
+    policyContext: policyContext && typeof policyContext === 'object' ? (policyContext as OutboundPolicyContext) : undefined,
+  }
+}
+
 export type SendAsUserActor = {
   userId: string
   tenantId: string
@@ -838,19 +849,6 @@ async function assertExistingMessageStillHandedOff(
   }
 }
 
-function readStoredOutboundPolicy(metadata: Record<string, unknown> | undefined) {
-  const policyIds = metadata?.[OUTBOUND_REQUIRED_POLICY_IDS_METADATA_KEY]
-  const context = metadata?.[OUTBOUND_POLICY_CONTEXT_METADATA_KEY]
-  return {
-    requiredPolicyIds: Array.isArray(policyIds)
-      ? policyIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
-      : [],
-    policyContext: context && typeof context === 'object' && 'version' in context && context.version === 1
-      ? context as OutboundPolicyContext
-      : undefined,
-  }
-}
-
 async function sendExistingMessageAsUser(
   container: AppContainer,
   actor: SendAsUserActor,
@@ -911,7 +909,7 @@ async function sendExistingMessageAsUser(
   const deliveries: OutboundDelivery[] = sendSeparately
     ? toParticipants.map((participant) => ({ externalParticipantId: participant.id, to: [participant.email] }))
     : [{ externalParticipantId: null, to }]
-  const stored = input.channelMetadata ? null : message.senderDeliveryOptions
+  const stored = message.senderDeliveryOptions ?? null
   const attachments = await resolveExistingMessageAttachments(container, em, actor, channel, message)
   if (!attachments.ok) return attachments
   const html = message.bodyFormat === 'markdown' && message.body.trim()
@@ -930,10 +928,10 @@ async function sendExistingMessageAsUser(
       html,
       cc,
       bcc,
-      inReplyTo: stored?.inReplyTo ?? null,
-      references: stored?.references ?? [],
+      inReplyTo: input.channelMetadata ? null : stored?.inReplyTo ?? null,
+      references: input.channelMetadata ? [] : stored?.references ?? [],
       channelMetadata: input.channelMetadata ?? stored?.channelMetadata,
-      ...readStoredOutboundPolicy(message.senderDeliveryOptions?.channelMetadata),
+      ...readStoredOutboundPolicy(stored?.channelMetadata),
       parentMessageId: message.parentMessageId ?? null,
       attachments: attachments.stored,
       deliveries,
