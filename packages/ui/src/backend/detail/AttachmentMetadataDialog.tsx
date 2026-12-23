@@ -766,6 +766,7 @@ export function AttachmentMetadataDialog({
                 loadingMessage={loadMessage}
                 readOnly={effectiveReadOnly}
                 readOnlyDisplay="fields"
+                customFieldsManageMode={effectiveReadOnly ? 'hidden' : undefined}
                 submitLabel={t('attachments.library.metadata.save', 'Save')}
                 hideFooterActions={dialogTab !== 'details' || effectiveReadOnly}
                 extraActions={

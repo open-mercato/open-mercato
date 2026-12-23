@@ -75,7 +75,7 @@ test('company v2 detail page enforces read-only UI with zero 403s for view-only 
     const path = `/backend/customers/companies-v2/${companyId}`
     await page.goto(path)
 
-    await expect(page.getByRole('heading', { name: companyName })).toBeVisible()
+    await expect(page.getByRole('heading', { name: companyName, exact: true })).toBeVisible()
     await expect(page.getByRole('tab', { name: 'Hierarchy' })).toBeVisible()
     await expect(page.getByRole('tab', { name: 'Addresses' })).toBeVisible()
     await expect(page.getByRole('tab', { name: /^(People|Deals|Changelog|Files)$/ })).toHaveCount(0)
@@ -92,7 +92,7 @@ test('company v2 detail page enforces read-only UI with zero 403s for view-only 
 
     await setAuthSessionCookies(page, adminToken, { locale: 'en' })
     await page.goto(path)
-    await expect(page.getByRole('heading', { name: companyName })).toBeVisible()
+    await expect(page.getByRole('heading', { name: companyName, exact: true })).toBeVisible()
     await expect(page.getByRole('button', { name: 'Delete company', exact: true })).toBeVisible()
     await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeVisible()
     await expect(page.getByRole('button', { name: 'Edit tags', exact: true })).toBeVisible()
@@ -146,7 +146,7 @@ test('person v2 detail page enforces read-only UI with zero 403s for view-only u
     const path = `/backend/customers/people-v2/${personId}`
     await page.goto(path)
 
-    await expect(page.getByRole('heading', { name: personName })).toBeVisible()
+    await expect(page.getByRole('heading', { name: personName, exact: true })).toBeVisible()
     await expect(page.getByRole('tab', { name: 'Emails' })).toHaveAttribute('aria-selected', 'true')
     await expect(page.getByRole('tab', { name: /^(Activities|Deals|Companies|Tasks|Files|Addresses|Change log)$/ })).toHaveCount(0)
 
@@ -160,7 +160,7 @@ test('person v2 detail page enforces read-only UI with zero 403s for view-only u
 
     await setAuthSessionCookies(page, adminToken, { locale: 'en' })
     await page.goto(path)
-    await expect(page.getByRole('heading', { name: personName })).toBeVisible()
+    await expect(page.getByRole('heading', { name: personName, exact: true })).toBeVisible()
     await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeVisible()
     await expect(page.getByRole('button', { name: 'Edit tags', exact: true })).toBeVisible()
     await expect(page.getByRole('tab', { name: 'Activities' })).toBeVisible()
@@ -218,31 +218,28 @@ test('deal detail page enforces read-only UI with zero 403s for view-only users'
     const path = `/backend/customers/deals/${dealId}`
     await page.goto(path)
 
-    await expect(page.getByRole('heading', { name: dealTitle })).toBeVisible()
+    await expect(page.getByRole('heading', { name: dealTitle, exact: true })).toBeVisible()
     await expect(page.getByRole('tab', { name: 'Activities' })).toHaveAttribute('aria-selected', 'true')
-    await expect(page.getByRole('tab', { name: /^(Notes|Files|Changelog)$/ })).toHaveCount(0)
+    await expect(page.getByRole('tab', { name: /^(Companies|Notes|Files|Changelog)$/ })).toHaveCount(0)
 
     await expect(page.getByRole('button', { name: 'Save', exact: true })).toHaveCount(0)
     await expect(page.getByRole('button', { name: 'Delete', exact: true })).toHaveCount(0)
     await expect(page.getByRole('button', { name: /^(Send message|Compose message|Version history|Mark won|Mark lost|Log activity)$/ })).toHaveCount(0)
-
-    await page.getByRole('tab', { name: 'Companies' }).click()
-    await expect(page.getByText(companyName, { exact: true }).first()).toBeVisible()
-    await expect(page.getByRole('button', { name: /Manage links/i })).toHaveCount(0)
     await expect(page.getByRole('link', { name: companyName })).toHaveCount(0)
 
-    await page.getByRole('tab', { name: 'People' }).click()
+    await page.getByRole('tab', { name: /^People/ }).click()
+    await expect(page.getByText(personName, { exact: true }).first()).toBeVisible()
     await expect(page.getByRole('button', { name: /^(Add person|Link existing person)$/ })).toHaveCount(0)
 
     expect(forbidden, `Unexpected 403 responses for deal viewer: ${forbidden.join(', ')}`).toEqual([])
 
     await setAuthSessionCookies(page, adminToken, { locale: 'en' })
     await page.goto(path)
-    await expect(page.getByRole('heading', { name: dealTitle })).toBeVisible()
+    await expect(page.getByRole('heading', { name: dealTitle, exact: true })).toBeVisible()
     await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeVisible()
     await expect(page.getByRole('tab', { name: 'Notes' })).toBeVisible()
     await expect(page.getByRole('tab', { name: 'Files' })).toBeVisible()
-    await page.getByRole('tab', { name: 'Companies' }).click()
+    await page.getByRole('tab', { name: /^Companies/ }).click()
     await expect(page.getByRole('button', { name: /Manage links/i })).toBeVisible()
   } finally {
     await deleteEntityIfExists(request, adminToken, '/api/customers/deals', dealId)

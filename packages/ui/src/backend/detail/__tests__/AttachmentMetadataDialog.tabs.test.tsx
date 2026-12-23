@@ -15,13 +15,23 @@ jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
 }))
 
 jest.mock('@open-mercato/ui/backend/CrudForm', () => ({
-  CrudForm: ({ entityId, hideFooterActions, submitLabel }: {
+  CrudForm: ({ entityId, hideFooterActions, submitLabel, customFieldsManageMode }: {
     entityId: string
     hideFooterActions?: boolean
     submitLabel?: string
+    customFieldsManageMode?: string
   }) =>
-    hideFooterActions ? <div data-testid="crud-form" /> : (
-      <div data-testid="crud-form" data-entity-id={entityId}>
+    hideFooterActions ? (
+      <div
+        data-testid="crud-form"
+        data-custom-fields-manage-mode={customFieldsManageMode ?? ''}
+      />
+    ) : (
+      <div
+        data-testid="crud-form"
+        data-entity-id={entityId}
+        data-custom-fields-manage-mode={customFieldsManageMode ?? ''}
+      >
         <button type="submit">{submitLabel}</button>
       </div>
     ),
@@ -102,6 +112,7 @@ describe('AttachmentMetadataDialog tabs', () => {
     )
 
     expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument()
+    expect(screen.getByTestId('crud-form')).toHaveAttribute('data-custom-fields-manage-mode', 'hidden')
     expect(screen.queryByRole('button', { name: 'urgent' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'reviewed' })).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Cancel' })).toBeInTheDocument()

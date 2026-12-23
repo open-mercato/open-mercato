@@ -78,6 +78,8 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
   const canCreatePerson = isChromeReady && hasFeature(payload?.grantedFeatures, 'customers.people.manage')
   const hiddenTabIds = isChromeReady ? [
     ...(!canViewActivities ? ['activities'] : []),
+    ...(!canViewPeople ? ['people'] : []),
+    ...(!canViewCompanies ? ['companies'] : []),
     ...(!canViewNotes ? ['notes'] : []),
     ...(!canViewFiles ? ['files'] : []),
     ...(!canViewChangelog ? ['changelog'] : []),
@@ -596,7 +598,7 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
           )
         }
 
-        if (activeTab === 'people') {
+        if (activeTab === 'people' && canViewPeople) {
           return (
             <DealPeopleSection
               dealId={data.deal.id}
@@ -618,7 +620,7 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
           )
         }
 
-        if (activeTab === 'companies') {
+        if (activeTab === 'companies' && canViewCompanies) {
           return (
             <DealLinkedEntitiesTab
               entityKind="company"

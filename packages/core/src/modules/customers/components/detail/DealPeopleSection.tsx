@@ -112,22 +112,25 @@ export function DealPeopleSection({
   // inherit its optimistic lock and the conflict bar the page already renders on a 409.
   const handleUnlink = React.useCallback(
     async (personId: string) => {
+      if (effectiveReadOnly) return
       await onSaveSelection(selectedIds.filter((id) => id !== personId))
     },
-    [onSaveSelection, selectedIds],
+    [effectiveReadOnly, onSaveSelection, selectedIds],
   )
 
   const handleLinkConfirm = React.useCallback(
     async ({ nextSelectedIds }: { nextSelectedIds: string[] }) => {
+      if (effectiveReadOnly) return
       await onSaveSelection(nextSelectedIds)
     },
-    [onSaveSelection],
+    [effectiveReadOnly, onSaveSelection],
   )
 
   // The people CRUD route can auto-link a new person to a company, but has no deal equivalent,
   // so the deal link is a follow-up write through the same optimistic-locked selection save.
   const handlePersonCreated = React.useCallback(
     async (created?: CreatedPersonSummary) => {
+      if (effectiveReadOnly) return
       const createdId = created?.id?.trim()
       if (!createdId || selectedIds.includes(createdId)) {
         setRefreshKey((current) => current + 1)
@@ -142,7 +145,7 @@ export function DealPeopleSection({
       }
       setRefreshKey((current) => current + 1)
     },
-    [onSaveSelection, selectedIds],
+    [effectiveReadOnly, onSaveSelection, selectedIds],
   )
 
   const personLinkAdapter = React.useMemo(

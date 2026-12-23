@@ -86,6 +86,11 @@ export function CompanyDetailHeader({
   const t = useT()
   const queryClient = useQueryClient()
   const [manageTagsOpen, setManageTagsOpen] = React.useState(false)
+  React.useEffect(() => {
+    if (!canManageTags && manageTagsOpen) {
+      setManageTagsOpen(false)
+    }
+  }, [canManageTags, manageTagsOpen])
   const company = data.company
   const profile = data.profile
   const tagDialogData = React.useMemo(() => ({

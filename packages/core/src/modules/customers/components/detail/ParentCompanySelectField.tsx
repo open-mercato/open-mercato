@@ -108,7 +108,7 @@ export function ParentCompanySelectField({ companyId, organizationId, value, dis
       window.clearTimeout(timer)
       controller.abort()
     }
-  }, [open, query, targetOrganizationId, companyId])
+  }, [open, query, targetOrganizationId, companyId, effectiveDisabled])
 
   return (
     <div className="flex items-center gap-2">

@@ -373,6 +373,7 @@ export function LinkedPeopleSection<
 
   const handleLinkConfirm = React.useCallback(
     async (input: LinkEntityConfirmInput<TLinkSettings>) => {
+      if (readOnly) return
       onLoadingChange?.(true)
       try {
         await onLinkConfirm(input)
@@ -381,12 +382,12 @@ export function LinkedPeopleSection<
         onLoadingChange?.(false)
       }
     },
-    [loadVisiblePeople, onLinkConfirm, onLoadingChange],
+    [loadVisiblePeople, onLinkConfirm, onLoadingChange, readOnly],
   )
 
   const handleRemove = React.useCallback(
     async (personId: string) => {
-      if (!personId || removingId) return
+      if (readOnly || !personId || removingId) return
       setRemovingId(personId)
       onLoadingChange?.(true)
       try {
@@ -399,7 +400,7 @@ export function LinkedPeopleSection<
         onLoadingChange?.(false)
       }
     },
-    [loadVisiblePeople, onLoadingChange, onUnlink, removingId],
+    [loadVisiblePeople, onLoadingChange, onUnlink, readOnly, removingId],
   )
 
   const handleSortingChange = React.useCallback(
