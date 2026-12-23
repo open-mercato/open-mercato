@@ -58,7 +58,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ slug: st
     }
     const em = container.resolve('em')
     const link = await loadLink()
-    if (!link || (!previewRequested && !isCheckoutLinkPublic(link.status))) {
+    if (!link || link.checkoutType === 'simple_checkout' || (!previewRequested && !isCheckoutLinkPublic(link.status))) {
       const { t } = await resolveTranslations()
       return NextResponse.json({ error: t('checkout.errors.links.notFound', 'Payment link not found') }, { status: 404 })
     }

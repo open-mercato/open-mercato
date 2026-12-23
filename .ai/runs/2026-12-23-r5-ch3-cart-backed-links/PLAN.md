@@ -26,7 +26,7 @@
 | 2 | 2.2 | lib/payLinkCartSeed.ts and the readCustomerAuth export | group:C | done | 80cca0a595 |
 | 2 | 2.3 | Session create link branch, POST /sessions link route, error codes | group:C | done | d5b177bbc6 |
 | 2 | 2.4 | Delivery: link flat rate and tax rate for link sessions | dispatch | done | 5033dd37a9 |
-| 2 | 2.5 | Guards, generate, upgrade note, Phase A 404 for simple_checkout, TC-CHKT-060 | dispatch | todo | — |
+| 2 | 2.5 | Guards, generate, upgrade note, Phase A 404 for simple_checkout, TC-CHKT-060 | dispatch | done | 0ccd4e8c3a |
 | 3 | 3.1 | Admin link form: checkout type, cart lines group, sales channel, flat rate | group:D | todo | — |
 | 3 | 3.2 | Playwright TC-CHKT-061 link cart lines form | group:D | todo | — |
 | 3 | 3.3 | Checkout spec §21 v2.4.21 and Status line | inline | todo | — |
