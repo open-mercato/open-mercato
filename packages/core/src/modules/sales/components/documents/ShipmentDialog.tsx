@@ -37,6 +37,7 @@ import {
 } from '@open-mercato/shared/lib/decimal'
 import type { OrderLine, ShipmentRow } from './shipmentTypes'
 import { formatAddressString, type AddressFormatStrategy, type AddressValue } from '@open-mercato/ui/backend/detail/addressFormat'
+import { isActiveShipmentStatus } from '@open-mercato/core/modules/sales/lib/shipments/status'
 import { normalizeCustomFieldSubmitValue, extractCustomFieldValues } from './customFieldHelpers'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
@@ -1018,8 +1019,22 @@ export function ShipmentDialog({
     [addressOptions, loadAddressOptions],
   )
 
+  const isTargetShipmentActive = React.useCallback(
+    (statusEntryId: unknown) => {
+      const selectedId = typeof statusEntryId === 'string' ? statusEntryId.trim() : ''
+      if (!selectedId) return isActiveShipmentStatus(shipment?.status)
+      const matched = shipmentStatuses.find((option) => option.id === selectedId)
+      if (matched) return isActiveShipmentStatus(matched.value)
+      if (shipment?.statusEntryId && selectedId === shipment.statusEntryId) {
+        return isActiveShipmentStatus(shipment.status)
+      }
+      return true
+    },
+    [shipment?.status, shipment?.statusEntryId, shipmentStatuses],
+  )
+
   const validateItems = React.useCallback(
-    (itemsValue: unknown) => {
+    (itemsValue: unknown, statusEntryId: unknown) => {
       const entries = Object.entries((itemsValue ?? {}) as Record<string, unknown>)
         .map(([lineId, value]) => ({ lineId, quantity: Number(value) }))
         .filter((entry) => Number.isFinite(entry.quantity) && entry.quantity > 0)
@@ -1030,24 +1045,26 @@ export function ShipmentDialog({
           { items: t('sales.documents.shipments.errorItems', 'Ship at least one line item.') },
         )
       }
-      const errors: Record<string, string> = {}
-      entries.forEach((entry) => {
-        const available = computeAvailable(entry.lineId, shipment?.id ?? null)
-        if (entry.quantity > available + 1e-6) {
-          errors[entry.lineId] = t('sales.documents.shipments.errorQuantity', 'Quantity exceeds remaining available.')
+      if (isTargetShipmentActive(statusEntryId)) {
+        const errors: Record<string, string> = {}
+        entries.forEach((entry) => {
+          const available = computeAvailable(entry.lineId, shipment?.id ?? null)
+          if (entry.quantity > available + 1e-6) {
+            errors[entry.lineId] = t('sales.documents.shipments.errorQuantity', 'Quantity exceeds remaining available.')
+          }
+        })
+        if (Object.keys(errors).length) {
+          itemErrorSetterRef.current?.(errors)
+          throw createCrudFormError(
+            t('sales.documents.shipments.errorQuantity', 'Quantity exceeds remaining available.'),
+            { items: t('sales.documents.shipments.errorQuantity', 'Quantity exceeds remaining available.') },
+          )
         }
-      })
-      if (Object.keys(errors).length) {
-        itemErrorSetterRef.current?.(errors)
-        throw createCrudFormError(
-          t('sales.documents.shipments.errorQuantity', 'Quantity exceeds remaining available.'),
-          { items: t('sales.documents.shipments.errorQuantity', 'Quantity exceeds remaining available.') },
-        )
       }
       clearItemErrors()
       return entries
     },
-    [clearItemErrors, computeAvailable, shipment?.id, t],
+    [clearItemErrors, computeAvailable, isTargetShipmentActive, shipment?.id, t],
   )
 
   const handleSubmit = React.useCallback(
@@ -1142,7 +1159,7 @@ export function ShipmentDialog({
           throw createCrudFormError(message, { shippingMethodId: message })
         }
       }
-      const items = validateItems(values.items)
+      const items = validateItems(values.items, values.statusEntryId)
       const shipmentAddressId =
         typeof values.shipmentAddressId === 'string' ? values.shipmentAddressId : ''
       const addressOption = shipmentAddressId

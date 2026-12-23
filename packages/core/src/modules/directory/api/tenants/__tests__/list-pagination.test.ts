@@ -9,6 +9,7 @@ const em = {
 
 const container = {
   resolve: jest.fn((name: string) => {
+    if (name === 'rbacService') return { loadAcl: async () => ({ isSuperAdmin: true }) }
     if (name === 'em') return em
     throw new Error(`Unexpected container resolve: ${name}`)
   }),

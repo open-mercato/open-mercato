@@ -16,6 +16,7 @@ import { shouldAutoSpawnSchedulerController } from '@open-mercato/scheduler/trig
 import { closeManagedQueueWorkers, registerWorkerShutdownHook, runWorker } from '@open-mercato/queue/worker'
 import { isProductionBuildPhase, startModuleRuntimes } from './lib/module-runtimes'
 import { buildServerProcessEnvironment } from './lib/server-process-environment'
+import { startDocumentsCollaboration } from './lib/documents-collaboration'
 import { applyEnterpriseGdprStartupNotice } from '@open-mercato/shared/lib/enterprise/gdpr-warning-server'
 import {
   assertTenantEncryptionKeyConfigured,
@@ -1223,7 +1224,8 @@ const TOP_LEVEL_COMMAND_HELP: Record<string, string[]> = {
 export function resolveEnvBootstrapOptions(parts: string[]): { createIfMissing: boolean; quiet: boolean } {
   const first = parts[0]
   const opaqueEnvCommand = first === 'deploy' || first === 'telemetry' || first === 'theme'
-  const readOnlyModuleCommand = first === 'module' && (parts[1] === 'search' || parts[1] === 'info')
+  const readOnlyModuleCommand = (first === 'module' && (parts[1] === 'search' || parts[1] === 'info'))
+    || (first === 'documents' && parts[1] === 'doctor')
   const uiBlocksCommand = first === 'ui'
   const jsonOutput = parts.includes('--json')
   const ephemeralStop =
@@ -1590,7 +1592,8 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
     return 0
   }
 
-  const quietCommandWrapper = quietGeneration || quietEphemeralMachineOutput
+  const documentsDoctor = modName === 'documents' && cmdName === 'doctor'
+  const quietCommandWrapper = quietGeneration || quietEphemeralMachineOutput || documentsDoctor
   if (!quietCommandWrapper) console.log('')
   const started = Date.now()
   const sensitiveOptions = getSensitiveModuleCliOptions(`${modName}:${cmdName}`)
@@ -1605,7 +1608,16 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
   try {
     if (isEncryptionPolicyServiceCommand(modName, cmdName)) assertTenantEncryptionKeyConfigured()
     const commandExitCode = await runWithCapturedExitCode(async () => {
-      await runDatabaseCliCommand(cmd, rest, `${modName}:${cmdName}`)
+      if (!documentsDoctor) return runDatabaseCliCommand(cmd, rest, `${modName}:${cmdName}`)
+      const { resolveEnvironment } = await import('./lib/resolver')
+      const previousRoot = process.env.DOCUMENTS_COLLAB_APP_ROOT
+      process.env.DOCUMENTS_COLLAB_APP_ROOT = resolveEnvironment().appDir
+      try {
+        await runDatabaseCliCommand(cmd, rest, `${modName}:${cmdName}`)
+      } finally {
+        if (previousRoot === undefined) delete process.env.DOCUMENTS_COLLAB_APP_ROOT
+        else process.env.DOCUMENTS_COLLAB_APP_ROOT = previousRoot
+      }
     })
     if (!quietCommandWrapper && (modName !== 'deploy' || cmdName !== 'railway')) {
       const ms = Date.now() - started
@@ -1941,12 +1953,13 @@ async function runInit(parts: string[]): Promise<number> {
     // Step 1: Run generators directly (no process spawn)
     console.log('🔧 Preparing modules (registry, entities, DI)...')
     const { createResolver } = await import('./lib/resolver')
-    const { generateEntityIds, generateModuleRegistries, generateModuleEntities, generateModuleDi, generateModulePackageSources, generateOpenApi, generateWebResearchAdapters, generateCacheProviders, generateKmsDrivers, generateOcrProviders, generateQueueProviders, generateBackupStorageProviders, generateStorageProviders, generateSearchTokenProviders, generateFulltextProviders, generateSchedulerProviders, generateRateLimitAdmissionProviders, generateRateLimitProviders, generateEventTransportProviders, generateVectorProviders } = await import('./lib/generators')
+    const { generateEntityIds, generateModuleRegistries, generateModuleEntities, generateModuleDi, generateModuleInstrumentation, generateModulePackageSources, generateOpenApi, generateWebResearchAdapters, generateCacheProviders, generateKmsDrivers, generateOcrProviders, generateQueueProviders, generateBackupStorageProviders, generateStorageProviders, generateSearchTokenProviders, generateFulltextProviders, generateSchedulerProviders, generateRateLimitAdmissionProviders, generateRateLimitProviders, generateEventTransportProviders, generateVectorProviders } = await import('./lib/generators')
     const resolver = createResolver()
     await generateEntityIds({ resolver, quiet: true })
     await generateModuleRegistries({ resolver, quiet: true })
     await generateModuleEntities({ resolver, quiet: true })
     await generateModuleDi({ resolver, quiet: true })
+    await generateModuleInstrumentation({ resolver, quiet: true })
     await generateModulePackageSources({ resolver, quiet: true })
     await generateWebResearchAdapters({ resolver, quiet: true })
     await generateCacheProviders({ resolver, quiet: true })
@@ -2811,6 +2824,15 @@ function buildGenerateCliModule(): Module {
           await generateModuleDi({ resolver, quiet: args.includes('--quiet') })
         },
       },
+      {
+        command: 'instrumentation',
+        run: async (args: string[]) => {
+          const { createResolver } = await import('./lib/resolver')
+          const { generateModuleInstrumentation } = await import('./lib/generators')
+          const resolver = createResolver()
+          await generateModuleInstrumentation({ resolver, quiet: args.includes('--quiet') })
+        },
+      },
     ],
   } as any
 }
@@ -2858,6 +2880,15 @@ function buildDatabaseCliModule(): Module {
   } as any
 }
 
+function watchServerShutdown(stop: () => void): () => void {
+  process.on('SIGTERM', stop)
+  process.on('SIGINT', stop)
+  return () => {
+    process.off('SIGTERM', stop)
+    process.off('SIGINT', stop)
+  }
+}
+
 function buildServerCliModule(serverStartServices?: ServerStartServices): Module {
   return {
     id: 'server',
@@ -2879,6 +2910,7 @@ function buildServerCliModule(serverStartServices?: ServerStartServices): Module
           let activeLazySupervisor: ReturnType<typeof startLazyWorkerSupervisor> | null = null
           let activeLazySchedulerSupervisor: ReturnType<typeof startLazySchedulerSupervisor> | null = null
           let activeGenerateWatcher: GenerateWatcherHandle | null = null
+          let collaboration: ReturnType<typeof startDocumentsCollaboration> = null
           let lastRestartReason: string | null = null
           const generateWatcherMode: GenerateWatcherMode = resolveGenerateWatcherMode(process.env)
           const envReloader = createDevEnvReloader(appDir, process.env, initialProcessEnvironmentEntries)
@@ -2889,6 +2921,7 @@ function buildServerCliModule(serverStartServices?: ServerStartServices): Module
 
           function cleanup() {
             console.log('[server] Shutting down...')
+            void collaboration?.close()
             for (const proc of processes) {
               if (!proc.killed && proc.exitCode === null && proc.signalCode === null) {
                 proc.kill('SIGTERM')
@@ -2907,6 +2940,8 @@ function buildServerCliModule(serverStartServices?: ServerStartServices): Module
 
           async function cleanupAndWait() {
             cleanup()
+            await collaboration?.close()
+            collaboration = null
             // Wait for all child processes to fully exit so they can release lock files
             await Promise.all(
               processes.map(
@@ -2950,15 +2985,6 @@ function buildServerCliModule(serverStartServices?: ServerStartServices): Module
             }
             processes = []
           }
-
-          process.on('SIGTERM', () => {
-            stopping = true
-            cleanup()
-          })
-          process.on('SIGINT', () => {
-            stopping = true
-            cleanup()
-          })
 
           console.log('[server] Starting Open Mercato in dev mode...')
 
@@ -3032,7 +3058,7 @@ function buildServerCliModule(serverStartServices?: ServerStartServices): Module
               })
 
               nextProcess.on('exit', async (code, signal) => {
-                if (!didRetryCorruptedTurbopackCache && isTurbopackCacheCorruption(combinedOutput)) {
+                if (!stopping && !didRetryCorruptedTurbopackCache && isTurbopackCacheCorruption(combinedOutput)) {
                   didRetryCorruptedTurbopackCache = true
                   lastRestartReason = 'corrupted Turbopack dev cache'
                   writeDevSplashRuntimeRestarting(lastRestartReason)
@@ -3076,6 +3102,10 @@ function buildServerCliModule(serverStartServices?: ServerStartServices): Module
             return { exitPromise, readyPromise }
           }
 
+          const stopWatchingShutdown = watchServerShutdown(() => {
+            stopping = true
+            cleanup()
+          })
           try {
             while (!stopping) {
               envReloader.reload()
@@ -3109,8 +3139,12 @@ function buildServerCliModule(serverStartServices?: ServerStartServices): Module
                 && resolveLazySpawnMode(process.env) === 'shared'
                 && autoSpawnSchedulerMode !== 'off'
                 && schedulerStartStatus === 'ok'
-              const nextRuntime = startNextDev(runtimeEnv)
               const restartPromise = waitForDevRestart()
+              const webEnv = { ...runtimeEnv, NODE_ENV: 'development' } satisfies NodeJS.ProcessEnv
+              collaboration = startDocumentsCollaboration(appDir, webEnv)
+              await collaboration?.ready
+              if (stopping) break
+              const nextRuntime = startNextDev(webEnv)
               const backgroundStartAbort = new AbortController()
               const cancelBackgroundStart = () => backgroundStartAbort.abort()
               nextRuntime.exitPromise.finally(cancelBackgroundStart)
@@ -3267,6 +3301,8 @@ function buildServerCliModule(serverStartServices?: ServerStartServices): Module
             }
           } finally {
             stopEnvWatcher()
+            await collaboration?.close()
+            stopWatchingShutdown()
           }
         },
       },
@@ -3303,9 +3339,11 @@ function buildServerCliModule(serverStartServices?: ServerStartServices): Module
           let activeLazySupervisor: ReturnType<typeof startLazyWorkerSupervisor> | null = null
           let activeLazySchedulerSupervisor: ReturnType<typeof startLazySchedulerSupervisor> | null = null
           let stopping = false
+          let collaboration: ReturnType<typeof startDocumentsCollaboration> = null
 
           function cleanup() {
             console.log('[server] Shutting down...')
+            void collaboration?.close()
             for (const proc of processes) {
               if (!proc.killed && proc.exitCode === null && proc.signalCode === null) {
                 proc.kill('SIGTERM')
@@ -3321,6 +3359,8 @@ function buildServerCliModule(serverStartServices?: ServerStartServices): Module
 
           async function cleanupAndWait() {
             cleanup()
+            await collaboration?.close()
+            collaboration = null
             await Promise.all(
               processes.map(
                 (proc) =>
@@ -3348,27 +3388,26 @@ function buildServerCliModule(serverStartServices?: ServerStartServices): Module
             }
           }
 
-          process.on('SIGTERM', () => {
+          const stopWatchingShutdown = watchServerShutdown(() => {
             stopping = true
             cleanup()
           })
-          process.on('SIGINT', () => {
-            stopping = true
-            cleanup()
-          })
-
-          console.log('[server] Starting Open Mercato in production mode...')
-          applyEnterpriseGdprStartupNotice(runtimeEnv, { appDir, warn: console.warn })
-
-          const nextBin = resolveInstalledBinary(nodeModulesBases, 'next/dist/bin/next')
-          const mercatoBin = resolveInstalledBinary(nodeModulesBases, '@open-mercato/cli/bin/mercato')
-          ensureNextBuildIdInConfiguredDistDir(appDir)
 
           try {
+            console.log('[server] Starting Open Mercato in production mode...')
+            applyEnterpriseGdprStartupNotice(runtimeEnv, { appDir, warn: console.warn })
+
+            const nextBin = resolveInstalledBinary(nodeModulesBases, 'next/dist/bin/next')
+            const mercatoBin = resolveInstalledBinary(nodeModulesBases, '@open-mercato/cli/bin/mercato')
+            ensureNextBuildIdInConfiguredDistDir(appDir)
+            const webEnv = { ...runtimeEnv }
+            collaboration = startDocumentsCollaboration(appDir, webEnv)
+            await collaboration?.ready
+            if (stopping) return
             // Start Next.js production server
-            const nextProcess = spawn('node', buildNextStartArgs(nextBin, runtimeEnv), {
+            const nextProcess = spawn('node', buildNextStartArgs(nextBin, webEnv), {
               stdio: 'inherit',
-              env: runtimeEnv,
+              env: webEnv,
               cwd: appDir,
             })
             processes.push(nextProcess)
@@ -3441,6 +3480,8 @@ function buildServerCliModule(serverStartServices?: ServerStartServices): Module
               throw createManagedProcessExitError(firstExit)
             }
           } finally {
+            await collaboration?.close()
+            stopWatchingShutdown()
             serverStartLock.release()
           }
         },

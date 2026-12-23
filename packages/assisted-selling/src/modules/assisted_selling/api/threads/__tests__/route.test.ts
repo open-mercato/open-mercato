@@ -45,7 +45,9 @@ const mockFindAndCount = jest.fn(async (..._args: unknown[]) => [seededThreads, 
 const mockFindWithDecryption = jest.fn(async (_em: unknown, entity: unknown, where: Record<string, unknown>) => {
   const ids = (where.id as { $in: string[] } | undefined)?.$in ?? []
   if (entity === CustomerEntityToken) return seededCustomers.filter((row) => ids.includes(row.id as string))
-  if (entity === UserRef) return seededUsers.filter((row) => ids.includes(row.id as string))
+  if (entity === UserRef) {
+    return seededUsers.filter((row) => ids.includes(row.id as string) && (where.deletedAt !== null || !row.deletedAt))
+  }
   return []
 })
 
@@ -231,8 +233,18 @@ describe('GET /api/assisted_selling/threads', () => {
     const customerCall = mockFindWithDecryption.mock.calls.find((call) => call[1] !== UserRef)
     expect(customerCall?.[2]).toMatchObject({ tenantId: TENANT_ID, organizationId: { $in: [ORG_ID] } })
     const userCall = mockFindWithDecryption.mock.calls.find((call) => call[1] === UserRef)
-    expect(userCall?.[2]).toMatchObject({ tenantId: TENANT_ID })
+    expect(userCall?.[2]).toMatchObject({ tenantId: TENANT_ID, deletedAt: null })
     expect((userCall?.[3] as { fields: string[] }).fields).not.toContain('email')
+  })
+
+  it('hides the name of a departed (deleted) assignee', async () => {
+    seededThreads = [makeThreadRow({ assignedActorId: REP_ID })]
+    seededUsers = [{ id: REP_ID, name: 'Rep One', email: 'rep@example.com', deletedAt: new Date('2026-12-19T00:00:00.000Z') }]
+
+    const body = await (await callGet()).json()
+
+    expect(body.items[0]).toMatchObject({ assignedActorId: REP_ID, assignedActorName: null })
+    expect(JSON.stringify(body)).not.toContain('Rep One')
   })
 
   it('never falls back to the assignee email when the name is blank', async () => {

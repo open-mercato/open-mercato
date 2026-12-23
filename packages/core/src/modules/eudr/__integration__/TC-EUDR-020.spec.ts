@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { documentedCriteria } from './filingFixtures'
 import { expect, test, type APIRequestContext, type APIResponse } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import {
@@ -149,7 +150,7 @@ const entityCases: EntityCase[] = [
         commodity: 'cocoa',
         actorRole: 'operator',
       })
-      return { statementId: statement.id, criteria: {}, conclusion: 'negligible' }
+      return { statementId: statement.id, criteria: documentedCriteria, conclusion: 'negligible' }
     },
   },
   {

@@ -13,6 +13,18 @@ describe('checkout custom-field text resolver', () => {
     expect(resolveText('Before you pay', {
       entityId, path: 'fieldsets.service_package.groups.details.title',
     })).toBe('Przed płatnością')
+    expect(resolveText('Donation campaign', {
+      entityId, path: 'fieldsets.donation_campaign.label',
+    })).toBe('Kampania darowizn')
+    expect(resolveText('Impact summary', {
+      entityId, path: 'fields.impact_summary.label',
+    })).toBe('Podsumowanie wpływu')
+    expect(resolveText('Event ticket', {
+      entityId, path: 'fieldsets.event_ticket.label',
+    })).toBe('Bilet na wydarzenie')
+    expect(resolveText('Event date', {
+      entityId, path: 'fields.event_date.label',
+    })).toBe('Data wydarzenia')
   })
 
   it('preserves unrelated entities and tenant fields even when their text matches a dictionary key', () => {
@@ -33,6 +45,8 @@ describe('checkout custom-field text resolver', () => {
     expect(resolveText('Support contact', context)).toBe('Support contact')
     expect(translate).toHaveBeenCalledWith('checkout.customFields.fields.support_contact.label', 'Support contact')
     expect(resolveText('Our service bundle', { ...context, path: 'fieldsets.service_package.label' })).toBe('Our service bundle')
+    expect(resolveText('Our campaign', { ...context, path: 'fieldsets.donation_campaign.label' })).toBe('Our campaign')
+    expect(resolveText('Our gala pass', { ...context, path: 'fieldsets.event_ticket.label' })).toBe('Our gala pass')
     expect(resolveText('Our next steps', { ...context, path: 'fields.delivery_timeline.group.title' })).toBe('Our next steps')
   })
 })
