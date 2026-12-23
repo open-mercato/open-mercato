@@ -210,4 +210,21 @@ describe('profile email step-up (#8678)', () => {
     expect(captured).not.toContain('before@example.test')
     expect(captured).not.toContain('private-provider-token')
   })
+
+  it.each([
+    `system+communication_channels@${TENANT_ID}.local`,
+    `SYSTEM+COMMUNICATION_CHANNELS@${TENANT_ID.toUpperCase()}.LOCAL`,
+    `employee@${TENANT_ID}.local`,
+    'system@internal.local',
+    'principal+workflow+org@agent.internal',
+  ])('refuses reserved internal email %s on self-service profile update (#13873)', async (reservedEmail) => {
+    const response = await update({ email: reservedEmail, currentPassword: 'Current-Password-123!' })
+    expect(response.status).toBe(400)
+    expect(await response.json()).toMatchObject({
+      fieldErrors: { email: expect.any(String) },
+      issues: [{ path: ['email'] }],
+    })
+    expect(mockExecute).not.toHaveBeenCalled()
+    expect(mockSendNotice).not.toHaveBeenCalled()
+  })
 })

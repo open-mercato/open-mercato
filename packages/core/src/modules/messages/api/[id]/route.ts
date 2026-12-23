@@ -26,6 +26,7 @@ import {
   resolveMessageContext,
   resolveMessageReadAccess,
 } from '../../lib/routeHelpers'
+import { isTechnicalSenderMessage, resolveTechnicalSenderMessageIds } from '../../lib/technicalSender'
 import { validateMessageSender } from '../../lib/composeSenderDelegation'
 import { getMessageAttachments } from '../../lib/attachments'
 import { resolveUserFeatures, runMessageMutationGuardAfterSuccess, runMessageMutationGuards } from '../guards'
@@ -127,8 +128,15 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
   // Same polarity as the direct-read gate above — an absent visibility is
   // internal by the messages module's own convention, so only an explicitly
   // public message is shown to a non-participant.
+  const threadTechnicalSenderIds = await resolveTechnicalSenderMessageIds(
+    ctx.container,
+    em,
+    scope,
+    threadMessages.filter((threadMessage) => threadMessage.senderUserId === scope.userId),
+  )
   const isThreadMessageParticipant = (threadMessage: { id: string; senderUserId?: string | null }) => (
-    threadMessage.senderUserId === scope.userId || visibleRecipientMessageIds.has(threadMessage.id)
+    (threadMessage.senderUserId === scope.userId && !threadTechnicalSenderIds.has(threadMessage.id))
+    || visibleRecipientMessageIds.has(threadMessage.id)
   )
   const actorVisibleThreadMessages = hasChannelThreadAccess
     ? threadMessages.filter((threadMessage) => (
@@ -220,8 +228,8 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
     isDraft: message.isDraft,
     status: message.status,
     scheduledAt: message.scheduledAt ? message.scheduledAt.toISOString() : null,
-    senderChannelId: message.senderUserId === scope.userId ? message.senderChannelId ?? null : null,
-    canEditDraft: message.isDraft && message.status !== 'releasing' && message.senderUserId === scope.userId,
+    senderChannelId: readAccess.isSender ? message.senderChannelId ?? null : null,
+    canEditDraft: message.isDraft && message.status !== 'releasing' && readAccess.isSender,
     canArchive: Boolean(recipient),
     isArchived: recipient?.status === 'archived',
     visibility: message.visibility,
@@ -230,10 +238,10 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
     externalEmail: message.externalEmail,
     externalName: message.externalName,
     emailSendSeparately: message.emailSendSeparately ?? false,
-    canResendFailed: message.senderUserId === scope.userId && !message.isDraft,
+    canResendFailed: readAccess.isSender && !message.isDraft,
     // Blind copies stay with the author: other thread viewers must not learn who was copied.
     externalParticipants: externalParticipants
-      .filter((participant) => participant.role !== 'bcc' || message.senderUserId === scope.userId)
+      .filter((participant) => participant.role !== 'bcc' || readAccess.isSender)
       .map((participant) => ({
       id: participant.id,
       role: participant.role,
@@ -363,7 +371,10 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
     return Response.json({ error: 'Access denied' }, { status: 403 })
   }
 
-  if (message.senderUserId !== scope.userId) {
+  if (
+    message.senderUserId !== scope.userId
+    || await isTechnicalSenderMessage(ctx.container, em, scope, message)
+  ) {
     return Response.json({ error: 'Access denied' }, { status: 403 })
   }
 
@@ -525,7 +536,8 @@ export async function DELETE(req: Request, { params }: { params: { id: string } 
   }
 
   const isSender = message.senderUserId === scope.userId
-  // Only look the recipient row up when the actor is not the sender: deleting one's own
+    && !(await isTechnicalSenderMessage(ctx.container, em, scope, message))
+  // Only look the recipient row up when the actor is not the author: deleting one's own
   // message is the common path, and the lookup is a decryption-aware query.
   const isRecipient = isSender
     ? false

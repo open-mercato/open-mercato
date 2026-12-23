@@ -68,6 +68,7 @@ import { canPostToChannelThread, canUseChannelThreadFallback, canUseMessageEmail
 import { getMessageTypeOrDefault } from '../lib/message-types-registry'
 import { validateMessageObjectsForType } from '../lib/object-validation'
 import { assertExternalEmailBudget, ExternalEmailBudgetError } from '../lib/externalEmailBudget'
+import { isNonHumanSenderUser, isTechnicalSenderMessage } from '../lib/technicalSender'
 import {
   assertOutboundPoliciesAllowed,
   hasOutboundPoliciesToEvaluate,
@@ -858,6 +859,9 @@ const updateDraftCommand: CommandHandler<unknown, { ok: true; id: string }> = {
     const scope = { tenantId: input.tenantId, organizationId: input.organizationId, userId: input.userId }
     let message = await requireMessageById(em, scope, input.messageId)
     assertDraftOwner(message, input.userId)
+    if (await isTechnicalSenderMessage(ctx.container, em, scope, message)) {
+      throw new Error('Access denied')
+    }
     const checkedVersion = message.updatedAt
     const checkedVersionTime = checkedVersion.getTime()
     const isSending = input.isDraft === false
@@ -992,6 +996,9 @@ const updateDraftCommand: CommandHandler<unknown, { ok: true; id: string }> = {
       if (!lockedMessage) throw notFound()
       message = lockedMessage
       assertDraftOwner(message, input.userId)
+      if (await isTechnicalSenderMessage(ctx.container, em, scope, message)) {
+        throw new Error('Access denied')
+      }
 
       const optimisticLock = {
         resourceKind: MESSAGE_OPTIMISTIC_LOCK_RESOURCE_KIND,
@@ -1243,7 +1250,9 @@ const replyMessageCommand: CommandHandler<unknown, { id: string; externalEmail: 
       recipientUserId: input.userId,
       deletedAt: null,
     })
-    if (original.senderUserId !== input.userId && !ownRecipient) {
+    const originalHasTechnicalSender = await isTechnicalSenderMessage(ctx.container, em, input, original)
+    const isOriginalAuthor = original.senderUserId === input.userId && !originalHasTechnicalSender
+    if (!isOriginalAuthor && !ownRecipient) {
       // A message that arrived over a communication channel has no platform
       // participant to match: its sender is the channel system user and an
       // unassigned conversation produces no recipient rows, so the
@@ -1257,7 +1266,14 @@ const replyMessageCommand: CommandHandler<unknown, { id: string; externalEmail: 
     const messageType = getMessageTypeOrDefault(original.type)
     if (messageType.allowReply === false) throw new Error('Reply is not allowed for this message type')
 
-    const isReplyRecipient = (userId: string) => userId !== input.userId && userId !== SYSTEM_SENDER_USER_ID
+    const originalSenderIsTechnical = originalHasTechnicalSender
+      || (original.sourceEntityType === EXTERNAL_CONVERSATION_SOURCE_ENTITY_TYPE
+        && await isNonHumanSenderUser(em, input.tenantId, original.senderUserId))
+
+    const isReplyRecipient = (userId: string) =>
+      userId !== input.userId
+      && userId !== SYSTEM_SENDER_USER_ID
+      && !(originalSenderIsTechnical && userId === original.senderUserId)
     const recipientIds = new Set(
       (input.recipients ?? [])
         .map((recipient) => recipient.userId)
@@ -1267,13 +1283,13 @@ const replyMessageCommand: CommandHandler<unknown, { id: string; externalEmail: 
     if (recipientIds.size === 0) {
       const originalRecipients = await em.find(MessageRecipient, { messageId: original.id, deletedAt: null })
       if (input.replyAll) {
-        if (isReplyRecipient(original.senderUserId)) recipientIds.add(original.senderUserId)
+        if (!originalSenderIsTechnical && isReplyRecipient(original.senderUserId)) recipientIds.add(original.senderUserId)
         for (const recipient of originalRecipients) {
           if (isReplyRecipient(recipient.recipientUserId)) recipientIds.add(recipient.recipientUserId)
         }
-      } else if (original.senderUserId !== input.userId) {
+      } else if (!isOriginalAuthor && !originalSenderIsTechnical) {
         if (isReplyRecipient(original.senderUserId)) recipientIds.add(original.senderUserId)
-      } else {
+      } else if (isOriginalAuthor) {
         for (const recipient of originalRecipients) {
           if (isReplyRecipient(recipient.recipientUserId)) {
             recipientIds.add(recipient.recipientUserId)
@@ -1282,11 +1298,11 @@ const replyMessageCommand: CommandHandler<unknown, { id: string; externalEmail: 
         }
       }
 
-      if (recipientIds.size === 0 && original.senderUserId === input.userId) {
+      if (recipientIds.size === 0 && isOriginalAuthor) {
         recipientIds.add(input.userId)
       }
     }
-    if (recipientIds.size === 0 && original.senderUserId !== SYSTEM_SENDER_USER_ID) {
+    if (recipientIds.size === 0 && !originalSenderIsTechnical) {
       throw new Error('No recipients available for reply')
     }
 
@@ -1476,7 +1492,9 @@ const forwardMessageCommand: CommandHandler<unknown, { id: string; externalEmail
     })
     // Same fallback as the reply command (#6355): an operator who may answer an
     // inbound channel message may also forward it internally.
-    const viaChannelThread = original.senderUserId !== input.userId && !isRecipient
+    const isOriginalAuthor = original.senderUserId === input.userId
+      && !(await isTechnicalSenderMessage(ctx.container, em, input, original))
+    const viaChannelThread = !isOriginalAuthor && !isRecipient
     if (viaChannelThread && !(await canActOnChannelThreadMessage(ctx, input, original))) {
       throw new Error('Access denied')
     }
@@ -1489,7 +1507,7 @@ const forwardMessageCommand: CommandHandler<unknown, { id: string; externalEmail
       tenantId: input.tenantId,
       organizationId: input.organizationId,
       userId: input.userId,
-    }, original, { includePublicThreadMessages: viaChannelThread })
+    }, original, { includePublicThreadMessages: viaChannelThread, container: ctx.container })
     const generatedPreview = await buildForwardPreviewFromThreadSlice(em, {
       tenantId: input.tenantId,
       organizationId: input.organizationId,
@@ -1701,9 +1719,11 @@ const deleteForActorCommand: CommandHandler<unknown, { ok: true; executed: Messa
     const input = deleteForActorCommandSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const message = await requireMessageById(em, input, input.messageId)
+    const isAuthor = message.senderUserId === input.userId
+      && !(await isTechnicalSenderMessage(ctx.container, em, input, message))
     let recipient = await claimRecipientDelete(em, input.messageId, input.userId)
     const channelScope = { tenantId: input.tenantId, organizationId: input.organizationId, userId: input.userId }
-    const state = !recipient && message.senderUserId !== input.userId
+    const state = !recipient && !isAuthor
       ? await ensureChannelInboxRecipient(ctx.container, em, channelScope, input.messageId, 'read')
       : null
     if (state) {
@@ -1734,7 +1754,7 @@ const deleteForActorCommand: CommandHandler<unknown, { ok: true; executed: Messa
         },
       }
     }
-    if (message.senderUserId === input.userId) {
+    if (isAuthor) {
       const recipientRows = await em.find(MessageRecipient, { messageId: input.messageId })
       const messageDeletedAtBefore = toIso(message.deletedAt)
       message.deletedAt = new Date()
