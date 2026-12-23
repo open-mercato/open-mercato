@@ -911,9 +911,9 @@ export function createCustomersPrivacyHandler(
 
         const soleDealChildren = { dealId: { $in: soleDealIds }, ...base }
         if (!opts.dryRun && soleDealIds.length > 0) {
-          await ownerEm.find(CustomerDeal, { id: { $in: soleDealIds }, ...base }, {
+          await findWithDecryption(ownerEm, CustomerDeal, { id: { $in: soleDealIds }, ...base }, {
             fields: ['id'], orderBy: { id: 'asc' }, lockMode: LockMode.PESSIMISTIC_WRITE,
-          })
+          }, base)
         }
         const dealLines = soleDealIds.length > 0
           ? await findWithDecryption(ownerEm, CustomerDealLineItem, soleDealChildren, { fields: ['id'] }, base)
@@ -1085,7 +1085,7 @@ export function createCustomersPrivacyHandler(
                 deal.description = null
                 deal.lossNotes = null
               }
-              const managedLines = await tx.find(CustomerDealLineItem, soleDealChildren)
+              const managedLines = await findWithDecryption(tx, CustomerDealLineItem, soleDealChildren, undefined, base)
               for (const line of managedLines) {
                 line.name = 'Anonymized line'
                 line.sku = null
