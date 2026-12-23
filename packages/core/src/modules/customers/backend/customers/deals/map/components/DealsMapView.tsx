@@ -1,5 +1,7 @@
 "use client"
 
+import { pipelinesQueryOptions, pipelineStagesQueryOptions } from '../../../../../components/pipelineQueries'
+import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
 import * as React from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Button } from '@open-mercato/ui/primitives/button'
@@ -238,6 +240,7 @@ export function DealsMapView({ search }: DealsMapViewProps): React.ReactElement 
   const t = useT()
   const scopeVersion = useOrganizationScopeVersion()
   const activeOrgId = useCurrentOrganization()?.id ?? null
+  const staffEnabled = useModuleEnabled('staff') === true
 
   const [statusFilters, setStatusFilters] = React.useState<string[]>([])
   const [selectedPipelineId, setSelectedPipelineId] = React.useState<string | null>(null)
@@ -270,38 +273,21 @@ export function DealsMapView({ search }: DealsMapViewProps): React.ReactElement 
     return mapped ?? { sortField: 'updatedAt' as const, sortDir: 'desc' as const }
   }, [sortBy])
 
-  const pipelinesQuery = useQuery<PipelineRecord[]>({
-    queryKey: ['customers', 'deals', 'map', 'pipelines', `scope:${scopeVersion}`],
-    staleTime: 60_000,
-    queryFn: async () => {
-      const call = await apiCall<{ items?: PipelineRecord[] }>('/api/customers/pipelines', {
-        headers: SUPPRESS_AUTH_REDIRECT_HEADERS,
-      })
-      if (!call.ok) return []
-      return Array.isArray(call.result?.items) ? call.result.items : []
-    },
-  })
-
-  const stagesQuery = useQuery<PipelineStageRecord[]>({
-    queryKey: ['customers', 'deals', 'map', 'stages', `scope:${scopeVersion}`],
-    staleTime: 60_000,
-    queryFn: async () => {
-      const call = await apiCall<{ items?: PipelineStageRecord[] }>('/api/customers/pipeline-stages', {
-        headers: SUPPRESS_AUTH_REDIRECT_HEADERS,
-      })
-      if (!call.ok) return []
-      return Array.isArray(call.result?.items) ? call.result.items : []
-    },
-  })
+  const pipelinesQuery = useQuery(pipelinesQueryOptions<PipelineRecord>(scopeVersion, {
+    headers: SUPPRESS_AUTH_REDIRECT_HEADERS,
+  }))
+  const stagesQuery = useQuery(pipelineStagesQueryOptions<PipelineStageRecord>(scopeVersion, null, {
+    headers: SUPPRESS_AUTH_REDIRECT_HEADERS,
+  }))
 
   const staffQuery = useQuery<Map<string, string>>({
-    queryKey: ['customers', 'deals', 'map', 'staff', `scope:${scopeVersion}`, activeOrgId],
+    queryKey: ['customers', 'deals', 'map', 'staff', `scope:${scopeVersion}`, activeOrgId, staffEnabled],
     staleTime: 300_000,
     queryFn: async () => {
       try {
         const members = await withScopedApiRequestHeaders(
           { ...SUPPRESS_AUTH_REDIRECT_HEADERS },
-          () => fetchAssignableStaffMembers('', { pageSize: 100, activeOrgId }),
+          () => fetchAssignableStaffMembers('', { pageSize: 100, activeOrgId, staffEnabled }),
         )
         const names = new Map<string, string>()
         for (const member of members) {
@@ -324,7 +310,7 @@ export function DealsMapView({ search }: DealsMapViewProps): React.ReactElement 
       'deals',
       `scope:${scopeVersion}`,
       `search:${debouncedSearch}`,
-      `status:${statusFilters.slice().sort((a, b) => a.localeCompare(b)).join(',')}`,
+      `status:${JSON.stringify(statusFilters.slice().sort((a, b) => a.localeCompare(b)))}`,
       `pipeline:${selectedPipelineId ?? ''}`,
       `owners:${ownerFilters.slice().sort((a, b) => a.localeCompare(b)).join(',')}`,
       `people:${peopleFilters.slice().sort((a, b) => a.localeCompare(b)).join(',')}`,
@@ -484,7 +470,7 @@ export function DealsMapView({ search }: DealsMapViewProps): React.ReactElement 
       try {
         const members = await withScopedApiRequestHeaders(
           { ...SUPPRESS_AUTH_REDIRECT_HEADERS },
-          () => fetchAssignableStaffMembers(query ?? '', { pageSize: 100, activeOrgId }),
+          () => fetchAssignableStaffMembers(query ?? '', { pageSize: 100, activeOrgId, staffEnabled }),
         )
         const options: EntityFilterOption[] = members
           .filter((member) => !!member.userId && !!member.displayName)
@@ -499,7 +485,7 @@ export function DealsMapView({ search }: DealsMapViewProps): React.ReactElement 
         return []
       }
     },
-    [activeOrgId],
+    [activeOrgId, staffEnabled],
   )
 
   const loadPeopleOptions = React.useCallback(

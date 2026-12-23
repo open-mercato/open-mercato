@@ -1,6 +1,43 @@
 import handler, { POLL_CHANNEL_MAX_ATTEMPTS, metadata, type PollChannelJobPayload } from '../poll-channel'
 import type { QueuedJob } from '@open-mercato/queue'
 import { ChannelIngestDeadLetter } from '../../data/entities'
+import { InboundSourcesChangedError, assertInboundSourcesVersion, withInboundSourcesFence } from '../../lib/inbound-sources-fence'
+
+jest.mock('../../lib/inbound-sources-fence', () => {
+  const actual = jest.requireActual('../../lib/inbound-sources-fence')
+  return {
+    ...actual,
+    assertInboundSourcesVersion: jest.fn(async (em: { findOne?: () => Promise<unknown> }, _channel: unknown, version: number | null) => {
+      const current = (typeof em?.findOne === 'function' ? await em.findOne() : null) as { inboundSourcesUpdatedAt?: Date | null } | null
+      const currentVersion = current?.inboundSourcesUpdatedAt ? new Date(current.inboundSourcesUpdatedAt).getTime() : null
+      if (current && currentVersion !== version) throw new actual.InboundSourcesChangedError('changed')
+    }),
+    readInboundSourcesStaleReason: jest.fn(async (em: { findOne?: () => Promise<unknown> }, _channel: unknown, version: number | null) => {
+      const current = (typeof em?.findOne === 'function' ? await em.findOne() : null) as { inboundSourcesUpdatedAt?: Date | null } | null
+      const currentVersion = current?.inboundSourcesUpdatedAt ? new Date(current.inboundSourcesUpdatedAt).getTime() : null
+      return current && currentVersion !== version ? 'changed' : null
+    }),
+    withInboundSourcesFence: jest.fn(async (em: { findOne?: () => Promise<unknown> }, _channel: unknown, version: number | null, work: () => Promise<unknown>) => {
+      const current = (typeof em?.findOne === 'function' ? await em.findOne() : null) as { inboundSourcesUpdatedAt?: Date | null } | null
+      const currentVersion = current?.inboundSourcesUpdatedAt ? new Date(current.inboundSourcesUpdatedAt).getTime() : null
+      if (current && currentVersion !== version) return { current: false, reason: 'changed' }
+      try {
+        return { current: true, value: await work() }
+      } catch (error) {
+        if (actual.isInboundSourcesChangedError(error)) return { current: false, reason: error.reason }
+        throw error
+      }
+    }),
+  }
+})
+import { encodeCursor } from '../../lib/email-mime'
+import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
+import {
+  createCredentialsService,
+  CredentialsEncryptionUnavailableError,
+  type CredentialsEncryptionUnavailableReason,
+} from '../../../integrations/lib/credentials-service'
+import { IntegrationCredentials } from '../../../integrations/data/entities'
 
 const mockReportError = jest.fn()
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
@@ -377,6 +414,188 @@ describe('poll-channel worker behaviour', () => {
     expect(channel.lastPolledAt?.getTime() ?? 0).toBeGreaterThan(beforePoll.getTime())
   })
 
+  it.each([
+    {
+      providerKey: 'imap',
+      startingState: { uidValidity: 7, uidNext: 100 },
+      skippedState: { uidValidity: 7, uidNext: 101 },
+      endingState: { uidValidity: 7, uidNext: 102 },
+    },
+    {
+      providerKey: 'gmail',
+      startingState: { historyId: '100' },
+      skippedState: { historyId: '200' },
+      endingState: { historyId: '300' },
+    },
+  ])('consumes an unrelated email and resumes $providerKey at the next cursor', async ({
+    providerKey, startingState, skippedState, endingState,
+  }) => {
+    const channel = {
+      id: 'c',
+      isActive: true,
+      status: 'connected',
+      providerKey,
+      channelType: 'email',
+      capabilities: { realtimePush: false },
+      channelState: startingState,
+      lastPolledAt: null,
+      lastError: null,
+    }
+    const unrelated = { externalMessageId: 'unrelated' }
+    const eligibleReply = { externalMessageId: 'eligible-reply' }
+    const laterPage = { messages: [eligibleReply], nextCursor: encodeCursor(endingState) }
+    const fetchHistory = jest.fn()
+      .mockResolvedValueOnce({ messages: [unrelated], nextCursor: encodeCursor(skippedState) })
+      .mockResolvedValue(laterPage)
+    const failure = Object.assign(new Error('Email admission lookup failed'), { transient: true })
+    const execute = jest.fn()
+      .mockResolvedValueOnce({ result: { status: 'skipped' } })
+      .mockRejectedValueOnce(failure)
+      .mockResolvedValueOnce({ result: { status: 'created' } })
+    const { ctx, em } = makeCtx(channel, { providerKey, fetchHistory }, undefined, execute)
+
+    await handler(makeJob(), ctx)
+
+    expect(channel.channelState).toEqual(skippedState)
+    const lastSuccessfulPoll = channel.lastPolledAt
+    expect(lastSuccessfulPoll).toBeInstanceOf(Date)
+
+    await handler(makeJob(), ctx)
+
+    expect(channel.channelState).toEqual(skippedState)
+    expect(channel.lastPolledAt).toBe(lastSuccessfulPoll)
+
+    await handler(makeJob({ attempt: 2 }), ctx)
+
+    expect(channel.channelState).toEqual(endingState)
+    expect(fetchHistory.mock.calls.map(([input]) => input.channelState)).toEqual([
+      startingState, skippedState, skippedState,
+    ])
+    expect(execute.mock.calls.map(([, { input }]) => input.message)).toEqual([
+      unrelated, eligibleReply, eligibleReply,
+    ])
+    expect(em.create).not.toHaveBeenCalled()
+  })
+
+  describe('unreadable credentials (#11679)', () => {
+    function setup(resolveError: Error, status: 'connected' | 'error' = 'connected') {
+      const channel = {
+        id: 'c',
+        isActive: true,
+        status,
+        providerKey: 'imap',
+        channelType: 'email',
+        credentialsRef: 'ref',
+        capabilities: { realtimePush: false },
+        lastError: null as string | null,
+        lastPolledAt: new Date(1000),
+        channelState: { uidNext: 10 },
+      }
+      const fetchHistory = jest.fn(async () => {
+        throw new Error('Invalid IMAP credentials')
+      })
+      const { ctx } = makeCtx(channel, { providerKey: 'imap', fetchHistory })
+      const baseResolve = ctx.resolve
+      ctx.resolve = ((name: string) =>
+        name === 'integrationCredentialsService'
+          ? { resolve: async () => { throw resolveError } }
+          : baseResolve(name)) as typeof ctx.resolve
+      return { channel, ctx, fetchHistory }
+    }
+
+    function unavailable(reason: CredentialsEncryptionUnavailableReason) {
+      return new CredentialsEncryptionUnavailableError('tenant', reason)
+    }
+
+    it.each(['connected', 'error'] as const)('keeps a %s channel status and cursor during a key outage', async (status) => {
+      const error = unavailable('no-dek')
+      const { channel, ctx, fetchHistory } = setup(error, status)
+      await handler(makeJob(), ctx)
+      expect(channel.status).toBe(status)
+      expect(channel.lastError).toBe('credentials_unavailable')
+      expect(channel.lastPolledAt).toEqual(new Date(1000))
+      expect(channel.channelState).toEqual({ uidNext: 10 })
+      expect(fetchHistory).not.toHaveBeenCalled()
+      expect(enqueueMock).not.toHaveBeenCalled()
+      expect(emitMock).not.toHaveBeenCalled()
+      expect(mockReportError).toHaveBeenCalledWith(error, expect.objectContaining({
+        code: 'communication_channels.poll_credentials_unavailable',
+      }))
+    })
+
+    it('records credentials_unavailable and keeps the status when the credentials row load hits a key outage (QA F3)', async () => {
+      const channel = {
+        id: 'c',
+        isActive: true,
+        status: 'connected',
+        providerKey: 'imap',
+        channelType: 'email',
+        credentialsRef: 'ref',
+        capabilities: { realtimePush: false },
+        lastError: null as string | null,
+        lastPolledAt: new Date(1000),
+        channelState: { uidNext: 10 },
+      }
+      const fetchHistory = jest.fn(async () => {
+        throw new Error('Invalid IMAP credentials')
+      })
+      const { ctx, em } = makeCtx(channel, { providerKey: 'imap', fetchHistory })
+      const outage = new EncryptionUnavailableError({ retryAfterSeconds: 5 })
+      const loadChannel = em.findOne.getMockImplementation()!
+      em.findOne.mockImplementation(async (entity: unknown) => {
+        if (entity === IntegrationCredentials) throw outage
+        return loadChannel(entity)
+      })
+      const credentialsService = createCredentialsService(em as never)
+      const baseResolve = ctx.resolve
+      ctx.resolve = ((name: string) =>
+        name === 'integrationCredentialsService' ? credentialsService : baseResolve(name)) as typeof ctx.resolve
+
+      await handler(makeJob(), ctx)
+
+      expect(em.findOne).toHaveBeenCalledWith(IntegrationCredentials, expect.anything(), expect.anything())
+      expect(channel.status).toBe('connected')
+      expect(channel.lastError).toBe('credentials_unavailable')
+      expect(channel.channelState).toEqual({ uidNext: 10 })
+      expect(fetchHistory).not.toHaveBeenCalled()
+      expect(enqueueMock).not.toHaveBeenCalled()
+      expect(mockReportError).toHaveBeenCalledWith(
+        expect.objectContaining({ code: 'CREDENTIALS_ENCRYPTION_UNAVAILABLE', reason: 'no-dek' }),
+        expect.objectContaining({ code: 'communication_channels.poll_credentials_unavailable' }),
+      )
+    })
+
+    it.each(['undecryptable', 'sealed-while-disabled'] as const)('requires reauth when credentials are %s', async (reason) => {
+      const { channel, ctx, fetchHistory } = setup(unavailable(reason))
+      await handler(makeJob(), ctx)
+      expect(channel.status).toBe('requires_reauth')
+      expect(channel.lastError).toBe('credentials_unreadable')
+      expect(channel.lastPolledAt).toEqual(new Date(1000))
+      expect(channel.channelState).toEqual({ uidNext: 10 })
+      expect(fetchHistory).not.toHaveBeenCalled()
+      expect(enqueueMock).not.toHaveBeenCalled()
+      expect(mockReportError).toHaveBeenCalledWith(expect.any(CredentialsEncryptionUnavailableError), expect.objectContaining({
+        code: 'communication_channels.poll_credentials_unavailable',
+      }))
+      expect(emitMock).toHaveBeenCalledWith(
+        'communication_channels.channel.requires_reauth',
+        expect.objectContaining({ channelId: 'c', reason: 'credentials_unreadable' }),
+        { persistent: true },
+      )
+    })
+
+    it.each([
+      new Error('database unavailable'),
+      Object.assign(new Error('unknown reason'), { code: 'CREDENTIALS_ENCRYPTION_UNAVAILABLE', reason: 'other' }),
+    ])('still calls the adapter with empty credentials on another resolve failure: $message', async (error) => {
+      const { channel, ctx, fetchHistory } = setup(error)
+      await handler(makeJob(), ctx)
+      expect(fetchHistory).toHaveBeenCalledWith(expect.objectContaining({ credentials: {} }))
+      expect(channel.status).toBe('error')
+      expect(channel.lastError).toBe('Invalid IMAP credentials')
+    })
+  })
+
   describe('adapter scope (#6331)', () => {
     const tenantId = '22222222-2222-2222-2222-222222222222'
     const organizationId = '33333333-3333-3333-3333-333333333333'
@@ -434,6 +653,63 @@ describe('poll-channel worker behaviour', () => {
         userId: null,
       })
     })
+  })
+
+  it('aborts the page like a transient failure, keeping the cursor, when the dead-letter check cannot run', async () => {
+    const beforePoll = new Date(Date.now() - 60 * 1000)
+    const channel: any = {
+      id: 'c', isActive: true, status: 'connected', providerKey: 'imap', channelType: 'email',
+      capabilities: { realtimePush: false }, lastError: null, lastPolledAt: beforePoll, channelState: null,
+    }
+    const ingestExecute = jest.fn(async () => {
+      throw new Error('malformed MIME body')
+    })
+    ;(assertInboundSourcesVersion as jest.Mock).mockRejectedValueOnce(Object.assign(new Error('canceling statement due to lock timeout'), { code: '55P03' }))
+    const { ctx, em } = makeCtx(
+      channel,
+      { providerKey: 'imap' },
+      async () => ({ messages: [{ externalMessageId: 'ext-1', body: 'x', subject: 's' }, { externalMessageId: 'ext-2', body: 'y', subject: 's' }], nextCursor: undefined, hasMore: false }),
+      ingestExecute,
+    )
+    await handler(makeJob(), ctx)
+    expect(ingestExecute).toHaveBeenCalledTimes(1)
+    expect(em.create).not.toHaveBeenCalledWith(ChannelIngestDeadLetter, expect.anything())
+    expect(channel.lastPolledAt).toBe(beforePoll)
+    expect(channel.lastError).toBe('transient_ingest_failure')
+  })
+
+  it('writes no dead-letter with the message content once the inbound sources changed during the page', async () => {
+    const beforePoll = new Date(Date.now() - 60 * 1000)
+    const channel: any = {
+      id: 'c',
+      isActive: true,
+      status: 'connected',
+      providerKey: 'imap',
+      channelType: 'email',
+      capabilities: { realtimePush: false },
+      lastError: null,
+      lastPolledAt: beforePoll,
+      channelState: null,
+    }
+    const ingestExecute = jest.fn(async () => {
+      channel.inboundSourcesUpdatedAt = new Date('2026-11-02T00:00:00.000Z')
+      throw new Error('malformed MIME body')
+    })
+    const { ctx, em } = makeCtx(
+      channel,
+      { providerKey: 'imap' },
+      async () => ({
+        messages: [{ externalMessageId: 'ext-1', body: 'x', subject: 's' }, { externalMessageId: 'ext-2', body: 'y', subject: 's' }],
+        nextCursor: undefined,
+        hasMore: false,
+      }),
+      ingestExecute,
+    )
+    await handler(makeJob(), ctx)
+    expect(ingestExecute).toHaveBeenCalledTimes(1)
+    expect(em.create).not.toHaveBeenCalledWith(ChannelIngestDeadLetter, expect.anything())
+    expect(channel.lastPolledAt).toBe(beforePoll)
+    expect(channel.lastError).toBeNull()
   })
 
   // TC-CHANNEL-EMAIL-028 — a permanently-unprocessable message must not stall
@@ -665,7 +941,7 @@ describe('poll-channel concurrent jobs for the same channel', () => {
     return em
   }
 
-  function makeJobCtx(dbRow: Row, fetchHistory: () => Promise<unknown>, commitError?: Error) {
+  function makeJobCtx(dbRow: Row, fetchHistory: (input?: unknown) => Promise<unknown>, commitError?: Error) {
     const adapter = { providerKey: 'imap', fetchHistory }
     return {
       jobId: 'job',
@@ -739,6 +1015,105 @@ describe('poll-channel concurrent jobs for the same channel', () => {
 
     expect(dbRow.channelState).toEqual({ uidValidity: 7, uidNext: 8, pushStatus: 'active', watchExpirationMs: 2000 })
     expect(enqueueMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('passes configured inbound sources to fetchHistory and omits the field for a default channel', async () => {
+    const calls: Array<Record<string, unknown>> = []
+    const configured = { ...makeRow({ uidValidity: 7, uidNext: 5 }), inboundSources: ['Offers'], inboundSourcesUpdatedAt: new Date('2026-01-02T00:00:00.000Z') }
+    await handler(makeJob(), makeJobCtx(configured, async (input?: unknown) => {
+      calls.push(input as Record<string, unknown>)
+      return { messages: [], nextCursor: encode({ uidValidity: 7, uidNext: 5 }), hasMore: false }
+    }))
+    const defaults = makeRow({ uidValidity: 7, uidNext: 5 })
+    await handler(makeJob(), makeJobCtx(defaults, async (input?: unknown) => {
+      calls.push(input as Record<string, unknown>)
+      return { messages: [], nextCursor: encode({ uidValidity: 7, uidNext: 5 }), hasMore: false }
+    }))
+    expect(calls[0].inboundSources).toEqual(['Offers'])
+    expect('inboundSources' in calls[1]).toBe(false)
+  })
+
+  it('discards the page when the inbound sources changed while the page was fetched', async () => {
+    const dbRow = { ...makeRow({ uidValidity: 7, uidNext: 5 }), inboundSources: ['Offers'], inboundSourcesUpdatedAt: new Date('2026-01-02T00:00:00.000Z') }
+    await handler(
+      makeJob(),
+      makeJobCtx(dbRow, async () => {
+        dbRow.inboundSources = ['Invoices']
+        dbRow.inboundSourcesUpdatedAt = new Date('2026-01-03T00:00:00.000Z')
+        return { messages: [], nextCursor: encode({ uidValidity: 7, uidNext: 9 }), hasMore: true }
+      }),
+    )
+    expect(dbRow.channelState).toEqual({ uidValidity: 7, uidNext: 5 })
+    expect(enqueueMock).not.toHaveBeenCalled()
+  })
+
+  it('writes no message, cursor or error when the inbound sources change after the page was fetched', async () => {
+    const dbRow = { ...makeRow({ uidValidity: 7, uidNext: 5 }), inboundSources: ['Offers'], inboundSourcesUpdatedAt: new Date('2026-01-02T00:00:00.000Z') }
+    const execute = jest.fn(async () => ({ result: {}, logEntry: null }))
+    const ctx = makeJobCtx(dbRow, async () => {
+      dbRow.inboundSources = ['Invoices']
+      dbRow.inboundSourcesUpdatedAt = new Date('2026-01-03T00:00:00.000Z')
+      return { messages: [{ externalMessageId: 'from-removed-folder@x' }], nextCursor: encode({ uidValidity: 7, uidNext: 9 }), hasMore: false }
+    })
+    const baseResolve = ctx.resolve
+    ctx.resolve = (<T>(name: string) => (name === 'commandBus' ? { execute } : baseResolve(name))) as typeof ctx.resolve
+    await handler(makeJob(), ctx)
+    expect(execute).not.toHaveBeenCalled()
+    expect(dbRow.channelState).toEqual({ uidValidity: 7, uidNext: 5 })
+    expect(dbRow.lastError).toBeNull()
+    expect(enqueueMock).not.toHaveBeenCalled()
+  })
+
+  it('passes the starting version to every ingest and stops the page, writing nothing, when an ingest reports the sources changed', async () => {
+    const dbRow = { ...makeRow({ uidValidity: 7, uidNext: 5 }), inboundSources: ['Offers'], inboundSourcesUpdatedAt: new Date('2026-01-02T00:00:00.000Z') }
+    const execute = jest.fn(async (_id: string, args: { input: { message: { externalMessageId: string } } }) => {
+      if (args.input.message.externalMessageId === 'b@x') throw new InboundSourcesChangedError('changed')
+      return { result: {}, logEntry: null }
+    })
+    const ctx = makeJobCtx(dbRow, async () => ({
+      messages: [{ externalMessageId: 'a@x' }, { externalMessageId: 'b@x' }, { externalMessageId: 'c@x' }],
+      nextCursor: encode({ uidValidity: 7, uidNext: 9 }),
+      hasMore: false,
+    }))
+    const baseResolve = ctx.resolve
+    ctx.resolve = (<T>(name: string) => (name === 'commandBus' ? { execute } : baseResolve(name))) as typeof ctx.resolve
+    await handler(makeJob(), ctx)
+    expect(execute.mock.calls.map((call) => call[1].input.message.externalMessageId)).toEqual(['a@x', 'b@x'])
+    expect(execute.mock.calls.every((call) => (call[1].input as { expectedInboundSourcesVersion?: number }).expectedInboundSourcesVersion === new Date('2026-01-02T00:00:00.000Z').getTime())).toBe(true)
+    expect(dbRow.channelState).toEqual({ uidValidity: 7, uidNext: 5 })
+    expect(dbRow.lastError).toBeNull()
+    expect(enqueueMock).not.toHaveBeenCalled()
+  })
+
+  it('treats a failing fence as a transient poll failure: cursor kept, error recorded, retried with backoff', async () => {
+    const dbRow = makeRow({ uidValidity: 7, uidNext: 5 })
+    ;(withInboundSourcesFence as jest.Mock).mockRejectedValueOnce(Object.assign(new Error('timeout exceeded when trying to connect'), { code: 'ETIMEDOUT' }))
+    await handler(makeJob(), makeJobCtx(dbRow, async () => ({
+      messages: [{ externalMessageId: 'm@x' }], nextCursor: encode({ uidValidity: 7, uidNext: 9 }), hasMore: false,
+    })))
+    expect(dbRow.channelState).toEqual({ uidValidity: 7, uidNext: 5 })
+    expect(dbRow.lastError).toEqual(expect.stringContaining('timeout'))
+    expect(enqueueMock).toHaveBeenCalledWith(expect.objectContaining({ attempt: 2 }), expect.objectContaining({ delayMs: expect.any(Number) }))
+  })
+
+  it('records unreadable inbound sources in lastError without leaving connected, and clears it on a clean poll', async () => {
+    const dbRow = { ...makeRow({ uidValidity: 7, uidNext: 5 }), inboundSources: ['Offers', 'Gone'] }
+    await handler(makeJob(), makeJobCtx(dbRow, async () => ({
+      messages: [],
+      nextCursor: encode({ uidValidity: 7, uidNext: 6 }),
+      hasMore: false,
+      sourceIssues: [{ source: 'Gone', code: 'not_found' }],
+    })))
+    expect(dbRow.status).toBe('connected')
+    expect(dbRow.lastError).toBe('inbound_source_unavailable:["Gone"]')
+    expect(dbRow.channelState).toEqual({ uidValidity: 7, uidNext: 6 })
+
+    await handler(makeJob(), makeJobCtx(dbRow, async () => ({
+      messages: [],
+      nextCursor: encode({ uidValidity: 7, uidNext: 6 }),
+      hasMore: false,
+    })))
+    expect(dbRow.lastError).toBeNull()
   })
 
   it('keeps a requires_reauth status and its error set while the page was fetched', async () => {

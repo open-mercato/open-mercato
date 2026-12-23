@@ -2,10 +2,11 @@ import { expect, test, type APIResponse } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { getTokenContext } from '@open-mercato/core/helpers/integration/generalFixtures'
 import {
-  createCompanyFixture,
   deleteEntityIfExists,
   readJsonSafe,
 } from '@open-mercato/core/helpers/integration/crmFixtures'
+
+export const integrationMeta = { dependsOnModules: ['customers'] }
 
 type JsonRecord = Record<string, unknown>
 
@@ -91,7 +92,9 @@ test.describe('TC-SEARCH-002: search endpoint merges duplicate strategy hits', (
     let token: string | null = null
     let companyId: string | null = null
 
-    const uniqueCompanyName = `QATCSEARCH002${Date.now()}`
+    const stamp = Date.now()
+    const uniqueCompanyName = `QATCSEARCH002${stamp}`
+    const sizeBucket = `QASize${stamp}`
     let mergedResult: SearchResultPayload | null = null
 
     try {
@@ -115,12 +118,17 @@ test.describe('TC-SEARCH-002: search endpoint merges duplicate strategy hits', (
         return
       }
 
-      companyId = await createCompanyFixture(request, authToken, uniqueCompanyName)
+      const created = await apiRequest(request, 'POST', '/api/customers/companies', {
+        token: authToken,
+        data: { displayName: uniqueCompanyName, sizeBucket },
+      })
+      expect(created.status()).toBe(201)
+      companyId = requireValue((await readJsonSafe<{ id: string }>(created))?.id, 'Expected a company id')
 
       await expect
         .poll(
           async () => {
-            const searchResponse = await apiRequest(request, 'GET', buildSearchPath(uniqueCompanyName), {
+            const searchResponse = await apiRequest(request, 'GET', buildSearchPath(sizeBucket), {
               token: authToken,
             })
             if (!searchResponse.ok()) {

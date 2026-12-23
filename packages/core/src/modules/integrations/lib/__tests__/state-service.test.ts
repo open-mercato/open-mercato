@@ -1,6 +1,6 @@
 /** @jest-environment node */
 
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
   clearRegisteredIntegrations,
   registerIntegration,
@@ -9,11 +9,13 @@ import { createIntegrationStateService, type IntegrationStateService } from '../
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: jest.fn(),
+  findWithDecryption: jest.fn(),
 }))
 
 type UpsertInput = Parameters<IntegrationStateService['upsert']>[1]
 
 const mockFindOneWithDecryption = findOneWithDecryption as jest.MockedFunction<typeof findOneWithDecryption>
+const mockFindWithDecryption = findWithDecryption as jest.MockedFunction<typeof findWithDecryption>
 
 const scope = { organizationId: 'org-1', tenantId: 'tenant-1' }
 const checkedAt = new Date('2026-10-04T00:00:00.000Z')
@@ -23,6 +25,8 @@ function createMockEntityManager() {
     create: jest.fn((_Entity: unknown, data: Record<string, unknown>) => ({ ...data })),
     persist: jest.fn(() => em),
     flush: jest.fn(async () => undefined),
+    execute: jest.fn(async () => []),
+    transactional: jest.fn(async (work: (txEm: unknown) => Promise<unknown>) => work(em)),
   }
   return em
 }
@@ -108,5 +112,55 @@ describe('integration state service — missing state row', () => {
     expect(updated.isEnabled).toBe(false)
     expect(updated.reauthRequired).toBe(true)
     expect(updated.enabledAt).toBeNull()
+  })
+})
+
+describe('integration state service — batched enabled states', () => {
+  beforeEach(() => {
+    clearRegisteredIntegrations()
+    mockFindOneWithDecryption.mockReset()
+    mockFindWithDecryption.mockReset()
+    registerIntegration({ id: 'default_on', title: 'Default on', defaultState: { isEnabled: true } })
+    registerIntegration({ id: 'default_off', title: 'Default off' })
+    registerIntegration({ id: 'stored_off', title: 'Stored off', defaultState: { isEnabled: true } })
+  })
+
+  afterEach(() => {
+    clearRegisteredIntegrations()
+  })
+
+  it('reads every requested state in one scoped query and falls back to definition defaults', async () => {
+    const { service } = createService()
+    mockFindWithDecryption.mockResolvedValue([
+      { integrationId: 'stored_off', isEnabled: false },
+      { integrationId: 'default_off', isEnabled: true },
+    ] as never)
+
+    const states = await service.resolveEnabledStates(['default_on', 'default_off', 'stored_off', 'default_on'], scope)
+
+    expect(mockFindWithDecryption).toHaveBeenCalledTimes(1)
+    expect(mockFindWithDecryption).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      {
+        integrationId: { $in: ['default_on', 'default_off', 'stored_off'] },
+        organizationId: scope.organizationId,
+        tenantId: scope.tenantId,
+        deletedAt: null,
+      },
+      undefined,
+      scope,
+    )
+    expect(mockFindOneWithDecryption).not.toHaveBeenCalled()
+    expect(Object.fromEntries(states)).toEqual({ default_on: true, default_off: true, stored_off: false })
+  })
+
+  it('runs no query for an empty request', async () => {
+    const { service } = createService()
+
+    const states = await service.resolveEnabledStates([], scope)
+
+    expect(states.size).toBe(0)
+    expect(mockFindWithDecryption).not.toHaveBeenCalled()
   })
 })

@@ -1,4 +1,5 @@
 import type { NotificationTypeDefinition } from '@open-mercato/shared/modules/notifications/types'
+import { notificationTypes as authNotificationTypes } from '@open-mercato/core/modules/auth/notifications'
 import {
   getNotificationType,
   getNotificationTypes,
@@ -230,6 +231,30 @@ describe('syncNotificationTypes (DB read-through mirror)', () => {
     const result = await syncNotificationTypes(em as never, { force: true })
     expect(recorded.deletedIds).toContain('admin.custom_message')
     expect(result.deleted).toBe(1)
+  })
+
+  it('keeps unused Core auth alerts registered while pruning them from settings', async () => {
+    const unusedTypes = ['auth.account.locked', 'auth.login.new_device']
+    registerNotificationTypes(authNotificationTypes)
+    const { em, recorded } = createFakeEm(
+      unusedTypes.map((id) => ({ id, label_key: id, description_key: null })),
+    )
+
+    await syncNotificationTypes(em as never, { force: true })
+
+    expect(recorded.deletedIds).toEqual(unusedTypes)
+    expect(recorded.inserted.map((row) => row.id)).toEqual(expect.arrayContaining([
+      'auth.password_reset.requested',
+      'auth.password_reset.completed',
+      'auth.role.assigned',
+      'auth.role.revoked',
+    ]))
+    for (const typeId of unusedTypes) {
+      expect(getNotificationType(typeId)).toMatchObject({
+        channels: ['in_app', 'email'],
+        nonOptOut: true,
+      })
+    }
   })
 
   it('updates an existing row when category/silent drift', async () => {

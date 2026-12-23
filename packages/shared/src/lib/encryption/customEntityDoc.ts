@@ -1,7 +1,10 @@
-import { decryptWithAesGcm, isEncryptedPayloadShape, TenantDataEncryptionError, TenantDataEncryptionErrorCode } from './aes'
-import { decryptCustomFieldValue, encryptCustomFieldValue } from './customFieldValues'
+import { decryptWithAesGcm, encryptWithAesGcm, isEncryptedPayloadShape, TenantDataEncryptionError, TenantDataEncryptionErrorCode } from './aes'
+import { decryptCustomFieldValue, decryptWithOtherReadKeys, encryptCustomFieldValue, seedWriteKeyCache } from './customFieldValues'
 import type { TenantDataEncryptionService } from './tenantDataEncryptionService'
-import { isTenantDataEncryptionEnabled } from './toggles'
+import { requireServiceWriteDek } from './serviceKeys'
+import { EncryptionUnavailableError } from './encryptionUnavailableError'
+import { resolveEncryptionRetryAfterSeconds } from './kms'
+import { isTenantDataEncryptionEnabled, resolveEncryptionUnavailablePolicy } from './toggles'
 
 /** @internal */
 export type CustomEntityDocumentField = { key: string; kind: string | null; encrypted: boolean }
@@ -26,18 +29,25 @@ export async function encryptCustomEntityDocument(
   const protectedKeys = new Set(fields.filter((field) => field.encrypted).map((field) => field.key))
   const entries = Object.entries(doc).filter(([key, value]) => protectedKeys.has(fieldKey(key)) && value != null)
   if (!entries.length) return doc
-  if (!tenantId || !service?.isEnabled()) {
+  if (!tenantId) {
     throw new TenantDataEncryptionError(TenantDataEncryptionErrorCode.KMS_UNAVAILABLE, '[internal] Custom entity encryption requires an available tenant key')
   }
-  const dek = await service.getDek(tenantId) ?? await service.createDek(tenantId)
-  if (!dek) {
-    throw new TenantDataEncryptionError(TenantDataEncryptionErrorCode.KMS_UNAVAILABLE, '[internal] Custom entity encryption key is unavailable')
+  if (!service) {
+    if (resolveEncryptionUnavailablePolicy() === 'plaintext') return doc
+    throw new EncryptionUnavailableError({ retryAfterSeconds: resolveEncryptionRetryAfterSeconds() })
   }
-  const cache = new Map<string | null, string | null>([[tenantId, dek.key]])
+  const dek = await requireServiceWriteDek(service, tenantId)
+  if (!dek) return doc
+  const cache = new Map<string | null, string | null>()
+  seedWriteKeyCache(cache, tenantId, dek.key)
   const encrypt = async (value: unknown): Promise<unknown> => {
     if (typeof value === 'string' && decryptWithAesGcm(value, dek.key) !== null) return value
     if (isCustomEntityDocumentCiphertext(value)) {
-      throw new TenantDataEncryptionError(TenantDataEncryptionErrorCode.WRONG_KEY, '[internal] Custom entity ciphertext does not decrypt under the current tenant key')
+      const reopened = await decryptWithOtherReadKeys(value, tenantId, service, dek.key)
+      if (reopened === null) {
+        throw new TenantDataEncryptionError(TenantDataEncryptionErrorCode.WRONG_KEY, '[internal] Custom entity ciphertext does not decrypt under the current tenant key')
+      }
+      return encryptWithAesGcm(reopened, dek.key).value
     }
     const encrypted = await encryptCustomFieldValue(value, tenantId, service, cache)
     if (value != null && (typeof encrypted !== 'string' || decryptWithAesGcm(encrypted, dek.key) === null)) {

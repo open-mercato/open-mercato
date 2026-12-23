@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { expect, type APIRequestContext, type APIResponse } from '@playwright/test'
-import { apiRequest } from '@open-mercato/core/modules/core/__integration__/helpers/api'
+import { apiRequest, retryApiKeyVerification } from '@open-mercato/core/modules/core/__integration__/helpers/api'
 import { expectId, readJsonSafe } from '@open-mercato/core/modules/core/__integration__/helpers/generalFixtures'
 
 export const OPTIMISTIC_LOCK_HEADER = 'x-om-ext-optimistic-lock-expected-updated-at'
@@ -133,6 +133,8 @@ export type WarrantyClaimStatsResult = {
   resolvedLast30d: number
   avgResolutionDays: number | null
   approvalRatePct: number | null
+  approvedLast30d: number
+  approvalTotalLast30d: number
   recoveredLast30dByCurrency: Array<{ currencyCode: string | null; total: number }>
 }
 
@@ -277,11 +279,11 @@ export async function externalRequest(
   secret: string,
   data?: unknown,
 ): Promise<APIResponse> {
-  return request.fetch(path, {
+  return retryApiKeyVerification(() => request.fetch(path, {
     method,
     headers: apiKeyHeaders(secret, { Cookie: '' }),
     ...(data === undefined ? {} : { data }),
-  })
+  }))
 }
 
 export async function readRequiredJson<T>(response: APIResponse, message: string): Promise<T> {
@@ -324,11 +326,14 @@ export async function createClaimFixture(
   request: APIRequestContext,
   token: string,
   data: Record<string, unknown>,
+  onCreated?: (claimId: string) => void,
 ): Promise<ClaimItem> {
   const response = await apiRequest(request, 'POST', '/api/warranty_claims', { token, data })
-  const body = await readRequiredJson<{ id?: string | null }>(response, 'claim create response should be JSON')
+  const body = await readJsonSafe<{ id?: string | null }>(response)
+  if (response.status() === 201 && typeof body?.id === 'string' && body.id.trim()) onCreated?.(body.id)
+  expect(body, 'claim create response should be JSON').toBeTruthy()
   expect(response.status(), `POST /api/warranty_claims should return 201: ${JSON.stringify(body)}`).toBe(201)
-  const claimId = expectId(body.id, 'claim create response should include id')
+  const claimId = expectId(body?.id, 'claim create response should include id')
   return readClaim(request, token, claimId)
 }
 

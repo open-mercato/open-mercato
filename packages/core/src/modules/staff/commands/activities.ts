@@ -30,6 +30,7 @@ import {
   ensureTenantScope,
   explicitStaffCommandScope,
   extractUndoPayload,
+  requireAuthorUserInScope,
   requireTeamMember,
   scopedStaffSnapshotWhere,
   staffSnapshotScopeFromContext,
@@ -135,14 +136,21 @@ const createActivityCommand: CommandHandler<
     const normalizedAuthor = normalizeAuthorUserId(parsed.authorUserId, ctx.auth)
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const member = await requireTeamMember(
-      em,
-      parsed.entityId,
-      scope,
-      'Team member not found',
-    )
+    const member = await requireTeamMember(em, parsed.entityId, scope)
     ensureTenantScope(ctx, member.tenantId)
     ensureOrganizationScope(ctx, member.organizationId)
+
+    if (
+      parsed.authorUserId &&
+      normalizedAuthor === parsed.authorUserId &&
+      ctx.auth?.isSuperAdmin === true &&
+      ctx.auth.isApiKey !== true
+    ) {
+      await requireAuthorUserInScope(em, parsed.authorUserId, {
+        tenantId: member.tenantId,
+        organizationId: member.organizationId,
+      })
+    }
 
     const activity = em.create(StaffTeamMemberActivity, {
       organizationId: parsed.organizationId,
@@ -228,7 +236,6 @@ const createActivityCommand: CommandHandler<
       em,
       after.activity.memberId,
       explicitStaffCommandScope(after.activity.tenantId, after.activity.organizationId),
-      'Team member not found',
     )
     let activity = await em.findOne(StaffTeamMemberActivity, scopedStaffSnapshotWhere(after.activity.id, snapshotScope))
     if (!activity) {
@@ -300,8 +307,15 @@ const updateActivityCommand: CommandHandler<StaffTeamMemberActivityUpdateInput, 
     ensureTenantScope(ctx, activity.tenantId)
     ensureOrganizationScope(ctx, activity.organizationId)
 
+    if (parsed.authorUserId && parsed.authorUserId !== activity.authorUserId) {
+      await requireAuthorUserInScope(em, parsed.authorUserId, {
+        tenantId: activity.tenantId,
+        organizationId: activity.organizationId,
+      })
+    }
+
     if (parsed.entityId !== undefined) {
-      const member = await requireTeamMember(em, parsed.entityId, scope, 'Team member not found')
+      const member = await requireTeamMember(em, parsed.entityId, scope)
       ensureTenantScope(ctx, member.tenantId)
       ensureOrganizationScope(ctx, member.organizationId)
       activity.member = member
@@ -393,7 +407,6 @@ const updateActivityCommand: CommandHandler<StaffTeamMemberActivityUpdateInput, 
       em,
       before.activity.memberId,
       explicitStaffCommandScope(before.activity.tenantId, before.activity.organizationId),
-      'Team member not found',
     )
 
     if (!activity) {
@@ -522,7 +535,6 @@ const deleteActivityCommand: CommandHandler<{ body?: Record<string, unknown>; qu
         em,
         before.activity.memberId,
         explicitStaffCommandScope(before.activity.tenantId, before.activity.organizationId),
-        'Team member not found',
       )
       let activity = await em.findOne(StaffTeamMemberActivity, scopedStaffSnapshotWhere(before.activity.id, snapshotScope))
       if (!activity) {

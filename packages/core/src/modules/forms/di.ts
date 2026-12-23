@@ -32,6 +32,7 @@ import { resolveCaptchaVerifier, type CaptchaVerifier } from './services/captcha
 import { DefaultPrefillResolver, type PrefillResolver } from './services/prefill-resolver'
 import { emitFormsEvent } from './events'
 import { formsEventPayloadSchemas } from './events-payloads'
+import { createFormsPrivacyHandler } from './lib/privacy'
 
 /**
  * Forms module DI registrar.
@@ -123,12 +124,12 @@ export function register(container: AppContainer): void {
         formVersionCompiler,
         encryptionService: formsEncryptionService,
         rolePolicyService,
-        emitEvent: async (eventId, payload) => {
+        emitEvent: async (eventId, payload, ...eventOptions) => {
           // Validate against catalogued payload schema before forwarding to the
           // global event bus. Keeps the event contract tight per AGENTS.md.
           const schema = formsEventPayloadSchemas[eventId as keyof typeof formsEventPayloadSchemas]
           const validated = schema ? schema.parse(payload) : payload
-          await emitFormsEvent(eventId, validated as never)
+          await emitFormsEvent(eventId, validated as never, ...eventOptions)
         },
         auditAccess: async (args) => {
           // Phase 2b — replaces the no-op hook from phase 1c. Writes one
@@ -139,7 +140,7 @@ export function register(container: AppContainer): void {
           const event: AccessAuditEvent = {
             organizationId: args.organizationId,
             submissionId: args.submissionId,
-            accessedBy: args.viewerUserId,
+            accessedBy: args.auditActorId ?? args.viewerUserId,
             accessPurpose: 'view',
           }
           await accessAuditLogger.log(em, event)
@@ -286,6 +287,12 @@ export function register(container: AppContainer): void {
       },
     ).proxy().scoped()).resolve(scope)
     }),
+    formsPrivacyHandler: asScopedService((scope) =>
+      createFormsPrivacyHandler(
+        scope.resolve<EntityManager>('em'),
+        () => scope.resolve<EncryptionService>('formsEncryptionService', { allowUnregistered: true }) ?? null,
+      ),
+    ),
   })
 }
 

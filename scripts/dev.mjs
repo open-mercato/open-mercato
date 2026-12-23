@@ -35,7 +35,7 @@ import {
   resolveRequestedDevBundler,
 } from './dev-inotify-limits.mjs'
 import { DOCKER_PROBE_TIMEOUT_MS, classifyDockerProbe } from './dev-docker-availability.mjs'
-import { killProcessTree } from './dev-shutdown-utils.mjs'
+import { killProcessTree, shutdownProcessTrees } from './dev-shutdown-utils.mjs'
 import {
   MCP_DEFAULT_PORT,
   MCP_HEALTH_POLL_INTERVAL_MS,
@@ -83,6 +83,7 @@ import {
 import { resolveDatabaseNameOverride } from './dev-database-url.mjs'
 import { assertDatabaseWriteAllowed } from './dev-database-write-guard.mjs'
 import { assertEncryptionCompatible } from './dev-encryption-preflight.mjs'
+import { adoptFilledEncryptionKey, fillFreshInstallEncryptionKey } from './fresh-install-encryption-key.mjs'
 import { acquireDevSessionWithRecovery as acquireDevSession } from './dev-session-recovery.mjs'
 import { describeWatchMode, parseWatchScopeArgs, resolveWatchScope } from './watch-scope.mjs'
 import {
@@ -271,6 +272,7 @@ let mcpChildPort = null
 const watchScopeArgs = parseWatchScopeArgs(args)
 const setupMode = !isMonorepo && args.includes('--setup')
 const reinstall = setupMode && args.includes('--reinstall')
+const reinstallArgs = args.includes('--yes') ? ['--reinstall', '--yes'] : ['--reinstall']
 const standaloneLocalRegistryRefresh = !isMonorepo && shouldRefreshStandaloneRegistryPackages()
 const splashMode = greenfield ? 'greenfield' : setupMode ? 'setup' : 'dev'
 const standaloneStageTotal = setupMode ? 5 : 4
@@ -567,6 +569,8 @@ function spawnCommand(command, commandArgs, options = {}) {
     cwd: options.cwd ?? process.cwd(),
     env: {
       ...process.env,
+      ...devSession?.childEnv,
+      OM_DEV_PROCESS_OWNER_PID: String(process.pid),
       TURBO_NO_UPDATE_NOTIFIER: '1',
       ...(teeActive && process.stdout.isTTY && !process.env.FORCE_COLOR ? { FORCE_COLOR: '1' } : {}),
       ...options.env,
@@ -971,7 +975,7 @@ function recordManagedRuntimeExit(exitCode, signal) {
 function ensureStandaloneEnvFile() {
   if (!fs.existsSync('.env') && fs.existsSync('.env.example')) {
     createEnvFileFromExample('.env.example', '.env')
-    const message = '[setup] Copied .env.example to .env'
+    const message = '📄 Copied .env.example to .env'
     console.log(message)
     updateSplashState({
       detail: 'Project files are ready',
@@ -981,7 +985,7 @@ function ensureStandaloneEnvFile() {
   }
 
   if (fs.existsSync('.env')) {
-    console.log('[setup] Keeping existing .env')
+    console.log('📄 Keeping existing .env')
     updateSplashState({
       detail: 'Project files are ready',
       activity: 'Project files are ready',
@@ -995,7 +999,7 @@ function resolveDatabaseEnvFilePath() {
     : path.join(process.cwd(), '.env')
 }
 
-async function guardDatabaseMutation(commandArgs, env = {}) {
+async function guardDatabaseMutation(commandArgs, env = {}, { fillKey = true } = {}) {
   if (!['db:migrate', 'initialize', 'mcp:ensure-api-key'].includes(commandArgs?.[0])) return
   const result = await assertDatabaseWriteAllowed({
     projectDir: isMonorepo ? path.join(process.cwd(), 'apps', 'mercato') : process.cwd(),
@@ -1004,13 +1008,31 @@ async function guardDatabaseMutation(commandArgs, env = {}) {
   })
   if (result?.connectionEnv) { Object.assign(process.env, result.connectionEnv); Object.assign(env, result.connectionEnv) }
   if (result?.argument && !args.includes(result.argument)) args.push(result.argument)
+  const projectDir = isMonorepo ? path.join(process.cwd(), 'apps', 'mercato') : process.cwd()
   const compatibility = await assertEncryptionCompatible({
-    projectDir: isMonorepo ? path.join(process.cwd(), 'apps', 'mercato') : process.cwd(),
+    projectDir,
     env: { ...process.env, ...env },
   })
-  console.log(`[setup] encryption preflight: ${compatibility.status}`)
+  console.log(`🔒 encryption preflight: ${compatibility.status}`)
+  if (fillKey) {
+    await fillFreshInstallEncryptionKey({
+      envPath: path.join(projectDir, '.env'),
+      env: compatibility.settings,
+      projectDir,
+    })
+  }
+  for (const key of ['OM_LOGIN_DEMO_ACCOUNTS', 'OM_LOGIN_DEMO_TENANT_ID', 'OM_LOGIN_DEMO_ORGANIZATION_ID']) {
+    if (process.env[key] === undefined && env[key] === undefined) {
+      delete compatibility.settings[key]
+    }
+  }
   Object.assign(process.env, compatibility.settings)
   Object.assign(env, compatibility.settings)
+}
+
+function adoptKeyFilledByInitialize(...targets) {
+  const projectDir = isMonorepo ? path.join(process.cwd(), 'apps', 'mercato') : process.cwd()
+  adoptFilledEncryptionKey({ envPath: path.join(projectDir, '.env'), env: process.env, targets })
 }
 
 async function applyDatabaseNameOverrideIfRequested() {
@@ -1524,7 +1546,7 @@ function waitForRecoveryChildExit(child) {
 }
 
 async function runRecoveryCommand(label, commandArgs) {
-  await guardDatabaseMutation(commandArgs)
+  await guardDatabaseMutation(commandArgs, {}, { fillKey: false })
   console.log(`🔨 ${label}...`)
   updateSplashState({ phase: label, detail: 'Recovery action in progress', activity: `${label} started` })
 
@@ -1727,22 +1749,12 @@ function shutdown(exitCode = 0) {
   shuttingDown = true
   announceShutdown()
 
-  const alive = Array.from(children).filter((child) => child.exitCode == null && child.signalCode == null)
-  if (alive.length === 0) {
-    void finalizeDevProcess(exitCode)
-    return
-  }
-
-  for (const child of alive) {
-    killProcessTree(child, 'SIGTERM')
-  }
-
-  setTimeout(() => {
-    for (const child of alive) {
-      killProcessTree(child, 'SIGKILL')
-    }
-    void finalizeDevProcess(exitCode)
-  }, 3000)
+  void shutdownProcessTrees(children, devSession)
+    .then((stopped) => {
+      if (!stopped) console.warn('Could not confirm all dev processes exited. Check the recorded session before restarting.')
+    })
+    .catch((error) => console.warn('Dev process cleanup failed:', error))
+    .finally(() => finalizeDevProcess(exitCode))
 }
 
 function waitForClose(child) {
@@ -1783,7 +1795,7 @@ const INIT_DEV_AUTOSTART_ENV = {
 }
 
 async function runRawYarnCommand(commandArgs, options = {}) {
-  await guardDatabaseMutation(commandArgs, options.env)
+  await guardDatabaseMutation(commandArgs, options.env, { fillKey: !commandArgs.includes('--reinstall') })
   const child = spawnCommand(yarnCommand, commandArgs, {
     label: commandArgs.join(' '),
     logFile: getDevRunnerLog(),
@@ -2153,7 +2165,7 @@ async function runStage(label, commandArgs, options = {}) {
 
 async function runPassthroughStage(label, commandArgs, options = {}) {
   if (startupAborted) return
-  await guardDatabaseMutation(commandArgs, options.env)
+  await guardDatabaseMutation(commandArgs, options.env, { fillKey: !commandArgs.includes('--reinstall') })
   const startedAt = Date.now()
   const stageOrder = {
     'build:packages': 1,
@@ -2180,7 +2192,7 @@ async function runPassthroughStage(label, commandArgs, options = {}) {
     activity: `${label} started`,
   })
 
-  if (verbose) {
+  if (verbose || commandArgs.includes('--reinstall')) {
     const child = spawnCommand(yarnCommand, commandArgs, {
       label,
       logFile: getDevRunnerLog(),
@@ -2393,7 +2405,11 @@ function spawnMcpCommand(subcommandArgs, label, onLine) {
   const invocation = resolveMercatoInvocation({ cwd: mcpCliCwd })
   return spawnCommand(invocation.command, [...invocation.args, ...buildMcpCliArgs(subcommandArgs)], {
     cwd: mcpCliCwd,
-    env: isMonorepo ? { PATH: buildWorkspaceBinPath() } : undefined,
+    env: {
+      ...(isMonorepo ? { PATH: buildWorkspaceBinPath() } : {}),
+      MCP_SERVER_API_KEY_FILE: mcpKeyFilePath,
+      OM_DEV_HYBRID_MCP: '1',
+    },
     label,
     logFile: getDevRunnerLog(),
     mirrorOutput: verbose,
@@ -2404,12 +2420,12 @@ function spawnMcpCommand(subcommandArgs, label, onLine) {
 }
 
 async function provisionMcpApiKey() {
-  await guardDatabaseMutation(['mcp:ensure-api-key'])
+  await guardDatabaseMutation(['mcp:ensure-api-key'], {}, { fillKey: false })
   try {
-    fs.mkdirSync(path.dirname(mcpKeyFilePath), { recursive: true })
+    fs.mkdirSync(path.dirname(mcpKeyFilePath), { recursive: true, mode: 0o700 })
   } catch (error) {
     console.warn(`❗ Could not create ${path.dirname(mcpKeyFilePath)}: ${error instanceof Error ? error.message : String(error)}`)
-    console.warn('   ↳ if Docker created the directory as root, fix it with: sudo chown -R "$(id -u)" .mercato/mcp-shared')
+    console.warn('   ↳ check the owner and permissions of the MCP key directory before restarting')
   }
 
   for (let attempt = 0; !shuttingDown; attempt++) {
@@ -2437,13 +2453,18 @@ async function provisionMcpApiKey() {
       return false
     }
 
+    if (capturedLines.some((line) => line.includes('Unsafe hybrid MCP key path'))) {
+      console.warn('❗ MCP disabled. Move unsafe entries aside, use a private user-owned directory (0700) and restart development to rotate the key.')
+      return false
+    }
     if (looksLikePermissionError(capturedLines)) {
       console.warn(`❗ MCP key provisioning hit a permission error writing ${mcpKeyFilePath}.`)
-      console.warn('   ↳ if Docker created .mercato/mcp-shared as root, fix it with: sudo chown -R "$(id -u)" .mercato/mcp-shared')
+      console.warn('   ↳ use a private directory owned by the development user (0700)')
     } else if (looksLikeMissingKeyOwner(capturedLines)) {
       console.warn('❗ MCP API key provisioning failed — the key owner (superadmin) could not be resolved.')
-      console.warn('   ↳ set OM_INIT_SUPERADMIN_EMAIL in apps/mercato/.env to the email you sign into /backend with, then restart.')
-      console.warn('   ↳ if it still fails with the right email, the database was seeded under different secrets (LOOKUP_HASH_PEPPER); reseed with `yarn om reset` then `yarn om`.')
+      const envFile = isMonorepo ? 'apps/mercato/.env' : '.env'
+      console.warn(`   ↳ set OM_INIT_SUPERADMIN_EMAIL in ${envFile} to the email you sign into /backend with, then restart.`)
+      if (isMonorepo) console.warn('   ↳ if it still fails with the right email, the database was seeded under different secrets (LOOKUP_HASH_PEPPER); reseed with `yarn om reset` then `yarn om`.')
     } else if (looksLikeUninitializedDatabase(capturedLines)) {
       console.warn('❗ MCP API key provisioning failed — is the database initialized and reachable? Run `yarn infra:up`, then `yarn db:migrate && yarn initialize`.')
     } else {
@@ -2488,9 +2509,11 @@ async function waitForMcpHealthy(child, port, isListening) {
 }
 
 async function fetchOpencodeMcpStatus() {
-  const baseUrl = (process.env.OPENCODE_URL?.trim() || 'http://localhost:4096').replace(/\/+$/, '')
+  const baseUrl = (process.env.OPENCODE_URL?.trim() || appDotEnv.OPENCODE_URL?.trim() || 'http://localhost:4096').replace(/\/+$/, '')
+  const password = process.env.OPENCODE_PASSWORD || appDotEnv.OPENCODE_PASSWORD
+  const headers = password ? { Authorization: `Basic ${Buffer.from(`opencode:${password}`).toString('base64')}` } : undefined
   try {
-    const response = await fetch(`${baseUrl}/mcp`, { signal: AbortSignal.timeout(3000) })
+    const response = await fetch(`${baseUrl}/mcp`, { headers, redirect: 'error', signal: AbortSignal.timeout(3000) })
     if (!response.ok) return null
     const body = await response.json().catch(() => null)
     const status = body?.['open-mercato']?.status
@@ -2871,7 +2894,8 @@ async function runGreenfieldDev() {
   await runStage('🧱 Greenfield build packages', ['build:packages'], { stageCurrent: 1, stageTotal: 5 })
   await runStage('🧬 Greenfield generate artifacts', ['generate'], { stageCurrent: 2, stageTotal: 5 })
   await runStage('🧱 Greenfield rebuild packages', ['build:packages'], { stageCurrent: 3, stageTotal: 5 })
-  await runPassthroughStage('🔨 Greenfield initialize', ['initialize', '--', '--reinstall'], { stageCurrent: 4, stageTotal: 5, env: INIT_DEV_AUTOSTART_ENV, echoSummaryBox: true })
+  await runPassthroughStage('🔨 Greenfield initialize', ['initialize', '--', ...reinstallArgs], { stageCurrent: 4, stageTotal: 5, env: INIT_DEV_AUTOSTART_ENV, echoSummaryBox: true })
+  adoptKeyFilledByInitialize(INIT_DEV_AUTOSTART_ENV)
 
   startPackageWatch()
   launchMonorepoAppDev()
@@ -2882,7 +2906,8 @@ async function runClassicGreenfieldDev() {
   await runRawYarnCommand(['build:packages'])
   await runRawYarnCommand(['generate'])
   await runRawYarnCommand(['build:packages'])
-  await runRawYarnCommand(['initialize', '--', '--reinstall'], { env: INIT_DEV_AUTOSTART_ENV })
+  await runRawYarnCommand(['initialize', '--', ...reinstallArgs], { env: INIT_DEV_AUTOSTART_ENV })
+  adoptKeyFilledByInitialize(INIT_DEV_AUTOSTART_ENV)
 
   startPackageWatch()
   launchMonorepoAppDev()
@@ -2899,12 +2924,15 @@ async function runStandaloneSetup() {
   }
   await runPassthroughStage('📦 Installing dependencies', ['install'], { stageCurrent: 1, stageTotal: 5 })
   await runPassthroughStage('🧬 Generating app artifacts', ['generate'], { stageCurrent: 2, stageTotal: 5 })
-  await runPassthroughStage('💾 Applying database migrations', ['db:migrate'], { stageCurrent: 3, stageTotal: 5 })
+  if (!reinstall) {
+    await runPassthroughStage('💾 Applying database migrations', ['db:migrate'], { stageCurrent: 3, stageTotal: 5 })
+  }
   await runPassthroughStage(
     '🔨 Initializing Open Mercato',
-    reinstall ? ['initialize', '--reinstall'] : ['initialize', '--skip-if-initialized'],
+    reinstall ? ['initialize', ...reinstallArgs] : ['initialize', '--skip-if-initialized'],
     { stageCurrent: 4, stageTotal: 5, env: INIT_DEV_AUTOSTART_ENV, echoSummaryBox: true },
   )
+  adoptKeyFilledByInitialize(INIT_DEV_AUTOSTART_ENV)
   launchStandaloneDev({
     stageCurrent: 4,
     stageTotal: 5,
@@ -2923,8 +2951,9 @@ async function runClassicStandaloneSetup() {
   }
   await runRawYarnCommand(['install'])
   await runRawYarnCommand(['generate'])
-  await runRawYarnCommand(['db:migrate'])
-  await runRawYarnCommand(reinstall ? ['initialize', '--reinstall'] : ['initialize', '--skip-if-initialized'], { env: INIT_DEV_AUTOSTART_ENV })
+  if (!reinstall) await runRawYarnCommand(['db:migrate'])
+  await runRawYarnCommand(reinstall ? ['initialize', ...reinstallArgs] : ['initialize', '--skip-if-initialized'], { env: INIT_DEV_AUTOSTART_ENV })
+  adoptKeyFilledByInitialize(INIT_DEV_AUTOSTART_ENV)
   launchStandaloneDev()
 }
 

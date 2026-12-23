@@ -36,33 +36,42 @@ jest.mock('@tanstack/react-query', () => ({
   useQueryClient: () => ({ invalidateQueries: jest.fn() }),
 }))
 
+const comboboxLoaders = new Map<string, (query?: string) => Promise<Array<{ value: string; label: string }>>>()
+
 jest.mock('@open-mercato/ui/backend/inputs/ComboboxInput', () => ({
   ComboboxInput: ({
     placeholder,
     value,
     onChange,
+    loadSuggestions,
   }: {
     placeholder: string
     value: string
     onChange: (v: string) => void
-  }) => (
-    <input
-      placeholder={placeholder}
-      value={value}
-      onChange={(e) => onChange(e.target.value)}
-      data-testid={`combobox-${placeholder}`}
-    />
-  ),
+    loadSuggestions?: (query?: string) => Promise<Array<{ value: string; label: string }>>
+  }) => {
+    if (loadSuggestions) comboboxLoaders.set(placeholder, loadSuggestions)
+    return (
+      <input
+        placeholder={placeholder}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        data-testid={`combobox-${placeholder}`}
+      />
+    )
+  },
 }))
 
 jest.mock('../../../lib/inventoryMutationUi', () => ({
   buildInventoryMutationReferenceId: jest.fn(() => 'ref-001'),
 }))
 
+const mockLoadLocationOptions = jest.fn(async () => [])
+
 jest.mock('../inventoryMutationLoaders', () => ({
   loadCatalogVariantOptions: jest.fn(async () => []),
   loadInventoryProfileForVariant: jest.fn(async () => null),
-  loadLocationOptions: jest.fn(async () => []),
+  loadLocationOptions: (...args: unknown[]) => mockLoadLocationOptions(...args),
   loadLotNumberOptions: jest.fn(async () => []),
   loadWarehouseOptions: jest.fn(async () => []),
   resolveCatalogVariantLabel: jest.fn(async () => null),
@@ -194,5 +203,23 @@ describe('ReceiveInventoryDialog', () => {
     await waitFor(() =>
       expect(flash).toHaveBeenCalledWith('Failed to receive inventory.', 'error'),
     )
+  })
+
+  it('requests only active locations for the receive destination picker (#12066)', async () => {
+    comboboxLoaders.clear()
+    render(
+      <ReceiveInventoryDialog
+        open
+        onOpenChange={jest.fn()}
+        access={buildAccess()}
+        initialWarehouseId="wh-uuid-1"
+      />,
+    )
+
+    const loadLocationSuggestions = comboboxLoaders.get('Select location')
+    expect(loadLocationSuggestions).toBeDefined()
+    await loadLocationSuggestions!('BIN')
+
+    expect(mockLoadLocationOptions).toHaveBeenCalledWith('wh-uuid-1', 'BIN', { activeOnly: true })
   })
 })

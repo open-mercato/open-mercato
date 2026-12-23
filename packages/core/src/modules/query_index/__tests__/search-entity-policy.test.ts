@@ -1,5 +1,6 @@
 import {
   CUSTOMERS_BASE_ENTITY_TYPE,
+  createSearchTokenGateQueryEngine,
   indexesCustomerBaseEntity,
   listSearchTokenExcludedEntityTypes,
   passesSearchTokenIndexGates,
@@ -99,4 +100,14 @@ describe('search token index gates', () => {
     }
     await expect(passesSearchTokenIndexGates('example:todo', [throwing], input)).resolves.toBe(false)
   })
+})
+
+it('the gate query engine binds the sort-candidate decryptor to its EntityManager and executor', async () => {
+  const createFieldDecryptor = jest.fn(async () => ({ decrypt: (payload: Record<string, unknown>) => ({ payload, needsSlowPath: false }) }))
+  const em = { id: 'gate-em' }
+  const executor = { id: 'gate-executor' }
+  const engine = createSearchTokenGateQueryEngine(em as never, executor as never, { createFieldDecryptor } as never)
+  const service = (engine as unknown as { resolveEncryptionService: () => { createFieldDecryptor: typeof createFieldDecryptor } }).resolveEncryptionService()
+  await (service.createFieldDecryptor as (...args: unknown[]) => Promise<unknown>)(CUSTOMERS_BASE_ENTITY_TYPE, 't1', null)
+  expect(createFieldDecryptor).toHaveBeenCalledWith(CUSTOMERS_BASE_ENTITY_TYPE, 't1', null, { em, trx: executor })
 })

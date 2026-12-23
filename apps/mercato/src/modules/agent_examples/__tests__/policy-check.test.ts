@@ -50,6 +50,6 @@ describe('agent_examples support policy resolver', () => {
 describe('support.policy_check integrity declaration', () => {
   it('validates against the agent result schema', () => {
     const rules = parseAgentIntegrityRules('support.policy_check', policyCheckResult, policyCheckIntegrity)
-    expect(rules?.map((rule) => rule.kind)).toEqual(['evidence_quote', 'reference_exists', 'tool_consulted'])
+    expect(rules?.map((rule) => rule.kind)).toEqual(['evidence_quote', 'reference_exists', 'tool_consulted', 'custom'])
   })
 })

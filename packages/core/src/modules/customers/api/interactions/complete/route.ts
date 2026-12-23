@@ -10,10 +10,7 @@ import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/er
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
-import {
-  runCrudMutationGuardAfterSuccess,
-  validateCrudMutationGuard,
-} from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { resolveAuthActorId } from '../../../lib/interactionRequestContext'
 import { withOperationMetadata } from '../../../lib/operationMetadata'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -44,21 +41,29 @@ export async function POST(req: Request) {
     }
 
     const body = await readJsonSafe<Record<string, unknown>>(req, {})
-    const parsed = interactionCompleteSchema.parse(body)
+    let parsed = interactionCompleteSchema.parse(body)
     const guardUserId = resolveAuthActorId(auth)
-    const guardResult = await validateCrudMutationGuard(container, {
-      tenantId: auth.tenantId,
-      organizationId: ctx.selectedOrganizationId,
-      userId: guardUserId,
-      resourceKind: 'customers.interaction',
-      resourceId: parsed.id,
-      operation: 'custom',
-      requestMethod: req.method,
-      requestHeaders: req.headers,
-      mutationPayload: parsed,
+    const guardResult = await runRouteMutationGuards({
+      container,
+      req,
+      auth: {
+        tenantId: auth.tenantId,
+        organizationId: ctx.selectedOrganizationId,
+        userId: guardUserId,
+      },
+      input: {
+        resourceKind: 'customers.interaction',
+        resourceId: parsed.id,
+        operation: 'custom',
+        mutationPayload: parsed,
+      },
+      legacyOperation: 'custom',
     })
-    if (guardResult && !guardResult.ok) {
-      return NextResponse.json(guardResult.body, { status: guardResult.status })
+    if (!guardResult.ok) {
+      return guardResult.response
+    }
+    if (guardResult.modifiedPayload) {
+      parsed = interactionCompleteSchema.parse({ ...guardResult.modifiedPayload, id: parsed.id })
     }
 
     const commandBus = ctx.container.resolve('commandBus') as CommandBus
@@ -66,19 +71,7 @@ export async function POST(req: Request) {
       'customers.interactions.complete',
       { input: parsed, ctx },
     )
-    if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-      await runCrudMutationGuardAfterSuccess(container, {
-        tenantId: auth.tenantId,
-        organizationId: ctx.selectedOrganizationId,
-        userId: guardUserId,
-        resourceKind: 'customers.interaction',
-        resourceId: parsed.id,
-        operation: 'custom',
-        requestMethod: req.method,
-        requestHeaders: req.headers,
-        metadata: guardResult.metadata ?? null,
-      })
-    }
+    await guardResult.runAfterSuccess()
     return withOperationMetadata(
       NextResponse.json({ ok: true }),
       logEntry,

@@ -1,3 +1,4 @@
+import { resolveAttachmentPartition } from '../lib/partitionScope'
 import { createHash, randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import path from 'node:path'
@@ -12,7 +13,7 @@ import {
   Attachment,
   AttachmentDocumentExtraction,
   AttachmentDocumentSection,
-  AttachmentPartition,
+  type AttachmentPartition,
 } from '../data/entities'
 import { assertAttachmentScopeInvariant } from '../lib/access'
 import type { StorageDriverFactory } from '../lib/drivers'
@@ -23,6 +24,7 @@ import {
 } from '../lib/documentStructure/engines/registry'
 import {
   applyOcrFallback,
+  DocumentStructureOcrProviderFailedError,
   DocumentStructureOcrUnavailableError,
   resolveEffectiveOcrMode,
   type OcrStructureOptions,
@@ -82,6 +84,7 @@ type HandlerContext = JobContext & { resolve: <T = unknown>(name: string) => T }
 export type DocumentStructureWorkerDeps = {
   em: EntityManager
   storageDriverFactory: Pick<StorageDriverFactory, 'resolveForPartition'>
+    & Partial<Pick<StorageDriverFactory, 'resolveForAttachmentRecord'>>
   registry?: Pick<DocumentStructureEngineRegistry, 'resolve'>
   ocrOptions?: OcrStructureOptions
   timeoutMs?: number
@@ -244,6 +247,13 @@ async function runEngine(
   let cappedPages: number[] = []
   let failedPages: number[] = []
   let ocrSkipped = false
+  let ocrProviderUnavailable = false
+  let ocrProvenance: {
+    providerId: string
+    packageVersion: string | null
+    attemptedPages: number
+    succeededPages: number
+  } | undefined
   if (engine.id === PDF_ENGINE_ID) {
     const outcome = await applyOcrFallback(
       { filePath: input.filePath, result: engineResult, ocr: input.ocrMode, ocrModel: input.ocrModel, signal },
@@ -254,6 +264,8 @@ async function runEngine(
     cappedPages = outcome.cappedPages
     failedPages = outcome.failedPages
     ocrSkipped = outcome.ocrSkipped
+    ocrProviderUnavailable = Boolean(outcome.ocrProviderUnavailable)
+    ocrProvenance = outcome.ocrProvenance
   }
   const pageCapReached =
     finalResult.pageCount !== null && finalResult.pageCharCounts.length < finalResult.pageCount
@@ -264,6 +276,10 @@ async function runEngine(
     ocrCappedPageCount: cappedPages.length,
     ocrFailedPageCount: failedPages.length,
     pageCapReached,
+    ...(ocrProvenance ? { ocrProvider: ocrProvenance } : {}),
+  }
+  if (ocrProviderUnavailable && finalResult.blocks.length === 0) {
+    throw new DocumentStructureOcrProviderFailedError()
   }
   if (ocrSkipped && finalResult.blocks.length === 0) {
     return skippedDraft({ id: engineName, version: engine.version }, 'no_text_layer_ocr_disabled', stats)
@@ -563,13 +579,7 @@ export async function runDocumentStructureExtraction(
     logger.info('Attachment not found for structure extraction', { attachmentId: payload.attachmentId })
     return { kind: 'not_found' }
   }
-  const partition = await findOneWithDecryption(
-    em,
-    AttachmentPartition,
-    { code: attachment.partitionCode },
-    undefined,
-    scope,
-  )
+  const partition = await resolveAttachmentPartition(em, attachment.partitionCode, attachment, { decrypt: true })
   if (!partition) return { kind: 'disabled' }
   if (!partition.extractDocumentStructure && payload.onDemand !== true) return { kind: 'disabled' }
 
@@ -583,7 +593,12 @@ export async function runDocumentStructureExtraction(
     scope.tenantId && scope.organizationId
       ? { tenantId: scope.tenantId, organizationId: scope.organizationId }
       : undefined
-  const driver = await deps.storageDriverFactory.resolveForPartition(attachment.partitionCode, driverScope)
+  const driver = typeof deps.storageDriverFactory.resolveForAttachmentRecord === 'function'
+    ? await deps.storageDriverFactory.resolveForAttachmentRecord(
+        { partitionCode: attachment.partitionCode, storageDriver: attachment.storageDriver },
+        driverScope,
+      )
+    : await deps.storageDriverFactory.resolveForPartition(attachment.partitionCode, driverScope)
   const { filePath, cleanup } = await driver.toLocalPath(attachment.partitionCode, attachment.storagePath)
   try {
     const { sha256: contentSha256, sizeBytes } = await hashFile(filePath)
@@ -716,7 +731,10 @@ export default async function handle(
   ctx: HandlerContext,
 ): Promise<void> {
   if (isDocumentSectionSearchJob(job.payload)) {
-    await runDocumentSectionSearchSync(job.payload, resolveDocumentSectionSearchSyncDeps(ctx))
+    const outcome = await runDocumentSectionSearchSync(job.payload, resolveDocumentSectionSearchSyncDeps(ctx))
+    if (outcome.kind === 'failed' && 'propagateDeleteFailure' in job.payload && job.payload.propagateDeleteFailure) {
+      throw new Error('[internal] Durable document section search delete failed')
+    }
     return
   }
   await runDocumentStructureExtraction(job.payload, resolveDocumentStructureWorkerDeps(ctx))

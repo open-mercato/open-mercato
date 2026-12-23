@@ -61,14 +61,14 @@ test.describe('TC-UX-002: Inline Activity Composer', () => {
       await expect(emailButton).toHaveAttribute('aria-pressed', 'true')
       await expect(callButton).toHaveAttribute('aria-pressed', 'false')
 
-      // Composer exposes a textarea + "Save activity" button inline (no modal, no cancel button)
-      const textarea = page.getByPlaceholder(/what happened/i)
+      // Composer exposes a textarea + "Log email now" button inline (no modal, no cancel button)
+      const textarea = page.getByRole('textbox', { name: 'Description' })
       await expect(textarea).toBeVisible()
 
-      const saveActivityButton = page.getByRole('button', { name: /save activity/i })
+      const saveActivityButton = page.getByRole('button', { name: /Log email now/i })
       await expect(saveActivityButton).toBeVisible()
 
-      // Fill description — Save activity becomes enabled
+      // Fill description — Log email now becomes enabled
       await textarea.fill('QA test call about renewal')
       await expect(saveActivityButton).toBeEnabled()
 

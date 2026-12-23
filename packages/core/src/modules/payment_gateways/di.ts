@@ -10,6 +10,7 @@ import type { CurrencyPrecisionResolver } from '@open-mercato/shared/lib/currenc
 import { GatewayTransaction, WebhookProcessedEvent } from './data/entities'
 import { createPaymentGatewayDescriptorService } from './lib/descriptor-service'
 import { createPaymentGatewayService } from './lib/gateway-service'
+import { createPaymentGatewaysPrivacyHandler } from './lib/privacy'
 import { isPaymentOrderTotalResolver } from './lib/order-amount-reconciliation'
 
 type Cradle = {
@@ -59,6 +60,7 @@ export function register(container: AppContainer) {
     paymentGatewayDescriptorService: asFunction(({ integrationCredentialsService, integrationStateService }: Cradle) =>
       createPaymentGatewayDescriptorService({ integrationCredentialsService, integrationStateService }),
     ).scoped().proxy(),
+    paymentGatewaysPrivacyHandler: asScopedService(() => createPaymentGatewaysPrivacyHandler()),
 
     GatewayTransaction: asValue(GatewayTransaction),
     WebhookProcessedEvent: asValue(WebhookProcessedEvent),

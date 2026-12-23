@@ -111,7 +111,7 @@ function buildPriceRecord(overrides: Row = {}): Row {
   }
 }
 
-function buildContext({ withSales = true }: { withSales?: boolean } = {}) {
+function buildContext({ withSales = true, taxServiceFailure }: { withSales?: boolean; taxServiceFailure?: Error } = {}) {
   const historyEm = {
     create: jest.fn((_entity: unknown, data: Row) => ({ ...data })),
     persist: jest.fn(),
@@ -137,10 +137,12 @@ function buildContext({ withSales = true }: { withSales?: boolean } = {}) {
   )
   const ctx = {
     container: {
-      resolve: jest.fn((token: string) => {
+      resolve: jest.fn((token: string, options?: { allowUnregistered?: boolean }) => {
         if (token === 'em') return rootEm
         if (token === 'dataEngine') return { markOrmEntityChange: jest.fn() }
         if (token === 'taxCalculationService') {
+          if (taxServiceFailure) throw taxServiceFailure
+          if (!withSales && options?.allowUnregistered) return undefined
           if (!withSales) throw new Error("[internal] Could not resolve 'taxCalculationService'")
           return { calculateUnitAmounts }
         }
@@ -169,6 +171,26 @@ async function runUpdate(input: Row, recordOverrides: Row = {}, options: { withS
   await updateCommand().execute({ id: PRICE_ID, ...input }, ctx)
   return { record, calculateUnitAmounts }
 }
+
+describe('catalog price updates with a failing tax provider', () => {
+  it('leaves the stored price untouched and uses the registered service on retry', async () => {
+    const failure = new Error('[internal] tax provider initialization failed')
+    const record = buildPriceRecord()
+    findOneWithDecryption.mockResolvedValue(record)
+    const failedAttempt = buildContext({ taxServiceFailure: failure })
+    const input = { id: PRICE_ID, unitPriceNet: 200 }
+
+    await expect(updateCommand().execute(input, failedAttempt.ctx)).rejects.toBe(failure)
+    expect(record).toMatchObject({ unitPriceNet: '100.0000', unitPriceGross: '123.0000' })
+    expect(failedAttempt.commandEm.flush).not.toHaveBeenCalled()
+
+    const retry = buildContext()
+    await expect(updateCommand().execute(input, retry.ctx)).resolves.toEqual({ priceId: PRICE_ID })
+    expect(retry.calculateUnitAmounts).toHaveBeenCalledTimes(1)
+    expect(record).toMatchObject({ unitPriceNet: '200', unitPriceGross: '246' })
+    expect(retry.commandEm.flush).toHaveBeenCalledTimes(1)
+  })
+})
 
 beforeAll(() => {
   require('../prices')
@@ -446,5 +468,80 @@ describe('catalog price update checks the validity window against the stored dat
     expect(record.unitPriceGross).toBe('31')
     expect(record.startsAt).toEqual(JUNE)
     expect(record.endsAt).toEqual(JANUARY)
+  })
+})
+
+describe('catalog price update checks the quantity range against the stored quantities', () => {
+  async function expectQuantityRejected(input: Row, recordOverrides: Row) {
+    const record = buildPriceRecord(recordOverrides)
+    findOneWithDecryption.mockResolvedValue(record)
+    const { ctx, commandEm } = buildContext()
+    await expect(updateCommand().execute({ id: PRICE_ID, ...input }, ctx)).rejects.toMatchObject({
+      status: 400,
+      body: {
+        fieldErrors: {
+          maxQuantity: 'Maximum quantity must be greater than or equal to the minimum quantity.',
+        },
+      },
+    })
+    expect(commandEm.flush).not.toHaveBeenCalled()
+    return record
+  }
+
+  it('rejects a maxQuantity-only edit that is below the stored minQuantity', async () => {
+    const record = await expectQuantityRejected({ maxQuantity: 2 }, { minQuantity: 10, maxQuantity: null })
+    expect(record.minQuantity).toBe(10)
+    expect(record.maxQuantity).toBeNull()
+  })
+
+  it('rejects a minQuantity-only edit that is above the stored maxQuantity', async () => {
+    const record = await expectQuantityRejected({ minQuantity: 10 }, { minQuantity: 1, maxQuantity: 5 })
+    expect(record.minQuantity).toBe(1)
+    expect(record.maxQuantity).toBe(5)
+  })
+
+  it('accepts a maxQuantity-only edit that is greater than or equal to stored minQuantity', async () => {
+    const { record } = await runUpdate({ maxQuantity: 10 }, { minQuantity: 5 })
+    expect(record.minQuantity).toBe(5)
+    expect(record.maxQuantity).toBe(10)
+  })
+
+  it('accepts an edit setting maxQuantity equal to stored minQuantity', async () => {
+    const { record } = await runUpdate({ maxQuantity: 5 }, { minQuantity: 5 })
+    expect(record.minQuantity).toBe(5)
+    expect(record.maxQuantity).toBe(5)
+  })
+
+  it('accepts a minQuantity-only edit when stored maxQuantity is null', async () => {
+    const { record } = await runUpdate({ minQuantity: 20 }, { minQuantity: 1, maxQuantity: null })
+    expect(record.minQuantity).toBe(20)
+    expect(record.maxQuantity).toBeNull()
+  })
+
+  it('accepts an edit that moves both quantities together to a valid range', async () => {
+    const { record } = await runUpdate({ minQuantity: 20, maxQuantity: 50 }, { minQuantity: 1, maxQuantity: 5 })
+    expect(record.minQuantity).toBe(20)
+    expect(record.maxQuantity).toBe(50)
+  })
+
+  it('still reprices a stored price whose quantities are already inverted', async () => {
+    const { record } = await runUpdate({ unitPriceGross: 31 }, { minQuantity: 20, maxQuantity: 5 })
+    expect(record.unitPriceGross).toBe('31')
+    expect(record.minQuantity).toBe(20)
+    expect(record.maxQuantity).toBe(5)
+  })
+})
+
+describe('catalog price update customerGroupId clearing', () => {
+  const GROUP_ID = '99999999-9999-4999-8999-999999999992'
+
+  it('clears customerGroupId to null when explicitly set to null', async () => {
+    const { record } = await runUpdate({ customerGroupId: null }, { customerGroupId: GROUP_ID })
+    expect(record.customerGroupId).toBeNull()
+  })
+
+  it('preserves existing customerGroupId when omitted from the update payload', async () => {
+    const { record } = await runUpdate({ unitPriceGross: 150 }, { customerGroupId: GROUP_ID })
+    expect(record.customerGroupId).toBe(GROUP_ID)
   })
 })

@@ -1,4 +1,11 @@
 import { aiTools } from '../ai-tools'
+import type { AccessScopeQueryHook } from '@open-mercato/shared/lib/access/types'
+import type { QueryOptions } from '@open-mercato/shared/lib/query/types'
+import { prepareQueryRowAccess } from '@open-mercato/shared/lib/query/row-access'
+
+const HOME_ORG_ID = '20000000-0000-4000-8000-000000000001'
+const ALLOWED_ORG_ID = '20000000-0000-4000-8000-000000000002'
+const OTHER_ALLOWED_ORG_ID = '20000000-0000-4000-8000-000000000003'
 
 const aggregateTool = aiTools.find((t) => t.name === 'search_aggregate')
 if (!aggregateTool) throw new Error('search_aggregate tool not found in aiTools — was it renamed?')
@@ -34,7 +41,7 @@ function makeCtx(
   }
   const ctx = {
     tenantId: 'tenant-1',
-    organizationId: overrides.organizationId !== undefined ? overrides.organizationId : 'org-1',
+    organizationId: overrides.organizationId !== undefined ? overrides.organizationId : HOME_ORG_ID,
     userId: overrides.userId !== undefined ? overrides.userId : 'user-1',
     userFeatures: overrides.userFeatures ?? DEFAULT_FEATURES,
     isSuperAdmin: overrides.isSuperAdmin ?? false,
@@ -47,7 +54,7 @@ function makeCtx(
         }
         if (name === 'rbacService') {
           if (overrides.orgScope) return overrides.orgScope.rbacService
-          throw new Error('rbacService not mocked')
+          return { loadAcl: async () => ({ isSuperAdmin: overrides.isSuperAdmin ?? false, features: ['customers.deals.view', 'catalog.products.view'], organizations: null }) }
         }
         return { query: mockQuery }
       },
@@ -66,18 +73,41 @@ function makeOrgScopeResolver(options: { aclOrganizations: string[] | null; isSu
   const em = {
     find: jest.fn(async (_entity: unknown, filter: { id?: { $in: string[] } }) => {
       const ids = filter?.id?.$in ?? []
-      const known = new Set(options.knownOrgIds ?? ['org-1', 'org-2', 'org-3'])
+      const known = new Set(options.knownOrgIds ?? [HOME_ORG_ID, ALLOWED_ORG_ID, OTHER_ALLOWED_ORG_ID])
       return ids.filter((id) => known.has(id)).map((id) => ({ id, descendantIds: [] }))
     }),
   }
+  const acl = {
+    isSuperAdmin: options.isSuperAdmin ?? false,
+    features: ['customers.deals.view'],
+    organizations: options.aclOrganizations,
+  }
   const rbacService = {
-    loadAcl: jest.fn(async () => ({
-      isSuperAdmin: options.isSuperAdmin ?? false,
-      features: [],
-      organizations: options.aclOrganizations,
-    })),
+    loadAcl: jest.fn(async () => acl),
+    loadOrganizationAcls: jest.fn(async (_user, _tenant, ids: string[] | null) =>
+      new Map((ids ?? [null]).map((id) => [id, acl])),
+    ),
   }
   return { em, rbacService }
+}
+
+
+function governingHook() {
+  const hook: AccessScopeQueryHook = {
+    governs: (entityId) => entityId.startsWith('customers:'),
+    decide: jest.fn(async (_entityId, subject) => subject.kind === 'principal' && subject.userId === 'user-1'
+      ? { kind: 'unrestricted' as const }
+      : { kind: 'deny' as const, reason: 'not-the-caller' }),
+  }
+  return hook
+}
+
+function governedQuery(hook: AccessScopeQueryHook, items: Array<Record<string, unknown>>) {
+  return async (entityId: string, options: QueryOptions) => {
+    const access = await prepareQueryRowAccess(hook, entityId, options)
+    if (access?.rootDenied) return { items: [], total: 0 }
+    return { items, total: items.length }
+  }
 }
 
 describe('search_aggregate tool', () => {
@@ -241,7 +271,7 @@ describe('search_aggregate tool', () => {
 
   describe('org-allowlist enforcement (issue #7808)', () => {
     it('scopes a restricted user with no current org to their organization allowlist', async () => {
-      const orgScope = makeOrgScopeResolver({ aclOrganizations: ['org-2', 'org-3'] })
+      const orgScope = makeOrgScopeResolver({ aclOrganizations: [ALLOWED_ORG_ID, OTHER_ALLOWED_ORG_ID] })
       const { ctx, mockQuery } = makeCtx(
         { items: [{ status: 'open' }], total: 1 },
         { organizationId: null, orgScope },
@@ -251,7 +281,7 @@ describe('search_aggregate tool', () => {
 
       expect(mockQuery).toHaveBeenCalledWith(
         'customers:customer_deal',
-        expect.objectContaining({ organizationIds: ['org-2', 'org-3'] }),
+        expect.objectContaining({ organizationIds: [ALLOWED_ORG_ID, OTHER_ALLOWED_ORG_ID] }),
       )
     })
 
@@ -285,6 +315,29 @@ describe('search_aggregate tool', () => {
         'customers:customer_deal',
         expect.objectContaining({ organizationIds: undefined }),
       )
+    })
+  })
+
+  describe('under a row-access query hook', () => {
+    it('aggregates a governed entity with the invoking user as the access subject', async () => {
+      const hook = governingHook()
+      const { ctx, mockQuery } = makeCtx({ items: [], total: 0 })
+      mockQuery.mockImplementation(governedQuery(hook, [{ status: 'open' }, { status: 'open' }, { status: 'won' }]))
+
+      const result = await aggregateTool.handler(
+        { entityType: 'customers:customer_deal', groupBy: 'status', limit: 20 },
+        ctx,
+      ) as { total: number; buckets: Array<{ value: string | null; count: number }> }
+
+      expect(result.total).toBe(3)
+      expect(result.buckets[0]).toMatchObject({ value: 'open', count: 2 })
+      expect(hook.decide).toHaveBeenCalledWith('customers:customer_deal', expect.objectContaining({
+        kind: 'principal',
+        userId: 'user-1',
+        tenantId: 'tenant-1',
+        requiredFeatures: ['search.view'],
+      }))
+      expect(hook.decide).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ kind: 'system' }))
     })
   })
 })

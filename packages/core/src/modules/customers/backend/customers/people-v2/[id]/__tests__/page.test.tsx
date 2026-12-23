@@ -2,23 +2,28 @@
  * @jest-environment jsdom
  */
 import * as React from 'react'
-import { screen, waitFor } from '@testing-library/react'
+import { act, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
+import type { SectionAction } from '../../../../../components/detail/types'
 import PersonDetailV2Page from '../page'
+import { clearAllOperations, markUndoSuccess, pushOperation, setOperationOwner } from '@open-mercato/ui/backend/operations/store'
 
 const readApiResultOrThrowMock = jest.fn()
 const scopedDeleteHeaderCalls: Array<Record<string, string>> = []
 const crudFormPropsCapture: { current: Record<string, unknown> | null } = { current: null }
 const personDetailTabsPropsCapture: {
   current: {
+    activeTab?: string
     injectedTabs?: Array<{ id: string; label: string; priority?: number }>
     hiddenTabIds?: string[]
+    sectionAction?: SectionAction | null
   } | null
 } = { current: null }
 let mockGrantedFeatures: string[] = []
 let activeTabParam: string | null = 'changelog'
 let injectedTabWidgets: Array<Record<string, unknown>> = []
+let taskActionChange: ((action: SectionAction | null) => void) | undefined
 
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ push: jest.fn() }),
@@ -121,6 +126,10 @@ jest.mock('../../../../../components/detail/PersonDetailHeader', () => ({
   PersonDetailHeader: () => <div>header</div>,
 }))
 
+jest.mock('../../../../../components/detail/PersonEmailThreadsTab', () => ({
+  PersonEmailThreadsTab: () => <div>emails</div>,
+}))
+
 jest.mock('../../../../../components/detail/PersonDetailTabs', () => ({
   PERSON_DETAIL_TAB_IDS: jest.requireActual<typeof import('../../../../../components/detail/PersonDetailTabs')>('../../../../../components/detail/PersonDetailTabs').PERSON_DETAIL_TAB_IDS,
   resolveLegacyTab: (tab?: string | null) => {
@@ -130,15 +139,19 @@ jest.mock('../../../../../components/detail/PersonDetailTabs', () => ({
     return 'activities'
   },
   PersonDetailTabs: ({
+    activeTab,
     children,
     injectedTabs,
     hiddenTabIds,
+    sectionAction,
   }: {
+    activeTab?: string
     children: React.ReactNode
     injectedTabs?: Array<{ id: string; label: string; priority?: number }>
     hiddenTabIds?: string[]
+    sectionAction?: SectionAction | null
   }) => {
-    personDetailTabsPropsCapture.current = { injectedTabs, hiddenTabIds }
+    personDetailTabsPropsCapture.current = { activeTab, injectedTabs, hiddenTabIds, sectionAction }
     return <div>{children}</div>
   },
 }))
@@ -156,7 +169,16 @@ jest.mock('../../../../../components/detail/DealsSection', () => ({
 }))
 
 jest.mock('../../../../../components/detail/TasksSection', () => ({
-  TasksSection: () => <div>tasks</div>,
+  TasksSection: ({
+    readOnly,
+    onActionChange,
+  }: {
+    readOnly?: boolean
+    onActionChange?: (action: SectionAction | null) => void
+  }) => {
+    taskActionChange = onActionChange
+    return <div data-read-only={readOnly}>tasks</div>
+  },
 }))
 
 jest.mock('../../../../../components/detail/hooks/useCanManageInteractions', () => ({
@@ -183,11 +205,33 @@ jest.mock('../../../../../components/detail/ChangelogTab', () => ({
   ChangelogTab: () => <div>changelog</div>,
 }))
 
+function undoInteractionOperation(id: string) {
+  act(() => {
+    setOperationOwner('user', { tenantId: 'tenant', organizationId: 'organization' })
+    pushOperation({
+      id,
+      undoToken: `token-${id}`,
+      commandId: 'customers.interactions.complete',
+      actionLabel: null,
+      resourceKind: 'customers.interaction',
+      resourceId: 'interaction-1',
+      executedAt: new Date().toISOString(),
+    })
+  })
+  act(() => {
+    markUndoSuccess(`token-${id}`)
+  })
+}
+
 describe('PersonDetailV2Page', () => {
   beforeEach(() => {
+    act(() => {
+      clearAllOperations()
+    })
     activeTabParam = 'changelog'
-    mockGrantedFeatures = ['customers.interactions.*', 'customers.roles.*']
+    mockGrantedFeatures = ['customers.*', 'audit_logs.view_self']
     injectedTabWidgets = []
+    taskActionChange = undefined
     personDetailTabsPropsCapture.current = null
     readApiResultOrThrowMock.mockReset()
     readApiResultOrThrowMock.mockResolvedValue({
@@ -289,6 +333,29 @@ describe('PersonDetailV2Page', () => {
     expect(readApiResultOrThrowMock).not.toHaveBeenCalledWith(expect.stringContaining('dealId='))
   })
 
+  describe('interaction undo', () => {
+    const personReads = () => readApiResultOrThrowMock.mock.calls
+      .filter(([url]) => url === '/api/customers/people/person-123').length
+
+    it('reloads the person when an activity is undone while the activity tab is closed', async () => {
+      renderWithProviders(<PersonDetailV2Page params={{ id: 'person-123' }} />)
+      await waitFor(() => expect(screen.getByText('changelog')).toBeInTheDocument())
+      const readsBeforeUndo = personReads()
+      undoInteractionOperation('undo-person-closed-tab')
+      await waitFor(() => expect(personReads()).toBe(readsBeforeUndo + 1))
+    })
+
+    it('leaves the undo refresh to the mounted activity tab', async () => {
+      activeTabParam = 'activities'
+      renderWithProviders(<PersonDetailV2Page params={{ id: 'person-123' }} />)
+      await waitFor(() => expect(screen.getByText('activities')).toBeInTheDocument())
+      const readsBeforeUndo = personReads()
+      undoInteractionOperation('undo-person-open-tab')
+      await act(async () => { await Promise.resolve() })
+      expect(personReads()).toBe(readsBeforeUndo)
+    })
+  })
+
   it('does not prefetch or display activities without interaction view access', async () => {
     activeTabParam = 'activities'
     mockGrantedFeatures = ['customers.people.view']
@@ -303,6 +370,29 @@ describe('PersonDetailV2Page', () => {
     expect(crudFormPropsCapture.current?.groups).not.toContainEqual({ id: 'roles' })
   })
 
+  it.each([
+    ['companies', 'companies'],
+    ['deals', 'deals'],
+    ['addresses', 'addresses-section'],
+    ['tasks', 'tasks'],
+    ['files', 'attachments'],
+    ['changelog', 'changelog'],
+  ])('renders Emails instead of a restricted %s deep link', async (tab, content) => {
+    activeTabParam = tab
+    mockGrantedFeatures = ['customers.people.view']
+    renderWithProviders(<PersonDetailV2Page params={{ id: 'person-123' }} />)
+
+    expect(await screen.findByText('emails')).toBeInTheDocument()
+    expect(screen.queryByText(content)).not.toBeInTheDocument()
+    expect(personDetailTabsPropsCapture.current?.activeTab).toBe('emails')
+    expect(personDetailTabsPropsCapture.current?.hiddenTabIds).toContain(tab)
+    expect(crudFormPropsCapture.current).toMatchObject({
+      readOnly: true,
+      readOnlyDisplay: 'fields',
+      customFieldsManageMode: 'hidden',
+    })
+  })
+
   it('sends no interactions request while a non-activity tab is open (#7494)', async () => {
     activeTabParam = 'addresses'
     renderWithProviders(<PersonDetailV2Page params={{ id: 'person-123' }} />)
@@ -311,6 +401,34 @@ describe('PersonDetailV2Page', () => {
     expect(readApiResultOrThrowMock).not.toHaveBeenCalledWith(
       expect.stringContaining('/api/customers/interactions'),
     )
+  })
+
+  it.each([
+    ['customers.interactions.view', true],
+    ['customers.interactions.manage', false],
+    ['customers.*', false],
+    ['*', false],
+  ] as const)('sets task write access for %s', async (feature, readOnly) => {
+    activeTabParam = 'tasks'
+    mockGrantedFeatures = ['customers.people.view', 'customers.interactions.view', feature]
+    renderWithProviders(<PersonDetailV2Page params={{ id: 'person-123' }} />)
+
+    expect(await screen.findByText('tasks')).toHaveAttribute('data-read-only', String(readOnly))
+  })
+
+  it('removes a previously registered task action when write access is lost', async () => {
+    activeTabParam = 'tasks'
+    const page = <PersonDetailV2Page params={{ id: 'person-123' }} />
+    const { rerender } = renderWithProviders(page)
+    await screen.findByText('tasks')
+    const action = { label: 'Add task', onClick: jest.fn() }
+    act(() => taskActionChange?.(action))
+    expect(personDetailTabsPropsCapture.current?.sectionAction).toBe(action)
+
+    mockGrantedFeatures = ['customers.people.view', 'customers.interactions.view']
+    rerender(<PersonDetailV2Page params={{ id: 'person-123' }} />)
+
+    expect(personDetailTabsPropsCapture.current?.sectionAction).toBeNull()
   })
 
   it('renders the AddressesSection when the addresses tab is active', async () => {

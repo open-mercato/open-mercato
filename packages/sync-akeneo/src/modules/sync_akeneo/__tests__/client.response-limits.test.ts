@@ -119,6 +119,7 @@ describe('akeneo client response limits (issues #7233, #7242)', () => {
       expect(binary.buffer.byteLength).toBe(3 * MIB)
       expect(binary.contentLength).toBe(3 * MIB)
       expect(binary.contentType).toBe('image/png')
+      expect(binary).not.toHaveProperty('revision')
     })
 
     it('accepts a media body of exactly the attachment upload limit', async () => {

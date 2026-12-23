@@ -9,8 +9,6 @@ import { z } from 'zod'
 import type { SearchOptions, SearchResult, SearchStrategyId, SearchViewer } from '@open-mercato/shared/modules/search'
 import {
   canReadSearchEntity,
-  filterSearchResultsByEntityAccess,
-  resolveReadableEntityTypes,
   type SearchEntityAccessSubject,
   type SearchEntityConfigLookup,
   type SearchEntityDenyReason,
@@ -18,10 +16,9 @@ import {
 import { defineAiTool } from '../lib/ai-tool-definition'
 import { emitCitations, isSafeHref, type AiCitation } from '../lib/citations'
 import type { AiToolDefinition, McpToolContext } from '../lib/types'
-import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
-import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
-import type { AwilixContainer } from 'awilix'
+import { planScopedSearch, resolveSearchReadScope } from '@open-mercato/core/modules/directory/utils/searchReadScope'
+
+const API_KEY_SUBJECT_PREFIX = 'api_key:'
 
 type SearchServiceLike = {
   search: (query: string, options: SearchOptions) => Promise<SearchResult[]>
@@ -67,6 +64,11 @@ function authorizeEntityAccess(
       `[internal] Entity type "${entityType}" does not declare aclFeatures; access denied`,
     )
   }
+  if (denial === 'missing-result-filter') {
+    throw new SearchToolAuthorizationError(
+      `[internal] Entity type "${entityType}" declares aclFeaturesMode "any" without filterResults; access denied`,
+    )
+  }
   const config = lookup.getEntityConfig(entityType)
   const required = config?.aclFeatures ?? []
   throw new SearchToolAuthorizationError(
@@ -74,60 +76,25 @@ function authorizeEntityAccess(
   )
 }
 
-/**
- * Resolve the actor's allowed-organization scope the same way the HTTP search
- * route does, so this tool pack can never return results outside a
- * restricted user's organization allowlist — even when their current
- * organization is null. Mirrors packages/search/.../api/search/route.ts.
- *
- * `organizationId` is the re-validated selection (`scope.selectedId`), not the
- * raw `ctx.organizationId` — `SearchOptions.organizationId` takes precedence
- * over `organizationIds` in `normalizeOrganizationFilter`, so passing the
- * unvalidated context value through would let a stale/out-of-allowlist
- * selection bypass the allowlist below.
- */
-async function resolveActorOrganizationScope(ctx: McpToolContext): Promise<{
-  organizationId: string | undefined
-  organizationIds: string[] | undefined
-  denyAll: boolean
-}> {
-  if (!ctx.userId) return { organizationId: undefined, organizationIds: undefined, denyAll: true }
-  const auth: AuthContext = {
-    sub: ctx.userId,
-    tenantId: ctx.tenantId,
-    orgId: ctx.organizationId,
-    isSuperAdmin: ctx.isSuperAdmin,
-  }
-  const scope = await resolveOrganizationScopeForRequest({
-    container: ctx.container as unknown as AwilixContainer,
-    auth,
-    selectedId: ctx.organizationId,
-  })
-  const scopeFilter = resolveOrganizationScopeFilter(scope, auth)
-  const denyAll = Array.isArray(scope.filterIds) && scope.filterIds.length === 0
-  const organizationId = typeof scope.selectedId === 'string' && scope.selectedId.trim().length > 0
-    ? scope.selectedId.trim()
-    : undefined
-  return { organizationId, organizationIds: scopeFilter.organizationIds, denyAll }
-}
-
-/**
- * The caller the search runs for, so entities with a per-record `filterResults`
- * hook (e.g. document sections) apply their own open rule instead of dropping
- * every hit. An API-key caller is the key itself (`api_key:<id>`, no user), so
- * owner checks see the key's own ACL rather than its creator's.
- */
-function buildSearchViewer(ctx: McpToolContext, organizationId: string | null | undefined): SearchViewer | undefined {
+function buildSearchViewer(ctx: McpToolContext): SearchViewer | undefined {
   if (!ctx.userId || !ctx.tenantId) return undefined
-  const apiKeyId = typeof ctx.apiKeyId === 'string' && ctx.apiKeyId.length > 0 ? ctx.apiKeyId : null
+  const principalApiKeyId = ctx.principalApiKeyId || null
+  const requesterApiKeyId = typeof ctx.apiKeyId === 'string' && ctx.apiKeyId.length > 0 ? ctx.apiKeyId : null
+  const subjectApiKeyId = ctx.userId.startsWith(API_KEY_SUBJECT_PREFIX)
+    ? ctx.userId.slice(API_KEY_SUBJECT_PREFIX.length)
+    : null
+  const apiKeyId = principalApiKeyId ?? requesterApiKeyId ?? subjectApiKeyId
+  const apiKeyUserId = principalApiKeyId ? ctx.apiKeyUserId ?? null : null
   return {
     auth: {
-      sub: apiKeyId ? `api_key:${apiKeyId}` : ctx.userId,
+      sub: apiKeyId ? `${API_KEY_SUBJECT_PREFIX}${apiKeyId}` : ctx.userId,
       tenantId: ctx.tenantId,
-      orgId: organizationId ?? null,
+      orgId: ctx.organizationId ?? null,
       features: [...ctx.userFeatures],
       isSuperAdmin: ctx.isSuperAdmin === true,
-      ...(apiKeyId ? { isApiKey: true, keyId: apiKeyId } : { userId: ctx.userId }),
+      ...(apiKeyId
+        ? { isApiKey: true, keyId: apiKeyId, ...(apiKeyUserId ? { userId: apiKeyUserId } : {}) }
+        : { userId: ctx.userId }),
     },
     container: ctx.container,
   }
@@ -175,7 +142,7 @@ const hybridSearchTool = defineAiTool({
     'Run a global fulltext + vector + token search across enabled entities for the current tenant/organization.',
   inputSchema: hybridSearchInput,
   requiredFeatures: ['search.view'],
-  tags: ['read', 'search'],
+  tags: ['read', 'search', 'citations'],
   handler: async (rawInput, ctx) => {
     if (!ctx.tenantId) {
       throw new Error('Tenant context is required for search.hybrid_search')
@@ -189,62 +156,19 @@ const hybridSearchTool = defineAiTool({
       isSuperAdmin: ctx.isSuperAdmin,
     }
 
-    if (ctx.isSuperAdmin) {
-      const results = await service.search(input.q, {
-        tenantId: ctx.tenantId,
-        organizationId: ctx.organizationId,
-        limit,
-        strategies: input.strategies as SearchStrategyId[] | undefined,
-        entityTypes: input.entityTypes,
-        viewer: buildSearchViewer(ctx, ctx.organizationId),
-      })
-      const timingMs = Date.now() - started
-      const strategiesUsed = Array.from(
-        new Set(results.map((result) => result.source).filter((id): id is SearchStrategyId => typeof id === 'string')),
-      )
-      emitRecordCitations(ctx, results)
-      return {
-        query: input.q,
-        totalResults: results.length,
-        results,
-        strategiesUsed,
-        timing: { ms: timingMs },
-      }
-    }
-
+    const viewer = buildSearchViewer(ctx)
     const lookup = resolveSearchIndexer(ctx)
-    const readableEntityTypes = resolveReadableEntityTypes(lookup, subject, input.entityTypes)
-    if (readableEntityTypes && readableEntityTypes.length === 0) {
-      return {
-        query: input.q,
-        totalResults: 0,
-        results: [],
-        strategiesUsed: [],
-        timing: { ms: Date.now() - started },
-      }
-    }
-
-    const orgScope = await resolveActorOrganizationScope(ctx)
-    if (orgScope.denyAll) {
-      return {
-        query: input.q,
-        totalResults: 0,
-        results: [],
-        strategiesUsed: [],
-        timing: { ms: Date.now() - started },
-      }
-    }
-
-    const rawResults = await service.search(input.q, {
+    const orgScope = viewer ? await resolveSearchReadScope(viewer, { selectedId: ctx.organizationId }) : null
+    const plan = planScopedSearch(orgScope, lookup, input.entityTypes, subject)
+    const rawResults = plan ? await service.search(input.q, {
       tenantId: ctx.tenantId,
-      organizationId: orgScope.organizationId,
-      organizationIds: orgScope.organizationIds,
+      organizationIds: plan.organizationIds,
       limit,
       strategies: input.strategies as SearchStrategyId[] | undefined,
-      entityTypes: readableEntityTypes,
-      viewer: buildSearchViewer(ctx, orgScope.organizationId),
-    })
-    const results = filterSearchResultsByEntityAccess(rawResults, lookup, subject)
+      entityTypes: plan.entityTypes,
+      viewer,
+    }) : []
+    const results = plan?.filterResults(rawResults) ?? []
     const timingMs = Date.now() - started
     const strategiesUsed = Array.from(
       new Set(results.map((result) => result.source).filter((id): id is SearchStrategyId => typeof id === 'string')),
@@ -272,7 +196,7 @@ const getRecordContextTool = defineAiTool({
     'Resolve presenter, links, and URL for a specific record by re-querying the search index. Returns { found: false } when no hit matches the recordId.',
   inputSchema: getRecordContextInput,
   requiredFeatures: ['search.view'],
-  tags: ['read', 'search'],
+  tags: ['read', 'search', 'citations'],
   handler: async (rawInput, ctx) => {
     if (!ctx.tenantId) {
       throw new Error('Tenant context is required for search.get_record_context')
@@ -283,14 +207,12 @@ const getRecordContextTool = defineAiTool({
       isSuperAdmin: ctx.isSuperAdmin,
     }
 
-    let lookup: SearchEntityConfigLookup | undefined
-    if (!ctx.isSuperAdmin) {
-      lookup = resolveSearchIndexer(ctx)
-      authorizeEntityAccess(input.entityId, lookup, subject)
-    }
-
-    const orgScope = await resolveActorOrganizationScope(ctx)
-    if (orgScope.denyAll) {
+    const lookup = resolveSearchIndexer(ctx)
+    authorizeEntityAccess(input.entityId, lookup, subject)
+    const viewer = buildSearchViewer(ctx)
+    const orgScope = viewer ? await resolveSearchReadScope(viewer, { selectedId: ctx.organizationId }) : null
+    const plan = planScopedSearch(orgScope, lookup, [input.entityId], subject)
+    if (!plan) {
       return {
         found: false as const,
         entityId: input.entityId,
@@ -301,13 +223,12 @@ const getRecordContextTool = defineAiTool({
     const service = ctx.container.resolve<SearchServiceLike>('searchService')
     const rawResults = await service.search(input.recordId, {
       tenantId: ctx.tenantId,
-      organizationId: orgScope.organizationId,
-      organizationIds: orgScope.organizationIds,
+      organizationIds: plan.organizationIds,
       limit: 5,
       entityTypes: [input.entityId],
-      viewer: buildSearchViewer(ctx, orgScope.organizationId),
+      viewer,
     })
-    const results = lookup ? filterSearchResultsByEntityAccess(rawResults, lookup, subject) : rawResults
+    const results = plan.filterResults(rawResults)
     const match = results.find((result) => result.recordId === input.recordId)
     if (!match) {
       return {

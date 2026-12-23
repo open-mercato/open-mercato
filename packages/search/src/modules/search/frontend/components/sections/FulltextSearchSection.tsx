@@ -2,10 +2,18 @@
 
 import * as React from 'react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { apiCall, readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
-import { useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
+import { BRIDGE_RECONNECTED_EVENT_ID, useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
 import { Button } from '@open-mercato/ui/primitives/button'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@open-mercato/ui/primitives/dialog'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@open-mercato/ui/primitives/tabs'
 
@@ -35,8 +43,22 @@ type FulltextOptionalEnvVarStatus = {
   hint: string
 }
 
-type FulltextConfigResponse = {
-  driver: 'meilisearch' | null
+export type FulltextConfigResponse = {
+  driver: string | null
+  activeDriver?: {
+    id: string
+    label: string
+    status: 'ready' | 'unavailable' | 'checking'
+    reasonCode: string | null
+    capabilities: {
+      supportsClearIndex: boolean
+      supportsRecreateIndex: boolean
+      supportsPurge: boolean
+      supportsIndexStats?: boolean
+    }
+  } | null
+  selection?: { source: 'legacy' | 'explicit' | 'none' }
+  drivers?: Array<{ id: string; settings: Array<{ name: string; set: boolean }> }>
   configured: boolean
   envVars: {
     MEILISEARCH_HOST: FulltextEnvVarStatus
@@ -52,9 +74,11 @@ type ReindexResponse = {
   ok: boolean
   action: string
   entityId?: string | null
+  useQueue?: boolean
   result?: {
     entitiesProcessed: number
     recordsIndexed: number
+    jobsEnqueued?: number
     errors?: Array<{ entityId: string; error: string }>
   }
   stats?: FulltextStats | null
@@ -108,6 +132,11 @@ export function FulltextSearchSection({
   onRefresh,
 }: FulltextSearchSectionProps) {
   const t = useT()
+  const active = fulltextConfig?.activeDriver
+  const ready = active ? active.status === 'ready' : fulltextConfig?.configured
+  const stock = !fulltextConfig?.driver || fulltextConfig.driver === 'meilisearch'
+  const selectedSettings = fulltextConfig?.drivers?.find((driver) => driver.id === active?.id)?.settings
+  const capabilities = active?.capabilities
   const [reindexing, setReindexing] = React.useState<ReindexAction | null>(null)
   const [showReindexDialog, setShowReindexDialog] = React.useState<ReindexAction | null>(null)
   const [activityLogs, setActivityLogs] = React.useState<ActivityLog[]>([])
@@ -117,9 +146,11 @@ export function FulltextSearchSection({
   const fetchActivityLogs = React.useCallback(async () => {
     setActivityLoading(true)
     try {
-      const response = await fetch('/api/query_index/status')
-      if (response.ok) {
-        const body = await response.json() as { logs?: ActivityLog[]; errors?: ActivityLog[] }
+      const call = await apiCall<{ logs?: ActivityLog[]; errors?: ActivityLog[] }>('/api/query_index/status', {
+        headers: { 'x-om-forbidden-redirect': '0' },
+      })
+      const body = call.result
+      if (call.ok && body) {
         // Combine logs and errors
         const allLogs: ActivityLog[] = []
         if (body.logs) {
@@ -160,7 +191,7 @@ export function FulltextSearchSection({
     void fetchActivityLogs()
   }, [fetchActivityLogs])
 
-  useAppEvent('om:bridge:reconnected', () => {
+  useAppEvent(BRIDGE_RECONNECTED_EVENT_ID, () => {
     void fetchActivityLogs()
   }, [fetchActivityLogs])
 
@@ -180,16 +211,16 @@ export function FulltextSearchSection({
     setReindexing(action)
 
     try {
-      const response = await fetch('/api/search/reindex', {
+      const call = await apiCall<ReindexResponse>('/api/search/reindex', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action, useQueue: action === 'reindex' }),
       })
 
-      const body = await response.json() as ReindexResponse
+      const body = call.result
 
-      if (!response.ok || body.error || body.ok === false) {
-        throw new Error(body.error || t('search.settings.reindexErrorLabel', 'Failed to reindex'))
+      if (!call.ok || !body || body.error || body.ok === false) {
+        throw new Error(body?.error || t('search.settings.reindexErrorLabel', 'Failed to reindex'))
       }
 
       if (body.stats) {
@@ -197,9 +228,17 @@ export function FulltextSearchSection({
       }
 
       const successLabel = t('search.settings.reindexSuccessLabel', 'Operation completed successfully')
-      const successMessage = action === 'reindex' && body.result
-        ? `${successLabel}: ${body.result.recordsIndexed} documents indexed`
-        : successLabel
+      const queued = action === 'reindex' && body.useQueue === true && (body.result?.jobsEnqueued ?? 0) > 0
+      const successMessage = queued
+        ? t('search.settings.reindexQueuedLabel', 'Reindex started ({{count}} jobs queued)', {
+            count: String(body.result?.jobsEnqueued ?? 0),
+          })
+        : action === 'reindex' && body.result
+          ? t('search.settings.reindexSuccessCountLabel', '{{label}}: {{count}} documents indexed', {
+              label: successLabel,
+              count: String(body.result.recordsIndexed),
+            })
+          : successLabel
 
       flash(successMessage, 'success')
       await onRefresh()
@@ -217,7 +256,7 @@ export function FulltextSearchSection({
       case 'clear':
         return {
           title: t('search.settings.clearIndexDialogTitle', 'Clear Index'),
-          description: t('search.settings.clearIndexDialogDescription', 'This will remove all documents from the Meilisearch index but keep the index settings.'),
+          description: t('search.settings.clearIndexDialogDescription', 'This will remove the indexed documents and keep the index settings.'),
           warning: t('search.settings.clearIndexDialogWarning', 'Search will not work until documents are re-indexed.'),
           confirmLabel: t('search.settings.clearIndexLabel', 'Clear Index'),
         }
@@ -231,7 +270,7 @@ export function FulltextSearchSection({
       case 'reindex':
         return {
           title: t('search.settings.fullReindexDialogTitle', 'Full Reindex'),
-          description: t('search.settings.fullReindexDialogDescription', 'This will recreate the index and re-index all data from the database.'),
+          description: t('search.settings.fullReindexDialogDescription', 'This will rebuild the searchable documents from the database.'),
           warning: t('search.settings.fullReindexDialogWarning', 'This operation may take a while depending on the amount of data.'),
           confirmLabel: t('search.settings.fullReindexLabel', 'Full Reindex'),
         }
@@ -250,7 +289,7 @@ export function FulltextSearchSection({
         {t('search.settings.fulltext.sectionTitle', 'Full-Text Search')}
       </h2>
       <p className="text-sm text-muted-foreground mb-4">
-        {t('search.settings.fulltext.sectionDescription', 'Fast, typo-tolerant search using Meilisearch.')}
+        {t('search.settings.fulltext.sectionDescription', 'Full-text search and index management.')}
       </p>
 
       <Tabs defaultValue="configuration">
@@ -278,7 +317,7 @@ export function FulltextSearchSection({
               {/* Driver Status */}
               <div className="flex items-center gap-3 p-3 rounded-md border border-border bg-muted/30">
                 <div className={`flex h-10 w-10 items-center justify-center rounded-full ${
-                  fulltextConfig?.configured
+                  ready
                     ? 'bg-status-success-bg text-status-success-icon'
                     : 'bg-status-warning-bg text-status-warning-icon'
                 }`}>
@@ -286,20 +325,39 @@ export function FulltextSearchSection({
                 </div>
                 <div>
                   <p className="font-medium">
-                    {t('search.settings.fulltext.driver', 'Current Driver')}: {fulltextConfig?.driver ? 'Meilisearch' : t('search.settings.fulltext.noDriver', 'None')}
+                    {t('search.settings.fulltext.driver', 'Current Driver')}: {active?.label ?? (fulltextConfig?.driver === 'meilisearch' ? 'Meilisearch' : fulltextConfig?.driver) ?? t('search.settings.fulltext.noDriver', 'None')}
+                    {fulltextConfig?.selection?.source && fulltextConfig.selection.source !== 'none' && (
+                      <code className="ml-2 text-xs text-muted-foreground">{fulltextConfig.selection.source}</code>
+                    )}
                   </p>
                   <p className={`text-sm ${
-                    fulltextConfig?.configured
+                    ready
                       ? 'text-status-success-text'
                       : 'text-status-warning-text'
                   }`}>
-                    {fulltextConfig?.configured
+                    {ready
                       ? t('search.settings.fulltext.ready', 'Ready to use')
-                      : t('search.settings.fulltext.notReady', 'Not configured - set environment variables below')}
+                      : active
+                        ? t('search.settings.fulltext.providerUnavailable', 'Provider unavailable')
+                        : t('search.settings.fulltext.notReady', 'Not configured - set environment variables below')}
+                    {active?.reasonCode && <code className="ml-2">{active.reasonCode}</code>}
                   </p>
                 </div>
               </div>
 
+              {!stock && selectedSettings && (
+                <ul className="space-y-2">
+                  {selectedSettings.map(({ name, set }) => (
+                    <li key={name} className="flex items-center justify-between gap-3 rounded-md border border-border p-3">
+                      <code className="break-all text-xs">{name}</code>
+                      <span className="text-sm text-muted-foreground">
+                        {set ? t('search.settings.fulltext.configured', 'Configured') : t('search.settings.fulltext.notSet', 'Not set')}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {stock && <>
               {/* Required Environment Variables */}
               <div>
                 <h3 className="text-sm font-semibold mb-2">
@@ -383,6 +441,7 @@ export function FulltextSearchSection({
                   </div>
                 </div>
               </div>
+              </>}
             </div>
           )}
         </TabsContent>
@@ -412,19 +471,35 @@ export function FulltextSearchSection({
             </div>
           ) : (
             <div className="space-y-4">
+              {active && !ready && (
+                <div className="p-4 rounded-md bg-status-warning-bg border border-status-warning-border">
+                  <div className="flex items-start gap-3">
+                    <svg className="h-5 w-5 text-status-warning-icon flex-shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+                    </svg>
+                    <div>
+                      <p className="text-sm font-medium text-status-warning-text">
+                        {t('search.settings.fulltext.providerUnavailable', 'Provider unavailable')}
+                        {active.reasonCode && <code className="ml-2">{active.reasonCode}</code>}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              )}
+
               {/* Stats */}
               {fulltextStats ? (
                 <div className="rounded-md border border-border p-4 max-w-xs">
                   <p className="text-sm text-muted-foreground">{t('search.settings.documentsLabel', 'Documents')}</p>
                   <p className="text-2xl font-bold">{fulltextStats.numberOfDocuments.toLocaleString()}</p>
                 </div>
-              ) : (
+              ) : ready && capabilities?.supportsIndexStats !== false ? (
                 <div className="p-3 rounded-md bg-muted/50">
                   <p className="text-sm text-muted-foreground">
                     {t('search.settings.noIndexMessage', "No index found for this tenant. Click 'Full Reindex' to create one.")}
                   </p>
                 </div>
-              )}
+              ) : null}
 
               {/* Active reindex lock banner */}
               {fulltextReindexLock && (
@@ -448,15 +523,14 @@ export function FulltextSearchSection({
 
               {/* Actions */}
               <div className="flex flex-wrap gap-3 pt-2">
-                {fulltextStats && (
-                  <>
+                {(capabilities?.supportsClearIndex ?? Boolean(fulltextStats)) && (
                     <div className="flex flex-col">
                       <Button
                         type="button"
                         variant="outline"
                         size="sm"
                         onClick={() => handleReindexClick('clear')}
-                        disabled={reindexing !== null || fulltextReindexLock !== null}
+                        disabled={!ready || reindexing !== null || fulltextReindexLock !== null}
                       >
                         {reindexing === 'clear' ? (
                           <>
@@ -471,13 +545,15 @@ export function FulltextSearchSection({
                         {t('search.settings.clearIndexDescription', 'Remove all documents but keep index settings')}
                       </span>
                     </div>
+                )}
+                {(capabilities?.supportsRecreateIndex ?? Boolean(fulltextStats)) && (
                     <div className="flex flex-col">
                       <Button
                         type="button"
                         variant="outline"
                         size="sm"
                         onClick={() => handleReindexClick('recreate')}
-                        disabled={reindexing !== null || fulltextReindexLock !== null}
+                        disabled={!ready || reindexing !== null || fulltextReindexLock !== null}
                       >
                         {reindexing === 'recreate' ? (
                           <>
@@ -492,15 +568,15 @@ export function FulltextSearchSection({
                         {t('search.settings.recreateIndexDescription', 'Delete and recreate the index with fresh settings')}
                       </span>
                     </div>
-                  </>
                 )}
+                {(!capabilities || capabilities.supportsRecreateIndex || capabilities.supportsClearIndex || capabilities.supportsPurge) && (
                 <div className="flex flex-col">
                   <Button
                     type="button"
                     variant="default"
                     size="sm"
                     onClick={() => handleReindexClick('reindex')}
-                    disabled={reindexing !== null || fulltextReindexLock !== null}
+                    disabled={!ready || reindexing !== null || fulltextReindexLock !== null}
                   >
                     {reindexing === 'reindex' || fulltextReindexLock !== null ? (
                       <>
@@ -515,6 +591,7 @@ export function FulltextSearchSection({
                     {t('search.settings.fullReindexDescription', 'Recreate index and re-index all data from database')}
                   </span>
                 </div>
+                )}
               </div>
             </div>
           )}
@@ -590,31 +667,48 @@ export function FulltextSearchSection({
       </Tabs>
 
       {/* Reindex Confirmation Dialog */}
-      {showReindexDialog && (
-        <div className="fixed inset-0 z-modal flex items-center justify-center bg-black/50">
-          <div className="mx-4 max-w-md rounded-lg border border-border bg-card p-6 shadow-lg">
-            <div className="flex items-start gap-3 mb-4">
-              <div className="flex h-10 w-10 items-center justify-center rounded-full bg-status-warning-bg">
-                <svg className="h-5 w-5 text-status-warning-icon" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-                </svg>
+      <Dialog
+        open={showReindexDialog !== null}
+        onOpenChange={(open) => {
+          if (!open) handleReindexCancel()
+        }}
+      >
+        {showReindexDialog && (
+          <DialogContent
+            className="sm:max-w-md"
+            onKeyDown={(event) => {
+              if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && !reindexing) {
+                event.preventDefault()
+                void handleReindexConfirm()
+              }
+            }}
+          >
+            <DialogHeader>
+              <div className="flex items-start gap-3">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-status-warning-bg">
+                  <svg className="h-5 w-5 text-status-warning-icon" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                  </svg>
+                </div>
+                <div>
+                  <DialogTitle>{getDialogContent(showReindexDialog).title}</DialogTitle>
+                  <DialogDescription className="mt-1">
+                    {getDialogContent(showReindexDialog).description}
+                  </DialogDescription>
+                </div>
               </div>
-              <div>
-                <h3 className="text-lg font-semibold">{getDialogContent(showReindexDialog).title}</h3>
-                <p className="text-sm text-muted-foreground mt-1">{getDialogContent(showReindexDialog).description}</p>
-              </div>
-            </div>
+            </DialogHeader>
 
-            <div className="mb-4 p-3 rounded-md bg-status-warning-bg">
+            <div className="p-3 rounded-md bg-status-warning-bg">
               <div className="flex items-start gap-2">
-                <svg className="h-5 w-5 text-status-warning-icon flex-shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <svg className="h-5 w-5 text-status-warning-icon flex-shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
                 </svg>
                 <p className="text-sm text-status-warning-text">{getDialogContent(showReindexDialog).warning}</p>
               </div>
             </div>
 
-            <div className="flex justify-end gap-3">
+            <DialogFooter>
               <Button type="button" variant="outline" onClick={handleReindexCancel}>
                 {t('search.settings.cancelLabel', 'Cancel')}
               </Button>
@@ -625,10 +719,10 @@ export function FulltextSearchSection({
               >
                 {getDialogContent(showReindexDialog).confirmLabel}
               </Button>
-            </div>
-          </div>
-        </div>
-      )}
+            </DialogFooter>
+          </DialogContent>
+        )}
+      </Dialog>
     </div>
   )
 }

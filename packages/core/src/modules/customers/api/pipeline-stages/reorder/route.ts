@@ -9,10 +9,7 @@ import { pipelineStageReorderSchema, type PipelineStageReorderInput } from '../.
 import { withScopedPayload } from '../../utils'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import {
-  runCrudMutationGuardAfterSuccess,
-  validateCrudMutationGuard,
-} from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
@@ -48,21 +45,29 @@ export async function POST(req: Request) {
 
     const body = await req.json().catch(() => ({}))
     const scoped = withScopedPayload(body, ctx, translate)
-    const input = pipelineStageReorderSchema.parse(scoped)
+    let input = pipelineStageReorderSchema.parse(scoped)
 
-    const guardResult = await validateCrudMutationGuard(ctx.container, {
-      tenantId,
-      organizationId,
-      userId: auth.sub,
-      resourceKind: PIPELINE_STAGE_RESOURCE_KIND,
-      resourceId: organizationId,
-      operation: 'custom',
-      requestMethod: req.method,
-      requestHeaders: req.headers,
-      mutationPayload: input,
+    const guardResult = await runRouteMutationGuards({
+      container: ctx.container,
+      req,
+      auth: { tenantId, organizationId, userId: auth.sub },
+      input: {
+        resourceKind: PIPELINE_STAGE_RESOURCE_KIND,
+        resourceId: organizationId,
+        operation: 'custom',
+        mutationPayload: input,
+      },
+      legacyOperation: 'custom',
     })
-    if (guardResult && !guardResult.ok) {
-      return NextResponse.json(guardResult.body, { status: guardResult.status })
+    if (!guardResult.ok) {
+      return guardResult.response
+    }
+    if (guardResult.modifiedPayload) {
+      input = pipelineStageReorderSchema.parse({
+        ...guardResult.modifiedPayload,
+        tenantId: input.tenantId,
+        organizationId: input.organizationId,
+      })
     }
 
     const commandBus = (ctx.container.resolve('commandBus') as CommandBus)
@@ -70,19 +75,7 @@ export async function POST(req: Request) {
       'customers.pipeline-stages.reorder',
       { input, ctx },
     )
-    if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-      await runCrudMutationGuardAfterSuccess(ctx.container, {
-        tenantId,
-        organizationId,
-        userId: auth.sub,
-        resourceKind: PIPELINE_STAGE_RESOURCE_KIND,
-        resourceId: organizationId,
-        operation: 'custom',
-        requestMethod: req.method,
-        requestHeaders: req.headers,
-        metadata: guardResult.metadata ?? null,
-      })
-    }
+    await guardResult.runAfterSuccess()
     return NextResponse.json({ ok: true })
   } catch (err) {
     if (isCrudHttpError(err)) {

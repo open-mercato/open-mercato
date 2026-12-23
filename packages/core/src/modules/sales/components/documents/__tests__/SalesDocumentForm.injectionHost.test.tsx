@@ -2,8 +2,11 @@
  * @jest-environment jsdom
  */
 import * as React from 'react'
-import { render, waitFor } from '@testing-library/react'
+import { act, render, waitFor } from '@testing-library/react'
+import { flash } from '@open-mercato/ui/backend/FlashMessages'
+import { createCrud } from '@open-mercato/ui/backend/utils/crud'
 import { extensionSpotChildId } from '@open-mercato/shared/modules/widgets/extension-points'
+import { registerEnabledModuleIds } from '@open-mercato/shared/modules/widgets/injection-loader'
 import { extensionPoints as customersExtensionPoints } from '@open-mercato/core/modules/customers/extension-points'
 
 jest.setTimeout(20000)
@@ -14,12 +17,19 @@ type CapturedCrudFormProps = {
   entityIds?: string[]
   initialValues?: { id?: string }
   versionHistory?: unknown
+  fields?: Array<{ id: string; component?: (props: Record<string, unknown>) => React.ReactElement<{ addressFormat: string }> }>
+  onSubmit?: (values: Record<string, unknown>) => Promise<void>
 }
 
 const capturedCrudFormProps: CapturedCrudFormProps[] = []
 const mockApiCall = jest.fn()
 const mockSetValue = jest.fn()
+const mockUseBackendChrome = jest.fn(() => ({ payload: { grantedFeatures: [] as string[] }, isReady: true }))
 const mockT = (key: string, fallback?: string) => fallback ?? key
+
+jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
+  useBackendChrome: () => mockUseBackendChrome(),
+}))
 
 jest.mock('../../useSalesChannelsEnabled', () => ({
   SALES_CHANNELS_TOGGLE_ID: 'sales_channels_enabled',
@@ -86,6 +96,7 @@ jest.mock('@open-mercato/ui/backend/utils/customFieldValues', () => ({
   collectCustomFieldValues: jest.fn().mockReturnValue({}),
 }))
 jest.mock('@open-mercato/ui/backend/utils/serverErrors', () => ({
+  ...jest.requireActual('@open-mercato/ui/backend/utils/serverErrors'),
   createCrudFormError: (message: string) => new Error(message),
 }))
 jest.mock('@open-mercato/core/modules/dictionaries/components/DictionaryEntrySelect', () => ({
@@ -172,6 +183,7 @@ async function renderQuickCreateDialogs(): Promise<{
 describe('SalesDocumentForm customer quick-create injection hosts', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    registerEnabledModuleIds(['customers', 'sales'])
     mockApiCall.mockResolvedValue({ ok: true, result: { items: [], number: 'ORD-001' } })
   })
 
@@ -235,5 +247,113 @@ describe('SalesDocumentForm customer quick-create injection hosts', () => {
       'customers:customer_entity',
       'customers:customer_company_profile',
     ])
+  })
+})
+
+describe('SalesDocumentForm numbering', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+    capturedCrudFormProps.length = 0
+    mockApiCall.mockResolvedValue({ ok: true, result: { items: [] } })
+    jest.mocked(createCrud).mockResolvedValue({ ok: true, result: { id: 'document-id' } } as Awaited<ReturnType<typeof createCrud>>)
+  })
+
+  it.each([
+    { grantedFeatures: [], expectedNumber: undefined },
+    { grantedFeatures: ['sales.documents.number.edit'], expectedNumber: 'QUOTE-1' },
+  ])('submits a quote with the number allowed by its feature grants', async ({ grantedFeatures, expectedNumber }) => {
+    mockUseBackendChrome.mockReturnValue({ payload: { grantedFeatures }, isReady: true })
+    const onCreated = jest.fn()
+    render(<SalesDocumentForm onCreated={onCreated} initialKind="quote" />)
+    await waitFor(() => expect(mockApiCall).toHaveBeenCalled())
+    const form = capturedCrudFormProps.findLast((props) => props.entityIds?.includes('sales:sales_quote'))!
+    expect(form.fields?.some((field) => field.id === 'documentNumber')).toBe(expectedNumber !== undefined)
+
+    await act(async () => {
+      await form.onSubmit!({ documentKind: 'quote', currencyCode: 'USD', documentNumber: ' QUOTE-1 ' })
+    })
+
+    const [path, payload] = jest.mocked(createCrud).mock.calls[0]
+    expect(path).toBe('sales/quotes')
+    if (expectedNumber) {
+      expect(payload).toHaveProperty('quoteNumber', expectedNumber)
+    } else {
+      expect(payload).not.toHaveProperty('quoteNumber')
+    }
+    expect(onCreated).toHaveBeenCalledWith({ id: 'document-id', kind: 'quote' })
+  })
+})
+
+
+describe('SalesDocumentForm optional address format permissions', () => {
+  const realApi = jest.requireActual<typeof import('@open-mercato/ui/backend/utils/apiCall')>('@open-mercato/ui/backend/utils/apiCall')
+  const realCrud = jest.requireActual<typeof import('@open-mercato/ui/backend/utils/crud')>('@open-mercato/ui/backend/utils/crud')
+  const mockFetch = jest.fn()
+
+  function documentForm() {
+    return capturedCrudFormProps.findLast((props) => props.entityIds?.includes('sales:sales_quote'))!
+  }
+
+  function billingFormat() {
+    return documentForm().fields?.find((field) => field.id === 'billingAddressSection')?.component?.({}).props.addressFormat
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    capturedCrudFormProps.length = 0
+    registerEnabledModuleIds(['customers', 'sales'])
+    mockUseBackendChrome.mockReturnValue({ payload: { grantedFeatures: ['sales.quotes.create'] }, isReady: true })
+    window.history.replaceState({}, '', '/backend/sales/documents/create?kind=quote')
+    Object.assign(window, { __omOriginalFetch: mockFetch })
+    mockApiCall.mockImplementation(realApi.apiCall)
+    jest.mocked(createCrud).mockImplementation(realCrud.createCrud)
+  })
+
+  afterEach(() => {
+    Object.assign(window, { __omOriginalFetch: undefined })
+  })
+
+  function respondWithFormat(status: number, addressFormat?: string) {
+    mockFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === '/api/customers/settings/address-format') {
+        return new Response(JSON.stringify(status === 403
+          ? { error: 'Forbidden', requiredFeatures: ['customers.settings.manage'] }
+          : { addressFormat }), { status })
+      }
+      if (init?.method === 'POST') {
+        return new Response(JSON.stringify({ error: 'Forbidden', requiredFeatures: ['sales.quotes.create'] }), { status: 403 })
+      }
+      return new Response(JSON.stringify({ items: [], number: 'QUOTE-1' }))
+    })
+  }
+
+  it('keeps the fallback without a permission flash for a restricted quote creator', async () => {
+    respondWithFormat(403)
+    render(<SalesDocumentForm onCreated={jest.fn()} initialKind="quote" />)
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledWith('/api/customers/settings/address-format', expect.anything()))
+    await act(async () => {})
+    expect(billingFormat()).toBe('line_first')
+    expect(flash).not.toHaveBeenCalled()
+  })
+
+  it('loads the configured address format when the optional read succeeds', async () => {
+    respondWithFormat(200, 'street_first')
+    render(<SalesDocumentForm onCreated={jest.fn()} initialKind="quote" />)
+    await waitFor(() => expect(billingFormat()).toBe('street_first'))
+    expect(flash).not.toHaveBeenCalled()
+  })
+
+  it('still surfaces a real quote creation denial after the optional lookup was forbidden', async () => {
+    respondWithFormat(403)
+    const onCreated = jest.fn()
+    render(<SalesDocumentForm onCreated={onCreated} initialKind="quote" />)
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledWith('/api/customers/settings/address-format', expect.anything()))
+    await act(async () => {})
+    expect(flash).not.toHaveBeenCalled()
+    await act(async () => {
+      await expect(documentForm().onSubmit!({ documentKind: 'quote', currencyCode: 'USD' })).rejects.toThrow()
+    })
+    expect(flash).toHaveBeenCalledWith(expect.stringContaining('sales.quotes.create'), 'warning')
+    expect(onCreated).not.toHaveBeenCalled()
   })
 })

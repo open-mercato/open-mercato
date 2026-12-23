@@ -3,6 +3,15 @@ import { z } from 'zod'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { CommunicationChannel } from '../../../data/entities'
+import {
+  channelNotFoundResponse,
+  isOutOfScopeOrglessPersonalChannel,
+  resolveChannelRequestOrgScope,
+  withScopedAuthOrg,
+} from '../../../lib/request-org-scope'
 import { sendAsUser } from '../../../lib/send-as-user'
 import { validateRouteMutationGuard } from '../../../lib/route-mutation-guard'
 import { outboundAttachmentRefSchema } from '../../../lib/outbound-attachments'
@@ -73,11 +82,33 @@ export async function POST(req: Request): Promise<Response> {
   }
 
   const container = await createRequestContainer()
-  const organizationId = (auth as { orgId?: string | null }).orgId ?? null
+  const orgScope = await resolveChannelRequestOrgScope({ container, auth, request: req })
+  if (!orgScope.ok) return orgScope.response
+  if (orgScope.isEmpty) {
+    return channelNotFoundResponse()
+  }
+  const { orgFilter, organizationId } = orgScope
+  const em = container.resolve('em') as EntityManager
+  const channel = await findOneWithDecryption(
+    em,
+    CommunicationChannel,
+    {
+      id: body.userChannelId,
+      tenantId: auth.tenantId as string,
+      ...orgFilter.where,
+      deletedAt: null,
+    },
+    undefined,
+    { tenantId: auth.tenantId as string, organizationId },
+  )
+  if (!channel || isOutOfScopeOrglessPersonalChannel(channel, orgScope)) {
+    return channelNotFoundResponse()
+  }
+  const channelOrgId = (channel as { organizationId?: string | null }).organizationId ?? null
   const guard = await validateRouteMutationGuard({
     container,
     req,
-    auth,
+    auth: withScopedAuthOrg(auth, channelOrgId),
     input: {
       resourceKind: 'communication_channels.channel',
       resourceId: body.userChannelId,
@@ -89,7 +120,7 @@ export async function POST(req: Request): Promise<Response> {
 
   const result = await sendAsUser(
     container,
-    { userId: auth.sub as string, tenantId: auth.tenantId as string, organizationId, auth },
+    { userId: auth.sub as string, tenantId: auth.tenantId as string, organizationId: channelOrgId, auth },
     body,
   )
 
@@ -98,6 +129,8 @@ export async function POST(req: Request): Promise<Response> {
       {
         error: result.error,
         ...(result.code ? { code: result.code } : {}),
+        ...(result.reasonCode ? { reasonCode: result.reasonCode } : {}),
+        ...(result.recipients ? { recipients: result.recipients } : {}),
         ...(result.fieldErrors ? { fieldErrors: result.fieldErrors } : {}),
       },
       { status: result.status, headers: result.headers },
@@ -121,11 +154,12 @@ export const openApi = {
   tags: ['CommunicationChannels'],
   methods: {
     POST: {
-      summary: 'Send a message through the current user\'s own channel',
+      summary: 'Send an email through the current user\'s own email channel',
       tags: ['CommunicationChannels'],
       requestBody: { required: true, contentType: 'application/json', schema: bodySchema },
       responses: [
         { status: 202, description: 'Message persisted; outbound delivery enqueued' },
+        { status: 400, description: 'Invalid organization scope' },
         { status: 401, description: 'Unauthorized' },
         { status: 403, description: 'Cannot send through a channel you don\'t own' },
         { status: 404, description: 'Channel not found' },
@@ -133,7 +167,7 @@ export const openApi = {
         {
           status: 422,
           description:
-            'Invalid body, channel requires_reauth / disconnected, or attachments rejected (`code`: attachments_unsupported, too_many_attachments, duplicate_attachment, attachment_not_found, attachment_type_not_allowed, attachments_too_large)',
+            'Invalid body, non-email channel, channel requires_reauth / disconnected, or attachments rejected (`code`: attachments_unsupported, too_many_attachments, duplicate_attachment, attachment_not_found, attachment_type_not_allowed, attachments_too_large)',
         },
       ],
     },

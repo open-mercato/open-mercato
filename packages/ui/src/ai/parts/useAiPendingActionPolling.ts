@@ -2,7 +2,7 @@
 
 import * as React from 'react'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { apiCall } from '../../backend/utils/apiCall'
 import type { AiPendingActionCardAction, AiPendingActionCardStatus } from './types'
 
@@ -210,7 +210,7 @@ export function useAiPendingActionPolling(
       }
     } catch (err) {
       logger.error('Failed to load the pending AI action', { err, pendingActionId })
-      getTelemetryRuntime()?.reportError(err, { module: 'ai_assistant', code: 'ai_assistant.pending_action_poll_failed' })
+      reportTelemetryError(err, { module: 'ai_assistant', code: 'ai_assistant.pending_action_poll_failed' })
       if (!mountedRef.current) return null
       const message = err instanceof Error ? err.message : 'Failed to load pending action.'
       setError({ message })

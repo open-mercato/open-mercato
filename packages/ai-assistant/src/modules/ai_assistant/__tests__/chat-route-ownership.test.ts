@@ -43,6 +43,10 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: (...args: unknown[]) => mockGetAuthFromRequest(...args),
 }))
 
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: async () => ({ t: (key: string) => key }),
+}))
+
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   __esModule: true,
   createRequestContainer: (...args: unknown[]) => mockCreateRequestContainer(...args),
@@ -277,7 +281,40 @@ describe('chat route — streaming branch wires auth + em through to the handler
   })
 })
 
+describe('chat route — session key creation', () => {
+  it('returns 503 without starting OpenCode when the session key cannot be persisted', async () => {
+    mockCreateSessionApiKey.mockRejectedValueOnce(new Error('[internal] Session storage unavailable'))
+
+    const response = await POST(buildRequest({
+      messages: [{ role: 'user', content: 'hello' }],
+    }))
+
+    expect(response.status).toBe(503)
+    await expect(response.json()).resolves.toEqual({ error: 'ai_assistant.session.error.failed' })
+    expect(mockHandleOpenCodeMessageStreaming).not.toHaveBeenCalled()
+    expect(mockBindOpencodeSessionToApiKey).not.toHaveBeenCalled()
+  })
+})
+
 describe('chat route — post-`done` binding wiring', () => {
+  it('seals the fresh session key with the container tenantEncryptionService', async () => {
+    const tenantEncryptionService = { requireWriteDek: async () => null }
+    mockCreateRequestContainer.mockResolvedValue({
+      resolve: (name: string) => (name === 'tenantEncryptionService' ? tenantEncryptionService : { identityCacheKey: 'em' }),
+    })
+    mockHandleOpenCodeMessageStreaming.mockImplementation(async (_req, onEvent) => {
+      await onEvent({ type: 'done', sessionId: 'ses_fresh' })
+    })
+
+    await drainSseResponse(await POST(buildRequest({ messages: [{ role: 'user', content: 'hello' }] })))
+
+    expect(mockCreateSessionApiKey).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ sessionToken: 'sess_alice_token', tenantId: mockAuth.tenantId }),
+      { encryptionService: tenantEncryptionService },
+    )
+  })
+
   it('calls bindOpencodeSessionToApiKey on a freshly minted session', async () => {
     mockHandleOpenCodeMessageStreaming.mockImplementation(async (_req, onEvent) => {
       await onEvent({ type: 'done', sessionId: 'ses_fresh' })

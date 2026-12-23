@@ -1,8 +1,8 @@
 ---
 title: "Verify integration fixture cleanup against the actual endpoint"
-modules: ["resources","entities","customers","sales","warranty_claims","channel_discord","catalog","workflows"]
+modules: ["resources","entities","customers","sales","warranty_claims","channel_discord","catalog","workflows","security","data_exit"]
 areas: ["testing","integration"]
-topics: ["testing","fixture-cleanup","fixture-setup","api-contracts","proposal-origin","error-handling"]
+topics: ["fixture-cleanup","fixture-setup","api-contracts","proposal-origin","error-handling","tenant-selection"]
 ---
 
 # Verify integration fixture cleanup against the actual endpoint
@@ -26,3 +26,7 @@ Review of #9156 found that the generic sales cleanup helper sends only an ID, wh
 Review of #9657 found that an order's updated status does not prove its approval workflow is ready for cancellation: the stock async event activity can leave the instance in `WAITING_FOR_ACTIVITIES`, while the cancel endpoint accepts only `RUNNING` or `PAUSED`. Drain the integration queues with the shared bounded helpers, refresh owned instances before cancellation, and retry transient non-cancellable states within the shared polling budget. Cancel workflows before deleting their target records, and attempt versioned definition deletion in `finally` even when cancellation fails. Evidence: `TC-WC-040-replacement-order-undo.spec.ts`, `sales/workflows.ts`, and `workflows/api/instances/[id]/cancel/route.ts`.
 
 The subsequent hosted trace showed that empty queues still did not prove the fixture's notification transition had advanced. For undo coverage that asserts the status command and its audit history, configure notification dispatch inline in the isolated copied definition; retain the real domain event trigger, scoped grant, status mutation and undo assertions. Do not make fixture teardown depend on unrelated asynchronous notification scheduling. Queue-specific workflow tests retain their async execution configuration. Evidence: PR #9657 run 43825646616 shard 13, retry trace for `TC-WC-040`.
+
+PR #9753's global-wildcard MFA case stopped before its enforcement assertions because API-key creation intentionally forbids ordinary users from granting `*`, even when their own feature ACL is `*`. The grant helper also removes runtime `*` from all delegable features, so changing only the requested key role to `sales.*` still fails. Read the complete grant boundary before changing setup. Keep the tested cookie principal unchanged and issue the scoped key through a separate explicitly granted user in the same organization. Verify the issuer's overdue cookie is denied while its key works; clean both issuer user and role plus the separate key role. Evidence: `TC-SEC-016-api-enrollment.spec.ts`, `auth/lib/grantChecks.ts`, and shard15 key-create403 responses in runs44099607461 and44106213651.
+
+Issue #13098 exposed shared-tenant contamination: a full GDPR export correctly refused an unclassified custom document left by an earlier test. Isolate whole-tenant export fixtures in their own tenant, and move the fixture actor into that tenant too. `apiRequestWithSelectedOrg` sends only the organization cookie; a baseline-tenant superadmin token still fails organization validation and tenant-scoped device lookups. A temporary superadmin session belonging to the fixture tenant keeps seed and cleanup helpers consistent. Preserve the baseline bootstrap token for deleting the temporary operator and final tenant teardown. Evidence: `TC-PRIVACY-017.spec.ts`, `authFixtures.ts`, `shared/lib/auth/server.ts`, and `devices/api/admin/devices/route.ts`.

@@ -24,7 +24,7 @@ const apiCallMock = apiCall as jest.Mock
 const PROPOSAL = {
   id: 'proposal-1',
   runId: 'run-1',
-  payload: { actions: [{ type: 'update' }], rationale: 'The deal looks stale.' },
+  payload: { options: [{ id: 'primary', actions: [{ type: 'update' }] }], rationale: 'The deal looks stale.' },
   confidence: 0.42,
   disposition: 'pending',
 }
@@ -47,6 +47,25 @@ describe('task proposal draft card', () => {
     await waitFor(() => expect(screen.getByTestId('task-proposal-draft')).toBeTruthy())
     expect(screen.getByText('agent_orchestrator.userTaskProposal.draftTitle')).toBeTruthy()
     expect(screen.getByRole('button', { name: /openTrace/ })).toBeTruthy()
+  })
+
+  it('shows the proposed fields and reasoning of an encrypted payload delivered as a decrypted JSON string', async () => {
+    const payload = JSON.stringify({
+      options: [{ id: 'primary', actions: [{ type: 'set_stage', payload: { stage: 'Discovery' } }] }],
+      rationale: 'The deal looks stale.',
+    })
+    apiCallMock.mockResolvedValue({
+      ok: true,
+      status: 200,
+      result: { items: [{ ...PROPOSAL, payload }] },
+      response: {},
+      cacheStatus: null,
+    })
+    renderWidget({ taskId: 'task-1', formSchema: { proposalId: 'proposal-1' } })
+
+    await waitFor(() => expect(screen.getByTestId('task-proposal-draft')).toBeTruthy())
+    expect(screen.getByText('Discovery')).toBeTruthy()
+    expect(screen.getByText('The deal looks stale.')).toBeTruthy()
   })
 
   it('renders nothing for a task with no proposal', async () => {

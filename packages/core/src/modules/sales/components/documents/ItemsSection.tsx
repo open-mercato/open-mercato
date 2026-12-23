@@ -22,6 +22,7 @@ import { useT, useLocale } from "@open-mercato/shared/lib/i18n/context";
 import { useOrganizationScopeDetail } from "@open-mercato/shared/lib/frontend/useOrganizationScope";
 import { useConfirmDialog } from "@open-mercato/ui/backend/confirm-dialog";
 import { emitSalesDocumentTotalsRefresh } from "@open-mercato/core/modules/sales/lib/frontend/documentTotalsEvents";
+import { isActiveShipmentStatus } from "@open-mercato/core/modules/sales/lib/shipments/status";
 import { LineItemDialog } from "./LineItemDialog";
 import { handleSectionMutationError } from "./optimisticLock";
 import { useSalesDocumentMutation } from "./useSalesDocumentMutation";
@@ -199,6 +200,8 @@ type SalesDocumentItemsSectionProps = {
   kind: "order" | "quote";
   currencyCode: string | null | undefined;
   documentUpdatedAt?: string | null;
+  customerId?: string | null;
+  channelId?: string | null;
   organizationId?: string | null;
   tenantId?: string | null;
   onActionChange?: (action: SectionAction | null) => void;
@@ -212,6 +215,8 @@ export function SalesDocumentItemsSection({
   kind,
   currencyCode,
   documentUpdatedAt,
+  customerId,
+  channelId,
   organizationId: orgFromProps,
   tenantId: tenantFromProps,
   onActionChange,
@@ -422,6 +427,9 @@ export function SalesDocumentItemsSection({
                 typeof item.product_variant_id === "string"
                   ? item.product_variant_id
                   : null,
+              serviceId:
+                typeof item.service_id === "string" ? item.service_id : null,
+              kind: typeof item.kind === "string" ? item.kind : null,
               quantity,
               quantityUnit,
               normalizedQuantity,
@@ -512,6 +520,7 @@ export function SalesDocumentItemsSection({
         if (!response.ok || !Array.isArray(response.result?.items)) return;
         const shipments = response.result.items;
         shipments.forEach((shipment) => {
+          if (!isActiveShipmentStatus(shipment.status)) return;
           const entries = Array.isArray(shipment.items)
             ? (shipment.items as Array<Record<string, unknown>>)
             : [];
@@ -1118,6 +1127,8 @@ export function SalesDocumentItemsSection({
         documentId={documentId}
         currencyCode={currencyCode}
         documentUpdatedAt={documentUpdatedAt}
+        customerId={customerId}
+        channelId={channelId}
         organizationId={resolvedOrganizationId}
         tenantId={resolvedTenantId}
         initialLine={lineForEdit}

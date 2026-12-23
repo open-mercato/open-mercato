@@ -1,5 +1,6 @@
 "use client"
 import * as React from 'react'
+import { useUrlSearchState } from '@open-mercato/ui/backend/hooks/useUrlSearchState'
 import { extensionPoints } from '@open-mercato/core/modules/data_sync/extension-points'
 import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
@@ -32,7 +33,9 @@ import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { isValidScheduleInterval } from '@open-mercato/shared/lib/schedule/interval'
 import { hasScheduleValueFieldError } from '@open-mercato/core/modules/data_sync/lib/schedule-value'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
+import { resolveDisplayTimeZone } from '@open-mercato/ui/primitives/date-locale-settings'
 import { cn } from '@open-mercato/shared/lib/utils'
 import {
   ArrowRightLeft,
@@ -57,6 +60,11 @@ import {
   type StartControlApplicability,
   type StartControlMap,
 } from '../../lib/start-controls'
+import {
+  DATA_SYNC_DEFAULT_BATCH_SIZE,
+  declaredDefaultBatchSize,
+  type DefaultBatchSizeMap,
+} from '../../lib/default-batch-size'
 import {
   RunParameterFields,
   buildDefaultRunParameterValues,
@@ -107,6 +115,7 @@ type SyncOption = {
   supportedEntities: string[]
   runParameters?: RunParameter[]
   startControls?: StartControlMap
+  defaultBatchSizes?: DefaultBatchSizeMap
   hasCredentials: boolean
   isEnabled: boolean
   settingsPath: string
@@ -145,7 +154,6 @@ type SyncScheduleEditorState = {
   updatedAt?: string | null
 }
 
-const DEFAULT_TIMEZONE = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
 
 const SCHEDULE_VALUE_ERROR_ID = 'data-sync-dashboard-schedule-value-error'
 
@@ -159,9 +167,6 @@ function detectScheduleValueError(
   if (scheduleType === 'interval' && !isValidScheduleInterval(scheduleValue)) return 'format'
   return null
 }
-
-/** Matches `runSyncSchema`'s own default, so omitting the field submits this value. */
-const DEFAULT_BATCH_SIZE = '100'
 
 /**
  * Keeps the batch size input at its own narrow width without leaving a phantom
@@ -186,7 +191,7 @@ function buildDefaultScheduleState(entityType: string): SyncScheduleEditorState 
   return {
     scheduleType: 'interval',
     scheduleValue: longerInterval ? '6h' : '1h',
-    timezone: DEFAULT_TIMEZONE,
+    timezone: resolveDisplayTimeZone(),
     fullSync: normalized !== 'products',
     isEnabled: true,
     lastRunAt: null,
@@ -202,14 +207,14 @@ export default function SyncRunsDashboardPage() {
   const [total, setTotal] = React.useState(0)
   const [totalPages, setTotalPages] = React.useState(1)
   const [totalIsCapped, setTotalIsCapped] = React.useState(false)
-  const [search, setSearch] = React.useState('')
+  const [search, setSearch] = useUrlSearchState()
   const [filterValues, setFilterValues] = React.useState<FilterValues>({})
   const [isLoading, setIsLoading] = React.useState(true)
   const [isLoadingOptions, setIsLoadingOptions] = React.useState(true)
   const [selectedIntegrationId, setSelectedIntegrationId] = React.useState('')
   const [selectedEntityType, setSelectedEntityType] = React.useState('')
   const [selectedDirection, setSelectedDirection] = React.useState<'import' | 'export'>('import')
-  const [batchSize, setBatchSize] = React.useState(DEFAULT_BATCH_SIZE)
+  const [batchSize, setBatchSize] = React.useState(String(DATA_SYNC_DEFAULT_BATCH_SIZE))
   const [fullSync, setFullSync] = React.useState(false)
   const [paramValues, setParamValues] = React.useState<Record<string, RunParameterFormValue>>({})
   const [scheduleEditor, setScheduleEditor] = React.useState<SyncScheduleEditorState>(() => buildDefaultScheduleState(''))
@@ -223,6 +228,8 @@ export default function SyncRunsDashboardPage() {
   const { canRunSync, canConfigureSync } = useDataSyncRunAccess()
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const searchParams = useSearchParams()
+  const searchQueryRef = React.useRef(searchParams?.toString() ?? '')
+  searchQueryRef.current = searchParams?.toString() ?? ''
   const fromRunId = searchParams?.get('from') ?? null
   /**
    * The seed is applied eagerly AND left for the two pre-existing reset effects
@@ -262,6 +269,7 @@ export default function SyncRunsDashboardPage() {
   const [seedSource, setSeedSource] = React.useState<{ integrationId: string; entityType: string; droppedKeys: string[] } | null>(null)
   const scopeVersion = useOrganizationScopeVersion()
   const t = useT()
+  const locale = useLocale()
   const { runMutation } = useGuardedMutation<Record<string, unknown>>({
     contextId: 'data_sync.dashboard',
   })
@@ -358,6 +366,13 @@ export default function SyncRunsDashboardPage() {
     [selectedIntegration, selectedEntityType],
   )
 
+  // Before an entity is chosen the state is '', which the map does not declare,
+  // so the field shows core's default — the unselected form as it is today.
+  const defaultBatchSize = React.useMemo(
+    () => declaredDefaultBatchSize(selectedIntegration?.defaultBatchSizes, selectedEntityType),
+    [selectedIntegration, selectedEntityType],
+  )
+
   React.useEffect(() => {
     const defaults = buildDefaultRunParameterValues(runParameters)
     const seed = seedRef.current
@@ -385,9 +400,13 @@ export default function SyncRunsDashboardPage() {
     if (!startControls.fullSync) setFullSync(false)
   }, [startControls.fullSync])
 
+  // Seeds the field with the page size this entity type would get anyway, so the
+  // form no longer submits a number nobody chose. Re-seeding on every entity
+  // change also discards a value the operator set for a different one — the same
+  // reason the `fullSync` reset above exists.
   React.useEffect(() => {
-    if (!startControls.batchSize) setBatchSize(DEFAULT_BATCH_SIZE)
-  }, [startControls.batchSize])
+    setBatchSize(String(defaultBatchSize))
+  }, [defaultBatchSize, selectedIntegrationId, selectedEntityType])
 
   const updateParamValue = React.useCallback((key: string, value: RunParameterFormValue) => {
     setParamValues((current) => ({ ...current, [key]: value }))
@@ -600,8 +619,11 @@ export default function SyncRunsDashboardPage() {
       setSeedToken(token)
 
       // Drop the parameter so a re-render or a back-navigation cannot re-seed
-      // over edits the operator has since made.
-      router.replace('/backend/data-sync')
+      // over edits the operator has since made, while keeping other params (e.g. ?search).
+      const nextParams = new URLSearchParams(searchQueryRef.current)
+      nextParams.delete('from')
+      const nextQuery = nextParams.toString()
+      router.replace(nextQuery ? `/backend/data-sync?${nextQuery}` : '/backend/data-sync', { scroll: false })
     }
     void seed()
   }, [fromRunId, isLoadingOptions, options, router])
@@ -688,8 +710,9 @@ export default function SyncRunsDashboardPage() {
     if (!selectedIntegration || !selectedEntityType) return
 
     const parameters = buildRunParametersPayload(runParameters, paramValues)
-    // A control the adapter declared inapplicable is left out entirely, so
-    // `runSyncSchema`'s defaults supply exactly what the rendered form sends.
+    // A control the adapter declared inapplicable is left out entirely, so the
+    // request carries exactly what the rendered form shows — and an omitted
+    // `batchSize` reaches the adapter's declared default rather than core's.
     const requestBody: Record<string, unknown> = {
       integrationId: selectedIntegration.integrationId,
       entityType: selectedEntityType,
@@ -772,7 +795,7 @@ export default function SyncRunsDashboardPage() {
               direction: selectedDirection,
               scheduleType: scheduleEditor.scheduleType,
               scheduleValue,
-              timezone: scheduleEditor.timezone.trim() || DEFAULT_TIMEZONE,
+              timezone: scheduleEditor.timezone.trim() || resolveDisplayTimeZone(),
               fullSync: scheduleEditor.fullSync,
               isEnabled: scheduleEditor.isEnabled,
             }),
@@ -784,7 +807,7 @@ export default function SyncRunsDashboardPage() {
           direction: selectedDirection,
           scheduleType: scheduleEditor.scheduleType,
           scheduleValue,
-          timezone: scheduleEditor.timezone.trim() || DEFAULT_TIMEZONE,
+          timezone: scheduleEditor.timezone.trim() || resolveDisplayTimeZone(),
           fullSync: scheduleEditor.fullSync,
           isEnabled: scheduleEditor.isEnabled,
         },
@@ -938,9 +961,9 @@ export default function SyncRunsDashboardPage() {
     {
       accessorKey: 'createdAt',
       header: t('data_sync.dashboard.columns.createdAt'),
-      cell: ({ row }) => new Date(row.original.createdAt).toLocaleString(),
+      cell: ({ row }) => formatDisplayDateTime(row.original.createdAt, locale),
     },
-  ], [t])
+  ], [t, locale])
 
   const canStartSelectedIntegration = Boolean(
     canRunSync
@@ -1337,7 +1360,7 @@ export default function SyncRunsDashboardPage() {
                       {hasSavedSchedule
                         ? (scheduleEditor.lastRunAt
                           ? t('data_sync.dashboard.schedule.lastRun', 'Last scheduled run: {value}', {
-                              value: new Date(scheduleEditor.lastRunAt).toLocaleString(),
+                              value: formatDisplayDateTime(scheduleEditor.lastRunAt, locale) ?? scheduleEditor.lastRunAt,
                             })
                           : t('data_sync.dashboard.schedule.neverRun', 'Saved, but no scheduled execution has completed yet.'))
                         : t('data_sync.dashboard.schedule.none', 'No recurring schedule saved for this target yet.')}
@@ -1431,7 +1454,11 @@ export default function SyncRunsDashboardPage() {
               ...(canRunSync && row.status === 'completed' ? [{
                 id: 'run-again',
                 label: t('data_sync.dashboard.actions.runAgain', 'Run again…'),
-                onSelect: () => { router.push(`/backend/data-sync?from=${encodeURIComponent(row.id)}`) },
+                onSelect: () => {
+                  const params = new URLSearchParams(searchQueryRef.current)
+                  params.set('from', row.id)
+                  router.push(`/backend/data-sync?${params.toString()}`, { scroll: false })
+                },
               }] : []),
             ]} />
           )}

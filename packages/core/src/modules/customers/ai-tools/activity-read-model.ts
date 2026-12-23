@@ -1,7 +1,8 @@
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
+import { isInAiToolScope, type AiToolScope } from '@open-mercato/core/modules/directory/utils/aiToolScope'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CustomerActivity, CustomerInteraction } from '../data/entities'
-import { listGrantsForViewer, listSharedChannelIds } from '../lib/conversationShares'
+import { listGrantsForViewer, listSharedChannelIds, type ConversationShareScope } from '../lib/conversationShares'
 import { CUSTOMER_INTERACTION_ACTIVITY_ADAPTER_SOURCE } from '../lib/interactionCompatibility'
 import { resolveCustomerInteractionFeatureFlags } from '../lib/interactionFeatureFlags'
 import { buildEmailVisibilityMikroFilter, isEmailHiddenFrom } from '../lib/visibilityFilter'
@@ -33,14 +34,6 @@ type ActivityListInput = {
 }
 
 const activityOrder = { occurredAt: 'DESC NULLS LAST', createdAt: 'DESC', id: 'DESC' } as const
-
-function buildScope(ctx: CustomersToolContext, tenantId: string) {
-  return { tenantId, ...(ctx.organizationId ? { organizationId: ctx.organizationId } : {}) }
-}
-
-function isInScope(row: { tenantId: string; organizationId: string }, ctx: CustomersToolContext, tenantId: string) {
-  return row.tenantId === tenantId && (!ctx.organizationId || row.organizationId === ctx.organizationId)
-}
 
 function relationId(value: unknown): string | null {
   if (typeof value === 'string') return value
@@ -88,9 +81,12 @@ function legacyActivity(row: CustomerActivity): ActivityRecord {
   }
 }
 
-async function resolveVisibility(em: EntityManager, ctx: CustomersToolContext, tenantId: string) {
+async function resolveVisibility(
+  em: EntityManager,
+  ctx: CustomersToolContext,
+  scope: ConversationShareScope,
+) {
   const currentUserId = ctx.userId?.startsWith('api_key:') ? null : ctx.userId
-  const scope = { tenantId, organizationId: ctx.organizationId }
   const [sharedConversations, sharedChannelIds] = await Promise.all([
     listGrantsForViewer(em, scope, currentUserId),
     listSharedChannelIds(em, scope, currentUserId),
@@ -101,20 +97,20 @@ async function resolveVisibility(em: EntityManager, ctx: CustomersToolContext, t
 export async function loadActivityForScope(
   em: EntityManager,
   ctx: CustomersToolContext,
-  tenantId: string,
+  scope: AiToolScope,
   activityId: string,
 ): Promise<ActivityRecord | null> {
-  const scope = buildScope(ctx, tenantId)
+  if (scope.denyAll) return null
   const canonical = await findOneWithDecryption(
     em,
     CustomerInteraction,
-    { ...scope, id: activityId },
+    { ...scope.where, id: activityId },
     { refresh: true },
     scope,
   )
   if (canonical) {
-    if (!isInScope(canonical, ctx, tenantId) || canonical.deletedAt || canonical.interactionType === 'task') return null
-    const visibility = await resolveVisibility(em, ctx, tenantId)
+    if (!isInAiToolScope(canonical, scope) || canonical.deletedAt || canonical.interactionType === 'task') return null
+    const visibility = await resolveVisibility(em, ctx, { tenantId: scope.tenantId, organizationId: canonical.organizationId })
     if (isEmailHiddenFrom({
       ...visibility,
       interactionType: canonical.interactionType,
@@ -125,16 +121,16 @@ export async function loadActivityForScope(
     })) return null
     return canonicalActivity(canonical)
   }
-  const flags = await resolveCustomerInteractionFeatureFlags(ctx.container, tenantId)
+  const flags = await resolveCustomerInteractionFeatureFlags(ctx.container, scope.tenantId)
   if (flags.unified || !flags.legacyAdapters) return null
   const legacy = await findOneWithDecryption(
     em,
     CustomerActivity,
-    { ...scope, id: activityId },
+    { ...scope.where, id: activityId },
     { refresh: true },
     scope,
   )
-  return legacy && isInScope(legacy, ctx, tenantId) ? legacyActivity(legacy) : null
+  return legacy && isInAiToolScope(legacy, scope) ? legacyActivity(legacy) : null
 }
 
 function compareActivities(left: ActivityRecord, right: ActivityRecord): number {
@@ -148,18 +144,18 @@ function compareActivities(left: ActivityRecord, right: ActivityRecord): number 
 export async function listActivitiesForScope(
   em: EntityManager,
   ctx: CustomersToolContext,
-  tenantId: string,
+  scope: AiToolScope,
   input: ActivityListInput,
 ): Promise<{ items: ActivityRecord[]; total: number }> {
-  const scope = buildScope(ctx, tenantId)
+  if (scope.denyAll) return { items: [], total: 0 }
   const [flags, visibility] = await Promise.all([
-    resolveCustomerInteractionFeatureFlags(ctx.container, tenantId),
-    resolveVisibility(em, ctx, tenantId),
+    resolveCustomerInteractionFeatureFlags(ctx.container, scope.tenantId),
+    resolveVisibility(em, ctx, scope),
   ])
   const includeLegacy = !flags.unified && flags.legacyAdapters
   const entityId = input.personId ?? input.companyId
   const canonicalWhere: FilterQuery<CustomerInteraction> = {
-    ...scope,
+    ...scope.where,
     ...buildEmailVisibilityMikroFilter(visibility),
     deletedAt: null,
     interactionType: input.activityType ?? { $ne: 'task' },
@@ -172,7 +168,7 @@ export async function listActivitiesForScope(
     const rows = await findWithDecryption(
       em, CustomerInteraction, canonicalWhere, { limit, offset, orderBy: activityOrder, refresh: true }, scope,
     )
-    return rows.filter((row) => isInScope(row, ctx, tenantId)).map(canonicalActivity)
+    return rows.filter((row) => isInAiToolScope(row, scope)).map(canonicalActivity)
   }
   const countCanonical = () => input.activityType === 'task' ? Promise.resolve(0) : em.count(CustomerInteraction, canonicalWhere)
   if (!includeLegacy) {
@@ -182,9 +178,9 @@ export async function listActivitiesForScope(
     ])
     return { items, total }
   }
-  const canonicalIds = em.createQueryBuilder(CustomerInteraction).select('id').where(scope)
+  const canonicalIds = em.createQueryBuilder(CustomerInteraction).select('id').where(scope.where)
   const legacyWhere: FilterQuery<CustomerActivity> = {
-    ...scope,
+    ...scope.where,
     id: { $nin: canonicalIds },
     ...(entityId ? { entity: entityId } : {}),
     ...(input.dealId ? { deal: input.dealId } : {}),
@@ -194,7 +190,7 @@ export async function listActivitiesForScope(
     const rows = await findWithDecryption(
       em, CustomerActivity, legacyWhere, { limit, offset, orderBy: activityOrder, refresh: true }, scope,
     )
-    return rows.filter((row) => isInScope(row, ctx, tenantId)).map(legacyActivity)
+    return rows.filter((row) => isInAiToolScope(row, scope)).map(legacyActivity)
   }
   const [canonicalTotal, legacyTotal] = await Promise.all([
     countCanonical(),

@@ -1,6 +1,17 @@
 import type { AwilixContainer } from 'awilix'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import type { SearchViewer } from '@open-mercato/shared/modules/search'
+import {
+  filterSearchResultsByEntityAccess,
+  resolveReadableEntityTypes,
+  type SearchEntityAccessSubject,
+  type SearchEntityConfigLookup,
+} from '@open-mercato/shared/lib/search/entityAccess'
 import { z } from 'zod'
 import type { ContextSourceDecl, ContextSourceHit } from './registry'
+
+const logger = createLogger('agent_orchestrator').child({ component: 'retrieval-source' })
 
 /**
  * Retrieval source (context overlay, Phase 2).
@@ -54,6 +65,7 @@ export type SearchServiceLike = {
       organizationId?: string | null
       entityTypes?: string[]
       limit?: number
+      viewer?: SearchViewer
     },
   ): Promise<unknown[]>
 }
@@ -61,6 +73,23 @@ export type SearchServiceLike = {
 export type RetrievalScope = {
   tenantId: string
   organizationId: string
+  /**
+   * Optional authenticated viewer for per-record search visibility (`SearchEntityConfig.filterResults`).
+   * Omit when no caller identity exists so visibility-gated entities (e.g. document sections) stay fail-closed.
+   */
+  viewer?: SearchViewer
+}
+
+type ContainerLike = {
+  resolve<T = unknown>(name: string): T
+  hasRegistration?: (name: string) => boolean
+}
+
+type RbacAclReader = {
+  loadAcl: (
+    userId: string,
+    scope: { tenantId: string | null; organizationId: string | null },
+  ) => Promise<{ isSuperAdmin?: boolean; features?: string[]; organizations?: string[] | null }>
 }
 
 /** A conservative default cap on hits pulled before the packer trims to budget. */
@@ -86,23 +115,50 @@ export async function readRetrievalSource(
   const searchService = resolveSearchService(container)
   if (!searchService) return []
 
-  const entityTypes = (source.entityTypes ?? []).filter((value) => value.length > 0)
+  const requestedEntityTypes = (source.entityTypes ?? []).filter((value) => value.length > 0)
+  const viewer = scope.viewer
+    ? (scope.viewer.container !== undefined ? scope.viewer : { ...scope.viewer, container })
+    : undefined
+
+  let effectiveEntityTypes: string[] | undefined = requestedEntityTypes.length ? requestedEntityTypes : undefined
+  let entityAccess: { indexer: SearchEntityConfigLookup; subject: SearchEntityAccessSubject } | null = null
+
+  if (viewer) {
+    const searchIndexer = resolveSearchIndexer(container)
+    if (searchIndexer) {
+      const subject = await resolveViewerEntityAccessSubject(viewer, container, scope)
+      const readableEntityTypes = resolveReadableEntityTypes(searchIndexer, subject, effectiveEntityTypes)
+      if (readableEntityTypes && readableEntityTypes.length === 0) return []
+      effectiveEntityTypes = readableEntityTypes
+      entityAccess = { indexer: searchIndexer, subject }
+    }
+  }
+
   const rawHits = await searchService.search(trimmedQuery, {
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,
-    ...(entityTypes.length ? { entityTypes } : {}),
+    ...(effectiveEntityTypes?.length ? { entityTypes: effectiveEntityTypes } : {}),
     limit: source.limit ?? DEFAULT_RETRIEVAL_LIMIT,
+    ...(viewer ? { viewer } : {}),
   })
 
   if (!Array.isArray(rawHits)) return []
 
-  const hits: ContextSourceHit[] = []
+  const parsedHits: SearchHit[] = []
   for (const raw of rawHits) {
     const parsed = searchHitSchema.safeParse(raw)
     // Drop malformed rows: an uncitable hit (no entity/record/score) MUST NOT be
     // emitted — the grounding check requires every hit to carry locator + score.
     if (!parsed.success) continue
-    const hit = parsed.data
+    parsedHits.push(parsed.data)
+  }
+
+  const authorizedHits = entityAccess
+    ? filterSearchResultsByEntityAccess(parsedHits, entityAccess.indexer, entityAccess.subject)
+    : parsedHits
+
+  const hits: ContextSourceHit[] = []
+  for (const hit of authorizedHits) {
     const locator = `${hit.entityId}:${hit.recordId}`
     const snippet = buildSnippet(hit)
     hits.push({
@@ -120,6 +176,10 @@ export async function readRetrievalSource(
   return hits
 }
 
+function isContainerLike(value: unknown): value is ContainerLike {
+  return typeof value === 'object' && value !== null && typeof (value as { resolve?: unknown }).resolve === 'function'
+}
+
 /**
  * Resolve `searchService` from the container, returning null when it is not
  * registered (search module disabled / standalone app without search).
@@ -133,6 +193,80 @@ function resolveSearchService(container: AwilixContainer): SearchServiceLike | n
     return typeof resolved?.search === 'function' ? resolved : null
   } catch {
     return null
+  }
+}
+
+function resolveSearchIndexer(container: AwilixContainer): SearchEntityConfigLookup | null {
+  const hasRegistration =
+    typeof container.hasRegistration === 'function' ? container.hasRegistration.bind(container) : null
+  if (hasRegistration && !hasRegistration('searchIndexer')) return null
+  try {
+    const resolved = container.resolve('searchIndexer') as SearchEntityConfigLookup
+    return typeof resolved?.getEntityConfig === 'function' && typeof resolved?.getAllEntityConfigs === 'function'
+      ? resolved
+      : null
+  } catch {
+    return null
+  }
+}
+
+function resolveRbacReader(container: ContainerLike): RbacAclReader | null {
+  const hasRegistration =
+    typeof container.hasRegistration === 'function' ? container.hasRegistration.bind(container) : null
+  if (hasRegistration && !hasRegistration('rbacService')) return null
+  try {
+    const resolved = container.resolve('rbacService') as RbacAclReader
+    return typeof resolved?.loadAcl === 'function' ? resolved : null
+  } catch {
+    return null
+  }
+}
+
+async function resolveViewerEntityAccessSubject(
+  viewer: SearchViewer,
+  fallbackContainer: AwilixContainer,
+  scope: Pick<RetrievalScope, 'tenantId' | 'organizationId'>,
+): Promise<SearchEntityAccessSubject> {
+  const auth = viewer.auth
+  if (Array.isArray(auth.features)) {
+    const grantedFeatures = auth.features.filter((value): value is string => typeof value === 'string')
+    return { grantedFeatures, isSuperAdmin: auth.isSuperAdmin === true }
+  }
+  if (auth.isSuperAdmin === true) {
+    return { grantedFeatures: [], isSuperAdmin: true }
+  }
+  const rbacContainer = isContainerLike(viewer.container) ? viewer.container : fallbackContainer
+  const rbac = resolveRbacReader(rbacContainer)
+  if (!rbac || typeof auth.sub !== 'string' || !auth.sub.trim()) {
+    return { grantedFeatures: [], isSuperAdmin: false }
+  }
+  try {
+    const loaded = await rbac.loadAcl(auth.sub, {
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+    })
+    const isSuperAdmin = loaded.isSuperAdmin === true
+    if (
+      !isSuperAdmin &&
+      Array.isArray(loaded.organizations) &&
+      !loaded.organizations.includes(scope.organizationId) &&
+      !loaded.organizations.includes('__all__')
+    ) {
+      return { grantedFeatures: [], isSuperAdmin: false }
+    }
+    return {
+      grantedFeatures: Array.isArray(loaded.features) ? loaded.features : [],
+      isSuperAdmin,
+    }
+  } catch (error) {
+    logger.warn('failed to load viewer ACL for retrieval entity gate; failing closed', {
+      error: error instanceof Error ? error.message : String(error),
+    })
+    getTelemetryRuntime()?.reportError(error, {
+      module: 'agent_orchestrator',
+      code: 'agent_orchestrator.retrieval_viewer_rbac_load_failed',
+    })
+    return { grantedFeatures: [], isSuperAdmin: false }
   }
 }
 

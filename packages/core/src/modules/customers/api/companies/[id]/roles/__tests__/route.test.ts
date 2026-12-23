@@ -1,3 +1,5 @@
+import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
+
 const tenantId = '11111111-1111-4111-8111-111111111111'
 const organizationId = '22222222-2222-4222-8222-222222222222'
 const companyId = '33333333-3333-4333-8333-333333333333'
@@ -16,6 +18,7 @@ const mockRbacService = {
 const mockContext = {
   container: {
     resolve: jest.fn((token: string) => {
+      if (token === 'crudMutationGuardService') return mutationGuard
       if (token === 'commandBus') return mockCommandBus
       if (token === 'rbacService') return mockRbacService
       throw new Error(`Unexpected token: ${token}`)
@@ -59,8 +62,7 @@ const mockContext = {
 }
 mockContext.commandContext.container = mockContext.container
 
-const validateCrudMutationGuardMock = jest.fn()
-const runCrudMutationGuardAfterSuccessMock = jest.fn()
+const mutationGuard = { validateMutation: jest.fn(), afterMutationSuccess: jest.fn() }
 const findOneWithDecryptionMock = jest.fn()
 const findWithDecryptionMock = jest.fn()
 const isOrganizationReadAccessAllowedMock = jest.fn(() => true)
@@ -68,11 +70,6 @@ const isOrganizationReadAccessAllowedMock = jest.fn(() => true)
 jest.mock('../../../../../lib/interactionRequestContext', () => ({
   resolveCustomersRequestContext: jest.fn(async () => mockContext),
   resolveAuthActorId: jest.fn(() => mockContext.auth.sub),
-}))
-
-jest.mock('@open-mercato/shared/lib/crud/mutation-guard', () => ({
-  validateCrudMutationGuard: (...args: unknown[]) => validateCrudMutationGuardMock(...args),
-  runCrudMutationGuardAfterSuccess: (...args: unknown[]) => runCrudMutationGuardAfterSuccessMock(...args),
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
@@ -98,12 +95,12 @@ describe('/api/customers/companies/[id]/roles', () => {
       result: { roleId },
       logEntry: null,
     })
-    validateCrudMutationGuardMock.mockResolvedValue({
+    mutationGuard.validateMutation.mockResolvedValue({
       ok: true,
       shouldRunAfterSuccess: true,
       metadata: { token: 'guard' },
     })
-    runCrudMutationGuardAfterSuccessMock.mockResolvedValue(undefined)
+    mutationGuard.afterMutationSuccess.mockResolvedValue(undefined)
     findOneWithDecryptionMock.mockResolvedValue({
       id: companyId,
       kind: 'company',
@@ -140,8 +137,7 @@ describe('/api/customers/companies/[id]/roles', () => {
         organizationId: null,
       },
     )
-    expect(validateCrudMutationGuardMock).toHaveBeenCalledWith(
-      mockContext.container,
+    expect(mutationGuard.validateMutation).toHaveBeenCalledWith(
       expect.objectContaining({
         tenantId,
         organizationId,
@@ -166,8 +162,7 @@ describe('/api/customers/companies/[id]/roles', () => {
         }),
       }),
     )
-    expect(runCrudMutationGuardAfterSuccessMock).toHaveBeenCalledWith(
-      mockContext.container,
+    expect(mutationGuard.afterMutationSuccess).toHaveBeenCalledWith(
       expect.objectContaining({
         tenantId,
         organizationId,
@@ -232,5 +227,69 @@ describe('/api/customers/companies/[id]/roles', () => {
     expect(foreignOrgBody).toEqual({ error: 'Customer not found' })
     // The cross-org write never reached the command bus.
     expect(mockCommandBus.execute).not.toHaveBeenCalled()
+  })
+
+  it('strips the role optimistic-lock header from parent guards while forwarding it to updateEntityRoleCommand (#8869)', async () => {
+    userHasAllFeaturesMock.mockResolvedValue(true)
+    const expectedVersion = '2026-12-19T20:37:25.411Z'
+    const putRequest = new Request(`http://localhost/api/customers/companies/${companyId}/roles?roleId=${roleId}`, {
+      method: 'PUT',
+      headers: {
+        'content-type': 'application/json',
+        [OPTIMISTIC_LOCK_HEADER_NAME]: expectedVersion,
+      },
+      body: JSON.stringify({ userId }),
+    })
+    const originalRequest = mockContext.commandContext.request
+    mockContext.commandContext.request = putRequest as unknown as null
+    findOneWithDecryptionMock.mockResolvedValueOnce({
+      id: roleId,
+      entityType: 'company',
+      entityId: companyId,
+      organizationId,
+      tenantId,
+      deletedAt: null,
+    })
+    try {
+      const { PUT } = await import('../route')
+      const response = await PUT(putRequest, { params: { id: companyId } })
+      expect(response.status).toBe(200)
+      expect(mutationGuard.validateMutation).toHaveBeenCalledTimes(1)
+      const guardInput = mutationGuard.validateMutation.mock.calls[0][0]
+      expect(guardInput.resourceKind).toBe('customers.company')
+      expect(guardInput.resourceId).toBe(companyId)
+      expect(guardInput.requestHeaders.get(OPTIMISTIC_LOCK_HEADER_NAME)).toBeNull()
+      expect(mockCommandBus.execute).toHaveBeenCalledWith(
+        'customers.entityRoles.update',
+        expect.objectContaining({
+          ctx: expect.objectContaining({ request: putRequest }),
+        }),
+      )
+      expect(putRequest.headers.get(OPTIMISTIC_LOCK_HEADER_NAME)).toBe(expectedVersion)
+    } finally {
+      mockContext.commandContext.request = originalRequest
+    }
+  })
+
+  it('denies non-super-admin principals with null tenantId before querying entity roles (#2825)', async () => {
+    const originalAuth = mockContext.auth
+    mockContext.auth = {
+      sub: '66666666-6666-4666-8666-666666666666',
+      tenantId: null as unknown as string,
+      orgId: null,
+      isSuperAdmin: false,
+    }
+    findOneWithDecryptionMock.mockReset()
+    try {
+      const { GET } = await import('../route')
+      const response = await GET(
+        new Request(`http://localhost/api/customers/companies/${companyId}/roles`),
+        { params: { id: companyId } },
+      )
+      expect(response.status).toBe(404)
+      expect(findOneWithDecryptionMock).not.toHaveBeenCalled()
+    } finally {
+      mockContext.auth = originalAuth
+    }
   })
 })

@@ -14,8 +14,8 @@ export type ComboboxOption = {
 }
 
 export type ComboboxInputProps = {
-  id?: string
   value: string
+  id?: string
   onChange: (next: string) => void
   placeholder?: string
   suggestions?: Array<string | ComboboxOption>
@@ -57,6 +57,10 @@ function normalizeOptions(input?: Array<string | ComboboxOption>): ComboboxOptio
       }
     })
     .filter((option): option is ComboboxOption => !!option)
+}
+
+function normalizeSearchText(value: string): string {
+  return value.toLowerCase().replace(/_/g, ' ').replace(/\s+/g, ' ').trim()
 }
 
 function areOptionsEqual(a: ComboboxOption[], b: ComboboxOption[]): boolean {
@@ -180,12 +184,20 @@ export function ComboboxInput({
   React.useEffect(() => resetBlurCloseState, [resetBlurCloseState])
 
   const filteredSuggestions = React.useMemo(() => {
-    const query = input.toLowerCase().trim()
-    if (!query) return availableOptions
+    const rawQuery = input.toLowerCase().trim()
+    if (!rawQuery) return availableOptions
+    const query = normalizeSearchText(input)
+    if (!query) {
+      return availableOptions.filter((option) => {
+        const labelMatch = option.label.toLowerCase().includes(rawQuery)
+        const descMatch = option.description?.toLowerCase().includes(rawQuery) ?? false
+        return labelMatch || descMatch
+      })
+    }
     return availableOptions.filter((option) => {
-      const labelMatch = option.label.toLowerCase().includes(query)
-      const descMatch = option.description?.toLowerCase().includes(query)
-      return labelMatch || Boolean(descMatch)
+      const labelMatch = normalizeSearchText(option.label).includes(query)
+      const descMatch = option.description ? normalizeSearchText(option.description).includes(query) : false
+      return labelMatch || descMatch
     })
   }, [availableOptions, input])
 
@@ -260,6 +272,9 @@ export function ComboboxInput({
   // including it would re-run the effect on every render when the prop is an inline function
   }, [value, knownLabelValues, coveredOptionValues, eagerResolveLabel, loadSuggestions])
 
+  const selectedLabel = optionMap.get(value)?.label ?? value ?? ''
+  const selectedValueCovered = coveredOptionValues.has(value)
+
   // Sync input with a value that changed outside the component. A focused field is
   // synced too, because `autoFocus` can focus the control before an async default value
   // arrives and a focus-only guard then leaves the control rendering an empty label for
@@ -271,10 +286,9 @@ export function ComboboxInput({
   //     misses the picked entry — a failed request, a debounce race, a composite label
   //     the route's `?search=` cannot match — drops it back to the placeholder).
   React.useEffect(() => {
-    const option = optionMap.get(value)
-    if (document.activeElement === inputRef.current && (userTypedRef.current || !coveredOptionValues.has(value))) return
-    setInput(option?.label ?? value ?? '')
-  }, [value, optionMap, coveredOptionValues])
+    if (document.activeElement === inputRef.current && (userTypedRef.current || !selectedValueCovered)) return
+    setInput(selectedLabel)
+  }, [value, selectedLabel, selectedValueCovered])
 
   const selectValue = React.useCallback(
     (nextValue: string) => {
@@ -283,6 +297,12 @@ export function ComboboxInput({
       const trimmed = nextValue.trim()
       onChange(trimmed)
       const option = optionMap.get(trimmed)
+      if (option && option.label !== option.value) {
+        setResolvedOptions((previous) => {
+          const retained = previous.filter((entry) => entry.value !== option.value)
+          return [...retained, option]
+        })
+      }
       setInput(option?.label ?? trimmed)
       setShowSuggestions(false)
       setSelectedIndex(-1)
@@ -293,11 +313,15 @@ export function ComboboxInput({
 
   const findOptionForInput = React.useCallback(
     (raw: string): ComboboxOption | null => {
-      const query = raw.trim().toLowerCase()
+      const trimmed = raw.trim()
+      const query = normalizeSearchText(trimmed)
       if (!query) return null
       for (const option of optionMap.values()) {
-        if (option.value === raw.trim()) return option
-        if (option.label.toLowerCase() === query) return option
+        if (option.value === trimmed) return option
+        if (option.label.toLowerCase() === trimmed.toLowerCase()) return option
+      }
+      for (const option of optionMap.values()) {
+        if (normalizeSearchText(option.label) === query) return option
       }
       return null
     },
@@ -344,7 +368,8 @@ export function ComboboxInput({
     blurCloseTimerRef.current = null
     if (disabled) return
     blurClosePendingRef.current = false
-    confirmSelection(input)
+    if (userTypedRef.current) confirmSelection(input)
+    userTypedRef.current = false
     setShowSuggestions(false)
     setSelectedIndex(-1)
   }, [confirmSelection, disabled, input])
@@ -373,6 +398,7 @@ export function ComboboxInput({
       if (event.key === 'ArrowDown') {
         event.preventDefault()
         if (!showSuggestions) {
+          setTouched(true)
           setShowSuggestions(true)
           setSelectedIndex(0)
         } else {
@@ -382,6 +408,25 @@ export function ComboboxInput({
         event.preventDefault()
         setSelectedIndex((prev) => Math.max(prev - 1, -1))
       } else if (event.key === 'Enter') {
+        if (event.nativeEvent.isComposing) return
+        if (event.metaKey || event.ctrlKey) {
+          if (selectedIndex >= 0 && filteredSuggestions[selectedIndex]) {
+            selectValue(filteredSuggestions[selectedIndex].value)
+          } else if (userTypedRef.current) {
+            const canCommit =
+              allowCustomValues
+              || (clearable && input.trim() === '')
+              || findOptionForInput(input) !== null
+            confirmSelection(input)
+            if (!canCommit) {
+              userTypedRef.current = false
+              event.preventDefault()
+              return
+            }
+          }
+          // Let Cmd/Ctrl+Enter bubble to the enclosing form to submit.
+          return
+        }
         event.preventDefault()
         if (selectedIndex >= 0 && filteredSuggestions[selectedIndex]) {
           selectValue(filteredSuggestions[selectedIndex].value)
@@ -396,7 +441,7 @@ export function ComboboxInput({
         setSelectedIndex(-1)
       }
     },
-    [confirmSelection, disabled, filteredSuggestions, input, selectValue, selectedIndex, showSuggestions]
+    [allowCustomValues, clearable, confirmSelection, disabled, filteredSuggestions, findOptionForInput, input, selectValue, selectedIndex, showSuggestions]
   )
 
   const optionDomId = React.useCallback(
@@ -433,8 +478,8 @@ export function ComboboxInput({
               input element. The DS wrapper introduces a <div> that desyncs autocomplete
               on this specific surface. Keeps the rest of the form on Input primitive. */}
           <input
-            ref={inputRef}
             id={id}
+            ref={inputRef}
             type="text"
             className={[
               'w-full h-9 rounded-md border border-input bg-background px-3 text-sm shadow-xs transition-colors outline-none placeholder:text-muted-foreground focus-visible:shadow-focus focus-visible:border-foreground disabled:bg-bg-disabled disabled:border-border-disabled disabled:text-muted-foreground disabled:cursor-not-allowed',
@@ -459,11 +504,23 @@ export function ComboboxInput({
             aria-required={ariaRequired}
             aria-activedescendant={listboxVisible && selectedIndex >= 0 ? optionDomId(selectedIndex) : undefined}
             onFocus={() => {
-              setTouched(true)
               if (suppressOpenOnFocusRef.current) {
                 suppressOpenOnFocusRef.current = false
                 return
               }
+              setTouched(true)
+              resetBlurCloseState()
+              if (loadSuggestions && availableOptions.length === 0) {
+                setLoading(true)
+              }
+              setShowSuggestions(true)
+            }}
+            // With `autoFocus` the mount-time focus is suppressed, so a later click fires
+            // no `focus` event and the list would only open on typing. Open it here for
+            // a pointer interaction with an already-focused input (issue #12043).
+            onClick={() => {
+              if (disabled || showSuggestions) return
+              setTouched(true)
               resetBlurCloseState()
               if (loadSuggestions && availableOptions.length === 0) {
                 setLoading(true)
@@ -478,11 +535,11 @@ export function ComboboxInput({
               setSelectedIndex(-1)
             }}
             onKeyDown={handleKeyDown}
-            onBlur={() => {
+            onBlur={(event) => {
+              if (event.currentTarget.disabled) return
               // Delay closing so clicks on the popup can resolve first. If async
               // suggestions are still loading, keep the dropdown open instead of
               // closing before the first payload arrives.
-              userTypedRef.current = false
               blurClosePendingRef.current = true
               clearBlurCloseTimer()
               if (loadingRef.current) {

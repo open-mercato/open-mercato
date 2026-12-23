@@ -1,0 +1,4 @@
+{
+  "channel_expo.credentials.accessToken.helpText": "Nur erforderlich, wenn der erweiterte Push-Schutz in Expo für das Projekt aktiviert ist. Öffnen Sie im Expo-Dashboard Account → Access Tokens. Das Token wird verschlüsselt gespeichert.",
+  "channel_expo.credentials.accessToken.label": "Expo-Zugriffstoken (optional)"
+}

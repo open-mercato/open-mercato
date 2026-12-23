@@ -1,15 +1,23 @@
 'use client'
 import * as React from 'react'
 import { Check, ListTodo, Pencil, Phone, Mail, Trash2, Users, StickyNote, User } from 'lucide-react'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { formatDisplayTime } from '@open-mercato/ui/primitives/date-format'
 import type { TranslateFn } from '@open-mercato/shared/lib/i18n/context'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
 import { RowActions } from '@open-mercato/ui/backend/RowActions'
 import { cn } from '@open-mercato/shared/lib/utils'
 import { AiActionChips } from './AiActionChips'
+import { ActivityBodyPreview } from './ActivityBodyPreview'
+import { EmailSummaryToggle } from './EmailSummaryToggle'
+import { EmailThreadSummaryView } from './EmailThreadSummaryView'
+import { useEmailThreadSummary } from './useEmailThreadSummary'
+import type { GuardedMutationRunner } from './hooks/useInteractionMutations'
 import type { InteractionSummary } from './types'
 import { isCanceledInteractionStatus, isOpenInteractionStatus } from '../../lib/interactionStatus'
+import { toLocalZonedDate } from '../../lib/localDay'
+import { formatZonedDateParts } from '../../lib/displayDate'
 
 const TYPE_ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
   call: Phone,
@@ -25,10 +33,16 @@ interface ActivityTimelineProps {
   onMarkDone?: (activityId: string, updatedAt?: string | null) => void | Promise<void>
   onDelete?: (activity: InteractionSummary) => void | Promise<void>
   canDelete?: (activity: InteractionSummary) => boolean
+  runMutation?: GuardedMutationRunner
 }
 
-export function ActivityTimeline({ activities, onEdit, onMarkDone, onDelete, canDelete }: ActivityTimelineProps) {
+function stopRowEvent(event: React.SyntheticEvent) {
+  event.stopPropagation()
+}
+
+export function ActivityTimeline({ activities, onEdit, onMarkDone, onDelete, canDelete, runMutation }: ActivityTimelineProps) {
   const t = useT()
+  const locale = useLocale()
 
   if (activities.length === 0) {
     return (
@@ -61,10 +75,12 @@ export function ActivityTimeline({ activities, onEdit, onMarkDone, onDelete, can
             <TimelineEntry
               activity={activity}
               t={t}
+              locale={locale}
               withBorder={index < activities.length - 1}
               onEdit={onEdit}
               onMarkDone={onMarkDone}
               onDelete={!canDelete || canDelete(activity) ? onDelete : undefined}
+              runMutation={runMutation}
             />
           </React.Fragment>
         )
@@ -76,26 +92,34 @@ export function ActivityTimeline({ activities, onEdit, onMarkDone, onDelete, can
 function TimelineEntry({
   activity,
   t,
+  locale,
   withBorder,
   onEdit,
   onMarkDone,
   onDelete,
+  runMutation,
 }: {
   activity: InteractionSummary
   t: TranslateFn
+  locale: string
   withBorder: boolean
   onEdit?: (activity: InteractionSummary) => void
   onMarkDone?: (activityId: string, updatedAt?: string | null) => void | Promise<void>
   onDelete?: (activity: InteractionSummary) => void | Promise<void>
+  runMutation?: GuardedMutationRunner
 }) {
   const dateStr = activity.scheduledAt ?? activity.occurredAt
   const TypeIcon = TYPE_ICONS[activity.interactionType]
-  const title = activity.title ?? activity.body ?? activity.interactionType
+  const title = activity.title ?? (activity.body != null ? <ActivityBodyPreview activity={activity} /> : activity.interactionType)
   const duration = activity.duration ? ` (${activity.duration} min)` : ''
   const isOpen = isOpenInteractionStatus(activity.status)
   const isCanceled = isCanceledInteractionStatus(activity.status)
   const [markingDone, setMarkingDone] = React.useState(false)
   const deletingRef = React.useRef(false)
+  const isEmail = activity.interactionType === 'email'
+  const canSummarizeThread = isEmail && typeof activity.externalMessageId === 'string' && activity.externalMessageId.length > 0
+  const emailSummary = useEmailThreadSummary(activity.id, { runMutation })
+  const visibleSummary = canSummarizeThread && emailSummary.showSummary ? emailSummary.summary : null
 
   const handleMarkDone = React.useCallback(async (event: React.MouseEvent | React.KeyboardEvent) => {
     event.stopPropagation()
@@ -120,6 +144,7 @@ function TimelineEntry({
 
   return (
     <div
+      data-testid="activity-timeline-item"
       className={`@container py-2.5 ${withBorder ? 'border-b border-border/60' : ''} ${onEdit ? 'cursor-pointer hover:bg-accent/40 transition-colors' : ''}`}
       onClick={() => onEdit?.(activity)}
       role={onEdit ? 'button' : undefined}
@@ -130,10 +155,10 @@ function TimelineEntry({
         {/* Column 1: Date */}
         <div className="flex basis-full items-baseline gap-1.5 @md:block @md:w-19 @md:shrink-0 @md:basis-auto">
           <span className="block text-xs font-semibold leading-tight text-foreground">
-            {dateStr ? formatRelativeDate(dateStr, t) : t('customers.timeline.date.unknown', 'Unknown date')}
+            {dateStr ? formatRelativeDate(dateStr, t, locale) : t('customers.timeline.date.unknown', 'Unknown date')}
           </span>
           <span className="block text-xs leading-tight text-muted-foreground">
-            {dateStr ? formatTime(dateStr) : null}
+            {dateStr ? formatTime(dateStr, locale) : null}
           </span>
         </div>
 
@@ -146,14 +171,14 @@ function TimelineEntry({
         <div className="min-w-0 flex-1 space-y-1.5">
           <div className="flex flex-wrap items-start justify-end gap-2">
             <div className="flex min-w-32 flex-1 flex-wrap items-center gap-1.5">
-              <span
+              <div
                 className={cn(
                   'block text-xs font-semibold leading-tight',
                   isCanceled ? 'text-muted-foreground line-through' : 'text-foreground',
                 )}
               >
                 {title}{duration}
-              </span>
+              </div>
               {isCanceled ? (
                 <StatusBadge variant="neutral" className="shrink-0">
                   {t('customers.interactions.status.canceled', 'Canceled')}
@@ -175,7 +200,7 @@ function TimelineEntry({
                 </Button>
               ) : null}
               {onEdit || onDelete ? (
-                <div onClick={(event) => event.stopPropagation()} onKeyDown={(event) => event.stopPropagation()} role="presentation">
+                <div onClick={stopRowEvent} onKeyDown={stopRowEvent} role="presentation">
                   <RowActions
                     items={[
                       ...(onEdit ? [{
@@ -198,11 +223,15 @@ function TimelineEntry({
             </div>
           </div>
 
-          {activity.body && activity.title && (
-            <p className="text-[11px] leading-snug text-muted-foreground">
-              {activity.body}
-            </p>
-          )}
+          {visibleSummary ? (
+            <div onClick={stopRowEvent} onKeyDown={stopRowEvent} role="presentation" className="cursor-auto">
+              <EmailThreadSummaryView summary={visibleSummary} />
+            </div>
+          ) : activity.body && activity.title ? (
+            <div className="text-xs leading-snug text-muted-foreground">
+              <ActivityBodyPreview activity={activity} />
+            </div>
+          ) : null}
 
           {activity.authorName && (
             <div className="flex items-center gap-1 text-[10px] text-muted-foreground">
@@ -211,33 +240,47 @@ function TimelineEntry({
             </div>
           )}
 
-          <AiActionChips activityType={activity.interactionType} />
+          <AiActionChips
+            activityType={activity.interactionType}
+            chipSize={isEmail ? 'sm' : 'compact'}
+            leading={canSummarizeThread ? (
+              <div onClick={stopRowEvent} onKeyDown={stopRowEvent} role="presentation" className="contents">
+                <EmailSummaryToggle
+                  showSummary={visibleSummary !== null}
+                  loading={emailSummary.loading}
+                  refusal={emailSummary.refusal}
+                  onToggle={emailSummary.toggle}
+                />
+              </div>
+            ) : undefined}
+          />
         </div>
       </div>
     </div>
   )
 }
 
-function formatRelativeDate(isoString: string, t: TranslateFn): string {
+function formatRelativeDate(isoString: string, t: TranslateFn, locale: string): string {
   try {
     const date = new Date(isoString)
-    const now = new Date()
+    const zoned = toLocalZonedDate(date)
+    const now = toLocalZonedDate(new Date())
     // Compare calendar dates (not time-based diff) to correctly handle same-day future times
-    const dateDay = new Date(date.getFullYear(), date.getMonth(), date.getDate())
+    const dateDay = new Date(zoned.getFullYear(), zoned.getMonth(), zoned.getDate())
     const nowDay = new Date(now.getFullYear(), now.getMonth(), now.getDate())
     const diffDays = Math.round((nowDay.getTime() - dateDay.getTime()) / (1000 * 60 * 60 * 24))
 
     if (diffDays === 0) return t('customers.timeline.date.today', 'today')
     if (diffDays === 1) return t('customers.timeline.date.yesterday', 'yesterday')
-    return date.toLocaleDateString(undefined, { day: 'numeric', month: 'short' })
+    return formatZonedDateParts(date, { day: 'numeric', month: 'short' }, locale)
   } catch {
     return ''
   }
 }
 
-function formatTime(isoString: string): string {
+function formatTime(isoString: string, locale: string): string {
   try {
-    return new Date(isoString).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
+    return formatDisplayTime(new Date(isoString), locale) ?? ''
   } catch {
     return ''
   }

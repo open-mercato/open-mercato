@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from 'react'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { calendarEventTypes, type EffectiveCalendarEventType } from '../../../calendar-event-types'
 import type { CalendarEventTypeCatalog, ScopedCalendarEventType } from '../../../lib/calendar/eventTypeResolver'
@@ -61,7 +61,7 @@ export function useEventTypeCatalog(open: boolean) {
       .catch((error) => {
         if (!active) return
         cachedCatalogs.delete(scopeKey)
-        getTelemetryRuntime()?.reportError(error, {
+        reportTelemetryError(error, {
           module: 'customers',
           code: 'customers.activity_type_catalog_load_failed',
         })

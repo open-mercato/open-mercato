@@ -37,6 +37,11 @@ yarn mercato queue worker workflow-invoke-agent
 yarn mercato queue worker workflow-activities
 ```
 
+Run at least one `queue worker --all` process to recover committed process starts after
+a producer exits or loses a broker acknowledgement. The reconciler starts with that
+worker and needs access to the producers' queue backend. Dedicated queue workers can
+continue to handle agent activity.
+
 ### Sizing formula
 
 ```
@@ -82,7 +87,7 @@ The agent runtime enforces process-local protection around each run:
 
 ## Provider LLM budgets (native runtime)
 
-Native runs (`runtime: 'native'`, the in-process engine — historical rows may carry the legacy `'in-process'` label; treat both as one cohort) wrap every model call in a **process-local per-provider budget**: a concurrency semaphore keyed by the resolved provider id, plus automatic retry on 429/overloaded responses with jittered exponential backoff, always bounded by the run's own `OM_AGENT_RUN_TIMEOUT_MS` deadline. Budget exhaustion surfaces as the same retryable capacity error as the admission gate, so queued jobs retry and the playground returns `429` with `Retry-After`.
+Native runs (`runtime: 'native'`, the in-process engine) wrap every model call in a **process-local per-provider budget**: a concurrency semaphore keyed by the resolved provider id, plus automatic retry on 429/overloaded responses with jittered exponential backoff, always bounded by the run's own `OM_AGENT_RUN_TIMEOUT_MS` deadline. Budget exhaustion surfaces as the same retryable capacity error as the admission gate, so queued jobs retry and the playground returns `429` with `Retry-After`.
 
 | Env var | Default | Meaning |
 |---|---|---|

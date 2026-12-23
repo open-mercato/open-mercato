@@ -1,3 +1,4 @@
+import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-response'
 import { NextRequest, NextResponse } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -6,6 +7,10 @@ import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/d
 import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { z } from 'zod'
 import { sendSignalByCorrelationKeyWithResults } from '../../lib/signal-handler'
+import {
+  resolveExternalSignalErrorRefusal,
+  resolveExternalSignalInputRefusal,
+} from '../../lib/signal-refusal'
 import {
   workflowsTag,
   sendSignalByCorrelationRequestSchema,
@@ -69,6 +74,9 @@ export async function POST(request: NextRequest) {
     const body = await request.json()
     const input = sendSignalByKeySchema.parse(body)
 
+    const refusal = await resolveExternalSignalInputRefusal(input.signalName, input.payload)
+    if (refusal) return NextResponse.json(refusal, { status: 400 })
+
     const { count, failures } = await sendSignalByCorrelationKeyWithResults(em, container, {
       correlationKey: input.correlationKey,
       signalName: input.signalName,
@@ -76,6 +84,7 @@ export async function POST(request: NextRequest) {
       userId: auth.sub,
       tenantId,
       organizationId,
+      origin: 'external',
     })
 
     return NextResponse.json({
@@ -86,11 +95,14 @@ export async function POST(request: NextRequest) {
     })
   } catch (error: any) {
     if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
+    const refusal = await resolveExternalSignalErrorRefusal(error)
+    if (refusal) return NextResponse.json(refusal, { status: 400 })
     logger.error('Signal error', { err: error })
-    return NextResponse.json(
-      { error: error.message || 'Failed to send signal' },
-      { status: 500 }
-    )
+    return toRouteErrorResponse(error, {
+      request,
+      module: 'workflows',
+      code: 'workflows.signal_send_failed',
+    })
   }
 }
 
@@ -109,7 +121,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 200, description: 'Signal sent to matching workflows', schema: sendSignalByCorrelationResponseSchema },
       ],
       errors: [
-        { status: 400, description: 'Missing tenant or organization context', schema: workflowErrorSchema },
+        { status: 400, description: 'Missing tenant or organization context, an engine-internal signal name (`RESERVED_SIGNAL_NAME`), or a payload carrying reserved workflow context keys (`RESERVED_SIGNAL_PAYLOAD_KEY`, `reservedKeys`)', schema: workflowErrorSchema },
         { status: 401, description: 'Unauthorized', schema: workflowErrorSchema },
         { status: 403, description: 'Insufficient permissions', schema: workflowErrorSchema },
         { status: 500, description: 'Internal server error', schema: workflowErrorSchema },

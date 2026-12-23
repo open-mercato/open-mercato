@@ -15,6 +15,7 @@ import {
   serializeAiChatConversation,
   serializeAiChatMessage,
 } from '../../../../lib/conversation-storage'
+import { reportAiAssistantError } from '../../../../lib/report-ai-assistant-error'
 
 const logger = createLogger('ai_assistant')
 
@@ -85,8 +86,10 @@ export const openApi: OpenApiRouteDoc = {
         'View-only callers can delete only their own conversations. Callers with ' +
         '`ai_assistant.conversations.manage` can delete conversations in the same tenant/organization. ' +
         'Marks the conversation row and every undeleted message row with a `deleted_at` timestamp ' +
-        'in one transaction. The transcript remains in the database for audit/restore until a future ' +
-        'retention worker hard-deletes it.',
+        'in one transaction. The transcript remains in the database for audit/restore until the ' +
+        'operational retention worker (`ai_assistant:retention-prune`) hard-deletes soft-deleted ' +
+        'conversations with their participants and messages after ' +
+        '`OM_AI_ASSISTANT_AI_CHAT_CONVERSATIONS_RETENTION_DAYS` (default 30 days; `0` disables).',
       responses: [
         {
           status: 200,
@@ -229,11 +232,8 @@ export async function GET(req: NextRequest, context: RouteContext): Promise<Resp
     })
   } catch (error) {
     logger.error('AI Conversation GET — Failure', { err: error })
-    return jsonError(
-      500,
-      error instanceof Error ? error.message : 'Failed to load conversation.',
-      'internal_error',
-    )
+    reportAiAssistantError(error, 'ai_assistant.conversation_load_failed')
+    return jsonError(500, 'Failed to load conversation.', 'internal_error')
   }
 }
 
@@ -284,11 +284,8 @@ export async function PATCH(req: NextRequest, context: RouteContext): Promise<Re
       return jsonError(404, 'Conversation not found.', 'conversation_not_found')
     }
     logger.error('AI Conversation PATCH — Failure', { err: error })
-    return jsonError(
-      500,
-      error instanceof Error ? error.message : 'Failed to update conversation.',
-      'internal_error',
-    )
+    reportAiAssistantError(error, 'ai_assistant.conversation_update_failed')
+    return jsonError(500, 'Failed to update conversation.', 'internal_error')
   }
 }
 
@@ -322,10 +319,7 @@ export async function DELETE(req: NextRequest, context: RouteContext): Promise<R
       return jsonError(404, 'Conversation not found.', 'conversation_not_found')
     }
     logger.error('AI Conversation DELETE — Failure', { err: error })
-    return jsonError(
-      500,
-      error instanceof Error ? error.message : 'Failed to delete conversation.',
-      'internal_error',
-    )
+    reportAiAssistantError(error, 'ai_assistant.conversation_delete_failed')
+    return jsonError(500, 'Failed to delete conversation.', 'internal_error')
   }
 }

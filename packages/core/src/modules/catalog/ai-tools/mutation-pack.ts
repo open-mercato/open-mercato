@@ -62,23 +62,36 @@ import {
   createAiApiOperationRunner,
   expectedRecordVersionFor,
   type AiToolExecutionContext,
-} from '@open-mercato/ai-assistant/modules/ai_assistant/lib/ai-api-operation-runner'
+} from '@open-mercato/shared/lib/ai/api-operation-runner'
 import { CatalogProduct, CatalogProductPrice } from '../data/entities'
 import { Attachment } from '@open-mercato/core/modules/attachments/data/entities'
+import { filterAiToolAttachments } from '@open-mercato/core/modules/attachments/lib/aiToolAttachmentAccess'
+import { isInAiToolScope, resolveAiToolScope, type AiToolScope } from '@open-mercato/core/modules/directory/utils/aiToolScope'
 import {
-  assertTenantScope,
   type CatalogAiToolDefinition,
   type CatalogToolContext,
+  type CatalogToolFieldDiffDisplayHints,
   type CatalogToolLoadBeforeRecord,
   type CatalogToolLoadBeforeSingleRecord,
 } from './types'
+import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
+import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
+import { assertOptimisticLock } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { countDecimalPlaces, decimalToString, toDecimal } from '@open-mercato/shared/lib/decimal'
+import { resolveCurrencyDecimalPlaces } from '@open-mercato/shared/lib/currencyPrecision'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+import { CatalogPriceKind } from '../data/entities'
+import { validateCatalogPriceAmountInput } from '../lib/priceValidation'
+
+const logger = createLogger('catalog')
 
 function resolveEm(ctx: CatalogToolContext): EntityManager {
   return ctx.container.resolve<EntityManager>('em')
-}
-
-function buildScope(ctx: CatalogToolContext, tenantId: string) {
-  return { tenantId, organizationId: ctx.organizationId }
 }
 
 function recordVersionFromUpdatedAt(updatedAt: Date | null | undefined): string | null {
@@ -90,22 +103,18 @@ function recordVersionFromUpdatedAt(updatedAt: Date | null | undefined): string 
 
 async function loadProductForScope(
   em: EntityManager,
-  ctx: CatalogToolContext,
-  tenantId: string,
+  scope: AiToolScope,
   productId: string,
 ): Promise<CatalogProduct | null> {
-  const where: Record<string, unknown> = { id: productId, tenantId, deletedAt: null }
-  if (ctx.organizationId) where.organizationId = ctx.organizationId
+  if (scope.denyAll) return null
   const row = await findOneWithDecryption<CatalogProduct>(
     em,
     CatalogProduct,
-    where as any,
+    { ...scope.where, id: productId, deletedAt: null },
     undefined,
-    buildScope(ctx, tenantId),
+    scope,
   )
-  if (!row || row.tenantId !== tenantId) return null
-  if (ctx.organizationId && row.organizationId !== ctx.organizationId) return null
-  return row
+  return row && isInAiToolScope(row, scope) ? row : null
 }
 
 function productSnapshot(row: CatalogProduct): Record<string, unknown> {
@@ -127,8 +136,10 @@ function productLabel(row: CatalogProduct): string {
 }
 
 /* -------------------------------------------------------------------------- */
-/*  Price pre-submit validation                                                */
+/*  Price resolution, authorization, and mutation helpers                      */
 /* -------------------------------------------------------------------------- */
+
+const CATALOG_PRICING_MANAGE_FEATURE = 'catalog.pricing.manage'
 
 const pricePatchSchema = z
   .object({
@@ -138,31 +149,760 @@ const pricePatchSchema = z
   })
   .strict()
 
-async function validateProductPriceScope(
+type PricePatchInput = z.infer<typeof pricePatchSchema>
+
+type ProductPatchInput = {
+  title?: string
+  subtitle?: string | null
+  description?: string | null
+  isActive?: boolean
+  price?: PricePatchInput
+}
+
+type ProductPriceSnapshot = {
+  priceId: string | null
+  priceKindId: string
+  currencyCode: string
+  mode: 'gross' | 'net'
+  amount: string | null
+  updatedAt: string | null
+}
+
+type ProductPricePlan =
+  | {
+      ok: true
+      operation: 'update' | 'create'
+      priceId: string | null
+      priceKindId: string
+      priceKindCode: string | null
+      currencyCode: string
+      mode: 'gross' | 'net'
+      amountDecimal: string
+      updatedAt: string | null
+      beforePrice: ProductPriceSnapshot | null
+      afterPrice: ProductPriceSnapshot
+      isNoOp: boolean
+    }
+  | {
+      ok: false
+      code: string
+      message: string
+    }
+
+type CodedError = Error & { code?: string }
+
+function createCodedError(code: string, message: string): CodedError {
+  const error = new Error(message) as CodedError
+  error.code = code
+  return error
+}
+
+function extractErrorInfo(error: unknown, fallbackCode = 'command_failed'): { code: string; message: string } {
+  if (isCrudHttpError(error)) {
+    const body = (error.body ?? {}) as Record<string, unknown>
+    const code = typeof body.code === 'string' && body.code.length > 0 ? body.code : fallbackCode
+    const message = typeof body.error === 'string' && body.error.length > 0 ? body.error : error.message
+    return { code, message }
+  }
+  const message = error instanceof Error ? error.message : String(error)
+  const rawCode = (error as { code?: unknown } | null)?.code
+  const code = typeof rawCode === 'string' && rawCode.length > 0 ? rawCode : fallbackCode
+  return { code, message }
+}
+
+function productPatchFields(input: ProductPatchInput): Record<string, unknown> {
+  const patch: Record<string, unknown> = {}
+  if (input.title !== undefined) patch.title = input.title
+  if (input.subtitle !== undefined) patch.subtitle = input.subtitle
+  if (input.description !== undefined) patch.description = input.description
+  if (input.isActive !== undefined) patch.isActive = input.isActive
+  return patch
+}
+
+function priceKindIdOf(row: CatalogProductPrice): string | null {
+  if (!row.priceKind) return null
+  return typeof row.priceKind === 'string' ? row.priceKind : row.priceKind.id ?? null
+}
+
+function hasRelation(ref: unknown): boolean {
+  return ref !== null && ref !== undefined
+}
+
+function isBasePriceRow(row: CatalogProductPrice): boolean {
+  return !hasRelation(row.variant) && !hasRelation(row.offer)
+}
+
+function isUnscopedBasePriceRow(row: CatalogProductPrice): boolean {
+  return (
+    isBasePriceRow(row) &&
+    !row.channelId &&
+    !row.userId &&
+    !row.userGroupId &&
+    !row.customerId &&
+    !row.customerGroupId &&
+    (row.minQuantity ?? 1) === 1 &&
+    row.maxQuantity == null
+  )
+}
+
+function normalizeDecimalOrNull(value: string | number | null | undefined): string | null {
+  if (value === null || value === undefined) return null
+  try {
+    return decimalToString(toDecimal(value))
+  } catch {
+    return null
+  }
+}
+
+type RbacFeatureChecker = {
+  userHasAllFeatures?: (
+    userId: string,
+    features: string[],
+    scope: { tenantId: string | null; organizationId: string | null },
+  ) => Promise<boolean>
+}
+
+async function hasCatalogPricingAccess(
+  ctx: CatalogToolContext,
+  scope: AiToolScope,
+  organizationId: string,
+): Promise<boolean> {
+  if (
+    !authorizeFeatures([CATALOG_PRICING_MANAGE_FEATURE], {
+      grantedFeatures: ctx.userFeatures,
+      unrestricted: ctx.isSuperAdmin,
+    })
+  ) {
+    return false
+  }
+  let rbacService: RbacFeatureChecker | undefined
+  try {
+    rbacService = ctx.container.resolve<RbacFeatureChecker>('rbacService', { allowUnregistered: true })
+  } catch {
+    rbacService = undefined
+  }
+  if (rbacService && typeof rbacService.userHasAllFeatures === 'function') {
+    const subject = ctx.principalApiKeyId ? `api_key:${ctx.principalApiKeyId}` : ctx.userId
+    if (!subject) return false
+    return rbacService.userHasAllFeatures(subject, [CATALOG_PRICING_MANAGE_FEATURE], {
+      tenantId: scope.tenantId,
+      organizationId,
+    })
+  }
+  return true
+}
+
+function buildPriceCommandContext(
+  ctx: CatalogToolContext,
+  scope: AiToolScope,
+  organizationId: string,
+): CommandRuntimeContext {
+  const subject = ctx.principalApiKeyId ? `api_key:${ctx.principalApiKeyId}` : (ctx.userId ?? null)
+  const auth: AuthContext = subject
+    ? {
+        sub: subject,
+        tenantId: scope.tenantId,
+        orgId: organizationId,
+        roles: [],
+        isSuperAdmin: ctx.isSuperAdmin,
+        ...(ctx.principalApiKeyId
+          ? { isApiKey: true, keyId: ctx.principalApiKeyId, ...(ctx.apiKeyUserId ? { userId: ctx.apiKeyUserId } : {}) }
+          : { userId: subject }),
+      }
+    : null
+  return {
+    container: ctx.container,
+    auth,
+    organizationScope: {
+      selectedId: organizationId,
+      filterIds: [organizationId],
+      allowedIds: scope.organizationIds ?? [organizationId],
+      tenantId: scope.tenantId,
+    },
+    selectedOrganizationId: organizationId,
+    organizationIds: [organizationId],
+  }
+}
+
+async function loadScopedPriceKind(
   em: EntityManager,
   tenantId: string,
   organizationId: string,
-  productId: string,
-  priceInput: z.infer<typeof pricePatchSchema>,
-): Promise<{ ok: true } | { ok: false; code: string; message: string }> {
-  if (priceInput.currencyCode) {
-    const candidates = await findWithDecryption<CatalogProductPrice>(
-      em,
-      CatalogProductPrice,
-      { tenantId, product: productId } as any,
-      undefined,
-      { tenantId, organizationId },
+  priceKindId: string,
+): Promise<CatalogPriceKind | null> {
+  const kind = await findOneWithDecryption<CatalogPriceKind>(
+    em,
+    CatalogPriceKind,
+    {
+      id: priceKindId,
+      tenantId,
+      deletedAt: null,
+      $or: [{ organizationId }, { organizationId: null }],
+    },
+    undefined,
+    { tenantId, organizationId },
+  )
+  if (!kind) return null
+  if (kind.tenantId !== tenantId) return null
+  if (kind.organizationId != null && kind.organizationId !== organizationId) return null
+  return kind
+}
+
+async function resolveProductPricePlan(
+  em: EntityManager,
+  tenantId: string,
+  organizationId: string,
+  product: CatalogProduct,
+  priceInput: PricePatchInput,
+): Promise<ProductPricePlan> {
+  const amountValidation = validateCatalogPriceAmountInput(priceInput.amount)
+  if (!amountValidation.ok) {
+    return {
+      ok: false,
+      code: 'invalid_price_amount',
+      message: `Invalid price amount for product ${product.id}.`,
+    }
+  }
+  const amountDecimal = amountValidation.exact
+  const allCandidates = await findWithDecryption<CatalogProductPrice>(
+    em,
+    CatalogProductPrice,
+    { tenantId, organizationId, product: product.id },
+    { populate: ['priceKind'] },
+    { tenantId, organizationId },
+  )
+  const candidates = allCandidates.filter(
+    (entry) => entry.tenantId === tenantId && entry.organizationId === organizationId,
+  )
+  const requestedCurrency = priceInput.currencyCode?.trim().toUpperCase() || null
+  if (requestedCurrency) {
+    const seen = new Set<string>(
+      candidates
+        .map((entry) => (entry.currencyCode ?? '').trim().toUpperCase())
+        .filter((code) => code.length > 0),
     )
-    const seen = new Set<string>(candidates.map((entry) => (entry.currencyCode ?? '').toUpperCase()))
-    if (seen.size > 0 && !seen.has(priceInput.currencyCode.toUpperCase())) {
+    if (seen.size > 0 && !seen.has(requestedCurrency)) {
       return {
         ok: false,
         code: 'currency_out_of_scope',
-        message: `Currency "${priceInput.currencyCode}" is not configured for product ${productId}.`,
+        message: `Currency "${priceInput.currencyCode}" is not configured for product ${product.id}.`,
       }
     }
   }
-  return { ok: true }
+
+  const keyMatches = candidates.filter((entry) => {
+    const entryCurrency = (entry.currencyCode ?? '').trim().toUpperCase()
+    if (requestedCurrency && entryCurrency !== requestedCurrency) return false
+    if (priceInput.priceKindId && priceKindIdOf(entry) !== priceInput.priceKindId) return false
+    return true
+  })
+  const standardMatches = keyMatches.filter(
+    (entry) => isUnscopedBasePriceRow(entry) && !entry.startsAt && !entry.endsAt,
+  )
+  const windowedMatches = keyMatches.filter(
+    (entry) => isUnscopedBasePriceRow(entry) && (entry.startsAt != null || entry.endsAt != null),
+  )
+  const otherScopedMatches = keyMatches.filter((entry) => !isUnscopedBasePriceRow(entry))
+
+  let target: CatalogProductPrice | null = null
+  if (standardMatches.length === 1) {
+    target = standardMatches[0]
+  } else if (standardMatches.length > 1) {
+    const primaryCurrency = !requestedCurrency
+      ? product.primaryCurrencyCode?.trim().toUpperCase() || null
+      : null
+    const narrowed = primaryCurrency
+      ? standardMatches.filter((entry) => (entry.currencyCode ?? '').trim().toUpperCase() === primaryCurrency)
+      : standardMatches
+    if (narrowed.length === 1) {
+      target = narrowed[0]
+    } else {
+      return {
+        ok: false,
+        code: 'price_ambiguous',
+        message: `Multiple base prices match product ${product.id}; specify currencyCode and priceKindId.`,
+      }
+    }
+  } else if (windowedMatches.length === 1 && otherScopedMatches.length === 0) {
+    target = windowedMatches[0]
+  } else if (windowedMatches.length > 1) {
+    return {
+      ok: false,
+      code: 'price_ambiguous',
+      message: `Multiple base prices match product ${product.id}; specify currencyCode and priceKindId.`,
+    }
+  } else if (otherScopedMatches.length > 0) {
+    return {
+      ok: false,
+      code: 'price_not_found',
+      message: `No base product-level price matches the requested scope for product ${product.id}.`,
+    }
+  }
+
+  if (!target) {
+    const effectiveCurrency = requestedCurrency ?? product.primaryCurrencyCode?.trim().toUpperCase() ?? null
+    if (!effectiveCurrency) {
+      return {
+        ok: false,
+        code: 'currency_required',
+        message: `A currencyCode is required to create a price for product ${product.id}.`,
+      }
+    }
+    if (!priceInput.priceKindId) {
+      return {
+        ok: false,
+        code: 'price_kind_required',
+        message: `A priceKindId is required to create a price for product ${product.id}.`,
+      }
+    }
+    const priceKind = await loadScopedPriceKind(em, tenantId, organizationId, priceInput.priceKindId)
+    if (!priceKind) {
+      return {
+        ok: false,
+        code: 'price_kind_not_found',
+        message: `Price kind "${priceInput.priceKindId}" is not accessible in this scope.`,
+      }
+    }
+    const mode: 'gross' | 'net' = priceKind.displayMode === 'excluding-tax' ? 'net' : 'gross'
+    return {
+      ok: true,
+      operation: 'create',
+      priceId: null,
+      priceKindId: priceKind.id,
+      priceKindCode: priceKind.code ?? null,
+      currencyCode: effectiveCurrency,
+      mode,
+      amountDecimal,
+      updatedAt: null,
+      beforePrice: null,
+      afterPrice: {
+        priceId: null,
+        priceKindId: priceKind.id,
+        currencyCode: effectiveCurrency,
+        mode,
+        amount: amountDecimal,
+        updatedAt: null,
+      },
+      isNoOp: false,
+    }
+  }
+
+  const targetPriceKindId = priceKindIdOf(target)
+  const loadedPriceKind =
+    target.priceKind && typeof target.priceKind === 'object'
+      ? target.priceKind
+      : targetPriceKindId
+        ? await loadScopedPriceKind(em, tenantId, organizationId, targetPriceKindId)
+        : null
+  if (!loadedPriceKind) {
+    return {
+      ok: false,
+      code: 'price_kind_not_found',
+      message: `Price kind for price "${target.id}" is not accessible in this scope.`,
+    }
+  }
+
+  const effectiveCurrency = (target.currencyCode ?? requestedCurrency ?? '').trim().toUpperCase()
+  const mode: 'gross' | 'net' =
+    loadedPriceKind.displayMode === 'excluding-tax'
+      ? target.unitPriceNet != null || target.unitPriceGross == null
+        ? 'net'
+        : 'gross'
+      : target.unitPriceGross != null || target.unitPriceNet == null
+        ? 'gross'
+        : 'net'
+  const currentAmount = normalizeDecimalOrNull(mode === 'gross' ? target.unitPriceGross : target.unitPriceNet)
+  const updatedAt = recordVersionFromUpdatedAt(target.updatedAt)
+  return {
+    ok: true,
+    operation: 'update',
+    priceId: target.id,
+    priceKindId: loadedPriceKind.id,
+    priceKindCode: loadedPriceKind.code ?? target.kind ?? null,
+    currencyCode: effectiveCurrency,
+    mode,
+    amountDecimal,
+    updatedAt,
+    beforePrice: {
+      priceId: target.id,
+      priceKindId: loadedPriceKind.id,
+      currencyCode: effectiveCurrency,
+      mode,
+      amount: currentAmount,
+      updatedAt,
+    },
+    afterPrice: {
+      priceId: target.id,
+      priceKindId: loadedPriceKind.id,
+      currencyCode: effectiveCurrency,
+      mode,
+      amount: amountDecimal,
+      updatedAt,
+    },
+    isNoOp: currentAmount !== null && currentAmount === amountDecimal,
+  }
+}
+
+async function formatPriceDisplay(
+  ctx: CatalogToolContext,
+  scope: AiToolScope,
+  organizationId: string,
+  snapshot: ProductPriceSnapshot,
+  priceKindCode: string | null,
+): Promise<string> {
+  if (snapshot.amount === null) return snapshot.currencyCode
+  const currencyPlaces = await resolveCurrencyDecimalPlaces(ctx.container, {
+    code: snapshot.currencyCode,
+    tenantId: scope.tenantId,
+    organizationId,
+  })
+  const decimal = toDecimal(snapshot.amount)
+  const places = Math.max(currencyPlaces ?? 2, countDecimalPlaces(decimal))
+  const formatted = decimal.toFixed(places)
+  return priceKindCode ? `${snapshot.currencyCode} ${formatted} (${priceKindCode})` : `${snapshot.currencyCode} ${formatted}`
+}
+
+async function buildProductPreviewWithPrice(
+  em: EntityManager,
+  ctx: CatalogToolContext,
+  scope: AiToolScope,
+  row: CatalogProduct,
+  input: ProductPatchInput,
+  options: { failOnInvalidPrice: boolean },
+): Promise<{
+  before: Record<string, unknown>
+  after?: Record<string, unknown>
+  display?: CatalogToolFieldDiffDisplayHints
+}> {
+  const before = productSnapshot(row)
+  if (!input.price) return { before }
+
+  const canManagePricing = await hasCatalogPricingAccess(ctx, scope, row.organizationId)
+  if (!canManagePricing) {
+    throw createCodedError(
+      'pricing_permission_denied',
+      `Caller lacks "${CATALOG_PRICING_MANAGE_FEATURE}" required to update product prices.`,
+    )
+  }
+
+  const pricePlan = await resolveProductPricePlan(em, scope.tenantId, row.organizationId, row, input.price)
+  if (!pricePlan.ok) {
+    if (options.failOnInvalidPrice) {
+      throw createCodedError(pricePlan.code, pricePlan.message)
+    }
+    // Bulk previews keep invalid rows in the batch so one bad row does not abort
+    // confirmation recheck for valid siblings; handler rejects the row individually.
+    return { before }
+  }
+
+  const beforeWithPrice: Record<string, unknown> = { ...before, price: pricePlan.beforePrice }
+  const afterWithPrice: Record<string, unknown> = {
+    ...beforeWithPrice,
+    ...productPatchFields(input),
+    price: pricePlan.afterPrice,
+  }
+  const beforeDisplay = pricePlan.beforePrice
+    ? await formatPriceDisplay(ctx, scope, row.organizationId, pricePlan.beforePrice, pricePlan.priceKindCode)
+    : null
+  const afterDisplay = await formatPriceDisplay(
+    ctx,
+    scope,
+    row.organizationId,
+    pricePlan.afterPrice,
+    pricePlan.priceKindCode,
+  )
+  return {
+    before: beforeWithPrice,
+    after: afterWithPrice,
+    display: {
+      before: { price: beforeDisplay },
+      after: { price: afterDisplay },
+    },
+  }
+}
+
+async function readPriceSnapshotById(
+  em: EntityManager,
+  tenantId: string,
+  organizationId: string,
+  priceId: string,
+  fallback: ProductPriceSnapshot,
+): Promise<ProductPriceSnapshot> {
+  const row = await findOneWithDecryption<CatalogProductPrice>(
+    em,
+    CatalogProductPrice,
+    { id: priceId, tenantId, organizationId },
+    undefined,
+    { tenantId, organizationId },
+  )
+  if (!row || row.tenantId !== tenantId || row.organizationId !== organizationId) {
+    return { ...fallback, priceId }
+  }
+  const amount = normalizeDecimalOrNull(fallback.mode === 'gross' ? row.unitPriceGross : row.unitPriceNet)
+  return {
+    priceId: row.id,
+    priceKindId: priceKindIdOf(row) ?? fallback.priceKindId,
+    currencyCode: (row.currencyCode ?? fallback.currencyCode).trim().toUpperCase(),
+    mode: fallback.mode,
+    amount: amount ?? fallback.amount,
+    updatedAt: recordVersionFromUpdatedAt(row.updatedAt),
+  }
+}
+
+async function applyProductAndPricePatch(params: {
+  em: EntityManager
+  ctx: CatalogToolContext
+  scope: AiToolScope
+  runner: ReturnType<typeof createAiApiOperationRunner>
+  row: CatalogProduct
+  input: ProductPatchInput
+}): Promise<{
+  before: Record<string, unknown>
+  after: Record<string, unknown>
+}> {
+  const { em, ctx, scope, runner, row, input } = params
+  const { tenantId } = scope
+  const organizationId = row.organizationId
+  const before: Record<string, unknown> = productSnapshot(row)
+  const patchFields = productPatchFields(input)
+  const hasProductPatch = Object.keys(patchFields).length > 0
+  const expectedProductVersion = expectedRecordVersionFor(ctx, row.id)
+
+  let pricePlan: Extract<ProductPricePlan, { ok: true }> | null = null
+  if (input.price) {
+    const canManagePricing = await hasCatalogPricingAccess(ctx, scope, organizationId)
+    if (!canManagePricing) {
+      throw createCodedError(
+        'pricing_permission_denied',
+        `Caller lacks "${CATALOG_PRICING_MANAGE_FEATURE}" required to update product prices.`,
+      )
+    }
+    const resolved = await resolveProductPricePlan(em, tenantId, organizationId, row, input.price)
+    if (!resolved.ok) {
+      throw createCodedError(resolved.code, resolved.message)
+    }
+    pricePlan = resolved
+    before.price = pricePlan.beforePrice
+  }
+
+  if (expectedProductVersion && (pricePlan || !hasProductPatch)) {
+    try {
+      assertOptimisticLock({
+        resourceKind: 'catalog.product',
+        resourceId: row.id,
+        expected: expectedProductVersion,
+        current: row.updatedAt,
+      })
+    } catch (error) {
+      const { code, message } = extractErrorInfo(error)
+      throw createCodedError(code, message)
+    }
+  }
+
+  let appliedPriceId: string | null = pricePlan?.priceId ?? null
+  let priceDidWrite = false
+  let priceUndoToken: string | null = null
+  let runPriceAfterSuccess: ((resourceId?: string) => Promise<void>) | null = null
+  let commandBus: CommandBus | null = null
+  let commandCtx: CommandRuntimeContext | null = null
+
+  if (pricePlan && !pricePlan.isNoOp) {
+    const expectedPriceVersion =
+      pricePlan.operation === 'update' && pricePlan.priceId
+        ? expectedRecordVersionFor(ctx, pricePlan.priceId)
+        : null
+    if (pricePlan.operation === 'update' && pricePlan.priceId && expectedPriceVersion) {
+      try {
+        assertOptimisticLock({
+          resourceKind: 'catalog.price',
+          resourceId: pricePlan.priceId,
+          expected: expectedPriceVersion,
+          current: pricePlan.updatedAt,
+        })
+      } catch (error) {
+        const { code, message } = extractErrorInfo(error)
+        throw createCodedError(code, message)
+      }
+    }
+
+    const pricePayload: Record<string, unknown> =
+      pricePlan.operation === 'update'
+        ? {
+            id: pricePlan.priceId,
+            tenantId,
+            organizationId,
+            ...(pricePlan.mode === 'gross'
+              ? { unitPriceGross: pricePlan.amountDecimal }
+              : { unitPriceNet: pricePlan.amountDecimal }),
+          }
+        : {
+            productId: row.id,
+            priceKindId: pricePlan.priceKindId,
+            currencyCode: pricePlan.currencyCode,
+            tenantId,
+            organizationId,
+            ...(pricePlan.mode === 'gross'
+              ? { unitPriceGross: pricePlan.amountDecimal }
+              : { unitPriceNet: pricePlan.amountDecimal }),
+          }
+
+    const guardPriceVersion = expectedPriceVersion ?? (pricePlan.operation === 'update' ? pricePlan.updatedAt : null)
+    const guardHeaders = new Headers()
+    if (guardPriceVersion) {
+      guardHeaders.set(OPTIMISTIC_LOCK_HEADER_NAME, guardPriceVersion)
+    }
+    const guardResult = await runRouteMutationGuards({
+      container: ctx.container,
+      req: {
+        method: pricePlan.operation === 'create' ? 'POST' : 'PUT',
+        headers: guardHeaders,
+      },
+      auth: {
+        userId: ctx.principalApiKeyId ? `api_key:${ctx.principalApiKeyId}` : (ctx.userId ?? ''),
+        tenantId,
+        organizationId,
+        organizationScope: {
+          selectedId: organizationId,
+          filterIds: [organizationId],
+          allowedIds: scope.organizationIds ?? [organizationId],
+          tenantId,
+        },
+      },
+      input: {
+        resourceKind: 'catalog.price',
+        resourceId: pricePlan.priceId,
+        operation: pricePlan.operation,
+        mutationPayload: pricePayload,
+      },
+    })
+    if (!guardResult.ok) {
+      const errorCode =
+        typeof guardResult.errorBody?.code === 'string' && guardResult.errorBody.code.length > 0
+          ? guardResult.errorBody.code
+          : 'mutation_guard_blocked'
+      const errorMessage =
+        typeof guardResult.errorBody?.error === 'string' && guardResult.errorBody.error.length > 0
+          ? guardResult.errorBody.error
+          : 'Price update blocked by mutation guard.'
+      throw createCodedError(errorCode, errorMessage)
+    }
+    const effectivePricePayload: Record<string, unknown> = guardResult.modifiedPayload
+      ? {
+          ...pricePayload,
+          ...guardResult.modifiedPayload,
+          tenantId,
+          organizationId,
+          ...(pricePlan.operation === 'update'
+            ? { id: pricePlan.priceId }
+            : {
+                productId: row.id,
+                priceKindId: pricePlan.priceKindId,
+                currencyCode: pricePlan.currencyCode,
+              }),
+        }
+      : pricePayload
+    if (guardResult.modifiedPayload) {
+      delete effectivePricePayload.variantId
+      delete effectivePricePayload.offerId
+      if (pricePlan.operation === 'update') {
+        delete effectivePricePayload.productId
+        delete effectivePricePayload.priceKindId
+        delete effectivePricePayload.currencyCode
+      }
+    }
+
+    commandBus = ctx.container.resolve<CommandBus>('commandBus')
+    commandCtx = buildPriceCommandContext(ctx, scope, organizationId)
+    const commandId = pricePlan.operation === 'create' ? 'catalog.prices.create' : 'catalog.prices.update'
+    let commandOutcome: { result?: { priceId?: string }; logEntry?: { undoToken?: string | null } | null }
+    try {
+      commandOutcome = await commandBus.execute<Record<string, unknown>, { priceId?: string }>(commandId, {
+        input: effectivePricePayload,
+        ctx: commandCtx,
+      })
+    } catch (error) {
+      const { code, message } = extractErrorInfo(error)
+      throw createCodedError(code, message)
+    }
+    priceDidWrite = true
+    appliedPriceId = commandOutcome?.result?.priceId ?? pricePlan.priceId
+    priceUndoToken =
+      typeof commandOutcome?.logEntry?.undoToken === 'string' && commandOutcome.logEntry.undoToken.length > 0
+        ? commandOutcome.logEntry.undoToken
+        : null
+    runPriceAfterSuccess = (resourceId) => guardResult.runAfterSuccess(resourceId)
+  }
+
+  if (hasProductPatch || !pricePlan) {
+    const body: Record<string, unknown> = {
+      id: row.id,
+      tenantId,
+      organizationId,
+      ...patchFields,
+    }
+    const rollbackPriceIfNeeded = async (): Promise<string> => {
+      if (!priceDidWrite) return ''
+      if (!priceUndoToken || !commandBus || !commandCtx) {
+        logger.error('Catalog price mutation committed without an undo token after product update failure', {
+          productId: row.id,
+          priceId: appliedPriceId,
+        })
+        reportTelemetryError(new Error('Catalog price undo token unavailable'), {
+          module: 'catalog',
+          code: 'catalog.ai_price_rollback_failed',
+        })
+        return ' (price rollback unavailable — manual verification required)'
+      }
+      try {
+        await commandBus.undo(priceUndoToken, commandCtx)
+        return ''
+      } catch (undoError) {
+        logger.error('Failed to roll back catalog price change after product update failure', {
+          productId: row.id,
+          priceId: appliedPriceId,
+          err: undoError,
+        })
+        reportTelemetryError(undoError, {
+          module: 'catalog',
+          code: 'catalog.ai_price_rollback_failed',
+        })
+        return ' (price rollback failed — manual verification required)'
+      }
+    }
+    let response: Awaited<ReturnType<typeof runner.run>>
+    try {
+      response = await runner.run({
+        method: 'PUT',
+        path: '/catalog/products',
+        body,
+        expectedUpdatedAt: expectedProductVersion,
+      })
+    } catch (error) {
+      const rollbackNote = await rollbackPriceIfNeeded()
+      const { code, message } = extractErrorInfo(error)
+      throw createCodedError(code, `${message}${rollbackNote}`)
+    }
+    if (!response.success) {
+      const rollbackNote = await rollbackPriceIfNeeded()
+      const rawCode = (response.details as { code?: unknown } | undefined)?.code
+      const code = typeof rawCode === 'string' && rawCode.length > 0 ? rawCode : 'command_failed'
+      throw createCodedError(code, `${response.error ?? `Failed to update product "${row.id}"`}${rollbackNote}`)
+    }
+  }
+
+  if (runPriceAfterSuccess) {
+    await runPriceAfterSuccess(appliedPriceId ?? undefined)
+  }
+
+  const readEm = typeof em.fork === 'function' ? em.fork() : em
+  const afterRow = hasProductPatch || !pricePlan ? await loadProductForScope(readEm, scope, row.id) : row
+  const afterSnapshot: Record<string, unknown> = afterRow ? productSnapshot(afterRow) : { ...productSnapshot(row) }
+  if (pricePlan) {
+    afterSnapshot.price = appliedPriceId
+      ? await readPriceSnapshotById(readEm, tenantId, organizationId, appliedPriceId, pricePlan.afterPrice)
+      : pricePlan.afterPrice
+  }
+  return { before, after: afterSnapshot }
 }
 
 /* -------------------------------------------------------------------------- */
@@ -176,7 +916,9 @@ const updateProductInput = z
     subtitle: z.string().trim().max(255).nullable().optional(),
     description: z.string().trim().max(4000).nullable().optional(),
     isActive: z.boolean().optional(),
-    price: pricePatchSchema.optional().describe('Optional price adjustment; must match an existing currency for the product.'),
+    price: pricePatchSchema
+      .optional()
+      .describe('Optional base price adjustment; updates a matching base price or creates one when none exists and currencyCode + priceKindId are provided.'),
   })
   .strict()
 
@@ -196,74 +938,47 @@ const updateProductTool: CatalogAiToolDefinition = {
     rawInput,
     ctx,
   ): Promise<CatalogToolLoadBeforeSingleRecord | null> => {
-    const { tenantId } = assertTenantScope(ctx)
+    const scope = await resolveAiToolScope(ctx)
     const input: UpdateProductInput = updateProductInput.parse(rawInput)
     const em = resolveEm(ctx)
-    const row = await loadProductForScope(em, ctx, tenantId, input.productId)
+    const row = await loadProductForScope(em, scope, input.productId)
     if (!row) return null
+    const preview = await buildProductPreviewWithPrice(em, ctx, scope, row, input, {
+      failOnInvalidPrice: true,
+    })
     return {
       recordId: row.id,
       entityType: 'catalog.product',
       recordVersion: recordVersionFromUpdatedAt(row.updatedAt),
-      before: productSnapshot(row),
+      before: preview.before,
+      ...(preview.after !== undefined ? { after: preview.after } : {}),
+      ...(preview.display !== undefined ? { display: preview.display } : {}),
     }
   },
   handler: async (rawInput, ctx) => {
-    const { tenantId } = assertTenantScope(ctx)
+    const scope = await resolveAiToolScope(ctx)
     const input: UpdateProductInput = updateProductInput.parse(rawInput)
-    const em = resolveEm(ctx)
-    const row = await loadProductForScope(em, ctx, tenantId, input.productId)
+    const baseEm = resolveEm(ctx)
+    // Fork so reads bypass any identity-map snapshot cached during confirm recheck.
+    const em = typeof baseEm.fork === 'function' ? baseEm.fork() : baseEm
+    const row = await loadProductForScope(em, scope, input.productId)
     if (!row) {
       throw new Error(`Product "${input.productId}" is not accessible to the caller.`)
     }
-    const organizationId = row.organizationId
-    const before = productSnapshot(row)
-
-    if (input.price) {
-      const check = await validateProductPriceScope(
-        em,
-        tenantId,
-        organizationId,
-        row.id,
-        input.price,
-      )
-      if (!check.ok) {
-        const error = new Error(check.message) as Error & { code?: string }
-        error.code = check.code
-        throw error
-      }
-    }
-
-    const body: Record<string, unknown> = {
-      id: row.id,
-      tenantId,
-      organizationId,
-    }
-    if (input.title !== undefined) body.title = input.title
-    if (input.subtitle !== undefined) body.subtitle = input.subtitle
-    if (input.description !== undefined) body.description = input.description
-    if (input.isActive !== undefined) body.isActive = input.isActive
-
     const runner = createAiApiOperationRunner(ctx as unknown as AiToolExecutionContext)
-    const response = await runner.run({
-      method: 'PUT',
-      path: '/catalog/products',
-      body,
-      expectedUpdatedAt: expectedRecordVersionFor(ctx, row.id),
+    const { before, after } = await applyProductAndPricePatch({
+      em,
+      ctx,
+      scope,
+      runner,
+      row,
+      input,
     })
-    if (!response.success) {
-      const error = new Error(response.error ?? `Failed to update product "${row.id}"`) as Error & { code?: string }
-      const code = (response.details as { code?: unknown } | undefined)?.code
-      if (typeof code === 'string' && code.length > 0) error.code = code
-      throw error
-    }
-
-    const after = await loadProductForScope(em, ctx, tenantId, row.id)
     return {
       recordId: row.id,
       commandName: 'catalog.products.update',
       before,
-      after: after ? productSnapshot(after) : null,
+      after,
     }
   },
 }
@@ -315,32 +1030,39 @@ const bulkUpdateProductsTool: CatalogAiToolDefinition = {
   isMutation: true,
   isBulk: true,
   loadBeforeRecords: async (rawInput, ctx): Promise<CatalogToolLoadBeforeRecord[]> => {
-    const { tenantId } = assertTenantScope(ctx)
+    const scope = await resolveAiToolScope(ctx)
     const input: BulkUpdateProductsInput = bulkUpdateProductsInput.parse(rawInput)
     const em = resolveEm(ctx)
     const rows: CatalogToolLoadBeforeRecord[] = []
     for (const entry of input.records) {
-      const product = await loadProductForScope(em, ctx, tenantId, entry.recordId)
+      const product = await loadProductForScope(em, scope, entry.recordId)
       if (!product) continue
+      const preview = await buildProductPreviewWithPrice(em, ctx, scope, product, entry, {
+        failOnInvalidPrice: false,
+      })
       rows.push({
         recordId: product.id,
         entityType: 'catalog.product',
         label: productLabel(product),
         recordVersion: recordVersionFromUpdatedAt(product.updatedAt),
-        before: productSnapshot(product),
+        before: preview.before,
+        ...(preview.after !== undefined ? { after: preview.after } : {}),
+        ...(preview.display !== undefined ? { display: preview.display } : {}),
       })
     }
     return rows
   },
   handler: async (rawInput, ctx) => {
-    const { tenantId } = assertTenantScope(ctx)
+    const scope = await resolveAiToolScope(ctx)
     const input: BulkUpdateProductsInput = bulkUpdateProductsInput.parse(rawInput)
-    const em = resolveEm(ctx)
+    const baseEm = resolveEm(ctx)
+    // Fork so reads bypass any identity-map snapshot cached during confirm recheck.
+    const em = typeof baseEm.fork === 'function' ? baseEm.fork() : baseEm
     const runner = createAiApiOperationRunner(ctx as unknown as AiToolExecutionContext)
     const results: BulkRecordResult[] = []
     const failedRecordIds: string[] = []
     for (const entry of input.records) {
-      const product = await loadProductForScope(em, ctx, tenantId, entry.recordId)
+      const product = await loadProductForScope(em, scope, entry.recordId)
       if (!product) {
         failedRecordIds.push(entry.recordId)
         results.push({
@@ -352,75 +1074,36 @@ const bulkUpdateProductsTool: CatalogAiToolDefinition = {
         })
         continue
       }
-      const organizationId = product.organizationId
       const before = productSnapshot(product)
-      if (entry.price) {
-        const check = await validateProductPriceScope(em, tenantId, organizationId, product.id, entry.price)
-        if (!check.ok) {
-          failedRecordIds.push(product.id)
-          results.push({
-            recordId: product.id,
-            status: 'failed',
-            before,
-            after: null,
-            error: { code: check.code, message: check.message },
-          })
-          continue
-        }
-      }
-      const body: Record<string, unknown> = {
-        id: product.id,
-        tenantId,
-        organizationId,
-      }
-      if (entry.title !== undefined) body.title = entry.title
-      if (entry.subtitle !== undefined) body.subtitle = entry.subtitle
-      if (entry.description !== undefined) body.description = entry.description
-      if (entry.isActive !== undefined) body.isActive = entry.isActive
       try {
-        const response = await runner.run({
-          method: 'PUT',
-          path: '/catalog/products',
-          body,
-          expectedUpdatedAt: expectedRecordVersionFor(ctx, product.id),
+        const applied = await applyProductAndPricePatch({
+          em,
+          ctx,
+          scope,
+          runner,
+          row: product,
+          input: entry,
         })
-        if (!response.success) {
-          const code =
-            typeof (response.details as { code?: unknown } | undefined)?.code === 'string'
-              ? ((response.details as { code: string }).code)
-              : 'command_failed'
-          failedRecordIds.push(product.id)
-          results.push({
-            recordId: product.id,
-            status: 'failed',
-            before,
-            after: null,
-            error: { code, message: response.error ?? 'API operation failed' },
-          })
-          continue
-        }
-        const after = await loadProductForScope(em, ctx, tenantId, product.id)
         results.push({
           recordId: product.id,
           status: 'updated',
-          before,
-          after: after ? productSnapshot(after) : null,
+          before: applied.before,
+          after: applied.after,
         })
       } catch (error) {
         failedRecordIds.push(product.id)
-        const message = error instanceof Error ? error.message : String(error)
-        const code = ((error as { code?: unknown })?.code as string | undefined) ?? 'command_failed'
         results.push({
           recordId: product.id,
           status: 'failed',
           before,
           after: null,
-          error: { code, message },
+          error: extractErrorInfo(error),
         })
       }
     }
     const everyFailed = results.length > 0 && results.every((entry) => entry.status !== 'updated')
     return {
+      ...(everyFailed ? { ok: false } : {}),
       commandName: 'catalog.products.update',
       records: results,
       failedRecordIds,
@@ -453,24 +1136,19 @@ const applyAttributeExtractionInput = z
 type ApplyAttributeExtractionInput = z.infer<typeof applyAttributeExtractionInput>
 
 async function resolveAttributeKeyIndex(
-  ctx: CatalogToolContext,
-  tenantId: string,
+  em: EntityManager,
+  scope: AiToolScope,
+  organizationId: string,
 ): Promise<Set<string>> {
   try {
-    const em = resolveEm(ctx)
     const index = await loadCustomFieldDefinitionIndex({
       em,
       entityIds: E.catalog.catalog_product as string,
-      tenantId,
-      organizationIds: ctx.organizationId ? [ctx.organizationId] : null,
+      tenantId: scope.tenantId,
+      organizationIds: [organizationId],
+      requestScope: scope,
     })
-    const keys = new Set<string>()
-    if (index && typeof (index as any).keys === 'function') {
-      for (const key of (index as any).keys() as Iterable<string>) {
-        keys.add(String(key))
-      }
-    }
-    return keys
+    return new Set(index.keys())
   } catch {
     return new Set<string>()
   }
@@ -487,12 +1165,12 @@ const applyAttributeExtractionTool: CatalogAiToolDefinition = {
   isMutation: true,
   isBulk: true,
   loadBeforeRecords: async (rawInput, ctx): Promise<CatalogToolLoadBeforeRecord[]> => {
-    const { tenantId } = assertTenantScope(ctx)
+    const scope = await resolveAiToolScope(ctx)
     const input: ApplyAttributeExtractionInput = applyAttributeExtractionInput.parse(rawInput)
     const em = resolveEm(ctx)
     const rows: CatalogToolLoadBeforeRecord[] = []
     for (const entry of input.records) {
-      const product = await loadProductForScope(em, ctx, tenantId, entry.recordId)
+      const product = await loadProductForScope(em, scope, entry.recordId)
       if (!product) continue
       rows.push({
         recordId: product.id,
@@ -505,15 +1183,15 @@ const applyAttributeExtractionTool: CatalogAiToolDefinition = {
     return rows
   },
   handler: async (rawInput, ctx) => {
-    const { tenantId } = assertTenantScope(ctx)
+    const scope = await resolveAiToolScope(ctx)
+    const { tenantId } = scope
     const input: ApplyAttributeExtractionInput = applyAttributeExtractionInput.parse(rawInput)
     const em = resolveEm(ctx)
     const runner = createAiApiOperationRunner(ctx as unknown as AiToolExecutionContext)
-    const knownKeys = await resolveAttributeKeyIndex(ctx, tenantId)
     const results: BulkRecordResult[] = []
     const failedRecordIds: string[] = []
     for (const entry of input.records) {
-      const product = await loadProductForScope(em, ctx, tenantId, entry.recordId)
+      const product = await loadProductForScope(em, scope, entry.recordId)
       if (!product) {
         failedRecordIds.push(entry.recordId)
         results.push({
@@ -525,6 +1203,8 @@ const applyAttributeExtractionTool: CatalogAiToolDefinition = {
         })
         continue
       }
+      const organizationId = product.organizationId
+      const knownKeys = await resolveAttributeKeyIndex(em, scope, organizationId)
       const attributeKeys = Object.keys(entry.attributes ?? {})
       const unknownKey = knownKeys.size > 0
         ? attributeKeys.find((key) => !knownKeys.has(key))
@@ -543,7 +1223,6 @@ const applyAttributeExtractionTool: CatalogAiToolDefinition = {
         })
         continue
       }
-      const organizationId = product.organizationId
       const customFields: Record<string, unknown> = {}
       for (const [key, value] of Object.entries(entry.attributes ?? {})) {
         customFields[key] = value
@@ -632,25 +1311,19 @@ type UpdateProductMediaDescriptionsInput = z.infer<typeof updateProductMediaDesc
 async function loadProductMediaForScope(
   em: EntityManager,
   ctx: CatalogToolContext,
-  tenantId: string,
+  scope: AiToolScope,
   mediaId: string,
 ): Promise<Attachment | null> {
-  const where: Record<string, unknown> = {
-    id: mediaId,
-    tenantId,
-    entityId: E.catalog.catalog_product,
-  }
-  if (ctx.organizationId) where.organizationId = ctx.organizationId
+  if (scope.denyAll) return null
   const row = await findOneWithDecryption<Attachment>(
     em,
     Attachment,
-    where as any,
+    { ...scope.where, id: mediaId, entityId: E.catalog.catalog_product },
     undefined,
-    buildScope(ctx, tenantId),
+    scope,
   )
-  if (!row || row.tenantId !== tenantId) return null
-  if (ctx.organizationId && row.organizationId !== ctx.organizationId) return null
-  return row
+  const [visible] = await filterAiToolAttachments(ctx, scope, row ? [row] : [])
+  return visible ?? null
 }
 
 function mediaSnapshot(row: Attachment): Record<string, unknown> {
@@ -687,13 +1360,13 @@ const updateProductMediaDescriptionsTool: CatalogAiToolDefinition = {
   isMutation: true,
   isBulk: true,
   loadBeforeRecords: async (rawInput, ctx): Promise<CatalogToolLoadBeforeRecord[]> => {
-    const { tenantId } = assertTenantScope(ctx)
+    const scope = await resolveAiToolScope(ctx)
     const input: UpdateProductMediaDescriptionsInput =
       updateProductMediaDescriptionsInput.parse(rawInput)
     const em = resolveEm(ctx)
     const rows: CatalogToolLoadBeforeRecord[] = []
     for (const entry of input.mediaUpdates) {
-      const media = await loadProductMediaForScope(em, ctx, tenantId, entry.mediaId)
+      const media = await loadProductMediaForScope(em, ctx, scope, entry.mediaId)
       if (!media) continue
       const before = mediaSnapshot(media)
       rows.push({
@@ -708,7 +1381,7 @@ const updateProductMediaDescriptionsTool: CatalogAiToolDefinition = {
     return rows
   },
   handler: async (rawInput, ctx) => {
-    const { tenantId } = assertTenantScope(ctx)
+    const scope = await resolveAiToolScope(ctx)
     const input: UpdateProductMediaDescriptionsInput =
       updateProductMediaDescriptionsInput.parse(rawInput)
     const em = resolveEm(ctx)
@@ -716,7 +1389,7 @@ const updateProductMediaDescriptionsTool: CatalogAiToolDefinition = {
     const failedRecordIds: string[] = []
     const touched: Array<{ row: Attachment; patch: { altText?: string; caption?: string }; before: Record<string, unknown> }> = []
     for (const entry of input.mediaUpdates) {
-      const media = await loadProductMediaForScope(em, ctx, tenantId, entry.mediaId)
+      const media = await loadProductMediaForScope(em, ctx, scope, entry.mediaId)
       if (!media) {
         failedRecordIds.push(entry.mediaId)
         results.push({

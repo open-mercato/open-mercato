@@ -58,6 +58,11 @@ export class User {
   @Property({ name: 'kind', type: 'varchar', length: 20, default: 'human' })
   kind: UserKind = 'human'
 
+  // Personal display timezone (IANA). Null follows the organization default
+  // (see `.ai/specs/2026-05-18-date-locale-settings.md`).
+  @Property({ name: 'timezone', type: 'text', nullable: true })
+  timezone?: string | null
+
   @Property({ name: 'last_login_at', type: Date, nullable: true })
   lastLoginAt?: Date
 
@@ -69,6 +74,9 @@ export class User {
 
   @Property({ name: 'deleted_at', type: Date, nullable: true })
   deletedAt?: Date | null
+
+  @Property({ name: 'anonymized_at', type: Date, nullable: true })
+  anonymizedAt?: Date | null
 }
 
 @Entity({ tableName: 'roles' })
@@ -224,6 +232,11 @@ export class UserRole {
 export type SessionSsoProvenance = { configId: string; configUpdatedAt: number }
 
 @Entity({ tableName: 'sessions' })
+@Index({ name: 'sessions_expires_at_idx', properties: ['expiresAt'] })
+@Index({
+  name: 'sessions_deleted_at_idx',
+  expression: 'create index "sessions_deleted_at_idx" on "sessions" ("deleted_at") where "deleted_at" is not null',
+})
 export class Session {
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -251,6 +264,15 @@ export class Session {
 }
 
 @Entity({ tableName: 'password_resets' })
+@Index({ name: 'password_resets_expires_at_idx', properties: ['expiresAt'] })
+@Index({
+  name: 'password_resets_used_at_idx',
+  expression: 'create index "password_resets_used_at_idx" on "password_resets" ("used_at") where "used_at" is not null',
+})
+@Index({
+  name: 'password_resets_deleted_at_idx',
+  expression: 'create index "password_resets_deleted_at_idx" on "password_resets" ("deleted_at") where "deleted_at" is not null',
+})
 export class PasswordReset {
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -359,6 +381,19 @@ export class UserAcl {
   deletedAt?: Date | null
 }
 
+@Entity({ tableName: 'app_initializations' })
+@Unique({ name: 'app_initializations_name_unique', properties: ['name'] })
+export class AppInitialization {
+  @PrimaryKey({ type: 'uuid' })
+  id!: string
+
+  @Property({ type: 'text' })
+  name!: string
+
+  @Property({ name: 'completed_at', type: Date, nullable: true })
+  completedAt?: Date | null
+}
+
 @Entity({ tableName: 'user_consents' })
 @Unique({ properties: ['userId', 'tenantId', 'consentType'] })
 export class UserConsent {
@@ -392,6 +427,18 @@ export class UserConsent {
   @Property({ name: 'ip_address', type: 'text', nullable: true })
   ipAddress?: string | null
 
+  @Property({ name: 'document_id', type: 'uuid', nullable: true })
+  documentId?: string | null
+
+  @Property({ name: 'document_kind', type: 'text', nullable: true })
+  documentKind?: string | null
+
+  @Property({ name: 'document_version', type: 'integer', nullable: true })
+  documentVersion?: number | null
+
+  @Property({ name: 'document_content_hash', type: 'text', nullable: true })
+  documentContentHash?: string | null
+
   @Property({ name: 'integrity_hash', type: 'text', nullable: true })
   integrityHash?: string | null
 
@@ -403,4 +450,107 @@ export class UserConsent {
 
   @Property({ name: 'deleted_at', type: Date, nullable: true })
   deletedAt?: Date | null
+}
+
+@Entity({ tableName: 'consent_subjects' })
+@Index({
+  name: 'consent_subjects_user_tenant_unique',
+  expression:
+    'create unique index "consent_subjects_user_tenant_unique" on "consent_subjects" ("user_id", "tenant_id") where "tenant_id" is not null',
+})
+@Index({
+  name: 'consent_subjects_user_null_tenant_unique',
+  expression:
+    'create unique index "consent_subjects_user_null_tenant_unique" on "consent_subjects" ("user_id") where "tenant_id" is null',
+})
+export class ConsentSubject {
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'user_id', type: 'uuid' })
+  userId!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid', nullable: true })
+  tenantId?: string | null
+
+  // Base64-encoded 32 random bytes; stored as text so TenantDataEncryptionService encrypts it cleanly.
+  @Property({ name: 'subject_salt', type: 'text' })
+  subjectSalt!: string
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
+}
+
+@Entity({ tableName: 'consent_events' })
+@Index({
+  name: 'consent_events_subject_lookup_idx',
+  properties: ['subjectRef', 'tenantId', 'consentType', 'occurredAt'],
+})
+@Index({
+  name: 'consent_events_idempotency_tenant_unique',
+  expression:
+    'create unique index "consent_events_idempotency_tenant_unique" on "consent_events" ("subject_ref", "tenant_id", "idempotency_key") where "tenant_id" is not null',
+})
+@Index({
+  name: 'consent_events_idempotency_null_tenant_unique',
+  expression:
+    'create unique index "consent_events_idempotency_null_tenant_unique" on "consent_events" ("subject_ref", "idempotency_key") where "tenant_id" is null',
+})
+export class ConsentEvent {
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'subject_ref', type: 'text' })
+  subjectRef!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid', nullable: true })
+  tenantId?: string | null
+
+  @Property({ name: 'organization_id', type: 'uuid', nullable: true })
+  organizationId?: string | null
+
+  @Property({ name: 'consent_type', type: 'text' })
+  consentType!: string
+
+  @Property({ name: 'action', type: 'text' })
+  action!: 'granted' | 'withdrawn'
+
+  @Property({ name: 'occurred_at', type: Date })
+  occurredAt!: Date
+
+  @Property({ name: 'source', type: 'text', nullable: true })
+  source?: string | null
+
+  @Property({ name: 'ip_address', type: 'text', nullable: true })
+  ipAddress?: string | null
+
+  @Property({ name: 'document_id', type: 'uuid', nullable: true })
+  documentId?: string | null
+
+  @Property({ name: 'document_kind', type: 'text', nullable: true })
+  documentKind?: string | null
+
+  @Property({ name: 'document_version', type: 'integer', nullable: true })
+  documentVersion?: number | null
+
+  @Property({ name: 'document_content_hash', type: 'text', nullable: true })
+  documentContentHash?: string | null
+
+  @Property({ name: 'label_key', type: 'text', nullable: true })
+  labelKey?: string | null
+
+  @Property({ name: 'label_hash', type: 'text', nullable: true })
+  labelHash?: string | null
+
+  @Property({ name: 'idempotency_key', type: 'text' })
+  idempotencyKey!: string
+
+  @Property({ name: 'integrity_hash', type: 'text' })
+  integrityHash!: string
+
+  @Property({ name: 'anonymized_at', type: Date, nullable: true })
+  anonymizedAt?: Date | null
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
 }

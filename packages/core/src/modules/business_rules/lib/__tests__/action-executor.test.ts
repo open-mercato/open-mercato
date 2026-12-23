@@ -621,6 +621,32 @@ describe('Action Executor', () => {
         },
       }
 
+      it.each(['/api/auth/login', '/api/business_rules/execute', '/api/business_rules/execute/'])(
+        'refuses %s before creating a key or dispatching a request',
+        async (endpoint) => {
+          const { context, createdApiKeys } = createOpenMercatoContext({
+            openMercatoEndpointOptions: [{
+              id: `POST ${endpoint}`,
+              path: endpoint,
+              method: 'POST',
+              label: `POST ${endpoint}`,
+              summary: null,
+              operationId: null,
+            }],
+          })
+
+          const result = await executeAction({
+            type: 'CALL_OPEN_MERCATO',
+            config: { endpoint, method: 'POST', apiKeyId: apiKeyProfileId },
+          }, context)
+
+          expect(result.success).toBe(false)
+          expect(result.error).toContain('currently available /api/* endpoint')
+          expect(createdApiKeys).toHaveLength(0)
+          expect(mockFetch).not.toHaveBeenCalled()
+        },
+      )
+
       it('should refuse to mint a key when the rule author cannot grant the profile roles', async () => {
         mockSuccessfulResponse()
         mockAssertActorCanGrantRoles.mockImplementation(async () => {
@@ -749,6 +775,41 @@ describe('Action Executor', () => {
         expect(createdApiKeys[0].deletedAt).toBeInstanceOf(Date)
       })
 
+      it('keeps one temporary key alive while retrying a marked authentication rejection', async () => {
+        const { context, createdApiKeys } = createOpenMercatoContext()
+        mockFetch.mockImplementationOnce(async () => {
+          expect(createdApiKeys[0].deletedAt).toBeFalsy()
+          return new Response(null, { status: 429, headers: { 'retry-after': '1', 'x-om-api-key-verification-throttled': '1' } })
+        }).mockImplementationOnce(async () => {
+          expect(createdApiKeys[0].deletedAt).toBeFalsy()
+          return new Response('{"ok":true}', { status: 200, headers: { 'content-type': 'application/json' } })
+        })
+        const result = await executeAction({
+          type: 'CALL_OPEN_MERCATO',
+          config: { endpoint: '/api/business_rules/rules', method: 'POST', apiKeyId: apiKeyProfileId, body: { value: 1 } },
+        }, context)
+        expect(result.success).toBe(true)
+        expect(mockFetch).toHaveBeenCalledTimes(2)
+        expect(mockFetch.mock.calls[0]).toEqual(mockFetch.mock.calls[1])
+        expect((mockFetch.mock.calls[0][1] as RequestInit).redirect).toBe('manual')
+        expect(createdApiKeys).toHaveLength(1)
+        expect(createdApiKeys[0].deletedAt).toBeInstanceOf(Date)
+      })
+
+      it.each([429, 302])('does not replay a domain response or redirect with status %s', async (status) => {
+        const { context, createdApiKeys } = createOpenMercatoContext()
+        mockFetch.mockResolvedValue(new Response(null, { status, headers: { 'retry-after': '1', location: 'https://external.example.test/api/action' } }))
+        const result = await executeAction({
+          type: 'CALL_OPEN_MERCATO',
+          config: { endpoint: '/api/business_rules/rules', method: 'POST', apiKeyId: apiKeyProfileId },
+        }, context)
+        expect(result.success).toBe(false)
+        expect(mockFetch).toHaveBeenCalledTimes(1)
+        expect((mockFetch.mock.calls[0][1] as RequestInit).redirect).toBe('manual')
+        expect(createdApiKeys).toHaveLength(1)
+        expect(createdApiKeys[0].deletedAt).toBeInstanceOf(Date)
+      })
+
       it.each([
         { kind: 'session', sessionUserId: 'user-123', expectedSuccess: false },
         { kind: 'independent', sessionUserId: null, expectedSuccess: true },
@@ -862,6 +923,28 @@ describe('Action Executor', () => {
         expect(JSON.parse(options.body)).toEqual({ entityId: 'wo-001', priority: 'HIGH' })
       })
 
+      it('preserves quotes in a JSON string and serializes bare placeholders as typed values', async () => {
+        mockFetch.mockResolvedValue(new Response('{}', { headers: { 'content-type': 'application/json' } }))
+        const displayName = 'Marta "MJ" Nowak'
+        const options = { weekdays: ['Monday'], retries: 2 }
+        const { context } = createOpenMercatoContext({
+          data: { displayName, options, enabled: true },
+        })
+        await executeAction({
+          type: 'CALL_OPEN_MERCATO',
+          config: {
+            endpoint: '/api/business_rules/rules',
+            method: 'POST',
+            apiKeyId: apiKeyProfileId,
+            body: '{"displayName":"{{data.displayName}}","options":{{data.options}},"enabled":{{data.enabled}}}',
+          },
+        }, context)
+
+        const requestBody = mockFetch.mock.calls[0]?.[1]?.body
+        expect(typeof requestBody).toBe('string')
+        expect(JSON.parse(String(requestBody))).toEqual({ displayName, options, enabled: true })
+      })
+
       it('should mark the action as failed on non-2xx responses', async () => {
         mockFetch.mockResolvedValue({
           ok: false,
@@ -900,6 +983,94 @@ describe('Action Executor', () => {
         expect(result.success).toBe(false)
         expect(result.error).toContain('currently available /api/* endpoint')
         expect(mockFetch).not.toHaveBeenCalled()
+      })
+
+      it('resolves the endpoint from registered API route manifests when openMercatoEndpointOptions is omitted', async () => {
+        const { registerApiRouteManifests } = await import('@open-mercato/shared/modules/registry')
+        const { registerModules } = await import('@open-mercato/shared/lib/modules/registry')
+        const loadTarget = jest.fn(async () => ({
+          openApi: { methods: { GET: { summary: 'List people' } } },
+        }))
+        const loadOther = jest.fn(async () => ({}))
+        registerModules([{ id: 'customers' }])
+        registerApiRouteManifests([
+          { moduleId: 'customers', kind: 'route-file', path: '/customers/people', methods: ['GET'], load: loadTarget },
+          { moduleId: 'sales', kind: 'route-file', path: '/sales/orders', methods: ['GET'], load: loadOther },
+        ])
+        mockSuccessfulResponse()
+        const { context, createdApiKeys } = createOpenMercatoContext({
+          openMercatoEndpointOptions: undefined,
+        })
+
+        try {
+          const result = await executeAction({
+            type: 'CALL_OPEN_MERCATO',
+            config: {
+              endpoint: '/api/customers/people',
+              method: 'GET',
+              apiKeyId: apiKeyProfileId,
+            },
+          }, context)
+
+          expect(result.success).toBe(true)
+          expect(loadTarget).toHaveBeenCalledTimes(1)
+          expect(loadOther).not.toHaveBeenCalled()
+          expect(createdApiKeys).toHaveLength(1)
+          expect(mockFetch).toHaveBeenCalledTimes(1)
+          expect(mockFetch.mock.calls[0]?.[0]).toBe('http://localhost:3000/api/customers/people')
+        } finally {
+          registerApiRouteManifests([])
+        }
+      })
+
+      it('fails closed when route.load() throws or endpoint is excluded with openMercatoEndpointOptions omitted', async () => {
+        const { registerApiRouteManifests } = await import('@open-mercato/shared/modules/registry')
+        const { registerModules } = await import('@open-mercato/shared/lib/modules/registry')
+        const loadExcluded = jest.fn(async () => ({}))
+        registerModules([{ id: 'customers' }])
+        registerApiRouteManifests([
+          {
+            moduleId: 'customers',
+            kind: 'route-file',
+            path: '/customers/broken',
+            methods: ['GET'],
+            load: async () => {
+              throw new Error('broken route')
+            },
+          },
+          {
+            moduleId: 'business_rules',
+            kind: 'route-file',
+            path: '/business_rules/execute',
+            methods: ['POST'],
+            load: loadExcluded,
+          },
+        ])
+        mockSuccessfulResponse()
+        const { context, createdApiKeys } = createOpenMercatoContext({
+          openMercatoEndpointOptions: undefined,
+        })
+
+        try {
+          const brokenResult = await executeAction({
+            type: 'CALL_OPEN_MERCATO',
+            config: { endpoint: '/api/customers/broken', method: 'GET', apiKeyId: apiKeyProfileId },
+          }, context)
+          expect(brokenResult.success).toBe(false)
+          expect(brokenResult.error).toContain('currently available /api/* endpoint')
+
+          const excludedResult = await executeAction({
+            type: 'CALL_OPEN_MERCATO',
+            config: { endpoint: '/api/business_rules/execute', method: 'POST', apiKeyId: apiKeyProfileId },
+          }, context)
+          expect(excludedResult.success).toBe(false)
+          expect(excludedResult.error).toContain('currently available /api/* endpoint')
+          expect(loadExcluded).not.toHaveBeenCalled()
+          expect(createdApiKeys).toHaveLength(0)
+          expect(mockFetch).not.toHaveBeenCalled()
+        } finally {
+          registerApiRouteManifests([])
+        }
       })
     })
 

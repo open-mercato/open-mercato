@@ -2,7 +2,18 @@ import * as React from 'react'
 import { act, render, screen } from '@testing-library/react'
 import { BrandStyleRuntime } from '../BrandStyleRuntime'
 import { useBrandStyle } from '../useBrandStyle'
-import { BRAND_STYLE_ELEMENT_ID, BRAND_STYLE_STORAGE_KEY, getBrandStyle, saveBrandStyle, type BrandStyle } from '../brand-style'
+import {
+  BRAND_STYLE_ELEMENT_ID,
+  BRAND_STYLE_STORAGE_KEY,
+  brandStyleCss,
+  brandStyleSchema,
+  contrastRatio,
+  getBrandStyle,
+  pickReadableForeground,
+  saveBrandStyle,
+  type BrandStyle,
+} from '../brand-style'
+import * as sharedBrandStyle from '@open-mercato/shared/lib/branding/brand-style'
 
 const sample: BrandStyle = {
   version: 1,
@@ -26,8 +37,8 @@ it('applies both theme rules, updates subscribers and restores untouched default
   act(() => saveBrandStyle(sample))
   expect(screen.getByTestId('logo').textContent).toBe(sample.logo)
   const rules = document.getElementById(BRAND_STYLE_ELEMENT_ID)?.textContent
-  expect(rules).toContain(':root:not(.dark){--primary:#124488;')
-  expect(rules).toContain(':root.dark{--primary:#AACCFF;')
+  expect(rules).toContain('html:root:not(.dark){--primary:#124488;')
+  expect(rules).toContain('html:root.dark{--primary:#AACCFF;')
   expect(rules).not.toContain('--status-')
   expect(rules).not.toContain('--accent-indigo')
   act(() => saveBrandStyle(null))
@@ -90,4 +101,11 @@ it('keeps the prior style if storage is unavailable and does not emit a success 
   expect(getBrandStyle()).toEqual(sample)
   expect(listener).not.toHaveBeenCalled()
   window.removeEventListener('om-brand-style-change', listener)
+})
+
+it('re-exports brand-style helpers directly from @open-mercato/shared/lib/branding/brand-style', () => {
+  expect(brandStyleSchema).toBe(sharedBrandStyle.brandStyleSchema)
+  expect(brandStyleCss).toBe(sharedBrandStyle.brandStyleCss)
+  expect(contrastRatio).toBe(sharedBrandStyle.contrastRatio)
+  expect(pickReadableForeground).toBe(sharedBrandStyle.pickReadableForeground)
 })

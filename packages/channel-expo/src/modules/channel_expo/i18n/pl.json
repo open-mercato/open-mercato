@@ -1,0 +1,4 @@
+{
+  "channel_expo.credentials.accessToken.helpText": "Wymagany tylko wtedy, gdy projekt korzysta z rozszerzonej ochrony powiadomień push Expo. W panelu Expo przejdź do Account → Access Tokens. Token jest przechowywany w postaci zaszyfrowanej.",
+  "channel_expo.credentials.accessToken.label": "Token dostępu Expo (opcjonalny)"
+}

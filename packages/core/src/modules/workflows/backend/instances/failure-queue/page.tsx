@@ -16,6 +16,8 @@ import { InstanceStatusBadge } from '../../../components/run/RunStatusBadge'
 import { useLiveRunUpdates } from '../../../components/run/useLiveRunUpdates'
 import { formatElapsedSince } from '../../../lib/run-duration'
 import type { FailureGroup } from '../../../lib/failure-grouping'
+import { localizeRuntimeErrorMessage } from '../../../lib/workflow-failure-message'
+import { resolveBulkReplayStartedMessage } from '../../../lib/failure-queue-messages'
 
 const PAGE_SIZE = 50
 
@@ -26,6 +28,7 @@ type FailureQueueRow = {
   status: string
   currentStepId: string | null
   errorMessage: string | null
+  errorDetails?: unknown
   retryCount: number
   startedAt: string
   completedAt: string | null
@@ -118,10 +121,7 @@ export default function WorkflowFailureQueuePage() {
       return {
         ok: true,
         progressJobId: result.result.progressJobId,
-        message:
-          action === 'retry'
-            ? t('workflows.failureQueue.messages.retryStarted', 'Replay started. Track progress in the top bar.')
-            : t('workflows.failureQueue.messages.cancelStarted', 'Cancellation started. Track progress in the top bar.'),
+        message: resolveBulkReplayStartedMessage(action, result.result.progressJobId, t),
       }
     },
     [confirmDialog, t]
@@ -152,7 +152,9 @@ export default function WorkflowFailureQueuePage() {
         meta: { truncate: true, maxWidth: 420 },
         cell: ({ row }) => {
           const attention = row.original.metadata?.attention
-          const message = row.original.errorMessage ?? attention?.reason ?? null
+          const message = row.original.errorMessage
+            ? localizeRuntimeErrorMessage(row.original.errorMessage, row.original.errorDetails, t)
+            : attention?.reason ?? null
           return (
             <div className="text-sm">
               <div className="text-foreground">

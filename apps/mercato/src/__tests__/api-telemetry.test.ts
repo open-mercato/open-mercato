@@ -1,19 +1,31 @@
-import { NextRequest } from 'next/server'
+import { NextRequest, NextResponse } from 'next/server'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { InvalidDatabaseExecutionContextError } from '@open-mercato/shared/lib/db/runtime'
+import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { ApiRouteManifestEntry, HttpMethod } from '@open-mercato/shared/modules/registry'
+import { registerRequestGate, unregisterRequestGate } from '@open-mercato/shared/lib/runtime/request-gate'
 
-// The default-off runtime bridge is mocked so we can assert dispatcher wiring
-// 5xx + recordHttpDuration on every completed request) without a real backend.
-// The semconv histogram shape recordHttpDuration emits is covered by the
-// telemetry package's own nextjs tests; here we only verify the dispatcher
-// calls it with the right method/route/status.
+// The default-off runtime bridge uses the real `recordTelemetryHttpDuration`
+// fan-out and observer registries backed by a stub OTel runtime so we assert
+// both OTLP forwarding and HTTP observer wiring without a real backend.
 const mockReportError = jest.fn()
+const mockReportTelemetryError = jest.fn()
 const mockRecordHttpDuration = jest.fn()
-jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
-  getTelemetryRuntime: () => ({
-    reportError: mockReportError,
-    recordHttpDuration: mockRecordHttpDuration,
-  }),
-}))
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => {
+  const actual = jest.requireActual('@open-mercato/shared/lib/telemetry/runtime')
+  return {
+    ...actual,
+    reportTelemetryError: (...args: unknown[]) => mockReportTelemetryError(...args),
+  }
+})
+
+import {
+  registerTelemetryHttpObserver,
+  registerTelemetryRuntime,
+  resetTelemetryObserversForTests,
+  resetTelemetryRuntime,
+  type TelemetryHttpEvent,
+} from '@open-mercato/shared/lib/telemetry/runtime'
 
 // The dispatcher bootstraps through the API-only entry point; mocking `@/bootstrap`
 // alone would let the real module graph (and `@open-mercato/ui`'s ESM deps) load here.
@@ -27,27 +39,201 @@ jest.mock('@/bootstrap', () => ({
   isBootstrapped: jest.fn(() => true),
 }))
 
+const mockResolveAuthFromRequestDetailed = jest.fn(async () => ({ auth: null, status: 'unauthenticated' as string }) as {
+  auth: { sub: string; tenantId?: string | null; orgId?: string | null; roles?: string[] } | null
+  status: string
+  retryAfterMs?: number
+})
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
-  resolveAuthFromRequestDetailed: jest.fn(async () => ({ auth: null, status: 'unauthenticated' })),
+  attachTrustedAuthContext: jest.requireActual('@open-mercato/shared/lib/auth/server').attachTrustedAuthContext,
+  resolveAuthFromRequestDetailed: (...args: unknown[]) => mockResolveAuthFromRequestDetailed(...(args as [])),
+  shareDispatcherAuthResolution: jest.fn(),
 }))
 
+const mockUserHasAllFeatures = jest.fn(async () => false)
+const mockLoadAcl = jest.fn(async () => ({ features: [], isSuperAdmin: false, organizations: [] }))
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
-  createRequestContainer: async () => ({ resolve: () => null }),
+  createRequestContainer: async () => ({
+    resolve: (name: string) => {
+      if (name === 'rbacService') {
+        return { userHasAllFeatures: mockUserHasAllFeatures, loadAcl: mockLoadAcl }
+      }
+      return null
+    },
+  }),
 }))
 
-// Three public routes: a 200, a 5xx (throws), and a returned 4xx.
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveFeatureCheckContext: jest.fn(async () => ({
+    scope: { tenantId: 'tenant-1', selectedId: null },
+    organizationId: null,
+    allowedOrganizationIds: null,
+  })),
+}))
+
+const mockGetCachedRateLimiterService = jest.fn(() => null as { trustProxyDepth: number } | null)
+jest.mock('@open-mercato/core/bootstrap', () => ({
+  getCachedRateLimiterService: () => mockGetCachedRateLimiterService(),
+}))
+
+const mockCheckRateLimit = jest.fn(async () => null as NextResponse | null)
+jest.mock('@open-mercato/shared/lib/ratelimit/helpers', () => {
+  const actual = jest.requireActual('@open-mercato/shared/lib/ratelimit/helpers')
+  return {
+    ...actual,
+    checkRateLimit: (...args: unknown[]) => mockCheckRateLimit(...(args as [])),
+  }
+})
+
+const mockReadRateLimitEnabled = jest.fn(() => false)
+jest.mock('@open-mercato/shared/lib/ratelimit/config', () => {
+  const actual = jest.requireActual('@open-mercato/shared/lib/ratelimit/config')
+  return {
+    ...actual,
+    readRateLimitEnabled: () => mockReadRateLimitEnabled(),
+  }
+})
+
+const mockReadSelectedRateLimitAdmissionProviderId = jest.fn(() => null as string | null)
+const mockPrepareRateLimitAdmissionProvider = jest.fn(async () => undefined)
+const mockEvaluateRateLimitAdmissionGuard = jest.fn(
+  async () => ({ action: 'allow' }) as { action: 'allow' } | { action: 'reject'; response: Response },
+)
+jest.mock('@open-mercato/shared/lib/ratelimit/admission', () => {
+  const actual = jest.requireActual('@open-mercato/shared/lib/ratelimit/admission')
+  return {
+    ...actual,
+    readSelectedRateLimitAdmissionProviderId: () => mockReadSelectedRateLimitAdmissionProviderId(),
+    prepareRateLimitAdmissionProvider: () => mockPrepareRateLimitAdmissionProvider(),
+    evaluateRateLimitAdmissionGuard: (...args: unknown[]) => mockEvaluateRateLimitAdmissionGuard(...(args as [])),
+  }
+})
+
+const mockGetApiInterceptorsForRoute = jest.fn(
+  () => [] as Array<{ interceptor: { before?: (...args: unknown[]) => unknown; after?: (...args: unknown[]) => unknown; features?: string[] } }>,
+)
+jest.mock('@open-mercato/shared/lib/crud/interceptor-registry', () => {
+  const actual = jest.requireActual('@open-mercato/shared/lib/crud/interceptor-registry')
+  return {
+    ...actual,
+    getApiInterceptorsForRoute: (...args: unknown[]) => mockGetApiInterceptorsForRoute(...(args as [])),
+  }
+})
+
+const mockRunApiInterceptorsBefore = jest.fn(
+  async () => ({ ok: true }) as { ok: true } | { ok: false; statusCode: number; body: Record<string, unknown> },
+)
+jest.mock('@open-mercato/shared/lib/crud/interceptor-runner', () => {
+  const actual = jest.requireActual('@open-mercato/shared/lib/crud/interceptor-runner')
+  return {
+    ...actual,
+    runApiInterceptorsBefore: (...args: unknown[]) => mockRunApiInterceptorsBefore(...(args as [])),
+  }
+})
+
+const actualDbRuntime = jest.requireActual('@open-mercato/shared/lib/db/runtime')
+const mockRunWithDatabaseExecutionContext = jest.fn(
+  <T,>(context: unknown, callback: () => T) => actualDbRuntime.runWithDatabaseExecutionContext(context, callback),
+)
+jest.mock('@open-mercato/shared/lib/db/runtime', () => {
+  const actual = jest.requireActual('@open-mercato/shared/lib/db/runtime')
+  return {
+    ...actual,
+    runWithDatabaseExecutionContext: (context: unknown, callback: () => unknown) =>
+      mockRunWithDatabaseExecutionContext(context, callback),
+  }
+})
+
+// Routes covering public 200/400/500, pre-handler throw sites, auth-gated 401/403/429/503, and rate-limited 429 paths.
 const okHandler = async () => new Response('ok', { status: 200 })
 const throwingHandler = async () => {
   throw new Error('boom')
 }
+const primitiveThrowingHandler = async () => {
+  throw 'primitive-boom'
+}
 const badRequestHandler = async () => new Response('bad', { status: 400 })
+const crudErrorHandler = async () => {
+  throw new CrudHttpError(409, { error: 'conflict' })
+}
+const mockBeforeAuth = jest.fn(async () => null as Response | null)
+const mockFindApiRouteManifestMatch = jest.fn((_routes: ApiRouteManifestEntry[], method: HttpMethod, pathname: string) => {
+  const route = getMockedApiRoutes().find((entry) => entry.path === pathname && entry.methods.includes(method))
+  return route ? { route, params: {} } : undefined
+})
 
 function getMockedApiRoutes(): ApiRouteManifestEntry[] {
   const publicMeta = { metadata: { GET: { requireAuth: false } } }
   return [
     { moduleId: 'tele', kind: 'route-file', path: '/tele/ok', methods: ['GET'], load: async () => ({ GET: okHandler, ...publicMeta }) },
     { moduleId: 'tele', kind: 'route-file', path: '/tele/boom', methods: ['GET'], load: async () => ({ GET: throwingHandler, ...publicMeta }) },
+    { moduleId: 'tele', kind: 'route-file', path: '/tele/primitive-boom', methods: ['GET'], load: async () => ({ GET: primitiveThrowingHandler, ...publicMeta }) },
+    {
+      moduleId: 'tele',
+      kind: 'route-file',
+      path: '/tele/load-boom',
+      methods: ['GET'],
+      load: async () => {
+        throw new Error('route load failed')
+      },
+    },
+    {
+      moduleId: 'tele',
+      kind: 'route-file',
+      path: '/tele/before-auth',
+      methods: ['GET'],
+      load: async () => ({ GET: okHandler, beforeAuth: mockBeforeAuth, ...publicMeta }),
+    },
     { moduleId: 'tele', kind: 'route-file', path: '/tele/bad', methods: ['GET'], load: async () => ({ GET: badRequestHandler, ...publicMeta }) },
+    {
+      moduleId: 'tele',
+      kind: 'route-file',
+      path: '/tele/protected',
+      methods: ['GET'],
+      load: async () => ({ GET: okHandler, metadata: { GET: { requireAuth: true } } }),
+    },
+    {
+      moduleId: 'tele',
+      kind: 'route-file',
+      path: '/tele/feature',
+      methods: ['GET'],
+      load: async () => ({ GET: okHandler, metadata: { GET: { requireAuth: true, requireFeatures: ['tele.read'] } } }),
+    },
+    {
+      moduleId: 'tele',
+      kind: 'route-file',
+      path: '/tele/limited',
+      methods: ['GET'],
+      load: async () => ({
+        GET: okHandler,
+        metadata: { GET: { requireAuth: false, rateLimit: { points: 1, duration: 60, keyPrefix: 'tele-limited' } } },
+      }),
+    },
+    {
+      moduleId: 'tele',
+      kind: 'route-file',
+      path: '/tele/no-handler',
+      methods: ['GET'],
+      load: async () => ({ ...publicMeta }),
+    },
+    {
+      moduleId: 'tele',
+      kind: 'route-file',
+      path: '/tele/crud-error',
+      methods: ['GET'],
+      load: async () => ({ GET: crudErrorHandler, ...publicMeta }),
+    },
+    {
+      moduleId: 'apm',
+      kind: 'route-file',
+      path: '/apm/health',
+      methods: ['GET'],
+      load: async () => ({
+        GET: okHandler,
+        beforeAuth: mockBeforeAuth,
+        metadata: { GET: { requireAuth: false, skipApmTracking: true } },
+      }),
+    },
   ]
 }
 
@@ -62,10 +248,8 @@ jest.mock('@open-mercato/shared/modules/registry', () => {
   return {
     ...actual,
     registerBackendRouteManifests: jest.fn(),
-    findApiRouteManifestMatch: jest.fn((_routes: ApiRouteManifestEntry[], method: HttpMethod, pathname: string) => {
-      const route = getMockedApiRoutes().find((entry) => entry.path === pathname && entry.methods.includes(method))
-      return route ? { route, params: {} } : undefined
-    }),
+    findApiRouteManifestMatch: (routes: ApiRouteManifestEntry[], method: HttpMethod, pathname: string) =>
+      mockFindApiRouteManifestMatch(routes, method, pathname),
   }
 })
 
@@ -73,15 +257,62 @@ jest.mock('@open-mercato/shared/modules/registry', () => {
 import { registerModules } from '@open-mercato/shared/lib/i18n/server'
 registerModules([{ id: 'tele' }] as never)
 
-import { GET } from '@/app/api/[...slug]/route'
+import { GET, POST } from '@/app/api/[...slug]/route'
 
-function request(path: string): NextRequest {
-  return new NextRequest(`http://localhost/api${path}`, { method: 'GET' })
+function request(path: string, init?: RequestInit): NextRequest {
+  return new NextRequest(`http://localhost/api${path}`, { method: 'GET', ...init })
 }
 
 beforeEach(() => {
-  mockReportError.mockClear()
-  mockRecordHttpDuration.mockClear()
+  mockReportError.mockReset()
+  mockReportTelemetryError.mockReset()
+  mockRecordHttpDuration.mockReset()
+  resetTelemetryObserversForTests()
+  registerTelemetryRuntime({
+    canUseGlobalTracePropagation: () => false,
+    captureTraceContext: () => ({}),
+    continueTrace: (_carrier, _name, fn) => fn(),
+    recordHttpDuration: mockRecordHttpDuration,
+    reportError: mockReportError,
+    shutdown: async () => {},
+  })
+  mockResolveAuthFromRequestDetailed.mockReset()
+  mockResolveAuthFromRequestDetailed.mockResolvedValue({ auth: null, status: 'unauthenticated' })
+  mockUserHasAllFeatures.mockReset()
+  mockUserHasAllFeatures.mockResolvedValue(false)
+  mockGetCachedRateLimiterService.mockReset()
+  mockGetCachedRateLimiterService.mockReturnValue(null)
+  mockCheckRateLimit.mockReset()
+  mockCheckRateLimit.mockResolvedValue(null)
+  mockReadRateLimitEnabled.mockReset()
+  mockReadRateLimitEnabled.mockReturnValue(false)
+  mockReadSelectedRateLimitAdmissionProviderId.mockReset()
+  mockReadSelectedRateLimitAdmissionProviderId.mockReturnValue(null)
+  mockPrepareRateLimitAdmissionProvider.mockReset()
+  mockPrepareRateLimitAdmissionProvider.mockResolvedValue(undefined)
+  mockEvaluateRateLimitAdmissionGuard.mockReset()
+  mockEvaluateRateLimitAdmissionGuard.mockResolvedValue({ action: 'allow' })
+  mockGetApiInterceptorsForRoute.mockReset()
+  mockGetApiInterceptorsForRoute.mockReturnValue([])
+  mockRunApiInterceptorsBefore.mockReset()
+  mockRunApiInterceptorsBefore.mockResolvedValue({ ok: true })
+  mockRunWithDatabaseExecutionContext.mockReset()
+  mockRunWithDatabaseExecutionContext.mockImplementation((context: unknown, callback: () => unknown) =>
+    actualDbRuntime.runWithDatabaseExecutionContext(context, callback),
+  )
+  mockBeforeAuth.mockReset()
+  mockBeforeAuth.mockResolvedValue(null)
+  mockFindApiRouteManifestMatch.mockReset()
+  mockFindApiRouteManifestMatch.mockImplementation((_routes: ApiRouteManifestEntry[], method: HttpMethod, pathname: string) => {
+    const route = getMockedApiRoutes().find((entry) => entry.path === pathname && entry.methods.includes(method))
+    return route ? { route, params: {} } : undefined
+  })
+})
+
+afterEach(() => {
+  unregisterRequestGate('telemetry-test-gate')
+  resetTelemetryObserversForTests()
+  resetTelemetryRuntime()
 })
 
 describe('API dispatcher telemetry wiring', () => {
@@ -121,5 +352,613 @@ describe('API dispatcher telemetry wiring', () => {
 
     expect(mockRecordHttpDuration).toHaveBeenCalledTimes(1)
     expect(mockRecordHttpDuration).toHaveBeenCalledWith('GET', '/tele/bad', 400, expect.any(Number))
+  })
+
+  it('records HTTP duration with a bounded <admission> label on admitRequest rejections (429 and 503)', async () => {
+    registerRequestGate({
+      id: 'telemetry-test-gate',
+      evaluate: () => ({ response: Response.json({ error: 'shedding' }, { status: 503 }) }),
+    })
+    const res503 = await GET(request('/tele/ok'), { params: Promise.resolve({ slug: ['tele', 'ok'] }) })
+    expect(res503.status).toBe(503)
+    expect(mockRecordHttpDuration).toHaveBeenCalledWith('GET', '<admission>', 503, expect.any(Number))
+
+    mockRecordHttpDuration.mockClear()
+    unregisterRequestGate('telemetry-test-gate')
+    registerRequestGate({
+      id: 'telemetry-test-gate',
+      evaluate: () => ({ response: Response.json({ error: 'too many requests' }, { status: 429 }) }),
+    })
+    const res429 = await GET(request('/tele/ok'), { params: Promise.resolve({ slug: ['tele', 'ok'] }) })
+    expect(res429.status).toBe(429)
+    expect(mockRecordHttpDuration).toHaveBeenCalledWith('GET', '<admission>', 429, expect.any(Number))
+  })
+
+  it('records HTTP duration on authError 401 responses', async () => {
+    const res = await GET(request('/tele/protected'), { params: Promise.resolve({ slug: ['tele', 'protected'] }) })
+    expect(res.status).toBe(401)
+    expect(mockRecordHttpDuration).toHaveBeenCalledTimes(1)
+    expect(mockRecordHttpDuration).toHaveBeenCalledWith('GET', '/tele/protected', 401, expect.any(Number))
+  })
+
+  it('records HTTP duration on authError 403 responses', async () => {
+    mockResolveAuthFromRequestDetailed.mockResolvedValueOnce({
+      auth: { sub: 'user-1', tenantId: 'tenant-1', orgId: null, roles: [] },
+      status: 'authenticated',
+    })
+    const res = await GET(request('/tele/feature'), { params: Promise.resolve({ slug: ['tele', 'feature'] }) })
+    expect(res.status).toBe(403)
+    expect(mockRecordHttpDuration).toHaveBeenCalledTimes(1)
+    expect(mockRecordHttpDuration).toHaveBeenCalledWith('GET', '/tele/feature', 403, expect.any(Number))
+  })
+
+  it('records HTTP duration on authResolution error 503 and throttled 429 responses', async () => {
+    mockResolveAuthFromRequestDetailed.mockResolvedValueOnce({
+      auth: null,
+      status: 'error',
+    })
+    const res503 = await GET(request('/tele/protected'), { params: Promise.resolve({ slug: ['tele', 'protected'] }) })
+    expect(res503.status).toBe(503)
+    expect(mockRecordHttpDuration).toHaveBeenCalledWith('GET', '/tele/protected', 503, expect.any(Number))
+
+    mockRecordHttpDuration.mockClear()
+    mockResolveAuthFromRequestDetailed.mockResolvedValueOnce({
+      auth: null,
+      status: 'error',
+      retryAfterMs: 5000,
+    })
+    const res429 = await GET(request('/tele/protected'), { params: Promise.resolve({ slug: ['tele', 'protected'] }) })
+    expect(res429.status).toBe(429)
+    expect(mockRecordHttpDuration).toHaveBeenCalledWith('GET', '/tele/protected', 429, expect.any(Number))
+  })
+
+  it('records HTTP duration on rateLimitError 429 responses', async () => {
+    mockGetCachedRateLimiterService.mockReturnValueOnce({ trustProxyDepth: 0 })
+    mockCheckRateLimit.mockResolvedValueOnce(NextResponse.json({ error: 'Too many requests' }, { status: 429 }))
+
+    const res = await GET(request('/tele/limited'), { params: Promise.resolve({ slug: ['tele', 'limited'] }) })
+    expect(res.status).toBe(429)
+    expect(mockRecordHttpDuration).toHaveBeenCalledTimes(1)
+    expect(mockRecordHttpDuration).toHaveBeenCalledWith('GET', '/tele/limited', 429, expect.any(Number))
+  })
+
+  it('does NOT record HTTP duration for unmatched 404 scanner paths', async () => {
+    const res = await GET(request('/nonexistent/wp-login.php'), { params: Promise.resolve({ slug: ['nonexistent', 'wp-login.php'] }) })
+    expect(res.status).toBe(404)
+    expect(mockRecordHttpDuration).not.toHaveBeenCalled()
+  })
+
+  it('reports and records a 500 when match.route.load() throws, then re-throws', async () => {
+    const release = jest.fn()
+    registerRequestGate({
+      id: 'telemetry-test-gate',
+      evaluate: () => null,
+      onAdmitted: () => release,
+    })
+
+    await expect(GET(request('/tele/load-boom'), { params: Promise.resolve({ slug: ['tele', 'load-boom'] }) })).rejects.toThrow('route load failed')
+
+    expect(release).toHaveBeenCalledTimes(1)
+    expect(mockReportError).toHaveBeenCalledTimes(1)
+    const [error, ctx] = mockReportError.mock.calls[0]
+    expect((error as Error).message).toBe('route load failed')
+    expect(ctx?.attributes).toMatchObject({
+      'http.request.method': 'GET',
+      'http.route': '/tele/load-boom',
+      'http.response.status_code': 500,
+    })
+    expect(mockRecordHttpDuration).toHaveBeenCalledTimes(1)
+    expect(mockRecordHttpDuration).toHaveBeenCalledWith('GET', '/tele/load-boom', 500, expect.any(Number))
+  })
+
+  it('reports and records a 500 when beforeAuth throws, then re-throws', async () => {
+    const failure = new Error('beforeAuth failed')
+    mockBeforeAuth.mockRejectedValueOnce(failure)
+
+    await expect(GET(request('/tele/before-auth'), { params: Promise.resolve({ slug: ['tele', 'before-auth'] }) })).rejects.toBe(failure)
+
+    expect(mockReportError).toHaveBeenCalledTimes(1)
+    expect(mockReportError).toHaveBeenCalledWith(failure, {
+      attributes: {
+        'http.request.method': 'GET',
+        'http.route': '/tele/before-auth',
+        'http.response.status_code': 500,
+      },
+    })
+    expect(mockRecordHttpDuration).toHaveBeenCalledTimes(1)
+    expect(mockRecordHttpDuration).toHaveBeenCalledWith('GET', '/tele/before-auth', 500, expect.any(Number))
+  })
+
+  it('reports and records a 500 when resolveAuthFromRequestDetailed throws, then re-throws', async () => {
+    const failure = new Error('auth resolution failed')
+    mockResolveAuthFromRequestDetailed.mockRejectedValueOnce(failure)
+
+    await expect(GET(request('/tele/protected'), { params: Promise.resolve({ slug: ['tele', 'protected'] }) })).rejects.toBe(failure)
+
+    expect(mockReportError).toHaveBeenCalledTimes(1)
+    expect(mockReportError).toHaveBeenCalledWith(failure, {
+      attributes: {
+        'http.request.method': 'GET',
+        'http.route': '/tele/protected',
+        'http.response.status_code': 500,
+      },
+    })
+    expect(mockRecordHttpDuration).toHaveBeenCalledTimes(1)
+    expect(mockRecordHttpDuration).toHaveBeenCalledWith('GET', '/tele/protected', 500, expect.any(Number))
+  })
+
+  it('reports and records a 500 when checkAuthorization throws, then re-throws', async () => {
+    const failure = new Error('rbac lookup failed')
+    mockResolveAuthFromRequestDetailed.mockResolvedValueOnce({
+      auth: { sub: 'user-1', tenantId: 'tenant-1', orgId: null, roles: [] },
+      status: 'authenticated',
+    })
+    mockUserHasAllFeatures.mockRejectedValueOnce(failure)
+
+    await expect(GET(request('/tele/feature'), { params: Promise.resolve({ slug: ['tele', 'feature'] }) })).rejects.toBe(failure)
+
+    expect(mockReportError).toHaveBeenCalledTimes(1)
+    expect(mockReportError).toHaveBeenCalledWith(failure, {
+      attributes: {
+        'http.request.method': 'GET',
+        'http.route': '/tele/feature',
+        'http.response.status_code': 500,
+      },
+    })
+    expect(mockRecordHttpDuration).toHaveBeenCalledTimes(1)
+    expect(mockRecordHttpDuration).toHaveBeenCalledWith('GET', '/tele/feature', 500, expect.any(Number))
+  })
+
+  it('falls back to <unmatched> route label when a throw happens before route match', async () => {
+    const failure = new Error('manifest match failed')
+    mockFindApiRouteManifestMatch.mockImplementationOnce(() => {
+      throw failure
+    })
+
+    await expect(GET(request('/tele/ok'), { params: Promise.resolve({ slug: ['tele', 'ok'] }) })).rejects.toBe(failure)
+
+    expect(mockReportError).toHaveBeenCalledTimes(1)
+    expect(mockReportError).toHaveBeenCalledWith(failure, {
+      attributes: {
+        'http.request.method': 'GET',
+        'http.route': '<unmatched>',
+        'http.response.status_code': 500,
+      },
+    })
+    expect(mockRecordHttpDuration).toHaveBeenCalledTimes(1)
+    expect(mockRecordHttpDuration).toHaveBeenCalledWith('GET', '<unmatched>', 500, expect.any(Number))
+  })
+
+  it('does NOT double-report when a handler throws a non-object primitive', async () => {
+    await expect(GET(request('/tele/primitive-boom'), { params: Promise.resolve({ slug: ['tele', 'primitive-boom'] }) })).rejects.toBe('primitive-boom')
+
+    expect(mockReportError).toHaveBeenCalledTimes(1)
+    expect(mockReportError).toHaveBeenCalledWith('primitive-boom', {
+      attributes: {
+        'http.request.method': 'GET',
+        'http.route': '/tele/primitive-boom',
+        'http.response.status_code': 500,
+      },
+    })
+    expect(mockRecordHttpDuration).toHaveBeenCalledTimes(1)
+    expect(mockRecordHttpDuration).toHaveBeenCalledWith('GET', '/tele/primitive-boom', 500, expect.any(Number))
+  })
+
+  it('does NOT record HTTP duration for a matched route with no handler for the method (404)', async () => {
+    const release = jest.fn()
+    registerRequestGate({
+      id: 'telemetry-test-gate',
+      evaluate: () => null,
+      onAdmitted: () => release,
+    })
+
+    const res = await GET(request('/tele/no-handler'), { params: Promise.resolve({ slug: ['tele', 'no-handler'] }) })
+    expect(res.status).toBe(404)
+    expect(mockRecordHttpDuration).not.toHaveBeenCalled()
+    expect(release).toHaveBeenCalledTimes(1)
+  })
+
+  it.each<{
+    name: string
+    run: () => Promise<Response>
+    expectedStatus?: number
+    expectedThrow?: string
+    expectedCall: [HttpMethod, string, number] | null
+  }>([
+    {
+      name: 'cross-origin session mutation 403 (handleRequest)',
+      run: () =>
+        POST(
+          request('/tele/ok', {
+            method: 'POST',
+            headers: {
+              cookie: 'auth_token=session-secret',
+              'sec-fetch-site': 'same-site',
+            },
+          }),
+          { params: Promise.resolve({ slug: ['tele', 'ok'] }) },
+        ),
+      expectedStatus: 403,
+      expectedCall: null,
+    },
+    {
+      name: 'admission rejected',
+      run: () => {
+        registerRequestGate({
+          id: 'telemetry-test-gate',
+          evaluate: () => ({ response: Response.json({ error: 'shedding' }, { status: 503 }) }),
+        })
+        return GET(request('/tele/ok'), { params: Promise.resolve({ slug: ['tele', 'ok'] }) })
+      },
+      expectedStatus: 503,
+      expectedCall: ['GET', '<admission>', 503],
+    },
+    {
+      name: 'no route match -> 404',
+      run: () => GET(request('/nonexistent/probe'), { params: Promise.resolve({ slug: ['nonexistent', 'probe'] }) }),
+      expectedStatus: 404,
+      expectedCall: null,
+    },
+    {
+      name: 'route matched, no handler for method -> 404',
+      run: () => GET(request('/tele/no-handler'), { params: Promise.resolve({ slug: ['tele', 'no-handler'] }) }),
+      expectedStatus: 404,
+      expectedCall: null,
+    },
+    {
+      name: 'beforeAuth returned a response',
+      run: () => {
+        mockBeforeAuth.mockResolvedValueOnce(NextResponse.json({ error: 'throttled' }, { status: 429 }))
+        return GET(request('/tele/before-auth'), { params: Promise.resolve({ slug: ['tele', 'before-auth'] }) })
+      },
+      expectedStatus: 429,
+      expectedCall: ['GET', '/tele/before-auth', 429],
+    },
+    {
+      name: 'auth infrastructure error',
+      run: () => {
+        mockResolveAuthFromRequestDetailed.mockResolvedValueOnce({ auth: null, status: 'error' })
+        return GET(request('/tele/protected'), { params: Promise.resolve({ slug: ['tele', 'protected'] }) })
+      },
+      expectedStatus: 503,
+      expectedCall: ['GET', '/tele/protected', 503],
+    },
+    {
+      name: 'checkAuthorization denied',
+      run: () => GET(request('/tele/protected'), { params: Promise.resolve({ slug: ['tele', 'protected'] }) }),
+      expectedStatus: 401,
+      expectedCall: ['GET', '/tele/protected', 401],
+    },
+    {
+      name: 'rate-limit admission provider failed to start',
+      run: () => {
+        mockReadRateLimitEnabled.mockReturnValueOnce(true)
+        mockReadSelectedRateLimitAdmissionProviderId.mockReturnValue('test/provider')
+        mockPrepareRateLimitAdmissionProvider.mockRejectedValueOnce(new Error('provider init failed'))
+        return GET(request('/tele/ok'), { params: Promise.resolve({ slug: ['tele', 'ok'] }) })
+      },
+      expectedStatus: 503,
+      expectedCall: ['GET', '/tele/ok', 503],
+    },
+    {
+      name: 'rate-limit admission rejected',
+      run: () => {
+        mockReadRateLimitEnabled.mockReturnValueOnce(true)
+        mockReadSelectedRateLimitAdmissionProviderId.mockReturnValue('test/provider')
+        mockEvaluateRateLimitAdmissionGuard.mockResolvedValueOnce({
+          action: 'reject',
+          response: NextResponse.json({ error: 'too many requests' }, { status: 429 }),
+        })
+        return GET(request('/tele/ok'), { params: Promise.resolve({ slug: ['tele', 'ok'] }) })
+      },
+      expectedStatus: 429,
+      expectedCall: ['GET', '/tele/ok', 429],
+    },
+    {
+      name: 'checkRateLimit rejected',
+      run: () => {
+        mockGetCachedRateLimiterService.mockReturnValueOnce({ trustProxyDepth: 0 })
+        mockCheckRateLimit.mockResolvedValueOnce(NextResponse.json({ error: 'Too many requests' }, { status: 429 }))
+        return GET(request('/tele/limited'), { params: Promise.resolve({ slug: ['tele', 'limited'] }) })
+      },
+      expectedStatus: 429,
+      expectedCall: ['GET', '/tele/limited', 429],
+    },
+    {
+      name: 'interceptor before denied',
+      run: () => {
+        mockResolveAuthFromRequestDetailed.mockResolvedValueOnce({
+          auth: { sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1', roles: [] },
+          status: 'authenticated',
+        })
+        mockGetApiInterceptorsForRoute.mockReturnValueOnce([{ interceptor: { before: jest.fn() } }])
+        mockRunApiInterceptorsBefore.mockResolvedValueOnce({
+          ok: false,
+          statusCode: 403,
+          body: { error: 'denied by interceptor' },
+        })
+        return GET(request('/tele/protected'), { params: Promise.resolve({ slug: ['tele', 'protected'] }) })
+      },
+      expectedStatus: 403,
+      expectedCall: ['GET', '/tele/protected', 403],
+    },
+    {
+      name: 'success',
+      run: () => GET(request('/tele/ok'), { params: Promise.resolve({ slug: ['tele', 'ok'] }) }),
+      expectedStatus: 200,
+      expectedCall: ['GET', '/tele/ok', 200],
+    },
+    {
+      name: 'HEAD success recorded as GET',
+      run: () => GET(request('/tele/ok', { method: 'HEAD' }), { params: Promise.resolve({ slug: ['tele', 'ok'] }) }),
+      expectedStatus: 200,
+      expectedCall: ['GET', '/tele/ok', 200],
+    },
+    {
+      name: 'handler threw CrudHttpError',
+      run: () => GET(request('/tele/crud-error'), { params: Promise.resolve({ slug: ['tele', 'crud-error'] }) }),
+      expectedStatus: 409,
+      expectedCall: ['GET', '/tele/crud-error', 409],
+    },
+    {
+      name: 'invalid database execution context',
+      run: () => {
+        mockResolveAuthFromRequestDetailed.mockResolvedValueOnce({
+          auth: { sub: 'user-1', tenantId: 'tenant-1', orgId: null, roles: [] },
+          status: 'authenticated',
+        })
+        mockRunWithDatabaseExecutionContext.mockImplementationOnce(() => {
+          throw new InvalidDatabaseExecutionContextError('invalid context')
+        })
+        return GET(request('/tele/protected'), { params: Promise.resolve({ slug: ['tele', 'protected'] }) })
+      },
+      expectedStatus: 403,
+      expectedCall: ['GET', '/tele/protected', 403],
+    },
+    {
+      name: 'unhandled throw after route matched',
+      run: () => GET(request('/tele/boom'), { params: Promise.resolve({ slug: ['tele', 'boom'] }) }),
+      expectedThrow: 'boom',
+      expectedCall: ['GET', '/tele/boom', 500],
+    },
+    {
+      name: 'unhandled throw before route matched',
+      run: () => {
+        mockFindApiRouteManifestMatch.mockImplementationOnce(() => {
+          throw new Error('pre-match failure')
+        })
+        return GET(request('/tele/ok'), { params: Promise.resolve({ slug: ['tele', 'ok'] }) })
+      },
+      expectedThrow: 'pre-match failure',
+      expectedCall: ['GET', '<unmatched>', 500],
+    },
+  ])('records duration per path table: $name', async ({ run, expectedStatus, expectedThrow, expectedCall }) => {
+    if (expectedThrow) {
+      await expect(run()).rejects.toThrow(expectedThrow)
+    } else {
+      const res = await run()
+      expect(res.status).toBe(expectedStatus)
+    }
+
+    if (expectedCall === null) {
+      expect(mockRecordHttpDuration).not.toHaveBeenCalled()
+    } else {
+      expect(mockRecordHttpDuration).toHaveBeenCalledTimes(1)
+      expect(mockRecordHttpDuration).toHaveBeenCalledWith(expectedCall[0], expectedCall[1], expectedCall[2], expect.any(Number))
+    }
+  })
+
+  it('records HTTP duration before admission.release() is called', async () => {
+    const order: string[] = []
+    registerRequestGate({
+      id: 'telemetry-test-gate',
+      evaluate: () => null,
+      onAdmitted: () => () => {
+        order.push('release')
+      },
+    })
+    mockRecordHttpDuration.mockImplementationOnce(() => {
+      order.push('recordHttpDuration')
+    })
+
+    const res = await GET(request('/tele/ok'), { params: Promise.resolve({ slug: ['tele', 'ok'] }) })
+    expect(res.status).toBe(200)
+    expect(order).toEqual(['recordHttpDuration', 'release'])
+  })
+
+  it('returns the original response and logs a warning without calling reportError when recordHttpDuration throws on success', async () => {
+    const sinkFailure = new Error('metrics sink exploded')
+    const release = jest.fn()
+    registerRequestGate({
+      id: 'telemetry-test-gate',
+      evaluate: () => null,
+      onAdmitted: () => release,
+    })
+    mockRecordHttpDuration.mockImplementationOnce(() => {
+      throw sinkFailure
+    })
+    const warnSpy = jest.spyOn(createLogger('api'), 'warn').mockImplementation(() => {})
+
+    try {
+      const res = await GET(request('/tele/ok'), { params: Promise.resolve({ slug: ['tele', 'ok'] }) })
+      expect(res.status).toBe(200)
+      expect(await res.text()).toBe('ok')
+      expect(mockRecordHttpDuration).toHaveBeenCalledTimes(1)
+      expect(mockReportError).not.toHaveBeenCalled()
+      expect(release).toHaveBeenCalledTimes(1)
+      expect(warnSpy).toHaveBeenCalledTimes(1)
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({
+          method: 'GET',
+          route: '/tele/ok',
+          status: 200,
+          err: sinkFailure,
+        }),
+      )
+    } finally {
+      warnSpy.mockRestore()
+    }
+  })
+
+  it('rethrows the handler error, logs a warning, and calls reportError once when recordHttpDuration throws on 5xx', async () => {
+    const sinkFailure = new Error('metrics sink exploded')
+    const release = jest.fn()
+    registerRequestGate({
+      id: 'telemetry-test-gate',
+      evaluate: () => null,
+      onAdmitted: () => release,
+    })
+    mockRecordHttpDuration.mockImplementationOnce(() => {
+      throw sinkFailure
+    })
+    const warnSpy = jest.spyOn(createLogger('api'), 'warn').mockImplementation(() => {})
+
+    try {
+      await expect(GET(request('/tele/boom'), { params: Promise.resolve({ slug: ['tele', 'boom'] }) })).rejects.toThrow('boom')
+      expect(mockRecordHttpDuration).toHaveBeenCalledTimes(1)
+      expect(mockReportError).toHaveBeenCalledTimes(1)
+      expect((mockReportError.mock.calls[0][0] as Error).message).toBe('boom')
+      expect(release).toHaveBeenCalledTimes(1)
+      expect(warnSpy).toHaveBeenCalledTimes(1)
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({
+          method: 'GET',
+          route: '/tele/boom',
+          status: 500,
+          err: sinkFailure,
+        }),
+      )
+    } finally {
+      warnSpy.mockRestore()
+    }
+  })
+
+  it('delivers TelemetryHttpEvent with moduleId and tenantId to httpObserver without leaking tenantId into OTel', async () => {
+    const events: TelemetryHttpEvent[] = []
+    registerTelemetryHttpObserver((event) => events.push(event))
+    mockResolveAuthFromRequestDetailed.mockResolvedValueOnce({
+      auth: { sub: 'user-1', tenantId: '11111111-1111-4111-8111-111111111111', orgId: null, roles: [] },
+      status: 'authenticated',
+    })
+
+    const res = await GET(request('/tele/protected'), { params: Promise.resolve({ slug: ['tele', 'protected'] }) })
+    expect(res.status).toBe(200)
+    expect(mockRecordHttpDuration).toHaveBeenCalledTimes(1)
+    expect(mockRecordHttpDuration).toHaveBeenCalledWith('GET', '/tele/protected', 200, expect.any(Number))
+    expect(events).toEqual([
+      expect.objectContaining({
+        method: 'GET',
+        route: '/tele/protected',
+        moduleId: 'tele',
+        status: 200,
+        tenantId: '11111111-1111-4111-8111-111111111111',
+        durationMs: expect.any(Number),
+        wallStartEpochMs: expect.any(Number),
+      }),
+    ])
+  })
+
+  it('delivers HTTP events to httpObserver in APM-only mode when no OTel runtime is registered', async () => {
+    resetTelemetryRuntime()
+    const events: TelemetryHttpEvent[] = []
+    registerTelemetryHttpObserver((event) => events.push(event))
+
+    const res = await GET(request('/tele/ok'), { params: Promise.resolve({ slug: ['tele', 'ok'] }) })
+    expect(res.status).toBe(200)
+    expect(events).toEqual([
+      expect.objectContaining({
+        method: 'GET',
+        route: '/tele/ok',
+        moduleId: 'tele',
+        status: 200,
+        tenantId: null,
+      }),
+    ])
+  })
+
+  it('suppresses only the HTTP observer on skipApmTracking routes (including beforeAuth early returns) while OTel still records', async () => {
+    const events: TelemetryHttpEvent[] = []
+    registerTelemetryHttpObserver((event) => events.push(event))
+
+    const resOk = await GET(request('/apm/health'), { params: Promise.resolve({ slug: ['apm', 'health'] }) })
+    expect(resOk.status).toBe(200)
+    expect(mockRecordHttpDuration).toHaveBeenCalledTimes(1)
+    expect(mockRecordHttpDuration).toHaveBeenCalledWith('GET', '/apm/health', 200, expect.any(Number))
+    expect(events).toHaveLength(0)
+
+    mockRecordHttpDuration.mockClear()
+    mockBeforeAuth.mockResolvedValueOnce(NextResponse.json({ error: 'throttled' }, { status: 429 }))
+    const resBeforeAuth = await GET(request('/apm/health'), { params: Promise.resolve({ slug: ['apm', 'health'] }) })
+    expect(resBeforeAuth.status).toBe(429)
+    expect(mockRecordHttpDuration).toHaveBeenCalledTimes(1)
+    expect(mockRecordHttpDuration).toHaveBeenCalledWith('GET', '/apm/health', 429, expect.any(Number))
+    expect(events).toHaveLength(0)
+  })
+
+  it('isolates a throwing httpObserver without breaking the response or calling reportError', async () => {
+    registerTelemetryHttpObserver(() => {
+      throw new Error('http observer exploded')
+    })
+
+    const res = await GET(request('/tele/ok'), { params: Promise.resolve({ slug: ['tele', 'ok'] }) })
+    expect(res.status).toBe(200)
+    expect(await res.text()).toBe('ok')
+    expect(mockRecordHttpDuration).toHaveBeenCalledTimes(1)
+    expect(mockReportError).not.toHaveBeenCalled()
+    expect(mockReportTelemetryError).not.toHaveBeenCalled()
+  })
+
+  it('isolates a rejecting async httpObserver without unhandled rejection or calling reportError', async () => {
+    const unhandledRejections: unknown[] = []
+    const onUnhandledRejection = (reason: unknown) => {
+      unhandledRejections.push(reason)
+    }
+    process.on('unhandledRejection', onUnhandledRejection)
+    registerTelemetryHttpObserver(async () => {
+      throw new Error('async http observer exploded')
+    })
+
+    try {
+      const res = await GET(request('/tele/ok'), { params: Promise.resolve({ slug: ['tele', 'ok'] }) })
+      expect(res.status).toBe(200)
+      expect(await res.text()).toBe('ok')
+      await new Promise((resolve) => setImmediate(resolve))
+      expect(unhandledRejections).toEqual([])
+      expect(mockRecordHttpDuration).toHaveBeenCalledTimes(1)
+      expect(mockReportError).not.toHaveBeenCalled()
+      expect(mockReportTelemetryError).not.toHaveBeenCalled()
+    } finally {
+      process.off('unhandledRejection', onUnhandledRejection)
+    }
+  })
+
+  it('skips monotonic timing and event construction when neither telemetry runtime nor HTTP observer is registered', async () => {
+    resetTelemetryRuntime()
+    const perfSpy = jest.spyOn(performance, 'now')
+
+    try {
+      const res = await GET(request('/tele/ok'), { params: Promise.resolve({ slug: ['tele', 'ok'] }) })
+      expect(res.status).toBe(200)
+      expect(perfSpy).not.toHaveBeenCalled()
+      expect(mockRecordHttpDuration).not.toHaveBeenCalled()
+    } finally {
+      perfSpy.mockRestore()
+    }
+  })
+
+  it('skips observer-specific monotonic timing in OTel-only mode while preserving OTel HTTP duration reporting', async () => {
+    const perfSpy = jest.spyOn(performance, 'now')
+
+    try {
+      const res = await GET(request('/tele/ok'), { params: Promise.resolve({ slug: ['tele', 'ok'] }) })
+      expect(res.status).toBe(200)
+      expect(perfSpy).not.toHaveBeenCalled()
+      expect(mockRecordHttpDuration).toHaveBeenCalledTimes(1)
+      expect(mockRecordHttpDuration).toHaveBeenCalledWith('GET', '/tele/ok', 200, expect.any(Number))
+    } finally {
+      perfSpy.mockRestore()
+    }
   })
 })

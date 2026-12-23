@@ -9,7 +9,10 @@ import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacS
 import { AiPendingActionRepository } from '../../../../data/repositories/AiPendingActionRepository'
 import { hasRequiredFeatures } from '../../../../lib/auth'
 import { serializePendingActionWithRequester } from '../../../../lib/pending-action-client'
+import { evaluateExecutingReconciliation } from '../../../../lib/pending-action-reconcile'
 import { AI_PENDING_ACTION_APPROVE_FEATURE } from '../../../../lib/pending-action-types'
+import { ensureModuleToolsLoaded } from '../../../../lib/tool-loader'
+import { toolRegistry } from '../../../../lib/tool-registry'
 
 const logger = createLogger('ai_assistant')
 
@@ -49,7 +52,7 @@ export const openApi: OpenApiRouteDoc = {
         {
           status: 200,
           description:
-            'Serialized pending action plus `channel` and `requester`. Never includes normalizedInput, createdByUserId, or idempotencyKey.',
+            'Serialized pending action plus `channel` and `requester`. When a detailed preview is unavailable, `providedParameterNames` lists submitted schema fields without their values. Never includes normalizedInput, createdByUserId, or idempotencyKey.',
           mediaType: 'application/json',
         },
       ],
@@ -118,16 +121,17 @@ export async function GET(req: NextRequest, context: RouteContext): Promise<Resp
 
     const em = container.resolve<EntityManager>('em')
     const repo = new AiPendingActionRepository(em)
+    const canApproveAny = hasRequiredFeatures(
+      [AI_PENDING_ACTION_APPROVE_FEATURE],
+      acl.features,
+      acl.isSuperAdmin,
+    )
     const row = await repo.getByIdForApprover(
       pendingActionId,
       { tenantId: auth.tenantId, organizationId: auth.orgId ?? null },
       {
         userId: auth.sub,
-        canApproveAny: hasRequiredFeatures(
-          [AI_PENDING_ACTION_APPROVE_FEATURE],
-          acl.features,
-          acl.isSuperAdmin,
-        ),
+        canApproveAny,
       },
     )
 
@@ -139,7 +143,27 @@ export async function GET(req: NextRequest, context: RouteContext): Promise<Resp
       )
     }
 
-    return NextResponse.json(serializePendingActionWithRequester(row))
+    const action = serializePendingActionWithRequester(row)
+    if (row.status === 'executing') {
+      const executionActive =
+        typeof repo.isExecutionActive === 'function'
+          ? await repo.isExecutionActive({ tenantId: auth.tenantId, pendingActionId: row.id })
+          : false
+      const reconciliation = evaluateExecutingReconciliation(row, {
+        canReconcile: canApproveAny,
+        executionActive,
+      })
+      if (reconciliation) action.reconciliation = reconciliation
+    }
+    if (!action.fieldDiff.length && !action.records?.length && !action.targetRecordId) {
+      await ensureModuleToolsLoaded()
+      const schema = toolRegistry.getTool(row.toolName)?.inputSchema
+      action.providedParameterNames = schema instanceof z.ZodObject
+        ? Object.keys(schema.shape).filter((key) => Object.hasOwn(row.normalizedInput ?? {}, key)).slice(0, 30)
+        : []
+    }
+
+    return NextResponse.json(action)
   } catch (error) {
     logger.error('AI Pending Action GET — Failure', { err: error })
     return jsonError(

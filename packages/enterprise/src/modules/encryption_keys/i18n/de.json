@@ -1,0 +1,8 @@
+{
+  "encryption_keys.cli.discarded": "Prüfpunkt {checkpointId} verworfen (entfernte vorbereitete Schlüsselumschläge: {count}).",
+  "encryption_keys.cli.noBinding": "keine",
+  "encryption_keys.cli.rewrap": "[encryption_keys] {mode} {kind} ({sourceProfile} → {targetProfile}): {status}, Schlüsselbereiche={scopes}, Epoche={baseEpoch}→{targetEpoch}{run}",
+  "encryption_keys.cli.rewrapRun": ", Lauf={checkpointId}",
+  "encryption_keys.cli.status": "Lauf {checkpointId}: Typ={kind}, Status={status}, {sourceProfile} → {targetProfile}, Epoche={baseEpoch}→{targetEpoch}, Bindung={bindingStatus}@{bindingEpoch}",
+  "encryption_keys.title": "Enterprise Cloud KMS Schlüsselverwaltung"
+}
