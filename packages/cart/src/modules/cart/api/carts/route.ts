@@ -37,6 +37,7 @@ export const CART_ADMIN_LIST_FIELDS = [
   'grand_total_gross_amount',
   'requires_approval',
   'approval_id',
+  'awaiting_approval_since',
   'proposed_to_cart_id',
   'last_activity_at',
   'expires_at',
@@ -88,6 +89,7 @@ export function toCartAdminListRow(item: unknown): ListRow {
     grandTotalGrossAmount: readDecimal(row, 'grandTotalGrossAmount', 'grand_total_gross_amount'),
     requiresApproval: readBoolean(row, 'requiresApproval', 'requires_approval'),
     approvalId: readString(row, 'approvalId', 'approval_id'),
+    awaitingApprovalSince: readTimestamp(row, 'awaitingApprovalSince', 'awaiting_approval_since'),
     proposedToCartId: readString(row, 'proposedToCartId', 'proposed_to_cart_id'),
     lastActivityAt: readTimestamp(row, 'lastActivityAt', 'last_activity_at'),
     expiresAt: readTimestamp(row, 'expiresAt', 'expires_at'),
@@ -219,6 +221,9 @@ export const cartAdminListCrud = makeCrudRoute<never, never, CartAdminListQuery>
       if (query.storeId) filters.store_id = { $eq: query.storeId }
       if (query.customerId) filters.customer_id = { $eq: query.customerId }
       if (query.requiresApproval) filters.requires_approval = { $eq: query.requiresApproval === 'true' }
+      if (query.awaitingApproval) {
+        filters.awaiting_approval_since = query.awaitingApproval === 'true' ? { $ne: null } : { $eq: null }
+      }
       if (query.lastActivityFrom || query.lastActivityTo) {
         const range: Record<string, string> = {}
         if (query.lastActivityFrom) range.$gte = query.lastActivityFrom
@@ -284,6 +289,7 @@ const cartAdminListRowSchema = z.object({
   lineCount: z.number().int(),
   requiresApproval: z.boolean(),
   approvalId: z.string().uuid().nullable(),
+  awaitingApprovalSince: z.string().nullable().describe('When the cart started waiting on its approval request; null when it is not waiting'),
   proposedToCartId: z.string().uuid().nullable(),
   lastActivityAt: z.string(),
   expiresAt: z.string(),
@@ -297,7 +303,7 @@ export const openApi: OpenApiRouteDoc = {
     GET: {
       summary: 'List carts for staff inspection',
       description:
-        'Read-only admin list (§10.2). `kind` defaults to `basket`; `kind=proposal` also requires `cart.proposals.view`. `email` is decrypted through the query engine and cannot be searched; filter by `customerId` instead.',
+        'Read-only admin list (§10.2). `kind` defaults to `basket`; `kind=proposal` also requires `cart.proposals.view`. `email` is decrypted through the query engine and cannot be searched; filter by `customerId` instead. `awaitingApproval=true` lists carts waiting on an approval request (`awaitingApprovalSince` set).',
       query: cartAdminListQuerySchema,
       responses: [
         {

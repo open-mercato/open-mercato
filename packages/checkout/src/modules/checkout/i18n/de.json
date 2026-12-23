@@ -452,6 +452,7 @@
   "checkout.sessions.errors.delivery_unavailable": "Für diese Adresse ist keine Versandoption verfügbar. Prüfen Sie die Lieferadresse oder wenden Sie sich an den Shop.",
   "checkout.sessions.errors.invalid_request": "Die Anfrage ist ungültig.",
   "checkout.sessions.errors.not_found": "Checkout-Sitzung nicht gefunden.",
+  "checkout.sessions.errors.payment_method_unavailable": "Diese Zahlungsart ist für diesen Checkout nicht verfügbar. Wählen Sie eine andere.",
   "checkout.sessions.errors.rate_limited": "Zu viele Checkout-Anfragen. Bitte versuchen Sie es später erneut.",
   "checkout.sessions.errors.sales_channel_unresolved": "Für diesen Warenkorb ist kein Vertriebskanal konfiguriert.",
   "checkout.sessions.errors.session_not_open": "Diese Checkout-Sitzung kann nicht mehr geändert werden.",

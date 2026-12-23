@@ -72,9 +72,9 @@ describe('cart admin list — metadata and fields', () => {
     expect((metadata as { GET: { requireFeatures: string[] } }).GET.requireFeatures).toEqual(['cart.carts.view'])
   })
 
-  it('never reads token_hash, and leaves awaiting_approval_since to slice CA7', () => {
+  it('never reads token_hash, and reads awaiting_approval_since (CA7)', () => {
     expect(CART_ADMIN_LIST_FIELDS).not.toContain('token_hash')
-    expect(CART_ADMIN_LIST_FIELDS).not.toContain('awaiting_approval_since')
+    expect(CART_ADMIN_LIST_FIELDS).toContain('awaiting_approval_since')
     expect(CART_ADMIN_LIST_FIELDS).toContain('grand_total_gross_amount')
   })
 })
@@ -123,6 +123,18 @@ describe('cart admin list — buildFilters', () => {
       requires_approval: { $eq: true },
       last_activity_at: { $gte: '2026-01-01T00:00:00Z', $lte: '2026-01-31T00:00:00Z' },
     })
+  })
+
+  it('filters on awaiting_approval_since being set or not (awaitingApproval)', async () => {
+    expect(await listFilters(cartAdminListQuerySchema.parse({ awaitingApproval: 'true' }))).toEqual({
+      kind: { $eq: 'basket' },
+      awaiting_approval_since: { $ne: null },
+    })
+    expect(await listFilters(cartAdminListQuerySchema.parse({ awaitingApproval: 'false' }))).toEqual({
+      kind: { $eq: 'basket' },
+      awaiting_approval_since: { $eq: null },
+    })
+    expect(cartAdminListQuerySchema.safeParse({ awaitingApproval: 'yes' }).success).toBe(false)
   })
 
   it('omits every optional filter when none is named', async () => {
@@ -213,13 +225,21 @@ describe('cart admin list — row shape', () => {
       grand_total_gross_amount: '1249.9000',
       requires_approval: false,
       approval_id: null,
+      awaiting_approval_since: '2026-01-02T00:00:00.000Z',
       proposed_to_cart_id: null,
       last_activity_at: '2026-01-01T00:00:00.000Z',
       expires_at: '2026-01-08T00:00:00.000Z',
       updated_at: '2026-01-01T00:00:00.000Z',
       token_hash: 'never',
     })
-    expect(row).toMatchObject({ grandTotalGrossAmount: '1249.9000', currencyCode: 'EUR', email: 'buyer@example.com', storeId: 'store-1' })
+    expect(row).toMatchObject({
+      grandTotalGrossAmount: '1249.9000',
+      currencyCode: 'EUR',
+      email: 'buyer@example.com',
+      storeId: 'store-1',
+      awaitingApprovalSince: '2026-01-02T00:00:00.000Z',
+    })
+    expect(opts.list.transformItem({ id: 'cart-2', awaiting_approval_since: null })).toMatchObject({ awaitingApprovalSince: null })
     expect(row).not.toHaveProperty('tokenHash')
     expect(row).not.toHaveProperty('token_hash')
     expect(row).not.toHaveProperty('tenantId')

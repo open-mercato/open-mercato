@@ -81,26 +81,12 @@ Sales documents are scoped to channels. Channel selection affects:
 
 ## Key Directories
 
-| Directory | When to modify |
-|-----------|---------------|
-| `api/` | When adding/modifying CRUD routes per entity |
-| `backend/` | When changing admin pages (config, sales documents) |
-| `commands/` | When adding undoable business commands |
-| `components/` | When modifying shared React components (document table, forms, payment/shipment sections) |
-| `data/` | When changing ORM entities or validators |
-| `emails/` | When modifying order confirmation email templates |
-| `lib/` | When changing business logic (pricing providers, shipment helpers) |
-| `services/` | When modifying calculation or channel scoping services |
-| `subscribers/` | When adding event subscribers (notifications, indexing) |
+`api/` (CRUD routes), `backend/` (admin pages), `commands/` (undoable commands), `components/` (shared React UI), `data/` (ORM entities/validators), `emails/` (templates), `lib/` (pricing/shipments/perfSeed), `services/` (calculations/scoping), `subscribers/` (events), `frontend/quote/` (public quote view).
 
 ## Reference Patterns
 
-- Complex CRUD with related entities: `api/orders/route.ts`
-- Multi-section detail page: `backend/sales/` pages
-- Service-based calculations: `services/`
-- Email on document creation: `subscribers/`
-- Notification implementation: `notifications.ts`, `notifications.client.ts`, `widgets/notifications/`
+`api/orders/route.ts` (complex CRUD), `backend/sales/` (detail pages), `services/` (calculations), `subscribers/` (emails), `notifications.ts` / `widgets/notifications/`.
 
-## Frontend
+## CLI
 
-- `frontend/quote/` — public-facing quote view (for customer acceptance)
+- `mercato sales seed-perf` — deterministic performance fixtures (`perf-v1`, `XS|S|M|L`, `manifest.json`/`catalog.json`, `TenantDataEncryptionService`); see `.ai/specs/2026-12-21-sales-performance-seeding.md`. Reindex afterwards (`search reindex` + `query_index reindex`).
