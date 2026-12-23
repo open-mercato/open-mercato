@@ -32,6 +32,7 @@ Eliminate the Next.js Edge Runtime static analysis warning (`process.stdout` / `
 - A minifier or bundler could theoretically inline a trivial `const nodeProcess = process` alias; using the same guarded expression `(typeof process === 'undefined' ? undefined : process)` as `transport.server.ts` prevents constant-folding and avoids triggering Next.js Edge Runtime's static check.
 
 ## Progress
+PR: #14135
 
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
@@ -42,4 +43,4 @@ Eliminate the Next.js Edge Runtime static analysis warning (`process.stdout` / `
 
 ### Phase 2: Validation
 
-- [ ] 2.1 Rebuild packages and run validation gate
+- [x] 2.1 Rebuild packages and run validation gate — 83d2767dc7e
