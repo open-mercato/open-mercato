@@ -1664,6 +1664,8 @@
   "ui.perspectives.form.columns": "Columns",
   "ui.perspectives.form.confirmCreate": "Create view",
   "ui.perspectives.form.makeDefault": "Set as default",
+  "ui.perspectives.form.makeDefaultRequiresSavedView": "Create or select a saved view before setting it as default.",
+  "ui.perspectives.form.makeDefaultSharedViewHint": "Shared views cannot be set as your personal default directly. Clone this view to save a personal copy first.",
   "ui.perspectives.form.nameLabel": "Name",
   "ui.perspectives.form.namePlaceholder": "View name...",
   "ui.perspectives.form.nameRequired": "Enter a name to create the view",

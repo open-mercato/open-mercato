@@ -440,8 +440,6 @@
   "customer_accounts.portal_ai_assistant.sheet.title": "Asistente AI del portal",
   "customer_accounts.portal_ai_assistant.trigger.ariaLabel": "Abrir asistente AI del portal",
   "customer_accounts.portal_ai_assistant.trigger.label": "Preguntar a la IA",
-  "customer_accounts.search.badge.customerRole": "Rol de cliente",
-  "customer_accounts.search.badge.customerUser": "Usuario de cliente",
   "customer_accounts.settings.back": "Usuarios de clientes",
   "customer_accounts.settings.demo_credentials.email": "Email",
   "customer_accounts.settings.demo_credentials.no_role": "Sin rol asignado",

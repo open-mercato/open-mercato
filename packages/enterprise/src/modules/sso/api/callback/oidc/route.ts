@@ -4,6 +4,12 @@ import {
   readPublicRequestBytes,
 } from '@open-mercato/shared/lib/http/publicRequestBody'
 import { NextResponse } from 'next/server'
+import {
+  buildClearSessionCookieOptions,
+  buildSessionCookieOptions,
+  getStaffAuthCookieName,
+  getStaffSessionCookieName,
+} from '@open-mercato/shared/lib/auth/cookies'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { toAbsoluteUrl } from '@open-mercato/shared/lib/url'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -75,35 +81,35 @@ async function handleCallback(req: Request): Promise<NextResponse> {
     if (result.mfaChallenge) {
       const challengeUrl = `/login?mfa=sso&challengeId=${encodeURIComponent(result.mfaChallenge.challengeId)}`
       const pending = NextResponse.redirect(toAbsoluteUrl(req, challengeUrl))
-      pending.cookies.set('auth_token', result.token, {
-        httpOnly: true,
-        path: '/',
-        sameSite: 'lax',
-        secure: process.env.NODE_ENV !== 'development',
-        maxAge: 10 * 60,
-      })
-      pending.cookies.set('session_token', '', { httpOnly: true, path: '/', sameSite: 'lax', secure: process.env.NODE_ENV !== 'development', maxAge: 0 })
+      const ssoSecureFallback = process.env.NODE_ENV !== 'development'
+      pending.cookies.set(
+        getStaffAuthCookieName(),
+        result.token,
+        buildSessionCookieOptions({ secure: ssoSecureFallback, maxAge: 10 * 60 }),
+      )
+      pending.cookies.set(
+        getStaffSessionCookieName(),
+        '',
+        buildClearSessionCookieOptions({ secure: ssoSecureFallback }),
+      )
       pending.cookies.set('sso_state', '', { path: '/', maxAge: 0 })
       return pending
     }
 
     const res = NextResponse.redirect(toAbsoluteUrl(req, sanitizeReturnUrl(result.redirectUrl)))
+    const ssoSecureFallback = process.env.NODE_ENV !== 'development'
 
-    res.cookies.set('auth_token', result.token, {
-      httpOnly: true,
-      path: '/',
-      sameSite: 'lax',
-      secure: process.env.NODE_ENV !== 'development',
-      maxAge: 60 * 60 * 8,
-    })
+    res.cookies.set(
+      getStaffAuthCookieName(),
+      result.token,
+      buildSessionCookieOptions({ secure: ssoSecureFallback, maxAge: 60 * 60 * 8 }),
+    )
 
-    res.cookies.set('session_token', result.sessionToken, {
-      httpOnly: true,
-      path: '/',
-      sameSite: 'lax',
-      secure: process.env.NODE_ENV !== 'development',
-      expires: result.sessionExpiresAt,
-    })
+    res.cookies.set(
+      getStaffSessionCookieName(),
+      result.sessionToken,
+      buildSessionCookieOptions({ secure: ssoSecureFallback, expires: result.sessionExpiresAt }),
+    )
 
     res.cookies.set('om_selected_org', '', { path: '/', maxAge: 0 })
     res.cookies.set('om_selected_tenant', '', { path: '/', maxAge: 0 })

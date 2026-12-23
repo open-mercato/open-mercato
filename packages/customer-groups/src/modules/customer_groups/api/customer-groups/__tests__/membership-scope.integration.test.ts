@@ -8,7 +8,10 @@ import { CustomerGroup, CustomerGroupMembership, CustomerGroupTerms, bindAuthori
 import { countGroupMembershipsOutsideScope } from '../../../lib/customerScope'
 import { lockCustomerGroup } from '../../../lib/groupLock'
 import { createCustomerGroupsPrivacyHandler } from '../../../lib/privacy'
-import { cascadeGroupDelete } from '../crud'
+import { deleteCustomerGroup } from '../../../commands/groups'
+import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+
+jest.mock('../../../events', () => ({ emitCustomerGroupsEvent: jest.fn() }))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({ translate: (key: string, fallback?: string) => fallback ?? key }),
@@ -236,27 +239,32 @@ describeWithPostgres('customer group membership scope on PostgreSQL', () => {
     })).resolves.toBe(2)
   })
 
-  it('locks a retired group during scoped cascade cleanup of an orphan membership', async () => {
+  it('deletes and restores group terms and memberships in the command transaction', async () => {
     const writer = orm.em.fork()
-    const observer = orm.em.fork()
     const group = await createGroup(writer)
-    const membership = writer.create(CustomerGroupMembership, {
-      tenantId: group.tenantId, groupId: group.id, customerId: randomUUID(),
-    })
+    const customerId = randomUUID()
+    await writer.execute('insert into customer_entities (id, tenant_id) values (?, ?)', [customerId, group.tenantId])
+    const membership = writer.create(CustomerGroupMembership, { tenantId: group.tenantId, groupId: group.id, customerId })
+    const terms = writer.create(CustomerGroupTerms, { tenantId: group.tenantId, groupId: group.id, paymentTermsDays: 15 })
     await writer.flush()
-    group.deletedAt = new Date()
-    await writer.flush()
-
-    const removed = await cascadeGroupDelete(writer, group.tenantId, group.id, async (transaction) => {
-      await expect(countGroupMembershipsOutsideScope(transaction, group.id, {
-        tenantId: group.tenantId, organizationIds: [randomUUID()],
-      })).resolves.toBe(0)
-      await expect(observer.execute(
-        'select id from customer_groups where id = ? for update nowait', [group.id],
-      )).rejects.toMatchObject({ code: '55P03' })
+    const run = async <Result>(work: (ctx: CommandRuntimeContext) => Promise<Result>) => writer.transactional(async (transactionalEm) => work({
+      transactionalEm,
+      container: { resolve: () => undefined },
+      auth: { tenantId: group.tenantId, sub: randomUUID(), orgId: null },
+      organizationScope: null,
+      organizationIds: null,
+      selectedOrganizationId: null,
+    } as unknown as CommandRuntimeContext))
+    const input = { id: group.id }
+    const log = await run(async (ctx) => {
+      const result = await deleteCustomerGroup.execute(input, ctx)
+      return deleteCustomerGroup.buildLog!({ input, result, ctx, snapshots: {} })
     })
-
-    expect(removed.map(({ id }) => id)).toEqual([membership.id])
+    const observer = orm.em.fork()
     await expect(observer.count(CustomerGroupMembership, { id: membership.id, deletedAt: null })).resolves.toBe(0)
+    await expect(observer.count(CustomerGroupTerms, { id: terms.id, deletedAt: null })).resolves.toBe(0)
+    await run(async (ctx) => deleteCustomerGroup.undo!({ input, ctx, logEntry: { commandPayload: log?.payload } }))
+    await expect(observer.count(CustomerGroupMembership, { id: membership.id, deletedAt: null })).resolves.toBe(1)
+    await expect(observer.count(CustomerGroupTerms, { id: terms.id, deletedAt: null })).resolves.toBe(1)
   })
 })

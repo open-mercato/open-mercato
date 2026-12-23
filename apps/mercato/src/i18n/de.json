@@ -1664,6 +1664,8 @@
   "ui.perspectives.form.columns": "Spalten",
   "ui.perspectives.form.confirmCreate": "Create view",
   "ui.perspectives.form.makeDefault": "Als meine Standardperspektive festlegen",
+  "ui.perspectives.form.makeDefaultRequiresSavedView": "Erstellen oder wählen Sie zuerst eine gespeicherte Ansicht, bevor Sie sie als Standard festlegen.",
+  "ui.perspectives.form.makeDefaultSharedViewHint": "Geteilte Ansichten können nicht direkt als persönlicher Standard festgelegt werden. Klonen Sie diese Ansicht zuerst, um eine persönliche Kopie zu speichern.",
   "ui.perspectives.form.nameLabel": "Name",
   "ui.perspectives.form.namePlaceholder": "z.B. Meine kompakte Ansicht",
   "ui.perspectives.form.nameRequired": "Geben Sie einen Namen ein, um die Ansicht zu erstellen",

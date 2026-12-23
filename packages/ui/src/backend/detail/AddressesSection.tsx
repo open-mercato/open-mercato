@@ -12,6 +12,7 @@ import type { AddressFormatStrategy } from './addressFormat'
 import type { AddressTileCustomFields } from './AddressCustomFields'
 import { ComponentReplacementHandles } from '@open-mercato/shared/modules/widgets/component-registry'
 import { useRegisteredComponent } from '../injection/useRegisteredComponent'
+import { useEffectiveDetailReadOnly } from './DetailReadOnly'
 
 type Translator = (key: string, fallback?: string, params?: Record<string, string | number>) => string
 
@@ -92,7 +93,7 @@ function AddressesSectionImpl<C = unknown>({
   onActionChange,
   translator,
   onLoadingChange,
-  readOnly = false,
+  readOnly: readOnlyProp = false,
   dataAdapter,
   dataContext,
   addressTypesAdapter,
@@ -105,6 +106,7 @@ function AddressesSectionImpl<C = unknown>({
   showRecipientNameField = false,
   showPhoneField = false,
 }: AddressesSectionProps<C>) {
+  const readOnly = useEffectiveDetailReadOnly(readOnlyProp)
   const tHook = useT()
   const fallbackTranslator = React.useMemo<Translator>(() => createTranslatorWithFallback(tHook), [tHook])
   const t = translator ?? fallbackTranslator
@@ -168,6 +170,7 @@ function AddressesSectionImpl<C = unknown>({
 
   const handleCreate = React.useCallback(
     async (payload: AddressInput) => {
+      if (readOnly) return
       if (!normalizedEntityId) {
         throw new Error(label('error', 'Failed to save address.'))
       }
@@ -218,11 +221,12 @@ function AddressesSectionImpl<C = unknown>({
         popLoading()
       }
     },
-    [dataAdapter, dataContext, label, loadAddresses, normalizedEntityId, popLoading, pushLoading],
+    [dataAdapter, dataContext, label, loadAddresses, normalizedEntityId, popLoading, pushLoading, readOnly],
   )
 
   const handleUpdate = React.useCallback(
     async (id: string, payload: AddressInput) => {
+      if (readOnly) return
       if (!normalizedEntityId) {
         throw new Error(label('error', 'Failed to save address.'))
       }
@@ -274,11 +278,12 @@ function AddressesSectionImpl<C = unknown>({
         popLoading()
       }
     },
-    [addresses, dataAdapter, dataContext, label, loadAddresses, normalizedEntityId, popLoading, pushLoading, t],
+    [addresses, dataAdapter, dataContext, label, loadAddresses, normalizedEntityId, popLoading, pushLoading, readOnly, t],
   )
 
   const handleDelete = React.useCallback(
     async (id: string) => {
+      if (readOnly) return
       if (!normalizedEntityId) {
         throw new Error(label('error', 'Failed to delete address.'))
       }
@@ -302,7 +307,7 @@ function AddressesSectionImpl<C = unknown>({
         popLoading()
       }
     },
-    [addresses, dataAdapter, dataContext, label, normalizedEntityId, popLoading, pushLoading, t],
+    [addresses, dataAdapter, dataContext, label, normalizedEntityId, popLoading, pushLoading, readOnly, t],
   )
 
   const displayAddresses = React.useMemo<AddressValue[]>(() => {
@@ -344,13 +349,14 @@ function AddressesSectionImpl<C = unknown>({
     if (!onActionChange) return
     if (readOnly || !addAction || addresses.length === 0) {
       onActionChange(null)
-      return
+      return () => onActionChange(null)
     }
     onActionChange({
       label: addActionLabel,
       onClick: addAction.openCreateForm,
       disabled: addAction.addDisabled,
     })
+    return () => onActionChange(null)
   }, [addAction, addActionLabel, addresses.length, onActionChange, readOnly])
 
   return (

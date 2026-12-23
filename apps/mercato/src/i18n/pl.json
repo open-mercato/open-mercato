@@ -1664,6 +1664,8 @@
   "ui.perspectives.form.columns": "Kolumny",
   "ui.perspectives.form.confirmCreate": "Utwórz widok",
   "ui.perspectives.form.makeDefault": "Ustaw jako moją domyślną perspektywę",
+  "ui.perspectives.form.makeDefaultRequiresSavedView": "Utwórz lub wybierz zapisany widok, zanim ustawisz go jako domyślny.",
+  "ui.perspectives.form.makeDefaultSharedViewHint": "Udostępnionych widoków nie można bezpośrednio ustawić jako osobistego domyślnego widoku. Sklonuj ten widok, aby najpierw zapisać własną kopię.",
   "ui.perspectives.form.nameLabel": "Nazwa",
   "ui.perspectives.form.namePlaceholder": "np. Moja skondensowana perspektywa",
   "ui.perspectives.form.nameRequired": "Podaj nazwę, aby utworzyć widok",
