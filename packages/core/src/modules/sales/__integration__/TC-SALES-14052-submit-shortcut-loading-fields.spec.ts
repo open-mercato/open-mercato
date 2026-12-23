@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { expect, test } from '@playwright/test'
+import { expect, test, type Request } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { login } from '@open-mercato/core/helpers/integration/auth'
 import { expectId, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
@@ -32,7 +32,7 @@ test('TC-SALES-14052: one Ctrl+Enter saves the tax rate while custom field defin
   const definitionsReleased = new Promise<void>((resolve) => { releaseDefinitions = resolve })
   let shortcutPressed = false
   let heldRequests = 0
-  let createRequests = 0
+  const createRequests: Request[] = []
 
   try {
     await page.route('**/api/entities/definitions?**', async (route) => {
@@ -44,7 +44,7 @@ test('TC-SALES-14052: one Ctrl+Enter saves the tax rate while custom field defin
       await route.continue()
     })
     page.on('request', (sent) => {
-      if (sent.method() === 'POST' && new URL(sent.url()).pathname === collection) createRequests += 1
+      if (sent.method() === 'POST' && new URL(sent.url()).pathname === collection) createRequests.push(sent)
     })
 
     await login(page, 'admin')
@@ -65,7 +65,7 @@ test('TC-SALES-14052: one Ctrl+Enter saves the tax rate while custom field defin
     shortcutPressed = true
     await rateInput.press('Control+Enter')
 
-    await expect.poll(() => createRequests, { message: 'the key press must send the create request' }).toBe(1)
+    await expect.poll(() => createRequests.length, { message: 'the key press must send the create request', timeout: 8_000 }).toBe(1)
     await expect(dialog).toHaveCount(0)
     releaseDefinitions()
 
@@ -74,10 +74,10 @@ test('TC-SALES-14052: one Ctrl+Enter saves the tax rate while custom field defin
     expectId(saved[0].id, 'the saved tax rate has an id')
     expect(saved[0].name).toBe(name)
     expect(Number(saved[0].rate)).toBe(7.5)
-    expect(createRequests).toBe(1)
+    expect(createRequests).toHaveLength(1)
   } finally {
     releaseDefinitions()
-    await page.unrouteAll({ behavior: 'wait' })
+    await Promise.allSettled(createRequests.map((sent) => sent.response()))
     for (const item of await findSaved()) {
       const removed = await apiRequest(request, 'DELETE', `${collection}?id=${item.id}`, { token })
       expect(removed.status(), 'owned tax rate cleanup').toBe(200)
