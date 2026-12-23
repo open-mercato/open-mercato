@@ -648,7 +648,6 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
           <CompanyKpiBar
             data={data}
             canViewDeals={canViewDeals && (data.kpis === undefined || typeof data.kpis.activeDealsCount === 'number')}
-            canViewActivities={canViewInteractions || canViewActivities}
           />
 
           {/* Two-zone layout: zone1 = form, zone2 = tabs */}

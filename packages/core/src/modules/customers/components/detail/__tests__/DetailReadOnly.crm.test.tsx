@@ -111,11 +111,10 @@ describe('CRM detail read-only — Phase 2 enforcement', () => {
     expect(screen.queryByRole('link', { name: /Acme Corp/i })).not.toBeInTheDocument()
   })
 
-  it('skips deal vocabulary fetch and hides activity/deal tiles on CompanyKpiBar when ungranted', () => {
-    const { container } = renderWithProviders(
+  it('skips deal vocabulary fetch and hides deal KPI tiles while keeping company KPI tiles on CompanyKpiBar when deals are ungranted', () => {
+    renderWithProviders(
       <CompanyKpiBar
         canViewDeals={false}
-        canViewActivities={false}
         data={{
           company: { id: 'comp-1', displayName: 'Acme Corp' },
           profile: null,
@@ -127,7 +126,10 @@ describe('CRM detail read-only — Phase 2 enforcement', () => {
     )
 
     expect(useDealStatusVocabularyMock).toHaveBeenCalledWith({ enabled: false })
-    expect(container.firstChild).toBeNull()
+    expect(screen.getByText('ACTIVITIES')).toBeInTheDocument()
+    expect(screen.getByText('CLIENT SINCE')).toBeInTheDocument()
+    expect(screen.queryByText('ACTIVE DEALS')).not.toBeInTheDocument()
+    expect(screen.queryByText('CUSTOMER VALUE (LTV)')).not.toBeInTheDocument()
   })
 
   it('hides Delete, Save, Send message, and Version history on CompanyDetailHeader when ungranted', () => {

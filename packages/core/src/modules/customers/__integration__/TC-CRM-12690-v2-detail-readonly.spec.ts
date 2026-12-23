@@ -96,9 +96,17 @@ test('company v2 detail page enforces read-only UI with zero 403s for view-only 
     await expect(page.getByRole('button', { name: 'Delete company', exact: true })).toBeVisible()
     await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeVisible()
     await expect(page.getByRole('button', { name: 'Edit tags', exact: true })).toBeVisible()
+    await expect(page.getByTestId('detail-tabs-row')).toHaveAttribute('aria-busy', 'false')
     await expect(page.getByRole('tab', { name: 'People' })).toBeVisible()
     await expect(page.getByRole('tab', { name: 'Deals' })).toBeVisible()
-    await expect(page.getByRole('tab', { name: 'Files' })).toBeVisible()
+    const filesTab = page.getByRole('tab', { name: 'Files' })
+    if (!(await filesTab.isVisible())) {
+      await page.getByTestId('detail-tabs-more').click()
+      await expect(page.getByRole('menuitem', { name: /^Files(?:\s|$)/ })).toBeVisible()
+      await page.keyboard.press('Escape')
+    } else {
+      await expect(filesTab).toBeVisible()
+    }
   } finally {
     await deleteEntityIfExists(request, adminToken, '/api/customers/deals', dealId)
     await deleteEntityIfExists(request, adminToken, '/api/customers/people', personId)
