@@ -22,6 +22,7 @@ const AVAILABILITY_RULE_PATH = '/api/planner/availability';
 const AVAILABILITY_DATE_SPECIFIC_PATH = '/api/planner/availability-date-specific';
 const AVAILABILITY_RULE_SETS_PATH = '/api/planner/availability-rule-sets';
 const TIME_ENTRIES_PATH = '/api/staff/timesheets/time-entries';
+const START_TIMER_PATH = '/api/staff/timesheets/time-entries/start-timer';
 const TEAM_MEMBERS_PATH = '/api/staff/team-members';
 
 async function mintIsolatedToken(email: string, password: string): Promise<string> {
@@ -45,6 +46,14 @@ async function listMemberRuleCount(
   return Array.isArray(body?.items) ? body.items.length : 0;
 }
 
+type TimeEntryListRow = {
+  id?: string;
+  notes?: string | null;
+  duration_minutes?: number | null;
+  started_at?: string | null;
+  ended_at?: string | null;
+};
+
 async function listMemberTimeEntryCount(
   request: APIRequestContext,
   token: string,
@@ -62,6 +71,23 @@ async function listMemberTimeEntryCount(
   return Array.isArray(body?.items) ? body.items.length : 0;
 }
 
+async function getTimeEntryById(
+  request: APIRequestContext,
+  token: string,
+  organizationId: string,
+  entryId: string,
+): Promise<TimeEntryListRow | null> {
+  const response = await apiRequestWithSelectedOrg(
+    request,
+    'GET',
+    `${TIME_ENTRIES_PATH}?ids=${encodeURIComponent(entryId)}`,
+    { token, selectedOrgId: organizationId },
+  );
+  expect(response.status(), 'GET /api/staff/timesheets/time-entries?ids=... should return 200').toBe(200);
+  const body = await readJsonSafe<{ items?: TimeEntryListRow[] }>(response);
+  return body?.items?.find((item) => item.id === entryId) ?? null;
+}
+
 test.describe('TC-PLAN-13928: target-organization permission checks for availability and time entries', () => {
   test('enforces target-org permissions when selected org differs from request body organizationId', async () => {
     const stamp = `${Date.now()}-${randomBytes(3).toString('hex')}`;
@@ -70,15 +96,20 @@ test.describe('TC-PLAN-13928: target-organization permission checks for availabi
     let orgA: string | null = null;
     let orgB: string | null = null;
     let employeeRoleId: string | null = null;
+    let viewerRoleId: string | null = null;
     let orgBPlannerRoleId: string | null = null;
     let dualRoleUserId: string | null = null;
     let onlyBUserId: string | null = null;
     let onlyEmployeeUserId: string | null = null;
+    let crossOrgSelfUserId: string | null = null;
     let memberA: string | null = null;
     let memberB: string | null = null;
+    let crossOrgSelfMemberA: string | null = null;
+    let seededOrgAEntryId: string | null = null;
     let createdOrgBRuleId: string | null = null;
     let createdOrgBRuleSetId: string | null = null;
     let createdOrgBTimeEntryId: string | null = null;
+    let createdOrgBTimerEntryId: string | null = null;
 
     await withCredentialIsolatedRequest(async (adminReq) => {
       try {
@@ -113,6 +144,20 @@ test.describe('TC-PLAN-13928: target-organization permission checks for availabi
           organizations: null,
         });
 
+        // View-only role across all orgs (grants org visibility to org A without staff.timesheets.manage_own).
+        viewerRoleId = await createRoleFixture(adminReq, superadminToken, {
+          name: `qa-viewer-13928-${stamp}`,
+          tenantId,
+        });
+        await setRoleAclFeatures(adminReq, superadminToken, {
+          roleId: viewerRoleId,
+          features: [
+            'planner.view',
+            'staff.timesheets.view',
+          ],
+          organizations: null,
+        });
+
         // Role granting planner.manage_availability + staff.timesheets.manage_all ONLY in org B.
         orgBPlannerRoleId = await createRoleFixture(adminReq, superadminToken, {
           name: `qa-planner-b-13928-${stamp}`,
@@ -131,6 +176,7 @@ test.describe('TC-PLAN-13928: target-organization permission checks for availabi
         });
 
         const employeeRoleName = `qa-employee-13928-${stamp}`;
+        const viewerRoleName = `qa-viewer-13928-${stamp}`;
         const orgBPlannerRoleName = `qa-planner-b-13928-${stamp}`;
         const password = `QaPass!${stamp}`;
 
@@ -161,7 +207,17 @@ test.describe('TC-PLAN-13928: target-organization permission checks for availabi
           name: `QA OnlyEmp ${stamp}`,
         });
 
-        // Create colleague staff members in org A and org B.
+        // User whose home org is org A (view-only) with manage_own/manage_all ONLY in org B, plus a self staff member in org A.
+        const crossOrgSelfEmail = `qa-self-b-13928-${stamp}@acme.com`;
+        crossOrgSelfUserId = await createUserFixture(adminReq, superadminToken, {
+          email: crossOrgSelfEmail,
+          password,
+          organizationId: orgA,
+          roles: [viewerRoleName, orgBPlannerRoleName],
+          name: `QA SelfB ${stamp}`,
+        });
+
+        // Create colleague staff members in org A and org B, plus crossOrgSelfUser's own staff member in org A.
         const memberAResp = await apiRequestWithSelectedOrg(adminReq, 'POST', TEAM_MEMBERS_PATH, {
           token: superadminToken,
           selectedOrgId: orgA,
@@ -178,9 +234,21 @@ test.describe('TC-PLAN-13928: target-organization permission checks for availabi
         expect(memberBResp.status(), 'Creating team member in org B should return 201').toBe(201);
         memberB = expectId((await readJsonSafe<{ id?: string }>(memberBResp))?.id, 'memberB id');
 
+        const crossOrgSelfMemberAResp = await apiRequestWithSelectedOrg(adminReq, 'POST', TEAM_MEMBERS_PATH, {
+          token: superadminToken,
+          selectedOrgId: orgA,
+          data: { displayName: `QA Self Member A ${stamp}`, userId: crossOrgSelfUserId },
+        });
+        expect(crossOrgSelfMemberAResp.status(), 'Creating linked self member in org A should return 201').toBe(201);
+        crossOrgSelfMemberA = expectId(
+          (await readJsonSafe<{ id?: string }>(crossOrgSelfMemberAResp))?.id,
+          'crossOrgSelfMemberA id',
+        );
+
         const dualToken = await mintIsolatedToken(dualEmail, password);
         const onlyBToken = await mintIsolatedToken(onlyBEmail, password);
         const onlyEmployeeToken = await mintIsolatedToken(onlyEmployeeEmail, password);
+        const crossOrgSelfToken = await mintIsolatedToken(crossOrgSelfEmail, password);
 
         const weeklyPayloadFor = (targetOrg: string, subjectId: string) => ({
           organizationId: targetOrg,
@@ -227,8 +295,16 @@ test.describe('TC-PLAN-13928: target-organization permission checks for availabi
           notes: `QA 13928 ${stamp}`,
         });
 
+        const startTimerPayloadFor = (targetOrg: string, staffMemberId: string) => ({
+          organizationId: targetOrg,
+          tenantId,
+          staffMemberId,
+          date: '2026-06-15',
+          notes: `QA Timer 13928 ${stamp}`,
+        });
+
         await withCredentialIsolatedRequest(async (actorReq) => {
-          // 1. Primary exploit: dual-role user has B selected, targets A in body -> ALL FIVE paths must return 403.
+          // 1. Primary exploit: dual-role user has B selected, targets A in body -> ALL SIX paths must return 403.
           const weeklyAttack = await apiRequestWithSelectedOrg(actorReq, 'POST', AVAILABILITY_WEEKLY_PATH, {
             token: dualToken,
             selectedOrgId: orgB!,
@@ -264,18 +340,48 @@ test.describe('TC-PLAN-13928: target-organization permission checks for availabi
           });
           expect(timeEntryAttack.status(), 'POST /api/staff/timesheets/time-entries for org A with org B selected must return 403').toBe(403);
 
+          const startTimerAttack = await apiRequestWithSelectedOrg(actorReq, 'POST', START_TIMER_PATH, {
+            token: dualToken,
+            selectedOrgId: orgB!,
+            data: startTimerPayloadFor(orgA!, memberA!),
+          });
+          expect(startTimerAttack.status(), 'POST /api/staff/timesheets/time-entries/start-timer for org A with org B selected must return 403').toBe(403);
+
+          // Cross-org manage_own denial: actor has a linked self staff member in org A and manage_own ONLY in selected org B.
+          const crossOrgSelfCreateAttack = await apiRequestWithSelectedOrg(actorReq, 'POST', TIME_ENTRIES_PATH, {
+            token: crossOrgSelfToken,
+            selectedOrgId: orgB!,
+            data: timeEntryPayloadFor(orgA!, crossOrgSelfMemberA!),
+          });
+          expect(
+            crossOrgSelfCreateAttack.status(),
+            'POST /api/staff/timesheets/time-entries for own member in org A without manage_own in org A must return 403',
+          ).toBe(403);
+
+          const crossOrgSelfStartTimerAttack = await apiRequestWithSelectedOrg(actorReq, 'POST', START_TIMER_PATH, {
+            token: crossOrgSelfToken,
+            selectedOrgId: orgB!,
+            data: startTimerPayloadFor(orgA!, crossOrgSelfMemberA!),
+          });
+          expect(
+            crossOrgSelfStartTimerAttack.status(),
+            'POST /api/staff/timesheets/time-entries/start-timer for own member in org A without manage_own in org A must return 403',
+          ).toBe(403);
+
           // Confirm nothing was written to org A.
           expect(await listMemberRuleCount(adminReq, superadminToken!, orgA!, memberA!)).toBe(0);
           expect(await listMemberTimeEntryCount(adminReq, superadminToken!, orgA!, memberA!)).toBe(0);
+          expect(await listMemberTimeEntryCount(adminReq, superadminToken!, orgA!, crossOrgSelfMemberA!)).toBe(0);
 
           // 2. Controls from #13928:
-          // Control A: dual-role user with A selected -> 403 across all 5 endpoints.
+          // Control A: dual-role user with A selected -> 403 across all 6 endpoints.
           for (const [path, data] of [
             [AVAILABILITY_WEEKLY_PATH, weeklyPayloadFor(orgA!, memberA!)],
             [AVAILABILITY_RULE_PATH, singleRulePayloadFor(orgA!, memberA!)],
             [AVAILABILITY_DATE_SPECIFIC_PATH, dateSpecificPayloadFor(orgA!, memberA!)],
             [AVAILABILITY_RULE_SETS_PATH, ruleSetPayloadFor(orgA!)],
             [TIME_ENTRIES_PATH, timeEntryPayloadFor(orgA!, memberA!)],
+            [START_TIMER_PATH, startTimerPayloadFor(orgA!, memberA!)],
           ] as const) {
             const resp = await apiRequestWithSelectedOrg(actorReq, 'POST', path, {
               token: dualToken,
@@ -285,13 +391,14 @@ test.describe('TC-PLAN-13928: target-organization permission checks for availabi
             expect(resp.status(), `Control (A selected) ${path} should return 403`).toBe(403);
           }
 
-          // Control B: user with only the B role, B selected, targeting A -> 403 across all 5 endpoints.
+          // Control B: user with only the B role, B selected, targeting A -> 403 across all 6 endpoints.
           for (const [path, data] of [
             [AVAILABILITY_WEEKLY_PATH, weeklyPayloadFor(orgA!, memberA!)],
             [AVAILABILITY_RULE_PATH, singleRulePayloadFor(orgA!, memberA!)],
             [AVAILABILITY_DATE_SPECIFIC_PATH, dateSpecificPayloadFor(orgA!, memberA!)],
             [AVAILABILITY_RULE_SETS_PATH, ruleSetPayloadFor(orgA!)],
             [TIME_ENTRIES_PATH, timeEntryPayloadFor(orgA!, memberA!)],
+            [START_TIMER_PATH, startTimerPayloadFor(orgA!, memberA!)],
           ] as const) {
             const resp = await apiRequestWithSelectedOrg(actorReq, 'POST', path, {
               token: onlyBToken,
@@ -301,13 +408,14 @@ test.describe('TC-PLAN-13928: target-organization permission checks for availabi
             expect(resp.status(), `Control (only B role) ${path} should return 403`).toBe(403);
           }
 
-          // Control C: user with only the employee role -> 403 across all 5 endpoints.
+          // Control C: user with only the employee role -> 403 across all 6 endpoints.
           for (const [path, data] of [
             [AVAILABILITY_WEEKLY_PATH, weeklyPayloadFor(orgA!, memberA!)],
             [AVAILABILITY_RULE_PATH, singleRulePayloadFor(orgA!, memberA!)],
             [AVAILABILITY_DATE_SPECIFIC_PATH, dateSpecificPayloadFor(orgA!, memberA!)],
             [AVAILABILITY_RULE_SETS_PATH, ruleSetPayloadFor(orgA!)],
             [TIME_ENTRIES_PATH, timeEntryPayloadFor(orgA!, memberA!)],
+            [START_TIMER_PATH, startTimerPayloadFor(orgA!, memberA!)],
           ] as const) {
             const resp = await apiRequestWithSelectedOrg(actorReq, 'POST', path, {
               token: onlyEmployeeToken,
@@ -317,7 +425,76 @@ test.describe('TC-PLAN-13928: target-organization permission checks for availabi
             expect(resp.status(), `Control (only employee role) ${path} should return 403`).toBe(403);
           }
 
-          // 3. Positive control: dual-role user with B selected targeting B (where permissions ARE held) succeeds.
+          // 2b. Update & Delete denials for an existing colleague entry in org A:
+          // dualRoleUser's home org is org B (where manage_all IS granted), so selecting org A
+          // must still evaluate manage_all against the entry's org A and deny update/delete with 403.
+          const originalOrgANotes = `QA Seeded Org A ${stamp}`;
+          const seededOrgAEntryResp = await apiRequestWithSelectedOrg(adminReq, 'POST', TIME_ENTRIES_PATH, {
+            token: superadminToken!,
+            selectedOrgId: orgA!,
+            data: {
+              organizationId: orgA!,
+              tenantId,
+              staffMemberId: memberA!,
+              date: '2026-06-15',
+              durationMinutes: 45,
+              notes: originalOrgANotes,
+            },
+          });
+          expect(seededOrgAEntryResp.status(), 'Seeding colleague time entry in org A should return 201').toBe(201);
+          seededOrgAEntryId = expectId(
+            (await readJsonSafe<{ id?: string }>(seededOrgAEntryResp))?.id,
+            'seededOrgAEntryId',
+          );
+
+          const updateDeniedDual = await apiRequestWithSelectedOrg(actorReq, 'PUT', TIME_ENTRIES_PATH, {
+            token: dualToken,
+            selectedOrgId: orgA!,
+            data: { id: seededOrgAEntryId, notes: `Tampered dual ${stamp}` },
+          });
+          expect(
+            updateDeniedDual.status(),
+            'PUT /api/staff/timesheets/time-entries on org A colleague entry must return 403 when manage_all is only held in org B',
+          ).toBe(403);
+
+          const updateDeniedEmployee = await apiRequestWithSelectedOrg(actorReq, 'PUT', TIME_ENTRIES_PATH, {
+            token: onlyEmployeeToken,
+            selectedOrgId: orgA!,
+            data: { id: seededOrgAEntryId, notes: `Tampered emp ${stamp}` },
+          });
+          expect(
+            updateDeniedEmployee.status(),
+            'PUT /api/staff/timesheets/time-entries on org A colleague entry by employee-only actor must return 403',
+          ).toBe(403);
+
+          const deleteDeniedDual = await apiRequestWithSelectedOrg(
+            actorReq,
+            'DELETE',
+            `${TIME_ENTRIES_PATH}?id=${encodeURIComponent(seededOrgAEntryId)}`,
+            { token: dualToken, selectedOrgId: orgA! },
+          );
+          expect(
+            deleteDeniedDual.status(),
+            'DELETE /api/staff/timesheets/time-entries on org A colleague entry must return 403 when manage_all is only held in org B',
+          ).toBe(403);
+
+          const deleteDeniedEmployee = await apiRequestWithSelectedOrg(
+            actorReq,
+            'DELETE',
+            `${TIME_ENTRIES_PATH}?id=${encodeURIComponent(seededOrgAEntryId)}`,
+            { token: onlyEmployeeToken, selectedOrgId: orgA! },
+          );
+          expect(
+            deleteDeniedEmployee.status(),
+            'DELETE /api/staff/timesheets/time-entries on org A colleague entry by employee-only actor must return 403',
+          ).toBe(403);
+
+          // Confirm the seeded org A entry remained intact and untouched.
+          const intactOrgAEntry = await getTimeEntryById(adminReq, superadminToken!, orgA!, seededOrgAEntryId);
+          expect(intactOrgAEntry?.notes, 'Seeded org A time entry notes must remain untouched after denied writes').toBe(originalOrgANotes);
+          expect(await listMemberTimeEntryCount(adminReq, superadminToken!, orgA!, memberA!)).toBe(1);
+
+          // 3. Positive controls: dual-role user with B selected targeting B (where permissions ARE held) succeeds.
           const weeklyOk = await apiRequestWithSelectedOrg(actorReq, 'POST', AVAILABILITY_WEEKLY_PATH, {
             token: dualToken,
             selectedOrgId: orgB!,
@@ -353,11 +530,67 @@ test.describe('TC-PLAN-13928: target-organization permission checks for availabi
             selectedOrgId: orgB!,
             data: timeEntryPayloadFor(orgB!, memberB!),
           });
-          expect(timeEntryOk.status(), 'Time entry in permitted org B should return 201').toBe(201);
-          createdOrgBTimeEntryId = (await readJsonSafe<{ id?: string }>(timeEntryOk))?.id ?? null;
+          expect(timeEntryOk.status(), 'Time entry create in permitted org B should return 201').toBe(201);
+          createdOrgBTimeEntryId = expectId(
+            (await readJsonSafe<{ id?: string }>(timeEntryOk))?.id,
+            'createdOrgBTimeEntryId',
+          );
+
+          const startTimerOk = await apiRequestWithSelectedOrg(actorReq, 'POST', START_TIMER_PATH, {
+            token: dualToken,
+            selectedOrgId: orgB!,
+            data: startTimerPayloadFor(orgB!, memberB!),
+          });
+          expect(startTimerOk.status(), 'Start timer in permitted org B should return 201').toBe(201);
+          createdOrgBTimerEntryId = expectId(
+            (await readJsonSafe<{ id?: string }>(startTimerOk))?.id,
+            'createdOrgBTimerEntryId',
+          );
+          const startedOrgBTimer = await getTimeEntryById(adminReq, superadminToken!, orgB!, createdOrgBTimerEntryId);
+          expect(startedOrgBTimer?.started_at, 'Started timer entry in org B should carry started_at').toBeTruthy();
+
+          const updatedOrgBNotes = `Updated Org B ${stamp}`;
+          const updateOk = await apiRequestWithSelectedOrg(actorReq, 'PUT', TIME_ENTRIES_PATH, {
+            token: dualToken,
+            selectedOrgId: orgB!,
+            data: { id: createdOrgBTimeEntryId, durationMinutes: 90, notes: updatedOrgBNotes },
+          });
+          expect(updateOk.status(), 'Time entry update in permitted org B should return 200').toBe(200);
+          const updatedOrgBEntry = await getTimeEntryById(adminReq, superadminToken!, orgB!, createdOrgBTimeEntryId);
+          expect(updatedOrgBEntry?.notes, 'Updated org B time entry should persist new notes').toBe(updatedOrgBNotes);
+          expect(updatedOrgBEntry?.duration_minutes, 'Updated org B time entry should persist new duration').toBe(90);
+
+          const deleteOk = await apiRequestWithSelectedOrg(
+            actorReq,
+            'DELETE',
+            `${TIME_ENTRIES_PATH}?id=${encodeURIComponent(createdOrgBTimeEntryId)}`,
+            { token: dualToken, selectedOrgId: orgB! },
+          );
+          expect(deleteOk.status(), 'Time entry delete in permitted org B should return 200').toBe(200);
+          expect(
+            await getTimeEntryById(adminReq, superadminToken!, orgB!, createdOrgBTimeEntryId),
+            'Deleted org B time entry should no longer be returned',
+          ).toBeNull();
+          createdOrgBTimeEntryId = null;
         });
       } finally {
         if (superadminToken) {
+          if (orgA && seededOrgAEntryId) {
+            await apiRequestWithSelectedOrg(
+              adminReq,
+              'DELETE',
+              `${TIME_ENTRIES_PATH}?id=${encodeURIComponent(seededOrgAEntryId)}`,
+              { token: superadminToken, selectedOrgId: orgA },
+            ).catch(() => undefined);
+          }
+          if (orgB && createdOrgBTimerEntryId) {
+            await apiRequestWithSelectedOrg(
+              adminReq,
+              'DELETE',
+              `${TIME_ENTRIES_PATH}?id=${encodeURIComponent(createdOrgBTimerEntryId)}`,
+              { token: superadminToken, selectedOrgId: orgB },
+            ).catch(() => undefined);
+          }
           if (orgB && createdOrgBTimeEntryId) {
             await apiRequestWithSelectedOrg(
               adminReq,
@@ -407,6 +640,14 @@ test.describe('TC-PLAN-13928: target-organization permission checks for availabi
               { token: superadminToken, selectedOrgId: orgB },
             ).catch(() => undefined);
           }
+          if (orgA && crossOrgSelfMemberA) {
+            await apiRequestWithSelectedOrg(
+              adminReq,
+              'DELETE',
+              `${TEAM_MEMBERS_PATH}?id=${encodeURIComponent(crossOrgSelfMemberA)}`,
+              { token: superadminToken, selectedOrgId: orgA },
+            ).catch(() => undefined);
+          }
           if (orgA && memberA) {
             await apiRequestWithSelectedOrg(
               adminReq,
@@ -415,10 +656,12 @@ test.describe('TC-PLAN-13928: target-organization permission checks for availabi
               { token: superadminToken, selectedOrgId: orgA },
             ).catch(() => undefined);
           }
+          await deleteUserIfExists(adminReq, superadminToken, crossOrgSelfUserId);
           await deleteUserIfExists(adminReq, superadminToken, dualRoleUserId);
           await deleteUserIfExists(adminReq, superadminToken, onlyBUserId);
           await deleteUserIfExists(adminReq, superadminToken, onlyEmployeeUserId);
           await deleteRoleIfExists(adminReq, superadminToken, orgBPlannerRoleId);
+          await deleteRoleIfExists(adminReq, superadminToken, viewerRoleId);
           await deleteRoleIfExists(adminReq, superadminToken, employeeRoleId);
           await deleteOrganizationIfExists(adminReq, superadminToken, orgB);
           await deleteOrganizationIfExists(adminReq, superadminToken, orgA);
