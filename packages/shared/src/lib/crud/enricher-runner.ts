@@ -13,6 +13,11 @@ import type {
   SingleEnrichmentResult,
 } from './response-enricher'
 import { getEnrichersForEntity } from './enricher-registry'
+import {
+  evaluateEnricherPresence,
+  mapPresenceReasonToMetricResult,
+  recordPresenceGuardMetric,
+} from './enricher-presence'
 import { logEnricherTiming } from '../umes/enricher-timing'
 import { createLogger } from '../logger'
 import {
@@ -287,6 +292,36 @@ export function resolveListCacheEnricherPlan(
 type CacheLike = {
   get: (key: string) => Promise<unknown>
   set: (key: string, value: unknown, options?: { ttl?: number; tags?: string[] }) => Promise<unknown>
+  delete?: (key: string) => Promise<unknown>
+}
+
+function clonePresenceEmptyValue(
+  emptyValue: Record<string, unknown> | (() => Record<string, unknown>),
+): Record<string, unknown> {
+  if (typeof emptyValue === 'function') {
+    return emptyValue()
+  }
+  return structuredClone(emptyValue)
+}
+
+async function evaluatePresenceWhen(
+  when: (context: EnricherContext) => boolean | Promise<boolean>,
+  context: EnricherContext,
+  timeoutMs: number,
+): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    const work = Promise.resolve().then(() => when(context))
+    work.catch(() => {})
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new EnricherTimeoutError(timeoutMs)), timeoutMs)
+    })
+    return Boolean(await Promise.race([work, timeout]))
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer)
+    }
+  }
 }
 
 function resolveCache(context: EnricherContext): CacheLike | null {
@@ -519,6 +554,34 @@ export async function applyResponseEnrichers<T extends Record<string, unknown>>(
     const enricher = entry.enricher
     const timeout = enricher.timeout ?? DEFAULT_TIMEOUT
     try {
+      if (enricher.presenceGuard) {
+        if (currentItems.length === 0) {
+          enrichedBy.push(enricher.id)
+          continue
+        }
+        if (enricher.presenceGuard.when) {
+          const enabled = await evaluatePresenceWhen(enricher.presenceGuard.when, enricherContext, timeout)
+          if (!enabled) {
+            recordPresenceGuardMetric(enricher.id, 'when_disabled')
+            enrichedBy.push(enricher.id)
+            continue
+          }
+        }
+        const presence = await evaluateEnricherPresence(enricher, enricherContext, cache)
+        recordPresenceGuardMetric(enricher.id, mapPresenceReasonToMetricResult(presence.reason))
+        if (!presence.shouldRun) {
+          if (enricher.presenceGuard.emptyValue !== undefined) {
+            const emptyValue = enricher.presenceGuard.emptyValue
+            currentItems = currentItems.map((item) => ({
+              ...item,
+              ...clonePresenceEmptyValue(emptyValue),
+            })) as T[]
+          }
+          enrichedBy.push(enricher.id)
+          continue
+        }
+      }
+
       const recordIds = currentItems.map((item) => extractRecordId(item))
       const shouldUseCache = enricher.cache?.strategy === 'read-through'
       const cacheKey = shouldUseCache
@@ -571,10 +634,11 @@ export async function applyResponseEnrichers<T extends Record<string, unknown>>(
       }
     } catch (err) {
       if (enricher.critical) throw err
+      const timedOut = err instanceof EnricherTimeoutError
       logger.warn('Enricher failed', { enricherId: enricher.id, err })
       reportTelemetryError(err, {
         module: 'umes',
-        code: 'umes.enricher_failed',
+        code: timedOut ? 'umes.enricher_timeout' : 'umes.enricher_failed',
         attributes: {
           'enricher.id': enricher.id,
           'enricher.target_entity': targetEntity,
@@ -628,6 +692,29 @@ export async function applyResponseEnricherToRecord<T extends Record<string, unk
     const enricher = entry.enricher
     const timeout = enricher.timeout ?? DEFAULT_TIMEOUT
     try {
+      if (enricher.presenceGuard) {
+        if (enricher.presenceGuard.when) {
+          const enabled = await evaluatePresenceWhen(enricher.presenceGuard.when, enricherContext, timeout)
+          if (!enabled) {
+            recordPresenceGuardMetric(enricher.id, 'when_disabled')
+            enrichedBy.push(enricher.id)
+            continue
+          }
+        }
+        const presence = await evaluateEnricherPresence(enricher, enricherContext, cache)
+        recordPresenceGuardMetric(enricher.id, mapPresenceReasonToMetricResult(presence.reason))
+        if (!presence.shouldRun) {
+          if (enricher.presenceGuard.emptyValue !== undefined) {
+            currentRecord = {
+              ...currentRecord,
+              ...clonePresenceEmptyValue(enricher.presenceGuard.emptyValue),
+            } as T
+          }
+          enrichedBy.push(enricher.id)
+          continue
+        }
+      }
+
       const recordId = extractRecordId(currentRecord)
       const shouldUseCache = enricher.cache?.strategy === 'read-through'
       const cacheKey = shouldUseCache
@@ -672,10 +759,11 @@ export async function applyResponseEnricherToRecord<T extends Record<string, unk
       }
     } catch (err) {
       if (enricher.critical) throw err
+      const timedOut = err instanceof EnricherTimeoutError
       logger.warn('Enricher failed', { enricherId: enricher.id, err })
       reportTelemetryError(err, {
         module: 'umes',
-        code: 'umes.enricher_failed',
+        code: timedOut ? 'umes.enricher_timeout' : 'umes.enricher_failed',
         attributes: {
           'enricher.id': enricher.id,
           'enricher.target_entity': targetEntity,
