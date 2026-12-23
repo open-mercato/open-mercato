@@ -584,9 +584,10 @@ export async function runMcpDevServer(options: McpDevServerOptions = {}): Promis
 
     // Re-authenticate on every request so revocation, expiration, deletion, and ACL changes
     // take effect immediately without reusing the startup auth result.
+    const authContainer = createPerRequestAuthContainer(container)
     let requestAuth: Awaited<ReturnType<typeof authenticateMcpRequest>>
     try {
-      requestAuth = await authenticateMcpRequest(apiKey, createPerRequestAuthContainer(container))
+      requestAuth = await authenticateMcpRequest(apiKey, authContainer)
     } catch (error) {
       if (shuttingDown || res.destroyed) {
         res.destroy()
@@ -667,7 +668,7 @@ export async function runMcpDevServer(options: McpDevServerOptions = {}): Promis
         return
       }
 
-      const listPolicy = await loadEffectiveMcpPolicyContext(toolContext.container, {
+      const listPolicy = await loadEffectiveMcpPolicyContext(authContainer, {
         tenantId: toolContext.tenantId,
         organizationId: toolContext.organizationId,
         envConfig: exposureConfig,

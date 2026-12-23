@@ -22,8 +22,12 @@ import { toSafeZodSchema } from './schema-utils'
 import { createToolUiPartBuffer, mergeUiPartsIntoToolResult } from './tool-ui-parts'
 import { prepareMutation } from './prepare-mutation'
 import { resolveAgentRunMutationPolicyOverride } from './agent-channel-policy'
-import { resolveMcpExposureConfig, type McpMutationMode } from './mcp-exposure'
-import { resolveLiveToolMutationMode } from './mcp-tool-policies'
+import {
+  resolveMcpExposureConfig,
+  resolveToolMutationMode,
+  type McpMutationMode,
+} from './mcp-exposure'
+import { loadEffectiveMcpPolicyContext } from './mcp-tool-policies'
 import type { AiPendingActionChannel } from './pending-action-types'
 import type { ToolCallTiming, ToolCallTimings } from './loop-step-extraction'
 import {
@@ -545,8 +549,15 @@ export async function resolveAiAgentTools(
   )
   const canInterceptMutations =
     effectiveMutationPolicy !== 'read-only' && typeof input.container !== 'undefined'
-  const externalChannelEnvConfig =
-    channel !== 'agent' && canInterceptMutations ? resolveMcpExposureConfig(process.env, {}) : null
+  const externalChannelLivePolicy =
+    channel !== 'agent' && canInterceptMutations && input.container
+      ? await loadEffectiveMcpPolicyContext(input.container, {
+          tenantId: input.authContext.tenantId,
+          organizationId: input.authContext.organizationId,
+          envConfig: resolveMcpExposureConfig(process.env, {}),
+          bypassCache: true,
+        })
+      : null
 
   for (const toolName of agent.allowedTools) {
     const toolDecision = checkAgentPolicy({
@@ -576,15 +587,10 @@ export async function resolveAiAgentTools(
       channel !== 'agent' &&
       record.isMutation === true &&
       canInterceptMutations &&
-      input.container &&
-      externalChannelEnvConfig
+      externalChannelLivePolicy
     ) {
-      const live = await resolveLiveToolMutationMode(input.container, record, {
-        tenantId: input.authContext.tenantId,
-        organizationId: input.authContext.organizationId,
-        envConfig: externalChannelEnvConfig,
-      })
-      if (!live.ok || live.resolved?.effective === 'deny') {
+      const resolved = resolveToolMutationMode(record, externalChannelLivePolicy.policy)
+      if (!externalChannelLivePolicy.ok || resolved?.effective === 'deny') {
         logger.warn('Skipping inner mutation tool denied by MCP per-tool policy', {
           toolName,
           agentId: agent.id,

@@ -85,6 +85,7 @@ export type McpPolicyToolItem = {
   hiddenReason: McpHiddenReason | null
   effectiveMutationMode: McpMutationMode | null
   storedOverride: McpMutationMode | null
+  inheritedTenantOverride?: McpMutationMode | null
   mutationModeSource: McpToolMutationModeSource | null
   cappedByCeiling: boolean
   allowedMutationModes: McpMutationMode[]
@@ -170,6 +171,7 @@ function hiddenReasonLabel(t: TranslateFn, reason: McpHiddenReason | null): stri
 function computeDraftEffectiveMode(
   tool: McpPolicyToolItem,
   draftValue: McpMutationMode | null | undefined,
+  scopeKind: 'tenant' | 'organization',
   envDefault: McpMutationMode,
   envCeiling: McpMutationMode | null,
   envCeilingInvalid: boolean,
@@ -180,13 +182,11 @@ function computeDraftEffectiveMode(
   let candidate: McpMutationMode
   if (draftValue !== null) {
     candidate = draftValue
+  } else if (scopeKind === 'organization' && tool.inheritedTenantOverride) {
+    // Resetting an organization override reverts to the inherited tenant-wide override
+    candidate = tool.inheritedTenantOverride
   } else {
-    // Resetting the current scope's override falls back to inherited tenant/env baseline
-    if (tool.mutationModeSource === 'tenant_override' && tool.effectiveMutationMode) {
-      candidate = tool.effectiveMutationMode
-    } else {
-      candidate = envDefault
-    }
+    candidate = envDefault
   }
   if (envCeiling !== null && MODE_RANK[candidate] > MODE_RANK[envCeiling]) {
     candidate = envCeiling
@@ -298,6 +298,7 @@ export function McpToolsPolicyPageClient() {
       const toMode = computeDraftEffectiveMode(
         tool,
         nextOverride,
+        data.scope.kind,
         data.envDefault,
         data.envCeiling,
         data.envCeilingInvalid,
@@ -574,6 +575,7 @@ export function McpToolsPolicyPageClient() {
           const draftEff = computeDraftEffectiveMode(
             tool,
             draftOverrides[tool.name],
+            data.scope.kind,
             data.envDefault,
             data.envCeiling,
             data.envCeilingInvalid,
@@ -850,12 +852,12 @@ export function McpToolsPolicyPageClient() {
         {data.envCeilingInvalid ? (
           <Alert status="error" style="lighter" size="default" data-mcp-policy-invalid-ceiling="">
             <AlertTitle>
-              {t('ai_assistant.mcpPolicies.ceiling.invalidTitle', 'Invalid OM_MCP_MAX_MUTATION_MODE ceiling')}
+              {t('ai_assistant.mcpPolicies.ceiling.invalidTitle', 'Invalid MCP mutation mode or ceiling configuration')}
             </AlertTitle>
             <AlertDescription>
               {t(
                 'ai_assistant.mcpPolicies.ceiling.invalidBody',
-                'The server has an unrecognized OM_MCP_MAX_MUTATION_MODE value. All mutation tools fail closed to Deny until the server environment variable is fixed.',
+                'The server has an unrecognized OM_MCP_MUTATION_MODE or OM_MCP_MAX_MUTATION_MODE value. All mutation tools fail closed to Deny until the server environment variable is fixed.',
               )}
             </AlertDescription>
           </Alert>
@@ -1075,6 +1077,7 @@ export function McpToolsPolicyPageClient() {
                     const effectiveDraftMode = computeDraftEffectiveMode(
                       tool,
                       isDirty ? draftOverrides[tool.name] : undefined,
+                      data.scope.kind,
                       data.envDefault,
                       data.envCeiling,
                       data.envCeilingInvalid,
@@ -1089,7 +1092,7 @@ export function McpToolsPolicyPageClient() {
                           </Badge>
                         )
                       }
-                      if (tool.mutationModeSource === 'tenant_override') {
+                      if (data.scope.kind === 'organization' && tool.inheritedTenantOverride) {
                         return (
                           <Badge variant="outline" data-mcp-policy-source="tenant">
                             {t('ai_assistant.mcpPolicies.source.tenantOverride', 'Tenant override')}

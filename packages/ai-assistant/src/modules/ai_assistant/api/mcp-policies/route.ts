@@ -51,10 +51,12 @@ const logger = createLogger('ai_assistant').child({ component: 'api/mcp-policies
 
 const mutationModeSchema = z.enum(['deny', 'approval', 'direct'])
 
-const putMcpPoliciesBodySchema = z.object({
-  overrides: z.record(z.string().min(1).max(160), mutationModeSchema.nullable()),
-  confirmDestructiveDirect: z.array(z.string().min(1).max(160)).optional(),
-})
+const putMcpPoliciesBodySchema = z
+  .object({
+    overrides: z.record(z.string().min(1).max(160), mutationModeSchema.nullable()),
+    confirmDestructiveDirect: z.array(z.string().min(1).max(160)).optional(),
+  })
+  .strict()
 
 const policyToolSchema = z.object({
   name: z.string(),
@@ -74,6 +76,7 @@ const policyToolSchema = z.object({
     .nullable(),
   effectiveMutationMode: mutationModeSchema.nullable(),
   storedOverride: mutationModeSchema.nullable(),
+  inheritedTenantOverride: mutationModeSchema.nullable().optional(),
   mutationModeSource: z.enum(['tool_override', 'tenant_override', 'env', 'default']).nullable(),
   cappedByCeiling: z.boolean(),
   allowedMutationModes: z.array(mutationModeSchema),
@@ -257,7 +260,15 @@ async function buildMcpPoliciesSnapshot(params: {
       const exposed = hiddenReason === null
       const resolved = isMutation ? resolveToolMutationMode(tool, effectiveCtx.policy) : null
       const effectiveMutationMode = resolved?.effective ?? null
-      const storedOverride = resolved?.storedOverride ?? null
+      const exactScopeOverrides =
+        resolvedScope.organizationId === null
+          ? (effectiveCtx.policy.tenantOverrides ?? {})
+          : (effectiveCtx.policy.orgOverrides ?? {})
+      const storedOverride = isMutation ? (exactScopeOverrides[tool.name] ?? null) : null
+      const inheritedTenantOverride =
+        isMutation && resolvedScope.organizationId !== null
+          ? (effectiveCtx.policy.tenantOverrides?.[tool.name] ?? null)
+          : null
       const mutationModeSource = resolved
         ? resolved.source === 'cli'
           ? 'env'
@@ -298,6 +309,7 @@ async function buildMcpPoliciesSnapshot(params: {
         hiddenReason,
         effectiveMutationMode,
         storedOverride,
+        inheritedTenantOverride,
         mutationModeSource,
         cappedByCeiling,
         allowedMutationModes: allowedModesForTool(tool, envConfig),
@@ -428,7 +440,7 @@ export async function PUT(req: NextRequest) {
       const tool = registry.getTool(toolName) as AiToolDefinition | undefined
       if (!tool) {
         throw new CrudHttpError(400, {
-          error: translate('ai_assistant.mcpPolicies.errors.unknownTool', 'Unknown tool "{toolName}".', { toolName }),
+          error: translate('ai_assistant.mcpPolicies.errors.unknownTool', 'Unknown MCP tool "{tool}".', { tool: toolName }),
           code: 'unknown_tool',
           toolName,
         })
@@ -437,8 +449,8 @@ export async function PUT(req: NextRequest) {
         throw new CrudHttpError(400, {
           error: translate(
             'ai_assistant.mcpPolicies.errors.notAMutationTool',
-            'Tool "{toolName}" is read-only and does not accept a mutation mode override.',
-            { toolName },
+            'Tool "{tool}" is read-only and cannot have a mutation policy override.',
+            { tool: toolName },
           ),
           code: 'not_a_mutation_tool',
           toolName,
@@ -451,8 +463,8 @@ export async function PUT(req: NextRequest) {
         throw new CrudHttpError(400, {
           error: translate(
             'ai_assistant.mcpPolicies.errors.approvalNotSupported',
-            'Tool "{toolName}" does not support approval mode.',
-            { toolName },
+            'Tool "{tool}" does not support approval mode.',
+            { tool: toolName },
           ),
           code: 'approval_not_supported',
           toolName,
@@ -463,8 +475,8 @@ export async function PUT(req: NextRequest) {
         throw new CrudHttpError(400, {
           error: translate(
             'ai_assistant.mcpPolicies.errors.exceedsEnvCeilingTool',
-            'Tool "{toolName}" mode "{mode}" exceeds the server ceiling "{ceiling}".',
-            { toolName, mode: requestedMode, ceiling: envCeiling ?? 'deny' },
+            'Mode "{mode}" for tool "{tool}" exceeds the server ceiling "{ceiling}".',
+            { tool: toolName, mode: requestedMode, ceiling: envCeiling ?? 'deny' },
           ),
           code: 'exceeds_env_ceiling',
           toolName,
@@ -479,8 +491,8 @@ export async function PUT(req: NextRequest) {
         throw new CrudHttpError(400, {
           error: translate(
             'ai_assistant.mcpPolicies.errors.destructiveConfirmationRequired',
-            'Enabling direct mode on "{toolName}" requires explicit confirmation.',
-            { toolName },
+            'Explicit confirmation is required before enabling Direct mode for high-risk tool "{tool}".',
+            { tool: toolName },
           ),
           code: 'destructive_confirmation_required',
           toolName,

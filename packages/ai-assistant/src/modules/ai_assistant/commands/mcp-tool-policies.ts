@@ -8,7 +8,7 @@ import {
   type CommandRuntimeContext,
 } from '@open-mercato/shared/lib/commands'
 import { resolveOperationLookupScope } from '@open-mercato/shared/lib/commands/operation-recovery'
-import { ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
+import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { conflict, CrudHttpError, forbidden } from '@open-mercato/shared/lib/crud/errors'
 import { acquireAdvisoryXactLock } from '@open-mercato/shared/lib/db/advisoryLock'
@@ -108,8 +108,8 @@ function assertOverridesWithinCurrentCeiling(
       throw new CrudHttpError(400, {
         error: translate(
           'ai_assistant.mcpPolicies.errors.exceedsEnvCeilingTool',
-          'Tool "{toolName}" mode "{mode}" exceeds the server ceiling "{ceiling}".',
-          { toolName, mode, ceiling: ceiling ?? 'deny' },
+          'Mode "{mode}" for tool "{tool}" exceeds the server ceiling "{ceiling}".',
+          { tool: toolName, mode, ceiling: ceiling ?? 'deny' },
         ),
         code: 'exceeds_env_ceiling',
         toolName,
@@ -290,6 +290,19 @@ export const saveMcpToolPolicyCommand: CommandHandler<SaveMcpToolPolicyInput, Sa
     const scope: McpToolPolicyScope = {
       tenantId: input.tenantId,
       organizationId: input.organizationId ?? null,
+    }
+    if (scope.organizationId !== null) {
+      ensureOrganizationScope(ctx, scope.organizationId)
+    }
+    if (!input.resetAll && input.overrides) {
+      const nonNullOverrides: McpToolPolicyOverridesMap = {}
+      for (const [toolName, mode] of Object.entries(input.overrides)) {
+        if (mode !== null) nonNullOverrides[toolName] = mode
+      }
+      if (Object.keys(nonNullOverrides).length > 0) {
+        const { translate } = await resolveTranslations()
+        assertOverridesWithinCurrentCeiling(nonNullOverrides, translate)
+      }
     }
     const baseEm = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager)
     const repo = new AiMcpToolPolicyRepository(baseEm, ctx.container, ctx.request ?? undefined)

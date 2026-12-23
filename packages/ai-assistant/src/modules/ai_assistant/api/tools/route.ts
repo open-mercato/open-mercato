@@ -121,7 +121,7 @@ async function buildMcpExposureView(
   }
   return {
     mutationMode: config.mutationMode,
-    envCeiling: config.maxMutationMode ?? null,
+    envCeiling: policy.envConfig.maxMutationMode ?? null,
     allowlist: config.allow,
     denylist: config.deny,
     agentToolsEnabled: config.includeAgentTools,
@@ -171,9 +171,19 @@ export async function GET(req: NextRequest) {
     const container = await createRequestContainer()
     const rbacService = container.resolve<RbacService>('rbacService')
 
+    const resolvedScope =
+      parsedQuery.data.view === 'mcp'
+        ? await resolveMcpPolicyRequestScope({
+            container,
+            auth,
+            request: req,
+            requireManage: false,
+          })
+        : null
+
     const acl = await rbacService.loadAcl(auth.sub, {
-      tenantId: auth.tenantId,
-      organizationId: auth.orgId,
+      tenantId: resolvedScope ? resolvedScope.tenantId : auth.tenantId,
+      organizationId: resolvedScope ? resolvedScope.organizationId : auth.orgId,
     })
 
     await loadAllModuleTools()
@@ -185,13 +195,7 @@ export async function GET(req: NextRequest) {
       hasRequiredFeatures(tool.requiredFeatures, acl.features, acl.isSuperAdmin, rbacService)
     )
 
-    if (parsedQuery.data.view === 'mcp') {
-      const resolvedScope = await resolveMcpPolicyRequestScope({
-        container,
-        auth,
-        request: req,
-        requireManage: false,
-      })
+    if (resolvedScope) {
       return NextResponse.json(
         await buildMcpExposureView(accessibleTools, container, {
           tenantId: resolvedScope.tenantId,

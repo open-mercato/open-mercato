@@ -80,13 +80,6 @@ type AgentResolution = {
   source: string
 }
 
-type ToolInfo = {
-  name: string
-  description: string
-  module: string
-  inputSchema: Record<string, unknown>
-}
-
 type AiAssistantSettingsPageClientProps = {
   launchMode?: 'selector' | 'legacy'
   showVisibilityControl?: boolean
@@ -103,12 +96,6 @@ async function fetchHealth(): Promise<OpenCodeHealthResponse> {
 async function fetchSettings(): Promise<SettingsResponse> {
   const result = await apiCall<SettingsResponse>('/api/ai_assistant/settings')
   if (!result.ok || !result.result) throw new Error('Failed to fetch settings')
-  return result.result
-}
-
-async function fetchTools(): Promise<{ tools: ToolInfo[] }> {
-  const result = await apiCall<{ tools: ToolInfo[] }>('/api/ai_assistant/tools')
-  if (!result.ok || !result.result) throw new Error('Failed to fetch tools')
   return result.result
 }
 
@@ -495,18 +482,12 @@ function AiAssistantSettingsContent({
     staleTime: 60000,
   })
 
-  const toolsQuery = useQuery({
-    queryKey: ['ai-assistant', 'tools'],
-    queryFn: fetchTools,
-    staleTime: 60000,
-  })
-
   const handleOverrideSaved = React.useCallback(
     () => queryClient.invalidateQueries({ queryKey: ['ai-assistant', 'settings'] }),
     [queryClient],
   )
 
-  const isLoading = healthQuery.isLoading || settingsQuery.isLoading || toolsQuery.isLoading
+  const isLoading = healthQuery.isLoading || settingsQuery.isLoading
 
   if (isLoading) {
     return (
@@ -519,7 +500,6 @@ function AiAssistantSettingsContent({
 
   const health = healthQuery.data
   const settings = settingsQuery.data
-  const tools = toolsQuery.data?.tools ?? []
 
   const provider = settings?.provider
 

@@ -248,6 +248,42 @@ describe('/api/ai_assistant/mcp-policies route', () => {
     expect(rejectedRes.headers.get('set-cookie')).toContain('Max-Age=0')
   })
 
+  it('scopes superadmin with auth.orgId=null to the selected organization when om_selected_org is set, and separates storedOverride from inheritedTenantOverride', async () => {
+    policyRows = [
+      {
+        id: 'row-tenant',
+        tenantId: 'tenant-1',
+        organizationId: null,
+        toolName: 'staff.start_timer',
+        mutationMode: 'direct',
+        createdAt: new Date('2026-12-23T09:00:00.000Z'),
+        updatedAt: new Date('2026-12-23T09:00:00.000Z'),
+        deletedAt: null,
+      },
+    ]
+    setupContainer({ orgName: 'Selected Org' })
+    getAuthFromRequestMock.mockResolvedValue({ sub: 'super-1', tenantId: 'tenant-1', orgId: null, isSuperAdmin: true })
+    getSelectedOrganizationFromRequestMock.mockReturnValue('org-2')
+    resolveFeatureCheckContextMock.mockResolvedValue({
+      organizationId: 'org-2',
+      scope: { tenantId: 'tenant-1', selectedId: 'org-2', filterIds: ['org-2'], allowedIds: null },
+    })
+
+    const res = await GET(makeRequest('GET', undefined, { cookie: 'om_selected_org=org-2' }))
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.scope).toEqual({
+      kind: 'organization',
+      organizationId: 'org-2',
+      organizationName: 'Selected Org',
+    })
+    const timer = body.tools.find((t: { name: string }) => t.name === 'staff.start_timer')
+    expect(timer.effectiveMutationMode).toBe('direct')
+    expect(timer.mutationModeSource).toBe('tenant_override')
+    expect(timer.storedOverride).toBeNull()
+    expect(timer.inheritedTenantOverride).toBe('direct')
+  })
+
   it('validates unknown tools, non-mutation tools, approval_not_supported, exceeds_env_ceiling, and destructive_confirmation_required', async () => {
     setupContainer()
 

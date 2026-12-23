@@ -107,7 +107,7 @@ export async function resolveMcpPolicyRequestScope(params: {
   const rawSelectedOrg = getSelectedOrganizationFromRequest(request)
   const allOrgsSelected =
     isAllOrganizationsSelection(rawSelectedOrg) ||
-    (isSuperAdminAuth(auth) && (auth.orgId ?? null) === null) ||
+    (isSuperAdminAuth(auth) && (auth.orgId ?? null) === null && scope.selectedId === null && !rawSelectedOrg) ||
     (scope.selectedId === null && scope.filterIds === null)
 
   const targetOrganizationId = allOrgsSelected ? null : (scope.selectedId ?? checkedOrgId ?? null)

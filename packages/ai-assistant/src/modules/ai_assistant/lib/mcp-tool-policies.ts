@@ -57,6 +57,14 @@ function resolveOptional<T>(container: ResolverLike | null | undefined, name: st
   }
 }
 
+function resolveEmStrict(container: ResolverLike | null | undefined): EntityManager | null {
+  if (!container) return null
+  if (typeof container.hasRegistration === 'function' && !container.hasRegistration('em')) {
+    return null
+  }
+  return (container.resolve('em', { allowUnregistered: true }) as EntityManager | null | undefined) ?? null
+}
+
 function forkCleanEm(em: EntityManager): EntityManager {
   if (typeof (em as { fork?: unknown }).fork === 'function') {
     return em.fork({ clear: true })
@@ -174,13 +182,15 @@ export async function loadTenantMcpPolicySet(
     }
   }
 
-  const baseEm = resolveOptional<EntityManager>(container, 'em')
-  if (!baseEm || typeof (baseEm as { find?: unknown }).find !== 'function') {
-    return { ok: true, orgOverrides: {}, tenantOverrides: {}, updatedAt: null }
-  }
-
   try {
+    const baseEm = resolveEmStrict(container)
+    if (!baseEm) {
+      return { ok: true, orgOverrides: {}, tenantOverrides: {}, updatedAt: null }
+    }
     const cleanEm = forkCleanEm(baseEm)
+    if (typeof (cleanEm as { find?: unknown }).find !== 'function') {
+      return { ok: true, orgOverrides: {}, tenantOverrides: {}, updatedAt: null }
+    }
     const repo = new AiMcpToolPolicyRepository(cleanEm)
     const snapshot = includeWatermark
       ? await repo.getScopeSnapshot({ tenantId, organizationId }, cleanEm)
@@ -271,17 +281,19 @@ export async function loadToolPolicyLive(
     return { ok: true, orgOverrides: {}, tenantOverrides: {} }
   }
 
-  const baseEm: EntityManager | null =
-    containerOrEm && typeof (containerOrEm as ResolverLike).resolve === 'function'
-      ? resolveOptional<EntityManager>(containerOrEm as ResolverLike, 'em')
-      : (containerOrEm as EntityManager | null | undefined) ?? null
-
-  if (!baseEm || typeof (baseEm as { find?: unknown }).find !== 'function') {
-    return { ok: true, orgOverrides: {}, tenantOverrides: {} }
-  }
-
   try {
+    const baseEm: EntityManager | null =
+      containerOrEm && typeof (containerOrEm as ResolverLike).resolve === 'function'
+        ? resolveEmStrict(containerOrEm as ResolverLike)
+        : (containerOrEm as EntityManager | null | undefined) ?? null
+
+    if (!baseEm) {
+      return { ok: true, orgOverrides: {}, tenantOverrides: {} }
+    }
     const cleanEm = forkCleanEm(baseEm)
+    if (typeof (cleanEm as { find?: unknown }).find !== 'function') {
+      return { ok: true, orgOverrides: {}, tenantOverrides: {} }
+    }
     const repo = new AiMcpToolPolicyRepository(cleanEm)
     const rows = await repo.loadSingleToolScopeRows(
       { tenantId, organizationId, toolName: params.toolName },

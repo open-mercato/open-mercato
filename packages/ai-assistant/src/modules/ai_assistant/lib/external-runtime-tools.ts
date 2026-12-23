@@ -10,6 +10,7 @@ import {
   readExternalSubjectArg,
   resolveExternalRuntimeTimeoutMs,
 } from './external-runtime-exposure'
+import { isToolStaticallyDestructive } from './mcp-tool-policies'
 
 const logger = createLogger('ai_assistant').child({ component: 'external-runtime-tools' })
 
@@ -61,7 +62,10 @@ export function toExternalRuntimeToolDescriptor(tool: McpToolDefinition): Extern
     displayName: aiTool.displayName ?? tool.name,
     description: externalDescription ? externalDescription : tool.description,
     isMutation,
-    mutationAllowed: isMutation && aiTool.external?.allowMutation === true,
+    mutationAllowed:
+      isMutation &&
+      aiTool.external?.allowMutation === true &&
+      !isToolStaticallyDestructive(aiTool),
     requiredFeatures: [...(tool.requiredFeatures ?? [])],
     timeoutMs: resolveExternalRuntimeTimeoutMs(tool),
     subjectArg,

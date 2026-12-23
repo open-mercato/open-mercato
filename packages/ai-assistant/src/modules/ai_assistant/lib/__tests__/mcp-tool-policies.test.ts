@@ -469,4 +469,24 @@ describe('mcp-tool-policies loader, cache scoping, and live revocation', () => {
       writeActive: false,
     })
   })
+
+  it('fails closed when DI container throws while resolving em', async () => {
+    const throwingContainer = {
+      hasRegistration: (name: string) => name === 'em',
+      resolve: (name: string) => {
+        if (name === 'em') throw new Error('ORM connection pool initialization failed')
+        return null
+      },
+    } as unknown as AwilixContainer
+
+    const setRes = await loadTenantMcpPolicySet(throwingContainer, { tenantId: 'tenant-A', bypassCache: true })
+    expect(setRes.ok).toBe(false)
+
+    const liveRes = await loadToolPolicyLive(throwingContainer, {
+      tenantId: 'tenant-A',
+      toolName: 'catalog.update_product',
+    })
+    expect(liveRes.ok).toBe(false)
+    expect(reportTelemetryErrorMock).toHaveBeenCalled()
+  })
 })
