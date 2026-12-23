@@ -1,8 +1,39 @@
 import {
+  createFallbackTranslator,
+  getZodIssueTranslation,
+} from '@open-mercato/shared/lib/i18n/translate'
+import english from '../../i18n/en.json'
+import polish from '../../i18n/pl.json'
+import {
   productBulkCreateRowSchema,
   productCreateSchema,
   productUpdateSchema,
 } from '../validators'
+
+const translateEnglish = createFallbackTranslator(english)
+const translatePolish = createFallbackTranslator(polish)
+
+function expectLocalizedIssue(
+  issues: Array<{ path: ReadonlyArray<PropertyKey>; message: string; params?: Record<string, unknown> }>,
+  expectedPath: ReadonlyArray<string | number>,
+  expectedKey: keyof typeof english,
+) {
+  const issue = issues.find(
+    (entry) =>
+      entry.path.length === expectedPath.length &&
+      entry.path.every((segment, index) => segment === expectedPath[index]),
+  )
+  expect(issue).toBeDefined()
+  expect(issue?.message).toBe(english[expectedKey])
+  const translation = issue ? getZodIssueTranslation(issue) : null
+  expect(translation?.key).toBe(expectedKey)
+  expect(translation && translateEnglish(translation.key, translation.fallback)).toBe(
+    english[expectedKey],
+  )
+  expect(translation && translatePolish(translation.key, translation.fallback)).toBe(
+    polish[expectedKey],
+  )
+}
 
 const scope = {
   organizationId: '22222222-2222-4222-8222-222222222222',
@@ -35,10 +66,10 @@ describe.each(schemas)(
         expect(result.success).toBe(false)
         expect(elapsedMs).toBeLessThan(100)
         if (!result.success) {
-          expect(result.error.issues).toEqual(
-            expect.arrayContaining([
-              expect.objectContaining({ path: ['metadata', key, 0, 'title'] }),
-            ]),
+          expectLocalizedIssue(
+            result.error.issues,
+            ['metadata', key, 0, 'title'],
+            'catalog.products.validation.legacyOptionSchema.titleTooLong',
           )
         }
       },
@@ -64,10 +95,10 @@ describe.each(schemas)(
         expect(result.success).toBe(false)
         expect(elapsedMs).toBeLessThan(100)
         if (!result.success) {
-          expect(result.error.issues).toEqual(
-            expect.arrayContaining([
-              expect.objectContaining({ path: ['metadata', key, 0, 'values', 0, 'label'] }),
-            ]),
+          expectLocalizedIssue(
+            result.error.issues,
+            ['metadata', key, 0, 'values', 0, 'label'],
+            'catalog.products.validation.legacyOptionSchema.valueLabelTooLong',
           )
         }
       },
@@ -113,8 +144,10 @@ describe.each(schemas)(
       const optRes = schema.safeParse({ ...baseInput, metadata: { optionSchema: tooManyOptions } })
       expect(optRes.success).toBe(false)
       if (!optRes.success) {
-        expect(optRes.error.issues).toEqual(
-          expect.arrayContaining([expect.objectContaining({ path: ['metadata', 'optionSchema'] })]),
+        expectLocalizedIssue(
+          optRes.error.issues,
+          ['metadata', 'optionSchema'],
+          'catalog.products.validation.legacyOptionSchema.maxOptions',
         )
       }
 
@@ -133,10 +166,10 @@ describe.each(schemas)(
       })
       expect(valRes.success).toBe(false)
       if (!valRes.success) {
-        expect(valRes.error.issues).toEqual(
-          expect.arrayContaining([
-            expect.objectContaining({ path: ['metadata', 'optionSchema', 0, 'values'] }),
-          ]),
+        expectLocalizedIssue(
+          valRes.error.issues,
+          ['metadata', 'optionSchema', 0, 'values'],
+          'catalog.products.validation.legacyOptionSchema.maxValues',
         )
       }
     })
@@ -160,6 +193,13 @@ describe.each(schemas)(
         },
       })
       expect(codeTooLong.success).toBe(false)
+      if (!codeTooLong.success) {
+        expectLocalizedIssue(
+          codeTooLong.error.issues,
+          ['metadata', 'optionSchema', 0, 'title'],
+          'catalog.products.validation.legacyOptionSchema.codeTooLong',
+        )
+      }
 
       const choiceCodeTooLong = schema.safeParse({
         ...baseInput,
@@ -168,6 +208,13 @@ describe.each(schemas)(
         },
       })
       expect(choiceCodeTooLong.success).toBe(false)
+      if (!choiceCodeTooLong.success) {
+        expectLocalizedIssue(
+          choiceCodeTooLong.error.issues,
+          ['metadata', 'optionSchema', 0, 'values', 0, 'label'],
+          'catalog.products.validation.legacyOptionSchema.valueCodeTooLong',
+        )
+      }
 
       const titleTooLong = schema.safeParse({
         ...baseInput,
@@ -176,6 +223,13 @@ describe.each(schemas)(
         },
       })
       expect(titleTooLong.success).toBe(false)
+      if (!titleTooLong.success) {
+        expectLocalizedIssue(
+          titleTooLong.error.issues,
+          ['metadata', 'optionSchema', 0, 'title'],
+          'catalog.products.validation.legacyOptionSchema.titleTooLong',
+        )
+      }
 
       // 200 dashes trim to an empty code (fallback code generated downstream), within label max 255.
       expect(

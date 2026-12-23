@@ -91,6 +91,42 @@ const OPTION_SCHEMA_MAX_LABEL_LENGTH = 255
 const OPTION_SCHEMA_MAX_CODE_LENGTH = 150
 const LEGACY_OPTION_SCHEMA_KEYS = ['optionSchema', 'option_schema'] as const
 
+const LEGACY_OPTION_SCHEMA_ERROR_KEYS = {
+  maxOptions: 'catalog.products.validation.legacyOptionSchema.maxOptions',
+  titleTooLong: 'catalog.products.validation.legacyOptionSchema.titleTooLong',
+  codeTooLong: 'catalog.products.validation.legacyOptionSchema.codeTooLong',
+  maxValues: 'catalog.products.validation.legacyOptionSchema.maxValues',
+  valueLabelTooLong: 'catalog.products.validation.legacyOptionSchema.valueLabelTooLong',
+  valueCodeTooLong: 'catalog.products.validation.legacyOptionSchema.valueCodeTooLong',
+} as const
+
+const LEGACY_OPTION_SCHEMA_ERROR_FALLBACKS: Record<
+  keyof typeof LEGACY_OPTION_SCHEMA_ERROR_KEYS,
+  string
+> = {
+  maxOptions: `Option schema cannot contain more than ${OPTION_SCHEMA_MAX_OPTIONS} options.`,
+  titleTooLong: `Option title must be at most ${OPTION_SCHEMA_MAX_LABEL_LENGTH} characters.`,
+  codeTooLong: `Option code must be at most ${OPTION_SCHEMA_MAX_CODE_LENGTH} characters.`,
+  maxValues: `Option cannot contain more than ${OPTION_SCHEMA_MAX_CHOICES} values.`,
+  valueLabelTooLong: `Option value label must be at most ${OPTION_SCHEMA_MAX_LABEL_LENGTH} characters.`,
+  valueCodeTooLong: `Option value code must be at most ${OPTION_SCHEMA_MAX_CODE_LENGTH} characters.`,
+}
+
+function addLegacyOptionSchemaIssue(
+  ctx: z.RefinementCtx,
+  path: Array<string | number>,
+  reason: keyof typeof LEGACY_OPTION_SCHEMA_ERROR_KEYS,
+) {
+  const i18nKey = LEGACY_OPTION_SCHEMA_ERROR_KEYS[reason]
+  const i18nFallback = LEGACY_OPTION_SCHEMA_ERROR_FALLBACKS[reason]
+  ctx.addIssue({
+    code: 'custom',
+    path,
+    message: i18nFallback,
+    params: { i18nKey, i18nFallback },
+  })
+}
+
 const optionChoiceSchema = z.object({
   code: slugSchema,
   label: z.string().trim().max(OPTION_SCHEMA_MAX_LABEL_LENGTH).optional(),
@@ -124,11 +160,7 @@ const productLegacyOptionSchemaRefinement = (
     const raw = metadata[key]
     if (!Array.isArray(raw)) continue
     if (raw.length > OPTION_SCHEMA_MAX_OPTIONS) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['metadata', key],
-        message: `optionSchema cannot contain more than ${OPTION_SCHEMA_MAX_OPTIONS} options`,
-      })
+      addLegacyOptionSchemaIssue(ctx, ['metadata', key], 'maxOptions')
       continue
     }
     raw.forEach((entry, optionIndex) => {
@@ -137,27 +169,15 @@ const productLegacyOptionSchemaRefinement = (
       if (typeof source.title === 'string') {
         const title = source.title.trim()
         if (title.length > OPTION_SCHEMA_MAX_LABEL_LENGTH) {
-          ctx.addIssue({
-            code: 'custom',
-            path: ['metadata', key, optionIndex, 'title'],
-            message: `option title must be at most ${OPTION_SCHEMA_MAX_LABEL_LENGTH} characters`,
-          })
+          addLegacyOptionSchemaIssue(ctx, ['metadata', key, optionIndex, 'title'], 'titleTooLong')
         } else if (title.length > 0 && slugify(title).length > OPTION_SCHEMA_MAX_CODE_LENGTH) {
-          ctx.addIssue({
-            code: 'custom',
-            path: ['metadata', key, optionIndex, 'title'],
-            message: `option code must be at most ${OPTION_SCHEMA_MAX_CODE_LENGTH} characters`,
-          })
+          addLegacyOptionSchemaIssue(ctx, ['metadata', key, optionIndex, 'title'], 'codeTooLong')
         }
       }
       const values = source.values
       if (!Array.isArray(values)) return
       if (values.length > OPTION_SCHEMA_MAX_CHOICES) {
-        ctx.addIssue({
-          code: 'custom',
-          path: ['metadata', key, optionIndex, 'values'],
-          message: `option cannot contain more than ${OPTION_SCHEMA_MAX_CHOICES} values`,
-        })
+        addLegacyOptionSchemaIssue(ctx, ['metadata', key, optionIndex, 'values'], 'maxValues')
         return
       }
       values.forEach((value, choiceIndex) => {
@@ -166,17 +186,17 @@ const productLegacyOptionSchemaRefinement = (
         if (typeof choice.label !== 'string') return
         const label = choice.label.trim()
         if (label.length > OPTION_SCHEMA_MAX_LABEL_LENGTH) {
-          ctx.addIssue({
-            code: 'custom',
-            path: ['metadata', key, optionIndex, 'values', choiceIndex, 'label'],
-            message: `option value label must be at most ${OPTION_SCHEMA_MAX_LABEL_LENGTH} characters`,
-          })
+          addLegacyOptionSchemaIssue(
+            ctx,
+            ['metadata', key, optionIndex, 'values', choiceIndex, 'label'],
+            'valueLabelTooLong',
+          )
         } else if (label.length > 0 && slugify(label).length > OPTION_SCHEMA_MAX_CODE_LENGTH) {
-          ctx.addIssue({
-            code: 'custom',
-            path: ['metadata', key, optionIndex, 'values', choiceIndex, 'label'],
-            message: `option value code must be at most ${OPTION_SCHEMA_MAX_CODE_LENGTH} characters`,
-          })
+          addLegacyOptionSchemaIssue(
+            ctx,
+            ['metadata', key, optionIndex, 'values', choiceIndex, 'label'],
+            'valueCodeTooLong',
+          )
         }
       })
     })
