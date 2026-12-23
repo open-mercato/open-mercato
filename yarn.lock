@@ -1442,6 +1442,17 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@axe-core/playwright@npm:^4.11.0":
+  version: 4.14.1
+  resolution: "@axe-core/playwright@npm:4.14.1"
+  dependencies:
+    axe-core: "npm:~4.14.1"
+  peerDependencies:
+    playwright-core: ">= 1.0.0"
+  checksum: 10/44ee307625f0ccb70678e2fe55f140e14434535319d0744fd4e79f2ce67fd2ef6db9c230334ccf8f3c120087cdf7bff0d7e11056d5d6c8d76779e616de1cd1d1
+  languageName: node
+  linkType: hard
+
 "@azure-rest/core-client@npm:^2.3.3, @azure-rest/core-client@npm:^2.7.0":
   version: 2.9.0
   resolution: "@azure-rest/core-client@npm:2.9.0"
@@ -13057,38 +13068,6 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@open-mercato/scheduler-trigger-bullmq@workspace:packages/scheduler-trigger-bullmq":
-  version: 0.0.0-use.local
-  resolution: "@open-mercato/scheduler-trigger-bullmq@workspace:packages/scheduler-trigger-bullmq"
-  dependencies:
-    "@open-mercato/scheduler-provider-bullmq": "workspace:*"
-    "@types/node": "npm:^26.4.0"
-    typescript: "npm:7.0.2"
-  peerDependencies:
-    "@mikro-orm/core": ^7.0.14
-    bullmq: ^5.0.0 || ^6.0.0
-    ioredis: ^5.0.0 || ^6.0.0
-    zod: ">=3.23.0"
-  peerDependenciesMeta:
-    bullmq:
-      optional: true
-    ioredis:
-      optional: true
-  languageName: unknown
-  linkType: soft
-
-"@open-mercato/scheduler-trigger-postgres@workspace:packages/scheduler-trigger-postgres":
-  version: 0.0.0-use.local
-  resolution: "@open-mercato/scheduler-trigger-postgres@workspace:packages/scheduler-trigger-postgres"
-  dependencies:
-    "@open-mercato/scheduler-provider-postgres": "workspace:*"
-    "@types/node": "npm:^26.4.0"
-    typescript: "npm:7.0.2"
-  peerDependencies:
-    "@mikro-orm/core": ^7.0.14
-  languageName: unknown
-  linkType: soft
-
 "@open-mercato/scheduler@workspace:*, @open-mercato/scheduler@workspace:packages/scheduler":
   version: 0.0.0-use.local
   resolution: "@open-mercato/scheduler@workspace:packages/scheduler"
@@ -13250,7 +13229,7 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@open-mercato/storefront-ui@workspace:packages/storefront-ui":
+"@open-mercato/storefront-ui@workspace:*, @open-mercato/storefront-ui@workspace:packages/storefront-ui":
   version: 0.0.0-use.local
   resolution: "@open-mercato/storefront-ui@workspace:packages/storefront-ui"
   dependencies:
@@ -13283,6 +13262,35 @@ __metadata:
   peerDependencies:
     react: ">=18.0.0"
     react-dom: ">=18.0.0"
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/storefront@workspace:apps/storefront":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/storefront@workspace:apps/storefront"
+  dependencies:
+    "@axe-core/playwright": "npm:^4.11.0"
+    "@fontsource-variable/inter": "npm:5.3.0"
+    "@open-mercato/storefront-ui": "workspace:*"
+    "@playwright/test": "npm:^1.62.0"
+    "@tailwindcss/postcss": "npm:^4.3.2"
+    "@testing-library/jest-dom": "npm:^7.0.1"
+    "@testing-library/react": "npm:^16.3.3"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^26.4.0"
+    "@types/react": "npm:^19.2.18"
+    "@types/react-dom": "npm:^19.2.5"
+    clsx: "npm:^2.1.1"
+    jest: "npm:^30.4.2"
+    jest-environment-jsdom: "npm:^30.4.1"
+    lucide-react: "npm:^1.34.0"
+    next: "npm:16.4.5"
+    react: "npm:19.2.8"
+    react-dom: "npm:19.2.8"
+    tailwindcss: "npm:^4.3.2"
+    ts-jest: "npm:^29.4.12"
+    tw-animate-css: "npm:^1.4.0"
+    typescript: "npm:^6.0.3"
   languageName: unknown
   linkType: soft
 
@@ -22483,6 +22491,13 @@ __metadata:
   version: 4.13.0
   resolution: "axe-core@npm:4.13.0"
   checksum: 10/b9319bedc705fde00e4abd981d8724202cc20102e4ae6d8edfde33cb5265e0fb8f67f32adcb4ad33fbd4a2c8d7ad7ef5af1d933d9ad859bed90e3eae0ee8c52f
+  languageName: node
+  linkType: hard
+
+"axe-core@npm:~4.14.1":
+  version: 4.14.1
+  resolution: "axe-core@npm:4.14.1"
+  checksum: 10/45c81d29170809bf48b0b34061f6f12bad27872695d3cbf83aacf7fe7d0d6c997214dff9c063c5e1ddc76e2de544da749eba518bc4c17494e79c56e93571888c
   languageName: node
   linkType: hard
 
@@ -36956,12 +36971,11 @@ __metadata:
   linkType: hard
 
 "postcss-selector-parser@npm:^6.0.11, postcss-selector-parser@npm:^6.0.16":
-  version: 6.1.5
-  resolution: "postcss-selector-parser@npm:6.1.5"
+  version: 6.1.6
+  resolution: "postcss-selector-parser@npm:6.1.6"
   dependencies:
-    cssesc: "npm:^3.0.0"
     util-deprecate: "npm:^1.0.2"
-  checksum: 10/bd6c1eddafffa224274a8120e245fa611a92917973f2a6da64a092e60e1192802475a720caa731b71f384be5b39a16baedbd9bf6523136f95249da61884fe8ce
+  checksum: 10/5ed61712212c7a2c17049e00d2e1d597703e57c5d49161d2ebf3e7c6d682520b8464a3535767c38005ffd79ea64ede933c32ac121b5f9a05b6617072244168ee
   languageName: node
   linkType: hard
 
