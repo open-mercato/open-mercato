@@ -452,6 +452,7 @@
   "checkout.sessions.errors.delivery_unavailable": "No hay ninguna opción de envío disponible para esta dirección. Revisa la dirección de envío o contacta con la tienda.",
   "checkout.sessions.errors.invalid_request": "La solicitud no es válida.",
   "checkout.sessions.errors.not_found": "No se encontró la sesión de pago.",
+  "checkout.sessions.errors.payment_method_unavailable": "Este método de pago no está disponible para este pago. Elige otro.",
   "checkout.sessions.errors.rate_limited": "Demasiadas solicitudes de pago. Inténtalo de nuevo más tarde.",
   "checkout.sessions.errors.sales_channel_unresolved": "No hay ningún canal de venta configurado para este carrito.",
   "checkout.sessions.errors.session_not_open": "Esta sesión de pago ya no se puede modificar.",

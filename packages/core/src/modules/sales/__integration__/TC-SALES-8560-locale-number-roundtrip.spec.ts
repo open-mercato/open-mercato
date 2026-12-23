@@ -30,6 +30,7 @@ for (const locale of ['en', 'pl'] as const) {
       await dialog.getByRole('textbox', { name: `${translations['sales.config.taxRates.form.code']} *`, exact: true }).fill(code)
       const inputName = `${translations['sales.config.taxRates.form.rate']} *`
       await dialog.getByRole('textbox', { name: inputName, exact: true }).fill(localized)
+      await expect(dialog.locator('form')).not.toHaveAttribute('aria-busy', 'true')
       const created = page.waitForResponse((response) => new URL(response.url()).pathname === collection && response.request().method() === 'POST')
       await dialog.getByRole('textbox', { name: inputName, exact: true }).press('Control+Enter')
       const createResponse = await created
@@ -55,6 +56,7 @@ for (const locale of ['en', 'pl'] as const) {
       dialog = page.getByRole('dialog', { name: translations['sales.config.taxRates.form.editTitle'], exact: true })
       const rateInput = dialog.getByRole('textbox', { name: inputName, exact: true })
       await expect(rateInput).toHaveValue(localized)
+      await expect(dialog.locator('form')).not.toHaveAttribute('aria-busy', 'true')
       const updated = page.waitForResponse((response) => new URL(response.url()).pathname === collection && response.request().method() === 'PUT')
       await rateInput.press('Control+Enter')
       const updateResponse = await updated
