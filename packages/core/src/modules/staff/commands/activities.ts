@@ -38,6 +38,7 @@ import {
   type StaffSnapshotScope,
 } from './shared'
 import { resolveRedoSnapshot } from '@open-mercato/shared/lib/commands/redo'
+import { reviveSnapshotDates } from '@open-mercato/shared/lib/commands/undo'
 import { E } from '#generated/entities.ids.generated'
 import {
   loadCustomFieldSnapshot,
@@ -226,10 +227,11 @@ const createActivityCommand: CommandHandler<
     }
   },
   redo: async ({ logEntry, ctx }) => {
-    const after = resolveRedoSnapshot<ActivitySnapshot>(logEntry)
-    if (!after) {
+    const snapshot = resolveRedoSnapshot<ActivitySnapshot>(logEntry)
+    if (!snapshot) {
       throw new CrudHttpError(400, { error: '[internal] redo snapshot unavailable for activity create' })
     }
+    const after = { ...snapshot, activity: reviveSnapshotDates(snapshot.activity, ['occurredAt']) }
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const snapshotScope = staffSnapshotScopeFromSnapshot(after.activity)
     const member = await requireTeamMember(

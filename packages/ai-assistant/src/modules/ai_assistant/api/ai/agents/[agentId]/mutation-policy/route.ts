@@ -18,6 +18,7 @@ import type {
   AiAgentDefinition,
   AiAgentMutationPolicy,
 } from '../../../../../lib/ai-agent-definition'
+import { reportAiAssistantError } from '../../../../../lib/report-ai-assistant-error'
 
 const logger = createLogger('ai_assistant')
 
@@ -236,11 +237,8 @@ export async function GET(req: NextRequest, context: RouteContext): Promise<Resp
     })
   } catch (error) {
     logger.error('AI Mutation Policy GET — Failure', { err: error })
-    return jsonError(
-      500,
-      error instanceof Error ? error.message : 'Failed to load mutationPolicy override.',
-      'internal_error',
-    )
+    reportAiAssistantError(error, 'ai_assistant.mutation_policy_load_failed')
+    return jsonError(500, 'Failed to load mutationPolicy override.', 'internal_error')
   }
 }
 
@@ -320,11 +318,8 @@ export async function POST(req: NextRequest, context: RouteContext): Promise<Res
     })
   } catch (error) {
     logger.error('AI Mutation Policy POST — Failure', { err: error })
-    return jsonError(
-      500,
-      error instanceof Error ? error.message : 'Failed to save mutationPolicy override.',
-      'internal_error',
-    )
+    reportAiAssistantError(error, 'ai_assistant.mutation_policy_save_failed')
+    return jsonError(500, 'Failed to save mutationPolicy override.', 'internal_error')
   }
 }
 
@@ -374,10 +369,7 @@ export async function DELETE(req: NextRequest, context: RouteContext): Promise<R
     })
   } catch (error) {
     logger.error('AI Mutation Policy DELETE — Failure', { err: error })
-    return jsonError(
-      500,
-      error instanceof Error ? error.message : 'Failed to clear mutationPolicy override.',
-      'internal_error',
-    )
+    reportAiAssistantError(error, 'ai_assistant.mutation_policy_clear_failed')
+    return jsonError(500, 'Failed to clear mutationPolicy override.', 'internal_error')
   }
 }

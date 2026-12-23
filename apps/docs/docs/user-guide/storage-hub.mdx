@@ -124,11 +124,11 @@ OM_INTEGRATION_STORAGE_S3_BUCKET=my-mercato-bucket
 
 `OM_ENABLE_STORAGE_S3=true` is the module-enablement gate: without it the `storage_s3` module is not registered in `enabledModules` and the rest of the `OM_INTEGRATION_STORAGE_S3_*` block is ignored. The two layers are intentionally separate so you can preview the integration card in the UI without preconfiguring credentials.
 
-On new tenant setup the module reads `OM_INTEGRATION_STORAGE_S3_*` and pre-populates the Integration Marketplace credentials so no manual configuration step is needed. Setup failures (for example a partial env block) are surfaced through the **Integrations → Logs** UI under the `storage_s3` filter, so operators can see them alongside other integration activity.
+On operator initialization (`yarn initialize`, or `yarn mercato seed:defaults` for tenants explicitly listed in `OM_INTEGRATION_PRESET_TENANTS`), the module reads `OM_INTEGRATION_STORAGE_S3_*` inside `applyIntegrationPresets` and pre-populates the Integration Marketplace credentials so no manual configuration step is needed. Self-service onboarding tenants never receive deployment env presets. Setup failures (for example a partial env block) are surfaced through the **Integrations → Logs** UI under the `storage_s3` filter, so operators can see them alongside other integration activity.
 
 ### Preconfigure existing tenants from the CLI
 
-`onTenantCreated` only runs once per tenant. If you upgrade an existing deployment after setting the `OM_INTEGRATION_STORAGE_S3_*` block, rerun the provider CLI to apply the preset to a tenant that was provisioned before the variables were available:
+`applyIntegrationPresets` only runs automatically for the tenant created by `yarn initialize` or tenants listed in `OM_INTEGRATION_PRESET_TENANTS`. If you upgrade an existing deployment after setting the `OM_INTEGRATION_STORAGE_S3_*` block, rerun the provider CLI to apply the preset to a chosen tenant:
 
 ```bash
 yarn mercato storage_s3 configure-from-env --tenant <tenantId> --org <organizationId>
@@ -151,6 +151,10 @@ yarn mercato storage_s3 configure-from-env \
 ```
 
 ### Apply to every tenant from a deploy hook (`--all-tenants`)
+
+:::caution Single-operator / trusted-tenant deployments only
+Do **not** run `--all-tenants` on instances with `SELF_SERVICE_ONBOARDING_ENABLED=true` or untrusted tenants — it writes the operator's S3 credentials into every active organization. Use `--tenant <tenantId> --org <organizationId>` or `OM_INTEGRATION_PRESET_TENANTS` instead.
+:::
 
 For unattended deploys — Dokploy, Coolify, Kamal, plain `docker run`, etc. — you usually do not want to track tenant and organization UUIDs in your deploy configuration. Use `--all-tenants` instead: the CLI iterates every active organization in the database and applies the preset to each `(tenantId, organizationId)` pair.
 

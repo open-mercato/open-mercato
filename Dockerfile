@@ -33,8 +33,10 @@ FROM node:24-alpine AS builder
 # Module registration is generated at build time; keep OSS defaults disabled.
 ARG OM_ENABLE_ENTERPRISE_MODULES=false
 ARG OM_ENABLE_ENTERPRISE_MODULES_BACKUPS=false
+ARG OM_ENABLE_ENTERPRISE_MODULES_APM=false
 ENV OM_ENABLE_ENTERPRISE_MODULES=${OM_ENABLE_ENTERPRISE_MODULES} \
-    OM_ENABLE_ENTERPRISE_MODULES_BACKUPS=${OM_ENABLE_ENTERPRISE_MODULES_BACKUPS}
+    OM_ENABLE_ENTERPRISE_MODULES_BACKUPS=${OM_ENABLE_ENTERPRISE_MODULES_BACKUPS} \
+    OM_ENABLE_ENTERPRISE_MODULES_APM=${OM_ENABLE_ENTERPRISE_MODULES_APM}
 
 ARG NEXT_PUBLIC_DOCUMENTS_COLLAB_URL
 
@@ -86,6 +88,7 @@ COPY tsconfig.base.json tsconfig.json ./
 COPY apps/design/package.json ./apps/design/
 COPY apps/docs/package.json ./apps/docs/
 COPY apps/mercato/package.json ./apps/mercato/
+COPY apps/storefront/package.json ./apps/storefront/
 COPY packages/ai-assistant/package.json ./packages/ai-assistant/
 COPY packages/assisted-selling/package.json ./packages/assisted-selling/
 COPY packages/availability/package.json ./packages/availability/
@@ -273,8 +276,10 @@ FROM node:24-alpine AS dev-build
 # Module registration is generated at build time; keep OSS defaults disabled.
 ARG OM_ENABLE_ENTERPRISE_MODULES=false
 ARG OM_ENABLE_ENTERPRISE_MODULES_BACKUPS=false
+ARG OM_ENABLE_ENTERPRISE_MODULES_APM=false
 ENV OM_ENABLE_ENTERPRISE_MODULES=${OM_ENABLE_ENTERPRISE_MODULES} \
-    OM_ENABLE_ENTERPRISE_MODULES_BACKUPS=${OM_ENABLE_ENTERPRISE_MODULES_BACKUPS}
+    OM_ENABLE_ENTERPRISE_MODULES_BACKUPS=${OM_ENABLE_ENTERPRISE_MODULES_BACKUPS} \
+    OM_ENABLE_ENTERPRISE_MODULES_APM=${OM_ENABLE_ENTERPRISE_MODULES_APM}
 
 ENV NODE_ENV=development     NEXT_TELEMETRY_DISABLED=1     TURBO_CACHE_DIR=/app/node_modules/.cache/turbo
 
@@ -312,6 +317,7 @@ COPY tsconfig.base.json tsconfig.json ./
 COPY apps/design/package.json ./apps/design/
 COPY apps/docs/package.json ./apps/docs/
 COPY apps/mercato/package.json ./apps/mercato/
+COPY apps/storefront/package.json ./apps/storefront/
 COPY packages/ai-assistant/package.json ./packages/ai-assistant/
 COPY packages/assisted-selling/package.json ./packages/assisted-selling/
 COPY packages/availability/package.json ./packages/availability/
@@ -487,8 +493,10 @@ FROM recovery-tools AS dev
 # Module registration is generated at build time; keep OSS defaults disabled.
 ARG OM_ENABLE_ENTERPRISE_MODULES=false
 ARG OM_ENABLE_ENTERPRISE_MODULES_BACKUPS=false
+ARG OM_ENABLE_ENTERPRISE_MODULES_APM=false
 ENV OM_ENABLE_ENTERPRISE_MODULES=${OM_ENABLE_ENTERPRISE_MODULES} \
-    OM_ENABLE_ENTERPRISE_MODULES_BACKUPS=${OM_ENABLE_ENTERPRISE_MODULES_BACKUPS}
+    OM_ENABLE_ENTERPRISE_MODULES_BACKUPS=${OM_ENABLE_ENTERPRISE_MODULES_BACKUPS} \
+    OM_ENABLE_ENTERPRISE_MODULES_APM=${OM_ENABLE_ENTERPRISE_MODULES_APM}
 
 ENV NODE_ENV=development     NEXT_TELEMETRY_DISABLED=1     TURBO_CACHE_DIR=/app/node_modules/.cache/turbo
 
