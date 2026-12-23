@@ -1,5 +1,5 @@
 import { createModuleEvents } from '@open-mercato/shared/modules/events'
-import { NOTIFICATION_SSE_EVENTS } from './lib/events'
+import { NOTIFICATION_EVENTS, NOTIFICATION_SSE_EVENTS } from './lib/events'
 
 /**
  * Reconcile the code-registered notification type catalogue into the
@@ -40,6 +40,42 @@ const events = [
     label: 'Notification Preference Updated',
     entity: 'notification_preference',
     category: 'crud',
+  },
+  {
+    id: NOTIFICATION_EVENTS.CREATED,
+    label: 'Notification Delivery Requested',
+    entity: 'notification',
+    category: 'lifecycle',
+  },
+  {
+    id: NOTIFICATION_EVENTS.READ,
+    label: 'Notification Read',
+    entity: 'notification',
+    category: 'lifecycle',
+  },
+  {
+    id: NOTIFICATION_EVENTS.ACTIONED,
+    label: 'Notification Actioned',
+    entity: 'notification',
+    category: 'lifecycle',
+  },
+  {
+    id: NOTIFICATION_EVENTS.DISMISSED,
+    label: 'Notification Dismissed',
+    entity: 'notification',
+    category: 'lifecycle',
+  },
+  {
+    id: NOTIFICATION_EVENTS.RESTORED,
+    label: 'Notification Restored',
+    entity: 'notification',
+    category: 'lifecycle',
+  },
+  {
+    id: NOTIFICATION_EVENTS.EXPIRED,
+    label: 'Notification Expired',
+    entity: 'notification',
+    category: 'lifecycle',
   },
 ] as const
 

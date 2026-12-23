@@ -89,6 +89,10 @@ export const REPO_WIDE_GUARDS = [
         scans: 'first-party module events across packages, apps and the create-app template — event IDs use their owning module prefix',
       },
       {
+        path: 'src/__tests__/declared-event-references.test.ts',
+        scans: 'subscribers, client SSE hooks (useAppEvent/usePortalAppEvent/useLiveRefetch), and raw eventBus emits across packages, apps and the create-app template — every event reference matches a declared event (with matching broadcast flags for browser hooks)',
+      },
+      {
         path: 'src/__tests__/explicit-sort-comparators.test.ts',
         scans: 'every packages/*/src root plus scripts/ — sort calls without an explicit comparator (#3620)',
       },
