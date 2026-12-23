@@ -153,7 +153,9 @@ export async function assertMessageAttachmentSources(
     for (const message of messages) {
       const recipient = recipientsByMessage.get(message.id) ?? null
       const isAuthor = message.senderUserId === auth.sub && !technicalSenderIds.has(message.id)
-      if (isAuthor || recipient) continue
+      if (isAuthor) continue
+      if (message.isDraft) return denyMessageAttachmentAccess()
+      if (recipient) continue
       const threadKey = JSON.stringify([
         message.threadId ?? message.id,
         message.visibility ?? null,

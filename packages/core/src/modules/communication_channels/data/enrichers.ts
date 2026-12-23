@@ -240,6 +240,7 @@ async function loadChannelReadableMessageIds(
       tenantId,
       organizationId,
       deletedAt: null,
+      isDraft: false,
       visibility: 'public',
       sourceEntityType: EXTERNAL_CONVERSATION_SOURCE_ENTITY_TYPE,
     },

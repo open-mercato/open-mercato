@@ -537,9 +537,9 @@ export async function DELETE(req: Request, { params }: { params: { id: string } 
 
   const isSender = message.senderUserId === scope.userId
     && !(await isTechnicalSenderMessage(ctx.container, em, scope, message))
-  // Only look the recipient row up when the actor is not the author: deleting one's own
-  // message is the common path, and the lookup is a decryption-aware query.
-  const isRecipient = isSender
+  // Only look the recipient row up when the actor is not the author and the message
+  // has been sent: unsent drafts are author-only (#13912).
+  const isRecipient = isSender || message.isDraft
     ? false
     : Boolean(
       (await findOneWithDecryption(

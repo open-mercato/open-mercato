@@ -6,7 +6,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { I18nProvider } from '@open-mercato/shared/lib/i18n/context'
 import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
-import { fetchAssignableStaffMembers } from '../../../../../../components/detail/assignableStaff'
+import { fetchAssignableStaffMembers } from '@open-mercato/core/modules/customers/lib/assignableStaff'
 import { DealsTimelineBoard, NoResultsActions, shouldShowWonAmounts } from '../DealsTimelineBoard'
 import { emptyTimelineFilters } from '../useTimelineUrlState'
 
@@ -22,7 +22,7 @@ jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   ...jest.requireActual('@open-mercato/ui/backend/utils/apiCall'),
   readApiResultOrThrow: jest.fn(() => new Promise(() => {})),
 }))
-jest.mock('../../../../../../components/detail/assignableStaff', () => ({ fetchAssignableStaffMembers: jest.fn() }))
+jest.mock('@open-mercato/core/modules/customers/lib/assignableStaff', () => ({ fetchAssignableStaffMembers: jest.fn() }))
 
 describe('DealsTimelineBoard roster', () => {
   it('uses the auth roster until Staff is confirmed enabled', async () => {

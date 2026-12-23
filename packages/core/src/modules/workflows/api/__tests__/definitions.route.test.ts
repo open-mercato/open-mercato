@@ -97,6 +97,7 @@ describe('Workflow Definitions API', () => {
 
     const commandBus = new CommandBus()
     mockContainer = {
+      hasRegistration: (name: string) => ['em', 'commandBus', 'dataEngine', 'eventBus', 'actionLogService', 'authContext', 'rbacService'].includes(name),
       resolve: jest.fn((name: string) => {
         if (name === 'em') return mockEm
         if (name === 'commandBus') return commandBus
@@ -442,6 +443,7 @@ describe('Workflow Definitions API', () => {
         userHasAllFeatures: jest.fn().mockResolvedValue(false),
       }
       const localContainer = {
+        hasRegistration: (name: string) => ['em', 'authContext', 'rbacService'].includes(name),
         resolve: jest.fn((name: string) => {
           if (name === 'em') return mockEm
           if (name === 'authContext') return mockAuthContext
@@ -925,6 +927,7 @@ describe('Workflow Definitions API', () => {
         userHasAllFeatures: jest.fn().mockResolvedValue(false),
       }
       const localContainer = {
+        hasRegistration: (name: string) => ['em', 'authContext', 'rbacService'].includes(name),
         resolve: jest.fn((name: string) => {
           if (name === 'em') return mockEm
           if (name === 'authContext') return mockAuthContext
@@ -1198,6 +1201,7 @@ describe('Workflow Definitions API', () => {
         userHasAllFeatures: jest.fn().mockResolvedValue(false),
       }
       const localContainer = {
+        hasRegistration: (name: string) => ['em', 'authContext', 'rbacService'].includes(name),
         resolve: jest.fn((name: string) => {
           if (name === 'em') return mockEm
           if (name === 'authContext') return mockAuthContext
