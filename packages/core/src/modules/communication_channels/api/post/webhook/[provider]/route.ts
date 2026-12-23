@@ -14,6 +14,9 @@ import type { ReactionInboundJob } from '../../../../lib/reaction-processor-type
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { readBoundedRequestBody, WebhookBodyTooLargeError } from '@open-mercato/shared/lib/webhooks'
 import { resolveChannelCredentials } from '../../../../lib/channel-credentials'
+import { emitCommunicationChannelsEvent } from '../../../../events'
+
+const DELIVERY_STATUS_REASON_MAX_LENGTH = 500
 
 const logger = createLogger('communication_channels').child({ component: 'inbound-webhook' })
 
@@ -25,7 +28,9 @@ const logger = createLogger('communication_channels').child({ component: 'inboun
  * deleted_at IS NULL)` across tenants and asks each adapter to verify the
  * signature with that channel's credentials. The first successful verification
  * pins the request to that channel's tenant scope; we then enqueue an inbound
- * processor job and return 202.
+ * processor job and return 202. A delivery status is recorded only when no channel of
+ * another tenant or organization also verifies it (scopes can share one provider signing secret);
+ * otherwise it is acknowledged with 202 and dropped (`ambiguous_scope`).
  *
  * Fail-closed: if no candidate verifies, we return 401 — never 200. This mirrors
  * the per-tenant authentication model used by `shipping_carriers/api/webhook/[provider]`
@@ -109,10 +114,13 @@ export async function POST(req: Request, { params }: RouteContext): Promise<Resp
 
     let matchedChannel: CommunicationChannel | null = null
     let matchedScope: { tenantId: string; organizationId: string } | null = null
+    let matchedIndex = -1
     let event: InboundMessage | null = null
     let lastVerificationError: unknown = null
 
-    for (const candidate of candidates as CommunicationChannel[]) {
+    const verifyAgainst = async (
+      candidate: CommunicationChannel,
+    ): Promise<{ event: InboundMessage; scope: { tenantId: string; organizationId: string } }> => {
       const candidateScope = {
         tenantId: candidate.tenantId,
         organizationId: candidate.organizationId ?? candidate.tenantId,
@@ -124,7 +132,10 @@ export async function POST(req: Request, { params }: RouteContext): Promise<Resp
         userId: candidate.userId ?? null,
       }
       let credentials: Record<string, unknown> = {}
-      if (candidate.credentialsRef && credentialsService) {
+      // A tenant-wide channel (`userId = null`, e.g. the system email channel) has no
+      // `credentialsRef`: its credentials are the tenant's single row for the provider,
+      // which `resolveChannelCredentials` reads by integration id.
+      if (credentialsService && (candidate.credentialsRef || !candidate.userId)) {
         try {
           credentials =
             (await resolveChannelCredentials(credentialsService, candidate, credentialsLookupScope)) ?? {}
@@ -132,15 +143,23 @@ export async function POST(req: Request, { params }: RouteContext): Promise<Resp
           credentials = {}
         }
       }
+      const verified = await adapter.verifyWebhook({
+        rawBody,
+        headers,
+        credentials,
+        scope: candidateScope,
+      })
+      return { event: verified, scope: candidateScope }
+    }
+
+    const channels = candidates as CommunicationChannel[]
+    for (let index = 0; index < channels.length; index += 1) {
       try {
-        event = await adapter.verifyWebhook({
-          rawBody,
-          headers,
-          credentials,
-          scope: candidateScope,
-        })
-        matchedChannel = candidate
-        matchedScope = candidateScope
+        const verified = await verifyAgainst(channels[index])
+        event = verified.event
+        matchedScope = verified.scope
+        matchedChannel = channels[index]
+        matchedIndex = index
         break
       } catch (error: unknown) {
         lastVerificationError = error
@@ -156,7 +175,68 @@ export async function POST(req: Request, { params }: RouteContext): Promise<Resp
     // Dispatch by event type:
     //   - 'message' (default) → inbound-processor (slice 2b)
     //   - 'reaction'           → reaction-processor (slice 2d)
-    //   - 'status_update' / 'other' → 202 not handled (future slice)
+    //   - 'status_update' with `deliveryStatus` → `communication_channels.message.delivery_status`
+    //   - other 'status_update' / 'other' → 202 not handled
+    if (event.eventType === 'status_update' && event.deliveryStatus) {
+      // A delivery status carries a tenant- and organization-scoped fact, and scopes may share
+      // one provider signing secret (one provider account and webhook per instance). When the
+      // event also verifies for a channel of ANOTHER tenant or organization (e.g. an untagged
+      // event the adapter cannot attribute), its owner is unknown: fail closed and record
+      // nothing. A tenant-wide channel (null organization) is a scope of its own here. 202,
+      // because a provider retry would be just as ambiguous.
+      const matchedTenantId = matchedScope.tenantId
+      const matchedOrganizationId = matchedChannel.organizationId ?? null
+      let ambiguous = false
+      for (const other of channels.slice(matchedIndex + 1)) {
+        if (other.tenantId === matchedTenantId && (other.organizationId ?? null) === matchedOrganizationId) continue
+        try {
+          await verifyAgainst(other)
+          ambiguous = true
+          break
+        } catch {
+          // Does not verify for this scope: not a competing owner.
+        }
+      }
+      if (ambiguous) {
+        logger.warn('delivery status verified for channels of several scopes; not recorded', { providerKey })
+        return NextResponse.json(
+          { received: true, queued: false, kind: 'delivery_status', reason: 'ambiguous_scope' },
+          { status: 202 },
+        )
+      }
+      const update = event.deliveryStatus
+      const reason = typeof update.reason === 'string' && update.reason.trim()
+        ? update.reason.trim().slice(0, DELIVERY_STATUS_REASON_MAX_LENGTH)
+        : null
+      try {
+        await emitCommunicationChannelsEvent(
+          'communication_channels.message.delivery_status',
+          {
+            channelId: matchedChannel.id,
+            providerKey,
+            channelType: matchedChannel.channelType,
+            externalMessageId: update.externalMessageId,
+            status: update.status,
+            providerEventType: update.providerEventType,
+            reason,
+            occurredAt: update.occurredAt ?? null,
+            // Scope comes from the channel whose credentials verified the signature, never the payload.
+            tenantId: matchedScope.tenantId,
+            organizationId: matchedChannel.organizationId ?? null,
+          },
+          { persistent: true },
+        )
+      } catch (error: unknown) {
+        // Verified, but not recorded: answer 5xx so the provider retries the delivery.
+        logger.error('could not emit delivery status event', { err: error, providerKey })
+        return NextResponse.json({ error: 'delivery_status_not_recorded' }, { status: 500 })
+      }
+      return NextResponse.json(
+        { received: true, queued: true, kind: 'delivery_status' },
+        { status: 202 },
+      )
+    }
+
     if (event.eventType === 'reaction') {
       if (typeof adapter.normalizeInboundReaction !== 'function') {
         return NextResponse.json(
@@ -230,7 +310,8 @@ export const openApi = {
       summary: 'Process an inbound channel webhook (Slack, WhatsApp, Email, ...)',
       tags: ['CommunicationChannels'],
       responses: [
-        { status: 202, description: 'Webhook accepted for async processing' },
+        { status: 202, description: 'Webhook accepted for async processing; a delivery status that verifies for channels of several tenants or organizations is acknowledged but not recorded (reason ambiguous_scope)' },
+        { status: 500, description: 'Delivery status verified but could not be recorded; the provider should retry' },
         { status: 401, description: 'Signature verification failed against every candidate channel' },
         { status: 413, description: 'Webhook payload too large' },
         { status: 404, description: 'Unknown provider' },

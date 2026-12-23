@@ -18,6 +18,7 @@
     "channel_ms365.credentials.scopes.placeholder": "offline_access openid profile email https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send https://graph.microsoft.com/User.Read",
     "channel_ms365.credentials.tenantId.placeholder": "organizations",
     "channel_resend.credentials.fromAddress.placeholder": "no-reply@example.com",
+    "channel_resend.credentials.webhookSecret.placeholder": "whsec_...",
     "channel_ses.credentials.fromAddress.placeholder": "no-reply@example.com",
     "channel_ses.credentials.region.placeholder": "eu-west-2",
     "channel_smtp.credentials.fromAddress.placeholder": "no-reply@example.com",

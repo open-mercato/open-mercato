@@ -1,8 +1,14 @@
-import type { ResolvedEmailPayload } from './send'
+import type { ResolvedEmailPayload, SendEmailResult } from './send'
+
+/**
+ * Optional outcome a transport reports back through `sendEmailWithResult()`. A transport that returns nothing
+ * (the original contract) is read as `{ status: 'sent' }`.
+ */
+export type EmailTransportSendResult = Partial<SendEmailResult>
 
 export type EmailTransport = {
   id: string
-  send: (payload: ResolvedEmailPayload) => Promise<void>
+  send: (payload: ResolvedEmailPayload) => Promise<void | EmailTransportSendResult>
   isConfigured?: () => boolean
 }
 

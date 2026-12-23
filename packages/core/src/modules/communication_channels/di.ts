@@ -88,14 +88,16 @@ function registerServices(container: AppContainer) {
 }
 
 
-async function sendFromCurrentCaller(payload: Parameters<typeof sendSystemEmail>[1]): Promise<void> {
+async function sendFromCurrentCaller(
+  payload: Parameters<typeof sendSystemEmail>[1],
+): ReturnType<typeof sendSystemEmail> {
   const active = getRequestScopeContainer()
   if (active) return sendSystemEmail(active as AppContainer, payload)
   return runInRequestScope(async () => {
     const { createRequestContainer } = await import('@open-mercato/shared/lib/di/container')
     const caller = await createRequestContainer()
     try {
-      await sendSystemEmail(caller, payload)
+      return await sendSystemEmail(caller, payload)
     } finally {
       await caller.dispose()
     }
