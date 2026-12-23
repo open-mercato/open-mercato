@@ -83,5 +83,5 @@ Non-goals (handled in separate parallel PRs — untouched here):
 
 ### Phase 4: Upgrade notes and validation
 
-- [ ] 4.1 Add removal upgrade-note fragment in `upgrade-notes/unreleased/` listing every removed symbol and its replacement
-- [ ] 4.2 Run `node scripts/check-deprecations.mts` and targeted validation/tests for affected packages
+- [x] 4.1 Add removal upgrade-note fragment in `upgrade-notes/unreleased/` listing every removed symbol and its replacement — d1410159cc0
+- [x] 4.2 Run `node scripts/check-deprecations.mts` and targeted validation/tests for affected packages — verified green (`check-deprecations`, `check:module-coupling`, builds, typechecks, and targeted unit tests for `@open-mercato/core`, `@open-mercato/channel-ms365`, and `@open-mercato/telemetry`)
