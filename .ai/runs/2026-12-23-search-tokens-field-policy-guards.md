@@ -60,6 +60,8 @@ Prevent `search_tokens` (and `entity_indexes.doc.search_text`) from indexing unw
 
 ## Progress
 
+PR: #14196
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Shared policy contract & helpers
@@ -77,3 +79,4 @@ Prevent `search_tokens` (and `entity_indexes.doc.search_text`) from indexing unw
 ### Phase 4: Contract tests & repo-wide CI audit guard
 
 - [x] 4.1 Add behavioral contract tests in `query_index` and static repo-wide CI guard in `scripts/__tests__/` — 8fed43f5295
+- [x] Post-review fix: resolve `E.<module>.<entity>` references in static CI audit guard — 4ec222fcd4f
