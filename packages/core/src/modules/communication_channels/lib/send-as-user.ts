@@ -933,7 +933,7 @@ async function sendExistingMessageAsUser(
       inReplyTo: stored?.inReplyTo ?? null,
       references: stored?.references ?? [],
       channelMetadata: input.channelMetadata ?? stored?.channelMetadata,
-      ...readStoredOutboundPolicy(stored?.channelMetadata),
+      ...readStoredOutboundPolicy(message.senderDeliveryOptions?.channelMetadata),
       parentMessageId: message.parentMessageId ?? null,
       attachments: attachments.stored,
       deliveries,
