@@ -154,7 +154,14 @@ test.describe('TC-CHANNEL-EMAIL-HUB-016: scheduled CRM email', () => {
         )
         return result.rows[0]?.channel_metadata ?? null
       })
-      expect(linkMetadata).toMatchObject({ crmPersonId: personId, crmVisibility: 'shared', to: [recipient], cc: [copy] })
+      expect(linkMetadata).toMatchObject({
+        crmPersonId: personId,
+        crmVisibility: 'shared',
+        outboundRequiredPolicyIds: expect.arrayContaining(['customers.crm_outreach']),
+        outboundPolicyContext: { version: 1, personId },
+        to: [recipient],
+        cc: [copy],
+      })
       expect(linkMetadata?.bcc, 'BCC is never written to the CRM link snapshot').toBeUndefined()
 
       await drainUntil(async () => (await readInteractionVisibilities(linkId)).length === 1, 'the CRM interaction of the released email')
