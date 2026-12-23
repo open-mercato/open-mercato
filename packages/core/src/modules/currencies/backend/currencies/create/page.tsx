@@ -111,6 +111,12 @@ export default function CreateCurrencyPage() {
               })
             }
 
+            if (values.isBase && values.isActive === false) {
+              throw createCrudFormError(t('currencies.form.errors.baseCurrencyInactive'), {
+                isActive: t('currencies.form.errors.baseCurrencyInactive'),
+              })
+            }
+
             const payload = {
               organizationId: organizationId ?? undefined,
               tenantId: tenantId ?? undefined,

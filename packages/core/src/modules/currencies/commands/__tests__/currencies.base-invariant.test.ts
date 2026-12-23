@@ -498,6 +498,42 @@ describe('currencies base-currency invariant (exactly one live base per tenant/o
     expect(mockLoggerWarn.mock.calls[0][1]).toMatchObject({ currencyId: USD_ID, promoted: true })
   })
 
+  it('refuses to make an inactive currency the base and keeps the current base', async () => {
+    const rows = [makeCurrency(EUR_ID, 'EUR', true), { ...makeCurrency(USD_ID, 'USD', false), isActive: false }]
+    const { ctx } = buildEnv(rows)
+    const { update } = loadCommands()
+
+    for (const input of [{ isBase: true }, { isBase: true, isActive: false }]) {
+      await expect(run(update, { id: USD_ID, ...input }, ctx)).rejects.toMatchObject({
+        status: 400,
+        body: { error: 'Only an active currency can be the base currency. Activate it first.' },
+      })
+    }
+    expect(liveBases(rows)).toEqual(['EUR'])
+  })
+
+  it('makes an inactive currency the base when the same update activates it', async () => {
+    const rows = [makeCurrency(EUR_ID, 'EUR', true), { ...makeCurrency(USD_ID, 'USD', false), isActive: false }]
+    const { ctx } = buildEnv(rows)
+    const { update } = loadCommands()
+
+    await run(update, { id: USD_ID, isBase: true, isActive: true }, ctx)
+    expect(liveBases(rows)).toEqual(['USD'])
+    expect(rows[1].isActive).toBe(true)
+  })
+
+  it('refuses to create an inactive base currency', async () => {
+    const rows = [makeCurrency(EUR_ID, 'EUR', true)]
+    const { ctx } = buildEnv(rows)
+    const { create } = loadCommands()
+
+    await expect(run(create, {
+      organizationId: ORG, tenantId: TENANT, code: 'USD', name: 'US Dollar', isBase: true, isActive: false,
+    }, ctx)).rejects.toMatchObject({ status: 400 })
+    expect(rows).toHaveLength(1)
+    expect(liveBases(rows)).toEqual(['EUR'])
+  })
+
   it('does not warn for a non-base deactivation, an active base save or a re-save of an inactive base', async () => {
     const rows = [makeCurrency(EUR_ID, 'EUR', true), makeCurrency(USD_ID, 'USD', false)]
     const { ctx } = buildEnv(rows)
