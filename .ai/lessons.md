@@ -1,6 +1,6 @@
 # Lessons
 
-This catalog indexes 220 focused lessons. Route the task first, then read only records whose modules, areas, or topics match the work.
+This catalog indexes 222 focused lessons. Route the task first, then read only records whose modules, areas, or topics match the work.
 
 ## How to use this catalog
 
@@ -19,10 +19,12 @@ This catalog indexes 220 focused lessons. Route the task first, then read only r
 ## Catalog
 
 - [Verify the shared lock in the write transaction](lessons/verify-the-shared-lock-in-the-write-transaction.md) — area:module-data,testing; module:customers,shared; topic:advisory-locks,transactions,command-pattern
+- [Exclude deleted rows from aggregate eligibility decisions](lessons/exclude-deleted-rows-from-aggregate-eligibility.md) — area:module-data,testing; module:sales; topic:soft-delete,aggregate-validation,workflow-guards,testing
+
 - [Latest-per-parent lookups use a lateral top-1 probe](lessons/latest-per-parent-lookups-use-a-lateral-top-1-probe.md) — area:module-data,architecture; module:customers,core; topic:performance,postgres-jit,query-plans,partial-indexes,read-models
 - [Client in-flight read caches key by organization scope and sign-in](lessons/client-in-flight-read-caches-key-by-organization-scope.md) — area:backend-ui,architecture; module:customers,ui,shared; topic:caching,organization-scope,tenant-isolation,react-hooks,authentication
 
-- [Keep independent integration coverage free of optional fixtures](lessons/keep-independent-integration-coverage-free-of-optional-fixtures.md) — area:testing,integration; module:customer_accounts,cli; topic:module-dependencies,integration-discovery,fixtures
+- [Keep independent integration coverage free of optional fixtures](lessons/keep-independent-integration-coverage-free-of-optional-fixtures.md) — area:testing,integration; module:customer_accounts,cli,auth; topic:module-dependencies,integration-discovery,fixtures
 
 - [Measure selection and surface contrast in component previews](lessons/measure-selection-and-surface-contrast-in-component-previews.md) — area:testing; module:design_system; topic:contrast,component-previews,theme-isolation
 
@@ -292,6 +294,7 @@ This catalog indexes 220 focused lessons. Route the task first, then read only r
 - [Jest must transform transitive ESM sanitizer dependencies](lessons/jest-transform-transitive-esm-sanitizer-dependencies.md) — area:testing; module:sync_shopify; topic:jest,esm,package-runtime
 - [Resolve script entrypoints through symlinks](lessons/resolve-script-entrypoints-through-symlinks.md) — area:debugging,testing; module:starter,create_app; topic:symlinks,script-entrypoints,encryption,setup
 - [Handle timestamp ties when filtering undone price history](lessons/catalog-history-undo-timestamp-ties.md) — area:module-data,testing; module:catalog; topic:undo-redo,data-integrity,timestamp-ordering
+- [Trace editor configuration to its current renderer](lessons/trace-editor-configuration-to-current-renderer.md) — area:backend-ui,architecture,testing; module:ui,sales; topic:ui-components,testing,backward-compatibility
 - [Full spec requests require full delivery](lessons/full-spec-requests-require-full-delivery.md) — area:architecture,testing; module:platform; topic:spec-implementation,scope-management,completion-evidence
 - [Choose a JSON reader for the response type](lessons/choose-a-json-reader-for-the-response-type.md) — area:testing,integration; module:documents; topic:testing,type-normalization
 - [Route URL-bearing test fixtures by exact structured values](lessons/url-fixture-routing-needs-exact-structured-values.md) — area:testing; module:agent_orchestrator; topic:network-security,codeql,fixtures

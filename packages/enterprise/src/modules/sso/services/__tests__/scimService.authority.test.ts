@@ -245,4 +245,47 @@ describe('SCIM authority boundaries', () => {
     expect(authorization.assertConfiguration).not.toHaveBeenCalled()
     expect(em.create).not.toHaveBeenCalled()
   })
+
+  it.each([
+    'system+communication_channels@tenant-1.local',
+    'system+communication_channels@11111111-1111-4111-8111-111111111111.local',
+    'employee@tenant-1.local',
+    'system@internal.local',
+    'principal+wf+org@agent.internal',
+  ])('refuses reserved internal address %s on SCIM createUser (#13873)', async (reservedEmail) => {
+    const { service, scope, em } = fixture()
+    await expect(service.createUser({ userName: reservedEmail }, scope, baseUrl)).rejects.toMatchObject({ statusCode: 400 })
+    expect(em.transactional).not.toHaveBeenCalled()
+    expect(em.create).not.toHaveBeenCalled()
+  })
+
+  it('refuses reserved internal address on SCIM patchUser (#13873)', async () => {
+    const { service, scope, em } = fixture({ existingUser: true, existingIdentity: true })
+    await expect(service.patchUser('identity-1', [
+      { op: 'replace', path: 'userName', value: 'system+communication_channels@tenant-1.local' },
+    ], scope, baseUrl)).rejects.toMatchObject({ statusCode: 400 })
+    expect(em.flush).not.toHaveBeenCalled()
+  })
+
+  it('refuses linking or patching a non-human service account via SCIM (#13873)', async () => {
+    const { service, scope, user, em } = fixture({ existingUser: true, existingIdentity: true })
+    user.kind = 'service'
+    await expect(service.patchUser('identity-1', [
+      { op: 'replace', path: 'displayName', value: 'Hijacked' },
+    ], scope, baseUrl)).rejects.toMatchObject({ statusCode: 400 })
+    expect(em.flush).not.toHaveBeenCalled()
+  })
+
+  it('refuses linking or patching an existing user holding a reserved internal email via SCIM (#13873)', async () => {
+    const { service, scope, user, em } = fixture({ existingUser: true, existingIdentity: true })
+    user.email = 'system+communication_channels@tenant-1.local'
+    await expect(service.createUser({
+      userName: 'normal-new@example.com',
+      externalId: 'staff-id',
+    }, scope, baseUrl)).rejects.toMatchObject({ statusCode: 400 })
+    await expect(service.patchUser('identity-1', [
+      { op: 'replace', path: 'displayName', value: 'Changed' },
+    ], scope, baseUrl)).rejects.toMatchObject({ statusCode: 400 })
+    expect(em.flush).not.toHaveBeenCalled()
+  })
 })

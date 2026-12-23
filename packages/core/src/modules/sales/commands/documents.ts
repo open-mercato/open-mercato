@@ -3,6 +3,7 @@
 import { calculateDocumentTotalsInCurrency } from '../lib/documentCurrency'
 
 import { randomUUID } from "crypto";
+import { enforceSalesDocumentWorkflowPolicy, isSalesDocumentWorkflowGuardEnabled, withSalesDocumentWorkflowTransaction } from "../lib/documentWorkflowPolicy";
 import { isDeepStrictEqual } from "node:util";
 import { asValue } from "awilix";
 import { z } from "zod";
@@ -12161,106 +12162,114 @@ const createInvoiceCommand: CommandHandler<
       );
     }
     const em = (ctx.container.resolve("em") as EntityManager).fork();
-    const status = await resolveSalesStatusValue(
-      em,
-      parsed.statusEntryId ?? null,
-      { tenantId: parsed.tenantId, organizationId: parsed.organizationId },
-    );
-
-    // Validate orderId belongs to same org/tenant
-    if (parsed.orderId) {
-      const orderExists = await findOneWithDecryption(
+    const replay = readDocumentCreateReplay(ctx, parsed);
+    const isReplay = Boolean(replay);
+    const { invoice, after } = await withSalesDocumentWorkflowTransaction(em, async (em) => {
+      const status = await resolveSalesStatusValue(
         em,
-        SalesOrder,
-        {
-          id: parsed.orderId,
-          organizationId: parsed.organizationId,
-          tenantId: parsed.tenantId,
-          deletedAt: null,
-        },
-        {},
-        {
-          tenantId: parsed.tenantId,
-          organizationId: parsed.organizationId,
-        },
+        parsed.statusEntryId ?? null,
+        { tenantId: parsed.tenantId, organizationId: parsed.organizationId },
       );
-      if (!orderExists) {
-        throw new CrudHttpError(400, { error: "Referenced order not found in current scope." });
+
+      // Validate orderId belongs to same org/tenant
+      if (parsed.orderId) {
+        const orderExists = await findOneWithDecryption(
+          em,
+          SalesOrder,
+          {
+            id: parsed.orderId,
+            organizationId: parsed.organizationId,
+            tenantId: parsed.tenantId,
+            deletedAt: null,
+          },
+          !isReplay && isSalesDocumentWorkflowGuardEnabled() ? { lockMode: LockMode.PESSIMISTIC_WRITE } : {},
+          {
+            tenantId: parsed.tenantId,
+            organizationId: parsed.organizationId,
+          },
+        );
+        if (!orderExists) {
+          throw new CrudHttpError(400, { error: "Referenced order not found in current scope." });
+        }
+        if (!isReplay) {
+          await enforceSalesDocumentWorkflowPolicy(ctx, orderExists, "invoice");
+        }
       }
-    }
-    await assertInvoiceOrderLinesInScope(em, parsed.lines, {
-      organizationId: parsed.organizationId,
-      tenantId: parsed.tenantId,
-    });
-    await assertLineServicesExistInScope(
-      em,
-      { tenantId: parsed.tenantId, organizationId: parsed.organizationId },
-      inputLines.map((line, index) => ({
-        serviceId: line.serviceId,
-        lineNumber: line.lineNumber ?? index + 1,
-      })),
-      { includeDeleted: true },
-    );
+      await assertInvoiceOrderLinesInScope(em, parsed.lines, {
+        organizationId: parsed.organizationId,
+        tenantId: parsed.tenantId,
+      });
+      await assertLineServicesExistInScope(
+        em,
+        { tenantId: parsed.tenantId, organizationId: parsed.organizationId },
+        inputLines.map((line, index) => ({
+          serviceId: line.serviceId,
+          lineNumber: line.lineNumber ?? index + 1,
+        })),
+        { includeDeleted: true },
+      );
 
-    const invoiceId = readDocumentCreateReplay(ctx, parsed)?.id ?? randomUUID();
-    const invoice = em.create(SalesInvoice, {
-      id: invoiceId,
-      organizationId: parsed.organizationId,
-      tenantId: parsed.tenantId,
-      invoiceNumber: ensuredInvoiceNumber,
-      order: parsed.orderId ? em.getReference(SalesOrder, parsed.orderId) : null,
-      statusEntryId: parsed.statusEntryId ?? null,
-      status,
-      issueDate: parsed.issueDate ?? new Date(),
-      dueDate: parsed.dueDate ?? null,
-      currencyCode: parsed.currencyCode,
-      subtotalNetAmount: exactAmountString(parsed.subtotalNetAmountExact, parsed.subtotalNetAmount ?? 0),
-      subtotalGrossAmount: exactAmountString(parsed.subtotalGrossAmountExact, parsed.subtotalGrossAmount ?? 0),
-      discountTotalAmount: exactAmountString(parsed.discountTotalAmountExact, parsed.discountTotalAmount ?? 0),
-      taxTotalAmount: exactAmountString(parsed.taxTotalAmountExact, parsed.taxTotalAmount ?? 0),
-      grandTotalNetAmount: exactAmountString(parsed.grandTotalNetAmountExact, parsed.grandTotalNetAmount ?? 0),
-      grandTotalGrossAmount: exactAmountString(parsed.grandTotalGrossAmountExact, parsed.grandTotalGrossAmount ?? 0),
-      paidTotalAmount: exactAmountString(parsed.paidTotalAmountExact, parsed.paidTotalAmount ?? 0),
-      outstandingAmount: exactAmountString(parsed.outstandingAmountExact, parsed.outstandingAmount ?? 0),
-      metadata: parsed.metadata ?? null,
-      customFieldSetId: parsed.customFieldSetId ?? null,
-      createdAt: new Date(),
-      updatedAt: new Date(),
-    });
+      const invoiceId = replay?.id ?? randomUUID();
+      const invoice = em.create(SalesInvoice, {
+        id: invoiceId,
+        organizationId: parsed.organizationId,
+        tenantId: parsed.tenantId,
+        invoiceNumber: ensuredInvoiceNumber,
+        order: parsed.orderId ? em.getReference(SalesOrder, parsed.orderId) : null,
+        statusEntryId: parsed.statusEntryId ?? null,
+        status,
+        issueDate: parsed.issueDate ?? new Date(),
+        dueDate: parsed.dueDate ?? null,
+        currencyCode: parsed.currencyCode,
+        subtotalNetAmount: exactAmountString(parsed.subtotalNetAmountExact, parsed.subtotalNetAmount ?? 0),
+        subtotalGrossAmount: exactAmountString(parsed.subtotalGrossAmountExact, parsed.subtotalGrossAmount ?? 0),
+        discountTotalAmount: exactAmountString(parsed.discountTotalAmountExact, parsed.discountTotalAmount ?? 0),
+        taxTotalAmount: exactAmountString(parsed.taxTotalAmountExact, parsed.taxTotalAmount ?? 0),
+        grandTotalNetAmount: exactAmountString(parsed.grandTotalNetAmountExact, parsed.grandTotalNetAmount ?? 0),
+        grandTotalGrossAmount: exactAmountString(parsed.grandTotalGrossAmountExact, parsed.grandTotalGrossAmount ?? 0),
+        paidTotalAmount: exactAmountString(parsed.paidTotalAmountExact, parsed.paidTotalAmount ?? 0),
+        outstandingAmount: exactAmountString(parsed.outstandingAmountExact, parsed.outstandingAmount ?? 0),
+        metadata: parsed.metadata ?? null,
+        customFieldSetId: parsed.customFieldSetId ?? null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
 
-    let after: InvoiceGraphSnapshot | null = null;
-    await withAtomicFlush(
-      em,
-      [
-        () => {
-          em.persist(invoice);
-          (parsed.lines ?? []).forEach((line, index) => {
-            em.persist(
-              buildInvoiceLineEntity(
-                em,
-                invoice,
-                withExactAmounts(line, rawListItem(rawInput, "lines", index), LINE_EXACT_AMOUNT_FIELDS),
-                index,
-                parsed.currencyCode,
-              ),
+      let after: InvoiceGraphSnapshot | null = null;
+      await withAtomicFlush(
+        em,
+        [
+          () => {
+            em.persist(invoice);
+            (parsed.lines ?? []).forEach((line, index) => {
+              em.persist(
+                buildInvoiceLineEntity(
+                  em,
+                  invoice,
+                  withExactAmounts(line, rawListItem(rawInput, "lines", index), LINE_EXACT_AMOUNT_FIELDS),
+                  index,
+                  parsed.currencyCode,
+                ),
+              );
+            });
+          },
+          async () => {
+            await writeInvoiceCustomFields(
+              em,
+              invoiceId,
+              { organizationId: parsed.organizationId, tenantId: parsed.tenantId },
+              parsed.customFields,
             );
-          });
-        },
-        async () => {
-          await writeInvoiceCustomFields(
-            em,
-            invoiceId,
-            { organizationId: parsed.organizationId, tenantId: parsed.tenantId },
-            parsed.customFields,
-          );
-        },
-        async () => {
-          em.clear();
-          after = await loadInvoiceSnapshot(em, invoiceId);
-        },
-      ],
-      { transaction: true, label: "sales.invoices.create" },
-    );
+          },
+          async () => {
+            em.clear();
+            after = await loadInvoiceSnapshot(em, invoiceId);
+          },
+        ],
+        { transaction: true, label: "sales.invoices.create" },
+      );
+      return { invoice, after };
+    });
     const result = { invoiceId: invoice.id };
     invoiceCreateSnapshots.set(result, after);
 

@@ -853,6 +853,7 @@
   "auth.users.errors.alreadyHasPassword": "Der Benutzer hat bereits ein Passwort",
   "auth.users.errors.destinationOrganizationOutsideScope": "Der Benutzer kann keiner Zielorganisation außerhalb Ihres Zugriffsbereichs zugewiesen werden.",
   "auth.users.errors.emailExists": "E-Mail-Adresse wird bereits verwendet",
+  "auth.users.errors.emailReserved": "Diese E-Mail-Adresse ist für die Systemverwendung reserviert.",
   "auth.users.errors.invalidRoleAssignment": "Der Benutzer hat eine ungültige Rollenzuweisung.",
   "auth.users.errors.lastHolderOfCriticalRole": "Der letzte aktive Inhaber der Rolle \"{roleName}\" kann nicht entfernt werden",
   "auth.users.errors.notFound": "Benutzer nicht gefunden",

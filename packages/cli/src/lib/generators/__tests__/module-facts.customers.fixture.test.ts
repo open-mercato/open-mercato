@@ -18,9 +18,9 @@ describe('module-facts customers fixture (T1 anti-drift guard)', () => {
 
   it('locks the source-derived customers entity surface in colon-form ids', () => {
     expect(facts.module).toBe('customers')
-    expect(facts.entities).toHaveLength(31)
+    expect(facts.entities).toHaveLength(33)
     expect(facts.entities.map((entity) => entity.class)).toEqual(expect.arrayContaining([
-      'CustomerCompanyRelationshipType', 'CustomerContactPoint',
+      'CustomerCompanyRelationshipType', 'CustomerContactPoint', 'CustomerDealLineItem', 'CustomerDealLineCreateReceipt',
     ]))
     expect(facts.entities).toContainEqual(expect.objectContaining({
       id: 'customers:customer_email_thread_summary',
@@ -37,6 +37,16 @@ describe('module-facts customers fixture (T1 anti-drift guard)', () => {
       class: 'CustomerCompanyIdentifier',
       table: 'customer_company_identifiers',
     }))
+    expect(facts.entities).toContainEqual(expect.objectContaining({
+      id: 'customers:customer_deal_line_item',
+      class: 'CustomerDealLineItem',
+      table: 'customer_deal_line_items',
+    }))
+    expect(facts.entities).toContainEqual(expect.objectContaining({
+      id: 'customers:customer_deal_line_create_receipt',
+      class: 'CustomerDealLineCreateReceipt',
+      table: 'customer_deal_line_create_receipts',
+    }))
     expect(facts.entities.every((entity) => entity.id.startsWith('customers:'))).toBe(true)
     expect(facts.entities[0]).toMatchObject({ id: 'customers:customer_entity' })
     for (const entity of facts.entities) {
@@ -46,11 +56,17 @@ describe('module-facts customers fixture (T1 anti-drift guard)', () => {
   })
 
   it('locks customers events, acl, search, and notification surfaces', () => {
-    expect(facts.events).toHaveLength(57)
+    expect(facts.events).toHaveLength(60)
     expect(facts.events.map((event) => event.id)).toEqual(expect.arrayContaining([
       'customers.company_identifier.created',
       'customers.company_identifier.updated',
       'customers.company_identifier.deleted',
+      'customers.contact_point.created',
+      'customers.contact_point.updated',
+      'customers.contact_point.deleted',
+      'customers.deal_line_item.created',
+      'customers.deal_line_item.updated',
+      'customers.deal_line_item.deleted',
     ]))
     // +1: CRM email thread summary added `customers.email.summarize` (generating a
     // summary; reading a stored one needs only `customers.interactions.view`).
@@ -69,6 +85,8 @@ describe('module-facts customers fixture (T1 anti-drift guard)', () => {
       'customers:customer_activity',
       'customers:customer_todo_link',
       'customers:customer_company_identifier',
+      'customers:customer_deal_line_item',
+      'customers:customer_deal_line_create_receipt',
       'customers:customer_email_thread_summary',
       'customers:customer_email_thread_summary_epoch',
       'customers:customer_entity',

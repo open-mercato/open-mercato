@@ -193,7 +193,7 @@ describe('messages /api/messages/[id]/forward-preview', () => {
         em,
         { tenantId: 'tenant-1', organizationId: 'org-1', userId: 'user-1' },
         inboundMessage,
-        { includePublicThreadMessages: true },
+        expect.objectContaining({ includePublicThreadMessages: true }),
       )
     })
 
