@@ -357,6 +357,7 @@ Implemented on `feat/eudr-compliance-module` across five delivery batches (see C
 
 ### 2026-12-23 — Local QA and workflow corrections
 
+- Use the same decimal field for new and existing plots. Accept comma and dot decimals, reject precision beyond four decimal places, and keep polygon areas computed. TC-EUDR-025 checks keyboard focus after dismissing or submitting the inline dialog, reads the saved 0.3 ha back from the API after typing `0,3`, and verifies the supplier filter label after remote search, clear and reapply.
 - A status transition requires a clean statement form. Reject incomplete upstream reference rows before saving. Keep the original assessment date and linked statement visible as decision metadata on edit.
 - Preserve unsaved evidence when adding a plot, restrict linking to compatible drafts, and prevent futile edits against filed statements. Scope searches to supplier snapshots or linked statement titles within the active organization scope.
 - Keep the existing review cutoff and statement status parameters. Use a single cutoff date, shareable status filters, compact lists, direct links to related records and an annual commodity table using the existing report values.

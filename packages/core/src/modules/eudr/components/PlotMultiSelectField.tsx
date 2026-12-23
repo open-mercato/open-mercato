@@ -3,7 +3,7 @@
 import * as React from 'react'
 import { hasFeature } from '@open-mercato/shared/security/features'
 import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@open-mercato/ui/primitives/dialog'
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@open-mercato/ui/primitives/dialog'
 import { LoadingMessage } from '@open-mercato/ui/backend/detail'
 import { Plus, X } from 'lucide-react'
 import { resolveCountryName } from '@open-mercato/shared/lib/location/countries'
@@ -190,33 +190,33 @@ export function PlotMultiSelectField({
               {translatePlural(translate, locale, 'eudr.evidenceSubmissions.form.plotsSelectedCount', selectedPlotIds.length)}
             </p>
             {canCreate ? (
-              <Button type="button" variant="link" size="sm" onClick={() => setCreating(true)}>
-                <Plus className="size-4" aria-hidden="true" />
-                {translate('eudr.plots.list.actions.create')}
-              </Button>
+              <Dialog open={creating} onOpenChange={setCreating}>
+                <DialogTrigger asChild>
+                  <Button type="button" variant="link" size="sm">
+                    <Plus className="size-4" aria-hidden="true" />
+                    {translate('eudr.plots.list.actions.create')}
+                  </Button>
+                </DialogTrigger>
+                <DialogContent size="xl" onSubmit={(event) => event.stopPropagation()}>
+                  <DialogHeader>
+                    <DialogTitle>{translate('eudr.plots.create.title')}</DialogTitle>
+                  </DialogHeader>
+                  <React.Suspense fallback={<LoadingMessage label={translate('eudr.plots.form.loading')} />}>
+                    <PlotCreateForm
+                      supplier={{ id: normalizedSupplierId, snapshot: supplierSnapshot ?? null }}
+                      originCountry={originCountry}
+                      onCancel={() => setCreating(false)}
+                      onCreated={(plotId, name) => {
+                        setPlotNames((current) => ({ ...current, [plotId]: name }))
+                        addPlot(plotId)
+                        setCreating(false)
+                      }}
+                    />
+                  </React.Suspense>
+                </DialogContent>
+              </Dialog>
             ) : null}
           </div>
-          {canCreate && creating ? (
-            <Dialog open onOpenChange={setCreating}>
-              <DialogContent size="xl" onSubmit={(event) => event.stopPropagation()}>
-                <DialogHeader>
-                  <DialogTitle>{translate('eudr.plots.create.title')}</DialogTitle>
-                </DialogHeader>
-                <React.Suspense fallback={<LoadingMessage label={translate('eudr.plots.form.loading')} />}>
-                  <PlotCreateForm
-                    supplier={{ id: normalizedSupplierId, snapshot: supplierSnapshot ?? null }}
-                    originCountry={originCountry}
-                    onCancel={() => setCreating(false)}
-                    onCreated={(plotId, name) => {
-                      setPlotNames((current) => ({ ...current, [plotId]: name }))
-                      addPlot(plotId)
-                      setCreating(false)
-                    }}
-                  />
-                </React.Suspense>
-              </DialogContent>
-            </Dialog>
-          ) : null}
           {selectedPlotIds.length > 0 ? (
             <div className="flex flex-wrap gap-2">
               {value

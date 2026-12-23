@@ -386,7 +386,7 @@
   "eudr.plots.edit.title": "Edytuj działkę",
   "eudr.plots.form.areaHa": "Powierzchnia (ha)",
   "eudr.plots.form.areaHaHelp": "Wymagane dla punktów do 4 ha; obliczane dla poligonów.",
-  "eudr.plots.form.areaHaInvalid": "Powierzchnia musi być prawidłową liczbą.",
+  "eudr.plots.form.areaHaInvalid": "Podaj powierzchnię jako liczbę z maksymalnie czterema miejscami po przecinku.",
   "eudr.plots.form.backToList": "Wróć do działek",
   "eudr.plots.form.createError": "Nie udało się utworzyć działki.",
   "eudr.plots.form.createSuccess": "Utworzono działkę.",

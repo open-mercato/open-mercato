@@ -9,6 +9,7 @@ import type { SortingState } from '@tanstack/react-table'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import { Plus, Upload } from 'lucide-react'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+import { getCurrentOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/organizationEvents'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { buildCountryOptions, resolveCountryName } from '@open-mercato/shared/lib/location/countries'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
@@ -231,6 +232,10 @@ export default function EudrPlotsPage() {
     transformLabel: (code, label) => `${label} (${code})`,
   }).map((option) => ({ value: option.code, label: option.label })), [locale])
 
+  const supplierLookup = React.useMemo(() => ({
+    scopeVersion,
+    labels: new Map<string, string>(),
+  }), [scopeVersion])
   const loadSupplierOptions = React.useCallback(async (query?: string) => {
     const params = new URLSearchParams({ pageSize: '100', sortField: 'name', sortDir: 'asc' })
     if (query?.trim()) params.set('search', query.trim())
@@ -240,11 +245,13 @@ export default function EudrPlotsPage() {
       { fallback: { items: [] } },
     )
     const items = Array.isArray(call.result?.items) ? call.result.items : []
-    if (!call.ok) return []
-    return items
+    if (!call.ok || supplierLookup.scopeVersion !== getCurrentOrganizationScopeVersion()) return []
+    const options = items
       .map((item) => normalizeCompanyOption(item))
       .filter((option): option is { value: string; label: string } => option !== null)
-  }, [])
+    for (const option of options) supplierLookup.labels.set(option.value, option.label)
+    return options
+  }, [supplierLookup])
 
   const columns = React.useMemo<ColumnDef<PlotRow>[]>(() => [
     {
@@ -320,6 +327,7 @@ export default function EudrPlotsPage() {
       label: translate('eudr.plots.list.filters.supplier'),
       type: 'combobox',
       loadOptions: loadSupplierOptions,
+      formatValue: (value) => supplierLookup.labels.get(value) ?? translate('eudr.common.recordUnavailable'),
       placeholder: translate('eudr.plots.list.filters.supplierPlaceholder'),
     },
     {
@@ -347,12 +355,13 @@ export default function EudrPlotsPage() {
         return `${resolveCountryName(code, { locale })} (${code})`
       },
     },
-  ], [countryOptions, loadSupplierOptions, locale, translate])
+  ], [countryOptions, loadSupplierOptions, locale, supplierLookup, translate])
 
   return (
     <Page>
       <PageBody>
         <DataTable<PlotRow>
+          key={scopeVersion}
           title={translate('eudr.plots.list.title')}
           titleHeadingLevel={1}
           stickyFirstColumn

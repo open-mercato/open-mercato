@@ -130,30 +130,76 @@ test('TC-EUDR-025 keeps the evidence form intact when creating a plot', async ({
     await page.getByRole('option', { name: 'Ghana (GH)', exact: true }).click()
     const dialog = page.getByRole('dialog', { name: 'Create plot' })
     const open = page.locator('main').getByRole('button', { name: 'Create plot', exact: true })
-    await open.click()
+    await open.press('Enter')
     await expect(dialog.getByRole('group', { name: /Supplier/ })).toContainText(supplierName)
     await expect(dialog.getByRole('combobox', { name: /Origin country/ })).toHaveValue('Ghana (GH)')
     await page.keyboard.press('Escape')
     await expect(dialog).toBeHidden()
+    await expect(open).toBeFocused()
+    await open.press('Enter')
+    await dialog.getByRole('button', { name: 'Cancel', exact: true }).first().click()
+    await expect(open).toBeFocused()
     await expect(batch).toHaveValue(stamp)
-    await open.click()
+    await open.press('Enter')
     await dialog.getByRole('textbox', { name: /^Name/ }).fill(name)
     await dialog.getByRole('button', { name: 'Paste JSON' }).click()
     await dialog.getByPlaceholder('Paste GeoJSON geometry').fill(JSON.stringify({
       type: 'Point', coordinates: [-1.611222, 6.711223],
     }))
-    await dialog.getByRole('spinbutton', { name: /Area/ }).fill('2')
-    await dialog.getByRole('button', { name: 'Create plot', exact: true }).click()
+    const area = dialog.getByRole('textbox', { name: /Area/ })
+    await area.pressSequentially('0,3')
+    await expect(area).toHaveValue('0,3')
+    await area.press('Control+Enter')
     await expect(dialog).toBeHidden()
+    await expect(open).toBeFocused()
     await expect(page).toHaveURL(/evidence-submissions\/create$/)
     await expect(batch).toHaveValue(stamp)
     await expect(page.locator('[data-crud-field-id="plotIds"]').getByText(name, { exact: true }).first()).toBeVisible()
+    const saved = await apiRequest(request, 'GET', plotsPath + '?supplierEntityId=' + supplierId, { token })
+    const plots = await readJsonSafe<{ items: Array<{ name: string; areaHa: string | number }> }>(saved)
+    expect(plots?.items).toHaveLength(1)
+    expect(plots?.items[0]?.name).toBe(name)
+    expect(Number(plots?.items[0]?.areaHa)).toBe(0.3)
   } finally {
     const response = await apiRequest(request, 'GET', plotsPath + '?supplierEntityId=' + supplierId, { token })
     const plots = await readJsonSafe<{ items: Array<{ id: string; name: string }> }>(response)
     for (const plot of plots?.items ?? []) {
       if (plot.name === name) await apiRequest(request, 'DELETE', plotsPath + '?id=' + plot.id, { token })
     }
+    await deleteEntityIfExists(request, token, '/api/customers/companies', supplierId)
+  }
+})
+
+test('TC-EUDR-025 keeps the searched supplier name on the active filter even without matching plots', async ({ page, request }) => {
+  const token = await getAuthToken(request, 'admin')
+  const supplierName = `Zulu TC-EUDR-025 ${randomUUID()}`
+  const supplierId = await createCompanyFixture(request, token, supplierName)
+  try {
+    await login(page, 'admin')
+    await page.goto('/backend/eudr/plots')
+    const chip = page.getByRole('button', { name: `Supplier: ${supplierName}` })
+    for (const attempt of [1, 2]) {
+      await test.step(`Apply supplier filter ${attempt}`, async () => {
+        await page.getByRole('button', { name: 'Filters', exact: true }).click()
+        const searched = page.waitForResponse((response) => {
+          const url = new URL(response.url())
+          return url.pathname === '/api/customers/companies' && url.searchParams.get('search') === supplierName
+        })
+        await page.getByPlaceholder('Search suppliers').fill(supplierName)
+        expect((await searched).ok()).toBe(true)
+        await page.getByRole('option').filter({ hasText: supplierName }).click()
+        const filtered = page.waitForResponse((response) => {
+          const url = new URL(response.url())
+          return url.pathname === '/api/eudr/plots' && url.searchParams.get('supplierEntityId') === supplierId
+        })
+        await page.getByRole('button', { name: 'Apply', exact: true }).first().click()
+        expect((await filtered).ok()).toBe(true)
+        await expect(chip).toBeVisible()
+        await chip.click()
+        await expect(chip).toBeHidden()
+      })
+    }
+  } finally {
     await deleteEntityIfExists(request, token, '/api/customers/companies', supplierId)
   }
 })

@@ -386,7 +386,7 @@
   "eudr.plots.edit.title": "구획 편집",
   "eudr.plots.form.areaHa": "면적 (ha)",
   "eudr.plots.form.areaHaHelp": "최대 4ha까지의 점에는 필수이며, 폴리곤의 경우 계산됩니다.",
-  "eudr.plots.form.areaHaInvalid": "면적은 유효한 숫자여야 합니다.",
+  "eudr.plots.form.areaHaInvalid": "면적은 소수점 이하 네 자리까지 숫자로 입력하세요.",
   "eudr.plots.form.backToList": "구획 목록으로 돌아가기",
   "eudr.plots.form.createError": "구획을 생성하지 못했습니다.",
   "eudr.plots.form.createSuccess": "구획이 생성되었습니다.",

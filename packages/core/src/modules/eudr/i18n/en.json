@@ -386,7 +386,7 @@
   "eudr.plots.edit.title": "Edit plot",
   "eudr.plots.form.areaHa": "Area (ha)",
   "eudr.plots.form.areaHaHelp": "Required for points up to 4 ha; computed for polygons.",
-  "eudr.plots.form.areaHaInvalid": "Area must be a valid number.",
+  "eudr.plots.form.areaHaInvalid": "Enter the area as a number with up to four decimal places.",
   "eudr.plots.form.backToList": "Back to plots",
   "eudr.plots.form.createError": "Failed to create plot.",
   "eudr.plots.form.createSuccess": "Plot created.",

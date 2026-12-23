@@ -386,7 +386,7 @@
   "eudr.plots.edit.title": "Editar parcela",
   "eudr.plots.form.areaHa": "Área (ha)",
   "eudr.plots.form.areaHaHelp": "Obligatorio para puntos de hasta 4 ha; se calcula para polígonos.",
-  "eudr.plots.form.areaHaInvalid": "El área debe ser un número válido.",
+  "eudr.plots.form.areaHaInvalid": "Introduce el área como un número con hasta cuatro decimales.",
   "eudr.plots.form.backToList": "Volver a parcelas",
   "eudr.plots.form.createError": "No se pudo crear la parcela.",
   "eudr.plots.form.createSuccess": "Parcela creada.",

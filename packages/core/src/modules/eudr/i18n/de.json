@@ -386,7 +386,7 @@
   "eudr.plots.edit.title": "Parzelle bearbeiten",
   "eudr.plots.form.areaHa": "Fläche (ha)",
   "eudr.plots.form.areaHaHelp": "Erforderlich für Punkte bis 4 ha; für Polygone berechnet.",
-  "eudr.plots.form.areaHaInvalid": "Die Fläche muss eine gültige Zahl sein.",
+  "eudr.plots.form.areaHaInvalid": "Geben Sie die Fläche als Zahl mit höchstens vier Nachkommastellen ein.",
   "eudr.plots.form.backToList": "Zurück zu Parzellen",
   "eudr.plots.form.createError": "Die Parzelle konnte nicht erstellt werden.",
   "eudr.plots.form.createSuccess": "Parzelle erstellt.",

@@ -7,7 +7,6 @@ import { CrudForm, type CrudField, type CrudFormGroup } from '@open-mercato/ui/b
 import { createCrud } from '@open-mercato/ui/backend/utils/crud'
 import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
-import { Input } from '@open-mercato/ui/primitives/input'
 import { Switch } from '@open-mercato/ui/primitives/switch'
 import {
   CompanySelectField,
@@ -134,23 +133,10 @@ export function PlotCreateForm({ supplier, originCountry, onCancel, onCreated }:
       id: 'areaHa',
       layout: 'half',
       label: translate('eudr.plots.form.areaHa'),
-      type: 'custom',
+      type: 'decimal',
       required: areaRequired,
+      disabled: !areaRequired,
       description: translate('eudr.plots.form.areaHaHelp'),
-      component: ({ id, value, setValue, values, disabled }) => {
-        const polygonGeometry = isPolygonGeometry(values?.geometry)
-        return (
-          <Input
-            id={id}
-            type="number"
-            min="0"
-            step="0.0001"
-            value={typeof value === 'string' || typeof value === 'number' ? String(value) : ''}
-            disabled={disabled || polygonGeometry}
-            onChange={(event) => setValue(event.target.value)}
-          />
-        )
-      },
     },
     {
       id: 'producerName',
