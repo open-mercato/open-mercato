@@ -111,7 +111,7 @@ describe('resolveCartCustomerLabel', () => {
 describe('translateCartEnum', () => {
   it('localizes every enum through a literal key', () => {
     expect(translateCartEnum(CART_CHANNEL_LABELS, 'pay_link', translate)).toBe('cart.admin.channels.payLink|Pay link')
-    expect(translateCartEnum(CART_MERGE_STRATEGY_LABELS, 'keep_target', translate)).toBe('cart.admin.mergeStrategies.keepTarget|Target kept')
+    expect(translateCartEnum(CART_MERGE_STRATEGY_LABELS, 'keep_target', translate)).toBe('cart.admin.mergeStrategies.keepTarget|Customer cart kept')
     expect(translateCartEnum(CART_MERGE_ACTOR_LABELS, 'ai_agent', translate)).toBe('cart.admin.mergeActors.aiAgent|AI agent')
     expect(translateCartEnum(CART_APPROVAL_STATUS_LABELS, 'withdrawn', translate)).toBe('cart.admin.approvalStatuses.withdrawn|Withdrawn')
   })

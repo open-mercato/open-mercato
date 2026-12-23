@@ -63,8 +63,8 @@ export const CART_APPROVAL_STATUS_VARIANTS: Record<CartApprovalStatus, StatusBad
 export const CART_MERGE_STRATEGY_LABELS: Record<CartMergeStrategy, CartLabel> = {
   sum: { key: 'cart.admin.mergeStrategies.sum', fallback: 'Quantities added up' },
   replace: { key: 'cart.admin.mergeStrategies.replace', fallback: 'Replaced' },
-  keep_target: { key: 'cart.admin.mergeStrategies.keepTarget', fallback: 'Target kept' },
-  manual: { key: 'cart.admin.mergeStrategies.manual', fallback: 'Accepted proposal' },
+  keep_target: { key: 'cart.admin.mergeStrategies.keepTarget', fallback: 'Customer cart kept' },
+  manual: { key: 'cart.admin.mergeStrategies.manual', fallback: 'Selected lines' },
 }
 
 export const CART_MERGE_ACTOR_LABELS: Record<CartMergeActorType, CartLabel> = {
