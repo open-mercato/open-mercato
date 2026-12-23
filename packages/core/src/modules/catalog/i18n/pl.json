@@ -890,6 +890,12 @@
   "catalog.products.validation.countryCodeInvalid": "Kraj pochodzenia musi być dwuliterowym kodem ISO.",
   "catalog.products.validation.handleFormat": "Identyfikator może zawierać tylko małe litery, cyfry, myślniki lub podkreślenia.",
   "catalog.products.validation.invalidNumber": "Podaj poprawną liczbę.",
+  "catalog.products.validation.legacyOptionSchema.codeTooLong": "Kod opcji może mieć maksymalnie 150 znaków.",
+  "catalog.products.validation.legacyOptionSchema.maxOptions": "Schemat opcji nie może zawierać więcej niż 64 opcje.",
+  "catalog.products.validation.legacyOptionSchema.maxValues": "Opcja nie może zawierać więcej niż 200 wartości.",
+  "catalog.products.validation.legacyOptionSchema.titleTooLong": "Tytuł opcji może mieć maksymalnie 255 znaków.",
+  "catalog.products.validation.legacyOptionSchema.valueCodeTooLong": "Kod wartości opcji może mieć maksymalnie 150 znaków.",
+  "catalog.products.validation.legacyOptionSchema.valueLabelTooLong": "Etykieta wartości opcji może mieć maksymalnie 255 znaków.",
   "catalog.products.validation.lifecycleDateRange": "Koniec sprzedaży nie może być wcześniejszy niż data wprowadzenia.",
   "catalog.products.validation.orderQtyRange": "Maksymalna ilość zamówienia nie może być mniejsza niż minimalna.",
   "catalog.products.validation.referenceUnitRequired": "Jednostka referencyjna jest wymagana, gdy wyświetlanie ceny jednostkowej jest włączone.",
@@ -1176,5 +1182,6 @@
   "customers~catalog.errors.organization_required": "Kontekst organizacji jest wymagany.",
   "customers~catalog.errors.tenant_required": "Kontekst tenanta jest wymagany.",
   "customers~catalog.nav.group": "Katalog",
-  "notifications.categories.catalog": "Katalog"
+  "notifications.categories.catalog": "Katalog",
+  "search.entityType.catalog.catalog_service": "Usługa"
 }

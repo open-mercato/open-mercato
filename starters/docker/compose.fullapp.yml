@@ -187,6 +187,7 @@ services:
       DATABASE_URL: postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@mercato-postgres-${DEPLOY_ENV:-local}:5432/${POSTGRES_DB:-open-mercato}
       CACHE_REDIS_URL: redis://mercato-redis-${DEPLOY_ENV:-local}:6379
       CACHE_STRATEGY: redis
+      CACHE_TTL: ${CACHE_TTL:-300000}
       AUTO_SPAWN_WORKERS: "false"
       AUTO_SPAWN_SCHEDULER: "false"
       MEILISEARCH_HOST: http://mercato-meilisearch-${DEPLOY_ENV:-local}:7700
@@ -250,6 +251,7 @@ services:
       args:
         - OM_ENABLE_ENTERPRISE_MODULES=${OM_ENABLE_ENTERPRISE_MODULES:-false}
         - OM_ENABLE_ENTERPRISE_MODULES_BACKUPS=${OM_ENABLE_ENTERPRISE_MODULES_BACKUPS:-false}
+        - OM_ENABLE_ENTERPRISE_MODULES_APM=${OM_ENABLE_ENTERPRISE_MODULES_APM:-false}
         - POSTGRES_CLIENT_MAJOR=${POSTGRES_CLIENT_MAJOR:-17}
         - CONTAINER_PORT=${CONTAINER_PORT:-3000}
         # Optional internal Alpine mirror for proxy-blocked corporate networks
@@ -304,6 +306,9 @@ services:
       UV_THREADPOOL_SIZE: ${UV_THREADPOOL_SIZE:-16}
       OM_ENABLE_ENTERPRISE_MODULES: ${OM_ENABLE_ENTERPRISE_MODULES:-false}
       OM_ENABLE_ENTERPRISE_MODULES_BACKUPS: ${OM_ENABLE_ENTERPRISE_MODULES_BACKUPS:-false}
+      OM_ENABLE_ENTERPRISE_MODULES_APM: ${OM_ENABLE_ENTERPRISE_MODULES_APM:-false}
+      OM_APM_DATABASE_URL: ${OM_APM_DATABASE_URL:-}
+      OM_APM_ENABLED: ${OM_APM_ENABLED:-true}
       DEPLOY_ENV: ${DEPLOY_ENV:-local}
       PORT: ${CONTAINER_PORT:-3000}
       TELEMETRY_BACKEND: ${TELEMETRY_BACKEND:-}
@@ -366,6 +371,7 @@ services:
       NEXT_PUBLIC_QUEUE_STRATEGY: ${NEXT_PUBLIC_QUEUE_STRATEGY:-local}
       CACHE_REDIS_URL: redis://mercato-redis-${DEPLOY_ENV:-local}:6379
       CACHE_STRATEGY: redis
+      CACHE_TTL: ${CACHE_TTL:-300000}
       RATE_LIMIT_STRATEGY: ${RATE_LIMIT_STRATEGY:-memory}
       OM_MULTI_INSTANCE: ${OM_MULTI_INSTANCE:-false}
       OM_INSTANCE_COUNT: ${OM_INSTANCE_COUNT:-1}
@@ -407,7 +413,10 @@ services:
       DEMO_MODE: ${DEMO_MODE:-false}
       RESEND_API_KEY: ${RESEND_API_KEY:-}
       EMAIL_FROM: ${EMAIL_FROM:-}
-      OM_DISABLE_VECTOR_SEARCH_AUTOINDEXING: ${OM_DISABLE_VECTOR_SEARCH_AUTOINDEXING:-false}
+      OM_DISABLE_VECTOR_SEARCH_AUTOINDEXING: ${OM_DISABLE_VECTOR_SEARCH_AUTOINDEXING:-true}
+      OM_QUERY_INDEX_ENTITY_BLOCKLIST: ${OM_QUERY_INDEX_ENTITY_BLOCKLIST:-}
+      OPTIMIZE_INDEX_COVERAGE_STATS: ${OPTIMIZE_INDEX_COVERAGE_STATS:-}
+      SCHEDULE_AUTO_REINDEX: ${SCHEDULE_AUTO_REINDEX:-}
       ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@example.com}
       OM_INIT_SUPERADMIN_EMAIL: ${OM_INIT_SUPERADMIN_EMAIL:-}
       # Development fallback only; production init rejects placeholders and enforces password policy.
@@ -495,6 +504,7 @@ services:
       # can decrypt the same data as the app.
       CACHE_REDIS_URL: redis://mercato-redis-${DEPLOY_ENV:-local}:6379
       CACHE_STRATEGY: redis
+      CACHE_TTL: ${CACHE_TTL:-300000}
     depends_on:
       encryption-preflight:
         condition: service_completed_successfully

@@ -91,6 +91,20 @@ describe('shipping carrier webhook route security', () => {
     expect(findWithDecryption).not.toHaveBeenCalled()
   })
 
+  test('fails open when the rate limiter throws during carrier webhook ingestion', async () => {
+    const request = createMockRequest('{"shipmentId":"ship_1"}', { 'x-forwarded-for': '203.0.113.10' })
+    ;(getShippingAdapter as jest.Mock).mockReturnValue({
+      verifyWebhook: jest.fn(),
+    })
+    mockRateLimiterService.consume.mockRejectedValueOnce(new Error('redis down'))
+    ;(findWithDecryption as jest.Mock).mockResolvedValueOnce([])
+
+    const response = await POST(request, { params: { provider: 'shippo' } })
+
+    expect(response.status).toBe(401)
+    expect(findWithDecryption).toHaveBeenCalled()
+  })
+
   test('rejects an oversized declared body before adapter verification', async () => {
     const verifyWebhook = jest.fn()
     ;(getShippingAdapter as jest.Mock).mockReturnValue({ verifyWebhook })

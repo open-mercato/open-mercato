@@ -230,7 +230,6 @@
   "attachments.partitions.table.title": "제목",
   "attachments.partitions.table.visibility": "공개 범위",
   "attachments.partitions.title": "첨부 파일 파티션",
-  "attachments.search.badge.section": "섹션",
   "attachments.search.fallback.title": "문서 섹션",
   "attachments.storage.nav.title": "저장소",
   "attachments.storageProviders.auth.env": "환경 변수",
@@ -317,5 +316,6 @@
   "attachments.structure.status.pending": "대기 중",
   "attachments.structure.status.processing": "처리 중",
   "attachments.structure.status.skipped": "건너뜀",
-  "attachments.structure.summary": "{pages}페이지 — {sections}개 섹션"
+  "attachments.structure.summary": "{pages}페이지 — {sections}개 섹션",
+  "search.entityType.attachments.attachment_document_section": "문서 섹션"
 }

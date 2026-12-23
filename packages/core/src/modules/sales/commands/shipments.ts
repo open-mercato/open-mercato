@@ -54,6 +54,10 @@ import { resolveDictionaryEntryValue } from '../lib/dictionaries'
 import { SHIPMENT_EXACT_AMOUNT_FIELDS } from '../lib/exactAmountFields'
 import { assertOrderCanBeCancelled, isCancelledOrderStatus } from '../lib/orderCancellationGuard'
 import {
+  enforceSalesDocumentWorkflowPolicy,
+  rejectSalesDocumentWorkflowAction,
+} from '../lib/documentWorkflowPolicy'
+import {
   applyOrderStatusTransitionState,
   emitOrderLifecycleEventsForTransition,
   notifyStaffOfCreatedOrder,
@@ -687,6 +691,7 @@ const createShipmentCommand: CommandHandler<ShipmentCreateInput, { shipmentId: s
       await enforceSalesDocumentOptimisticLock(ctx, order, SALES_RESOURCE_KIND_ORDER)
       order = await lockAndReloadOrder(tx, order)
       await enforceSalesDocumentOptimisticLock(ctx, order, SALES_RESOURCE_KIND_ORDER)
+      const workflowPolicy = await enforceSalesDocumentWorkflowPolicy(ctx, order, 'shipment')
       const amountDecimalPlaces = await resolveCurrencyAmountDecimalPlaces(ctx.container, {
         code: order.currencyCode,
         tenantId: order.tenantId,
@@ -710,6 +715,11 @@ const createShipmentCommand: CommandHandler<ShipmentCreateInput, { shipmentId: s
         items: input.items,
         lockOrderLines: true,
       })
+      const positiveLines = [...lineMap.values()].filter((line) => !line.deletedAt && toNumber(line.quantity) > 0)
+      if (workflowPolicy && positiveLines.length > 0
+        && positiveLines.every((line) => toNumber(line.returnedQuantity) >= toNumber(line.quantity))) {
+        await rejectSalesDocumentWorkflowAction('shipment')
+      }
       const trackingNumbers = parseTrackingNumbers(input.trackingNumbers) ?? null
       const metadata =
         mergeAddressSnapshot(
