@@ -111,21 +111,21 @@ function hexNibble(byte: number): number {
 }
 
 function decodePdfName(buf: Buffer, start: number, end: number): string {
-  let out = ''
-  for (let i = start; i < end; i += 1) {
-    const b = buf[i]
-    if (b === 0x23 && i + 2 < end) {
-      const hi = hexNibble(buf[i + 1])
-      const lo = hexNibble(buf[i + 2])
+  let decoded = ''
+  for (let index = start; index < end; index += 1) {
+    const byte = buf[index]
+    if (byte === 0x23 && index + 2 < end) {
+      const hi = hexNibble(buf[index + 1])
+      const lo = hexNibble(buf[index + 2])
       if (hi >= 0 && lo >= 0) {
-        out += String.fromCharCode((hi << 4) | lo)
-        i += 2
+        decoded += String.fromCharCode((hi << 4) | lo)
+        index += 2
         continue
       }
     }
-    out += String.fromCharCode(b)
+    decoded += String.fromCharCode(byte)
   }
-  return out
+  return decoded
 }
 
 type PdfValue =
@@ -334,9 +334,14 @@ function findPrecedingDictEnd(buf: Buffer, streamKeywordPos: number): number {
   return -1
 }
 
-function locatePrecedingStreamDict(buf: Buffer, streamKeywordPos: number): Map<string, PdfValue> | null {
+type LocatedStreamDict =
+  | { kind: 'none' }
+  | { kind: 'invalid' }
+  | { kind: 'dict'; entries: Map<string, PdfValue> }
+
+function locatePrecedingStreamDict(buf: Buffer, streamKeywordPos: number): LocatedStreamDict {
   const dictEnd = findPrecedingDictEnd(buf, streamKeywordPos)
-  if (dictEnd < 0) return null
+  if (dictEnd < 0) return { kind: 'none' }
 
   const minFloor = Math.max(0, dictEnd - MAX_DICT_SCAN_BACK_BYTES)
   // Prefer starting right after the nearest preceding `obj` keyword boundary.
@@ -351,7 +356,7 @@ function locatePrecedingStreamDict(buf: Buffer, streamKeywordPos: number): Map<s
       if (dictStart >= 0) {
         const parsed = parsePdfValue(buf, dictStart, dictEnd + 2, 0)
         if (parsed && parsed.value.kind === 'dict' && parsed.next === dictEnd + 2) {
-          return parsed.value.entries
+          return { kind: 'dict', entries: parsed.value.entries }
         }
       }
     }
@@ -360,12 +365,12 @@ function locatePrecedingStreamDict(buf: Buffer, streamKeywordPos: number): Map<s
 
   // Fallback: scan forward from the bounded window start.
   const dictStart = findMatchingDictStart(buf, minFloor, dictEnd)
-  if (dictStart < 0) return null
+  if (dictStart < 0) return { kind: 'invalid' }
   const parsed = parsePdfValue(buf, dictStart, dictEnd + 2, 0)
   if (parsed && parsed.value.kind === 'dict' && parsed.next === dictEnd + 2) {
-    return parsed.value.entries
+    return { kind: 'dict', entries: parsed.value.entries }
   }
-  return null
+  return { kind: 'invalid' }
 }
 
 function buildIndirectObjectIndex(buf: Buffer): Map<string, number> {
@@ -1006,11 +1011,21 @@ export async function checkPdfExpansionBudget(
       continue
     }
 
-    const dict = locatePrecedingStreamDict(buf, streamIdx)
-    if (!dict) {
+    const locatedDict = locatePrecedingStreamDict(buf, streamIdx)
+    if (locatedDict.kind === 'none') {
       pos = streamIdx + STREAM_TOKEN.length
       continue
     }
+    if (locatedDict.kind === 'invalid') {
+      return {
+        ok: false,
+        reason: 'unresolved_filter',
+        streamCount: streamCount + 1,
+        compressedBytes: totalCompressedStreamBytes,
+        expandedBytes: totalExpandedBytes,
+      }
+    }
+    const dict = locatedDict.entries
 
     streamCount += 1
     if (streamCount > maxStreams) {

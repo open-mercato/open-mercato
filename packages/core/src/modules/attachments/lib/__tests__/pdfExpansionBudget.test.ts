@@ -371,6 +371,27 @@ describe('pdfExpansionBudget', () => {
     }
   })
 
+  it('fails closed when a stream dictionary cannot be parsed due to excessive nesting depth', async () => {
+    const compressed = deflateSync(Buffer.alloc(512 * 1024, 0x20), { level: 9 })
+    const deepNested = '<< /A '.repeat(20) + '1' + ' >>'.repeat(20)
+    const obfuscatedPdf = buildSingleStreamPdf(compressed, {
+      extraDictEntries: `/Pad ${deepNested}`,
+    })
+    const result = await checkPdfExpansionBudget(obfuscatedPdf, TEN_MB)
+    expect(result.ok).toBe(false)
+    if (!result.ok) {
+      expect(result.reason).toBe('unresolved_filter')
+    }
+  })
+
+  it('handles trailing padding bytes after a valid FlateDecode stream without hanging or rejecting', async () => {
+    const validZlib = deflateSync(Buffer.from('BT /F1 12 Tf (hello) Tj ET', 'latin1'))
+    const padded = Buffer.concat([validZlib, Buffer.alloc(6 * 1024, 0x20)])
+    const pdf = buildSingleStreamPdf(padded)
+    const result = await checkPdfExpansionBudget(pdf, TEN_MB)
+    expect(result.ok).toBe(true)
+  })
+
   it('exposes typed PdfExpansionBudgetExceededError metadata', () => {
     const error = new PdfExpansionBudgetExceededError('compression_ratio_exceeded', TEN_MB, 16 * 1024 * 1024)
     expect(error).toBeInstanceOf(Error)
