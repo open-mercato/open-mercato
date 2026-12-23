@@ -51,7 +51,7 @@ Implement tenant/organization-scoped per-tool MCP mutation modes (`deny | approv
 
 ### Phase 2: Runtime Enforcement & API Routes
 
-- [ ] 2.1 Add /api/ai_assistant/mcp-policies (GET/PUT/DELETE) with shared scope helper and tests
+- [x] 2.1 Add /api/ai_assistant/mcp-policies (GET/PUT/DELETE) with shared scope helper and tests — d548cc2ef0e
 - [ ] 2.2 Wire MCP servers, pending-action-recheck, agent-tools, cli, and /api/ai_assistant/tools routes with revocation tests
 
 ### Phase 3: Dedicated MCP Tools UI & Settings Integration
