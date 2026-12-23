@@ -52,6 +52,9 @@
  * `system` context built by `buildTrustedCommandContext`, for the `cart.create` trusted path.
  * CA8 registers the proposal commands and adds a trusted `user` context (`userContext`), a
  * product with variants, a second price kind and a feature-set `rbacService` stub.
+ * CA7 registers `cart.approval.request` and adds the two foreign tables customer_groups reads
+ * by SQL to judge a buyer (`customer_entities`, `customer_users`, minimal columns), a buyer
+ * seed, a group's approval policy, and approval-row reads.
  *
  * Database: `OM_CART_PG_URL` names a throwaway database explicitly; otherwise, under
  * `OM_PG_INTEGRATION=1` (the `test:pg-integration` CI job), each suite starts its own
@@ -105,6 +108,7 @@ import '../../cart'
 import '../../lock'
 import '../../promotions'
 import '../../proposal'
+import '../../approval'
 // --- CA6: customer_groups + currencies (approval gate) ---------------------------------
 import {
   CustomerGroup,
@@ -112,7 +116,10 @@ import {
   CustomerGroupTerms,
   CustomerPurchaseApproval,
 } from '@open-mercato/customer-groups/modules/customer_groups/data/entities'
-import type { CustomerPurchaseApprovalStatus } from '@open-mercato/customer-groups/modules/customer_groups/data/entities'
+import type {
+  CustomerGroupApprovalPolicy,
+  CustomerPurchaseApprovalStatus,
+} from '@open-mercato/customer-groups/modules/customer_groups/data/entities'
 import { register as registerCustomerGroups } from '@open-mercato/customer-groups/modules/customer_groups/di'
 import { Currency } from '@open-mercato/core/modules/currencies/data/entities'
 import { register as registerCurrencies } from '@open-mercato/core/modules/currencies/di'
@@ -346,6 +353,8 @@ export type SeedGroupTermsInput = {
   termsCurrencyCode: string | null
   isDefault?: boolean
   customerIds?: string[]
+  /** CA7: the group's approval policy; unset keeps the terms default. */
+  approvalPolicy?: CustomerGroupApprovalPolicy
 }
 
 export type SeedApprovalInput = {
@@ -356,6 +365,10 @@ export type SeedApprovalInput = {
   customerId?: string
 }
 // --- end CA6 ----------------------------------------------------------------------------
+
+// --- CA7: buyer identity seeds ------------------------------------------------------------
+export type SeededBuyer = { customerId: string; customerIds: string[]; customerUserId: string; kind: 'company' | 'person' }
+// --- end CA7 ----------------------------------------------------------------------------
 
 export type TrustedHarnessContext = { ctx: CommandRuntimeContext; metadata: CommandLogMetadata }
 
@@ -434,6 +447,14 @@ export type CartRaceHarness = {
   seedApproval(scope: TenantScope, input: SeedApprovalInput): Promise<string>
   setCartApprovalId(cartId: string, approvalId: string | null): Promise<void>
   // --- end CA6 ----------------------------------------------------------------------------
+  // --- CA7: buyer identity and approval reads --------------------------------------------
+  /** A live customer of `kind` and a customer user linked to it (a person buyer's user has no company). */
+  seedBuyer(scope: TenantScope, kind?: 'company' | 'person'): Promise<SeededBuyer>
+  /** Writes the buyer onto the cart row and its route context. */
+  identifyCart(cart: SeededCart, buyer: SeededBuyer): Promise<void>
+  readApproval(approvalId: string): Promise<CustomerPurchaseApproval | null>
+  listApprovals(cartId: string): Promise<CustomerPurchaseApproval[]>
+  // --- end CA7 ----------------------------------------------------------------------------
   /** Test teardown: releases armed checkpoints and held cart locks; returns never-reached checkpoints. */
   releaseAll(): Promise<CheckpointName[]>
   close(): Promise<void>
@@ -466,6 +487,20 @@ const APPROVAL_GATE_ENTITIES = [
   Currency,
 ]
 // --- end CA6 ----------------------------------------------------------------------------
+
+// --- CA7: the foreign tables customer_groups reads by SQL (creditIdentity.ts) --------------
+async function createForeignBuyerTables(orm: MikroORM): Promise<void> {
+  const em = orm.em.fork()
+  await em.execute('drop table if exists customer_users')
+  await em.execute('drop table if exists customer_entities')
+  await em.execute(
+    'create table customer_entities (id uuid primary key, tenant_id uuid not null, organization_id uuid not null, kind text, deleted_at timestamptz null)',
+  )
+  await em.execute(
+    'create table customer_users (id uuid primary key, tenant_id uuid not null, organization_id uuid not null, customer_entity_id uuid null, deleted_at timestamptz null)',
+  )
+}
+// --- end CA7 ----------------------------------------------------------------------------
 
 const POLL_INTERVAL_MS = 10
 const WAIT_TIMEOUT_MS = 10_000
@@ -503,6 +538,7 @@ export async function startCartRaceHarness(contextName: string): Promise<CartRac
     driverOptions: { connectionTimeoutMillis: 5_000 },
   })
   await orm.schema.refresh()
+  await createForeignBuyerTables(orm)
 
   const checkpoints = new CheckpointRegistry()
   const commandBus = new CheckpointedCommandBus(checkpoints)
@@ -942,6 +978,7 @@ export async function startCartRaceHarness(contextName: string): Promise<CartRac
         groupId: group.id,
         approvalRequiredAbove: input.approvalRequiredAbove,
         termsCurrencyCode: input.termsCurrencyCode,
+        ...(input.approvalPolicy ? { approvalPolicy: input.approvalPolicy } : {}),
       }),
     )
     for (const customerId of input.customerIds ?? []) {
@@ -997,6 +1034,41 @@ export async function startCartRaceHarness(contextName: string): Promise<CartRac
     await orm.em.fork().nativeUpdate(Cart, { id: cartId }, { approvalId })
   }
   // --- end CA6 ----------------------------------------------------------------------------
+
+  // --- CA7: buyer identity and approval reads --------------------------------------------
+  async function seedBuyer(scope: TenantScope, kind: 'company' | 'person' = 'company'): Promise<SeededBuyer> {
+    const customerId = randomUUID()
+    const customerUserId = randomUUID()
+    const em = orm.em.fork()
+    await em.execute('insert into customer_entities (id, tenant_id, organization_id, kind) values (?, ?, ?, ?)', [
+      customerId,
+      scope.tenantId,
+      scope.organizationId,
+      kind,
+    ])
+    await em.execute('insert into customer_users (id, tenant_id, organization_id, customer_entity_id) values (?, ?, ?, ?)', [
+      customerUserId,
+      scope.tenantId,
+      scope.organizationId,
+      kind === 'company' ? customerId : null,
+    ])
+    return { customerId, customerIds: [customerId], customerUserId, kind }
+  }
+
+  async function identifyCart(cart: SeededCart, buyer: SeededBuyer): Promise<void> {
+    const identity = { customerId: buyer.customerId, customerIds: buyer.customerIds, customerUserId: buyer.customerUserId }
+    await orm.em.fork().nativeUpdate(Cart, { id: cart.cartId }, identity)
+    cart.routeContext = { ...cart.routeContext, ...identity }
+  }
+
+  async function readApproval(approvalId: string): Promise<CustomerPurchaseApproval | null> {
+    return orm.em.fork().findOne(CustomerPurchaseApproval, { id: approvalId })
+  }
+
+  async function listApprovals(cartId: string): Promise<CustomerPurchaseApproval[]> {
+    return orm.em.fork().find(CustomerPurchaseApproval, { subjectType: 'cart', subjectId: cartId }, { orderBy: { createdAt: 'asc' } })
+  }
+  // --- end CA7 ----------------------------------------------------------------------------
 
   async function readCart(cartId: string): Promise<Cart> {
     return orm.em.fork().findOneOrFail(Cart, { id: cartId })
@@ -1087,6 +1159,10 @@ export async function startCartRaceHarness(contextName: string): Promise<CartRac
     seedBaseCurrency,
     seedApproval,
     setCartApprovalId,
+    seedBuyer,
+    identifyCart,
+    readApproval,
+    listApprovals,
     releaseAll: async () => {
       const unreached = checkpoints.releaseAll()
       await releaseHeldCartLocks()
