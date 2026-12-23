@@ -1,15 +1,11 @@
 import { createHmac, randomUUID } from 'node:crypto'
 import { expect, test, type APIRequestContext } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
-import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
-import { getTokenScope } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { deleteIntegrationCredentialsInDb, withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { createMinimalRoleUser } from '@open-mercato/core/helpers/integration/scopedActorFixtures'
 
 const WEBHOOK_PATH = '/api/payment_gateways/webhook/stripe'
 const API_VERSION = '2025-02-24.acacia'
-
-type Scope = { organizationId: string; tenantId: string }
-type CredentialsSnapshot = { id: string; credentials: unknown } | null
 
 const stamp = `${Date.now()}_${randomUUID().slice(0, 8)}`
 const webhookSecret = `whsec_tcstripe002_${stamp}`
@@ -58,88 +54,27 @@ async function lastWebhookAt(id: string): Promise<number> {
   })
 }
 
-async function snapshotCredentials(scope: Scope): Promise<CredentialsSnapshot> {
-  return withClient(async (client) => {
-    const result = await client.query<{ id: string; credentials: unknown }>(
-      `select id, credentials from integration_credentials
-        where integration_id = 'gateway_stripe' and organization_id = $1 and tenant_id = $2
-          and user_id is null and deleted_at is null
-        limit 1`,
-      [scope.organizationId, scope.tenantId],
-    )
-    return result.rows[0] ?? null
-  })
-}
-
-async function restoreCredentials(scope: Scope, snapshot: CredentialsSnapshot): Promise<void> {
-  await withClient(async (client) => {
-    if (snapshot) {
-      await client.query('update integration_credentials set credentials = $2::json where id = $1', [
-        snapshot.id,
-        JSON.stringify(snapshot.credentials),
-      ])
-      return
-    }
-    await client.query(
-      `delete from integration_credentials
-        where integration_id = 'gateway_stripe' and organization_id = $1 and tenant_id = $2 and user_id is null`,
-      [scope.organizationId, scope.tenantId],
-    )
-  })
-}
-
 /**
  * TC-STRIPE-002: Signed Stripe webhooks carrying buyer PII and client_secret
  * strip sensitive fields before persisting gateway_metadata and before returning
  * transaction details to callers without checkout.viewPii (#13911).
+ *
+ * Uses a dedicated isolated organization (`organizations: 'home+other'`) so
+ * Stripe webhook credentials never race with TC-STRIPE-001 in parallel CI workers
+ * and so selected-org != home-org non-superadmin scoping is exercised.
  */
 test.describe('TC-STRIPE-002: Stripe webhook PII and secret redaction', () => {
-  let scope: Scope
-  let credentialsSnapshot: CredentialsSnapshot = null
-  const transactionIds: string[] = []
-
-  test.beforeAll(async ({ request }) => {
-    const token = await getAuthToken(request, 'admin')
-    const tokenScope = getTokenScope(token)
-    scope = { organizationId: tokenScope.organizationId, tenantId: tokenScope.tenantId }
-    credentialsSnapshot = await snapshotCredentials(scope)
-
-    const response = await apiRequest(request, 'PUT', '/api/integrations/gateway_stripe/credentials', {
-      token,
-      data: {
-        credentials: {
-          publishableKey: 'pk_test_tcstripe002',
-          secretKey: 'sk_test_tcstripe002',
-          webhookSecret,
-        },
-      },
-    })
-    expect(response.status(), await response.text()).toBe(200)
-  })
-
-  test.afterAll(async () => {
-    await withClient(async (client) => {
-      if (transactionIds.length > 0) {
-        await client.query(
-          "delete from integration_logs where scope_entity_type = 'payment_transaction' and scope_entity_id = any($1)",
-          [transactionIds],
-        )
-        await client.query('delete from gateway_transactions where id = any($1::uuid[])', [transactionIds])
-      }
-      await client.query("delete from gateway_webhook_events where provider_key = 'stripe' and idempotency_key like $1", [
-        `evt_tcstripe002_${stamp}_%`,
-      ])
-    })
-    if (scope) await restoreCredentials(scope, credentialsSnapshot)
-  })
-
   test('strips buyer PII and client_secret during Stripe webhook sync and retains safe operational metadata', async ({
     request,
   }) => {
+    const superadminToken = await getAuthToken(request, 'superadmin')
     const viewer = await createMinimalRoleUser(request, {
       label: 'stripe-webhook-pii',
       features: ['payment_gateways.view'],
+      organizations: 'home+other',
     })
+    const isolatedOrgId = viewer.otherOrgId
+    expect(isolatedOrgId, 'viewer must have an isolated secondary organization').toBeTruthy()
 
     const paymentIntentId = `pi_tcstripe002_${stamp}`
     const chargeId = `ch_tcstripe002_${stamp}`
@@ -148,8 +83,24 @@ test.describe('TC-STRIPE-002: Stripe webhook PII and secret redaction', () => {
     const buyerPhone = '+1555014242'
     const buyerAddress = `77 Private Ave ${stamp}`
     const leakedSecret = `${paymentIntentId}_secret_webhook_raw`
+    const transactionIds: string[] = []
 
     try {
+      const saveCreds = await apiRequest(request, 'PUT', '/api/integrations/gateway_stripe/credentials', {
+        token: superadminToken,
+        headers: {
+          Cookie: `om_selected_tenant=${encodeURIComponent(viewer.tenantId)}; om_selected_org=${encodeURIComponent(isolatedOrgId!)}`,
+        },
+        data: {
+          credentials: {
+            publishableKey: 'pk_test_tcstripe002',
+            secretKey: 'sk_test_tcstripe002',
+            webhookSecret,
+          },
+        },
+      })
+      expect(saveCreds.status(), await saveCreds.text()).toBe(200)
+
       const transactionId = await withClient(async (client) => {
         const result = await client.query<{ id: string }>(
           `insert into gateway_transactions
@@ -169,8 +120,8 @@ test.describe('TC-STRIPE-002: Stripe webhook PII and secret redaction', () => {
                 payload: { clientSecret: `${paymentIntentId}_secret_session`, publishableKey: 'pk_test_tcstripe002' },
               },
             }),
-            scope.organizationId,
-            scope.tenantId,
+            isolatedOrgId!,
+            viewer.tenantId,
           ],
         )
         return result.rows[0].id
@@ -218,9 +169,10 @@ test.describe('TC-STRIPE-002: Stripe webhook PII and secret redaction', () => {
       expect(chargeDelivery.status).toBe(202)
       await expect.poll(() => lastWebhookAt(transactionId)).toBeGreaterThan(beforeSecond)
 
-      // 1. Check API transaction detail as view-only user (without checkout.viewPii).
+      // 1. Check API transaction detail as view-only non-superadmin user in selected secondary org (without checkout.viewPii).
       const detailRes = await apiRequest(request, 'GET', `/api/payment_gateways/transactions/${transactionId}`, {
         token: viewer.token,
+        headers: viewer.selectedOrgHeaders,
       })
       expect(detailRes.status()).toBe(200)
       const detailText = await detailRes.text()
@@ -274,7 +226,23 @@ test.describe('TC-STRIPE-002: Stripe webhook PII and secret redaction', () => {
         expect(storedRaw, `persisted gateway_metadata must not contain ${forbidden}`).not.toContain(forbidden)
       }
     } finally {
-      await viewer.cleanup()
+      try {
+        await withClient(async (client) => {
+          if (transactionIds.length > 0) {
+            await client.query(
+              "delete from integration_logs where scope_entity_type = 'payment_transaction' and scope_entity_id = any($1)",
+              [transactionIds],
+            )
+            await client.query('delete from gateway_transactions where id = any($1::uuid[])', [transactionIds])
+          }
+          await client.query("delete from gateway_webhook_events where provider_key = 'stripe' and idempotency_key like $1", [
+            `evt_tcstripe002_${stamp}_%`,
+          ])
+        })
+        await deleteIntegrationCredentialsInDb(isolatedOrgId)
+      } finally {
+        await viewer.cleanup()
+      }
     }
   })
 })
