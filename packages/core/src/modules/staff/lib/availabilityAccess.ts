@@ -9,6 +9,7 @@ export type AvailabilityAccessContext = {
   container: AwilixContainer
   auth: AuthContext | null
   selectedOrganizationId?: string | null
+  organizationId?: string | null
 }
 
 export type AvailabilityWriteAccess = {
@@ -30,7 +31,7 @@ export async function resolveAvailabilityWriteAccess(
 ): Promise<AvailabilityWriteAccess> {
   const auth = ctx.auth
   const tenantId = auth?.tenantId ?? null
-  const organizationId = ctx.selectedOrganizationId ?? auth?.orgId ?? null
+  const organizationId = ctx.organizationId ?? ctx.selectedOrganizationId ?? auth?.orgId ?? null
   if (!auth || !auth.sub || auth.isApiKey) {
     return {
       canManageAll: false,
@@ -72,10 +73,13 @@ export async function resolveAvailabilityWriteAccess(
     }
   }
   const em = ctx.container.resolve('em') as EntityManager
+  const memberWhere: Record<string, unknown> = { userId: auth.sub, deletedAt: null }
+  if (tenantId) memberWhere.tenantId = tenantId
+  if (organizationId) memberWhere.organizationId = organizationId
   const member = await findOneWithDecryption(
     em,
     StaffTeamMember,
-    { userId: auth.sub, deletedAt: null },
+    memberWhere,
     undefined,
     { tenantId, organizationId },
   )

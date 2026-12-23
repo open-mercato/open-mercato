@@ -11,6 +11,7 @@ export type AvailabilityAccessContext = {
   container: AwilixContainer
   auth: AuthContext | null
   selectedOrganizationId?: string | null
+  organizationId?: string | null
 }
 
 export type AvailabilityWriteAccess = {
@@ -43,7 +44,7 @@ export async function resolveAvailabilityWriteAccess(
   ctx: AvailabilityAccessContext,
 ): Promise<AvailabilityWriteAccess> {
   const tenantId = ctx.auth?.tenantId ?? null
-  const organizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
+  const organizationId = ctx.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
   const resolver = ctx.container.resolve<AvailabilityAccessResolver | undefined>(
     'availabilityAccessResolver',
     { allowUnregistered: true },
@@ -65,10 +66,18 @@ export async function resolveAvailabilityWriteAccess(
 
 export async function assertAvailabilityWriteAccess(
   ctx: AvailabilityAccessContext,
-  params: { subjectType: string; subjectId: string; requiresUnavailability?: boolean },
+  params: {
+    subjectType: string
+    subjectId: string
+    requiresUnavailability?: boolean
+    organizationId?: string | null
+  },
   translate: TranslateFn,
 ): Promise<AvailabilityWriteAccess> {
-  const access = await resolveAvailabilityWriteAccess(ctx)
+  const accessCtx: AvailabilityAccessContext = params.organizationId
+    ? { ...ctx, organizationId: params.organizationId, selectedOrganizationId: params.organizationId }
+    : ctx
+  const access = await resolveAvailabilityWriteAccess(accessCtx)
   if (access.unregistered) throw buildStaffModuleNotLoadedError()
   if (access.canManageAll) return access
   if (!access.canManageSelf) throw buildForbiddenError(translate)

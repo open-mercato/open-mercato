@@ -111,10 +111,15 @@ type RbacServiceLike = {
  * rbacService. Returns false when no auth context (e.g. system/CLI ctx) so
  * write paths that lack a caller identity are NOT silently elevated.
  */
-async function callerHasManageAll(ctx: {
-  auth?: { sub?: string | null; tenantId?: string | null; orgId?: string | null } | null
-  container: { resolve: (token: string) => unknown }
-}): Promise<boolean> {
+async function callerHasFeature(
+  ctx: {
+    auth?: { sub?: string | null; tenantId?: string | null; orgId?: string | null } | null
+    selectedOrganizationId?: string | null
+    container: { resolve: (token: string) => unknown }
+  },
+  feature: string,
+  scope?: { tenantId?: string | null; organizationId?: string | null },
+): Promise<boolean> {
   const userId = ctx.auth?.sub
   if (!userId) return false
   try {
@@ -122,12 +127,26 @@ async function callerHasManageAll(ctx: {
     if (!rbac?.userHasAllFeatures) return false
     return await rbac.userHasAllFeatures(
       userId,
-      ['staff.timesheets.manage_all'],
-      { tenantId: ctx.auth?.tenantId ?? null, organizationId: ctx.auth?.orgId ?? null },
+      [feature],
+      {
+        tenantId: scope?.tenantId ?? ctx.auth?.tenantId ?? null,
+        organizationId: scope?.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
+      },
     )
   } catch {
     return false
   }
+}
+
+async function callerHasManageAll(
+  ctx: {
+    auth?: { sub?: string | null; tenantId?: string | null; orgId?: string | null } | null
+    selectedOrganizationId?: string | null
+    container: { resolve: (token: string) => unknown }
+  },
+  scope?: { tenantId?: string | null; organizationId?: string | null },
+): Promise<boolean> {
+  return callerHasFeature(ctx, 'staff.timesheets.manage_all', scope)
 }
 
 /**
@@ -417,7 +436,7 @@ export async function resolveTimeEntryWriteAccess(
 ): Promise<TimeEntryWriteAccess> {
   return {
     access: await resolveEntryProjectAccess(em, ctx, tenantId, organizationId, settings),
-    hasManageAll: await callerHasManageAll(ctx),
+    hasManageAll: await callerHasManageAll(ctx, { tenantId, organizationId }),
   }
 }
 
@@ -1008,13 +1027,25 @@ const createTimeEntryCommand: CommandHandler<StaffTimeEntryCreateInput, { timeEn
     const em = (ctx.container.resolve('em') as EntityManager).fork()
 
     // Ownership enforcement: callers without `staff.timesheets.manage_all`
-    // can only create entries attributed to themselves. Silent override
-    // (mirrors `bulk/route.ts` behavior) so the request body's staffMemberId
-    // can't forge an entry under a colleague's identity.
+    // in the entry's target organization can only create entries attributed to
+    // themselves (and must hold `staff.timesheets.manage_own` there when
+    // targeting a different organization than the selected one).
+    const entryScope = { tenantId: parsed.tenantId, organizationId: parsed.organizationId }
+    const hasManageAll = await callerHasManageAll(ctx, entryScope)
     let effectiveStaffMemberId = parsed.staffMemberId
-    if (!(await callerHasManageAll(ctx))) {
+    if (!hasManageAll) {
+      const selectedOrgId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
+      if (selectedOrgId !== parsed.organizationId) {
+        const hasManageOwn = await callerHasFeature(ctx, 'staff.timesheets.manage_own', entryScope)
+        if (!hasManageOwn) {
+          const { translate } = await resolveTranslations()
+          throw new CrudHttpError(403, {
+            error: translate('staff.errors.forbidden', 'Forbidden'),
+          })
+        }
+      }
       const callerStaffMemberId = pickCallerStaffMemberId(
-        await resolveCallerStaffMemberIds(em, ctx, { tenantId: parsed.tenantId, organizationId: parsed.organizationId }),
+        await resolveCallerStaffMemberIds(em, ctx, entryScope),
         parsed.staffMemberId,
       )
       if (!callerStaffMemberId) {
@@ -1035,7 +1066,7 @@ const createTimeEntryCommand: CommandHandler<StaffTimeEntryCreateInput, { timeEn
 
     const settings = await readEntrySettings(ctx, parsed.tenantId)
     await assertEntryProjectAccess(
-      await resolveTimeEntryWriteAccess(em, ctx, parsed.tenantId, parsed.organizationId, settings),
+      { access: await resolveEntryProjectAccess(em, ctx, parsed.tenantId, parsed.organizationId, settings), hasManageAll },
       { projectId: project?.id ?? null, entryStaffMemberId: effectiveStaffMemberId, date: parsed.date },
     )
 
@@ -1220,6 +1251,16 @@ const startTimerCommand: CommandHandler<StaffTimeEntryStartTimerInput, { timeEnt
     // request body's staffMemberId can't start a timer under a colleague's id.
     let effectiveStaffMemberId = parsed.staffMemberId
     if (!writeAccess.hasManageAll) {
+      const selectedOrgId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
+      if (selectedOrgId !== parsed.organizationId) {
+        const hasManageOwn = await callerHasFeature(ctx, 'staff.timesheets.manage_own', scopeCtx)
+        if (!hasManageOwn) {
+          const { translate } = await resolveTranslations()
+          throw new CrudHttpError(403, {
+            error: translate('staff.errors.forbidden', 'Forbidden'),
+          })
+        }
+      }
       const ownMemberIds = await resolveOwnStaffMemberIdsForTimer(em, ctx, scopeCtx, writeAccess)
       const callerStaffMemberId = pickCallerStaffMemberId(ownMemberIds, parsed.staffMemberId)
       if (!callerStaffMemberId) {
@@ -2030,7 +2071,7 @@ const updateTimeEntryCommand: CommandHandler<StaffTimeEntryUpdateInput, { timeEn
 
     // Ownership enforcement: callers without `staff.timesheets.manage_all`
     // can only update entries they own.
-    const hasManageAll = await callerHasManageAll(ctx)
+    const hasManageAll = await callerHasManageAll(ctx, { tenantId: entry.tenantId, organizationId: entry.organizationId })
     if (!hasManageAll) {
       const callerStaffMemberIds = await resolveCallerStaffMemberIds(em, ctx, { tenantId: entry.tenantId, organizationId: entry.organizationId })
       if (!callerStaffMemberIds.includes(entry.staffMemberId)) {
@@ -2315,7 +2356,7 @@ const deleteTimeEntryCommand: CommandHandler<{ id?: string }, { timeEntryId: str
 
     // Ownership enforcement: callers without `staff.timesheets.manage_all`
     // can only delete entries they own.
-    const hasManageAll = await callerHasManageAll(ctx)
+    const hasManageAll = await callerHasManageAll(ctx, { tenantId: entry.tenantId, organizationId: entry.organizationId })
     if (!hasManageAll) {
       const callerStaffMemberIds = await resolveCallerStaffMemberIds(em, ctx, { tenantId: entry.tenantId, organizationId: entry.organizationId })
       if (!callerStaffMemberIds.includes(entry.staffMemberId)) {
