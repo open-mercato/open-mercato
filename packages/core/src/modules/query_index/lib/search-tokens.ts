@@ -11,6 +11,7 @@ import {
   DEFAULT_SEARCH_NON_SEARCHABLE_METADATA_FIELDS,
   extractSearchTokenTexts,
   isHashOnlySearchField,
+  isKnownNumericSearchField,
   isLongTextSearchField,
   isTokenExcludedSearchField,
   normalizeSearchPolicyFieldName,
@@ -530,7 +531,8 @@ function extractIndexableFieldValues(
   if (typeof value !== 'string' && !Array.isArray(value)) {
     if (typeof value !== 'object' || !jsonPaths?.length) return []
   }
-  return extractSearchTokenTexts(value, jsonPaths)
+  const suppressDecimalStrings = isKnownNumericSearchField(field, policy)
+  return extractSearchTokenTexts(value, jsonPaths, { suppressDecimalStrings })
 }
 
 function shouldIndexField(

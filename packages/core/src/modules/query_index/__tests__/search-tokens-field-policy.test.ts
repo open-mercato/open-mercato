@@ -2,6 +2,9 @@ import * as fieldPolicyModule from '@open-mercato/shared/lib/search/fieldPolicy'
 import {
   clearSearchFieldPolicyCache,
 } from '@open-mercato/shared/lib/search/fieldPolicy'
+import { resolveSearchConfig } from '@open-mercato/shared/lib/search/config'
+import { tokenizeText } from '@open-mercato/shared/lib/search/tokenize'
+import { deriveSearchTokenKeySet, hashSearchToken } from '@open-mercato/shared/lib/search/tokenKey'
 import {
   getSearchModuleConfigs,
   registerSearchModuleConfigs,
@@ -17,6 +20,7 @@ import { searchConfig as customersSearchConfig } from '../../customers/search'
 import { searchConfig as catalogSearchConfig } from '../../catalog/search'
 import { buildIndexDocument, rebuildAggregateSearchField } from '../lib/document'
 import {
+  buildCompactSearchTokenRows,
   collectNormalizedSearchTokens,
   replaceSearchTokensForRecord,
 } from '../lib/search-tokens'
@@ -403,4 +407,70 @@ describe('search_tokens fieldPolicy, JSON, and decimal guards', () => {
       extractTextsSpy.mockRestore()
     }
   })
+
+  it.each([
+    { entityType: 'sales:sales_order', numberField: 'order_number', docNumber: '123.456', amountField: 'grand_total_gross_amount', amount: '987.6500' },
+    { entityType: 'sales:sales_quote', numberField: 'quote_number', docNumber: '2026.001', amountField: 'subtotal_net_amount', amount: '456.7800' },
+  ])(
+    'preserves decimal-shaped literal identifier $numberField=$docNumber from writer to token search while suppressing $amountField',
+    async ({ entityType, numberField, docNumber, amountField, amount }) => {
+      const tenantId = '11111111-1111-4111-8111-111111111111'
+      const organizationId = '22222222-2222-4222-8222-222222222222'
+      const recordId = '33333333-3333-4333-8333-333333333333'
+      const doc = {
+        [numberField]: docNumber,
+        [amountField]: amount,
+      }
+
+      // 1. Aggregate search_text preserves the decimal-shaped document number and omits the numeric amount column
+      const built = buildIndexDocument(doc, [], { tenantId, organizationId }, { entityType })
+      const rebuilt = rebuildAggregateSearchField(built, { entityType })
+      expect(rebuilt.search_text).toContain(docNumber)
+      expect(rebuilt.search_text).not.toContain(amount)
+
+      // 2. Token writer emits compact rows for the literal identifier (both plaintext and encrypted) and none for the numeric amount
+      const keySet = deriveSearchTokenKeySet(Buffer.alloc(32, 0x11), { tenantId })
+      const fieldIds = new Map<string, number>([
+        [numberField, 1],
+        [amountField, 2],
+      ])
+
+      for (const encryptedFields of [new Set<string>(), new Set<string>([numberField])]) {
+        const rows = buildCompactSearchTokenRows(
+          {
+            entityType,
+            recordId,
+            tenantId,
+            organizationId,
+            doc,
+            guardCiphertext: false,
+            encryptedFields,
+          },
+          keySet,
+          10,
+          fieldIds,
+        )
+
+        expect(rows.length).toBeGreaterThan(0)
+        expect(rows.every((row) => row.field === 1)).toBe(true)
+
+        // 3. Simulate TokenSearchStrategy query lookup: every query word hashes to a written compact token row
+        const queryTokens = tokenizeText(docNumber, resolveSearchConfig()).tokens
+        expect(queryTokens.length).toBeGreaterThan(0)
+        const keyMaterial = encryptedFields.has(numberField) ? keySet.encrypted : keySet.plaintext
+        const writtenHashes = new Set(rows.map((row) => row.token_hash))
+        for (const queryToken of queryTokens) {
+          const { hash } = hashSearchToken(queryToken, keyMaterial)
+          expect(writtenHashes.has(hash)).toBe(true)
+        }
+
+        // Numeric amount column values produce zero written tokens and do not match search
+        const amountTokens = tokenizeText(amount, resolveSearchConfig()).tokens
+        for (const amountToken of amountTokens) {
+          const { hash } = hashSearchToken(amountToken, keySet.plaintext)
+          expect(writtenHashes.has(hash)).toBe(false)
+        }
+      }
+    },
+  )
 })

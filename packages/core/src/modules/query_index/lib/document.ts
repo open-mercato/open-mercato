@@ -6,6 +6,7 @@ import {
 } from '@open-mercato/shared/lib/search/config'
 import {
   extractSearchTokenTexts,
+  isKnownNumericSearchField,
   isTokenExcludedSearchField,
   resolveEntitySearchFieldPolicy,
   resolveJsonTokenPathsForField,
@@ -202,7 +203,8 @@ function collectAggregateSearchValues(
     entry.length > 0 && !(guardCiphertext && looksLikeEncryptedPayload(entry))
 
   const jsonPaths = resolveJsonTokenPathsForField(policy, field)
-  const extracted = extractSearchTokenTexts(value, jsonPaths)
+  const suppressDecimalStrings = isKnownNumericSearchField(field, policy)
+  const extracted = extractSearchTokenTexts(value, jsonPaths, { suppressDecimalStrings })
   if (!extracted.length) return []
   return extracted.map((entry) => entry.trim()).filter(isIndexable)
 }

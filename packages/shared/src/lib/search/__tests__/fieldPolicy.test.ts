@@ -5,6 +5,7 @@ import {
   DEFAULT_SEARCH_NON_SEARCHABLE_METADATA_FIELDS,
   extractJsonPathValues,
   extractSearchTokenTexts,
+  isKnownNumericSearchField,
   isLongTextSearchField,
   isNumericDecimalString,
   isPlaintextBypassField,
@@ -13,6 +14,8 @@ import {
   resolveEntitySearchFieldPolicy,
   resolveEntityTokenParentSource,
   resolveJsonTokenPathsForField,
+  type CompleteResolvedEntitySearchFieldPolicy,
+  type ResolvedEntitySearchFieldPolicy,
 } from '../fieldPolicy'
 import { parseScopedFieldList, resolveSearchConfig } from '../config'
 import {
@@ -251,9 +254,62 @@ describe('resolveEntitySearchFieldPolicy', () => {
     ])
     expect(resolveJsonTokenPathsForField(policy, 'totals_snapshot')).toBeUndefined()
   })
+
+  it('keeps ResolvedEntitySearchFieldPolicy backward-compatible while returning complete fields from resolveEntitySearchFieldPolicy', () => {
+    // Downstream modules constructing the prior exported shape without the new optional members must still compile.
+    const legacyPolicy: ResolvedEntitySearchFieldPolicy = {
+      enumFields: new Set(['status']),
+      longTextFields: new Set(['description']),
+      literalSearchFields: new Set(['order_number']),
+      nonSearchableMetadataFields: new Set(['icon']),
+    }
+    expect(isTokenExcludedSearchField(legacyPolicy, 'totals_snapshot')).toBe(false)
+    expect(resolveJsonTokenPathsForField(legacyPolicy, 'customer_snapshot')).toBeUndefined()
+    expect(isKnownNumericSearchField('order_number', legacyPolicy)).toBe(false)
+
+    // The resolver returns guaranteed populated fields on CompleteResolvedEntitySearchFieldPolicy.
+    const resolved: CompleteResolvedEntitySearchFieldPolicy = resolveEntitySearchFieldPolicy(
+      'sales:sales_order',
+      resolveSearchConfig(),
+    )
+    expect(resolved.tokenExcludedFields.size).toBe(0)
+    expect(resolved.jsonTokenPaths.size).toBe(0)
+  })
 })
 
 describe('JSON and numeric token value guards', () => {
+  it('classifies known numeric columns separately from literal and text fields', () => {
+    const orderPolicy: ResolvedEntitySearchFieldPolicy = {
+      enumFields: new Set(['status']),
+      longTextFields: new Set(['comments']),
+      literalSearchFields: new Set(['order_number', 'custom_numeric_code', 'amount']),
+      nonSearchableMetadataFields: new Set(),
+    }
+
+    expect(isKnownNumericSearchField('quantity', orderPolicy)).toBe(true)
+    expect(isKnownNumericSearchField('reserved_quantity', orderPolicy)).toBe(true)
+    expect(isKnownNumericSearchField('tax_rate', orderPolicy)).toBe(true)
+    expect(isKnownNumericSearchField('discount_percent', orderPolicy)).toBe(true)
+    expect(isKnownNumericSearchField('unit_price_net', orderPolicy)).toBe(true)
+    expect(isKnownNumericSearchField('grand_total_gross_amount', orderPolicy)).toBe(true)
+    expect(isKnownNumericSearchField('grandTotalGrossAmount', orderPolicy)).toBe(true)
+    expect(isKnownNumericSearchField('latitude', orderPolicy)).toBe(true)
+    expect(isKnownNumericSearchField('longitude', orderPolicy)).toBe(true)
+    expect(isKnownNumericSearchField('amount_currency', orderPolicy)).toBe(true)
+    expect(isKnownNumericSearchField('debit', orderPolicy)).toBe(true)
+    expect(isKnownNumericSearchField('credit', orderPolicy)).toBe(true)
+
+    // Literal identifiers, text columns, and custom fields are never classified as numeric columns
+    expect(isKnownNumericSearchField('order_number', orderPolicy)).toBe(false)
+    expect(isKnownNumericSearchField('quote_number', orderPolicy)).toBe(false)
+    expect(isKnownNumericSearchField('sku', orderPolicy)).toBe(false)
+    expect(isKnownNumericSearchField('name', orderPolicy)).toBe(false)
+    expect(isKnownNumericSearchField('postal_code', orderPolicy)).toBe(false)
+    expect(isKnownNumericSearchField('cf:amount', orderPolicy)).toBe(false)
+    // Explicit literalSearchFields always win even if the column name matches a numeric name
+    expect(isKnownNumericSearchField('amount', orderPolicy)).toBe(false)
+  })
+
   it('suppresses PostgreSQL decimal strings without touching codes, phones, postal codes, or versions', () => {
     expect(isNumericDecimalString('0.0000')).toBe(true)
     expect(isNumericDecimalString('23.00')).toBe(true)
@@ -307,18 +363,32 @@ describe('JSON and numeric token value guards', () => {
     expect(fromString).toEqual(['Acme Corp', 'billing@acme.example', 'Jane', 'Doe'])
     expect(fromObject).toEqual(fromString)
 
-    // Plain JSON array of strings keeps primitive string values without keys
+    // Plain JSON array of strings keeps primitive string values; decimal suppression is opt-in for known numeric fields
     expect(extractSearchTokenTexts(JSON.stringify(['TRACK-001', 'TRACK-002', '0.0000', { nested: 'no' }]))).toEqual([
       'TRACK-001',
       'TRACK-002',
+      '0.0000',
     ])
+    expect(
+      extractSearchTokenTexts(
+        JSON.stringify(['TRACK-001', 'TRACK-002', '0.0000', { nested: 'no' }]),
+        undefined,
+        { suppressDecimalStrings: true },
+      ),
+    ).toEqual(['TRACK-001', 'TRACK-002'])
 
     // Plain text starting with `[` or `{` is preserved when not valid JSON
     expect(extractSearchTokenTexts('[URGENT] ship today')).toEqual(['[URGENT] ship today'])
 
-    // Decimal strings are filtered out
-    expect(extractSearchTokenTexts('0.0000')).toEqual([])
-    expect(extractSearchTokenTexts(['0.0000', 'SKU-999'])).toEqual(['SKU-999'])
+    // Decimal-shaped strings stay intact by default (e.g. literal document number "123.456")
+    expect(extractSearchTokenTexts('123.456')).toEqual(['123.456'])
+    expect(extractSearchTokenTexts(['0.0000', 'SKU-999'])).toEqual(['0.0000', 'SKU-999'])
+
+    // Decimal strings are filtered out when suppressDecimalStrings is enabled for known numeric fields
+    expect(extractSearchTokenTexts('0.0000', undefined, { suppressDecimalStrings: true })).toEqual([])
+    expect(extractSearchTokenTexts(['0.0000', 'SKU-999'], undefined, { suppressDecimalStrings: true })).toEqual([
+      'SKU-999',
+    ])
 
     // Prototype traversal is blocked
     expect(extractJsonPathValues(payload, ['__proto__.toString', 'constructor.name'])).toEqual([])
