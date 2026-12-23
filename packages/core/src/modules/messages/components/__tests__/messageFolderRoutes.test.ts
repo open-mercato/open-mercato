@@ -14,4 +14,10 @@ describe('messageFolderRoutes', () => {
     expect(messageDetailHref('m1', 'scheduled')).toBe('/backend/messages/m1?folder=scheduled')
     expect(messageDetailHref('m1', 'inbox')).toBe('/backend/messages/m1')
   })
+
+  it('preserves other list query params such as search when switching folders', () => {
+    expect(messageListHref('all', 'search=QA+note&folder=drafts')).toBe('/backend/messages?search=QA+note&folder=all')
+    expect(messageListHref('inbox', 'folder=sent&search=x')).toBe('/backend/messages?search=x')
+    expect(messageListHref('sent', '')).toBe('/backend/messages?folder=sent')
+  })
 })

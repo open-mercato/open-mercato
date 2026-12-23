@@ -458,7 +458,7 @@ export function MessagesInboxPageClient() {
                         className={`w-full justify-start h-auto px-2 py-1.5 text-sm font-normal ${isActive ? 'bg-accent/60' : ''}`}
                         onClick={() => {
                           setFolder(option.id)
-                          router.replace(messageListHref(option.id))
+                          router.replace(messageListHref(option.id, searchParams?.toString()), { scroll: false })
                           setPage(1)
                           setFolderMenuOpen(false)
                         }}
