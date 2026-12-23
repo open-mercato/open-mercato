@@ -2,10 +2,12 @@ import { headers } from 'next/headers'
 import ApiDocsExplorer from './Explorer'
 import { resolveApiDocsBaseUrl } from '@open-mercato/core/modules/api_docs/lib/resources'
 import {
+  API_DOCS_INTERNAL_FETCH_HEADER,
   cacheApiDocsOpenApiDocument,
   enforceApiDocsRateLimit,
   getCachedApiDocsOpenApiDocument,
   isLocalApiDocsBaseUrl,
+  issueInternalApiDocsFetchToken,
   resolveApiDocsCacheKeyInput,
   resolveForwardableCookieHeader,
   shouldExposeAccessControlMetadata,
@@ -136,6 +138,9 @@ export default async function ApiDocsViewerPage() {
     if (forwardedCookie) fetchHeaders.cookie = forwardedCookie
     if (cacheKeyInput.locale && cacheKeyInput.locale !== 'default') {
       fetchHeaders['accept-language'] = cacheKeyInput.locale
+    }
+    if (isLocal) {
+      fetchHeaders[API_DOCS_INTERNAL_FETCH_HEADER] = issueInternalApiDocsFetchToken()
     }
     const response = await fetch(`${baseUrl}/docs/openapi`, {
       cache: 'no-store',

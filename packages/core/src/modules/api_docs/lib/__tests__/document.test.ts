@@ -5,6 +5,7 @@ import { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
 import type { Module, ModuleApiRouteFile } from '@open-mercato/shared/modules/registry'
 import {
   API_DOCS_CACHE_MAX_ENTRIES,
+  API_DOCS_INTERNAL_FETCH_HEADER,
   buildApiDocsMarkdown,
   buildApiDocsOpenApiDocument,
   buildApiDocsOpenApiJson,
@@ -12,6 +13,7 @@ import {
   enforceApiDocsRateLimit,
   getCachedApiDocsOpenApiDocument,
   isLocalApiDocsBaseUrl,
+  issueInternalApiDocsFetchToken,
   resolveApiDocsCacheKeyInput,
   resolveForwardableCookieHeader,
   shouldExposeAccessControlMetadata,
@@ -381,5 +383,37 @@ describe('enforceApiDocsRateLimit', () => {
     expect(blocked?.status).toBe(429)
     expect(blocked?.headers.get('X-RateLimit-Limit')).toBe('2')
     expect(blocked?.headers.get('X-RateLimit-Remaining')).toBe('0')
+  })
+
+  it('honors a single-use internal fetch token once and rejects replays or forged tokens', async () => {
+    process.env.RATE_LIMIT_API_DOCS_POINTS = '1'
+    const limiter = new RateLimiterService({
+      enabled: true,
+      strategy: 'memory',
+      keyPrefix: 'rl-test-internal',
+      trustProxyDepth: 0,
+    })
+
+    // Exhaust the shared fallback bucket first.
+    expect(await enforceApiDocsRateLimit(new Request('http://localhost/api/docs/openapi'), { rateLimiterService: limiter })).toBeNull()
+    expect((await enforceApiDocsRateLimit(new Request('http://localhost/api/docs/openapi'), { rateLimiterService: limiter }))?.status).toBe(429)
+
+    // Forged header value is rejected.
+    const forged = await enforceApiDocsRateLimit(
+      new Request('http://localhost/api/docs/openapi', {
+        headers: { [API_DOCS_INTERNAL_FETCH_HEADER]: 'forged-token' },
+      }),
+      { rateLimiterService: limiter },
+    )
+    expect(forged?.status).toBe(429)
+
+    // Valid single-use internal token passes once and cannot be replayed.
+    const token = issueInternalApiDocsFetchToken()
+    const internalReq = () =>
+      new Request('http://localhost/api/docs/openapi', {
+        headers: { [API_DOCS_INTERNAL_FETCH_HEADER]: token },
+      })
+    expect(await enforceApiDocsRateLimit(internalReq(), { rateLimiterService: limiter })).toBeNull()
+    expect((await enforceApiDocsRateLimit(internalReq(), { rateLimiterService: limiter }))?.status).toBe(429)
   })
 })

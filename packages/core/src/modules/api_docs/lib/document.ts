@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import type { NextResponse } from 'next/server'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -19,6 +19,7 @@ import {
 } from '@open-mercato/shared/lib/ratelimit/helpers'
 import type { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
 import type { RateLimitConfig } from '@open-mercato/shared/lib/ratelimit/types'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { ApiRouteManifestEntry, Module } from '@open-mercato/shared/modules/registry'
 import { APP_VERSION } from '@open-mercato/shared/lib/version'
 import { resolveApiDocsBaseUrl } from './resources'
@@ -42,6 +43,9 @@ export const API_DOCS_RATE_LIMIT_DEFAULTS = {
 } as const
 
 const API_DOCS_CACHE_STORE_KEY = Symbol.for('@open-mercato/core.apiDocsDocumentCache')
+export const API_DOCS_INTERNAL_FETCH_HEADER = 'x-om-api-docs-internal-fetch'
+const INTERNAL_FETCH_TOKEN_TTL_MS = 10_000
+const INTERNAL_FETCH_TOKEN_MAX_ENTRIES = 64
 
 type ApiDocsCacheEntry = {
   doc: OpenApiDocument
@@ -54,6 +58,7 @@ type ApiDocsCacheStore = {
   entries: Map<string, ApiDocsCacheEntry>
   inFlightDocs: Map<string, Promise<ApiDocsCacheEntry>>
   inFlightMarkdown: Map<string, Promise<string>>
+  internalFetchTokens: Map<string, number>
   generation: number
   listenerRegistered: boolean
 }
@@ -69,10 +74,14 @@ function getApiDocsCacheStore(): ApiDocsCacheStore {
       entries: new Map(),
       inFlightDocs: new Map(),
       inFlightMarkdown: new Map(),
+      internalFetchTokens: new Map(),
       generation: 0,
       listenerRegistered: false,
     }
     globals[API_DOCS_CACHE_STORE_KEY] = store
+  }
+  if (!store.internalFetchTokens) {
+    store.internalFetchTokens = new Map()
   }
   if (!store.listenerRegistered) {
     store.listenerRegistered = true
@@ -95,6 +104,45 @@ export function clearApiDocsCache(): void {
   store.entries.clear()
   store.inFlightDocs.clear()
   store.inFlightMarkdown.clear()
+  store.internalFetchTokens.clear()
+}
+
+function pruneExpiredInternalFetchTokens(store: ApiDocsCacheStore, now: number): void {
+  for (const [token, expiresAt] of store.internalFetchTokens) {
+    if (expiresAt <= now) {
+      store.internalFetchTokens.delete(token)
+    }
+  }
+}
+
+/**
+ * Issues a short-lived, single-use, process-local token so `/docs/api` can
+ * populate the shared document cache via a local loopback fetch after already
+ * passing `enforceApiDocsRateLimit`, without double-charging the rate limiter.
+ */
+export function issueInternalApiDocsFetchToken(): string {
+  const store = getApiDocsCacheStore()
+  const now = Date.now()
+  pruneExpiredInternalFetchTokens(store, now)
+  const token = randomBytes(32).toString('hex')
+  store.internalFetchTokens.set(token, now + INTERNAL_FETCH_TOKEN_TTL_MS)
+  while (store.internalFetchTokens.size > INTERNAL_FETCH_TOKEN_MAX_ENTRIES) {
+    const oldestToken = store.internalFetchTokens.keys().next().value
+    if (oldestToken === undefined) break
+    store.internalFetchTokens.delete(oldestToken)
+  }
+  return token
+}
+
+function consumeInternalApiDocsFetchToken(rawToken: string | null): boolean {
+  if (!rawToken) return false
+  const store = getApiDocsCacheStore()
+  const now = Date.now()
+  pruneExpiredInternalFetchTokens(store, now)
+  const expiresAt = store.internalFetchTokens.get(rawToken)
+  if (expiresAt === undefined) return false
+  store.internalFetchTokens.delete(rawToken)
+  return expiresAt > now
 }
 
 export function getApiDocsRateLimitConfig(): RateLimitConfig {
@@ -115,7 +163,15 @@ async function resolveApiDocsRateLimiter(
   try {
     const { getCachedRateLimiterService } = await import('@open-mercato/core/bootstrap')
     return getCachedRateLimiterService()
-  } catch {
+  } catch (error) {
+    try {
+      reportTelemetryError(error, {
+        module: 'api_docs',
+        code: 'api_docs.rate_limiter_bootstrap_failed',
+      })
+    } catch {
+      // Telemetry failures must never disrupt public documentation handling.
+    }
     return null
   }
 }
@@ -130,6 +186,9 @@ export async function enforceApiDocsRateLimit(
   req: Request,
   options: EnforceIpRateLimitOptions = {},
 ): Promise<NextResponse | null> {
+  if (consumeInternalApiDocsFetchToken(req.headers.get(API_DOCS_INTERNAL_FETCH_HEADER))) {
+    return null
+  }
   const rateLimiterService = await resolveApiDocsRateLimiter(options)
 
   return enforceIpRateLimit(req, getApiDocsRateLimitConfig(), {
