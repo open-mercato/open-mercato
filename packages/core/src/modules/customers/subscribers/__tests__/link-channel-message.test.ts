@@ -10,7 +10,7 @@ import { metadata as receivedMetadata } from '../link-channel-message-received'
 import { metadata as sentMetadata } from '../link-channel-message-sent'
 import { findPeopleByAddresses } from '../../lib/findPeopleByAddresses'
 import { CRM_OUTREACH_POLICY_ID } from '../../lib/outreachSuppression'
-import { SEND_AS_USER_SOURCE_ENTITY_TYPE } from '@open-mercato/shared/modules/messages/compose-payload'
+import { SEND_AS_USER_SOURCE_ENTITY_TYPE } from '@open-mercato/core/modules/messages/lib/messageSourceEntityTypes'
 
 const mockFindPeople = findPeopleByAddresses as jest.MockedFunction<typeof findPeopleByAddresses>
 

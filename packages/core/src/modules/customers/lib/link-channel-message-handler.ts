@@ -3,7 +3,6 @@ import { z } from 'zod'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
-import { SEND_AS_USER_SOURCE_ENTITY_TYPE } from '@open-mercato/shared/modules/messages/compose-payload'
 import { CustomerEntity, CustomerInteraction } from '../data/entities'
 import { findPeopleByAddresses, normalizeAddresses } from './findPeopleByAddresses'
 import { emitCustomersEvent } from '../events'
@@ -55,6 +54,10 @@ type SubscriberContext = {
 // ── Constants ─────────────────────────────────────────────────────────────
 
 const POSTGRES_UNIQUE_VIOLATION = '23505'
+// Matches `SEND_AS_USER_SOURCE_ENTITY_TYPE` in `messages` without importing
+// from that optional module (`wms` enables `customers` without `messages`).
+// Pinned against the canonical export in `link-channel-message.test.ts`.
+const SEND_AS_USER_SOURCE_ENTITY_TYPE = 'communication_channels.send_as_user'
 
 // ── Main handler ──────────────────────────────────────────────────────────
 

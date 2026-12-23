@@ -2,12 +2,6 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 
 export const MESSAGE_COMPOSER_UPLOAD_PREFIX = 'messages-composer:'
 export const MAILBOX_ATTACHMENT_COUNT_LIMIT = 10
-/**
- * `Message.sourceEntityType` sentinel written by `communication_channels` for
- * messages composed via `sendAsUser`. Shared here so optional consumers such
- * as `customers` can check the sentinel without coupling to `messages`.
- */
-export const SEND_AS_USER_SOURCE_ENTITY_TYPE = 'communication_channels.send_as_user'
 
 export function isMessageComposerUploadRecordId(recordId: unknown): recordId is string {
   return typeof recordId === 'string' && recordId.length <= 200

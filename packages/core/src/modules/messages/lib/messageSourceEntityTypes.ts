@@ -1,10 +1,12 @@
 /**
  * `Message.sourceEntityType` sentinels written by `communication_channels` for
- * messages it composes on the platform's behalf. Re-exported here for existing
- * `messages` and `communication_channels` callers while keeping the canonical
- * constant in `@open-mercato/shared/modules/messages/compose-payload` so
- * optional consumers (such as `customers`) can check it without coupling to
- * `messages`.
+ * messages it composes on the platform's behalf. Owned here (not in
+ * `communication_channels`) because `messages` is a hard dependency of
+ * `communication_channels` (it imports the `Message` entity directly), while
+ * `communication_channels` is an optional dependency of `messages` — see
+ * `resolveComposeSourceChannelType`'s `tryResolveChannelTypeService`. A
+ * constant defined here can be imported by `communication_channels` without
+ * creating the reverse, forbidden coupling.
  */
-export { SEND_AS_USER_SOURCE_ENTITY_TYPE } from '@open-mercato/shared/modules/messages/compose-payload'
+export const SEND_AS_USER_SOURCE_ENTITY_TYPE = 'communication_channels.send_as_user'
 export { EXTERNAL_CONVERSATION_SOURCE_ENTITY_TYPE } from './composeSourceChannelType'
