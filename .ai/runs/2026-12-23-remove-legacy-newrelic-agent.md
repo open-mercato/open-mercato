@@ -48,9 +48,9 @@ Remove the deprecated legacy New Relic host-agent preload (`applyLegacyNewRelicA
 
 ### Phase 1: Remove legacy New Relic code, config, and dependencies
 
-- [ ] 1.1 Remove root newrelic.js and its unit test
-- [ ] 1.2 Remove legacy New Relic preload from server-process-environment and update tests
-- [ ] 1.3 Remove newrelic dependencies and refresh yarn.lock
+- [x] 1.1 Remove root newrelic.js and its unit test — `804b4dc5ce9`
+- [x] 1.2 Remove legacy New Relic preload from server-process-environment and update tests — `dea1340b8b8`
+- [x] 1.3 Remove newrelic dependencies and refresh yarn.lock — `a57da9764bf`
 
 ### Phase 2: Clean up Docker, Compose, env templates, docs, spec, and upgrade note
 
