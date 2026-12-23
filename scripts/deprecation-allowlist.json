@@ -16,9 +16,6 @@
   "packages/ai-assistant/src/modules/ai_assistant/lib/log-redaction.ts": [
     "@deprecated Blocks the event loop for a PBKDF2 run on every call. Use {@link apiKeySessionId} with the API key's record id instead."
   ],
-  "packages/ai-assistant/src/modules/ai_assistant/lib/mcp-exposure.ts": [
-    "@deprecated An invalid `OM_MCP_MUTATION_MODE` is now a startup error; use `findMcpExposureConfigError` / `assertValidMcpExposureConfig`."
-  ],
   "packages/ai-assistant/src/modules/ai_assistant/lib/model-factory.ts": [
     "@deprecated Use `allowRuntimeOverride` instead. Phase 4a of spec `2026-04-27-ai-agents-provider-model-baseurl-overrides`."
   ],
