@@ -231,8 +231,8 @@ type MutationPolicy = 'read-only' | 'confirm-required' | 'destructive-confirm-re
 
 const MUTATION_POLICY_OPTIONS: MutationPolicy[] = [
   'read-only',
-  'destructive-confirm-required',
   'confirm-required',
+  'destructive-confirm-required',
 ]
 
 // Higher number = less restrictive. Mirrors
@@ -240,8 +240,8 @@ const MUTATION_POLICY_OPTIONS: MutationPolicy[] = [
 // escalation guard so disabled options line up with 400 responses.
 const POLICY_RESTRICTIVENESS_UI: Record<MutationPolicy, number> = {
   'read-only': 0,
-  'destructive-confirm-required': 1,
-  'confirm-required': 2,
+  'confirm-required': 1,
+  'destructive-confirm-required': 2,
 }
 
 type MutationPolicyOverrideRow = {
@@ -257,6 +257,8 @@ type MutationPolicyOverrideRow = {
 type MutationPolicyResponse = {
   agentId: string
   codeDeclared: MutationPolicy
+  effectivePolicy?: MutationPolicy
+  overrideIgnored?: boolean
   override: MutationPolicyOverrideRow | null
 }
 
@@ -526,12 +528,20 @@ function MutationPolicySection({ agent }: { agent: AgentSettings }) {
   }, [agent.id, currentOverride?.mutationPolicy])
 
   const codeRank = POLICY_RESTRICTIVENESS_UI[codeDeclared] ?? 0
+  const isStoredOverrideIgnored = Boolean(
+    currentOverride &&
+      (query.data?.overrideIgnored === true ||
+        (POLICY_RESTRICTIVENESS_UI[currentOverride.mutationPolicy] ?? 0) > codeRank),
+  )
   const effectivePolicy: MutationPolicy = (() => {
+    if (query.data?.effectivePolicy) return query.data.effectivePolicy
     if (!currentOverride) return codeDeclared
     const overrideRank = POLICY_RESTRICTIVENESS_UI[currentOverride.mutationPolicy]
     return overrideRank < codeRank ? currentOverride.mutationPolicy : codeDeclared
   })()
 
+  const selectedWouldEscalate =
+    selected !== null && (POLICY_RESTRICTIVENESS_UI[selected] ?? 0) > codeRank
   const hasChange = selected !== null && selected !== (currentOverride?.mutationPolicy ?? null)
 
   const save = React.useCallback(async () => {
@@ -729,10 +739,31 @@ function MutationPolicySection({ agent }: { agent: AgentSettings }) {
           <AlertDescription>
             {t(
               'ai_assistant.agents.mutation_policy.noticeBody',
-              'Overrides can only make the policy more restrictive. Options more permissive than the code-declared policy are disabled and rejected server-side.',
+              'Overrides can only make the policy more restrictive (read-only > confirm-required > destructive-confirm-required). Options more permissive than the code-declared policy are disabled and rejected server-side.',
             )}
           </AlertDescription>
         </Alert>
+
+        {isStoredOverrideIgnored && currentOverride ? (
+          <Alert status="warning" data-ai-agent-mutation-policy-ignored-override>
+            <AlertTitle>
+              {t(
+                'ai_assistant.agents.mutation_policy.ignoredOverrideTitle',
+                'Stored override is ignored',
+              )}
+            </AlertTitle>
+            <AlertDescription>
+              {t(
+                'ai_assistant.agents.mutation_policy.ignoredOverrideBody',
+                'The saved tenant override ({{override}}) is more permissive than the code-declared policy ({{codeDeclared}}), so the runtime enforces {{codeDeclared}}. Clear the override or save a stricter policy.',
+                {
+                  override: currentOverride.mutationPolicy,
+                  codeDeclared,
+                },
+              )}
+            </AlertDescription>
+          </Alert>
+        ) : null}
 
         {query.isLoading ? (
           <SettingsLoading
@@ -869,7 +900,7 @@ function MutationPolicySection({ agent }: { agent: AgentSettings }) {
             type="button"
             size="sm"
             onClick={() => void save()}
-            disabled={isSaving || isClearing || !hasChange || selected === null}
+            disabled={isSaving || isClearing || !hasChange || selected === null || selectedWouldEscalate}
             data-ai-agent-mutation-policy-save
           >
             {isSaving ? (
