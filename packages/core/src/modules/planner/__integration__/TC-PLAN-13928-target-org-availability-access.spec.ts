@@ -228,7 +228,7 @@ test.describe('TC-PLAN-13928: target-organization permission checks for availabi
         });
 
         await withCredentialIsolatedRequest(async (actorReq) => {
-          // 1. Primary exploit: dual-role user has B selected, targets A in body -> ALL FOUR paths must return 403.
+          // 1. Primary exploit: dual-role user has B selected, targets A in body -> ALL FIVE paths must return 403.
           const weeklyAttack = await apiRequestWithSelectedOrg(actorReq, 'POST', AVAILABILITY_WEEKLY_PATH, {
             token: dualToken,
             selectedOrgId: orgB!,
@@ -269,11 +269,12 @@ test.describe('TC-PLAN-13928: target-organization permission checks for availabi
           expect(await listMemberTimeEntryCount(adminReq, superadminToken!, orgA!, memberA!)).toBe(0);
 
           // 2. Controls from #13928:
-          // Control A: dual-role user with A selected -> 403 across all 4 endpoints.
+          // Control A: dual-role user with A selected -> 403 across all 5 endpoints.
           for (const [path, data] of [
             [AVAILABILITY_WEEKLY_PATH, weeklyPayloadFor(orgA!, memberA!)],
             [AVAILABILITY_RULE_PATH, singleRulePayloadFor(orgA!, memberA!)],
             [AVAILABILITY_DATE_SPECIFIC_PATH, dateSpecificPayloadFor(orgA!, memberA!)],
+            [AVAILABILITY_RULE_SETS_PATH, ruleSetPayloadFor(orgA!)],
             [TIME_ENTRIES_PATH, timeEntryPayloadFor(orgA!, memberA!)],
           ] as const) {
             const resp = await apiRequestWithSelectedOrg(actorReq, 'POST', path, {
@@ -284,11 +285,12 @@ test.describe('TC-PLAN-13928: target-organization permission checks for availabi
             expect(resp.status(), `Control (A selected) ${path} should return 403`).toBe(403);
           }
 
-          // Control B: user with only the B role, B selected, targeting A -> 403 across all 4 endpoints.
+          // Control B: user with only the B role, B selected, targeting A -> 403 across all 5 endpoints.
           for (const [path, data] of [
             [AVAILABILITY_WEEKLY_PATH, weeklyPayloadFor(orgA!, memberA!)],
             [AVAILABILITY_RULE_PATH, singleRulePayloadFor(orgA!, memberA!)],
             [AVAILABILITY_DATE_SPECIFIC_PATH, dateSpecificPayloadFor(orgA!, memberA!)],
+            [AVAILABILITY_RULE_SETS_PATH, ruleSetPayloadFor(orgA!)],
             [TIME_ENTRIES_PATH, timeEntryPayloadFor(orgA!, memberA!)],
           ] as const) {
             const resp = await apiRequestWithSelectedOrg(actorReq, 'POST', path, {
@@ -299,11 +301,12 @@ test.describe('TC-PLAN-13928: target-organization permission checks for availabi
             expect(resp.status(), `Control (only B role) ${path} should return 403`).toBe(403);
           }
 
-          // Control C: user with only the employee role -> 403 across all 4 endpoints.
+          // Control C: user with only the employee role -> 403 across all 5 endpoints.
           for (const [path, data] of [
             [AVAILABILITY_WEEKLY_PATH, weeklyPayloadFor(orgA!, memberA!)],
             [AVAILABILITY_RULE_PATH, singleRulePayloadFor(orgA!, memberA!)],
             [AVAILABILITY_DATE_SPECIFIC_PATH, dateSpecificPayloadFor(orgA!, memberA!)],
+            [AVAILABILITY_RULE_SETS_PATH, ruleSetPayloadFor(orgA!)],
             [TIME_ENTRIES_PATH, timeEntryPayloadFor(orgA!, memberA!)],
           ] as const) {
             const resp = await apiRequestWithSelectedOrg(actorReq, 'POST', path, {

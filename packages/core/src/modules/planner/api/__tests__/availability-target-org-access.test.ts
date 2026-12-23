@@ -14,6 +14,7 @@ let selectedOrgId = orgB
 let allowedOrgIds: string[] = [orgA, orgB]
 let hasEmployeeRole = true
 let hasPlannerRoleInB = true
+let rbacRegistered = true
 let memberRecords: Array<{ id: string; userId: string; tenantId: string; organizationId: string; deletedAt: null }> = []
 
 const commandBusExecuteMock = jest.fn(async () => ({
@@ -90,7 +91,11 @@ const container = {
     if (name === 'availabilityAccessResolver') {
       return { resolveAvailabilityWriteAccess: staffResolveAvailabilityWriteAccess }
     }
-    if (name === 'rbacService') return rbacServiceMock
+    if (name === 'rbacService') {
+      if (rbacRegistered) return rbacServiceMock
+      if (opts?.allowUnregistered) return undefined
+      throw new Error('rbacService not registered')
+    }
     if (name === 'commandBus') return { execute: commandBusExecuteMock }
     if (name === 'em') return {}
     if (opts?.allowUnregistered) return undefined
@@ -158,6 +163,7 @@ describe('planner availability routes — target organization permission check (
     allowedOrgIds = [orgA, orgB]
     hasEmployeeRole = true
     hasPlannerRoleInB = true
+    rbacRegistered = true
     memberRecords = []
     ruleRecords = []
   })
@@ -358,6 +364,29 @@ describe('planner availability routes — target organization permission check (
     }))
     expect(allowed.status).toBe(201)
     expect(commandBusExecuteMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('fails closed with 403 on POST /api/planner/availability-rule-sets when rbacService is unregistered or throws', async () => {
+    rbacRegistered = false
+    const unregistered = await postRuleSet(makeRequest('availability-rule-sets', {
+      tenantId,
+      organizationId: orgA,
+      name: 'Unregistered RBAC rule set',
+      timezone: 'Europe/Warsaw',
+    }))
+    expect(unregistered.status).toBe(403)
+    expect(commandBusExecuteMock).not.toHaveBeenCalled()
+
+    rbacRegistered = true
+    userHasAllFeaturesMock.mockRejectedValueOnce(new Error('RBAC lookup failed'))
+    const thrown = await postRuleSet(makeRequest('availability-rule-sets', {
+      tenantId,
+      organizationId: orgA,
+      name: 'Throwing RBAC rule set',
+      timezone: 'Europe/Warsaw',
+    }))
+    expect(thrown.status).toBe(403)
+    expect(commandBusExecuteMock).not.toHaveBeenCalled()
   })
 
   it('checks PUT and DELETE /api/planner/availability against the loaded rule organization', async () => {

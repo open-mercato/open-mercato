@@ -4,8 +4,12 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveCrudRecordId, parseScopedCommandInput } from '@open-mercato/shared/lib/api/scoped'
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { PlannerAvailabilityRuleSet } from '../data/entities'
+
+const logger = createLogger('planner').child({ component: 'availability-rule-sets' })
 import { plannerAvailabilityRuleSetCreateSchema, plannerAvailabilityRuleSetUpdateSchema } from '../data/validators'
 import { E } from '#generated/entities.ids.generated'
 import { createPlannerCrudOpenApi, createPagedListResponseSchema, defaultOkResponseSchema } from './openapi'
@@ -96,12 +100,22 @@ const crud = makeCrudRoute({
         const selectedOrganizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
         if (input.organizationId !== selectedOrganizationId) {
           const userId = ctx.auth?.sub ?? null
-          const rbac = ctx.container.resolve('rbacService') as RbacService | undefined
-          const allowed = Boolean(userId && rbac?.userHasAllFeatures) && await rbac!.userHasAllFeatures(
-            userId!,
-            ['planner.manage_availability'],
-            { tenantId: input.tenantId, organizationId: input.organizationId },
-          )
+          let allowed = false
+          if (userId) {
+            try {
+              const rbac = ctx.container.resolve<RbacService | undefined>('rbacService', { allowUnregistered: true })
+              if (rbac?.userHasAllFeatures) {
+                allowed = (await rbac.userHasAllFeatures(
+                  userId,
+                  ['planner.manage_availability'],
+                  { tenantId: input.tenantId, organizationId: input.organizationId },
+                )) === true
+              }
+            } catch (err) {
+              logger.warn('Planner availability rule-set feature check failed; denying', { err, userId })
+              getTelemetryRuntime()?.reportError(err, { module: 'planner', code: 'planner.availability_access_check_failed' })
+            }
+          }
           if (!allowed) {
             throw new CrudHttpError(403, { error: translate('planner.availability.errors.unauthorized', 'Unauthorized') })
           }
