@@ -34,6 +34,6 @@ PR: #10263
 ### Phase 1: Clear note purposes
 
 - [x] 1.1 Characterize the existing creation note configuration. — 7e357049c9
-- [ ] 1.2 Align editors, labels and localized help with persistence coverage.
-- [ ] 1.3 Archive capability and validate the final behavior.
-- [ ] 1.4 Complete independent review and publish evidence.
+- [x] 1.2 Align editors, labels and localized help with persistence coverage. — 22eef41c30, 88d158c6af
+- [x] 1.3 Archive capability and validate the final behavior. — 88d158c6af, ae90881273
+- [x] 1.4 Complete independent review and publish evidence. — carried forward from #10263 onto carry/pr-10263-ready
