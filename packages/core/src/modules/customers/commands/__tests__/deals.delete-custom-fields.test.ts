@@ -1,6 +1,8 @@
+const mockTranslations: Record<string, string> = {}
+
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({
-    translate: (_key: string, fallback?: string) => fallback ?? _key,
+    translate: (key: string, fallback?: string) => mockTranslations[key] ?? fallback ?? key,
   }),
 }))
 
@@ -121,6 +123,28 @@ describe('customers.deals.delete custom field cleanup', () => {
     await expect(handler().execute!({ body: { id: DEAL_ID } }, ctx)).rejects.toBeDefined()
 
     expect(em.nativeDelete).not.toHaveBeenCalledWith(CustomFieldValue, expect.anything())
+  })
+
+  it('answers in the caller language when the deal is gone by the time it is locked', async () => {
+    mockTranslations['customers.deals.reopen.notFound'] = 'Nie znaleziono transakcji.'
+    const deal = makeDeal()
+    const em = makeEm(deal)
+    em.findOne.mockImplementation(async (ctor: unknown, _where: unknown, options?: { lockMode?: unknown }) =>
+      ctor === CustomerDeal && !options?.lockMode ? deal : null,
+    )
+    const { ctx } = makeCtx(em)
+
+    try {
+      await expect(handler().execute!({ body: { id: DEAL_ID } }, ctx)).rejects.toMatchObject({
+        status: 404,
+        body: { error: 'Nie znaleziono transakcji.' },
+      })
+    } finally {
+      delete mockTranslations['customers.deals.reopen.notFound']
+    }
+
+    expect(em.nativeDelete).not.toHaveBeenCalled()
+    expect(em.remove).not.toHaveBeenCalled()
   })
 
   it('cleans up custom fields before queuing the create-undo delete effect', async () => {

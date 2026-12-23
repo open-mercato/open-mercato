@@ -334,7 +334,10 @@ function removeDeal(em: EntityManager, deal: CustomerDeal, beforeRemove: () => P
     const locked = await findOneWithDecryption(em, CustomerDeal, { id: deal.id, ...scope }, {
       lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true,
     }, scope)
-    if (!locked) throw notFound('Deal not found')
+    if (!locked) {
+      const { translate } = await resolveTranslations()
+      throw notFound(translate('customers.deals.reopen.notFound', 'Deal not found.'))
+    }
     await beforeRemove()
     await removeDealLineRecords(em, deal)
     await deleteDealStageTransitions(em, deal)
