@@ -72,10 +72,10 @@ Non-goals (handled in separate parallel PRs — untouched here):
 
 ### Phase 2: Communication channels, Payment gateways, Data sync, and Sales bridges
 
-- [ ] 2.1 Remove `assembleRfc2822` from `communication_channels/lib/email-mime.ts`, migrate `channel-ms365/lib/convert-outbound.ts` to `composeEmailMessage`, and update tests
-- [ ] 2.2 Remove the 8 legacy 4-decimal `bigint` bridge symbols from `payment_gateways/lib/capture-ledger.ts`, update tests, and update `BACKWARD_COMPATIBILITY.md`
-- [ ] 2.3 Remove `runSyncSchema` and `RunSyncInput` from `data_sync/data/validators.ts`, update tests and comments/docs
-- [ ] 2.4 Remove `backfillDealLossReasonDictionary` and `BackfillDealLossReasonDictionaryResult` from `sales/lib/dictionaries.ts` and migrate callers, typecheck, and tests to `customers/lib/dealLossReasons`
+- [x] 2.1 Remove `assembleRfc2822` from `communication_channels/lib/email-mime.ts`, migrate `channel-ms365/lib/convert-outbound.ts` to `composeEmailMessage`, and update tests — 9cb97be344e
+- [x] 2.2 Remove the 8 legacy 4-decimal `bigint` bridge symbols from `payment_gateways/lib/capture-ledger.ts`, update tests, and update `BACKWARD_COMPATIBILITY.md` — 9cb97be344e
+- [x] 2.3 Remove `runSyncSchema` and `RunSyncInput` from `data_sync/data/validators.ts`, update tests and comments/docs — 9cb97be344e
+- [x] 2.4 Remove `backfillDealLossReasonDictionary` and `BackfillDealLossReasonDictionaryResult` from `sales/lib/dictionaries.ts` and migrate callers, typecheck, and tests to `customers/lib/dealLossReasons` — 9cb97be344e
 
 ### Phase 3: Telemetry `collapseInLists` removal
 
