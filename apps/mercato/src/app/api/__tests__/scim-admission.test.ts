@@ -134,16 +134,22 @@ describe('SCIM admission through the API dispatcher', () => {
     const cache = createCacheService({ strategy: 'memory' })
     admissionCache = cache
     const tokenService = new ScimTokenService(em, cache)
-    jest.mocked(createRequestContainer).mockResolvedValue({
+    const container = {
       resolve: (name: string) => {
         if (name === 'cache') return cache
         if (name === 'em') return em
         if (name === 'scimTokenService') return tokenService
-        if (name === 'scimRouteAuthenticator') return scimRouteAuthenticator
+        if (name === 'scimRouteAuthenticator') {
+          if (scimRouteAuthenticator === resolveScimContext) {
+            return (req: Request) => resolveScimContext(req, { container: container as Awaited<ReturnType<typeof createRequestContainer>> })
+          }
+          return scimRouteAuthenticator
+        }
         if (name === 'scimService') return { listUsers }
         throw new Error(`[internal] Unexpected dependency ${name}`)
       },
-    } as Awaited<ReturnType<typeof createRequestContainer>>)
+    } as Awaited<ReturnType<typeof createRequestContainer>>
+    jest.mocked(createRequestContainer).mockResolvedValue(container)
   })
 
   afterEach(async () => {
@@ -235,7 +241,9 @@ describe('SCIM admission through the API dispatcher', () => {
       observedDbContext = currentDatabaseExecutionContext()
       return new Response(null, { status: 204 })
     })
+    jest.mocked(createRequestContainer).mockClear()
     expect((await dispatch(operations[0], 2, route, 'route-file', rawToken)).status).toBe(204)
+    expect(createRequestContainer).toHaveBeenCalledTimes(1)
     expect(handler).toHaveBeenCalledWith(expect.any(Request), {
       auth: null, params: { id: 'user-1' },
       scimContext: expect.objectContaining({ ssoConfigId: 'config-1', organizationId: 'org-1', tenantId: 'tenant-1' }),

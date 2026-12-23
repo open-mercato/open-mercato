@@ -295,8 +295,9 @@ describe('typed authentication boundary integration (real discovery, verifiers, 
       }),
     })
 
+    const createRequestContainerMock = jest.fn(async () => container)
     jest.doMock('@open-mercato/shared/lib/di/container', () => ({
-      createRequestContainer: async () => container,
+      createRequestContainer: createRequestContainerMock,
     }))
 
     const tenantRecords: Record<string, { id: string; tenantId: string; organizationId: string; title: string }> = {
@@ -497,12 +498,14 @@ describe('typed authentication boundary integration (real discovery, verifiers, 
       })
       expect(scimHandler).not.toHaveBeenCalled()
 
-      // 4. SCIM route: valid caller and cross-tenant/org isolation
+      // 4. SCIM route: valid caller, single shared request container, and cross-tenant/org isolation
+      createRequestContainerMock.mockClear()
       const scimOk = await callRoute(
         ['typed-auth-probe', 'scim', 'records', 'rec-a'],
         { authorization: `Bearer ${rawScimTokenA}` },
       )
       expect(scimOk.status).toBe(200)
+      expect(createRequestContainerMock).toHaveBeenCalledTimes(1)
       await expect(scimOk.json()).resolves.toMatchObject({
         record: { id: 'rec-a', tenantId: TENANT_A, organizationId: ORG_A },
         auth: null,

@@ -781,6 +781,11 @@ async function routeAdmittedRequest(
       return response
     }
   }
+  let containerPromise: ReturnType<typeof createRequestContainer> | null = null
+  const ensureContainer = () => {
+    containerPromise ??= createRequestContainer()
+    return containerPromise
+  }
   const verifiedContext: Pick<HandlerContext, 'customerAuth' | 'scimContext'> = {}
   if (requiresAlternativeVerification) {
     try {
@@ -800,7 +805,7 @@ async function routeAdmittedRequest(
         }
         verifiedContext.customerAuth = resolution.auth
       } else {
-        const container = await createRequestContainer()
+        const container = await ensureContainer()
         const resolveScim = container.resolve<ScimRouteAuthenticator>('scimRouteAuthenticator', { allowUnregistered: true })
         if (typeof resolveScim !== 'function') return denyAlternativeAuth(scimUnavailable())
         const resolution = await resolveScim(req)
@@ -840,11 +845,6 @@ async function routeAdmittedRequest(
       tenantId: verifiedTenantId ?? auth?.tenantId ?? null,
     })
 
-    let containerPromise: ReturnType<typeof createRequestContainer> | null = null
-    const ensureContainer = () => {
-      containerPromise ??= createRequestContainer()
-      return containerPromise
-    }
     bindRouteFeatureContext(req, {
       requireFeatures: methodMetadata?.requireFeatures ?? [],
       effectiveOrganizationId: null,

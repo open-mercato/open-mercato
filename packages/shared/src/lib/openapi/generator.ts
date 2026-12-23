@@ -987,9 +987,7 @@ function buildSecurity(metadata?: unknown, methodDoc?: OpenApiMethodDoc, default
   } else if (authMode === 'scim') {
     if (doc) ensureTypedSecurityScheme(doc, 'scimBearerAuth')
     securitySchemes.add('scimBearerAuth')
-  } else if (authMode === 'custom') {
-    // Custom routes declare their own security schemes via methodDoc.security and omit staff defaults.
-  } else {
+  } else if (authMode !== 'custom') {
     if (authMode === true) securitySchemes.add('bearerAuth')
     if (defaults) defaults.forEach((s) => securitySchemes.add(s))
   }

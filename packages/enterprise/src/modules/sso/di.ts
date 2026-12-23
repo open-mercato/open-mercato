@@ -34,15 +34,22 @@ export function register(container: AppContainer) {
     hrdService: asClass(HrdService).scoped(),
     scimTokenService: asClass(ScimTokenService).scoped(),
     scimService: asClass(ScimService).scoped(),
-    scimRouteAuthenticator: asValue<ScimRouteAuthenticator>(async (req) => {
+    scimRouteAuthenticator: asScopedService<ScimRouteAuthenticator>((scope) => async (req) => {
       const { resolveScimContext } = await import('./api/scim/context')
       try {
-        const result = await resolveScimContext(req)
+        const result = await resolveScimContext(req, { container: scope })
         if (result.ok && (typeof result.scope.tenantId !== 'string' || result.scope.tenantId.trim().length === 0)) {
-          const { buildScimError, scimJson } = await import('./lib/scim-response')
+          const [{ buildScimError, scimJson }, { resolveTranslations }] = await Promise.all([
+            import('./lib/scim-response'),
+            import('@open-mercato/shared/lib/i18n/server'),
+          ])
+          const { translate } = await resolveTranslations()
           return {
             ok: false as const,
-            response: scimJson(buildScimError(503, 'Tenant scope unavailable for SCIM authentication'), 503),
+            response: scimJson(
+              buildScimError(503, translate('api.errors.serviceUnavailable', 'Service temporarily unavailable')),
+              503,
+            ),
           }
         }
         return result
