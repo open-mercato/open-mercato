@@ -557,8 +557,10 @@ Notes (enacted — see issue #2144):
 |---------|-----------|
 | `webhooks.view` | — |
 | `webhooks.manage` | `webhooks.view` |
-| `webhooks.secrets` | `webhooks.manage` |
+| `webhooks.secrets` | `webhooks.view` |
 | `webhooks.test` | `webhooks.view` |
+
+Secrets read/rotation already works with `webhooks.view` plus `webhooks.secrets`; the advisory must not recommend the broader create/update/delete management grant for that role. These dependencies remain advisory and do not alter route guards or granted permissions.
 
 ### 6.27 `scheduler`
 
@@ -823,5 +825,7 @@ Per-module follow-up issues do NOT need new resolver tests — the resolver is m
 - `.ai/runs/2026-05-27-acl-dependency-bundles/` — this run's audit trail and progress.
 
 ## 13. Changelog
+
+- 2026-12-18: Corrected the webhook secrets prerequisite to view, preserving narrowly scoped secret rotation roles without suggesting the broader management grant (#13049).
 
 - 2026-08-23: Recorded the feature/module title localization implemented for issue #5500, including localized dependency diagnostics and fallback behavior for unknown catalog entries.

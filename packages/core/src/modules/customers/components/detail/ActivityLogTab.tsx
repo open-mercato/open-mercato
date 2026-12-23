@@ -26,7 +26,7 @@ type ActivityLogTabProps = {
   plannedLoadFailed?: boolean
   onRetryPlannedLoad?: () => void
   onActivityCreated?: () => void
-  onScheduleRequested: () => void
+  onScheduleRequested: (selectedDate?: Date) => void
   /** @deprecated The per-type "Add new" menu was replaced by the shared composer and its Schedule action (#7494); the prop is ignored. Remove after one minor cycle. */
   onAddActivity?: (kind: ActivityKind) => void
   onMarkDone?: (id: string) => void | Promise<void>
@@ -40,6 +40,7 @@ type ActivityLogTabProps = {
   runGuardedMutation?: GuardedMutationRunner
   refreshKey?: number
   useCanonicalInteractions?: boolean
+  canViewLegacyActivities?: boolean
   /** @deprecated Planned rows no longer render a company subtitle (#7494); the prop is ignored. Remove after one minor cycle. */
   entityCompanyName?: string | null
   addActionLabel?: string
@@ -66,14 +67,16 @@ export function ActivityLogTab({
   onEditActivity,
   onCancelActivity,
   runGuardedMutation,
-  refreshKey = 0,
+  refreshKey,
   useCanonicalInteractions = false,
+  canViewLegacyActivities,
   addActionLabel,
   emptyState,
   onActionChange,
 }: ActivityLogTabProps) {
   const t = useT()
   const canManage = useCanManageInteractions()
+  const [selectedDay, setSelectedDay] = React.useState<Date | null>(null)
   const defaultAddActionLabel = entityType === 'person'
     ? t('customers.people.detail.activities.add', 'Log activity')
     : t('customers.companies.detail.activities.add', 'Log activity')
@@ -95,8 +98,9 @@ export function ActivityLogTab({
           entityId={entityId}
           onActivityCreated={onActivityCreated}
           runGuardedMutation={runGuardedMutation}
-          onScheduleRequested={onScheduleRequested}
-          useCanonicalInteractions={useCanonicalInteractions}
+          useCanonicalInteractions={useCanonicalInteractions || canViewLegacyActivities === false}
+          refreshKey={refreshKey}
+          onSelectedDayChange={setSelectedDay}
         />
       ) : null}
       <PlannedActivitiesSection
@@ -104,7 +108,7 @@ export function ActivityLogTab({
         loadFailed={plannedLoadFailed}
         onRetryLoad={onRetryPlannedLoad}
         onComplete={canManage && onMarkDone ? (interactionId) => { void onMarkDone(interactionId) } : undefined}
-        onSchedule={canManage ? onScheduleRequested : undefined}
+        onSchedule={canManage ? () => onScheduleRequested(selectedDay ?? undefined) : undefined}
         onEdit={canManage ? onEditActivity : undefined}
         onCancel={canManage && onCancelActivity ? (interactionId) => { void onCancelActivity(interactionId) } : undefined}
       />
@@ -112,6 +116,7 @@ export function ActivityLogTab({
         entityId={entityId}
         entityName={entityName}
         useCanonicalInteractions={useCanonicalInteractions}
+        canViewLegacyActivities={canViewLegacyActivities}
         runGuardedMutation={runGuardedMutation}
         onDataRefresh={onActivityCreated}
         refreshKey={refreshKey}
@@ -121,6 +126,7 @@ export function ActivityLogTab({
         onEditActivity={canManage ? onEditActivity : undefined}
         readOnly={!canManage}
         serverHistoryControls
+        includeLinked={entityType === 'person'}
       />
     </div>
   )

@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { DEFAULT_DEAL_STATUS_VOCABULARY, canonicalDealStatus, type DealStatusVocabulary } from '../../../../../lib/dealStatus'
 import { z } from 'zod'
 import { E } from '#generated/entities.ids.generated'
 import {
@@ -15,7 +16,10 @@ import { CrudForm, type CrudField, type CrudFormGroup } from '@open-mercato/ui/b
 import { ComboboxInput } from '@open-mercato/ui/backend/inputs/ComboboxInput'
 import { createCrud } from '@open-mercato/ui/backend/utils/crud'
 import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
+import { localizeKanbanPermissionError } from '../requestError'
 import { extensionPoints } from '../../../../../extension-points'
+import { DealTypeField } from '@open-mercato/core/modules/customers/components/detail/DealTypeField'
+import { normalizeDealTypeToken } from '@open-mercato/core/modules/customers/lib/dealTypeConstants'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
@@ -71,6 +75,7 @@ export const QUICK_DEAL_DIALOG_COMPONENT_ID = 'dialog:customers.deals.quickDeal'
 export const DEFAULT_QUICK_DEAL_PROBABILITY = 25
 
 export type QuickDealDialogProps = {
+  vocabulary?: DealStatusVocabulary
   open: boolean
   context: QuickDealContext | null
   onClose: () => void
@@ -98,7 +103,8 @@ type QuickDealFormValues = {
   valueAmount: number | null
   valueCurrency: string
   companyId: string
-  status: (typeof STATUS_OPTIONS)[number]
+  status: string
+  dealType?: string | null
   probability: number | null
   expectedCloseAt: string
   description: string
@@ -107,6 +113,7 @@ type QuickDealFormValues = {
 const QUICK_DEAL_CONTEXT_ID = 'customers-deals-kanban:quick-deal'
 
 export function QuickDealDialog({
+  vocabulary = DEFAULT_DEAL_STATUS_VOCABULARY,
   open,
   context,
   onClose,
@@ -157,13 +164,14 @@ export function QuickDealDialog({
         // reject anything bogus.
         valueCurrency: z.string().min(1),
         companyId: z.string().optional(),
-        status: z.enum(STATUS_OPTIONS),
+        status: z.string().refine((value) => STATUS_OPTIONS.some((status) => canonicalDealStatus(status, vocabulary) === value)),
+        dealType: z.string().trim().refine((value) => normalizeDealTypeToken(value).ok, 'customers.deals.form.dealType.invalid').nullish(),
         probability: z.number().min(0).max(100).nullable().optional(),
         expectedCloseAt: z.string().optional(),
         description: z.string().optional(),
       }),
       // Cast widens to QuickDealFormValues so CrudForm's TValues generic stays exact.
-    [titleRequiredMessage],
+    [titleRequiredMessage, vocabulary],
   ) as unknown as z.ZodType<QuickDealFormValues>
 
   const initialValues = React.useMemo<Partial<QuickDealFormValues>>(
@@ -173,6 +181,7 @@ export function QuickDealDialog({
       valueCurrency: defaultCurrencyCode,
       companyId: '',
       status: 'open',
+      dealType: '',
       probability: defaultProbability,
       expectedCloseAt: '',
       description: '',
@@ -262,16 +271,28 @@ export function QuickDealDialog({
           id: 'status',
           label: translateWithFallback(t, 'customers.deals.kanban.quickDeal.status', 'Status'),
           type: 'select',
-          // Storage value is preserved (`lost` etc.), only the displayed label is
-          // translated, so we never write a localised string back to the DB.
           options: STATUS_OPTIONS.map((statusValue) => ({
-            value: statusValue,
+            value: canonicalDealStatus(statusValue, vocabulary),
             label: translateWithFallback(
               t,
               `customers.deals.kanban.quickDeal.status.${statusValue}`,
               statusValue,
             ),
           })),
+        },
+        {
+          id: 'dealType',
+          label: t('customers.deals.fields.dealType'),
+          type: 'custom',
+          component: ({ value, labelId, setValue, disabled }) => (
+            <DealTypeField
+              ariaLabelledBy={labelId}
+              mode="create"
+              value={typeof value === 'string' ? value : null}
+              onChange={setValue}
+              disabled={disabled}
+            />
+          ),
         },
         {
           id: 'probability',
@@ -300,7 +321,7 @@ export function QuickDealDialog({
       )
       return list
     },
-    [companies, currentUserLabel, resolvedCurrencies, t],
+    [companies, currentUserLabel, resolvedCurrencies, t, vocabulary],
   )
 
   const groups = React.useMemo<CrudFormGroup[]>(
@@ -312,12 +333,8 @@ export function QuickDealDialog({
       },
       {
         id: 'more',
-        title: translateWithFallback(
-          t,
-          'customers.deals.kanban.quickDeal.more',
-          'More details (probability, close date, description)',
-        ),
-        fields: ['status', 'probability', 'expectedCloseAt', 'description'],
+        title: t('customers.deals.kanban.quickDeal.more'),
+        fields: ['status', 'dealType', 'probability', 'expectedCloseAt', 'description'],
       },
     ],
     [currentUserLabel, t],
@@ -341,7 +358,8 @@ export function QuickDealDialog({
       }
       if (currentUserId) payload.ownerUserId = currentUserId
       if (values.companyId) payload.companyIds = [values.companyId]
-      if (values.status) payload.status = values.status
+      if (values.status) payload.status = canonicalDealStatus(values.status, vocabulary)
+      if (values.dealType) payload.dealType = values.dealType
       if (typeof values.probability === 'number' && Number.isFinite(values.probability)) {
         payload.probability = values.probability
       }
@@ -357,6 +375,8 @@ export function QuickDealDialog({
         }),
         context: { formId: QUICK_DEAL_CONTEXT_ID, resourceKind: 'customers.deal', retryLastMutation },
         mutationPayload: payload,
+      }).catch((error: unknown) => {
+        throw localizeKanbanPermissionError(error, t)
       })
       flash(
         translateWithFallback(t, 'customers.deals.kanban.quickDeal.success', 'Deal added to {stage}.', { stage: context.pipelineStageLabel }),
@@ -364,7 +384,7 @@ export function QuickDealDialog({
       )
       return { resourceId: result?.id ?? result?.entityId }
     },
-    [context, currentUserId, t, titleRequiredMessage, runMutation, retryLastMutation],
+    [context, currentUserId, t, titleRequiredMessage, runMutation, retryLastMutation, vocabulary],
   )
 
   const handleSubmitSuccess = React.useCallback(() => {
@@ -391,7 +411,7 @@ export function QuickDealDialog({
             {translateWithFallback(
               t,
               'customers.deals.kanban.quickDeal.context',
-              'Pipeline: {pipeline} · Stage: {stage}',
+              'Pipeline: {pipeline}, Stage: {stage}',
               { pipeline: context.pipelineName, stage: context.pipelineStageLabel },
             )}
           </DialogDescription>

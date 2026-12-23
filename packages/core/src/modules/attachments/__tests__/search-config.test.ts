@@ -74,7 +74,7 @@ function sectionRecord(overrides: Row = {}): Row {
     page_start: 14,
     page_end: 15,
     text_sha256: 'a'.repeat(16),
-    anchor_key: 'b'.repeat(16),
+    anchor_key: 'b'.repeat(32),
     ...overrides,
   }
 }
@@ -206,9 +206,29 @@ describe('attachments document section search config', () => {
     expect(fallback?.title).toBe('Localized fallback')
   })
 
-  it('resolves results to the attachments library page', async () => {
-    await expect(Promise.resolve(sectionEntity.resolveUrl?.(buildContext(undefined)))).resolves.toBe(DOCUMENT_SECTION_SEARCH_URL)
-    expect(DOCUMENT_SECTION_SEARCH_URL).toBe('/backend/storage/attachments')
+  describe('resolveUrl', () => {
+    const resolveUrl = (record: Row) => Promise.resolve(sectionEntity.resolveUrl?.(buildContext(undefined, { record })))
+
+    it('links a hit to the cited section page', async () => {
+      await expect(resolveUrl(sectionRecord())).resolves.toBe(
+        `/backend/storage/attachments/${ATTACHMENT_ID}/sections/${'b'.repeat(32)}`,
+      )
+    })
+
+    it('reads camelCase records and URL-encodes both segments', async () => {
+      await expect(resolveUrl({ attachmentId: 'a/b', anchorKey: 'x y#z' })).resolves.toBe(
+        '/backend/storage/attachments/a%2Fb/sections/x%20y%23z',
+      )
+    })
+
+    it.each<[string, Row]>([
+      ['the attachment id is missing', sectionRecord({ attachment_id: null })],
+      ['the anchor key is missing', sectionRecord({ anchor_key: undefined })],
+      ['the anchor key is blank', sectionRecord({ anchor_key: '  ' })],
+    ])('falls back to the attachments library when %s', async (_label, record) => {
+      await expect(resolveUrl(record)).resolves.toBe(DOCUMENT_SECTION_SEARCH_URL)
+      expect(DOCUMENT_SECTION_SEARCH_URL).toBe('/backend/storage/attachments')
+    })
   })
 
   it('limits searchable fields to structural text and excludes everything else', () => {

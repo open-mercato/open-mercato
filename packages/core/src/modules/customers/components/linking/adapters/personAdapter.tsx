@@ -25,6 +25,12 @@ type PersonDetails = {
   recentActivity: { title: string; occurredAt: string | null; summary?: string | null } | null
 }
 
+export type PersonLinkSettingsLabels = {
+  roleLabel?: string
+  primaryLabel?: string
+  primaryHint?: string
+}
+
 type PersonAdapterOptions = {
   dialogTitle: string
   dialogSubtitle?: string
@@ -40,6 +46,7 @@ type PersonAdapterOptions = {
   pageSize?: number
   addNew?: LinkEntityAdapter<PersonDetails, PersonLinkSettings>['addNew']
   showLinkSettings?: boolean
+  linkSettingsLabels?: PersonLinkSettingsLabels
   roleOptions?: Array<{ id: string; label: string }>
   allFilterLabel?: string
   headerIcon?: React.ReactNode
@@ -431,7 +438,7 @@ export function createPersonLinkAdapter(
                 <div className="truncate text-xs font-semibold text-foreground">
                   {activity.title}
                   {activity.occurredAt ? (
-                    <span className="text-muted-foreground"> · {formatRelative(activity.occurredAt)}</span>
+                    <span className="text-muted-foreground">, {formatRelative(activity.occurredAt)}</span>
                   ) : null}
                 </div>
                 {activity.summary ? (
@@ -453,11 +460,15 @@ export function createPersonLinkAdapter(
         onChange: (next: PersonLinkSettings) => void,
       ): React.ReactNode => {
         const currentRole = settings.role ?? ''
+        const roleLabel = options.linkSettingsLabels?.roleLabel ?? 'Role at company'
+        const primaryLabel = options.linkSettingsLabels?.primaryLabel ?? 'Set as PRIMARY contact'
+        const primaryHint =
+          options.linkSettingsLabels?.primaryHint ?? 'Will appear at the top of company contacts'
         return (
           <div className="flex flex-col gap-3">
             {roleOptions.length > 0 ? (
               <label className="flex flex-col gap-1.5">
-                <span className="text-xs font-semibold text-muted-foreground">Role at company</span>
+                <span className="text-xs font-semibold text-muted-foreground">{roleLabel}</span>
                 <select
                   value={currentRole}
                   onChange={(event) => onChange({ ...settings, role: event.target.value || null })}
@@ -481,10 +492,10 @@ export function createPersonLinkAdapter(
               />
               <span className="min-w-0">
                 <span className="block text-xs font-semibold text-foreground">
-                  Set as PRIMARY contact
+                  {primaryLabel}
                 </span>
                 <span className="mt-0.5 block text-xs text-muted-foreground">
-                  Will appear at the top of company contacts
+                  {primaryHint}
                 </span>
               </span>
             </label>

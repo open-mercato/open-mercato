@@ -1,18 +1,27 @@
 "use client"
 
 import * as React from 'react'
+import { useUrlSearchState } from '@open-mercato/ui/backend/hooks/useUrlSearchState'
 import type { SortingState } from '@tanstack/react-table'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
 import type { FilterDef, FilterValues } from '@open-mercato/ui/backend/FilterBar'
-import { StatusBadge, type StatusMap } from '@open-mercato/ui/primitives/status-badge'
+import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
+import { RowActions } from '@open-mercato/ui/backend/RowActions'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
 import { useProgressPoll } from '@open-mercato/ui/backend/progress/useProgressPoll'
-import { formatDateTime } from '@open-mercato/shared/lib/time'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { PHONE_CALL_RESOURCE_KIND } from '@open-mercato/shared/modules/phone_calls/types'
+import {
+  PHONE_CALL_DIRECTION_VALUES,
+  PHONE_CALL_STATUS_TONE,
+  PHONE_CALL_STATUS_VALUES,
+  formatCallDuration,
+  isPhoneCallStatus,
+} from '../lib/presentation'
 
 type PhoneCallRow = {
   id: string
@@ -33,15 +42,6 @@ type PhoneCallListResponse = {
   totalIsCapped?: boolean
 }
 
-const DIRECTION_VALUES = ['inbound', 'outbound', 'internal', 'unknown'] as const
-const STATUS_VALUES = ['new', 'ringing', 'answered', 'missed', 'failed', 'completed', 'unknown'] as const
-
-type PhoneCallStatusValue = typeof STATUS_VALUES[number]
-
-function isPhoneCallStatus(value: string): value is PhoneCallStatusValue {
-  return (STATUS_VALUES as readonly string[]).includes(value)
-}
-
 // Column id (snake_case accessorKey) -> API sortField key (camelCase, matches
 // the route's sortFieldMap). Columns absent from this map are not sortable.
 const SORT_FIELDS: Record<string, string> = {
@@ -54,33 +54,16 @@ const SORT_FIELDS: Record<string, string> = {
   ingest_status: 'ingestStatus',
 }
 
-const STATUS_TONE: StatusMap<PhoneCallStatusValue> = {
-  completed: 'success',
-  answered: 'success',
-  ringing: 'warning',
-  new: 'neutral',
-  missed: 'error',
-  failed: 'error',
-  unknown: 'neutral',
-}
-
-function formatDuration(seconds: number | null): string {
-  if (seconds == null || Number.isNaN(seconds)) return '—'
-  const total = Math.max(0, Math.floor(seconds))
-  const mins = Math.floor(total / 60)
-  const secs = total % 60
-  return `${mins}:${String(secs).padStart(2, '0')}`
-}
-
 export default function PhoneCallsPage() {
   const t = useT()
+  const locale = useLocale()
   const [rows, setRows] = React.useState<PhoneCallRow[]>([])
   const [total, setTotal] = React.useState(0)
   const [totalPages, setTotalPages] = React.useState(1)
   const [totalIsCapped, setTotalIsCapped] = React.useState(false)
   const [page, setPage] = React.useState(1)
   const [pageSize, setPageSize] = React.useState(50)
-  const [search, setSearch] = React.useState('')
+  const [search, setSearch] = useUrlSearchState()
   const [sorting, setSorting] = React.useState<SortingState>([{ id: 'started_at', desc: true }])
   const [filterValues, setFilterValues] = React.useState<FilterValues>({})
 
@@ -144,15 +127,16 @@ export default function PhoneCallsPage() {
   }, [page, pageSize, search, filterValues, sorting])
 
   React.useEffect(() => {
-    let cancelled = false
+    const controller = new AbortController()
+    const { signal } = controller
     async function load() {
       setIsLoading(true)
       setError(null)
-      const response = await apiCall<PhoneCallListResponse>(`/api/phone_calls/calls?${queryString}`).catch((err: unknown) => ({
+      const response = await apiCall<PhoneCallListResponse>(`/api/phone_calls/calls?${queryString}`, { signal }).catch((err: unknown) => ({
         ok: false as const,
         result: { error: err instanceof Error ? err.message : undefined },
       }))
-      if (cancelled) return
+      if (signal.aborted) return
       if (!response.ok) {
         const errBody = response.result as { error?: string } | undefined
         setError(errBody?.error ?? t('phone_calls.calls.list.error', 'Failed to load phone calls'))
@@ -170,7 +154,7 @@ export default function PhoneCallsPage() {
       setIsLoading(false)
     }
     void load()
-    return () => { cancelled = true }
+    return () => { controller.abort() }
   }, [queryString, reloadToken, t])
 
   const filters = React.useMemo<FilterDef[]>(() => [
@@ -178,7 +162,7 @@ export default function PhoneCallsPage() {
       id: 'direction',
       label: t('phone_calls.calls.filters.direction', 'Direction'),
       type: 'select',
-      options: DIRECTION_VALUES.map((value) => ({
+      options: PHONE_CALL_DIRECTION_VALUES.map((value) => ({
         value,
         label: t(`phone_calls.calls.direction.${value}`, value),
       })),
@@ -187,7 +171,7 @@ export default function PhoneCallsPage() {
       id: 'status',
       label: t('phone_calls.calls.filters.status', 'Status'),
       type: 'select',
-      options: STATUS_VALUES.map((value) => ({
+      options: PHONE_CALL_STATUS_VALUES.map((value) => ({
         value,
         label: t(`phone_calls.calls.status.${value}`, value),
       })),
@@ -229,7 +213,7 @@ export default function PhoneCallsPage() {
         const value = row.original.status
         if (!value) return <span className="text-sm text-muted-foreground">—</span>
         return (
-          <StatusBadge variant={STATUS_TONE[isPhoneCallStatus(value) ? value : 'unknown']} dot>
+          <StatusBadge variant={PHONE_CALL_STATUS_TONE[isPhoneCallStatus(value) ? value : 'unknown']} dot>
             {t(`phone_calls.calls.status.${value}`, value)}
           </StatusBadge>
         )
@@ -243,12 +227,12 @@ export default function PhoneCallsPage() {
     {
       accessorKey: 'started_at',
       header: t('phone_calls.calls.columns.started', 'Started'),
-      cell: ({ row }) => <span className="text-sm text-muted-foreground">{formatDateTime(row.original.started_at) ?? '—'}</span>,
+      cell: ({ row }) => <span className="text-sm text-muted-foreground">{formatDisplayDateTime(row.original.started_at, locale) ?? '—'}</span>,
     },
     {
       accessorKey: 'duration_seconds',
       header: t('phone_calls.calls.columns.duration', 'Duration'),
-      cell: ({ row }) => <span className="text-sm tabular-nums">{formatDuration(row.original.duration_seconds)}</span>,
+      cell: ({ row }) => <span className="text-sm tabular-nums">{formatCallDuration(row.original.duration_seconds)}</span>,
     },
     {
       accessorKey: 'ingest_status',
@@ -262,7 +246,7 @@ export default function PhoneCallsPage() {
         )
       },
     },
-  ], [t])
+  ], [locale, t])
 
   return (
     <Page>
@@ -274,6 +258,17 @@ export default function PhoneCallsPage() {
           data={rows}
           isLoading={isLoading}
           error={error}
+          rowActions={(row) => (
+            <RowActions
+              items={[
+                {
+                  id: 'open',
+                  label: t('phone_calls.calls.list.actions.open', 'Open'),
+                  href: `/backend/phone_calls/${encodeURIComponent(row.id)}`,
+                },
+              ]}
+            />
+          )}
           sortable
           manualSorting
           sorting={sorting}

@@ -4,7 +4,7 @@ The auth module handles authentication, authorization, users, roles, and RBAC.
 
 ## Always
 
-1. Hash passwords with `bcryptjs` using cost >= 10.
+1. Hash and verify passwords only through `getPasswordHasher()` (`@open-mercato/shared/lib/auth/passwordHasher`) — bcrypt cost 10 by default, Argon2id with `OM_PASSWORD_HASH=argon2id`. Never call `bcryptjs` directly for passwords.
 2. Use `findWithDecryption` / `findOneWithDecryption` for user queries.
 3. Use declarative `requireFeatures` in page/API metadata for access control; never add role-name guards such as `requireRoles: ['admin']`.
 4. Declare every module feature in `acl.ts` and seed role grants through `setup.ts`.
@@ -42,13 +42,13 @@ yarn workspace @open-mercato/core test
 ## Authentication Flow
 
 1. User submits credentials via `/api/auth/session` (POST)
-2. Password verified with `bcryptjs` (cost >= 10)
+2. Password verified with `passwordHasher` (an outdated hash is re-hashed after a successful login)
 3. JWT session token issued
 4. Session attached to requests via middleware
 
 ### Security Rules
 
-- Hash passwords with `bcryptjs` (cost >= 10)
+- Hash passwords through `getPasswordHasher()`; timing floors use `equalizeTiming()`
 - **Never log credentials**
 - Return minimal error messages — never reveal whether an email exists
 - Use `findWithDecryption`/`findOneWithDecryption` for user queries
@@ -143,19 +143,24 @@ When exposing helper endpoints such as `/api/auth/feature-check`, keep wildcard 
 
 For non-interactive callers (staging seeding, sales-engineering demos, customer onboarding, DR restore), use:
 
-- `--orgSlug <slug>` — persists a slug on the new organization. Triggers a **best-effort** uniqueness pre-check via `findOneWithDecryption(Organization, { slug })` (throws `OrgSlugExistsError` on collision) and forces `failIfUserExists: true` so an existing user with the same email aborts with a clear error rather than silently reusing the foreign tenant.
+- `--orgSlug <slug>` — persists a slug on the new organization. The case-insensitive pre-check uses `findOneWithDecryption` and returns `OrgSlugExistsError` on collision. The flag also forces `failIfUserExists: true` so an existing email aborts provisioning.
 - `--with-examples` — runs every enabled module's `seedExamples` after tenant creation. Opt-in here (default off) so production callers don't accidentally seed demo data.
 - `--json` — emits a single JSON line on stdout with `{ tenantId, organizationId, adminUserId, adminEmail, reusedExistingUser }`. Suppresses banner/progress output and silences `console.log`/`console.info` for the duration so consumers can pipe directly into `jq`.
 
 The lib-level option (`SetupInitialTenantOptions.orgSlug`) is available to direct callers of `setupInitialTenant`; the slug pre-check uses `findOneWithDecryption` so it remains correct if `Organization` later gains encrypted fields.
 
-### Slug uniqueness scope (race window)
+### Slug uniqueness scope
 
-The pre-check is **race-safe within a tenant** but **advisory across tenants**, because the DB constraint on `organizations` is per-tenant:
+The `organizations_live_slug_uniq` index enforces case-insensitive uniqueness across undeleted organizations. Provisioning translates a concurrent database collision to the same `OrgSlugExistsError` used by the pre-check.
 
-```sql
--- packages/core/src/modules/directory/migrations/Migration20260314143323.ts
-alter table "organizations" add constraint "organizations_tenant_slug_uniq" unique ("tenant_id", "slug");
-```
+## Staff password sign-in events
 
-The pre-check runs **outside** `em.transactional`, so two concurrent `mercato auth setup --orgSlug=foo` invocations creating new tenants can both pass the application-level check and both succeed at the DB level (different `tenant_id`, identical `slug`). Downstream tooling that relies on the slug as a stable cross-tenant handle should either serialize provisioning calls or add a partial unique index on `slug` alone (`where slug is not null`) in a follow-up migration; in that case the pre-check can move inside the transactional block and become a true uniqueness gate.
+`auth.login.success` and `auth.login.failed` retain their existing IDs. The password route adds optional `attemptId`, `occurredAt`, `ip`, and `userAgent` fields, plus resolved account IDs on failure. The attempt ID is the session ID on success and a server-generated UUID on failure. Persistent subscribers run through the events worker. Use trusted event options for scope and the tenant and attempt IDs to make retries idempotent. See [Staff login events](../../../../../apps/docs/docs/framework/events/overview.mdx#staff-login-events).
+
+## Consent Evidence Ledger & Art. 17 Erasure
+
+- **Entities**: `UserConsent` (`user_consents`, current-state projection with additive `document_id`, `document_kind`, `document_version`, `document_content_hash`), `ConsentEvent` (`consent_events`, append-only ledger keyed by salted pseudonym `subject_ref` — never raw `user_id`), and `ConsentSubject` (`consent_subjects`, per-`(user_id, tenant_id)` base64 32-byte `subject_salt` encrypted under `auth:consent_subject`).
+- **Service**: `consentLogService` (`lib/consentLogService.ts`, DI-registered) owns all consent writes (`record` — transactional dual-write + DB-enforced `idempotency_key` deduplication + `auth.consent.granted`/`withdrawn` events) and Art. 17 erasure (`eraseConsentSubject`). Never insert bare `UserConsent` rows outside `consentLogService`.
+- **Integrity hashes** (`lib/consentIntegrity.ts`): `computeConsentIntegrityHash` (v1) is frozen + `@deprecated` (`earliest-removal=0.13.0`); new projections use `v2:` (`computeConsentStateIntegrityHash`), ledger events use `cev1:` (`computeConsentEventIntegrityHash` sealing `subject_ref`, never `user_id` or `ip_address`). `verifyConsentIntegrityHash` dispatches by stored prefix and fails closed on unknown prefixes.
+- **Delete vs. Art. 17 erasure**: Ordinary undoable `auth.users.delete` MUST NOT touch `user_consents`, `consent_events`, or `consent_subjects`, and MUST NOT snapshot consent data into `action_logs.command_payload`. Irreversible Art. 17 erasure runs through `consentLogService.eraseConsentSubject` or `mercato auth erase-consent-subject --user-id <uuid> --tenant-id <uuid> [--yes]`: it clears `ip_address`, stamps `anonymized_at` (leaving `cev1:` seals intact), and hard-deletes `user_consents` and `consent_subjects`.
+- **Read routes**: `GET /api/auth/users/consents` (current projections + additive document snapshot fields) and `GET /api/auth/users/consents/events` (paginated history, strict tenant + organization scoping, returns an empty page after Art. 17 erasure).

@@ -2,16 +2,16 @@ import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { mergeCallSettings } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/agent-call-contract'
+import { resolveAllowRuntimeOverride } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/model-factory'
 import { AgentEvalCase, AgentEvalCaseRun, AgentEvalSuiteRun, AgentRun } from '../data/entities'
 import { evalRunCreateSchema } from '../data/validators'
 import { startEvalRunCommand } from '../commands/evalRuns'
 import * as replayModule from '../lib/eval/evalReplayService'
 import { executeCaseRun, resetEvalSetManifestCache } from '../lib/eval/evalReplayService'
 import { runEvalGate } from '../lib/eval/evalGate'
-import { EVAL_SET_FORMAT, deterministicCaseId, mergeSuiteSummary } from '../lib/eval/manifest'
+import { EVAL_SET_FORMAT, deterministicCaseId } from '../lib/eval/manifest'
 import {
-  EVAL_RUN_SUMMARY_KEY,
-  buildEvalRunSettings,
+  normalizeEvalRunCallSettings,
   parseEvalCliCallSettings,
   readEvalRunCallSettings,
 } from '../lib/eval/evalRunSettings'
@@ -43,6 +43,11 @@ function createFakeEm(seed: Array<[unknown, Row[]]> = []) {
   const matches = (row: Row, where: Row) => Object.entries(where).every(([key, value]) => matchValue(row[key], value))
   const em = {
     fork: () => em,
+    async nativeUpdate(entity: unknown, where: Row, data: Row) {
+      const rows = storeFor(entity).filter((row) => matches(row, where))
+      for (const row of rows) Object.assign(row, data)
+      return rows.length
+    },
     async begin() {},
     async commit() {
       await em.flush()
@@ -92,24 +97,18 @@ function sampleFile(): Record<string, unknown> {
 
 describe('eval-run call settings helpers', () => {
   it('drops unknown keys and stores nothing when no setting is given', () => {
-    expect(buildEvalRunSettings(undefined)).toBeNull()
-    expect(buildEvalRunSettings({})).toBeNull()
-    expect(buildEvalRunSettings({ temperature: 0, seed: 3 })).toEqual({ callSettings: { temperature: 0, seed: 3 } })
+    expect(normalizeEvalRunCallSettings(undefined)).toBeNull()
+    expect(normalizeEvalRunCallSettings({})).toBeNull()
+    expect(normalizeEvalRunCallSettings({ temperature: 0, seed: 3 })).toEqual({ temperature: 0, seed: 3 })
   })
 
   it('reads stored settings and ignores malformed entries', () => {
-    expect(readEvalRunCallSettings({ [EVAL_RUN_SUMMARY_KEY]: { callSettings: { seed: 9 } } })).toEqual({ seed: 9 })
-    expect(readEvalRunCallSettings({ [EVAL_RUN_SUMMARY_KEY]: { callSettings: { temperature: -1 } } })).toBeNull()
-    expect(readEvalRunCallSettings({ [EVAL_RUN_SUMMARY_KEY]: { callSettings: { nope: 1 } } })).toBeNull()
-    expect(readEvalRunCallSettings({ [EVAL_RUN_SUMMARY_KEY]: 'x' })).toBeNull()
+    expect(readEvalRunCallSettings({ seed: 9 })).toEqual({ seed: 9 })
+    expect(readEvalRunCallSettings({ temperature: -1 })).toBeNull()
+    expect(readEvalRunCallSettings({ nope: 1 })).toBeNull()
+    expect(readEvalRunCallSettings('x')).toBeNull()
     expect(readEvalRunCallSettings(null)).toBeNull()
     expect(readEvalRunCallSettings({})).toBeNull()
-  })
-
-  it('survives suite completion because reserved summary keys are preserved', () => {
-    const existing = { [EVAL_RUN_SUMMARY_KEY]: { callSettings: { seed: 1 } } }
-    const merged = mergeSuiteSummary(existing, { some_assertion: { passed: 1 } }, { __judgeDeltas: [] })
-    expect(readEvalRunCallSettings(merged)).toEqual({ seed: 1 })
   })
 
   it('parses the CLI --temperature and --seed flags', () => {
@@ -146,21 +145,22 @@ describe('evalRuns.start records callSettings', () => {
     [AgentEvalCase, [{ id: DB_CASE, ...SCOPE, agentDefinitionId: AGENT, status: 'approved', deletedAt: null, input: {} }]],
   ]
 
-  it('persists the eval-run settings as summary.__evalRun', async () => {
+  it('persists the eval-run settings in the call_settings column', async () => {
     const { em, storeFor } = createFakeEm(dbSeed())
     await startEvalRunCommand.execute(
       { ...SCOPE, agentDefinitionId: AGENT, evalCaseIds: [DB_CASE], callSettings: { temperature: 0, seed: 11 } },
       ctxFor(em),
     )
     const [suite] = storeFor(AgentEvalSuiteRun)
-    expect((suite.summary as Row)[EVAL_RUN_SUMMARY_KEY]).toEqual({ callSettings: { temperature: 0, seed: 11 } })
+    expect(suite.callSettings).toEqual({ temperature: 0, seed: 11 })
+    expect(suite.summary).toBeUndefined()
   })
 
   it('stores no entry when the run has no overrides', async () => {
     const { em, storeFor } = createFakeEm(dbSeed())
     await startEvalRunCommand.execute({ ...SCOPE, agentDefinitionId: AGENT, evalCaseIds: [DB_CASE] }, ctxFor(em))
     const [suite] = storeFor(AgentEvalSuiteRun)
-    expect(EVAL_RUN_SUMMARY_KEY in (suite.summary as Row)).toBe(false)
+    expect(suite.callSettings).toBeNull()
   })
 
   it('allows providerOptions server-side and rejects invalid settings', async () => {
@@ -174,7 +174,7 @@ describe('evalRuns.start records callSettings', () => {
       },
       ctxFor(em),
     )
-    expect(readEvalRunCallSettings(storeFor(AgentEvalSuiteRun)[0].summary)).toEqual({
+    expect(readEvalRunCallSettings(storeFor(AgentEvalSuiteRun)[0].callSettings)).toEqual({
       providerOptions: { openai: { reasoningEffort: 'low' } },
     })
 
@@ -233,7 +233,7 @@ describe('runEvalGate forwards callSettings', () => {
     const { em } = createFakeEm()
     const execute = jest.fn(async (commandId: string) => {
       if (commandId === 'agent_orchestrator.evalRuns.start') return { result: { suiteRunId: 'suite-1', caseRunCount: 1 } }
-      return { result: { suiteRunId: 'suite-1', status: 'completed', outcome: 'passed', passScore: 1 } }
+      return { result: { suiteRunId: 'suite-1', status: 'completed', outcome: 'passed', passScore: 1, errorCount: 0 } }
     })
     const container = { resolve: (name: string) => (name === 'em' ? em : { execute }) } as unknown as AwilixContainer
     try {
@@ -292,11 +292,35 @@ describe('defineAgent modelSettings', () => {
       id: 'eval_call_settings.precedence',
       modelSettings: { temperature: 0.7, seed: 1, maxOutputTokens: 500 },
     })
-    const evalOverride = readEvalRunCallSettings({ [EVAL_RUN_SUMMARY_KEY]: { callSettings: { temperature: 0, seed: 9 } } })
+    const evalOverride = readEvalRunCallSettings({ temperature: 0, seed: 9 })
     expect(mergeCallSettings(definition.modelSettings, evalOverride ?? undefined)).toEqual({
       temperature: 0,
       seed: 9,
       maxOutputTokens: 500,
     })
+  })
+})
+
+describe('defineAgent allowRuntimeOverride', () => {
+  const schema = z.object({ kind: z.literal('research'), data: z.unknown() })
+  const baseAgent = {
+    moduleId: 'eval_call_settings_tests',
+    label: 'Override agent',
+    description: 'Agent used by the runtime override tests.',
+    instructions: 'inform',
+    result: { kind: 'research' as const, schema },
+  }
+
+  it('forwards allowRuntimeOverride: false to the ai-assistant definition', () => {
+    const definition = defineAgent({ ...baseAgent, id: 'eval_call_settings.override_off', allowRuntimeOverride: false })
+    expect(definition.allowRuntimeOverride).toBe(false)
+    expect(resolveAllowRuntimeOverride(definition)).toBe(false)
+  })
+
+  it('leaves the override flags unset when the agent declares none', () => {
+    const definition = defineAgent({ ...baseAgent, id: 'eval_call_settings.override_default' })
+    expect('allowRuntimeOverride' in definition).toBe(false)
+    expect('allowRuntimeModelOverride' in definition).toBe(false)
+    expect(resolveAllowRuntimeOverride(definition)).toBe(true)
   })
 })

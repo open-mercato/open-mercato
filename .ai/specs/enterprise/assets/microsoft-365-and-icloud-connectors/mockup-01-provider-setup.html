@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Enterprise connector setup proposal</title>
+  <style>
+    :root { color-scheme: dark; font-family: system-ui, sans-serif; background: #111; color: #eee; }
+    body { margin: 0; }
+    main { max-width: 62rem; margin: auto; padding: 2rem; }
+    section { border: 1px solid #393939; border-radius: .75rem; background: #191919; padding: 1.25rem; }
+    h1 { margin: 0 0 1.25rem; font-size: 1.75rem; }
+    h2 { margin: 0 0 .75rem; font-size: 1.125rem; }
+    p { margin: .5rem 0 1rem; color: #bdbdbd; line-height: 1.5; }
+    .layout { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); gap: 1rem; }
+    label { display: grid; gap: .375rem; margin: .75rem 0; }
+    input, select, button { font: inherit; border: 1px solid #595959; border-radius: .375rem; padding: .5rem .75rem; }
+    input, select { background: #111; }
+    button { background: #eee; color: #171717; }
+    .notice { border-left: .1875rem solid #f3bb72; padding-left: .75rem; }
+    .action { margin: .75rem 0 0; }
+    a { color: #c9c4ff; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Connect a calendar</h1>
+    <div class="layout">
+      <section>
+        <h2>Microsoft 365 Calendar</h2>
+        <p>Sign in with your work or school account and grant access to your primary calendar. Microsoft 365 Mail uses its own connection.</p>
+        <button type="button">Continue with Microsoft</button>
+      </section>
+      <section>
+        <h2>iCloud Calendar</h2>
+        <p>Enable two-factor authentication in your Apple Account and <a href="https://support.apple.com/en-us/102654">create an app-specific password</a>.</p>
+        <label>Apple Account <input type="email" placeholder="name@example.com"></label>
+        <label>App-specific password <input type="password" placeholder="Enter your app-specific password"></label>
+        <button type="button">Find calendars</button>
+      </section>
+    </div>
+    <h1 style="margin-top: 2rem;">Communication Channels</h1>
+    <section>
+      <h2>iCloud Mail</h2>
+      <p class="notice"><strong>Reconnect required.</strong> iCloud rejected the app-specific password. Create a new password in your Apple Account, then reconnect.</p>
+      <p>Last successful sync yesterday at 11:42 AM · Inbox</p>
+      <button class="action" type="button">Reconnect</button>
+    </section>
+  </main>
+</body>
+</html>

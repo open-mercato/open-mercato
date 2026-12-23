@@ -4,7 +4,9 @@ Long-form detail split out of [`packages/ai-assistant/AGENTS.md`](../../packages
 
 ## Dev modes
 
-The default dev mode is **hybrid**: `yarn infra:up` starts OpenCode plus postgres/redis/meilisearch in containers (`starters/docker/compose.infra.yml`), then `yarn dev` runs the app **and the MCP server** natively on the host. `yarn dev` also provisions the MCP API key into `.mercato/mcp-shared/mcp-api-key`, so no manual MCP startup or key wiring is needed.
+Run `yarn setup` to bootstrap or refresh a checkout and start the dev runtime. Before the first dependency install, invoke the starter directly with `node packages/starter/bin/om-start.mjs`. For service selection, see [Development Setup](../../CONTRIBUTING.md#development-setup).
+
+In the default **hybrid** mode with Compose, the starter runs OpenCode, PostgreSQL, Redis, and Meilisearch in containers (`starters/docker/compose.infra.yml`) and launches `yarn dev` to run the app and MCP server on the host. For an already configured checkout, use `yarn dev` to restart the app. It provisions the MCP API key in `.mercato/mcp-shared/mcp-api-key`.
 
 The "Running the Stack" section of `packages/ai-assistant/AGENTS.md` covers running the MCP server standalone and the fully containerized (enterprise) stacks.
 

@@ -64,6 +64,8 @@ export type CustomFieldDefinition = {
   filterable?: boolean
   // whether field should be editable in generated CRUD forms
   formEditable?: boolean
+  /** A compiled CrudForm section owns this generated field control. */
+  sectionOnly?: true
   indexed?: boolean
   listVisible?: boolean
   // Store the value encrypted with the tenant key. Declaring it here keeps the
@@ -71,6 +73,9 @@ export type CustomFieldDefinition = {
   // never downgraded by an install that omits it (turn it off explicitly with
   // `encrypted: false`).
   encrypted?: boolean
+  // Optional GDPR subject-export identifier kind (e.g. 'national_id', 'tax_id').
+  // Inert unless an enterprise privacy/data_exit runner is enabled.
+  privacyIdentifierKind?: string
   // Display order within a form/card; lower renders first. When omitted, the
   // installer derives it from the declaration order of the field set.
   priority?: number
@@ -111,6 +116,70 @@ export type EntityRegistrySpec = {
   customFieldSets?: CustomFieldSet[]
 }
 
+export const CUSTOM_ENTITY_PRIVACY_CLASSIFICATIONS = [
+  'unclassified',
+  'no_personal_data',
+  'subject_owned',
+  'shared_or_work_product',
+  'legal_retention',
+] as const
+
+export type CustomEntityPrivacyClassification =
+  (typeof CUSTOM_ENTITY_PRIVACY_CLASSIFICATIONS)[number]
+
+export const CUSTOM_ENTITY_OWNER_SUBJECT_KINDS = [
+  'auth:user',
+  'customers:person',
+  'customer_accounts:user',
+  'staff:team_member',
+] as const
+
+export type CustomEntityOwnerSubjectKind =
+  (typeof CUSTOM_ENTITY_OWNER_SUBJECT_KINDS)[number]
+
+export const CUSTOM_ENTITY_PRIVACY_ERASE_MODES = ['hard_delete', 'anonymize'] as const
+
+export type CustomEntityPrivacyEraseMode =
+  (typeof CUSTOM_ENTITY_PRIVACY_ERASE_MODES)[number]
+
+export const CUSTOM_ENTITY_OWNER_SUBJECT_ENTITY_IDS: Readonly<
+  Record<CustomEntityOwnerSubjectKind, string>
+> = {
+  'auth:user': 'auth:user',
+  'customers:person': 'customers:customer_entity',
+  'customer_accounts:user': 'customer_accounts:customer_user',
+  'staff:team_member': 'staff:staff_team_member',
+}
+
+export const CUSTOM_ENTITY_OWNER_SUBJECT_IDENTIFIER_KINDS: Readonly<
+  Record<CustomEntityOwnerSubjectKind, string>
+> = {
+  'auth:user': 'user_id',
+  'customers:person': 'person_id',
+  'customer_accounts:user': 'portal_user_id',
+  'staff:team_member': 'team_member_id',
+}
+
+export type CustomEntityPrivacyPolicy = {
+  classification: CustomEntityPrivacyClassification
+  /** Rationale for non-personal, shared/work-product, or statutory legal-retention classification. */
+  reason?: string | null
+  /** Canonical owning subject kind when records are linked to a single data subject. */
+  ownerSubjectKind?: CustomEntityOwnerSubjectKind | null
+  /** Single-value custom field key storing the canonical owner subject ID. */
+  ownerFieldKey?: string | null
+  /** Required erasure behavior for `subject_owned` entities (`hard_delete` or `anonymize`). */
+  eraseMode?: CustomEntityPrivacyEraseMode | null
+  /** Explicit allowlist of field keys included in Art. 15/20 subject exports. */
+  exportFieldKeys?: string[]
+  /** Explicit allowlist of non-personal scalar field keys preserved on anonymize or legal-retention reduction. */
+  retainedFieldKeys?: string[]
+  /** Optional statutory retention window in days (for `legal_retention`, used to compute `retainedUntil`). */
+  retentionDays?: number | null
+  /** Explicit allowlist of declared safe field keys projected from `custom_entities_storage.doc` during `gdpr_return` tenant return. */
+  gdprReturnFieldKeys?: string[]
+}
+
 export type CustomEntitySpec = {
   id: EntityId
   label?: string
@@ -122,6 +191,9 @@ export type CustomEntitySpec = {
   // (entities.records.<id>.view/.manage) beyond the coarse entities.records.*
   // feature. Defaults to unrestricted.
   accessRestricted?: boolean
+  // Optional explicit GDPR privacy classification and subject-ownership policy
+  // for non-ORM custom entities stored in `custom_entities_storage`.
+  privacy?: CustomEntityPrivacyPolicy
   global?: boolean
   fields?: CustomFieldDefinition[]
 }

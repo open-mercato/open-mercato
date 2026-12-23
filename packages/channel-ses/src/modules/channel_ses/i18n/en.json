@@ -1,0 +1,10 @@
+{
+  "channel_ses.credentials.configurationSetName.helpText": "Optional SES configuration set name.",
+  "channel_ses.credentials.configurationSetName.label": "Configuration set",
+  "channel_ses.credentials.fromAddress.helpText": "Verified SES sender address or domain identity.",
+  "channel_ses.credentials.fromAddress.label": "From address",
+  "channel_ses.credentials.fromAddress.placeholder": "no-reply@example.com",
+  "channel_ses.credentials.region.helpText": "SES region used for this tenant connection.",
+  "channel_ses.credentials.region.label": "AWS region",
+  "channel_ses.credentials.region.placeholder": "eu-west-2"
+}

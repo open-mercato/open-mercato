@@ -136,7 +136,7 @@ export async function createExternalAgentClient(
   request: APIRequestContext,
   adminToken: string,
   scope: { tenantId: string; organizationId: string },
-  input: { label: string; roleFeatures: string[]; scopes: string[] },
+  input: { label: string; roleFeatures: string[]; scopes: string[]; organizations?: string[] },
 ): Promise<ExternalAgentClient> {
   const stamp = uniqueStamp()
   let roleId: string | null = null
@@ -145,7 +145,11 @@ export async function createExternalAgentClient(
   let principalId: string | null = null
   try {
     roleId = await createRoleFixture(request, adminToken, { name: `IT agent client ${input.label} ${stamp}` })
-    await setRoleAclFeatures(request, adminToken, { roleId, features: input.roleFeatures, organizations: null })
+    await setRoleAclFeatures(request, adminToken, {
+      roleId,
+      features: input.roleFeatures,
+      organizations: input.organizations ?? null,
+    })
     userId = await createUserFixture(request, adminToken, {
       email: `it-agent-client-${input.label}-${stamp}@example.com`,
       password: FIXTURE_PASSWORD,

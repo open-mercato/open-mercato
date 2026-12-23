@@ -1,3 +1,4 @@
+import { calculateDocumentTotalsInCurrency } from '../lib/documentCurrency'
 import { randomUUID } from 'crypto'
 import { registerCommand, type CommandHandler } from '@open-mercato/shared/lib/commands'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
@@ -23,6 +24,7 @@ import { SalesOrder, SalesOrderAdjustment, SalesOrderLine, SalesReturn, SalesRet
 import { mapOrderLineEntityToSnapshot } from '../lib/lineSnapshots'
 import { loadShippedQuantityByLine } from '../lib/shipments/snapshots'
 import { computeAvailableReturnQuantity } from '../lib/returnQuantity'
+import { assertOrderRecurrenceUnlocked } from '../lib/recurringOrderGuard'
 import {
   returnCreateSchema,
   returnUpdateSchema,
@@ -158,6 +160,15 @@ function resolveOrderCalculationMode(order: SalesOrder) {
   }
 }
 
+function calculateReturnOrderTotals(
+  service: SalesCalculationService,
+  options: Parameters<SalesCalculationService['calculateDocumentTotals']>[0],
+) {
+  return isExternalAmountsMode(options.totalsMode ?? 'computed')
+    ? service.calculateDocumentTotals(options)
+    : calculateDocumentTotalsInCurrency(service, options)
+}
+
 function mapOrderAdjustmentToDraft(adjustment: SalesOrderAdjustment): SalesAdjustmentDraft {
   return {
     id: adjustment.id,
@@ -225,7 +236,7 @@ export async function recalculateOrderTotalsForDisplay(
   const lineSnapshots: SalesLineSnapshot[] = orderLines.map(mapOrderLineEntityToSnapshot)
   const adjustmentDrafts: SalesAdjustmentDraft[] = adjustments.map(mapOrderAdjustmentToDraft)
   const salesCalculationService = container.resolve('salesCalculationService') as SalesCalculationService
-  const calculation = await salesCalculationService.calculateDocumentTotals({
+  const calculation = await calculateReturnOrderTotals(salesCalculationService, {
     documentKind: 'order',
     lines: lineSnapshots,
     adjustments: adjustmentDrafts,
@@ -372,6 +383,7 @@ async function reverseReturnEffects(
           organizationId: snapshot.organizationId,
         })
         if (!order) return
+        await assertOrderRecurrenceUnlocked(em, order, 'return')
         lines = await findWithDecryption(
           em,
           SalesOrderLine,
@@ -428,7 +440,7 @@ async function reverseReturnEffects(
         )
         const lineSnapshots: SalesLineSnapshot[] = lines.map(mapOrderLineEntityToSnapshot)
         const adjustmentDrafts: SalesAdjustmentDraft[] = existingAdjustments.map(mapOrderAdjustmentToDraft)
-        const calculation = await salesCalculationService.calculateDocumentTotals({
+        const calculation = await calculateReturnOrderTotals(salesCalculationService, {
           documentKind: 'order',
           lines: lineSnapshots,
           adjustments: adjustmentDrafts,
@@ -490,6 +502,7 @@ async function restoreReturnEffects(
         if (!order) {
           throw notFound(translate('sales.returns.orderMissing', 'Order not found.'))
         }
+        await assertOrderRecurrenceUnlocked(em, order, 'return')
 
         const orderLines = await findWithDecryption(
           em,
@@ -622,7 +635,7 @@ async function restoreReturnEffects(
         const adjustmentDrafts: SalesAdjustmentDraft[] = [...existingAdjustments, ...createdAdjustments].map(
           mapOrderAdjustmentToDraft,
         )
-        const calculation = await salesCalculationService.calculateDocumentTotals({
+        const calculation = await calculateReturnOrderTotals(salesCalculationService, {
           documentKind: 'order',
           lines: lineSnapshots,
           adjustments: adjustmentDrafts,
@@ -691,6 +704,7 @@ const createReturnCommand: CommandHandler<ReturnCreateInput, { returnId: string 
         throw notFound(translate('sales.returns.orderMissing', 'Order not found.'))
       }
       await enforceSalesDocumentOptimisticLock(ctx, order, SALES_RESOURCE_KIND_ORDER)
+      await assertOrderRecurrenceUnlocked(tx, order, 'return')
 
       const orderLines = await findWithDecryption(
         tx,
@@ -825,7 +839,7 @@ const createReturnCommand: CommandHandler<ReturnCreateInput, { returnId: string 
 
       const lineSnapshots: SalesLineSnapshot[] = orderLines.map(mapOrderLineEntityToSnapshot)
       const adjustmentDrafts: SalesAdjustmentDraft[] = [...existingAdjustments, ...createdAdjustments].map(mapOrderAdjustmentToDraft)
-      const calculation = await salesCalculationService.calculateDocumentTotals({
+      const calculation = await calculateReturnOrderTotals(salesCalculationService, {
         documentKind: 'order',
         lines: lineSnapshots,
         adjustments: adjustmentDrafts,

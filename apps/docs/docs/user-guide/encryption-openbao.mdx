@@ -1,0 +1,260 @@
+---
+title: Running OpenBao instead of Vault
+description: Step-by-step guide to replacing HashiCorp Vault with OpenBao (Transit AES-256-GCM AEAD + KV v2) as Open Mercato's open-source KMS provider.
+---
+
+Open Mercato ships with a pluggable KMS driver architecture (`src/providers/kms.ts`). HashiCorp Vault (`@open-mercato/kms-driver-vault`, driver ID `open-mercato/vault`) is already packaged as a standalone OSS KMS driver and registered by default. If you want a fully open-source, Linux Foundation–governed alternative with envelope encryption, you can run **[OpenBao](https://openbao.org/)** instead using `@open-mercato/kms-driver-openbao` (`open-mercato/openbao`).
+
+## Vault vs OpenBao in Open Mercato
+
+| Capability | HashiCorp Vault (`@open-mercato/kms-driver-vault`) | OpenBao (`@open-mercato/kms-driver-openbao`) |
+| --- | --- | --- |
+| License / Edition | MIT · OSS (default packaged driver) | MIT · OSS (opt-in driver) |
+| Driver ID (`OM_KMS_DRIVER`) | `open-mercato/vault` (or unset for legacy mode) | `open-mercato/openbao` |
+| How tenant DEKs are stored | Raw DEK stored in Vault KV v2 (`secret/data/tenant_key_<id>`) | **Envelope-wrapped** by a non-exportable OpenBao Transit `aes256-gcm96` KEK; only `vault:vN:...` ciphertext is stored in KV v2 |
+| Scope binding | KV path per tenant | Canonical versioned AEAD `associated_data` (`deploymentNamespace`, `transitMount`, `transitKeyName`, `logicalKeyId`) + digest verification |
+| Multi-process create safety | KV v2 `cas: 0` | KV v2 `cas: 0` with least-privilege create-race reconciliation (400/403) and KV v1 fail-closed refusal |
+| Token delivery | `VAULT_TOKEN` | `OPENBAO_TOKEN_FILE` (supports live atomic rotation without restart) or `OPENBAO_TOKEN` |
+| HTTP security | HTTPS enforced for remote hosts | HTTPS enforced for non-loopback hosts; HTTP redirects refused so `X-Vault-Token` can never leak |
+
+## 1. Provision OpenBao (setup-only credentials)
+
+Use a setup-only administrative token to provision Transit and KV v2 once. **Never give this token to Open Mercato runtime processes.**
+
+```bash
+export BAO_ADDR="https://openbao.internal:8200"
+export BAO_TOKEN="<setup-admin-token>"
+
+# 1. Enable the Transit secrets engine and create a non-exportable AES-256-GCM key
+bao secrets enable transit
+bao write -f transit/keys/open-mercato-prod \
+  type=aes256-gcm96 \
+  exportable=false \
+  allow_plaintext_backup=false
+
+# 2. Confirm KV v2 is mounted at secret/ (KV v1 is refused by the driver because it lacks CAS)
+bao secrets enable -path=secret kv-v2 || true
+```
+
+Next, create a **least-privilege runtime ACL policy** that allows only Transit encrypt/decrypt on your single KEK and create/read on your deployment namespace prefix. Runtime identities must **not** be able to export keys, rotate/delete Transit keys, overwrite existing DEKs, or delete KV metadata:
+
+```hcl title="openbao-om-runtime-policy.hcl"
+path "transit/encrypt/open-mercato-prod" {
+  capabilities = ["update"]
+}
+
+path "transit/decrypt/open-mercato-prod" {
+  capabilities = ["update"]
+}
+
+path "secret/data/open-mercato/deks/prod-eu/*" {
+  capabilities = ["create", "read"]
+}
+```
+
+Apply the policy and mint a runtime token (or configure your Kubernetes/agent sidecar to render it to a mounted token file):
+
+```bash
+bao policy write om-kms-runtime openbao-om-runtime-policy.hcl
+bao token create -policy=om-kms-runtime -no-default-policy -renewable=true -ttl=24h
+```
+
+:::warning Protect KV v2 metadata from permanent deletion
+
+An established scope with a missing slot cannot encrypt new data, including after permanent KV metadata deletion and a cold restart. Recover the original slot from backup. Deny `delete` on `secret/metadata/*` to every runtime identity and back up OpenBao's Transit key history and KV v2 data together.
+
+:::
+
+## 2. Install and register `@open-mercato/kms-driver-openbao`
+
+1. Install the driver package as a direct dependency in your Open Mercato application:
+
+```bash
+yarn add @open-mercato/kms-driver-openbao
+```
+
+2. Register the driver in `src/providers/kms.ts`. You can keep the default Vault registration alongside OpenBao (recommended when migrating) or register OpenBao alone for greenfield OpenBao-only deployments:
+
+```ts title="src/providers/kms.ts"
+import openBaoPackageMetadata from '@open-mercato/kms-driver-openbao/package.json'
+import vaultPackageMetadata from '@open-mercato/kms-driver-vault/package.json'
+import { defineKmsDriverRegistration } from '@open-mercato/shared/lib/encryption/kms-driver'
+
+export const kmsDrivers = [
+  // Optional: keep the default Vault driver registered during migration, or remove it for OpenBao-only installs
+  defineKmsDriverRegistration({
+    packageMetadata: vaultPackageMetadata,
+    load: () => import('@open-mercato/kms-driver-vault').then(({ kmsDriver }) => kmsDriver),
+    settings: () => ({
+      vaultAddr: process.env.VAULT_ADDR,
+      vaultToken: process.env.VAULT_TOKEN,
+      mountPath: process.env.VAULT_KV_PATH,
+      requestTimeoutMs: process.env.VAULT_REQUEST_TIMEOUT_MS,
+      recoveryCooldownMs: process.env.VAULT_RECOVERY_COOLDOWN_MS,
+    }),
+  }),
+  defineKmsDriverRegistration({
+    packageMetadata: openBaoPackageMetadata,
+    load: () => import('@open-mercato/kms-driver-openbao').then(({ kmsDriver }) => kmsDriver),
+    settings: () => ({
+      openBaoAddr: process.env.OPENBAO_ADDR,
+      openBaoToken: process.env.OPENBAO_TOKEN,
+      openBaoTokenFile: process.env.OPENBAO_TOKEN_FILE,
+      openBaoNamespace: process.env.OPENBAO_NAMESPACE,
+      deploymentNamespace: process.env.OPENBAO_DEPLOYMENT_NAMESPACE,
+      transitMount: process.env.OPENBAO_TRANSIT_MOUNT,
+      transitKeyName: process.env.OPENBAO_TRANSIT_KEY_NAME,
+      kvMount: process.env.OPENBAO_KV_MOUNT,
+      kvPrefix: process.env.OPENBAO_KV_PREFIX,
+      requestTimeoutMs: process.env.OPENBAO_REQUEST_TIMEOUT_MS,
+      allowInsecureHttp: process.env.OPENBAO_ALLOW_INSECURE_HTTP,
+    }),
+  }),
+]
+```
+
+3. Regenerate the provider manifest and rebuild your app:
+
+```bash
+yarn generate
+yarn build
+```
+
+## 3. Configure environment variables across all processes
+
+Every process that reads or writes encrypted data — **web app, workers, scheduler, and key-consuming CLI commands** — MUST receive the exact same OpenBao configuration and a strong `LOOKUP_HASH_PEPPER`:
+
+```bash
+TENANT_DATA_ENCRYPTION=true
+OM_KMS_DRIVER=open-mercato/openbao
+LOOKUP_HASH_PEPPER=<32+ char random secret from your secret manager>
+
+OPENBAO_ADDR=https://openbao.internal:8200
+OPENBAO_TOKEN_FILE=/var/run/secrets/openbao/token
+OPENBAO_DEPLOYMENT_NAMESPACE=prod-eu
+OPENBAO_TRANSIT_MOUNT=transit
+OPENBAO_TRANSIT_KEY_NAME=open-mercato-prod
+OPENBAO_KV_MOUNT=secret
+OPENBAO_KV_PREFIX=open-mercato/deks
+```
+
+### Environment variable reference
+
+| Variable | Required | Default | Notes |
+| --- | --- | --- | --- |
+| `OM_KMS_DRIVER` | Yes | — | Must be `open-mercato/openbao`. Enables strict fail-closed driver mode (no silent fallback to derived keys). |
+| `OPENBAO_ADDR` | Yes | — | Must be `https://...` for non-loopback hosts. Redirects are refused. |
+| `OPENBAO_TOKEN_FILE` | One of token/file | — | Preferred in production. Re-read asynchronously on each OpenBao request so atomic file replacement rotates tokens with zero restarts. |
+| `OPENBAO_TOKEN` | One of token/file | — | Mutually exclusive with `OPENBAO_TOKEN_FILE`. Inject via secret manager only. |
+| `OPENBAO_DEPLOYMENT_NAMESPACE` | Yes | — | Logical deployment isolation segment (e.g. `prod-eu`, `staging-us`) bound into both the KV path and Transit AEAD `associated_data`. |
+| `OPENBAO_TRANSIT_KEY_NAME` | Yes | — | Name of the pre-provisioned non-exportable `aes256-gcm96` Transit key. |
+| `OPENBAO_TRANSIT_MOUNT` | No | `transit` | Custom Transit mount path if non-default. |
+| `OPENBAO_KV_MOUNT` | No | `secret` | Must be a **KV v2** mount; KV v1 mounts are rejected fail-closed. |
+| `OPENBAO_KV_PREFIX` | No | `open-mercato/deks` | Path prefix under `<kvMount>/data/`. |
+| `OPENBAO_NAMESPACE` | No | — | Optional OpenBao namespace sent via `X-Vault-Namespace`. |
+| `OPENBAO_REQUEST_TIMEOUT_MS` | No | `3000` | Per-request timeout in milliseconds (100–60000). |
+| `OPENBAO_ALLOW_INSECURE_HTTP` | No | `false` | Leave `false` in production; set `true` only on isolated local/private networks without TLS. |
+
+Initialize a fresh database with `mercato init`, or run `mercato auth setup` after applying the standard migrations. Setup pins the deployment's OpenBao address, namespace, Transit key and KV location in the database, and issues the keys for installed system scopes with empty tables. To add a system scope later, run `mercato auth setup` with its normal arguments and `--new-system-scope <entity-id>` before writing any rows in that scope. Setup records the first issuance attempt before contacting OpenBao, so an interrupted attempt with no readable key requires recovery.
+
+## 4. Docker Compose example (replacing Vault with OpenBao)
+
+Open Mercato's full-app Compose templates (`starters/docker/compose.fullapp.yml`, `starters/docker/compose.fullapp.dev.yml`, and `packages/create-app/template/docker-compose.fullapp*.yml`) include inline OpenBao guidance next to the encryption environment block.
+
+To run OpenBao instead of Vault in Docker Compose, replace the Vault service with an OpenBao service using persistent storage and TLS (or an internal mTLS proxy), unset `VAULT_ADDR` / `VAULT_TOKEN`, and pass the same `OPENBAO_*` variables to `app`, `worker`, and `scheduler`:
+
+```yaml title="docker-compose.openbao.override.yml"
+services:
+  openbao:
+    image: openbao/openbao:2.2.2
+    restart: unless-stopped
+    cap_add:
+      - IPC_LOCK
+    ports:
+      - "127.0.0.1:8200:8200"
+    volumes:
+      - openbao_data:/openbao/file
+      - ./openbao/config.hcl:/openbao/config/config.hcl:ro
+    command: ["server", "-config=/openbao/config/config.hcl"]
+
+  app:
+    environment:
+      TENANT_DATA_ENCRYPTION: "true"
+      OM_KMS_DRIVER: "open-mercato/openbao"
+      LOOKUP_HASH_PEPPER: "${LOOKUP_HASH_PEPPER:?set a strong 32+ char pepper}"
+      OPENBAO_ADDR: "${OPENBAO_ADDR:-https://openbao:8200}"
+      OPENBAO_TOKEN_FILE: "/var/run/secrets/openbao/token"
+      OPENBAO_DEPLOYMENT_NAMESPACE: "${OPENBAO_DEPLOYMENT_NAMESPACE:-prod-eu}"
+      OPENBAO_TRANSIT_MOUNT: "${OPENBAO_TRANSIT_MOUNT:-transit}"
+      OPENBAO_TRANSIT_KEY_NAME: "${OPENBAO_TRANSIT_KEY_NAME:-open-mercato-prod}"
+      OPENBAO_KV_MOUNT: "${OPENBAO_KV_MOUNT:-secret}"
+      OPENBAO_KV_PREFIX: "${OPENBAO_KV_PREFIX:-open-mercato/deks}"
+    volumes:
+      - ./secrets/openbao-token:/var/run/secrets/openbao/token:ro
+
+  worker:
+    environment:
+      TENANT_DATA_ENCRYPTION: "true"
+      OM_KMS_DRIVER: "open-mercato/openbao"
+      LOOKUP_HASH_PEPPER: "${LOOKUP_HASH_PEPPER:?set a strong 32+ char pepper}"
+      OPENBAO_ADDR: "${OPENBAO_ADDR:-https://openbao:8200}"
+      OPENBAO_TOKEN_FILE: "/var/run/secrets/openbao/token"
+      OPENBAO_DEPLOYMENT_NAMESPACE: "${OPENBAO_DEPLOYMENT_NAMESPACE:-prod-eu}"
+      OPENBAO_TRANSIT_MOUNT: "${OPENBAO_TRANSIT_MOUNT:-transit}"
+      OPENBAO_TRANSIT_KEY_NAME: "${OPENBAO_TRANSIT_KEY_NAME:-open-mercato-prod}"
+      OPENBAO_KV_MOUNT: "${OPENBAO_KV_MOUNT:-secret}"
+      OPENBAO_KV_PREFIX: "${OPENBAO_KV_PREFIX:-open-mercato/deks}"
+    volumes:
+      - ./secrets/openbao-token:/var/run/secrets/openbao/token:ro
+
+volumes:
+  openbao_data:
+```
+
+:::tip Development vs Production OpenBao
+
+Never run OpenBao `-dev` mode outside disposable local QA/tests — `-dev` stores everything in memory and destroys all Transit keys and wrapped DEKs on container restart.
+
+:::
+
+## 5. Rotating the OpenBao Transit KEK (zero downtime)
+
+OpenBao Transit tracks key versions (`vault:v1:...`, `vault:v2:...`) automatically. Using your setup-only administrative token:
+
+```bash
+bao write -f transit/keys/open-mercato-prod/rotate
+```
+
+- Existing tenants wrapped under `vault:v1:...` continue to unwrap transparently with zero downtime.
+- Newly provisioned tenants automatically wrap under `vault:v2:...`.
+- Runtime tokens do not need rotation privileges and require no restart.
+
+## 6. Migrating an existing Vault deployment to OpenBao
+
+Changing key custody on a database that already holds encrypted rows is a planned maintenance operation — **do not simply flip `OM_KMS_DRIVER` in place** on an existing Vault-encrypted database, because OpenBao will not hold the previously generated Vault DEKs.
+
+1. Take a full recoverable database backup **and** a Vault snapshot.
+2. Provision OpenBao Transit + KV v2 and register `@open-mercato/kms-driver-openbao` alongside `@open-mercato/kms-driver-vault` in `src/providers/kms.ts`.
+3. Pause all writers (web replicas, workers, scheduler).
+4. Re-encrypt or re-seal tenant and system scopes onto OpenBao (using the [Protected key rotation](./key-rotation-protection.mdx) workflow or Enterprise `mercato encryption_keys rewrap` when adopting Enterprise cloud custody).
+5. Verify authenticated reads across people, companies, users, and integration credentials before resuming writes. Keep the previous Vault snapshot until verification and reindexing (`yarn mercato query_index reindex`) succeed.
+
+## 7. Verifying OpenBao end-to-end (QA scripts)
+
+The OpenBao driver package ships two runnable Testcontainers QA scripts (requires Docker, pinned to `openbao/openbao:2.2.2`):
+
+```bash
+# 1. Live OpenBao QA, including hard metadata loss with unchanged PostgreSQL ciphertext
+yarn workspace @open-mercato/kms-driver-openbao test:qa
+
+# 2. Multi-tenant + system scope E2E verification
+yarn workspace @open-mercato/kms-driver-openbao test:qa:e2e
+
+# 3. Verify against a live running Open Mercato instance + audit OpenBao KV v2 ciphertexts
+OM_QA_BASE_URL=http://127.0.0.1:5001 \
+OM_OPENBAO_ADDR=https://openbao.internal:8200 \
+OM_OPENBAO_ROOT_TOKEN=<setup-audit-token> \
+  yarn workspace @open-mercato/kms-driver-openbao test:qa:e2e
+```
+
+Also verify `/api/healthz` returns `200` on your booted deployment — OpenBao readiness runs a non-allocating Transit encrypt/decrypt + wrong-context AEAD rejection probe and a KV path capability check without creating any tenant slots.

@@ -1,22 +1,35 @@
 /** @jest-environment jsdom */
 
 import * as React from 'react'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { dismissRecordConflict, getRecordConflictForTest } from '@open-mercato/ui/backend/conflicts'
 import { I18nProvider } from '@open-mercato/shared/lib/i18n/context'
 import {
   VectorSearchSection,
   type VectorSearchSectionProps,
 } from '../VectorSearchSection'
+import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import polishTranslations from '../../../../i18n/pl.json'
 
 jest.mock('@open-mercato/ui/backend/injection/useAppEvent', () => ({
+  ...jest.requireActual('@open-mercato/ui/backend/injection/useAppEvent'),
   useAppEvent: jest.fn(),
 }))
 
 const readApiResultOrThrowMock = jest.fn()
+const scopedHeadersMock = jest.fn((_headers: Record<string, string>, operation: () => Promise<unknown>) => operation())
+
+jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
+  useGuardedMutation: () => ({
+    runMutation: ({ operation }: { operation: () => Promise<unknown> }) => operation(),
+    retryLastMutation: jest.fn(),
+  }),
+}))
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
+  apiCall: jest.fn(() => new Promise(() => undefined)),
   readApiResultOrThrow: (...args: unknown[]) => readApiResultOrThrowMock(...args),
+  withScopedApiRequestHeaders: (headers: Record<string, string>, operation: () => Promise<unknown>) => scopedHeadersMock(headers, operation),
 }))
 
 const flashMock = jest.fn()
@@ -99,6 +112,15 @@ describe('VectorSearchSection provider controls', () => {
     })
   })
 
+  it('opts out of access-denied warnings for optional activity logs', () => {
+    jest.mocked(apiCall).mockClear()
+    renderSection()
+
+    expect(apiCall).toHaveBeenCalledWith('/api/query_index/status', {
+      headers: { 'x-om-forbidden-redirect': '0' },
+    })
+  })
+
   it('renders the provider configuration controls outside the provider button', () => {
     const { container } = renderSection()
 
@@ -169,6 +191,27 @@ describe('VectorSearchSection confirmation keyboard controls', () => {
     expect(readApiResultOrThrowMock.mock.calls[0][0]).toBe('/api/search/embeddings/reindex')
   })
 
+  it('keeps provider confirmation open for another pointer click at Apply, but cancels elsewhere', async () => {
+    renderSection()
+    fireEvent.click(screen.getByRole('button', { name: /Ollama \(Local\)/ }))
+    const applyButton = screen.getByRole('button', { name: 'Apply' })
+    jest.spyOn(applyButton, 'getBoundingClientRect').mockReturnValue({
+      left: 10, right: 110, top: 20, bottom: 60, width: 100, height: 40, x: 10, y: 20, toJSON: () => ({}),
+    })
+    fireEvent.click(applyButton)
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
+
+    fireEvent(document.body, new MouseEvent('pointerdown', { bubbles: true, clientX: 50, clientY: 40 }))
+    fireEvent.click(document.body, { clientX: 50, clientY: 40 })
+    expect(screen.getByRole('dialog')).toBeTruthy()
+    expect(readApiResultOrThrowMock).not.toHaveBeenCalled()
+
+    fireEvent(document.body, new MouseEvent('pointerdown', { bubbles: true, clientX: 200, clientY: 200 }))
+    fireEvent.click(document.body, { clientX: 200, clientY: 200 })
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(readApiResultOrThrowMock).not.toHaveBeenCalled()
+  })
+
   it('cancels a provider change with Escape without persisting it', async () => {
     renderSection()
     fireEvent.click(screen.getByRole('button', { name: /Ollama \(Local\)/ }))
@@ -193,6 +236,7 @@ describe('VectorSearchSection Ollama base URL', () => {
     readApiResultOrThrowMock.mockReset()
     readApiResultOrThrowMock.mockResolvedValue(null)
     flashMock.mockReset()
+    scopedHeadersMock.mockClear()
     Object.defineProperty(globalThis, 'fetch', {
       configurable: true,
       value: jest.fn(() => new Promise(() => undefined)),
@@ -204,6 +248,79 @@ describe('VectorSearchSection Ollama base URL', () => {
       .map(([, init]) => JSON.parse(String((init as RequestInit).body)) as { embeddingConfig?: Record<string, unknown> })
       .map((body) => body.embeddingConfig)
       .filter(Boolean)
+
+  it('preserves the saved custom model and dimensions when only its URL is changed', async () => {
+    renderSection({
+      ...embeddingSettings,
+      embeddingConfig: {
+        providerId: 'ollama', model: 'tenant-custom-model', dimension: 3072, outputDimensionality: 1536,
+        baseUrl: 'https://provider.example/old', updatedAt: '2026-07-26T12:00:00.000Z',
+      },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /Ollama \(Local\)/ }))
+    fireEvent.change(screen.getByLabelText('Base URL'), { target: { value: 'https://provider.example/new' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm' }))
+    await waitFor(() => expect(savedEmbeddingConfigs()).toHaveLength(1))
+    expect(savedEmbeddingConfigs()[0]).toMatchObject({
+      providerId: 'ollama', model: 'tenant-custom-model', dimension: 3072, outputDimensionality: 1536,
+      baseUrl: 'https://provider.example/new',
+    })
+    expect(scopedHeadersMock).toHaveBeenCalledWith(
+      { 'x-om-ext-optimistic-lock-expected-updated-at': '2026-07-26T12:00:00.000Z' },
+      expect.any(Function),
+    )
+  })
+
+  it('retains the draft version across background refreshes and surfaces a stale save with explicit refresh recovery', async () => {
+    dismissRecordConflict()
+    const saved = {
+      ...embeddingSettings,
+      embeddingConfig: {
+        providerId: 'ollama' as const, model: 'tenant-custom-model', dimension: 1536,
+        baseUrl: 'https://provider.example/original', updatedAt: '2026-07-26T12:00:00.000Z',
+      },
+    }
+    const refresh = jest.fn().mockResolvedValue(undefined)
+    const section = (settings: typeof saved) => (
+      <I18nProvider locale="en" dict={{}}>
+        <VectorSearchSection
+          embeddingSettings={settings}
+          embeddingLoading={false}
+          vectorStoreConfig={vectorStoreConfig}
+          vectorStoreConfigLoading={false}
+          vectorReindexLock={null}
+          onEmbeddingSettingsUpdate={jest.fn()}
+          onRefreshEmbeddings={refresh}
+        />
+      </I18nProvider>
+    )
+    const { rerender } = render(section(saved))
+    fireEvent.change(screen.getByLabelText('Base URL'), { target: { value: 'https://provider.example/draft' } })
+    rerender(section({
+      ...saved,
+      embeddingConfig: { ...saved.embeddingConfig, baseUrl: 'https://provider.example/newer', updatedAt: '2026-07-26T12:01:00.000Z' },
+    }))
+    readApiResultOrThrowMock.mockRejectedValueOnce(Object.assign(new Error('[internal] Version conflict'), {
+      status: 409,
+      body: {
+        code: 'optimistic_lock_conflict',
+        currentUpdatedAt: '2026-07-26T12:01:00.000Z', expectedUpdatedAt: saved.embeddingConfig.updatedAt,
+      },
+    }))
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm' }))
+    await waitFor(() => expect(getRecordConflictForTest()?.currentUpdatedAt).toBe('2026-07-26T12:01:00.000Z'))
+    expect(scopedHeadersMock).toHaveBeenCalledWith(
+      { 'x-om-ext-optimistic-lock-expected-updated-at': saved.embeddingConfig.updatedAt }, expect.any(Function),
+    )
+    expect(screen.getByLabelText('Base URL')).toHaveProperty('value', 'https://provider.example/draft')
+    expect(flashMock).not.toHaveBeenCalled()
+    act(() => getRecordConflictForTest()?.onRefresh?.())
+    expect(refresh).toHaveBeenCalledTimes(1)
+    expect(screen.getByLabelText('Base URL')).toHaveProperty('value', 'https://provider.example/newer')
+    dismissRecordConflict()
+  })
 
   it('shows a base URL field only for the Ollama provider', () => {
     renderSection()
@@ -368,5 +485,125 @@ describe('VectorSearchSection Polish provider availability', () => {
     expect(screen.getByText(translatedReason)).toBeTruthy()
     expect(screen.queryByText(reason)).toBeNull()
     expect(screen.getByText(translatedReason).closest('button')).toHaveProperty('disabled', true)
+  })
+})
+
+describe('VectorSearchSection active vector store provider diagnostics', () => {
+  beforeEach(() => {
+    Object.defineProperty(globalThis, 'fetch', {
+      configurable: true,
+      value: jest.fn(() => new Promise(() => undefined)),
+    })
+  })
+
+  const qdrantStoreConfig: NonNullable<VectorSearchSectionProps['vectorStoreConfig']> = {
+    currentDriver: 'qdrant',
+    configured: true,
+    activeStore: {
+      id: 'open-mercato/qdrant',
+      label: 'Qdrant',
+      status: 'ready',
+      reasonCode: null,
+      capabilities: {
+        indexDocFilter: false,
+        accessTerms: false,
+        list: true,
+        count: true,
+        purge: true,
+        removeOrphans: true,
+        tableDimension: true,
+        deleteForPrivacy: true,
+      },
+    },
+    drivers: [
+      {
+        id: 'pgvector',
+        name: 'PostgreSQL (pgvector)',
+        configured: true,
+        implemented: true,
+        available: true,
+        unavailableReason: null,
+        envVars: [{ name: 'DATABASE_URL', set: true, hint: 'PostgreSQL connection string' }],
+      },
+      {
+        id: 'qdrant',
+        name: 'Qdrant',
+        configured: true,
+        implemented: true,
+        available: true,
+        unavailableReason: null,
+        envVars: [
+          { name: 'QDRANT_URL', set: true, hint: 'Qdrant server URL' },
+          { name: 'QDRANT_API_KEY', set: false, hint: 'Optional API key' },
+        ],
+      },
+    ],
+  }
+
+  it('renders the active Qdrant store summary, status badge, env presence, and destination in Index Management', () => {
+    renderSection(embeddingSettings, qdrantStoreConfig)
+
+    const card = screen.getByTestId('active-vector-store-card')
+    expect(card.textContent).toContain('Qdrant')
+    expect(card.textContent).toContain('open-mercato/qdrant')
+    expect(screen.getByText('Ready')).toBeTruthy()
+    expect(screen.getAllByText('Set').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('Not set').length).toBeGreaterThan(0)
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Index Management' }))
+    expect(screen.getByTestId('vector-reindex-destination').textContent).toContain('Destination: Qdrant')
+  })
+
+  it('renders checking and auth_failed unavailable states with provider-appropriate guidance', () => {
+    const { rerender } = render(
+      <I18nProvider locale="en" dict={{}}>
+        <VectorSearchSection
+          embeddingSettings={embeddingSettings}
+          embeddingLoading={false}
+          vectorStoreConfig={{
+            ...qdrantStoreConfig,
+            activeStore: { ...qdrantStoreConfig.activeStore!, status: 'checking', reasonCode: null },
+          }}
+          vectorStoreConfigLoading={false}
+          vectorReindexLock={null}
+          onEmbeddingSettingsUpdate={jest.fn()}
+          onRefreshEmbeddings={jest.fn().mockResolvedValue(undefined)}
+        />
+      </I18nProvider>,
+    )
+    expect(screen.getByText('Checking')).toBeTruthy()
+
+    rerender(
+      <I18nProvider locale="en" dict={{}}>
+        <VectorSearchSection
+          embeddingSettings={embeddingSettings}
+          embeddingLoading={false}
+          vectorStoreConfig={{
+            ...qdrantStoreConfig,
+            activeStore: { ...qdrantStoreConfig.activeStore!, status: 'unavailable', reasonCode: 'auth_failed' },
+          }}
+          vectorStoreConfigLoading={false}
+          vectorReindexLock={null}
+          onEmbeddingSettingsUpdate={jest.fn()}
+          onRefreshEmbeddings={jest.fn().mockResolvedValue(undefined)}
+        />
+      </I18nProvider>,
+    )
+    expect(screen.getByText('Unavailable')).toBeTruthy()
+    expect(screen.getByText(/Authentication with the configured vector store failed/)).toBeTruthy()
+  })
+
+  it('disables Full Reindex and shows an alert when the active store does not support purge', () => {
+    renderSection(embeddingSettings, {
+      ...qdrantStoreConfig,
+      activeStore: {
+        ...qdrantStoreConfig.activeStore!,
+        capabilities: { ...qdrantStoreConfig.activeStore!.capabilities, purge: false },
+      },
+    })
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Index Management' }))
+    expect(screen.getByText(/Full rebuild with purge is not supported/)).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Full Reindex' })).toHaveProperty('disabled', true)
   })
 })

@@ -132,6 +132,8 @@ Backend chrome, customer auth responses, portal navigation, profile/session refr
 
 The audited duplicated checks in dashboards, messages, workflows, entities, communication channels, inbox operations, search, AI tools, staff timesheets, and notification-recipient selection migrate to the realm service or shared policy. Portal navigation and portal AI widgets do not retain independent admin bypasses.
 
+Workflow task visibility, task request filtering, and Work Inbox source admission apply `authorizeFeatures` to their scoped ACL snapshots. This keeps feature overrides consistent across row filtering, task actions, and administrative queue admission. Workflow activity execution calls the realm service with the acting user and organization scope. These consumers require no low-level matcher exemptions (#12238).
+
 ### Architectural enforcement
 
 Add a repository test that rejects direct server-side matching of loaded ACL grants outside:

@@ -4,13 +4,14 @@ import * as React from 'react'
 import { useRouter } from 'next/navigation'
 import type { InjectionWidgetComponentProps } from '@open-mercato/shared/modules/widgets/injection'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { Badge } from '@open-mercato/ui/primitives/badge'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { Bot, ExternalLink } from 'lucide-react'
 import { ProposedFields, ReasoningList } from '../../../components/ProposalFacts'
-import { formatConfidence } from '../../../components/types'
+import { extractRationale, formatConfidence } from '../../../components/types'
 
 /**
  * The proposal draft card on a disposition task (spec §7.6).
@@ -56,6 +57,7 @@ function readProposalId(context: TaskContext): string | null {
 export default function TaskProposalDraftWidget({ context }: InjectionWidgetComponentProps) {
   const t = useT()
   const router = useRouter()
+  const scopeVersion = useOrganizationScopeVersion()
   const proposalId = readProposalId((context ?? {}) as TaskContext)
 
   const [loading, setLoading] = React.useState(false)
@@ -67,6 +69,7 @@ export default function TaskProposalDraftWidget({ context }: InjectionWidgetComp
       return
     }
     let cancelled = false
+    setProposal(null)
     setLoading(true)
     apiCall<ProposalResponse>(
       `/api/agent_orchestrator/proposals?id=${encodeURIComponent(proposalId)}`,
@@ -78,13 +81,16 @@ export default function TaskProposalDraftWidget({ context }: InjectionWidgetComp
         const items = result.ok && Array.isArray(result.result?.items) ? result.result.items : []
         setProposal(items.find((item) => item.id === proposalId) ?? null)
       })
+      .catch(() => {
+        if (!cancelled) setProposal(null)
+      })
       .finally(() => {
         if (!cancelled) setLoading(false)
       })
     return () => {
       cancelled = true
     }
-  }, [proposalId])
+  }, [proposalId, scopeVersion])
 
   // Not an agent task, or the caller cannot read proposals (the route 403s and
   // `apiCall` falls back): render nothing rather than an empty card.
@@ -135,11 +141,7 @@ export default function TaskProposalDraftWidget({ context }: InjectionWidgetComp
 
       <ProposedFields payload={proposal.payload} />
       <ReasoningList
-        rationale={
-          proposal.payload && typeof proposal.payload === 'object'
-            ? ((proposal.payload as { rationale?: string | null }).rationale ?? null)
-            : null
-        }
+        rationale={extractRationale(proposal.payload)}
         input={null}
         guardResults={[]}
       />

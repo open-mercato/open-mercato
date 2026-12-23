@@ -1,7 +1,9 @@
+import { primeAttachmentParentFeatures } from './parent-entity-access'
+import { attachmentPartitionVisibility, indexAttachmentPartitions, resolveAttachmentPartition } from './partitionScope'
 import { ensureAttachmentPartitionProtection } from './access-protection'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { AttachmentPartition, type Attachment } from '../data/entities'
 import { attachmentAccessRequirementsSchema } from '../data/validators'
 import { getAttachmentAccessRegistry } from './access-registry'
@@ -21,24 +23,96 @@ export function requiresAttachmentAccessScan(partitions: readonly AttachmentPart
     })
 }
 
-export async function assertAttachmentOwnerAccess(input: {
+export type AttachmentOwnerAccessInput = {
   em: EntityManager
   context: AttachmentAccessContext
   auth: NonNullable<AuthContext>
   attachment: AttachmentAccessRecord
   action: AttachmentAccessAction
   persistProtection?: boolean
-}): Promise<void> {
-  const partition = await findOneWithDecryption(input.em, AttachmentPartition, { code: input.attachment.partitionCode }, undefined, {
-    tenantId: input.attachment.tenantId, organizationId: input.attachment.organizationId,
-  })
+  /**
+   * True only for the recheck performed inside the attachment's own write
+   * transaction, right before the row is flushed. Lets a resolver that owns
+   * a locking protocol for its aggregate (e.g. Documents' pessimistic write
+   * lock on archive/share mutations) take the same lock on `input.em` here,
+   * so this recheck is serialized against those mutations instead of racing
+   * them with a plain read (#8975).
+   */
+  commitBoundary?: boolean
+  reportMissingStoragePartition?: boolean
+  requireProtected?: boolean
+  requireParentEntityAccess?: boolean
+  requireAllParentEntities?: boolean
+}
+
+export type AttachmentOwnerAccessRequest = Pick<
+  AttachmentOwnerAccessInput,
+  'attachment' | 'action' | 'persistProtection' | 'reportMissingStoragePartition' | 'requireProtected' | 'requireParentEntityAccess'
+>
+
+async function assertOwnerAccessWithPartition(
+  input: AttachmentOwnerAccessInput,
+  partition: AttachmentPartition | null,
+): Promise<void> {
   if (!partition) {
-    if (input.action === 'delete') assertAttachmentStoragePartitionExists(false)
+    if (input.action === 'delete' || input.reportMissingStoragePartition) assertAttachmentStoragePartitionExists(false)
     await throwAttachmentAccessError(404)
   }
   if (input.persistProtection) await ensureAttachmentPartitionProtection(input.em, partition!)
-  const result = await evaluateAttachmentAccess({ ...input, partition: partition!, requireAuthForPublic: true })
+  const requireParentEntityAccess = input.requireParentEntityAccess ?? !input.requireProtected
+  const result = await evaluateAttachmentAccess({
+    ...input,
+    partition: partition!,
+    requireAuthForPublic: true,
+    requireParentEntityAccess,
+  })
   if (!result.ok) await throwAttachmentAccessError(result.status)
+  if (input.requireProtected && !result.protected) await throwAttachmentAccessError(403)
+}
+
+export async function assertAttachmentOwnerAccess(input: AttachmentOwnerAccessInput): Promise<void> {
+  const partition = await resolveAttachmentPartition(input.em, input.attachment.partitionCode, input.attachment, { decrypt: true })
+  await assertOwnerAccessWithPartition(input, partition)
+}
+
+export async function assertAttachmentOwnersAccess(input: {
+  em: EntityManager
+  context: AttachmentAccessContext
+  auth: NonNullable<AuthContext>
+  requests: ReadonlyArray<AttachmentOwnerAccessRequest>
+}): Promise<void> {
+  const scopes = new Map<string, AttachmentOwnerAccessRequest[]>()
+  for (const request of input.requests) {
+    const key = JSON.stringify([request.attachment.tenantId ?? null, request.attachment.organizationId ?? null])
+    const bucket = scopes.get(key) ?? []
+    bucket.push(request)
+    scopes.set(key, bucket)
+  }
+  for (const requests of scopes.values()) {
+    const first = requests[0].attachment
+    const scope = { tenantId: first.tenantId ?? null, organizationId: first.organizationId ?? null }
+    const codes = [...new Set(requests.map((request) => request.attachment.partitionCode))]
+    const partitions = await findWithDecryption(
+      input.em,
+      AttachmentPartition,
+      { code: { $in: codes }, ...attachmentPartitionVisibility(scope) },
+      undefined,
+      scope,
+    )
+    const resolvePartition = indexAttachmentPartitions(partitions)
+    for (const request of requests) {
+      const partition = resolvePartition(request.attachment.partitionCode, scope) ?? null
+      await assertOwnerAccessWithPartition(
+        {
+          em: input.em,
+          context: input.context,
+          auth: input.auth,
+          ...request,
+        },
+        partition,
+      )
+    }
+  }
 }
 
 export async function scanAuthorizedAttachments(input: {
@@ -55,20 +129,23 @@ export async function scanAuthorizedAttachments(input: {
   const timeoutBody = await attachmentAccessErrorBody(504)
   let timer: ReturnType<typeof setTimeout> | undefined
   const scan = async () => {
-    const partitions = new Map(input.partitions.map((partition) => [partition.code, partition]))
+    const partitions = indexAttachmentPartitions(input.partitions)
     const records: Attachment[] = []
     const tags = new Set<string>()
     let total = 0
     for (let batchOffset = 0; ; batchOffset += 100) {
       if (Date.now() >= deadline) await throwAttachmentAccessError(504)
       const batch = await input.loadBatch(batchOffset, 100)
+      if (input.context.parentFeatureCache) {
+        await primeAttachmentParentFeatures(input.context.container, batch, input.context.parentFeatureCache, 'view')
+      }
       for (const attachment of batch) {
         if (Date.now() >= deadline) await throwAttachmentAccessError(504)
-        const partition = partitions.get(attachment.partitionCode)
+        const partition = partitions(attachment.partitionCode, attachment)
         if (!partition) continue
         const access = await evaluateAttachmentAccess({
           auth: input.auth, attachment, partition, action: 'metadata', context: input.context,
-          requireAuthForPublic: true,
+          requireAuthForPublic: true, requireParentEntityAccess: true,
         })
         if (Date.now() >= deadline || (!access.ok && access.status === 504)) await throwAttachmentAccessError(504)
         if (!access.ok) continue

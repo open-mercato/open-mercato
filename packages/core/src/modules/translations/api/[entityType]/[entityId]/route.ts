@@ -1,19 +1,23 @@
+import { isDeepStrictEqual } from 'node:util'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
+import { translationEditorVersion, TRANSLATION_EDITOR_VERSION_HEADER } from '@open-mercato/core/modules/translations/lib/editor-version'
 import { sql } from 'kysely'
 import { resolveTranslationsRouteContext, requireTranslationFeatures, resolveTranslationsActorId } from '@open-mercato/core/modules/translations/api/context'
 import { translationBodySchema, entityTypeParamSchema, entityIdParamSchema } from '@open-mercato/core/modules/translations/data/validators'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import {
-  runCrudMutationGuardAfterSuccess,
-  validateCrudMutationGuard,
-} from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { CommandBus } from '@open-mercato/shared/lib/commands'
 import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
+import {
+  assertTranslationFields,
+  filterTargetTranslations,
+  resolveTranslationTargetFields,
+} from '@open-mercato/core/modules/translations/lib/target-access'
 
 const logger = createLogger('translations').child({ component: 'entity-translations' })
 
@@ -52,6 +56,11 @@ async function loadTranslationRowVersion(
   return { id: row.id, updatedAt: row.updated_at ?? null }
 }
 
+function editorPrecondition(req: Request, allowedFields: ReadonlySet<string>) {
+  const editorVersion = req.headers.get(TRANSLATION_EDITOR_VERSION_HEADER)
+  return editorVersion === null ? {} : { editorVersion, editableFields: [...allowedFields] }
+}
+
 const paramsSchema = z.object({
   entityType: entityTypeParamSchema,
   entityId: entityIdParamSchema,
@@ -72,6 +81,7 @@ export async function GET(req: Request, ctx: { params?: { entityType?: string; e
       entityId: ctx.params?.entityId,
     })
 
+    const allowedFields = await resolveTranslationTargetFields(context, entityType, entityId, 'view')
     const row = await (context.db as any)
       .selectFrom('entity_translations')
       .selectAll()
@@ -85,10 +95,13 @@ export async function GET(req: Request, ctx: { params?: { entityType?: string; e
       return NextResponse.json({ error: 'Not found' }, { status: 404 })
     }
 
+    const visible = filterTargetTranslations(row.translations, allowedFields)
     return NextResponse.json({
       entityType: row.entity_type,
       entityId: row.entity_id,
-      translations: row.translations,
+      translations: visible,
+      editorVersion: translationEditorVersion({ id: row.id, updated_at: row.updated_at, translations: row.translations }),
+      hasHiddenFields: !isDeepStrictEqual(visible, row.translations),
       createdAt: row.created_at,
       updatedAt: row.updated_at,
     })
@@ -113,6 +126,7 @@ export async function PUT(req: Request, ctx: { params?: { entityType?: string; e
       entityId: ctx.params?.entityId,
     })
 
+    const allowedFields = await resolveTranslationTargetFields(context, entityType, entityId, 'manage')
     const rawText = await req.text()
     let rawBody: unknown = {}
     if (rawText.trim().length > 0) {
@@ -122,35 +136,46 @@ export async function PUT(req: Request, ctx: { params?: { entityType?: string; e
         return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 })
       }
     }
-    const translations = translationBodySchema.parse(rawBody)
+    let translations = translationBodySchema.parse(rawBody)
+    await assertTranslationFields(translations, allowedFields)
 
+    const existingVersion = await loadTranslationRowVersion(
+      context.db,
+      entityType,
+      entityId,
+      context.tenantId,
+      context.organizationId,
+    )
     const guardUserId = resolveTranslationsActorId(context.auth)
-    const guardResult = await validateCrudMutationGuard(context.container, {
-      tenantId: context.tenantId,
-      organizationId: context.organizationId,
-      userId: guardUserId,
-      resourceKind: 'translations.translation',
-      resourceId: `${entityType}:${entityId}`,
-      operation: 'update',
-      requestMethod: req.method,
-      requestHeaders: req.headers,
-      mutationPayload: { entityType, entityId, translations },
+    const guardResult = await runRouteMutationGuards({
+      container: context.container,
+      req,
+      auth: {
+        tenantId: context.tenantId,
+        organizationId: context.organizationId,
+        userId: guardUserId,
+      },
+      input: {
+        resourceKind: TRANSLATION_RESOURCE_KIND,
+        resourceId: `${entityType}:${entityId}`,
+        operation: existingVersion ? 'update' : 'create',
+        mutationPayload: { entityType, entityId, translations },
+      },
+      legacyOperation: 'update',
     })
-    if (guardResult && !guardResult.ok) {
-      return NextResponse.json(guardResult.body, { status: guardResult.status })
+    if (!guardResult.ok) {
+      return guardResult.response
+    }
+
+    if (guardResult.modifiedPayload) {
+      translations = translationBodySchema.parse(guardResult.modifiedPayload.translations)
+      await assertTranslationFields(translations, allowedFields)
     }
 
     // Optimistic lock: refuse a stale standalone PUT so a translation save that
     // started from an out-of-date view cannot silently clobber a concurrent edit.
     // Strictly additive — no expected-version header → no-op. Skipped when no row
     // exists yet (first save has no prior version to conflict with).
-    const existingVersion = await loadTranslationRowVersion(
-      context.db as any,
-      entityType,
-      entityId,
-      context.tenantId,
-      context.organizationId,
-    )
     if (existingVersion) {
       await enforceCommandOptimisticLockWithGuards(context.container, {
         resourceKind: TRANSLATION_RESOURCE_KIND,
@@ -162,10 +187,11 @@ export async function PUT(req: Request, ctx: { params?: { entityType?: string; e
 
     const commandBus = context.container.resolve('commandBus') as CommandBus
     const { result, logEntry } = await commandBus.execute<
-      { entityType: string; entityId: string; translations: typeof translations; organizationId: string | null; tenantId: string },
+      { editorVersion?: string; editableFields?: string[]; entityType: string; entityId: string; translations: typeof translations; organizationId: string | null; tenantId: string },
       { rowId: string }
     >('translations.translation.save', {
       input: {
+        ...editorPrecondition(req, allowedFields),
         entityType,
         entityId,
         translations,
@@ -175,19 +201,7 @@ export async function PUT(req: Request, ctx: { params?: { entityType?: string; e
       ctx: context.commandCtx,
     })
 
-    if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-      await runCrudMutationGuardAfterSuccess(context.container, {
-        tenantId: context.tenantId,
-        organizationId: context.organizationId,
-        userId: guardUserId,
-        resourceKind: 'translations.translation',
-        resourceId: `${entityType}:${entityId}`,
-        operation: 'update',
-        requestMethod: req.method,
-        requestHeaders: req.headers,
-        metadata: guardResult.metadata ?? null,
-      })
-    }
+    await guardResult.runAfterSuccess()
 
     const row = await (context.db as any)
       .selectFrom('entity_translations')
@@ -198,7 +212,7 @@ export async function PUT(req: Request, ctx: { params?: { entityType?: string; e
     const response = NextResponse.json({
       entityType: row.entity_type,
       entityId: row.entity_id,
-      translations: row.translations,
+      translations: filterTargetTranslations(row.translations, allowedFields),
       createdAt: row.created_at,
       updatedAt: row.updated_at,
     })
@@ -248,20 +262,25 @@ export async function DELETE(req: Request, ctx: { params?: { entityType?: string
       entityId: ctx.params?.entityId,
     })
 
+    const allowedFields = await resolveTranslationTargetFields(context, entityType, entityId, 'manage')
     const guardUserId = resolveTranslationsActorId(context.auth)
-    const guardResult = await validateCrudMutationGuard(context.container, {
-      tenantId: context.tenantId,
-      organizationId: context.organizationId,
-      userId: guardUserId,
-      resourceKind: 'translations.translation',
-      resourceId: `${entityType}:${entityId}`,
-      operation: 'delete',
-      requestMethod: req.method,
-      requestHeaders: req.headers,
-      mutationPayload: null,
+    const guardResult = await runRouteMutationGuards({
+      container: context.container,
+      req,
+      auth: {
+        tenantId: context.tenantId,
+        organizationId: context.organizationId,
+        userId: guardUserId,
+      },
+      input: {
+        resourceKind: 'translations.translation',
+        resourceId: `${entityType}:${entityId}`,
+        operation: 'delete',
+        mutationPayload: null,
+      },
     })
-    if (guardResult && !guardResult.ok) {
-      return NextResponse.json(guardResult.body, { status: guardResult.status })
+    if (!guardResult.ok) {
+      return guardResult.response
     }
 
     // Optimistic lock: refuse a stale standalone DELETE (same hole as PUT).
@@ -284,10 +303,11 @@ export async function DELETE(req: Request, ctx: { params?: { entityType?: string
 
     const commandBus = context.container.resolve('commandBus') as CommandBus
     const { logEntry } = await commandBus.execute<
-      { entityType: string; entityId: string; organizationId: string | null; tenantId: string },
+      { editorVersion?: string; editableFields?: string[]; entityType: string; entityId: string; organizationId: string | null; tenantId: string },
       { deleted: boolean }
     >('translations.translation.delete', {
       input: {
+        ...editorPrecondition(req, allowedFields),
         entityType,
         entityId,
         organizationId: context.organizationId,
@@ -296,19 +316,7 @@ export async function DELETE(req: Request, ctx: { params?: { entityType?: string
       ctx: context.commandCtx,
     })
 
-    if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-      await runCrudMutationGuardAfterSuccess(context.container, {
-        tenantId: context.tenantId,
-        organizationId: context.organizationId,
-        userId: guardUserId,
-        resourceKind: 'translations.translation',
-        resourceId: `${entityType}:${entityId}`,
-        operation: 'delete',
-        requestMethod: req.method,
-        requestHeaders: req.headers,
-        metadata: guardResult.metadata ?? null,
-      })
-    }
+    await guardResult.runAfterSuccess()
 
     const response = new NextResponse(null, { status: 204 })
 
@@ -352,39 +360,52 @@ const translationsTag = 'Translations'
 
 const getDoc: OpenApiMethodDoc = {
   summary: 'Get entity translations',
-  description: 'Returns the full translation record for a single entity.',
+  description: 'Returns registered translations and an opaque editorVersion for conditional changes. hasHiddenFields indicates that a full deletion would also remove fields outside this view.',
   tags: [translationsTag],
   responses: [
     { status: 200, description: 'Translation record found.' },
   ],
   errors: [
+    { status: 400, description: 'Entity type is not registered for translation' },
     { status: 401, description: 'Authentication required' },
-    { status: 404, description: 'No translations found for this entity' },
+    { status: 403, description: 'Target record view feature required' },
+    { status: 404, description: 'Record or translations not found in the effective scope' },
   ],
 }
 
+const editorHeaders = z.object({ [TRANSLATION_EDITOR_VERSION_HEADER]: z.string().optional() })
+
 const putDoc: OpenApiMethodDoc = {
+  headers: editorHeaders,
   summary: 'Create or update entity translations',
-  description: 'Full replacement of translations JSONB for an entity.',
+  description: 'Replaces translations for a record the caller can manage. Supplying x-om-translation-editor-version preserves hidden fields and rejects a stale draft with HTTP 409. Use absent for a new record.',
   tags: [translationsTag],
   responses: [
     { status: 200, description: 'Translations saved.' },
   ],
   errors: [
-    { status: 400, description: 'Validation failed' },
+    { status: 409, description: 'Editor version or field visibility changed' },
+    { status: 400, description: 'Invalid payload, unregistered type, or unregistered field' },
     { status: 401, description: 'Authentication required' },
+    { status: 403, description: 'Target record manage feature required' },
+    { status: 404, description: 'Record not found in the effective scope' },
   ],
 }
 
 const deleteDoc: OpenApiMethodDoc = {
+  headers: editorHeaders,
   summary: 'Delete entity translations',
-  description: 'Removes all translations for an entity.',
+  description: 'Removes all translations for an entity. With x-om-translation-editor-version, stale drafts and deletes that include hidden fields return HTTP 409.',
   tags: [translationsTag],
   responses: [
     { status: 204, description: 'Translations deleted.' },
   ],
   errors: [
+    { status: 409, description: 'Editor version changed or full deletion would remove hidden fields' },
+    { status: 400, description: 'Entity type is not registered for translation' },
     { status: 401, description: 'Authentication required' },
+    { status: 403, description: 'Target record manage feature required' },
+    { status: 404, description: 'Record not found in the effective scope' },
   ],
 }
 

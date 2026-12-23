@@ -1,7 +1,10 @@
 import { z } from 'zod'
+import { dashboardReadMetaSchema } from '../lib/readPresentation'
 import {
   dashboardLayoutSchema,
   dashboardLayoutItemPatchSchema,
+  dashboardLayoutPreferencesSchema,
+  dashboardWidgetSizeSchema,
   dashboardWidgetIdSchema,
   roleWidgetSettingsSchema,
   userWidgetSettingsSchema,
@@ -23,7 +26,7 @@ export const dashboardWidgetSummarySchema = z.object({
   id: dashboardWidgetIdSchema,
   title: z.string(),
   description: z.string().nullable(),
-  defaultSize: z.enum(['sm', 'md', 'lg']),
+  defaultSize: dashboardWidgetSizeSchema,
   defaultEnabled: z.boolean(),
   defaultSettings: z.unknown().nullable(),
   features: z.array(z.string()),
@@ -31,6 +34,7 @@ export const dashboardWidgetSummarySchema = z.object({
   icon: z.string().nullable(),
   loaderKey: z.string(),
   supportsRefresh: z.boolean(),
+  visualization: z.enum(['kpi', 'line', 'bar', 'donut', 'table', 'list', 'text']).nullable().optional(),
 })
 
 export const dashboardContextSchema = z.object({
@@ -43,14 +47,22 @@ export const dashboardContextSchema = z.object({
 })
 
 export const dashboardLayoutStateSchema = z.object({
+  /** Version of the stored layout; send it back as the optimistic-lock header when saving. */
+  updatedAt: z.string().nullable().optional(),
   layout: dashboardLayoutSchema,
   allowedWidgetIds: z.array(dashboardWidgetIdSchema),
   canConfigure: z.boolean(),
   context: dashboardContextSchema,
+  meta: dashboardReadMetaSchema.optional(),
   widgets: z.array(dashboardWidgetSummarySchema),
 })
 
 export const dashboardLayoutItemUpdateSchema = dashboardLayoutItemPatchSchema.omit({ id: true })
+
+export const dashboardLayoutUpdateResponseSchema = dashboardsOkSchema.safeExtend({
+  updatedAt: z.string().nullable().optional(),
+  preferences: dashboardLayoutPreferencesSchema.optional(),
+})
 
 export const dashboardRoleWidgetsResponseSchema = z.object({
   widgetIds: z.array(dashboardWidgetIdSchema),
@@ -88,4 +100,3 @@ export const dashboardWidgetCatalogSchema = z.object({
 })
 
 export { roleWidgetSettingsSchema as dashboardRoleWidgetSettingsSchema, userWidgetSettingsSchema as dashboardUserWidgetSettingsSchema }
-

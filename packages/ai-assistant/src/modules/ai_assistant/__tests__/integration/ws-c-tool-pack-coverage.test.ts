@@ -28,6 +28,8 @@ import { z } from 'zod'
 import type { AiAgentDefinition } from '../../lib/ai-agent-definition'
 import type { AiToolDefinition } from '../../lib/types'
 
+const ORG_ID = '10000000-0000-4000-8000-000000000001'
+
 const streamTextMock = jest.fn()
 
 jest.mock('ai', () => {
@@ -77,6 +79,7 @@ import metaAiTools from '../../ai-tools/meta-pack'
 
 import { listAgents } from '../../lib/agent-registry'
 import { hasRequiredFeatures } from '../../lib/auth'
+import * as organizationScope from '@open-mercato/core/modules/directory/utils/organizationScope'
 
 function findTool(
   pack: AiToolDefinition<any, any>[],
@@ -109,7 +112,7 @@ function makeCtx(overrides: Partial<{
 }> = {}) {
   return {
     tenantId: 'tenant-a',
-    organizationId: 'org-a',
+    organizationId: ORG_ID,
     userId: 'user-a',
     container: { resolve: jest.fn() },
     userFeatures: ['ai_assistant.view'],
@@ -170,24 +173,47 @@ describe('WS-C integration — tool-pack coverage', () => {
         getEntityConfig: (entityId: string) => ({ entityId, aclFeatures: ['ai_assistant.view'], enabled: true } as any),
         getAllEntityConfigs: () => [{ entityId: 'test:entity', aclFeatures: ['ai_assistant.view'], enabled: true } as any],
       }
+      const rbacService = {
+        loadAcl: jest.fn(async () => ({
+          features: ['ai_assistant.view', 'search.view'],
+          organizations: [ORG_ID],
+          isSuperAdmin: false,
+        })),
+      }
+      const scopeSpy = jest.spyOn(organizationScope, 'resolveOrganizationScopeForRequest').mockResolvedValue({
+        tenantId: 'tenant-a',
+        selectedId: ORG_ID,
+        allowedIds: [ORG_ID],
+        filterIds: [ORG_ID],
+      })
       const ctx = makeCtx({
+        userFeatures: ['ai_assistant.view', 'search.view'],
         container: {
           resolve: (name: string) => {
             if (name === 'searchService') return { search: searchMock }
             if (name === 'searchIndexer') return searchIndexerMock
+            if (name === 'rbacService') return rbacService
             throw new Error(`Unknown registration: ${name}`)
           },
         },
       })
 
-      await tool.handler({ q: 'hello', limit: 10 }, ctx as any)
+      try {
+        await tool.handler({ q: 'hello', limit: 10 }, ctx as any)
 
-      expect(searchMock).toHaveBeenCalledTimes(1)
-      const [query, options] = searchMock.mock.calls[0] as [string, Record<string, unknown>]
-      expect(query).toBe('hello')
-      expect(options.tenantId).toBe('tenant-a')
-      expect(options.organizationId).toBe('org-a')
-      expect(options.limit).toBe(10)
+        expect(searchMock).toHaveBeenCalledTimes(1)
+        const [query, options] = searchMock.mock.calls[0] as [string, Record<string, unknown>]
+        expect(query).toBe('hello')
+        expect(options.tenantId).toBe('tenant-a')
+        expect(options.organizationIds).toEqual([ORG_ID])
+        expect(options.limit).toBe(10)
+        expect(rbacService.loadAcl).toHaveBeenCalledWith('user-a', {
+          tenantId: 'tenant-a',
+          organizationId: ORG_ID,
+        })
+      } finally {
+        scopeSpy.mockRestore()
+      }
     })
   })
 
@@ -283,7 +309,7 @@ describe('WS-C integration — tool-pack coverage', () => {
         agentId: 'multi.reader',
         authContext: {
           tenantId: 'tenant-a',
-          organizationId: 'org-a',
+          organizationId: ORG_ID,
           userId: 'user-a',
           features: ['*'],
           isSuperAdmin: true,

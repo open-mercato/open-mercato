@@ -1,8 +1,12 @@
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
+import { emitCrudSideEffects, emitCrudUndoSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
+import type { CrudIndexerConfig } from '@open-mercato/shared/lib/crud/types'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { E } from '#generated/entities.ids.generated'
 import {
   optionSchemaTemplateCreateSchema,
   optionSchemaTemplateUpdateSchema,
@@ -77,16 +81,38 @@ function applyOptionSchemaSnapshot(
   record.updatedAt = new Date(snapshot.updatedAt)
 }
 
+const optionSchemaCrudIndexer: CrudIndexerConfig<CatalogOptionSchemaTemplate> = {
+  entityType: E.catalog.catalog_option_schema_template,
+}
+
+function optionSchemaIdentifiers(record: CatalogOptionSchemaTemplate) {
+  return {
+    id: record.id,
+    organizationId: record.organizationId,
+    tenantId: record.tenantId,
+  }
+}
+
+function resolveOptionalDataEngine(ctx: { container: { resolve: (key: string) => unknown } }): DataEngine | null {
+  try {
+    const resolved = ctx.container.resolve('dataEngine') as DataEngine | undefined | null
+    return resolved && typeof resolved.markOrmEntityChange === 'function' ? resolved : null
+  } catch {
+    return null
+  }
+}
+
 const createOptionSchemaCommand: CommandHandler<
   OptionSchemaTemplateCreateInput,
   { schemaId: string }
 > = {
   id: 'catalog.optionSchemas.create',
+  atomicReplay: true,
   async execute(input, ctx) {
     const parsed = optionSchemaTemplateCreateSchema.parse(input)
     ensureTenantScope(ctx, parsed.tenantId)
     ensureOrganizationScope(ctx, parsed.organizationId)
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
+    const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
     const code = resolveOptionSchemaCode({
       code: parsed.code,
       name: parsed.name,
@@ -106,10 +132,20 @@ const createOptionSchemaCommand: CommandHandler<
     })
     em.persist(record)
     await em.flush()
+    const dataEngine = resolveOptionalDataEngine(ctx)
+    if (dataEngine) {
+      await emitCrudSideEffects({
+        dataEngine,
+        action: 'created',
+        entity: record,
+        identifiers: optionSchemaIdentifiers(record),
+        indexer: optionSchemaCrudIndexer,
+      })
+    }
     return { schemaId: record.id }
   },
   captureAfter: async (_input, result, ctx) => {
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
+    const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
     return loadOptionSchemaSnapshot(em, result.schemaId)
   },
   buildLog: async ({ snapshots }) => {
@@ -132,13 +168,24 @@ const createOptionSchemaCommand: CommandHandler<
     const payload = extractUndoPayload<OptionSchemaUndoPayload>(logEntry)
     const after = payload?.after
     if (!after) return
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
+    const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
     const record = await em.findOne(CatalogOptionSchemaTemplate, { id: after.id })
     if (!record) return
     ensureTenantScope(ctx, record.tenantId)
     ensureOrganizationScope(ctx, record.organizationId)
+    const ids = optionSchemaIdentifiers(record)
     em.remove(record)
     await em.flush()
+    const dataEngine = resolveOptionalDataEngine(ctx)
+    if (dataEngine) {
+      await emitCrudUndoSideEffects({
+        dataEngine,
+        action: 'deleted',
+        entity: record,
+        identifiers: ids,
+        indexer: optionSchemaCrudIndexer,
+      })
+    }
   },
   redo: makeCreateRedo<
     CatalogOptionSchemaTemplate,
@@ -148,6 +195,7 @@ const createOptionSchemaCommand: CommandHandler<
   >({
     entityClass: CatalogOptionSchemaTemplate,
     buildResult: (entity) => ({ schemaId: entity.id }),
+    indexer: optionSchemaCrudIndexer,
   }),
 }
 
@@ -156,8 +204,9 @@ const updateOptionSchemaCommand: CommandHandler<
   { schemaId: string }
 > = {
   id: 'catalog.optionSchemas.update',
+  atomicReplay: true,
   async prepare(input, ctx) {
-    const em = ctx.container.resolve('em') as EntityManager
+    const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager)
     const snapshot = await loadOptionSchemaSnapshot(em, input.id as string)
     if (snapshot) {
       ensureTenantScope(ctx, snapshot.tenantId)
@@ -167,7 +216,7 @@ const updateOptionSchemaCommand: CommandHandler<
   },
   async execute(input, ctx) {
     const parsed = optionSchemaTemplateUpdateSchema.parse(input)
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
+    const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
     const record = await em.findOne(CatalogOptionSchemaTemplate, {
       id: parsed.id,
       deletedAt: null,
@@ -196,10 +245,20 @@ const updateOptionSchemaCommand: CommandHandler<
     }
     if (parsed.isActive !== undefined) record.isActive = parsed.isActive
     await em.flush()
+    const dataEngine = resolveOptionalDataEngine(ctx)
+    if (dataEngine) {
+      await emitCrudSideEffects({
+        dataEngine,
+        action: 'updated',
+        entity: record,
+        identifiers: optionSchemaIdentifiers(record),
+        indexer: optionSchemaCrudIndexer,
+      })
+    }
     return { schemaId: record.id }
   },
   captureAfter: async (_input, result, ctx) => {
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
+    const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
     return loadOptionSchemaSnapshot(em, result.schemaId)
   },
   buildLog: async ({ snapshots }) => {
@@ -224,7 +283,7 @@ const updateOptionSchemaCommand: CommandHandler<
     const payload = extractUndoPayload<OptionSchemaUndoPayload>(logEntry)
     const before = payload?.before
     if (!before) return
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
+    const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
     let record = await em.findOne(CatalogOptionSchemaTemplate, { id: before.id })
     if (!record) {
       record = em.create(CatalogOptionSchemaTemplate, {
@@ -246,13 +305,24 @@ const updateOptionSchemaCommand: CommandHandler<
     ensureOrganizationScope(ctx, before.organizationId)
     applyOptionSchemaSnapshot(record, before)
     await em.flush()
+    const dataEngine = resolveOptionalDataEngine(ctx)
+    if (dataEngine) {
+      await emitCrudUndoSideEffects({
+        dataEngine,
+        action: 'updated',
+        entity: record,
+        identifiers: optionSchemaIdentifiers(record),
+        indexer: optionSchemaCrudIndexer,
+      })
+    }
   },
 }
 
 const deleteOptionSchemaCommand: CommandHandler<{ id: string }, { schemaId: string }> = {
   id: 'catalog.optionSchemas.delete',
+  atomicReplay: true,
   async prepare(input, ctx) {
-    const em = ctx.container.resolve('em') as EntityManager
+    const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager)
     const snapshot = await loadOptionSchemaSnapshot(em, input.id)
     if (snapshot) {
       ensureTenantScope(ctx, snapshot.tenantId)
@@ -261,7 +331,7 @@ const deleteOptionSchemaCommand: CommandHandler<{ id: string }, { schemaId: stri
     return snapshot ? { before: snapshot } : {}
   },
   async execute(input, ctx) {
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
+    const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
     const record = await em.findOne(CatalogOptionSchemaTemplate, { id: input.id, deletedAt: null })
     if (!record) throw new CrudHttpError(404, { error: 'Option schema not found' })
     ensureTenantScope(ctx, record.tenantId)
@@ -272,6 +342,16 @@ const deleteOptionSchemaCommand: CommandHandler<{ id: string }, { schemaId: stri
     }
     record.deletedAt = new Date()
     await em.flush()
+    const dataEngine = resolveOptionalDataEngine(ctx)
+    if (dataEngine) {
+      await emitCrudSideEffects({
+        dataEngine,
+        action: 'deleted',
+        entity: record,
+        identifiers: optionSchemaIdentifiers(record),
+        indexer: optionSchemaCrudIndexer,
+      })
+    }
     return { schemaId: record.id }
   },
   buildLog: async ({ snapshots }) => {
@@ -292,7 +372,7 @@ const deleteOptionSchemaCommand: CommandHandler<{ id: string }, { schemaId: stri
     const payload = extractUndoPayload<OptionSchemaUndoPayload>(logEntry)
     const before = payload?.before
     if (!before) return
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
+    const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
     let record = await em.findOne(CatalogOptionSchemaTemplate, { id: before.id })
     if (!record) {
       record = em.create(CatalogOptionSchemaTemplate, {
@@ -315,6 +395,16 @@ const deleteOptionSchemaCommand: CommandHandler<{ id: string }, { schemaId: stri
     applyOptionSchemaSnapshot(record, before)
     record.deletedAt = null
     await em.flush()
+    const dataEngine = resolveOptionalDataEngine(ctx)
+    if (dataEngine) {
+      await emitCrudUndoSideEffects({
+        dataEngine,
+        action: 'created',
+        entity: record,
+        identifiers: optionSchemaIdentifiers(record),
+        indexer: optionSchemaCrudIndexer,
+      })
+    }
   },
 }
 

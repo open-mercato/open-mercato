@@ -8,10 +8,7 @@ import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import {
-  runCrudMutationGuardAfterSuccess,
-  validateCrudMutationGuard,
-} from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { customerSettingsUpsertSchema, type CustomerSettingsUpsertInput } from '../../../data/validators'
 import { loadCustomerSettings } from '../../../commands/settings'
 import type { CustomerAddressFormat } from '../../../data/entities'
@@ -92,21 +89,28 @@ export async function PUT(req: Request) {
     const { ctx, tenantId, organizationId, translate } = await resolveSettingsContext(req)
     const payload = await req.json().catch(() => ({}))
     const scoped = withScopedPayload(payload, ctx, translate)
-    const input = customerSettingsUpsertSchema.parse(scoped)
+    let input = customerSettingsUpsertSchema.parse(scoped)
 
-    const guardResult = await validateCrudMutationGuard(ctx.container, {
-      tenantId,
-      organizationId,
-      userId: ctx.auth!.sub,
-      resourceKind: SETTINGS_RESOURCE_KIND,
-      resourceId: organizationId,
-      operation: 'update',
-      requestMethod: req.method,
-      requestHeaders: req.headers,
-      mutationPayload: input,
+    const guardResult = await runRouteMutationGuards({
+      container: ctx.container,
+      req,
+      auth: { tenantId, organizationId, userId: ctx.auth!.sub },
+      input: {
+        resourceKind: SETTINGS_RESOURCE_KIND,
+        resourceId: organizationId,
+        operation: 'update',
+        mutationPayload: input,
+      },
     })
-    if (guardResult && !guardResult.ok) {
-      return NextResponse.json(guardResult.body, { status: guardResult.status })
+    if (!guardResult.ok) {
+      return guardResult.response
+    }
+    if (guardResult.modifiedPayload) {
+      input = customerSettingsUpsertSchema.parse({
+        ...guardResult.modifiedPayload,
+        tenantId: input.tenantId,
+        organizationId: input.organizationId,
+      })
     }
 
     const commandBus = (ctx.container.resolve('commandBus') as CommandBus)
@@ -115,19 +119,7 @@ export async function PUT(req: Request) {
       { input, ctx },
     )
 
-    if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-      await runCrudMutationGuardAfterSuccess(ctx.container, {
-        tenantId,
-        organizationId,
-        userId: ctx.auth!.sub,
-        resourceKind: SETTINGS_RESOURCE_KIND,
-        resourceId: organizationId,
-        operation: 'update',
-        requestMethod: req.method,
-        requestHeaders: req.headers,
-        metadata: guardResult.metadata ?? null,
-      })
-    }
+    await guardResult.runAfterSuccess()
 
     return NextResponse.json({
       addressFormat: result?.addressFormat ?? input.addressFormat,

@@ -646,6 +646,31 @@ export async function publicUploadAttachment(
 }
 
 /**
+ * Customer-authenticated upload — `POST /api/forms/form-submissions/:id/attachments`.
+ * Pass `portalCookieHeaders(session)` as `cookies`.
+ */
+export async function portalUploadAttachment(
+  request: APIRequestContext,
+  input: {
+    submissionId: string;
+    cookies: Record<string, string>;
+    fieldKey: string;
+    filename: string;
+    contentType: string;
+    bytes: Buffer;
+  },
+) {
+  return request.fetch(resolveUrl(`/api/forms/form-submissions/${input.submissionId}/attachments`), {
+    method: 'POST',
+    headers: { ...input.cookies },
+    multipart: {
+      field_key: input.fieldKey,
+      file: { name: input.filename, mimeType: input.contentType, buffer: input.bytes },
+    },
+  });
+}
+
+/**
  * Convenience composite: published open-mode form + distribution + a started
  * anonymous submission, all fixtures returned for cleanup. The caller supplies
  * the isolated request context the public calls must run on.

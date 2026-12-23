@@ -191,6 +191,17 @@ export const staffTeamMemberTagAssignmentSchema = z.object({
 
 const staffLeaveRequestStatusSchema = z.enum(['pending', 'approved', 'rejected'])
 
+export const STAFF_LEAVE_REQUEST_MAX_DAYS = 366
+
+const DAY_MS = 24 * 60 * 60 * 1000
+
+const utcDayStart = (value: Date) => Date.UTC(value.getUTCFullYear(), value.getUTCMonth(), value.getUTCDate())
+
+export function exceedsStaffLeaveRequestMaxDays(startDate: Date, endDate: Date): boolean {
+  const spanDays = Math.round((utcDayStart(endDate) - utcDayStart(startDate)) / DAY_MS) + 1
+  return spanDays > STAFF_LEAVE_REQUEST_MAX_DAYS
+}
+
 const validateStaffLeaveRequestDateRange = (
   value: { startDate?: Date; endDate?: Date },
   ctx: z.RefinementCtx,
@@ -201,6 +212,18 @@ const validateStaffLeaveRequestDateRange = (
       code: z.ZodIssueCode.custom,
       message: 'End date must be after start date.',
       path: ['endDate'],
+    })
+    return
+  }
+  if (exceedsStaffLeaveRequestMaxDays(value.startDate, value.endDate)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'Leave request cannot span more than 366 days.',
+      path: ['endDate'],
+      params: {
+        i18nKey: 'staff.leaveRequests.errors.dateRangeTooLong',
+        i18nFallback: 'Leave request cannot span more than 366 days.',
+      },
     })
   }
 }
@@ -804,3 +827,16 @@ export const staffSupportFallbackProjectCreateSchema = z.object({
 export type StaffSupportRoutingRuleCreateInput = z.infer<typeof staffSupportRoutingRuleCreateSchema>
 export type StaffSupportRoutingRuleUpdateInput = z.infer<typeof staffSupportRoutingRuleUpdateSchema>
 export type StaffSupportFallbackProjectCreateInput = z.infer<typeof staffSupportFallbackProjectCreateSchema>
+
+const STAFF_AVAILABILITY_WINDOW_MAX_DAYS = 93
+export const staffAvailabilityWindowsQuerySchema = z.object({
+  userIds: z.string().max(4_096).transform((value) => Array.from(new Set(
+    value.split(',').map((userId) => userId.trim().toLowerCase()),
+  ))).pipe(z.array(z.string().uuid()).min(1).max(100)),
+  from: z.string().datetime({ offset: true }),
+  to: z.string().datetime({ offset: true }),
+  organizationId: z.string().uuid().optional(),
+}).refine(({ from, to }) => {
+  const duration = Date.parse(to) - Date.parse(from)
+  return duration > 0 && duration <= STAFF_AVAILABILITY_WINDOW_MAX_DAYS * 24 * 60 * 60 * 1000
+}, { path: ['to'], message: 'Invalid availability range' })

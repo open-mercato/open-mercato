@@ -7,11 +7,12 @@
  */
 
 import * as fs from 'node:fs'
-import { randomBytes } from 'node:crypto'
 import * as path from 'node:path'
 import type { ModuleEntry, PackageResolver } from '../resolver'
 import { getEnabledModuleIdentities } from '../module-identity'
-import { isModuleRouteFile } from './scanner'
+import { SCAN_CONFIGS, stripModuleCodeExtension } from './scanner'
+import { resolveNamedObjectExport } from './module-registry'
+import { generatedDerivedCrudRouteIndex, readDerivedCrudFormSectionRouteIndex } from './form-sections'
 import {
   calculateChecksum,
   calculateStructureChecksum,
@@ -29,14 +30,19 @@ export interface GenerateOpenApiOptions {
 
 type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
 
+const HTTP_METHODS: HttpMethod[] = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE']
+
 interface ApiRouteInfo {
   path: string
+  moduleId: string
   methods: HttpMethod[]
   openApiPath: string
+  /** Set for legacy per-method files (`api/<method>/*.ts`), which serve exactly this method. */
+  method?: HttpMethod
 }
 
 interface OpenApiInputManifest {
-  version: 1
+  version: 2
   inputPaths: string[]
 }
 
@@ -54,9 +60,10 @@ interface OpenApiInputContext {
 interface OpenApiBundleResult {
   doc: Record<string, any> | null
   inputPaths: string[]
+  qualifierFailure?: string
 }
 
-const OPENAPI_INPUT_MANIFEST_VERSION = 1
+const OPENAPI_INPUT_MANIFEST_VERSION = 2
 
 function createOpenApiInputContext(resolver: PackageResolver): OpenApiInputContext {
   const enabled = resolver.loadEnabledModules()
@@ -94,6 +101,40 @@ function readOpenApiInputManifest(filePath: string): OpenApiInputManifest | null
   }
 }
 
+/** All successful bundle inputs, including generated producers; null means unknown. */
+export function getOpenApiGeneratorDependencies(resolver: PackageResolver): readonly string[] | null {
+  return readOpenApiInputManifest(
+    path.join(resolver.getOutputDir(), 'openapi.generated.inputs.json'),
+  )?.inputPaths ?? null
+}
+
+/**
+ * Returns source inputs from the last successful bundle, including paths since
+ * deleted. An empty result does not prove that no dependencies exist: missing or
+ * invalid manifests require the watcher's conservative unknown-change fallback.
+ */
+export function getOpenApiWatchInputs(resolver: PackageResolver): string[] {
+  const inputPaths = getOpenApiGeneratorDependencies(resolver)
+  if (!inputPaths) return []
+
+  const packageNames = new Set([
+    '@open-mercato/core',
+    ...resolver.loadEnabledModules().map((entry) => entry.from ?? '@open-mercato/core'),
+  ])
+  const generatedRoots = Array.from(new Set([
+    path.resolve(resolver.getOutputDir()),
+    ...Array.from(packageNames, (name) => path.resolve(resolver.getPackageOutputDir(name))),
+  ]))
+  return inputPaths.filter((inputPath) => !generatedRoots.some((root) => {
+    const relative = path.relative(root, inputPath)
+    return relative === '' || (
+      relative !== '..'
+      && !relative.startsWith(`..${path.sep}`)
+      && !path.isAbsolute(relative)
+    )
+  }))
+}
+
 function trackedPathRecord(filePath: string): string {
   try {
     const stat = fs.statSync(filePath)
@@ -115,6 +156,7 @@ function calculateOpenApiInputFingerprint(
   const appDir = resolver.getAppDir()
   const configPaths = [
     resolver.getModulesConfigPath(),
+    path.join(resolver.getOutputDir(), generatedDerivedCrudRouteIndex),
     path.join(rootDir, 'package.json'),
     path.join(rootDir, 'yarn.lock'),
     path.join(rootDir, 'package-lock.json'),
@@ -147,6 +189,45 @@ function resolveExistingPath(paths: string[]): string | null {
   return null
 }
 
+function findNearestPackageRoot(startDir: string): string | null {
+  let currentDir = startDir
+  while (true) {
+    if (fs.existsSync(path.join(currentDir, 'package.json'))) return currentDir
+    const parentDir = path.dirname(currentDir)
+    if (parentDir === currentDir) return null
+    currentDir = parentDir
+  }
+}
+
+/**
+ * Walk API directories and return files keyed by their extensionless relative path.
+ * Later bases override earlier ones, so pass the package directory before the app directory.
+ */
+function collectApiFiles(
+  bases: string[],
+  include: (name: string) => boolean,
+  skipDirs?: (name: string) => boolean,
+): Map<string, string> {
+  const files = new Map<string, string>()
+  const walk = (base: string, dir: string) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const fullPath = path.join(dir, entry.name)
+      if (entry.isDirectory()) {
+        if (entry.name === '__tests__' || entry.name === '__mocks__') continue
+        if (skipDirs?.(entry.name)) continue
+        walk(base, fullPath)
+      } else if (entry.isFile() && include(entry.name)) {
+        const relPath = path.relative(base, fullPath).split(path.sep).join('/')
+        files.set(stripModuleCodeExtension(relPath), fullPath)
+      }
+    }
+  }
+  for (const base of bases) {
+    if (fs.existsSync(base)) walk(base, base)
+  }
+  return files
+}
+
 /**
  * Find all API route files and extract their OpenAPI specs.
  */
@@ -163,50 +244,61 @@ async function findApiRoutes(
     const apiApp = path.join(roots.appBase, 'api')
     const apiPkg = path.join(roots.pkgBase, 'api')
 
-    // Scan route files
-    const routeFiles: Array<{ relativePath: string; fullPath: string }> = []
-
-    const walkDir = (dir: string, rel: string[] = []) => {
-      if (!fs.existsSync(dir)) return
-      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-        if (e.isDirectory()) {
-          if (e.name === '__tests__' || e.name === '__mocks__') continue
-          walkDir(path.join(dir, e.name), [...rel, e.name])
-        } else if (e.isFile() && isModuleRouteFile(e.name)) {
-          routeFiles.push({
-            relativePath: [...rel].join('/'),
-            fullPath: path.join(dir, e.name),
-          })
-        }
-      }
-    }
-
-    // Scan package first, then app (app overrides)
-    if (fs.existsSync(apiPkg)) walkDir(apiPkg)
-    if (fs.existsSync(apiApp)) walkDir(apiApp)
-
-    // Process unique routes (later app files overwrite earlier package files)
-    const filesByRelativePath = new Map<string, string>()
-    for (const { relativePath, fullPath } of routeFiles) {
-      filesByRelativePath.set(relativePath, fullPath)
-    }
-
-    for (const [relativePath, fullPath] of filesByRelativePath) {
-
-      // Build API path
-      const routeSegs = relativePath ? relativePath.split('/') : []
-      const apiPath = `/api/${modId}${routeSegs.length ? '/' + routeSegs.join('/') : ''}`
+    const addRoute = (fullPath: string, routeSegs: string[], methods: HttpMethod[], method?: HttpMethod) => {
+      const metadataPath = resolveNamedObjectExport(fullPath, 'metadata')?.path
+      const routePath = typeof metadataPath === 'string' && metadataPath
+        ? metadataPath
+        : `/${modId}${routeSegs.length ? '/' + routeSegs.join('/') : ''}`
+      const apiPath = `/api/${routePath.replace(/^\/+/, '')}`
         // Convert [param] to {param} for OpenAPI format
         .replace(/\[([^\]]+)\]/g, '{$1}')
 
       routes.push({
         path: fullPath,
-        methods: await detectMethods(fullPath),
+        moduleId: modId,
+        methods,
         openApiPath: apiPath,
+        ...(method ? { method } : {}),
       })
+    }
+
+    // Collect the same files the API route manifest serves (package first, app overrides):
+    // route.* files, plain api/*.ts files, and legacy api/<method>/*.ts files.
+    const routeFiles = collectApiFiles([apiPkg, apiApp], SCAN_CONFIGS.apiRoutes.include)
+    for (const [logicalPath, fullPath] of routeFiles) {
+      addRoute(fullPath, logicalPath.split('/').slice(0, -1), await detectMethods(fullPath))
+    }
+
+    const plainFiles = collectApiFiles(
+      [apiPkg, apiApp],
+      SCAN_CONFIGS.apiPlainFiles.include,
+      SCAN_CONFIGS.apiPlainFiles.skipDirs,
+    )
+    for (const [logicalPath, fullPath] of plainFiles) {
+      const methods = await detectMethods(fullPath)
+      if (methods.length === 0) continue
+      addRoute(fullPath, logicalPath.split('/'), methods)
+    }
+
+    for (const method of HTTP_METHODS) {
+      const methodDir = method.toLowerCase()
+      const methodFiles = collectApiFiles(
+        [path.join(apiPkg, methodDir), path.join(apiApp, methodDir)],
+        SCAN_CONFIGS.apiMethodFiles.include,
+      )
+      for (const [logicalPath, fullPath] of methodFiles) {
+        addRoute(fullPath, logicalPath.split('/'), [method], method)
+      }
     }
   }
 
+  const enabledIds = new Set(enabled.map(({ id }) => id))
+  const derived = readDerivedCrudFormSectionRouteIndex(resolver.getOutputDir())
+  routes.push(...derived.filter(({ moduleId }) => enabledIds.has(moduleId)).map(({ moduleId, routePath, methods, fileName }) => ({
+    moduleId, methods,
+    path: path.join(resolver.getOutputDir(), fileName),
+    openApiPath: `/api${routePath}`.replace(/\[([^\]]+)\]/g, '{$1}'),
+  })))
   return routes
 }
 
@@ -217,8 +309,7 @@ async function detectMethods(filePath: string): Promise<HttpMethod[]> {
   const methods: HttpMethod[] = []
   const content = fs.readFileSync(filePath, 'utf-8')
 
-  const methodPatterns: HttpMethod[] = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE']
-  for (const method of methodPatterns) {
+  for (const method of HTTP_METHODS) {
     // Check for export { GET }, export const GET, export async function GET
     const patterns = [
       new RegExp(`export\\s+(const|async\\s+function|function)\\s+${method}\\b`),
@@ -338,13 +429,6 @@ async function generateOpenApiViaBundle(
     return { doc: null, inputPaths: [] }
   }
 
-  const cacheDir = path.join(rootDir, 'node_modules', '.cache')
-  if (!fs.existsSync(cacheDir)) fs.mkdirSync(cacheDir, { recursive: true })
-
-  // Per-run file: `yarn dev`'s watcher and a CLI `generate` (e.g. after
-  // create-mercato-module init) can bundle concurrently, and a shared path let
-  // one process execute the other's half-written bundle ("Unexpected end of input").
-  const bundlePath = path.join(cacheDir, `_openapi-bundle-${process.pid}-${randomBytes(6).toString('hex')}.mjs`)
   let inputPaths: string[] = []
 
   // Build the entry script that imports all routes and calls buildOpenApiDocument
@@ -358,7 +442,7 @@ async function generateOpenApiViaBundle(
     importLines.push(`import * as R${i} from ${JSON.stringify(route.path)};`)
     // Use [param] format so normalizePath in buildOpenApiDocument extracts path params
     const bracketPath = route.openApiPath.replace(/\{([^}]+)\}/g, '[$1]')
-    routeMapLines.push(`  [${JSON.stringify(bracketPath)}, R${i}],`)
+    routeMapLines.push(`  [${JSON.stringify(bracketPath)}, ${JSON.stringify(route.moduleId)}, ${JSON.stringify(route.method ?? null)}, R${i}],`)
   }
 
   const entryScript = `${importLines.join('\n')}
@@ -368,12 +452,15 @@ ${routeMapLines.join('\n')}
 ];
 
 const modules = new Map();
-for (const [apiPath, mod] of routeEntries) {
-  const moduleId = apiPath.replace(/^\\/api\\//, '').split('/')[0];
+for (const [apiPath, moduleId, method, mod] of routeEntries) {
   if (!modules.has(moduleId)) modules.set(moduleId, { id: moduleId, apis: [] });
+  // Legacy per-method files serve only their directory's method, via a default or named handler.
+  const handlers = method
+    ? { [method]: mod.default ?? mod[method] ?? mod.handler, openApi: mod.openApi }
+    : mod;
   modules.get(moduleId).apis.push({
     path: apiPath,
-    handlers: mod,
+    handlers,
     metadata: mod.metadata,
   });
 }
@@ -426,7 +513,7 @@ process.stdout.write(JSON.stringify(deepClone(doc), (_, v) =>
           '  construct() { return p; },',
           '});',
           'export default p;',
-          'export const NextRequest = p, NextResponse = p, headers = p, cookies = p;',
+          'export const NextRequest = p, NextResponse = p, headers = p, cookies = p, after = p;',
           'export const redirect = p, notFound = p, useRouter = p, usePathname = p;',
           'export const useSearchParams = p, permanentRedirect = p, revalidatePath = p;',
         ].join('\n'),
@@ -478,12 +565,19 @@ process.stdout.write(JSON.stringify(deepClone(doc), (_, v) =>
         return undefined
       })
 
-      // #generated/* → core package generated/* (Node subpath imports)
+      // #generated/* → importer package generated/*, then core package generated/* (Node subpath imports)
       build.onResolve({ filter: /^#generated\// }, (args: any) => {
         const rest = args.path.slice('#generated/'.length)
-        const base = path.join(coreGeneratedRoot, rest)
-        for (const ext of ['.ts', '/index.ts']) {
-          if (fs.existsSync(base + ext)) return { path: base + ext }
+        const generatedRoots = [coreGeneratedRoot]
+        const importerPackageRoot = typeof args.importer === 'string' && args.importer
+          ? findNearestPackageRoot(path.dirname(args.importer))
+          : null
+        if (importerPackageRoot) generatedRoots.unshift(path.join(importerPackageRoot, 'generated'))
+        for (const generatedRoot of generatedRoots) {
+          const base = path.join(generatedRoot, rest)
+          for (const ext of ['.ts', '/index.ts']) {
+            if (fs.existsSync(base + ext)) return { path: base + ext }
+          }
         }
         return undefined
       })
@@ -531,6 +625,8 @@ process.stdout.write(JSON.stringify(deepClone(doc), (_, v) =>
     },
   }
 
+  const bundleDir = fs.mkdtempSync(path.join(resolver.getOutputDir(), '.openapi-'))
+  const bundlePath = path.join(bundleDir, 'bundle.mjs')
   try {
     const buildResult = await esbuild.build({
       stdin: {
@@ -544,7 +640,7 @@ process.stdout.write(JSON.stringify(deepClone(doc), (_, v) =>
       absWorkingDir: rootDir,
       format: 'esm',
       platform: 'node',
-      target: 'node18',
+      target: 'node24',
       outfile: bundlePath,
       write: true,
       ...(tsconfigPath ? { tsconfig: tsconfigPath } : {}),
@@ -605,16 +701,13 @@ process.stdout.write(JSON.stringify(deepClone(doc), (_, v) =>
         }
       }
     }
-    return { doc: null, inputPaths }
+    const qualifierFailure = /Cannot derive CrudForm section host: [^\r\n]+/.exec(`${errMsg}\n${String(stderr ?? '')}`)?.[0]
+    return { doc: null, inputPaths, qualifierFailure }
   } finally {
     // Shut down esbuild's persistent Go service so it does not deadlock at
     // process exit when a plugin request is still in flight.
     try { await esbuild.stop() } catch {}
-    // Clean up old files from previous tsx-based approach
-    try { fs.unlinkSync(bundlePath) } catch {}
-    for (const file of ['_openapi-bundle.mjs', '_openapi-register.mjs', '_openapi-loader.mjs', '_next-stub.cjs']) {
-      try { fs.unlinkSync(path.join(cacheDir, file)) } catch {}
-    }
+    try { fs.rmSync(bundleDir, { recursive: true, force: true }) } catch {}
   }
 }
 
@@ -658,7 +751,7 @@ function buildOpenApiPaths(routes: ApiRouteInfo[]): Record<string, any> {
     }
 
     if (Object.keys(pathEntry).length > 0) {
-      paths[route.openApiPath] = pathEntry
+      paths[route.openApiPath] = { ...paths[route.openApiPath], ...pathEntry }
     }
   }
 
@@ -713,6 +806,10 @@ export async function generateOpenApi(options: GenerateOpenApiOptions): Promise<
   // Try esbuild bundle approach first — produces full requestBody/response schemas
   const bundleResult = await generateOpenApiViaBundle(routes, resolver, quiet)
   let doc: Record<string, any> | null = bundleResult.doc
+
+  if (!doc && readDerivedCrudFormSectionRouteIndex(outputDir).length) {
+    throw new Error(bundleResult.qualifierFailure ?? '[generate] Could not validate generated CrudForm section-policy OpenAPI schemas')
+  }
 
   // Fallback to static regex approach (extracts operationId/summary/tags but no schemas)
   if (!doc) {

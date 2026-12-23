@@ -1,0 +1,13 @@
+{
+  "channel_apns.credentials.bundleId.helpText": "APNs 주제로 사용할 앱 번들 ID입니다.",
+  "channel_apns.credentials.bundleId.label": "앱 번들 ID",
+  "channel_apns.credentials.bundleId.placeholder": "com.example.app",
+  "channel_apns.credentials.keyId.helpText": "키 파일 이름 또는 Apple Developer 포털에 표시된 10자리 APNs 키 식별자입니다.",
+  "channel_apns.credentials.keyId.label": "키 ID",
+  "channel_apns.credentials.p8Key.helpText": "Apple Developer의 Keys에서 APNs 키를 생성하고 .p8 파일을 내려받아 여기에 내용을 붙여 넣으세요. 키는 암호화되어 저장됩니다.",
+  "channel_apns.credentials.p8Key.label": "APNs 인증 키(.p8)",
+  "channel_apns.credentials.production.helpText": "개발 중에 샌드박스 호스트를 사용하려면 이 옵션을 끄세요.",
+  "channel_apns.credentials.production.label": "APNs 프로덕션 호스트 사용",
+  "channel_apns.credentials.teamId.helpText": "Apple Developer 팀의 10자리 ID입니다.",
+  "channel_apns.credentials.teamId.label": "Apple 팀 ID"
+}

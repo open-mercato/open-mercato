@@ -165,16 +165,15 @@ yarn rebuild
 
 ---
 
-## 6. Install Yarn 4.12.0
+## 6. Enable Yarn via Corepack
 
-Corepack ships with Node.js. Enable it once per machine, then activate Yarn:
+Enable Corepack once in Ubuntu. It uses the Yarn version pinned in the checkout:
 
 ```bash
 corepack enable
-corepack prepare yarn@4.12.0 --activate
 ```
 
-Verify: `yarn --version` → `4.12.0`
+Verify from the checkout with `yarn --version`.
 
 ---
 
@@ -221,13 +220,7 @@ Choose one option for running PostgreSQL, Redis, and Meilisearch.
 
 Install [Docker Desktop for Windows](https://docs.docker.com/desktop/setup/install/windows-install/). During setup (or in **Settings → General**) enable **"Use the WSL 2 based engine"** and in **Settings → Resources → WSL integration** enable integration for your Ubuntu distribution.
 
-After Docker Desktop is running, `docker` and `docker compose` are available inside WSL2 without any additional installation. Start all services from the repository root:
-
-```bash
-yarn infra:up
-```
-
-Verify: `docker compose --project-directory . -f starters/docker/compose.infra.yml ps` — all three services (postgres, redis, meilisearch) should be `Up`.
+After Docker Desktop is running, `docker` and `docker compose` are available inside WSL2. `yarn setup` starts the required services when you set up the checkout below.
 
 ### Option B — Docker Engine natively inside WSL2
 
@@ -267,12 +260,6 @@ systemd=true
 ```
 Then restart WSL (`wsl --shutdown` from PowerShell). After that, Docker starts automatically on WSL boot.
 :::
-
-Start all services:
-
-```bash
-yarn infra:up
-```
 
 ---
 
@@ -350,25 +337,7 @@ git clone https://github.com/open-mercato/open-mercato.git
 cd open-mercato
 ```
 
-Copy the environment template:
-
-```bash
-cp apps/mercato/.env.example apps/mercato/.env
-```
-
-Edit `apps/mercato/.env`:
-
-```env
-DATABASE_URL=postgres://postgres:postgres@localhost:5432/open-mercato
-JWT_SECRET=change-me-dev-secret
-REDIS_URL=redis://localhost:6379
-```
-
-Generate a strong `JWT_SECRET`:
-
-```bash
-openssl rand -hex 32
-```
+If you are using the Windows-hosted database from step 9, copy `apps/mercato/.env.example` to `apps/mercato/.env` and set `DATABASE_URL` using the address and credentials from that step. Set the Redis and Meilisearch connection details for the services you are running. For a new environment, generate a strong `JWT_SECRET` with `openssl rand -hex 32`. To reconnect to an existing environment, keep the matching connection settings and encryption keys.
 
 :::tip Keep your project files inside WSL2
 For best performance, clone the repository inside the WSL2 filesystem (`~/projects/open-mercato`) rather than on the Windows drive (`/mnt/c/...`). Cross-filesystem I/O is significantly slower and can cause file-watch issues with Next.js.
@@ -380,30 +349,22 @@ For best performance, clone the repository inside the WSL2 filesystem (`~/projec
 
 ```bash
 yarn install
-yarn install-skills   # optional — only if you use an AI coding agent
-
-yarn build:packages
-yarn generate
-yarn build:packages   # second run required — compiles generated scripts
-
-yarn initialize
+yarn setup
 ```
 
-`yarn initialize` runs migrations, seeds roles, provisions an admin user, and loads demo CRM data. Add `--no-examples` to skip demo content. The admin credentials are printed at the end.
+On a fresh clone, you can run `node packages/starter/bin/om-start.mjs` instead to install dependencies and start setup in one step. If you already started and configured your own services, use `yarn setup --no-infra`. A Windows-hosted database reached through a non-loopback address also needs `--allow-remote-database=HOST:PORT/DATABASE` with its exact target.
 
-`yarn install` does not install agent skills — `yarn install-skills` is a separate, intentionally manual step that fetches the shared [open-mercato/skills](https://github.com/open-mercato/skills) collection into the gitignored `.agents/skills/` directory. Skip it if you do not use an AI coding agent; see [Setup steps](./setup#setup-steps-recommended) for the full explanation.
+On a fresh development database using fallback encryption, setup fills an empty `TENANT_DATA_ENCRYPTION_FALLBACK_KEY=` in `apps/mercato/.env`. Keep that key to read the encrypted data on future runs.
+
+Run `yarn install-skills` from a second terminal only if you use an AI coding agent. See [Setup steps](./setup#setup-steps-recommended) for details.
 
 ---
 
 ## 12. Start the app
 
-```bash
-yarn dev
-```
+Open **http://localhost:3000/backend** in your Windows browser when the dev runtime is ready. If setup initialized an empty database, use the credentials it printed. The compact runtime serves a splash page at **http://localhost:4000** with live startup progress. Press `d` to toggle raw logs.
 
-Open **http://localhost:3000/backend** in your Windows browser and sign in with the credentials printed by `yarn initialize`.
-
-The compact runtime also serves a splash page at **http://localhost:4000** with live startup progress. Press `d` while `yarn dev` is running to toggle raw log output.
+Run `yarn dev` for routine starts of an already configured checkout.
 
 On WSL2, raising the Linux inotify limits enables the preferred Turbopack dev server:
 
@@ -422,11 +383,10 @@ If the environment does not allow changing host sysctls (for example, a containe
 
 ```bash
 git pull
-yarn install
-yarn db:migrate
-yarn generate
-yarn dev
+yarn setup
 ```
+
+Rerun setup after an interrupted install or when reconnecting a re-cloned checkout to your services. Setup applies pending migrations and preserves initialized data.
 
 ---
 

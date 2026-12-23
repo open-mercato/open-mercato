@@ -19,7 +19,7 @@ import * as putawayAssign from '../putaway-tasks/[id]/assign/route'
 import * as putawayCancel from '../putaway-tasks/[id]/cancel/route'
 import * as putawayComplete from '../putaway-tasks/[id]/complete/route'
 import * as putawayStart from '../putaway-tasks/[id]/start/route'
-import * as reRunReservation from '../sales-orders/[salesOrderId]/re-run-reservation/route'
+import * as reRunReservation from '@open-mercato/core/modules/wms_sales/api/sales-orders/[salesOrderId]/re-run-reservation/route'
 
 type RouteCase = {
   name: string

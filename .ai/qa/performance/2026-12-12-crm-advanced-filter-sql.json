@@ -1,0 +1,1345 @@
+{
+  "baseline": "a9780c057ac54d1396e75c2facab682845ed22eb",
+  "fixed": "afbd7db7eff1d1236f3bcfcfdc5dfe9de489dc73",
+  "image": "postgres@sha256:266d3c257594e195b309ae9d1805e54c788f1d7b375f56bf6c367aac6c917e7b",
+  "fixtureCountPerResource": 108,
+  "includedCountPerResource": 105,
+  "pageSize": 50,
+  "warmupRequestsPerScenario": 1,
+  "measuredRequestsPerScenario": 3,
+  "testSha256": "6dd652c17741d5410023167a606396c90f0216185c30e3437df5c932257bc7bc",
+  "measurements": [
+    {
+      "resource": "people",
+      "scenario": "ordinary",
+      "page": 1,
+      "total": 108,
+      "itemCount": 50,
+      "orderedIdsSha256": "930f2c861edafacd9e1f07dbf0df79ce6e8476480545e554139eb85f4a355ede",
+      "baselineSamples": [
+        {
+          "statements": 8,
+          "byTable": {
+            "customer_entities": 7,
+            "customer_people": 1
+          }
+        },
+        {
+          "statements": 8,
+          "byTable": {
+            "customer_entities": 7,
+            "customer_people": 1
+          }
+        },
+        {
+          "statements": 8,
+          "byTable": {
+            "customer_entities": 7,
+            "customer_people": 1
+          }
+        }
+      ],
+      "fixedSamples": [
+        {
+          "statements": 4,
+          "byTable": {
+            "customer_entities": 3,
+            "customer_people": 1
+          }
+        },
+        {
+          "statements": 4,
+          "byTable": {
+            "customer_entities": 3,
+            "customer_people": 1
+          }
+        },
+        {
+          "statements": 4,
+          "byTable": {
+            "customer_entities": 3,
+            "customer_people": 1
+          }
+        }
+      ]
+    },
+    {
+      "resource": "people",
+      "scenario": "ordinary",
+      "page": 2,
+      "total": 108,
+      "itemCount": 50,
+      "orderedIdsSha256": "6e75e29df033af655f7c9d8e70124efa2ba3577cc98d50a0ed4f4abf408efb62",
+      "baselineSamples": [
+        {
+          "statements": 8,
+          "byTable": {
+            "customer_entities": 7,
+            "customer_people": 1
+          }
+        },
+        {
+          "statements": 8,
+          "byTable": {
+            "customer_entities": 7,
+            "customer_people": 1
+          }
+        },
+        {
+          "statements": 8,
+          "byTable": {
+            "customer_entities": 7,
+            "customer_people": 1
+          }
+        }
+      ],
+      "fixedSamples": [
+        {
+          "statements": 4,
+          "byTable": {
+            "customer_entities": 3,
+            "customer_people": 1
+          }
+        },
+        {
+          "statements": 4,
+          "byTable": {
+            "customer_entities": 3,
+            "customer_people": 1
+          }
+        },
+        {
+          "statements": 4,
+          "byTable": {
+            "customer_entities": 3,
+            "customer_people": 1
+          }
+        }
+      ]
+    },
+    {
+      "resource": "people",
+      "scenario": "ordinary",
+      "page": 3,
+      "total": 108,
+      "itemCount": 8,
+      "orderedIdsSha256": "ceb5fc9a36891479dd1ec9964a9618ad051e220abc7291796358f2f288d8f462",
+      "baselineSamples": [
+        {
+          "statements": 8,
+          "byTable": {
+            "customer_entities": 7,
+            "customer_people": 1
+          }
+        },
+        {
+          "statements": 8,
+          "byTable": {
+            "customer_entities": 7,
+            "customer_people": 1
+          }
+        },
+        {
+          "statements": 8,
+          "byTable": {
+            "customer_entities": 7,
+            "customer_people": 1
+          }
+        }
+      ],
+      "fixedSamples": [
+        {
+          "statements": 4,
+          "byTable": {
+            "customer_entities": 3,
+            "customer_people": 1
+          }
+        },
+        {
+          "statements": 4,
+          "byTable": {
+            "customer_entities": 3,
+            "customer_people": 1
+          }
+        },
+        {
+          "statements": 4,
+          "byTable": {
+            "customer_entities": 3,
+            "customer_people": 1
+          }
+        }
+      ]
+    },
+    {
+      "resource": "people",
+      "scenario": "ordinary",
+      "page": 4,
+      "total": 108,
+      "itemCount": 0,
+      "orderedIdsSha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "baselineSamples": [
+        {
+          "statements": 6,
+          "byTable": {
+            "customer_entities": 6
+          }
+        },
+        {
+          "statements": 6,
+          "byTable": {
+            "customer_entities": 6
+          }
+        },
+        {
+          "statements": 6,
+          "byTable": {
+            "customer_entities": 6
+          }
+        }
+      ],
+      "fixedSamples": [
+        {
+          "statements": 2,
+          "byTable": {
+            "customer_entities": 2
+          }
+        },
+        {
+          "statements": 2,
+          "byTable": {
+            "customer_entities": 2
+          }
+        },
+        {
+          "statements": 2,
+          "byTable": {
+            "customer_entities": 2
+          }
+        }
+      ]
+    },
+    {
+      "resource": "people",
+      "scenario": "encrypted-exclusion",
+      "page": 1,
+      "total": 105,
+      "itemCount": 50,
+      "orderedIdsSha256": "930f2c861edafacd9e1f07dbf0df79ce6e8476480545e554139eb85f4a355ede",
+      "baselineSamples": [
+        {
+          "statements": 8,
+          "byTable": {
+            "customer_entities": 7,
+            "customer_people": 1
+          }
+        },
+        {
+          "statements": 8,
+          "byTable": {
+            "customer_entities": 7,
+            "customer_people": 1
+          }
+        },
+        {
+          "statements": 8,
+          "byTable": {
+            "customer_entities": 7,
+            "customer_people": 1
+          }
+        }
+      ],
+      "fixedSamples": [
+        {
+          "statements": 4,
+          "byTable": {
+            "customer_entities": 3,
+            "customer_people": 1
+          }
+        },
+        {
+          "statements": 4,
+          "byTable": {
+            "customer_entities": 3,
+            "customer_people": 1
+          }
+        },
+        {
+          "statements": 4,
+          "byTable": {
+            "customer_entities": 3,
+            "customer_people": 1
+          }
+        }
+      ]
+    },
+    {
+      "resource": "people",
+      "scenario": "encrypted-exclusion",
+      "page": 2,
+      "total": 105,
+      "itemCount": 50,
+      "orderedIdsSha256": "6e75e29df033af655f7c9d8e70124efa2ba3577cc98d50a0ed4f4abf408efb62",
+      "baselineSamples": [
+        {
+          "statements": 8,
+          "byTable": {
+            "customer_entities": 7,
+            "customer_people": 1
+          }
+        },
+        {
+          "statements": 8,
+          "byTable": {
+            "customer_entities": 7,
+            "customer_people": 1
+          }
+        },
+        {
+          "statements": 8,
+          "byTable": {
+            "customer_entities": 7,
+            "customer_people": 1
+          }
+        }
+      ],
+      "fixedSamples": [
+        {
+          "statements": 4,
+          "byTable": {
+            "customer_entities": 3,
+            "customer_people": 1
+          }
+        },
+        {
+          "statements": 4,
+          "byTable": {
+            "customer_entities": 3,
+            "customer_people": 1
+          }
+        },
+        {
+          "statements": 4,
+          "byTable": {
+            "customer_entities": 3,
+            "customer_people": 1
+          }
+        }
+      ]
+    },
+    {
+      "resource": "people",
+      "scenario": "encrypted-exclusion",
+      "page": 3,
+      "total": 105,
+      "itemCount": 5,
+      "orderedIdsSha256": "e59b302ceadb431783572f406a37d19e4fa7330aec0a6aa4633b8e77ebeaa38d",
+      "baselineSamples": [
+        {
+          "statements": 8,
+          "byTable": {
+            "customer_entities": 7,
+            "customer_people": 1
+          }
+        },
+        {
+          "statements": 8,
+          "byTable": {
+            "customer_entities": 7,
+            "customer_people": 1
+          }
+        },
+        {
+          "statements": 8,
+          "byTable": {
+            "customer_entities": 7,
+            "customer_people": 1
+          }
+        }
+      ],
+      "fixedSamples": [
+        {
+          "statements": 4,
+          "byTable": {
+            "customer_entities": 3,
+            "customer_people": 1
+          }
+        },
+        {
+          "statements": 4,
+          "byTable": {
+            "customer_entities": 3,
+            "customer_people": 1
+          }
+        },
+        {
+          "statements": 4,
+          "byTable": {
+            "customer_entities": 3,
+            "customer_people": 1
+          }
+        }
+      ]
+    },
+    {
+      "resource": "people",
+      "scenario": "encrypted-exclusion",
+      "page": 4,
+      "total": 105,
+      "itemCount": 0,
+      "orderedIdsSha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "baselineSamples": [
+        {
+          "statements": 6,
+          "byTable": {
+            "customer_entities": 6
+          }
+        },
+        {
+          "statements": 6,
+          "byTable": {
+            "customer_entities": 6
+          }
+        },
+        {
+          "statements": 6,
+          "byTable": {
+            "customer_entities": 6
+          }
+        }
+      ],
+      "fixedSamples": [
+        {
+          "statements": 2,
+          "byTable": {
+            "customer_entities": 2
+          }
+        },
+        {
+          "statements": 2,
+          "byTable": {
+            "customer_entities": 2
+          }
+        },
+        {
+          "statements": 2,
+          "byTable": {
+            "customer_entities": 2
+          }
+        }
+      ]
+    },
+    {
+      "resource": "companies",
+      "scenario": "ordinary",
+      "page": 1,
+      "total": 108,
+      "itemCount": 50,
+      "orderedIdsSha256": "a319491b59ab3e19e3e1e2211fc8e1127a450d58fd8eac4ba7c3eeca0c0b3082",
+      "baselineSamples": [
+        {
+          "statements": 7,
+          "byTable": {
+            "customer_entities": 6,
+            "customer_companies": 1
+          }
+        },
+        {
+          "statements": 7,
+          "byTable": {
+            "customer_entities": 6,
+            "customer_companies": 1
+          }
+        },
+        {
+          "statements": 7,
+          "byTable": {
+            "customer_entities": 6,
+            "customer_companies": 1
+          }
+        }
+      ],
+      "fixedSamples": [
+        {
+          "statements": 3,
+          "byTable": {
+            "customer_entities": 2,
+            "customer_companies": 1
+          }
+        },
+        {
+          "statements": 3,
+          "byTable": {
+            "customer_entities": 2,
+            "customer_companies": 1
+          }
+        },
+        {
+          "statements": 3,
+          "byTable": {
+            "customer_entities": 2,
+            "customer_companies": 1
+          }
+        }
+      ]
+    },
+    {
+      "resource": "companies",
+      "scenario": "ordinary",
+      "page": 2,
+      "total": 108,
+      "itemCount": 50,
+      "orderedIdsSha256": "d056feb1e1b5ca0d297fb178f81873ea0dce17dc3cdb6c79d1c6f540217672fc",
+      "baselineSamples": [
+        {
+          "statements": 7,
+          "byTable": {
+            "customer_entities": 6,
+            "customer_companies": 1
+          }
+        },
+        {
+          "statements": 7,
+          "byTable": {
+            "customer_entities": 6,
+            "customer_companies": 1
+          }
+        },
+        {
+          "statements": 7,
+          "byTable": {
+            "customer_entities": 6,
+            "customer_companies": 1
+          }
+        }
+      ],
+      "fixedSamples": [
+        {
+          "statements": 3,
+          "byTable": {
+            "customer_entities": 2,
+            "customer_companies": 1
+          }
+        },
+        {
+          "statements": 3,
+          "byTable": {
+            "customer_entities": 2,
+            "customer_companies": 1
+          }
+        },
+        {
+          "statements": 3,
+          "byTable": {
+            "customer_entities": 2,
+            "customer_companies": 1
+          }
+        }
+      ]
+    },
+    {
+      "resource": "companies",
+      "scenario": "ordinary",
+      "page": 3,
+      "total": 108,
+      "itemCount": 8,
+      "orderedIdsSha256": "6675501d3a66dd683f365e75bc5b3e5aa26b026880ea5328a0e06b47d8493a54",
+      "baselineSamples": [
+        {
+          "statements": 7,
+          "byTable": {
+            "customer_entities": 6,
+            "customer_companies": 1
+          }
+        },
+        {
+          "statements": 7,
+          "byTable": {
+            "customer_entities": 6,
+            "customer_companies": 1
+          }
+        },
+        {
+          "statements": 7,
+          "byTable": {
+            "customer_entities": 6,
+            "customer_companies": 1
+          }
+        }
+      ],
+      "fixedSamples": [
+        {
+          "statements": 3,
+          "byTable": {
+            "customer_entities": 2,
+            "customer_companies": 1
+          }
+        },
+        {
+          "statements": 3,
+          "byTable": {
+            "customer_entities": 2,
+            "customer_companies": 1
+          }
+        },
+        {
+          "statements": 3,
+          "byTable": {
+            "customer_entities": 2,
+            "customer_companies": 1
+          }
+        }
+      ]
+    },
+    {
+      "resource": "companies",
+      "scenario": "ordinary",
+      "page": 4,
+      "total": 108,
+      "itemCount": 0,
+      "orderedIdsSha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "baselineSamples": [
+        {
+          "statements": 6,
+          "byTable": {
+            "customer_entities": 6
+          }
+        },
+        {
+          "statements": 6,
+          "byTable": {
+            "customer_entities": 6
+          }
+        },
+        {
+          "statements": 6,
+          "byTable": {
+            "customer_entities": 6
+          }
+        }
+      ],
+      "fixedSamples": [
+        {
+          "statements": 2,
+          "byTable": {
+            "customer_entities": 2
+          }
+        },
+        {
+          "statements": 2,
+          "byTable": {
+            "customer_entities": 2
+          }
+        },
+        {
+          "statements": 2,
+          "byTable": {
+            "customer_entities": 2
+          }
+        }
+      ]
+    },
+    {
+      "resource": "companies",
+      "scenario": "encrypted-exclusion",
+      "page": 1,
+      "total": 105,
+      "itemCount": 50,
+      "orderedIdsSha256": "a319491b59ab3e19e3e1e2211fc8e1127a450d58fd8eac4ba7c3eeca0c0b3082",
+      "baselineSamples": [
+        {
+          "statements": 7,
+          "byTable": {
+            "customer_entities": 6,
+            "customer_companies": 1
+          }
+        },
+        {
+          "statements": 7,
+          "byTable": {
+            "customer_entities": 6,
+            "customer_companies": 1
+          }
+        },
+        {
+          "statements": 7,
+          "byTable": {
+            "customer_entities": 6,
+            "customer_companies": 1
+          }
+        }
+      ],
+      "fixedSamples": [
+        {
+          "statements": 3,
+          "byTable": {
+            "customer_entities": 2,
+            "customer_companies": 1
+          }
+        },
+        {
+          "statements": 3,
+          "byTable": {
+            "customer_entities": 2,
+            "customer_companies": 1
+          }
+        },
+        {
+          "statements": 3,
+          "byTable": {
+            "customer_entities": 2,
+            "customer_companies": 1
+          }
+        }
+      ]
+    },
+    {
+      "resource": "companies",
+      "scenario": "encrypted-exclusion",
+      "page": 2,
+      "total": 105,
+      "itemCount": 50,
+      "orderedIdsSha256": "d056feb1e1b5ca0d297fb178f81873ea0dce17dc3cdb6c79d1c6f540217672fc",
+      "baselineSamples": [
+        {
+          "statements": 7,
+          "byTable": {
+            "customer_entities": 6,
+            "customer_companies": 1
+          }
+        },
+        {
+          "statements": 7,
+          "byTable": {
+            "customer_entities": 6,
+            "customer_companies": 1
+          }
+        },
+        {
+          "statements": 7,
+          "byTable": {
+            "customer_entities": 6,
+            "customer_companies": 1
+          }
+        }
+      ],
+      "fixedSamples": [
+        {
+          "statements": 3,
+          "byTable": {
+            "customer_entities": 2,
+            "customer_companies": 1
+          }
+        },
+        {
+          "statements": 3,
+          "byTable": {
+            "customer_entities": 2,
+            "customer_companies": 1
+          }
+        },
+        {
+          "statements": 3,
+          "byTable": {
+            "customer_entities": 2,
+            "customer_companies": 1
+          }
+        }
+      ]
+    },
+    {
+      "resource": "companies",
+      "scenario": "encrypted-exclusion",
+      "page": 3,
+      "total": 105,
+      "itemCount": 5,
+      "orderedIdsSha256": "4ec61553146d9917e5f6835e160f9882f0f47a91b8374330bc5030f15a9d9097",
+      "baselineSamples": [
+        {
+          "statements": 7,
+          "byTable": {
+            "customer_entities": 6,
+            "customer_companies": 1
+          }
+        },
+        {
+          "statements": 7,
+          "byTable": {
+            "customer_entities": 6,
+            "customer_companies": 1
+          }
+        },
+        {
+          "statements": 7,
+          "byTable": {
+            "customer_entities": 6,
+            "customer_companies": 1
+          }
+        }
+      ],
+      "fixedSamples": [
+        {
+          "statements": 3,
+          "byTable": {
+            "customer_entities": 2,
+            "customer_companies": 1
+          }
+        },
+        {
+          "statements": 3,
+          "byTable": {
+            "customer_entities": 2,
+            "customer_companies": 1
+          }
+        },
+        {
+          "statements": 3,
+          "byTable": {
+            "customer_entities": 2,
+            "customer_companies": 1
+          }
+        }
+      ]
+    },
+    {
+      "resource": "companies",
+      "scenario": "encrypted-exclusion",
+      "page": 4,
+      "total": 105,
+      "itemCount": 0,
+      "orderedIdsSha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "baselineSamples": [
+        {
+          "statements": 6,
+          "byTable": {
+            "customer_entities": 6
+          }
+        },
+        {
+          "statements": 6,
+          "byTable": {
+            "customer_entities": 6
+          }
+        },
+        {
+          "statements": 6,
+          "byTable": {
+            "customer_entities": 6
+          }
+        }
+      ],
+      "fixedSamples": [
+        {
+          "statements": 2,
+          "byTable": {
+            "customer_entities": 2
+          }
+        },
+        {
+          "statements": 2,
+          "byTable": {
+            "customer_entities": 2
+          }
+        },
+        {
+          "statements": 2,
+          "byTable": {
+            "customer_entities": 2
+          }
+        }
+      ]
+    },
+    {
+      "resource": "deals",
+      "scenario": "ordinary",
+      "page": 1,
+      "total": 108,
+      "itemCount": 50,
+      "orderedIdsSha256": "7d67d86c6557f1bb446db3e714de323d4a98b55e810626eb5e37ea9d90b120a9",
+      "baselineSamples": [
+        {
+          "statements": 9,
+          "byTable": {
+            "customer_deals": 6,
+            "custom_field_defs": 1,
+            "customer_deal_people": 1,
+            "customer_deal_companies": 1
+          }
+        },
+        {
+          "statements": 9,
+          "byTable": {
+            "customer_deals": 6,
+            "custom_field_defs": 1,
+            "customer_deal_people": 1,
+            "customer_deal_companies": 1
+          }
+        },
+        {
+          "statements": 9,
+          "byTable": {
+            "customer_deals": 6,
+            "custom_field_defs": 1,
+            "customer_deal_people": 1,
+            "customer_deal_companies": 1
+          }
+        }
+      ],
+      "fixedSamples": [
+        {
+          "statements": 5,
+          "byTable": {
+            "customer_deals": 2,
+            "custom_field_defs": 1,
+            "customer_deal_people": 1,
+            "customer_deal_companies": 1
+          }
+        },
+        {
+          "statements": 5,
+          "byTable": {
+            "customer_deals": 2,
+            "custom_field_defs": 1,
+            "customer_deal_people": 1,
+            "customer_deal_companies": 1
+          }
+        },
+        {
+          "statements": 5,
+          "byTable": {
+            "customer_deals": 2,
+            "custom_field_defs": 1,
+            "customer_deal_people": 1,
+            "customer_deal_companies": 1
+          }
+        }
+      ]
+    },
+    {
+      "resource": "deals",
+      "scenario": "ordinary",
+      "page": 2,
+      "total": 108,
+      "itemCount": 50,
+      "orderedIdsSha256": "e7bfbaafe7bc733109e5d49f8ec574522edecd918df1e420a360ad80fa54687a",
+      "baselineSamples": [
+        {
+          "statements": 9,
+          "byTable": {
+            "customer_deals": 6,
+            "custom_field_defs": 1,
+            "customer_deal_people": 1,
+            "customer_deal_companies": 1
+          }
+        },
+        {
+          "statements": 9,
+          "byTable": {
+            "customer_deals": 6,
+            "custom_field_defs": 1,
+            "customer_deal_people": 1,
+            "customer_deal_companies": 1
+          }
+        },
+        {
+          "statements": 9,
+          "byTable": {
+            "customer_deals": 6,
+            "custom_field_defs": 1,
+            "customer_deal_people": 1,
+            "customer_deal_companies": 1
+          }
+        }
+      ],
+      "fixedSamples": [
+        {
+          "statements": 5,
+          "byTable": {
+            "customer_deals": 2,
+            "custom_field_defs": 1,
+            "customer_deal_people": 1,
+            "customer_deal_companies": 1
+          }
+        },
+        {
+          "statements": 5,
+          "byTable": {
+            "customer_deals": 2,
+            "custom_field_defs": 1,
+            "customer_deal_people": 1,
+            "customer_deal_companies": 1
+          }
+        },
+        {
+          "statements": 5,
+          "byTable": {
+            "customer_deals": 2,
+            "custom_field_defs": 1,
+            "customer_deal_people": 1,
+            "customer_deal_companies": 1
+          }
+        }
+      ]
+    },
+    {
+      "resource": "deals",
+      "scenario": "ordinary",
+      "page": 3,
+      "total": 108,
+      "itemCount": 8,
+      "orderedIdsSha256": "d8b00254291977ced3e6b43f95c886134ab0400ed095a188e9f2bb0afdcddc4a",
+      "baselineSamples": [
+        {
+          "statements": 9,
+          "byTable": {
+            "customer_deals": 6,
+            "custom_field_defs": 1,
+            "customer_deal_people": 1,
+            "customer_deal_companies": 1
+          }
+        },
+        {
+          "statements": 9,
+          "byTable": {
+            "customer_deals": 6,
+            "custom_field_defs": 1,
+            "customer_deal_people": 1,
+            "customer_deal_companies": 1
+          }
+        },
+        {
+          "statements": 9,
+          "byTable": {
+            "customer_deals": 6,
+            "custom_field_defs": 1,
+            "customer_deal_people": 1,
+            "customer_deal_companies": 1
+          }
+        }
+      ],
+      "fixedSamples": [
+        {
+          "statements": 5,
+          "byTable": {
+            "customer_deals": 2,
+            "custom_field_defs": 1,
+            "customer_deal_people": 1,
+            "customer_deal_companies": 1
+          }
+        },
+        {
+          "statements": 5,
+          "byTable": {
+            "customer_deals": 2,
+            "custom_field_defs": 1,
+            "customer_deal_people": 1,
+            "customer_deal_companies": 1
+          }
+        },
+        {
+          "statements": 5,
+          "byTable": {
+            "customer_deals": 2,
+            "custom_field_defs": 1,
+            "customer_deal_people": 1,
+            "customer_deal_companies": 1
+          }
+        }
+      ]
+    },
+    {
+      "resource": "deals",
+      "scenario": "ordinary",
+      "page": 4,
+      "total": 108,
+      "itemCount": 0,
+      "orderedIdsSha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "baselineSamples": [
+        {
+          "statements": 6,
+          "byTable": {
+            "customer_deals": 6
+          }
+        },
+        {
+          "statements": 6,
+          "byTable": {
+            "customer_deals": 6
+          }
+        },
+        {
+          "statements": 6,
+          "byTable": {
+            "customer_deals": 6
+          }
+        }
+      ],
+      "fixedSamples": [
+        {
+          "statements": 2,
+          "byTable": {
+            "customer_deals": 2
+          }
+        },
+        {
+          "statements": 2,
+          "byTable": {
+            "customer_deals": 2
+          }
+        },
+        {
+          "statements": 2,
+          "byTable": {
+            "customer_deals": 2
+          }
+        }
+      ]
+    },
+    {
+      "resource": "deals",
+      "scenario": "encrypted-exclusion",
+      "page": 1,
+      "total": 105,
+      "itemCount": 50,
+      "orderedIdsSha256": "7d67d86c6557f1bb446db3e714de323d4a98b55e810626eb5e37ea9d90b120a9",
+      "baselineSamples": [
+        {
+          "statements": 9,
+          "byTable": {
+            "customer_deals": 6,
+            "custom_field_defs": 1,
+            "customer_deal_people": 1,
+            "customer_deal_companies": 1
+          }
+        },
+        {
+          "statements": 9,
+          "byTable": {
+            "customer_deals": 6,
+            "custom_field_defs": 1,
+            "customer_deal_people": 1,
+            "customer_deal_companies": 1
+          }
+        },
+        {
+          "statements": 9,
+          "byTable": {
+            "customer_deals": 6,
+            "custom_field_defs": 1,
+            "customer_deal_people": 1,
+            "customer_deal_companies": 1
+          }
+        }
+      ],
+      "fixedSamples": [
+        {
+          "statements": 5,
+          "byTable": {
+            "customer_deals": 2,
+            "custom_field_defs": 1,
+            "customer_deal_people": 1,
+            "customer_deal_companies": 1
+          }
+        },
+        {
+          "statements": 5,
+          "byTable": {
+            "customer_deals": 2,
+            "custom_field_defs": 1,
+            "customer_deal_people": 1,
+            "customer_deal_companies": 1
+          }
+        },
+        {
+          "statements": 5,
+          "byTable": {
+            "customer_deals": 2,
+            "custom_field_defs": 1,
+            "customer_deal_people": 1,
+            "customer_deal_companies": 1
+          }
+        }
+      ]
+    },
+    {
+      "resource": "deals",
+      "scenario": "encrypted-exclusion",
+      "page": 2,
+      "total": 105,
+      "itemCount": 50,
+      "orderedIdsSha256": "e7bfbaafe7bc733109e5d49f8ec574522edecd918df1e420a360ad80fa54687a",
+      "baselineSamples": [
+        {
+          "statements": 9,
+          "byTable": {
+            "customer_deals": 6,
+            "custom_field_defs": 1,
+            "customer_deal_people": 1,
+            "customer_deal_companies": 1
+          }
+        },
+        {
+          "statements": 9,
+          "byTable": {
+            "customer_deals": 6,
+            "custom_field_defs": 1,
+            "customer_deal_people": 1,
+            "customer_deal_companies": 1
+          }
+        },
+        {
+          "statements": 9,
+          "byTable": {
+            "customer_deals": 6,
+            "custom_field_defs": 1,
+            "customer_deal_people": 1,
+            "customer_deal_companies": 1
+          }
+        }
+      ],
+      "fixedSamples": [
+        {
+          "statements": 5,
+          "byTable": {
+            "customer_deals": 2,
+            "custom_field_defs": 1,
+            "customer_deal_people": 1,
+            "customer_deal_companies": 1
+          }
+        },
+        {
+          "statements": 5,
+          "byTable": {
+            "customer_deals": 2,
+            "custom_field_defs": 1,
+            "customer_deal_people": 1,
+            "customer_deal_companies": 1
+          }
+        },
+        {
+          "statements": 5,
+          "byTable": {
+            "customer_deals": 2,
+            "custom_field_defs": 1,
+            "customer_deal_people": 1,
+            "customer_deal_companies": 1
+          }
+        }
+      ]
+    },
+    {
+      "resource": "deals",
+      "scenario": "encrypted-exclusion",
+      "page": 3,
+      "total": 105,
+      "itemCount": 5,
+      "orderedIdsSha256": "b3c65196a98e874f5a306901d4aaa461dcd1afa26a9b370d83a364767e8ab90c",
+      "baselineSamples": [
+        {
+          "statements": 9,
+          "byTable": {
+            "customer_deals": 6,
+            "custom_field_defs": 1,
+            "customer_deal_people": 1,
+            "customer_deal_companies": 1
+          }
+        },
+        {
+          "statements": 9,
+          "byTable": {
+            "customer_deals": 6,
+            "custom_field_defs": 1,
+            "customer_deal_people": 1,
+            "customer_deal_companies": 1
+          }
+        },
+        {
+          "statements": 9,
+          "byTable": {
+            "customer_deals": 6,
+            "custom_field_defs": 1,
+            "customer_deal_people": 1,
+            "customer_deal_companies": 1
+          }
+        }
+      ],
+      "fixedSamples": [
+        {
+          "statements": 5,
+          "byTable": {
+            "customer_deals": 2,
+            "custom_field_defs": 1,
+            "customer_deal_people": 1,
+            "customer_deal_companies": 1
+          }
+        },
+        {
+          "statements": 5,
+          "byTable": {
+            "customer_deals": 2,
+            "custom_field_defs": 1,
+            "customer_deal_people": 1,
+            "customer_deal_companies": 1
+          }
+        },
+        {
+          "statements": 5,
+          "byTable": {
+            "customer_deals": 2,
+            "custom_field_defs": 1,
+            "customer_deal_people": 1,
+            "customer_deal_companies": 1
+          }
+        }
+      ]
+    },
+    {
+      "resource": "deals",
+      "scenario": "encrypted-exclusion",
+      "page": 4,
+      "total": 105,
+      "itemCount": 0,
+      "orderedIdsSha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "baselineSamples": [
+        {
+          "statements": 6,
+          "byTable": {
+            "customer_deals": 6
+          }
+        },
+        {
+          "statements": 6,
+          "byTable": {
+            "customer_deals": 6
+          }
+        },
+        {
+          "statements": 6,
+          "byTable": {
+            "customer_deals": 6
+          }
+        }
+      ],
+      "fixedSamples": [
+        {
+          "statements": 2,
+          "byTable": {
+            "customer_deals": 2
+          }
+        },
+        {
+          "statements": 2,
+          "byTable": {
+            "customer_deals": 2
+          }
+        },
+        {
+          "statements": 2,
+          "byTable": {
+            "customer_deals": 2
+          }
+        }
+      ]
+    }
+  ]
+}

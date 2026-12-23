@@ -130,8 +130,12 @@ describe('verifyClientCredentials timing equalization', () => {
     expect(result).toBeNull()
     expect(verifyApiKey).toHaveBeenCalledTimes(1)
     expect(verifyApiKey.mock.calls[0][0]).toBe(CLIENT_SECRET)
-    expect(verifyApiKey.mock.calls[0][1]).toMatch(/^\$2[aby]\$10\$/)
+    expect(verifyApiKey.mock.calls[0][1]).toMatch(/^\$2[aby]\$12\$/)
     expect(verifyApiKey.mock.calls[0][1]).not.toBe(REAL_KEY_HASH)
+    expect(verifyApiKey.mock.calls[0][2]).toEqual({
+      lane: 'oauth',
+      partitionKey: '99999999-9999-4999-8999-999999999999',
+    })
   })
 
   it('runs a bcrypt compare when a known principal has no stored client secret', async () => {
@@ -146,7 +150,7 @@ describe('verifyClientCredentials timing equalization', () => {
 
     expect(result).toBeNull()
     expect(verifyApiKey).toHaveBeenCalledTimes(1)
-    expect(verifyApiKey.mock.calls[0][1]).toMatch(/^\$2[aby]\$10\$/)
+    expect(verifyApiKey.mock.calls[0][1]).toMatch(/^\$2[aby]\$12\$/)
   })
 
   it('runs a bcrypt compare when every stored client secret has expired', async () => {
@@ -177,7 +181,10 @@ describe('verifyClientCredentials timing equalization', () => {
     })
 
     expect(verifyApiKey).toHaveBeenCalledTimes(1)
-    expect(verifyApiKey).toHaveBeenCalledWith(CLIENT_SECRET, REAL_KEY_HASH)
+    expect(verifyApiKey).toHaveBeenCalledWith(CLIENT_SECRET, REAL_KEY_HASH, {
+      lane: 'oauth',
+      partitionKey: principal.id.toLowerCase(),
+    })
   })
 
   it('never authenticates an unknown client even if the dummy compare resolves true', async () => {

@@ -47,6 +47,7 @@ let capturedSubmit: SubmitHandler | null = null
 let formValues: FormValues = {}
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
+  ...jest.requireActual('@open-mercato/ui/backend/utils/apiCall'),
   apiCall: (...args: unknown[]) => mockApiCall(...args),
   withScopedApiRequestHeaders: async (
     _headers: unknown,
@@ -72,6 +73,7 @@ jest.mock('@open-mercato/ui/backend/utils/customFieldValues', () => ({
 }))
 
 jest.mock('../optimisticLock', () => ({
+  ...jest.requireActual('../optimisticLock'),
   handleSectionMutationError: () => false,
 }))
 
@@ -267,6 +269,8 @@ const shippedLine: SalesLineRecord = {
 }
 
 type DialogOverrides = {
+  currencyCode?: string
+  initialLine?: SalesLineRecord
   shippedQuantity?: number
   shippedQuantityResolved?: boolean
 }
@@ -604,7 +608,7 @@ describe('LineItemDialog shipped-line lock (issue #5248)', () => {
         ? { items: [{ code: 'ETH', decimalPlaces: 18 }] }
         : catalogResponses(url),
     }))
-    renderDialog({ shippedQuantity: 0 })
+    renderDialog({ shippedQuantity: 0, currencyCode: 'ETH', initialLine: { ...shippedLine, currencyCode: 'ETH' } })
     await waitFor(() => expect(capturedSubmit).toBeTruthy())
 
     await act(async () => {

@@ -3,8 +3,10 @@ import { z } from 'zod'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
-import { validateCrudMutationGuard, runCrudMutationGuardAfterSuccess } from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
+import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { CrudHttpError, isCrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { resolveDetailTenantScope } from '@open-mercato/shared/lib/crud/detailTenantScope'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { isOrganizationReadAccessAllowed } from '@open-mercato/core/modules/directory/utils/organizationScopeGuard'
@@ -127,14 +129,21 @@ async function resolveEntityRouteScope(
   entityId: string,
   translate: Translator,
 ) {
+  const tenantScope = resolveDetailTenantScope(
+    { id: entityId, kind: entityType, deletedAt: null },
+    auth,
+  )
+  if (!tenantScope.allowed) {
+    throw notFound(translate('customers.errors.customer_not_found', 'Customer not found'))
+  }
   const entity = await findOneWithDecryption(
     em,
     CustomerEntity,
-    { id: entityId, kind: entityType, tenantId: auth.tenantId, deletedAt: null },
+    tenantScope.where,
     undefined,
-    { tenantId: auth.tenantId, organizationId: resolveSingleOrganizationIdOrDeny(scope, auth) ?? null },
+    { tenantId: tenantScope.tenantId, organizationId: resolveSingleOrganizationIdOrDeny(scope, auth) ?? null },
   )
-  if (!entity || entity.tenantId !== auth.tenantId) {
+  if (!entity || (tenantScope.tenantId !== null && entity.tenantId !== tenantScope.tenantId)) {
     throw notFound(translate('customers.errors.customer_not_found', 'Customer not found'))
   }
   ensureRouteOrganizationAccess(entity.organizationId, scope, auth, translate('customers.errors.customer_not_found', 'Customer not found'))
@@ -154,16 +163,23 @@ async function resolveRoleRouteScope(
   roleId: string,
   translate: Translator,
 ) {
+  const tenantScope = resolveDetailTenantScope(
+    { id: roleId, entityType, entityId, deletedAt: null },
+    auth,
+  )
+  if (!tenantScope.allowed) {
+    throw notFound(translate('customers.errors.role_not_found', 'Role not found'))
+  }
   const role = await findOneWithDecryption(
     em,
     CustomerEntityRole,
-    { id: roleId, tenantId: auth.tenantId, entityType, entityId, deletedAt: null },
+    tenantScope.where,
     undefined,
-    { tenantId: auth.tenantId, organizationId: resolveSingleOrganizationIdOrDeny(scope, auth) ?? null },
+    { tenantId: tenantScope.tenantId, organizationId: resolveSingleOrganizationIdOrDeny(scope, auth) ?? null },
   )
   if (
     !role ||
-    role.tenantId !== auth.tenantId ||
+    (tenantScope.tenantId !== null && role.tenantId !== tenantScope.tenantId) ||
     role.entityType !== entityType ||
     role.entityId !== entityId
   ) {
@@ -229,6 +245,7 @@ export function buildEntityRolesOpenApi(entityType: EntityType): OpenApiRouteDoc
           { status: 400, description: 'Invalid request', schema: errorSchema },
           { status: 401, description: 'Unauthorized', schema: errorSchema },
           { status: 404, description: 'Role not found', schema: errorSchema },
+          { status: 409, description: 'Role assignment conflict', schema: errorSchema },
         ],
       },
       DELETE: {
@@ -275,18 +292,20 @@ export function createEntityRolesHandlers(entityType: EntityType) {
       )
 
       const userIds = Array.from(new Set(roles.map((role) => role.userId).filter((value): value is string => typeof value === 'string' && value.length > 0)))
-      const users = userIds.length
+      const usersTenantScope = userIds.length
+        ? resolveDetailTenantScope(
+            { id: { $in: userIds }, deletedAt: null },
+            { tenantId: targetScope.tenantId, isSuperAdmin: auth.isSuperAdmin === true },
+          )
+        : null
+      const users = usersTenantScope?.allowed
         ? await findWithDecryption(
             em,
             User,
-            {
-              id: { $in: userIds },
-              deletedAt: null,
-              ...(targetScope.tenantId ? { tenantId: targetScope.tenantId } : {}),
-            },
+            usersTenantScope.where,
             undefined,
             {
-              tenantId: targetScope.tenantId,
+              tenantId: usersTenantScope.tenantId,
               organizationId: targetScope.organizationId,
             },
           )
@@ -343,15 +362,35 @@ export function createEntityRolesHandlers(entityType: EntityType) {
         commandCtx,
         translate,
       )
-      const parsed = entityRoleCreateSchema.parse(scoped)
+      let parsed = entityRoleCreateSchema.parse(scoped)
 
       const guardUserId = resolveAuthActorId(auth)
-      const guardResult = await validateCrudMutationGuard(container, {
-        tenantId: targetScope.tenantId, organizationId: targetScope.organizationId, userId: guardUserId,
-        resourceKind, resourceId: entityId, operation: 'custom',
-        requestMethod: request.method, requestHeaders: request.headers, mutationPayload: rawBody,
+      const guardResult = await runRouteMutationGuards({
+        container,
+        req: request,
+        auth: {
+          tenantId: targetScope.tenantId,
+          organizationId: targetScope.organizationId,
+          userId: guardUserId,
+        },
+        input: {
+          resourceKind,
+          resourceId: entityId,
+          operation: 'custom',
+          mutationPayload: rawBody,
+        },
+        legacyOperation: 'custom',
       })
-      if (guardResult && !guardResult.ok) return NextResponse.json(guardResult.body, { status: guardResult.status })
+      if (!guardResult.ok) return guardResult.response
+
+      if (guardResult.modifiedPayload) {
+        parsed = entityRoleCreateSchema.parse({
+          ...guardResult.modifiedPayload,
+          tenantId: targetScope.tenantId,
+          organizationId: targetScope.organizationId,
+          ...getRoleContext(entityType, entityId),
+        })
+      }
 
       const commandBus = container.resolve('commandBus') as CommandBus
       const { result, logEntry } = await commandBus.execute<EntityRoleCreateInput, { roleId: string }>(
@@ -359,13 +398,7 @@ export function createEntityRolesHandlers(entityType: EntityType) {
         { input: parsed, ctx: commandCtx },
       )
 
-      if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-        await runCrudMutationGuardAfterSuccess(container, {
-          tenantId: targetScope.tenantId, organizationId: targetScope.organizationId, userId: guardUserId,
-          resourceKind, resourceId: entityId, operation: 'custom',
-          requestMethod: request.method, requestHeaders: request.headers, metadata: guardResult.metadata ?? null,
-        })
-      }
+      await guardResult.runAfterSuccess()
 
       return withOperationMetadata(
         NextResponse.json({ id: result?.roleId ?? null }, { status: 201 }),
@@ -401,15 +434,42 @@ export function createEntityRolesHandlers(entityType: EntityType) {
         commandCtx,
         translate,
       )
-      const parsed = entityRoleUpdateSchema.parse(scoped)
+      let parsed = entityRoleUpdateSchema.parse(scoped)
 
       const guardUserId = resolveAuthActorId(auth)
-      const guardResult = await validateCrudMutationGuard(container, {
-        tenantId: targetScope.tenantId, organizationId: targetScope.organizationId, userId: guardUserId,
-        resourceKind, resourceId: entityId, operation: 'custom',
-        requestMethod: request.method, requestHeaders: request.headers, mutationPayload: { roleId, ...rawBody },
+      // The incoming optimistic-lock header versions the child role assignment
+      // (`customers.entityRole`), not the parent company/person (`resourceKind`).
+      // Strip it for parent-scoped route guards so they never compare the role's
+      // updatedAt against the parent entity's updatedAt; `commandCtx.request`
+      // retains the original header for `updateEntityRoleCommand`.
+      const parentGuardHeaders = new Headers(request.headers)
+      parentGuardHeaders.delete(OPTIMISTIC_LOCK_HEADER_NAME)
+      const guardResult = await runRouteMutationGuards({
+        container,
+        req: { method: request.method, headers: parentGuardHeaders },
+        auth: {
+          tenantId: targetScope.tenantId,
+          organizationId: targetScope.organizationId,
+          userId: guardUserId,
+        },
+        input: {
+          resourceKind,
+          resourceId: entityId,
+          operation: 'custom',
+          mutationPayload: { ...rawBody, roleId },
+        },
+        legacyOperation: 'custom',
       })
-      if (guardResult && !guardResult.ok) return NextResponse.json(guardResult.body, { status: guardResult.status })
+      if (!guardResult.ok) return guardResult.response
+
+      if (guardResult.modifiedPayload) {
+        parsed = entityRoleUpdateSchema.parse({
+          ...guardResult.modifiedPayload,
+          tenantId: targetScope.tenantId,
+          organizationId: targetScope.organizationId,
+          id: roleId,
+        })
+      }
 
       const commandBus = container.resolve('commandBus') as CommandBus
       const { logEntry } = await commandBus.execute<EntityRoleUpdateInput, { roleId: string }>(
@@ -417,13 +477,7 @@ export function createEntityRolesHandlers(entityType: EntityType) {
         { input: parsed, ctx: commandCtx },
       )
 
-      if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-        await runCrudMutationGuardAfterSuccess(container, {
-          tenantId: targetScope.tenantId, organizationId: targetScope.organizationId, userId: guardUserId,
-          resourceKind, resourceId: entityId, operation: 'custom',
-          requestMethod: request.method, requestHeaders: request.headers, metadata: guardResult.metadata ?? null,
-        })
-      }
+      await guardResult.runAfterSuccess()
 
       return withOperationMetadata(
         NextResponse.json({ ok: true }),
@@ -460,12 +514,23 @@ export function createEntityRolesHandlers(entityType: EntityType) {
         ),
       )
       const guardUserId = resolveAuthActorId(auth)
-      const guardResult = await validateCrudMutationGuard(container, {
-        tenantId: targetScope.tenantId, organizationId: targetScope.organizationId, userId: guardUserId,
-        resourceKind, resourceId: entityId, operation: 'custom',
-        requestMethod: request.method, requestHeaders: request.headers, mutationPayload: { roleId },
+      const guardResult = await runRouteMutationGuards({
+        container,
+        req: request,
+        auth: {
+          tenantId: targetScope.tenantId,
+          organizationId: targetScope.organizationId,
+          userId: guardUserId,
+        },
+        input: {
+          resourceKind,
+          resourceId: entityId,
+          operation: 'custom',
+          mutationPayload: { roleId },
+        },
+        legacyOperation: 'custom',
       })
-      if (guardResult && !guardResult.ok) return NextResponse.json(guardResult.body, { status: guardResult.status })
+      if (!guardResult.ok) return guardResult.response
 
       const commandBus = container.resolve('commandBus') as CommandBus
       const { logEntry } = await commandBus.execute<EntityRoleDeleteInput, { roleId: string }>(
@@ -473,13 +538,7 @@ export function createEntityRolesHandlers(entityType: EntityType) {
         { input: parsed, ctx: commandCtx },
       )
 
-      if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-        await runCrudMutationGuardAfterSuccess(container, {
-          tenantId: targetScope.tenantId, organizationId: targetScope.organizationId, userId: guardUserId,
-          resourceKind, resourceId: entityId, operation: 'custom',
-          requestMethod: request.method, requestHeaders: request.headers, metadata: guardResult.metadata ?? null,
-        })
-      }
+      await guardResult.runAfterSuccess()
 
       return withOperationMetadata(
         NextResponse.json({ ok: true }),

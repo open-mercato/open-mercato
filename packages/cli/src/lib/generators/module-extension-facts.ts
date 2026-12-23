@@ -134,6 +134,45 @@ const FRAMEWORK_HOSTS: ModuleExtensionHostFact[] = [
   frameworkHost('framework.integration-detail-fallback', 'integrations.detail:tabs', 'integration', ['render-widget']),
   frameworkHost('framework.backend-mutation', 'backend-mutation:global', 'generic', ['headless-widget']),
   frameworkHost('framework.crud-form-wildcard', 'crud-form:*', 'crud-form', ['field-widget', 'lifecycle-handler']),
+  {
+    ...frameworkHost(
+      'framework.markdown-field',
+      'section:ui.inputs.MarkdownField',
+      'component-handle',
+      ['component-replacement'],
+    ),
+    source: {
+      kind: 'framework',
+      path: 'packages/ui/src/backend/inputs/MarkdownField.tsx',
+      symbol: 'MARKDOWN_FIELD_COMPONENT_HANDLE',
+    },
+  },
+  {
+    ...frameworkHost(
+      'framework.record-access-masked-value',
+      'section:record-access.masked-value',
+      'component-handle',
+      ['component-replacement'],
+    ),
+    source: {
+      kind: 'framework',
+      path: 'packages/ui/src/backend/access/RecordAccessMaskedValue.tsx',
+      symbol: 'RECORD_ACCESS_MASKED_VALUE_HANDLE',
+    },
+  },
+  {
+    ...frameworkHost(
+      'framework.record-access-field-lock',
+      'section:record-access.field-lock',
+      'component-handle',
+      ['component-replacement'],
+    ),
+    source: {
+      kind: 'framework',
+      path: 'packages/ui/src/backend/access/FieldAccessLockIcon.tsx',
+      symbol: 'FIELD_ACCESS_LOCK_HANDLE',
+    },
+  },
 ]
 
 function frameworkHost(
@@ -200,19 +239,40 @@ const FRAMEWORK_OVERRIDE_HOSTS = [
   frameworkOverrideHost('di', 'disable-replace'),
   frameworkOverrideHost('encryption.maps', 'disable-replace'),
   frameworkOverrideHost('nav.groupOrder', 'additive'),
+  frameworkOverrideHost('forms.sections', 'disable-replace'),
 ] as const
 
 function allFrameworkHosts(): ModuleExtensionHostFact[] {
   return [...FRAMEWORK_HOSTS, ...FRAMEWORK_OVERRIDE_HOSTS]
 }
 
+/**
+ * Parsed trees are kept least-recently-used and bounded: extraction walks one module at a
+ * time, so a small window serves nearly every repeat read, while an unbounded map holds a
+ * syntax tree for every source file of every module until the whole run ends.
+ */
+const MAX_CACHED_SOURCE_FILES = 256
+
 function sourceFile(filePath: string): ts.SourceFile | null {
-  const cached = activeExtractionCache?.sourceFiles.get(filePath)
-  if (cached !== undefined) return cached
+  const cache = activeExtractionCache?.sourceFiles
+  if (cache) {
+    const cached = cache.get(filePath)
+    if (cached !== undefined) {
+      cache.delete(filePath)
+      cache.set(filePath, cached)
+      return cached
+    }
+  }
   if (!fs.existsSync(filePath)) return null
   const scriptKind = filePath.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS
   const parsed = ts.createSourceFile(filePath, fs.readFileSync(filePath, 'utf8'), ts.ScriptTarget.ES2020, true, scriptKind)
-  activeExtractionCache?.sourceFiles.set(filePath, parsed)
+  if (cache) {
+    cache.set(filePath, parsed)
+    if (cache.size > MAX_CACHED_SOURCE_FILES) {
+      const leastRecentlyUsed = cache.keys().next().value
+      if (leastRecentlyUsed !== undefined) cache.delete(leastRecentlyUsed)
+    }
+  }
   return parsed
 }
 
@@ -833,16 +893,11 @@ function apiExtensionHostIds(moduleId: string, moduleRoot: string): ApiExtension
           }
         }
       }
-      if (
-        ts.isCallExpression(node)
-        && ts.isIdentifier(node.expression)
-        && node.expression.text === 'validateCrudMutationGuard'
-      ) {
-        const input = node.arguments[1] ? staticValue(node.arguments[1], context) : undefined
-        const entityId = isStaticObject(input) ? stringValue(input.resourceKind) : undefined
-        if (entityId) {
-          entityIds.add(entityId)
-          if (!entitySourceFiles[entityId]) entitySourceFiles[entityId] = filePath
+      if (ts.isCallExpression(node)) {
+        const bridge = readMutationGuardBridge(node, context)
+        if (bridge) {
+          entityIds.add(bridge.entityId)
+          if (!entitySourceFiles[bridge.entityId]) entitySourceFiles[bridge.entityId] = filePath
         }
       }
       node.forEachChild(visit)

@@ -19,6 +19,7 @@ export type NotificationCreatedPayload = {
   title: string
   tenantId: string
   organizationId?: string | null
+  refreshed?: boolean
 }
 
 export type NotificationReadPayload = {

@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect, useCallback, useMemo } from 'react'
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader, extractOptimisticLockConflict } from '@open-mercato/ui/backend/utils/optimisticLock'
@@ -11,7 +11,8 @@ import { Switch } from '@open-mercato/ui/primitives/switch'
 import { StatusBadge, type StatusBadgeVariant } from '@open-mercato/ui/primitives/status-badge'
 import { Alert } from '@open-mercato/ui/primitives/alert'
 import { TimeInput } from '@open-mercato/ui/backend/inputs/TimeInput'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('currencies').child({ component: 'CurrencyFetchingConfig' })
@@ -34,15 +35,71 @@ const STATUS_BADGE_VARIANT: Record<string, StatusBadgeVariant> = {
   partial: 'warning',
 }
 
+type FetchConfigPatch = {
+  isEnabled?: boolean
+  syncTime?: string
+}
+
+function extractApiErrorMessage(err: unknown, fallback: string): string {
+  if (err && typeof err === 'object') {
+    const record = err as { error?: unknown; message?: unknown }
+    if (typeof record.error === 'string' && record.error.trim().length > 0) {
+      return record.error
+    }
+    if (
+      typeof record.message === 'string'
+      && record.message.trim().length > 0
+      && !record.message.startsWith('[internal]')
+    ) {
+      return record.message
+    }
+  }
+  return fallback
+}
+
 export default function CurrencyFetchingConfig() {
   const t = useT()
+  const locale = useLocale()
   const [configs, setConfigs] = useState<FetchConfig[]>([])
+  const [draftSyncTimes, setDraftSyncTimes] = useState<Record<string, string>>({})
   const [loading, setLoading] = useState(true)
   const [fetching, setFetching] = useState<string | null>(null)
   const [initializing, setInitializing] = useState(false)
+  const mountedRef = useRef(true)
+  const configPutInFlightRef = useRef<Set<string>>(new Set())
+  const pendingConfigPatchRef = useRef<Map<string, FetchConfigPatch>>(new Map())
+  const latestUpdatedAtRef = useRef<Map<string, string | null | undefined>>(new Map())
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  const reconcileConfigs = useCallback((items: FetchConfig[]) => {
+    const preserve = new Set<string>()
+    for (const item of items) {
+      const existing = latestUpdatedAtRef.current.get(item.id)
+      if (
+        configPutInFlightRef.current.has(item.id) ||
+        pendingConfigPatchRef.current.has(item.id) ||
+        (existing && (!item.updatedAt || item.updatedAt < existing))
+      ) {
+        preserve.add(item.id)
+        continue
+      }
+      latestUpdatedAtRef.current.set(item.id, item.updatedAt)
+    }
+    setConfigs((current) => {
+      if (!preserve.size) return items
+      const byId = new Map(current.map((config) => [config.id, config]))
+      return items.map((item) => preserve.has(item.id) ? byId.get(item.id) ?? item : item)
+    })
+  }, [])
 
   // Available providers that should be configured
-  const availableProviders = useMemo(() => ['NBP', 'Raiffeisen Bank Polska'], [])
+  const availableProviders = useMemo(() => ['NBP', 'nbp_average', 'Raiffeisen Bank Polska'], [])
 
   const mutationContextId = 'currencies-fetch-configs:mutation'
   const { runMutation, retryLastMutation } = useGuardedMutation<{
@@ -91,14 +148,15 @@ export default function CurrencyFetchingConfig() {
       // Reload configs after initialization
       const { result } = await apiCall('/api/currencies/fetch-configs')
       if (result?.configs) {
-        setConfigs(result.configs as FetchConfig[])
+        const refreshed = result.configs as FetchConfig[]
+        reconcileConfigs(refreshed)
       }
     } catch (err: any) {
       logger.error('Failed to initialize providers', { err })
     } finally {
       setInitializing(false)
     }
-  }, [createProviderConfig])
+  }, [createProviderConfig, reconcileConfigs])
 
   const loadConfigs = useCallback(async () => {
     try {
@@ -106,7 +164,7 @@ export default function CurrencyFetchingConfig() {
 
       if (result?.configs) {
         const existingConfigs = result.configs as FetchConfig[]
-        setConfigs(existingConfigs)
+        reconcileConfigs(existingConfigs)
 
         // Check if we need to initialize any missing providers
         const existingProviders = existingConfigs.map((c) => c.provider)
@@ -124,103 +182,129 @@ export default function CurrencyFetchingConfig() {
     } finally {
       setLoading(false)
     }
-  }, [availableProviders, initializeMissingProviders, t])
+  }, [availableProviders, initializeMissingProviders, reconcileConfigs, t])
 
-  const toggleEnabled = useCallback(async (configId: string, currentValue: boolean, updatedAt?: string | null) => {
+  const applyConfigPatch = useCallback(async (
+    configId: string,
+    patch: FetchConfigPatch,
+    fallbackUpdatedAt?: string | null,
+  ) => {
+    if (patch.syncTime !== undefined) {
+      const nextSyncTime = patch.syncTime
+      setDraftSyncTimes((prev) => (prev[configId] === nextSyncTime ? prev : { ...prev, [configId]: nextSyncTime }))
+    }
+    if (!latestUpdatedAtRef.current.has(configId)) {
+      latestUpdatedAtRef.current.set(configId, fallbackUpdatedAt)
+    }
+    if (configPutInFlightRef.current.has(configId)) {
+      const existingPending = pendingConfigPatchRef.current.get(configId) ?? {}
+      pendingConfigPatchRef.current.set(configId, { ...existingPending, ...patch })
+      return
+    }
+    configPutInFlightRef.current.add(configId)
+    let currentPatch: FetchConfigPatch | undefined = { ...patch }
     try {
-      const call = await runMutation({
-        operation: async () => {
-          const response = await withScopedApiRequestHeaders(
-            buildOptimisticLockHeader(updatedAt),
-            () =>
-              apiCall('/api/currencies/fetch-configs', {
-                method: 'PUT',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                  id: configId,
-                  isEnabled: !currentValue,
-                }),
-              }),
-          )
-          if (!response.ok) {
-            throw Object.assign(new Error('[internal] currencies.fetchConfig.toggle failed'), {
-              status: response.status,
-              ...((response.result as Record<string, unknown> | null) ?? {}),
-            })
-          }
-          return response
-        },
-        context: {
-          formId: mutationContextId,
-          resourceKind: 'currencies.fetch_config',
-          resourceId: configId,
-          retryLastMutation,
-        },
-        mutationPayload: { id: configId, isEnabled: !currentValue },
-      })
+      while (currentPatch !== undefined && mountedRef.current) {
+        const patchToSave: FetchConfigPatch = currentPatch
+        const payload: { id: string; isEnabled?: boolean; syncTime?: string | null } = { id: configId }
+        if (patchToSave.isEnabled !== undefined) payload.isEnabled = patchToSave.isEnabled
+        if (patchToSave.syncTime !== undefined) payload.syncTime = patchToSave.syncTime || null
 
-      const result = call.result as { config?: FetchConfig } | null
-      if (result?.config) {
-        setConfigs((prev) =>
-          prev.map((c) => (c.id === configId ? (result.config as FetchConfig) : c))
-        )
-        flash(
-          currentValue
-            ? t('currencies.fetch.provider_disabled')
-            : t('currencies.fetch.provider_enabled'),
-          'success'
-        )
+        await runMutation({
+          operation: async () => {
+            const version = latestUpdatedAtRef.current.get(configId) ?? fallbackUpdatedAt
+            const response = await withScopedApiRequestHeaders(
+              buildOptimisticLockHeader(version),
+              () =>
+                apiCall('/api/currencies/fetch-configs', {
+                  method: 'PUT',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify(payload),
+                }),
+            )
+            if (!response.ok) {
+              throw Object.assign(new Error('[internal] currencies.fetchConfig.update failed'), {
+                status: response.status,
+                ...((response.result as Record<string, unknown> | null) ?? {}),
+              })
+            }
+            const result = response.result as { config?: FetchConfig } | null
+            if (result?.config) {
+              latestUpdatedAtRef.current.set(configId, result.config.updatedAt)
+              if (mountedRef.current) {
+                setConfigs((prev) =>
+                  prev.map((c) => (c.id === configId ? (result.config as FetchConfig) : c))
+                )
+              }
+              if (patchToSave.isEnabled !== undefined) {
+                flash(
+                  patchToSave.isEnabled
+                    ? t('currencies.fetch.provider_enabled')
+                    : t('currencies.fetch.provider_disabled'),
+                  'success',
+                )
+              }
+            } else if (mountedRef.current && patchToSave.syncTime !== undefined) {
+              setConfigs((prev) =>
+                prev.map((c) => (
+                  c.id === configId ? { ...c, syncTime: patchToSave.syncTime || null } : c
+                ))
+              )
+            }
+            return response
+          },
+          context: {
+            formId: mutationContextId,
+            resourceKind: 'currencies.fetch_config',
+            resourceId: configId,
+            retryLastMutation,
+          },
+          mutationPayload: payload,
+        })
+
+        const queued: FetchConfigPatch | undefined = pendingConfigPatchRef.current.get(configId)
+        pendingConfigPatchRef.current.delete(configId)
+        if (queued) {
+          const nextPatch: FetchConfigPatch = {}
+          if (queued.isEnabled !== undefined && queued.isEnabled !== patchToSave.isEnabled) {
+            nextPatch.isEnabled = queued.isEnabled
+          }
+          if (queued.syncTime !== undefined && queued.syncTime !== patchToSave.syncTime) {
+            nextPatch.syncTime = queued.syncTime
+          }
+          currentPatch = Object.keys(nextPatch).length > 0 ? nextPatch : undefined
+        } else {
+          currentPatch = undefined
+        }
       }
-    } catch (err: any) {
-      if (extractOptimisticLockConflict(err)) return
-      flash(err.message || t('currencies.fetch.error_update_config'), 'error')
+    } catch (err: unknown) {
+      pendingConfigPatchRef.current.delete(configId)
+      if (!extractOptimisticLockConflict(err)) {
+        const fallbackMessage = currentPatch?.isEnabled !== undefined
+          ? t('currencies.fetch.error_update_config')
+          : t('currencies.fetch.error_update_sync_time')
+        flash(extractApiErrorMessage(err, fallbackMessage), 'error')
+      }
+    } finally {
+      configPutInFlightRef.current.delete(configId)
+      if (mountedRef.current && !pendingConfigPatchRef.current.has(configId)) {
+        setDraftSyncTimes((prev) => {
+          if (!(configId in prev)) return prev
+          const next = { ...prev }
+          delete next[configId]
+          return next
+        })
+      }
     }
   }, [mutationContextId, retryLastMutation, runMutation, t])
 
-  const updateSyncTime = useCallback(async (configId: string, syncTime: string, updatedAt?: string | null) => {
-    try {
-      const call = await runMutation({
-        operation: async () => {
-          const response = await withScopedApiRequestHeaders(
-            buildOptimisticLockHeader(updatedAt),
-            () =>
-              apiCall('/api/currencies/fetch-configs', {
-                method: 'PUT',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                  id: configId,
-                  syncTime: syncTime || null,
-                }),
-              }),
-          )
-          if (!response.ok) {
-            throw Object.assign(new Error('[internal] currencies.fetchConfig.updateSyncTime failed'), {
-              status: response.status,
-              ...((response.result as Record<string, unknown> | null) ?? {}),
-            })
-          }
-          return response
-        },
-        context: {
-          formId: mutationContextId,
-          resourceKind: 'currencies.fetch_config',
-          resourceId: configId,
-          retryLastMutation,
-        },
-        mutationPayload: { id: configId, syncTime: syncTime || null },
-      })
+  const toggleEnabled = useCallback((configId: string, currentValue: boolean, updatedAt?: string | null) => {
+    return applyConfigPatch(configId, { isEnabled: !currentValue }, updatedAt)
+  }, [applyConfigPatch])
 
-      const result = call.result as { config?: FetchConfig } | null
-      if (result?.config) {
-        setConfigs((prev) =>
-          prev.map((c) => (c.id === configId ? (result.config as FetchConfig) : c))
-        )
-      }
-    } catch (err: any) {
-      if (extractOptimisticLockConflict(err)) return
-      flash(err.message || t('currencies.fetch.error_update_sync_time'), 'error')
-    }
-  }, [mutationContextId, retryLastMutation, runMutation, t])
+  const updateSyncTime = useCallback((configId: string, syncTime: string, updatedAt?: string | null) => {
+    return applyConfigPatch(configId, { syncTime }, updatedAt)
+  }, [applyConfigPatch])
 
   const fetchNow = useCallback(async (provider: string) => {
     setFetching(provider)
@@ -267,7 +351,7 @@ export default function CurrencyFetchingConfig() {
 
   function formatLastSync(date: string | null): string {
     if (!date) return t('currencies.fetch.last_sync_never')
-    return new Date(date).toLocaleString()
+    return formatDisplayDateTime(date, locale) ?? date
   }
 
   function getStatusBadge(status: string | null) {
@@ -282,6 +366,7 @@ export default function CurrencyFetchingConfig() {
 
   function getProviderName(provider: string): string {
     if (provider === 'NBP') return t('currencies.fetch.provider_nbp')
+    if (provider === 'nbp_average') return t('currencies.fetch.provider_nbp_average')
     if (provider === 'Raiffeisen Bank Polska') return t('currencies.fetch.provider_raiffeisen')
     return provider
   }
@@ -289,6 +374,9 @@ export default function CurrencyFetchingConfig() {
   function getProviderDescription(provider: string): string {
     if (provider === 'NBP') {
       return t('currencies.fetch.provider_nbp_description')
+    }
+    if (provider === 'nbp_average') {
+      return t('currencies.fetch.provider_nbp_average_description')
     }
     if (provider === 'Raiffeisen Bank Polska') {
       return t('currencies.fetch.provider_raiffeisen_description')
@@ -323,7 +411,9 @@ export default function CurrencyFetchingConfig() {
       </header>
 
       <div className="space-y-3">
-        {configs.map((config) => (
+        {configs.map((config) => {
+          const syncTimeValue = draftSyncTimes[config.id] ?? (config.syncTime || '09:00')
+          return (
           <div
             key={config.id}
             className="rounded-lg border bg-card p-4"
@@ -352,7 +442,7 @@ export default function CurrencyFetchingConfig() {
                       {t('currencies.fetch.sync_time')}:
                     </label>
                     <TimeInput
-                      value={config.syncTime || '09:00'}
+                      value={syncTimeValue}
                       onChange={(time) => updateSyncTime(config.id, time, config.updatedAt)}
                     />
                   </div>
@@ -399,7 +489,8 @@ export default function CurrencyFetchingConfig() {
               </>
             )}
           </div>
-        ))}
+          )
+        })}
 
         {configs.length === 0 && (
           <div className="rounded border bg-background/80 p-6 text-center">

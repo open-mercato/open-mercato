@@ -6,7 +6,7 @@ import { withAdvisoryXactLock } from '@open-mercato/shared/lib/db/advisoryLock'
 import type { KmsService } from '@open-mercato/shared/lib/encryption/kms'
 import { registerTelemetryRuntime, type TelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { IntegrationCredentials } from '../../../data/entities'
-import { createTestKms, startPgTestOrm, type PgTestOrm, type TestKms } from '../../../__tests__/support/pgTestOrm'
+import { createOutageKms, createTestKms, startPgTestOrm, type PgTestOrm, type TestKms } from '../../../__tests__/support/pgTestOrm'
 import {
   createCredentialsService,
   eraseIntegrationCredentials,
@@ -75,6 +75,7 @@ const REVOCATION_PENDING = 'integrations.oauth_revocation_pending'
 const PLATFORM_UNAVAILABLE = 'integrations.oauth_platform_unavailable'
 const WRITE_TRANSIENT = 'integrations.oauth_write_transient'
 const INSPECT_FAILED = 'integrations.oauth_inspect_failed'
+const KEY_LOOKUP_FAILED = 'integrations.credentials_key_lookup_failed'
 const STALE_REVISION = '2000-01-01T00:00:00.000Z'
 const ENV_KEYS = ['NODE_ENV', 'APP_URL', 'NEXT_PUBLIC_APP_URL', 'OM_ENABLE_TEST_OAUTH_GRANTS', 'OM_OPTIMISTIC_LOCK'] as const
 
@@ -490,9 +491,8 @@ describeWithPostgres('integrationOAuthGrantService provider data and reads again
       {
         label: 'field-level ciphertext the layer cannot open',
         prepare: async () => {
-          const grantKms = activeKms
           harness().setKms(createTestKms({ behavior: 'no_dek' }))
-          return { kms: grantKms }
+          return { kms: createOutageKms() }
         },
       },
     ]
@@ -729,7 +729,7 @@ describeWithPostgres('integrationOAuthGrantService provider data and reads again
       expect(reportError).not.toHaveBeenCalled()
     }, CASE_TIMEOUT_MS)
 
-    it('reads a failed DEK pin and field-level ciphertext as unavailable with unavailableReason platform in both reads', async () => {
+    it('reads a missing read key and field-level ciphertext as unavailable with unavailableReason platform in both reads, creating no key (D56)', async () => {
       const pinOwner = createOwner()
       await connectOwner(pinOwner)
       const noDekKms = createTestKms({ behavior: 'no_dek' })
@@ -737,23 +737,22 @@ describeWithPostgres('integrationOAuthGrantService provider data and reads again
       const failedPin = await createService({ kms: noDekKms }).inspectGrant(descriptorOf(pinOwner), pinOwner)
 
       expect(failedPin).toEqual({ status: 'unavailable', connectionState: 'unavailable', unavailableReason: 'platform', baseUrlMissing: false })
-      expect(noDekKms.calls).toEqual({ getTenantDek: 1, createTenantDek: 1 })
+      expect(noDekKms.calls).toEqual({ getTenantDek: 1, createTenantDek: 0 })
       expect(await createService({ kms: createTestKms({ behavior: 'no_dek' }) }).readGrantStatus(INTEGRATION_ID, scopeOf(pinOwner))).toBe('unavailable')
 
       const fieldOwner = createOwner()
       await connectOwner(fieldOwner)
-      const grantKms = activeKms
       harness().setKms(createTestKms({ behavior: 'no_dek' }))
 
-      const fieldCiphertext = await createService({ kms: grantKms }).inspectGrant(descriptorOf(fieldOwner), fieldOwner)
+      const fieldCiphertext = await createService({ kms: createOutageKms() }).inspectGrant(descriptorOf(fieldOwner), fieldOwner)
 
       expect(fieldCiphertext).toEqual({ status: 'unavailable', connectionState: 'unavailable', unavailableReason: 'platform', baseUrlMissing: false })
-      expect(await createService({ kms: grantKms }).readGrantStatus(INTEGRATION_ID, scopeOf(fieldOwner))).toBe('unavailable')
+      expect(await createService({ kms: createOutageKms() }).readGrantStatus(INTEGRATION_ID, scopeOf(fieldOwner))).toBe('unavailable')
       expect(mapInspectionToHealth(fieldCiphertext).details.code).toBe(OAUTH_HEALTH_CODES.platformUnavailable)
       expect(reportError).not.toHaveBeenCalled()
     }, CASE_TIMEOUT_MS)
 
-    it('reports a KMS that throws during the pin once per read and reads unavailable', async () => {
+    it('reports a KMS that throws during the read-key lookup and reads unavailable (D56)', async () => {
       const owner = createOwner()
       await connectOwner(owner)
 
@@ -762,7 +761,7 @@ describeWithPostgres('integrationOAuthGrantService provider data and reads again
 
       expect(inspection).toEqual({ status: 'unavailable', connectionState: 'unavailable', unavailableReason: 'platform', baseUrlMissing: false })
       expect(status).toBe('unavailable')
-      expect(reportedCodes()).toEqual([INSPECT_FAILED, INSPECT_FAILED])
+      expect(reportedCodes()).toEqual([KEY_LOOKUP_FAILED, KEY_LOOKUP_FAILED, KEY_LOOKUP_FAILED])
     }, CASE_TIMEOUT_MS)
 
     it('reads an unreadable Client Configuration as unavailable with unavailableReason platform, not not_configured', async () => {

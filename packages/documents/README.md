@@ -8,34 +8,54 @@ Spec: [Documents collaborative editor](../../.ai/specs/2026-07-08-documents-coll
 
 Real-time editing is served by a **Hocuspocus WebSocket sidecar** — a separate long-lived Node process, **not** a Next.js route (App Router route handlers can't hold long-lived sockets). Entry: [`server/documents-collab-server.ts`](server/documents-collab-server.ts).
 
-### Run it
+### Start a local project
 
-```bash
-# Dev (from the repo root, alongside `yarn dev`):
-yarn workspace @open-mercato/documents collab        # tsx server/documents-collab-server.ts
+In a new standalone project with Documents enabled, run `yarn dev`. The app starts the installed collaboration server, shares a temporary signing key with it and stops it on shutdown. No second command or collaboration Redis instance is required. The server uses loopback port 4101, or a free port if 4101 is busy. An explicit port or public URL disables that fallback.
 
-# Production package entry:
-yarn workspace @open-mercato/documents build
-yarn workspace @open-mercato/documents collab:prod
+For an existing project, upgrade the CLI and Documents together, run `yarn generate` and add `DOCUMENTS_COLLAB_DEV_AUTO=true` to the app’s development environment. Leave the mode and both WebSocket URL settings empty to use automatic startup. If your old template supplied a local Redis URL, clear `DOCUMENTS_COLLAB_REDIS_URL` for single-node use. Clear `DOCUMENTS_COLLAB_PORT` to allow a free port when 4101 is busy. Existing projects without this setting keep their previous behavior.
 
-# Scaffolded standalone app (run as a second workload from the same image):
-yarn documents:collab
+Run `yarn mercato documents doctor` from the app directory while the app runs. It checks the configured mode and the service’s HTTP readiness. In managed development it reads the selected port from `.mercato/documents-collab.json`. To verify the browser path, share a document with another editor, open it in separate signed-in browser profiles, select **Edit** in both and type. Check for **Live**, each other’s named carets and changes in both directions. Reload to verify persistence.
+
+### Deploy one managed server
+
+Use `yarn start` (`mercato server start`) in a long-lived Node deployment. Set `DOCUMENTS_COLLAB_MODE=managed`, `APP_URL=https://app.example.com` and a persistent, randomly generated `DOCUMENTS_COLLAB_JWT_SECRET_V2` in the deployment’s secret store. The app advertises `wss://app.example.com/documents-collab` by default. Terminate TLS at the proxy and forward upgrades to the private listener on the same host. For example, add this location to the HTTPS server in Nginx.
+
+```nginx
+location = /documents-collab {
+    proxy_pass http://127.0.0.1:4101;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_set_header Origin $http_origin;
+    proxy_set_header Cookie "";
+    proxy_set_header Authorization "";
+    proxy_read_timeout 120s;
+}
 ```
 
-The sidecar bootstraps the app's module registry + ORM via `bootstrapFromAppRoot()` (the same path the `mercato queue worker` fleet uses), then opens a fresh request-scoped container per document load/store so every query is tenant/org-scoped.
+Keep the original query string, including `collaborationGeneration`. The service authenticates document capabilities over the socket. Keep the listener private, and allow the exact browser origin in the service configuration. The managed doctor checks the upstream directly. A successful health check leaves proxy routing, authentication and document synchronization unverified.
 
-The create-app Docker Compose templates include a `documents-collab` service on port 4101. In other schedulers, run `yarn documents:collab` as a separate service and set `NEXT_PUBLIC_DOCUMENTS_COLLAB_URL` before building the app to its browser-reachable `ws://` or `wss://` endpoint.
+### Run a separate server
+
+For an independently scaled service, a serverless web app or the full-app Compose profile, use `DOCUMENTS_COLLAB_MODE=external` and set `DOCUMENTS_COLLAB_URL` to the browser’s WebSocket endpoint. Use `wss://` on HTTPS. Restart the web runtime after changing it. The token response and Content Security Policy pick up the runtime URL without a rebuild. Without an explicit mode, either URL selects external operation and the runtime URL wins.
+
+Run `yarn documents:collab` from the standalone app, `yarn workspace @open-mercato/documents collab:prod` from a built workspace, or enable the `documents-collab` Compose profile. Use the same app version, database, encryption configuration and v2 signing secret as the web service. Configure the exact browser origin. External doctor checks `/healthz` at the endpoint origin. If your proxy exposes only WebSocket upgrades, check the private service’s `/healthz` directly for HTTP 200. HTTP 503 indicates the service is unavailable.
+
+Multiple replicas need shared Redis and a deployment-specific key prefix for edits and presence. The server bootstraps the app’s registry and ORM via `bootstrapFromAppRoot()` and opens a fresh request scope per document load or store.
 
 ### Environment
 
 | Var | Where | Default | Purpose |
 |---|---|---|---|
+| `DOCUMENTS_COLLAB_MODE` | app | inferred | `managed`, `external` or `off`. Explicit `off` disables the endpoint even if a URL is configured |
+| `DOCUMENTS_COLLAB_DEV_AUTO` | app | true in new templates | Opt into managed development when mode and URLs are empty. Ignored in production |
+| `DOCUMENTS_COLLAB_URL` | app | unset | Runtime browser endpoint. Takes precedence over the legacy build setting |
 | `DOCUMENTS_COLLAB_PORT` | sidecar | `4101` | WebSocket listen port |
-| `DOCUMENTS_COLLAB_REDIS_URL` | sidecar | unset (or `REDIS_URL`) | Redis used to synchronize Yjs updates and awareness across sidecar replicas. When neither is set the sidecar runs single-node mode and logs a startup warning; multi-instance deployments require Redis |
+| `DOCUMENTS_COLLAB_REDIS_URL` | sidecar | unset (or `REDIS_URL` outside managed development) | Redis used to synchronize Yjs updates and awareness across sidecar replicas. When neither is set the sidecar runs single-node mode and logs a startup warning; multi-instance deployments require Redis |
 | `DOCUMENTS_COLLAB_REDIS_PREFIX` | sidecar | development-only local namespace | Deployment-scoped Redis key prefix. Required whenever Redis is configured in production. All replicas in one deployment must share it; deployments using the same Redis database must use different values |
-| `NEXT_PUBLIC_DOCUMENTS_COLLAB_URL` | app (client) | — | `ws(s)://…` the browser connects to; when unset, users with edit capability get optimistic-locked single-user autosave while read-only users keep the last-saved view |
+| `NEXT_PUBLIC_DOCUMENTS_COLLAB_URL` | app | unset | Legacy browser endpoint retained for existing builds |
 | `DOCUMENTS_COLLAB_ALLOWED_ORIGINS` | sidecar | local/test: all | comma-separated exact browser origins allowed during the WebSocket handshake. In production the sidecar requires an allowed origin, sourced from this var **or** `APP_URL`/`NEXT_PUBLIC_APP_URL` |
-| `DOCUMENTS_COLLAB_JWT_SECRET_V2` | app + sidecar | unset (fails closed) | shared secret for v2 capability tokens; must contain at least 32 UTF-8 bytes. When unset the app mints no token and clients fall back to non-collaborative editing |
+| `DOCUMENTS_COLLAB_JWT_SECRET_V2` | app + sidecar | temporary in managed development | shared secret for v2 capability tokens; must contain at least 32 UTF-8 bytes. When required and missing, the app mints no token and clients fall back to non-collaborative editing |
 | `DOCUMENTS_COLLAB_JWT_SECRET` | app + sidecar | — | optional v1 rollout secret; the sidecar accepts legacy v1 tokens **only** while this is set to a ≥32-byte value that differs from the v2 secret |
 | `DOCUMENTS_COLLAB_APP_ROOT` | sidecar | auto-resolved | app root for `bootstrapFromAppRoot` (defaults to the resolved mercato app) |
 | `DOCUMENTS_COLLAB_START` | sidecar | on | set `off` to import the module without auto-starting the server (used by tests) |
@@ -52,7 +72,9 @@ The create-app Docker Compose templates include a `documents-collab` service on 
 
 ### Degrade
 
-If the sidecar is unreachable (or `NEXT_PUBLIC_DOCUMENTS_COLLAB_URL` is unset), a user who still has edit capability gets an **editable single-user fallback**. It persists through the bounded content `PUT` path with the content row's optimistic-lock token, exposes explicit save status/control, and guards navigation while a save is pending. A definitive collaboration authorization rejection, revoked capability, viewer, or commenter remains read-only and fail-closed. PostgreSQL remains authoritative in both modes.
+When collaboration is disabled or initial sync fails, authorized editors can continue in single-user mode. Saves use the content row’s optimistic lock. The editor reports disabled or invalid configuration, a service it cannot reach, or a socket that opened without syncing. Viewers, commenters and users who lose editing access stay read-only.
+
+After fixing a connection problem, choose **Retry collaboration**. The editor waits for pending saves and refreshes the content revision before attempting to join. Conflicts or failed saves leave the draft in place. Resolve those before retrying. An already synchronized session reconnects automatically after transient outages. Keep it open until pending changes synchronize or save a recovery copy.
 
 Redis replication is transport-only: the authenticated source replica owns
 persistence and publishes its exact Yjs state only after that store succeeds.

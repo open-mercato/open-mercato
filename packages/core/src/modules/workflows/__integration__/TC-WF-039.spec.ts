@@ -27,9 +27,9 @@ import {
  *   projection. That is what keeps a `user_task` row a strict superset of the row
  *   `GET /api/workflows/tasks` returns (the enterprise "Review proposal" action reads
  *   `row.proposalId`, which exists only in the provider payload).
- * - Ordering is priority → due date → created (oldest first), applied by the merge service
- *   over the window each source returns. `priority` is an authored label with no ordinal
- *   column, so SQL cannot order on it; an unset priority ranks WITH `medium`, not last.
+ * - Ordering is priority → due date (NULLS LAST) → created (oldest first) → id/module/kind
+ *   (`COLLATE "C"`), applied once in PostgreSQL over the bounded `UNION ALL` key projection
+ *   (#8165); an unset priority ranks WITH `medium`, not last.
  * - `limit` is clamped to 100 (root AGENTS.md: `pageSize` never exceeds 100). The clamp is
  *   silent — an over-large request succeeds with the clamped page rather than 400-ing.
  * - Scoping trick: both fixtures bind their task to the same run-unique `entityType`, so
@@ -158,27 +158,30 @@ test.describe('TC-WF-039: work inbox projection, filters and ordering', () => {
       const overdue = await pollWorkInbox(request, token, `${scoped}&overdue=true`, () => true)
       expect(idsOf(overdue)).toEqual([])
 
-      // Paging over the scoped set: limit caps the page, offset walks it, total stays whole.
-      //
-      // PRIORITY ORDER IS NOT GUARANTEED ACROSS A PAGE BOUNDARY, and asserting
-      // otherwise asserts something the architecture does not promise. The inbox
-      // is "merge, sort, then page" (`lib/work-inbox/service.ts:37-87`): each
-      // source is asked for exactly `offset + limit` rows, ordered by the only
-      // columns SQL has (`lib/work-inbox/user-task-source.ts:216` —
-      // `dueDate ASC, createdAt DESC`), and the canonical priority comparator then
-      // sorts THAT WINDOW. `priority` is an authored label with no ordinal column,
-      // so a window narrower than the result set can exclude the highest-priority
-      // row before the comparator ever sees it. Paging is therefore asserted over
-      // a window that covers the whole scoped set; the cross-page case is a real
-      // limitation of the design, not of this test.
-      const firstPage = await pollWorkInbox(request, token, `${scoped}&limit=2&offset=0`, (body) => (body.data ?? []).length === 2)
-      expect(idsOf(firstPage)).toEqual([extremeTaskId, lowTaskId])
-      expect(firstPage?.pagination?.total).toBe(2)
-      expect(firstPage?.pagination?.hasMore, 'the first full page exhausts the scoped set').toBe(false)
-      const secondPage = await pollWorkInbox(request, token, `${scoped}&limit=2&offset=1`, (body) => (body.data ?? []).length === 1)
-      expect(idsOf(secondPage), 'offset walks the ordered window').toEqual([lowTaskId])
-      expect(secondPage?.pagination?.total, 'total stays whole across pages').toBe(2)
-      expect(secondPage?.pagination?.hasMore, 'the scoped set is exhausted').toBe(false)
+      // Paging over the scoped set (#8165): global canonical priority order holds across
+      // page boundaries because key selection runs in PostgreSQL before hydration.
+      const page1 = await pollWorkInbox(request, token, `${scoped}&limit=1&offset=0`, (body) => (body.data ?? []).length === 1)
+      expect(idsOf(page1), 'page 1 receives the extreme-priority item first').toEqual([extremeTaskId])
+      expect(page1?.pagination?.total).toBe(2)
+      expect(page1?.pagination?.hasMore, 'page 1 has another candidate remaining').toBe(true)
+      expect(page1?.meta?.sourceIssues, 'healthy built-in sources emit no sourceIssues').toBeUndefined()
+
+      const page2 = await pollWorkInbox(request, token, `${scoped}&limit=1&offset=1`, (body) => (body.data ?? []).length === 1)
+      expect(idsOf(page2), 'page 2 receives the low-priority item next').toEqual([lowTaskId])
+      expect(page2?.pagination?.total, 'total stays whole across pages').toBe(2)
+      expect(page2?.pagination?.hasMore, 'the scoped set is exhausted').toBe(false)
+
+      // Accepted offset ceiling (100000) returns an empty page with the exact total;
+      // the first rejected offset (100001) fails with 400 WORKFLOW_LIST_OFFSET_EXCEEDED.
+      const ceilingPage = await pollWorkInbox(request, token, `${scoped}&limit=10&offset=100000`, () => true)
+      expect(idsOf(ceilingPage), 'offset beyond total returns no rows').toEqual([])
+      expect(ceilingPage?.pagination).toMatchObject({ total: 2, limit: 10, offset: 100000, hasMore: false })
+
+      const rejectedOffset = await apiRequest(request, 'GET', `/api/workflows/work-inbox${scoped}&limit=10&offset=100001`, {
+        token,
+      })
+      expect(rejectedOffset.status(), 'offset above the ceiling is rejected with 400').toBe(400)
+      expect(await rejectedOffset.json()).toMatchObject({ error: 'WORKFLOW_LIST_OFFSET_EXCEEDED' })
 
       // The limit clamp is silent: an over-large request succeeds at the maximum page size.
       const clamped = await pollWorkInbox(request, token, `${scoped}&limit=500`, (body) => (body.data ?? []).length === 2)

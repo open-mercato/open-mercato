@@ -106,9 +106,9 @@ test.describe('TC-CRM-065: People bulk delete partial failure', () => {
         const row = page.getByRole('row').filter({
           has: page.getByRole('link', { name, exact: true }),
         });
-        await row.getByRole('checkbox').check();
+        await row.getByRole('checkbox', { name: `Select: ${name}`, exact: true }).check();
       }
-      await expect(page.getByRole('checkbox', { name: 'Select row', exact: true, checked: true })).toHaveCount(3);
+      await expect(selectableRows.getByRole('checkbox', { checked: true })).toHaveCount(3);
       await expect(page.getByText('3 selected', { exact: true })).toBeVisible();
 
       const deleteButton = page.getByRole('button', { name: /Delete selected/i });

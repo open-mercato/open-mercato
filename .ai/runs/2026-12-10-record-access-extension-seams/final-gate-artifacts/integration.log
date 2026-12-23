@@ -1,0 +1,33 @@
+# Step 11.1 integration runs (OM_ENABLE_TEST_RECORD_ACCESS_FIXTURE=1, ephemeral env)
+## Run 1 (before fixes)
+  ✘  1 packages/core/src/modules/customers/__integration__/record-access/TC-CRM-RAF-001.spec.ts:139:3 › TC-CRM-RAF-001: record access provider enforced on customers deals › list, detail, export, search and dashboard widget honour row and field decisions (1.2s)
+  ✘  2 packages/core/src/modules/customers/__integration__/record-access/TC-CRM-RAF-001.spec.ts:139:3 › TC-CRM-RAF-001: record access provider enforced on customers deals › list, detail, export, search and dashboard widget honour row and field decisions (retry #1) (819ms)
+  ✘  3 packages/core/src/modules/customers/__integration__/record-access/TC-CRM-RAF-001.spec.ts:211:3 › TC-CRM-RAF-001: record access provider enforced on customers deals › deal edit form renders the masked field read-only from _access (31.8s)
+  ✘  4 packages/core/src/modules/customers/__integration__/record-access/TC-CRM-RAF-001.spec.ts:211:3 › TC-CRM-RAF-001: record access provider enforced on customers deals › deal edit form renders the masked field read-only from _access (retry #1) (31.4s)
+    Error: filtering by a masked field must be rejected
+    Error: filtering by a masked field must be rejected
+    Error: expect(locator).toBeVisible() failed
+    Error: element(s) not found
+    .ai/qa/test-results/artifacts/packages-core-src-modules--06201-field-read-only-from-access/test-failed-1.png
+    Error: expect(locator).toBeVisible() failed
+    Error: element(s) not found
+    .ai/qa/test-results/artifacts/packages-core-src-modules--06201-field-read-only-from-access-retry1/test-failed-1.png
+  2 failed
+💥 Failed: Command failed: yarn run test:integration TC-CRM-RAF-001 (exit 1).
+## Run 2: yarn test:integration:ephemeral TC-CRM-RAF-001
+  ✓  1 packages/core/src/modules/customers/__integration__/record-access/TC-CRM-RAF-001.spec.ts:139:3 › TC-CRM-RAF-001: record access provider enforced on customers deals › list, detail, export, search and dashboard widget honour row and field decisions (1.3s)
+  ✓  2 packages/core/src/modules/customers/__integration__/record-access/TC-CRM-RAF-001.spec.ts:211:3 › TC-CRM-RAF-001: record access provider enforced on customers deals › deal edit form renders the masked field read-only from _access (2.8s)
+  2 passed (3.2m)
+⏱️ Done in 196297ms
+## Run 3 smoke: yarn test:integration:ephemeral TC-CRM-00 (fixture enabled)
+  ✓  1 packages/core/src/modules/customers/__integration__/TC-CRM-001.spec.ts:11:3 › TC-CRM-001: Company Creation › should create a company from create form and show it in companies list (3.5s)
+  ✓  2 packages/core/src/modules/customers/__integration__/TC-CRM-002.spec.ts:58:3 › TC-CRM-002: Company Creation Validation Errors › should block invalid input, show field errors, then allow create after correction (1.5s)
+  ✓  3 packages/core/src/modules/customers/__integration__/TC-CRM-003.spec.ts:15:3 › TC-CRM-003: Edit Company Details › should update company fields from detail page and persist changes in list view (1.8s)
+  ✓  4 packages/core/src/modules/customers/__integration__/TC-CRM-004.spec.ts:11:3 › TC-CRM-004: Create Contact/Person › should create a person with company association and show it in people list (2.0s)
+  ✓  5 packages/core/src/modules/customers/__integration__/TC-CRM-005.spec.ts:11:3 › TC-CRM-005: Link Person to Company › should link a person to a company from person detail and show person on company page (2.3s)
+  ✓  6 packages/core/src/modules/customers/__integration__/TC-CRM-006.spec.ts:11:3 › TC-CRM-006: Customer Address Management › should add multiple company addresses and mark one as primary (2.4s)
+  ✓  7 packages/core/src/modules/customers/__integration__/TC-CRM-007.spec.ts:26:3 › TC-CRM-007: Create Deal › should create a deal with value, probability, close date and company association (3.1s)
+  ✓  8 packages/core/src/modules/customers/__integration__/TC-CRM-008.spec.ts:11:3 › TC-CRM-008: Add Participants to Deal › should add a person and an additional company as deal participants (1.3s)
+  ✓  9 packages/core/src/modules/customers/__integration__/TC-CRM-009.spec.ts:65:3 › TC-CRM-009: Update Deal Pipeline Stage › should update a deal pipeline stage to Win and reflect it in the pipeline board (1.7s)
+  9 passed (3.4m)
+⏱️ Done in 210622ms

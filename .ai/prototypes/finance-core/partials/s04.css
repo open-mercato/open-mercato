@@ -1,0 +1,26 @@
+/* Bank reconciliation pages (s04, s20) — scoped under .s04-bank */
+.s04-bank .s04-fields { display: grid; grid-template-columns: 26.25rem 15rem minmax(0, 1fr); gap: 1.5rem; align-items: start; }
+.s04-bank .s04-fields .label { line-height: 1.25rem; }
+.s04-bank .s04-fields .static { padding: 0; font-size: 0.9375rem; line-height: 1.5rem; }
+.s04-bank .s04-fields .fin-field:not(:first-child) { padding-top: 0.625rem; gap: 0.375rem; }
+.s04-bank .s04-ops .fin-search { flex: 1; min-width: 0; }
+.s04-bank .s04-ops .fin-select { width: 13.25rem; }
+.s04-bank .fin-table td.amt { font-weight: 400; white-space: nowrap; }
+.s04-bank .fin-table tr.selected td.amt.accent { color: var(--fin-accent-text); }
+.s04-bank .fin-table td b { font-weight: 400; }
+.s04-bank .fin-table-foot { padding-top: 0.75rem; }
+.s04-bank .big { font-size: 1.75rem; font-weight: 400; letter-spacing: -0.02em; line-height: 1.2; color: var(--fin-accent-text); }
+.s04-bank .s04-match > div > .fin-note { margin-top: 0.5rem; }
+.s04-bank .s04-tile { display: flex; flex-direction: column; gap: 0.375rem; padding: 1rem 1.5rem; border: 1px solid var(--border); border-radius: var(--radius-lg); }
+.s04-bank .s04-tile .l { font-size: 0.75rem; color: var(--muted-foreground); }
+.s04-bank .s04-tile .fin-link { font-size: 1rem; font-weight: 400; width: fit-content; }
+.s04-bank .s04-tile b { font-size: 1rem; font-weight: 400; }
+.s04-bank .s04-checks { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.s04-bank .s04-checks li { padding: 0.5rem 0; font-weight: 400; font-size: 0.9375rem; }
+.s04-bank .s04-amount { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; }
+.s04-bank .s04-amount small { font-size: 0.75rem; color: var(--muted-foreground); }
+.s04-bank .s04-sub { font-size: 1rem; font-weight: 400; letter-spacing: -0.01em; }
+.s04-bank .s04-kv > div { padding: 0.375rem 0; font-size: 0.8125rem; }
+.s04-bank .s04-kv > div > span:last-child { font-weight: 400; }
+.s04-bank .s04-kv > div.total { border-top: 1px solid var(--border); margin-top: 0.5rem; padding-top: 0.875rem; }
+.s04-bank .s04-kv > div.total > span:last-child { font-size: 1rem; font-weight: 400; }

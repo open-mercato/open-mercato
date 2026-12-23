@@ -102,6 +102,8 @@ type DiscoveredAgent = {
   facts?: DiscoveredFact[]
   /** Optional `GOVERNANCE.json` declarations, validated in full when the agent loads. */
   governance?: DiscoveredGovernance
+  /** Optional judge rubrics from `rubrics/<key>.json`, validated in full when the agent loads. */
+  evalRubrics?: Record<string, Record<string, unknown>>
   /** Baked token-usage breakdown of the agent's construction files (Phase: token accounting). */
   tokenUsage: FileAgentTokenUsage
   /** Baked raw content of every construction file, for the read-only Files tab (#12 files). */
@@ -147,6 +149,7 @@ type DiscoveredGovernance = {
   integrity?: unknown[]
   untrustedInputs?: unknown[]
   modelSettings?: Record<string, unknown>
+  outputRepair?: boolean
 }
 
 type DiscoveredFact = {
@@ -449,11 +452,59 @@ function discoverFacts(dir: string): DiscoveredFact[] | undefined {
 }
 
 const GOVERNANCE_FILE = 'GOVERNANCE.json'
+const RUBRICS_DIR = 'rubrics'
+/** MIRRORS `RUBRIC_KEY_PATTERN` in agent_orchestrator `lib/eval/rubrics/index.ts`. */
+const RUBRIC_KEY_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$/
 const GOVERNANCE_OBJECT_KEYS = ['principal', 'modelSettings'] as const
 const GOVERNANCE_LIST_KEYS = ['integrity', 'untrustedInputs'] as const
+const GOVERNANCE_BOOLEAN_KEYS = ['outputRepair'] as const
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/**
+ * Read the optional `agents/<id>/rubrics/<key>.json` judge rubrics an
+ * `llm_judge` assertion can name with `{ "rubricRef": "<key>" }`. The file name
+ * (without `.json`) is the key; the content is a judge rubric object. Only the
+ * shape and key are checked here — the CLI cannot import the enterprise rubric
+ * schema — and the loader validates each rubric with `parseAgentEvalRubrics`.
+ */
+function discoverEvalRubrics(dir: string): Record<string, Record<string, unknown>> | undefined {
+  const rubricsDir = path.join(dir, RUBRICS_DIR)
+  if (!fs.existsSync(rubricsDir) || !fs.statSync(rubricsDir).isDirectory()) return undefined
+  const rubrics: Record<string, Record<string, unknown>> = {}
+  const files = fs
+    .readdirSync(rubricsDir, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && entry.name.endsWith('.json'))
+    .map((entry) => entry.name)
+    .sort((a, b) => a.localeCompare(b))
+  for (const fileName of files) {
+    const key = fileName.slice(0, -'.json'.length)
+    const where = path.join(rubricsDir, fileName)
+    if (!RUBRIC_KEY_PATTERN.test(key)) {
+      throw new Error(
+        `[internal] malformed rubric file ${where}: the file name is the rubric key and may use letters, digits, "_", ".", ":" or "-" (max 100)`,
+      )
+    }
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(fs.readFileSync(where, 'utf8'))
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err)
+      throw new Error(`[internal] malformed rubric file ${where}: ${detail}`)
+    }
+    if (!isPlainObject(parsed)) {
+      throw new Error(`[internal] malformed rubric file ${where}: expected a JSON object`)
+    }
+    if (typeof parsed.promptTemplate !== 'string' || !isPlainObject(parsed.scoring)) {
+      throw new Error(
+        `[internal] malformed rubric file ${where}: "promptTemplate" (string) and "scoring" (object) are required`,
+      )
+    }
+    rubrics[key] = parsed
+  }
+  return Object.keys(rubrics).length > 0 ? rubrics : undefined
 }
 
 /**
@@ -477,7 +528,7 @@ function discoverGovernance(dir: string): DiscoveredGovernance | undefined {
   if (!isPlainObject(parsed)) {
     throw new Error(`[internal] malformed ${GOVERNANCE_FILE} at ${dir}: expected a JSON object`)
   }
-  const allowed = [...GOVERNANCE_OBJECT_KEYS, ...GOVERNANCE_LIST_KEYS] as readonly string[]
+  const allowed = [...GOVERNANCE_OBJECT_KEYS, ...GOVERNANCE_LIST_KEYS, ...GOVERNANCE_BOOLEAN_KEYS] as readonly string[]
   const unknownKey = Object.keys(parsed).find((key) => !allowed.includes(key))
   if (unknownKey) {
     throw new Error(
@@ -498,6 +549,14 @@ function discoverGovernance(dir: string): DiscoveredGovernance | undefined {
     if (value === undefined) continue
     if (!Array.isArray(value)) {
       throw new Error(`[internal] malformed ${GOVERNANCE_FILE} at ${dir}: "${key}" must be an array`)
+    }
+    governance[key] = value
+  }
+  for (const key of GOVERNANCE_BOOLEAN_KEYS) {
+    const value = parsed[key]
+    if (value === undefined) continue
+    if (typeof value !== 'boolean') {
+      throw new Error(`[internal] malformed ${GOVERNANCE_FILE} at ${dir}: "${key}" must be a boolean`)
     }
     governance[key] = value
   }
@@ -794,6 +853,7 @@ function discoverSubAgents(agentDir: string): DiscoveredAgent[] {
       sampleInput: discoverSampleInput(dir),
       facts: discoverFacts(dir),
       governance: discoverGovernance(dir),
+      evalRubrics: discoverEvalRubrics(dir),
       tokenUsage: discoverAgentTokenUsage(dir),
       sourceFiles: collectAgentFiles(dir),
     })
@@ -919,6 +979,9 @@ function collectAgentFiles(agentDir: string, prefix = '', depth = 0): FileAgentS
   add('AGENT.md', true)
   add('OUTCOME.md', true)
   for (const name of AGENT_AUX_FILES) add(name, false)
+  for (const name of tokenListFiles(path.join(agentDir, RUBRICS_DIR), ['.json'])) {
+    add(path.join(RUBRICS_DIR, name), false)
+  }
   for (const skillId of tokenListDirs(path.join(agentDir, 'skills'))) {
     const skillRel = path.join('skills', skillId)
     for (const name of ['SKILL.md', 'TEMPLATE.md']) add(path.join(skillRel, name), true)
@@ -1192,6 +1255,9 @@ function renderDescriptor(agent: DiscoveredAgent, indent: string): string {
   if (agent.governance !== undefined) {
     optional.push(`${indent}  governance: ${JSON.stringify(agent.governance)},`)
   }
+  if (agent.evalRubrics !== undefined) {
+    optional.push(`${indent}  evalRubrics: ${JSON.stringify(agent.evalRubrics)},`)
+  }
   const skillsContent = agent.skillsContent.map((skill) => ({
     id: skill.id,
     instructions: skill.instructions,
@@ -1239,6 +1305,16 @@ const MANIFEST_TYPE_IMPORTS = {
     tokensTypes: '@open-mercato/enterprise/modules/agent_orchestrator/lib/tokens/types',
   },
 } as const
+
+function renderManifestAliasStub(): string {
+  return `// AUTO-GENERATED by mercato generate registry — DO NOT EDIT BY HAND.
+//
+// Monorepo-only re-export of the committed file-agent manifest, so the static
+// \`@/.mercato/generated/file-agents.generated\` import in importFileAgentsManifest()
+// resolves instead of warning on every compile.
+export * from '@open-mercato/enterprise/modules/agent_orchestrator/generated/file-agents.generated'
+`
+}
 
 function renderManifest(
   agents: DiscoveredAgent[],
@@ -1295,6 +1371,7 @@ export type FileAgentGovernance = {
   integrity?: unknown[]
   untrustedInputs?: unknown[]
   modelSettings?: Record<string, unknown>
+  outputRepair?: boolean
 }
 
 export type FileAgentDescriptor = {
@@ -1357,6 +1434,13 @@ export type FileAgentDescriptor = {
    * validates them with the \`defineAgent\` parsers.
    */
   governance?: FileAgentGovernance
+  /**
+   * Optional judge rubrics read from \`agents/<id>/rubrics/<key>.json\`, keyed by
+   * file name. An \`llm_judge\` assertion names one with \`{ "rubricRef": "<key>" }\`;
+   * it shadows a built-in of the same key. The loader validates them with
+   * \`parseAgentEvalRubrics\`, exactly as \`defineAgent({ evalRubrics })\`.
+   */
+  evalRubrics?: Record<string, Record<string, unknown>>
 }
 
 export const fileAgentDescriptors: FileAgentDescriptor[] = [${
@@ -1461,6 +1545,7 @@ export function createAgentFilesExtension(resolver?: AgentFilesResolver): Genera
         sampleInput: discoverSampleInput(dir),
         facts: discoverFacts(dir),
         governance: discoverGovernance(dir),
+        evalRubrics: discoverEvalRubrics(dir),
         tokenUsage: discoverAgentTokenUsage(dir),
         sourceFiles: collectAgentFiles(dir),
       })
@@ -1470,6 +1555,7 @@ export function createAgentFilesExtension(resolver?: AgentFilesResolver): Genera
   return {
     id: 'registry.agent-files',
     outputFiles: [],
+    usesSharedImportIds: false,
     scanModule(ctx: ModuleScanContext) {
       if (ctx.moduleId === ORCHESTRATOR_MODULE_ID) sawOrchestratorModule = true
       if (!repoRoot) {
@@ -1572,7 +1658,9 @@ export function createAgentFilesExtension(resolver?: AgentFilesResolver): Genera
         }
       }
 
-      return new Map<string, string>()
+      return resolver && layout === 'monorepo'
+        ? new Map([['file-agents.generated.ts', renderManifestAliasStub()]])
+        : new Map<string, string>()
     },
   }
 }

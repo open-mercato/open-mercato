@@ -4,12 +4,19 @@ import {
   parseOptimisticLockEnv,
   type OptimisticLockCurrentReader,
 } from '../optimistic-lock'
+import { assertOptimisticLock } from '../optimistic-lock-command'
 import {
   OPTIMISTIC_LOCK_CONFLICT_CODE,
   OPTIMISTIC_LOCK_CONFLICT_ERROR,
   OPTIMISTIC_LOCK_HEADER_NAME,
 } from '../optimistic-lock-headers'
 import type { CrudMutationGuardValidateInput } from '../mutation-guard'
+import { bridgeLegacyGuard, runMutationGuards } from '../mutation-guard-registry'
+import {
+  registerTelemetryRuntime,
+  resetTelemetryRuntime,
+  type TelemetryMetricPoint,
+} from '../../telemetry/runtime'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 jest.mock('@open-mercato/shared/lib/logger', () => {
@@ -217,6 +224,33 @@ describe('createOptimisticLockGuardService — short-circuits', () => {
 })
 
 describe('createOptimisticLockGuardService — match / mismatch', () => {
+  it.each(['sales.credit_memo', 'sales.credit.memo'])(
+    'enforces route and command locks with the allow-list entry %s',
+    async (envValue) => {
+      const expected = '2026-05-25T08:00:00.000Z'
+      const current = '2026-05-25T08:00:01.000Z'
+      const resourceId = 'credit-memo-1'
+      const service = makeService({
+        envValue,
+        readers: { 'sales.credit.memo': async () => current },
+      })
+
+      await expect(service.validateMutation(makeInput({
+        resourceKind: 'sales.credit.memo',
+        resourceId,
+        requestHeaders: new Headers({ [OPTIMISTIC_LOCK_HEADER_NAME]: expected }),
+      }))).resolves.toMatchObject({ ok: false, status: 409 })
+
+      expect(() => assertOptimisticLock({
+        resourceKind: 'sales.credit_memo',
+        resourceId,
+        expected,
+        current,
+        envValue,
+      })).toThrow(expect.objectContaining({ status: 409 }))
+    },
+  )
+
   it('passes when expected matches current exactly', async () => {
     const iso = '2026-05-25T08:00:00.000Z'
     const headers = new Headers()
@@ -548,5 +582,77 @@ describe('createGenericOptimisticLockReader', () => {
       makeInput({ resourceKind: 'customers.deal', requestHeaders: headers }),
     )
     expect(result).toEqual({ ok: true, shouldRunAfterSuccess: false })
+  })
+})
+
+describe('createOptimisticLockGuardService — om.crud.conflict telemetry', () => {
+  afterEach(() => {
+    resetTelemetryRuntime()
+  })
+
+  it('does not count inside the floor service itself, and emits exactly once when consumed via runMutationGuards', async () => {
+    const points: TelemetryMetricPoint[] = []
+    registerTelemetryRuntime({
+      canUseGlobalTracePropagation: () => false,
+      captureTraceContext: () => ({}),
+      continueTrace: (_carrier, _name, fn) => fn(),
+      recordHttpDuration: () => {},
+      recordMetric: (point) => {
+        points.push(point)
+      },
+      reportError: () => {},
+      shutdown: async () => {},
+    })
+
+    const headers = new Headers()
+    headers.set(OPTIMISTIC_LOCK_HEADER_NAME, '2026-05-25T08:00:00.000Z')
+    const service = makeService({
+      envValue: 'all',
+      readers: { 'customers.company': async () => '2026-05-25T09:00:00.000Z' },
+    })
+
+    // Calling the floor guard directly must NOT emit (enterprise keep-mine can override it).
+    const directResult = await service.validateMutation(makeInput({ requestHeaders: headers }))
+    expect(directResult.ok).toBe(false)
+    expect(points).toHaveLength(0)
+
+    // Consuming the same guard via bridgeLegacyGuard + runMutationGuards emits exactly once.
+    const container = {
+      resolve: (key: string) => {
+        if (key === 'crudMutationGuardService') return service
+        throw new Error(`unregistered: ${key}`)
+      },
+    } as never
+    const bridged = bridgeLegacyGuard(container)
+    expect(bridged).not.toBeNull()
+    const guardResult = await runMutationGuards(
+      [bridged!],
+      {
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        userId: 'user-1',
+        resourceKind: 'customers.company',
+        resourceId: 'company-1',
+        operation: 'update',
+        requestMethod: 'PUT',
+        requestHeaders: headers,
+      },
+      { userFeatures: [] },
+    )
+    expect(guardResult.ok).toBe(false)
+    expect(guardResult.errorStatus).toBe(409)
+    expect(points).toEqual([
+      {
+        kind: 'counter',
+        name: 'om.crud.conflict',
+        value: 1,
+        unit: '{conflict}',
+        labels: {
+          kind: 'optimistic_lock',
+          path: 'crud',
+          'resource.kind': 'customers.company',
+        },
+      },
+    ])
   })
 })

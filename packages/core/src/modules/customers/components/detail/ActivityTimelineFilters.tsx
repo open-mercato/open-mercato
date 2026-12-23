@@ -40,6 +40,10 @@ interface ActivityTimelineFiltersProps {
   onDateToChange: (value: string) => void
   onReset: () => void
   sortControl?: React.ReactNode
+  /** Reloads the per-type counts whenever it changes, so the chips follow activities created or deleted on the page. */
+  refreshKey?: number
+  /** When false, skips requesting canonical interaction counts so activities-only viewers do not trigger 403s. */
+  canViewInteractions?: boolean
 }
 
 const CHIP_BASE = 'inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-sm font-medium transition-colors'
@@ -56,6 +60,8 @@ export function ActivityTimelineFilters({
   onDateToChange,
   onReset,
   sortControl,
+  refreshKey = 0,
+  canViewInteractions = true,
 }: ActivityTimelineFiltersProps) {
   const t = useT()
   const hasActiveFilters = activeTypes.length > 0 || dateFrom || dateTo
@@ -63,7 +69,10 @@ export function ActivityTimelineFilters({
   const [counts, setCounts] = React.useState<InteractionCounts | null>(null)
 
   React.useEffect(() => {
-    if (!entityId) return
+    if (!entityId || !canViewInteractions) {
+      setCounts(null)
+      return
+    }
     const controller = new AbortController()
     void (async () => {
       try {
@@ -88,7 +97,7 @@ export function ActivityTimelineFilters({
       }
     })()
     return () => controller.abort()
-  }, [entityId])
+  }, [canViewInteractions, entityId, refreshKey])
 
   const handleTypeToggle = React.useCallback((type: string) => {
     if (activeTypes.includes(type)) {

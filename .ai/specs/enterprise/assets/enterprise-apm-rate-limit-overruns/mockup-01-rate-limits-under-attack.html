@@ -1,0 +1,493 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Proposal Mockup — Rate Limits &amp; Attacks (Under Attack)</title>
+<style>
+  :root {
+    --bg: #fafafa;
+    --card: #ffffff;
+    --border: #e4e4e7;
+    --muted-bg: #f4f4f5;
+    --fg: #09090b;
+    --muted: #71717a;
+    --status-error-bg: #fef2f2;
+    --status-error-border: #fecaca;
+    --status-error-text: #991b1b;
+    --status-error-badge: #dc2626;
+    --status-warning-bg: #fffbeb;
+    --status-warning-border: #fde68a;
+    --status-warning-text: #92400e;
+    --status-success-bg: #ecfdf5;
+    --status-success-border: #a7f3d0;
+    --status-success-text: #065f46;
+    --status-info-bg: #eff6ff;
+    --status-info-border: #bfdbfe;
+    --status-info-text: #1e40af;
+    --chart-amber: #d97706;
+    --chart-rose: #e11d48;
+    --chart-blue: #2563eb;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    background: var(--bg);
+    color: var(--fg);
+    padding: 24px 32px 36px;
+    line-height: 1.45;
+  }
+  .proposal-ribbon {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--status-info-text);
+    background: var(--status-info-bg);
+    border: 1px solid var(--status-info-border);
+    padding: 4px 10px;
+    border-radius: 999px;
+    margin-bottom: 14px;
+  }
+  .page { max-width: 1280px; margin: 0 auto; }
+  .breadcrumb { font-size: 12px; color: var(--muted); margin-bottom: 8px; }
+  .header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 16px;
+    margin-bottom: 18px;
+  }
+  .header h1 { font-size: 22px; font-weight: 600; letter-spacing: -0.02em; }
+  .header p { font-size: 13px; color: var(--muted); margin-top: 2px; }
+  .controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .segmented {
+    display: inline-flex;
+    background: var(--muted-bg);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 3px;
+    gap: 2px;
+  }
+  .seg-item {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--muted);
+    padding: 5px 10px;
+    border-radius: 6px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .seg-item.active {
+    background: var(--card);
+    color: var(--fg);
+    box-shadow: 0 1px 2px rgba(0,0,0,0.06);
+  }
+  .dot-err { width: 7px; height: 7px; border-radius: 50%; background: var(--status-error-badge); display: inline-block; }
+  .btn {
+    font-size: 12px;
+    font-weight: 500;
+    background: var(--card);
+    border: 1px solid var(--border);
+    color: var(--fg);
+    padding: 6px 12px;
+    border-radius: 7px;
+  }
+  .tabs-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 16px;
+    gap: 12px;
+  }
+  .hero {
+    background: var(--status-error-bg);
+    border: 1px solid var(--status-error-border);
+    border-radius: 10px;
+    padding: 16px 20px;
+    margin-bottom: 14px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 16px;
+  }
+  .hero-left { display: flex; align-items: flex-start; gap: 12px; }
+  .hero-icon {
+    width: 34px;
+    height: 34px;
+    border-radius: 8px;
+    background: #fee2e2;
+    color: var(--status-error-text);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-weight: 700;
+    font-size: 16px;
+    flex-shrink: 0;
+  }
+  .hero-title { font-size: 16px; font-weight: 600; color: var(--status-error-text); display: flex; align-items: center; gap: 8px; }
+  .hero-sub { font-size: 13px; color: #7f1d1d; margin-top: 2px; }
+  .chips { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+  .badge {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: 999px;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .badge-err { background: #fee2e2; color: var(--status-error-text); border: 1px solid var(--status-error-border); }
+  .badge-warn { background: var(--status-warning-bg); color: var(--status-warning-text); border: 1px solid var(--status-warning-border); }
+  .badge-ok { background: var(--status-success-bg); color: var(--status-success-text); border: 1px solid var(--status-success-border); }
+  .badge-neutral { background: var(--muted-bg); color: #3f3f46; border: 1px solid var(--border); }
+  .hero-stats {
+    display: flex;
+    gap: 20px;
+    text-align: right;
+    flex-shrink: 0;
+  }
+  .hero-stat-val { font-size: 18px; font-weight: 700; color: var(--status-error-text); font-variant-numeric: tabular-nums; }
+  .hero-stat-lbl { font-size: 11px; color: #7f1d1d; }
+  .info-banner {
+    background: var(--status-info-bg);
+    border: 1px solid var(--status-info-border);
+    color: var(--status-info-text);
+    border-radius: 8px;
+    padding: 10px 14px;
+    font-size: 12px;
+    margin-bottom: 16px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(6, 1fr);
+    gap: 12px;
+    margin-bottom: 16px;
+  }
+  .kpi {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-top: 3px solid var(--border);
+    border-radius: 10px;
+    padding: 12px 14px;
+  }
+  .kpi.err { border-top-color: var(--status-error-badge); }
+  .kpi.warn { border-top-color: var(--chart-amber); }
+  .kpi.ok { border-top-color: #10b981; }
+  .kpi-top { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-bottom: 6px; }
+  .kpi-title { font-size: 12px; color: var(--muted); font-weight: 500; }
+  .kpi-val { font-size: 22px; font-weight: 700; color: var(--fg); font-variant-numeric: tabular-nums; }
+  .kpi-foot { font-size: 11px; color: var(--muted); margin-top: 4px; }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 16px 18px;
+    margin-bottom: 16px;
+  }
+  .card-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 12px;
+  }
+  .card-title { font-size: 14px; font-weight: 600; }
+  .card-sub { font-size: 12px; color: var(--muted); }
+  .legend { display: flex; gap: 14px; font-size: 12px; color: var(--muted); }
+  .leg-item { display: inline-flex; align-items: center; gap: 6px; }
+  .swatch { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
+  .tables-grid {
+    display: grid;
+    grid-template-columns: 1.35fr 1fr;
+    gap: 16px;
+  }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th {
+    text-align: left;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--muted);
+    padding: 8px 8px;
+    border-bottom: 1px solid var(--border);
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+  }
+  td {
+    padding: 9px 8px;
+    border-bottom: 1px solid #f4f4f5;
+    vertical-align: middle;
+  }
+  tr:last-child td { border-bottom: none; }
+  .num { text-align: right; font-variant-numeric: tabular-nums; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 11.5px; }
+  .muted { color: var(--muted); }
+  .privacy-note { font-size: 11px; color: var(--muted); background: var(--muted-bg); padding: 3px 8px; border-radius: 6px; }
+</style>
+</head>
+<body>
+<div class="page">
+  <div class="proposal-ribbon">Illustrative Proposal Mockup · Placeholder Data · Enterprise APM Spec</div>
+  <div class="breadcrumb">Settings / System / Performance Monitoring</div>
+  <div class="header">
+    <div>
+      <h1>Performance Monitoring</h1>
+      <p>Real-time application health, latency SLOs, runtime capacity, and rate-limit attack visibility.</p>
+    </div>
+    <div class="controls">
+      <div class="segmented">
+        <span class="seg-item active">1h</span>
+        <span class="seg-item">6h</span>
+        <span class="seg-item">24h</span>
+        <span class="seg-item">7d</span>
+        <span class="seg-item">30d</span>
+      </div>
+      <span class="btn">Refresh</span>
+    </div>
+  </div>
+
+  <div class="tabs-row">
+    <div class="segmented">
+      <span class="seg-item">Overview</span>
+      <span class="seg-item active"><span class="dot-err"></span> Rate Limits &amp; Attacks</span>
+    </div>
+    <span class="privacy-note">External APM PG · Bounded Write Budget (&le; 162 rows/pod/min) · Zero Raw IPs Stored</span>
+  </div>
+
+  <div class="hero">
+    <div class="hero-left">
+      <div class="hero-icon">!</div>
+      <div>
+        <div class="hero-title">
+          Under Attack — Elevated Rate-Limit Overruns Detected
+          <span class="badge badge-err">18.4&times; baseline</span>
+        </div>
+        <div class="hero-sub">Auth &amp; login endpoints are actively shedding traffic (429). Application 5xx remains 0.04% and main PostgreSQL is unaffected.</div>
+        <div class="chips">
+          <span class="badge badge-err">Auth targeting (78%)</span>
+          <span class="badge badge-warn">Single-source burst (54% top offender)</span>
+          <span class="badge badge-neutral">Source: store + api_key_verify</span>
+        </div>
+      </div>
+    </div>
+    <div class="hero-stats">
+      <div>
+        <div class="hero-stat-val">412 /min</div>
+        <div class="hero-stat-lbl">Trailing 5m rate</div>
+      </div>
+      <div>
+        <div class="hero-stat-val">22 /min</div>
+        <div class="hero-stat-lbl">Baseline rate</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="info-banner">
+    <span><strong>High-volume protection active:</strong> Top offenders sketched via Space-Saving (4K=128) with flush-time HMAC to protect telemetry storage; route totals remain 100% exact.</span>
+    <span class="mono">overflow: 14 · shed: 0 · breaker: 0s</span>
+  </div>
+
+  <div class="kpi-grid">
+    <div class="kpi err">
+      <div class="kpi-top"><span class="kpi-title">Blocked (429)</span><span class="badge badge-err">Spike</span></div>
+      <div class="kpi-val">14,820</div>
+      <div class="kpi-foot">Last 1h across 4 pods</div>
+    </div>
+    <div class="kpi ok">
+      <div class="kpi-top"><span class="kpi-title">Fail-Closed (503)</span><span class="badge badge-ok">Healthy</span></div>
+      <div class="kpi-val">0</div>
+      <div class="kpi-foot">Limiter store reachable</div>
+    </div>
+    <div class="kpi err">
+      <div class="kpi-top"><span class="kpi-title">Current Rate</span><span class="badge badge-err">18.4&times;</span></div>
+      <div class="kpi-val">412/m</div>
+      <div class="kpi-foot">Peak bucket: 688/m</div>
+    </div>
+    <div class="kpi warn">
+      <div class="kpi-top"><span class="kpi-title">Est. Distinct Clients</span><span class="badge badge-warn">HLL-64</span></div>
+      <div class="kpi-val">~146</div>
+      <div class="kpi-foot">Merged across 4 pods</div>
+    </div>
+    <div class="kpi warn">
+      <div class="kpi-top"><span class="kpi-title">Affected Routes</span><span class="badge badge-neutral">4 policies</span></div>
+      <div class="kpi-val">6</div>
+      <div class="kpi-foot">Top: /auth/login (64%)</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-top"><span class="kpi-title">Affected Tenants</span><span class="badge badge-neutral">Multi</span></div>
+      <div class="kpi-val">3</div>
+      <div class="kpi-foot">79% pre-auth / unscoped</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-head">
+      <div>
+        <div class="card-title">Overruns &amp; Distinct Clients Timeline</div>
+        <div class="card-sub">1-minute buckets · Left axis: blocked 429 &amp; fail-closed 503 · Right axis: estimated distinct clients</div>
+      </div>
+      <div class="legend">
+        <span class="leg-item"><span class="swatch" style="background:var(--chart-amber)"></span>429 Blocked</span>
+        <span class="leg-item"><span class="swatch" style="background:var(--chart-rose)"></span>503 Fail-Closed</span>
+        <span class="leg-item"><span class="swatch" style="background:var(--chart-blue)"></span>Est. Distinct Clients</span>
+      </div>
+    </div>
+    <svg width="100%" height="190" viewBox="0 0 1180 190" role="img" aria-label="Rate limit overruns timeline">
+      <g stroke="#f4f4f5" stroke-width="1">
+        <line x1="48" y1="20" x2="1132" y2="20" />
+        <line x1="48" y1="60" x2="1132" y2="60" />
+        <line x1="48" y1="100" x2="1132" y2="100" />
+        <line x1="48" y1="140" x2="1132" y2="140" />
+        <line x1="48" y1="168" x2="1132" y2="168" stroke="#e4e4e7" />
+      </g>
+      <g fill="#71717a" font-size="10">
+        <text x="8" y="24">700</text><text x="8" y="64">500</text><text x="8" y="104">300</text><text x="8" y="144">100</text><text x="20" y="170">0</text>
+        <text x="1142" y="24">200</text><text x="1142" y="64">150</text><text x="1142" y="104">100</text><text x="1142" y="144">50</text><text x="1142" y="170">0</text>
+        <text x="48" y="185">10:15</text><text x="264" y="185">10:30</text><text x="480" y="185">10:45</text><text x="696" y="185">11:00</text><text x="912" y="185">11:05</text><text x="1098" y="185">11:10</text>
+      </g>
+      <defs>
+        <linearGradient id="amberFill" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#d97706" stop-opacity="0.32" />
+          <stop offset="100%" stop-color="#d97706" stop-opacity="0.03" />
+        </linearGradient>
+      </defs>
+      <!-- 429 area -->
+      <path d="M48,162 L140,160 L240,163 L340,158 L440,161 L540,159 L640,152 L710,126 L770,82 L830,44 L890,26 L950,38 L1010,54 L1070,68 L1132,76 L1132,168 L48,168 Z" fill="url(#amberFill)" />
+      <path d="M48,162 L140,160 L240,163 L340,158 L440,161 L540,159 L640,152 L710,126 L770,82 L830,44 L890,26 L950,38 L1010,54 L1070,68 L1132,76" fill="none" stroke="#d97706" stroke-width="2.5" />
+      <!-- 503 line (flat 0) -->
+      <path d="M48,167 L1132,167" fill="none" stroke="#e11d48" stroke-width="1.75" stroke-dasharray="4 4" />
+      <!-- Distinct clients line -->
+      <path d="M48,163 L140,162 L240,164 L340,161 L440,162 L540,160 L640,155 L710,140 L770,122 L830,96 L890,82 L950,92 L1010,104 L1070,112 L1132,118" fill="none" stroke="#2563eb" stroke-width="2" />
+    </svg>
+  </div>
+
+  <div class="tables-grid">
+    <div class="card" style="margin-bottom:0">
+      <div class="card-head">
+        <div>
+          <div class="card-title">Top Offenders (Hashed Client Fingerprints)</div>
+          <div class="card-sub">Keyed HMAC-SHA256 prefix (secret salt) &amp; opt-in masked /24 or /48 hint · Raw IPs are never stored</div>
+        </div>
+        <span class="badge badge-neutral">Top 25 of ~146</span>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>Client Hash</th>
+            <th>Network / Class</th>
+            <th>Top Route</th>
+            <th>Policy</th>
+            <th class="num">429s</th>
+            <th class="num">Share</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><span class="mono">a9f4c21e88b03d12</span> <span class="badge badge-neutral">ip</span></td>
+            <td class="mono muted">198.51.100.0/24</td>
+            <td class="mono">/auth/login</td>
+            <td class="mono muted">login-compound</td>
+            <td class="num"><strong>8,014</strong></td>
+            <td class="num"><span class="badge badge-err">54.1%</span></td>
+          </tr>
+          <tr>
+            <td><span class="mono">3b71e904d2a1f8c6</span> <span class="badge badge-neutral">ip</span></td>
+            <td class="mono muted">203.0.113.0/24</td>
+            <td class="mono">/auth/login</td>
+            <td class="mono muted">login-ip</td>
+            <td class="num"><strong>2,390</strong></td>
+            <td class="num"><span class="badge badge-warn">16.1%</span></td>
+          </tr>
+          <tr>
+            <td><span class="mono">f1209ab7c4e21908</span> <span class="badge badge-neutral">api_key</span></td>
+            <td class="mono muted">actor:api_key</td>
+            <td class="mono">/customers/people</td>
+            <td class="mono muted">api_key_verify</td>
+            <td class="num"><strong>1,482</strong></td>
+            <td class="num"><span class="badge badge-warn">10.0%</span></td>
+          </tr>
+          <tr>
+            <td><span class="mono">7d44bc0912ef56a1</span> <span class="badge badge-neutral">ip</span></td>
+            <td class="mono muted">2001:db8:4a10::/48</td>
+            <td class="mono">/auth/reset</td>
+            <td class="mono muted">reset-ip</td>
+            <td class="num"><strong>912</strong> <span class="muted">&plusmn;4</span></td>
+            <td class="num">6.2%</td>
+          </tr>
+          <tr>
+            <td><span class="mono">__tail__</span> <span class="badge badge-neutral">other</span></td>
+            <td class="mono muted">142 remaining clients</td>
+            <td class="mono muted">multiple</td>
+            <td class="mono muted">multiple</td>
+            <td class="num muted">2,022</td>
+            <td class="num muted">13.6%</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="card" style="margin-bottom:0">
+      <div class="card-head">
+        <div>
+          <div class="card-title">Affected Routes &amp; Policies</div>
+          <div class="card-sub">Click any row to filter timeline &amp; offenders</div>
+        </div>
+        <div class="segmented">
+          <span class="seg-item active">Total</span>
+          <span class="seg-item">503s</span>
+          <span class="seg-item">Clients</span>
+        </div>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>Route &amp; Policy</th>
+            <th>Source</th>
+            <th class="num">429s</th>
+            <th class="num">Clients</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><div class="mono"><strong>/auth/login</strong></div><div class="mono muted">login-compound</div></td>
+            <td><span class="badge badge-neutral">store</span></td>
+            <td class="num"><strong>9,486</strong></td>
+            <td class="num">~84</td>
+          </tr>
+          <tr>
+            <td><div class="mono"><strong>/auth/login</strong></div><div class="mono muted">login-ip</div></td>
+            <td><span class="badge badge-neutral">store</span></td>
+            <td class="num"><strong>2,390</strong></td>
+            <td class="num">~32</td>
+          </tr>
+          <tr>
+            <td><div class="mono"><strong>/customers/people</strong></div><div class="mono muted">api_key_verification</div></td>
+            <td><span class="badge badge-neutral">api_key_verify</span></td>
+            <td class="num"><strong>1,482</strong></td>
+            <td class="num">~4</td>
+          </tr>
+          <tr>
+            <td><div class="mono"><strong>/auth/reset</strong></div><div class="mono muted">reset-ip</div></td>
+            <td><span class="badge badge-neutral">store</span></td>
+            <td class="num"><strong>1,124</strong></td>
+            <td class="num">~19</td>
+          </tr>
+          <tr>
+            <td><div class="mono"><strong>/sales/quotes/accept</strong></div><div class="mono muted">quotes-accept</div></td>
+            <td><span class="badge badge-neutral">admission</span></td>
+            <td class="num"><strong>338</strong></td>
+            <td class="num">~7</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+</body>
+</html>

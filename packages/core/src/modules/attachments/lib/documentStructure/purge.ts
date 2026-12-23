@@ -1,5 +1,4 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { sql } from 'kysely'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { AttachmentDocumentExtraction, AttachmentDocumentSection } from '../../data/entities'
@@ -10,7 +9,7 @@ export const SECTION_SEARCH_DELETE_CHUNK_SIZE = 500
 
 const logger = createLogger('attachments').child({ component: 'document-structure-purge' })
 
-type IndexedSectionDatabase = {
+type SectionSearchDatabase = {
   attachment_document_sections: {
     id: string
     extraction_id: string
@@ -49,19 +48,18 @@ export type PurgeDocumentStructureResult = {
 
 type PurgeScope = { tenantId: string | null; organizationId: string | null }
 
-async function selectIndexedSectionIds(
+async function selectSectionSearchCleanupIds(
   em: EntityManager,
   attachmentId: string,
   scope: PurgeScope,
 ): Promise<string[]> {
   let query = em
-    .getKysely<IndexedSectionDatabase>()
+    .getKysely<SectionSearchDatabase>()
     .selectFrom('attachment_document_sections as section')
     .innerJoin('attachment_document_extractions as extraction', 'extraction.id', 'section.extraction_id')
     .select('section.id')
     .where('section.attachment_id', '=', attachmentId)
     .where('extraction.attachment_id', '=', attachmentId)
-    .where(sql<boolean>`(${sql.ref('extraction.stats')} ->> 'searchIndexed') = 'true'`)
   query = scope.tenantId === null
     ? query.where('section.tenant_id', 'is', null).where('extraction.tenant_id', 'is', null)
     : query.where('section.tenant_id', '=', scope.tenantId).where('extraction.tenant_id', '=', scope.tenantId)
@@ -76,12 +74,13 @@ async function selectIndexedSectionIds(
 
 /**
  * Enqueues `section-search` delete jobs for sections a purge removed. Call it only after the purge
- * committed. Failures are logged and reported, never thrown, so they cannot fail the delete.
+ * committed. Failures are logged and reported. Durable callers can request failure propagation.
  */
 export async function enqueuePurgedSectionSearchDelete(
   scope: PurgeScope,
   sectionIds: readonly string[],
   container: DocumentStructureQueueContainer | null = null,
+  options: { throwOnFailure?: boolean } = {},
 ): Promise<void> {
   for (let start = 0; start < sectionIds.length; start += SECTION_SEARCH_DELETE_CHUNK_SIZE) {
     const chunk = sectionIds.slice(start, start + SECTION_SEARCH_DELETE_CHUNK_SIZE)
@@ -91,6 +90,7 @@ export async function enqueuePurgedSectionSearchDelete(
         tenantId: scope.tenantId,
         organizationId: scope.organizationId,
         sectionIds: chunk,
+        ...(options.throwOnFailure ? { propagateDeleteFailure: true } : {}),
       })
     } catch (error) {
       logger.error('Failed to enqueue section search cleanup after document structure purge', {
@@ -101,6 +101,7 @@ export async function enqueuePurgedSectionSearchDelete(
         module: 'attachments',
         code: 'attachments.section_search_delete_enqueue_failed',
       })
+      if (options.throwOnFailure) throw error
     }
   }
 }
@@ -118,7 +119,7 @@ export async function purgeDocumentStructure(
     organizationId: scope.organizationId,
   }
   const deleteRows = async (target: EntityManager): Promise<PurgeDocumentStructureResult> => {
-    const indexedSectionIds = await selectIndexedSectionIds(target, input.attachmentId, scope)
+    const indexedSectionIds = await selectSectionSearchCleanupIds(target, input.attachmentId, scope)
     const sectionCount = await target.nativeDelete(AttachmentDocumentSection, where)
     const extractionCount = await target.nativeDelete(AttachmentDocumentExtraction, where)
     return { extractionCount, sectionCount, indexedSectionIds }

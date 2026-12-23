@@ -1,15 +1,15 @@
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { emitCitations, toRecordCitation } from '@open-mercato/shared/lib/ai/citations'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import { E } from '#generated/entities.ids.generated'
 import {
   EudrDueDiligenceStatement,
   EudrEvidenceSubmission,
-  EudrMitigationAction,
   EudrProductMapping,
-  EudrRiskAssessment,
 } from '../data/entities'
 import {
   EUDR_COMMODITIES,
@@ -23,12 +23,20 @@ import {
   getCountryRiskTier,
   suggestCommodityForHsCode,
 } from '../lib/reference-data'
-import {
-  evaluateSubmissionGate,
-  type GateAssessmentView,
-  type GateSubmissionView,
-} from '../lib/statement-lifecycle'
+import { fetchReviewsDueQueue } from '../lib/review-queue'
+import { readPackets } from '../lib/statement-packet'
 import { assertTenantScope, type EudrAiToolDefinition, type EudrToolContext } from './types'
+import {
+  CATALOG_PRODUCT_ENTITY_ID,
+  EUDR_EVIDENCE_SUBMISSION_ENTITY_ID,
+  EUDR_STATEMENT_ENTITY_ID,
+  buildCatalogProductCitationLabel,
+  buildCatalogProductHref,
+  buildEudrEvidenceSubmissionCitationLabel,
+  buildEudrEvidenceSubmissionHref,
+  buildEudrStatementCitationLabel,
+  buildEudrStatementHref,
+} from '../lib/recordLinks'
 
 type Scope = {
   tenantId: string
@@ -45,13 +53,6 @@ type CatalogProductRecord = Record<string, unknown> & {
   name?: unknown
   sku?: unknown
   hs_code?: unknown
-}
-
-type ReadinessGap = {
-  submissionId: string
-  status: string
-  completenessScore: number
-  missingFields: string[]
 }
 
 const logger = createLogger('eudr').child({ component: 'ai-tools/compliance-pack' })
@@ -175,119 +176,18 @@ async function fetchAverageCompleteness(em: EntityManager, scope: Scope): Promis
   return Number.isFinite(parsed) ? parsed : null
 }
 
-function hasConcernAnswers(criteria: Record<string, { answer?: string }>): boolean {
-  return Object.values(criteria).some((entry) => entry.answer === 'concern')
-}
-
-function buildReadinessGaps(submissions: EudrEvidenceSubmission[]): ReadinessGap[] {
-  return submissions
-    .filter((submission) => submission.status !== 'verified' || asNumber(submission.completenessScore) !== 100)
-    .map((submission) => ({
-      submissionId: submission.id,
-      status: submission.status,
-      completenessScore: asNumber(submission.completenessScore),
-      missingFields: stringArray(submission.missingFields),
-    }))
-}
-
-function riskSummary(assessment: EudrRiskAssessment | null) {
-  if (!assessment) return null
-  return {
-    conclusion: assessment.conclusion,
-    overallTier: assessment.overallTier,
-    reviewDueAt: toIsoString(assessment.reviewDueAt),
-  }
-}
-
-async function loadSubmissionsForStatements(
-  em: EntityManager,
-  statementIds: string[],
-  scope: Scope,
-): Promise<Map<string, EudrEvidenceSubmission[]>> {
-  const byStatement = new Map<string, EudrEvidenceSubmission[]>()
-  if (!statementIds.length) return byStatement
-  const submissions = await findWithDecryption(
-    em,
-    EudrEvidenceSubmission,
-    {
-      statementId: { $in: statementIds },
-      tenantId: scope.tenantId,
-      organizationId: scope.organizationId,
-      deletedAt: null,
-    } as FilterQuery<EudrEvidenceSubmission>,
-    { orderBy: { createdAt: 'ASC' } },
-    scope,
-  )
-  for (const submission of submissions) {
-    if (!submission.statementId) continue
-    const existing = byStatement.get(submission.statementId) ?? []
-    existing.push(submission)
-    byStatement.set(submission.statementId, existing)
-  }
-  return byStatement
-}
-
-async function loadLatestAssessmentsForStatements(
-  em: EntityManager,
-  statementIds: string[],
-  scope: Scope,
-): Promise<Map<string, EudrRiskAssessment>> {
-  const latestByStatement = new Map<string, EudrRiskAssessment>()
-  if (!statementIds.length) return latestByStatement
-  const assessments = await findWithDecryption(
-    em,
-    EudrRiskAssessment,
-    {
-      statementId: { $in: statementIds },
-      tenantId: scope.tenantId,
-      organizationId: scope.organizationId,
-      deletedAt: null,
-    } as FilterQuery<EudrRiskAssessment>,
-    { orderBy: { assessedAt: 'DESC', createdAt: 'DESC' } },
-    scope,
-  )
-  for (const assessment of assessments) {
-    if (latestByStatement.has(assessment.statementId)) continue
-    latestByStatement.set(assessment.statementId, assessment)
-  }
-  return latestByStatement
-}
-
-async function buildGateAssessment(
-  em: EntityManager,
-  assessment: EudrRiskAssessment | null,
-  scope: Scope,
-): Promise<GateAssessmentView> {
-  if (!assessment) return null
-  const completedMitigationCount = await em.count(EudrMitigationAction, {
-    riskAssessmentId: assessment.id,
-    tenantId: scope.tenantId,
-    organizationId: scope.organizationId,
-    status: 'completed',
-    deletedAt: null,
-  })
-  return {
-    conclusion: assessment.conclusion,
-    countryRisks: assessment.countryRisks.map((risk) => ({ country: risk.country, tier: risk.tier })),
-    reviewDueAt: assessment.reviewDueAt ?? null,
-    hasConcernAnswers: hasConcernAnswers(assessment.criteria),
-    hasCompletedMitigation: completedMitigationCount > 0,
-  }
-}
-
 const GATE_REASON_TEXT: Record<string, string> = {
   referencedStatementsRequired: 'Referenced due diligence statement numbers are required for SME trader statements.',
+  manualReview: 'Review transaction, supplier role and undertaking size manually.',
+  filingDataMissing: 'Provide positive statement mass and mapped HS codes.',
+  evidenceMismatch: 'Reconcile evidence commodity, supplier and origin.',
   noSubmissions: 'No evidence submissions are linked to this statement.',
   submissionsNotReady: 'All linked evidence submissions must be verified and 100% complete.',
   originCountryMissing: 'Every linked evidence submission must include an origin country.',
-  riskConclusionMissing: 'A latest negligible-risk assessment is required unless all origin countries are low risk.',
-  riskAssessmentStale: 'The latest risk assessment does not cover the current set of origin countries.',
+  riskConclusionMissing: 'Document all criteria and conclude negligible risk.',
+  riskAssessmentStale: 'The latest assessment does not cover the current evidence. Create a new assessment.',
   riskReviewOverdue: 'The latest risk assessment review date is overdue.',
-  mitigationIncomplete: 'At least one completed mitigation action is required for concern answers.',
-}
-
-function gateReasonKey(reason: string): string {
-  return `eudr.gate.${reason}`
+  mitigationIncomplete: 'Complete all outstanding mitigation actions and document mitigation for every concern.',
 }
 
 function gateReasonText(reason: string): string {
@@ -348,7 +248,6 @@ const getComplianceOverviewTool: EudrAiToolDefinition = {
     const scope = assertTenantScope(ctx)
     const em = resolveEm(ctx)
     const now = new Date()
-    const reviewWindowEnd = new Date(now.getTime() + 30 * DAY_MS)
 
     const [
       mappingsInScope,
@@ -380,11 +279,7 @@ const getComplianceOverviewTool: EudrAiToolDefinition = {
         status: { $in: ['submitted', 'available'] },
         referenceNumber: null,
       } as FilterQuery<EudrDueDiligenceStatement>),
-      forked(em).count(EudrRiskAssessment, {
-        ...scope,
-        deletedAt: null,
-        reviewDueAt: { $gte: now, $lte: reviewWindowEnd },
-      } as FilterQuery<EudrRiskAssessment>),
+      fetchReviewsDueQueue(forked(em), scope, now, 1).then(({ total }) => total),
     ])
 
     return {
@@ -417,7 +312,7 @@ const listStatementReadinessTool: EudrAiToolDefinition = {
     'Checks due diligence statement export/submission readiness for one statement or the most recent non-archived statements. Use this when the operator asks whether statements are ready to submit/export, why a draft cannot move forward, what evidence is blocking a statement, or what the latest risk result says. Fields returned per item: id, title, status, commodity, readiness { ready, submissionCount, verifiedCount, completeCount, gaps [{ submissionId, status, completenessScore, missingFields }] }, latestRisk { conclusion, overallTier, reviewDueAt } or null, gateReasons as eudr.gate.* keys, and gateReasonsPlainText.',
   inputSchema: listStatementReadinessInput,
   requiredFeatures: ['eudr.statements.view', 'eudr.submissions.view', 'eudr.risk.view'],
-  tags: ['read', 'eudr', 'statements', 'readiness'],
+  tags: ['read', 'eudr', 'statements', 'readiness', 'citations'],
   isMutation: false,
   handler: async (rawInput, ctx) => {
     const input = listStatementReadinessInput.parse(rawInput)
@@ -436,51 +331,42 @@ const listStatementReadinessTool: EudrAiToolDefinition = {
           deletedAt: null,
           status: { $ne: 'archived' },
         }
-    const statements = await em.find(EudrDueDiligenceStatement, statementWhere, {
+    const statements = await findWithDecryption(em, EudrDueDiligenceStatement, statementWhere, {
       orderBy: { updatedAt: 'DESC', createdAt: 'DESC' },
       limit: input.statementId ? 1 : input.limit,
+    }, scope)
+    const packets = await readPackets(em, statements, scope)
+    const items = statements.map((statement, index) => {
+      const { readiness, riskAssessment } = packets[index]
+      return {
+        id: statement.id,
+        title: statement.title,
+        status: statement.status,
+        commodity: statement.commodity,
+        readiness,
+        latestRisk: riskAssessment && {
+          conclusion: riskAssessment.conclusion,
+          overallTier: riskAssessment.overallTier,
+          reviewDueAt: riskAssessment.reviewDueAt,
+        },
+        gateReasons: readiness.reasons,
+        gateReasonsPlainText: readiness.reasons.map((key) => gateReasonText(key.slice('eudr.gate.'.length))),
+      }
     })
-    const statementIds = statements.map((statement) => statement.id)
-    const submissionsByStatement = await loadSubmissionsForStatements(em, statementIds, scope)
-    const latestRiskByStatement = await loadLatestAssessmentsForStatements(em, statementIds, scope)
 
-    const items = await Promise.all(
-      statements.map(async (statement) => {
-        const submissions = submissionsByStatement.get(statement.id) ?? []
-        const latestAssessment = latestRiskByStatement.get(statement.id) ?? null
-        const readinessGaps = buildReadinessGaps(submissions)
-        const gateSubmissions: GateSubmissionView[] = submissions.map((submission) => ({
-          status: submission.status,
-          completenessScore: asNumber(submission.completenessScore),
-          originCountry: submission.originCountry ?? null,
-        }))
-        const gate = evaluateSubmissionGate({
-          actorRole: statement.actorRole ?? null,
-          referencedStatementsCount: Array.isArray(statement.referencedStatements)
-            ? statement.referencedStatements.length
-            : 0,
-          submissions: gateSubmissions,
-          latestAssessment: await buildGateAssessment(forked(em), latestAssessment, scope),
-        })
-
-        return {
-          id: statement.id,
-          title: statement.title,
-          status: statement.status,
-          commodity: statement.commodity,
-          readiness: {
-            ready: submissions.length > 0 && readinessGaps.length === 0,
-            submissionCount: submissions.length,
-            verifiedCount: submissions.filter((submission) => submission.status === 'verified').length,
-            completeCount: submissions.filter((submission) => asNumber(submission.completenessScore) === 100).length,
-            gaps: readinessGaps,
-          },
-          latestRisk: riskSummary(latestAssessment),
-          gateReasons: gate.reasons.map(gateReasonKey),
-          gateReasonsPlainText: gate.reasons.map(gateReasonText),
-        }
-      }),
-    )
+    if (ctx.citationCandidates) {
+      emitCitations(
+        ctx,
+        statements.map((statement) =>
+          toRecordCitation({
+            entityId: EUDR_STATEMENT_ENTITY_ID,
+            recordId: statement.id,
+            label: buildEudrStatementCitationLabel({ title: statement.title }),
+            href: buildEudrStatementHref(statement.id),
+          }),
+        ),
+      )
+    }
 
     return {
       items,
@@ -496,7 +382,7 @@ const listEvidenceGapsTool: EudrAiToolDefinition = {
     'Lists incomplete EUDR evidence submissions for the current tenant and organization. Use this when the operator asks what supplier evidence is missing, which submissions are incomplete, which origin countries increase risk, or where to focus cleanup. Fields returned per item: id, supplier, commodity, status, completenessScore, missingFields, originCountry, and countryRiskTier.',
   inputSchema: listEvidenceGapsInput,
   requiredFeatures: ['eudr.submissions.view'],
-  tags: ['read', 'eudr', 'submissions', 'gaps'],
+  tags: ['read', 'eudr', 'submissions', 'gaps', 'citations'],
   isMutation: false,
   handler: async (rawInput, ctx) => {
     const input = listEvidenceGapsInput.parse(rawInput)
@@ -518,6 +404,25 @@ const listEvidenceGapsTool: EudrAiToolDefinition = {
       { orderBy: { completenessScore: 'ASC', updatedAt: 'DESC' }, limit: input.limit },
       scope,
     )
+
+    if (ctx.citationCandidates && submissions.length > 0) {
+      const { t: translate } = await resolveTranslations()
+      const submissionLabel = translate('eudr.search.badge.submission', 'Evidence submission')
+      emitCitations(
+        ctx,
+        submissions.map((submission) =>
+          toRecordCitation({
+            entityId: EUDR_EVIDENCE_SUBMISSION_ENTITY_ID,
+            recordId: submission.id,
+            label: buildEudrEvidenceSubmissionCitationLabel(
+              { batchNumber: submission.batchNumber ?? null, supplierSnapshot: submission.supplierSnapshot ?? null },
+              submissionLabel,
+            ),
+            href: buildEudrEvidenceSubmissionHref(submission.id),
+          }),
+        ),
+      )
+    }
 
     return {
       items: submissions.map((submission) => ({
@@ -543,7 +448,7 @@ const checkProductScopeTool: EudrAiToolDefinition = {
     'Checks whether a product or HS code appears in EUDR Annex I scope. Use this when the operator asks if a product needs EUDR mapping, wants a commodity suggestion from an HS code, or needs to compare existing mappings against catalog HS data. Fields returned: existingMappings [{ id, commodity, isInScope, hsCode }], catalogProduct { id, name, sku, hsCode } or null, suggestedCommodity, and inAnnexScope.',
   inputSchema: checkProductScopeInput,
   requiredFeatures: ['eudr.mappings.view'],
-  tags: ['read', 'eudr', 'mappings', 'scope'],
+  tags: ['read', 'eudr', 'mappings', 'scope', 'citations'],
   isMutation: false,
   handler: async (rawInput, ctx) => {
     const input = checkProductScopeInput.parse(rawInput)
@@ -563,6 +468,17 @@ const checkProductScopeTool: EudrAiToolDefinition = {
       : []
     const effectiveHsCode = input.hsCode ?? catalogProduct?.hsCode ?? null
     const suggestedCommodity = suggestCommodityForHsCode(effectiveHsCode)
+
+    if (catalogProduct && ctx.citationCandidates) {
+      emitCitations(ctx, [
+        toRecordCitation({
+          entityId: CATALOG_PRODUCT_ENTITY_ID,
+          recordId: catalogProduct.id,
+          label: buildCatalogProductCitationLabel({ title: catalogProduct.name, sku: catalogProduct.sku }),
+          href: buildCatalogProductHref(catalogProduct.id),
+        }),
+      ])
+    }
 
     return {
       existingMappings: existingMappings.map((mapping) => ({
