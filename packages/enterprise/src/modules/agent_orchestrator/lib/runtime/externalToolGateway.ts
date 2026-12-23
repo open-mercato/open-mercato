@@ -7,6 +7,7 @@ import { executeTool as executeRegisteredTool } from '@open-mercato/ai-assistant
 import { loadAllModuleTools } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/tool-loader'
 import { getToolRegistry } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/tool-registry'
 import { resolveMcpExposureConfig } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/mcp-exposure'
+import { resolveExternalRuntimeToolMutationMode } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/mcp-tool-policies'
 import {
   isMutationTool,
   mapToolResultToAuditOutcome,
@@ -684,6 +685,14 @@ export function createAgentExternalToolGateway(
     const correlationId = generateId()
     const isMutation = isMutationTool(tool)
     const exposure = resolveMcpExposureConfig(env)
+    const resolvedWritePolicy = isMutation
+      ? await resolveExternalRuntimeToolMutationMode(container, tool, {
+          tenantId: run.tenantId,
+          organizationId: run.organizationId,
+          env,
+          bypassCache: true,
+        })
+      : null
     safeProgress({ run, toolName: request.toolName, callId: idempotencyKeyHash, phase: 'started', status: 'running' })
 
     const context: McpToolContext = {
@@ -697,8 +706,10 @@ export function createAgentExternalToolGateway(
     const invoke = () =>
       executeTool(request.toolName, request.args, context, {
         channel: 'external-runtime',
-        mutationMode: exposure.mutationMode,
-        explicitDirectMode: exposure.explicitDirectMode === true,
+        mutationMode: resolvedWritePolicy?.effective ?? exposure.mutationMode,
+        explicitDirectMode: resolvedWritePolicy
+          ? resolvedWritePolicy.explicitDirectMode
+          : exposure.explicitDirectMode === true,
         externalScope: {
           runId: run.id,
           runtimeKey: externalToolRuntimeKey(run),

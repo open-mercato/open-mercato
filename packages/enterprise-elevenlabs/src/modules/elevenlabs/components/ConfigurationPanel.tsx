@@ -1,6 +1,7 @@
 'use client'
 
 import * as React from 'react'
+import Link from 'next/link'
 import { KeyRound, Webhook } from 'lucide-react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
@@ -117,9 +118,16 @@ export function ConfigurationPanel({ status, canManage, onChanged }: Props) {
         )}
       </div>
       {!status.writesEnabled ? (
-        <p className="text-sm text-muted-foreground">
-          {t('elevenlabs.config.writesInactive', 'Write tools stay inactive until mutations are enabled for external runtimes.')}
-        </p>
+        <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+          <span>
+            {t('elevenlabs.config.writesInactive', 'Write tools stay inactive until mutations are enabled for external runtimes.')}
+          </span>
+          <Button asChild variant="link" size="sm" className="h-auto p-0">
+            <Link href="/backend/config/ai-assistant/mcp-tools">
+              {t('elevenlabs.config.manageMcpTools', 'Configure in MCP Tools')}
+            </Link>
+          </Button>
+        </div>
       ) : null}
       {canManage ? (
         <div className="flex flex-wrap gap-2">

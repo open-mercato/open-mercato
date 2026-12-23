@@ -1,26 +1,31 @@
 'use client'
 
 import * as React from 'react'
+import Link from 'next/link'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { CheckboxField } from '@open-mercato/ui/primitives/checkbox-field'
 import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
+import { Button } from '@open-mercato/ui/primitives/button'
 import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
 import { LoadingMessage, ErrorMessage } from '@open-mercato/ui/backend/detail'
 import type { ToolCandidate, ToolCandidatesResponse } from './types'
 
 export function useToolCandidates() {
+  const scopeVersion = useOrganizationScopeVersion()
   const [state, setState] = React.useState<{ items: ToolCandidate[]; writesEnabled: boolean } | null>(null)
   const [error, setError] = React.useState(false)
   React.useEffect(() => {
     let cancelled = false
+    setError(false)
     apiCall<ToolCandidatesResponse>('/api/elevenlabs/tool-candidates').then((response) => {
       if (cancelled) return
       if (response.ok && response.result) setState({ items: response.result.items, writesEnabled: response.result.writesEnabled })
       else setError(true)
     })
     return () => { cancelled = true }
-  }, [])
+  }, [scopeVersion])
   return { candidates: state, error }
 }
 
@@ -65,26 +70,38 @@ export function ToolSelector({ value, onChange, disabled }: Props) {
           </AlertDescription>
         </Alert>
       ) : null}
-      {candidates.items.map((tool) => (
-        <CheckboxField
-          key={tool.name}
-          checked={selected.has(tool.name)}
-          disabled={disabled}
-          onCheckedChange={(checked) => toggle(tool.name, checked === true)}
-          label={tool.displayName}
-          sublabel={tool.name}
-          description={tool.description}
-          badge={
-            tool.isMutation ? (
-              <StatusBadge variant={tool.mutationAllowed && candidates.writesEnabled ? 'warning' : 'neutral'}>
-                {tool.mutationAllowed && candidates.writesEnabled
-                  ? t('elevenlabs.tools.writes', 'Writes data')
-                  : t('elevenlabs.tools.writesInactive', 'Writes inactive')}
-              </StatusBadge>
-            ) : undefined
-          }
-        />
-      ))}
+      {candidates.items.map((tool) => {
+        const isWriteActive = tool.writeActive ?? (tool.mutationAllowed && candidates.writesEnabled)
+        return (
+          <CheckboxField
+            key={tool.name}
+            checked={selected.has(tool.name)}
+            disabled={disabled}
+            onCheckedChange={(checked) => toggle(tool.name, checked === true)}
+            label={tool.displayName}
+            sublabel={tool.name}
+            description={tool.description}
+            badge={
+              tool.isMutation ? (
+                <StatusBadge variant={isWriteActive ? 'warning' : 'neutral'}>
+                  {isWriteActive
+                    ? t('elevenlabs.tools.writesDirectActive', 'Direct · writes active')
+                    : t('elevenlabs.tools.writesBlocked', 'Writes blocked (Approval/Deny)')}
+                </StatusBadge>
+              ) : undefined
+            }
+            link={
+              tool.isMutation ? (
+                <Button asChild variant="link" size="sm" className="h-auto p-0 text-xs">
+                  <Link href={`/backend/config/ai-assistant/mcp-tools?q=${encodeURIComponent(tool.name)}`}>
+                    {t('elevenlabs.tools.configureInMcpTools', 'Configure in MCP Tools')}
+                  </Link>
+                </Button>
+              ) : undefined
+            }
+          />
+        )
+      })}
     </div>
   )
 }
