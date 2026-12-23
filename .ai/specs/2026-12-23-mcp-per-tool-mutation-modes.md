@@ -388,7 +388,7 @@ erDiagram
 
 ## 📝 UI/UX
 
-Proposed prototype: `.ai/prototypes/mcp-tool-write-modes-segmented/index.html` (Verification: `passed` in headless Playwright across light/dark themes; context: `.ai/prototypes/mcp-tool-write-modes-segmented/README.md`; extended modal/ceiling/entry-point states in `.ai/prototypes/mcp-tool-write-modes/index.html`).
+Proposed UI mockup: attached inline in spec PR `#14141` (validated via an interactive Playwright-verified prototype across light/dark themes; kept out of the codebase so implementation uses native `@open-mercato/ui` primitives directly).
 
 ### Screen & Interaction Design (`/backend/config/ai-assistant/mcp-tools`)
 
@@ -543,7 +543,7 @@ Per `BACKWARD_COMPATIBILITY.md`:
 ## Changelog
 
 ### 2026-12-23
-- Initial specification drafted from codebase investigation, 5 user-confirmed product/UX decisions, and verified interactive prototypes (`.ai/prototypes/mcp-tool-write-modes-segmented/` and `.ai/prototypes/mcp-tool-write-modes/`).
+- Initial specification drafted from codebase investigation, 5 user-confirmed product/UX decisions, and a Playwright-verified UI mockup (attached inline to spec PR `#14141`; prototype HTML omitted from the repo).
 
 ### Review — 2026-12-23
 - **Reviewer:** Fresh-context independent subagent (`Spec Scope Reviewer`) + author remediation pass
