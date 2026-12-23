@@ -6,3 +6,7 @@
 - Brief: Step AS5 of the eComm Release 5 re-landing plan — buyer thread routes bound to the cart token and the signal-only /thread/events (wave 9, tracker #14189).
 - External skill URLs: none
 - Owner answers applied: D-AS5-1 = B (RL-73), D-AS5-2 = B (RL-74).
+
+## 2026-12-23T15:53:04Z — checkpoint 1
+- Steps 1.1–2.5 verified (one Step past the 5-Step mark): assisted-selling tests 494/494, package typecheck, i18n:check-sync all pass. UI pass skipped: no UI in this change.
+- Decision: a missing rate limiter answers 503 even when RATE_LIMIT_ENABLED=false (prompt rule: all four routes fail closed without a limiter; the service is registered whenever the config is valid).
