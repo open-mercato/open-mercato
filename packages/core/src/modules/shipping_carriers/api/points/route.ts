@@ -56,7 +56,7 @@ export const openApi = {
       tags: [shippingCarriersTag],
       responses: [
         { status: 200, description: 'Points returned' },
-        { status: 422, description: 'Validation failed' },
+        { status: 422, description: 'Validation failed or unknown shipping provider' },
         { status: 502, description: 'Provider upstream error or unsupported' },
       ],
     },
