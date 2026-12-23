@@ -28,7 +28,7 @@ export const features = [
     id: 'catalog.services.manage',
     title: 'Manage catalog services',
     module: 'catalog',
-    dependsOn: ['catalog.services.view'],
+    dependsOn: ['catalog.services.view', 'catalog.categories.view'],
   },
   { id: 'catalog.categories.view', title: 'View catalog categories', module: 'catalog' },
   {
@@ -44,10 +44,16 @@ export const features = [
     dependsOn: ['catalog.products.view'],
   },
   {
+    id: 'catalog.pricing.view',
+    title: 'View catalog pricing',
+    module: 'catalog',
+    dependsOn: ['catalog.products.view', 'currencies.view'],
+  },
+  {
     id: 'catalog.pricing.manage',
     title: 'Manage catalog pricing',
     module: 'catalog',
-    dependsOn: ['catalog.products.view', 'currencies.view'],
+    dependsOn: ['catalog.pricing.view'],
   },
   { id: 'catalog.settings.view', title: 'View catalog settings', module: 'catalog' },
   { id: 'catalog.settings.manage', title: 'Manage catalog settings', module: 'catalog' },

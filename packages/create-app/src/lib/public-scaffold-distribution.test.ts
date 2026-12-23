@@ -143,13 +143,17 @@ for (const preset of ['classic', 'empty'] as const) {
 
       const instrumentation = fs.readFileSync(path.join(target, 'src', 'instrumentation.ts'), 'utf8')
       assert.equal(
-        instrumentation.includes('@open-mercato/enterprise/modules/maintenance/di'),
+        instrumentation.includes('@open-mercato/enterprise'),
         false,
-        'public scaffold src/instrumentation.ts must not statically import @open-mercato/enterprise/modules/maintenance/di',
+        'public scaffold src/instrumentation.ts must not reference @open-mercato/enterprise',
+      )
+      assert.doesNotMatch(
+        instrumentation,
+        /webpackIgnore|turbopackIgnore|enabledModuleIds\.includes\('maintenance'\)/,
       )
       assert.match(
         instrumentation,
-        /await import\(\s*\/\* webpackIgnore: true \*\/\s*\/\* turbopackIgnore: true \*\/\s*maintenanceDiSpecifier\s*\)/,
+        /await import\('@\/\.mercato\/generated\/instrumentation-hooks\.generated'\)/,
       )
 
       // No active code file in a public scaffold may import from @open-mercato/enterprise*.

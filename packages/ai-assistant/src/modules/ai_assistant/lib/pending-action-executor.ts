@@ -22,6 +22,7 @@ import { AiPendingActionStateError } from './pending-action-types'
 import { z } from 'zod'
 import { withAuditCorrelation } from '@open-mercato/shared/lib/commands/auditCorrelationScope'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { AiPendingActionRepository } from '../data/repositories/AiPendingActionRepository'
 import type { AiPendingAction } from '../data/entities'
 import { emitAiAssistantEvent } from '../events'
@@ -36,8 +37,13 @@ import { hasRequiredFeatures } from './auth'
 import {
   resolvePendingActionAlreadyResolvedMessage,
   resolvePendingActionExecutionFailedMessage,
+  resolvePendingActionExecutionStillActiveMessage,
   resolveToolFeaturesDeniedMessage,
 } from './pending-action-messages'
+import {
+  AiPendingActionExecutionActiveError,
+  runWithInProcessPendingActionExecutionLease,
+} from './pending-action-execution-lease'
 import { recheckPendingActionToolInput, restorePendingActionHandlerInput } from './pending-action-recheck'
 import type {
   AiPendingActionExecutionResult,
@@ -537,43 +543,135 @@ export async function executeRecheckedPendingActionConfirm(
       cause: error,
     }
   }
-  const executingRow = await repo.setStatus(confirmedRow.id, 'executing', scope, { expectedStatus: 'confirmed', now: clock })
+  const leaseScope = { tenantId: scope.tenantId, pendingActionId: confirmedRow.id }
+  const runUnderExecutionLease = <T>(work: () => Promise<T>): Promise<T> =>
+    typeof repo.withExecutionLease === 'function'
+      ? repo.withExecutionLease(leaseScope, work)
+      : runWithInProcessPendingActionExecutionLease(leaseScope, work)
 
-  const ambientCorrelation = buildPendingActionAmbientCorrelation(action)
-  const handlerContext = toToolHandlerContext(ctx, tool, action, plan.expectedRecordVersions)
-  let handlerOutput: unknown
-  let thrownFailure: { error: NonNullable<AiPendingActionExecutionResult['error']>; cause: unknown } | undefined
+  let executionOutcome:
+    | {
+        kind: 'finalized'
+        finalRow: AiPendingAction
+        executionResult: AiPendingActionExecutionResult
+        executionError: NonNullable<AiPendingActionExecutionResult['error']> | null
+        thrownFailure: { error: NonNullable<AiPendingActionExecutionResult['error']>; cause: unknown } | undefined
+        mergedFailedRecords: AiPendingActionFailedRecord[] | null
+      }
+    | {
+        kind: 'conflict'
+        result: PendingActionExecuteFail
+      }
+
   try {
-    handlerOutput = await withAuditCorrelation(ambientCorrelation, () =>
-      tool.handler(plan.input as never, handlerContext),
-    )
+    executionOutcome = await runUnderExecutionLease(async () => {
+      const executingRow = await repo.setStatus(confirmedRow.id, 'executing', scope, {
+        expectedStatus: 'confirmed',
+        now: clock,
+      })
+
+      const ambientCorrelation = buildPendingActionAmbientCorrelation(action)
+      const handlerContext = toToolHandlerContext(ctx, tool, action, plan.expectedRecordVersions)
+      let handlerOutput: unknown
+      let thrownFailure: { error: NonNullable<AiPendingActionExecutionResult['error']>; cause: unknown } | undefined
+      try {
+        handlerOutput = await withAuditCorrelation(ambientCorrelation, () =>
+          tool.handler(plan.input as never, handlerContext),
+        )
+      } catch (error) {
+        thrownFailure = {
+          error: buildHandlerErrorFromThrown(error, plan.input),
+          cause: error,
+        }
+      }
+
+      const output = handlerOutput && typeof handlerOutput === 'object' && !Array.isArray(handlerOutput)
+        ? handlerOutput as Record<string, unknown>
+        : null
+      const returnedFailure = output?.ok === false && !(tool.isBulk && hasSuccessfulBatchRecord(output.records))
+        ? await normalizeReturnedFailure(output, tool.name)
+        : null
+      const executionError = thrownFailure?.error ?? returnedFailure
+      const executionResult = executionError ? { error: executionError } : normalizeExecutionResult(output, tool.name)
+      const handlerFailedRecords = !returnedFailure || tool.isBulk ? extractHandlerFailedRecords(handlerOutput) : []
+      const mergedFailedRecords = mergeFailedRecords(
+        mergeFailedRecords(blockedFailedRecords, handlerFailedRecords),
+        droppedDuplicateFailedRecords,
+      )
+      const targetStatus = executionError ? 'failed' : 'confirmed'
+      try {
+        const finalRow = await repo.setStatus(executingRow.id, targetStatus, scope, {
+          expectedStatus: 'executing',
+          resolvedByUserId: ctx.userId,
+          executionResult,
+          now: clock,
+          ...(thrownFailure ? {} : { failedRecords: mergedFailedRecords }),
+        })
+        return {
+          kind: 'finalized',
+          finalRow,
+          executionResult,
+          executionError,
+          thrownFailure,
+          mergedFailedRecords,
+        }
+      } catch (error) {
+        if (!(error instanceof AiPendingActionStateError)) throw error
+        // Another actor (e.g., an operator reconciliation after lease loss) already
+        // transitioned this row out of `executing`. Do not overwrite its recorded
+        // outcome and do not emit a conflicting second lifecycle event.
+        logger.warn('Pending action finalization skipped: state changed before handler completed', {
+          pendingActionId: executingRow.id,
+          attemptedStatus: targetStatus,
+          currentStatus: error.from,
+          correlationId: action.correlationId ?? null,
+        })
+        reportTelemetryError(error, {
+          module: 'ai_assistant',
+          code: 'ai_assistant.pending_action_late_completion_conflict',
+        })
+        const current = await repo.getByIdForApprover(
+          executingRow.id,
+          { tenantId: scope.tenantId, organizationId: scope.organizationId },
+          { userId: scope.userId, canApproveAny: (action.channel ?? 'agent') !== 'agent' },
+        )
+        const fallbackRow = current ?? executingRow
+        return {
+          kind: 'conflict',
+          result: {
+            ok: false,
+            action: fallbackRow,
+            executionResult: fallbackRow.executionResult ?? executionResult,
+            cause: error,
+          },
+        }
+      }
+    })
   } catch (error) {
-    thrownFailure = {
-      error: buildHandlerErrorFromThrown(error, plan.input),
+    if (!(error instanceof AiPendingActionExecutionActiveError)) throw error
+    const current = await repo.getByIdForApprover(
+      confirmedRow.id,
+      { tenantId: scope.tenantId, organizationId: scope.organizationId },
+      { userId: scope.userId, canApproveAny: (action.channel ?? 'agent') !== 'agent' },
+    )
+    return {
+      ok: false,
+      action: current ?? confirmedRow,
+      executionResult: {
+        error: {
+          code: 'execution_still_active',
+          message: await resolvePendingActionExecutionStillActiveMessage(),
+        },
+      },
       cause: error,
     }
   }
 
-  const output = handlerOutput && typeof handlerOutput === 'object' && !Array.isArray(handlerOutput)
-    ? handlerOutput as Record<string, unknown>
-    : null
-  const returnedFailure = output?.ok === false && !(tool.isBulk && hasSuccessfulBatchRecord(output.records))
-    ? await normalizeReturnedFailure(output, tool.name)
-    : null
-  const executionError = thrownFailure?.error ?? returnedFailure
-  const executionResult = executionError ? { error: executionError } : normalizeExecutionResult(output, tool.name)
-  const handlerFailedRecords = !returnedFailure || tool.isBulk ? extractHandlerFailedRecords(handlerOutput) : []
-  const mergedFailedRecords = mergeFailedRecords(
-    mergeFailedRecords(blockedFailedRecords, handlerFailedRecords),
-    droppedDuplicateFailedRecords,
-  )
-  const finalRow = await repo.setStatus(executingRow.id, executionError ? 'failed' : 'confirmed', scope, {
-    expectedStatus: 'executing',
-    resolvedByUserId: ctx.userId,
-    executionResult,
-    now: clock,
-    ...(thrownFailure ? {} : { failedRecords: mergedFailedRecords }),
-  })
+  if (executionOutcome.kind === 'conflict') {
+    return executionOutcome.result
+  }
+
+  const { finalRow, executionResult, executionError, thrownFailure, mergedFailedRecords } = executionOutcome
   const emitFailedRecordsPayload =
     !thrownFailure && Array.isArray(mergedFailedRecords) && mergedFailedRecords.length > 0
       ? mergedFailedRecords

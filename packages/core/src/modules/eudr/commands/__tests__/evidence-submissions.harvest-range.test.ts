@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import { z } from 'zod'
@@ -8,7 +9,7 @@ jest.mock('@open-mercato/shared/lib/commands/customFieldSnapshots', () => ({
   loadCustomFieldSnapshot: jest.fn(async () => ({})),
 }))
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
-  findWithDecryption: async () => [],
+  findWithDecryption: (em: { find: jest.Mock }, entity: unknown, where: unknown) => em.find(entity, where),
   findOneWithDecryption: (
     em: { findOne: (entity: unknown, where: unknown, options?: unknown) => Promise<unknown> },
     entity: unknown,
@@ -68,6 +69,7 @@ function harness(harvestFrom: string | null, harvestTo: string | null) {
     fork: jest.fn(),
     transactional: jest.fn(async (work: (tx: unknown) => Promise<unknown>) => work(em)),
     findOne: jest.fn(async () => record),
+    find: jest.fn(),
     getKysely: jest.fn(() => queryBuilder),
   }
   em.fork.mockReturnValue(em)
@@ -81,7 +83,7 @@ function harness(harvestFrom: string | null, harvestTo: string | null) {
     organizationIds: [ORGANIZATION_ID],
   } as unknown as CommandRuntimeContext
   const command = commandRegistry.get('eudr.evidence_submissions.update') as CommandHandler
-  return { record, ctx, command }
+  return { record, ctx, command, em }
 }
 
 function expectHarvestRangeIssue(error: unknown): void {
@@ -100,6 +102,22 @@ async function captureError(run: () => Promise<unknown>): Promise<unknown> {
 describe('EUDR evidence submission update harvest range', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+  })
+
+  it('validates 200 plot links with one scoped query and rejects a conflicting last origin', async () => {
+    const { ctx, command, em } = harness(null, null)
+    const plots = Array.from({ length: 200 }, () => ({
+      id: randomUUID(), originCountry: 'CI', isActive: true, supplierEntityId: SUPPLIER_ID,
+    }))
+    const plotIds = plots.map((plot) => plot.id)
+    em.find.mockResolvedValue(plots)
+    await command.execute({ id: RECORD_ID, plotIds }, ctx)
+    expect(em.find).toHaveBeenCalledTimes(1)
+    expect(em.find).toHaveBeenCalledWith(expect.anything(), {
+      tenantId: TENANT_ID, organizationId: ORGANIZATION_ID, deletedAt: null, id: { $in: plotIds },
+    })
+    plots[199].originCountry = 'PL'
+    await expect(command.execute({ id: RECORD_ID, plotIds }, ctx)).rejects.toMatchObject({ status: 400 })
   })
 
   it('rejects a harvestTo-only patch that ends before the stored harvestFrom', async () => {

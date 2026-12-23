@@ -14,7 +14,7 @@ import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
-import { CustomerUser } from '@open-mercato/core/modules/customer_accounts/data/entities'
+import { findAdminScopedCustomerUser } from '@open-mercato/core/modules/customer_accounts/lib/adminOrganizationScope'
 import { adminChangeEmailSchema } from '@open-mercato/core/modules/customer_accounts/data/validators'
 import {
   CustomerUserService,
@@ -159,18 +159,22 @@ export async function POST(req: Request, { params }: { params: { id: string } })
     return NextResponse.json({ ok: false, error: 'User not found' }, { status: 404 })
   }
 
-  const scope = { tenantId: auth.tenantId, organizationId: auth.orgId }
   const em = container.resolve('em') as EntityManager
   const { translate } = await resolveTranslations()
 
-  const existing = await em.findOne(
-    CustomerUser,
-    { id: params.id, tenantId: scope.tenantId, organizationId: scope.organizationId },
-    { fields: ['id', 'anonymizedAt', 'deletedAt', 'createdAt', 'updatedAt'] },
-  )
-  if (!existing) {
-    return NextResponse.json({ ok: false, error: 'User not found' }, { status: 404 })
-  }
+  const lookup = await findAdminScopedCustomerUser({
+    container,
+    auth,
+    request: req,
+    em,
+    userId: params.id,
+    requiredFeatures: ['customer_accounts.manage'],
+    mutation: true,
+    includeDeleted: true,
+  })
+  if (!lookup.ok) return lookup.response
+  const existing = lookup.user
+  const scope = { tenantId: existing.tenantId, organizationId: existing.organizationId }
   if (existing.anonymizedAt) {
     return NextResponse.json(
       {
