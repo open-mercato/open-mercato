@@ -27,6 +27,7 @@ let featureScopedOrgIds: ((required: string[]) => string[] | null) | null
 
 const count = jest.fn()
 const find = jest.fn()
+const findOne = jest.fn()
 const emFind = jest.fn(async () => [])
 const emFindOne = jest.fn(async () => null)
 
@@ -103,6 +104,7 @@ jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => 
 }))
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: (...args: unknown[]) => find(...args),
+  findOneWithDecryption: (...args: unknown[]) => findOne(...args),
 }))
 
 import { GET } from '../route'
@@ -128,6 +130,7 @@ describe('carrier shipment summaries', () => {
     featureScopedOrgIds = null
     count.mockResolvedValue(0)
     find.mockResolvedValue([])
+    findOne.mockResolvedValue(null)
     emFindOne.mockResolvedValue(null)
   })
 
@@ -282,18 +285,37 @@ describe('carrier shipment summaries', () => {
     expect(count).not.toHaveBeenCalled()
   })
 
-  it('falls back to scoped shipment organization when sales_orders table is absent', async () => {
+  it('falls back to scoped shipment organization via findOneWithDecryption when sales_orders table is absent', async () => {
     featureContext = {
       organizationId,
       scope: { selectedId: null, filterIds: [organizationId, secondOrganizationId], allowedIds: [organizationId, secondOrganizationId], tenantId },
       allowedOrganizationIds: [organizationId, secondOrganizationId],
     }
     orderLookupError = Object.assign(new Error('relation "sales_orders" does not exist'), { code: '42P01' })
-    emFindOne.mockResolvedValue({ organizationId: secondOrganizationId })
+    findOne.mockResolvedValue({ organizationId: secondOrganizationId })
     count.mockResolvedValue(1)
 
     const response = await GET(request())
     expect(response.status).toBe(200)
+    expect(emFindOne).not.toHaveBeenCalled()
+    expect(findOne).toHaveBeenCalledWith(
+      expect.any(Object),
+      expect.any(Function),
+      {
+        tenantId,
+        orderId,
+        deletedAt: null,
+        organizationId: { $in: [organizationId, secondOrganizationId] },
+      },
+      {
+        fields: ['organizationId'],
+        orderBy: { createdAt: 'DESC', id: 'DESC' },
+      },
+      {
+        tenantId,
+        organizationId: null,
+      },
+    )
     expect(count).toHaveBeenCalledWith(expect.any(Function), {
       tenantId,
       organizationId: secondOrganizationId,

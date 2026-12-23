@@ -8,7 +8,7 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { SELECTED_ORGANIZATION_COOKIE } from '@open-mercato/core/modules/directory/constants'
-import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { buildQueryParams } from '@open-mercato/shared/lib/crud/query-params'
 import {
   resolveAuthorizedOrganizationIdForRequest,
@@ -118,7 +118,8 @@ async function findShipmentOrganizationId(
 ): Promise<string | null> {
   if (typeof em.findOne !== 'function') return null
   if (input.allowedOrganizationIds !== null && input.allowedOrganizationIds.length === 0) return null
-  const shipment = await em.findOne(
+  const shipment = await findOneWithDecryption(
+    em,
     CarrierShipment,
     {
       tenantId: input.tenantId,
@@ -129,6 +130,10 @@ async function findShipmentOrganizationId(
     {
       fields: ['organizationId'],
       orderBy: { createdAt: 'DESC', id: 'DESC' },
+    },
+    {
+      tenantId: input.tenantId,
+      organizationId: input.allowedOrganizationIds?.length === 1 ? input.allowedOrganizationIds[0] : null,
     },
   )
   return typeof shipment?.organizationId === 'string' && shipment.organizationId.trim().length > 0
