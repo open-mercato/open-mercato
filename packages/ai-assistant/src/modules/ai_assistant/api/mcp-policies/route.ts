@@ -112,6 +112,7 @@ const getMcpPoliciesResponseSchema = z.object({
 const putMcpPoliciesResponseSchema = getMcpPoliciesResponseSchema.extend({
   ok: z.literal(true),
   actionLogId: z.string().nullable(),
+  undoToken: z.string().nullable().optional(),
 })
 
 const deleteMcpPoliciesResponseSchema = z.object({
@@ -119,6 +120,7 @@ const deleteMcpPoliciesResponseSchema = z.object({
   cleared: z.number().int().nonnegative(),
   updatedAt: z.string().nullable(),
   actionLogId: z.string().nullable(),
+  undoToken: z.string().nullable().optional(),
 })
 
 export const metadata = {
@@ -565,6 +567,7 @@ export async function PUT(req: NextRequest) {
       ...snapshot,
       ok: true as const,
       actionLogId: logEntry?.id ?? null,
+      undoToken: logEntry?.undoToken ?? null,
     })
   } catch (error) {
     return handleError(error, 'PUT')
@@ -646,6 +649,7 @@ export async function DELETE(req: NextRequest) {
       cleared: result.clearedCount,
       updatedAt: result.updatedAt,
       actionLogId: logEntry?.id ?? null,
+      undoToken: logEntry?.undoToken ?? null,
     })
   } catch (error) {
     return handleError(error, 'DELETE')

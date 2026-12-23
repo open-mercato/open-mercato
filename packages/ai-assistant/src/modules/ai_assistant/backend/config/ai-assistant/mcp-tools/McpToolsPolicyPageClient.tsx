@@ -1153,7 +1153,7 @@ export function McpToolsPolicyPageClient() {
                             ) : null}
                           </div>
                           {tool.description ? (
-                            <p className="text-xs text-muted-foreground">{tool.description}</p>
+                            <p className="text-xs text-muted-foreground line-clamp-2">{tool.description}</p>
                           ) : null}
                         </div>
 
@@ -1371,7 +1371,9 @@ export function McpToolsPolicyPageClient() {
             <>
               <SheetHeader>
                 <SheetTitle className="font-mono text-sm">{selectedTool.name}</SheetTitle>
-                <SheetDescription>{selectedTool.description}</SheetDescription>
+                <SheetDescription className="max-h-48 overflow-y-auto whitespace-pre-wrap break-words">
+                  {selectedTool.description}
+                </SheetDescription>
               </SheetHeader>
               <div className="space-y-4 overflow-y-auto px-4 pb-6 text-sm">
                 <dl className="space-y-2 rounded-md border bg-muted/30 p-3 text-xs">

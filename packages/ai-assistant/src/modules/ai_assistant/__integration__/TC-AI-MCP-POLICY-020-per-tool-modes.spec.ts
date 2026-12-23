@@ -47,6 +47,7 @@ type PoliciesSnapshot = {
   canManage: boolean
   updatedAt: string | null
   actionLogId?: string | null
+  undoToken?: string | null
   tools: PolicyToolItem[]
 }
 
@@ -141,11 +142,11 @@ test.describe('TC-AI-MCP-POLICY-020: Per-tool MCP mutation policies', () => {
       expect(stalePut.status()).toBe(409)
       expect((await readJsonSafe<{ code?: string }>(stalePut))?.code).toBe('optimistic_lock_conflict')
 
-      // Audit undo restores default state when actionLogId is recorded
-      if (saved?.actionLogId) {
-        const undoRes = await apiRequest(request, 'POST', '/api/audit_logs/actions/undo', {
+      // Audit undo restores default state when undoToken is recorded
+      if (saved?.undoToken) {
+        const undoRes = await apiRequest(request, 'POST', '/api/audit_logs/audit-logs/actions/undo', {
           token: adminToken,
-          data: { id: saved.actionLogId },
+          data: { undoToken: saved.undoToken },
         })
         expect(undoRes.status(), await undoRes.text()).toBe(200)
         const afterUndo = await readJsonSafe<PoliciesSnapshot>(

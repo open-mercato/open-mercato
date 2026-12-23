@@ -381,7 +381,7 @@ describe('/api/ai_assistant/mcp-policies route', () => {
         updatedAt: '2026-12-23T12:05:00.000Z',
         clearedCount: 1,
       },
-      logEntry: { id: 'log-124' },
+      logEntry: { id: 'log-124', undoToken: 'undo-124' },
     })
     const delRes = await DELETE(makeRequest('DELETE'))
     expect(delRes.status).toBe(200)
@@ -390,6 +390,7 @@ describe('/api/ai_assistant/mcp-policies route', () => {
       cleared: 1,
       updatedAt: '2026-12-23T12:05:00.000Z',
       actionLogId: 'log-124',
+      undoToken: 'undo-124',
     })
   })
 })
