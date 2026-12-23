@@ -143,6 +143,35 @@ export {
   type ExternalRuntimeToolFilter,
 } from './modules/ai_assistant/lib/external-runtime-tools'
 
+// Per-tool MCP mutation policies & external-runtime resolver
+export {
+  resolveToolMutationMode,
+  resolveClampedDeploymentMutationMode,
+  isMutationModeWithinCeiling,
+  mutationModeRank,
+  type McpMutationMode,
+  type McpMutationModeSource,
+  type McpMaxMutationModeSource,
+  type McpToolMutationModeSource,
+  type McpToolPolicyOverridesMap,
+  type McpEffectivePolicyContext,
+  type ResolvedToolMutationMode,
+} from './modules/ai_assistant/lib/mcp-exposure'
+
+export {
+  loadTenantMcpPolicySet,
+  loadToolPolicyLive,
+  loadEffectiveMcpPolicyContext,
+  resolveLiveToolMutationMode,
+  resolveExternalRuntimeToolMutationMode,
+  invalidateMcpToolPolicyCache,
+  isToolStaticallyDestructive,
+  type LoadTenantMcpPolicySetResult,
+  type LoadToolPolicyLiveResult,
+  type LiveToolMutationModeResolution,
+  type ExternalRuntimeToolMutationModeResult,
+} from './modules/ai_assistant/lib/mcp-tool-policies'
+
 // MCP server (stdio)
 export { createMcpServer, runMcpServer } from './modules/ai_assistant/lib/mcp-server'
 
