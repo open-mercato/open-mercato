@@ -74,8 +74,8 @@ Create a domain-free, deterministic performance-seeding infrastructure kit in `p
 
 ### Phase 3: Exports, documentation, and comprehensive unit tests
 
-- [ ] 3.1 Add barrel export, package.json export entry, and AGENTS.md documentation
-- [ ] 3.2 Add comprehensive Jest unit tests for all perfSeed modules
+- [x] 3.1 Add barrel export, package.json export entry, and AGENTS.md documentation — 9a8e8638cf9
+- [x] 3.2 Add comprehensive Jest unit tests for all perfSeed modules — 8105318085f
 
 ### Phase 4: Validation
 
