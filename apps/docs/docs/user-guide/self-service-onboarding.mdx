@@ -29,6 +29,10 @@ ADMIN_EMAIL=ops@your-domain.com
 ```
 
 - `SELF_SERVICE_ONBOARDING_ENABLED` - explicit opt-in toggle (defaults to `false`).
+
+:::warning Integration environment presets are never applied to self-service tenants
+Deployment-level integration presets (`OM_INTEGRATION_*`, `OM_CHANNEL_*`, `OM_ELEVENLABS_*`, and system email presets) contain the instance operator's credentials and apply **only** to the initial tenant created by `yarn initialize` or tenants explicitly listed in `OM_INTEGRATION_PRESET_TENANTS`. Never add untrusted self-service tenant IDs to `OM_INTEGRATION_PRESET_TENANTS`. If you previously ran `SELF_SERVICE_ONBOARDING_ENABLED=true` alongside provider preset environment variables, audit existing self-service tenants and disconnect any copied credentials (see the upgrade notes).
+:::
 - `SYSTEM_EMAIL_PROVIDER` - outbound system email provider registered through Communications Hub. Omit it or set `resend` for Resend; set `ses` for Amazon SES.
 - `RESEND_API_KEY` - required when `SYSTEM_EMAIL_PROVIDER` is unset or `resend`.
 - `AWS_SES_REGION` / `AWS_REGION` - required AWS region when `SYSTEM_EMAIL_PROVIDER=ses`; `AWS_SES_REGION` takes precedence.
