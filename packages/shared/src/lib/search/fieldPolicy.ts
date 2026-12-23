@@ -133,6 +133,8 @@ export type ResolvedEntitySearchFieldPolicy = {
   longTextFields: ReadonlySet<string>
   literalSearchFields: ReadonlySet<string>
   nonSearchableMetadataFields: ReadonlySet<string>
+  tokenExcludedFields: ReadonlySet<string>
+  jsonTokenPaths: ReadonlyMap<string, readonly string[]>
   tokenParentSource?: SearchTokenParentSource
 }
 
@@ -142,6 +144,8 @@ type ModuleEntityPolicyEntry = {
   longTextFields: Set<string>
   literalSearchFields: Set<string>
   nonSearchableMetadataFields: Set<string>
+  tokenExcludedFields: Set<string>
+  jsonTokenPaths: Map<string, string[]>
   tokenParentSource?: SearchTokenParentSource
 }
 
@@ -151,9 +155,41 @@ type GlobalFieldPolicyCacheState = {
 }
 
 const FIELD_POLICY_CACHE_KEY = Symbol.for('@open-mercato/shared/search-field-policy-cache')
+const PURE_DECIMAL_STRING_RE = /^[+-]?\d+\.\d+$/
+const FORBIDDEN_JSON_PATH_SEGMENTS = new Set(['__proto__', 'constructor', 'prototype'])
 
 export function normalizeSearchPolicyFieldName(field: string): string {
   return field.trim().toLowerCase()
+}
+
+function toSnakeCasePolicyName(value: string): string {
+  return value.replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/__/g, '_').toLowerCase()
+}
+
+function toCamelCasePolicyName(value: string): string {
+  return value.replace(/_([a-z0-9])/g, (_, ch: string) => ch.toUpperCase())
+}
+
+function fieldPolicyNameVariants(field: string): string[] {
+  const trimmed = String(field ?? '').trim()
+  if (!trimmed) return []
+  const lower = trimmed.toLowerCase()
+  if (lower.startsWith('cf:')) {
+    const bare = trimmed.slice(3).trim()
+    if (!bare) return []
+    const variants = [
+      `cf:${bare.toLowerCase()}`,
+      `cf:${toSnakeCasePolicyName(bare)}`,
+      `cf:${toCamelCasePolicyName(bare).toLowerCase()}`,
+    ]
+    return Array.from(new Set(variants))
+  }
+  const variants = [
+    lower,
+    toSnakeCasePolicyName(trimmed),
+    toCamelCasePolicyName(trimmed).toLowerCase(),
+  ]
+  return Array.from(new Set(variants))
 }
 
 function normalizeEntityType(entityType: string): string {
@@ -165,6 +201,40 @@ function addNormalizedFields(target: Set<string>, fields: readonly string[] | un
   for (const field of fields) {
     const normalized = normalizeSearchPolicyFieldName(field)
     if (normalized.length > 0) target.add(normalized)
+  }
+}
+
+function addNormalizedFieldVariants(target: Set<string>, fields: readonly string[] | undefined): void {
+  if (!fields || !fields.length) return
+  for (const field of fields) {
+    for (const variant of fieldPolicyNameVariants(field)) {
+      if (variant.length > 0) target.add(variant)
+    }
+  }
+}
+
+function mergeJsonTokenPaths(
+  target: Map<string, string[]>,
+  source: Record<string, readonly string[]> | undefined,
+): void {
+  if (!source) return
+  for (const [rawField, rawPaths] of Object.entries(source)) {
+    if (!Array.isArray(rawPaths)) continue
+    const cleanedPaths: string[] = []
+    for (const rawPath of rawPaths) {
+      const trimmed = typeof rawPath === 'string' ? rawPath.trim() : ''
+      if (!trimmed || cleanedPaths.includes(trimmed)) continue
+      cleanedPaths.push(trimmed)
+    }
+    if (!cleanedPaths.length) continue
+    for (const variant of fieldPolicyNameVariants(rawField)) {
+      const existing = target.get(variant) ?? []
+      const merged = [...existing]
+      for (const entry of cleanedPaths) {
+        if (!merged.includes(entry)) merged.push(entry)
+      }
+      target.set(variant, merged)
+    }
   }
 }
 
@@ -192,6 +262,8 @@ function getModulePolicyMap(): Map<string, ModuleEntityPolicyEntry> {
           longTextFields: new Set<string>(),
           literalSearchFields: new Set<string>(),
           nonSearchableMetadataFields: new Set<string>(),
+          tokenExcludedFields: new Set<string>(),
+          jsonTokenPaths: new Map<string, string[]>(),
         }
         byEntity.set(entityKey, entry)
       }
@@ -201,6 +273,8 @@ function getModulePolicyMap(): Map<string, ModuleEntityPolicyEntry> {
         addNormalizedFields(entry.longTextFields, entity.fieldPolicy.longTextFields)
         addNormalizedFields(entry.literalSearchFields, entity.fieldPolicy.literalSearchFields)
         addNormalizedFields(entry.nonSearchableMetadataFields, entity.fieldPolicy.nonSearchableMetadataFields)
+        addNormalizedFieldVariants(entry.tokenExcludedFields, entity.fieldPolicy.tokenExcluded)
+        mergeJsonTokenPaths(entry.jsonTokenPaths, entity.fieldPolicy.jsonTokenPaths)
       }
       if (entity.tokenParentSource) {
         entry.tokenParentSource = entity.tokenParentSource
@@ -271,6 +345,10 @@ export function resolveEntitySearchFieldPolicy(
       ...DEFAULT_SEARCH_NON_SEARCHABLE_METADATA_FIELDS,
       ...(moduleEntry?.nonSearchableMetadataFields ?? []),
     ]),
+    tokenExcludedFields: new Set<string>(moduleEntry?.tokenExcludedFields ?? []),
+    jsonTokenPaths: new Map<string, readonly string[]>(
+      Array.from(moduleEntry?.jsonTokenPaths.entries() ?? [], ([key, paths]) => [key, [...paths]]),
+    ),
     tokenParentSource: moduleEntry?.tokenParentSource,
   }
 }
@@ -291,6 +369,193 @@ export function isLongTextSearchField(
   const normalized = normalizeSearchPolicyFieldName(field)
   if (!normalized.length) return false
   return policy.longTextFields.has(normalized)
+}
+
+export function isTokenExcludedSearchField(
+  policy: ResolvedEntitySearchFieldPolicy | undefined,
+  field: string,
+): boolean {
+  const excluded = policy?.tokenExcludedFields
+  if (!excluded || excluded.size === 0) return false
+  for (const variant of fieldPolicyNameVariants(field)) {
+    if (excluded.has(variant)) return true
+  }
+  return false
+}
+
+export function resolveJsonTokenPathsForField(
+  policy: ResolvedEntitySearchFieldPolicy | undefined,
+  field: string,
+): readonly string[] | undefined {
+  const map = policy?.jsonTokenPaths
+  if (!map || map.size === 0) return undefined
+  for (const variant of fieldPolicyNameVariants(field)) {
+    const paths = map.get(variant)
+    if (paths && paths.length > 0) return paths
+  }
+  return undefined
+}
+
+/**
+ * Returns `true` for PostgreSQL `numeric`/`decimal` string representations such as
+ * `"0.0000"`, `"23.00"`, or `"-12.50"`. Requires a single decimal point between ASCII
+ * digits so integers, postal codes, phone numbers, SKUs, document numbers, and
+ * multi-dot versions (`"1.2.3"`) are never suppressed.
+ */
+export function isNumericDecimalString(value: string): boolean {
+  return PURE_DECIMAL_STRING_RE.test(value.trim())
+}
+
+export function parseStructuredJsonString(
+  value: string,
+): { isJson: true; parsed: Record<string, unknown> | unknown[] } | { isJson: false } {
+  const trimmed = value.trim()
+  if (trimmed.length < 2) return { isJson: false }
+  const first = trimmed[0]
+  const last = trimmed[trimmed.length - 1]
+  if (!((first === '{' && last === '}') || (first === '[' && last === ']'))) {
+    return { isJson: false }
+  }
+  try {
+    const parsed = JSON.parse(trimmed)
+    if (parsed !== null && typeof parsed === 'object') {
+      return { isJson: true, parsed: parsed as Record<string, unknown> | unknown[] }
+    }
+  } catch {
+    // Plain text that starts with `{` or `[` but is not valid JSON.
+  }
+  return { isJson: false }
+}
+
+function collectJsonPathLeafValues(
+  node: unknown,
+  segments: readonly string[],
+  index: number,
+  out: string[],
+  seen: Set<string>,
+): void {
+  if (node === null || node === undefined) return
+  if (index >= segments.length) {
+    if (typeof node === 'string') {
+      const trimmed = node.trim()
+      if (!trimmed || isNumericDecimalString(trimmed)) return
+      if (parseStructuredJsonString(trimmed).isJson) return
+      if (!seen.has(trimmed)) {
+        seen.add(trimmed)
+        out.push(trimmed)
+      }
+      return
+    }
+    if (Array.isArray(node)) {
+      for (const item of node) {
+        if (typeof item !== 'string') continue
+        const trimmed = item.trim()
+        if (!trimmed || isNumericDecimalString(trimmed)) continue
+        if (parseStructuredJsonString(trimmed).isJson) continue
+        if (!seen.has(trimmed)) {
+          seen.add(trimmed)
+          out.push(trimmed)
+        }
+      }
+    }
+    return
+  }
+
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      collectJsonPathLeafValues(item, segments, index, out, seen)
+    }
+    return
+  }
+
+  if (typeof node !== 'object') return
+  const segment = segments[index]
+  if (!segment || FORBIDDEN_JSON_PATH_SEGMENTS.has(segment)) return
+  if (!Object.prototype.hasOwnProperty.call(node, segment)) return
+  collectJsonPathLeafValues(
+    (node as Record<string, unknown>)[segment],
+    segments,
+    index + 1,
+    out,
+    seen,
+  )
+}
+
+export function extractJsonPathValues(source: unknown, paths: readonly string[]): string[] {
+  if (!source || typeof source !== 'object' || !paths.length) return []
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const rawPath of paths) {
+    const segments = rawPath.split('.').map((segment) => segment.trim()).filter(Boolean)
+    if (!segments.length) continue
+    collectJsonPathLeafValues(source, segments, 0, out, seen)
+  }
+  return out
+}
+
+function collectPrimitiveJsonArrayStrings(entries: readonly unknown[], out: string[], seen: Set<string>): void {
+  for (const entry of entries) {
+    if (typeof entry !== 'string') continue
+    if (!entry.length || isNumericDecimalString(entry)) continue
+    if (parseStructuredJsonString(entry).isJson) continue
+    if (!seen.has(entry)) {
+      seen.add(entry)
+      out.push(entry)
+    }
+  }
+}
+
+/**
+ * Extracts tokenizable string values from a document field value while preventing
+ * raw JSON object keys and PostgreSQL decimal strings (`"0.0000"`) from entering
+ * `search_tokens` or `search_text`.
+ *
+ * Works uniformly for both decrypted encrypted JSON strings and unencrypted JS objects.
+ */
+export function extractSearchTokenTexts(value: unknown, jsonPaths?: readonly string[]): string[] {
+  if (value === null || value === undefined) return []
+  const hasJsonPaths = Boolean(jsonPaths && jsonPaths.length > 0)
+
+  if (typeof value === 'string') {
+    const structured = parseStructuredJsonString(value)
+    if (structured.isJson) {
+      if (hasJsonPaths) {
+        return extractJsonPathValues(structured.parsed, jsonPaths!)
+      }
+      if (Array.isArray(structured.parsed)) {
+        const out: string[] = []
+        collectPrimitiveJsonArrayStrings(structured.parsed, out, new Set<string>())
+        return out
+      }
+      return []
+    }
+    if (isNumericDecimalString(value)) return []
+    return value.length > 0 ? [value] : []
+  }
+
+  if (Array.isArray(value)) {
+    if (hasJsonPaths) {
+      return extractJsonPathValues(value, jsonPaths!)
+    }
+    const out: string[] = []
+    const seen = new Set<string>()
+    for (const entry of value) {
+      if (typeof entry !== 'string') continue
+      for (const extracted of extractSearchTokenTexts(entry)) {
+        if (!seen.has(extracted)) {
+          seen.add(extracted)
+          out.push(extracted)
+        }
+      }
+    }
+    return out
+  }
+
+  if (typeof value === 'object') {
+    return hasJsonPaths ? extractJsonPathValues(value, jsonPaths!) : []
+  }
+
+  return []
 }
 
 export function isHashOnlySearchField(entityType: string, field: string): boolean {

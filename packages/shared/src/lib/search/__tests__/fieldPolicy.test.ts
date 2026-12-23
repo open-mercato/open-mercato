@@ -3,10 +3,16 @@ import {
   DEFAULT_SEARCH_ENUM_FIELDS,
   DEFAULT_SEARCH_LONG_TEXT_FIELDS,
   DEFAULT_SEARCH_NON_SEARCHABLE_METADATA_FIELDS,
+  extractJsonPathValues,
+  extractSearchTokenTexts,
   isLongTextSearchField,
+  isNumericDecimalString,
   isPlaintextBypassField,
+  isTokenExcludedSearchField,
+  parseStructuredJsonString,
   resolveEntitySearchFieldPolicy,
   resolveEntityTokenParentSource,
+  resolveJsonTokenPathsForField,
 } from '../fieldPolicy'
 import { parseScopedFieldList, resolveSearchConfig } from '../config'
 import {
@@ -205,5 +211,116 @@ describe('resolveEntitySearchFieldPolicy', () => {
     const av3 = makeAvailability(createSearchTokenAvailability)
     expect(await av3.hasTokens('sales:sales_order', 't1', null)).toBe(true)
     expect(probeCalls).toBe(2)
+  })
+
+  it('resolves tokenExcluded and jsonTokenPaths across snake_case and camelCase variants', () => {
+    registerSearchModuleConfigs([
+      {
+        entities: [
+          {
+            entityId: 'sales:sales_order',
+            enabled: true,
+            aclFeatures: ['sales.orders.view'],
+            fieldPolicy: {
+              tokenExcluded: ['totals_snapshot', 'addressCustomValues', 'cf:secret_blob'],
+              jsonTokenPaths: {
+                customer_snapshot: ['customer.displayName', 'contact.firstName'],
+              },
+            },
+          },
+        ],
+      },
+    ])
+
+    const policy = resolveEntitySearchFieldPolicy('sales:sales_order', resolveSearchConfig())
+    expect(isTokenExcludedSearchField(policy, 'totals_snapshot')).toBe(true)
+    expect(isTokenExcludedSearchField(policy, 'totalsSnapshot')).toBe(true)
+    expect(isTokenExcludedSearchField(policy, 'address_custom_values')).toBe(true)
+    expect(isTokenExcludedSearchField(policy, 'addressCustomValues')).toBe(true)
+    expect(isTokenExcludedSearchField(policy, 'cf:secret_blob')).toBe(true)
+    expect(isTokenExcludedSearchField(policy, 'cf:secretBlob')).toBe(true)
+    expect(isTokenExcludedSearchField(policy, 'order_number')).toBe(false)
+
+    expect(resolveJsonTokenPathsForField(policy, 'customer_snapshot')).toEqual([
+      'customer.displayName',
+      'contact.firstName',
+    ])
+    expect(resolveJsonTokenPathsForField(policy, 'customerSnapshot')).toEqual([
+      'customer.displayName',
+      'contact.firstName',
+    ])
+    expect(resolveJsonTokenPathsForField(policy, 'totals_snapshot')).toBeUndefined()
+  })
+})
+
+describe('JSON and numeric token value guards', () => {
+  it('suppresses PostgreSQL decimal strings without touching codes, phones, postal codes, or versions', () => {
+    expect(isNumericDecimalString('0.0000')).toBe(true)
+    expect(isNumericDecimalString('23.00')).toBe(true)
+    expect(isNumericDecimalString('-12.50')).toBe(true)
+    expect(isNumericDecimalString(' +100.25 ')).toBe(true)
+
+    expect(isNumericDecimalString('ORD-2026-0001')).toBe(false)
+    expect(isNumericDecimalString('SKU-12345')).toBe(false)
+    expect(isNumericDecimalString('+48123456789')).toBe(false)
+    expect(isNumericDecimalString('00-950')).toBe(false)
+    expect(isNumericDecimalString('90210')).toBe(false)
+    expect(isNumericDecimalString('1.2.3')).toBe(false)
+  })
+
+  it('detects structured JSON objects/arrays and falls back to plain text on invalid JSON', () => {
+    expect(parseStructuredJsonString('{"subtotalNetAmount":100}')).toEqual({
+      isJson: true,
+      parsed: { subtotalNetAmount: 100 },
+    })
+    expect(parseStructuredJsonString('["UPS123","DHL456"]')).toEqual({
+      isJson: true,
+      parsed: ['UPS123', 'DHL456'],
+    })
+    expect(parseStructuredJsonString('[URGENT] call customer back')).toEqual({ isJson: false })
+    expect(parseStructuredJsonString('{not valid json}')).toEqual({ isJson: false })
+    expect(parseStructuredJsonString('123.45')).toEqual({ isJson: false })
+  })
+
+  it('extracts only declared jsonTokenPaths from both JSON strings and JS objects, never object keys', () => {
+    const payload = {
+      subtotalNetAmount: 123.45,
+      secretKeyName: 'hidden',
+      customer: {
+        displayName: 'Acme Corp',
+        primaryEmail: 'billing@acme.example',
+        personProfile: { firstName: 'Jane' },
+      },
+      contact: {
+        lastName: 'Doe',
+      },
+    }
+    const paths = ['customer.displayName', 'customer.primaryEmail', 'customer.personProfile.firstName', 'contact.lastName']
+
+    // Unconfigured JSON object string emits nothing (never keys)
+    expect(extractSearchTokenTexts(JSON.stringify(payload))).toEqual([])
+    expect(extractSearchTokenTexts(payload)).toEqual([])
+
+    // Configured JSON object string and unencrypted JS object emit identical values
+    const fromString = extractSearchTokenTexts(JSON.stringify(payload), paths)
+    const fromObject = extractSearchTokenTexts(payload, paths)
+    expect(fromString).toEqual(['Acme Corp', 'billing@acme.example', 'Jane', 'Doe'])
+    expect(fromObject).toEqual(fromString)
+
+    // Plain JSON array of strings keeps primitive string values without keys
+    expect(extractSearchTokenTexts(JSON.stringify(['TRACK-001', 'TRACK-002', '0.0000', { nested: 'no' }]))).toEqual([
+      'TRACK-001',
+      'TRACK-002',
+    ])
+
+    // Plain text starting with `[` or `{` is preserved when not valid JSON
+    expect(extractSearchTokenTexts('[URGENT] ship today')).toEqual(['[URGENT] ship today'])
+
+    // Decimal strings are filtered out
+    expect(extractSearchTokenTexts('0.0000')).toEqual([])
+    expect(extractSearchTokenTexts(['0.0000', 'SKU-999'])).toEqual(['SKU-999'])
+
+    // Prototype traversal is blocked
+    expect(extractJsonPathValues(payload, ['__proto__.toString', 'constructor.name'])).toEqual([])
   })
 })
