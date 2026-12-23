@@ -22,12 +22,13 @@ import {
 import type { CredentialsService } from '../../integrations/lib/credentials-service'
 import type { IntegrationStateService } from '../../integrations/lib/state-service'
 import type { IntegrationLogService } from '../../integrations/lib/log-service'
-import { conflict, CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { conflict, CrudHttpError, isUniqueViolation } from '@open-mercato/shared/lib/crud/errors'
 import { transactionNotFound } from './transaction-not-found'
 import { GatewayPaymentOperation, GatewaySessionInitialization, GatewayTransaction } from '../data/entities'
 import { canApplyManualAction, isValidTransition, resolveImpliedCaptureStatus, type ManualGatewayAction } from './status-machine'
 import { emitPaymentGatewayEvent } from '../events'
 import { readGatewayMetadata, readWebhookLog } from './transaction-fields'
+import { stageWebhookClaim, WEBHOOK_CLAIM_UNIQUE_CONSTRAINT } from './webhook-utils'
 import { reconcileSessionAmountWithOrder, resolveConflictTranslator, resolvePaymentGatewayTranslator } from './order-amount-reconciliation'
 import { RECONCILIATION_KEY, readReconciliation, reconciliationResponse, storeReconciliationState } from './reconciliation'
 import { decimalToNumber, parseDecimal, resolveExactDecimal, resolveIsoCurrencyDecimalPlaces, toDecimal } from '@open-mercato/shared/lib/decimal'
@@ -974,10 +975,17 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
         idempotencyKey: string
         processed: boolean
         receivedAt?: string
+        claimProviderKey?: string
       }
-    }, scope: { organizationId: string; tenantId: string }): Promise<void> {
-      const { transaction, previousStatus, impliedCaptureStatus, shouldApplyStatus } = await em.fork().transactional(async (tx) => {
+    }, scope: { organizationId: string; tenantId: string }): Promise<PaymentGatewayStatusSyncResult> {
+      const webhookEvent = update.webhookEvent
+      const claimProviderKey = webhookEvent?.claimProviderKey
+      const synchronize = () => em.fork().transactional(async (tx) => {
         const locked = await findTransactionOrThrow(transactionId, scope, tx, { lockMode: LockMode.PESSIMISTIC_WRITE })
+        if (webhookEvent && claimProviderKey) {
+          const staged = await stageWebhookClaim(tx, webhookEvent.idempotencyKey, claimProviderKey, scope, webhookEvent.eventType)
+          if (!staged) return null
+        }
         const currentStatus = locked.unifiedStatus as UnifiedPaymentStatus
         const recoverableFailure = currentStatus === 'failed' && wasRetryableFailure(locked)
         const isTerminalUncaptured = currentStatus === 'expired' || currentStatus === 'cancelled' || currentStatus === 'failed'
@@ -1020,6 +1028,15 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
           shouldApplyStatus: applies,
         }
       })
+      let synchronized: Awaited<ReturnType<typeof synchronize>>
+      try {
+        synchronized = await synchronize()
+      } catch (error: unknown) {
+        if (claimProviderKey && isUniqueViolation(error, WEBHOOK_CLAIM_UNIQUE_CONSTRAINT)) return { duplicate: true }
+        throw error
+      }
+      if (!synchronized) return { duplicate: true }
+      const { transaction, previousStatus, impliedCaptureStatus, shouldApplyStatus } = synchronized
       if (shouldApplyStatus) {
         const eventPayload = {
           transactionId: transaction.id,
@@ -1054,6 +1071,7 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
         },
         captureNotApplied ? 'payment_gateways.webhook_capture_not_applied' : undefined,
       )
+      return { duplicate: false }
     },
 
     async findTransaction(id: string, scope: { organizationId: string; tenantId: string }): Promise<GatewayTransaction | null> {
@@ -1179,5 +1197,7 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
     },
   }
 }
+
+export type PaymentGatewayStatusSyncResult = { duplicate: boolean }
 
 export type PaymentGatewayService = ReturnType<typeof createPaymentGatewayService>

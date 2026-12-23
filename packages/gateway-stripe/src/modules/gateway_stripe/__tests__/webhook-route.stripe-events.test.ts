@@ -3,7 +3,6 @@ import Stripe from 'stripe'
 import { POST } from '@open-mercato/core/modules/payment_gateways/api/webhook/[provider]/route'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { getPaymentGatewayQueue } from '@open-mercato/core/modules/payment_gateways/lib/queue'
-import { claimWebhookProcessing } from '@open-mercato/core/modules/payment_gateways/lib/webhook-utils'
 import {
   clearGatewayAdapters,
   clearWebhookHandlers,
@@ -26,11 +25,6 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 
 jest.mock('@open-mercato/core/modules/payment_gateways/lib/queue', () => ({
   getPaymentGatewayQueue: jest.fn(() => ({ enqueue: mockEnqueue })),
-}))
-
-jest.mock('@open-mercato/core/modules/payment_gateways/lib/webhook-utils', () => ({
-  claimWebhookProcessing: jest.fn(async () => true),
-  releaseWebhookClaim: jest.fn(async () => {}),
 }))
 
 const TENANT_A = { organizationId: 'org_a', tenantId: 'tenant_a' }
@@ -100,7 +94,6 @@ describe('stripe webhooks through the payment gateway webhook route', () => {
       queue: 'stripe-webhook',
       readSessionIdHint: readStripeSessionIdHint,
     })
-    ;(claimWebhookProcessing as jest.Mock).mockResolvedValue(true)
     ;(findWithDecryption as jest.Mock).mockImplementation(
       async (_em: unknown, _entity: unknown, where: { providerKey: string; providerSessionId: string }) =>
         TRANSACTIONS.filter((transaction) =>
@@ -218,12 +211,23 @@ describe('stripe webhooks through the payment gateway webhook route', () => {
   })
 
   it('skips a duplicate delivery of an accepted charge event', async () => {
-    ;(claimWebhookProcessing as jest.Mock).mockResolvedValue(false)
+    paymentGatewayService.syncTransactionStatus.mockResolvedValueOnce({ duplicate: true })
 
     const response = await post(signedRequest('charge.refunded', charge({ amount_refunded: 1000, refunded: true })))
 
     expect(response.status).toBe(202)
-    expect(paymentGatewayService.syncTransactionStatus).not.toHaveBeenCalled()
+    expect(paymentGatewayService.syncTransactionStatus).toHaveBeenCalledTimes(1)
+    expect(paymentGatewayService.syncTransactionStatus).toHaveBeenCalledWith(
+      'txn_a',
+      expect.objectContaining({
+        webhookEvent: expect.objectContaining({ eventType: 'charge.refunded', claimProviderKey: 'stripe' }),
+      }),
+      TENANT_A,
+    )
+    expect(integrationLogService.write).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'Duplicate payment gateway webhook skipped' }),
+      TENANT_A,
+    )
   })
 
   it('enqueues the located transaction on the stripe queue under the async strategy', async () => {

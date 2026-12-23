@@ -1,10 +1,8 @@
-import type { EntityManager } from '@mikro-orm/postgresql'
 import type { JobContext, QueuedJob, WorkerMeta } from '@open-mercato/queue'
 import type { WebhookEvent } from '@open-mercato/shared/modules/payment_gateways/types'
 import { isTrustedWebhookDispatch } from '@open-mercato/shared/lib/queue/dispatchOrigin'
 import type { IntegrationLogService } from '@open-mercato/core/modules/integrations/lib/log-service'
 import type { PaymentGatewayService } from '@open-mercato/core/modules/payment_gateways/lib/gateway-service'
-import { claimWebhookProcessing, releaseWebhookClaim } from '@open-mercato/core/modules/payment_gateways/lib/webhook-utils'
 import { resolveStripeWebhookStatus } from '../lib/status-map'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
@@ -50,7 +48,6 @@ export default async function handle(job: QueuedJob<WebhookJobPayload>, ctx: Han
     return
   }
 
-  const em = ctx.resolve<EntityManager>('em')
   const paymentGatewayService = ctx.resolve<PaymentGatewayService>('paymentGatewayService')
   const integrationLogService = ctx.resolve<IntegrationLogService>('integrationLogService')
   const event = job.payload.event
@@ -71,20 +68,10 @@ export default async function handle(job: QueuedJob<WebhookJobPayload>, ctx: Han
 
     const transactionScope = { organizationId: transaction.organizationId, tenantId: transaction.tenantId }
     const log = integrationLogService.scoped('gateway_stripe', transactionScope)
-    const claimed = await claimWebhookProcessing(em, event.idempotencyKey, 'stripe', transactionScope, event.eventType)
-    if (!claimed) {
-      await log.info('Duplicate Stripe webhook skipped', {
-        eventType: event.eventType,
-        idempotencyKey: event.idempotencyKey,
-        transactionId: transaction.id,
-      })
-      return
-    }
-
     const unifiedStatus = resolveStripeWebhookStatus(event.eventType, event.data, event.apiVersion)
 
     if (unifiedStatus !== 'unknown') {
-      await paymentGatewayService.syncTransactionStatus(transaction.id, {
+      const outcome = await paymentGatewayService.syncTransactionStatus(transaction.id, {
         unifiedStatus,
         providerStatus: event.eventType,
         providerData: event.data,
@@ -92,8 +79,17 @@ export default async function handle(job: QueuedJob<WebhookJobPayload>, ctx: Han
           eventType: event.eventType,
           idempotencyKey: event.idempotencyKey,
           processed: true,
+          claimProviderKey: 'stripe',
         },
       }, transactionScope)
+      if (outcome?.duplicate) {
+        await log.info('Duplicate Stripe webhook skipped', {
+          eventType: event.eventType,
+          idempotencyKey: event.idempotencyKey,
+          transactionId: transaction.id,
+        })
+        return
+      }
     }
 
     await log.info('Stripe webhook processed', {
@@ -104,7 +100,6 @@ export default async function handle(job: QueuedJob<WebhookJobPayload>, ctx: Han
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : 'Unknown webhook processing error'
     if (scope) {
-      await releaseWebhookClaim(em, event.idempotencyKey, 'stripe', scope)
       await integrationLogService.write({
         integrationId: 'gateway_stripe',
         level: 'error',

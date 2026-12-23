@@ -1,4 +1,4 @@
-import { describe, it, expect, jest, afterEach } from '@jest/globals'
+import { describe, it, expect, jest, afterEach, beforeEach } from '@jest/globals'
 import {
   clearGatewayAdapters,
   registerGatewayAdapter,
@@ -9,6 +9,7 @@ import { markQueueJobOrigin } from '@open-mercato/shared/lib/queue/dispatchOrigi
 import { processPaymentGatewayWebhookJob } from '../webhook-processor'
 import type { IntegrationLogService } from '../../integrations/log-service'
 import type { PaymentGatewayService } from './gateway-service'
+import { claimWebhookProcessing, releaseWebhookClaim } from '../webhook-utils'
 
 jest.mock('../webhook-utils', () => ({
   claimWebhookProcessing: jest.fn(async () => true),
@@ -152,5 +153,86 @@ describe('processPaymentGatewayWebhookJob status mapping', () => {
 
     const passedEvent = mapStatus.mock.calls[0][2]
     expect(passedEvent?.timestamp).toEqual(new Date('2026-01-01T00:00:00.000Z'))
+  })
+})
+
+describe('processPaymentGatewayWebhookJob delivery claim', () => {
+  const scope = { organizationId: 'o-1', tenantId: 't-1' }
+  const event = {
+    eventType: 'transaction.paid',
+    eventId: 'evt_9',
+    idempotencyKey: 'evt_9',
+    timestamp: new Date('2026-01-01T00:00:00.000Z'),
+    data: { id: 'sess_9', status: 'captured' },
+  }
+
+  function makeClaimDeps(syncTransactionStatus: PaymentGatewayService['syncTransactionStatus']) {
+    const write = jest.fn(async () => {})
+    return {
+      write,
+      deps: {
+        em: {} as never,
+        paymentGatewayService: {
+          findTransaction: jest.fn(async () => ({ id: 'tx-9', ...scope })),
+          findTransactionBySessionId: jest.fn(),
+          syncTransactionStatus,
+        } as unknown as PaymentGatewayService,
+        integrationLogService: { scoped: jest.fn(), write } as unknown as IntegrationLogService,
+      },
+    }
+  }
+
+  function job() {
+    return markQueueJobOrigin({ providerKey: 'acme', event, transactionId: 'tx-9', scope }, 'inbound-webhook')
+  }
+
+  function loggedMessages(write: jest.Mock): string[] {
+    return write.mock.calls.map((call) => (call[0] as { message: string }).message)
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    registerGatewayAdapter({ providerKey: 'acme', mapStatus: () => 'captured' } as unknown as GatewayAdapter)
+  })
+
+  afterEach(() => {
+    clearGatewayAdapters()
+  })
+
+  it('records the delivery inside the status update instead of claiming it beforehand', async () => {
+    const syncTransactionStatus = jest.fn(async () => ({ duplicate: false }))
+    const { deps, write } = makeClaimDeps(syncTransactionStatus)
+
+    await processPaymentGatewayWebhookJob(deps, job())
+
+    expect(claimWebhookProcessing).not.toHaveBeenCalled()
+    expect(syncTransactionStatus).toHaveBeenCalledWith(
+      'tx-9',
+      expect.objectContaining({
+        unifiedStatus: 'captured',
+        webhookEvent: expect.objectContaining({ idempotencyKey: 'evt_9', eventType: 'transaction.paid', claimProviderKey: 'acme' }),
+      }),
+      scope,
+    )
+    expect(loggedMessages(write)).toContain('Payment gateway webhook processed')
+  })
+
+  it('skips a delivery the status update reports as already recorded', async () => {
+    const { deps, write } = makeClaimDeps(jest.fn(async () => ({ duplicate: true })))
+
+    await processPaymentGatewayWebhookJob(deps, job())
+
+    expect(loggedMessages(write)).toContain('Duplicate payment gateway webhook skipped')
+    expect(loggedMessages(write)).not.toContain('Payment gateway webhook processed')
+  })
+
+  it('leaves no claim to release when the status update fails', async () => {
+    const failure = new Error('[internal] status update outage')
+    const { deps } = makeClaimDeps(jest.fn(async () => { throw failure }))
+
+    await expect(processPaymentGatewayWebhookJob(deps, job())).rejects.toBe(failure)
+
+    expect(claimWebhookProcessing).not.toHaveBeenCalled()
+    expect(releaseWebhookClaim).not.toHaveBeenCalled()
   })
 })

@@ -58,24 +58,38 @@ function claimKey(row: Row): string {
   return `${row.providerKey}|${row.idempotencyKey}|${row.organizationId}|${row.tenantId}`
 }
 
+const pendingClaims: Row[] = []
+
+async function flushPendingClaims(): Promise<void> {
+  const staged = pendingClaims.splice(0)
+  for (const record of staged) {
+    if (store.claims.some((claim) => claimKey(claim) === claimKey(record))) {
+      throw new UniqueConstraintViolationException(new Error('duplicate key value violates unique constraint'))
+    }
+    store.claims.push(record)
+  }
+}
+
 const em: Record<string, unknown> = {
   create: jest.fn((_entity: unknown, data: Row) => ({ ...data })),
-  persist: jest.fn((record: Row) => ({
-    flush: async () => {
-      if (store.claims.some((claim) => claimKey(claim) === claimKey(record))) {
-        throw new UniqueConstraintViolationException(new Error('duplicate key value violates unique constraint'))
-      }
-      store.claims.push(record)
-    },
-  })),
+  persist: jest.fn((record: Row) => {
+    pendingClaims.push(record)
+    return { flush: flushPendingClaims }
+  }),
   remove: jest.fn((record: Row) => ({
     flush: async () => {
       store.claims = store.claims.filter((claim) => claim !== record)
     },
   })),
-  flush: jest.fn(async () => {}),
+  flush: jest.fn(flushPendingClaims),
   fork: jest.fn(() => em),
-  transactional: jest.fn(async (callback: (tx: unknown) => Promise<unknown>) => callback(em)),
+  transactional: jest.fn(async (callback: (tx: unknown) => Promise<unknown>) => {
+    try {
+      return await callback(em)
+    } finally {
+      pendingClaims.length = 0
+    }
+  }),
 }
 
 const SECRET = 'whsec_reordering'
@@ -90,9 +104,16 @@ const realPaymentGatewayService = createPaymentGatewayService({
   integrationCredentialsService: credentialsService as never,
 })
 const failNextSync = { count: 0 }
+const interruptNextSync: { onInterrupted: (() => void) | null } = { onInterrupted: null }
 const paymentGatewayService: typeof realPaymentGatewayService = {
   ...realPaymentGatewayService,
   async syncTransactionStatus(...args) {
+    const onInterrupted = interruptNextSync.onInterrupted
+    if (onInterrupted) {
+      interruptNextSync.onInterrupted = null
+      onInterrupted()
+      return new Promise<never>(() => undefined)
+    }
     if (failNextSync.count > 0) {
       failNextSync.count -= 1
       throw new Error('database unavailable')
@@ -198,6 +219,7 @@ describe.each(strategies)('Stripe webhooks through the %s and the real payment s
     store.claims = []
     emitted.length = 0
     failNextSync.count = 0
+    interruptNextSync.onInterrupted = null
     if (queueStrategy === 'async') process.env.QUEUE_STRATEGY = 'async'
     else delete process.env.QUEUE_STRATEGY
     setGlobalEventBus({
@@ -388,7 +410,23 @@ describe.each(strategies)('Stripe webhooks through the %s and the real payment s
     expect(transaction.capturedAmount).toBe('6.0000')
   })
 
-  it('releases the claim when processing fails so the redelivery is applied', async () => {
+  it('applies the redelivery of an event whose first delivery died before the status update committed', async () => {
+    const transaction = seedTransaction('captured')
+    const fullRefund = stripeEvent('charge.refunded', charge({ amount_refunded: 1000, refunded: true }))
+    const interrupted = new Promise<void>((resolve) => { interruptNextSync.onInterrupted = resolve })
+
+    void deliver(fullRefund.request)
+    await interrupted
+
+    expect(await deliver(fullRefund.replay())).toBe(202)
+    expect(await deliver(fullRefund.replay())).toBe(202)
+    expect(transaction.unifiedStatus).toBe('refunded')
+    expect(transaction.webhookLog as unknown[]).toHaveLength(1)
+    expect(emitted.map((event) => event.eventId)).toEqual(['payment_gateways.payment.refunded'])
+    expect(store.claims).toHaveLength(1)
+  })
+
+  it('records no claim when processing fails so the redelivery is applied', async () => {
     const transaction = seedTransaction('captured')
     const fullRefund = stripeEvent('charge.refunded', charge({ amount_refunded: 1000, refunded: true }))
     failNextSync.count = 1
