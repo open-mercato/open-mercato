@@ -14,7 +14,9 @@ import {
   OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION,
 } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import {
+  DEAL_INITIAL_STATUS,
   DEAL_MUTATION_TOOL,
+  DEAL_TARGET_STATUS,
   createScopedUser,
   deleteDeal,
   deleteScopedUser,
@@ -235,8 +237,8 @@ test.describe('TC-AI-MCP-POLICY-020: Per-tool MCP mutation policies', () => {
 
       // 1. Overridden to direct -> executes without pending_approval
       const directCall = await server.callTool(serverKey.secret, DEAL_MUTATION_TOOL, {
-        id: dealId,
-        title: `${dealTitle} updated`,
+        dealId,
+        toStage: DEAL_TARGET_STATUS,
         _sessionToken: sessionToken,
       })
       expect(directCall.isError, `Expected direct call to succeed: ${JSON.stringify(directCall.payload)}`).toBe(false)
@@ -250,8 +252,8 @@ test.describe('TC-AI-MCP-POLICY-020: Per-tool MCP mutation policies', () => {
       expect(revoke.status(), await revoke.text()).toBe(200)
 
       const revokedCall = await server.callTool(serverKey.secret, DEAL_MUTATION_TOOL, {
-        id: dealId,
-        title: `${dealTitle} blocked`,
+        dealId,
+        toStage: DEAL_INITIAL_STATUS,
         _sessionToken: sessionToken,
       })
       expect(revokedCall.isError, 'Revoked tool must be refused immediately across processes').toBe(true)
