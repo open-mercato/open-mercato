@@ -147,7 +147,11 @@ test.describe('TC-WMS-11450: location type change refreshes cached availability'
       expect(redo.status()).toBe(200)
       await expectAvailability(0, 'the redo to dock drops the cached 5')
     } finally {
-      if (stocked) await adjust(-5)
+      try {
+        if (stocked) await adjust(-5)
+      } catch {
+        // best effort; a failed reversal must not hide the test failure or skip the cleanup below
+      }
       await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/inventory-profiles', profileId)
       await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/locations', locationId)
       await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/warehouses', warehouseId)
