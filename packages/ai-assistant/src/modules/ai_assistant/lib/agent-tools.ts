@@ -22,7 +22,8 @@ import { toSafeZodSchema } from './schema-utils'
 import { createToolUiPartBuffer, mergeUiPartsIntoToolResult } from './tool-ui-parts'
 import { prepareMutation } from './prepare-mutation'
 import { resolveAgentRunMutationPolicyOverride } from './agent-channel-policy'
-import type { McpMutationMode } from './mcp-exposure'
+import { resolveMcpExposureConfig, type McpMutationMode } from './mcp-exposure'
+import { resolveLiveToolMutationMode } from './mcp-tool-policies'
 import type { AiPendingActionChannel } from './pending-action-types'
 import type { ToolCallTiming, ToolCallTimings } from './loop-step-extraction'
 import {
@@ -544,6 +545,8 @@ export async function resolveAiAgentTools(
   )
   const canInterceptMutations =
     effectiveMutationPolicy !== 'read-only' && typeof input.container !== 'undefined'
+  const externalChannelEnvConfig =
+    channel !== 'agent' && canInterceptMutations ? resolveMcpExposureConfig(process.env, {}) : null
 
   for (const toolName of agent.allowedTools) {
     const toolDecision = checkAgentPolicy({
@@ -567,6 +570,28 @@ export async function resolveAiAgentTools(
     if (toolName === CITE_SOURCES_TOOL_NAME) {
       deferredCiteTool = record
       continue
+    }
+
+    if (
+      channel !== 'agent' &&
+      record.isMutation === true &&
+      canInterceptMutations &&
+      input.container &&
+      externalChannelEnvConfig
+    ) {
+      const live = await resolveLiveToolMutationMode(input.container, record, {
+        tenantId: input.authContext.tenantId,
+        organizationId: input.authContext.organizationId,
+        envConfig: externalChannelEnvConfig,
+      })
+      if (!live.ok || live.resolved?.effective === 'deny') {
+        logger.warn('Skipping inner mutation tool denied by MCP per-tool policy', {
+          toolName,
+          agentId: agent.id,
+          channel,
+        })
+        continue
+      }
     }
 
     try {

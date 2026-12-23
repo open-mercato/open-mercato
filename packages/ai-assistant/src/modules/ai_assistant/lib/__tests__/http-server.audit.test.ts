@@ -965,4 +965,96 @@ describe('MCP HTTP server — tools/call audit', () => {
       expect(JSON.stringify(accessLogEntries[0])).not.toContain(invalidSessionToken)
     })
   })
+
+  describe('per-tool DB policy enforcement & live revocation', () => {
+    it('passes direct + explicitDirectMode when overridden to direct, then refuses immediately on live DB revocation to deny', async () => {
+      aclBySubject.set(`api_key:${SESSION_KEY_ID}`, {
+        features: ['customers.*'],
+        isSuperAdmin: false,
+      })
+      let currentMode: 'direct' | 'deny' = 'direct'
+      sessionEntityManager = {
+        find: jest.fn(async () => [
+          {
+            tenantId: 'tenant-1',
+            organizationId: 'org-1',
+            toolName: 'customers.update_person',
+            mutationMode: currentMode,
+            deletedAt: null,
+          },
+        ]),
+        fork: jest.fn(function (this: unknown) {
+          return this
+        }),
+      }
+      const baseUrl = await startHandler()
+
+      mockExecuteTool.mockResolvedValueOnce({ success: true, result: { updated: true } })
+      const first = await callTool(baseUrl, 'customers.update_person', {
+        id: 'p-1',
+        _sessionToken: SESSION_TOKEN,
+      })
+      expect(first.result?.isError).toBeUndefined()
+      expect(mockExecuteTool).toHaveBeenCalledTimes(1)
+      expect(mockExecuteTool.mock.calls[0][3]).toMatchObject({
+        channel: 'mcp',
+        mutationMode: 'direct',
+        explicitDirectMode: true,
+      })
+
+      // Revoke in DB without restarting server
+      currentMode = 'deny'
+      const second = await callTool(baseUrl, 'customers.update_person', {
+        id: 'p-1',
+        _sessionToken: SESSION_TOKEN,
+      })
+      expect(second.result?.isError).toBe(true)
+      expect(mockExecuteTool).toHaveBeenCalledTimes(1)
+    })
+
+    it('re-evaluates per-tool policy against the _sessionToken principal org at tools/call time', async () => {
+      // Transport key is in org-1 (approval); session token principal is in org-2 (deny)
+      sessionEntityManager = {
+        find: jest.fn(async (_entity: unknown, where: Record<string, unknown>) => {
+          const branches = Array.isArray(where.$or) ? where.$or : [where]
+          const asksOrg2 = branches.some((b: Record<string, unknown>) => b.organizationId === 'org-2')
+          if (!asksOrg2) return []
+          return [
+            {
+              tenantId: 'tenant-1',
+              organizationId: 'org-2',
+              toolName: 'customers.update_person',
+              mutationMode: 'deny',
+              deletedAt: null,
+            },
+          ]
+        }),
+        fork: jest.fn(function (this: unknown) {
+          return this
+        }),
+      }
+      mockLookupSessionApiKey.mockResolvedValue({
+        status: 'ok',
+        key: {
+          id: SESSION_KEY_ID,
+          tenantId: 'tenant-1',
+          organizationId: 'org-2',
+          sessionUserId: 'user-2',
+        },
+        secret: 'omk_session_secret',
+      })
+      aclBySubject.set(`api_key:${SESSION_KEY_ID}`, {
+        features: ['customers.*'],
+        isSuperAdmin: false,
+      })
+
+      const baseUrl = await startHandler()
+      const res = await callTool(baseUrl, 'customers.update_person', {
+        id: 'p-1',
+        _sessionToken: SESSION_TOKEN,
+      })
+      expect(res.result?.isError).toBe(true)
+      expect(mockExecuteTool).not.toHaveBeenCalled()
+    })
+  })
 })

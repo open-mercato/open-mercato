@@ -40,14 +40,21 @@ function parseArgs(rest: string[]): Record<string, string | boolean> {
 
 type CliArgs = Record<string, string | boolean>
 
-const EXPOSURE_FLAG_KEYS = ['tools', 'exclude-tools', 'mutation-mode', 'no-agent-tools'] as const
+const EXPOSURE_FLAG_KEYS = [
+  'tools',
+  'exclude-tools',
+  'mutation-mode',
+  'max-mutation-mode',
+  'no-agent-tools',
+] as const
 
 const EXPOSURE_HELP_LINES = [
   'Exposure options (override OM_MCP_* env vars):',
-  '  --tools <csv>           Allowlist of tool names or prefix globs (e.g. customers.*,search)',
-  '  --exclude-tools <csv>   Denylist of tool names or prefix globs',
-  '  --mutation-mode <mode>  approval | deny | direct (default: OM_MCP_MUTATION_MODE, then approval)',
-  '  --no-agent-tools        Hide tools that wrap AI agents',
+  '  --tools <csv>               Allowlist of tool names or prefix globs (e.g. customers.*,search)',
+  '  --exclude-tools <csv>       Denylist of tool names or prefix globs',
+  '  --mutation-mode <mode>      approval | deny | direct (default: OM_MCP_MUTATION_MODE, then approval)',
+  '  --max-mutation-mode <mode>  Optional hard ceiling: deny | approval | direct (default: OM_MCP_MAX_MUTATION_MODE)',
+  '  --no-agent-tools            Hide tools that wrap AI agents',
 ]
 
 type ExposureCliArgsResult = { ok: true; cliArgs: CliArgs } | { ok: false; error: string }
@@ -63,6 +70,8 @@ async function readExposureCliArgs(args: CliArgs): Promise<ExposureCliArgsResult
   if (error) return { ok: false, error }
   const rawMode = cliArgs['mutation-mode']
   if (typeof rawMode === 'string') cliArgs['mutation-mode'] = rawMode.trim().toLowerCase()
+  const rawMaxMode = cliArgs['max-mutation-mode']
+  if (typeof rawMaxMode === 'string') cliArgs['max-mutation-mode'] = rawMaxMode.trim().toLowerCase()
   return { ok: true, cliArgs }
 }
 
@@ -319,14 +328,36 @@ const listTools: ModuleCli = {
       let effectiveTools = allTools.filter((tool) => isToolExposed(tool, exposureConfig))
       if (apiKeySecret) {
         const container = await createRequestContainer()
-        const { resolveApiKeyListCaller } = await import('./lib/http-server')
-        const caller = await resolveApiKeyListCaller(container, apiKeySecret)
-        if (!caller) {
-          console.error('[mcp:list-tools] Invalid or expired API key')
-          process.exitCode = 1
-          return
+        const httpServerMod = await import('./lib/http-server')
+        if (typeof httpServerMod.resolveApiKeyListPrincipal === 'function') {
+          const principal = await httpServerMod.resolveApiKeyListPrincipal(container, apiKeySecret)
+          if (!principal) {
+            console.error('[mcp:list-tools] Invalid or expired API key')
+            process.exitCode = 1
+            return
+          }
+          const { loadEffectiveMcpPolicyContext } = await import('./lib/mcp-tool-policies')
+          const loadedPolicy = await loadEffectiveMcpPolicyContext(container, {
+            tenantId: principal.tenantId,
+            organizationId: principal.organizationId,
+            envConfig: exposureConfig,
+            bypassCache: false,
+          })
+          effectiveTools = filterToolsForCaller(
+            allTools,
+            loadedPolicy.policy.envConfig,
+            principal.caller,
+            loadedPolicy.policy,
+          )
+        } else {
+          const caller = await httpServerMod.resolveApiKeyListCaller(container, apiKeySecret)
+          if (!caller) {
+            console.error('[mcp:list-tools] Invalid or expired API key')
+            process.exitCode = 1
+            return
+          }
+          effectiveTools = filterToolsForCaller(allTools, exposureConfig, caller)
         }
-        effectiveTools = filterToolsForCaller(allTools, exposureConfig, caller)
       }
       console.log(`\nExposure config: ${JSON.stringify(describeMcpExposureConfig(exposureConfig, allTools))}`)
       console.log(`Principal: ${apiKeySecret ? 'api key ACL' : 'none (exposure config only)'}`)

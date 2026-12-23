@@ -112,12 +112,15 @@ export async function resolveMcpPolicyRequestScope(params: {
 
   const targetOrganizationId = allOrgsSelected ? null : (scope.selectedId ?? checkedOrgId ?? null)
 
-  const rbacService = container.resolve<RbacService>('rbacService')
-  const hasManageFeature = await rbacService.userHasAllFeatures(
-    auth.sub,
-    [MCP_TOOL_POLICY_MANAGE_FEATURE],
-    { tenantId, organizationId: targetOrganizationId },
-  )
+  const rbacService = container.resolve<RbacService>('rbacService', { allowUnregistered: true })
+  const hasManageFeature =
+    rbacService && typeof rbacService.userHasAllFeatures === 'function'
+      ? await rbacService.userHasAllFeatures(
+          auth.sub,
+          [MCP_TOOL_POLICY_MANAGE_FEATURE],
+          { tenantId, organizationId: targetOrganizationId },
+        )
+      : false
 
   let hasTenantWideAuthority = false
   if (targetOrganizationId === null) {

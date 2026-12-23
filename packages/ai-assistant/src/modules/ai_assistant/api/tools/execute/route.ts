@@ -15,7 +15,11 @@ import {
   resolveCorrelationId,
   type McpAuditOutcome,
 } from '../../../lib/mcp-audit'
-import { resolveMcpExposureConfig, type McpMutationMode } from '../../../lib/mcp-exposure'
+import {
+  resolveClampedDeploymentMutationMode,
+  resolveMcpExposureConfig,
+  type McpMutationMode,
+} from '../../../lib/mcp-exposure'
 import {
   resolveAgentToolAuditIds,
   resolveAgentToolPendingActionIds,
@@ -54,15 +58,24 @@ export const openApi: OpenApiRouteDoc = {
   },
 }
 
-let cachedMutationMode: { raw: string | undefined; mode: McpMutationMode } | null = null
+let cachedMutationMode: {
+  rawMode: string | undefined
+  rawMaxMode: string | undefined
+  mode: McpMutationMode
+} | null = null
 
 function resolveToolsApiMutationMode(): McpMutationMode {
-  const raw = process.env.OM_MCP_MUTATION_MODE
-  if (cachedMutationMode && cachedMutationMode.raw === raw) {
+  const rawMode = process.env.OM_MCP_MUTATION_MODE
+  const rawMaxMode = process.env.OM_MCP_MAX_MUTATION_MODE
+  if (
+    cachedMutationMode &&
+    cachedMutationMode.rawMode === rawMode &&
+    cachedMutationMode.rawMaxMode === rawMaxMode
+  ) {
     return cachedMutationMode.mode
   }
-  const mode = resolveMcpExposureConfig(process.env, {}).mutationMode
-  cachedMutationMode = { raw, mode }
+  const mode = resolveClampedDeploymentMutationMode(resolveMcpExposureConfig(process.env, {})).mode
+  cachedMutationMode = { rawMode, rawMaxMode, mode }
   return mode
 }
 

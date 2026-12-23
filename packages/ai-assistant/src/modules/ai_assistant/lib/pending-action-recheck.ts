@@ -33,7 +33,13 @@ import {
 } from './pending-action-types'
 import { resolveEffectiveMutationPolicy } from './agent-policy'
 import { hasRequiredFeatures } from './auth'
-import { isToolExposed, resolveMcpExposureConfig, type McpExposureConfig } from './mcp-exposure'
+import {
+  isToolExposed,
+  resolveMcpExposureConfig,
+  type McpEffectivePolicyContext,
+  type McpExposureConfig,
+} from './mcp-exposure'
+import { resolveLiveToolMutationMode } from './mcp-tool-policies'
 import { resolveAttachmentAccessDeniedMessage, resolveToolFeaturesDeniedMessage } from './pending-action-messages'
 import type { AiAgentMutationPolicy } from './ai-agent-definition'
 import { matchesPreviewedValues, resolvePreviewFieldDiff } from './prepare-mutation'
@@ -238,14 +244,16 @@ export function checkToolWhitelist(
 
 /**
  * Raw-tool guard: the tool is still registered, still a mutation tool, and
- * still exposed by the app process's MCP exposure config.
+ * still exposed by the app process's MCP exposure config (and optional live
+ * tenant/organization per-tool policy).
  */
 export function checkRawToolExposure(
   tool: AiToolDefinition | null | undefined,
   action: AiPendingAction,
   exposureConfig: McpExposureConfig,
+  policy?: McpEffectivePolicyContext,
 ): PendingActionRecheckResult {
-  if (!tool || tool.isMutation !== true || !isToolExposed(tool, exposureConfig)) {
+  if (!tool || tool.isMutation !== true || !isToolExposed(tool, exposureConfig, policy)) {
     return {
       ok: false,
       status: 403,
@@ -705,6 +713,20 @@ export async function runPendingActionConfirmationRechecks(
   if (!toolFeaturesCheck.ok) return toolFeaturesCheck
 
   if ((action.channel ?? 'agent') !== 'agent') {
+    const exposureConfig = input.exposureConfig ?? resolveMcpExposureConfig(process.env, {})
+    const live = await resolveLiveToolMutationMode(ctx.container ?? ctx.em, tool!, {
+      tenantId: action.tenantId,
+      organizationId: action.organizationId ?? null,
+      envConfig: exposureConfig,
+    })
+    if (!live.ok || live.resolved?.effective === 'deny') {
+      return {
+        ok: false,
+        status: 403,
+        code: 'tool_not_exposed',
+        message: `Tool "${action.toolName}" is no longer exposed as a mutation tool.`,
+      }
+    }
     const requesterCheck = await checkRawToolRequester(action, tool!, ctx, { now })
     if (!requesterCheck.ok) return requesterCheck
   }
@@ -718,7 +740,19 @@ async function runRawToolRechecks(
   const { action, tool, ctx, now } = input
   const exposureConfig = input.exposureConfig ?? resolveMcpExposureConfig(process.env, {})
 
-  const exposureCheck = checkRawToolExposure(tool, action, exposureConfig)
+  let livePolicy: McpEffectivePolicyContext | undefined
+  let effectiveExposureConfig = exposureConfig
+  if (tool && tool.isMutation === true) {
+    const live = await resolveLiveToolMutationMode(ctx.container ?? ctx.em, tool, {
+      tenantId: action.tenantId,
+      organizationId: action.organizationId ?? null,
+      envConfig: exposureConfig,
+    })
+    livePolicy = live.policy
+    effectiveExposureConfig = live.policy.envConfig
+  }
+
+  const exposureCheck = checkRawToolExposure(tool, action, effectiveExposureConfig, livePolicy)
   if (!exposureCheck.ok) return exposureCheck
 
   const approverCheck = checkApproverToolFeatures(tool!, ctx)

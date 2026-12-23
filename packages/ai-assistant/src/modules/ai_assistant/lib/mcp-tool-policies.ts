@@ -175,7 +175,7 @@ export async function loadTenantMcpPolicySet(
   }
 
   const baseEm = resolveOptional<EntityManager>(container, 'em')
-  if (!baseEm) {
+  if (!baseEm || typeof (baseEm as { find?: unknown }).find !== 'function') {
     return { ok: true, orgOverrides: {}, tenantOverrides: {}, updatedAt: null }
   }
 
@@ -276,7 +276,7 @@ export async function loadToolPolicyLive(
       ? resolveOptional<EntityManager>(containerOrEm as ResolverLike, 'em')
       : (containerOrEm as EntityManager | null | undefined) ?? null
 
-  if (!baseEm) {
+  if (!baseEm || typeof (baseEm as { find?: unknown }).find !== 'function') {
     return { ok: true, orgOverrides: {}, tenantOverrides: {} }
   }
 
