@@ -44,6 +44,14 @@ export const defaultEncryptionMaps: ModuleEncryptionMap[] = [
     ],
   },
   {
+    entityId: 'customers:customer_deal_line_item',
+    fields: [{ field: 'name' }],
+  },
+  {
+    entityId: 'customers:customer_deal_line_create_receipt',
+    fields: [{ field: 'request' }, { field: 'response' }],
+  },
+  {
     entityId: 'customers:customer_activity',
     fields: [
       { field: 'subject' },

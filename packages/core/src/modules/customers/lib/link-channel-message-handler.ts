@@ -1,9 +1,13 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { z } from 'zod'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { CustomerEntity, CustomerInteraction } from '../data/entities'
 import { findPeopleByAddresses, normalizeAddresses } from './findPeopleByAddresses'
 import { emitCustomersEvent } from '../events'
 import { INTERACTION_STATUS_COMPLETED } from './interactionStatus'
+import { CRM_OUTREACH_POLICY_ID } from './outreachSuppression'
 
 /**
  * Shared implementation for the link-channel-message subscribers.
@@ -50,6 +54,10 @@ type SubscriberContext = {
 // ── Constants ─────────────────────────────────────────────────────────────
 
 const POSTGRES_UNIQUE_VIOLATION = '23505'
+// Matches `SEND_AS_USER_SOURCE_ENTITY_TYPE` in `messages` without importing
+// from that optional module (`wms` enables `customers` without `messages`).
+// Pinned against the canonical export in `link-channel-message.test.ts`.
+const SEND_AS_USER_SOURCE_ENTITY_TYPE = 'communication_channels.send_as_user'
 
 // ── Main handler ──────────────────────────────────────────────────────────
 
@@ -119,7 +127,16 @@ export default async function handler(
     channelUserId = channel?.userId ?? null
   }
 
-  const occurredAt = await resolveEmailOccurredAt(em, link, tenantId, organizationId, payload)
+  const message = typeof link.messageId === 'string'
+    ? await findOneWithDecryption(
+        em,
+        'Message' as never,
+        { id: link.messageId, ...dscope, deletedAt: null } as never,
+        undefined,
+        dscope,
+      ) as LinkedMessage | null
+    : null
+  const occurredAt = resolveEmailOccurredAt(message, payload)
 
   // ── (3) Collect recipient addresses ───────────────────────────────────
   //
@@ -159,29 +176,14 @@ export default async function handler(
 
   const normalized = normalizeAddresses(rawAddresses as string[])
 
-  // ── (4) Optional explicit crmPersonId hint ────────────────────────────
-  //
-  // The outbound compose route stores `crmPersonId` in channelMetadata so the
-  // subscriber can link to the intended Person even if their address isn't in
-  // the recipient list (e.g. typo in To: field).
-  const crmPersonIdHint =
-    typeof metaJson?.crmPersonId === 'string' ? (metaJson!.crmPersonId as string) : null
-
-  // Defense-in-depth: the crmPersonId hint is written by the compose route
-  // (which already verifies tenant ownership), but the subscriber MUST re-verify
-  // the hinted Person belongs to THIS tenant before linking. Otherwise a stale or
-  // forged hint could attach an interaction to a Person in another tenant.
-  let crmPersonId: string | null = null
-  if (crmPersonIdHint) {
-    const hintedPerson = await findOneWithDecryption(
-      em,
-      CustomerEntity,
-      { id: crmPersonIdHint, kind: 'person', tenantId, organizationId, deletedAt: null } as any,
-      undefined,
-      dscope,
-    )
-    if (hintedPerson) crmPersonId = crmPersonIdHint
-  }
+  const crmPersonId = await resolveAuthorizedComposePerson(em, ctx, {
+    scope: dscope,
+    link,
+    message,
+    metadata: metaJson,
+    channelId: resolvedChannelId,
+    channelUserId,
+  })
 
   // Early exit: no addresses AND no hint → nothing to link.
   if (normalized.length === 0 && !crmPersonId) {
@@ -201,14 +203,7 @@ export default async function handler(
     return
   }
 
-  // ── (6) Determine visibility ──────────────────────────────────────────
-  //
-  // Priority order:
-  //   1. Explicit `crmVisibility` in channelMetadata (set by compose route)
-  //   2. Channel owner: 'private' if user-scoped, 'shared' if tenant-scoped
-  const linkDirection =
-    link.direction === 'inbound' || link.direction === 'outbound' ? link.direction : null
-  const visibility: 'private' | 'shared' = resolveVisibility(metaJson, channelUserId, linkDirection)
+  const visibility = resolveVisibility(channelUserId, crmPersonId ? metaJson?.crmVisibility : undefined)
 
   // ── (7) Extract subject / body / timestamps ───────────────────────────
   const subject =
@@ -354,12 +349,7 @@ async function handleThreadingInheritance(
         body: bodyText,
         authorUserId: channelUserId,
         occurredAt,
-        // Single source of truth for the ingestion default (see resolveVisibility).
-        // The threading-inheritance path deliberately passes no metadata and no
-        // direction: a reply is matched by parent-thread lookup and its metadata is
-        // provider-derived, so it must never be able to downgrade privacy via the
-        // `crmVisibility` override.
-        visibility: resolveVisibility(null, channelUserId, null),
+        visibility: resolveVisibility(channelUserId),
         channelProviderKey: providerKey,
         channelId,
       })
@@ -439,9 +429,7 @@ async function handleThreadingInheritance(
 
   if (inheritedPersonIdSet.size === 0) return
 
-  // Same single source of truth as the primary ingestion path; no metadata and no
-  // direction on the inheritance path (see the sibling call above).
-  const visibility: 'private' | 'shared' = resolveVisibility(null, channelUserId, null)
+  const visibility = resolveVisibility(channelUserId)
   const link = _link
   const inheritedMeta = (link.channelMetadata ?? null) as Record<string, unknown> | null
   const subject =
@@ -468,23 +456,60 @@ async function handleThreadingInheritance(
   )
 }
 
-async function resolveEmailOccurredAt(
-  em: EntityManager,
-  link: Record<string, unknown>,
-  tenantId: string,
-  organizationId: string | null,
-  payload: LinkChannelMessagePayload,
-): Promise<Date | null> {
-  const message = typeof link.messageId === 'string'
-    ? await findOneWithDecryption(
-        em,
-        'Message' as never,
-        { id: link.messageId, tenantId, organizationId, deletedAt: null } as never,
-        undefined,
-        { tenantId, organizationId },
-      ) as { sentAt?: Date | null } | null
-    : null
+type LinkedMessage = {
+  sentAt?: Date | null
+  senderUserId?: string
+  sourceEntityType?: string | null
+  sourceEntityId?: string | null
+}
 
+async function resolveAuthorizedComposePerson(
+  em: EntityManager,
+  ctx: SubscriberContext,
+  { scope, link, message, metadata, channelId, channelUserId }: {
+    scope: { tenantId: string; organizationId: string }
+    link: Record<string, unknown>
+    message: LinkedMessage | null
+    metadata: Record<string, unknown> | null
+    channelId: string | null
+    channelUserId: string | null
+  },
+): Promise<string | null> {
+  if (
+    link.direction !== 'outbound' ||
+    !channelId || !channelUserId ||
+    message?.senderUserId !== channelUserId ||
+    message.sourceEntityType !== SEND_AS_USER_SOURCE_ENTITY_TYPE ||
+    message.sourceEntityId !== channelId
+  ) return null
+
+  const personId = z.string().uuid().safeParse(metadata?.crmPersonId)
+  if (!personId.success) return null
+  const policyIds = metadata?.outboundRequiredPolicyIds
+  const policyContext = metadata?.outboundPolicyContext
+  if (
+    !Array.isArray(policyIds) || !policyIds.includes(CRM_OUTREACH_POLICY_ID) ||
+    !policyContext || typeof policyContext !== 'object' ||
+    !('personId' in policyContext) || policyContext.personId !== personId.data
+  ) return null
+
+  const rbac = tryResolve<Pick<RbacService, 'userHasAllFeatures'>>(ctx, 'rbacService')
+  if (!(await rbac?.userHasAllFeatures(channelUserId, ['customers.email.compose'], scope))) return null
+
+  const person = await findOneWithDecryption(
+    em,
+    CustomerEntity,
+    { id: personId.data, kind: 'person', ...scope, deletedAt: null },
+    undefined,
+    scope,
+  )
+  return person ? personId.data : null
+}
+
+function resolveEmailOccurredAt(
+  message: LinkedMessage | null,
+  payload: LinkChannelMessagePayload,
+): Date | null {
   if (message) return message.sentAt ?? null
   const carried = payload.providerTimestamp
   const providerTimestamp = carried instanceof Date
@@ -575,18 +600,10 @@ async function persistInteractions(
 }
 
 function resolveVisibility(
-  metaJson: Record<string, unknown> | null,
   channelUserId: string | null,
-  direction: 'inbound' | 'outbound' | null,
+  composeVisibility?: unknown,
 ): 'private' | 'shared' {
-  // The explicit `crmVisibility` override is written ONLY by the outbound compose
-  // route. Inbound `channelMetadata` is provider-derived (and therefore attacker-
-  // influenceable), so it MUST NOT be able to downgrade a user-owned channel's
-  // inbound mail from private → shared. Honor the override on outbound only.
-  if (direction === 'outbound') {
-    if (metaJson?.crmVisibility === 'shared') return 'shared'
-    if (metaJson?.crmVisibility === 'private') return 'private'
-  }
+  if (composeVisibility === 'shared' || composeVisibility === 'private') return composeVisibility
   // Tenant-scoped channels (no userId) → shared; user-scoped → private.
   return channelUserId ? 'private' : 'shared'
 }

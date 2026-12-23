@@ -176,6 +176,7 @@
   "sso.errors.domain.empty": "Domena nie może być pusta.",
   "sso.errors.domain.invalidFormat": "Nieprawidłowa domena „{domain}” — akceptowane są tylko nazwy hostów DNS.",
   "sso.errors.domain.missingDot": "Domena „{domain}” musi zawierać co najmniej jedną kropkę (np. example.com).",
+  "sso.errors.domain.reserved": "Domena „{domain}” jest zarezerwowana na wewnętrzny użytek systemu.",
   "sso.errors.domain.tooLong": "Domena przekracza maksymalną długość 253 znaków.",
   "sso.errors.domainChallengeMissing": "Przed sprawdzeniem DNS utwórz rekord weryfikacyjny dla tej domeny.",
   "sso.errors.domainClaimNotFound": "Dla tej domeny nie istnieje zweryfikowane roszczenie.",
