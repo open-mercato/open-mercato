@@ -57,8 +57,8 @@ Remove the deprecated `@open-mercato/scheduler-trigger-bullmq` and `@open-mercat
 
 ### Phase 2: Clean up repository infrastructure, scripts, and documentation
 
-- [ ] 2.1 Remove scheduler-trigger-* references from Docker, CI, Jest resolver, and allowlist scripts
-- [ ] 2.2 Remove scheduler-trigger-* references from GDPR registry and documentation
+- [x] 2.1 Remove scheduler-trigger-* references from Docker, CI, Jest resolver, and allowlist scripts — c40809d47db
+- [x] 2.2 Remove scheduler-trigger-* references from GDPR registry and documentation — e73f9f977e9
 
 ### Phase 3: Add upgrade note and run validation
 
