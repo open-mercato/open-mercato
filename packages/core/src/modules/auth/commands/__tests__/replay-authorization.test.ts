@@ -258,6 +258,7 @@ function makeHarness(
     setCustomFields: jest.fn(async () => undefined),
   }
   const container = {
+    hasRegistration: (name: string) => ['em', 'rbacService', 'actionLogService', 'dataEngine', 'cache', 'tenantEncryptionService'].includes(name),
     resolve: (name: string) => {
       if (name === 'em') return em
       if (name === 'rbacService') return rbacService

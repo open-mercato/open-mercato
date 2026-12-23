@@ -11,7 +11,7 @@ import { CrudHttpError, isCrudHttpError, translateCrudErrorBody } from '@open-me
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { runRouteMutationGuards, type RouteMutationGuardResult } from '@open-mercato/shared/lib/crud/route-mutation-guard'
-import { eventListQuerySchema, listClaimEvents } from '../../lib/claimEventPages'
+import { eventListQuerySchema, listClaimEvents, loadClaimEndingTransitions } from '../../lib/claimEventPages'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { WarrantyClaimEvent } from '../../data/entities'
 import { commentClaimInputSchema, type CommentClaimInput } from '../../data/validators'
@@ -130,7 +130,10 @@ export async function GET(req: Request) {
     const query = eventListQuerySchema.parse(Object.fromEntries(url.searchParams))
     const claim = await requireScopedClaim(context.em, query.claimId, context.scope, {}, context.translate('warranty_claims.errors.notFound', 'Claim not found.'))
     const { events, nextCursor } = await listClaimEvents(context.em, context.scope, { ...query, claimId: claim.id }, 'staff')
-    return NextResponse.json({ items: events.map(serializeEvent), nextCursor })
+    const endingTransitions = !query.cursor && nextCursor && ['cancelled', 'rejected', 'closed'].includes(claim.status)
+      ? await loadClaimEndingTransitions(context.em, context.scope, claim.id, claim.status, 'staff')
+      : undefined
+    return NextResponse.json({ items: events.map(serializeEvent), nextCursor, endingTransitions })
   } catch (err) {
     const { translate } = await resolveTranslations()
     if (isCrudHttpError(err)) return NextResponse.json(translateCrudErrorBody(err.body, translate), { status: err.status })
@@ -203,7 +206,15 @@ export const openApi: OpenApiRouteDoc = {
         {
           status: 200,
           description: 'Timeline events',
-          schema: z.object({ items: z.array(eventSchema), nextCursor: z.string().nullable().optional() }),
+          schema: z.object({
+            items: z.array(eventSchema),
+            nextCursor: z.string().nullable().optional(),
+            endingTransitions: z.array(z.object({
+              kind: z.literal('status_changed'),
+              payload: z.object({ from: z.string().nullable(), to: z.string() }),
+              createdAt: z.string(),
+            })).optional(),
+          }),
         },
       ],
     },

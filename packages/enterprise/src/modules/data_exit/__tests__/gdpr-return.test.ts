@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { Readable } from 'node:stream'
 import type { AwilixContainer } from 'awilix'
+import auditLogsDataExit from '@open-mercato/core/modules/audit_logs/data-exit'
 import { encryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
 import type { KmsService } from '@open-mercato/shared/lib/encryption/kms'
 import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
@@ -14,7 +15,7 @@ import type {
 import { dataExitCreateRunSchema, resolveScopeRunMode } from '../data/validators'
 import { parseExportArgs } from '../lib/cliArgs'
 import { estimatePlan } from '../lib/estimator'
-import { buildGdprReturnSummary, runProfile, sanitizeDynamicGdprNestedPaths } from '../lib/gdprReturn'
+import { buildGdprReturnSummary, runProfile, sanitizeDynamicGdprNestedPaths, sanitizeGdprReturnPolicy, projectGdprReturnRow } from '../lib/gdprReturn'
 import { moveIntoOutputDir, prepareFreshOutputDir } from '../lib/localOutput'
 import type { DataExitManifest } from '../lib/manifest'
 import {
@@ -29,7 +30,7 @@ import { executeDataExit, type ExecutorDeps } from '../lib/runExecutor'
 import { createExternalObjectReader } from '../lib/runtime'
 import type { TableDescriptor } from '../lib/scope'
 import { serializeRun } from '../lib/serialize'
-import { DataExitError, type SqlExecutor } from '../lib/tableJsonExporter'
+import { DataExitError, readTableBatch, type SqlExecutor } from '../lib/tableJsonExporter'
 import type { SealedPart } from '../lib/zipPartWriter'
 import { readZip } from './helpers/zip-reader'
 
@@ -74,6 +75,60 @@ function makeTable(
 }
 
 const pgVectorColumns = ['id', 'driver_id', 'entity_id', 'record_id', 'tenant_id', 'organization_id', 'checksum', 'embedding']
+
+it.each([
+  ['command_recovery_namespace', 'audit_log_recovery_namespaces'],
+  ['command_recovery_operation', 'audit_log_recovery_operations'],
+])('keeps recovery row values out of the GDPR sanitizer and batch projection: %s', async (entityName, tableName) => {
+  const snapshot = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../../../../core/src/modules/audit_logs/migrations/.snapshot-open-mercato.json'), 'utf8')) as {
+    tables: Array<{ name: string; columns: Record<string, unknown> }>
+  }
+  const physical = snapshot.tables.find((table) => table.name === tableName)
+  if (!physical) throw new Error('[internal] Recovery snapshot table is missing')
+  const columns = Object.keys(physical.columns).filter((column) => column !== 'id').concat('unknown_future_column')
+  const table = makeTable('audit_logs', entityName, tableName, columns)
+  const policy = auditLogsDataExit.gdprReturn!.entities![`audit_logs:${entityName}`]
+  expect(policy).toEqual({ allowFields: [] })
+  const sanitized = sanitizeGdprReturnPolicy(table.columns, policy)
+  expect(sanitized.exportedColumns).toEqual([])
+  expect(sanitized.policy).toEqual({ allowFields: [] })
+  const row = {
+    ...Object.fromEntries(table.columns.map((column) => [column, `OMIT_${column}`])),
+    id: ATT_OK,
+    tenant_id: TENANT,
+    organization_id: ORG_A,
+    evidence_json: { plaintext: 'OMIT_PLAINTEXT', ciphertext: 'OMIT_CIPHERTEXT', receipt: { owner: 'OMIT_OWNER' } },
+    unknown_future_column: { principal: 'OMIT_PRINCIPAL', key: 'OMIT_KEY' },
+  }
+  expect(projectGdprReturnRow(row, sanitized.policy).projected).toEqual({})
+  const plan = buildDataExitPlan({
+    tables: [table],
+    declarations: [{ moduleId: 'audit_logs', ...auditLogsDataExit }],
+    scope: { tenantId: TENANT, organizationId: ORG_A },
+    profile: 'gdpr_return',
+    includeFiles: false,
+  })
+  expect(plan.unresolvedSources).toEqual([])
+  expect(plan.items).toHaveLength(1)
+  const item = plan.items[0]
+  if (item.kind !== 'table') throw new Error('[internal] Recovery GDPR table plan is missing')
+  expect(item.plan.exportedColumns).toEqual([])
+  const batch = await readTableBatch({
+    exec: async (sql, params) => {
+      expect(sql).toContain('"tenant_id"')
+      expect(sql).toContain('"organization_id"')
+      expect(params).toEqual(expect.arrayContaining([TENANT, ORG_A]))
+      return [row]
+    },
+    plan: item.plan,
+    scope: { tenantId: TENANT, organizationId: ORG_A },
+    mode: 'plain', after: null, limit: 2,
+    decrypt: async (_entityId, record) => record,
+  })
+  expect(batch.rows).toEqual([{}])
+  expect(batch.cursor).toEqual([ATT_OK])
+  expect(batch.unresolvedSources ?? []).toEqual([])
+})
 
 const sampleTables: TableDescriptor[] = [
   makeTable('customers', 'customer_person', 'customer_people', [

@@ -19,6 +19,7 @@ export const metadata = {
 
 type SubscriberContext = {
   resolve: <T = unknown>(name: string) => T
+  container?: CommandRuntimeContext['container']
 }
 
 /**
@@ -192,7 +193,7 @@ export default async function handle(payload: GoodsReceiptCreatedPayload, ctx: S
     .filter((line): line is NonNullable<typeof line> => line !== null)
 
   const commandCtx: CommandRuntimeContext = {
-    container: { resolve: ctx.resolve } as CommandRuntimeContext['container'],
+    container: (ctx.container ?? { resolve: ctx.resolve }) as CommandRuntimeContext['container'],
     auth: null,
     tenantId,
     organizationScope: null,
