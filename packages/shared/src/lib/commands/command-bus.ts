@@ -792,7 +792,30 @@ export class CommandBus {
             await transaction.commit()
           } catch (error) {
             let rollbackAcknowledged = false
-            try { await transaction.rollback(); rollbackAcknowledged = true } catch {}
+            try {
+              await transaction.rollback()
+              rollbackAcknowledged = true
+            } catch (rollbackError) {
+              try {
+                logger.warn('Safe recovery transaction rollback failed', {
+                  commandId: invocation.commandId,
+                  mode: invocation.mode,
+                  namespaceId: identity.namespaceId,
+                  operationId: identity.operationId,
+                  errorName: rollbackError instanceof Error ? rollbackError.name : typeof rollbackError,
+                })
+                reportTelemetryError(rollbackError, {
+                  module: 'commands',
+                  code: 'commands.recovery.transaction_rollback',
+                  attributes: {
+                    'command.id': invocation.commandId,
+                    'command.recovery.stage': 'transaction_rollback',
+                  },
+                })
+              } catch {
+                // Diagnostic reporting must never mask the rollback failure or domain error.
+              }
+            }
             discardUnknownTransactionLifetime(transaction, lifetime)
             if (!commitAttempted && rollbackAcknowledged) await acknowledgeRollback(randomUUID())
             throw error

@@ -473,3 +473,36 @@ it('forwards the receipt container and token generation through actual command a
     clearMemoryCommandOperationStore()
   }
 })
+
+it('preserves original 4-arg checkPushReceipts deactivation when container is omitted', async () => {
+  const commandId = 'devices.user_devices.deactivate'
+  const previous = commandRegistry.get(commandId)
+  commandRegistry.unregister(commandId)
+  clearMemoryCommandOperationStore()
+  const row = makeRow({ id: 'legacy-receipt', userDeviceId: 'device-1' })
+  const em = makeEm([row], { providerKey: 'expo', organizationId: 'org-1', userId: null, credentialsRef: null })
+  const context = makeResolve({ checkReceipts: async () => [{ ticketId: 'ticket-1', unregistered: true }] })
+  const seen: CommandRuntimeContext[] = []
+  const effect = jest.fn(async () => undefined)
+  context.container.register({ commandBus: asValue(new CommandBus()), em: asValue(em), dataEngine: asValue({ flushOrmEntityChanges: async () => undefined, drainPendingOrmEntityChanges: () => [] }) })
+  registerCommand({
+    id: commandId,
+    async execute(input: unknown, ctx: CommandRuntimeContext) {
+      expect(input).toMatchObject({ id: 'device-1', tenantId: TENANT, organizationId: 'org-1' })
+      seen.push(ctx)
+      await effect()
+      return {}
+    },
+  })
+  try {
+    await checkPushReceipts(em as never, { tenantId: TENANT }, context.resolve, NOW)
+    expect(effect).toHaveBeenCalledTimes(1)
+    expect(seen).toHaveLength(1)
+    expect(seen[0]).toMatchObject({ auth: null, systemActor: true, tenantId: TENANT, selectedOrganizationId: 'org-1', organizationIds: ['org-1'] })
+    expect((row.providerResponse as Record<string, unknown>).receiptChecked).toBe(true)
+  } finally {
+    commandRegistry.unregister(commandId)
+    if (previous) registerCommand(previous)
+    clearMemoryCommandOperationStore()
+  }
+})

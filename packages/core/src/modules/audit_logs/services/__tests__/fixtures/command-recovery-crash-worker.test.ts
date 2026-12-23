@@ -19,7 +19,7 @@ import { AuditCommandOperationLedger } from '../../commandOperationLedger'
 const worker = process.env.OM_RECOVERY_CHILD_CASE ? it : it.skip
 
 worker('runs only as an explicitly selected owned crash probe', async () => {
-  const config = z.object({ host: z.literal('127.0.0.1'), port: z.number(), user: z.string(), password: z.string(), dbName: z.literal('cdcbbc3c_recovery'), key: z.string() }).parse(JSON.parse(readFileSync(process.env.OM_RECOVERY_TEST_CONFIG!, 'utf8')))
+  const config = z.object({ host: z.string().min(1), port: z.number().int().positive(), user: z.string().min(1), password: z.string().min(1), dbName: z.string().min(1), key: z.string().min(1) }).parse(JSON.parse(readFileSync(process.env.OM_RECOVERY_TEST_CONFIG!, 'utf8')))
   const scenario = z.object({ tenantId: z.string().uuid(), organizationId: z.string().uuid(), actorId: z.string().uuid(), atomic: z.boolean(), identity: z.object({ protocol: z.literal('command-recovery/v1'), namespaceId: z.string().uuid(), operationId: z.string().uuid(), issuanceId: z.string().uuid() }) }).parse(JSON.parse(readFileSync(process.env.OM_RECOVERY_CHILD_CASE!, 'utf8')))
   const { tenantId, organizationId } = scenario
   const scope = { tenantId, organizationId }

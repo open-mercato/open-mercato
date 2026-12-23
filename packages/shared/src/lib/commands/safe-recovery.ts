@@ -1,5 +1,7 @@
 import { beforeRecoveryAuthority, recoveryReadinessError } from './safe-recovery-readiness'
 import { isCrudHttpError } from '../crud/errors'
+import { createLogger } from '../logger'
+import { reportTelemetryError } from '../telemetry/runtime'
 import { buildSafeRecoveryIntent } from './safe-recovery-intent'
 import { randomUUID } from 'node:crypto'
 import { canonicalizeSafeIntent, SafeCommandPreconditionError, safeIdentityV1Schema, type SafeIdentityV1, type SafeOutcomeV1 } from './safe-recovery-contract'
@@ -50,6 +52,51 @@ export type SafeRecoveryCore = (args: {
 }) => Promise<void>
 
 type ExpiredRecovery = Extract<SafeOutcomeV1, { kind: 'result_expired' }>
+
+const logger = createLogger('shared').child({ component: 'command-recovery' })
+
+function reportRecoveryDiagnostic(
+  stage: string,
+  error: unknown,
+  context: {
+    commandId?: string
+    namespaceId?: string
+    operationId?: string
+    attempt?: number
+    contractId?: string
+  },
+): void {
+  const errorName = error instanceof Error ? error.name : typeof error
+  const reason = error instanceof SafeCommandPreconditionError ? error.reason : undefined
+  try {
+    logger.warn('Command recovery bookkeeping failure', {
+      stage,
+      commandId: context.commandId,
+      namespaceId: context.namespaceId,
+      operationId: context.operationId,
+      attempt: context.attempt,
+      contractId: context.contractId,
+      errorName,
+      ...(reason ? { reason } : {}),
+    })
+  } catch {
+    // Diagnostic logging must never alter conservative recovery outcomes.
+  }
+  try {
+    reportTelemetryError(error, {
+      module: 'commands',
+      code: `commands.recovery.${stage}`,
+      attributes: {
+        'command.recovery.stage': stage,
+        ...(context.commandId ? { 'command.id': context.commandId } : {}),
+        ...(context.contractId ? { 'command.recovery.contract_id': context.contractId } : {}),
+        ...(reason ? { 'command.recovery.reason': reason } : {}),
+      },
+    })
+  } catch {
+    // Diagnostic telemetry reporting must never alter conservative recovery outcomes.
+  }
+}
 
 const locallyActiveOwners = new Set<string>()
 const ownerKey = (operation: RecoveryOperation) => JSON.stringify([operation.identity.namespaceId, operation.identity.operationId, operation.attempt, operation.owner])
@@ -178,13 +225,27 @@ export class SafeCommandRecovery {
     } catch {
       if (current.state === 'rolled_back_proven') return this.outcome(current)
       if (!committed) {
-        try { current = await this.ledger.transition(scope, current, 'outcome_unknown', current.evidence) } catch {}
+        try { current = await this.ledger.transition(scope, current, 'outcome_unknown', current.evidence) } catch (transitionError) {
+          reportRecoveryDiagnostic('persist_domain_unknown', transitionError, {
+            commandId: invocation.commandId,
+            namespaceId: reserved.identity.namespaceId,
+            operationId: reserved.identity.operationId,
+            attempt: reserved.attempt,
+          })
+        }
         return { kind: 'unknown', identity: reserved.identity, attempt: reserved.attempt, phase: 'domain' }
       }
       return { kind: 'unknown', identity: reserved.identity, attempt: reserved.attempt, phase: 'domain' }
     }
     if (!committed) {
-      try { await this.ledger.transition(scope, current, 'outcome_unknown', current.evidence) } catch {}
+      try { await this.ledger.transition(scope, current, 'outcome_unknown', current.evidence) } catch (transitionError) {
+        reportRecoveryDiagnostic('persist_uncommitted_unknown', transitionError, {
+          commandId: invocation.commandId,
+          namespaceId: reserved.identity.namespaceId,
+          operationId: reserved.identity.operationId,
+          attempt: reserved.attempt,
+        })
+      }
       return { kind: 'unknown', identity: reserved.identity, attempt: reserved.attempt, phase: 'domain' }
     }
     try { return await this.reconcile(reserved.identity, invocation) } catch {
@@ -227,7 +288,14 @@ export class SafeCommandRecovery {
         }
       } catch {
         const unknownStages = current.evidence.stages.map((entry, index) => index === ordinal ? { ...entry, state: 'unknown' as const } : entry)
-        try { current = await this.ledger.transition(scope, current, 'outcome_unknown', { ...current.evidence, stages: unknownStages }) } catch {}
+        try { current = await this.ledger.transition(scope, current, 'outcome_unknown', { ...current.evidence, stages: unknownStages }) } catch (transitionError) {
+          reportRecoveryDiagnostic('persist_delivery_unknown', transitionError, {
+            commandId: invocation.commandId,
+            namespaceId: current.identity.namespaceId,
+            operationId: current.identity.operationId,
+            attempt: current.attempt,
+          })
+        }
         return { kind: 'unknown', identity: current.identity, attempt: current.attempt, phase: 'delivery' }
       }
       const receipts = current.evidence.stages.map((entry, index) => index === ordinal ? { ...entry, state: 'publisher_returned' as const, proofId: quiescenceProof } : entry)
@@ -235,7 +303,14 @@ export class SafeCommandRecovery {
         current = await this.ledger.transition(scope, current, 'effects_pending', { ...current.evidence, stages: receipts })
       } catch {
         if (quiescenceProof) {
-          try { await this.ledger.recordRetiringQuiescence(scope, current, quiescenceProof) } catch {}
+          try { await this.ledger.recordRetiringQuiescence(scope, current, quiescenceProof) } catch (proofError) {
+            reportRecoveryDiagnostic('record_retiring_quiescence', proofError, {
+              commandId: invocation.commandId,
+              namespaceId: current.identity.namespaceId,
+              operationId: current.identity.operationId,
+              attempt: current.attempt,
+            })
+          }
         }
         return { kind: 'unknown', identity: current.identity, attempt: current.attempt, phase: 'delivery' }
       }
@@ -277,7 +352,14 @@ export class SafeCommandRecovery {
   }
 
   private async assertContractReady(contract: SafeRecoveryContract): Promise<void> {
-    try { if (await contract.isReady()) return } catch {}
+    try {
+      if (await contract.isReady()) return
+    } catch (readinessError) {
+      reportRecoveryDiagnostic('contract_readiness_check', readinessError, {
+        commandId: contract.commandId,
+        contractId: contract.id,
+      })
+    }
     throw new SafeCommandPreconditionError('protocol_unready')
   }
 

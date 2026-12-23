@@ -1,4 +1,4 @@
-import { asValue, createContainer, type AwilixContainer } from 'awilix'
+import { asFunction, asValue, createContainer, type AwilixContainer } from 'awilix'
 import { createHash } from 'node:crypto'
 import { PushNotificationDelivery } from '../../data/entities'
 import { enqueuePushDelivery } from '../queue'
@@ -509,12 +509,84 @@ describe('device deactivation through real command admission', () => {
     expect(enqueueMock).not.toHaveBeenCalled()
   })
 
-  it('keeps the resolver-only direct-call authority gap fail-closed', async () => {
-    const context = fixture()
+  it.each(['absent', 'unprotected'] as const)('preserves original 2-arg softDeleteUnregisteredDevice call contract with %s ledger', async (kind) => {
+    const context = fixture(kind)
     await softDeleteUnregisteredDevice(context.resolve, input)
-    expect(context.execute).not.toHaveBeenCalled()
+    expect(context.execute).toHaveBeenCalledTimes(1)
+    expect(context.effect).toHaveBeenCalledTimes(1)
+    expect(context.seen).toHaveLength(1)
+    expect(context.seen[0]).toMatchObject({ auth: null, systemActor: true, tenantId: TENANT, selectedOrganizationId: null, organizationIds: null })
+    if (kind === 'unprotected') expect(context.admission).toHaveBeenCalledWith({ tenantId: TENANT, organizationId: null }, commandId, 'execute')
+    else expect(context.admission).not.toHaveBeenCalled()
+    expect(enqueueMock).not.toHaveBeenCalled()
+  })
+
+  it('preserves original 2-arg softDeleteUnregisteredDevice with a plain resolver map', async () => {
+    const context = fixture('absent')
+    const services: Record<string, unknown> = {
+      commandBus: context.container.resolve('commandBus'),
+      em: context.container.resolve('em'),
+      dataEngine: context.container.resolve('dataEngine'),
+    }
+    const plainResolve = <T = unknown>(name: string): T => services[name] as T
+    await softDeleteUnregisteredDevice(plainResolve, input)
+    expect(context.execute).toHaveBeenCalledTimes(1)
+    expect(context.effect).toHaveBeenCalledTimes(1)
+    expect(context.seen).toHaveLength(1)
+    expect(enqueueMock).not.toHaveBeenCalled()
+  })
+
+  it('refuses protected legacy deactivation through original 2-arg softDeleteUnregisteredDevice', async () => {
+    const context = fixture('protected')
+    await softDeleteUnregisteredDevice(context.resolve, input)
+    expect(context.execute).toHaveBeenCalledTimes(1)
+    const result = context.execute.mock.results[0].value
+    await expect(result).rejects.toBeInstanceOf(SafeCommandPreconditionError)
+    await expect(result).rejects.toMatchObject({ reason: 'migration_required', mutationStarted: false })
+    expect(context.admission).toHaveBeenCalledWith({ tenantId: TENANT, organizationId: null }, commandId, 'execute')
     expect(context.effect).not.toHaveBeenCalled()
     expect(context.seen).toEqual([])
+  })
+
+  it('stays fail-closed when original 2-arg resolver throws constructing commandOperationLedger', async () => {
+    const context = fixture('absent')
+    context.container.register({
+      commandOperationLedger: asFunction(() => {
+        throw new Error('[internal] ledger factory unavailable')
+      }),
+    })
+    await softDeleteUnregisteredDevice(context.resolve, input)
+    expect(context.execute).toHaveBeenCalledTimes(1)
+    const result = context.execute.mock.results[0].value
+    await expect(result).rejects.toBeInstanceOf(SafeCommandPreconditionError)
+    await expect(result).rejects.toMatchObject({ reason: 'ledger_unavailable', mutationStarted: false })
+    expect(context.effect).not.toHaveBeenCalled()
+    expect(context.seen).toEqual([])
+  })
+
+  it('preserves original 3-arg processPushDeliveryJob deactivation when container is omitted', async () => {
+    const context = fixture('absent')
+    const delivery = makeDelivery()
+    const harness = makeHarness({ delivery, sendResult: { externalMessageId: '', status: 'failed', error: 'device_unregistered' } })
+    harness.container.register({
+      commandBus: asValue(context.container.resolve('commandBus')),
+      em: asValue({ clear: jest.fn() }),
+      dataEngine: asValue({ flushOrmEntityChanges: async () => undefined, drainPendingOrmEntityChanges: () => [] }),
+    })
+    commandRegistry.unregister(commandId)
+    registerCommand({
+      id: commandId,
+      async execute(received: unknown, ctx: CommandRuntimeContext) {
+        expect(received).toMatchObject({ id: 'dev-1', tenantId: TENANT, userId: 'user-1', organizationId: null })
+        context.seen.push(ctx)
+        await context.effect()
+        return {}
+      },
+    })
+    await processPushDeliveryJob(harness.em as never, job, harness.resolve)
+    expect(context.effect).toHaveBeenCalledTimes(1)
+    expect(context.seen).toHaveLength(1)
+    expect(delivery.lastError).toBe('device_unregistered')
     expect(enqueueMock).not.toHaveBeenCalled()
   })
 

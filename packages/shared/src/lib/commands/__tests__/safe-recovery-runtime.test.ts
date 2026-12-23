@@ -77,8 +77,13 @@ it('normalizes equivalent optimistic versions to the existing framework UTC repr
   expect(() => withToken('invalid-version')).toThrow(SafeCommandPreconditionError)
 })
 
-it('sanitizes a contract-readiness outage before any issuance or authority write', async () => {
+it('sanitizes a contract-readiness outage before any issuance or authority write and emits sanitized diagnostics', async () => {
   const issue = jest.fn()
+  const telemetry = await import('../../telemetry/runtime')
+  const reported: Array<{ error: unknown; context: unknown }> = []
+  const unregister = telemetry.registerTelemetryErrorReporter((error, context) => {
+    reported.push({ error, context })
+  })
   const contract: SafeRecoveryContract = {
     ...descriptor('1'),
     async isReady() { throw new Error('[internal] Private adapter readiness failure') },
@@ -88,7 +93,21 @@ it('sanitizes a contract-readiness outage before any issuance or authority write
         contractId: this.id, contractVersion: this.version, normalizerVersion: this.normalizerVersion, intentManifestVersion: this.intentManifestVersion, resultCodec: this.resultCodec }
     },
   }
-  const recovery = new SafeCommandRecovery({ issue } as unknown as CommandOperationLedger, {} as CommandRecoveryPurposeKeys, createSafeRecoveryContracts([{ contract, current: true }]))
-  await expect(recovery.issue(invocation)).rejects.toMatchObject({ reason: 'protocol_unready', status: 503, mutationStarted: false })
-  expect(issue).not.toHaveBeenCalled()
+  try {
+    const recovery = new SafeCommandRecovery({ issue } as unknown as CommandOperationLedger, {} as CommandRecoveryPurposeKeys, createSafeRecoveryContracts([{ contract, current: true }]))
+    await expect(recovery.issue(invocation)).rejects.toMatchObject({ reason: 'protocol_unready', status: 503, mutationStarted: false })
+    expect(issue).not.toHaveBeenCalled()
+    expect(reported).toHaveLength(1)
+    expect(reported[0].context).toMatchObject({
+      module: 'commands',
+      code: 'commands.recovery.contract_readiness_check',
+      attributes: {
+        'command.id': invocation.commandId,
+        'command.recovery.contract_id': contract.id,
+        'command.recovery.stage': 'contract_readiness_check',
+      },
+    })
+  } finally {
+    unregister()
+  }
 })

@@ -4,7 +4,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { raw, type EntityName } from '@mikro-orm/core'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
-import { SafeCommandPreconditionError } from '@open-mercato/shared/lib/commands/safe-recovery-contract'
+import { buildScopedContainerFromResolve } from '@open-mercato/shared/lib/di/scopedContainer'
 import type { ChannelAdapter, SendMessageResult } from '@open-mercato/core/modules/communication_channels/lib/adapter'
 import { DEVICE_UNREGISTERED, supportsReceiptChecking } from '@open-mercato/core/modules/communication_channels/lib/push-adapter'
 import { refreshCredentialsIfNeeded } from '@open-mercato/core/modules/communication_channels/lib/credential-refresh'
@@ -227,11 +227,44 @@ async function handleRetryableFailure(
   })
 }
 
+function isUnregisteredResolutionError(error: unknown): boolean {
+  return Boolean(
+    error
+    && typeof error === 'object'
+    && (error as { name?: unknown }).name === 'AwilixResolutionError',
+  )
+}
+
+// Compatibility bridge for callers invoking the original resolver-only signatures without a full
+// Awilix container. Probes registration membership truthfully: missing Awilix registrations or
+// undefined plain-map lookups report false (preserving unmigrated legacy behavior), while any
+// registered value or unexpected factory/construction error reports true so command admission
+// enforces protected realms and stays fail-closed.
+function createLegacyResolveContainer(resolve: Resolve): CommandRuntimeContext['container'] {
+  const probed = new Map<string, unknown>()
+  const hasRegistration = (name: string): boolean => {
+    if (probed.has(name)) return true
+    try {
+      const value = resolve(name)
+      if (value === undefined) return false
+      probed.set(name, value)
+      return true
+    } catch (error) {
+      return !isUnregisteredResolutionError(error)
+    }
+  }
+  const scopedResolve: Resolve = <T = unknown>(name: string): T => {
+    if (probed.has(name)) return probed.get(name) as T
+    return resolve<T>(name)
+  }
+  return buildScopedContainerFromResolve(scopedResolve, hasRegistration) as unknown as CommandRuntimeContext['container']
+}
+
 // Soft-delete the device through the devices module's own command (audit/events/undo stay
 // consistent) rather than mutating its table directly. Dispatched by command id with a trusted
 // system context — no business-logic import, no authenticated actor.
 export async function softDeleteUnregisteredDevice(
-  _resolve: Resolve,
+  resolve: Resolve,
   input: {
     id: string
     tenantId: string
@@ -242,12 +275,12 @@ export async function softDeleteUnregisteredDevice(
   container: CommandRuntimeContext['container'] | undefined = undefined,
 ): Promise<void> {
   try {
-    if (!container) throw new SafeCommandPreconditionError('unsupported_host')
-    const commandBus = container.resolve<CommandBus>('commandBus')
+    const effectiveContainer = container ?? createLegacyResolveContainer(resolve)
+    const commandBus = effectiveContainer.resolve<CommandBus>('commandBus')
     await commandBus.execute('devices.user_devices.deactivate', {
       input,
       ctx: {
-        container,
+        container: effectiveContainer,
         auth: null,
         tenantId: input.tenantId,
         organizationScope: null,

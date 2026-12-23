@@ -1,10 +1,12 @@
 import { DefaultDataEngine, type DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { describe, it, expect, jest, beforeAll, beforeEach, afterAll, afterEach } from '@jest/globals'
 import type { MikroORM as CoreMikroORM } from '@mikro-orm/core'
-import { existsSync, readFileSync, writeFileSync, unlinkSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, unlinkSync } from 'node:fs'
 import { spawn } from 'node:child_process'
-import { dirname, join } from 'node:path'
-import { createHmac, randomUUID } from 'node:crypto'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve as resolvePath } from 'node:path'
+import { createHmac, randomBytes, randomUUID } from 'node:crypto'
+import type { StartedTestContainer } from 'testcontainers'
 import { MikroORM, PostgreSqlDriver, type EntityManager } from '@mikro-orm/postgresql'
 import { Migrator } from '@mikro-orm/migrations'
 import { Migration20261218103000_audit_logs_recovery } from '../../migrations/Migration20261218103000_audit_logs_recovery'
@@ -28,13 +30,23 @@ import type { RecoveryBinding } from '@open-mercato/shared/lib/commands/safe-rec
 import { z } from 'zod'
 import defaultEncryptionMaps from '../../encryption'
 
-const runPostgres = process.env.OM_RECOVERY_TEST_CONFIG && !process.env.OM_RECOVERY_RESTART_PROBE ? describe : describe.skip
-const runRestartProbe = process.env.OM_RECOVERY_TEST_CONFIG && process.env.OM_RECOVERY_RESTART_PROBE ? describe : describe.skip
+const recoveryPgConfigSchema = z.object({
+  host: z.string().min(1),
+  port: z.number().int().positive(),
+  dbName: z.string().min(1),
+  user: z.string().min(1),
+  password: z.string().min(1),
+  key: z.string().min(1),
+})
+type RecoveryPgConfig = z.infer<typeof recoveryPgConfigSchema>
+
+const runPostgres = (process.env.OM_PG_INTEGRATION === '1' || Boolean(process.env.OM_RECOVERY_TEST_CONFIG)) && !process.env.OM_RECOVERY_RESTART_PROBE ? describe : describe.skip
+const runRestartProbe = Boolean(process.env.OM_RECOVERY_TEST_CONFIG) && Boolean(process.env.OM_RECOVERY_RESTART_PROBE) ? describe : describe.skip
 
 
 runRestartProbe('fresh-process legacy admission probe', () => {
   it('refuses protected tenantless execution after retirement', async () => {
-    const config = z.object({ host: z.literal('127.0.0.1'), port: z.number(), dbName: z.literal('cdcbbc3c_recovery'), user: z.string(), password: z.string(), key: z.string() }).parse(JSON.parse(readFileSync(process.env.OM_RECOVERY_TEST_CONFIG!, 'utf8')))
+    const config = recoveryPgConfigSchema.parse(JSON.parse(readFileSync(process.env.OM_RECOVERY_TEST_CONFIG!, 'utf8')))
     const probe = z.object({ commandId: z.string().min(1), tenantId: z.string().uuid(), organizationId: z.string().uuid(), namespaceId: z.string().uuid() }).parse(JSON.parse(process.env.OM_RECOVERY_RESTART_PROBE!))
     const orm = await MikroORM.init({ driver: PostgreSqlDriver, host: config.host, port: config.port, user: config.user, password: config.password, dbName: config.dbName, entities: [ActionLog, CommandRecoveryNamespace, CommandRecoveryOperation], pool: { min: 0, max: 2 } })
     try {
@@ -60,6 +72,11 @@ runRestartProbe('fresh-process legacy admission probe', () => {
 })
 
 runPostgres('recovery authority on an owned disposable PostgreSQL instance', () => {
+  let postgres: StartedTestContainer | undefined
+  let ownedTempDir: string | undefined
+  let configPath = ''
+  let activeConfig: RecoveryPgConfig
+  const jestConfigPath = process.env.OM_RECOVERY_JEST_CONFIG ?? resolvePath(__dirname, '../../../../../jest.config.cjs')
   let first: CoreMikroORM<PostgreSqlDriver, EntityManager>
   let second: CoreMikroORM<PostgreSqlDriver, EntityManager>
   const tenantId = randomUUID()
@@ -106,7 +123,7 @@ runPostgres('recovery authority on an owned disposable PostgreSQL instance', () 
     validateStage(stage) { validationCalls += 1; if (rejectDispatchValidation && validationCalls > 1) throw new Error('[internal] Fixture codec temporarily unavailable'); if (stage.codec !== 'fixture/1') throw new Error('[internal] Unsupported fixture codec') },
     async publishStage(stage, ctx) { if (publisherGate && (publisherGateOrdinal === null || publisherGateOrdinal === stage.ordinal)) { publisherGate.entered(); await publisherGate.wait }; if (stage.ordinal === 0 && detachedPublisherWork) { const work = detachedPublisherWork; work.start(); void work.wait }; emissions += 1; if (stage.kind === 'query_index') { const payload = z.object({ event: z.literal('changed'), id: z.string().uuid() }).parse(stage.payload); await ctx.container.resolve<EntityManager>('em').execute('insert into recovery_fixture_projection (id, revisions) values (?, 1) on conflict (id) do update set revisions = recovery_fixture_projection.revisions + 1', [payload.id]) }; if (emitFault && (!twoStages || stage.ordinal === 1)) throw new Error('[internal] Opaque fixture publisher failure'); const proofId = stageProofs.get(stage.ordinal) ?? (strongReceipt ? randomUUID() : null); if (proofId) return { kind: 'quiescent', proofId } },
   }
-  const privateConfig = () => JSON.parse(readFileSync(process.env.OM_RECOVERY_TEST_CONFIG!, 'utf8')) as { host: string; port: number; user: string; password: string; dbName: string; key: string }
+  const privateConfig = (): RecoveryPgConfig => activeConfig
   const host = (orm: CoreMikroORM<PostgreSqlDriver, EntityManager>) => {
     const config = privateConfig()
     const kms = {
@@ -131,7 +148,7 @@ runPostgres('recovery authority on an owned disposable PostgreSQL instance', () 
   }
   const withRestrictedRegistry = async (failure: 'rls' | 'permission' | 'table', verify: (orm: CoreMikroORM<PostgreSqlDriver, EntityManager>, registryAdmin: CoreMikroORM<PostgreSqlDriver, EntityManager>) => Promise<void>) => {
     const config = privateConfig()
-    if (config.host !== '127.0.0.1' || config.dbName !== 'cdcbbc3c_recovery') throw new Error('[internal] Restricted role fixture requires the owned loopback database')
+    if (!['127.0.0.1', 'localhost', '::1'].includes(config.host)) throw new Error('[internal] Restricted role fixture requires a disposable loopback database')
     const roleName = `recovery_subject_${randomUUID().replaceAll('-', '')}`
     const schemaName = roleName
     const metadata = first.em.getMetadata(CommandRecoveryNamespace)
@@ -189,7 +206,7 @@ runPostgres('recovery authority on an owned disposable PostgreSQL instance', () 
   }
   const withRetirementProfile = async (hideOperations: boolean, verify: (subject: CoreMikroORM<PostgreSqlDriver, EntityManager>, admin: CoreMikroORM<PostgreSqlDriver, EntityManager>, tables: { namespace: string; operations: string }) => Promise<void>) => {
     const config = privateConfig()
-    if (config.host !== '127.0.0.1' || config.dbName !== 'cdcbbc3c_recovery') throw new Error('[internal] Retirement fixture requires the owned loopback database')
+    if (!['127.0.0.1', 'localhost', '::1'].includes(config.host)) throw new Error('[internal] Retirement fixture requires a disposable loopback database')
     const roleName = `recovery_retirement_${randomUUID().replaceAll('-', '')}`
     const schemaName = roleName
     const quote = (identifier: string) => first.em.getPlatform().quoteIdentifier(identifier)
@@ -236,11 +253,34 @@ runPostgres('recovery authority on an owned disposable PostgreSQL instance', () 
     }
   }
   beforeAll(async () => {
+    if (process.env.OM_RECOVERY_TEST_CONFIG) {
+      configPath = process.env.OM_RECOVERY_TEST_CONFIG
+      activeConfig = recoveryPgConfigSchema.parse(JSON.parse(readFileSync(configPath, 'utf8')))
+    } else {
+      const { GenericContainer, Wait } = await import('testcontainers')
+      const dbName = `om_recovery_${randomUUID().replaceAll('-', '').slice(0, 12)}`
+      postgres = await new GenericContainer('postgres:16-alpine')
+        .withEnvironment({ POSTGRES_DB: dbName, POSTGRES_USER: 'recovery_test', POSTGRES_PASSWORD: 'recovery_test' })
+        .withExposedPorts(5432)
+        .withWaitStrategy(Wait.forLogMessage('database system is ready to accept connections', 2))
+        .start()
+      activeConfig = {
+        host: postgres.getHost(),
+        port: postgres.getMappedPort(5432),
+        dbName,
+        user: 'recovery_test',
+        password: 'recovery_test',
+        key: randomBytes(32).toString('base64'),
+      }
+      ownedTempDir = mkdtempSync(join(tmpdir(), 'om-recovery-pg-'))
+      configPath = join(ownedTempDir, 'config.json')
+      writeFileSync(configPath, JSON.stringify(activeConfig), { mode: 0o600 })
+    }
     const config = privateConfig()
     const connection = { driver: PostgreSqlDriver, host: config.host, port: config.port, user: config.user, password: config.password, dbName: config.dbName, pool: { min: 0, max: 2 } }
     const baseline = await MikroORM.init({ ...connection, entities: [ActionLog] })
     try { await baseline.schema.create() } finally { await baseline.close(true) }
-    const options = { ...connection, entities: [ActionLog, CommandRecoveryNamespace, CommandRecoveryOperation], extensions: [Migrator], migrations: { migrationsList: [Migration20261218103000_audit_logs_recovery], tableName: 'recovery_test_migrations' } }
+    const options = { ...connection, entities: [ActionLog, CommandRecoveryNamespace, CommandRecoveryOperation], extensions: [Migrator], migrations: { migrationsList: [Migration20261218103000_audit_logs_recovery], tableName: 'recovery_test_migrations', snapshot: false } }
     first = await MikroORM.init(options)
     second = await MikroORM.init(options)
     await first.migrator.up()
@@ -250,7 +290,7 @@ runPostgres('recovery authority on an owned disposable PostgreSQL instance', () 
     await first.em.getConnection().execute("insert into encryption_maps (entity_id, fields_json) values (?, ?)", ['audit_logs:command_recovery_operation', JSON.stringify(defaultEncryptionMaps.find((entry) => entry.entityId === 'audit_logs:command_recovery_operation')!.fields)])
     registerEntityIds({ audit_logs: { action_log: 'audit_logs:action_log', command_recovery_operation: 'audit_logs:command_recovery_operation', command_recovery_namespace: 'audit_logs:command_recovery_namespace' } })
     registerModules([])
-  })
+  }, 120_000)
   beforeEach(async () => {
     writes = 0; emissions = 0; logFault = false; emitFault = false; revoked = false; atomic = false; replayAtomic = false; replayMode = 'execute'; replaySourceLogId = null; sourceAuthorizations = 0; handlerFault = false; twoStages = false; strongReceipt = false; publisherGateOrdinal = null; stageProofs = new Map(); detachedPublisherWork = undefined; historicalKeyMissing = false; rejectDispatchValidation = false; validationCalls = 0; handlerGate = undefined; publisherGate = undefined
     await first.em.fork().nativeDelete(ActionLog, {})
@@ -262,7 +302,113 @@ runPostgres('recovery authority on an owned disposable PostgreSQL instance', () 
     registerCommand({ id: commandId, get atomicWrite() { return atomic }, get atomicReplay() { return replayAtomic }, async authorizeReplay({ ctx }) { sourceAuthorizations += 1; expect(ctx.transactionalEm?.isInTransaction()).toBe(true); expect(ctx.container.resolve('em')).toBe(ctx.transactionalEm) }, async undo({ ctx }) { const deleted = await ctx.transactionalEm!.execute<{ id: string }[]>('delete from recovery_fixture_writes where value = ? returning id', ['original']); ctx.container.resolve<DataEngine>('dataEngine').markOrmEntityChange({ action: 'deleted', entity: { id: deleted[0].id }, identifiers: { id: deleted[0].id, tenantId, organizationId } }); if (handlerFault) throw new Error('[internal] Fixture undo failure') }, async execute(input: unknown, ctx) { const result = bodySchema.parse(input); const inserted = await (ctx.transactionalEm ?? ctx.container.resolve<EntityManager>('em')).execute<{ id: string }[]>('insert into recovery_fixture_writes (value) values (?) returning id', [result.value]); const engine = ctx.container.resolve<DataEngine>('dataEngine'); engine.markOrmEntityChange({ action: 'created', entity: { id: inserted[0].id, ...result }, identifiers: { id: inserted[0].id, tenantId, organizationId } }); await engine.flushOrmEntityChanges(); writes += 1; if (handlerGate) { handlerGate.entered(); await handlerGate.wait }; if (handlerFault) throw new Error('[internal] Fixture handler failed after its insert'); return result }, buildLog() { return { actionLabel: 'fixture' } } })
   })
   afterEach(() => { commandRegistry.clear(); registerCommandInterceptors([]) })
-  afterAll(async () => { await second?.close(true); await first?.close(true) })
+  afterAll(async () => {
+    try {
+      await second?.close(true)
+      await first?.close(true)
+    } finally {
+      await postgres?.stop()
+      if (ownedTempDir) rmSync(ownedTempDir, { recursive: true, force: true })
+    }
+  })
+
+  it('exercises Migration20261218103000_audit_logs_recovery up/down/up while preserving pre-existing action_logs rows', async () => {
+    const config = privateConfig()
+    const boundaryDb = `om_recovery_mig_${randomUUID().replaceAll('-', '').slice(0, 12)}`
+    const quote = (identifier: string) => first.em.getPlatform().quoteIdentifier(identifier)
+    await first.em.getConnection().execute(`create database ${quote(boundaryDb)}`)
+    let baselineOrm: CoreMikroORM<PostgreSqlDriver, EntityManager> | undefined
+    let migrationOrm: CoreMikroORM<PostgreSqlDriver, EntityManager> | undefined
+    try {
+      const conn = { driver: PostgreSqlDriver, host: config.host, port: config.port, user: config.user, password: config.password, dbName: boundaryDb, pool: { min: 0, max: 2 } }
+      baselineOrm = await MikroORM.init({ ...conn, entities: [ActionLog] })
+      await baselineOrm.schema.create()
+      const preservedId = randomUUID()
+      await baselineOrm.em.fork().insert(ActionLog, {
+        id: preservedId,
+        tenantId,
+        organizationId,
+        actorUserId: actorId,
+        commandId: 'preexisting.command',
+        actionLabel: 'Pre-existing audit record',
+        executionState: 'done',
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      })
+      await baselineOrm.close(true)
+      baselineOrm = undefined
+
+      migrationOrm = await MikroORM.init({
+        ...conn,
+        entities: [ActionLog, CommandRecoveryNamespace, CommandRecoveryOperation],
+        extensions: [Migrator],
+        migrations: { migrationsList: [Migration20261218103000_audit_logs_recovery], tableName: 'recovery_boundary_migrations', snapshot: false },
+      })
+
+      const tablePresence = async () => migrationOrm!.em.execute<Array<{ namespaces: string | null; operations: string | null }>>(
+        `select to_regclass('public.audit_log_recovery_namespaces')::text as namespaces, to_regclass('public.audit_log_recovery_operations')::text as operations`,
+      )
+      const preservedAudit = async () => migrationOrm!.em.execute<Array<{ id: string; command_id: string; action_label: string }>>(
+        `select id, command_id, action_label from public.action_logs where id = ?`,
+        [preservedId],
+      )
+
+      expect(await tablePresence()).toEqual([{ namespaces: null, operations: null }])
+
+      // First up: creates both recovery tables without altering pre-existing audit data.
+      await migrationOrm.migrator.up()
+      expect(await tablePresence()).toEqual([{
+        namespaces: 'audit_log_recovery_namespaces',
+        operations: 'audit_log_recovery_operations',
+      }])
+      expect(await preservedAudit()).toEqual([{ id: preservedId, command_id: 'preexisting.command', action_label: 'Pre-existing audit record' }])
+      const insertedNamespaceId = randomUUID()
+      await migrationOrm.em.fork().insert(CommandRecoveryNamespace, {
+        id: insertedNamespaceId,
+        tenantId,
+        organizationId,
+        scopeKey: `${tenantId}:${organizationId}`,
+        realm: 'boundary-check',
+        state: 'active',
+        generation: 1,
+        protectedWriters: [],
+        payloadRetentionHours: 1,
+        admissionCapacity: 8,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      })
+
+      // Down: drops both recovery tables cleanly and preserves pre-existing action_logs data.
+      await migrationOrm.migrator.down()
+      expect(await tablePresence()).toEqual([{ namespaces: null, operations: null }])
+      expect(await preservedAudit()).toEqual([{ id: preservedId, command_id: 'preexisting.command', action_label: 'Pre-existing audit record' }])
+
+      // Second up: cleanly recreates both tables and unique constraints while preserving action_logs.
+      await migrationOrm.migrator.up()
+      expect(await tablePresence()).toEqual([{
+        namespaces: 'audit_log_recovery_namespaces',
+        operations: 'audit_log_recovery_operations',
+      }])
+      expect(await preservedAudit()).toEqual([{ id: preservedId, command_id: 'preexisting.command', action_label: 'Pre-existing audit record' }])
+      await migrationOrm.em.fork().insert(CommandRecoveryNamespace, {
+        tenantId,
+        organizationId,
+        scopeKey: `${tenantId}:${organizationId}`,
+        realm: 'boundary-check',
+        state: 'active',
+        generation: 1,
+        protectedWriters: [],
+        payloadRetentionHours: 1,
+        admissionCapacity: 8,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      })
+    } finally {
+      await baselineOrm?.close(true)
+      await migrationOrm?.close(true)
+      await first.em.getConnection().execute(`drop database if exists ${quote(boundaryDb)}`)
+    }
+  }, 60_000)
 
   it('grants one winner across independent ORM clients and refuses the protected legacy path', async () => {
     const left = host(first), right = host(second), bus = new CommandBus()
@@ -439,19 +585,19 @@ runPostgres('recovery authority on an owned disposable PostgreSQL instance', () 
     atomic = ownedAtomic
     const left = host(first), bus = new CommandBus()
     const identity = await bus.issueSafeOperation(left.invocation)
-    const scenario = join(dirname(process.env.OM_RECOVERY_TEST_CONFIG!), 'child-case.json')
+    const scenario = join(dirname(configPath), 'child-case.json')
     writeFileSync(scenario, JSON.stringify({ ...scope, actorId, identity, atomic: ownedAtomic }), { mode: 0o600 })
     let childPid: number | undefined
     let timedOut = false
     let childOutput = ''
     try {
       const code = await new Promise<number | null>((resolve, reject) => {
-        const child = spawn(process.execPath, [process.argv[1], '--config', process.env.OM_RECOVERY_JEST_CONFIG!, '--runInBand', '--watch=false', '--runTestsByPath', join(__dirname, 'fixtures/command-recovery-crash-worker.test.ts')], { env: { ...process.env, OM_RECOVERY_CHILD_CASE: scenario }, stdio: ['ignore', 'pipe', 'pipe'] })
+        const child = spawn(process.execPath, [process.argv[1], '--config', jestConfigPath, '--runInBand', '--watch=false', '--runTestsByPath', join(__dirname, 'fixtures/command-recovery-crash-worker.test.ts')], { env: { ...process.env, OM_RECOVERY_TEST_CONFIG: configPath, OM_RECOVERY_CHILD_CASE: scenario }, stdio: ['ignore', 'pipe', 'pipe'] })
         childPid = child.pid
         const capture = (chunk: Buffer) => { childOutput = (childOutput + chunk.toString()).slice(-16000) }
         child.stdout?.on('data', capture)
         child.stderr?.on('data', capture)
-        const timeout = setTimeout(() => { timedOut = true; child.kill('SIGKILL') }, 15000)
+        const timeout = setTimeout(() => { timedOut = true; child.kill('SIGKILL') }, 45000)
         child.once('error', (error) => { clearTimeout(timeout); reject(error) })
         child.once('close', (exitCode) => { clearTimeout(timeout); resolve(exitCode) })
       })
@@ -463,7 +609,7 @@ runPostgres('recovery authority on an owned disposable PostgreSQL instance', () 
     const rows = await first.em.execute<{ count: number }[]>('select count(*)::int as count from recovery_fixture_writes')
     expect(rows[0].count).toBe(ownedAtomic ? 0 : 1)
     expect(writes).toBe(0)
-  }, 30000)
+  }, 60000)
 
   it.each(['undo', 'redo'] as const)('shares actual %s source claims, domain writes and durable recovery proof in one owned transaction', async (mode) => {
     replayMode = mode; replayAtomic = true
@@ -1043,7 +1189,7 @@ runPostgres('recovery authority on an owned disposable PostgreSQL instance', () 
 
   it.each(['known', 'missing'] as const)('sanitizes an actual cancelled %s-scope metadata query before preparation', async (branch) => {
     const config = privateConfig()
-    if (config.host !== '127.0.0.1' || config.dbName !== 'cdcbbc3c_recovery') throw new Error('[internal] Cancellation requires the owned loopback fixture')
+    if (!['127.0.0.1', 'localhost', '::1'].includes(config.host)) throw new Error('[internal] Cancellation requires a disposable loopback fixture')
     const lookupOrm = await MikroORM.init({ driver: PostgreSqlDriver, host: config.host, port: config.port, user: config.user, password: config.password, dbName: config.dbName, entities: [ActionLog, CommandRecoveryNamespace, CommandRecoveryOperation], pool: { min: 1, max: 1 } })
     const profile = `recovery_cancel_${randomUUID().replaceAll('-', '')}`
     const locker = first.em.fork()
@@ -1153,17 +1299,17 @@ runPostgres('recovery authority on an owned disposable PostgreSQL instance', () 
     const identity = await bus.issueSafeOperation(left.invocation)
     await left.ledger.beginRetirement(scope, identity.namespaceId)
     expect(await left.ledger.finishRetirement(scope, identity.namespaceId)).toBe(true)
-    const output = join(dirname(process.env.OM_RECOVERY_TEST_CONFIG!), 'restart-process-result.json')
+    const output = join(dirname(configPath), 'restart-process-result.json')
     let childPid: number | undefined, childStartTicks: string | null = null, timedOut = false, childOutput = ''
     let exitCode: number | null = null
     try {
       exitCode = await new Promise<number | null>((resolve, reject) => {
-        const child = spawn(process.execPath, [process.argv[1], '--config', process.env.OM_RECOVERY_JEST_CONFIG!, '--runInBand', '--watch=false', '--runTestsByPath', __filename, '--testNamePattern', 'fresh-process legacy admission probe', '--json', '--outputFile', output], { env: { ...process.env, OM_RECOVERY_RESTART_PROBE: JSON.stringify({ ...scope, commandId, namespaceId: identity.namespaceId }) }, stdio: ['ignore', 'pipe', 'pipe'] })
+        const child = spawn(process.execPath, [process.argv[1], '--config', jestConfigPath, '--runInBand', '--watch=false', '--runTestsByPath', __filename, '--testNamePattern', 'fresh-process legacy admission probe', '--json', '--outputFile', output], { env: { ...process.env, OM_RECOVERY_TEST_CONFIG: configPath, OM_RECOVERY_RESTART_PROBE: JSON.stringify({ ...scope, commandId, namespaceId: identity.namespaceId }) }, stdio: ['ignore', 'pipe', 'pipe'] })
         childPid = child.pid
         if (child.pid && process.platform === 'linux') childStartTicks = readFileSync(`/proc/${child.pid}/stat`, 'utf8').split(') ')[1].split(' ')[19]
         const capture = (chunk: Buffer) => { childOutput = (childOutput + chunk.toString()).slice(-18000) }
         child.stdout?.on('data', capture); child.stderr?.on('data', capture)
-        const timer = setTimeout(() => { timedOut = true; child.kill('SIGKILL') }, 20000)
+        const timer = setTimeout(() => { timedOut = true; child.kill('SIGKILL') }, 45000)
         child.once('error', (error) => { clearTimeout(timer); reject(error) })
         child.once('close', (code) => { clearTimeout(timer); resolve(code) })
       })
@@ -1176,7 +1322,7 @@ runPostgres('recovery authority on an owned disposable PostgreSQL instance', () 
       if (process.env.OM_RECOVERY_RESTART_EVIDENCE) writeFileSync(process.env.OM_RECOVERY_RESTART_EVIDENCE, JSON.stringify({ childPid, childStartTicks, exitCode, timedOut, numPassedTests: result.numPassedTests, numFailedTests: result.numFailedTests }), { mode: 0o600 })
     } finally { if (existsSync(output)) unlinkSync(output) }
     expect({ writes, emissions }).toEqual({ writes: 0, emissions: 0 })
-  }, 30000)
+  }, 60000)
 
   it.each(['owner', 'publisher'] as const)('refuses R2 when only a live %s operation is hidden from the non-owner retirement client', async (phase) => {
     const left = host(first), bus = new CommandBus()
