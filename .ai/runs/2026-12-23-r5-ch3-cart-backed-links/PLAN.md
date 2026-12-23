@@ -19,7 +19,7 @@
 | 1 | 1.1 | Spec text: checkout §3.2, §4.3, §5.3, §9.0, §9.2, §14a, §16, §17 docs prerequisites | dispatch | done | f3c63d093a |
 | 1 | 1.2 | Schema: CheckoutLinkCartTemplate, six link-settings columns, migration, privacy and data-exit | group:A | done | 40f54899ab |
 | 1 | 1.3 | Validators: link settings, cart template lines, discriminated session-create union | group:A | done | c8a4743b96 |
-| 1 | 1.4 | Link settings write path through link and template commands | group:A | todo | — |
+| 1 | 1.4 | Link settings write path through link and template commands | group:A | done | 92d01d928b |
 | 1 | 1.5 | checkout.cartTemplate.* undoable commands | group:B | todo | — |
 | 2 | 2.1 | Link API carries cartTemplateLines (POST, PUT, GET) | group:B | todo | — |
 | 2 | 2.2 | lib/payLinkCartSeed.ts and the readCustomerAuth export | group:C | todo | — |

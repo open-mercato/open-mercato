@@ -31,6 +31,7 @@ import {
   isCheckoutLinkPublic,
   parseCheckoutInput,
   pickExplicitParsedOverrides,
+  resolveFlatRateShipping,
   resolveLoadedCheckoutCustomFields,
   serializeTemplateOrLink,
   toTemplateOrLinkMutationInput,
@@ -118,6 +119,7 @@ const createLinkCommand: CommandHandler<Record<string, unknown>, { id: string; s
       sourceValues.slug ?? null,
       sourceValues.title ?? sourceValues.name,
     )
+    const flatRateShipping = await resolveFlatRateShipping(ctx.container, scope, sourceValues.flatRateShipping)
     const { values: roundedValues, roundedAmounts } = await roundCheckoutConfiguredAmountsWithReport(ctx.container, scope, sourceValues)
     const link = em.create(CheckoutLink, {
       ...roundedValues,
@@ -127,6 +129,7 @@ const createLinkCommand: CommandHandler<Record<string, unknown>, { id: string; s
       activeReservationCount: 0,
       isLocked: false,
       ...toStoredCheckoutAmounts(roundedValues),
+      flatRateShipping: flatRateShipping ?? null,
       slug,
       passwordHash: await hashCheckoutPassword(sourceValues.password),
     } as any)
@@ -319,11 +322,13 @@ const updateLinkCommand: CommandHandler<Record<string, unknown>, { ok: true; slu
       : link.slug
     const passwordHash = parsed.password !== undefined ? await hashCheckoutPassword(parsed.password) : link.passwordHash
     const previousStatus = link.status
+    const flatRateShipping = await resolveFlatRateShipping(ctx.container, scope, parsed.flatRateShipping)
     const { values: roundedValues, roundedAmounts } = await roundCheckoutConfiguredAmountsWithReport(ctx.container, scope, nextValues)
     Object.assign(link, {
       ...parsed,
       ...toStoredCheckoutAmounts(roundedValues),
       priceListItems: roundedValues.priceListItems,
+      ...(flatRateShipping !== undefined ? { flatRateShipping } : {}),
       slug,
       passwordHash,
     })

@@ -23,6 +23,7 @@ import {
   deriveConfiguredCurrencies,
   hashCheckoutPassword,
   parseCheckoutInput,
+  resolveFlatRateShipping,
   serializeTemplateOrLink,
   toTemplateOrLinkMutationInput,
   validateDescriptorCurrencies,
@@ -117,12 +118,14 @@ const createTemplateCommand: CommandHandler<Record<string, unknown>, { id: strin
     ensurePayerFieldsCollected(parsed)
     const em = ctx.container.resolve('em') as EntityManager
     const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
+    const flatRateShipping = await resolveFlatRateShipping(ctx.container, scope, parsed.flatRateShipping)
     const { values: roundedInput, roundedAmounts } = await roundCheckoutConfiguredAmountsWithReport(ctx.container, scope, parsed)
     const template = em.create(CheckoutLinkTemplate, {
       organizationId: scope.organizationId,
       tenantId: scope.tenantId,
       ...roundedInput,
       ...toStoredCheckoutAmounts(roundedInput),
+      flatRateShipping: flatRateShipping ?? null,
       passwordHash: await hashCheckoutPassword(parsed.password),
     } as any)
     em.persist(template)
@@ -297,6 +300,7 @@ const updateTemplateCommand: CommandHandler<Record<string, unknown>, { ok: true;
     const passwordHash = parsed.password !== undefined
       ? await hashCheckoutPassword(parsed.password)
       : template.passwordHash
+    const flatRateShipping = await resolveFlatRateShipping(ctx.container, scope, parsed.flatRateShipping)
     const { values: roundedValues, roundedAmounts } = await roundCheckoutConfiguredAmountsWithReport(
       ctx.container,
       scope,
@@ -306,6 +310,7 @@ const updateTemplateCommand: CommandHandler<Record<string, unknown>, { ok: true;
       ...parsed,
       ...toStoredCheckoutAmounts(roundedValues),
       priceListItems: roundedValues.priceListItems,
+      ...(flatRateShipping !== undefined ? { flatRateShipping } : {}),
       passwordHash,
     })
     await em.flush()

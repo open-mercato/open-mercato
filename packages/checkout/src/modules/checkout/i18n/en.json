@@ -537,6 +537,7 @@
   "checkout.validation.customerFields.key.invalid": "Use camelCase starting with a letter.",
   "checkout.validation.fixedPriceAmount.required": "Amount is required for fixed pricing.",
   "checkout.validation.fixedPriceCurrencyCode.required": "Currency is required for fixed pricing.",
+  "checkout.validation.flatRateShipping.invalid": "Use a currency of this organization and no more decimal places than that currency allows.",
   "checkout.validation.gatewayProviderKey.disabled": "This gateway provider is disabled in Integrations.",
   "checkout.validation.gatewayProviderKey.notConfigured": "This gateway provider is not configured in Integrations.",
   "checkout.validation.gatewayProviderKey.payerFieldsNotCollected": "This gateway provider needs payer details that this link does not collect. Turn on customer details and mark the fields named in the payment section as required.",

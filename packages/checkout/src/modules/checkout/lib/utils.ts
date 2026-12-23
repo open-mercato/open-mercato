@@ -15,6 +15,15 @@ import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { parseDecryptedFieldValue } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { getPaymentGatewayDescriptor } from '@open-mercato/shared/modules/payment_gateways/types'
+import { moneyFromColumns, moneyToColumns, type MoneyColumns } from '@open-mercato/shared/lib/db/moneyColumns'
+import {
+  CurrencyNotResolvedError,
+  fitsCurrencyPrecision,
+  InvalidMoneyInputError,
+  resolveMoney,
+  serializeMoney,
+  type MoneyInput,
+} from '@open-mercato/shared/lib/money'
 import { CheckoutLink, CheckoutLinkSlugOwner, CheckoutLinkTemplate, CheckoutTransaction } from '../data/entities'
 import { buildCheckoutAttachmentPreviewUrl, normalizeOptionalString } from './client-utils'
 import {
@@ -174,7 +183,40 @@ export function deriveConfiguredCurrencies(input: TemplateOrLinkInput): string[]
   if (input.pricingMode === 'price_list') {
     for (const item of input.priceListItems ?? []) currencies.add(item.currencyCode)
   }
+  if (input.flatRateShipping) currencies.add(input.flatRateShipping.currencyCode)
   return Array.from(currencies)
+}
+
+export function serializeFlatRateShipping(columns: MoneyColumns | null | undefined): MoneyInput | null {
+  return columns ? serializeMoney(moneyFromColumns(columns)) : null
+}
+
+type MoneyContainer = Parameters<typeof resolveMoney>[0]
+
+/**
+ * Resolves the link flat rate against the organization's currencies; `undefined` means
+ * the field was not sent. An unknown or inactive currency, or more decimals than the
+ * currency allows, answers 400.
+ */
+export async function resolveFlatRateShipping(
+  container: MoneyContainer,
+  scope: CheckoutScope,
+  input: MoneyInput | null | undefined,
+): Promise<MoneyColumns | null | undefined> {
+  if (input === undefined || input === null) return input
+  const invalid = () => new CrudHttpError(400, {
+    error: 'Validation failed',
+    fieldErrors: { flatRateShipping: 'checkout.validation.flatRateShipping.invalid' },
+  })
+  let money
+  try {
+    money = await resolveMoney(container, scope, input)
+  } catch (error) {
+    if (error instanceof CurrencyNotResolvedError || error instanceof InvalidMoneyInputError) throw invalid()
+    throw error
+  }
+  if (!fitsCurrencyPrecision(money)) throw invalid()
+  return moneyToColumns(money)
 }
 
 export function toTemplateOrLinkMutationInput(
@@ -231,6 +273,10 @@ export function toTemplateOrLinkMutationInput(
     maxCompletions: record.maxCompletions ?? null,
     status: record.status,
     checkoutType: record.checkoutType,
+    salesChannelId: record.salesChannelId ?? null,
+    flatRateShipping: serializeFlatRateShipping(record.flatRateShipping),
+    flatRateShippingLabel: record.flatRateShippingLabel ?? null,
+    flatRateShippingTaxRate: toMoneyString(record.flatRateShippingTaxRate),
     ...(isCheckoutLinkRecord(record) ? { slug: record.slug, templateId: record.templateId ?? null } : {}),
     ...overrides,
   }
@@ -562,6 +608,10 @@ export function serializeTemplateOrLink(record: CheckoutLinkTemplate | CheckoutL
     maxCompletions: record.maxCompletions ?? null,
     status: record.status,
     checkoutType: record.checkoutType,
+    salesChannelId: record.salesChannelId ?? null,
+    flatRateShipping: serializeFlatRateShipping(record.flatRateShipping),
+    flatRateShippingLabel: record.flatRateShippingLabel ?? null,
+    flatRateShippingTaxRate: toMoneyString(record.flatRateShippingTaxRate),
     createdAt: toIsoString(record.createdAt),
     updatedAt: toIsoString(record.updatedAt),
     ...(isCheckoutLinkRecord(record) ? {

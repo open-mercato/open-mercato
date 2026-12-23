@@ -537,6 +537,7 @@
   "checkout.validation.customerFields.key.invalid": "Verwende camelCase beginnend mit einem Buchstaben.",
   "checkout.validation.fixedPriceAmount.required": "Betrag ist fuer Festpreis erforderlich.",
   "checkout.validation.fixedPriceCurrencyCode.required": "Waehrung ist fuer Festpreis erforderlich.",
+  "checkout.validation.flatRateShipping.invalid": "Verwenden Sie eine Währung dieser Organisation und nicht mehr Nachkommastellen, als diese Währung zulässt.",
   "checkout.validation.gatewayProviderKey.disabled": "Dieser Gateway-Anbieter ist in Integrations deaktiviert.",
   "checkout.validation.gatewayProviderKey.notConfigured": "Dieser Gateway-Anbieter ist in Integrations nicht konfiguriert.",
   "checkout.validation.gatewayProviderKey.payerFieldsNotCollected": "Dieser Gateway-Anbieter benötigt Zahlerdaten, die dieser Link nicht erfasst. Aktiviere die Kundendaten und markiere die im Zahlungsbereich genannten Felder als Pflichtfelder.",

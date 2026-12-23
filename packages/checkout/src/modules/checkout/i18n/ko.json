@@ -537,6 +537,7 @@
   "checkout.validation.customerFields.key.invalid": "문자로 시작하는 카멜케이스를 사용하세요.",
   "checkout.validation.fixedPriceAmount.required": "고정 가격 책정에는 금액이 필요합니다.",
   "checkout.validation.fixedPriceCurrencyCode.required": "고정 가격 책정에는 통화가 필요합니다.",
+  "checkout.validation.flatRateShipping.invalid": "이 조직의 통화를 사용하고 해당 통화가 허용하는 소수 자릿수를 넘지 마세요.",
   "checkout.validation.gatewayProviderKey.disabled": "이 게이트웨이 제공업체는 연동에서 비활성화되어 있습니다.",
   "checkout.validation.gatewayProviderKey.notConfigured": "이 게이트웨이 제공업체는 연동에서 구성되지 않았습니다.",
   "checkout.validation.gatewayProviderKey.payerFieldsNotCollected": "이 게이트웨이 제공업체에는 이 링크가 수집하지 않는 결제자 정보가 필요합니다. 고객 정보 수집을 켜고 결제 섹션에 표시된 필드를 필수로 지정하세요.",
