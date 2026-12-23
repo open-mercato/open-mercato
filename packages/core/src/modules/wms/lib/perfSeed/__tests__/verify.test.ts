@@ -1,0 +1,196 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { DummyDriver, Kysely, PostgresAdapter, PostgresIntrospector, PostgresQueryCompiler } from 'kysely'
+import type { PerfSeedDatabase } from '@open-mercato/shared/lib/perfSeed'
+import { buildWmsDatasetPlan } from '../generator'
+import { WMS_PERF_PROFILE_DEFS } from '../profile'
+import { emptyWmsManifestCounts, WMS_SEED_TABLES } from '../types'
+import { compareWmsCounts, FULL_RECONCILER_MOVEMENT_THRESHOLD, verifyWmsSeed } from '../verify'
+
+jest.mock('../../inventoryReconciliation', () => ({
+  verifyBalances: jest.fn(async () => []),
+}))
+
+import { verifyBalances } from '../../inventoryReconciliation'
+
+const SCOPE = {
+  tenantId: '11111111-1111-4111-8111-111111111111',
+  organizationId: '22222222-2222-4222-8222-222222222222',
+}
+const OWNERS = ['33333333-3333-4333-8333-333333333331']
+const ANCHOR = new Date('2026-12-23T00:00:00Z')
+const PROFILE = WMS_PERF_PROFILE_DEFS['perf-v1']
+
+function createVerifyKysely(responses: Array<{ rows: unknown[] }>) {
+  const queries: string[] = []
+  let idx = 0
+  const db = new Kysely<PerfSeedDatabase>({
+    dialect: {
+      createAdapter: () => new PostgresAdapter(),
+      createDriver: () =>
+        new (class extends DummyDriver {
+          override async acquireConnection() {
+            return {
+              executeQuery: async <R>(compiled: { sql: string }) => {
+                queries.push(compiled.sql)
+                const res = responses[idx] ?? { rows: [] }
+                idx += 1
+                return res as { rows: R[] }
+              },
+              streamQuery: async function* () {
+                return
+              },
+            }
+          }
+        })(),
+      createIntrospector: (inner) => new PostgresIntrospector(inner),
+      createQueryCompiler: () => new PostgresQueryCompiler(),
+    },
+  })
+  return { db, queries }
+}
+
+describe('wms perfSeed verify', () => {
+  const prevEnc = process.env.TENANT_DATA_ENCRYPTION
+
+  beforeEach(() => {
+    process.env.TENANT_DATA_ENCRYPTION = 'no'
+    jest.clearAllMocks()
+  })
+
+  afterEach(() => {
+    if (prevEnc === undefined) delete process.env.TENANT_DATA_ENCRYPTION
+    else process.env.TENANT_DATA_ENCRYPTION = prevEnc
+  })
+
+  it('passes when counts match, SQL reconciliation finds zero drift/orphans, and verifyBalances returns clean', async () => {
+    const plan = buildWmsDatasetPlan({
+      profile: PROFILE,
+      tier: 'XS',
+      seed: 42,
+      anchor: ANCHOR,
+      scale: 0.05,
+      scope: SCOPE,
+      owners: OWNERS,
+      referenceMode: 'standalone',
+    })
+
+    const countResponses = WMS_SEED_TABLES.map((t) => ({ rows: [{ total: plan.counts[t] }] }))
+    const { db } = createVerifyKysely([
+      ...countResponses,
+      { rows: [] }, // movement-to-balance SQL check -> 0 mismatches/orphans
+      { rows: [] }, // reservation-to-balance SQL check -> 0 mismatches/orphans
+    ])
+    const fakeEm = { fork: () => fakeEm } as unknown as EntityManager
+
+    const result = await verifyWmsSeed({
+      plan,
+      db,
+      em: fakeEm,
+      service: null,
+      expected: plan.counts,
+      baseline: emptyWmsManifestCounts(),
+    })
+
+    expect(result.ok).toBe(true)
+    expect(result.failures).toEqual([])
+    expect(result.checked.counts).toBe(12)
+    expect(result.checked.reconciliationMode).toBe('full-warehouses')
+    expect(verifyBalances).toHaveBeenCalledTimes(plan.activeWarehouseIndices.length)
+  })
+
+  it('reports orphan movement buckets, count mismatches, and verifyBalances drift', async () => {
+    const plan = buildWmsDatasetPlan({
+      profile: PROFILE,
+      tier: 'XS',
+      seed: 42,
+      anchor: ANCHOR,
+      scale: 0.05,
+      scope: SCOPE,
+      owners: OWNERS,
+      referenceMode: 'standalone',
+    })
+
+    const countResponses = WMS_SEED_TABLES.map((t) => ({
+      rows: [{ total: t === 'wms_warehouses' ? 0 : plan.counts[t] }],
+    }))
+    const { db } = createVerifyKysely([
+      ...countResponses,
+      {
+        rows: [
+          {
+            warehouse_id: plan.warehouses[0].id,
+            location_id: plan.locations[0].id,
+            catalog_variant_id: plan.variants[0].variantId,
+            lot_id: '',
+            serial_number: '',
+            expected_on_hand: '10.0000',
+            stored_on_hand: null,
+            stored_reserved: null,
+            stored_allocated: null,
+            stored_available: null,
+            balance_id: null,
+          },
+        ],
+      },
+      { rows: [] },
+    ])
+    ;(verifyBalances as jest.Mock).mockResolvedValueOnce([{ balanceId: 'bal-drift' }])
+    const fakeEm = { fork: () => fakeEm } as unknown as EntityManager
+
+    const result = await verifyWmsSeed({
+      plan,
+      db,
+      em: fakeEm,
+      service: null,
+      expected: plan.counts,
+      baseline: emptyWmsManifestCounts(),
+    })
+
+    expect(result.ok).toBe(false)
+    expect(result.failures.some((f) => f.includes('wms_warehouses'))).toBe(true)
+    expect(result.failures.some((f) => f.includes('orphan movement bucket'))).toBe(true)
+    expect(result.failures.some((f) => f.includes('verifyBalances'))).toBe(true)
+  })
+
+  it('switches to sampled-variants reconciliation mode when per-warehouse movements exceed threshold', async () => {
+    const plan = buildWmsDatasetPlan({
+      profile: PROFILE,
+      tier: 'XS',
+      seed: 42,
+      anchor: ANCHOR,
+      scale: 0.05,
+      scope: SCOPE,
+      owners: OWNERS,
+      referenceMode: 'standalone',
+    })
+    // Simulate M/L scale movement length without allocating 480k rows
+    const highVolumePlan = {
+      ...plan,
+      movements: {
+        ...plan.movements,
+        length: FULL_RECONCILER_MOVEMENT_THRESHOLD * plan.activeWarehouseIndices.length + 100,
+      },
+    }
+
+    const countResponses = WMS_SEED_TABLES.map((t) => ({ rows: [{ total: plan.counts[t] }] }))
+    const { db } = createVerifyKysely([...countResponses, { rows: [] }, { rows: [] }])
+    const fakeEm = { fork: () => fakeEm } as unknown as EntityManager
+
+    const result = await verifyWmsSeed({
+      plan: highVolumePlan,
+      db,
+      em: fakeEm,
+      service: null,
+      expected: plan.counts,
+      baseline: emptyWmsManifestCounts(),
+    })
+
+    expect(result.ok).toBe(true)
+    expect(result.checked.reconciliationMode).toBe('sampled-variants')
+    expect(result.checked.reconcilerChecks).toBeGreaterThan(0)
+    expect(result.checked.reconcilerChecks).toBeLessThanOrEqual(20)
+
+    const diff = compareWmsCounts(plan.counts, emptyWmsManifestCounts(), plan.counts)
+    expect(diff.every((d) => d.actual === d.expected)).toBe(true)
+  })
+})

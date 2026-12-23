@@ -3,6 +3,7 @@ import type { ModuleCli } from '@open-mercato/shared/modules/registry'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { repairBalanceDrift, verifyBalances } from './lib/inventoryReconciliation'
+import { runWmsPerfSeed } from './lib/perfSeed/run'
 
 function parseArgs(rest: string[]) {
   return parseModuleCliOptions(rest)
@@ -76,6 +77,18 @@ const verifyBalancesCommand: ModuleCli = {
   },
 }
 
-const cliCommands: ModuleCli[] = [verifyBalancesCommand]
+const seedPerfCommand: ModuleCli = {
+  databaseAccess: 'tenant-or-maintenance' as const,
+  command: 'seed-perf',
+  async run(rest) {
+    process.exitCode = await runWmsPerfSeed(rest, {
+      createContainer: () => createRequestContainer(),
+      writeLine: (line) => console.log(line),
+      writeError: (line) => console.error(line),
+    })
+  },
+}
+
+const cliCommands: ModuleCli[] = [verifyBalancesCommand, seedPerfCommand]
 
 export default cliCommands
