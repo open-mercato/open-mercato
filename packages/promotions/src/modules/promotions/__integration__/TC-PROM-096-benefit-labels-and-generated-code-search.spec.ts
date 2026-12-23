@@ -122,12 +122,28 @@ test.describe('TC-PROM-096: benefit labels and generated-code discovery', () => 
       const otherCode = generatedCodes[1]!.code;
 
       await login(page, 'admin');
+      const initialList = page.waitForResponse(
+        (response) =>
+          response.url().includes('/api/promotions/codes')
+          && response.request().method() === 'GET'
+          && response.ok(),
+      );
       await page.goto('/backend/codes', { waitUntil: 'domcontentloaded' });
+      await initialList;
       const listSearch = page.getByPlaceholder('Search promotional codes...');
       await expect(listSearch).toBeVisible();
 
       // Search with lowercase input to verify case-insensitive normalized discovery.
+      const searchResponse = page.waitForResponse(
+        (response) =>
+          response.request().method() === 'GET'
+          && new URL(response.url()).pathname === '/api/promotions/codes'
+          && new URL(response.url()).searchParams.get('search')?.toLowerCase() === targetCode.toLowerCase()
+          && response.ok(),
+      );
       await listSearch.fill(targetCode.toLowerCase());
+      await expect(listSearch).toHaveValue(targetCode.toLowerCase());
+      await searchResponse;
       const matchedRow = page.getByRole('row', { name: new RegExp(poolName) });
       await expect(matchedRow).toBeVisible({ timeout: 15_000 });
       const highlight = matchedRow.locator(`[data-matched-generated-code="${targetCode}"]`);
