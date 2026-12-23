@@ -55,7 +55,7 @@ For small `--scale` values (e.g. integration tests at `--scale 0.05`), structura
 WMS avoids direct ORM/SQL foreign keys to other modules (`catalog`, `sales`, `customers`). `mercato wms seed-perf` supports two deterministic reference modes:
 
 1. **Standalone mode (default)**:
-   - Generates deterministic UUIDv5 `catalog_product_id`, `catalog_variant_id`, `sales_order_id`, and `vendor_id` values from `idNamespace(profile, seed, scope)`.
+   - Generates deterministic UUIDv5 `catalog_product_id`, `catalog_variant_id`, `sales_order_id`, and `vendor_id` (populated on 80% of ASNs, `null` on 20% to exercise both branches of `wms_asns_org_vendor_expected_idx`) from `idNamespace(profile, seed, scope)`.
    - Zero cross-module database prerequisites: runs in one command for isolated WMS benchmarks and CI tests.
    - `wms_sales` and `wms_customers` subscribers are bypassed during direct bulk inserts (no event bus emission), so synthetic IDs never trigger failing cross-module lookups during seeding.
 
@@ -71,7 +71,7 @@ WMS avoids direct ORM/SQL foreign keys to other modules (`catalog`, `sales`, `cu
 ## Domain invariants, encryption, and post-seed verification
 
 - **Ledger-to-balance & reservation parity**:
-  - `wms_inventory_balances.quantity_on_hand` is derived directly from the generated `wms_inventory_movements` stream using the exact sign rule of `recomputeBalanceFromMovements` (`+quantity` on `location_to_id`, `-quantity` on `location_from_id`; `adjust` and `cycle_count` carry signed deltas on `location_to_id` with `location_from_id = null`; `ship` carries positive quantity on `location_from_id` with `location_to_id = null`).
+  - `wms_inventory_balances.quantity_on_hand` is derived directly from the generated `wms_inventory_movements` stream using the exact sign rule of `recomputeBalanceFromMovements` (`+quantity` on `location_to_id`, `-quantity` on `location_from_id`; `adjust` and `cycle_count` carry signed deltas on `location_to_id` with `location_from_id = null`; `ship` carries positive quantity on `location_from_id` with `location_to_id = null`). Every movement enforces `received_at <= performed_at`, preserving the originating receipt timestamp on downstream `putaway`/`pick`/`pack`/`ship`/`transfer`/`adjust`/`cycle_count` movements so FIFO/LIFO `sortBucketsForStrategy` and `wms_inventory_movements_variant_received_at_idx` behave accurately.
   - Every `active` `wms_inventory_reservations` row populates `metadata.allocatedBuckets` (`[{ balanceId, locationId, lotId, serialNumber, quantity }]`) and `metadata.allocationState` (`'reserved' | 'allocated'`) pointing exclusively to reservable locations (never `dock`/`staging`) and eligible lots (`status = 'available'`, not expired). Summing active buckets equals `quantity_reserved` and `quantity_allocated` on each balance, with `quantity_on_hand >= quantity_reserved + quantity_allocated >= 0`.
   - **`quantity_available` generated column**: `wms_inventory_balances.quantity_available` is `GENERATED ALWAYS AS (quantity_on_hand - quantity_reserved - quantity_allocated) STORED NOT NULL` (`Migration20260707180000.ts`). Bulk inserts MUST omit `quantity_available`; verification asserts `quantity_available = quantity_on_hand - quantity_reserved - quantity_allocated >= 0`.
 - **Unique & partial unique index compliance** (all 13 unique partial indexes across the 12 tables):
@@ -90,7 +90,7 @@ WMS avoids direct ORM/SQL foreign keys to other modules (`catalog`, `sales`, `cu
 - **Encryption at rest (fail-closed, incl. `jsonb`)**:
   - When `isTenantDataEncryptionEnabled()` is true, pass every row of all 12 WMS entities through the shared `RowEncryptor` using `TenantDataEncryptionService`. Refuse unsealed mapped non-empty values before insert, and JSON-encode ciphertext strings for all `jsonb` columns (`metadata` on all 12 tables, `wms_warehouse_locations.constraints`, `wms_receiving_lines.serial_numbers`, and `wms_receiving_lines.applied_receive_idempotency_keys`) discovered via `information_schema.columns` with a static fallback map.
 - **Post-seed verification and reindexing**:
-  - Verify scoped row counts across all 12 tables against `baseline + seeded`, run `verifyBalances(em, scope)` (or SQL-equivalent full-scope parity check) asserting **0 drift rows**, verify `quantity_available >= 0`, verify sampled decrypted round-trip reads via `findWithDecryption`, and verify ciphertext shape at rest for any active encryption maps.
+  - Verify scoped row counts across all 12 tables against `baseline + seeded`, run `verifyBalances(em, scope, { warehouseId })` across every seeded warehouse (so `--allow-non-empty` checks 100% of seeded balances without false positives from unrelated pre-existing warehouses) asserting **0 drift rows**, verify `quantity_available >= 0`, verify sampled decrypted round-trip reads via `findWithDecryption`, and verify ciphertext shape at rest for any active encryption maps.
   - Print follow-up reindex commands covering the 6 entities registered in `wms/search.ts` (`warehouse`, `warehouse_location`, `product_inventory_profile`, `inventory_lot`, `asn`, `putaway_task`) and query index:
     - `yarn mercato search reindex --tenant <tenantId> --org <orgId> --force`
     - `yarn mercato query_index reindex --tenant <tenantId> --force`
