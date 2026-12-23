@@ -49,6 +49,8 @@ Remove the deprecated legacy `configs` and `ui` upgrade-actions compatibility br
 
 ## Progress
 
+PR: #14130
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Remove legacy bridges and decouple `@open-mercato/upgrade-actions`
@@ -65,4 +67,4 @@ Remove the deprecated legacy `configs` and `ui` upgrade-actions compatibility br
 
 ### Phase 3: Validation gate
 
-- [ ] 3.1 Run validation gate and verify checks pass
+- [x] 3.1 Run validation gate and verify checks pass — 4862121a1a2
