@@ -183,24 +183,27 @@ test.describe('TC-CHANNEL-EMAIL-13919: channel test-send enforces external email
       for (const messageId of createdMessageIds) {
         await deleteMessageSafely(request, fixture.token, messageId)
       }
-      await drainIntegrationQueue('events')
-      await drainIntegrationQueue('messages-email')
       if (seedingEnabled) {
+        await drainIntegrationQueue('events')
+        await drainIntegrationQueue('messages-email')
         await clearCapturedSystemEmails(request, fixture.token)
       }
-      await deleteChannelIfExists(request, fixture.token, connectedChannelId)
-      await deleteChannelIfExists(request, fixture.token, chatChannelId)
-      if (systemChannelId) {
-        const res = await apiRequest(
-          request,
-          'DELETE',
-          `/api/communication_channels/admin/channels/${systemChannelId}`,
-          { token: fixture.token },
-        )
-        expect(res.ok(), 'Delete fixture system email channel').toBe(true)
-      }
     } finally {
-      await fixture.cleanup()
+      try {
+        await deleteChannelIfExists(request, fixture.token, connectedChannelId)
+        await deleteChannelIfExists(request, fixture.token, chatChannelId)
+        if (systemChannelId) {
+          const res = await apiRequest(
+            request,
+            'DELETE',
+            `/api/communication_channels/admin/channels/${systemChannelId}`,
+            { token: fixture.token },
+          )
+          expect(res.ok(), 'Delete fixture system email channel').toBe(true)
+        }
+      } finally {
+        await fixture.cleanup()
+      }
     }
   })
 
