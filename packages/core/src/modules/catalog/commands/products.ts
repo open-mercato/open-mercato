@@ -1746,16 +1746,12 @@ function loadLockedProductVariants(em: EntityManager, product: CatalogProduct) {
   );
 }
 
-async function collectProductVariantCleanup(
+async function loadVariantCleanupEntries(
   em: EntityManager,
-  product: CatalogProduct,
-): Promise<{
-  variants: CatalogProductVariant[];
-  cleanupEntries: VariantCleanupSnapshot[];
-}> {
-  const variants = await loadLockedProductVariants(em, product);
-  if (!variants.length) return { variants: [], cleanupEntries: [] };
-  const cleanupEntries: VariantCleanupSnapshot[] = await Promise.all(
+  variants: CatalogProductVariant[],
+): Promise<VariantCleanupSnapshot[]> {
+  if (!variants.length) return [];
+  return Promise.all(
     variants.map(async (variant) => {
       const custom = await loadCustomFieldSnapshot(em, {
         entityId: E.catalog.catalog_product_variant,
@@ -1771,6 +1767,17 @@ async function collectProductVariantCleanup(
       };
     }),
   );
+}
+
+async function collectProductVariantCleanup(
+  em: EntityManager,
+  product: CatalogProduct,
+): Promise<{
+  variants: CatalogProductVariant[];
+  cleanupEntries: VariantCleanupSnapshot[];
+}> {
+  const variants = await loadLockedProductVariants(em, product);
+  const cleanupEntries = await loadVariantCleanupEntries(em, variants);
   return { variants, cleanupEntries };
 }
 
@@ -2401,28 +2408,98 @@ const createProductCommand: CommandHandler<
     const after = payload?.after;
     if (!after) return;
     const em = (ctx.container.resolve("em") as EntityManager).fork();
-    const record = await findOneWithDecryption(em, CatalogProduct, { id: after.id, ...commandScopeWhere(ctx) });
+    const record = await findOneWithDecryption(
+      em,
+      CatalogProduct,
+      { id: after.id, ...commandScopeWhere(ctx) },
+      { populate: ["optionSchemaTemplate"] },
+    );
     if (!record) return;
     ensureTenantScope(ctx, record.tenantId);
     ensureOrganizationScope(ctx, record.organizationId);
     const scope = { tenantId: record.tenantId, organizationId: record.organizationId };
     let removed = false;
-    await withAtomicFlush(em, [async () => {
-      const locked = await findOneWithDecryption(
-        em,
-        CatalogProduct,
-        { id: record.id, ...scope },
-        { lockMode: LockMode.PESSIMISTIC_WRITE },
-        scope,
-      );
-      if (!locked) return;
-      const variants = await loadLockedProductVariants(em, locked);
-      await assertCatalogDeletionStockSafe(ctx, em, "product", scope, variants.map((variant) => variant.id));
-      em.remove(locked);
-      removed = true;
-    }], { transaction: true, label: "catalog.products.create.undo" });
+    let lockedRecord: CatalogProduct = record;
+    let cleanupEntries: VariantCleanupSnapshot[] = [];
+    let deletedPrices: PriceHistoryPriceInput[] = [];
+    await withAtomicFlush(
+      em,
+      [
+        async () => {
+          const locked = await findOneWithDecryption(
+            em,
+            CatalogProduct,
+            { id: record.id, ...scope },
+            { lockMode: LockMode.PESSIMISTIC_WRITE },
+            scope,
+          );
+          if (!locked) return;
+          const variants = await loadLockedProductVariants(em, locked);
+          await assertCatalogDeletionStockSafe(
+            ctx,
+            em,
+            "product",
+            scope,
+            variants.map((variant) => variant.id),
+          );
+          lockedRecord = locked;
+          cleanupEntries = await loadVariantCleanupEntries(em, variants);
+          const ownership: FilterQuery<CatalogProductPrice>[] = [{ product: locked.id }];
+          if (variants.length) {
+            ownership.push({ variant: { $in: variants.map((variant) => variant.id) } });
+          }
+          const priceWhere = { ...scope, $or: ownership };
+          deletedPrices = await loadProductPricesForHistory(em, priceWhere, scope);
+          if (deletedPrices.length) {
+            await em.nativeDelete(CatalogProductPrice, {
+              ...priceWhere,
+              id: { $in: deletedPrices.map((price) => price.id) },
+            });
+          }
+          for (const variant of variants) em.remove(variant);
+          removed = true;
+        },
+        async () => {
+          if (!removed) return;
+          const templateToRemove = await resolveOptionSchemaTemplateForRemoval(
+            em,
+            lockedRecord,
+          );
+          if (templateToRemove) {
+            lockedRecord.optionSchemaTemplate = null;
+            em.remove(templateToRemove);
+          }
+        },
+        () => {
+          if (removed) em.remove(lockedRecord);
+        },
+      ],
+      { transaction: true, label: "catalog.products.create.undo" },
+    );
     if (!removed) return;
     const dataEngine = ctx.container.resolve("dataEngine") as DataEngine;
+    if (deletedPrices.length) {
+      await capturePriceHistoryEntries(em, deletedPrices, "delete", {
+        metadata: { undoneCommand: "catalog.products.create" },
+        cache: resolveOmnibusCache(ctx.container),
+      });
+      await emitRelatedPriceChanges({
+        ctx,
+        dataEngine,
+        prices: deletedPrices,
+        action: "deleted",
+        undo: true,
+        cacheReason: "command:catalog.products.create:undo",
+      });
+    }
+    if (cleanupEntries.length) {
+      await emitProductVariantCleanupSideEffects({
+        translationsHandled: false,
+        dataEngine,
+        ctx,
+        cleanupEntries,
+      });
+    }
     const resetValues = buildCustomFieldResetMap(
       undefined,
       after.custom ?? undefined,
@@ -2440,7 +2517,7 @@ const createProductCommand: CommandHandler<
     await emitProductCrudUndoChange({
       dataEngine,
       action: "deleted",
-      product: record,
+      product: lockedRecord,
     });
   },
   redo: async ({ ctx, logEntry }) => {

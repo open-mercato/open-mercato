@@ -2,13 +2,23 @@ import { LockMode } from '@mikro-orm/postgresql'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import type { AwilixContainer } from 'awilix'
+import { CatalogProductPrice, CatalogProductVariant } from '../../data/entities'
 import { productCreateSchema, productUpdateSchema } from '../../data/validators'
 
 const registerCommand = jest.fn()
+const loadCustomFieldSnapshot = jest.fn().mockResolvedValue({})
 
 jest.mock('@open-mercato/shared/lib/commands', () => ({
   registerCommand,
 }))
+
+jest.mock('@open-mercato/shared/lib/commands/customFieldSnapshots', () => {
+  const actual = jest.requireActual('@open-mercato/shared/lib/commands/customFieldSnapshots')
+  return {
+    ...actual,
+    loadCustomFieldSnapshot,
+  }
+})
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: jest.fn().mockResolvedValue({
@@ -57,6 +67,86 @@ describe('catalog.products.create', () => {
     expect(guard.mock.invocationCallOrder[0]).toBeGreaterThan(em.find.mock.invocationCallOrder[0])
     expect(em.rollback).toHaveBeenCalledTimes(1)
     expect(em.remove).not.toHaveBeenCalled()
+  })
+
+  it('removes child variants and prices before deleting the product when undo succeeds after stock is cleared', async () => {
+    jest.isolateModules(() => { require('../products') })
+    const command = registerCommand.mock.calls.find(([handler]) => handler.id === 'catalog.products.create')?.[0] as CommandHandler
+    const scope = { tenantId: 'tenant-1', organizationId: 'org-1' }
+    const product = { id: 'product-1', ...scope, optionSchemaTemplate: null }
+    const variant = { id: 'variant-1', ...scope }
+    const price = {
+      id: 'price-1',
+      ...scope,
+      product: { id: product.id },
+      variant: { id: variant.id },
+      offer: null,
+      priceKind: { id: 'pk-1', code: 'regular' },
+      currencyCode: 'EUR',
+      kind: 'regular',
+      minQuantity: 1,
+      maxQuantity: null,
+      unitPriceNet: '10.0000',
+      unitPriceGross: '12.3000',
+      taxRate: null,
+      taxAmount: null,
+      channelId: null,
+      userId: null,
+      userGroupId: null,
+      customerId: null,
+      customerGroupId: null,
+      metadata: null,
+      startsAt: null,
+      endsAt: null,
+      createdAt: new Date('2026-05-01T00:00:00.000Z'),
+      updatedAt: new Date('2026-05-01T00:00:00.000Z'),
+    }
+    const removedInOrder: unknown[] = []
+    const em = {
+      findOne: jest.fn().mockResolvedValue(product),
+      find: jest.fn().mockImplementation((entity: unknown) => {
+        const name = typeof entity === 'function' ? entity.name : ''
+        if (name === CatalogProductVariant.name) return Promise.resolve([variant])
+        if (name === CatalogProductPrice.name) return Promise.resolve([price])
+        return Promise.resolve([])
+      }),
+      nativeDelete: jest.fn().mockResolvedValue(1),
+      create: jest.fn((_entity: unknown, data: Record<string, unknown>) => ({ ...data })),
+      persist: jest.fn(),
+      begin: jest.fn().mockResolvedValue(undefined),
+      commit: jest.fn().mockResolvedValue(undefined),
+      rollback: jest.fn().mockResolvedValue(undefined),
+      flush: jest.fn().mockResolvedValue(undefined),
+      remove: jest.fn((entity: unknown) => { removedInOrder.push(entity) }),
+      fork: jest.fn(),
+    }
+    em.fork.mockReturnValue(em)
+    const dataEngine = { markOrmEntityChange: jest.fn(), emitOrmEntityEvent: jest.fn() }
+    const guard = jest.fn().mockResolvedValue(undefined)
+    const container = {
+      resolve: (name: string) => {
+        if (name === 'catalogDeleteStockGuard') return guard
+        if (name === 'em') return em
+        if (name === 'dataEngine') return dataEngine
+        return undefined
+      },
+    } as unknown as AwilixContainer
+
+    await command.undo!({
+      input: undefined,
+      logEntry: { commandPayload: { undo: { after: product } } },
+      ctx: { container, auth: { sub: 'user-1', tenantId: scope.tenantId, orgId: scope.organizationId } },
+    })
+
+    expect(guard).toHaveBeenCalledWith(em, 'product', scope, [variant.id])
+    expect(em.nativeDelete).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ ...scope, id: { $in: [price.id] } }),
+    )
+    expect((em.nativeDelete.mock.calls[0]?.[0] as { name?: string } | undefined)?.name).toBe(CatalogProductPrice.name)
+    expect(removedInOrder).toEqual([variant, product])
+    expect(em.nativeDelete.mock.invocationCallOrder[0]).toBeLessThan(em.remove.mock.invocationCallOrder[0])
+    expect(em.commit).toHaveBeenCalledTimes(1)
   })
 
   it('accepts listing dates and instants and rejects values that JavaScript would coerce into dates', () => {
