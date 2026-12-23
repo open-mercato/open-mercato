@@ -60,5 +60,5 @@ Ctrl/Cmd+Enter submits a `CrudForm` whenever its Save button can, also while cus
 - [x] 4.3 Run the full validation gate — 80a81b8c68
 - [x] 4.4 Review the updated head — 6c70d041e3
 - [x] 4.5 Fit the browser test in the default time limit and make its cleanup reliable — 4827994729
-- [ ] 4.6 Run the full validation gate again
+- [x] 4.6 Run the full validation gate again — 42921ec49b
 - [ ] 4.7 Review the pushed head
