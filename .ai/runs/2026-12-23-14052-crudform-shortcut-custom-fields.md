@@ -57,5 +57,5 @@ Ctrl/Cmd+Enter submits a `CrudForm` whenever its Save button can, also while cus
 
 - [x] 4.1 Cover Ctrl+Enter from a textarea and replace the fixed waits in the unit tests — adb24a8faf
 - [x] 4.2 Add the browser test `TC-SALES-14052` — 04201d4101
-- [ ] 4.3 Run the full validation gate
+- [x] 4.3 Run the full validation gate — 80a81b8c68
 - [ ] 4.4 Review the updated head
