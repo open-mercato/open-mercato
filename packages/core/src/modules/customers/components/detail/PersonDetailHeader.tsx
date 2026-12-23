@@ -103,6 +103,11 @@ export function PersonDetailHeader({
   const t = useT()
   const queryClient = useQueryClient()
   const [manageTagsOpen, setManageTagsOpen] = React.useState(false)
+  React.useEffect(() => {
+    if (!canManageTags && manageTagsOpen) {
+      setManageTagsOpen(false)
+    }
+  }, [canManageTags, manageTagsOpen])
   const person = data.person
   const profile = data.profile
   const displayName = person.displayName || t('customers.people.detail.untitled', 'Untitled')

@@ -143,13 +143,32 @@ export class RateLimiterService {
 
   async delete(key: string, config: RateLimitConfig): Promise<void> {
     if (!this.globalConfig.enabled) return
+    const cacheKey = this.configCacheKey(config)
     if (this.externalStore) {
       const bucketKey = this.deriveStoreBucketKey(key, config)
-      await this.externalStore.delete(bucketKey)
+      const insurance = this.insuranceLimiters.get(cacheKey)
+      let storeError: unknown = null
+      try {
+        await this.externalStore.delete(bucketKey)
+      } catch (error) {
+        this.recordProviderFailure('delete', config, error)
+        storeError = error
+      }
+      if (insurance && !config.requireShared) {
+        await insurance.delete(key)
+        return
+      }
+      if (storeError) {
+        throw storeError
+      }
       return
     }
     const limiter = this.getOrCreateLimiter(config)
     await limiter.delete(key)
+    const insurance = !config.requireShared ? this.insuranceLimiters.get(cacheKey) : undefined
+    if (insurance) {
+      await insurance.delete(key)
+    }
   }
 
   async penalty(key: string, points: number, config: RateLimitConfig): Promise<RateLimitResult> {
@@ -323,10 +342,14 @@ export class RateLimiterService {
     }
 
     if (this.globalConfig.strategy === 'redis' && this.redisClient) {
+      const insuranceLimiter = config.requireShared ? undefined : createMemoryRateLimiter(baseOpts)
+      if (insuranceLimiter) {
+        this.insuranceLimiters.set(cacheKey, insuranceLimiter)
+      }
       limiter = createRedisRateLimiter({
         ...baseOpts,
         storeClient: this.redisClient,
-        ...(config.requireShared ? {} : { insuranceLimiter: createMemoryRateLimiter(baseOpts) }),
+        ...(insuranceLimiter ? { insuranceLimiter } : {}),
         rejectIfRedisNotReady: !!config.requireShared,
       })
     } else {

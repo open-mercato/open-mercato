@@ -376,7 +376,7 @@ function buildOrderPresenter(
     readRecordText(record, 'fulfillment_status', 'fulfillmentStatus'),
     readRecordText(record, 'payment_status', 'paymentStatus'),
   )
-  return { title, subtitle, icon: 'shopping-cart', badge: label }
+  return { title, subtitle, icon: 'shopping-cart' }
 }
 
 function buildQuotePresenter(
@@ -395,7 +395,7 @@ function buildQuotePresenter(
     readRecordText(record, 'status'),
     readRecordText(record, 'valid_until', 'validUntil'),
   )
-  return { title, subtitle, icon: 'file-text', badge: label }
+  return { title, subtitle, icon: 'file-text' }
 }
 
 function buildInvoicePresenter(translate: TranslateFn, record: Record<string, unknown>): SearchResultPresenter {
@@ -406,7 +406,7 @@ function buildInvoicePresenter(translate: TranslateFn, record: Record<string, un
     readRecordText(record, 'due_date', 'dueDate'),
     formatAmount(readRecordText(record, 'grand_total_gross_amount', 'grandTotalGrossAmount'), record.currency_code ?? record.currencyCode),
   )
-  return { title, subtitle, icon: 'receipt', badge: label }
+  return { title, subtitle, icon: 'receipt' }
 }
 
 function buildCreditMemoPresenter(translate: TranslateFn, record: Record<string, unknown>): SearchResultPresenter {
@@ -420,7 +420,7 @@ function buildCreditMemoPresenter(translate: TranslateFn, record: Record<string,
     readRecordText(record, 'status'),
     formatAmount(readRecordText(record, 'grand_total_gross_amount', 'grandTotalGrossAmount'), record.currency_code ?? record.currencyCode),
   )
-  return { title, subtitle, icon: 'file-minus', badge: label }
+  return { title, subtitle, icon: 'file-minus' }
 }
 
 function buildShipmentPresenter(translate: TranslateFn, record: Record<string, unknown>): SearchResultPresenter {
@@ -428,7 +428,7 @@ function buildShipmentPresenter(translate: TranslateFn, record: Record<string, u
   const title = buildDocumentTitle(label, readRecordText(record, 'shipment_number', 'shipmentNumber'), readRecordText(record, 'id'))
   const tracking = record.tracking_numbers ?? record.trackingNumbers
   const subtitle = formatSubtitle(readRecordText(record, 'status'), Array.isArray(tracking) ? tracking.join(', ') : tracking)
-  return { title, subtitle, icon: 'truck', badge: label }
+  return { title, subtitle, icon: 'truck' }
 }
 
 function buildPaymentPresenter(translate: TranslateFn, record: Record<string, unknown>): SearchResultPresenter {
@@ -438,14 +438,14 @@ function buildPaymentPresenter(translate: TranslateFn, record: Record<string, un
     formatAmount(readRecordText(record, 'amount'), record.currency_code ?? record.currencyCode),
     readRecordText(record, 'status'),
   )
-  return { title, subtitle, icon: 'credit-card', badge: label }
+  return { title, subtitle, icon: 'credit-card' }
 }
 
 function buildPaymentAllocationPresenter(translate: TranslateFn, record: Record<string, unknown>): SearchResultPresenter {
   const label = translate('sales.search.badge.paymentAllocation', 'Payment allocation')
   const title = buildDocumentTitle(label, null, readRecordText(record, 'id'))
   const subtitle = formatSubtitle(formatAmount(readRecordText(record, 'amount'), record.currency_code ?? record.currencyCode))
-  return { title, subtitle, icon: 'layers', badge: label }
+  return { title, subtitle, icon: 'layers' }
 }
 
 function buildDocumentAddressPresenter(translate: TranslateFn, record: Record<string, unknown>): SearchResultPresenter {
@@ -462,14 +462,14 @@ function buildDocumentAddressPresenter(translate: TranslateFn, record: Record<st
     readRecordText(record, 'region'),
     readRecordText(record, 'country'),
   )
-  return { title: title ?? label, subtitle, icon: 'map-pin', badge: label }
+  return { title: title ?? label, subtitle, icon: 'map-pin' }
 }
 
 function buildNotePresenter(translate: TranslateFn, record: Record<string, unknown>): SearchResultPresenter {
   const label = translate('sales.search.badge.note', 'Note')
   const title = snippet(readRecordText(record, 'body'), 120) ?? label
   const subtitle = formatSubtitle(readRecordText(record, 'author_user_id', 'authorUserId'))
-  return { title, subtitle, icon: 'sticky-note', badge: label }
+  return { title, subtitle, icon: 'sticky-note' }
 }
 
 function buildOrderLinePresenter(translate: TranslateFn, record: Record<string, unknown>): SearchResultPresenter {
@@ -484,7 +484,7 @@ function buildOrderLinePresenter(translate: TranslateFn, record: Record<string, 
     formatAmount(readRecordText(record, 'total_gross_amount', 'totalGrossAmount'), record.currency_code ?? record.currencyCode),
     readRecordText(record, 'status'),
   )
-  return { title: lineTitle ? `${label} ${lineTitle}` : label, subtitle, icon: 'list', badge: label }
+  return { title: lineTitle ? `${label} ${lineTitle}` : label, subtitle, icon: 'list' }
 }
 
 function buildQuoteLinePresenter(translate: TranslateFn, record: Record<string, unknown>): SearchResultPresenter {
@@ -499,7 +499,7 @@ function buildQuoteLinePresenter(translate: TranslateFn, record: Record<string, 
     formatAmount(readRecordText(record, 'total_gross_amount', 'totalGrossAmount'), record.currency_code ?? record.currencyCode),
     readRecordText(record, 'status'),
   )
-  return { title: lineTitle ? `${label} ${lineTitle}` : label, subtitle, icon: 'list', badge: label }
+  return { title: lineTitle ? `${label} ${lineTitle}` : label, subtitle, icon: 'list' }
 }
 
 function buildInvoiceLinePresenter(translate: TranslateFn, record: Record<string, unknown>): SearchResultPresenter {
@@ -509,7 +509,7 @@ function buildInvoiceLinePresenter(translate: TranslateFn, record: Record<string
     readRecordText(record, 'kind'),
     formatAmount(readRecordText(record, 'total_gross_amount', 'totalGrossAmount'), record.currency_code ?? record.currencyCode),
   )
-  return { title: lineTitle ? `${label} ${lineTitle}` : label, subtitle, icon: 'list', badge: label }
+  return { title: lineTitle ? `${label} ${lineTitle}` : label, subtitle, icon: 'list' }
 }
 
 function buildCreditMemoLinePresenter(translate: TranslateFn, record: Record<string, unknown>): SearchResultPresenter {
@@ -519,13 +519,13 @@ function buildCreditMemoLinePresenter(translate: TranslateFn, record: Record<str
     readRecordText(record, 'kind'),
     formatAmount(readRecordText(record, 'total_gross_amount', 'totalGrossAmount'), record.currency_code ?? record.currencyCode),
   )
-  return { title: lineTitle ? `${label} ${lineTitle}` : label, subtitle, icon: 'list', badge: label }
+  return { title: lineTitle ? `${label} ${lineTitle}` : label, subtitle, icon: 'list' }
 }
 
 function buildShipmentItemPresenter(translate: TranslateFn, record: Record<string, unknown>): SearchResultPresenter {
   const label = translate('sales.search.badge.shipmentItem', 'Shipment item')
   const subtitle = formatSubtitle(readRecordText(record, 'quantity'))
-  return { title: label, subtitle, icon: 'package', badge: label }
+  return { title: label, subtitle, icon: 'package' }
 }
 
 function buildOrderAdjustmentPresenter(translate: TranslateFn, record: Record<string, unknown>): SearchResultPresenter {
@@ -535,7 +535,7 @@ function buildOrderAdjustmentPresenter(translate: TranslateFn, record: Record<st
     readRecordText(record, 'kind'),
     formatAmount(readRecordText(record, 'amount_gross', 'amountGross'), record.currency_code ?? record.currencyCode),
   )
-  return { title: title ? `${label} ${title}` : label, subtitle, icon: 'sliders', badge: label }
+  return { title: title ? `${label} ${title}` : label, subtitle, icon: 'sliders' }
 }
 
 function buildQuoteAdjustmentPresenter(translate: TranslateFn, record: Record<string, unknown>): SearchResultPresenter {
@@ -545,49 +545,49 @@ function buildQuoteAdjustmentPresenter(translate: TranslateFn, record: Record<st
     readRecordText(record, 'kind'),
     formatAmount(readRecordText(record, 'amount_gross', 'amountGross'), record.currency_code ?? record.currencyCode),
   )
-  return { title: title ? `${label} ${title}` : label, subtitle, icon: 'sliders', badge: label }
+  return { title: title ? `${label} ${title}` : label, subtitle, icon: 'sliders' }
 }
 
 function buildChannelPresenter(translate: TranslateFn, record: Record<string, unknown>): SearchResultPresenter {
   const label = translate('sales.search.badge.channel', 'Channel')
   const title = pickText(readRecordText(record, 'name'), readRecordText(record, 'code'), readRecordText(record, 'id')) ?? label
   const subtitle = formatSubtitle(readRecordText(record, 'code'), readRecordText(record, 'status'))
-  return { title, subtitle, icon: 'store', badge: label }
+  return { title, subtitle, icon: 'store' }
 }
 
 function buildShippingMethodPresenter(translate: TranslateFn, record: Record<string, unknown>): SearchResultPresenter {
   const label = translate('sales.search.badge.shippingMethod', 'Shipping method')
   const title = pickText(readRecordText(record, 'name'), readRecordText(record, 'code'), readRecordText(record, 'id')) ?? label
   const subtitle = formatSubtitle(readRecordText(record, 'carrier_code', 'carrierCode'), readRecordText(record, 'service_level', 'serviceLevel'))
-  return { title, subtitle, icon: 'truck', badge: label }
+  return { title, subtitle, icon: 'truck' }
 }
 
 function buildDeliveryWindowPresenter(translate: TranslateFn, record: Record<string, unknown>): SearchResultPresenter {
   const label = translate('sales.search.badge.deliveryWindow', 'Delivery window')
   const title = pickText(readRecordText(record, 'name'), readRecordText(record, 'code'), readRecordText(record, 'id')) ?? label
   const subtitle = formatSubtitle(readRecordText(record, 'lead_time_days', 'leadTimeDays'), readRecordText(record, 'timezone'))
-  return { title, subtitle, icon: 'clock', badge: label }
+  return { title, subtitle, icon: 'clock' }
 }
 
 function buildPaymentMethodPresenter(translate: TranslateFn, record: Record<string, unknown>): SearchResultPresenter {
   const label = translate('sales.search.badge.paymentMethod', 'Payment method')
   const title = pickText(readRecordText(record, 'name'), readRecordText(record, 'code'), readRecordText(record, 'id')) ?? label
   const subtitle = formatSubtitle(readRecordText(record, 'provider_key', 'providerKey'))
-  return { title, subtitle, icon: 'credit-card', badge: label }
+  return { title, subtitle, icon: 'credit-card' }
 }
 
 function buildTaxRatePresenter(translate: TranslateFn, record: Record<string, unknown>): SearchResultPresenter {
   const label = translate('sales.search.badge.taxRate', 'Tax rate')
   const title = pickText(readRecordText(record, 'name'), readRecordText(record, 'code'), readRecordText(record, 'id')) ?? label
   const subtitle = formatSubtitle(readRecordText(record, 'rate'), readRecordText(record, 'country_code', 'countryCode'))
-  return { title, subtitle, icon: 'percent', badge: label }
+  return { title, subtitle, icon: 'percent' }
 }
 
 function buildDocumentTagPresenter(translate: TranslateFn, record: Record<string, unknown>): SearchResultPresenter {
   const label = translate('sales.search.badge.documentTag', 'Document tag')
   const title = pickText(readRecordText(record, 'label'), readRecordText(record, 'slug'), readRecordText(record, 'id')) ?? label
   const subtitle = formatSubtitle(readRecordText(record, 'description'))
-  return { title, subtitle, icon: 'tag', badge: label }
+  return { title, subtitle, icon: 'tag' }
 }
 
 export const searchConfig: SearchModuleConfig = {

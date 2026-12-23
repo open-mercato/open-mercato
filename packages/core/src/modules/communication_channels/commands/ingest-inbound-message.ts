@@ -27,6 +27,7 @@ import {
 } from '../data/entities'
 import { normalizedInboundMessageSchema } from '../data/validators'
 import { buildInboundIdempotencyKey } from '../lib/inbound-message-origin'
+import { buildInboundExtraParticipants } from '../lib/inbound-participants'
 import { classifyOutboundError } from '../lib/error-classification'
 import { resolveCommunicationChannelsSystemUserId } from '../lib/system-user'
 import { getUniqueViolationConstraint, isUniqueViolation } from '@open-mercato/shared/lib/db/pg-errors'
@@ -622,12 +623,22 @@ const ingestInboundMessageCommand: CommandHandler<IngestInboundMessageInput, Ing
     // manual assignment stays authoritative; tenant-wide channels have no owner.
     const routedAssigneeId = mapping?.assignedUserId ?? channel.userId ?? null
 
+    const payloadFrom = m.channelPayload?.from
+    const inboundExtraParticipants = buildInboundExtraParticipants(m.channelPayload, [
+      contactHint?.email,
+      m.senderIdentifier,
+      extractStringFromMeta(metaForMatcher, 'from'),
+      payloadFrom && typeof payloadFrom === 'object' ? (payloadFrom as { address?: string }).address : null,
+      channel.externalIdentifier,
+    ])
+
     const composeInput = {
       type: `channel.${input.providerKey}`,
       visibility: 'public' as const,
       sourceEntityType: 'communication_channels.external_conversation',
       sourceEntityId: conversation.id,
       externalEmail: contactHint?.email ?? undefined,
+      ...(inboundExtraParticipants.length > 0 ? { externalParticipants: inboundExtraParticipants } : {}),
       externalName: contactHint?.displayName ?? m.senderDisplayName,
       // #4975: tells the hub which identity contract applies to this sender.
       // Email-typed channels keep the mandatory `externalEmail`; providers whose
@@ -668,10 +679,14 @@ const ingestInboundMessageCommand: CommandHandler<IngestInboundMessageInput, Ing
         : undefined,
       tenantId: input.scope.tenantId,
       organizationId: input.scope.organizationId,
+      // Always attribute inbound messages to the tenant's non-human system user
+      // (provisioning it server-side on first ingest) or the sentinel UUID —
+      // never a human assignee (#13873).
       userId: await resolveCommunicationChannelsSystemUserId(
         em,
         input.scope.tenantId,
-        mapping?.assignedUserId ?? null,
+        null,
+        { ensure: true },
       ),
     }
 

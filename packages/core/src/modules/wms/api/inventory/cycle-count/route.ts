@@ -13,6 +13,7 @@ export async function POST(request: Request) {
     routePath: 'wms/inventory/cycle-count',
     inputSchema: inventoryCycleCountSchema,
     commandId: 'wms.inventory.cycleCount',
+    requiredFeatureSets: [['wms.cycle_count']],
     bindPerformedByToActor: true,
     describeResource: (input) => ({
       resourceKind: 'wms.inventory',

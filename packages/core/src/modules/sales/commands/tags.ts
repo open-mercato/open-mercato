@@ -1,9 +1,13 @@
 // @ts-nocheck
 
 import { registerCommand } from '@open-mercato/shared/lib/commands'
-import type { CommandHandler } from '@open-mercato/shared/lib/commands'
+import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
+import type { CrudIndexerConfig } from '@open-mercato/shared/lib/crud/types'
+import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { E } from '#generated/entities.ids.generated'
 import { SalesDocumentTag, SalesDocumentTagAssignment } from '../data/entities'
 import { ensureOrganizationScope, ensureTenantScope } from './shared'
 import {
@@ -12,6 +16,35 @@ import {
   type SalesTagCreateInput,
   type SalesTagUpdateInput,
 } from '../data/validators'
+
+const salesTagIndexer: CrudIndexerConfig<SalesDocumentTag> = {
+  entityType: E.sales.sales_document_tag,
+}
+
+async function queueSalesTagIndexChange(
+  ctx: CommandRuntimeContext,
+  action: 'created' | 'updated' | 'deleted',
+  record: Pick<SalesDocumentTag, 'id' | 'tenantId' | 'organizationId'>,
+): Promise<void> {
+  let dataEngine: DataEngine | null = null
+  try {
+    dataEngine = ctx.container.resolve('dataEngine') as DataEngine
+  } catch {
+    dataEngine = null
+  }
+  if (!dataEngine) return
+  await emitCrudSideEffects({
+    dataEngine,
+    action,
+    entity: record,
+    identifiers: {
+      id: record.id,
+      organizationId: record.organizationId,
+      tenantId: record.tenantId,
+    },
+    indexer: salesTagIndexer,
+  })
+}
 
 const createTagCommand: CommandHandler<SalesTagCreateInput, { tagId: string }> = {
   id: 'sales.tags.create',
@@ -34,6 +67,7 @@ const createTagCommand: CommandHandler<SalesTagCreateInput, { tagId: string }> =
       description: parsed.description ?? null,
     })
     await em.persist(tag).flush()
+    await queueSalesTagIndexChange(ctx, 'created', tag)
     return { tagId: tag.id }
   },
 }
@@ -62,6 +96,7 @@ const updateTagCommand: CommandHandler<SalesTagUpdateInput, { tagId: string }> =
     if (parsed.color !== undefined) tag.color = parsed.color ?? null
     if (parsed.description !== undefined) tag.description = parsed.description ?? null
     await em.flush()
+    await queueSalesTagIndexChange(ctx, 'updated', tag)
     return { tagId: tag.id }
   },
 }
@@ -79,6 +114,7 @@ const deleteTagCommand: CommandHandler<{ id?: string }, { tagId: string }> = {
     await em.nativeDelete(SalesDocumentTagAssignment, { tag: tag.id })
     em.remove(tag)
     await em.flush()
+    await queueSalesTagIndexChange(ctx, 'deleted', tag)
     return { tagId: id }
   },
 }

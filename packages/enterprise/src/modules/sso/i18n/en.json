@@ -176,6 +176,7 @@
   "sso.errors.domain.empty": "Domain cannot be empty.",
   "sso.errors.domain.invalidFormat": "Invalid domain \"{domain}\" — only DNS hostnames are accepted.",
   "sso.errors.domain.missingDot": "Domain \"{domain}\" must include at least one dot (e.g., example.com).",
+  "sso.errors.domain.reserved": "Domain \"{domain}\" is reserved for internal system use.",
   "sso.errors.domain.tooLong": "Domain exceeds the maximum length of 253 characters.",
   "sso.errors.domainChallengeMissing": "Create a verification record for this domain before checking DNS.",
   "sso.errors.domainClaimNotFound": "No verified claim exists for this domain.",

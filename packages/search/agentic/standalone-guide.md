@@ -34,7 +34,7 @@ export const searchConfig: SearchModuleConfig = {
     // Vector: generate text for embeddings
     buildSource: async (ctx: SearchBuildContext) => ({
       text: [`Name: ${ctx.record.name}`, `Description: ${ctx.record.description}`],
-      presenter: { title: ctx.record.name, subtitle: ctx.record.status, icon: 'lucide:file', badge: 'Item' },
+      presenter: { title: ctx.record.name, subtitle: ctx.record.status, icon: 'lucide:file' },
       links: [{ href: `/backend/my-module/${ctx.record.id}`, label: 'View', kind: 'primary' }],
       checksumSource: { record: ctx.record, customFields: ctx.customFields },
     }),
@@ -44,7 +44,6 @@ export const searchConfig: SearchModuleConfig = {
       title: ctx.record.name ?? 'Unknown',
       subtitle: ctx.record.status,
       icon: 'lucide:file',
-      badge: 'Item',
     }),
 
     resolveUrl: async (ctx) => `/backend/my-module/${ctx.record.id}`,
