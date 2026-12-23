@@ -246,7 +246,9 @@ async function draftAndRoute(args: {
     },
   }
   const containerCtx = {
-    container: { resolve: (name: string) => resolveFromCtx(ctx, name) },
+    container: (ctx as typeof ctx & { container?: { resolve: <T = unknown>(name: string) => T } }).container ?? {
+      resolve: (name: string) => resolveFromCtx(ctx, name),
+    },
     auth: null,
     tenantId: scope.tenantId,
     organizationScope: null,
@@ -359,10 +361,10 @@ async function runAutoReplyAgent(args: {
   const mod = (await import('@open-mercato/ai-assistant')) as unknown as AiAssistantModule
   if (typeof mod.runAiAgentObject !== 'function') return null
 
-  // The runtime only touches `container.resolve(...)`; a proxy over the
-  // subscriber resolver satisfies that without depending on a concrete DI name
-  // (mirrors the inbound-processor's `containerProxy` pattern).
-  const container = { resolve: (name: string) => resolveFromCtx(args.ctx, name) }
+  // Prefer the real DI container (preserving `hasRegistration` for command admission)
+  // and fall back to a resolve proxy only when invoked with a minimal test context.
+  const container = (args.ctx as typeof args.ctx & { container?: { resolve: <T = unknown>(name: string) => T } }).container
+    ?? { resolve: (name: string) => resolveFromCtx(args.ctx, name) }
 
   // No `output` override: the agent declares its own schema, so the schema the
   // policy layer validated the agent against is the schema the model is held to.

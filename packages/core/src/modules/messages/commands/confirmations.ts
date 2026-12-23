@@ -80,13 +80,15 @@ const confirmMessageCommand: CommandHandler<unknown, ConfirmMessageResult> = {
       throw new Error('Authentication required')
     }
 
-    const recipient = await em.findOne(MessageRecipient, {
-      messageId: message.id,
-      recipientUserId: actorUserId,
-      deletedAt: null,
-    })
     const isSender = message.senderUserId === actorUserId
       && !(await isTechnicalSenderMessage(ctx.container, em, { tenantId, organizationId }, message))
+    const recipient = message.isDraft
+      ? null
+      : await em.findOne(MessageRecipient, {
+          messageId: message.id,
+          recipientUserId: actorUserId,
+          deletedAt: null,
+        })
     if (!isSender && !recipient) {
       throw new Error('Access denied')
     }

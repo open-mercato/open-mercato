@@ -53,6 +53,7 @@ async function resolveTokenAccess(em: EntityManager, token: string): Promise<Tok
   const message = await findOneWithDecryption(em, Message, {
     id: accessToken.messageId,
     deletedAt: null,
+    isDraft: false,
   })
   if (!message) {
     throw new Error('Message not found')
@@ -147,7 +148,7 @@ export async function GET(req: Request, { params }: { params: { token: string } 
   const message = await findOneWithDecryption(
     em,
     Message,
-    { id: commandResult.messageId, tenantId: access.message.tenantId, deletedAt: null },
+    { id: commandResult.messageId, tenantId: access.message.tenantId, deletedAt: null, isDraft: false },
     undefined,
     tenantScope,
   )

@@ -46,12 +46,13 @@ async function resolveRecipientContext(
     return { response: Response.json({ error: 'Access denied' }, { status: 403 }) }
   }
 
-  const recipient =
-    (await em.findOne(MessageRecipient, {
-      messageId: id,
-      recipientUserId: scope.userId,
-      deletedAt: null,
-    })) ?? (await ensureChannelInboxRecipient(ctx.container, em, scope, id))
+  const recipient = message.isDraft
+    ? null
+    : (await em.findOne(MessageRecipient, {
+        messageId: id,
+        recipientUserId: scope.userId,
+        deletedAt: null,
+      })) ?? (await ensureChannelInboxRecipient(ctx.container, em, scope, id))
 
   if (!recipient) {
     const isAuthor = message.senderUserId === scope.userId
