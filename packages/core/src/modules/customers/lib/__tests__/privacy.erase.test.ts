@@ -1,4 +1,5 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
   CustomerAddress,
   CustomerContactPoint,
@@ -9,6 +10,11 @@ import {
   CustomerPersonProfile,
 } from '../../data/entities'
 import { createCustomersPrivacyHandler } from '../privacy'
+
+jest.mock('@open-mercato/shared/lib/encryption/find', () => {
+  const actual = jest.requireActual<typeof import('@open-mercato/shared/lib/encryption/find')>('@open-mercato/shared/lib/encryption/find')
+  return { ...actual, findWithDecryption: jest.fn(actual.findWithDecryption) }
+})
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
 const ORG_ID = '22222222-2222-4222-8222-222222222222'
@@ -88,12 +94,12 @@ function makeCustomersEm(options: {
     transactional: jest.fn(async (fn: (t: typeof tx) => unknown) => fn(tx)),
   }
   em.fork.mockReturnValue(em)
-  return { em: em as unknown as EntityManager, person, profile, soleDeal, find, nativeDelete, flush }
+  return { em: em as unknown as EntityManager, tx, person, profile, soleDeal, find, nativeDelete, flush }
 }
 
 describe('customersPrivacyHandler.eraseSubject', () => {
   it('anonymizes person, profile, and sole deal in place while hard-deleting addresses', async () => {
-    const { em, person, profile, soleDeal, nativeDelete, flush } = makeCustomersEm({ hasSoleDeal: true })
+    const { em, tx, person, profile, soleDeal, nativeDelete, flush } = makeCustomersEm({ hasSoleDeal: true })
     const handler = createCustomersPrivacyHandler(em)
 
     const dryRun = await handler.eraseSubject!(
@@ -116,6 +122,13 @@ describe('customersPrivacyHandler.eraseSubject', () => {
     expect(applied.anonymized).toBe(3)
     expect(applied.deleted).toBe(3)
     expect(applied.deletedRefs).toEqual(dryRun.deletedRefs)
+    const scope = { tenantId: TENANT_ID, organizationId: ORG_ID }
+    for (const owner of [em, tx]) {
+      expect(findWithDecryption).toHaveBeenCalledWith(
+        owner, CustomerContactPoint, { entity: PERSON_ID, ...scope },
+        { fields: ['id'], orderBy: { id: 'asc' } }, scope,
+      )
+    }
     expect(applied.touched).toEqual(expect.arrayContaining(['point-1', 'point-2'].map((recordId) => ({
       entityType: 'customers:customer_contact_point', recordId, organizationId: ORG_ID,
     }))))

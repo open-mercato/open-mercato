@@ -828,7 +828,8 @@ export function createCustomersPrivacyHandler(
         const fallbackToAnonymize = opts.fallbackToAnonymize === true
         const base = scopeWhere(request.scope)
         const orgId = person.organizationId
-        const contactScope = { entity: person.id, tenantId: request.scope.tenantId, organizationId: orgId }
+        const decryptScope = { tenantId: request.scope.tenantId, organizationId: orgId }
+        const contactScope = { entity: person.id, ...decryptScope }
 
         const [
           profiles,
@@ -847,7 +848,7 @@ export function createCustomersPrivacyHandler(
           dealLinks,
         ] = await Promise.all([
           ownerEm.find(CustomerPersonProfile, { entity: person.id, ...base }),
-          ownerEm.find(CustomerContactPoint, contactScope, { fields: ['id'], orderBy: { id: 'asc' } }),
+          findWithDecryption(ownerEm, CustomerContactPoint, contactScope, { fields: ['id'], orderBy: { id: 'asc' } }, decryptScope),
           ownerEm.find(CustomerAddress, { entity: person.id, ...base }, { fields: ['id'] }),
           ownerEm.find(CustomerComment, { entity: person.id, ...base }, { fields: ['id'] }),
           ownerEm.find(CustomerActivity, { entity: person.id, ...base }, { fields: ['id'] }),
