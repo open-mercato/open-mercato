@@ -816,6 +816,7 @@
   "wms.backend.inventory.reserve.description": "Commit stock from available inventory. The system allocates using the configured rotation strategy.",
   "wms.backend.inventory.reserve.errors.failed": "Failed to reserve inventory.",
   "wms.backend.inventory.reserve.errors.insufficientStock": "Not enough available stock to fulfil this reservation.",
+  "wms.backend.inventory.reserve.errors.lotNotFound": "No lot with this number exists for the selected variant.",
   "wms.backend.inventory.reserve.errors.quantityInvalid": "Enter a positive quantity.",
   "wms.backend.inventory.reserve.errors.serialRequired": "Enter a serial number for this variant.",
   "wms.backend.inventory.reserve.errors.variantRequired": "Select a variant.",
