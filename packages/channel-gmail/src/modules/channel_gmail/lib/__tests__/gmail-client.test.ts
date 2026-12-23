@@ -478,7 +478,7 @@ describe('FetchGmailApiClient inbound label requests', () => {
     const requests: Array<{ url: URL; body: unknown }> = []
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       requests.push({ url: new URL(String(input)), body: init?.body ? JSON.parse(String(init.body)) : undefined })
-      return fakeResponse({ status: 200, body: JSON.stringify(body) })
+      return new Response(JSON.stringify(body))
     }) as typeof fetch
     setGmailApiClient(null)
     return requests

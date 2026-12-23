@@ -18,7 +18,7 @@ jest.mock('esbuild', () => ({
   stop: () => mockStop(),
 }))
 
-import { loadBootstrapData } from '../dynamicLoader'
+import { CLI_BUNDLE_LOADERS, loadBootstrapData } from '../dynamicLoader'
 import { registerTelemetryRuntime } from '../../telemetry/runtime'
 
 const baseGeneratedExports: Record<string, string> = {
@@ -114,6 +114,9 @@ describe('loadBootstrapData api-routes.generated loading (#7361)', () => {
     expect(sharedEntries).toBeDefined()
     expect(sharedEntries).not.toContain('api-routes.generated')
     expect(entryLists).toContainEqual(['api-routes.generated'])
+    for (const [options] of mockBuild.mock.calls) {
+      expect(options.loader).toBe(CLI_BUNDLE_LOADERS)
+    }
   })
 
   it('returns an empty apiRoutes array when api-routes.generated.ts is absent', async () => {

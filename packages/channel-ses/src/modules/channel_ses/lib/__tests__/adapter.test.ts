@@ -182,3 +182,52 @@ describe('SesChannelAdapter', () => {
     }))
   })
 })
+
+describe('SesChannelAdapter header sanitization', () => {
+  const originalEnv = process.env
+
+  beforeEach(() => {
+    process.env = { ...originalEnv, NOTIFICATIONS_EMAIL_FROM: 'from@example.com' }
+    sendMailMock.mockClear()
+  })
+
+  afterEach(() => {
+    process.env = originalEnv
+  })
+
+  it('AC-2: strips CR/LF from caller-supplied from, replyTo and subject before they reach nodemailer', async () => {
+    const adapter = getSesChannelAdapter()
+    const converted = await adapter.convertOutbound({
+      body: 'Body',
+      bodyFormat: 'text',
+      channelMetadata: {
+        to: 'recipient@example.com',
+        subject: 'Hello\r\nBcc: attacker@evil.example',
+        from: 'sender@example.com\r\nBcc: attacker@evil.example',
+        replyTo: 'reply@example.com\r\nX-Injected: 1',
+      },
+    })
+    expect(converted.metadata).toEqual(expect.objectContaining({
+      from: 'sender@example.com Bcc: attacker@evil.example',
+      replyTo: 'reply@example.com X-Injected: 1',
+      subject: 'Hello Bcc: attacker@evil.example',
+    }))
+
+    const result = await adapter.sendMessage({
+      credentials: { region: 'eu-west-2', fromAddress: 'sender@example.com' },
+      scope: { tenantId: 'tenant', organizationId: 'org' },
+      content: { text: 'Body' },
+      metadata: {
+        to: 'recipient@example.com',
+        subject: 'Hello\r\nBcc: attacker@evil.example',
+        replyTo: 'reply@example.com\r\nX-Injected: 1',
+      },
+    })
+
+    expect(result.status).toBe('sent')
+    const options = sendMailMock.mock.calls[0][0] as Record<string, unknown>
+    for (const value of [options.from, options.replyTo, options.subject]) {
+      expect(String(value)).not.toMatch(/[\r\n]/)
+    }
+  })
+})
