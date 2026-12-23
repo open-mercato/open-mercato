@@ -285,13 +285,20 @@ describe('workflows data-exit GDPR return declaration', () => {
         input_data: { secretPayload: 'OMIT_STEP_INPUT' },
         output_data: { apiResponse: 'OMIT_STEP_OUTPUT' },
         error_data: { trace: 'OMIT_STEP_ERROR' },
+        execution_time_ms: 42,
         retry_count: 0,
         tenant_id: TENANT_ID,
         organization_id: ORG_ID,
       },
       workflowsDataExit.gdprReturn!.entities!['workflows:step_instance'],
     )
-    expect(stepProjected.omittedFields).toEqual(['error_data', 'input_data', 'output_data', 'tenant_id'])
+    expect(stepProjected.omittedFields).toEqual([
+      'error_data',
+      'execution_time_ms',
+      'input_data',
+      'output_data',
+      'tenant_id',
+    ])
 
     const eventProjected = projectGdprReturnRecord(
       {

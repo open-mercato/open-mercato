@@ -49,7 +49,17 @@ import {
   refuseUnsupportedSchedule,
   resolveMessageContext,
 } from '../lib/routeHelpers'
-import { applyMessageParticipantScope, channelInboxStateColumn, channelInboxWideningClause, type MessagesParticipantScopeDatabase } from '../lib/participantScope'
+import {
+  applyMessageParticipantScope,
+  buildAuthorSenderClause,
+  channelInboxStateColumn,
+  channelInboxWideningClause,
+  type MessagesParticipantScopeDatabase,
+} from '../lib/participantScope'
+import {
+  resolveInboundMessageSqlPredicate,
+  resolveTechnicalSenderMessageIds,
+} from '../lib/technicalSender'
 import { resolveUserFeatures, runMessageMutationGuardAfterSuccess, runMessageMutationGuards } from './guards'
 import { resolveSearchTokenKeyDepsFromContainer } from '@open-mercato/shared/lib/search/tokenKey'
 import { findMessageIdsBySearchTokens } from '../lib/searchLookup'
@@ -129,10 +139,10 @@ type MessageListScopeRow = {
  * is reported `unread`: until the operator opens or acts on it there is no row to
  * carry a read state, and a new customer message must be flagged as new.
  */
-function resolveListStatus(row: MessageListScopeRow, userId: string): string {
+function resolveListStatus(row: MessageListScopeRow, userId: string, isTechnicalSender: boolean): string {
   if (row.message_status === 'scheduled' || row.message_status === 'releasing') return 'scheduled'
   if (row.is_draft) return 'draft'
-  return row.sender_user_id === userId ? 'sent' : 'unread'
+  return row.sender_user_id === userId && !isTechnicalSender ? 'sent' : 'unread'
 }
 
 type AttachmentCountRow = {
@@ -270,6 +280,12 @@ export async function GET(req: Request) {
 
   const em = ctx.container.resolve('em') as EntityManager
   const db = getDb(em)
+  const inboundMessagePredicate = scope.tenantId
+    ? resolveInboundMessageSqlPredicate(ctx.container, {
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+      })
+    : null
   if (isChannelInboxFolder && scope.userId && scope.tenantId && (channelInboxPredicate || hasChannelInboxHub(ctx.container))) {
     await pruneIneligibleChannelInboxStates(em, scope, channelInboxPredicate)
   }
@@ -313,7 +329,7 @@ export async function GET(req: Request) {
     }
 
     let q = input.folder === 'all'
-      ? applyMessageParticipantScope(baseQuery, scope.userId, channelInboxPredicate)
+      ? applyMessageParticipantScope(baseQuery, scope.userId, channelInboxPredicate, inboundMessagePredicate)
       : baseQuery.leftJoin('message_recipients as r', (join) => join
           .onRef('m.id', '=', 'r.message_id')
           .on('r.recipient_user_id', '=', scope.userId))
@@ -353,12 +369,12 @@ export async function GET(req: Request) {
         break
       case 'sent':
         q = q
-          .where('m.sender_user_id', '=', scope.userId)
+          .where((eb) => buildAuthorSenderClause(eb, scope.userId, inboundMessagePredicate))
           .where('m.is_draft', '=', false)
         break
       case 'drafts':
         q = q
-          .where('m.sender_user_id', '=', scope.userId)
+          .where((eb) => buildAuthorSenderClause(eb, scope.userId, inboundMessagePredicate))
           .where('m.is_draft', '=', true)
           .where('m.status', 'not in', ['scheduled', 'releasing'])
         break
@@ -372,7 +388,7 @@ export async function GET(req: Request) {
           .where('m.status', 'not in', ['scheduled', 'releasing'])
           .where((eb) => eb.or([
             eb('m.is_draft', '=', false),
-            eb('m.sender_user_id', '=', scope.userId),
+            buildAuthorSenderClause(eb, scope.userId, inboundMessagePredicate),
           ]))
         break
       default: {
@@ -574,6 +590,14 @@ export async function GET(req: Request) {
     senderMetaById.set(user.id, { name, email: user.email ?? null })
   })
 
+  const statusCandidateMessages = typedRows
+    .filter((row) => row.recipient_status == null && !row.is_draft && row.sender_user_id === scope.userId)
+    .map((row) => messagesById.get(row.id))
+    .filter((message): message is Message => Boolean(message))
+  const technicalSenderMessageIds = statusCandidateMessages.length > 0
+    ? await resolveTechnicalSenderMessageIds(ctx.container, em, scope, statusCandidateMessages)
+    : new Set<string>()
+
   const payload: MessageListPayload = {
     items: typedRows
       .map((row) => {
@@ -600,7 +624,7 @@ export async function GET(req: Request) {
           bodyPreview,
           senderUserId: message.senderUserId,
           priority: message.priority,
-          status: row.recipient_status ?? resolveListStatus(row, scope.userId),
+          status: row.recipient_status ?? resolveListStatus(row, scope.userId, technicalSenderMessageIds.has(row.id)),
           isDraft: row.is_draft,
           hasObjects: (objectsByMessage[message.id] || []).length > 0,
           objectCount: (objectsByMessage[message.id] || []).length,

@@ -70,6 +70,7 @@ export async function POST(request: Request) {
       inputSchema: asnReceiveLineSchema,
       stampAuthenticatedActor: true,
       commandId: 'wms.asns.receive-line',
+      requiredFeatureSets: [['wms.receive_inventory']],
       describeResource: (input) => ({
         resourceKind: 'wms.asn',
         resourceId: input.asnId,

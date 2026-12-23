@@ -1,7 +1,7 @@
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { JobContext, QueuedJob, WorkerMeta } from '@open-mercato/queue'
-import type { CommandBus } from '@open-mercato/shared/lib/commands'
+import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
@@ -69,6 +69,7 @@ export const metadata: WorkerMeta = {
 
 type HandlerContext = JobContext & {
   resolve: <T = unknown>(name: string) => T
+  container?: CommandRuntimeContext['container']
 }
 
 async function hasCommittedDraftDelivery(
@@ -134,19 +135,21 @@ export default async function handle(
   const forceCredentialRefresh = retryingPersistence ? undefined : payload.forceCredentialRefresh
 
   const commandBus = ctx.resolve<CommandBus>('commandBus')
-  const containerProxy = { resolve: ctx.resolve.bind(ctx) }
-  const commandCtx = {
-    container: containerProxy as never,
-    auth: null,
-    tenantId: scope.tenantId,
-    organizationScope: null,
-    selectedOrganizationId: scope.organizationId ?? null,
-    organizationIds: scope.organizationId ? [scope.organizationId] : null,
-    ...(retryingPersistence ? { systemActor: true } : {}),
-  }
-
   let outcome: DeliverOutboundMessageResult
   try {
+    const container = ctx.container
+    if (!container || typeof container.hasRegistration !== 'function' || container.hasRegistration('commandBus') !== true) {
+      throw new Error('[internal] Outbound delivery requires the producer registration-capable container')
+    }
+    const commandCtx: CommandRuntimeContext = {
+      container,
+      auth: null,
+      tenantId: scope.tenantId,
+      organizationScope: null,
+      selectedOrganizationId: scope.organizationId ?? null,
+      organizationIds: scope.organizationId ? [scope.organizationId] : null,
+      ...(retryingPersistence ? { systemActor: true } : {}),
+    }
     if (!retryingPersistence && payload.draftLinkId) {
       const em = ctx.resolve<EntityManager>('em').fork()
       if (!await hasCommittedDraftDelivery(em, payload, payload.draftLinkId)) return
@@ -165,7 +168,7 @@ export default async function handle(
           ...(attempt < OUTBOUND_DELIVERY_MAX_ATTEMPTS ? { transientRetryDelayMs: computeBackoffMs(attempt) } : {}),
           ...(retryingPersistence ? { acceptedDelivery } : {}),
         },
-        ctx: commandCtx as never,
+        ctx: commandCtx,
       },
     )
     outcome = result

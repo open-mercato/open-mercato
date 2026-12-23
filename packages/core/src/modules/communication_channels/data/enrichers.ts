@@ -12,6 +12,7 @@ import {
   type MessagesParticipantScopeDatabase,
 } from '../../messages/lib/participantScope'
 import { resolveChannelInboxPredicate } from '../../messages/lib/channelThreadWidening'
+import { resolveInboundMessageSqlPredicate } from '../../messages/lib/technicalSender'
 import { assertCanAccessChannel, channelOrgScopeWhere } from '../lib/access-control'
 import { sanitizeChannelHtml } from '../lib/sanitize-channel-html'
 import {
@@ -135,9 +136,17 @@ async function loadParticipantMessageIds(
   const channelInboxPredicate = isInboxContainer(ctx.container)
     ? await resolveChannelInboxPredicate(ctx.container, { userId, tenantId: ctx.tenantId, organizationId })
     : null
+  const inboundMessagePredicate = isInboxContainer(ctx.container)
+    ? resolveInboundMessageSqlPredicate(ctx.container, { tenantId: ctx.tenantId, organizationId })
+    : null
 
   const db = em.getKysely<MessagesParticipantScopeDatabase>()
-  let participantQuery = applyMessageParticipantScope(db.selectFrom('messages as m'), userId, channelInboxPredicate)
+  let participantQuery = applyMessageParticipantScope(
+    db.selectFrom('messages as m'),
+    userId,
+    channelInboxPredicate,
+    inboundMessagePredicate,
+  )
     .select(['m.id', 'm.sender_user_id'])
     .distinct()
     .where('m.id', 'in', messageIds)
@@ -231,6 +240,7 @@ async function loadChannelReadableMessageIds(
       tenantId,
       organizationId,
       deletedAt: null,
+      isDraft: false,
       visibility: 'public',
       sourceEntityType: EXTERNAL_CONVERSATION_SOURCE_ENTITY_TYPE,
     },

@@ -59,6 +59,7 @@ import { DocumentTotals, type DocumentTotalItem } from '@open-mercato/core/modul
 import { resolveDocumentSummarySubtotals } from '@open-mercato/core/modules/sales/lib/frontend/documentSummaryTotals'
 import type { MoneyInput } from '@open-mercato/shared/lib/money'
 import { SalesDocumentExtensionSpot, type SalesDocumentExtensionContext } from '@open-mercato/core/modules/sales/components/documents/SalesDocumentExtensionSpot'
+import { localizePaymentMethodName } from '@open-mercato/core/modules/sales/lib/paymentMethodLabels'
 import { salesDocumentMutationVersion } from '@open-mercato/core/modules/sales/components/documents/optimisticLock'
 import { E } from '#generated/entities.ids.generated'
 import type { DictionarySelectLabels } from '@open-mercato/core/modules/dictionaries/components/DictionaryEntrySelect'
@@ -1548,6 +1549,7 @@ function MethodInlineEditor({
   icon,
   note,
   allowClear = true,
+  formatOptionLabel,
 }: {
   label: string
   value: string | null | undefined
@@ -1565,6 +1567,7 @@ function MethodInlineEditor({
   icon: React.ReactNode
   note?: string | null
   allowClear?: boolean
+  formatOptionLabel?: (option: { name?: string | null; code?: string | null }) => string | null
 }) {
   const t = useT()
   const [editing, setEditing] = React.useState(false)
@@ -1601,8 +1604,9 @@ function MethodInlineEditor({
       if (!id) return { label: null, description: null }
       const option = options.find((entry) => entry.id === id)
       if (option) {
+        const formatted = formatOptionLabel ? formatOptionLabel(option) : null
         return {
-          label: option.name ?? option.code,
+          label: formatted || option.name || option.code,
           description: option.description ?? null,
         }
       }
@@ -1614,12 +1618,15 @@ function MethodInlineEditor({
         snapshot && typeof (snapshot as any)?.description === 'string'
           ? (snapshot as any).description
           : null
+      const formattedSnap = formatOptionLabel
+        ? formatOptionLabel({ name: snapName, code: snapCode })
+        : null
       return {
-        label: snapName ?? snapCode ?? id,
+        label: formattedSnap || snapName || snapCode || id,
         description: snapDescription,
       }
     },
-    [options, snapshot]
+    [formatOptionLabel, options, snapshot]
   )
 
   const currentDisplay = React.useMemo(
@@ -1700,13 +1707,39 @@ function MethodInlineEditor({
                 value={draft}
                 onChange={setDraft}
                 fetchItems={async (query) => {
-                  const items = await onLoadOptions(query)
-                  return items.map<LookupSelectItem>((item) => ({
-                    id: item.id,
-                    title: item.name ?? item.code,
-                    subtitle: item.code,
-                    icon: icon,
-                  }))
+                  const term = query?.trim().toLowerCase() ?? ''
+                  let items: MethodOption[]
+                  if (!formatOptionLabel || !term.length) {
+                    items = await onLoadOptions(query)
+                  } else {
+                    const [baseItems, remoteItems] = await Promise.all([
+                      options.length ? Promise.resolve(options) : onLoadOptions(''),
+                      onLoadOptions(query),
+                    ])
+                    const merged = new Map<string, MethodOption>()
+                    for (const item of baseItems) merged.set(item.id, item)
+                    for (const item of remoteItems) merged.set(item.id, item)
+                    items = Array.from(merged.values())
+                  }
+                  return items
+                    .map((item) => {
+                      const title = (formatOptionLabel ? formatOptionLabel(item) : null) || item.name || item.code
+                      return { item, title }
+                    })
+                    .filter(({ item, title }) => {
+                      if (!formatOptionLabel || !term.length) return true
+                      return (
+                        title.toLowerCase().includes(term) ||
+                        (item.name ?? '').toLowerCase().includes(term) ||
+                        (item.code ?? '').toLowerCase().includes(term)
+                      )
+                    })
+                    .map<LookupSelectItem>(({ item, title }) => ({
+                      id: item.id,
+                      title,
+                      subtitle: item.code,
+                      icon: icon,
+                    }))
                 }}
                 minQuery={0}
                 onReady={({ setQuery }) => {
@@ -4103,6 +4136,7 @@ function ScopedSalesDocumentDetail({
               t('sales.documents.detail.paymentMethod.selected', 'Selected payment method: {{id}}', { id })
             }
             icon={<CreditCard className="h-5 w-5 text-muted-foreground" />}
+            formatOptionLabel={(item) => localizePaymentMethodName(t, item.name, item.code) || null}
             note={
               amountsAreExternal
                 ? t(
@@ -4157,9 +4191,9 @@ function ScopedSalesDocumentDetail({
       {
         key: 'comment',
         kind: 'multiline',
-        label: t('sales.documents.detail.comment', 'Comment'),
+        label: t('sales.documents.detail.comment', 'Document note'),
         emptyLabel: t('sales.documents.detail.empty', 'Not set'),
-        placeholder: t('sales.documents.detail.comment.placeholder', 'Add comment'),
+        placeholder: t('sales.documents.detail.comment.placeholder', 'Add document note'),
         value: record?.comment ?? null,
         onSave: handleUpdateComment,
         gridClassName: 'sm:col-span-2 xl:col-span-3',
@@ -4306,7 +4340,7 @@ function ScopedSalesDocumentDetail({
       injectedTabs.forEach((tab) => {
         tabs.push({ id: tab.id, label: tab.label })
       })
-      tabs.push({ id: 'comments', label: t('sales.documents.detail.tabs.comments', 'Comments') })
+      tabs.push({ id: 'comments', label: t('sales.documents.detail.tabs.comments', 'Team notes') })
       return tabs
     },
     [injectedTabs, kind, t],
@@ -4321,6 +4355,13 @@ function ScopedSalesDocumentDetail({
   }, [activeTab, tabButtons])
 
   const notesViewerLabel = React.useMemo(() => t('customers.people.detail.notes.you', 'You'), [t])
+  const notesTranslator = React.useCallback(
+    (key: string, fallback?: string, params?: Record<string, string | number>) =>
+      key === 'customers.people.detail.notes.placeholder'
+        ? t('sales.documents.detail.notes.placeholder', 'Write a team note…', params)
+        : t(key, fallback, params),
+    [t]
+  )
 
   const salesNotesAdapter = React.useMemo<NotesDataAdapter>(
     () => ({
@@ -4406,9 +4447,9 @@ function ScopedSalesDocumentDetail({
 
   const commentEmptyState = React.useMemo(
     () => ({
-      title: t('sales.documents.detail.empty.comments.title', 'No comments yet.'),
-      description: t('sales.documents.detail.empty.comments.description', 'Notes from teammates will appear here.'),
-      actionLabel: t('sales.documents.detail.comments.add', 'Add comment'),
+      title: t('sales.documents.detail.empty.comments.title', 'No notes yet.'),
+      description: t('sales.documents.detail.empty.comments.description', 'Add a note to start the team history for this document.'),
+      actionLabel: t('sales.documents.detail.comments.add', 'Add note'),
     }),
     [t]
   )
@@ -4461,26 +4502,31 @@ function ScopedSalesDocumentDetail({
     }
     if (activeTab === 'comments') {
       return (
-        <NotesSection
-          entityId={record.id}
-          emptyLabel={t('sales.documents.detail.empty', 'Not set')}
-          viewerUserId={null}
-          viewerName={notesViewerLabel}
-          addActionLabel={commentEmptyState.actionLabel}
-          emptyState={{
-            title: commentEmptyState.title,
-            description: commentEmptyState.description,
-            actionLabel: commentEmptyState.actionLabel,
-          }}
-          translator={t}
-          dataAdapter={salesNotesAdapter}
-          onActionChange={handleSectionActionChange}
-          renderIcon={renderDictionaryIcon}
-          renderColor={renderDictionaryColor}
-          iconSuggestions={ICON_SUGGESTIONS}
-          readMarkdownPreference={readMarkdownPreferenceCookie}
-          writeMarkdownPreference={writeMarkdownPreferenceCookie}
-        />
+        <div className="space-y-3">
+          <p className="text-sm text-muted-foreground">
+            {t('sales.documents.detail.notes.description', 'Team notes keep a dated history, separate from the document note.')}
+          </p>
+          <NotesSection
+            entityId={record.id}
+            emptyLabel={t('sales.documents.detail.empty', 'Not set')}
+            viewerUserId={null}
+            viewerName={notesViewerLabel}
+            addActionLabel={commentEmptyState.actionLabel}
+            emptyState={{
+              title: commentEmptyState.title,
+              description: commentEmptyState.description,
+              actionLabel: commentEmptyState.actionLabel,
+            }}
+            translator={notesTranslator}
+            dataAdapter={salesNotesAdapter}
+            onActionChange={handleSectionActionChange}
+            renderIcon={renderDictionaryIcon}
+            renderColor={renderDictionaryColor}
+            iconSuggestions={ICON_SUGGESTIONS}
+            readMarkdownPreference={readMarkdownPreferenceCookie}
+            writeMarkdownPreference={writeMarkdownPreferenceCookie}
+          />
+        </div>
       )
     }
     if (activeTab === 'addresses') {

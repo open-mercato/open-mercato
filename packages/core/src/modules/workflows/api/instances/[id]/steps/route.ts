@@ -5,9 +5,9 @@
  * - GET /api/workflows/instances/[id]/steps - Per-step execution record
  *
  * `StepInstance` has always recorded `inputData`, `outputData`, `errorData`,
- * `executionTimeMs` and `retryCount`, but until this route no API or page read
- * any of it. The per-step I/O inspector and the run Gantt both need it, so the
- * read surface comes first.
+ * `enteredAt`, `exitedAt` and `retryCount`, but until this route no API or page
+ * read any of it. The per-step I/O inspector and the run Gantt both need it, so
+ * the read surface comes first.
  */
 
 import { NextRequest, NextResponse } from 'next/server'
@@ -47,6 +47,28 @@ function parsePositiveInt(raw: string | null, fallback: number): number {
   const parsed = Number.parseInt(raw, 10)
   if (!Number.isFinite(parsed)) return fallback
   return parsed
+}
+
+function toEpochMs(value: Date | string | null | undefined): number | null {
+  if (value == null) return null
+  const ms = value instanceof Date ? value.getTime() : Date.parse(value)
+  return Number.isFinite(ms) ? ms : null
+}
+
+/**
+ * @deprecated Compatibility bridge for `GET /api/workflows/instances/[id]/steps`
+ * while clients migrate off `executionTimeMs` to `enteredAt` / `exitedAt`.
+ * Derived in-memory from `exitedAt - enteredAt` for `COMPLETED` steps (`null`
+ * otherwise) without querying the lazy `step_instances.execution_time_ms`
+ * column. earliest-removal=0.13.0
+ */
+function deriveDeprecatedExecutionTimeMs(step: StepInstance): number | null {
+  if (step.status !== 'COMPLETED') return null
+  const enteredMs = toEpochMs(step.enteredAt)
+  const exitedMs = toEpochMs(step.exitedAt)
+  if (enteredMs === null || exitedMs === null) return null
+  const durationMs = Math.max(0, Math.round(exitedMs - enteredMs))
+  return Number.isSafeInteger(durationMs) ? durationMs : null
 }
 
 /**
@@ -109,9 +131,12 @@ export async function GET(request: NextRequest, context: RouteContext) {
 
     // A step waiting for an external agent carries a server-only envelope (the
     // run's principal and subject) on `outputData`; only its state and run id
-    // leave the server.
+    // leave the server. `executionTimeMs` is bridged in-memory for 0.12.0
+    // backwards compatibility (earliest-removal=0.13.0) without reading the
+    // lazy `step_instances.execution_time_ms` column.
     const data = steps.map((step: StepInstance) => ({
       ...step,
+      executionTimeMs: deriveDeprecatedExecutionTimeMs(step),
       outputData: stripDeferredEnvelope(step.outputData),
       deferredAgent: summarizeDeferredEnvelope(step.outputData),
     }))
@@ -136,7 +161,8 @@ export const openApi = {
     GET: {
       summary: 'Get workflow instance step executions',
       description:
-        'List the step executions recorded for a workflow instance, including per-step input, output, error payload, duration and attempt count.',
+        'List the step executions recorded for a workflow instance, including per-step input, output, error payload, timestamps and attempt count. ' +
+        'The response field `executionTimeMs` is deprecated (earliest-removal=0.13.0) and retained in 0.12.0 as a compatibility bridge derived in-memory from `exitedAt - enteredAt` for `COMPLETED` steps; derive duration from `enteredAt` and `exitedAt` instead.',
       tags: ['Workflows'],
       params: z.object({
         id: z.string().uuid(),
