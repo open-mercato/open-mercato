@@ -8,6 +8,9 @@ export function localizeIntegrationHealthMessage(
   if (details.reason === 'missing_oauth_state_secret') {
     return translate('integrations.detail.health.missingOauthStateSecret')
   }
+  if (details.reason === 'server_identity_disabled') {
+    return translate('integrations.detail.health.serverIdentityDisabled')
+  }
   return message
 }
 

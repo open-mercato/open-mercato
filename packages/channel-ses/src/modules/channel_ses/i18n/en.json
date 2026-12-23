@@ -6,5 +6,6 @@
   "channel_ses.credentials.fromAddress.placeholder": "no-reply@example.com",
   "channel_ses.credentials.region.helpText": "SES region used for this tenant connection. Requires OM_CHANNEL_SES_ALLOW_SERVER_IDENTITY=true to use the server AWS identity.",
   "channel_ses.credentials.region.label": "AWS region",
-  "channel_ses.credentials.region.placeholder": "eu-west-2"
+  "channel_ses.credentials.region.placeholder": "eu-west-2",
+  "channel_ses.errors.serverIdentityDisabled": "Amazon SES channels use the server AWS identity, which is disabled by default. An operator must set OM_CHANNEL_SES_ALLOW_SERVER_IDENTITY=true to allow SES channels."
 }

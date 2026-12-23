@@ -114,6 +114,7 @@ function makeContainer() {
     resolve: (name: string) => {
       if (name === 'em') return em
       if (name === 'commandBus') return commandBus
+      if (name === 'channelAdapterRegistry') return { get: () => undefined }
       throw new Error(`unexpected resolve: ${name}`)
     },
   } as unknown as AppContainer
@@ -364,6 +365,26 @@ describe('sendAsUser: authorizing a different mailbox owner', () => {
       status: 403,
       code: 'provider_is_tenant_scoped',
     })
+    expect(commandBus.execute).not.toHaveBeenCalled()
+    expect(enqueue).not.toHaveBeenCalled()
+  })
+
+  it('propagates channelAdapterRegistry resolution errors instead of bypassing the tenant-scope guard', async () => {
+    const { container, commandBus } = makeContainer()
+    const baseResolve = container.resolve.bind(container)
+    const registryError = new Error('broken channelAdapterRegistry construction')
+    container.resolve = ((name: string) => {
+      if (name === 'channelAdapterRegistry') throw registryError
+      return baseResolve(name)
+    }) as typeof container.resolve
+    primeStore({
+      channels: [{ ...channel, providerKey: 'ses', userId: USER }],
+      conversations: [],
+      mappings: [],
+      links: [],
+    })
+
+    await expect(sendAsUser(container, actor, input)).rejects.toThrow(registryError)
     expect(commandBus.execute).not.toHaveBeenCalled()
     expect(enqueue).not.toHaveBeenCalled()
   })

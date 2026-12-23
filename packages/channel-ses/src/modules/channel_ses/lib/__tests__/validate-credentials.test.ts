@@ -28,11 +28,12 @@ describe('SesChannelAdapter.validateCredentials', () => {
     process.env = originalEnv
   })
 
-  it('rejects empty credentials with per-field errors', async () => {
+  it('rejects empty credentials with per-field errors and structured error codes', async () => {
     const result = await validate({})
 
     expect(result.ok).toBe(false)
     expect(Object.keys(result.errors ?? {}).sort()).toEqual(['fromAddress', 'region'])
+    expect(result.errorCodes).toEqual({ region: 'required', fromAddress: 'required' })
   })
 
   it.each([
@@ -41,20 +42,22 @@ describe('SesChannelAdapter.validateCredentials', () => {
     'eu west 2',
     'a',
     '-eu-west-2',
-  ])('rejects malformed AWS region %s', async (region) => {
+  ])('rejects malformed AWS region %s with invalid_aws_region error code', async (region) => {
     process.env[SES_SERVER_IDENTITY_ENV_VAR] = 'true'
     const result = await validate({ ...validCredentials, region })
 
     expect(result.ok).toBe(false)
     expect(result.errors?.region).toBeDefined()
+    expect(result.errorCodes?.region).toBe('invalid_aws_region')
   })
 
-  it('rejects a malformed fromAddress', async () => {
+  it('rejects a malformed fromAddress with invalid_email error code', async () => {
     process.env[SES_SERVER_IDENTITY_ENV_VAR] = 'true'
     const result = await validate({ ...validCredentials, fromAddress: 'not-an-email' })
 
     expect(result.ok).toBe(false)
     expect(result.errors?.fromAddress).toBeDefined()
+    expect(result.errorCodes?.fromAddress).toBe('invalid_email')
   })
 
   it.each([undefined, 'false', '0', 'no'])('refuses valid credentials when server identity opt-in is %s', async (flagValue) => {

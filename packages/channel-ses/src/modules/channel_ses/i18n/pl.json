@@ -6,5 +6,6 @@
   "channel_ses.credentials.fromAddress.placeholder": "no-reply@example.com",
   "channel_ses.credentials.region.helpText": "Region SES używany dla połączenia tej dzierżawy. Wymaga OM_CHANNEL_SES_ALLOW_SERVER_IDENTITY=true, aby używać tożsamości AWS serwera.",
   "channel_ses.credentials.region.label": "Region AWS",
-  "channel_ses.credentials.region.placeholder": "eu-west-2"
+  "channel_ses.credentials.region.placeholder": "eu-west-2",
+  "channel_ses.errors.serverIdentityDisabled": "Kanały Amazon SES korzystają z tożsamości AWS serwera, która jest domyślnie wyłączona. Operator musi ustawić OM_CHANNEL_SES_ALLOW_SERVER_IDENTITY=true, aby zezwolić na kanały SES."
 }

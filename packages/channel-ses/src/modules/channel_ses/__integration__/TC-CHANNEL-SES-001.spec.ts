@@ -1,7 +1,13 @@
+import { randomUUID } from 'node:crypto'
 import { expect, test } from '@playwright/test'
-import { getAuthToken } from '@open-mercato/core/helpers/integration/authFixtures'
 import { apiRequest } from '@open-mercato/core/helpers/integration/api'
+import {
+  isolatedAppInstanceUnavailableReason,
+  startIsolatedAppInstance,
+  type IsolatedAppInstance,
+} from '@open-mercato/core/helpers/integration/appInstance'
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { createMinimalRoleUser, type ScopedActor } from '@open-mercato/core/helpers/integration/scopedActorFixtures'
 
 /**
  * TC-CHANNEL-SES-001 — Amazon SES tenant-scope enforcement, credential
@@ -10,149 +16,265 @@ import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixt
  * `@open-mercato/channel-ses` uses the server's ambient AWS credential chain
  * rather than per-tenant secrets. It therefore declares `channelScope: 'tenant'`
  * and implements `validateCredentials` so:
- *  - employees (and admins) calling the per-user connect route are refused with
- *    403 (`provider_is_tenant_scoped`), matching the SMTP control;
- *  - employees calling the admin tenant connect route are refused with 403;
- *  - admins calling the tenant connect route with empty `{}` receive 422
- *    field-level validation errors (`region`, `fromAddress`);
- *  - admins calling the tenant connect route with valid fields are refused with
- *    422 naming `OM_CHANNEL_SES_ALLOW_SERVER_IDENTITY` unless the operator
- *    explicitly opted into server AWS identity.
- *
- * Every request here fails authorization or validation, so no channel row is
- * persisted and no teardown is needed.
+ *  - a minimal per-user connector (`communication_channels.connect_user_channel`)
+ *    is refused with 403 (`provider_is_tenant_scoped`) on the per-user connect
+ *    route (matching the SMTP control) and refused with 403 on the tenant
+ *    connect route;
+ *  - a minimal tenant connector (`communication_channels.connect_user_channel`,
+ *    `communication_channels.connect_tenant_channel`, `communication_channels.admin`)
+ *    is still refused with 403 (`provider_is_tenant_scoped`) on the per-user
+ *    route and receives 422 structured field errors (`region`, `fromAddress`)
+ *    for empty credentials on the tenant route;
+ *  - on an isolated app instance with `OM_CHANNEL_SES_ALLOW_SERVER_IDENTITY=false`,
+ *    valid SES credentials are refused with 422 (`server_identity_disabled`) and
+ *    no channel is created;
+ *  - on an isolated app instance with `OM_CHANNEL_SES_ALLOW_SERVER_IDENTITY=true`,
+ *    valid SES credentials succeed (`201`) and the created tenant channel is
+ *    cleaned up via admin delete.
  */
 const TENANT_CONNECT = '/api/communication_channels/channels/connect/tenant-credentials'
 const PER_USER_CONNECT = '/api/communication_channels/channels/connect/credentials'
+const STATIC_READY_PATH = '/file.svg'
+const unavailableReason = isolatedAppInstanceUnavailableReason()
 
-const validSesPayload = {
-  region: 'eu-west-1',
-  fromAddress: 'me@example.test',
+function makeValidSesPayload(tag: string) {
+  return {
+    region: 'eu-west-1',
+    fromAddress: `ses-${tag}-${randomUUID().slice(0, 8)}@example.test`,
+  }
+}
+
+function useSesFlagInstance(flagValue: 'false' | 'true'): () => IsolatedAppInstance {
+  let instance: IsolatedAppInstance | null = null
+
+  test.beforeAll(async () => {
+    test.setTimeout(240_000)
+    instance = await startIsolatedAppInstance({
+      env: { OM_CHANNEL_SES_ALLOW_SERVER_IDENTITY: flagValue },
+      readyPath: STATIC_READY_PATH,
+    })
+  })
+
+  test.afterAll(async () => {
+    await instance?.stop()
+  })
+
+  return () => {
+    if (!instance) throw new Error(`[internal] isolated SES app instance (${flagValue}) is not running`)
+    return instance
+  }
 }
 
 test.describe('TC-CHANNEL-SES-001: Amazon SES tenant scope and server identity guard', () => {
-  test('employee per-user connect with providerKey=ses is refused (403, tenant-scoped), matching smtp control', async ({
+  test('minimal per-user actor is refused on per-user SES (matching SMTP control) and on tenant connect', async ({
     request,
   }) => {
-    const employeeToken = await getAuthToken(request, 'employee')
+    test.slow()
+    let perUserActor: ScopedActor | null = null
+    try {
+      perUserActor = await createMinimalRoleUser(request, {
+        label: 'ses-per-user',
+        features: ['communication_channels.connect_user_channel'],
+      })
 
-    const sesResponse = await apiRequest(request, 'POST', PER_USER_CONNECT, {
-      token: employeeToken,
-      data: {
-        providerKey: 'ses',
-        displayName: 'Personal SES (should be refused)',
-        credentials: validSesPayload,
-      },
-    })
-    expect(sesResponse.status(), 'route should not 5xx').toBeLessThan(500)
-    expect(sesResponse.status(), 'employee must not connect a personal SES channel').toBe(403)
-    const sesBody = await readJsonSafe<{ code?: string }>(sesResponse)
-    expect(sesBody?.code).toBe('provider_is_tenant_scoped')
-
-    const smtpResponse = await apiRequest(request, 'POST', PER_USER_CONNECT, {
-      token: employeeToken,
-      data: {
-        providerKey: 'smtp',
-        displayName: 'Personal SMTP control (should be refused)',
-        credentials: {
-          host: 'smtp.example.com',
-          port: 587,
-          tls: 'starttls',
-          user: 'mailer',
-          password: 'not-a-real-password',
-          fromAddress: 'me@example.test',
+      const sesResponse = await apiRequest(request, 'POST', PER_USER_CONNECT, {
+        token: perUserActor.token,
+        data: {
+          providerKey: 'ses',
+          displayName: 'Personal SES (should be refused)',
+          credentials: makeValidSesPayload('per-user'),
         },
-      },
-    })
-    expect(smtpResponse.status(), 'smtp control stays 403').toBe(403)
-    const smtpBody = await readJsonSafe<{ code?: string }>(smtpResponse)
-    expect(smtpBody?.code).toBe('provider_is_tenant_scoped')
+      })
+      expect(sesResponse.status(), 'route should not 5xx').toBeLessThan(500)
+      expect(sesResponse.status(), 'per-user actor must not connect a personal SES channel').toBe(403)
+      const sesBody = await readJsonSafe<{ code?: string }>(sesResponse)
+      expect(sesBody?.code).toBe('provider_is_tenant_scoped')
+
+      const smtpResponse = await apiRequest(request, 'POST', PER_USER_CONNECT, {
+        token: perUserActor.token,
+        data: {
+          providerKey: 'smtp',
+          displayName: 'Personal SMTP control (should be refused)',
+          credentials: {
+            host: 'smtp.example.com',
+            port: 587,
+            tls: 'starttls',
+            user: 'mailer',
+            password: 'not-a-real-password',
+            fromAddress: 'me@example.test',
+          },
+        },
+      })
+      expect(smtpResponse.status(), 'smtp control stays 403').toBe(403)
+      const smtpBody = await readJsonSafe<{ code?: string }>(smtpResponse)
+      expect(smtpBody?.code).toBe('provider_is_tenant_scoped')
+
+      const tenantResponse = await apiRequest(request, 'POST', TENANT_CONNECT, {
+        token: perUserActor.token,
+        data: {
+          providerKey: 'ses',
+          displayName: 'Per-user actor tenant SES (should be refused)',
+          credentials: makeValidSesPayload('per-user-tenant'),
+        },
+      })
+      expect(tenantResponse.status(), 'actor without connect_tenant_channel cannot call tenant connect').toBe(403)
+    } finally {
+      await perUserActor?.cleanup()
+    }
   })
 
-  test('admin per-user connect with providerKey=ses is refused (403, tenant-scoped)', async ({
+  test('minimal tenant-manager actor is refused on per-user SES and reaches validateCredentials for empty credentials', async ({
     request,
   }) => {
-    const adminToken = await getAuthToken(request, 'admin')
-    const response = await apiRequest(request, 'POST', PER_USER_CONNECT, {
-      token: adminToken,
-      data: {
-        providerKey: 'ses',
-        displayName: 'Admin personal SES (should be refused)',
-        credentials: validSesPayload,
-      },
-    })
+    test.slow()
+    let tenantActor: ScopedActor | null = null
+    try {
+      tenantActor = await createMinimalRoleUser(request, {
+        label: 'ses-tenant-mgr',
+        features: [
+          'communication_channels.connect_user_channel',
+          'communication_channels.connect_tenant_channel',
+        ],
+      })
 
-    expect(response.status()).toBe(403)
-    const body = await readJsonSafe<{ code?: string }>(response)
-    expect(body?.code).toBe('provider_is_tenant_scoped')
-  })
+      const perUserResponse = await apiRequest(request, 'POST', PER_USER_CONNECT, {
+        token: tenantActor.token,
+        data: {
+          providerKey: 'ses',
+          displayName: 'Tenant actor personal SES (should be refused)',
+          credentials: makeValidSesPayload('tenant-personal'),
+        },
+      })
+      expect(perUserResponse.status()).toBe(403)
+      const perUserBody = await readJsonSafe<{ code?: string }>(perUserResponse)
+      expect(perUserBody?.code).toBe('provider_is_tenant_scoped')
 
-  test('employee cannot call tenant-credentials connect route (403)', async ({ request }) => {
-    const employeeToken = await getAuthToken(request, 'employee')
-    const response = await apiRequest(request, 'POST', TENANT_CONNECT, {
-      token: employeeToken,
-      data: {
-        providerKey: 'ses',
-        displayName: 'Employee tenant SES (should be refused)',
-        credentials: validSesPayload,
-      },
-    })
-
-    expect(response.status()).toBe(403)
-  })
-
-  test('tenant connect with empty credentials reaches validateCredentials (422)', async ({
-    request,
-  }) => {
-    const adminToken = await getAuthToken(request, 'admin')
-    const response = await apiRequest(request, 'POST', TENANT_CONNECT, {
-      token: adminToken,
-      data: {
-        providerKey: 'ses',
-        displayName: 'SES — empty credentials',
-        credentials: {},
-      },
-    })
-
-    expect(response.status(), 'route should not 5xx').toBeLessThan(500)
-    expect(response.status(), 'authenticated request should not 401').not.toBe(401)
-    expect(response.status(), 'registered SES adapter should reject empty credentials').toBe(422)
-    const body = await readJsonSafe<{ fieldErrors?: Record<string, string> }>(response)
-    expect(Object.keys(body?.fieldErrors ?? {})).toEqual(
-      expect.arrayContaining(['region', 'fromAddress']),
-    )
-  })
-
-  test('tenant connect refuses valid SES credentials without the operator server-identity flag (422)', async ({
-    request,
-  }) => {
-    const adminToken = await getAuthToken(request, 'admin')
-    const response = await apiRequest(request, 'POST', TENANT_CONNECT, {
-      token: adminToken,
-      data: {
-        providerKey: 'ses',
-        displayName: 'SES — server identity disabled',
-        credentials: validSesPayload,
-      },
-    })
-
-    expect(response.status(), 'route should not 5xx').toBeLessThan(500)
-    expect(response.status(), 'server AWS identity must require explicit operator opt-in').toBe(422)
-    const body = await readJsonSafe<{
-      fieldErrors?: Record<string, string>
-      fieldErrorCodes?: Record<string, string>
-    }>(response)
-    expect(body?.fieldErrors?._form).toMatch(/OM_CHANNEL_SES_ALLOW_SERVER_IDENTITY/)
-    expect(body?.fieldErrorCodes?._form).toBe('server_identity_disabled')
+      const emptyResponse = await apiRequest(request, 'POST', TENANT_CONNECT, {
+        token: tenantActor.token,
+        data: {
+          providerKey: 'ses',
+          displayName: 'SES — empty credentials',
+          credentials: {},
+        },
+      })
+      expect(emptyResponse.status(), 'route should not 5xx').toBeLessThan(500)
+      expect(emptyResponse.status(), 'registered SES adapter should reject empty credentials').toBe(422)
+      const emptyBody = await readJsonSafe<{
+        fieldErrors?: Record<string, string>
+        fieldErrorCodes?: Record<string, string>
+      }>(emptyResponse)
+      expect(Object.keys(emptyBody?.fieldErrors ?? {})).toEqual(
+        expect.arrayContaining(['region', 'fromAddress']),
+      )
+      expect(emptyBody?.fieldErrorCodes).toMatchObject({
+        region: 'required',
+        fromAddress: 'required',
+      })
+    } finally {
+      await tenantActor?.cleanup()
+    }
   })
 
   test('both connect routes reject unauthenticated callers', async ({ request }) => {
     for (const url of [PER_USER_CONNECT, TENANT_CONNECT]) {
       const response = await apiRequest(request, 'POST', url, {
         token: '',
-        data: { providerKey: 'ses', displayName: 'SES', credentials: validSesPayload },
+        data: { providerKey: 'ses', displayName: 'SES', credentials: makeValidSesPayload('unauth') },
       })
       expect(response.status(), `${url} must require authentication`).toBe(401)
     }
+  })
+
+  test.describe('isolated instance with OM_CHANNEL_SES_ALLOW_SERVER_IDENTITY=false', () => {
+    test.skip(unavailableReason !== null, `Dedicated app instance ${unavailableReason}`)
+    const disabledInstance = useSesFlagInstance('false')
+
+    test('refuses valid SES credentials without operator opt-in (422, server_identity_disabled)', async ({
+      request,
+    }) => {
+      test.slow()
+      let tenantActor: ScopedActor | null = null
+      try {
+        tenantActor = await createMinimalRoleUser(request, {
+          label: 'ses-flag-off',
+          features: ['communication_channels.connect_tenant_channel'],
+        })
+
+        const response = await request.post(`${disabledInstance().baseUrl}${TENANT_CONNECT}`, {
+          headers: {
+            Authorization: `Bearer ${tenantActor.token}`,
+            'Content-Type': 'application/json',
+          },
+          data: {
+            providerKey: 'ses',
+            displayName: 'SES — server identity disabled',
+            credentials: makeValidSesPayload('flag-off'),
+          },
+        })
+
+        expect(response.status(), 'route should not 5xx').toBeLessThan(500)
+        expect(response.status(), 'server AWS identity must require explicit operator opt-in').toBe(422)
+        const body = await readJsonSafe<{
+          fieldErrors?: Record<string, string>
+          fieldErrorCodes?: Record<string, string>
+        }>(response)
+        expect(body?.fieldErrors?._form).toMatch(/OM_CHANNEL_SES_ALLOW_SERVER_IDENTITY/)
+        expect(body?.fieldErrorCodes?._form).toBe('server_identity_disabled')
+      } finally {
+        await tenantActor?.cleanup()
+      }
+    })
+  })
+
+  test.describe('isolated instance with OM_CHANNEL_SES_ALLOW_SERVER_IDENTITY=true', () => {
+    test.skip(unavailableReason !== null, `Dedicated app instance ${unavailableReason}`)
+    const enabledInstance = useSesFlagInstance('true')
+
+    test('allows a tenant-scoped SES connection once the operator enables server identity and cleans up', async ({
+      request,
+    }) => {
+      test.slow()
+      let tenantActor: ScopedActor | null = null
+      let createdChannelId: string | null = null
+      try {
+        tenantActor = await createMinimalRoleUser(request, {
+          label: 'ses-flag-on',
+          features: [
+            'communication_channels.connect_tenant_channel',
+            'communication_channels.admin',
+          ],
+        })
+
+        const payload = makeValidSesPayload('flag-on')
+        const response = await request.post(`${enabledInstance().baseUrl}${TENANT_CONNECT}`, {
+          headers: {
+            Authorization: `Bearer ${tenantActor.token}`,
+            'Content-Type': 'application/json',
+          },
+          data: {
+            providerKey: 'ses',
+            displayName: 'SES — server identity enabled',
+            credentials: payload,
+          },
+        })
+
+        expect(response.status(), 'operator opt-in allows connecting a tenant SES channel').toBe(201)
+        const body = await readJsonSafe<{ channelId?: string; externalIdentifier?: string }>(response)
+        expect(typeof body?.channelId).toBe('string')
+        createdChannelId = body?.channelId ?? null
+        expect(body?.externalIdentifier).toBe(payload.fromAddress)
+      } finally {
+        if (createdChannelId && tenantActor) {
+          const del = await request.delete(
+            `${enabledInstance().baseUrl}/api/communication_channels/admin/channels/${encodeURIComponent(createdChannelId)}`,
+            {
+              headers: { Authorization: `Bearer ${tenantActor.token}` },
+            },
+          )
+          expect(del.status(), 'cleanup of connected tenant SES channel').toBe(204)
+        }
+        await tenantActor?.cleanup()
+      }
+    })
   })
 })

@@ -27,6 +27,24 @@ describe('integration health diagnostic localization', () => {
       .toBe('Provider unavailable')
   })
 
+  it('translates server_identity_disabled for Polish and English operators while preserving the env var name', () => {
+    const plMessage = localizeIntegrationHealthMessage(
+      'Amazon SES channels use the server AWS identity, which is disabled by default.',
+      { reason: 'server_identity_disabled' },
+      createTranslator(pl),
+    )
+    expect(plMessage).toBe(pl['integrations.detail.health.serverIdentityDisabled'])
+    expect(plMessage).toContain('OM_CHANNEL_SES_ALLOW_SERVER_IDENTITY=true')
+
+    const enMessage = localizeIntegrationHealthMessage(
+      'Amazon SES channels use the server AWS identity, which is disabled by default.',
+      { reason: 'server_identity_disabled' },
+      createTranslator(en),
+    )
+    expect(enMessage).toBe(en['integrations.detail.health.serverIdentityDisabled'])
+    expect(enMessage).toContain('OM_CHANNEL_SES_ALLOW_SERVER_IDENTITY=true')
+  })
+
   it('preserves the absence of an unrelated message', () => {
     expect(localizeIntegrationHealthMessage(null, {}, createTranslator(pl))).toBeNull()
   })

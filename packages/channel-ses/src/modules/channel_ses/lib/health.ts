@@ -1,6 +1,7 @@
 import { GetAccountCommand, SESv2Client } from '@aws-sdk/client-sesv2'
 import type { IntegrationScope } from '@open-mercato/shared/modules/integrations/types'
 import { withTimeout } from '@open-mercato/shared/lib/http/fetchWithTimeout'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import {
   SES_SERVER_IDENTITY_DISABLED_MESSAGE,
   isSesServerIdentityAllowed,
@@ -19,9 +20,10 @@ export const channelSesHealthCheck = {
     _scope: IntegrationScope,
   ): Promise<HealthCheckResult> {
     if (!isSesServerIdentityAllowed()) {
+      const { t } = await resolveTranslations()
       return {
         status: 'unhealthy',
-        message: SES_SERVER_IDENTITY_DISABLED_MESSAGE,
+        message: t('channel_ses.errors.serverIdentityDisabled', SES_SERVER_IDENTITY_DISABLED_MESSAGE),
         details: { reason: 'server_identity_disabled' },
       }
     }

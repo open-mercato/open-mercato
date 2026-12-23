@@ -46,6 +46,7 @@
   "integrations.detail.health.meaning.unconfigured": "Añade credenciales y ejecuta una comprobación de salud, o espera al sondeo programado.",
   "integrations.detail.health.missingOauthStateSecret": "El secreto de estado de OAuth no está configurado.",
   "integrations.detail.health.neverChecked": "Nunca verificado",
+  "integrations.detail.health.serverIdentityDisabled": "Los canales de Amazon SES utilizan la identidad de AWS del servidor, que está desactivada de forma predeterminada. Un operador debe establecer OM_CHANNEL_SES_ALLOW_SERVER_IDENTITY=true para permitir canales de SES.",
   "integrations.detail.health.title": "Estado de salud",
   "integrations.detail.health.unconfigured": "Sin configurar",
   "integrations.detail.health.unhealthy": "No saludable",

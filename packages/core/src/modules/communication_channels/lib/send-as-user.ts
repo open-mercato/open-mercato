@@ -715,13 +715,11 @@ async function resolveSendableChannel(
       code: 'channel_unavailable',
     }
   }
-  let adapterRegistry: ChannelAdapterRegistry | null = null
-  try {
-    adapterRegistry = container.resolve('channelAdapterRegistry') as ChannelAdapterRegistry
-  } catch {
-    adapterRegistry = null
+  const adapterRegistry = container.resolve('channelAdapterRegistry') as ChannelAdapterRegistry
+  if (!adapterRegistry || typeof adapterRegistry.get !== 'function') {
+    throw new Error('[internal] channelAdapterRegistry is unavailable')
   }
-  if (adapterRegistry?.get(providerKey)?.channelScope === 'tenant') {
+  if (adapterRegistry.get(providerKey)?.channelScope === 'tenant') {
     const { t } = await resolveTranslations()
     return {
       ok: false,
