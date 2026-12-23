@@ -7,6 +7,8 @@ const SLAB_BUFFER_BYTES = 64 * 1024
 const MAX_DICT_SCAN_BACK_BYTES = 256 * 1024
 const MAX_DICT_NESTING_DEPTH = 16
 const MAX_INDIRECT_RESOLUTION_DEPTH = 4
+const MAX_INLINE_IMAGE_DEPTH = 2
+const MAX_INLINE_EI_CANDIDATES = 8
 const MAX_IMAGE_DIMENSION = 32_768
 const DEFAULT_MONOCHROME_MAX_COMPRESSION_RATIO = 500
 const CCITT_DEFAULT_COLUMNS = 1728
@@ -316,82 +318,6 @@ function findMatchingDictStart(buf: Buffer, scanStart: number, dictEnd: number):
   return -1
 }
 
-type PrecedingDictEndResult =
-  | { kind: 'none' }
-  | { kind: 'invalid' }
-  | { kind: 'found'; dictEnd: number }
-
-function findPrecedingDictEnd(buf: Buffer, streamKeywordPos: number): PrecedingDictEndResult {
-  let back = streamKeywordPos - 1
-  while (back >= 0 && isPdfWhitespace(buf[back])) back -= 1
-  if (back >= 1 && buf[back] === 0x3e && buf[back - 1] === 0x3e) {
-    return { kind: 'found', dictEnd: back - 1 }
-  }
-
-  // Comments may sit between `>>` and `stream`. Search backward within the bounded
-  // window and confirm forward that only whitespace/comments lie between `>>` and `stream`.
-  const searchFloor = Math.max(0, streamKeywordPos - MAX_DICT_SCAN_BACK_BYTES)
-  let searchFrom = streamKeywordPos - 2
-  while (searchFrom >= searchFloor) {
-    const candidate = buf.lastIndexOf('>>', searchFrom, 'latin1')
-    if (candidate < searchFloor) break
-    if (skipWhitespaceAndComments(buf, candidate + 2, streamKeywordPos) === streamKeywordPos) {
-      return { kind: 'found', dictEnd: candidate }
-    }
-    searchFrom = candidate - 1
-  }
-
-  // If the entire bounded lookback window is whitespace/comments, an oversized comment
-  // (>256 KB) may be hiding a stream dictionary — fail closed rather than skipping.
-  if (searchFloor > 0 && skipWhitespaceAndComments(buf, searchFloor, streamKeywordPos) === streamKeywordPos) {
-    return { kind: 'invalid' }
-  }
-  return { kind: 'none' }
-}
-
-type LocatedStreamDict =
-  | { kind: 'none' }
-  | { kind: 'invalid' }
-  | { kind: 'dict'; entries: Map<string, PdfValue> }
-
-function locatePrecedingStreamDict(buf: Buffer, streamKeywordPos: number): LocatedStreamDict {
-  const endResult = findPrecedingDictEnd(buf, streamKeywordPos)
-  if (endResult.kind === 'none') return { kind: 'none' }
-  if (endResult.kind === 'invalid') return { kind: 'invalid' }
-  const { dictEnd } = endResult
-
-  const minFloor = Math.max(0, dictEnd - MAX_DICT_SCAN_BACK_BYTES)
-
-  // Fast single attempt from the nearest preceding `obj` boundary.
-  let objSearch = dictEnd
-  while (objSearch >= minFloor) {
-    const objIdx = buf.lastIndexOf(OBJ_TOKEN, objSearch)
-    if (objIdx < minFloor) break
-    const beforeOk = objIdx === 0 || isPdfBoundary(buf[objIdx - 1])
-    const afterOk = isPdfBoundary(buf[objIdx + 3])
-    if (beforeOk && afterOk) {
-      const dictStart = findMatchingDictStart(buf, objIdx + 3, dictEnd)
-      if (dictStart >= 0) {
-        const parsed = parsePdfValue(buf, dictStart, dictEnd + 2, 0)
-        if (parsed && parsed.value.kind === 'dict' && parsed.next === dictEnd + 2) {
-          return { kind: 'dict', entries: parsed.value.entries }
-        }
-      }
-      break
-    }
-    objSearch = objIdx - 1
-  }
-
-  // Single bounded O(N) fallback from `minFloor` (prevents quadratic scans on repeated `obj`).
-  const dictStart = findMatchingDictStart(buf, minFloor, dictEnd)
-  if (dictStart < 0) return { kind: 'invalid' }
-  const parsed = parsePdfValue(buf, dictStart, dictEnd + 2, 0)
-  if (parsed && parsed.value.kind === 'dict' && parsed.next === dictEnd + 2) {
-    return { kind: 'dict', entries: parsed.value.entries }
-  }
-  return { kind: 'invalid' }
-}
-
 function isPrecededByCommentOnLine(buf: Buffer, offset: number): boolean {
   let cursor = offset - 1
   while (cursor >= 0 && buf[cursor] !== 0x0a && buf[cursor] !== 0x0d) {
@@ -401,8 +327,56 @@ function isPrecededByCommentOnLine(buf: Buffer, offset: number): boolean {
   return false
 }
 
-function buildIndirectObjectIndex(buf: Buffer): Map<string, number[]> {
-  const index = new Map<string, number[]>()
+type PrecedingDictEndResult =
+  | { kind: 'none' }
+  | { kind: 'found'; dictEnd: number }
+
+function findPrecedingDictEnd(buf: Buffer, streamKeywordPos: number): PrecedingDictEndResult {
+  // Walk backward across arbitrary-length PDF whitespace and `% ...` comments
+  // line by line (no bounded window that an oversized comment could bypass).
+  let cursor = streamKeywordPos - 1
+  while (cursor >= 0) {
+    while (cursor >= 0 && isPdfWhitespace(buf[cursor])) cursor -= 1
+    if (cursor < 0) return { kind: 'none' }
+
+    // Find start of current line and check if cursor lies inside a `%` comment.
+    let lineStart = cursor
+    while (lineStart > 0 && buf[lineStart - 1] !== 0x0a && buf[lineStart - 1] !== 0x0d) {
+      lineStart -= 1
+    }
+    let commentIdx = -1
+    for (let scan = lineStart; scan <= cursor; scan += 1) {
+      if (buf[scan] === 0x25) {
+        commentIdx = scan
+        break
+      }
+    }
+    if (commentIdx >= 0) {
+      cursor = commentIdx - 1
+      continue
+    }
+
+    if (cursor >= 1 && buf[cursor] === 0x3e && buf[cursor - 1] === 0x3e) {
+      return { kind: 'found', dictEnd: cursor - 1 }
+    }
+    return { kind: 'none' }
+  }
+  return { kind: 'none' }
+}
+
+type IndirectObjectHeader = {
+  headerStart: number
+  bodyStart: number
+}
+
+type IndirectObjectIndex = {
+  byKey: Map<string, number[]>
+  headers: IndirectObjectHeader[]
+}
+
+function buildIndirectObjectIndex(buf: Buffer): IndirectObjectIndex {
+  const byKey = new Map<string, number[]>()
+  const headers: IndirectObjectHeader[] = []
   let pos = 0
   while (pos < buf.length) {
     const objIdx = buf.indexOf(OBJ_TOKEN, pos)
@@ -428,24 +402,127 @@ function buildIndirectObjectIndex(buf: Buffer): Map<string, number[]> {
     const objNum = Number(buf.toString('latin1', numStart, numEnd))
     const genNum = Number(buf.toString('latin1', genStart, genEnd))
     if (!Number.isSafeInteger(objNum) || !Number.isSafeInteger(genNum)) continue
+    const bodyStart = objIdx + 3
+    headers.push({ headerStart: numStart, bodyStart })
     const key = `${objNum}:${genNum}`
-    const existing = index.get(key)
-    if (existing) existing.push(objIdx + 3)
-    else index.set(key, [objIdx + 3])
+    const existing = byKey.get(key)
+    if (existing) existing.push(bodyStart)
+    else byKey.set(key, [bodyStart])
   }
-  return index
+  return { byKey, headers }
+}
+
+function findHeaderIndexBefore(headers: readonly IndirectObjectHeader[], offset: number): number {
+  let low = 0
+  let high = headers.length - 1
+  let best = -1
+  while (low <= high) {
+    const mid = (low + high) >> 1
+    if (headers[mid].bodyStart <= offset) {
+      best = mid
+      low = mid + 1
+    } else {
+      high = mid - 1
+    }
+  }
+  return best
+}
+
+type LocatedStreamDict =
+  | { kind: 'none' }
+  | { kind: 'invalid' }
+  | { kind: 'dict'; entries: Map<string, PdfValue> }
+
+function parseDictAtBodyStart(
+  buf: Buffer,
+  bodyStart: number,
+  dictEnd: number,
+): Map<string, PdfValue> | null {
+  const dictStart = skipWhitespaceAndComments(buf, bodyStart, dictEnd + 2)
+  if (dictStart + 1 >= dictEnd + 2 || buf[dictStart] !== 0x3c || buf[dictStart + 1] !== 0x3c) {
+    return null
+  }
+  const parsed = parsePdfValue(buf, dictStart, dictEnd + 2, 0)
+  if (parsed && parsed.value.kind === 'dict' && parsed.next === dictEnd + 2) {
+    return parsed.value.entries
+  }
+  return null
+}
+
+function locatePrecedingStreamDict(
+  buf: Buffer,
+  streamKeywordPos: number,
+  getIndex: () => IndirectObjectIndex,
+): LocatedStreamDict {
+  const endResult = findPrecedingDictEnd(buf, streamKeywordPos)
+  if (endResult.kind === 'none') return { kind: 'none' }
+  const { dictEnd } = endResult
+
+  const { headers } = getIndex()
+  const nearestIdx = findHeaderIndexBefore(headers, dictEnd)
+
+  // Inspect indirect object headers (`N G obj`) preceding `dictEnd`, preferring the
+  // outermost valid stream dictionary so a fake `N G obj << ... %` embedded inside
+  // a literal string cannot mask the real enclosing stream dictionary.
+  let outermostDict: Map<string, PdfValue> | null = null
+  let checkedOversizedObject = false
+
+  if (nearestIdx >= 0) {
+    // Walk backward across candidate `N G obj` headers while within MAX_DICT_SCAN_BACK_BYTES
+    // (or stopping cleanly once we pass a top-level `endobj` / `endstream` that has no
+    // literal-string opening before it). Cap at 32 headers to keep worst-case linear.
+    const floorIdx = Math.max(0, nearestIdx - 31)
+    for (let idx = nearestIdx; idx >= floorIdx; idx -= 1) {
+      const candidate = headers[idx]
+      if (dictEnd - candidate.bodyStart > MAX_DICT_SCAN_BACK_BYTES) {
+        checkedOversizedObject = true
+        break
+      }
+      const parsed = parseDictAtBodyStart(buf, candidate.bodyStart, dictEnd)
+      if (parsed) {
+        outermostDict = parsed
+      }
+      // If no earlier header can wrap `candidate` (e.g. an earlier `endstream` precedes
+      // `candidate` without any `(` between it and `candidate`), we still allow one step
+      // back when `outermostDict` was found only inside a string; stopping after finding
+      // an enclosing header preceded by top-level `endobj` with no `(` avoids extra work.
+      if (outermostDict && idx > floorIdx) {
+        const prevHeader = headers[idx - 1]
+        const span = buf.subarray(prevHeader.bodyStart, candidate.headerStart)
+        if (!span.includes(0x28)) break
+      }
+    }
+  }
+
+  if (outermostDict) {
+    return { kind: 'dict', entries: outermostDict }
+  }
+
+  // Fallback for synthetic/bare stream objects without an `N G obj` header only when
+  // starting at offset 0 (never slicing mid-file / mid-string at an arbitrary floor).
+  if (!checkedOversizedObject && dictEnd <= MAX_DICT_SCAN_BACK_BYTES) {
+    const dictStart = findMatchingDictStart(buf, 0, dictEnd)
+    if (dictStart >= 0) {
+      const parsed = parsePdfValue(buf, dictStart, dictEnd + 2, 0)
+      if (parsed && parsed.value.kind === 'dict' && parsed.next === dictEnd + 2) {
+        return { kind: 'dict', entries: parsed.value.entries }
+      }
+    }
+  }
+
+  return { kind: 'invalid' }
 }
 
 function resolveAllIndirectValues(
   buf: Buffer,
   value: PdfValue | undefined,
-  getIndex: () => Map<string, number[]>,
+  getIndex: () => IndirectObjectIndex,
   depth = 0,
 ): PdfValue[] | null {
   if (!value) return []
   if (value.kind !== 'ref') return [value]
   if (depth >= MAX_INDIRECT_RESOLUTION_DEPTH) return null
-  const offsets = getIndex().get(`${value.objNum}:${value.genNum}`)
+  const offsets = getIndex().byKey.get(`${value.objNum}:${value.genNum}`)
   if (!offsets || offsets.length === 0) return null
   const resolvedValues: PdfValue[] = []
   for (const offset of offsets) {
@@ -461,7 +538,7 @@ function resolveAllIndirectValues(
 function resolveUniqueNonNegativeInt(
   buf: Buffer,
   value: PdfValue | undefined,
-  getIndex: () => Map<string, number[]>,
+  getIndex: () => IndirectObjectIndex,
 ): number | null {
   const resolved = resolveAllIndirectValues(buf, value, getIndex)
   if (!resolved || resolved.length === 0) return null
@@ -476,27 +553,34 @@ function resolveUniqueNonNegativeInt(
   return uniqueValue
 }
 
-function resolveMaxNonNegativeInt(
+type OptionalIntResolution =
+  | { kind: 'absent' }
+  | { kind: 'invalid' }
+  | { kind: 'value'; value: number }
+
+function resolveStrictMaxNonNegativeInt(
   buf: Buffer,
   value: PdfValue | undefined,
-  getIndex: () => Map<string, number[]>,
-): number | null {
+  getIndex: () => IndirectObjectIndex,
+): OptionalIntResolution {
+  if (value === undefined || value.kind === 'null') return { kind: 'absent' }
   const resolved = resolveAllIndirectValues(buf, value, getIndex)
-  if (!resolved || resolved.length === 0) return null
+  if (!resolved || resolved.length === 0) return { kind: 'invalid' }
   let maxValue: number | null = null
   for (const candidate of resolved) {
+    if (candidate.kind === 'null') continue
     if (candidate.kind !== 'number' || !Number.isSafeInteger(candidate.value) || candidate.value < 0) {
-      continue
+      return { kind: 'invalid' }
     }
     maxValue = maxValue === null ? candidate.value : Math.max(maxValue, candidate.value)
   }
-  return maxValue
+  return maxValue === null ? { kind: 'absent' } : { kind: 'value', value: maxValue }
 }
 
 function extractFilterNamesFromValue(
   buf: Buffer,
   value: PdfValue,
-  getIndex: () => Map<string, number[]>,
+  getIndex: () => IndirectObjectIndex,
 ): string[] | null {
   if (value.kind === 'null') return []
   if (value.kind === 'name') return [value.value]
@@ -522,7 +606,7 @@ function extractFilterNamesFromValue(
 function resolveFilterNamesFromEntry(
   buf: Buffer,
   rawFilter: PdfValue | undefined,
-  getIndex: () => Map<string, number[]>,
+  getIndex: () => IndirectObjectIndex,
 ): string[] | null {
   if (rawFilter === undefined || rawFilter.kind === 'null') return []
   const resolved = resolveAllIndirectValues(buf, rawFilter, getIndex)
@@ -537,7 +621,6 @@ function resolveFilterNamesFromEntry(
       canonical.length !== list.length
       || canonical.some((name, idx) => normalizeFilterName(name) !== normalizeFilterName(list[idx]))
     ) {
-      // Conflicting shadowed indirect definitions — fail closed.
       return null
     }
   }
@@ -547,7 +630,7 @@ function resolveFilterNamesFromEntry(
 function resolveStreamFilterNames(
   buf: Buffer,
   dict: Map<string, PdfValue>,
-  getIndex: () => Map<string, number[]>,
+  getIndex: () => IndirectObjectIndex,
 ): string[] | null {
   // Match pdfjs-dist `dict.get("F", "Filter")`: check abbreviated `/F` before `/Filter`.
   // In standard PDFs, `/F` can also be a file-specification string/dict; only treat
@@ -566,24 +649,59 @@ function resolveStreamFilterNames(
   return resolveFilterNamesFromEntry(buf, dict.get('Filter'), getIndex)
 }
 
-function resolveDecodeParmsList(
+function extractParmsDictListFromValue(
   buf: Buffer,
-  rawParms: PdfValue | undefined,
-  getIndex: () => Map<string, number[]>,
-): Array<Map<string, PdfValue> | null> {
-  const resolved = resolveAllIndirectValues(buf, rawParms, getIndex)
-  if (!resolved || resolved.length === 0) return []
-  const first = resolved[0]
-  if (first.kind === 'null') return []
-  if (first.kind === 'dict') return [first.entries]
-  if (first.kind === 'array') {
-    return first.items.map((item) => {
-      const resolvedItem = resolveAllIndirectValues(buf, item, getIndex)
-      const entry = resolvedItem?.[0]
-      return entry && entry.kind === 'dict' ? entry.entries : null
-    })
+  value: PdfValue,
+  getIndex: () => IndirectObjectIndex,
+): Array<Map<string, PdfValue> | null> | null {
+  if (value.kind === 'null') return []
+  if (value.kind === 'dict') return [value.entries]
+  if (value.kind === 'array') {
+    const result: Array<Map<string, PdfValue> | null> = []
+    for (const item of value.items) {
+      if (item.kind === 'null') {
+        result.push(null)
+        continue
+      }
+      const resolvedItems = resolveAllIndirectValues(buf, item, getIndex)
+      if (!resolvedItems || resolvedItems.length === 0) return null
+      if (resolvedItems.length > 1) return null
+      const entry = resolvedItems[0]
+      if (entry.kind === 'null') result.push(null)
+      else if (entry.kind === 'dict') result.push(entry.entries)
+      else return null
+    }
+    return result
   }
-  return []
+  return null
+}
+
+function resolveDecodeParmsCandidates(
+  buf: Buffer,
+  dict: Map<string, PdfValue>,
+  getIndex: () => IndirectObjectIndex,
+): Array<Array<Map<string, PdfValue> | null>> | null {
+  // Match pdfjs-dist `dict.get("DP", "DecodeParms")` (`/DP` takes precedence over `/DecodeParms`),
+  // and if both keys are present or an indirect ref has shadowed definitions, inspect every
+  // candidate definition and fail closed on any unresolved indirect reference.
+  const sources: PdfValue[] = []
+  const rawDp = dict.get('DP')
+  const rawDecodeParms = dict.get('DecodeParms')
+  if (rawDp !== undefined && rawDp.kind !== 'null') sources.push(rawDp)
+  if (rawDecodeParms !== undefined && rawDecodeParms.kind !== 'null') sources.push(rawDecodeParms)
+  if (sources.length === 0) return []
+
+  const allCandidates: Array<Array<Map<string, PdfValue> | null>> = []
+  for (const source of sources) {
+    const resolved = resolveAllIndirectValues(buf, source, getIndex)
+    if (!resolved || resolved.length === 0) return null
+    for (const candidate of resolved) {
+      const list = extractParmsDictListFromValue(buf, candidate, getIndex)
+      if (list === null) return null
+      allCandidates.push(list)
+    }
+  }
+  return allCandidates
 }
 
 function normalizeFilterName(name: string): string {
@@ -643,8 +761,6 @@ function hasPdfEncryptEntry(buf: Buffer): boolean {
 }
 
 function skipStreamKeywordToNextLine(buf: Buffer, afterKeywordPos: number): number {
-  // Match pdfjs-dist `Lexer.skipToNextLine()`: advance past any bytes up to and
-  // including the next CRLF, LF, or CR.
   let cursor = afterKeywordPos
   while (cursor < buf.length) {
     const byte = buf[cursor]
@@ -771,7 +887,7 @@ function createSlabBufferWriter(maxOutputBytes: number, keepOutput: boolean): Sl
 }
 
 type StageDecodeResult =
-  | { ok: true; expandedBytes: number; output: Buffer | null }
+  | { ok: true; expandedBytes: number; output: Buffer | null; inlineCandidate: Buffer | null }
   | { ok: false; code: 'limit' | 'data' | 'aborted' }
 
 function decodeAsciiHexBounded(input: Buffer, maxOutputBytes: number, keepOutput: boolean): StageDecodeResult {
@@ -794,7 +910,8 @@ function decodeAsciiHexBounded(input: Buffer, maxOutputBytes: number, keepOutput
   if (highNibble >= 0) {
     if (!writer.writeByte(highNibble << 4)) return { ok: false, code: 'limit' }
   }
-  return { ok: true, expandedBytes: writer.size(), output: keepOutput ? writer.toBuffer() : null }
+  const output = keepOutput ? writer.toBuffer() : null
+  return { ok: true, expandedBytes: writer.size(), output, inlineCandidate: output }
 }
 
 function decodeAscii85Bounded(input: Buffer, maxOutputBytes: number, keepOutput: boolean): StageDecodeResult {
@@ -844,7 +961,8 @@ function decodeAscii85Bounded(input: Buffer, maxOutputBytes: number, keepOutput:
     }
   }
 
-  return { ok: true, expandedBytes: writer.size(), output: keepOutput ? writer.toBuffer() : null }
+  const output = keepOutput ? writer.toBuffer() : null
+  return { ok: true, expandedBytes: writer.size(), output, inlineCandidate: output }
 }
 
 function decodeRunLengthBounded(input: Buffer, maxOutputBytes: number, keepOutput: boolean): StageDecodeResult {
@@ -871,7 +989,8 @@ function decodeRunLengthBounded(input: Buffer, maxOutputBytes: number, keepOutpu
     }
   }
 
-  return { ok: true, expandedBytes: writer.size(), output: keepOutput ? writer.toBuffer() : null }
+  const output = keepOutput ? writer.toBuffer() : null
+  return { ok: true, expandedBytes: writer.size(), output, inlineCandidate: output }
 }
 
 function decodeLzwBounded(
@@ -973,7 +1092,23 @@ function decodeLzwBounded(
     prevCode = code
   }
 
-  return { ok: true, expandedBytes: writer.size(), output: keepOutput ? writer.toBuffer() : null }
+  const output = keepOutput ? writer.toBuffer() : null
+  return { ok: true, expandedBytes: writer.size(), output, inlineCandidate: output }
+}
+
+function findInlineImageTokenOffset(chunk: Buffer, tail: Buffer): number {
+  const combined = tail.length > 0 ? Buffer.concat([tail, chunk]) : chunk
+  let searchPos = 0
+  while (searchPos + 2 <= combined.length) {
+    const biIdx = combined.indexOf('BI', searchPos, 'latin1')
+    if (biIdx < 0) return -1
+    const beforeOk = biIdx === 0 || isPdfBoundary(combined[biIdx - 1])
+    const afterByte = combined[biIdx + 2]
+    const afterOk = afterByte !== undefined && isPdfBoundary(afterByte)
+    if (beforeOk && afterOk) return biIdx
+    searchPos = biIdx + 2
+  }
+  return -1
 }
 
 function decompressStreamBounded(
@@ -981,13 +1116,19 @@ function decompressStreamBounded(
   maxOutputBytes: number,
   keepOutput: boolean,
   mode: 'flate' | 'flate-raw' | 'brotli',
+  captureInlineImages: boolean,
   signal?: AbortSignal,
 ): Promise<StageDecodeResult> {
   if (signal?.aborted) {
     return Promise.resolve({ ok: false, code: 'aborted' })
   }
   if (input.length === 0) {
-    return Promise.resolve({ ok: true, expandedBytes: 0, output: keepOutput ? Buffer.alloc(0) : null })
+    return Promise.resolve({
+      ok: true,
+      expandedBytes: 0,
+      output: keepOutput ? Buffer.alloc(0) : null,
+      inlineCandidate: null,
+    })
   }
   if (maxOutputBytes <= 0) {
     return Promise.resolve({ ok: false, code: 'limit' })
@@ -1002,6 +1143,9 @@ function decompressStreamBounded(
           : createInflate({ chunkSize: INFLATE_OUTPUT_CHUNK_BYTES, maxOutputLength: maxOutputBytes })
 
     const chunks: Buffer[] = []
+    const inlineChunks: Buffer[] = []
+    let inlineCaptureActive = false
+    let inlineTail: Buffer = Buffer.alloc(0)
     let expandedBytes = 0
     let settled = false
     let offset = 0
@@ -1029,29 +1173,39 @@ function decompressStreamBounded(
         finish({ ok: false, code: 'limit' })
         return
       }
-      if (keepOutput) chunks.push(chunk)
+      if (keepOutput) {
+        chunks.push(chunk)
+      } else if (captureInlineImages) {
+        if (inlineCaptureActive) {
+          inlineChunks.push(chunk)
+        } else {
+          const biOffset = findInlineImageTokenOffset(chunk, inlineTail)
+          if (biOffset >= 0) {
+            inlineCaptureActive = true
+            const combined = inlineTail.length > 0 ? Buffer.concat([inlineTail, chunk]) : chunk
+            inlineChunks.push(combined.subarray(biOffset))
+          } else {
+            const tailStart = Math.max(0, chunk.length - 3)
+            inlineTail = Buffer.from(chunk.subarray(tailStart))
+          }
+        }
+      }
     })
 
     decompressor.on('end', () => {
-      finish({
-        ok: true,
-        expandedBytes,
-        output: keepOutput ? Buffer.concat(chunks, expandedBytes) : null,
-      })
+      const output = keepOutput ? Buffer.concat(chunks, expandedBytes) : null
+      const inlineCandidate = keepOutput
+        ? output
+        : inlineCaptureActive
+          ? Buffer.concat(inlineChunks)
+          : null
+      finish({ ok: true, expandedBytes, output, inlineCandidate })
     })
 
     decompressor.on('error', (error: NodeJS.ErrnoException) => {
       if (settled) return
       if (error.code === 'ERR_BUFFER_TOO_LARGE') {
         finish({ ok: false, code: 'limit' })
-        return
-      }
-      if (mode !== 'brotli' && error.code === 'Z_BUF_ERROR' && expandedBytes > 0) {
-        finish({
-          ok: true,
-          expandedBytes,
-          output: keepOutput ? Buffer.concat(chunks, expandedBytes) : null,
-        })
         return
       }
       finish({ ok: false, code: 'data' })
@@ -1083,16 +1237,52 @@ async function decodeFlateWithRawFallback(
   input: Buffer,
   maxOutputBytes: number,
   keepOutput: boolean,
+  captureInlineImages: boolean,
   signal?: AbortSignal,
 ): Promise<StageDecodeResult> {
-  const zlibResult = await decompressStreamBounded(input, maxOutputBytes, keepOutput, 'flate', signal)
+  const zlibResult = await decompressStreamBounded(
+    input,
+    maxOutputBytes,
+    keepOutput,
+    'flate',
+    captureInlineImages,
+    signal,
+  )
   if (zlibResult.ok || zlibResult.code === 'limit' || zlibResult.code === 'aborted') return zlibResult
-  return decompressStreamBounded(input, maxOutputBytes, keepOutput, 'flate-raw', signal)
+  // Fallback for raw deflate streams or legacy zlib streams missing only the 4-byte
+  // Adler-32 trailer (requires genuine Z_STREAM_END; truncated streams still fail closed).
+  if (input.length > 2) {
+    const strippedHeaderResult = await decompressStreamBounded(
+      input.subarray(2),
+      maxOutputBytes,
+      keepOutput,
+      'flate-raw',
+      captureInlineImages,
+      signal,
+    )
+    if (
+      strippedHeaderResult.ok
+      || strippedHeaderResult.code === 'limit'
+      || strippedHeaderResult.code === 'aborted'
+    ) {
+      return strippedHeaderResult
+    }
+  }
+  return decompressStreamBounded(input, maxOutputBytes, keepOutput, 'flate-raw', captureInlineImages, signal)
 }
 
 function parseJpegDimensions(input: Buffer): { width: number; height: number } | null {
-  if (input.length < 4 || input[0] !== 0xff || input[1] !== 0xd8) return null
-  let cursor = 2
+  // Match pdfjs-dist `JpegStream.#skipUselessBytes`: scan forward for SOI (`FF D8`).
+  let soiIdx = -1
+  for (let index = 0; index + 1 < input.length; index += 1) {
+    if (input[index] === 0xff && input[index + 1] === 0xd8) {
+      soiIdx = index
+      break
+    }
+  }
+  if (soiIdx < 0) return null
+
+  let cursor = soiIdx + 2
   while (cursor + 3 < input.length) {
     if (input[cursor] !== 0xff) return null
     while (cursor < input.length && input[cursor] === 0xff) cursor += 1
@@ -1120,66 +1310,148 @@ function parseJpegDimensions(input: Buffer): { width: number; height: number } |
   return null
 }
 
+function parseJpxDimensions(input: Buffer): { width: number; height: number } | null {
+  // JPEG2000 codestream SIZ marker (`FF 51`): Lsiz(2), Rsiz(2), Xsiz(4), Ysiz(4), XOsiz(4), YOsiz(4).
+  for (let index = 0; index + 22 <= input.length; index += 1) {
+    if (input[index] !== 0xff || input[index + 1] !== 0x51) continue
+    const lsiz = input.readUInt16BE(index + 2)
+    if (lsiz < 38 || index + 2 + lsiz > input.length) continue
+    const xSiz = input.readUInt32BE(index + 6)
+    const ySiz = input.readUInt32BE(index + 10)
+    const xOsiz = input.readUInt32BE(index + 14)
+    const yOsiz = input.readUInt32BE(index + 18)
+    if (xSiz > xOsiz && ySiz > yOsiz) {
+      return { width: xSiz - xOsiz, height: ySiz - yOsiz }
+    }
+  }
+  return null
+}
+
 function checkImagePixelBounds(
-  buf: Buffer,
+  ctx: StreamBudgetContext,
   dict: Map<string, PdfValue>,
   filter: 'DCTDecode' | 'JPXDecode',
   rawImageBytes: Buffer,
-  maxImagePixels: number,
-  getIndex: () => Map<string, number[]>,
-): boolean {
+): PdfExpansionBudgetFailureReason | null {
+  const widthRes = resolveStrictMaxNonNegativeInt(ctx.buf, dict.get('Width'), ctx.getIndex)
+  const shortWidthRes = resolveStrictMaxNonNegativeInt(ctx.buf, dict.get('W'), ctx.getIndex)
+  const heightRes = resolveStrictMaxNonNegativeInt(ctx.buf, dict.get('Height'), ctx.getIndex)
+  const shortHeightRes = resolveStrictMaxNonNegativeInt(ctx.buf, dict.get('H'), ctx.getIndex)
+  if (
+    widthRes.kind === 'invalid'
+    || shortWidthRes.kind === 'invalid'
+    || heightRes.kind === 'invalid'
+    || shortHeightRes.kind === 'invalid'
+  ) {
+    return ctx.isEncryptedPdf() ? 'encrypted_pdf' : 'invalid_compressed_stream'
+  }
+
   const dictWidth = Math.max(
-    resolveMaxNonNegativeInt(buf, dict.get('Width'), getIndex) ?? 0,
-    resolveMaxNonNegativeInt(buf, dict.get('W'), getIndex) ?? 0,
+    widthRes.kind === 'value' ? widthRes.value : 0,
+    shortWidthRes.kind === 'value' ? shortWidthRes.value : 0,
   )
   const dictHeight = Math.max(
-    resolveMaxNonNegativeInt(buf, dict.get('Height'), getIndex) ?? 0,
-    resolveMaxNonNegativeInt(buf, dict.get('H'), getIndex) ?? 0,
+    heightRes.kind === 'value' ? heightRes.value : 0,
+    shortHeightRes.kind === 'value' ? shortHeightRes.value : 0,
   )
-  const jpegDims = filter === 'DCTDecode' ? parseJpegDimensions(rawImageBytes) : null
-  const width = Math.max(dictWidth, jpegDims?.width ?? 0)
-  const height = Math.max(dictHeight, jpegDims?.height ?? 0)
-  if (width > MAX_IMAGE_DIMENSION || height > MAX_IMAGE_DIMENSION) return false
-  if (width > 0 && height > 0 && width * height > maxImagePixels) return false
-  return true
+  const embeddedDims = filter === 'DCTDecode' ? parseJpegDimensions(rawImageBytes) : parseJpxDimensions(rawImageBytes)
+  if (filter === 'JPXDecode' && !embeddedDims && (dictWidth === 0 || dictHeight === 0)) {
+    return ctx.isEncryptedPdf() ? 'encrypted_pdf' : 'invalid_compressed_stream'
+  }
+
+  const width = Math.max(dictWidth, embeddedDims?.width ?? 0)
+  const height = Math.max(dictHeight, embeddedDims?.height ?? 0)
+  if (width > MAX_IMAGE_DIMENSION || height > MAX_IMAGE_DIMENSION) {
+    return 'expanded_size_exceeded'
+  }
+  const pixels = width * height
+  if (!Number.isSafeInteger(pixels) || pixels < 0) return 'expanded_size_exceeded'
+  ctx.totalImagePixels += pixels
+  if (ctx.totalImagePixels > ctx.maxImagePixels) return 'expanded_size_exceeded'
+  return null
 }
 
 function checkPredictorRowBudget(
   buf: Buffer,
   stageParms: Map<string, PdfValue> | null,
   remainingBudget: number,
-  getIndex: () => Map<string, number[]>,
-): boolean {
-  if (!stageParms) return true
-  const predictor = resolveMaxNonNegativeInt(buf, stageParms.get('Predictor'), getIndex) ?? 1
-  if (predictor <= 1) return true
-  const columns = resolveMaxNonNegativeInt(buf, stageParms.get('Columns'), getIndex) ?? 1
-  const colors = resolveMaxNonNegativeInt(buf, stageParms.get('Colors'), getIndex) ?? 1
-  const bitsPerComponent = resolveMaxNonNegativeInt(buf, stageParms.get('BitsPerComponent'), getIndex) ?? 8
-  if (columns <= 0 || colors <= 0 || bitsPerComponent <= 0) return true
+  getIndex: () => IndirectObjectIndex,
+): PdfExpansionBudgetFailureReason | null {
+  if (!stageParms) return null
+  const predictorRes = resolveStrictMaxNonNegativeInt(buf, stageParms.get('Predictor'), getIndex)
+  if (predictorRes.kind === 'invalid') return 'unresolved_filter'
+  const predictor = predictorRes.kind === 'value' ? predictorRes.value : 1
+  if (predictor <= 1) return null
+
+  const columnsRes = resolveStrictMaxNonNegativeInt(buf, stageParms.get('Columns'), getIndex)
+  const colorsRes = resolveStrictMaxNonNegativeInt(buf, stageParms.get('Colors'), getIndex)
+  const bpcRes = resolveStrictMaxNonNegativeInt(buf, stageParms.get('BitsPerComponent'), getIndex)
+  const shortBpcRes = resolveStrictMaxNonNegativeInt(buf, stageParms.get('BPC'), getIndex)
+  if (
+    columnsRes.kind === 'invalid'
+    || colorsRes.kind === 'invalid'
+    || bpcRes.kind === 'invalid'
+    || shortBpcRes.kind === 'invalid'
+  ) {
+    return 'unresolved_filter'
+  }
+
+  const columns = columnsRes.kind === 'value' ? columnsRes.value : 1
+  const colors = colorsRes.kind === 'value' ? colorsRes.value : 1
+  // Match pdfjs-dist `PredictorStream`: reads `params.get("BPC", "BitsPerComponent") || 8`.
+  const bitsPerComponent = Math.max(
+    shortBpcRes.kind === 'value' ? shortBpcRes.value : 0,
+    bpcRes.kind === 'value' ? bpcRes.value : 0,
+  ) || 8
+
+  if (columns <= 0 || colors <= 0 || bitsPerComponent <= 0) return null
   const rowBits = columns * colors * bitsPerComponent
-  if (!Number.isSafeInteger(rowBits) || rowBits <= 0) return false
+  if (!Number.isSafeInteger(rowBits) || rowBits <= 0) return 'expanded_size_exceeded'
   const rowBytes = Math.ceil(rowBits / 8)
-  // pdfjs-dist PredictorStream allocates 2 * rowBytes upfront in ensureBuffer / readBlockPng.
-  return Number.isSafeInteger(rowBytes * 2) && rowBytes * 2 <= remainingBudget
+  if (!Number.isSafeInteger(rowBytes * 2) || rowBytes * 2 > remainingBudget) {
+    return 'expanded_size_exceeded'
+  }
+  return null
 }
 
 function estimateMonochromeImageBytes(
   buf: Buffer,
   dict: Map<string, PdfValue>,
-  parms: Map<string, PdfValue> | null,
+  parmsList: ReadonlyArray<Map<string, PdfValue> | null>,
   filter: 'CCITTFaxDecode' | 'JBIG2Decode',
-  getIndex: () => Map<string, number[]>,
+  getIndex: () => IndirectObjectIndex,
 ): number | null {
-  const parmsColumns = resolveMaxNonNegativeInt(buf, parms?.get('Columns'), getIndex) ?? 0
+  const dictWidthRes = resolveStrictMaxNonNegativeInt(buf, dict.get('Width'), getIndex)
+  const dictShortWidthRes = resolveStrictMaxNonNegativeInt(buf, dict.get('W'), getIndex)
+  const dictHeightRes = resolveStrictMaxNonNegativeInt(buf, dict.get('Height'), getIndex)
+  const dictShortHeightRes = resolveStrictMaxNonNegativeInt(buf, dict.get('H'), getIndex)
+  if (
+    dictWidthRes.kind === 'invalid'
+    || dictShortWidthRes.kind === 'invalid'
+    || dictHeightRes.kind === 'invalid'
+    || dictShortHeightRes.kind === 'invalid'
+  ) {
+    return null
+  }
+
+  let parmsColumns = 0
+  let parmsRows = 0
+  for (const parms of parmsList) {
+    if (!parms) continue
+    const colRes = resolveStrictMaxNonNegativeInt(buf, parms.get('Columns'), getIndex)
+    const rowRes = resolveStrictMaxNonNegativeInt(buf, parms.get('Rows'), getIndex)
+    if (colRes.kind === 'invalid' || rowRes.kind === 'invalid') return null
+    if (colRes.kind === 'value') parmsColumns = Math.max(parmsColumns, colRes.value)
+    if (rowRes.kind === 'value') parmsRows = Math.max(parmsRows, rowRes.value)
+  }
+
   const dictWidth = Math.max(
-    resolveMaxNonNegativeInt(buf, dict.get('Width'), getIndex) ?? 0,
-    resolveMaxNonNegativeInt(buf, dict.get('W'), getIndex) ?? 0,
+    dictWidthRes.kind === 'value' ? dictWidthRes.value : 0,
+    dictShortWidthRes.kind === 'value' ? dictShortWidthRes.value : 0,
   )
-  const parmsRows = resolveMaxNonNegativeInt(buf, parms?.get('Rows'), getIndex) ?? 0
   const dictHeight = Math.max(
-    resolveMaxNonNegativeInt(buf, dict.get('Height'), getIndex) ?? 0,
-    resolveMaxNonNegativeInt(buf, dict.get('H'), getIndex) ?? 0,
+    dictHeightRes.kind === 'value' ? dictHeightRes.value : 0,
+    dictShortHeightRes.kind === 'value' ? dictShortHeightRes.value : 0,
   )
 
   const height = Math.max(parmsRows, dictHeight)
@@ -1203,6 +1475,17 @@ function exceedsRatioCap(
   return expandedBytes > compressedBytes * maxCompressionRatio
 }
 
+function isImageXObjectDict(
+  buf: Buffer,
+  dict: Map<string, PdfValue>,
+  getIndex: () => IndirectObjectIndex,
+): boolean {
+  const subtype = dict.get('Subtype')
+  if (!subtype) return false
+  const resolved = resolveAllIndirectValues(buf, subtype, getIndex)
+  return Boolean(resolved && resolved.length === 1 && resolved[0].kind === 'name' && resolved[0].value === 'Image')
+}
+
 type StreamBudgetContext = {
   buf: Buffer
   maxBytes: number
@@ -1212,12 +1495,13 @@ type StreamBudgetContext = {
   ratioMinExpandedBytes: number
   maxImagePixels: number
   signal?: AbortSignal
-  getIndex: () => Map<string, number[]>
+  getIndex: () => IndirectObjectIndex
   isEncryptedPdf: () => boolean
   streamCount: number
   totalCompressedStreamBytes: number
   totalExpandedBytes: number
   totalExpandedCompressedBytes: number
+  totalImagePixels: number
 }
 
 async function evaluateStreamPayload(
@@ -1225,17 +1509,23 @@ async function evaluateStreamPayload(
   dict: Map<string, PdfValue>,
   rawSlice: Buffer,
   filters: string[],
+  inlineDepth: number,
 ): Promise<PdfExpansionBudgetFailureReason | null> {
   if (filters.length > ctx.maxFilterChainDepth) return 'filter_chain_too_deep'
 
   if (filters.length === 0) {
     ctx.totalExpandedBytes += rawSlice.length
     if (ctx.totalExpandedBytes > ctx.maxBytes) return 'expanded_size_exceeded'
+    if (inlineDepth < MAX_INLINE_IMAGE_DEPTH && !isImageXObjectDict(ctx.buf, dict, ctx.getIndex)) {
+      return scanInlineImagesInStream(ctx, rawSlice, inlineDepth + 1)
+    }
     return null
   }
 
   const normalizedFilters = filters.map(normalizeFilterName)
-  const decodeParms = resolveDecodeParmsList(ctx.buf, dict.get('DecodeParms') ?? dict.get('DP'), ctx.getIndex)
+  const decodeParmsCandidates = resolveDecodeParmsCandidates(ctx.buf, dict, ctx.getIndex)
+  if (decodeParmsCandidates === null) return 'unresolved_filter'
+
   const remainingBudget = ctx.maxBytes - ctx.totalExpandedBytes
   const hasAmplifyingFilter = normalizedFilters.some(
     (name) =>
@@ -1260,30 +1550,35 @@ async function evaluateStreamPayload(
     ? Math.max(0, Math.min(remainingBudget, ratioAllowedForStream, aggregateRatioAllowed))
     : Math.max(0, remainingBudget)
 
+  const shouldScanInlineImages =
+    inlineDepth < MAX_INLINE_IMAGE_DEPTH && !isImageXObjectDict(ctx.buf, dict, ctx.getIndex)
+
   let currentBuf: Buffer = rawSlice
   let streamExpandedBytes = rawSlice.length
   let isCompressedStream = false
+  let inlineCandidate: Buffer | null = null
 
   for (let stage = 0; stage < normalizedFilters.length; stage += 1) {
     if (ctx.signal?.aborted) return 'aborted'
     const filter = normalizedFilters[stage]
     const isLastStage = stage === normalizedFilters.length - 1
-    const stageParms = decodeParms[stage] ?? (decodeParms.length === 1 ? decodeParms[0] : null)
+    const stageParmsList = decodeParmsCandidates
+      .map((candidate) => candidate[stage] ?? (candidate.length === 1 ? candidate[0] : null))
+      .filter((entry): entry is Map<string, PdfValue> => entry !== null)
 
     if (filter === 'Crypt') return 'encrypted_pdf'
 
     if (filter === 'DCTDecode' || filter === 'JPXDecode') {
       if (!isLastStage) return 'unsupported_filter'
-      if (!checkImagePixelBounds(ctx.buf, dict, filter, currentBuf, ctx.maxImagePixels, ctx.getIndex)) {
-        return 'expanded_size_exceeded'
-      }
+      const pixelFailure = checkImagePixelBounds(ctx, dict, filter, currentBuf)
+      if (pixelFailure) return pixelFailure
       streamExpandedBytes = currentBuf.length
       continue
     }
 
     if (filter === 'CCITTFaxDecode' || filter === 'JBIG2Decode') {
       if (!isLastStage) return 'unsupported_filter'
-      const estimated = estimateMonochromeImageBytes(ctx.buf, dict, stageParms, filter, ctx.getIndex)
+      const estimated = estimateMonochromeImageBytes(ctx.buf, dict, stageParmsList, filter, ctx.getIndex)
       if (estimated === null) {
         return ctx.isEncryptedPdf() ? 'encrypted_pdf' : 'invalid_compressed_stream'
       }
@@ -1301,32 +1596,52 @@ async function evaluateStreamPayload(
     }
 
     if (filter === 'FlateDecode' || filter === 'LZWDecode') {
-      if (!checkPredictorRowBudget(ctx.buf, stageParms, remainingBudget, ctx.getIndex)) {
-        return 'expanded_size_exceeded'
+      for (const stageParms of stageParmsList) {
+        const predictorFailure = checkPredictorRowBudget(ctx.buf, stageParms, remainingBudget, ctx.getIndex)
+        if (predictorFailure) return predictorFailure
       }
     }
 
     let stageResult: StageDecodeResult
     const stageLimit = Math.min(remainingBudget, effectiveStreamCap)
+    const captureInlineOnFinal = isLastStage && shouldScanInlineImages
 
     if (filter === 'FlateDecode') {
       isCompressedStream = true
-      stageResult = await decodeFlateWithRawFallback(currentBuf, stageLimit, !isLastStage, ctx.signal)
+      stageResult = await decodeFlateWithRawFallback(
+        currentBuf,
+        stageLimit,
+        !isLastStage,
+        captureInlineOnFinal,
+        ctx.signal,
+      )
     } else if (filter === 'BrotliDecode') {
       isCompressedStream = true
-      stageResult = await decompressStreamBounded(currentBuf, stageLimit, !isLastStage, 'brotli', ctx.signal)
+      stageResult = await decompressStreamBounded(
+        currentBuf,
+        stageLimit,
+        !isLastStage,
+        'brotli',
+        captureInlineOnFinal,
+        ctx.signal,
+      )
     } else if (filter === 'ASCIIHexDecode') {
-      stageResult = decodeAsciiHexBounded(currentBuf, stageLimit, !isLastStage)
+      stageResult = decodeAsciiHexBounded(currentBuf, stageLimit, !isLastStage || captureInlineOnFinal)
     } else if (filter === 'ASCII85Decode') {
       isCompressedStream = true
-      stageResult = decodeAscii85Bounded(currentBuf, stageLimit, !isLastStage)
+      stageResult = decodeAscii85Bounded(currentBuf, stageLimit, !isLastStage || captureInlineOnFinal)
     } else if (filter === 'RunLengthDecode') {
       isCompressedStream = true
-      stageResult = decodeRunLengthBounded(currentBuf, stageLimit, !isLastStage)
+      stageResult = decodeRunLengthBounded(currentBuf, stageLimit, !isLastStage || captureInlineOnFinal)
     } else if (filter === 'LZWDecode') {
       isCompressedStream = true
-      const earlyChange = resolveMaxNonNegativeInt(ctx.buf, stageParms?.get('EarlyChange'), ctx.getIndex) ?? 1
-      stageResult = decodeLzwBounded(currentBuf, stageLimit, !isLastStage, earlyChange)
+      let earlyChange = 1
+      for (const stageParms of stageParmsList) {
+        const ecRes = resolveStrictMaxNonNegativeInt(ctx.buf, stageParms.get('EarlyChange'), ctx.getIndex)
+        if (ecRes.kind === 'invalid') return 'unresolved_filter'
+        if (ecRes.kind === 'value') earlyChange = ecRes.value
+      }
+      stageResult = decodeLzwBounded(currentBuf, stageLimit, !isLastStage || captureInlineOnFinal, earlyChange)
     } else {
       return 'unsupported_filter'
     }
@@ -1343,6 +1658,8 @@ async function evaluateStreamPayload(
     streamExpandedBytes = stageResult.expandedBytes
     if (!isLastStage) {
       currentBuf = stageResult.output ?? Buffer.alloc(0)
+    } else {
+      inlineCandidate = stageResult.inlineCandidate
     }
   }
 
@@ -1364,25 +1681,53 @@ async function evaluateStreamPayload(
       return 'compression_ratio_exceeded'
     }
   }
+
+  if (shouldScanInlineImages && inlineCandidate && inlineCandidate.length > 0) {
+    const inlineFailure = await scanInlineImagesInStream(ctx, inlineCandidate, inlineDepth + 1)
+    if (inlineFailure) return inlineFailure
+  }
+
   return null
 }
 
-function findInlineImageEnd(slice: Buffer, dataStart: number): number {
-  let cursor = dataStart
+function findNextInlineEiCandidate(slice: Buffer, searchFrom: number, dataStart: number): number {
+  let cursor = searchFrom
   while (cursor + 2 <= slice.length) {
     const eiIdx = slice.indexOf('EI', cursor, 'latin1')
-    if (eiIdx < 0) return slice.length
+    if (eiIdx < 0) return -1
     const beforeOk = eiIdx === dataStart || isPdfWhitespace(slice[eiIdx - 1])
     const afterOk = eiIdx + 2 >= slice.length || isPdfBoundary(slice[eiIdx + 2])
     if (beforeOk && afterOk) return eiIdx
     cursor = eiIdx + 2
   }
-  return slice.length
+  return -1
 }
 
-async function scanInlineImagesInUncompressedStream(
+function findFilterAwareInlineEnd(slice: Buffer, dataStart: number, firstFilter: string): number {
+  if (firstFilter === 'DCTDecode') {
+    for (let index = dataStart; index + 1 < slice.length; index += 1) {
+      if (slice[index] === 0xff && slice[index + 1] === 0xd9) return index + 2
+    }
+    return slice.length
+  }
+  if (firstFilter === 'ASCII85Decode') {
+    const eodIdx = slice.indexOf('~>', dataStart, 'latin1')
+    if (eodIdx >= 0) return eodIdx + 2
+    return slice.length
+  }
+  if (firstFilter === 'ASCIIHexDecode') {
+    const eodIdx = slice.indexOf(0x3e, dataStart)
+    if (eodIdx >= 0) return eodIdx + 1
+    return slice.length
+  }
+  const eiIdx = findNextInlineEiCandidate(slice, dataStart, dataStart)
+  return eiIdx >= 0 ? eiIdx : slice.length
+}
+
+async function scanInlineImagesInStream(
   ctx: StreamBudgetContext,
   slice: Buffer,
+  inlineDepth: number,
 ): Promise<PdfExpansionBudgetFailureReason | null> {
   let pos = 0
   while (pos + 4 < slice.length) {
@@ -1391,7 +1736,8 @@ async function scanInlineImagesInUncompressedStream(
     if (biIdx < 0) break
     pos = biIdx + 2
     if (biIdx > 0 && !isPdfBoundary(slice[biIdx - 1])) continue
-    if (biIdx + 2 >= slice.length || !isPdfWhitespace(slice[biIdx + 2])) continue
+    // Match pdfjs-dist Lexer: `/` or any delimiter/whitespace terminates `BI`.
+    if (biIdx + 2 >= slice.length || !isPdfBoundary(slice[biIdx + 2])) continue
 
     const entries = new Map<string, PdfValue>()
     let cursor = biIdx + 2
@@ -1405,9 +1751,9 @@ async function scanInlineImagesInUncompressedStream(
         break
       }
       if (
-        slice[cursor] === 0x49 // 'I'
+        slice[cursor] === 0x49
         && cursor + 1 < slice.length
-        && slice[cursor + 1] === 0x44 // 'D'
+        && slice[cursor + 1] === 0x44
         && isPdfBoundary(slice[cursor + 2])
       ) {
         let afterId = cursor + 2
@@ -1437,8 +1783,6 @@ async function scanInlineImagesInUncompressedStream(
 
     if (!parseOk || dataStart < 0) continue
 
-    const dataEnd = findInlineImageEnd(slice, dataStart)
-    pos = Math.min(slice.length, dataEnd + 2)
     const filters = resolveStreamFilterNames(ctx.buf, entries, ctx.getIndex)
     if (filters === null) return 'unresolved_filter'
     if (filters.length === 0) continue
@@ -1446,9 +1790,45 @@ async function scanInlineImagesInUncompressedStream(
     ctx.streamCount += 1
     if (ctx.streamCount > ctx.maxStreams) return 'too_many_streams'
 
-    const inlineSlice = slice.subarray(dataStart, dataEnd)
-    const failure = await evaluateStreamPayload(ctx, entries, inlineSlice, filters)
-    if (failure) return failure
+    const firstFilter = normalizeFilterName(filters[0])
+    if (firstFilter === 'DCTDecode' || firstFilter === 'ASCII85Decode' || firstFilter === 'ASCIIHexDecode') {
+      const dataEnd = findFilterAwareInlineEnd(slice, dataStart, firstFilter)
+      pos = Math.min(slice.length, dataEnd)
+      const failure = await evaluateStreamPayload(ctx, entries, slice.subarray(dataStart, dataEnd), filters, inlineDepth)
+      if (failure) return failure
+      continue
+    }
+
+    // For binary inline streams, a literal `EI` may appear inside the compressed payload.
+    // Retry subsequent `EI` candidates on data errors so legitimate binary streams succeed
+    // while truncated bombs still fail closed.
+    let candidateEnd = findNextInlineEiCandidate(slice, dataStart, dataStart)
+    let attempts = 0
+    let lastFailure: PdfExpansionBudgetFailureReason | null = null
+    let resolvedEnd = slice.length
+
+    while (attempts < MAX_INLINE_EI_CANDIDATES) {
+      attempts += 1
+      const currentEnd = candidateEnd >= 0 ? candidateEnd : slice.length
+      resolvedEnd = currentEnd
+      const failure = await evaluateStreamPayload(
+        ctx,
+        entries,
+        slice.subarray(dataStart, currentEnd),
+        filters,
+        inlineDepth,
+      )
+      if (!failure) {
+        lastFailure = null
+        break
+      }
+      lastFailure = failure
+      if (failure !== 'invalid_compressed_stream' || candidateEnd < 0) break
+      candidateEnd = findNextInlineEiCandidate(slice, candidateEnd + 2, dataStart)
+    }
+
+    if (lastFailure) return lastFailure
+    pos = Math.min(slice.length, resolvedEnd + 2)
   }
   return null
 }
@@ -1493,7 +1873,7 @@ export async function checkPdfExpansionBudget(
   }
 
   const buf = Buffer.isBuffer(data) ? data : Buffer.from(data.buffer, data.byteOffset, data.byteLength)
-  let indirectIndex: Map<string, number[]> | null = null
+  let indirectIndex: IndirectObjectIndex | null = null
   const getIndex = () => {
     if (!indirectIndex) indirectIndex = buildIndirectObjectIndex(buf)
     return indirectIndex
@@ -1519,6 +1899,7 @@ export async function checkPdfExpansionBudget(
     totalCompressedStreamBytes: 0,
     totalExpandedBytes: 0,
     totalExpandedCompressedBytes: 0,
+    totalImagePixels: 0,
   }
 
   const fail = (reason: PdfExpansionBudgetFailureReason): PdfExpansionBudgetResult => ({
@@ -1551,7 +1932,7 @@ export async function checkPdfExpansionBudget(
     const afterKeywordPos = streamIdx + STREAM_TOKEN.length
     if (!isPdfBoundary(buf[afterKeywordPos])) continue
 
-    const locatedDict = locatePrecedingStreamDict(buf, streamIdx)
+    const locatedDict = locatePrecedingStreamDict(buf, streamIdx, getIndex)
     if (locatedDict.kind === 'none') continue
     if (locatedDict.kind === 'invalid') {
       ctx.streamCount += 1
@@ -1575,13 +1956,8 @@ export async function checkPdfExpansionBudget(
     const dataEnd = locateStreamDataEnd(buf, streamStart, declaredLength)
     const rawSlice = buf.subarray(streamStart, dataEnd)
 
-    const failure = await evaluateStreamPayload(ctx, dict, rawSlice, filters)
+    const failure = await evaluateStreamPayload(ctx, dict, rawSlice, filters, 0)
     if (failure) return fail(failure)
-
-    if (filters.length === 0) {
-      const inlineFailure = await scanInlineImagesInUncompressedStream(ctx, rawSlice)
-      if (inlineFailure) return fail(inlineFailure)
-    }
   }
 
   return {

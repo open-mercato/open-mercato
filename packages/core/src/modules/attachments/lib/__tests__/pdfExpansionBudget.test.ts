@@ -560,6 +560,171 @@ describe('pdfExpansionBudget', () => {
     expect(result.ok).toBe(true)
   })
 
+  it('blocks mid-string obj and >256 KB literal-string parser differentials in stream dictionaries', async () => {
+    const compressed = deflateSync(Buffer.alloc(512 * 1024, 0x20), { level: 9 })
+    const midStringObj = buildSingleStreamPdf(compressed, {
+      extraDictEntries: '/Note ( obj << /A 1 %)\n',
+    })
+    const midStringResult = await checkPdfExpansionBudget(midStringObj, TEN_MB)
+    expect(midStringResult.ok).toBe(false)
+    if (!midStringResult.ok) expect(midStringResult.reason).toBe('compression_ratio_exceeded')
+
+    const oversizedPad = buildSingleStreamPdf(compressed, {
+      extraDictEntries: `/Pad (${'a'.repeat(270_000)} << /A 1 %)\n`,
+    })
+    const oversizedResult = await checkPdfExpansionBudget(oversizedPad, TEN_MB)
+    expect(oversizedResult.ok).toBe(false)
+  })
+
+  it('does not fail open when a >256 KB single-line comment separates >> and stream', async () => {
+    const compressed = deflateSync(Buffer.alloc(512 * 1024, 0x20), { level: 9 })
+    const hugeComment = `%${'x'.repeat(300_000)}\n`
+    const commentedPdf = Buffer.concat([
+      Buffer.from(`%PDF-1.4\n1 0 obj\n<< /Length ${compressed.length} /Filter /FlateDecode >>\n${hugeComment}stream\n`, 'latin1'),
+      compressed,
+      Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1'),
+    ])
+    const result = await checkPdfExpansionBudget(commentedPdf, TEN_MB)
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.reason).toBe('compression_ratio_exceeded')
+  })
+
+  it('rejects truncated Flate streams with embedded endstream when /Length is unresolved', async () => {
+    // Two-block zlib payload: Block 1 (uncompressed stored block, BFINAL=0) contains "hello endstream ";
+    // Block 2 (BFINAL=1) would inflate to 512 KB.
+    const block1Payload = Buffer.from('hello endstream ', 'latin1')
+    const len = block1Payload.length
+    const nlen = len ^ 0xffff
+    const zlibHeader = Buffer.from([0x78, 0x9c])
+    const storedBlockHeader = Buffer.from([0x00, len & 0xff, (len >> 8) & 0xff, nlen & 0xff, (nlen >> 8) & 0xff])
+    const block2 = deflateSync(Buffer.alloc(512 * 1024, 0x20), { level: 9 }).subarray(2)
+    const crafted = Buffer.concat([zlibHeader, storedBlockHeader, block1Payload, block2])
+
+    const pdf = buildSingleStreamPdf(crafted, {
+      lengthOverride: '99 0 R',
+    })
+    const result = await checkPdfExpansionBudget(pdf, TEN_MB)
+    expect(result.ok).toBe(false)
+  })
+
+  it('blocks inline image bombs inside compressed content streams, without whitespace after BI, and with embedded EI in JPEG COM', async () => {
+    const innerBomb = deflateSync(Buffer.alloc(512 * 1024, 0x20), { level: 9 })
+    const contentStream = Buffer.concat([
+      Buffer.from('q BI /W 100 /H 100 /CS /G /BPC 8 /F /Fl ID ', 'latin1'),
+      innerBomb,
+      Buffer.from(' EI Q', 'latin1'),
+    ])
+    const compressedContent = deflateSync(contentStream, { level: 9 })
+    const compressedInlinePdf = buildSingleStreamPdf(compressedContent)
+    const compressedRes = await checkPdfExpansionBudget(compressedInlinePdf, TEN_MB)
+    expect(compressedRes.ok).toBe(false)
+
+    const noWsInline = Buffer.concat([
+      Buffer.from('q BI/W 100 /H 100 /F /Fl ID ', 'latin1'),
+      innerBomb,
+      Buffer.from(' EI Q', 'latin1'),
+    ])
+    const noWsPdf = buildSingleStreamPdf(noWsInline, { filter: null })
+    const noWsRes = await checkPdfExpansionBudget(noWsPdf, TEN_MB)
+    expect(noWsRes.ok).toBe(false)
+
+    // Inline JPEG with COM marker containing " EI " before SOF0 (20000x20000)
+    const jpegWithComEi = Buffer.from([
+      0xff, 0xd8, // SOI
+      0xff, 0xfe, 0x00, 0x06, 0x20, 0x45, 0x49, 0x20, // COM " EI "
+      0xff, 0xc0, 0x00, 0x0b, 0x08, 0x4e, 0x20, 0x4e, 0x20, 0x01, 0x01, 0x11, 0x00, // SOF0 20000x20000
+      0xff, 0xd9, // EOI
+    ])
+    const inlineJpegStream = Buffer.concat([
+      Buffer.from('q BI /W 10 /H 10 /F /DCT ID ', 'latin1'),
+      jpegWithComEi,
+      Buffer.from(' EI Q', 'latin1'),
+    ])
+    const inlineJpegPdf = buildSingleStreamPdf(inlineJpegStream, { filter: null })
+    const inlineJpegRes = await checkPdfExpansionBudget(inlineJpegPdf, TEN_MB)
+    expect(inlineJpegRes.ok).toBe(false)
+    if (!inlineJpegRes.ok) expect(inlineJpegRes.reason).toBe('expanded_size_exceeded')
+  })
+
+  it('blocks PredictorStream bombs via /BPC, /DP precedence, shadowed indirect /DecodeParms, and unresolved /DecodeParms', async () => {
+    const tinyFlate = deflateSync(Buffer.from([0x00, 0x01]))
+
+    const bpcBomb = buildSingleStreamPdf(tinyFlate, {
+      extraDictEntries: '/DecodeParms << /Predictor 12 /Columns 1 /Colors 1 /BPC 1000000000 >>',
+    })
+    expect((await checkPdfExpansionBudget(bpcBomb, TEN_MB)).ok).toBe(false)
+
+    const dpPrecedenceBomb = buildSingleStreamPdf(tinyFlate, {
+      extraDictEntries: '/DecodeParms << >> /DP << /Predictor 12 /Columns 50000000 /Colors 4 /BitsPerComponent 8 >>',
+    })
+    expect((await checkPdfExpansionBudget(dpPrecedenceBomb, TEN_MB)).ok).toBe(false)
+
+    const shadowedDpPdf = buildSingleStreamPdf(tinyFlate, {
+      extraDictEntries: '/DecodeParms 5 0 R',
+      extraObjects: ['<< >>'],
+    })
+    const shadowedWithBomb = Buffer.concat([
+      shadowedDpPdf,
+      Buffer.from('\n5 0 obj\n<< /Predictor 12 /Columns 50000000 /Colors 4 /BitsPerComponent 8 >>\nendobj\n', 'latin1'),
+    ])
+    expect((await checkPdfExpansionBudget(shadowedWithBomb, TEN_MB)).ok).toBe(false)
+
+    const unresolvedDp = buildSingleStreamPdf(tinyFlate, {
+      extraDictEntries: '/DecodeParms 99 0 R',
+    })
+    const unresolvedRes = await checkPdfExpansionBudget(unresolvedDp, TEN_MB)
+    expect(unresolvedRes.ok).toBe(false)
+    if (!unresolvedRes.ok) expect(unresolvedRes.reason).toBe('unresolved_filter')
+  })
+
+  it('blocks DCTDecode leading-junk SOI, JPXDecode SIZ dimensions, and cumulative multi-image pixels', async () => {
+    // Leading 0x00 before SOI FF D8
+    const junkPrefixedJpeg = Buffer.from([
+      0x00, 0x00,
+      0xff, 0xd8,
+      0xff, 0xc0, 0x00, 0x0b, 0x08, 0x4e, 0x20, 0x4e, 0x20, 0x01, 0x01, 0x11, 0x00,
+      0xff, 0xd9,
+    ])
+    const junkJpegPdf = buildSingleStreamPdf(junkPrefixedJpeg, {
+      filter: '/DCTDecode',
+      extraDictEntries: '/Subtype /Image /Width 10 /Height 10',
+    })
+    expect((await checkPdfExpansionBudget(junkJpegPdf, TEN_MB)).ok).toBe(false)
+
+    // JPX codestream with SIZ marker FF 51 declaring 40000x40000 while dict claims 1x1
+    const jpxSiz = Buffer.alloc(44)
+    jpxSiz[0] = 0xff
+    jpxSiz[1] = 0x51
+    jpxSiz.writeUInt16BE(41, 2) // Lsiz
+    jpxSiz.writeUInt32BE(40_000, 6) // Xsiz
+    jpxSiz.writeUInt32BE(40_000, 10) // Ysiz
+    jpxSiz.writeUInt32BE(0, 14) // XOsiz
+    jpxSiz.writeUInt32BE(0, 18) // YOsiz
+    const jpxBomb = buildSingleStreamPdf(jpxSiz, {
+      filter: '/JPXDecode',
+      extraDictEntries: '/Subtype /Image /Width 1 /Height 1',
+    })
+    expect((await checkPdfExpansionBudget(jpxBomb, TEN_MB)).ok).toBe(false)
+
+    // Three 5000x5000 (25 MP each) JPEGs = 75 MP > 50 MP cumulative cap
+    const medJpeg = Buffer.from([
+      0xff, 0xd8,
+      0xff, 0xc0, 0x00, 0x0b, 0x08, 0x13, 0x88, 0x13, 0x88, 0x01, 0x01, 0x11, 0x00, // 5000x5000
+      0xff, 0xd9,
+    ])
+    const multiImageStreams = Array.from({ length: 3 }, (_, idx) =>
+      Buffer.concat([
+        Buffer.from(`${idx + 1} 0 obj\n<< /Subtype /Image /Length ${medJpeg.length} /Filter /DCTDecode /Width 5000 /Height 5000 >>\nstream\n`, 'latin1'),
+        medJpeg,
+        Buffer.from('\nendstream\nendobj\n', 'latin1'),
+      ]),
+    )
+    const multiImagePdf = Buffer.concat([Buffer.from('%PDF-1.4\n', 'latin1'), ...multiImageStreams, Buffer.from('%%EOF\n', 'latin1')])
+    const multiImageRes = await checkPdfExpansionBudget(multiImagePdf, TEN_MB)
+    expect(multiImageRes.ok).toBe(false)
+    if (!multiImageRes.ok) expect(multiImageRes.reason).toBe('expanded_size_exceeded')
+  })
+
   it('exposes typed PdfExpansionBudgetExceededError metadata', () => {
     const error = new PdfExpansionBudgetExceededError('compression_ratio_exceeded', TEN_MB, 16 * 1024 * 1024)
     expect(error).toBeInstanceOf(Error)
