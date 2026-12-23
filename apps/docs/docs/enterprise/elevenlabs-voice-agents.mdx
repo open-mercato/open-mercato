@@ -111,11 +111,13 @@ Only tools that opt in can be called by a voice agent. A tool opts in with an `e
 Tools run as the agent's principal in the tenant and organization of the conversation, never from values in
 the arguments. Every call is audited and recorded as a tool span on the agent run.
 
-**Writes need `OM_MCP_MUTATION_MODE=direct`.** A tool that changes data (`isMutation: true`) also needs
-`external.allowMutation: true`, and it runs only when the operator set `OM_MCP_MUTATION_MODE=direct`
-explicitly. With `deny`, `approval` or the variable unset, write tools are refused during a call (a live
-call cannot wait for a human approval) and the tool picker marks them inactive. Destructive tools are never
-callable. Each conversation may make at most 30 tool calls per minute
+**Writes need `direct` mode (per-tool or deployment-wide).** A tool that changes data (`isMutation: true`) also needs
+`external.allowMutation: true`, and it runs only when either the tool is explicitly overridden to `direct`
+on **Settings → AI Assistant → MCP Tools** (`/backend/config/ai-assistant/mcp-tools`) or the operator set
+`OM_MCP_MUTATION_MODE=direct` (and the active server ceiling permits `direct`). With `deny`, `approval` or
+no direct override, write tools are refused during a call (a live call cannot wait for human approval) and
+the tool picker marks them blocked with a link to configure the tool in MCP Tools. Destructive tools are
+never callable. Each conversation may make at most 30 tool calls per minute
 (`OM_AGENT_EXTERNAL_TOOL_RATE_LIMIT_PER_MINUTE`).
 
 The generic agent `elevenlabs.voice_conversation` runs tools with a principal that has only
@@ -397,7 +399,8 @@ conversation first reaches `completed` from post-call data.
 | `OM_ELEVENLABS_MAX_CONCURRENT_CONVERSATIONS` | 5 | Active conversations (ringing, on a call, ending) per tenant; more answer 429 `concurrency_limit` |
 | `OM_ELEVENLABS_POST_CALL_CONCURRENCY` | 2 (max 10) | Post-call worker concurrency |
 | `OM_AGENT_EXTERNAL_TOOL_RATE_LIMIT_PER_MINUTE` | 30 | Tool calls per conversation per minute |
-| `OM_MCP_MUTATION_MODE` | unset | Must be `direct` for write tools to run during a call |
+| `OM_MCP_MUTATION_MODE` | `approval` | Deployment default (`approval`, `deny`, or `direct`). Individual external write tools can be set to `direct` on `/backend/config/ai-assistant/mcp-tools` without switching the whole deployment to `direct` (unless capped by `OM_MCP_MAX_MUTATION_MODE` or `OM_MCP_MUTATION_MODE=deny`). |
+| `OM_MCP_MAX_MUTATION_MODE` | unset | Optional hard server ceiling (`deny`, `approval`, or `direct`) capping per-tool overrides. |
 | `OM_ELEVENLABS_API_KEY`, `OM_ELEVENLABS_REGION`, `OM_ELEVENLABS_POST_CALL_WEBHOOK_SECRET`, `OM_ELEVENLABS_TOOL_SECRET` | - | Credential preset for managed deployments |
 
 Other limits: ring timeout 10-600 s, maximum duration 30-7200 s per binding, tool timeout up to 30 s. A
