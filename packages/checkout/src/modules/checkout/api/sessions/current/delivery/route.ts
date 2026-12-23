@@ -4,7 +4,7 @@ import { updateSessionCommand, type CheckoutSessionUpdateCommandInput } from '..
 import { checkoutSessionDeliverySelectSchema } from '../../../../data/validators'
 import { runCurrentSessionWrite } from '../../../../lib/currentSessionWrite'
 import { loadPricingInput, priceDelivery, toStoredShippingMethod } from '../../../../lib/deliveryPricing'
-import { deliveryUnavailableError } from '../../../../lib/deliveryRateQuote'
+import { deliveryUnavailableError, resolveDeliveryOptionLabel } from '../../../../lib/deliveryRateQuote'
 import { resolveSessionDeliveryOptions } from '../../../../lib/sessionDeliveryOptions'
 import { checkoutTag } from '../../../openapi'
 import {
@@ -43,7 +43,7 @@ export async function POST(req: Request) {
         now,
       })
       const { translate } = await resolveTranslations()
-      const label = option.labelKey ? translate(option.labelKey, option.labelKey) : option.label
+      const label = resolveDeliveryOptionLabel(option, translate)
       return {
         sessionId: session.id,
         ...scope,

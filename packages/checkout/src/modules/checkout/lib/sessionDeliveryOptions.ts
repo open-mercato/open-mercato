@@ -36,6 +36,7 @@ export async function resolveSessionDeliveryOptions(
           tenantId: scope.tenantId,
           organizationId: scope.organizationId,
           storeId: session.storeId ?? null,
+          linkId: session.linkId,
           currencyCode: session.currencyCode,
           shippingAddress,
         },
