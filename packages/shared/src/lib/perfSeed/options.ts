@@ -29,13 +29,14 @@ export const booleanFlagSchema = z
   })
 
 export const numericOption = <T extends z.ZodType>(schema: T) =>
-  z.preprocess((value) => (typeof value === 'boolean' || value === '' ? Number.NaN : value), schema)
+  z.preprocess(
+    (value) => (typeof value === 'boolean' || (typeof value === 'string' && value.trim() === '') ? Number.NaN : value),
+    schema,
+  )
 
-export function parseAnchorDate(anchor: string, options: { utcHour?: number } = {}): Date {
+function tryParseAnchorDate(anchor: string, options: { utcHour?: number } = {}): Date | null {
   const match = ANCHOR_DATE_REGEX.exec(anchor)
-  if (!match) {
-    throw new Error(`[internal] perfSeed: invalid anchor date "${anchor}"`)
-  }
+  if (!match) return null
   const year = Number(match[1])
   const month = Number(match[2])
   const day = Number(match[3])
@@ -47,6 +48,17 @@ export function parseAnchorDate(anchor: string, options: { utcHour?: number } = 
     || parsed.getUTCMonth() !== month - 1
     || parsed.getUTCDate() !== day
   ) {
+    return null
+  }
+  return parsed
+}
+
+export function parseAnchorDate(anchor: string, options: { utcHour?: number } = {}): Date {
+  if (!ANCHOR_DATE_REGEX.test(anchor)) {
+    throw new Error(`[internal] perfSeed: invalid anchor date "${anchor}"`)
+  }
+  const parsed = tryParseAnchorDate(anchor, options)
+  if (!parsed) {
     throw new Error(`[internal] perfSeed: invalid calendar date "${anchor}"`)
   }
   return parsed
@@ -132,12 +144,7 @@ export function formatSeedPerfUsage<
 }
 
 function isValidCalendarDate(anchor: string): boolean {
-  try {
-    parseAnchorDate(anchor)
-    return true
-  } catch {
-    return false
-  }
+  return tryParseAnchorDate(anchor) !== null
 }
 
 export function parseSeedPerfOptions<

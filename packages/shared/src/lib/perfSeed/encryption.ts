@@ -3,6 +3,7 @@ import type { AppContainer } from '../di/container'
 import { encryptCustomFieldValue, resolveTenantEncryptionService } from '../encryption/customFieldValues'
 import type { TenantDataEncryptionService } from '../encryption/tenantDataEncryptionService'
 import { isTenantDataEncryptionEnabled } from '../encryption/toggles'
+import { reportTelemetryError } from '../telemetry/runtime'
 import type {
   CustomFieldDefIndex,
   CustomFieldDefInfo,
@@ -87,7 +88,11 @@ export function resolvePerfEncryptionService(
     if (container.hasRegistration('tenantEncryptionService')) {
       return container.resolve('tenantEncryptionService') as TenantDataEncryptionService
     }
-  } catch {
+  } catch (error) {
+    reportTelemetryError(error, {
+      module: 'shared',
+      code: 'shared.perf_seed_encryption_resolve_failed',
+    })
     return resolveTenantEncryptionService(em)
   }
   return resolveTenantEncryptionService(em)

@@ -8,6 +8,7 @@ jest.mock('../../encryption/customFieldValues', () => ({
 
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { TenantDataEncryptionService } from '../../encryption/tenantDataEncryptionService'
+import { registerTelemetryErrorReporter } from '../../telemetry/runtime'
 import {
   createRowEncryptor,
   customFieldColumnForKind,
@@ -287,5 +288,31 @@ describe('perfSeed encryption', () => {
         em,
       ),
     ).toBe(serviceB)
+
+    const reported: Array<{ error: unknown; context?: { module?: string; code?: string } }> = []
+    const unregister = registerTelemetryErrorReporter((error, context) => {
+      reported.push({ error, context })
+    })
+    try {
+      const containerError = new Error('DI resolution failed')
+      expect(
+        resolvePerfEncryptionService(
+          {
+            hasRegistration: () => true,
+            resolve: () => {
+              throw containerError
+            },
+          },
+          em,
+        ),
+      ).toBe(serviceB)
+      expect(reported).toHaveLength(1)
+      expect(reported[0]).toMatchObject({
+        error: containerError,
+        context: { module: 'shared', code: 'shared.perf_seed_encryption_resolve_failed' },
+      })
+    } finally {
+      unregister()
+    }
   })
 })

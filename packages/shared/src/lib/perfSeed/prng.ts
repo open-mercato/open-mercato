@@ -22,9 +22,9 @@ export function createRng(seed: string | number): Rng {
 
   const next = (): number => {
     state = (state + 0x6d2b79f5) >>> 0
-    let t = Math.imul(state ^ (state >>> 15), 1 | state)
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
-    return ((t ^ (t >>> 14)) >>> 0) / 0x100000000
+    let mixed = Math.imul(state ^ (state >>> 15), 1 | state)
+    mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed
+    return ((mixed ^ (mixed >>> 14)) >>> 0) / 0x100000000
   }
 
   const int = (min: number, max: number): number => {
@@ -67,8 +67,8 @@ export function createRng(seed: string | number): Rng {
 
   const zipf = (size: number, exponent = 1.1): number => {
     if (size <= 1) return 0
-    const u = Math.max(next(), 1e-12)
-    const rank = Math.floor(Math.pow(u, exponent) * size)
+    const uniform = Math.max(next(), 1e-12)
+    const rank = Math.floor(Math.pow(uniform, exponent) * size)
     return Math.min(size - 1, Math.max(0, rank))
   }
 

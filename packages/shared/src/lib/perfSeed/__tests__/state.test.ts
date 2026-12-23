@@ -11,6 +11,7 @@ import {
   checkInputsChecksumGuard,
   checkNonEmptyGuard,
   computeInputsChecksum,
+  computeSha256Hex,
   createInitialSeedState,
   createSeedStateSchema,
   decideResume,
@@ -56,6 +57,8 @@ describe('perfSeed state', () => {
     const left = canonicalJson({ b: 2, a: { y: 1, x: 0, skipped: undefined }, list: [1, undefined, new Date('2026-01-01T00:00:00.000Z')] })
     const right = canonicalJson({ list: [1, null, '2026-01-01T00:00:00.000Z'], a: { x: 0, y: 1 }, b: 2 })
     expect(left).toBe(right)
+    expect(canonicalJson(undefined)).toBe('null')
+    expect(computeSha256Hex(undefined)).toMatch(/^[0-9a-f]{64}$/)
   })
 
   it('computes inputsChecksum incorporating refs, encryption flag, and optional extra fingerprints', () => {

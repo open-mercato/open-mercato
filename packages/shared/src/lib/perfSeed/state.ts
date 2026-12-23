@@ -20,6 +20,7 @@ export const CATALOG_FILE_NAME = 'catalog.json'
 const SHA256_HEX_REGEX = /^[0-9a-f]{64}$/
 
 export function canonicalJson(value: unknown): string {
+  if (value === undefined) return 'null'
   if (value instanceof Date) return JSON.stringify(value.toISOString())
   if (Array.isArray(value)) {
     return `[${value.map((entry) => (entry === undefined ? 'null' : canonicalJson(entry))).join(',')}]`

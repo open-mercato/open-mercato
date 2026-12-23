@@ -109,6 +109,14 @@ describe('perfSeed options', () => {
     expect(emptyBatch.ok).toBe(false)
     if (!emptyBatch.ok) expect(emptyBatch.message).toContain('--batch')
 
+    const whitespaceSeed = parseSeedPerfOptions(
+      ['--tenant', TENANT_ID, '--org', ORG_ID, '--tier', 'XS', '--seed', '   '],
+      baseConfig,
+      { now: FIXED_NOW, cwd: TEST_CWD },
+    )
+    expect(whitespaceSeed.ok).toBe(false)
+    if (!whitespaceSeed.ok) expect(whitespaceSeed.message).toContain('--seed')
+
     const badFlag = parseSeedPerfOptions(
       ['--tenant', TENANT_ID, '--org', ORG_ID, '--tier', 'XS', '--link-existing=maybe'],
       baseConfig,
