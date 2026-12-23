@@ -710,8 +710,10 @@ applies.
 | `RATE_LIMIT_WEBHOOKS_INBOUND_DURATION` | 60 | Window length in seconds |
 | `RATE_LIMIT_WEBHOOKS_INBOUND_BLOCK_DURATION` | 0 | Extra block in seconds. Zero leaves the normal window in effect. |
 
-The route tests cover the defaults, override values, invalid-value fallback,
-both bucket forms and rejection before verification. Existing source and adapter
+The route unit tests (`route.test.ts`), PostgreSQL integration tests (`route.pg.integration.test.ts`),
+and live API integration spec (`TC-WEBHOOK-022.spec.ts`) cover the defaults, override values,
+configured window/block behavior, invalid-value fallback, global disable switch, both bucket forms,
+independent endpoint/IP bucket isolation, and rejection before verification. Existing source and adapter
 tests cover signatures, timestamps and receipt deduplication.
 
 ### 10.3 Deduplication
