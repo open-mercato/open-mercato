@@ -15,7 +15,7 @@ import { Badge } from '@open-mercato/ui/primitives/badge'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { hasFeature } from '@open-mercato/shared/security/features'
 import { useBackendChrome, useCurrentOrganization } from '@open-mercato/ui/backend/BackendChromeProvider'
-import { fetchAssignableStaffMembers } from './assignableStaff'
+import { fetchAssignableStaffMembers } from '@open-mercato/core/modules/customers/lib/assignableStaff'
 import { isStaleRoleMutationError, resolveRoleMutationErrorMessage } from './roleMutationError'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 

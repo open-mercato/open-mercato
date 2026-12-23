@@ -63,7 +63,7 @@ jest.mock('@open-mercato/ui/backend/injection/useRegisteredComponent', () => ({
 jest.mock('../../../../../components/detail/hooks/useCurrencyDictionary', () => ({
   useCurrencyDictionary: (enabled: boolean) => mockCurrencyDictionary(enabled),
 }))
-jest.mock('../../../../../components/detail/assignableStaff', () => ({
+jest.mock('@open-mercato/core/modules/customers/lib/assignableStaff', () => ({
   fetchAssignableStaffMembers: () => mockFetchAssignableStaff(),
 }))
 jest.mock('../components/ViewTabsRow', () => ({ ViewTabsRow: () => null }))
