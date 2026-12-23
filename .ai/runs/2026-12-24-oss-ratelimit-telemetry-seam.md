@@ -30,13 +30,14 @@ Implement Phase 1 of `.ai/specs/enterprise/2026-12-22-enterprise-apm-rate-limit-
 - Browser bundle regressions from `node:*` imports in `telemetry/runtime.ts`: mitigated by keeping `telemetryContext.ts` inside server-only `packages/shared/src/lib/ratelimit/` and verifying zero `node:*` imports in `telemetry/runtime.ts`.
 
 ## Progress
+PR: #14231
 
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: OSS Rate-Limit Observer Seam
 
-- [ ] 1.1 Characterize existing dispatcher and rate-limit telemetry behavior
-- [ ] 1.2 Add browser-safe rate-limit observer seam and metric catalog entry
-- [ ] 1.3 Add server-only request telemetry context bridge and wire emitters
-- [ ] 1.4 Add comprehensive unit/dispatcher tests, sync template, and update docs
-- [ ] 1.5 Archive Phase 1 capability delta into `.ai/specs/capabilities/oss-telemetry-ratelimit-seams.md`
+- [x] 1.1 Characterize existing dispatcher and rate-limit telemetry behavior — 573ee101cc
+- [x] 1.2 Add browser-safe rate-limit observer seam and metric catalog entry — 1be3494dff
+- [x] 1.3 Add server-only request telemetry context bridge and wire emitters — 485d3e57de
+- [x] 1.4 Add comprehensive unit/dispatcher tests, sync template, and update docs — e9a1034c86
+- [x] 1.5 Archive Phase 1 capability delta into `.ai/specs/capabilities/oss-telemetry-ratelimit-seams.md` — 99fc7cf82b
