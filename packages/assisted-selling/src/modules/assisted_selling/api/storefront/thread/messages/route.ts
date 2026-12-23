@@ -42,6 +42,7 @@ export async function POST(request: Request) {
     if (!basket) return unknownCartResponse()
 
     const scope = { tenantId: basket.tenantId, organizationId: basket.organizationId }
+    // Keep the guard lookup's managed entities separate from the command's locked transaction.
     const thread = await findOpenThreadByBuyerCart(container.resolve<EntityManager>('em').fork(), scope, basket.id)
     if (!thread) return threadNotFoundResponse()
 

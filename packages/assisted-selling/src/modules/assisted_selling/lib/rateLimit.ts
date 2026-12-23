@@ -71,7 +71,8 @@ function resolveRateLimiter(container: AppContainer): RateLimiterService | null 
   if (typeof container.hasRegistration === 'function' && !container.hasRegistration('rateLimiterService')) return null
   try {
     return container.resolve<RateLimiterService | null>('rateLimiterService') ?? null
-  } catch {
+  } catch (error) {
+    getTelemetryRuntime()?.reportError(error, { module: 'assisted_selling', code: 'assisted_selling.rate_limiter_resolution_failed' })
     return null
   }
 }
@@ -80,7 +81,8 @@ async function translateOrFallback(key: string, fallback: string): Promise<strin
   try {
     const { translate } = await resolveTranslations()
     return translate(key, fallback)
-  } catch {
+  } catch (error) {
+    getTelemetryRuntime()?.reportError(error, { module: 'assisted_selling', code: 'assisted_selling.rate_limit_translation_failed' })
     return fallback
   }
 }

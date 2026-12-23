@@ -12,6 +12,7 @@ jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   getTelemetryRuntime: () => ({ reportError: mockReportError }),
 }))
 
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import {
   ASSISTED_SELLING_BUYER_RATE_LIMITS,
@@ -150,6 +151,21 @@ describe('enforceAssistedSellingBuyerRateLimit', () => {
     const consume = consumeReturning(() => allowed)
     const response = await enforceAssistedSellingBuyerRateLimit(makeContainer(makeLimiter(consume), { resolveThrows: true }), makeRequest(), 'read', TOKEN)
     expect(response?.status).toBe(503)
+    expect(mockReportError).toHaveBeenCalledWith(expect.any(Error), { module: 'assisted_selling', code: 'assisted_selling.rate_limiter_resolution_failed' })
+    expect(consume).not.toHaveBeenCalled()
+  })
+
+  it('reports a translation failure while retaining the rate-limit fallback', async () => {
+    const failure = new Error('[internal] translation service unavailable')
+    jest.mocked(resolveTranslations).mockRejectedValueOnce(failure)
+    const consume = consumeReturning(() => refused)
+
+    const response = await enforceAssistedSellingBuyerRateLimit(makeContainer(makeLimiter(consume)), makeRequest(forwarded), 'read', TOKEN)
+
+    expect(response?.status).toBe(429)
+    expect(response?.headers.get('Retry-After')).toBe('30')
+    await expect(response?.json()).resolves.toEqual({ error: 'Too many requests. Please try again later.' })
+    expect(mockReportError).toHaveBeenCalledWith(failure, { module: 'assisted_selling', code: 'assisted_selling.rate_limit_translation_failed' })
   })
 
   it.each(ENDPOINTS)('fails closed with 503 on %s when the limiter is degraded', async (endpoint) => {

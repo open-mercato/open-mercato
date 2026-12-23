@@ -44,6 +44,7 @@ const openThreadAsBuyerCommand: CommandHandler<AssistedSellingThreadOpenAsBuyerI
   isUndoable: false,
   async execute(input, ctx: CommandRuntimeContext) {
     const scope: BuyerScope = { tenantId: input.tenantId, organizationId: input.organizationId }
+    // Isolate this command's transaction and pending entities from the request identity map.
     const em = ctx.container.resolve<EntityManager>('em').fork()
 
     const existing = await findOpenThreadByBuyerCart(em, scope, input.buyerCartId)
@@ -90,6 +91,7 @@ const openThreadAsBuyerCommand: CommandHandler<AssistedSellingThreadOpenAsBuyerI
       )
     } catch (error) {
       if (!isUniqueViolation(error, OPEN_THREAD_UNIQUE_INDEX)) throw error
+      // Read the committed winner outside the identity map of the rolled-back transaction.
       const winner = await findOpenThreadByBuyerCart(ctx.container.resolve<EntityManager>('em').fork(), scope, input.buyerCartId)
       if (!winner) throw error
       return { threadId: winner.id, status: winner.status, alreadyOpen: true }
@@ -184,6 +186,7 @@ const postMessageAsBuyerCommand: CommandHandler<AssistedSellingMessagePostAsBuye
   id: 'assisted_selling.message.postAsBuyer',
   isUndoable: false,
   async execute(input, ctx: CommandRuntimeContext) {
+    // Isolate this command's transaction and pending entities from the request identity map.
     const em = ctx.container.resolve<EntityManager>('em').fork()
     const thread = await requireOpenBuyerThread(em, input)
 
@@ -192,6 +195,7 @@ const postMessageAsBuyerCommand: CommandHandler<AssistedSellingMessagePostAsBuye
       outcome = await postAsBuyerOnce(em, thread, input)
     } catch (error) {
       if (!isUniqueViolation(error, PARTICIPANT_UNIQUE_INDEX)) throw error
+      // Retry outside the identity map of the rolled-back participant insertion.
       const retryEm = ctx.container.resolve<EntityManager>('em').fork()
       const current = await requireOpenBuyerThread(retryEm, input)
       outcome = await postAsBuyerOnce(retryEm, current, input)

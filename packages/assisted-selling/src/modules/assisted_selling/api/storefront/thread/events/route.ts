@@ -44,6 +44,7 @@ export async function GET(request: Request) {
     const { since } = assistedSellingEventsQuerySchema.parse({ since: searchParams.get('since') ?? undefined })
     const sinceInstant = since === undefined ? null : decodeAssistedSellingEventsCursor(since)
 
+    // Read a fresh conversation snapshot without reusing request-level managed entities.
     const em = container.resolve<EntityManager>('em').fork()
     const scope = { tenantId: basket.tenantId, organizationId: basket.organizationId }
     const thread = await findOpenThreadByBuyerCart(em, scope, basket.id)
