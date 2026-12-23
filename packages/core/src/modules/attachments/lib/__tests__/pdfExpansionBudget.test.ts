@@ -1091,6 +1091,117 @@ describe('pdfExpansionBudget', () => {
     expect((await checkPdfExpansionBudget(largeTextPdf, TEN_MB)).ok).toBe(true)
   })
 
+  it('evaluates all remaining pending ObjStms after fixpoint passes so a trailing bomb ObjStm is never dropped', async () => {
+    const bomb = deflateSync(Buffer.alloc(1024 * 1024, 0x20), { level: 9 })
+    const mkObjStm = (objNum: number, nRef: string, body: Buffer, filter = '') =>
+      Buffer.concat([
+        Buffer.from(
+          `${objNum} 0 obj\n<< /Type /ObjStm /N ${nRef} /First 4 /Length ${body.length}${filter} >>\nstream\n`,
+          'latin1',
+        ),
+        body,
+        Buffer.from('\nendstream\nendobj\n', 'latin1'),
+      ])
+    // Chain 14 -> 13 -> 12 -> 11 unlocks object 100 (= 1), which unlocks both clean ObjStm 10 and bomb ObjStm 4
+    const clean10 = mkObjStm(10, '100 0 R', Buffer.from('20 0 1', 'latin1'))
+    const bomb4 = mkObjStm(4, '100 0 R', bomb, ' /Filter /FlateDecode')
+    const mkChained = (objNum: number, nRef: string, payloadStr: string, first: number) =>
+      Buffer.from(
+        `${objNum} 0 obj\n<< /Type /ObjStm /N ${nRef} /First ${first} /Length ${payloadStr.length} >>\nstream\n${payloadStr}\nendstream\nendobj\n`,
+        'latin1',
+      )
+    const pdf = Buffer.concat([
+      Buffer.from('%PDF-1.5\n', 'latin1'),
+      clean10,
+      bomb4,
+      mkChained(11, '101 0 R', '100 0 1', 6),
+      mkChained(12, '102 0 R', '101 0 1', 6),
+      mkChained(13, '103 0 R', '102 0 1', 6),
+      mkChained(14, '1', '103 0 1', 6),
+      Buffer.from('%%EOF\n', 'latin1'),
+    ])
+    const res = await checkPdfExpansionBudget(pdf, TEN_MB)
+    expect(res.ok).toBe(false)
+  })
+
+  it('blocks wrapper-embedded bombs after decoy unclosed hex string, stray dict delimiters, and bare << after deep nesting', async () => {
+    const bomb = deflateSync(Buffer.alloc(1024 * 1024, 0x20), { level: 9 })
+
+    // Decoy unclosed hex string before valid stream object inside wrapper
+    const decoyHexPdf = Buffer.concat([
+      Buffer.from('%PDF-1.4\n99 0 obj\n<< >>\nstream\n', 'latin1'),
+      Buffer.from('10 0 obj << /K [ <\n', 'latin1'),
+      Buffer.from(`4 0 obj << /ID <01> /Length ${bomb.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'),
+      bomb,
+      Buffer.from('\nendstream\nendobj\nendstream\nendobj\n%%EOF\n', 'latin1'),
+    ])
+    expect((await checkPdfExpansionBudget(decoyHexPdf, TEN_MB)).ok).toBe(false)
+
+    // Five pdfjs-dist malformed-dict variants inside wrapper stream
+    const deep18 = '['.repeat(18) + '1' + ']'.repeat(18)
+    const variants = [
+      `] /Length ${bomb.length} /Filter /FlateDecode`,
+      `/A ] /Length ${bomb.length} /Filter /FlateDecode`,
+      `/A > /Length ${bomb.length} /Filter /FlateDecode`,
+      `/A >> /Length ${bomb.length} /Filter /FlateDecode`,
+      `/Deep ${deep18} << /Length ${bomb.length} /Filter /FlateDecode`,
+    ]
+    for (const dictBody of variants) {
+      const wrapped = Buffer.concat([
+        Buffer.from('%PDF-1.4\n99 0 obj\n<< >>\nstream\n', 'latin1'),
+        Buffer.from(`4 0 obj << ${dictBody} >>\nstream\n`, 'latin1'),
+        bomb,
+        Buffer.from('\nendstream\nendobj\nendstream\nendobj\n%%EOF\n', 'latin1'),
+      ])
+      expect((await checkPdfExpansionBudget(wrapped, TEN_MB)).ok).toBe(false)
+    }
+  })
+
+  it('blocks paren-prefixed inter-token comments, obj<digits> inline ints, and duplicate-offset ObjStm CPU stalls', async () => {
+    const bomb = deflateSync(Buffer.alloc(1024 * 1024, 0x20), { level: 9 })
+
+    // Paren before `%c\n` hiding indirect `/Filter` and wrapper stream headers
+    const decoyBase = buildSingleStreamPdf(bomb, { filter: '5 0 R', extraObjects: ['null'] })
+    const parenIndirect = Buffer.concat([decoyBase, Buffer.from('\n( 5 0 %c\nobj\n/FlateDecode\nendobj\n', 'latin1')])
+    expect((await checkPdfExpansionBudget(parenIndirect, TEN_MB)).ok).toBe(false)
+
+    const multiPercentIndirect = Buffer.concat([
+      decoyBase,
+      Buffer.from('\n% foo 5 0 %a %b\nobj\n/FlateDecode\nendobj\n', 'latin1'),
+    ])
+    expect((await checkPdfExpansionBudget(multiPercentIndirect, TEN_MB)).ok).toBe(false)
+
+    const parenWrapper = Buffer.concat([
+      Buffer.from('%PDF-1.4\n99 0 obj\n<< >>\nstream\n', 'latin1'),
+      Buffer.from(`( 4 0 %c\nobj\n<< /Length ${bomb.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'),
+      bomb,
+      Buffer.from('\nendstream\nendobj\nendstream\nendobj\n%%EOF\n', 'latin1'),
+    ])
+    expect((await checkPdfExpansionBudget(parenWrapper, TEN_MB)).ok).toBe(false)
+
+    // `5 0 obj5000000` (pdfjs-dist fetchUncompressed parseInt quirk) for PredictorStream /Columns
+    const tinyFlate = deflateSync(Buffer.from([0x00, 0x20]))
+    const objDigitsBase = buildSingleStreamPdf(tinyFlate, {
+      extraDictEntries: '/DecodeParms << /Predictor 12 /Columns 5 0 R /Colors 4 /BitsPerComponent 8 >>',
+      extraObjects: ['10'],
+    })
+    const objDigitsBomb = Buffer.concat([objDigitsBase, Buffer.from('\n5 0 obj5000000\nendobj\n', 'latin1')])
+    expect((await checkPdfExpansionBudget(objDigitsBomb, 1024 * 1024)).ok).toBe(false)
+
+    // Duplicate relOffset=0 across 4000 ObjStm entries must not stall quadratically
+    const dupHeader = Array.from({ length: 4_000 }, (_, i) => `${i + 10} 0`).join(' ') + ' '
+    const dupBody = '1 ' + ' '.repeat(100_000)
+    const dupPayload = Buffer.from(dupHeader + dupBody, 'latin1')
+    const dupObjStmPdf = buildSingleStreamPdf(dupPayload, {
+      filter: null,
+      extraDictEntries: `/Type /ObjStm /N 4000 /First ${dupHeader.length}`,
+    })
+    const t0 = Date.now()
+    const dupRes = await checkPdfExpansionBudget(dupObjStmPdf, TEN_MB)
+    expect(Date.now() - t0).toBeLessThan(1_000)
+    expect(dupRes.ok).toBe(true)
+  })
+
   it('exposes typed PdfExpansionBudgetExceededError metadata', () => {
     const error = new PdfExpansionBudgetExceededError('compression_ratio_exceeded', TEN_MB, 16 * 1024 * 1024)
     expect(error).toBeInstanceOf(Error)

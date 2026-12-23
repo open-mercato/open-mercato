@@ -204,6 +204,7 @@ function parsePdfValueWithStatus(
   start: number,
   end: number,
   depth: number,
+  allowStrayClosingDelim = false,
 ): ParsePdfValueStatus {
   if (depth > MAX_DICT_NESTING_DEPTH) return { status: 'depth_exceeded', consumed: 1 }
   const pos = skipWhitespaceAndComments(buf, start, end)
@@ -223,16 +224,14 @@ function parsePdfValueWithStatus(
     let cursor = pos + 2
     while (cursor < end) {
       cursor = skipWhitespaceAndComments(buf, cursor, end)
+      if (cursor >= end) break
       if (cursor + 1 < end && buf[cursor] === 0x3e && buf[cursor + 1] === 0x3e) {
         return { status: 'ok', value: { kind: 'dict', entries }, next: cursor + 2 }
       }
       if (buf[cursor] !== 0x2f) {
-        // Match pdfjs-dist `Parser.getObj` (`case "<<"`): advance past one malformed
-        // non-name token (`this.shift()`) without recursing into nested `<<` or `[`.
+        // Match pdfjs-dist `Parser.getObj` (`case "<<"`): advance past ANY malformed
+        // non-name token (`this.shift(); continue;`) without aborting or recursing.
         const badByte = buf[cursor]
-        if (badByte === 0x29 || badByte === 0x5d) {
-          return { status: 'invalid', consumed: Math.max(1, cursor + 1 - start) }
-        }
         if (badByte === 0x28) {
           cursor = skipLiteralString(buf, cursor, end)
         } else if (badByte === 0x3c) {
@@ -256,7 +255,7 @@ function parsePdfValueWithStatus(
         cursor = keyResult.next
         continue
       }
-      const valResult = parsePdfValueWithStatus(buf, keyResult.next, end, depth + 1)
+      const valResult = parsePdfValueWithStatus(buf, keyResult.next, end, depth + 1, true)
       if (valResult.status === 'depth_exceeded') {
         return { status: 'depth_exceeded', consumed: Math.max(1, keyResult.next - start + valResult.consumed) }
       }
@@ -301,6 +300,11 @@ function parsePdfValueWithStatus(
   }
 
   if (byte === 0x3e || byte === 0x5d || byte === 0x29) {
+    if (allowStrayClosingDelim) {
+      // Match pdfjs-dist `Parser.getObj` (`default: return buf1;`) in dictionary value position.
+      const advance = byte === 0x3e && pos + 1 < end && buf[pos + 1] === 0x3e ? 2 : 1
+      return { status: 'ok', value: { kind: 'other' }, next: pos + advance }
+    }
     return { status: 'invalid', consumed: Math.max(1, pos + 1 - start) }
   }
 
@@ -339,12 +343,13 @@ function skipBalancedDictIterative(
   buf: Buffer,
   dictStart: number,
   end: number,
-): { closed: boolean; next: number; consumed: number } {
+): { closed: boolean; next: number; consumed: number; sawDictCloseFollowedByStream: boolean } {
   if (dictStart + 1 >= end || buf[dictStart] !== 0x3c || buf[dictStart + 1] !== 0x3c) {
-    return { closed: false, next: dictStart, consumed: 1 }
+    return { closed: false, next: dictStart, consumed: 1, sawDictCloseFollowedByStream: false }
   }
   let cursor = dictStart + 2
   let dictDepth = 1
+  let sawDictCloseFollowedByStream = false
   while (cursor < end && dictDepth > 0) {
     const byte = buf[cursor]
     if (byte === 0x25) {
@@ -368,11 +373,25 @@ function skipBalancedDictIterative(
     if (byte === 0x3e && cursor + 1 < end && buf[cursor + 1] === 0x3e) {
       dictDepth -= 1
       cursor += 2
+      const afterClose = skipWhitespaceAndComments(buf, cursor, buf.length)
+      if (
+        afterClose + STREAM_TOKEN.length <= buf.length
+        && buf.subarray(afterClose, afterClose + STREAM_TOKEN.length).equals(STREAM_TOKEN)
+        && isPdfBoundary(buf[afterClose + STREAM_TOKEN.length])
+      ) {
+        sawDictCloseFollowedByStream = true
+        break
+      }
       continue
     }
     cursor += 1
   }
-  return { closed: dictDepth === 0, next: cursor, consumed: Math.max(1, cursor - dictStart) }
+  return {
+    closed: dictDepth === 0,
+    next: cursor,
+    consumed: Math.max(1, cursor - dictStart),
+    sawDictCloseFollowedByStream,
+  }
 }
 
 function parsePdfValue(
@@ -508,20 +527,91 @@ class LineCommentScanner {
     return cursor
   }
   /**
-   * Skips whitespace and `% ...` comments between tokens moving backward.
-   * Because a PDF comment always terminates at CR/LF, `%` on the *current* line
-   * (before crossing CR/LF) is NOT skipped — allowing XRef-targeted headers like
-   * `% 5 0 obj` to be indexed while still skipping `5 0 %c\nobj` inter-token comments.
+   * Finds the end of a preceding integer token moving backward from `offset`, skipping
+   * whitespace and raw `% ...` comments on preceding lines WITHOUT paren-tracking
+   * (so `( 5 0 %c\nobj` and `% foo 5 0 %a %b\nobj` are both resolved identically to
+   * `pdfjs-dist`'s `XRef.fetchUncompressed`, which starts lexing directly at `N`).
    */
-  skipInterTokenBackward(offset: number): number {
+  findPrecedingDigitEndRaw(offset: number, rawLineMemo: Map<number, number>): number {
     const { buf } = this
     let cursor = offset
+    // On the current line (before crossing CR/LF), skip only horizontal whitespace
+    // so `% 5 0 obj` on one line never strips `5 0`.
+    let crossedNewline = false
     while (cursor >= 0 && isPdfWhitespace(buf[cursor])) {
       const byte = buf[cursor]
       cursor -= 1
       if (byte === 0x0a || byte === 0x0d) {
-        return this.skipWhitespaceAndCommentsBackward(cursor)
+        crossedNewline = true
+        break
       }
+    }
+    if (!crossedNewline) return cursor
+
+    const visitedLineStarts: number[] = []
+    while (cursor >= 0) {
+      while (cursor >= 0 && isPdfWhitespace(buf[cursor])) cursor -= 1
+      if (cursor < 0) break
+
+      let lineStart = cursor
+      while (lineStart > 0 && buf[lineStart - 1] !== 0x0a && buf[lineStart - 1] !== 0x0d) {
+        lineStart -= 1
+      }
+      const memo = rawLineMemo.get(lineStart)
+      if (memo !== undefined && cursor >= lineStart) {
+        // Check if any `%` exists on this line at or before `cursor`
+        let hasPercent = false
+        for (let s = cursor; s >= lineStart; s -= 1) {
+          if (buf[s] === 0x25) {
+            hasPercent = true
+            break
+          }
+        }
+        if (hasPercent && memo < lineStart) {
+          cursor = memo
+          break
+        }
+      }
+
+      // Walk backward through any `%` segments on this line: if the byte before a `%`
+      // is a digit (ignoring whitespace), we found the token preceding a trailing comment.
+      let probe = cursor
+      let landedOnCode = false
+      while (probe >= lineStart) {
+        let lastPercent = -1
+        for (let s = probe; s >= lineStart; s -= 1) {
+          if (buf[s] === 0x25) {
+            lastPercent = s
+            break
+          }
+        }
+        if (lastPercent < 0) {
+          cursor = probe
+          landedOnCode = true
+          break
+        }
+        let beforePercent = lastPercent - 1
+        while (beforePercent >= lineStart && isPdfWhitespace(buf[beforePercent])) {
+          beforePercent -= 1
+        }
+        if (beforePercent < lineStart) {
+          // Whole prefix of this line is comment/whitespace -> step to previous line.
+          visitedLineStarts.push(lineStart)
+          cursor = lineStart - 1
+          break
+        }
+        if (buf[beforePercent] >= 0x30 && buf[beforePercent] <= 0x39) {
+          cursor = beforePercent
+          landedOnCode = true
+          break
+        }
+        // Keep checking earlier `%` on the same line (e.g. `% 5 0 %a %b\nobj`).
+        probe = beforePercent
+      }
+      if (landedOnCode) break
+    }
+    for (const ls of visitedLineStarts) {
+      rawLineMemo.set(ls, cursor)
     }
     return cursor
   }
@@ -562,6 +652,7 @@ function buildIndirectObjectIndex(buf: Buffer, signal?: AbortSignal): IndirectOb
   const objStmByKey = new Map<string, PdfValue[]>()
   const headers: IndirectObjectHeader[] = []
   const lineScanner = new LineCommentScanner(buf)
+  const rawLineMemo = new Map<number, number>()
   let pos = 0
   let iterations = 0
   while (pos < buf.length) {
@@ -572,19 +663,29 @@ function buildIndirectObjectIndex(buf: Buffer, signal?: AbortSignal): IndirectOb
     const objIdx = buf.indexOf(OBJ_TOKEN, pos)
     if (objIdx < 0) break
     pos = objIdx + 3
-    if (!isPdfBoundary(buf[objIdx + 3])) continue
     if (objIdx === 0 || !isPdfWhitespace(buf[objIdx - 1])) continue
 
-    // Match pdfjs-dist `XRef.fetchUncompressed`: allow comments between N, G, and obj,
-    // and never exclude `numStart` based on bytes preceding it (XRef jumps straight to `numStart`).
-    let cursor = lineScanner.skipInterTokenBackward(objIdx - 1)
+    // Match pdfjs-dist `XRef.fetchUncompressed`: accept both `obj` followed by a PDF
+    // boundary and `obj<digits>` (parsed via `parseInt(cmd.substring(3), 10)`).
+    let inlineObjInt: number | null = null
+    if (!isPdfBoundary(buf[objIdx + 3])) {
+      const tokenEnd = readTokenEnd(buf, objIdx + 3, buf.length)
+      const suffix = buf.toString('latin1', objIdx + 3, tokenEnd)
+      const parsedInt = Number.parseInt(suffix, 10)
+      if (Number.isNaN(parsedInt) || !Number.isSafeInteger(parsedInt)) continue
+      inlineObjInt = parsedInt
+    }
+
+    // Match pdfjs-dist `XRef.fetchUncompressed`: allow comments between N, G, and obj
+    // without paren suppression, and never exclude `numStart` based on preceding bytes.
+    let cursor = lineScanner.findPrecedingDigitEndRaw(objIdx - 1, rawLineMemo)
     if (cursor < 0) continue
     const genEnd = cursor + 1
     while (cursor >= 0 && buf[cursor] >= 0x30 && buf[cursor] <= 0x39) cursor -= 1
     const genStart = cursor + 1
     if (genStart === genEnd || cursor < 0 || !isPdfWhitespace(buf[cursor])) continue
 
-    cursor = lineScanner.skipInterTokenBackward(cursor)
+    cursor = lineScanner.findPrecedingDigitEndRaw(cursor, rawLineMemo)
     if (cursor < 0) continue
     const numEnd = cursor + 1
     while (cursor >= 0 && buf[cursor] >= 0x30 && buf[cursor] <= 0x39) cursor -= 1
@@ -594,9 +695,16 @@ function buildIndirectObjectIndex(buf: Buffer, signal?: AbortSignal): IndirectOb
     const objNum = Number(buf.toString('latin1', numStart, numEnd))
     const genNum = Number(buf.toString('latin1', genStart, genEnd))
     if (!Number.isSafeInteger(objNum) || !Number.isSafeInteger(genNum)) continue
+    const key = `${objNum}:${genNum}`
+    if (inlineObjInt !== null) {
+      const existingValues = objStmByKey.get(key)
+      const numVal: PdfValue = { kind: 'number', value: inlineObjInt }
+      if (existingValues) existingValues.push(numVal)
+      else objStmByKey.set(key, [numVal])
+      continue
+    }
     const bodyStart = objIdx + 3
     headers.push({ headerStart: numStart, bodyStart })
-    const key = `${objNum}:${genNum}`
     const existing = byKey.get(key)
     if (existing) existing.push(bodyStart)
     else byKey.set(key, [bodyStart])
@@ -1873,12 +1981,30 @@ function inspectAndIndexObjStm(
   }
 
   let entryScanBudget = Math.max(4 * payload.length, 256 * 1024)
+  // Deduplicate scanning by `relOffset` so `N` entries pointing to the same offset
+  // never rescan `entrySlice` quadratically (`O(payload.length + N)` total).
+  const parsedByRelOffset = new Map<number, PdfValue | null>()
   for (const entry of entries) {
     if (ctx.signal?.aborted) return 'aborted'
     const objOffset = firstOffset + entry.relOffset
     if (objOffset < firstOffset || objOffset >= payload.length) return 'invalid_compressed_stream'
+
+    if (parsedByRelOffset.has(entry.relOffset)) {
+      const cachedVal = parsedByRelOffset.get(entry.relOffset)
+      if (cachedVal) {
+        const key = `${entry.objNum}:0`
+        const existing = index.objStmByKey.get(key)
+        if (existing) existing.push(cachedVal)
+        else index.objStmByKey.set(key, [cachedVal])
+      }
+      continue
+    }
+
     const entryEnd = Math.min(payload.length, nextOffsetByStart.get(entry.relOffset) ?? payload.length)
-    if (entryEnd <= objOffset) continue
+    if (entryEnd <= objOffset) {
+      parsedByRelOffset.set(entry.relOffset, null)
+      continue
+    }
 
     const entrySlice = payload.subarray(objOffset, entryEnd)
     if (objStmContainsNestedStreamToken(entrySlice)) {
@@ -1890,13 +2016,16 @@ function inspectAndIndexObjStm(
     if (parsed.status === 'depth_exceeded') {
       if (entrySlice.includes(STREAM_TOKEN)) return 'invalid_compressed_stream'
       const skipped = skipBalancedDictIterative(payload, skipWhitespaceAndComments(payload, objOffset, scanLimit), scanLimit)
+      if (skipped.sawDictCloseFollowedByStream) return 'invalid_compressed_stream'
       entryScanBudget -= skipped.consumed
       if (entryScanBudget <= 0) return 'invalid_compressed_stream'
+      parsedByRelOffset.set(entry.relOffset, null)
       continue
     }
     if (parsed.status !== 'ok') {
       entryScanBudget -= parsed.consumed
       if (entryScanBudget <= 0 || entrySlice.includes(STREAM_TOKEN)) return 'invalid_compressed_stream'
+      parsedByRelOffset.set(entry.relOffset, null)
       continue
     }
     entryScanBudget -= Math.max(1, parsed.next - objOffset)
@@ -1912,6 +2041,7 @@ function inspectAndIndexObjStm(
         return 'invalid_compressed_stream'
       }
     }
+    parsedByRelOffset.set(entry.relOffset, parsed.value)
     const key = `${entry.objNum}:0`
     const existing = index.objStmByKey.get(key)
     if (existing) existing.push(parsed.value)
@@ -2495,7 +2625,23 @@ export async function checkPdfExpansionBudget(
   // distinct `streamKeywordPos` positions are also discovered.
   const matchedStreamPositions = new Set<number>()
   const discoveredStreams: DiscoveredStream[] = []
-  const lastStreamKeywordPos = buf.lastIndexOf(STREAM_TOKEN)
+  let lastStreamKeywordPos = -1
+  for (let scan = buf.length; scan > 0; ) {
+    const idx = buf.lastIndexOf(STREAM_TOKEN, scan - 1)
+    if (idx < 0) break
+    const beforeByte = idx > 0 ? buf[idx - 1] : undefined
+    const beforeValid =
+      beforeByte === undefined
+      || isPdfWhitespace(beforeByte)
+      || beforeByte === 0x3e
+      || beforeByte === 0x5d
+      || beforeByte === 0x29
+    if (beforeValid && isPdfBoundary(buf[idx + STREAM_TOKEN.length])) {
+      lastStreamKeywordPos = idx
+      break
+    }
+    scan = idx
+  }
   let dictScanBudget = Math.max(8 * buf.length, 4 * 1024 * 1024)
   let failedNoDictCloseUntil = -1
 
@@ -2512,28 +2658,21 @@ export async function checkPdfExpansionBudget(
     const parsed = parsePdfValueWithStatus(buf, dictStart, scanLimit, 0)
     if (parsed.status === 'depth_exceeded') {
       // Legitimate non-stream objects (e.g. tagged PDF `/StructTreeRoot`) may nest deeply;
-      // use a stack-free balanced `<< ... >>` skip and fail closed only if `stream` follows.
+      // use a stack-free balanced `<< ... >>` skip and fail closed if `stream` follows any
+      // `>>` inside the span or if an unbalanced bare `<<` leaves a trailing stream open.
       const skipped = skipBalancedDictIterative(buf, dictStart, scanLimit)
       dictScanBudget -= Math.min(dictScanBudget, skipped.consumed)
       if (dictScanBudget <= 0) return fail('invalid_compressed_stream')
-      if (skipped.closed) {
-        const afterDict = skipWhitespaceAndComments(buf, skipped.next, buf.length)
-        if (
-          afterDict + STREAM_TOKEN.length <= buf.length
-          && buf.subarray(afterDict, afterDict + STREAM_TOKEN.length).equals(STREAM_TOKEN)
-          && isPdfBoundary(buf[afterDict + STREAM_TOKEN.length])
-        ) {
-          ctx.streamCount += 1
-          return fail('unresolved_filter')
-        }
+      if (skipped.sawDictCloseFollowedByStream || (!skipped.closed && lastStreamKeywordPos > dictStart)) {
+        ctx.streamCount += 1
+        return fail('unresolved_filter')
       }
       continue
     }
     if (parsed.status !== 'ok') {
       const failEnd = Math.min(scanLimit, dictStart + Math.max(1, parsed.consumed))
-      const failedSpan = buf.subarray(dictStart, failEnd)
-      if (!failedSpan.includes('>>', 0, 'latin1') && !failedSpan.includes(0x28)) {
-        failedNoDictCloseUntil = Math.max(failedNoDictCloseUntil, failEnd)
+      if (failEnd === buf.length && !buf.subarray(dictStart).includes('>>', 0, 'latin1')) {
+        failedNoDictCloseUntil = buf.length
       }
       dictScanBudget -= Math.min(dictScanBudget, Math.max(1, parsed.consumed))
       if (dictScanBudget <= 0) return fail('invalid_compressed_stream')
@@ -2658,7 +2797,7 @@ export async function checkPdfExpansionBudget(
 
     const streamStart = skipStreamKeywordToNextLine(buf, item.streamKeywordPos + STREAM_TOKEN.length)
     if (streamStart < 0) {
-      if (filters.length > 0) return isEncryptedPdf() ? 'encrypted_pdf' : 'invalid_compressed_stream'
+      if (isObjStm || filters.length > 0) return isEncryptedPdf() ? 'encrypted_pdf' : 'invalid_compressed_stream'
       return null
     }
 
@@ -2685,15 +2824,11 @@ export async function checkPdfExpansionBudget(
       if (failure) return fail(failure)
       progressed = true
     }
-    if (!progressed && nextPending.length > 0) {
-      const failure = await evaluateDiscovered(nextPending[0], true)
-      if (failure) return fail(failure)
-      break
-    }
     pendingObjStms = nextPending
+    if (!progressed) break
   }
-  if (pendingObjStms.length > 0) {
-    const failure = await evaluateDiscovered(pendingObjStms[0], true)
+  for (const item of pendingObjStms) {
+    const failure = await evaluateDiscovered(item, true)
     if (failure) return fail(failure)
   }
 
