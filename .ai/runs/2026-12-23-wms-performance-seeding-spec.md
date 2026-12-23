@@ -48,4 +48,4 @@ Author a concise, implementation-ready specification at `.ai/specs/2026-12-23-wm
 
 ### Phase 2: Docs-only validation and PR finalization
 
-- [ ] 2.1 Run docs-only validation checks and diff audit
+- [x] 2.1 Run docs-only validation checks and diff audit — ffc625229df
