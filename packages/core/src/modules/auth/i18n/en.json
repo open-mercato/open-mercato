@@ -683,6 +683,7 @@
   "auth.login.tenantLoading": "Loading tenant details...",
   "auth.loginTokens.errors.callerNotAllowed": "Login tokens can only be issued with an API key",
   "auth.loginTokens.errors.disabled": "Not found",
+  "auth.loginTokens.errors.explicitGrantRequired": "This API key needs an explicit auth.login_tokens.issue grant",
   "auth.loginTokens.errors.invalidRedirect": "Redirect must be a same-origin relative path",
   "auth.loginTokens.errors.invalidRequest": "Invalid login token request",
   "auth.loginTokens.errors.superAdminTarget": "Login tokens cannot be issued for super administrators",

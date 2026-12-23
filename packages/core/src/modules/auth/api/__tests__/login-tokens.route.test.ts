@@ -85,7 +85,7 @@ describe('POST /api/auth/login-tokens', () => {
     jest.clearAllMocks()
     process.env = { ...ORIGINAL_ENV, OM_LOGIN_TOKENS_ENABLED: 'true' }
     mockFindOne.mockResolvedValue(targetUser)
-    rbacMock.loadAcl.mockResolvedValue({ isSuperAdmin: false })
+    rbacMock.loadAcl.mockResolvedValue({ isSuperAdmin: false, features: ['auth.login_tokens.issue'] })
     getAuthMock.mockResolvedValue({ sub: 'api_key:1', keyId: 'key-1', isApiKey: true, tenantId: TENANT_ID, orgId: null })
     issueMock.mockImplementation(async (_em, input) => ({
       token: RAW_TOKEN,
@@ -133,6 +133,17 @@ describe('POST /api/auth/login-tokens', () => {
 
   test('refuses interactive sessions of non-super-admin users', async () => {
     getAuthMock.mockResolvedValue({ sub: 'admin-user', tenantId: TENANT_ID, orgId: ORG_ID })
+    const res = await issue(issueRequest({ userId: USER_ID }))
+    expect(res.status).toBe(403)
+    expect(issueMock).not.toHaveBeenCalled()
+  })
+
+  test.each([
+    [['auth.*']],
+    [['*']],
+    [[]],
+  ])('refuses API keys whose grant is not explicit (%j)', async (features) => {
+    rbacMock.loadAcl.mockResolvedValue({ isSuperAdmin: false, features })
     const res = await issue(issueRequest({ userId: USER_ID }))
     expect(res.status).toBe(403)
     expect(issueMock).not.toHaveBeenCalled()

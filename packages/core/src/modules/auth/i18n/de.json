@@ -683,6 +683,7 @@
   "auth.login.tenantLoading": "Tenant-Daten werden geladen...",
   "auth.loginTokens.errors.callerNotAllowed": "Anmeldetoken können nur mit einem API-Schlüssel ausgestellt werden",
   "auth.loginTokens.errors.disabled": "Nicht gefunden",
+  "auth.loginTokens.errors.explicitGrantRequired": "Dieser API-Schlüssel benötigt eine explizite Berechtigung auth.login_tokens.issue",
   "auth.loginTokens.errors.invalidRedirect": "Die Weiterleitung muss ein relativer Pfad derselben Herkunft sein",
   "auth.loginTokens.errors.invalidRequest": "Ungültige Anforderung für ein Anmeldetoken",
   "auth.loginTokens.errors.superAdminTarget": "Für Superadministratoren können keine Anmeldetoken ausgestellt werden",

@@ -683,6 +683,7 @@
   "auth.login.tenantLoading": "테넌트 세부 정보를 불러오는 중...",
   "auth.loginTokens.errors.callerNotAllowed": "로그인 토큰은 API 키로만 발급할 수 있습니다",
   "auth.loginTokens.errors.disabled": "찾을 수 없음",
+  "auth.loginTokens.errors.explicitGrantRequired": "이 API 키에는 auth.login_tokens.issue 권한을 명시적으로 부여해야 합니다",
   "auth.loginTokens.errors.invalidRedirect": "리디렉션은 동일 출처의 상대 경로여야 합니다",
   "auth.loginTokens.errors.invalidRequest": "잘못된 로그인 토큰 요청",
   "auth.loginTokens.errors.superAdminTarget": "최고 관리자에게는 로그인 토큰을 발급할 수 없습니다",

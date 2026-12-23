@@ -36,16 +36,24 @@ const issueRateLimitConfig = readEndpointRateLimitConfig('LOGIN_TOKEN_ISSUE', {
   points: 60, duration: 60, blockDuration: 60, keyPrefix: 'login-token-issue',
 })
 
+const LOGIN_TOKEN_ISSUE_FEATURE = 'auth.login_tokens.issue'
+
 const REDIRECT_VALIDATION_BASE = 'http://login-token.invalid'
 
 export const metadata = {
-  POST: { requireAuth: true, requireFeatures: ['auth.login_tokens.issue'] },
+  POST: { requireAuth: true, requireFeatures: [LOGIN_TOKEN_ISSUE_FEATURE] },
 }
 
 const noStoreHeaders = { 'Cache-Control': 'no-store' }
 
 function jsonError(error: string, status: number) {
   return NextResponse.json({ error }, { status, headers: noStoreHeaders })
+}
+
+async function apiKeyHasExplicitIssueGrant(auth: NonNullable<AuthContext>, rbac: RbacService): Promise<boolean> {
+  if (!auth.sub) return false
+  const acl = await rbac.loadAcl(auth.sub, { tenantId: auth.tenantId ?? null, organizationId: auth.orgId ?? null })
+  return Array.isArray(acl?.features) && acl.features.includes(LOGIN_TOKEN_ISSUE_FEATURE)
 }
 
 async function resolveCallerIsSuperAdmin(auth: NonNullable<AuthContext>, rbac: RbacService): Promise<boolean> {
@@ -92,6 +100,12 @@ export async function POST(req: Request) {
   // server-to-server capability reserved for API keys and super administrators.
   if (!auth.isApiKey && !callerIsSuperAdmin) {
     return jsonError(translate('auth.loginTokens.errors.callerNotAllowed', 'Login tokens can only be issued with an API key'), 403)
+  }
+
+  // Wildcard grants (`*`, `auth.*`) or role-level super-admin flags do not cover this
+  // feature for API keys: minting sign-in links must be granted to the key's role by name.
+  if (auth.isApiKey && !callerIsSuperAdmin && !(await apiKeyHasExplicitIssueGrant(auth, rbac))) {
+    return jsonError(translate('auth.loginTokens.errors.explicitGrantRequired', 'This API key needs an explicit auth.login_tokens.issue grant'), 403)
   }
 
   const notFound = () => jsonError(translate('auth.users.errors.notFound', 'User not found'), 404)
@@ -196,7 +210,7 @@ export const openApi: OpenApiRouteDoc = {
     POST: {
       summary: 'Issue a single-use login token for a staff user',
       description:
-        'Server-to-server endpoint. Requires `OM_LOGIN_TOKENS_ENABLED=true`, the `auth.login_tokens.issue` feature, and an API key or super-administrator caller. Non-super-admin callers may only target users of their own tenant and organization scope. Super-administrator targets are refused. The token expires after `ttlSeconds` (default 60, capped by `OM_LOGIN_TOKEN_MAX_TTL_SECONDS`) and can be exchanged exactly once.',
+        'Server-to-server endpoint. Requires `OM_LOGIN_TOKENS_ENABLED=true`, the `auth.login_tokens.issue` feature (API keys need it granted by name; wildcards such as `auth.*` do not count), and an API key or super-administrator caller. Non-super-admin callers may only target users of their own tenant and organization scope. Super-administrator targets are refused. The token expires after `ttlSeconds` (default 60, capped by `OM_LOGIN_TOKEN_MAX_TTL_SECONDS`) and can be exchanged exactly once.',
       requestBody: { contentType: 'application/json', schema: loginTokenIssueSchema },
       responses: [{ status: 201, description: 'Token issued', schema: issueResponseSchema }],
       errors: [

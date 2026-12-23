@@ -683,6 +683,7 @@
   "auth.login.tenantLoading": "Cargando detalles del inquilino...",
   "auth.loginTokens.errors.callerNotAllowed": "Los tokens de inicio de sesión solo se pueden emitir con una clave de API",
   "auth.loginTokens.errors.disabled": "No encontrado",
+  "auth.loginTokens.errors.explicitGrantRequired": "Esta clave de API necesita el permiso explícito auth.login_tokens.issue",
   "auth.loginTokens.errors.invalidRedirect": "La redirección debe ser una ruta relativa del mismo origen",
   "auth.loginTokens.errors.invalidRequest": "Solicitud de token de inicio de sesión no válida",
   "auth.loginTokens.errors.superAdminTarget": "No se pueden emitir tokens de inicio de sesión para superadministradores",

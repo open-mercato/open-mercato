@@ -683,6 +683,7 @@
   "auth.login.tenantLoading": "Ładowanie szczegółów najemcy...",
   "auth.loginTokens.errors.callerNotAllowed": "Tokeny logowania można wydawać tylko przy użyciu klucza API",
   "auth.loginTokens.errors.disabled": "Nie znaleziono",
+  "auth.loginTokens.errors.explicitGrantRequired": "Ten klucz API wymaga jawnie nadanego uprawnienia auth.login_tokens.issue",
   "auth.loginTokens.errors.invalidRedirect": "Przekierowanie musi być ścieżką względną w tej samej domenie",
   "auth.loginTokens.errors.invalidRequest": "Nieprawidłowe żądanie tokenu logowania",
   "auth.loginTokens.errors.superAdminTarget": "Nie można wydawać tokenów logowania dla superadministratorów",

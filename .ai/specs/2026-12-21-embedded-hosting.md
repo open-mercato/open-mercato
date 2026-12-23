@@ -29,7 +29,7 @@ A public demo runs as a shell app (Cloudflare) that owns the origin root. It cre
 ## Proposed Solution
 
 ### Phase 1 — One-time staff login tokens
-- `POST /api/auth/login-tokens` issues a 64-hex token. Only its HMAC-SHA256 hash is stored in `login_tokens`. Requires `auth.login_tokens.issue`, plus an API-key caller or a super administrator.
+- `POST /api/auth/login-tokens` issues a 64-hex token. Only its HMAC-SHA256 hash is stored in `login_tokens`. Requires `auth.login_tokens.issue`, plus an API-key caller or a super administrator. An API key must hold the feature by name; wildcard grants (`auth.*`, `*`) do not satisfy it.
 - `GET|POST /api/auth/login-tokens/exchange` consumes the token atomically with a conditional `UPDATE … WHERE used_at IS NULL AND expires_at > now`. It creates a normal staff session, sets `auth_token` and `session_token`, optionally sets `om_embedded`, and redirects (303) to a sanitized same-origin path.
 
 ### Phase 2 — Hard tenant purge
@@ -60,6 +60,7 @@ A public demo runs as a shell app (Cloudflare) that owns the origin root. It cre
 | Decision | Rationale |
 |----------|-----------|
 | Issuance requires an API key or a super administrator, not just the feature | `admin` holds `auth.*`, which matches the new feature through the wildcard. Without the extra check, any tenant admin could mint sessions for colleagues through an interactive session. |
+| API keys need the feature granted by name, not through a wildcard | A tenant API key with the `admin` role (`auth.*`) would otherwise be able to mint a session for any colleague. Minting sign-in links is rare and dangerous enough to require a deliberate grant. |
 | Super-admin targets are refused at issuance and at exchange | A leaked token must never become a platform-wide session. |
 | Non-super-admin callers stay within their own tenant and organization scope (`assertActorCanAccessUserTarget`) | Cross-tenant issuance is reserved for super administrators. |
 | Default TTL 60 s, ceiling 600 s (env-capped) | Short enough that a token in an iframe URL or log line is useless soon after. |
