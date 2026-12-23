@@ -19,8 +19,10 @@ jest.mock('../../events', () => ({
 }))
 
 const mockDropCache = jest.fn().mockResolvedValue(undefined)
+const mockDeleteByTags = jest.fn().mockResolvedValue(1)
 jest.mock('@open-mercato/shared/lib/crud/cache', () => ({
   invalidateTranslationOverlayCache: mockDropCache,
+  resolveCrudCache: () => ({ deleteByTags: mockDeleteByTags }),
 }))
 
 const mockReportError = jest.fn()
@@ -399,6 +401,31 @@ describe('translations undo refuses to overwrite later changes', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     jest.resetModules()
+  })
+
+  it('clears cached field definitions on save, undo and delete of a field translation', async () => {
+    const { save, remove } = loadHandlers()
+    const ctx = makeCtx(new FakeDb())
+    const target = { ...KEY, entityType: 'entities:custom_field_def', entityId: 'customers:customer_person_profile:nickname' }
+    const definitionTag = `entities:definitions:${KEY.tenantId}:entity:customers:customer_person_profile`
+    const input = { ...target, translations: { pl: { label: 'Pseudonim' } } }
+
+    const result = await save.execute(input, ctx)
+    expect(mockDeleteByTags).toHaveBeenLastCalledWith(expect.arrayContaining([definitionTag]))
+
+    const after = await save.captureAfter!(input, result, ctx)
+    const log = await save.buildLog!({ input, result, ctx, snapshots: { after } } as never)
+    await undo(save, ctx, JSON.parse(JSON.stringify(log)))
+    expect(mockDeleteByTags).toHaveBeenCalledTimes(2)
+
+    await remove.execute(target, ctx)
+    expect(mockDeleteByTags).toHaveBeenCalledTimes(3)
+  })
+
+  it('leaves field definitions cached when another record type is translated', async () => {
+    const { save } = loadHandlers()
+    await runSave(save, makeCtx(new FakeDb()), { de: { title: 'Schuh' } })
+    expect(mockDeleteByTags).not.toHaveBeenCalled()
   })
 
   it('returns an editor conflict if another first save wins the scoped unique constraint race', async () => {

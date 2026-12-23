@@ -1,5 +1,5 @@
 import { applyLocalizedContent } from '../resolver'
-import { registerTranslatableFields } from '../translatable-fields'
+import { registerTranslatableFieldExpander, registerTranslatableFields } from '../translatable-fields'
 
 const entityType = 'test:localizable_record'
 registerTranslatableFields({ [entityType]: ['title', 'description', 'price', 'id', 'tenantId', 'organization_id'] })
@@ -91,6 +91,19 @@ describe('applyLocalizedContent', () => {
       const original = { ...baseRecord, description: null }
       const translations = { de: { description: 'Welt' } }
       expect(applyLocalizedContent(original, translations, 'de', entityType).description).toBe('Welt')
+    })
+
+    it('localizes fields contributed by the entity expander only when the record has them', () => {
+      const expandedType = 'test:expanded_record'
+      registerTranslatableFields({ [expandedType]: ['title'] })
+      registerTranslatableFieldExpander(expandedType, () => [{ key: 'options.a.label' }, { key: 'options.b.label' }])
+      const original = { ...baseRecord, 'options.a.label': 'First' }
+      const translations = { de: { 'options.a.label': 'Erste', 'options.b.label': 'Zweite', description: 'Welt' } }
+
+      expect(applyLocalizedContent(original, translations, 'de', expandedType)).toEqual({
+        ...original, 'options.a.label': 'Erste', _locale: 'de', _translated: ['options.a.label'],
+      })
+      expect(applyLocalizedContent(original, translations, 'de', expandedType, new Set(['title']))).toBe(original)
     })
 
     it('does not overlay null translation values', () => {

@@ -16,7 +16,7 @@ import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimi
 import { showRecordConflict, surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
-import { useCustomFieldDefs } from '@open-mercato/ui/backend/utils/customFieldDefs'
+import { invalidateCustomFieldDefs, useCustomFieldDefs } from '@open-mercato/ui/backend/utils/customFieldDefs'
 import { Save, Plus, X } from 'lucide-react'
 import { parseSelectedOrganizationCookie, parseSelectedTenantCookie } from '@open-mercato/core/modules/directory/utils/scopeCookies'
 import { readRequestOrganizationScope } from '@open-mercato/shared/lib/frontend/organizationEvents'
@@ -29,6 +29,7 @@ import { resolveFieldList } from '../lib/resolve-field-list'
 import type { ResolvedField } from '../lib/resolve-field-list'
 
 
+const FIELD_DEFINITION_TYPE = 'entities:custom_field_def'
 const TRANSLATION_MUTATION_CONTEXT_ID = 'translations.entity-translations'
 const SUPPORTED_LOCALES_MUTATION_CONTEXT_ID = 'translations.supported-locales'
 
@@ -116,6 +117,7 @@ export function TranslationManager({
   compact = false,
 }: TranslationManagerProps) {
   const t = useT()
+  const queryClient = useQueryClient()
   const scopeVersion = useOrganizationScopeVersion()
   const isEmbedded = mode === 'embedded'
   const [openedScopeKey] = React.useState(readTranslationRequestScopeKey)
@@ -373,6 +375,9 @@ export function TranslationManager({
       return runMutation({
         isCurrent: isCurrentDraft,
         onSuccess: async () => {
+          if (entityType === FIELD_DEFINITION_TYPE) {
+            void invalidateCustomFieldDefs(queryClient, recordId.slice(0, recordId.lastIndexOf(':')))
+          }
           if (!isCurrentDraft()) return
           const refreshed = await refetchTranslation()
           if (!isCurrentDraft()) return
@@ -572,7 +577,7 @@ export function TranslationManager({
             {fieldList.map((field) => {
               const baseVal = field.baseValue ?? getBaseValue(field.key)
               const translatedVal = localeTranslations[field.key] ?? ''
-              const isPropertyTranslation = entityType === 'entities:custom_field_def' || entityType === 'dictionaries:dictionary_entry'
+              const isPropertyTranslation = entityType === FIELD_DEFINITION_TYPE || entityType === 'dictionaries:dictionary_entry'
               const fieldLabel = isPropertyTranslation && field.key === 'label'
                 ? t('translations.manager.fields.label', 'Label')
                 : isPropertyTranslation && field.key === 'description'

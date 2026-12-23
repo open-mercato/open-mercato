@@ -1,5 +1,7 @@
 /** @jest-environment node */
 import { DELETE, GET, POST } from '../definitions'
+import { registerTranslationOverlayPlugin } from '@open-mercato/shared/lib/localization/overlay-plugin'
+import { resolveLocaleFromRequest } from '@open-mercato/shared/lib/i18n/locale'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 
 const installCustomEntitiesFromModulesMock = jest.fn(async () => ({
@@ -243,6 +245,47 @@ describe('entities/definitions API', () => {
     expect(status?.defaultValue).toBe('customer')
     expect(isVip?.defaultValue).toBe(true)
     expect(notes?.defaultValue).toBeUndefined()
+  })
+
+  describe('saved field translations', () => {
+    const entityId = 'customers:customer_person_profile'
+    const read = (locale: string) => GET(new Request(`http://x/api/entities/definitions?entityId=${entityId}`, {
+      headers: { cookie: `locale=${locale}` },
+    }))
+    const cacheKeys = (mock: jest.Mock) => mock.mock.calls.map(([key]) => key)
+
+    beforeEach(() => {
+      mockEm.find.mockImplementation(async (_entity: unknown, where: { deletedAt?: unknown }) => where.deletedAt === null ? [{
+        entityId, key: 'nickname', kind: 'text', tenantId: 'tenant-1', organizationId: 'org-1',
+        updatedAt: new Date(), configJson: { label: 'Nickname' },
+      }] : [])
+    })
+    afterEach(() => registerTranslationOverlayPlugin(null, null))
+
+    it('returns the label for the requested language and caches each language separately', async () => {
+      const overlay = jest.fn(async (items: Record<string, unknown>[], options: { locale: string }) =>
+        items.map((item) => options.locale === 'pl' ? { ...item, label: 'Pseudonim', _locale: 'pl' } : item))
+      registerTranslationOverlayPlugin(overlay, resolveLocaleFromRequest)
+
+      const polish = await (await read('pl')).json()
+      const english = await (await read('en')).json()
+
+      expect(polish.items).toEqual([expect.objectContaining({ key: 'nickname', label: 'Pseudonim' })])
+      expect(polish.items[0]).not.toHaveProperty('_locale')
+      expect(english.items).toEqual([expect.objectContaining({ key: 'nickname', label: 'Nickname' })])
+      expect(new Set(cacheKeys(mockCache.set)).size).toBe(2)
+      expect(cacheKeys(mockCache.get)).toEqual(cacheKeys(mockCache.set))
+    })
+
+    it('still returns definitions, without caching them, when translations cannot be read', async () => {
+      registerTranslationOverlayPlugin(jest.fn().mockRejectedValue(new Error('unavailable')), resolveLocaleFromRequest)
+
+      const response = await read('pl')
+
+      expect(response.status).toBe(200)
+      expect((await response.json()).items).toEqual([expect.objectContaining({ label: 'Nickname' })])
+      expect(mockCache.set).not.toHaveBeenCalled()
+    })
   })
 
   it('exposes required address fields while preserving a configured validation message', async () => {
