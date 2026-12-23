@@ -564,6 +564,59 @@ describe('device deactivation through real command admission', () => {
     expect(context.seen).toEqual([])
   })
 
+  it('stays fail-closed when original 2-arg resolver hits an AwilixResolutionError for a missing nested dependency of commandOperationLedger', async () => {
+    const context = fixture('absent')
+    context.container.register({
+      commandOperationLedger: asFunction((cradle: { missingLedgerDependency: unknown }) => ({
+        protocol: 'command-recovery/v1',
+        dep: cradle.missingLedgerDependency,
+      })),
+    })
+    await softDeleteUnregisteredDevice(context.resolve, input)
+    expect(context.execute).toHaveBeenCalledTimes(1)
+    const result = context.execute.mock.results[0].value
+    await expect(result).rejects.toBeInstanceOf(SafeCommandPreconditionError)
+    await expect(result).rejects.toMatchObject({ reason: 'ledger_unavailable', mutationStarted: false })
+    expect(context.effect).not.toHaveBeenCalled()
+    expect(context.seen).toEqual([])
+  })
+
+  it('stays fail-closed when original 2-arg resolver hits a cyclic AwilixResolutionError for commandOperationLedger', async () => {
+    const context = fixture('absent')
+    context.container.register({
+      commandOperationLedger: asFunction((cradle: { cyclicLedgerHelper: unknown }) => ({
+        protocol: 'command-recovery/v1',
+        helper: cradle.cyclicLedgerHelper,
+      })),
+      cyclicLedgerHelper: asFunction((cradle: { commandOperationLedger: unknown }) => ({
+        ledger: cradle.commandOperationLedger,
+      })),
+    })
+    await softDeleteUnregisteredDevice(context.resolve, input)
+    expect(context.execute).toHaveBeenCalledTimes(1)
+    const result = context.execute.mock.results[0].value
+    await expect(result).rejects.toBeInstanceOf(SafeCommandPreconditionError)
+    await expect(result).rejects.toMatchObject({ reason: 'ledger_unavailable', mutationStarted: false })
+    expect(context.effect).not.toHaveBeenCalled()
+    expect(context.seen).toEqual([])
+  })
+
+  it('stays fail-closed when original 2-arg resolver hits a lifetime AwilixResolutionError for commandOperationLedger', async () => {
+    const context = fixture('absent')
+    context.container.register({
+      commandOperationLedger: asFunction(() => ({ protocol: 'command-recovery/v1' }), {
+        lifetime: 'INVALID_LIFETIME' as never,
+      }),
+    })
+    await softDeleteUnregisteredDevice(context.resolve, input)
+    expect(context.execute).toHaveBeenCalledTimes(1)
+    const result = context.execute.mock.results[0].value
+    await expect(result).rejects.toBeInstanceOf(SafeCommandPreconditionError)
+    await expect(result).rejects.toMatchObject({ reason: 'ledger_unavailable', mutationStarted: false })
+    expect(context.effect).not.toHaveBeenCalled()
+    expect(context.seen).toEqual([])
+  })
+
   it('preserves original 3-arg processPushDeliveryJob deactivation when container is omitted', async () => {
     const context = fixture('absent')
     const delivery = makeDelivery()

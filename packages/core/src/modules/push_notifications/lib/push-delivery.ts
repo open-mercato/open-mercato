@@ -227,19 +227,18 @@ async function handleRetryableFailure(
   })
 }
 
-function isUnregisteredResolutionError(error: unknown): boolean {
-  return Boolean(
-    error
-    && typeof error === 'object'
-    && (error as { name?: unknown }).name === 'AwilixResolutionError',
-  )
+function isUnregisteredResolutionError(error: unknown, name: string): boolean {
+  if (!(error instanceof Error) || error.name !== 'AwilixResolutionError') return false
+  const direct = `Could not resolve '${name}'.`
+  return error.message === direct || error.message === `${direct}\n\nResolution path: ${name}`
 }
 
 // Compatibility bridge for callers invoking the original resolver-only signatures without a full
-// Awilix container. Probes registration membership truthfully: missing Awilix registrations or
-// undefined plain-map lookups report false (preserving unmigrated legacy behavior), while any
-// registered value or unexpected factory/construction error reports true so command admission
-// enforces protected realms and stays fail-closed.
+// Awilix container. Probes registration membership truthfully: only an unregistered-name lookup
+// for `name` itself or an undefined plain-map lookup reports false (preserving unmigrated legacy
+// behavior), while any registered value, nested dependency / cycle AwilixResolutionError, or
+// unexpected factory/construction error reports true so command admission enforces protected
+// realms and stays fail-closed.
 function createLegacyResolveContainer(resolve: Resolve): CommandRuntimeContext['container'] {
   const probed = new Map<string, unknown>()
   const hasRegistration = (name: string): boolean => {
@@ -250,7 +249,7 @@ function createLegacyResolveContainer(resolve: Resolve): CommandRuntimeContext['
       probed.set(name, value)
       return true
     } catch (error) {
-      return !isUnregisteredResolutionError(error)
+      return !isUnregisteredResolutionError(error, name)
     }
   }
   const scopedResolve: Resolve = <T = unknown>(name: string): T => {
