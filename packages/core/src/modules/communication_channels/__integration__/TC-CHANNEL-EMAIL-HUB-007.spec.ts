@@ -13,6 +13,7 @@ import {
   type CapturedTestSeedEmail,
 } from '@open-mercato/core/helpers/integration/communicationChannelsFixtures'
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
+import { useRaisedExternalEmailBudget } from '@open-mercato/core/modules/messages/__integration__/scheduledSendFixtures'
 
 /**
  * TC-CHANNEL-EMAIL-HUB-007 — send-as-user delivers attachments (#7098, #6261).
@@ -54,6 +55,8 @@ async function waitForCapture(
 }
 
 test.describe('TC-CHANNEL-EMAIL-HUB-007: send-as-user delivers attachments', () => {
+  useRaisedExternalEmailBudget()
+
   test('delivers the attached file bytes through the mailbox adapter', async ({ request }) => {
     test.slow()
     const stamp = Date.now()

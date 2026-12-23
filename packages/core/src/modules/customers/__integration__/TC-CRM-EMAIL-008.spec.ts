@@ -24,6 +24,7 @@ import {
 } from '@open-mercato/core/modules/core/__integration__/helpers/communicationChannelsFixtures'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { drainIntegrationQueue, shouldDrainIntegrationQueues } from '@open-mercato/core/helpers/integration/queue'
+import { useRaisedExternalEmailBudget } from '@open-mercato/core/modules/messages/__integration__/scheduledSendFixtures'
 import { waitForEmailQueuesToSettle } from './helpers/emailQueueSettle'
 
 export const integrationMeta = { dependsOnModules: ['communication_channels'] }
@@ -210,6 +211,8 @@ async function hasProjectedEmailInteraction(messageId: string, personId: string)
 }
 
 test.describe('TC-CRM-EMAIL-008: CRM reply parent must be readable on the Person', () => {
+  useRaisedExternalEmailBudget()
+
   test(
     'an unreadable parent is refused without writes; a share or shared mailbox lets the reply through; revoking refuses it again',
     async ({ request }) => {

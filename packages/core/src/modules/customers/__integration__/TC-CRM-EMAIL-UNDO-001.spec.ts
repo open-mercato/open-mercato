@@ -22,6 +22,7 @@ import {
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { expectOperation, redoOk, undoOk } from '@open-mercato/core/helpers/integration/undoHarness'
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
+import { useRaisedExternalEmailBudget } from '@open-mercato/core/modules/messages/__integration__/scheduledSendFixtures'
 
 export const integrationMeta = { dependsOnModules: ['communication_channels'] }
 
@@ -239,6 +240,8 @@ async function expectNoRows(entityId: string, context: string): Promise<void> {
 }
 
 test.describe('TC-CRM-EMAIL-UNDO-001: delete → undo restores interactions exactly', () => {
+  useRaisedExternalEmailBudget()
+
   test('person delete → undo → redo → undo keeps email linkage, visibility and meeting metadata', async ({ request }) => {
     test.slow()
     const stamp = Date.now()

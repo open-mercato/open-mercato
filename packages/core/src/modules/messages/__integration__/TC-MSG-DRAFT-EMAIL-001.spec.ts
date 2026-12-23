@@ -10,6 +10,7 @@ import {
 } from '@open-mercato/core/helpers/integration/authFixtures'
 import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { composeMessageWithToken, deleteMessageIfExists } from './helpers'
+import { useRaisedExternalEmailBudget } from './scheduledSendFixtures'
 
 const scenarios = [
   { inheritedVisibility: false, hasEmailFeature: true },
@@ -17,6 +18,8 @@ const scenarios = [
   { inheritedVisibility: false, hasEmailFeature: false },
   { inheritedVisibility: true, hasEmailFeature: false },
 ]
+
+useRaisedExternalEmailBudget()
 
 for (const { inheritedVisibility, hasEmailFeature } of scenarios) {
   test(`TC-MSG-DRAFT-EMAIL-001: public draft send (messages.email: ${hasEmailFeature}, inherited: ${inheritedVisibility})`, async ({ request }) => {

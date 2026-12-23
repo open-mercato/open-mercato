@@ -6,6 +6,7 @@ import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { portalCall, uniqueClientIp } from '@open-mercato/core/helpers/integration/formsFixtures'
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
+import { useRaisedExternalEmailBudget } from '@open-mercato/core/modules/messages/__integration__/scheduledSendFixtures'
 import {
   cleanupRun,
   createRun,
@@ -119,6 +120,8 @@ function assertRecordContainsNoPii(
 }
 
 test.describe.serial('TC-PRIVACY-013: tandem all-module GDPR export, erasure, legal-retention, and live readback closure', () => {
+  useRaisedExternalEmailBudget()
+
   let superToken = ''
   let fixtureRequest: APIRequestContext | undefined
   const attachmentCleanup: Array<() => Promise<unknown>> = []

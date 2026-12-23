@@ -22,6 +22,7 @@ import {
   seedConnectedChannel,
 } from '@open-mercato/core/modules/core/__integration__/helpers/communicationChannelsFixtures';
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue';
+import { useRaisedExternalEmailBudget } from '@open-mercato/core/modules/messages/__integration__/scheduledSendFixtures';
 
 export const integrationMeta = { dependsOnModules: ['communication_channels'] }
 
@@ -185,6 +186,8 @@ async function composePrivateEmail(
 }
 
 test.describe('TC-CRM-EMAIL-VISIBILITY-004: whole-channel team mailbox sharing', () => {
+  useRaisedExternalEmailBudget();
+
   test(
     'sharing a channel hands over its mail retroactively without leaking a sibling private mailbox',
     async ({ request }) => {
