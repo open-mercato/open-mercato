@@ -190,4 +190,23 @@ describe('SalesDocumentForm channel picker toggle', () => {
     })
     expect(capturedGroups?.find((group) => group.id === 'channels-comments')?.fields).toContain('comments')
   })
+
+  it('uses the source-first custom note field when inboxPreFill provides nonempty comments', async () => {
+    render(
+      <SalesDocumentForm
+        onCreated={jest.fn()}
+        initialKind="quote"
+        inboxPreFill={{ comments: 'Raw <unclosed prefill' }}
+      />,
+    )
+    await waitFor(() => expect(capturedFields).toBeDefined())
+    const commentsField = capturedFields?.find((field) => field.id === 'comments')
+    expect(commentsField).toMatchObject({
+      id: 'comments',
+      type: 'custom',
+      label: 'Document note',
+      description: expect.stringContaining('Team notes'),
+    })
+    expect(capturedGroups?.find((group) => group.id === 'channels-comments')?.fields).toContain('comments')
+  })
 })

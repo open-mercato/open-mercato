@@ -77,6 +77,7 @@ import { crudFormExtensionSpotId } from '@open-mercato/shared/modules/widgets/ex
 import { useSalesChannelsEnabled } from '../useSalesChannelsEnabled'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { SalesOrderDraftLines, createSalesOrderLineDraft, type SalesOrderLineDraft } from './SalesOrderDraftLines'
+import { SalesDocumentNoteField } from './SalesDocumentNoteField'
 import { normalizeAddressDraft } from './normalizeAddressDraft'
 import { asAddressValues, selectAddressValuesForCopy } from './addressCustomValueClient'
 
@@ -1298,6 +1299,7 @@ function ScopedSalesDocumentForm({ onCreated, isSubmitting = false, initialKind,
   // Inbox quotes also submit the reviewed lines. CrudForm cannot read the live
   // document kind from its own values, so the toggle mirrors it here.
   const linkedToInbox = Boolean(inboxPreFill?.creationKey)
+  const hasPrefilledComments = typeof inboxPreFill?.comments === 'string' && inboxPreFill.comments.length > 0
   const [documentKindState, setDocumentKindState] = React.useState<DocumentKind>(initialKind === 'order' ? 'order' : 'quote')
 
   const fields = React.useMemo<CrudField[]>(() => [
@@ -1537,16 +1539,27 @@ function ScopedSalesDocumentForm({ onCreated, isSubmitting = false, initialKind,
         />
       ),
     },
-    {
-      id: 'comments',
-      label: t('sales.documents.form.comments', 'Document note'),
-      type: 'richtext',
-      editor: 'uiw',
-      description: t(
-        'sales.documents.form.comments.description',
-        'Saved with this document and editable in Details. Use Team notes for dated notes.'
-      ),
-    },
+    hasPrefilledComments
+      ? {
+          id: 'comments',
+          label: t('sales.documents.form.comments', 'Document note'),
+          type: 'custom',
+          description: t(
+            'sales.documents.form.comments.description',
+            'Saved with this document and editable in Details. Use Team notes for dated notes.'
+          ),
+          component: (props) => <SalesDocumentNoteField {...props} t={t} />,
+        }
+      : {
+          id: 'comments',
+          label: t('sales.documents.form.comments', 'Document note'),
+          type: 'richtext',
+          editor: 'uiw',
+          description: t(
+            'sales.documents.form.comments.description',
+            'Saved with this document and editable in Details. Use Team notes for dated notes.'
+          ),
+        },
     {
       id: 'lines',
       label: '',
@@ -1580,6 +1593,7 @@ function ScopedSalesDocumentForm({ onCreated, isSubmitting = false, initialKind,
     customersEnabled,
     currencyLabels,
     defaultCurrency,
+    hasPrefilledComments,
     linkedToInbox,
     organizationId,
     tenantId,

@@ -11,6 +11,13 @@ The system SHALL offer a formatted Markdown toolbar at creation, then retain sou
 - WHEN staff create either a quote or order with a formatted Document note
 - THEN its existing comments payload persists Markdown and Details displays it after reopening.
 
+### Scenario: Create a document from an inbox prefill
+
+- WHEN staff open the create form from inbox intake with prefilled notes
+- THEN those notes open in source mode before mounting the formatted editor, remain editable, and pass through unchanged when untouched.
+- WHEN the formatted editor cannot import the prefill
+- THEN staff can see and edit the original text in the localized sales-form textarea without a blank note replacing the input.
+
 ### Scenario: Edit, clear and cancel in Details
 
 - WHEN staff save an edited Document note and reopen the document
