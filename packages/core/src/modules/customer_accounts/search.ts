@@ -76,7 +76,7 @@ export const searchConfig: SearchModuleConfig = {
           icon: 'user',
         }
       },
-      resolveUrl: async (ctx) => `/backend/customer-accounts/users/${encodeURIComponent(String(ctx.record.id))}`,
+      resolveUrl: async (ctx) => `/backend/customer_accounts/users/${encodeURIComponent(String(ctx.record.id))}`,
       fieldPolicy: {
         searchable: ['display_name'],
         hashOnly: ['email'],
@@ -110,7 +110,7 @@ export const searchConfig: SearchModuleConfig = {
           icon: 'shield',
         }
       },
-      resolveUrl: async (ctx) => `/backend/customer-accounts/roles/${encodeURIComponent(String(ctx.record.id))}/edit`,
+      resolveUrl: async (ctx) => `/backend/customer_accounts/roles/${encodeURIComponent(String(ctx.record.id))}`,
       fieldPolicy: {
         searchable: ['name', 'description'],
       },
