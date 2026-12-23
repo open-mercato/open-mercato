@@ -674,6 +674,39 @@ describe('fractional quantities across unit-supporting benefit types (#13922)', 
         'promo-1',
       ),
     ).toEqual([])
+
+    const nines51Below1 = `0.${'9'.repeat(51)}`
+    const nines51Below2 = `1.${'9'.repeat(51)}`
+    expect(
+      resolveEffects(
+        [lineBxgy({ value: '100', triggerQuantity: 1 })],
+        context({ items: [item({ lineId: 't1', productId: 'trigger-product', quantity: nines51Below1 })] }),
+        'promo-1',
+      ),
+    ).toEqual([])
+    const [below2Effect] = resolveEffects(
+      [lineBxgy({ value: '100', triggerQuantity: 1 })],
+      context({ items: [item({ lineId: 't1', productId: 'trigger-product', quantity: nines51Below2 })] }),
+      'promo-1',
+    ) as AddFreeItemEffect[]
+    expect(below2Effect).toMatchObject({ type: 'ADD_FREE_ITEM', quantity: 1 })
+
+    const diff299Dividend = `${'9'.repeat(300)}.${'9'.repeat(51)}`
+    expect(() =>
+      resolveEffects(
+        [lineBxgy({ value: '100', triggerQuantity: 1, maxApplications: 1 })],
+        context({ items: [item({ lineId: 't1', productId: 'trigger-product', quantity: diff299Dividend })] }),
+        'promo-1',
+      ),
+    ).not.toThrow()
+
+    expect(
+      resolveEffects(
+        [lineBxgy({ value: '100', triggerQuantity: 1, rewardQuantity: 1e200 })],
+        context({ items: [item({ lineId: 't1', productId: 'trigger-product', quantity: '1e200' })] }),
+        'promo-1',
+      ),
+    ).toEqual([])
   })
 })
 

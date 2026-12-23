@@ -3,12 +3,14 @@ import {
   compareDecimals,
   decimalToString,
   divideDecimals,
+  MAX_DECIMAL_EXPONENT,
   MAX_DECIMAL_INTEGER_DIGITS,
   minDecimal,
   multiplyDecimals,
   parseDecimal,
   subtractDecimals,
   sumDecimals,
+  toDecimal,
   type DecimalValue,
 } from '@open-mercato/shared/lib/decimal'
 import type { EnrichedEvaluateItem, EvaluationContext, NormalizedBenefit, UnitSelection } from './types'
@@ -137,18 +139,37 @@ function compareLineCandidates(a: LineCandidate, b: LineCandidate, selector: Qua
 
 // `big.js` rounding mode 0 is ROUND_DOWN (truncation toward zero). Using it directly
 // avoids float coercion and never rounds a 300-digit value up into MAX_DECIMAL_INTEGER_DIGITS.
-function floorNonNegativeQuantity(rawQuantity: string): DecimalValue | null {
-  const parsed = parseDecimal(rawQuantity)
-  if (parsed === null || parsed.lte(0)) return null
+function floorNonNegativeQuantity(parsed: DecimalValue): DecimalValue | null {
+  if (parsed.lte(0)) return null
   const floored = parsed.round(0, 0)
   return floored.lte(0) ? null : floored
 }
 
-function floorNonNegativeQuotient(dividend: DecimalValue, divisor: DecimalValue): DecimalValue | null {
+// Computes exact integer floor(dividend / divisor) for positive decimals without letting
+// `divideDecimals`'s default DP=50 + ROUND_HALF_UP overshoot (e.g. 0.999...(51 nines) / 1 → 1)
+// or round a diff-299 quotient up into MAX_DECIMAL_INTEGER_DIGITS.
+export function floorNonNegativeQuotient(dividend: DecimalValue, divisor: DecimalValue): DecimalValue | null {
   if (dividend.lte(0) || divisor.lte(0)) return null
-  if (dividend.e - divisor.e >= MAX_DECIMAL_INTEGER_DIGITS) return null
-  const raw = divideDecimals(dividend, divisor)
-  const floored = raw.round(0, 0)
+  if (dividend.lt(divisor)) return toDecimal(0)
+  if (divisor.eq(1)) return dividend.round(0, 0)
+  const expDiff = dividend.e - divisor.e
+  if (expDiff >= MAX_DECIMAL_INTEGER_DIGITS) return null
+  if (expDiff === MAX_DECIMAL_INTEGER_DIGITS - 1) {
+    const scaled = multiplyDecimals(dividend, '0.1')
+    const hi = floorNonNegativeQuotient(scaled, divisor)
+    if (hi === null || hi.e >= MAX_DECIMAL_INTEGER_DIGITS - 1) return null
+    const hiTimesTen = multiplyDecimals(hi, 10)
+    const remainder = subtractDecimals(dividend, multiplyDecimals(hiTimesTen, divisor))
+    const lo = floorNonNegativeQuotient(remainder, divisor) ?? toDecimal(0)
+    const combined = addDecimals(hiTimesTen, lo)
+    return combined
+  }
+  const precision = Math.min(MAX_DECIMAL_EXPONENT, Math.max(50, dividend.c.length + divisor.c.length + 2))
+  const raw = divideDecimals(dividend, divisor, precision)
+  let floored = raw.round(0, 0)
+  if (floored.gt(0) && floored.e + divisor.e < MAX_DECIMAL_INTEGER_DIGITS - 1 && multiplyDecimals(floored, divisor).gt(dividend)) {
+    floored = subtractDecimals(floored, 1)
+  }
   if (floored.e < MAX_DECIMAL_INTEGER_DIGITS - 1 && floored.e + divisor.e < MAX_DECIMAL_INTEGER_DIGITS - 1) {
     const next = addDecimals(floored, 1)
     if (next.e + divisor.e < MAX_DECIMAL_INTEGER_DIGITS - 1 && multiplyDecimals(next, divisor).lte(dividend)) {
@@ -168,11 +189,13 @@ function selectUnitsForLineTarget(
   for (const item of qualifyingItems) {
     const quantity = parseDecimal(item.quantity)
     if (quantity === null || quantity.lte(0)) continue
+    const lineQuantity = Number(decimalToString(quantity))
+    if (!Number.isFinite(lineQuantity) || lineQuantity <= 0) continue
     candidates.push({
       item,
       sourceIndex: indexByItem.get(item) ?? 0,
       quantity,
-      lineQuantity: Number(decimalToString(quantity)),
+      lineQuantity,
     })
   }
   const ordered = [...candidates].sort((a, b) => compareLineCandidates(a, b, cap.selector))
@@ -250,10 +273,10 @@ function buildUnitGroups(qualifyingItems: EnrichedEvaluateItem[], allItems: Enri
   const indexByItem = buildIndexByItem(allItems)
   const groups: UnitLineGroup[] = []
   for (const item of qualifyingItems) {
-    const unitCount = floorNonNegativeQuantity(item.quantity)
-    if (unitCount === null) continue
     const quantity = parseDecimal(item.quantity)
     if (quantity === null) continue
+    const unitCount = floorNonNegativeQuantity(quantity)
+    if (unitCount === null) continue
     groups.push({
       item,
       sourceIndex: indexByItem.get(item) ?? 0,
@@ -326,6 +349,9 @@ function selectUnitsForUnitTarget(
     const parsedMaxQuantity = parseDecimal(cap.maxQuantity)
     if (parsedMaxQuantity === null || parsedMaxQuantity.lte(0)) return { lines: [], totalQuantity: 0 }
     remainingQuantityBudget = parsedMaxQuantity
+  }
+  if (cap.maxLines !== null && (!Number.isFinite(cap.maxLines) || cap.maxLines <= 0)) {
+    return { lines: [], totalQuantity: 0 }
   }
   const maxLinesBudget = cap.maxLines ?? Infinity
   let touchedLinesCount = 0

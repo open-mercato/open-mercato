@@ -1,6 +1,5 @@
 import {
   absDecimal,
-  addDecimals,
   compareDecimals,
   decimalsEqual,
   decimalToString,
@@ -20,7 +19,7 @@ import {
   type DecimalInput,
   type DecimalValue,
 } from '@open-mercato/shared/lib/decimal'
-import { selectUnits } from './unit-selection'
+import { floorNonNegativeQuotient, selectUnits } from './unit-selection'
 import type {
   AddFreeItemEffect,
   CartDiscountEffect,
@@ -321,24 +320,9 @@ function resolveBuyXGetY(benefit: NormalizedBenefit, context: EvaluationContext,
   if (rewardQuantity === null || rewardQuantity.lte(0)) return []
   const maxApplications = readNullableNumber(config.maxApplications)
   const triggerQuantityAvailable = computeTriggerQuantityAvailable(config, context)
-  if (triggerQuantityAvailable.lte(0) || triggerQuantityAvailable.e - triggerQuantity.e >= MAX_DECIMAL_INTEGER_DIGITS) {
-    return []
-  }
+  let applicationsDecimal = floorNonNegativeQuotient(triggerQuantityAvailable, triggerQuantity)
+  if (applicationsDecimal === null || applicationsDecimal.lte(0)) return []
 
-  const rawApplications = divideDecimals(triggerQuantityAvailable, triggerQuantity)
-  let applicationsDecimal = rawApplications.round(0, 0)
-  if (
-    applicationsDecimal.e < MAX_DECIMAL_INTEGER_DIGITS - 1 &&
-    applicationsDecimal.e + triggerQuantity.e < MAX_DECIMAL_INTEGER_DIGITS - 1
-  ) {
-    const nextApplication = addDecimals(applicationsDecimal, 1)
-    if (
-      nextApplication.e + triggerQuantity.e < MAX_DECIMAL_INTEGER_DIGITS - 1 &&
-      multiplyDecimals(nextApplication, triggerQuantity).lte(triggerQuantityAvailable)
-    ) {
-      applicationsDecimal = nextApplication
-    }
-  }
   if (maxApplications !== null) {
     const parsedCap = parseDecimal(maxApplications)
     if (parsedCap === null || parsedCap.lte(0)) return []
@@ -346,7 +330,7 @@ function resolveBuyXGetY(benefit: NormalizedBenefit, context: EvaluationContext,
     if (flooredCap.lte(0)) return []
     applicationsDecimal = minDecimal(applicationsDecimal, flooredCap)
   }
-  if (applicationsDecimal.lte(0)) return []
+  if (applicationsDecimal.lte(0) || applicationsDecimal.e + rewardQuantity.e >= MAX_DECIMAL_INTEGER_DIGITS - 1) return []
 
   const totalRewardQuantityDecimal = multiplyDecimals(applicationsDecimal, rewardQuantity)
   const discountType = readDiscountType(config.discountType)

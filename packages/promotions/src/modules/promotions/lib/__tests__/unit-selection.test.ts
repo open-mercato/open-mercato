@@ -2,7 +2,8 @@
 // "Benefit"/"Quantity caps", §Amendment — 2026-09-07 B.1-B.4). All fixtures are pure
 // in-memory objects — no DB, no helpers needed.
 
-import { selectUnits } from '../unit-selection'
+import { parseDecimal } from '@open-mercato/shared/lib/decimal'
+import { floorNonNegativeQuotient, selectUnits } from '../unit-selection'
 import type { EnrichedEvaluateItem, EvaluationContext, NormalizedBenefit } from '../types'
 
 function item(overrides: Partial<EnrichedEvaluateItem> = {}): EnrichedEvaluateItem {
@@ -611,5 +612,39 @@ describe('fractional quantities never discount more than line quantity (#13922)'
     expect(() =>
       selectUnits(unitBenefit('product_discount'), context({ items: [item({ quantity: nines300 })] })),
     ).not.toThrow()
+
+    const maxLinesNan = selectUnits(unitBenefit('product_discount', { maxLines: Number.NaN }), context({ items: baseItem }))
+    expect(maxLinesNan).toEqual({ lines: [], totalQuantity: 0 })
+
+    const subnormalLine = selectUnits(
+      benefit('product_discount', 'line', {
+        productId: null,
+        limitToCategoryId: null,
+        selector: 'cart_order',
+        maxQuantity: null,
+        maxLines: null,
+        quantityStep: null,
+        nthPosition: null,
+      }),
+      context({ items: [item({ quantity: '1e-400' })] }),
+    )
+    expect(subnormalLine).toEqual({ lines: [], totalQuantity: 0 })
+
+    const nines52 = `0.${'9'.repeat(52)}`
+    const noOvershootStep = floorNonNegativeQuotient(parseDecimal(nines52)!, parseDecimal('0.5')!)
+    expect(noOvershootStep?.toFixed()).toBe('1')
+    const overshootStep = floorNonNegativeQuotient(parseDecimal('2')!, parseDecimal(`1.${'0'.repeat(51)}1`)!)
+    expect(overshootStep?.toFixed()).toBe('1')
+
+    const diff299Dividend = `${'9'.repeat(299)}.${'9'.repeat(52)}`
+    expect(floorNonNegativeQuotient(parseDecimal(diff299Dividend)!, parseDecimal('0.1')!)?.toFixed()).toBe('9'.repeat(300))
+
+    const duplicateTie = [
+      item({ lineId: 'same', productId: 'p1', quantity: '1', unitPriceNet: '10.00' }),
+      item({ lineId: 'same', productId: 'p2', quantity: '1', unitPriceNet: '10.00' }),
+    ]
+    const pickedDup = selectUnits(unitBenefit('product_discount', { maxLines: 1 }), context({ items: duplicateTie }))
+    expect(pickedDup.lines).toHaveLength(1)
+    expect(pickedDup.lines[0].productId).toBe('p1')
   })
 })
