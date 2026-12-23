@@ -426,7 +426,10 @@ describe('catalog offers route helpers', () => {
         variant: { $in: ['var-1'] },
         tenantId: 'tenant-1',
         organizationId: 'org-1',
-        $or: [{ channelId: { $in: ['channel-1'] } }, { channelId: null }],
+        $and: [
+          { $or: [{ channelId: { $in: ['channel-1'] } }, { channelId: null }] },
+          { $or: [{ product: null }, { product: { $nin: ['prod-1'] } }] },
+        ],
       })
       expect(items[0].productDefaultPrices).toEqual([
         expect.objectContaining({ unitPriceNet: 40, unitPriceGross: 48 }),
@@ -501,6 +504,7 @@ describe('catalog offers route helpers', () => {
         tenantId: 'tenant-1',
         organizationId: 'org-1',
         channelId: null,
+        $or: [{ product: null }, { product: { $nin: ['prod-1'] } }],
       })
       // Variant-level rows (priority 3) supersede product-level (priority 1), and overlapping row appears once.
       expect(items[0].productDefaultPrices).toEqual([
@@ -510,6 +514,45 @@ describe('catalog offers route helpers', () => {
       expect(items[0].productChannelPrice).toEqual(
         expect.objectContaining({ priceKindCode: 'retail', unitPriceNet: 55 }),
       )
+    })
+
+    it('deduplicates repeated productIds across offers before querying fallback prices', async () => {
+      const items: any[] = [
+        { id: 'offer-1', productId: 'prod-1', channelId: 'channel-1' },
+        { id: 'offer-2', productId: 'prod-1', channelId: 'channel-2' },
+      ]
+      const em = {
+        find: jest.fn(async (entity) => {
+          if (entity === CatalogProductVariant) {
+            return [{ id: 'var-1', product: { id: 'prod-1' } }]
+          }
+          return []
+        }),
+      }
+
+      await decorateOffersWithDetails(items, createCtx(em))
+
+      const fallbackCalls = em.find.mock.calls.filter(
+        ([entity, where]) => entity === CatalogProductPrice && (where as Record<string, unknown>)?.offer === null,
+      )
+      expect(fallbackCalls).toHaveLength(2)
+      expect(fallbackCalls[0][1]).toEqual({
+        offer: null,
+        product: { $in: ['prod-1'] },
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        $or: [{ channelId: { $in: ['channel-1', 'channel-2'] } }, { channelId: null }],
+      })
+      expect(fallbackCalls[1][1]).toEqual({
+        offer: null,
+        variant: { $in: ['var-1'] },
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        $and: [
+          { $or: [{ channelId: { $in: ['channel-1', 'channel-2'] } }, { channelId: null }] },
+          { $or: [{ product: null }, { product: { $nin: ['prod-1'] } }] },
+        ],
+      })
     })
 
     it('skips fallback queries when items have no productIds', async () => {

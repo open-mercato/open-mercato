@@ -285,7 +285,11 @@ describe('catalog product-list decoration', () => {
       { populate: ['offer', 'variant', 'product', 'priceKind'] }, scope,
     )
     expect(mockFindWithDecryption).toHaveBeenCalledWith(
-      em, CatalogProductPrice, { variant: { $in: ['variant-1'] }, ...scope },
+      em, CatalogProductPrice, {
+        variant: { $in: ['variant-1'] },
+        $or: [{ product: null }, { product: { $nin: ['product-1'] } }],
+        ...scope,
+      },
       { populate: ['offer', 'variant', 'product', 'priceKind'] }, scope,
     )
     expect(mockFindWithDecryption).toHaveBeenCalledWith(
@@ -458,7 +462,7 @@ describe('catalog product-list decoration', () => {
       ])
     })
 
-    it('maps variant-only prices via a separate indexed variant query without $or', async () => {
+    it('maps variant-only prices via a separate indexed variant query excluding already-matched products in SQL', async () => {
       const variantOnlyPrice = {
         id: 'price-variant-only',
         product: null,
@@ -485,16 +489,18 @@ describe('catalog product-list decoration', () => {
         priceOptions,
         scope,
       ])
+      expect(priceCalls[0][2]).not.toHaveProperty('$or')
       expect(priceCalls[1]).toEqual([
         em,
         CatalogProductPrice,
-        { variant: { $in: ['variant-1'] }, ...scope },
+        {
+          variant: { $in: ['variant-1'] },
+          $or: [{ product: null }, { product: { $nin: ['product-1'] } }],
+          ...scope,
+        },
         priceOptions,
         scope,
       ])
-      for (const [, , where] of priceCalls) {
-        expect(where).not.toHaveProperty('$or')
-      }
       expect(resolvePriceMany).toHaveBeenCalledWith([
         { rows: [variantOnlyPrice], context: expect.any(Object) },
       ])
@@ -615,11 +621,12 @@ describe('catalog product-list decoration', () => {
       organizationId: { $in: ['org-a'] },
       product: { $in: ['product-a'] },
     })
+    expect(priceCalls[0][2]).not.toHaveProperty('$or')
     expect(priceCalls[1][2]).toMatchObject({
       organizationId: { $in: ['org-a'] },
       variant: { $in: ['var-a'] },
+      $or: [{ product: null }, { product: { $nin: ['product-a'] } }],
     })
-    priceCalls.forEach(([, , where]) => expect(where).not.toHaveProperty('$or'))
     expect(itemA.pricing).toEqual(expect.objectContaining({ unit_price_net: '15.00' }))
     expect(itemB.pricing).toBeNull()
     expect(itemB.omnibus).toBeUndefined()
@@ -671,12 +678,13 @@ describe('catalog product-list decoration', () => {
       organizationId: { $in: ['org-visible'] },
       product: { $in: ['product-visible'] },
     })
+    expect(priceCalls[0][2]).not.toHaveProperty('$or')
     expect(priceCalls[1][2]).toMatchObject({
       tenantId: 'tenant-1',
       organizationId: { $in: ['org-visible'] },
       variant: { $in: ['var-visible'] },
+      $or: [{ product: null }, { product: { $nin: ['product-visible'] } }],
     })
-    priceCalls.forEach(([, , where]) => expect(where).not.toHaveProperty('$or'))
     expect(hiddenItem.pricing).toBeNull()
     expect(hiddenItem.omnibus).toBeUndefined()
     expect(visibleItem.pricing).toEqual(expect.objectContaining({ unit_price_net: '123.45' }))

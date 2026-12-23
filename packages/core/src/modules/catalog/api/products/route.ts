@@ -394,7 +394,13 @@ async function loadProductDecorationReads(
       const variantPrices = await findWithDecryption<CatalogProductPrice>(
         em,
         CatalogProductPrice,
-        { variant: { $in: variantIds }, ...scopeFilter },
+        {
+          variant: { $in: variantIds },
+          // Exclude rows already matched by the product lookup in SQL so overlapping
+          // product+variant price rows are not joined, hydrated, and decrypted twice.
+          $or: [{ product: null }, { product: { $nin: pricedProductIds } }],
+          ...scopeFilter,
+        },
         { populate: ["offer", "variant", "product", "priceKind"] },
         priceScope,
       );

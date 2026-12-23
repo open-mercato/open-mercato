@@ -148,9 +148,11 @@ export async function decorateOffersWithDetails(
   const allowedOfferIds = allowedItems
     .map((item) => (item?.id ? String(item.id) : null))
     .filter((value): value is string => !!value)
-  const allowedProductIds = allowedItems
-    .map((item) => (item?.productId ? String(item.productId) : null))
-    .filter((value): value is string => !!value)
+  const allowedProductIds = Array.from(new Set(
+    allowedItems
+      .map((item) => (item?.productId ? String(item.productId) : null))
+      .filter((value): value is string => !!value),
+  ))
   const allowedOrgFilter =
     scope.organizationId === null && pricingAccess.allowedOrganizationIds.size > 0
       ? { organizationId: { $in: Array.from(pricingAccess.allowedOrganizationIds) } }
@@ -301,6 +303,16 @@ export async function decorateOffersWithDetails(
         scope,
       )
     : []
+  // Exclude rows already matched by the product fallback lookup in SQL so overlapping
+  // product+variant fallback rows are not joined, hydrated, and decrypted twice.
+  const excludeMatchedProductsWhere: Record<string, unknown> | null = allowedProductIds.length
+    ? {
+        $or: [
+          { product: null },
+          { product: { $nin: allowedProductIds } },
+        ],
+      }
+    : null
   const variantFallbackEntries = defaultVariantIds.length
     ? await findWithDecryption(
         em,
@@ -309,20 +321,38 @@ export async function decorateOffersWithDetails(
           offer: null,
           variant: { $in: defaultVariantIds },
           ...priceScopeWhere,
-          ...channelWhere,
+          ...(excludeMatchedProductsWhere
+            ? channelIds.length
+              ? { $and: [channelWhere, excludeMatchedProductsWhere] }
+              : { ...channelWhere, ...excludeMatchedProductsWhere }
+            : channelWhere),
         },
         { populate: ['priceKind'] },
         scope,
       )
     : []
-  const fallbackEntries: CatalogProductPrice[] = []
-  const seenFallbackIds = new Set<string>()
-  for (const entry of [...productFallbackEntries, ...variantFallbackEntries]) {
-    if (entry.id) {
-      if (seenFallbackIds.has(entry.id)) continue
-      seenFallbackIds.add(entry.id)
+  let fallbackEntries: CatalogProductPrice[]
+  if (productFallbackEntries.length === 0) {
+    fallbackEntries = variantFallbackEntries
+  } else if (variantFallbackEntries.length === 0) {
+    fallbackEntries = productFallbackEntries
+  } else {
+    fallbackEntries = []
+    const seenFallbackIds = new Set<string>()
+    for (const entry of productFallbackEntries) {
+      if (entry.id) {
+        if (seenFallbackIds.has(entry.id)) continue
+        seenFallbackIds.add(entry.id)
+      }
+      fallbackEntries.push(entry)
     }
-    fallbackEntries.push(entry)
+    for (const entry of variantFallbackEntries) {
+      if (entry.id) {
+        if (seenFallbackIds.has(entry.id)) continue
+        seenFallbackIds.add(entry.id)
+      }
+      fallbackEntries.push(entry)
+    }
   }
   fallbackEntries.forEach((entry) => {
     const entryChannelId = typeof entry.channelId === 'string' && entry.channelId.length
