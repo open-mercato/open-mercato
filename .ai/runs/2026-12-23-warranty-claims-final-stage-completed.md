@@ -34,9 +34,11 @@ Mark the final stage (`Resolved`, index `stages.length - 1`) in `ClaimStageProgr
 
 ## Progress
 
+PR: #14137
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Fix final stage rendering and tests
 
-- [ ] 1.1 Mark final stage as completed in ClaimStageProgress
-- [ ] 1.2 Update unit tests for final and non-final claim stages
+- [x] 1.1 Mark final stage as completed in ClaimStageProgress — fb37208162b
+- [x] 1.2 Update unit tests for final and non-final claim stages — fb37208162b
