@@ -4,6 +4,16 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { CommunicationChannel } from '../../../../../data/entities'
+import {
+  buildChannelCommandOrgContext,
+  channelNotFoundResponse,
+  isOutOfScopeOrglessPersonalChannel,
+  resolveChannelRequestOrgScope,
+  withScopedAuthOrg,
+} from '../../../../../lib/request-org-scope'
 import {
   COMMUNICATION_CHANNELS_SET_PRIMARY_COMMAND_ID,
   type SetPrimaryChannelInput,
@@ -39,10 +49,38 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
   }
 
   const container = await createRequestContainer()
+  const orgScope = await resolveChannelRequestOrgScope({ container, auth, request: req })
+  if (!orgScope.ok) return orgScope.response
+  if (orgScope.isEmpty) {
+    return channelNotFoundResponse()
+  }
+  const { orgFilter, organizationId } = orgScope
+
+  const em = container.resolve('em') as EntityManager
+  const channel = await findOneWithDecryption(
+    em,
+    CommunicationChannel,
+    {
+      id,
+      tenantId: auth.tenantId as string,
+      ...orgFilter.where,
+      deletedAt: null,
+    },
+    undefined,
+    { tenantId: auth.tenantId as string, organizationId },
+  )
+  if (!channel || isOutOfScopeOrglessPersonalChannel(channel, orgScope)) {
+    return channelNotFoundResponse()
+  }
+  const channelOrgId = (channel as { organizationId?: string | null }).organizationId ?? null
+  if ((channel as { userId?: string | null }).userId !== (auth.sub as string)) {
+    return channelNotFoundResponse()
+  }
+
   const guard = await validateRouteMutationGuard({
     container,
     req,
-    auth,
+    auth: withScopedAuthOrg(auth, channelOrgId),
     input: {
       resourceKind: 'communication_channels.channel',
       resourceId: id,
@@ -59,7 +97,7 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
     userId: auth.sub as string,
     scope: {
       tenantId: auth.tenantId as string,
-      organizationId: (auth as { orgId?: string | null }).orgId ?? null,
+      organizationId: channelOrgId,
     },
   }
   const { result } = await commandBus.execute<
@@ -70,18 +108,14 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
     ctx: {
       container,
       auth: auth as never,
-      organizationScope: null,
-      selectedOrganizationId: (auth as { orgId?: string | null }).orgId ?? null,
-      organizationIds: (auth as { orgId?: string | null }).orgId
-        ? [(auth as { orgId?: string | null }).orgId!]
-        : null,
+      ...buildChannelCommandOrgContext(orgScope, channelOrgId ?? organizationId),
     },
   })
 
   // Non-ownership maps to 404 (existence masking), consistent with the other
   // channel-scoped routes (GET [id], poll-now, import-history, test-send, DELETE).
   if (result.status === 'not_owner') {
-    return NextResponse.json({ error: 'Channel not found' }, { status: 404 })
+    return channelNotFoundResponse()
   }
   if (result.status === 'disconnected') {
     const { translate } = await resolveTranslations()
@@ -131,7 +165,7 @@ export const openApi = {
       tags: ['CommunicationChannels'],
       responses: [
         { status: 200, description: 'Channel set as primary (or already primary)' },
-        { status: 400, description: 'Invalid channel id' },
+        { status: 400, description: 'Invalid channel id or organization scope' },
         { status: 401, description: 'Unauthorized' },
         { status: 404, description: 'Channel not found or not owned by current user' },
         { status: 409, description: 'Channel is disconnected and cannot be set as primary' },

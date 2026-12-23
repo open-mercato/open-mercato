@@ -211,6 +211,7 @@ export const TANDEM_STAFF_FEATURES = [
   'workflows.definitions.view',
   'workflows.instances.create',
   'record_locks.view',
+  'customers.people.view',
   'communication_channels.view',
   'communication_channels.connect_user_channel',
   'inbox_ops.proposals.manage',

@@ -37,6 +37,7 @@ import {
   buildCustomFieldResetMap,
 } from "@open-mercato/shared/lib/commands/customFieldSnapshots";
 import { withAtomicFlush } from "@open-mercato/shared/lib/commands/flush";
+import { assertCatalogDeletionStockSafe } from "../lib/catalogDeleteStock";
 import { resolveRedoSnapshot, restoreCreatedRow } from "@open-mercato/shared/lib/commands/redo";
 import { E } from "#generated/entities.ids.generated";
 import { slugifyTagLabel } from "@open-mercato/shared/lib/utils";
@@ -155,7 +156,7 @@ type ProductSnapshot = {
   uomRoundingScale: number;
   uomRoundingMode: "half_up" | "down" | "up";
   unitPriceEnabled: boolean;
-  unitPriceReferenceUnit: "kg" | "l" | "m2" | "m3" | "pc" | null;
+  unitPriceReferenceUnit: string | null;
   unitPriceBaseQuantity: string | null;
   defaultMediaId: string | null;
   defaultMediaUrl: string | null;
@@ -271,7 +272,7 @@ function resolveUnitPriceInput(
   parsed: ProductCreateInput | ProductUpdateInput,
 ): {
   enabled?: boolean;
-  referenceUnit?: "kg" | "l" | "m2" | "m3" | "pc" | null;
+  referenceUnit?: string | null;
   baseQuantity?: string | null;
   enabledProvided: boolean;
   referenceProvided: boolean;
@@ -292,7 +293,7 @@ function resolveUnitPriceInput(
   const enabled = enabledFromNested ?? enabledFromFlat;
   const referenceUnit = canonicalizeUnitCode(
     referenceFromNested ?? referenceFromFlat ?? null,
-  ) as "kg" | "l" | "m2" | "m3" | "pc" | null | undefined;
+  );
   const baseQuantitySource = baseFromNested ?? baseFromFlat;
   const baseQuantity =
     baseQuantitySource === undefined
@@ -1054,6 +1055,458 @@ function resolveOfferReplay(
   ensureSameScope(before, product.organizationId, product.tenantId);
   ensureSameScope(after, product.organizationId, product.tenantId);
   return { before: before.offers, after: after.offers };
+}
+
+const REDO_CONFLICT_CODE = "catalog.errors.redoConflict";
+
+// Direct scalar fields that an update copies straight onto the product row.
+const REDO_DIRECT_FIELDS = [
+  "title",
+  "subtitle",
+  "description",
+  "sku",
+  "handle",
+  "productType",
+  "statusEntryId",
+  "primaryCurrencyCode",
+  "uomRoundingScale",
+  "uomRoundingMode",
+  "defaultMediaId",
+  "defaultMediaUrl",
+  "customFieldsetCode",
+  "isConfigurable",
+  "isActive",
+  "countryOfOriginCode",
+  "pkwiuCode",
+  "cnCode",
+  "hsCode",
+  "taxClassificationCode",
+  "ageMin",
+  "isExciseGood",
+  "exciseCategory",
+  "requiresPrescription",
+  "hazmatClass",
+  "unNumber",
+  "hazmatPackingGroup",
+  "containsLithiumBattery",
+  "minOrderQty",
+  "maxOrderQty",
+  "orderQtyIncrement",
+  "requiresShipping",
+  "isQuoteOnly",
+  "omnibusExempt",
+  "seoTitle",
+  "seoDescription",
+  "canonicalUrl",
+] as const satisfies readonly (keyof ProductSnapshot & keyof ProductUpdateInput)[];
+
+const REDO_DATE_FIELDS = [
+  "launchAt",
+  "endOfLifeAt",
+  "availableFrom",
+  "availableUntil",
+  "firstListedAt",
+] as const satisfies readonly (keyof ProductSnapshot & keyof ProductUpdateInput)[];
+
+type RedoInputFlags = {
+  hasDefaultUnit: boolean;
+  hasDefaultSalesUnit: boolean;
+  metadataProvided: boolean;
+};
+
+type RedoKeepResult = {
+  skipDimensions: boolean;
+  skipWeight: boolean;
+  skipOptionSchema: boolean;
+};
+
+function sameFieldValue(left: unknown, right: unknown): boolean {
+  return isDeepStrictEqual(left ?? null, right ?? null);
+}
+
+function normalizeSnapshotDate(value: unknown): string | null {
+  if (value instanceof Date) return value.toISOString();
+  return typeof value === "string" ? value : null;
+}
+
+function normalizeGtuCodes(value: unknown): string[] | null {
+  return Array.isArray(value) && value.length ? [...value] : null;
+}
+
+function throwRedoConflict(
+  translate: (key: string, fallback?: string) => string,
+): never {
+  throw new CrudHttpError(409, {
+    error: translate(
+      REDO_CONFLICT_CODE,
+      "This product changed after the update was undone, in a field the update also changes. Redo was refused and the current version was kept. Reload the product and apply your change again.",
+    ),
+    code: REDO_CONFLICT_CODE,
+  });
+}
+
+function resolveRedoFieldAction(
+  currentValue: unknown,
+  beforeValue: unknown,
+  afterValue: unknown,
+  translate: (key: string, fallback?: string) => string,
+): "apply" | "keep" {
+  if (sameFieldValue(currentValue, beforeValue)) return "apply";
+  if (sameFieldValue(beforeValue, afterValue) || sameFieldValue(currentValue, afterValue)) return "keep";
+  throwRedoConflict(translate);
+}
+
+/**
+ * Redo replays the whole form that was saved, so a field the original update did not
+ * change would overwrite an edit made after the undo. Such a field keeps its current
+ * value. A field already at its target needs no write. A different edit to a field
+ * changed by the update causes a 409 before anything is written.
+ */
+async function keepEditsMadeAfterUndo(params: {
+  em: EntityManager;
+  parsed: ProductUpdateInput;
+  custom: Record<string, unknown>;
+  flags: RedoInputFlags;
+  record: CatalogProduct;
+  logEntry: CommandUndoLogEntry;
+  translate: (key: string, fallback?: string) => string;
+}): Promise<RedoKeepResult> {
+  const { em, parsed, custom, flags, record, logEntry, translate } = params;
+  const result: RedoKeepResult = {
+    skipDimensions: false,
+    skipWeight: false,
+    skipOptionSchema: false,
+  };
+  const payload = extractUndoPayload<ProductUndoPayload>(logEntry);
+  const before = payload?.before ?? (logEntry.snapshotBefore as ProductSnapshot | null);
+  const after = payload?.after ?? (logEntry.snapshotAfter as ProductSnapshot | null);
+  if (!before || !after || before.id !== record.id || after.id !== record.id) {
+    return result;
+  }
+  ensureSameScope(before, record.organizationId, record.tenantId);
+  ensureSameScope(after, record.organizationId, record.tenantId);
+
+  const input = parsed as Record<string, unknown>;
+  const current = record as unknown as Record<string, unknown>;
+  const beforeRecord = before as unknown as Record<string, unknown>;
+  const afterRecord = after as unknown as Record<string, unknown>;
+
+  for (const field of REDO_DIRECT_FIELDS) {
+    if (input[field] === undefined) continue;
+    if (beforeRecord[field] === undefined && afterRecord[field] === undefined) continue;
+    if (
+      resolveRedoFieldAction(current[field], beforeRecord[field], afterRecord[field], translate) ===
+      "keep"
+    ) {
+      input[field] = undefined;
+    }
+  }
+
+  if (
+    parsed.gtuCodes !== undefined &&
+    !(before.gtuCodes === undefined && after.gtuCodes === undefined)
+  ) {
+    if (
+      resolveRedoFieldAction(
+        normalizeGtuCodes(record.gtuCodes),
+        normalizeGtuCodes(before.gtuCodes),
+        normalizeGtuCodes(after.gtuCodes),
+        translate,
+      ) === "keep"
+    ) {
+      parsed.gtuCodes = undefined;
+    }
+  }
+
+  for (const field of REDO_DATE_FIELDS) {
+    if (input[field] === undefined) continue;
+    if (beforeRecord[field] === undefined && afterRecord[field] === undefined) continue;
+    if (
+      resolveRedoFieldAction(
+        normalizeSnapshotDate(current[field]),
+        normalizeSnapshotDate(beforeRecord[field]),
+        normalizeSnapshotDate(afterRecord[field]),
+        translate,
+      ) === "keep"
+    ) {
+      input[field] = undefined;
+    }
+  }
+
+  if (parsed.taxRateId !== undefined || parsed.taxRate !== undefined) {
+    if (
+      resolveRedoFieldAction(
+        { taxRateId: record.taxRateId ?? null, taxRate: record.taxRate ?? null },
+        { taxRateId: before.taxRateId ?? null, taxRate: before.taxRate ?? null },
+        { taxRateId: after.taxRateId ?? null, taxRate: after.taxRate ?? null },
+        translate,
+      ) === "keep"
+    ) {
+      parsed.taxRateId = undefined;
+      parsed.taxRate = undefined;
+    }
+  }
+
+  if (flags.hasDefaultUnit || parsed.defaultUnit !== undefined) {
+    if (
+      resolveRedoFieldAction(
+        record.defaultUnit ?? null,
+        before.defaultUnit ?? null,
+        after.defaultUnit ?? null,
+        translate,
+      ) === "keep"
+    ) {
+      flags.hasDefaultUnit = false;
+      parsed.defaultUnit = undefined;
+    }
+  }
+
+  if (flags.hasDefaultSalesUnit || parsed.defaultSalesUnit !== undefined) {
+    if (
+      resolveRedoFieldAction(
+        record.defaultSalesUnit ?? null,
+        before.defaultSalesUnit ?? null,
+        after.defaultSalesUnit ?? null,
+        translate,
+      ) === "keep"
+    ) {
+      flags.hasDefaultSalesUnit = false;
+      parsed.defaultSalesUnit = undefined;
+    }
+  }
+
+  if (
+    parsed.defaultSalesUnitQuantity !== undefined &&
+    !(before.defaultSalesUnitQuantity === undefined && after.defaultSalesUnitQuantity === undefined)
+  ) {
+    if (
+      resolveRedoFieldAction(
+        record.defaultSalesUnitQuantity ?? "1",
+        before.defaultSalesUnitQuantity ?? "1",
+        after.defaultSalesUnitQuantity ?? "1",
+        translate,
+      ) === "keep"
+    ) {
+      parsed.defaultSalesUnitQuantity = undefined;
+    }
+  }
+
+  const unitPriceInput = resolveUnitPriceInput(parsed);
+  if (
+    (unitPriceInput.enabledProvided ||
+      unitPriceInput.referenceProvided ||
+      unitPriceInput.baseProvided) &&
+    !(before.unitPriceEnabled === undefined && after.unitPriceEnabled === undefined)
+  ) {
+    if (
+      resolveRedoFieldAction(
+        {
+          enabled: record.unitPriceEnabled ?? false,
+          referenceUnit: record.unitPriceReferenceUnit ?? null,
+          baseQuantity: record.unitPriceBaseQuantity ?? null,
+        },
+        {
+          enabled: before.unitPriceEnabled ?? false,
+          referenceUnit: before.unitPriceReferenceUnit ?? null,
+          baseQuantity: before.unitPriceBaseQuantity ?? null,
+        },
+        {
+          enabled: after.unitPriceEnabled ?? false,
+          referenceUnit: after.unitPriceReferenceUnit ?? null,
+          baseQuantity: after.unitPriceBaseQuantity ?? null,
+        },
+        translate,
+      ) === "keep"
+    ) {
+      parsed.unitPrice = undefined;
+      parsed.unitPriceEnabled = undefined;
+      parsed.unitPriceReferenceUnit = undefined;
+      parsed.unitPriceBaseQuantity = undefined;
+    }
+  }
+
+  const { schema: inputOptionSchemaDefinition, metadata: inputSanitizedMetadata } =
+    extractOptionSchemaInput(parsed);
+
+  if (
+    parsed.optionSchemaId !== undefined ||
+    parsed.optionSchema !== undefined ||
+    inputOptionSchemaDefinition !== null
+  ) {
+    const currentOptionSchemaId =
+      typeof record.optionSchemaTemplate === "string"
+        ? record.optionSchemaTemplate
+        : (record.optionSchemaTemplate?.id ?? null);
+    if (
+      resolveRedoFieldAction(
+        currentOptionSchemaId,
+        before.optionSchemaId ?? null,
+        after.optionSchemaId ?? null,
+        translate,
+      ) === "keep"
+    ) {
+      parsed.optionSchemaId = undefined;
+      parsed.optionSchema = undefined;
+      result.skipOptionSchema = true;
+    }
+  }
+
+  const inputMeasurements = extractMeasurementsFromMetadata(inputSanitizedMetadata);
+  const needsMeasurementCheck =
+    flags.metadataProvided ||
+    parsed.dimensions !== undefined ||
+    parsed.weightValue !== undefined ||
+    parsed.weightUnit !== undefined ||
+    inputMeasurements.dimensions !== null ||
+    inputMeasurements.weightValue !== null ||
+    inputMeasurements.weightUnit !== null;
+
+  if (needsMeasurementCheck) {
+    const currentMeasurements = extractMeasurementsFromMetadata(
+      record.metadata ? cloneJson(record.metadata) : null,
+    );
+    const currentDimensions =
+      record.dimensions && Object.keys(record.dimensions).length
+        ? cloneJson(record.dimensions)
+        : currentMeasurements.dimensions
+          ? cloneJson(currentMeasurements.dimensions)
+          : null;
+    const currentWeightValue =
+      record.weightValue ??
+      (currentMeasurements.weightValue !== null
+        ? toNumericString(currentMeasurements.weightValue)
+        : null);
+    const currentWeightUnit =
+      record.weightUnit ?? currentMeasurements.weightUnit ?? null;
+    const currentMetadata = currentMeasurements.metadata
+      ? cloneJson(currentMeasurements.metadata)
+      : null;
+
+    if (parsed.dimensions !== undefined || inputMeasurements.dimensions !== null) {
+      if (
+        resolveRedoFieldAction(
+          currentDimensions,
+          before.dimensions ?? null,
+          after.dimensions ?? null,
+          translate,
+        ) === "keep"
+      ) {
+        parsed.dimensions = undefined;
+        result.skipDimensions = true;
+      }
+    }
+
+    if (
+      parsed.weightValue !== undefined ||
+      parsed.weightUnit !== undefined ||
+      inputMeasurements.weightValue !== null ||
+      inputMeasurements.weightUnit !== null
+    ) {
+      if (
+        resolveRedoFieldAction(
+          { weightValue: currentWeightValue, weightUnit: currentWeightUnit },
+          { weightValue: before.weightValue ?? null, weightUnit: before.weightUnit ?? null },
+          { weightValue: after.weightValue ?? null, weightUnit: after.weightUnit ?? null },
+          translate,
+        ) === "keep"
+      ) {
+        parsed.weightValue = undefined;
+        parsed.weightUnit = undefined;
+        result.skipWeight = true;
+      }
+    }
+
+    if (flags.metadataProvided) {
+      if (
+        resolveRedoFieldAction(
+          currentMetadata,
+          before.metadata ?? null,
+          after.metadata ?? null,
+          translate,
+        ) === "keep"
+      ) {
+        flags.metadataProvided = false;
+      }
+    }
+  }
+
+  if (parsed.tags !== undefined && Array.isArray(before.tags) && Array.isArray(after.tags)) {
+    const tagAssignments = await findWithDecryption(
+      em,
+      CatalogProductTagAssignment,
+      { product: record.id },
+      { populate: ["tag"] },
+      { tenantId: record.tenantId, organizationId: record.organizationId },
+    );
+    const currentTags = tagAssignments
+      .map((assignment) => {
+        const tag =
+          typeof assignment.tag === "string" ? null : (assignment.tag ?? null);
+        const label = tag?.label ?? null;
+        return typeof label === "string" && label.trim().length ? label : null;
+      })
+      .filter((label): label is string => !!label)
+      .sort((a, b) => a.localeCompare(b));
+    if (resolveRedoFieldAction(currentTags, before.tags, after.tags, translate) === "keep") {
+      parsed.tags = undefined;
+    }
+  }
+
+  if (
+    parsed.categoryIds !== undefined &&
+    Array.isArray(before.categoryIds) &&
+    Array.isArray(after.categoryIds)
+  ) {
+    const categoryAssignments = await findWithDecryption(
+      em,
+      CatalogProductCategoryAssignment,
+      { product: record.id },
+      { populate: ["category"] },
+      { tenantId: record.tenantId, organizationId: record.organizationId },
+    );
+    const currentCategoryIds = categoryAssignments
+      .slice()
+      .sort((a, b) => (a.position ?? 0) - (b.position ?? 0))
+      .map((assignment) => {
+        if (typeof assignment.category === "string") return assignment.category;
+        return assignment.category?.id ?? null;
+      })
+      .filter((value): value is string => !!value);
+    if (
+      resolveRedoFieldAction(
+        currentCategoryIds,
+        before.categoryIds,
+        after.categoryIds,
+        translate,
+      ) === "keep"
+    ) {
+      parsed.categoryIds = undefined;
+    }
+  }
+
+  const customKeys = Object.keys(custom);
+  if (customKeys.length > 0) {
+    const currentCustom = await loadCustomFieldSnapshot(em, {
+      entityId: E.catalog.catalog_product,
+      recordId: record.id,
+      tenantId: record.tenantId,
+      organizationId: record.organizationId,
+    });
+    for (const key of customKeys) {
+      if (
+        resolveRedoFieldAction(
+          currentCustom[key],
+          before.custom?.[key],
+          after.custom?.[key],
+          translate,
+        ) === "keep"
+      ) {
+        delete custom[key];
+      }
+    }
+  }
+
+  return result;
 }
 
 async function syncOffers(
@@ -2061,18 +2514,24 @@ const updateProductCommand = {
       rawInput && typeof rawInput === "object"
         ? (rawInput as Record<string, unknown>)
         : null;
-    const hasDefaultUnit = Boolean(
-      rawPayload &&
-      Object.prototype.hasOwnProperty.call(rawPayload, "defaultUnit"),
-    );
-    const hasDefaultSalesUnit = Boolean(
-      rawPayload &&
-      Object.prototype.hasOwnProperty.call(rawPayload, "defaultSalesUnit"),
-    );
-    const requestedDefaultUnit = hasDefaultUnit
+    const redoFlags: RedoInputFlags = {
+      hasDefaultUnit: Boolean(
+        rawPayload &&
+        Object.prototype.hasOwnProperty.call(rawPayload, "defaultUnit"),
+      ),
+      hasDefaultSalesUnit: Boolean(
+        rawPayload &&
+        Object.prototype.hasOwnProperty.call(rawPayload, "defaultSalesUnit"),
+      ),
+      metadataProvided: Boolean(
+        rawPayload &&
+        Object.prototype.hasOwnProperty.call(rawPayload, "metadata"),
+      ),
+    };
+    const requestedDefaultUnit = redoFlags.hasDefaultUnit
       ? rawPayload?.defaultUnit
       : parsed.defaultUnit;
-    const requestedDefaultSalesUnit = hasDefaultSalesUnit
+    const requestedDefaultSalesUnit = redoFlags.hasDefaultSalesUnit
       ? rawPayload?.defaultSalesUnit
       : parsed.defaultSalesUnit;
     const em = (ctx.container.resolve("em") as EntityManager).fork();
@@ -2109,6 +2568,17 @@ const updateProductCommand = {
         offerReplay = redoLogEntry
           ? resolveOfferReplay(redoLogEntry, record, parsed.offers, parsed.offerChanges)
           : null;
+        const redoKeep = redoLogEntry
+          ? await keepEditsMadeAfterUndo({
+              em,
+              parsed,
+              custom,
+              flags: redoFlags,
+              record,
+              logEntry: redoLogEntry,
+              translate,
+            })
+          : { skipDimensions: false, skipWeight: false, skipOptionSchema: false };
         if (parsed.offerChanges && !offerReplay) {
           offerPlan = await planOfferChanges(em, record, parsed.offerChanges, ctx);
         }
@@ -2217,8 +2687,8 @@ const updateProductCommand = {
           record.primaryCurrencyCode = parsed.primaryCurrencyCode ?? null;
         }
         const uomDefaultsTouched =
-          hasDefaultUnit ||
-          hasDefaultSalesUnit ||
+          redoFlags.hasDefaultUnit ||
+          redoFlags.hasDefaultSalesUnit ||
           parsed.defaultUnit !== undefined ||
           parsed.defaultSalesUnit !== undefined ||
           parsed.organizationId !== undefined ||
@@ -2227,12 +2697,12 @@ const updateProductCommand = {
           const resolvedUnits = await resolveProductUnitDefaults(lookupEm, {
             organizationId,
             tenantId,
-            defaultUnit: hasDefaultUnit
+            defaultUnit: redoFlags.hasDefaultUnit
               ? (requestedDefaultUnit as string | null | undefined)
               : parsed.defaultUnit !== undefined
                 ? parsed.defaultUnit
                 : record.defaultUnit,
-            defaultSalesUnit: hasDefaultSalesUnit
+            defaultSalesUnit: redoFlags.hasDefaultSalesUnit
               ? (requestedDefaultSalesUnit as string | null | undefined)
               : parsed.defaultSalesUnit !== undefined
                 ? parsed.defaultSalesUnit
@@ -2278,10 +2748,6 @@ const updateProductCommand = {
         if (parsed.defaultMediaUrl !== undefined) {
           record.defaultMediaUrl = parsed.defaultMediaUrl ?? null;
         }
-        const metadataProvided =
-          rawInput &&
-          typeof rawInput === "object" &&
-          Object.prototype.hasOwnProperty.call(rawInput, "metadata");
         const { schema: optionSchemaDefinition, metadata: sanitizedMetadata } =
           extractOptionSchemaInput(parsed);
         const measurements = extractMeasurementsFromMetadata(sanitizedMetadata);
@@ -2306,16 +2772,16 @@ const updateProductCommand = {
           parsed.weightUnit !== undefined ||
           measurements.weightValue !== null ||
           measurements.weightUnit !== null;
-        if (normalizedDimensions !== null || parsed.dimensions !== undefined) {
+        if (!redoKeep.skipDimensions && (normalizedDimensions !== null || parsed.dimensions !== undefined)) {
           record.dimensions = normalizedDimensions
             ? cloneJson(normalizedDimensions)
             : null;
         }
-        if (weightProvided) {
+        if (!redoKeep.skipWeight && weightProvided) {
           record.weightValue = weightValueFromInput;
           record.weightUnit = weightUnitFromInput;
         }
-        if (metadataProvided) {
+        if (redoFlags.metadataProvided) {
           record.metadata = measurements.metadata
             ? cloneJson(measurements.metadata)
             : null;
@@ -2334,7 +2800,7 @@ const updateProductCommand = {
             record.optionSchemaTemplate = optionTemplate;
           }
         }
-        if (optionSchemaDefinition) {
+        if (!redoKeep.skipOptionSchema && optionSchemaDefinition) {
           await assignOptionSchemaTemplate(
             em,
             lookupEm,
@@ -2418,21 +2884,19 @@ const updateProductCommand = {
       },
       () => syncCategoryAssignments(em, record, parsed.categoryIds),
       () => syncProductTags(em, record, parsed.tags),
-      ...(Object.keys(custom).length
-        ? [
-            () =>
-              setCustomFieldsIfAny({
-                dataEngine,
-                entityId: E.catalog.catalog_product,
-                recordId: record.id,
-                organizationId: record.organizationId,
-                tenantId: record.tenantId,
-                values: custom,
-                transactionalEm: em,
-                notify: false,
-              }),
-          ]
-        : []),
+      async () => {
+        if (!Object.keys(custom).length) return;
+        await setCustomFieldsIfAny({
+          dataEngine,
+          entityId: E.catalog.catalog_product,
+          recordId: record.id,
+          organizationId: record.organizationId,
+          tenantId: record.tenantId,
+          values: custom,
+          transactionalEm: em,
+          notify: false,
+        });
+      },
       async () => {
         if (!parsed.offerChanges) return;
         const scope = offerProductScope(record);
@@ -2749,6 +3213,7 @@ const deleteProductCommand: CommandHandler<
           const priceWhere = { ...scope, $or: ownership };
           deletedPrices = await loadProductPricesForHistory(em, priceWhere, scope);
           await ctx.beforeTransactionalWrite?.(em, input);
+          await assertCatalogDeletionStockSafe(ctx, em, "product", scope, cleanup.variants.map((variant) => variant.id));
           if (deletedPrices.length) {
             await em.nativeDelete(CatalogProductPrice, {
               ...priceWhere,

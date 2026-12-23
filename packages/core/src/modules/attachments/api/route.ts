@@ -50,6 +50,7 @@ import { attachmentCrudEvents, attachmentCrudIndexer } from '../lib/crud'
 import { E } from '#generated/entities.ids.generated'
 import { resolveDefaultAttachmentOcrEnabled } from '../lib/ocrConfig'
 import {
+  canRenderInlineAttachment,
   detectAttachmentMimeType,
   hasDangerousExecutableUploadName,
   isActiveContentAttachment,
@@ -308,11 +309,13 @@ async function listRecordAttachments(req: Request) {
         mimeType: a.mimeType ?? null,
         partitionCode: a.partitionCode,
         content: a.content ?? null,
-        thumbnailUrl: buildAttachmentImageUrl(a.id, {
-          width: 320,
-          height: 320,
-          slug: slugifyAttachmentFileName(a.fileName),
-        }),
+        thumbnailUrl: canRenderInlineAttachment(a.mimeType)
+          ? buildAttachmentImageUrl(a.id, {
+              width: 320,
+              height: 320,
+              slug: slugifyAttachmentFileName(a.fileName),
+            })
+          : undefined,
         tags: metadata.tags ?? [],
         assignments: metadata.assignments ?? [],
       }
@@ -410,10 +413,7 @@ async function uploadAttachment(req: Request) {
   const tags = parseFormTags(form.get('tags'))
   const assignmentsFromForm = parseFormAssignments(form.get('assignments'))
   const primaryOwner = { type: entityId.trim(), id: recordId.trim() }
-  let metadata = mergeAttachmentMetadata(null, {
-    assignments: entityId === LIBRARY_ENTITY_ID ? assignmentsFromForm : upsertAssignment(assignmentsFromForm, primaryOwner),
-    tags,
-  })
+  const assignments = entityId === LIBRARY_ENTITY_ID ? assignmentsFromForm : upsertAssignment(assignmentsFromForm, primaryOwner)
 
   const em = container.resolve('em') as EntityManager
   const dataEngine = container.resolve('dataEngine')
@@ -437,7 +437,8 @@ async function uploadAttachment(req: Request) {
   if (uploadScope.denied) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   const orgId = uploadScope.organizationId
   if (!orgId) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  metadata = withUploadProvenance(metadata, { ...auth, orgId })
+  const scopedAuth = { ...auth, orgId }
+  const metadata = withUploadProvenance(mergeAttachmentMetadata(null, { assignments, tags }), scopedAuth)
   await assertUploadOwnerAccess({
     auth, container, em, scope: { tenantId, organizationId: orgId },
     owners: [primaryOwner, ...assignmentsFromForm],
@@ -562,13 +563,13 @@ async function uploadAttachment(req: Request) {
   // Creating an attachment adds owner links. Apply the same manage policy as reassignment
   // to the proposed row and every destination before reserving quota or storing bytes.
   const ownerAccess = await evaluateAttachmentAccess({
-    auth: { ...auth, orgId }, context: createAttachmentAccessContext(container), em, partition,
+    auth: scopedAuth, context: createAttachmentAccessContext(container), em, partition,
     attachment: {
       id: attachmentId, entityId, recordId, partitionCode: partition.code,
       tenantId, organizationId: orgId, fileName: displayName, mimeType: fileMimeType,
       storageMetadata: metadata,
     },
-    action: 'reassign', requireAuthForPublic: true, requireParentEntityAccess: true,
+    action: 'create', requireAuthForPublic: true, requireParentEntityAccess: true,
     requireAllParentEntities: true,
   })
   if (!ownerAccess.ok) {
@@ -721,6 +722,24 @@ async function uploadAttachment(req: Request) {
   // custom-field failure cannot leave behind a committed orphan attachment.
   try {
     await em.transactional(async (tx) => {
+      // Recheck owner access at the commit boundary (#8891 review) — the early
+      // check above ran before storage/OCR; an editor's share or the owner
+      // itself can be revoked/archived while that work was in flight. Use a
+      // fresh context so this evaluation never reuses the earlier subject or
+      // resolver cache. `commitBoundary: true` tells a resolver that owns a
+      // locking protocol for its aggregate (e.g. Documents' pessimistic write
+      // lock on archive/share mutations) to take that same lock on `tx` here,
+      // so this recheck is serialized against those mutations rather than
+      // racing them with a plain read (#8975 review).
+      await assertAttachmentOwnerAccess({
+        em: tx,
+        context: createAttachmentAccessContext(container),
+        auth: scopedAuth,
+        attachment: att,
+        action: 'create',
+        commitBoundary: true,
+        requireAllParentEntities: true,
+      })
       await tx.persist(att).flush()
       if (dataEngine) {
         await setCustomFieldsIfAny({
@@ -737,7 +756,6 @@ async function uploadAttachment(req: Request) {
       }
     })
   } catch (error) {
-    logger.error('Failed to persist attachment with custom attributes', { err: error })
     try {
       await (uploadDriver.deleteStrict?.(partition.code, storedPath)
         ?? uploadDriver.delete(partition.code, storedPath))
@@ -747,7 +765,10 @@ async function uploadAttachment(req: Request) {
     } catch (cleanupError) {
       logger.error('Failed to compensate attachment persistence', { err: cleanupError })
     }
+    // A commit-boundary owner-access denial must still surface as the usual
+    // non-disclosing access error (e.g. 404), not the generic 500 below.
     if (isCrudHttpError(error)) return crudHttpErrorResponse(error)
+    logger.error('Failed to persist attachment with custom attributes', { err: error })
     return NextResponse.json({ error: 'Failed to save attachment attributes.' }, { status: 500 })
   }
 
@@ -788,11 +809,13 @@ async function uploadAttachment(req: Request) {
       fileName: displayName,
       fileSize: buf.length,
       partitionCode: partition.code,
-      thumbnailUrl: buildAttachmentImageUrl(attachmentId, {
-        width: 320,
-        height: 320,
-        slug: slugifyAttachmentFileName(safeName),
-      }),
+      thumbnailUrl: canRenderInlineAttachment(fileMimeType)
+        ? buildAttachmentImageUrl(attachmentId, {
+            width: 320,
+            height: 320,
+            slug: slugifyAttachmentFileName(safeName),
+          })
+        : undefined,
       content: extractedContent ?? null,
       tags: metadata.tags ?? [],
       assignments: metadata.assignments ?? [],

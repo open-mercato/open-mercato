@@ -18,7 +18,7 @@ import { emitCustomerAccountsEvent } from '@open-mercato/core/modules/customer_a
 export const metadata: { path?: string; requireAuth?: boolean } = { requireAuth: false }
 
 export async function DELETE(req: Request, { params }: { params: { id: string } }) {
-  const auth = await getCustomerAuthFromRequest(req)
+  const auth = await getCustomerAuthFromRequest(req, { throwOnPortalUnavailable: true })
   if (!auth) {
     return NextResponse.json({ ok: false, error: 'Authentication required' }, { status: 401 })
   }

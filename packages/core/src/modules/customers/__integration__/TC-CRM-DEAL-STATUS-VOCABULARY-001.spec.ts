@@ -148,7 +148,7 @@ test.describe('TC-CRM-DEAL-STATUS-VOCABULARY-001: tenant vocabulary', () => {
     tenantId = expectId((await readJsonSafe<{ id: string }>(response))?.id, 'Tenant fixture has an id')
     organizationId = await createOrganizationFixture(request, superToken, { name: `Vocabulary ${stamp}`, tenantId })
     roleId = await createRoleFixture(request, superToken, { name: `Vocabulary manager ${stamp}`, tenantId })
-    await setRoleAclFeatures(request, superToken, { roleId, features: ['customers.*', 'analytics.view', 'audit_logs.undo_self', 'audit_logs.view_self'], organizations: null })
+    await setRoleAclFeatures(request, superToken, { roleId, features: ['customers.*', 'sales.reopen', 'analytics.view', 'audit_logs.undo_self', 'audit_logs.view_self'], organizations: null })
     managerEmail = `vocabulary-manager-${stamp}@example.com`
     managerId = await createUserFixture(request, superToken, {
       email: managerEmail, password: fixturePassword, organizationId, roles: [roleId],

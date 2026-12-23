@@ -1,6 +1,7 @@
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { resolveCustomerDetailView } from '../../../lib/detailViewAccess'
-import { enrichCustomerDetailResponse } from '../../../lib/detailResponseEnrichment'
+import { composeCustomerDetailResponse } from '../../../lib/interactionRecencyHttp'
+import { lastContactedAtSchema, lastContactedDetailUnavailableError } from '../../openapi'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createRequestContainer, type AppContainer } from '@open-mercato/shared/lib/di/container'
@@ -561,7 +562,11 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
   const respond = async (basePayload: Record<string, unknown>) => {
     const served = await applyBaseCurrencyFallback(basePayload, container, companyScope.tenantId, companyScope.organizationId)
     const detail = parentCompany ? { ...served, parentCompany } : served
-    return NextResponse.json(await enrichCustomerDetailResponse(detail, 'company', { auth, container, em, ...companyScope }))
+    return composeCustomerDetailResponse(detail, 'company', {
+      request: _req, auth, container, em,
+      record: { id: company.id, organizationId: company.organizationId, tenantId: companyScope.tenantId },
+      enrichment: { auth, container, em, ...companyScope },
+    })
   }
   const emailVisibilityFilter = buildEmailVisibilityMikroFilter({
     currentUserId: viewerUserId,
@@ -1076,6 +1081,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
       primaryPhone: company.primaryPhone,
       status: company.status,
       lifecycleStage: company.lifecycleStage,
+      relationshipHealth: company.relationshipHealth ?? null,
       relationshipType: relationshipTypes.map(({ value }) => value),
       source: company.source,
       nextInteractionAt: view.interactions && company.nextInteractionAt ? company.nextInteractionAt.toISOString() : null,
@@ -1171,6 +1177,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
                     authorName: activity.authorUserId ? userMap.get(activity.authorUserId)?.name ?? null : null,
                     authorEmail: activity.authorUserId ? userMap.get(activity.authorUserId)?.email ?? null : null,
                     createdAt: activity.createdAt.toISOString(),
+                    updatedAt: activity.updatedAt ? activity.updatedAt.toISOString() : activity.createdAt.toISOString(),
                     appearanceIcon: activity.appearanceIcon ?? null,
                     appearanceColor: activity.appearanceColor ?? null,
                   })),
@@ -1318,6 +1325,7 @@ const companyDetailResponseSchema = z.object({
   parentCompany: companyRefSchema.nullable(),
   company: z.object({
     id: z.string().uuid(),
+    lastContactedAt: lastContactedAtSchema,
     displayName: z.string().nullable().optional(),
     description: z.string().nullable().optional(),
     ownerUserId: z.string().uuid().nullable().optional(),
@@ -1335,6 +1343,7 @@ const companyDetailResponseSchema = z.object({
     primaryPhone: z.string().nullable().optional(),
     status: z.string().nullable().optional(),
     lifecycleStage: z.string().nullable().optional(),
+    relationshipHealth: z.string().nullable().optional(),
     relationshipType: z.array(z.string()),
     source: z.string().nullable().optional(),
     nextInteractionAt: z.string().nullable().optional(),
@@ -1419,6 +1428,7 @@ const companyDetailResponseSchema = z.object({
       authorName: z.string().nullable().optional(),
       authorEmail: z.string().nullable().optional(),
       createdAt: z.string(),
+      updatedAt: z.string().nullable().optional(),
       appearanceIcon: z.string().nullable().optional(),
       appearanceColor: z.string().nullable().optional(),
     }),
@@ -1529,6 +1539,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 401, description: 'Unauthorized', schema: companyDetailErrorSchema },
         { status: 403, description: 'Forbidden — caller lacks the required feature', schema: companyDetailErrorSchema },
         { status: 404, description: 'Company not found, or its organization is not in the caller’s scope', schema: companyDetailErrorSchema },
+        lastContactedDetailUnavailableError,
       ],
     },
   },

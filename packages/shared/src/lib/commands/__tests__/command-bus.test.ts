@@ -433,6 +433,39 @@ describe('CommandBus', () => {
     expect(execute).toHaveBeenCalledTimes(1)
   })
 
+  it('runs the edited command after HMR re-registers its loader in development (#12447)', async () => {
+    const originalNodeEnv = process.env.NODE_ENV
+    process.env.NODE_ENV = 'development'
+    try {
+      const registerVersion = (version: number) => registerCommandLoaders([
+        {
+          moduleId: 'test',
+          id: 'test.command.hmr_echo',
+          key: 'test:commands:hmr_echo',
+          load: async () => {
+            registerCommand({ id: 'test.command.hmr_echo', execute: async () => ({ version }) })
+          },
+        },
+      ])
+      const bus = new CommandBus()
+      const ctx = {
+        container: createContainer({ injectionMode: InjectionMode.CLASSIC }),
+        auth: { sub: 'user-3', tenantId: 'tenant-3', orgId: null },
+        organizationScope: null,
+        selectedOrganizationId: null,
+        organizationIds: null,
+      }
+
+      registerVersion(1)
+      expect((await bus.execute('test.command.hmr_echo', { input: {}, ctx })).result).toEqual({ version: 1 })
+
+      registerVersion(2)
+      expect((await bus.execute('test.command.hmr_echo', { input: {}, ctx })).result).toEqual({ version: 2 })
+    } finally {
+      process.env.NODE_ENV = originalNodeEnv
+    }
+  })
+
   it('merges command interceptor beforeExecute returned metadata.logContext into logged context with correct precedence', async () => {
     const logMock = jest.fn(async () => ({ id: 'log-entry' }))
     registerCommand({

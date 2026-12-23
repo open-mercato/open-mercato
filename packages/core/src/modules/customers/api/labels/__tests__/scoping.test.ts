@@ -49,6 +49,7 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
 }))
 
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  getSelectedOrganizationFromRequest: jest.fn(() => null),
   resolveOrganizationScopeForRequest: jest.fn(async ({ selectedId }: { selectedId?: string }) => ({
     tenantId,
     selectedId: selectedId ?? selectedOrganizationId,
@@ -75,6 +76,7 @@ jest.mock('@open-mercato/shared/lib/http/readJsonSafe', () => ({
 }))
 
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { POST as assignLabel, metadata as assignMetadata } from '../assign/route'
 import { POST as unassignLabel, metadata as unassignMetadata } from '../unassign/route'
 
@@ -129,6 +131,31 @@ describe('customer label route scoping', () => {
     expect(unassignMetadata.POST.requireAuth).toBe(true)
     expect((assignMetadata.POST as { requireFeatures?: string[] }).requireFeatures).toBeUndefined()
     expect((unassignMetadata.POST as { requireFeatures?: string[] }).requireFeatures).toBeUndefined()
+  })
+
+  it.each([
+    ['assign', assignLabel],
+    ['unassign', unassignLabel],
+  ] as const)('rejects %s before repository access when the selection was rejected', async (action, handler) => {
+    jest.mocked(resolveOrganizationScopeForRequest).mockResolvedValueOnce({
+      tenantId,
+      selectedId: selectedOrganizationId,
+      filterIds: [selectedOrganizationId],
+      allowedIds: [selectedOrganizationId],
+      selectionRejected: true,
+    })
+
+    const response = await handler(new Request(`http://localhost/api/customers/labels/${action}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ labelId, entityId }),
+    }))
+
+    expect(response.status).toBe(422)
+    expect(await response.json()).toMatchObject({ code: 'organization_selection_invalid' })
+    expect(em.findOne).not.toHaveBeenCalled()
+    expect(mutationGuard.validateMutation).not.toHaveBeenCalled()
+    expect(commandBusExecuteMock).not.toHaveBeenCalled()
   })
 
   it('assigns label with person resourceKind and checks customers.people.manage', async () => {

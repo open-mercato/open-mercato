@@ -30,9 +30,19 @@ export type AttachmentOwnerAccessInput = {
   attachment: AttachmentAccessRecord
   action: AttachmentAccessAction
   persistProtection?: boolean
+  /**
+   * True only for the recheck performed inside the attachment's own write
+   * transaction, right before the row is flushed. Lets a resolver that owns
+   * a locking protocol for its aggregate (e.g. Documents' pessimistic write
+   * lock on archive/share mutations) take the same lock on `input.em` here,
+   * so this recheck is serialized against those mutations instead of racing
+   * them with a plain read (#8975).
+   */
+  commitBoundary?: boolean
   reportMissingStoragePartition?: boolean
   requireProtected?: boolean
   requireParentEntityAccess?: boolean
+  requireAllParentEntities?: boolean
 }
 
 export type AttachmentOwnerAccessRequest = Pick<

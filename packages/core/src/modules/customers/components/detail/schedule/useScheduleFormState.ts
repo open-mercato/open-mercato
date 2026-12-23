@@ -1,4 +1,5 @@
 import * as React from 'react'
+import { resolveTaskTitle } from '../taskTitle'
 import type { InteractionBodyFormat } from '../../../data/validators'
 import type { ActivityType } from './fieldConfig'
 import { isDateRequired, resolveScheduleActivityType } from './fieldConfig'
@@ -16,7 +17,7 @@ export type Participant = {
 
 export type LinkedEntity = {
   id: string
-  type: 'company' | 'deal' | 'offer'
+  type: 'company' | 'deal' | 'offer' | 'sales:order'
   label: string
 }
 
@@ -187,7 +188,9 @@ export function useScheduleFormState({ open, editData }: UseScheduleFormStatePar
         const rawType = editData.interactionType ?? 'meeting'
         const resolvedType = resolveScheduleActivityType(rawType)
         setActivityType(rawType)
-        setTitle(editData.title ?? '')
+        setTitle(editData.interactionType === 'task'
+          ? resolveTaskTitle(editData.title, editData.body)
+          : editData.title ?? '')
         // `scheduledAt` is the canonical term of anything that was ever planned, so it
         // wins whenever it is set: the save path recomputes `scheduledAt` from these
         // seeded date/time fields, and seeding from `occurredAt` first silently
