@@ -12,6 +12,7 @@ import {
 } from 'kysely'
 import { applyMessageParticipantScope, type MessagesParticipantScopeDatabase } from '../../../messages/lib/participantScope'
 import { buildChannelInboxPredicate } from '../../lib/channel-inbox-predicate'
+import { buildInboundMessagePredicate } from '../../lib/inbound-message-predicate'
 
 const findEnricher = (id: string): ResponseEnricher => {
   const e = enrichers.find((x) => x.id === id)
@@ -439,6 +440,41 @@ describe('message-channel enricher — channel-inbox widening follows the list r
     const { recorded } = await run({ granted: true, hub: false })
 
     expect(recorded[0]!.sql).not.toContain('channel_thread_mappings')
+  })
+
+  it('excludes technical senders via inbound predicate while keeping recipient participation intact (#13873)', async () => {
+    const recorded: CompiledQuery[] = []
+    const db = new Kysely<MessagesParticipantScopeDatabase>({
+      dialect: {
+        createAdapter: () => new PostgresAdapter(),
+        createDriver: () => new DummyDriver(),
+        createQueryCompiler: () => new PostgresQueryCompiler(),
+        createIntrospector: (instance) => new PostgresIntrospector(instance),
+      },
+      log: (event) => {
+        if (event.level === 'query') recorded.push(event.query)
+      },
+    })
+    const container = {
+      resolve: (name: string) => {
+        if (name === 'rbacService') return { userHasAllFeatures: jest.fn(async () => false) }
+        if (name === 'communicationChannelsBuildInboundMessagePredicate') return buildInboundMessagePredicate
+        return null
+      },
+    }
+    const enricher = findEnricher('communication_channels.message-channel')
+    await enricher.enrichMany!([{ id: 'm1' }], {
+      organizationId: 'org',
+      tenantId: 'tenant',
+      userId: 'user-1',
+      em: { find: jest.fn(async () => []), getKysely: () => db },
+      container,
+    })
+
+    const text = recorded[0]!.sql.replace(/\s+/g, ' ')
+    expect(text).toContain('not exists (select 1 as "one" from "message_channel_links" as "mcl_in"')
+    expect(text).toContain('"r"."message_id" is not null')
+    expect(recorded[0]!.parameters).toContain('inbound')
   })
 })
 
