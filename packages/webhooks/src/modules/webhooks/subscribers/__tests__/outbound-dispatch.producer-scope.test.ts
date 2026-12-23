@@ -523,7 +523,10 @@ describe('outbound dispatch through a real producer', () => {
       customerUserService: { softDelete: jest.fn() },
       customerSessionService: { revokeAllUserSessions: jest.fn() },
     }
-    ;(createRequestContainer as jest.Mock).mockResolvedValue({ resolve: (name: keyof typeof services) => services[name] })
+    ;(createRequestContainer as jest.Mock).mockResolvedValue({
+      hasRegistration: (name: string) => Object.prototype.hasOwnProperty.call(services, name),
+      resolve: (name: keyof typeof services) => services[name],
+    })
     const bus = setUpIsolatedSubscriptions(scope)
     const queueDirectory = await mkdtemp(join(tmpdir(), 'deletion-webhook-'))
     const originalDirectory = process.cwd()
@@ -631,7 +634,10 @@ describe('outbound dispatch through a real producer', () => {
         },
       },
     }
-    ;(createRequestContainer as jest.Mock).mockResolvedValue({ resolve: (name: keyof typeof services) => services[name] })
+    ;(createRequestContainer as jest.Mock).mockResolvedValue({
+      hasRegistration: (name: string) => Object.prototype.hasOwnProperty.call(services, name),
+      resolve: (name: keyof typeof services) => services[name],
+    })
 
     const previousOrigin = process.env.APP_URL
     process.env.APP_URL = 'https://merchant.example'

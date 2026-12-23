@@ -1,3 +1,4 @@
+import { asValue, createContainer, type AwilixContainer } from 'awilix'
 import { getChannelAdapterRegistry } from '@open-mercato/core/modules/communication_channels/lib/adapter-registry-singleton'
 import { PushNotificationDelivery } from '../../data/entities'
 import { enqueuePushDelivery } from '../queue'
@@ -53,6 +54,12 @@ function makeDelivery(overrides: Partial<PushNotificationDelivery> = {}): PushNo
   } as PushNotificationDelivery
 }
 
+const ownedContainers: AwilixContainer[] = []
+
+afterEach(async () => {
+  for (const container of ownedContainers.splice(0)) await container.dispose()
+})
+
 function makeHarness(delivery: PushNotificationDelivery, pushToken: string) {
   const device = { id: 'dev-1', tenantId: TENANT, userId: 'user-1', organizationId: null, pushToken, platform: 'ios', deletedAt: null }
   const channel = { providerKey: PUSH_STUB_PROVIDER_KEY, credentialsRef: null, userId: null }
@@ -79,16 +86,18 @@ function makeHarness(delivery: PushNotificationDelivery, pushToken: string) {
     }),
     flush: jest.fn(async () => undefined),
   }
-  const resolve = (<T,>(name: string): T => {
-    const map: Record<string, unknown> = {
-      UserDevice: deviceRef,
-      CommunicationChannel: channelRef,
-      channelAdapterRegistry: getChannelAdapterRegistry(),
-      commandBus,
-    }
-    return map[name] as T
-  })
-  return { em, resolve, commandBus }
+  const services: Record<string, unknown> = {
+    UserDevice: deviceRef,
+    CommunicationChannel: channelRef,
+    channelAdapterRegistry: getChannelAdapterRegistry(),
+    commandBus,
+  }
+  const container = createContainer()
+  ownedContainers.push(container)
+  container.register(Object.fromEntries(Object.entries(services).map(([name, value]) => [name, asValue(value)])))
+  const resolve = container.resolve.bind(container)
+
+  return { em, resolve, container, commandBus }
 }
 
 const job = { deliveryId: 'del-1', tenantId: TENANT, organizationId: null }
@@ -119,7 +128,7 @@ describe('push_stub adapter end-to-end through processPushDeliveryJob', () => {
     const delivery = makeDelivery()
     const h = makeHarness(delivery, 'expo-token-normal-abcd1234')
 
-    const result = await processPushDeliveryJob(h.em as never, job, h.resolve)
+    const result = await processPushDeliveryJob(h.em as never, job, h.resolve, h.container)
 
     expect(result?.status).toBe('sent')
     expect(delivery.status).toBe('sent')
@@ -132,7 +141,7 @@ describe('push_stub adapter end-to-end through processPushDeliveryJob', () => {
     const delivery = makeDelivery()
     const h = makeHarness(delivery, 'expo-token-fail-zzzz')
 
-    await processPushDeliveryJob(h.em as never, job, h.resolve)
+    await processPushDeliveryJob(h.em as never, job, h.resolve, h.container)
 
     expect(delivery.status).toBe('pending')
     expect(delivery.attempts).toBe(1)
@@ -145,7 +154,7 @@ describe('push_stub adapter end-to-end through processPushDeliveryJob', () => {
     const delivery = makeDelivery()
     const h = makeHarness(delivery, 'expo-token-unregistered-9999')
 
-    await processPushDeliveryJob(h.em as never, job, h.resolve)
+    await processPushDeliveryJob(h.em as never, job, h.resolve, h.container)
 
     expect(delivery.status).toBe('failed')
     expect(delivery.lastError).toBe('device_unregistered')
