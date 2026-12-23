@@ -4,6 +4,7 @@ import { z } from 'zod'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { userLoginSchema } from '@open-mercato/core/modules/auth/data/validators'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { runInOwnedRequestScope } from '@open-mercato/shared/lib/di/request-scope'
 import { AuthService } from '@open-mercato/core/modules/auth/services/authService'
 import { signJwt } from '@open-mercato/shared/lib/auth/jwt'
 import {
@@ -18,6 +19,7 @@ import { parseBooleanToken, parseBooleanWithDefault } from '@open-mercato/shared
 import { emitAuthEvent } from '@open-mercato/core/modules/auth/events'
 import { resolveLoginClientMeta } from '@open-mercato/core/modules/auth/lib/loginClientMeta'
 import { rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
+import { setRateLimitRequestTelemetryContext } from '@open-mercato/shared/lib/ratelimit/telemetryContext'
 import { readEndpointRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
 import {
   checkAuthRateLimit,
@@ -42,7 +44,11 @@ import { handleAuthRouteError } from '@open-mercato/core/modules/auth/api/routeE
 import { capturePasswordSessionProof, isAuthSessionRejectedError } from '@open-mercato/core/modules/auth/lib/sessionEligibility'
 import { isStaffTenantActive } from '@open-mercato/core/modules/auth/lib/tenantEligibility'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import {
+  getTelemetryRuntime,
+  hasTelemetryMetricConsumer,
+  hasTelemetryRateLimitObserver,
+} from '@open-mercato/shared/lib/telemetry/runtime'
 import { readBoundedRequestBytes, WebhookBodyTooLargeError } from '@open-mercato/shared/lib/webhooks/body'
 import { looksLikeEncryptedPayload } from '@open-mercato/shared/lib/encryption/aes'
 import { SELECTED_ORGANIZATION_COOKIE, SELECTED_TENANT_COOKIE } from '@open-mercato/shared/lib/scope/cookies'
@@ -165,17 +171,34 @@ async function resolveGenericLoginError(): Promise<string> {
 }
 
 export async function POST(req: Request) {
-  try {
-    return await handleLoginRequest(req)
-  } catch (error) {
-    if (error instanceof WebhookBodyTooLargeError) {
-      return NextResponse.json({ ok: false, error: await resolveGenericLoginError() }, { status: 413 })
+  const { response } = await runInOwnedRequestScope(async () => {
+    if (
+      (typeof hasTelemetryRateLimitObserver === 'function' && hasTelemetryRateLimitObserver())
+      || (typeof hasTelemetryMetricConsumer === 'function' && hasTelemetryMetricConsumer())
+    ) {
+      setRateLimitRequestTelemetryContext({
+        method: 'POST',
+        route: '/auth/login',
+        moduleId: 'auth',
+        skipApm: false,
+        rateLimitObserved: false,
+      })
     }
-    return handleAuthRouteError(error, {
-      scope: 'auth.login',
-      message: await resolveGenericLoginError(),
-    })
-  }
+    try {
+      return { response: await handleLoginRequest(req) }
+    } catch (error) {
+      if (error instanceof WebhookBodyTooLargeError) {
+        return { response: NextResponse.json({ ok: false, error: await resolveGenericLoginError() }, { status: 413 }) }
+      }
+      return {
+        response: handleAuthRouteError(error, {
+          scope: 'auth.login',
+          message: await resolveGenericLoginError(),
+        }),
+      }
+    }
+  })
+  return response
 }
 
 async function handleLoginRequest(req: Request) {

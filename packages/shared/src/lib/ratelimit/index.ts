@@ -1,5 +1,11 @@
 export { RateLimiterService } from './service'
 export type { RateLimiterServiceOptions } from './service'
+export {
+  setRateLimitRequestTelemetryContext,
+  getRateLimitRequestTelemetryContext,
+  markRateLimitRequestObserved,
+} from './telemetryContext'
+export type { RateLimitRequestTelemetryContext } from './telemetryContext'
 export { readRateLimitConfig, readRateLimitEnabled, readEndpointRateLimitConfig } from './config'
 export {
   checkRateLimit,

@@ -177,6 +177,10 @@
       "types": "./src/lib/ratelimit/admission.ts",
       "default": "./dist/lib/ratelimit/admission.js"
     },
+    "./lib/ratelimit/telemetryContext": {
+      "types": "./src/lib/ratelimit/telemetryContext.ts",
+      "default": "./dist/lib/ratelimit/telemetryContext.js"
+    },
     "./lib/ratelimit/provider": {
       "types": "./src/lib/ratelimit/provider.ts",
       "default": "./dist/lib/ratelimit/provider.js"
