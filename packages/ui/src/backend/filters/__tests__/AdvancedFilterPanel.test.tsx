@@ -5,9 +5,11 @@ jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
   },
 }))
 
+import * as React from 'react'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { emitOrganizationScopeChanged } from '@open-mercato/shared/lib/frontend/organizationEvents'
 import { AdvancedFilterPanel } from '../AdvancedFilterPanel'
+import { useAdvancedFilterTree } from '../../hooks/useAdvancedFilter'
 import { workspaceStorageKey } from '../../utils/workspaceStorage'
 import { createEmptyTree } from '@open-mercato/shared/lib/query/advanced-filter-tree'
 import type { FilterFieldDef } from '@open-mercato/shared/lib/query/advanced-filter'
@@ -401,5 +403,117 @@ describe('AdvancedFilterPanel', () => {
 
     expect(onOpenChange).toHaveBeenCalledWith(false)
     expect(onFlush).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows invalid-filter banner and blocks saving for a reversed date range', () => {
+    const dateFields: FilterFieldDef[] = [{ key: 'created_at', label: 'Created', type: 'date', group: 'Dates' }]
+    const tree = {
+      root: {
+        id: 'r',
+        type: 'group' as const,
+        combinator: 'and' as const,
+        children: [
+          {
+            id: 'date-rule',
+            type: 'rule' as const,
+            field: 'created_at',
+            operator: 'between' as const,
+            value: ['2026-10-13', '2026-10-11'],
+          },
+        ],
+      },
+    }
+    render(
+      <AdvancedFilterPanel
+        fields={dateFields}
+        value={tree}
+        onChange={() => {}}
+        onApply={() => {}}
+        onClear={() => {}}
+        pendingErrors={[
+          {
+            ruleId: 'date-rule',
+            messageKey: 'ui.advancedFilter.error.betweenReversed',
+            message: 'End date must be on or after start date',
+          },
+        ]}
+        userId="u1"
+        presets={[]}
+        open
+        onOpenChange={() => {}}
+        triggerRef={{ current: null }}
+        savedFilterStorageKey="customers.people.list"
+      />,
+    )
+
+    expect(screen.getByTestId('filter-rule-error')).toHaveTextContent('End date must be on or after start date')
+    expect(screen.getByTestId('filter-validation-banner')).toHaveTextContent(/1 filter is invalid/i)
+    expect(screen.getByTestId('advanced-filter-save-trigger')).toBeDisabled()
+  })
+
+  it('blocks applying a reversed date range through useAdvancedFilterTree and applies once corrected', () => {
+    const dateFields: FilterFieldDef[] = [{ key: 'created_at', label: 'Created', type: 'date', group: 'Dates' }]
+    const appliedTrees: unknown[] = []
+
+    function Harness() {
+      const initial = React.useMemo(
+        () => ({
+          root: {
+            id: 'r',
+            type: 'group' as const,
+            combinator: 'and' as const,
+            children: [
+              {
+                id: 'date-rule',
+                type: 'rule' as const,
+                field: 'created_at',
+                operator: 'between' as const,
+                value: ['2026-10-13', ''],
+              },
+            ],
+          },
+        }),
+        [],
+      )
+      const panelState = useAdvancedFilterTree({
+        initial,
+        fields: dateFields,
+        debounceMs: 10,
+        onApply: (nextTree) => { appliedTrees.push(nextTree) },
+      })
+      return (
+        <AdvancedFilterPanel
+          fields={dateFields}
+          value={panelState.tree}
+          onChange={panelState.setTree}
+          onApply={panelState.flush}
+          onClear={panelState.clear}
+          onFlush={panelState.flush}
+          pendingErrors={panelState.pendingErrors}
+          userId="u1"
+          presets={[]}
+          open
+          onOpenChange={() => {}}
+          triggerRef={{ current: null }}
+        />
+      )
+    }
+
+    render(<Harness />)
+
+    const endInput = screen.getByLabelText('End')
+    fireEvent.change(endInput, { target: { value: '2026-10-11' } })
+    fireEvent.keyDown(window, { key: 'Enter', metaKey: true })
+
+    expect(appliedTrees).toHaveLength(0)
+    expect(screen.getByTestId('filter-rule-error')).toHaveTextContent('End date must be on or after start date')
+    expect(screen.getByTestId('filter-validation-banner')).toHaveTextContent(/1 filter is invalid/i)
+
+    fireEvent.change(endInput, { target: { value: '2026-10-13' } })
+    fireEvent.keyDown(window, { key: 'Enter', metaKey: true })
+
+    expect(appliedTrees).toHaveLength(1)
+    expect(screen.queryByTestId('filter-rule-error')).toBeNull()
+    expect(screen.queryByTestId('filter-validation-banner')).toBeNull()
   })
 })

@@ -1,0 +1,164 @@
+import { randomUUID } from 'node:crypto'
+import { expect, test } from '@playwright/test'
+import { getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import { setAuthSessionCookies } from '@open-mercato/core/helpers/integration/auth'
+import { createPersonFixture, deleteEntityIfExists } from '@open-mercato/core/helpers/integration/crmFixtures'
+
+export const integrationMeta = { dependsOnModules: ['customers'] }
+
+const cases = [
+  {
+    locale: 'en',
+    fieldLabel: 'Created',
+    addConditionLabel: 'Add condition',
+    fieldSearchPlaceholder: 'Search field…',
+    operatorAriaLabel: 'Select operator',
+    betweenOption: 'between',
+    startLabel: 'Start',
+    endLabel: 'End',
+    ruleError: 'End date must be on or after start date',
+    bannerError: "1 filter is invalid — filters won't apply until the highlighted error is fixed.",
+  },
+  {
+    locale: 'pl',
+    fieldLabel: 'Data utworzenia',
+    addConditionLabel: 'Dodaj warunek',
+    fieldSearchPlaceholder: 'Wyszukaj pole…',
+    operatorAriaLabel: 'Wybierz operator',
+    betweenOption: 'pomiędzy',
+    startLabel: 'Początek',
+    endLabel: 'Koniec',
+    ruleError: 'Data końcowa musi być równa lub późniejsza niż data początkowa',
+    bannerError: '1 filtr jest nieprawidłowy — filtry nie zostaną zastosowane, dopóki nie poprawisz zaznaczonego błędu.',
+  },
+] as const
+
+for (const scenario of cases) {
+  test(`TC-UI-8275: ${scenario.locale} advanced date filter rejects reversed between range and applies once corrected`, async ({ page, request }) => {
+    const token = await getAuthToken(request)
+    const suffix = randomUUID().slice(0, 8)
+    const displayName = `QA 8275 ${scenario.locale} ${suffix}`
+    const personId = await createPersonFixture(request, token, {
+      firstName: 'QA8275',
+      lastName: `${scenario.locale}-${suffix}`,
+      displayName,
+    })
+
+    const reversedRangeRequests: string[] = []
+    const onRequest = (req: import('@playwright/test').Request) => {
+      if (!req.url().includes('/api/customers/people')) return
+      const url = new URL(req.url())
+      const entries = [...url.searchParams.entries()]
+      const hasBetween = entries.some(([k, v]) => k.endsWith('[op]') && v === 'between')
+      if (!hasBetween) return
+      const valueEntry = entries.find(([k]) => k.endsWith('[value]'))
+      if (!valueEntry) return
+      try {
+        const parsed = JSON.parse(valueEntry[1])
+        if (Array.isArray(parsed) && parsed.length === 2 && Date.parse(String(parsed[1])) < Date.parse(String(parsed[0]))) {
+          reversedRangeRequests.push(req.url())
+        }
+      } catch {
+        // Ignore non-JSON filter values.
+      }
+    }
+    page.on('request', onRequest)
+
+    try {
+      await setAuthSessionCookies(page, token, { locale: scenario.locale })
+      const query = new URLSearchParams({ search: displayName })
+      await page.goto(`/backend/customers/people?${query.toString()}`, { waitUntil: 'domcontentloaded' })
+      await expect(page.getByText(displayName, { exact: true }).first()).toBeVisible({ timeout: 15_000 })
+
+      const dates = await page.evaluate(() => {
+        const fmt = new Intl.DateTimeFormat('en-CA', { year: 'numeric', month: '2-digit', day: '2-digit' })
+        const now = Date.now()
+        return {
+          yesterday: fmt.format(new Date(now - 24 * 60 * 60 * 1000)),
+          today: fmt.format(new Date(now)),
+          tomorrow: fmt.format(new Date(now + 24 * 60 * 60 * 1000)),
+        }
+      })
+
+      const trigger = page.getByTestId('advanced-filter-trigger').first()
+      await trigger.click()
+      const panel = page.getByTestId('advanced-filter-panel').first()
+      await expect(panel).toBeVisible({ timeout: 10_000 })
+
+      await panel.getByRole('button', { name: scenario.addConditionLabel, exact: true }).first().click()
+      const searchInput = page.getByPlaceholder(scenario.fieldSearchPlaceholder).first()
+      await expect(searchInput).toBeVisible({ timeout: 5_000 })
+      await searchInput.fill(scenario.fieldLabel)
+      await page.getByRole('option', { name: scenario.fieldLabel, exact: true }).first().click()
+
+      const operatorTrigger = panel.getByLabel(scenario.operatorAriaLabel, { exact: true }).first()
+      await operatorTrigger.click()
+      await page.getByRole('option', { name: scenario.betweenOption, exact: true }).first().click()
+
+      const startInput = panel.getByLabel(scenario.startLabel, { exact: true }).first()
+      const endInput = panel.getByLabel(scenario.endLabel, { exact: true }).first()
+      await startInput.fill(dates.tomorrow)
+      await endInput.fill(dates.yesterday)
+
+      const ruleError = panel.getByTestId('filter-rule-error').first()
+      await expect(ruleError).toBeVisible({ timeout: 5_000 })
+      await expect(ruleError).toHaveText(scenario.ruleError)
+      await expect(startInput).toHaveAttribute('aria-invalid', 'true')
+      await expect(endInput).toHaveAttribute('aria-invalid', 'true')
+
+      const banner = panel.getByTestId('filter-validation-banner').first()
+      await expect(banner).toBeVisible()
+      await expect(banner).toContainText(scenario.bannerError)
+
+      const saveTrigger = panel.getByTestId('advanced-filter-save-trigger').first()
+      await expect(saveTrigger).toBeDisabled()
+
+      // Attempt explicit apply and close; reversed range must never apply or clear the list.
+      await page.keyboard.press('ControlOrMeta+Enter')
+      await expect(ruleError).toBeVisible()
+      await page.keyboard.press('Escape')
+      await expect(panel).toBeHidden({ timeout: 5_000 })
+      await expect(page.getByTestId('active-filter-chips')).toBeHidden()
+      await expect(page.getByText(displayName, { exact: true }).first()).toBeVisible()
+      expect(reversedRangeRequests).toEqual([])
+
+      // Reopen and correct to an inclusive same-day range (today -> today).
+      await trigger.click()
+      await expect(panel).toBeVisible({ timeout: 5_000 })
+      await expect(ruleError).toBeVisible()
+
+      await startInput.fill(dates.today)
+      await endInput.fill(dates.today)
+
+      await expect(ruleError).toBeHidden({ timeout: 5_000 })
+      await expect(banner).toBeHidden({ timeout: 5_000 })
+      await expect(saveTrigger).toBeEnabled()
+
+      await page.keyboard.press('Escape')
+      await expect(panel).toBeHidden({ timeout: 5_000 })
+
+      const chipStrip = page.getByTestId('active-filter-chips').first()
+      await expect(chipStrip).toBeVisible({ timeout: 5_000 })
+      await expect(chipStrip).toContainText(`${dates.today} – ${dates.today}`)
+      await expect(page.getByText(displayName, { exact: true }).first()).toBeVisible({ timeout: 10_000 })
+
+      // Reopen and adjust to an ascending range (yesterday -> tomorrow).
+      await trigger.click()
+      await expect(panel).toBeVisible({ timeout: 5_000 })
+      await startInput.fill(dates.yesterday)
+      await endInput.fill(dates.tomorrow)
+
+      await expect(ruleError).toBeHidden({ timeout: 5_000 })
+      await expect(banner).toBeHidden({ timeout: 5_000 })
+
+      await page.keyboard.press('Escape')
+      await expect(panel).toBeHidden({ timeout: 5_000 })
+      await expect(chipStrip).toContainText(`${dates.yesterday} – ${dates.tomorrow}`)
+      await expect(page.getByText(displayName, { exact: true }).first()).toBeVisible({ timeout: 10_000 })
+      expect(reversedRangeRequests).toEqual([])
+    } finally {
+      page.off('request', onRequest)
+      await deleteEntityIfExists(request, token, '/api/customers/people', personId)
+    }
+  })
+}
