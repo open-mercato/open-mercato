@@ -238,12 +238,18 @@ describe('POST /api/checkout/sessions', () => {
     })
   })
 
-  it('answers 400 invalid_request for a link body (CH3) or an unknown key', async () => {
-    for (const body of [{ source: 'link', slug: 'promo' }, { source: 'cart', cartId: CART_ID }]) {
+  it('answers 400 invalid_request for an unknown key on either body', async () => {
+    for (const body of [{ source: 'link', slug: 'promo', cartId: CART_ID }, { source: 'cart', cartId: CART_ID }]) {
       const response = await create({ 'X-Cart-Token': 'cart-token' }, body)
       expect(response.status).toBe(400)
       expect((await response.json()).error).toBe('invalid_request')
     }
+    expect(execute).not.toHaveBeenCalled()
+  })
+
+  it('does not open a cart session for a link body', async () => {
+    const response = await create({ 'X-Cart-Token': 'cart-token' }, { source: 'link', slug: 'promo' })
+    expect(response.status).toBe(404)
     expect(execute).not.toHaveBeenCalled()
   })
 

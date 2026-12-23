@@ -99,7 +99,7 @@ export async function POST(req: Request) {
     if (limited) return limited
 
     const body = checkoutSessionCreateSchema.parse(await readJsonSafe<unknown>(await readPublicRequestText(req), {}))
-    if (!cartToken) return checkoutSessionNotFoundResponse()
+    if (body.source !== 'cart' || !cartToken) return checkoutSessionNotFoundResponse()
     const cart = await readCheckoutCartRef(container, cartToken)
     if (!cart) return checkoutSessionNotFoundResponse()
     const storeScope = await resolveRequestStoreScope(container, req)
