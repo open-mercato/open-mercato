@@ -961,4 +961,60 @@ describe('API dispatcher telemetry wiring', () => {
       perfSpy.mockRestore()
     }
   })
+
+  describe('dispatcher 429/503 telemetry characterization', () => {
+    it('records only OTel HTTP duration on 429 and 503 responses when no observer is registered', async () => {
+      const perfSpy = jest.spyOn(performance, 'now')
+      try {
+        mockGetCachedRateLimiterService.mockReturnValueOnce({ trustProxyDepth: 0 })
+        mockCheckRateLimit.mockResolvedValueOnce(NextResponse.json({ error: 'Too many requests' }, { status: 429 }))
+        const res429 = await GET(request('/tele/limited'), { params: Promise.resolve({ slug: ['tele', 'limited'] }) })
+        expect(res429.status).toBe(429)
+        expect(mockRecordHttpDuration).toHaveBeenCalledTimes(1)
+        expect(mockRecordHttpDuration).toHaveBeenCalledWith('GET', '/tele/limited', 429, expect.any(Number))
+        expect(mockReportError).not.toHaveBeenCalled()
+        expect(perfSpy).not.toHaveBeenCalled()
+
+        mockRecordHttpDuration.mockClear()
+        mockReadRateLimitEnabled.mockReturnValueOnce(true)
+        mockReadSelectedRateLimitAdmissionProviderId.mockReturnValue('test/provider')
+        mockPrepareRateLimitAdmissionProvider.mockRejectedValueOnce(new Error('provider init failed'))
+        const res503 = await GET(request('/tele/ok'), { params: Promise.resolve({ slug: ['tele', 'ok'] }) })
+        expect(res503.status).toBe(503)
+        expect(mockRecordHttpDuration).toHaveBeenCalledTimes(1)
+        expect(mockRecordHttpDuration).toHaveBeenCalledWith('GET', '/tele/ok', 503, expect.any(Number))
+        expect(mockReportError).not.toHaveBeenCalled()
+        expect(perfSpy).not.toHaveBeenCalled()
+      } finally {
+        perfSpy.mockRestore()
+      }
+    })
+
+    it('performs zero telemetry calls on 429 and 503 responses when neither runtime nor observer is registered', async () => {
+      resetTelemetryRuntime()
+      const perfSpy = jest.spyOn(performance, 'now')
+      try {
+        mockResolveAuthFromRequestDetailed.mockResolvedValueOnce({
+          auth: null,
+          status: 'error',
+          retryAfterMs: 3000,
+        })
+        const res429 = await GET(request('/tele/protected'), { params: Promise.resolve({ slug: ['tele', 'protected'] }) })
+        expect(res429.status).toBe(429)
+
+        mockResolveAuthFromRequestDetailed.mockResolvedValueOnce({
+          auth: null,
+          status: 'error',
+        })
+        const res503 = await GET(request('/tele/protected'), { params: Promise.resolve({ slug: ['tele', 'protected'] }) })
+        expect(res503.status).toBe(503)
+
+        expect(mockRecordHttpDuration).not.toHaveBeenCalled()
+        expect(mockReportError).not.toHaveBeenCalled()
+        expect(perfSpy).not.toHaveBeenCalled()
+      } finally {
+        perfSpy.mockRestore()
+      }
+    })
+  })
 })
