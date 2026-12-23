@@ -22,7 +22,7 @@
 | 1 | 1.4 | Link settings write path through link and template commands | group:A | done | 92d01d928b |
 | 1 | 1.4-review-fix | Keep create schemas Zod objects; flat-rate currency check on template update | inline | done | 0fcc9962ed |
 | 1 | 1.5 | checkout.cartTemplate.* undoable commands | group:B | done | 104327f7d6 |
-| 2 | 2.1 | Link API carries cartTemplateLines (POST, PUT, GET) | group:B | todo | — |
+| 2 | 2.1 | Link API carries cartTemplateLines (POST, PUT, GET) | group:B | done | 94e0af0cd4 |
 | 2 | 2.2 | lib/payLinkCartSeed.ts and the readCustomerAuth export | group:C | todo | — |
 | 2 | 2.3 | Session create link branch, POST /sessions link route, error codes | group:C | todo | — |
 | 2 | 2.4 | Delivery: link flat rate and tax rate for link sessions | dispatch | todo | — |
@@ -65,6 +65,7 @@ Package `checkout` only (entities + one migration, validators, link/template com
 9. Encryption: no encryption map for the new table (no personal data), so no backfill (R14 does not apply).
 10. `checkout.cartTemplate.delete` refuses a locked link but not a `pay_link` one (create, update and reorder refuse both): a link switched to `pay_link` can still have its stale lines removed through the same PUT; deleting never writes a line onto a link that cannot use it.
 11. Cart-template validation status: a currency rule (one currency per link, override in the line's currency) answers 422 with a field error, in the commands and in the link API; any other line schema issue answers 400.
+12. Link API line sync: unchanged lines in their current order issue no command; a list that moves every line to another currency deletes the live lines and creates the list as new lines (ids change), because a line can only take the currency the other live lines use.
 
 ## Risks
 
