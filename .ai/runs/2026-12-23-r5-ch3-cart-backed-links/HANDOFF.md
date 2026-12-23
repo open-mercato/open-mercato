@@ -1,19 +1,19 @@
 # Handoff — 2026-12-23-r5-ch3-cart-backed-links
 
-**Last updated:** 2026-12-23T16:10:00Z
+**Last updated:** 2026-12-23T16:43:23Z
 **Branch:** feat/r5-ch3-cart-backed-links
-**PR:** not yet opened
-**Current phase/step:** Phase 1 Step 1.1
-**Last commit:** 3b633abe45 — base origin/main
+**PR:** https://github.com/open-mercato/open-mercato/pull/14193 (draft)
+**Current phase/step:** Phase 2 Step 2.2
+**Last commit:** 4ca497e8fc — feat(checkout): carry cartTemplateLines in the link API create, update and detail routes
 
 ## What just happened
-- Run folder created; prerequisites CH1a/CH1b/CH2a/CH2b/F1/F3/CA2b/Money verified on origin/main.
+- Checkpoint 1: schema, validators, link settings write path, cartTemplate commands, link API lines landed and verified.
 
 ## Next concrete action
-- Step 1.1 (spec text).
+- Steps 2.2–2.3 (group C): lib/payLinkCartSeed.ts, session create link branch, POST /sessions link route, error codes.
 
 ## Blockers / open questions
-- none
+- none. Open gap noted: checkout.link.update does not re-check the lines' currency when only the gateway changes.
 
 ## Environment caveats
 - Dev runtime runnable: unknown
