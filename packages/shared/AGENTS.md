@@ -59,6 +59,7 @@ yarn workspace @open-mercato/shared build
 | `modules/` | When registering or listing modules; `onModulesRegistered(listener)` subscribes to (re-)registrations so a cache derived from the module list can drop what it built from an incomplete one — bootstrap may register an i18n-only set before the full module list merges in, and listeners fire only when the registered set actually changed, so nothing is added to the request path. Its governing contract — notification timing, fail-soft handling of a throwing or rejecting listener, snapshot-based change detection, listener lifetime under HMR, and the globals a test MUST clear — is [`.ai/specs/2026-08-12-module-registry-registration-listeners.md`](../../.ai/specs/2026-08-12-module-registry-registration-listeners.md); `surfaceFingerprint` gives a deploy-time hash of the enabled modules, their declared ACL features, and the backend route manifest — mix it into any cache key whose payload is derived from those (no DB write exists to tag-invalidate on, so an omitted fingerprint serves the pre-deploy payload forever). It cannot see React-element fields such as a route `icon`, so callers MUST still pass a `ttl` | `@open-mercato/shared/lib/modules/registry`, `@open-mercato/shared/lib/modules/surfaceFingerprint` |
 | `number.ts` | When parsing numeric strings from env/query params with a fallback and optional min/integer constraint (`parseNumberWithDefault`), or when parsing a number a USER TYPED, which carries the application locale's decimal/group separators (`parseLocaleNumber`, returns `null` — never a silent `0` — on unparseable input). MUST NOT run API/DB values through `parseLocaleNumber`; those are already numbers. When an input REDISPLAYS a stored number (blur, reload, post-save), render it with `formatLocaleNumberInput(value, locale)` (`formatLocaleDecimalInput` for exact decimal strings; `parseLocaleDecimal` parses them back), never `String(value)`, which always emits a dot | `@open-mercato/shared/lib/number` |
 | `openapi/` | When generating CRUD OpenAPI specs | `@open-mercato/shared/lib/openapi/crud` |
+| `perfSeed/` | Deterministic perf-seeding kit (PRNG/UUIDv5, CLI options, checkpoints, chunked insert/locks, fail-closed encryption, `--link-existing`) | `@open-mercato/shared/lib/perfSeed` |
 | `profiler/` | When profiling with `OM_PROFILE` env flag | `@open-mercato/shared/lib/profiler` |
 | `search/` | Compact keyed `search_tokens` lookups/HKDF/dicts/policy (MUST use instead of raw Kysely; QueryEngine rewrites automatically) | `@open-mercato/shared/lib/search/{tokenLookup,tokenKey,dictionary,storageMode,fieldPolicy}` |
 | `scope/` | Selection cookies (`om_selected_org`, `om_selected_tenant`, `__all__`) & parsers (blank = no selection; `readScopeCookieRaw` when blank/absent differ) | `@open-mercato/shared/lib/scope/cookies` |
@@ -152,16 +153,7 @@ import { parseBooleanToken, parseBooleanWithDefault } from '@open-mercato/shared
 import { parseCommaSeparatedList } from '@open-mercato/shared/lib/string'
 ```
 
-`parseCommaSeparatedList(value)` splits on commas, trims each entry, and drops blanks. Non-string
-inputs (`null`/`undefined`) yield `[]`. MUST use it instead of hand-rolling
-`value.split(',').map((s) => s.trim()).filter(Boolean)` when reading CLI flags or query params.
-
-Keep the surrounding guard when a call site distinguishes "not supplied" (`undefined`) from
-"supplied but empty" (`[]`) — the helper always returns an array:
-
-```typescript
-const roleNames = rolesCsv ? parseCommaSeparatedList(rolesCsv) : undefined
-```
+`parseCommaSeparatedList(value)` splits on commas, trims entries, and drops blanks (`null`/`undefined` → `[]`). MUST use instead of ad-hoc `.split(',').map(...).filter(Boolean)`. Guard callers distinguishing omitted (`undefined`) vs empty (`[]`), e.g. `rolesCsv ? parseCommaSeparatedList(rolesCsv) : undefined`.
 
 ### Browser Storage — use the shared helpers instead of raw `localStorage`
 

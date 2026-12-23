@@ -77,6 +77,10 @@
       "types": "./src/lib/profiler/index.ts",
       "default": "./dist/lib/profiler/index.js"
     },
+    "./lib/perfSeed": {
+      "types": "./src/lib/perfSeed/index.ts",
+      "default": "./dist/lib/perfSeed/index.js"
+    },
     "./lib/testing": {
       "types": "./src/lib/testing/index.ts",
       "default": "./dist/lib/testing/index.js"
