@@ -278,7 +278,7 @@ describe('CRUD Factory — plain ORM fallback entity serialization for CRUD cach
       label = 'Raw'
       color: string | null = null
       description: string | null = null
-      assignments = new Collection<any>(this, undefined, false)
+      assignments = new Collection<{ id: string; tag: UndecoratedTag }>(this, undefined, false)
     }
 
     const rawTag = new UndecoratedTag()
@@ -299,7 +299,7 @@ describe('CRUD Factory — plain ORM fallback entity serialization for CRUD cach
     // Now test an initialized Collection on an undecorated instance containing a cyclic child.
     sealedStore.clear()
     const rawTagInit = new UndecoratedTag()
-    rawTagInit.assignments = new Collection<any>(rawTagInit, [{ id: 'a1', tag: rawTagInit }], true)
+    rawTagInit.assignments = new Collection<{ id: string; tag: UndecoratedTag }>(rawTagInit, [{ id: 'a1', tag: rawTagInit }], true)
     ormRows = [rawTagInit]
 
     const resInit = await route.GET(new Request(requestUrl))

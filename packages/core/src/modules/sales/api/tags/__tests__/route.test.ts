@@ -1,7 +1,16 @@
-let capturedOptions: any
+type CapturedCrudOptions = {
+  orm: Record<string, unknown>
+  list: {
+    entityId?: string
+    fields?: string[]
+    buildFilters: (query: Record<string, unknown>) => Promise<Record<string, unknown>>
+  }
+}
+
+let capturedOptions: CapturedCrudOptions | undefined
 
 jest.mock('@open-mercato/shared/lib/crud/factory', () => ({
-  makeCrudRoute: jest.fn((options: any) => {
+  makeCrudRoute: jest.fn((options: CapturedCrudOptions) => {
     capturedOptions = options
     return {
       GET: jest.fn(),
@@ -19,21 +28,21 @@ import { metadata } from '../route'
 describe('sales tags route configuration', () => {
   it('wires list.entityId so GET /api/sales/tags uses QueryEngine instead of the plain ORM fallback', () => {
     expect(capturedOptions).toBeDefined()
-    expect(capturedOptions.orm).toMatchObject({
+    expect(capturedOptions?.orm).toMatchObject({
       entity: SalesDocumentTag,
       idField: 'id',
       orgField: 'organizationId',
       tenantField: 'tenantId',
       softDeleteField: null,
     })
-    expect(capturedOptions.list).toMatchObject({
+    expect(capturedOptions?.list).toMatchObject({
       entityId: E.sales.sales_document_tag,
       fields: ['id', 'slug', 'label', 'color', 'description', 'organization_id', 'tenant_id'],
     })
   })
 
   it('builds case-insensitive search filters across label, slug, and description', async () => {
-    const filters = await capturedOptions.list.buildFilters({ search: 'VIP %' })
+    const filters = await capturedOptions!.list.buildFilters({ search: 'VIP %' })
     expect(filters).toEqual({
       $or: [
         { label: { $ilike: '%VIP \\%%' } },
