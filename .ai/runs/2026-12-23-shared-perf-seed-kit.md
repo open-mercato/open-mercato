@@ -61,9 +61,9 @@ Create a domain-free, deterministic performance-seeding infrastructure kit in `p
 
 ### Phase 1: Core types, PRNG, and CLI options
 
-- [ ] 1.1 Create shared perfSeed types and constants
-- [ ] 1.2 Create unified sha256 + mulberry32 PRNG and UUIDv5 seedRecordId
-- [ ] 1.3 Create reusable CLI options parser and owners file loader
+- [x] 1.1 Create shared perfSeed types and constants — 59a7e25801f
+- [x] 1.2 Create unified sha256 + mulberry32 PRNG and UUIDv5 seedRecordId — 59a7e25801f
+- [x] 1.3 Create reusable CLI options parser and owners file loader — 59a7e25801f
 
 ### Phase 2: State, bulk insert, encryption, and cross-module links
 
