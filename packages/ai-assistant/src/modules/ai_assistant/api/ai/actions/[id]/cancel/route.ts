@@ -20,6 +20,7 @@ import {
   resolvePendingActionExpiredMessage,
   resolvePendingActionNotFoundMessage,
 } from '../../../../../lib/pending-action-messages'
+import { reportAiAssistantError } from '../../../../../lib/report-ai-assistant-error'
 
 const logger = createLogger('ai_assistant')
 
@@ -266,10 +267,7 @@ export async function POST(req: NextRequest, context: RouteContext): Promise<Res
     })
   } catch (error) {
     logger.error('AI Pending Action CANCEL — Failure', { err: error })
-    return jsonError(
-      500,
-      error instanceof Error ? error.message : 'Failed to cancel pending action.',
-      'cancel_internal_error',
-    )
+    reportAiAssistantError(error, 'ai_assistant.pending_action_cancel_failed')
+    return jsonError(500, 'Failed to cancel pending action.', 'cancel_internal_error')
   }
 }

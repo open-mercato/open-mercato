@@ -945,4 +945,16 @@ describe('MessageComposer draft flow', () => {
     expect(screen.getByRole('button', { name: 'Choose files' })).toBeInTheDocument()
     expect(screen.queryByTestId('messages-attachments-no-permission')).not.toBeInTheDocument()
   })
+
+  it('left-aligns Send separately when there is no sender selector', async () => {
+    renderWithProviders(
+      <MessageComposer inline variant="compose" defaultValues={{ visibility: 'public' }} />,
+      { dict: {} },
+    )
+
+    const sendSeparately = await screen.findByRole('switch', { name: 'Send separately' })
+    const row = sendSeparately.closest('.sm\\:flex-row')
+    expect(row).not.toBeNull()
+    expect(row?.querySelector('.flex-1')).toBeNull()
+  })
 })

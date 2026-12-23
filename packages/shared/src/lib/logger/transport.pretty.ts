@@ -50,9 +50,21 @@ const LEVEL_COLORS: Record<LogLevel, string> = {
 
 type WritableLogStream = { write(chunk: string): unknown; isTTY?: boolean }
 
-function resolveStream(): WritableLogStream {
-  const useStderr = isStderrDestinationToken(readProcessEnv()[OM_LOG_DESTINATION_ENV])
-  return useStderr ? process.stderr : process.stdout
+type ProcessWithStreams = {
+  env?: EnvSource
+  stdout?: WritableLogStream
+  stderr?: WritableLogStream
+}
+
+function resolveStream(): WritableLogStream | undefined {
+  // Access stdout/stderr via a local binding so Edge Runtime bundles that
+  // statically trace this module do not flag unsupported Node.js APIs.
+  const nodeProcess = (typeof process === 'undefined' ? undefined : process) as
+    | ProcessWithStreams
+    | undefined
+  if (!nodeProcess) return undefined
+  const useStderr = isStderrDestinationToken(nodeProcess.env?.[OM_LOG_DESTINATION_ENV])
+  return useStderr ? nodeProcess.stderr : nodeProcess.stdout
 }
 
 function formatTimestamp(date: Date): string {
@@ -73,6 +85,7 @@ export function createPrettyLogger(namespace: string, bindings: LogBindings = {}
   const emit = (level: LogLevel, msg: string, fields?: LogBindings): void => {
     if (!isLevelEnabled(level)) return
     const stream = resolveStream()
+    if (!stream) return
     const { err, ...rest } = { ...bindings, ...fields }
     let scope = namespace
     if (typeof rest.component === 'string' && rest.component) {
