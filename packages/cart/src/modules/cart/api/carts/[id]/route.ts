@@ -64,7 +64,8 @@ async function loadMergeLogEntries(em: EntityManager, cart: Cart) {
 /**
  * `GET /api/cart/carts/:id` (§10.2): the §10.1 cart view without a token, plus the admin-only
  * fields, each line's `unitPriceOverride`, and the merge-log entries where the cart is source or
- * target. A proposal needs `cart.proposals.view` too. `approval` stays `null` until slice CA7.
+ * target. A proposal needs `cart.proposals.view` too. The top-level `approval` repeats the envelope's
+ * live `cart.approval` (§9a.4), `null` without `customer_groups`' approval service.
  */
 export async function GET(req: Request, context: RouteContext) {
   const { translate } = await resolveTranslations()
@@ -104,7 +105,7 @@ export async function GET(req: Request, context: RouteContext) {
         note: cart.note ?? null,
         proposedToCartId: cart.proposedToCartId ?? null,
       },
-      approval: null,
+      approval: envelope.cart.approval,
       mergeLogEntries,
       ...(envelope.warnings ? { warnings: envelope.warnings } : {}),
     })
@@ -121,7 +122,7 @@ export const openApi: OpenApiRouteDoc = {
     GET: {
       summary: 'Read one cart with its lines, warnings and merge history',
       description:
-        'Read-only admin detail (§10.2). `email` and `note` are decrypted. Each line carries `addedByActorType`, `addedByActorId` and `unitPriceOverride`. A proposal cart also requires `cart.proposals.view`. `approval` is `null` until the approval gate lands.',
+        'Read-only admin detail (§10.2). `email` and `note` are decrypted. Each line carries `addedByActorType`, `addedByActorId` and `unitPriceOverride`. A proposal cart also requires `cart.proposals.view`. `approval` (also at `cart.approval`) is read live from the approval service and is `null` when the cart has none, the approval belongs to another subject, or the service is absent; `cart.approvalRequest` says whether the buyer can request one.',
       responses: [{ status: 200, description: 'The cart with its admin-only fields' }],
       errors: [
         { status: 403, description: 'Missing cart.carts.view, or cart.proposals.view for a proposal cart' },

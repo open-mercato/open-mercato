@@ -283,55 +283,106 @@ function TiersEditor({
 function LabelsEditor({
   labels,
   disabled,
+  invalid,
   onChange,
 }: {
   labels: Record<string, string>
   disabled?: boolean
+  invalid: boolean
   onChange: (next: Record<string, string>) => void
 }) {
   const t = useT()
-  const entries = Object.entries(labels)
-  const [newLocale, setNewLocale] = React.useState('')
-  // Only offer locales this benefit does not already carry a row for — the
-  // locale set the server resolved for this request (`useSupportedLocales()`)
-  // replaces the former free-text locale `Input`, which silently accepted a
-  // typo like `eng` with no validation against anything.
-  const availableLocales = useSupportedLocales().filter(
-    (locale) => !Object.prototype.hasOwnProperty.call(labels, locale),
+  const currentLocale = useLocale()
+  const supportedLocales = useSupportedLocales()
+  const isVirtualRow = Object.keys(labels).length === 0
+  // When no label exists yet, show a virtual empty row in the current supported
+  // interface locale without mutating `labels` on mount (so rendering never dirties
+  // a saved benefit). Typing into it writes a real entry immediately.
+  const defaultLocale = React.useMemo(
+    () => (supportedLocales.includes(currentLocale) ? currentLocale : (supportedLocales[0] ?? currentLocale ?? 'en')),
+    [supportedLocales, currentLocale],
   )
+  const displayedEntries = React.useMemo<Array<[string, string]>>(() => {
+    const entries = Object.entries(labels)
+    return entries.length === 0 ? [[defaultLocale, '']] : entries
+  }, [labels, defaultLocale])
+  const displayedLocaleSet = React.useMemo(
+    () => new Set(displayedEntries.map(([locale]) => locale)),
+    [displayedEntries],
+  )
+  const [newLocale, setNewLocale] = React.useState('')
+  // Only offer additional locales this benefit does not already display — the
+  // locale set the server resolved for this request (`useSupportedLocales()`)
+  // keeps additional translations constrained to valid locales.
+  const availableLocales = supportedLocales.filter((locale) => !displayedLocaleSet.has(locale))
+  const baseId = React.useId()
+  const hintId = `${baseId}-hint`
+  const errorId = `${baseId}-error`
+
+  React.useEffect(() => {
+    if (newLocale && displayedLocaleSet.has(newLocale)) {
+      setNewLocale('')
+    }
+  }, [newLocale, displayedLocaleSet])
 
   return (
     <div className="space-y-2">
-      {entries.map(([locale, text]) => (
-        <div key={locale} className="flex items-end gap-2">
-          <div className="w-28">
-            <span className="truncate text-xs text-muted-foreground">{locale}</span>
+      <p id={hintId} className="text-xs text-muted-foreground">
+        {t('promotions.benefits.labels.fieldHint', 'Shown to buyers in the cart and checkout, e.g. 10% off your order.')}
+      </p>
+      {displayedEntries.map(([locale, text], rowIndex) => {
+        const inputId = `${baseId}-${locale}`
+        const showRowError = invalid && rowIndex === 0
+        const describedBy = showRowError ? `${hintId} ${errorId}` : hintId
+        return (
+          <div key={locale} className="space-y-1">
+            <label htmlFor={inputId} className="block text-xs font-medium text-foreground">
+              {t('promotions.benefits.labels.fieldLabel', 'Promotion name shown to the buyer')}
+              {displayedEntries.length > 1 ? ` (${locale})` : null}
+            </label>
+            <div className="flex items-center gap-2">
+              <div className="w-20 shrink-0">
+                <span className="inline-flex w-full items-center justify-center rounded-md border border-border bg-background px-2 py-2 text-xs font-medium text-muted-foreground">
+                  {locale}
+                </span>
+              </div>
+              <div className="min-w-0 flex-1">
+                <Input
+                  id={inputId}
+                  type="text"
+                  value={text}
+                  disabled={disabled}
+                  aria-required={rowIndex === 0}
+                  aria-invalid={showRowError || undefined}
+                  aria-describedby={describedBy}
+                  className={showRowError ? 'border-status-error-border' : undefined}
+                  placeholder={t('promotions.benefits.labels.textPlaceholder', 'e.g. 10% off your order')}
+                  onChange={(event) => onChange({ ...labels, [locale]: event.target.value })}
+                />
+              </div>
+              <IconButton
+                type="button"
+                variant="destructive"
+                size="lg"
+                aria-label={t('promotions.benefits.labels.remove', 'Remove label')}
+                disabled={disabled || isVirtualRow}
+                onClick={() => {
+                  const next = { ...labels }
+                  delete next[locale]
+                  onChange(next)
+                }}
+              >
+                <X className="size-4" />
+              </IconButton>
+            </div>
+            {showRowError ? (
+              <p id={errorId} role="alert" className="text-xs text-status-error-text">
+                {t('promotions.benefits.labels.errorRequired', 'At least one label is required before this benefit can be saved.')}
+              </p>
+            ) : null}
           </div>
-          <div className="flex-1">
-            <Input
-              type="text"
-              value={text}
-              disabled={disabled}
-              placeholder={t('promotions.benefits.labels.textPlaceholder', 'Label text')}
-              onChange={(event) => onChange({ ...labels, [locale]: event.target.value })}
-            />
-          </div>
-          <IconButton
-            type="button"
-            variant="destructive"
-            size="lg"
-            aria-label={t('promotions.benefits.labels.remove', 'Remove label')}
-            disabled={disabled}
-            onClick={() => {
-              const next = { ...labels }
-              delete next[locale]
-              onChange(next)
-            }}
-          >
-            <X className="size-4" />
-          </IconButton>
-        </div>
-      ))}
+        )
+      })}
       {availableLocales.length > 0 ? (
         <div className="flex items-end gap-2">
           <div className="w-28">
@@ -355,7 +406,10 @@ function LabelsEditor({
             disabled={disabled || !newLocale}
             onClick={() => {
               if (!newLocale) return
-              onChange({ ...labels, [newLocale]: '' })
+              const nextLabels = isVirtualRow
+                ? { [defaultLocale]: '', [newLocale]: '' }
+                : { ...labels, [newLocale]: '' }
+              onChange(nextLabels)
               setNewLocale('')
             }}
           >
@@ -489,14 +543,7 @@ export function BenefitCard({
                 collapsed={labelsCollapsed}
                 onCollapsedChange={setLabelsCollapsed}
               >
-                <div className="space-y-2">
-                  {labelsInvalid ? (
-                    <p className="text-xs text-status-error-text">
-                      {t('promotions.benefits.labels.errorRequired', 'At least one label is required before this benefit can be saved.')}
-                    </p>
-                  ) : null}
-                  <LabelsEditor labels={benefit.labels} disabled={disabled} onChange={onLabelsChange} />
-                </div>
+                <LabelsEditor labels={benefit.labels} disabled={disabled} invalid={labelsInvalid} onChange={onLabelsChange} />
               </CollapsibleSection>
             </div>
             <IconButton

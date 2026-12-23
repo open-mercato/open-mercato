@@ -101,6 +101,7 @@ const COMPANY_DETAIL_CACHE_RESOURCE_KINDS = [
   'customers.personCompanyLink',
   'customers.interaction',
   'customers.activity',
+  'customers.deal',
 ] as const
 
 function buildCompanyDetailCacheTags(tenantId: string | null, organizationId: string | null): string[] {

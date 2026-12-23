@@ -792,7 +792,7 @@ export function writeCrudFormSectionRegistries(options: SectionRegistryDiscovery
 const derivedRouteFilePattern = /^crud-form-section-route-[a-f0-9]{16}\.generated\.ts$/
 
 export function writeDerivedCrudFormSectionRoutes(
-  options: Parameters<typeof writeCrudFormSectionRegistries>[0],
+  options: Parameters<typeof writeCrudFormSectionRegistries>[0] & { auditOnly?: boolean },
 ): GeneratedDerivedCrudRoute[] {
   const routes = new Map<string, {
     moduleId: string
@@ -827,6 +827,7 @@ export function writeDerivedCrudFormSectionRoutes(
     const suffix = createHash('sha256').update(`${moduleId}:${routePath}`).digest('hex').slice(0, 16)
     const fileName = `crud-form-section-route-${suffix}.generated.ts`
     generated.push({ moduleId, routePath, fileName, methods })
+    if (options.auditOnly) return
     writeGeneratedFile({
       outFile: path.join(options.outputDir, fileName),
       checksumFile: path.join(options.outputDir, fileName.replace(/\.ts$/, '.checksum')),
@@ -860,6 +861,8 @@ export function writeDerivedCrudFormSectionRoutes(
       ].join('\n'))
     }
   }
+
+  if (options.auditOnly) return generated
 
   const indexPath = path.join(options.outputDir, generatedDerivedCrudRouteIndex)
   if (generated.length || fs.existsSync(indexPath)) {
