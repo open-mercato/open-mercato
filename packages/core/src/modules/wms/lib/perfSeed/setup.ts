@@ -40,6 +40,8 @@ export async function validateOrganizationScope(
   return null
 }
 
+const OWNER_IN_CHUNK = 5_000
+
 export async function resolveValidatedOwners(
   db: PerfSeedDb,
   scope: SeedScope,
@@ -47,23 +49,29 @@ export async function resolveValidatedOwners(
 ): Promise<{ ok: true; owners: string[] } | { ok: false; message: string }> {
   if (providedOwners && providedOwners.length > 0) {
     const uniqueOwners = Array.from(new Set(providedOwners.map((id) => id.toLowerCase())))
-    const result = await sql<{ id: string }>`
-      select id
-      from users
-      where id in (${sql.join(uniqueOwners)})
-        and tenant_id = ${scope.tenantId}
-        and deleted_at is null
-        and anonymized_at is null
-      order by id asc
-    `.execute(db)
+    const foundIds: string[] = []
+    for (let offset = 0; offset < uniqueOwners.length; offset += OWNER_IN_CHUNK) {
+      const chunk = uniqueOwners.slice(offset, offset + OWNER_IN_CHUNK)
+      const result = await sql<{ id: string }>`
+        select id
+        from users
+        where id in (${sql.join(chunk)})
+          and tenant_id = ${scope.tenantId}
+          and deleted_at is null
+          and anonymized_at is null
+        order by id asc
+      `.execute(db)
+      for (const row of result.rows) foundIds.push(row.id.toLowerCase())
+    }
 
-    if (result.rows.length !== uniqueOwners.length) {
+    if (foundIds.length !== uniqueOwners.length) {
       return {
         ok: false,
         message: 'Every owner in --owners-file must be an active, non-anonymized user of the selected tenant.',
       }
     }
-    return { ok: true, owners: uniqueOwners }
+    foundIds.sort((left, right) => (left < right ? -1 : left > right ? 1 : 0))
+    return { ok: true, owners: foundIds }
   }
 
   // Default human user resolution: prefer organization_id = scope.organizationId OR organization_id IS NULL
@@ -154,6 +162,7 @@ export async function checkWmsScopeAndCollisionGuards(input: {
   decisionKind: 'fresh' | 'resume'
   allowNonEmpty: boolean
   baseline: WmsManifestCounts
+  plannedWarehouseCount?: number
   schema?: TableSchemaInfo | null
 }): Promise<GuardResult> {
   const existingTotal = totalWmsRowCount(input.baseline)
@@ -165,7 +174,8 @@ export async function checkWmsScopeAndCollisionGuards(input: {
   })
   if (!nonEmptyGuard.ok) return nonEmptyGuard
 
-  if (input.decisionKind === 'fresh' && input.baseline.wms_warehouses > 0) {
+  if (input.decisionKind === 'fresh') {
+    // Always check deterministic PK including soft-deleted rows because primary keys are non-partial.
     const firstId = firstWarehouseId({
       profile: input.profile,
       seed: input.seed,
@@ -173,31 +183,38 @@ export async function checkWmsScopeAndCollisionGuards(input: {
     })
     const existingById = await selectRowsByIds(input.db, 'wms_warehouses', input.scope, [firstId], {
       schema: input.schema,
-      hasDeletedAt: true,
+      includeDeleted: true,
     })
     const idCollision = checkFreshCollisionGuard({
       decisionKind: 'fresh',
       existingRowCount: existingById.length,
       conflictingKeys: [firstId],
-      detail: 'This WMS profile and seed already have rows in the selected scope',
+      detail: 'This WMS profile and seed already have rows (including soft-deleted) in the selected scope',
     })
     if (!idCollision.ok) return idCollision
 
-    const existingCodeCount = await countByColumnValues(
-      input.db,
-      'wms_warehouses',
-      'code',
-      input.scope,
-      [FIRST_WAREHOUSE_CODE],
-      { schema: input.schema, hasDeletedAt: true },
-    )
-    const codeCollision = checkFreshCollisionGuard({
-      decisionKind: 'fresh',
-      existingRowCount: existingCodeCount,
-      conflictingKeys: [FIRST_WAREHOUSE_CODE],
-      detail: `Warehouse code ${FIRST_WAREHOUSE_CODE} already exists in the selected scope`,
-    })
-    if (!codeCollision.ok) return codeCollision
+    if (input.baseline.wms_warehouses > 0) {
+      const codeCount = Math.max(1, input.plannedWarehouseCount ?? 1)
+      const plannedCodes = Array.from(
+        { length: codeCount },
+        (_, idx) => `WH-PERF-${String(idx + 1).padStart(3, '0')}`,
+      )
+      const existingCodeCount = await countByColumnValues(
+        input.db,
+        'wms_warehouses',
+        'code',
+        input.scope,
+        plannedCodes,
+        { schema: input.schema, hasDeletedAt: true },
+      )
+      const codeCollision = checkFreshCollisionGuard({
+        decisionKind: 'fresh',
+        existingRowCount: existingCodeCount,
+        conflictingKeys: plannedCodes.slice(0, 4),
+        detail: `Warehouse code collision (${FIRST_WAREHOUSE_CODE}..${plannedCodes[plannedCodes.length - 1]}) in the selected scope`,
+      })
+      if (!codeCollision.ok) return codeCollision
+    }
   }
 
   return { ok: true }

@@ -122,9 +122,11 @@ async function queryScopedVariants(
           on p.id = v.product_id
          and p.tenant_id = v.tenant_id
          and p.organization_id = v.organization_id
+         and p.is_active = true
          and p.deleted_at is null
         where v.tenant_id = ${scope.tenantId}
           and v.organization_id = ${scope.organizationId}
+          and v.is_active = true
           and v.deleted_at is null
           and v.id in (${sql.join(chunk)})
         order by v.id asc
@@ -140,9 +142,11 @@ async function queryScopedVariants(
         on p.id = v.product_id
        and p.tenant_id = v.tenant_id
        and p.organization_id = v.organization_id
+       and p.is_active = true
        and p.deleted_at is null
       where v.tenant_id = ${scope.tenantId}
         and v.organization_id = ${scope.organizationId}
+        and v.is_active = true
         and v.deleted_at is null
       order by v.id asc
     `.execute(db)

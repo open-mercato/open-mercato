@@ -402,4 +402,73 @@ describe('wms perfSeed generator', () => {
     const allowedVariants = new Set(linkedVariants.map((v) => v.variantId))
     expect(plan.buckets.every((b) => allowedVariants.has(plan.variants[b.variantIndex].variantId))).toBe(true)
   })
+
+  it('preserves healthy stock, movements, and active reservations with a single-variant linked pool', () => {
+    const singleVariant = [
+      { productId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1', variantId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1', sku: 'SKU-SOLO' },
+    ]
+    const singleOrder = [
+      { orderId: 'cccccccc-cccc-4ccc-8ccc-ccccccccccc1', status: 'confirmed' },
+    ]
+    const plan = buildWmsDatasetPlan({
+      profile: PROFILE,
+      tier: 'XS',
+      seed: 42,
+      anchor: ANCHOR,
+      scale: 0.05,
+      scope: SCOPE,
+      owners: OWNERS,
+      referenceMode: 'linked',
+      linkedPools: {
+        variants: singleVariant,
+        orders: singleOrder,
+        vendors: [],
+        pools: [],
+        catalogInputs: { catalog: false, sales: false, customers: false },
+      },
+    })
+
+    expect(plan.variants[0].lowStockTier).toBe('none')
+    expect(plan.movements.length).toBeGreaterThanOrEqual(plan.targets.movements)
+    expect(plan.reservations.some((r) => r.status === 'active')).toBe(true)
+  })
+
+  it('does not let a high-variant first product starve subsequent products in linked mode', () => {
+    const linkedVariants = [
+      // Product 0 has 30 variants
+      ...Array.from({ length: 30 }, (_, i) => ({
+        productId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0000',
+        variantId: `bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbb${String(i).padStart(4, '0')}`,
+        sku: `P0-V${i}`,
+      })),
+      // Products 1..15 each have 1 variant (spanning tracking modes including lot_expiry & serial)
+      ...Array.from({ length: 15 }, (_, i) => ({
+        productId: `aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa${String(i + 1).padStart(4, '0')}`,
+        variantId: `bbbbbbbb-bbbb-4bbb-8bbb-cccccccc${String(i + 1).padStart(4, '0')}`,
+        sku: `P${i + 1}-V1`,
+      })),
+    ]
+    const linkedOrders = [{ orderId: 'cccccccc-cccc-4ccc-8ccc-ccccccccccc1', status: 'confirmed' }]
+    const plan = buildWmsDatasetPlan({
+      profile: PROFILE,
+      tier: 'XS',
+      seed: 42,
+      anchor: ANCHOR,
+      scale: 0.05, // targets.products = 10 -> maxTotalVariants = 20
+      scope: SCOPE,
+      owners: OWNERS,
+      referenceMode: 'linked',
+      linkedPools: {
+        variants: linkedVariants,
+        orders: linkedOrders,
+        vendors: [],
+        pools: [],
+        catalogInputs: { catalog: false, sales: false, customers: false },
+      },
+    })
+
+    const distinctProducts = new Set(plan.variants.map((v) => v.productId))
+    expect(distinctProducts.size).toBe(10)
+    expect(plan.profiles.filter((p) => p.catalogVariantId === null).length).toBe(10)
+  })
 })

@@ -278,18 +278,18 @@ export function buildWmsCatalog(plan: WmsDatasetPlan): WmsPerfCatalog {
     putawayByStatus[task.status]?.add(task.id)
   }
 
-  // Search terms aligned with packages/core/src/modules/wms/search.ts (warehouse, location, lot, asn)
+  // Search terms aligned with packages/core/src/modules/wms/search.ts (warehouse, location, asn, lot)
   const uniqueTerms: WmsUniqueSearchTerm[] = []
-  for (const wh of plan.warehouses) {
-    if (uniqueTerms.length >= UNIQUE_TERM_LIMIT) break
+  for (const wh of plan.warehouses.slice(0, 10)) {
     uniqueTerms.push({ term: wh.code, entity: 'warehouse', recordId: wh.id })
   }
-  for (const asn of plan.asns) {
-    if (uniqueTerms.length >= UNIQUE_TERM_LIMIT) break
+  for (const loc of plan.locations.filter((l) => l.type === 'bin' || l.type === 'slot').slice(0, 12)) {
+    uniqueTerms.push({ term: loc.code, entity: 'warehouse_location', recordId: loc.id })
+  }
+  for (const asn of plan.asns.slice(0, 14)) {
     uniqueTerms.push({ term: asn.referenceNumber, entity: 'asn', recordId: asn.id })
   }
-  for (const lot of plan.lots) {
-    if (uniqueTerms.length >= UNIQUE_TERM_LIMIT) break
+  for (const lot of plan.lots.slice(0, Math.max(0, UNIQUE_TERM_LIMIT - uniqueTerms.length))) {
     uniqueTerms.push({ term: lot.lotNumber, entity: 'inventory_lot', recordId: lot.id })
   }
 

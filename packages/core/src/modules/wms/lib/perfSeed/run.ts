@@ -30,7 +30,7 @@ import {
   WMS_SEED_PERF_USAGE,
   type WmsSeedPerfOptions,
 } from './options'
-import { WMS_PERF_PROFILE_DEFS, type WmsPerfProfile } from './profile'
+import { resolveWmsTargets, WMS_PERF_PROFILE_DEFS, type WmsPerfProfile } from './profile'
 import {
   captureWmsTableCounts,
   checkWmsScopeAndCollisionGuards,
@@ -125,7 +125,8 @@ async function runDryRun(
         return SEED_PERF_EXIT.usage
       }
       linkedPools = loaded.linkedPools
-    } catch {
+    } catch (error) {
+      reportTelemetryError(error, { module: 'wms', code: 'wms.perf_seed_dry_run_link_fallback' })
       referenceMode = 'standalone'
       linkedPools = null
       deps.writeLine('[wms:seed-perf] dry run: database unavailable for --link-existing lookup; showing standalone target counts')
@@ -195,6 +196,7 @@ export async function runWmsPerfSeed(
     try {
       return await runDryRun(options, profile, deps)
     } catch (error) {
+      reportTelemetryError(error, { module: 'wms', code: 'wms.perf_seed_dry_run_failed' })
       deps.writeError(`[wms:seed-perf] dry run failed: ${errorMessage(error)}`)
       return SEED_PERF_EXIT.usage
     }
@@ -315,6 +317,7 @@ async function runLockedDatabaseSeed(input: {
     ? decision.state.baseline
     : await captureWmsTableCounts(db, scope, schema)
 
+  const plannedWarehouseCount = resolveWmsTargets(profile, options.tier, options.scale).warehouses
   const scopeCollisionGuard = await checkWmsScopeAndCollisionGuards({
     db,
     scope,
@@ -323,6 +326,7 @@ async function runLockedDatabaseSeed(input: {
     decisionKind: decision.kind,
     allowNonEmpty: options.allowNonEmpty,
     baseline,
+    plannedWarehouseCount,
     schema,
   })
   if (!scopeCollisionGuard.ok) {

@@ -5,6 +5,7 @@ import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { parseDecryptedFieldValue, type TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
 import {
+  canonicalJson,
   selectRowsByIds,
   type PerfSeedDb,
   type SeedScope,
@@ -153,14 +154,14 @@ function normalizeComparableValue(value: unknown): string {
     const trimmed = value.trim()
     if ((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
       try {
-        return JSON.stringify(JSON.parse(trimmed))
+        return canonicalJson(JSON.parse(trimmed))
       } catch {
         return value
       }
     }
     return value
   }
-  if (typeof value === 'object') return JSON.stringify(value)
+  if (typeof value === 'object') return canonicalJson(value)
   return String(value)
 }
 
@@ -406,6 +407,7 @@ async function verifyReservationToBalanceSqlUnencrypted(
 async function verifyReservationToBalanceChunkedDecrypted(
   db: PerfSeedDb,
   em: EntityManager,
+  service: TenantDataEncryptionService | null,
   scope: SeedScope,
   warehouseIds: readonly string[],
   failures: string[],
@@ -427,7 +429,7 @@ async function verifyReservationToBalanceChunkedDecrypted(
         warehouse: { $in: [...warehouseIds] },
       },
       { limit: RESERVATION_DECRYPT_CHUNK, offset, orderBy: { id: 'ASC' } },
-      scope,
+      { ...scope, encryptionService: service },
     )
     if (chunk.length === 0) break
     for (const res of chunk) {
@@ -526,7 +528,10 @@ async function verifyEncryptionRoundTrip(input: {
   failures: string[]
 }): Promise<number> {
   if (!isTenantDataEncryptionEnabled()) return 0
-  if (!input.service || typeof input.service.getEncryptedFieldNames !== 'function') return 0
+  if (!input.service || typeof input.service.getEncryptedFieldNames !== 'function') {
+    input.failures.push('tenant data encryption is enabled but TenantDataEncryptionService is unavailable for verification')
+    return 0
+  }
 
   let checkedRows = 0
   for (const table of WMS_SEED_TABLES) {
@@ -577,7 +582,7 @@ async function verifyEncryptionRoundTrip(input: {
         deletedAt: null,
       },
       undefined,
-      input.plan.scope,
+      { ...input.plan.scope, encryptionService: input.service },
     )
     const decryptedById = new Map(
       decryptedEntities.map((entity) => [String((entity as { id: string }).id), entity as Record<string, unknown>]),
@@ -625,29 +630,62 @@ export async function verifyWmsSeed(input: {
 
   // 2. Bidirectional SQL reconciliation (no orphan buckets, bounded memory)
   const seededWarehouseIds = plan.warehouses.map((w) => w.id)
-  await verifyMovementToBalanceSql(db, plan.scope, seededWarehouseIds, failures)
-
   let reservationMetadataEncrypted = false
+  let serialNumberEncrypted = false
   if (isTenantDataEncryptionEnabled() && service && typeof service.getEncryptedFieldNames === 'function') {
-    const resEncryptedFields = await service.getEncryptedFieldNames(
-      WMS_ENTITY_ID_BY_TABLE.wms_inventory_reservations,
-      plan.scope.tenantId,
-      plan.scope.organizationId,
-      { ignoreRuntimeHealth: true, em },
-    )
-    reservationMetadataEncrypted = resEncryptedFields.map(toSnakeCase).includes('metadata')
+    const [resFields, balFields, movFields] = await Promise.all([
+      service.getEncryptedFieldNames(
+        WMS_ENTITY_ID_BY_TABLE.wms_inventory_reservations,
+        plan.scope.tenantId,
+        plan.scope.organizationId,
+        { ignoreRuntimeHealth: true, em },
+      ),
+      service.getEncryptedFieldNames(
+        WMS_ENTITY_ID_BY_TABLE.wms_inventory_balances,
+        plan.scope.tenantId,
+        plan.scope.organizationId,
+        { ignoreRuntimeHealth: true, em },
+      ),
+      service.getEncryptedFieldNames(
+        WMS_ENTITY_ID_BY_TABLE.wms_inventory_movements,
+        plan.scope.tenantId,
+        plan.scope.organizationId,
+        { ignoreRuntimeHealth: true, em },
+      ),
+    ])
+    reservationMetadataEncrypted = resFields.map(toSnakeCase).includes('metadata')
+    serialNumberEncrypted =
+      balFields.map(toSnakeCase).includes('serial_number')
+      || movFields.map(toSnakeCase).includes('serial_number')
+  }
+
+  // Note: when serial_number is encrypted at rest with per-row IVs, raw SQL equality joins on serial_number
+  // cannot match ciphertexts; verifyBalances (via findWithDecryption) handles decrypted serial parity below.
+  if (!serialNumberEncrypted) {
+    await verifyMovementToBalanceSql(db, plan.scope, seededWarehouseIds, failures)
   }
 
   if (reservationMetadataEncrypted) {
-    await verifyReservationToBalanceChunkedDecrypted(db, em, plan.scope, seededWarehouseIds, failures)
-  } else {
+    if (!serialNumberEncrypted) {
+      await verifyReservationToBalanceChunkedDecrypted(db, em, service, plan.scope, seededWarehouseIds, failures)
+    }
+  } else if (!serialNumberEncrypted) {
     await verifyReservationToBalanceSqlUnencrypted(db, plan.scope, seededWarehouseIds, failures)
   }
 
-  // 3. Direct verifyBalances() call: full per-warehouse on XS/S (<= 25,000 movements/warehouse), sampled variants on M/L
+  // 3. Direct verifyBalances() call: full per-warehouse when MAX movements in any single warehouse <= 25,000
+  // (covers XS/S full-warehouse and switches M/L hot warehouses to bounded sampled-variants mode).
   const activeWhIds = plan.activeWarehouseIndices.map((idx) => plan.warehouses[idx].id)
-  const movementsPerWarehouse = plan.movements.length / Math.max(1, activeWhIds.length)
-  const useFullWarehouses = movementsPerWarehouse <= FULL_RECONCILER_MOVEMENT_THRESHOLD
+  const movementCountByWh = new Map<number, number>()
+  for (let i = 0; i < plan.movements.length; i += 1) {
+    const whIdx = plan.movements.warehouseIndex[i]
+    movementCountByWh.set(whIdx, (movementCountByWh.get(whIdx) ?? 0) + 1)
+  }
+  let maxMovementsInAnyWarehouse = 0
+  for (const count of movementCountByWh.values()) {
+    if (count > maxMovementsInAnyWarehouse) maxMovementsInAnyWarehouse = count
+  }
+  const useFullWarehouses = maxMovementsInAnyWarehouse <= FULL_RECONCILER_MOVEMENT_THRESHOLD
   let reconcilerChecks = 0
 
   if (useFullWarehouses) {

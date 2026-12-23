@@ -96,10 +96,10 @@ describe('wms perfSeed setup guards & UoM dictionary resolution', () => {
     })
     expect(blocked.ok).toBe(false)
 
-    // With --allow-non-empty, existing WH-PERF-001 still blocks
+    // With --allow-non-empty, existing WH-PERF-001..WH-PERF-002 still blocks
     const collisionDb = createTestableKysely([
-      { rows: [] }, // selectRowsByIds(firstId) -> 0
-      { rows: [{ total: 1 }] }, // countByColumnValues('code', ['WH-PERF-001']) -> 1
+      { rows: [] }, // selectRowsByIds(firstId, includeDeleted: true) -> 0
+      { rows: [{ total: 1 }] }, // countByColumnValues('code', ['WH-PERF-001', 'WH-PERF-002']) -> 1
     ])
     const collided = await checkWmsScopeAndCollisionGuards({
       db: collisionDb.db,
@@ -109,9 +109,25 @@ describe('wms perfSeed setup guards & UoM dictionary resolution', () => {
       decisionKind: 'fresh',
       allowNonEmpty: true,
       baseline: nonEmptyBaseline,
+      plannedWarehouseCount: 2,
     })
     expect(collided.ok).toBe(false)
-    if (!collided.ok) expect(collided.message).toContain('WH-PERF-001')
+    if (!collided.ok) expect(collided.message).toContain('WH-PERF-002')
+    expect(collisionDb.queries[0].sql).not.toContain('deleted_at is null')
+
+    // Soft-deleted PK collision is caught even when active baseline is 0
+    const softDeletedDb = createTestableKysely([{ rows: [{ id: 'soft-deleted-wh' }] }])
+    const softCollided = await checkWmsScopeAndCollisionGuards({
+      db: softDeletedDb.db,
+      scope: SCOPE,
+      profile: WMS_PERF_PROFILE_DEFS['perf-v1'],
+      seed: 42,
+      decisionKind: 'fresh',
+      allowNonEmpty: false,
+      baseline: emptyWmsManifestCounts(),
+    })
+    expect(softCollided.ok).toBe(false)
+    if (!softCollided.ok) expect(softCollided.message).toContain('soft-deleted')
   })
 
   it('resolves oldest active unit dictionary, reactivates soft-deleted unit dictionary, and seeds missing UoM entries', async () => {

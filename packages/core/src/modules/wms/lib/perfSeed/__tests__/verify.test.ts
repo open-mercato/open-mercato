@@ -152,23 +152,26 @@ describe('wms perfSeed verify', () => {
     expect(result.failures.some((f) => f.includes('verifyBalances'))).toBe(true)
   })
 
-  it('switches to sampled-variants reconciliation mode when per-warehouse movements exceed threshold', async () => {
+  it('switches to sampled-variants reconciliation mode when any single hot warehouse exceeds threshold', async () => {
     const plan = buildWmsDatasetPlan({
       profile: PROFILE,
       tier: 'XS',
       seed: 42,
       anchor: ANCHOR,
-      scale: 0.05,
+      scale: 1, // 2 active warehouses
       scope: SCOPE,
       owners: OWNERS,
       referenceMode: 'standalone',
     })
-    // Simulate M/L scale movement length without allocating 480k rows
+    // Place FULL_RECONCILER_MOVEMENT_THRESHOLD + 1 movements in warehouse 0 while avg across 2 warehouses stays below threshold
+    const skewedLength = FULL_RECONCILER_MOVEMENT_THRESHOLD + 10
+    const skewedWh = new Uint16Array(skewedLength) // all 0 => hot warehouse 0 exceeds threshold!
     const highVolumePlan = {
       ...plan,
       movements: {
         ...plan.movements,
-        length: FULL_RECONCILER_MOVEMENT_THRESHOLD * plan.activeWarehouseIndices.length + 100,
+        length: skewedLength,
+        warehouseIndex: skewedWh,
       },
     }
 
@@ -192,5 +195,33 @@ describe('wms perfSeed verify', () => {
 
     const diff = compareWmsCounts(plan.counts, emptyWmsManifestCounts(), plan.counts)
     expect(diff.every((d) => d.actual === d.expected)).toBe(true)
+  })
+
+  it('fails closed when tenant encryption is enabled but TenantDataEncryptionService is unavailable', async () => {
+    process.env.TENANT_DATA_ENCRYPTION = 'yes'
+    const plan = buildWmsDatasetPlan({
+      profile: PROFILE,
+      tier: 'XS',
+      seed: 42,
+      anchor: ANCHOR,
+      scale: 0.05,
+      scope: SCOPE,
+      owners: OWNERS,
+      referenceMode: 'standalone',
+    })
+    const countResponses = WMS_SEED_TABLES.map((t) => ({ rows: [{ total: plan.counts[t] }] }))
+    const { db } = createVerifyKysely([...countResponses, { rows: [] }, { rows: [] }])
+    const fakeEm = { fork: () => fakeEm } as unknown as EntityManager
+
+    const result = await verifyWmsSeed({
+      plan,
+      db,
+      em: fakeEm,
+      service: null,
+      expected: plan.counts,
+      baseline: emptyWmsManifestCounts(),
+    })
+    expect(result.ok).toBe(false)
+    expect(result.failures.some((f) => f.includes('TenantDataEncryptionService is unavailable'))).toBe(true)
   })
 })

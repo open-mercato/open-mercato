@@ -293,6 +293,7 @@ test.describe('TC-WMS-SEED-PERF-001: mercato wms seed-perf', () => {
     const outDir = path.join(tmpDir, 'out-linked');
     const outDirCollision = path.join(tmpDir, 'out-collision');
     let organizationId: string | null = null;
+    let collisionOrgId: string | null = null;
 
     try {
       organizationId = await createOrganizationFixture(request, token, {
@@ -317,6 +318,7 @@ test.describe('TC-WMS-SEED-PERF-001: mercato wms seed-perf', () => {
         outDir,
       ]);
       expect(emptyPoolRun.status).toBe(2);
+      expect(emptyPoolRun.stderr).toContain('No active catalog_product_variants found');
 
       // Seed real scoped catalog products/variants, sales orders, and customer entities
       const productId = randomUUID();
@@ -421,28 +423,7 @@ test.describe('TC-WMS-SEED-PERF-001: mercato wms seed-perf', () => {
       expect(manifest.linkedReferences?.customer_entities).toMatchObject({ source: 'database', count: 1 });
       expect(manifest.linkedReferences?.catalog_variants?.catalogPath).toBeUndefined();
 
-      // Secondary-index collision refusal on fresh --allow-non-empty --link-existing with same pools -> exit 2
-      const collisionRun = runMercatoResult([
-        'wms',
-        'seed-perf',
-        '--tenant',
-        tenantId,
-        '--org',
-        organizationId,
-        '--tier',
-        'XS',
-        '--scale',
-        '0.05',
-        '--seed',
-        '99',
-        '--allow-non-empty',
-        '--link-existing',
-        '--out-dir',
-        outDirCollision,
-      ]);
-      expect(collisionRun.status).toBe(2);
-
-      // Pool drift refusal on --resume after modifying scoped DB pool (without catalog filter -> new order visible)
+      // Pool drift refusal on --resume after modifying scoped DB pool -> exit 2
       const orderId3 = randomUUID();
       await withClient(async (client) => {
         await client.query(
@@ -463,8 +444,62 @@ test.describe('TC-WMS-SEED-PERF-001: mercato wms seed-perf', () => {
       );
       const driftRun = runMercatoResult([...linkedArgs, '--resume']);
       expect(driftRun.status).toBe(2);
+      expect(driftRun.stderr).toContain('Checkpoint inputs changed');
+
+      // Secondary-index collision refusal in a separate org containing ONLY a colliding
+      // wms_product_inventory_profiles row (no WH-PERF-001) so checkLinkedSecondaryCollisions is exercised directly.
+      collisionOrgId = await createOrganizationFixture(request, token, {
+        name: `TC-WMS-SEED-PERF-001-collision ${suffix}`,
+        tenantId,
+      });
+      const colProductId = randomUUID();
+      const colVariantId = randomUUID();
+      const colOrderId = randomUUID();
+      await withClient(async (client) => {
+        await client.query(
+          `insert into catalog_products (id, organization_id, tenant_id, title, is_active, created_at, updated_at)
+           values ($1, $2, $3, $4, true, now(), now())`,
+          [colProductId, collisionOrgId, tenantId, `Collision Product ${suffix}`],
+        );
+        await client.query(
+          `insert into catalog_product_variants (id, product_id, organization_id, tenant_id, name, sku, is_default, is_active, created_at, updated_at)
+           values ($1, $2, $3, $4, 'Var 1', $5, true, true, now(), now())`,
+          [colVariantId, colProductId, collisionOrgId, tenantId, `COL-${suffix.slice(0, 8)}`],
+        );
+        await client.query(
+          `insert into sales_orders (id, organization_id, tenant_id, order_number, status, currency_code, created_at, updated_at)
+           values ($1, $2, $3, $4, 'confirmed', 'USD', now(), now())`,
+          [colOrderId, collisionOrgId, tenantId, `SO-COL-${suffix.slice(0, 8)}`],
+        );
+        await client.query(
+          `insert into wms_product_inventory_profiles (id, organization_id, tenant_id, catalog_product_id, catalog_variant_id, default_uom, track_lot, track_serial, track_expiration, default_strategy, reorder_point, safety_stock, created_at, updated_at)
+           values ($1, $2, $3, $4, null, 'pc', false, false, false, 'fifo', 0, 0, now(), now())`,
+          [randomUUID(), collisionOrgId, tenantId, colProductId],
+        );
+      });
+      const collisionRun = runMercatoResult([
+        'wms',
+        'seed-perf',
+        '--tenant',
+        tenantId,
+        '--org',
+        collisionOrgId,
+        '--tier',
+        'XS',
+        '--scale',
+        '0.05',
+        '--allow-non-empty',
+        '--link-existing',
+        '--out-dir',
+        outDirCollision,
+      ]);
+      expect(collisionRun.status).toBe(2);
+      expect(collisionRun.stderr).toContain('wms_product_inventory_profiles');
     } finally {
       try {
+        if (collisionOrgId) {
+          await deleteOrganizationIfExists(request, token, collisionOrgId);
+        }
         if (organizationId) {
           await deleteOrganizationIfExists(request, token, organizationId);
         }

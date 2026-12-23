@@ -521,20 +521,29 @@ function buildVariantsAndProfiles(
       Math.min(linkedVariants.length, targets.products * targets.variantsPerProduct),
     )
 
-    const chosenProductIdSet = new Set(selectedProducts)
+    // Pass 1: take up to targets.variantsPerProduct per selected product so no single product starves the rest
     const activeLinkedVariants: Array<{ ref: LinkedVariantRef; productIndex: number }> = []
-    const productIndexMap = new Map<string, number>()
-    selectedProducts.forEach((pid, idx) => productIndexMap.set(pid, idx))
-
-    // First take up to variantsPerProduct per selected product, then fill if needed
-    for (let p = 0; p < selectedProducts.length; p += 1) {
+    const takenVariantIds = new Set<string>()
+    for (let p = 0; p < selectedProducts.length && activeLinkedVariants.length < maxTotalVariants; p += 1) {
+      const group = variantsByProduct.get(selectedProducts[p]) ?? []
+      const takeCount = Math.min(targets.variantsPerProduct, group.length)
+      for (let g = 0; g < takeCount && activeLinkedVariants.length < maxTotalVariants; g += 1) {
+        activeLinkedVariants.push({ ref: group[g], productIndex: p })
+        takenVariantIds.add(group[g].variantId)
+      }
+    }
+    // Pass 2: fill any remaining capacity up to maxTotalVariants from leftover variants
+    for (let p = 0; p < selectedProducts.length && activeLinkedVariants.length < maxTotalVariants; p += 1) {
       const group = variantsByProduct.get(selectedProducts[p]) ?? []
       for (const ref of group) {
         if (activeLinkedVariants.length >= maxTotalVariants) break
+        if (takenVariantIds.has(ref.variantId)) continue
         activeLinkedVariants.push({ ref, productIndex: p })
+        takenVariantIds.add(ref.variantId)
       }
     }
 
+    const representedProductIndices = new Set(activeLinkedVariants.map((entry) => entry.productIndex))
     const hotVariantCutoff = Math.max(1, Math.floor(activeLinkedVariants.length * 0.1))
     const productTracking = selectedProducts.map((_, p) => ({
       ...trackingForSlot(p),
@@ -542,6 +551,7 @@ function buildVariantsAndProfiles(
     }))
 
     for (let p = 0; p < selectedProducts.length; p += 1) {
+      if (!representedProductIndices.has(p)) continue
       const spec = productTracking[p]
       const isSerial = spec.trackingMode === 'serial'
       profiles.push({
@@ -565,7 +575,6 @@ function buildVariantsAndProfiles(
 
     for (let i = 0; i < activeLinkedVariants.length; i += 1) {
       const { ref, productIndex } = activeLinkedVariants[i]
-      if (!chosenProductIdSet.has(ref.productId)) continue
       const spec = productTracking[productIndex]
       const isSerial = spec.trackingMode === 'serial'
       const isFirstOfProduct = !firstVariantSeenForProduct.has(productIndex)
@@ -1061,14 +1070,6 @@ export function buildWmsDatasetPlan(input: WmsGeneratorInput): WmsDatasetPlan {
       }
     }
 
-    // If we have fewer slots than targets.putawayTasks, split non-serial lines cleanly across multiple tasks
-    // so the sum of putaway task quantities on each line NEVER exceeds line.receivedQty!
-    const lineRemainingQty = new Map<number, number>()
-    for (const lineIdx of qcPassedLineIndices) {
-      const line = receivingLines[lineIdx]
-      lineRemainingQty.set(lineIdx, line.receivedQty)
-    }
-
     const nonSerialPassedLines = qcPassedLineIndices.filter(
       (idx) => !receivingLines[idx].serialNumbers && receivingLines[idx].receivedQty >= 2,
     )
@@ -1081,9 +1082,7 @@ export function buildWmsDatasetPlan(input: WmsGeneratorInput): WmsDatasetPlan {
     // First include serial slots (up to 15% of desired tasks so serial putaway is well-represented without crowding)
     const maxSerialTasks = Math.min(serialSlots.length, Math.max(1, Math.floor(desiredTasks * 0.15)))
     for (let i = 0; i < maxSerialTasks; i += 1) {
-      const s = serialSlots[i]
-      selectedSpecs.push(s)
-      lineRemainingQty.set(s.lineIndex, (lineRemainingQty.get(s.lineIndex) ?? 1) - 1)
+      selectedSpecs.push(serialSlots[i])
     }
 
     // Next allocate remaining tasks across non-serial QC-passed lines, splitting line qty proportionally
@@ -1199,14 +1198,6 @@ export function buildWmsDatasetPlan(input: WmsGeneratorInput): WmsDatasetPlan {
 
   const movements = createCompactMovementStore(Math.max(targets.movements + 256, 512))
 
-  // Track temporary staging balance for ASN receipts before putaway
-  const stagingTempQty = new Map<string, number>()
-  const addStagingTemp = (key: string, delta: number) => {
-    const next = (stagingTempQty.get(key) ?? 0) + delta
-    if (next === 0) stagingTempQty.delete(key)
-    else stagingTempQty.set(key, next)
-  }
-
   // 6a. Emit ASN receipt movements for ALL QC-passed receiving lines and putaway movements for ALL done tasks
   // For stock on cancelled tasks or QC-passed lines without an open/in_progress task, put it away into storage so staging only retains active open/in_progress putaway stock.
   for (const lineIdx of qcPassedLineIndices) {
@@ -1224,7 +1215,6 @@ export function buildWmsDatasetPlan(input: WmsGeneratorInput): WmsDatasetPlan {
       for (let sIdx = 0; sIdx < line.serialNumbers.length; sIdx += 1) {
         const sn = line.serialNumbers[sIdx]
         const task = taskBySerial.get(sn)
-        const stgKey = makeBucketKey(line.warehouseIndex, stagingLocIdx, line.variantIndex, line.lotIndex, sn)
 
         if (task && (task.status === 'open' || task.status === 'in_progress')) {
           const stgBucketIdx = getOrCreateBucket(
@@ -1299,7 +1289,6 @@ export function buildWmsDatasetPlan(input: WmsGeneratorInput): WmsDatasetPlan {
             receivedOffsetSec: line.receivedAtSec - anchorStartSec,
             ownerIndex: task?.assignedToOwnerIndex ?? ownerIdx,
           })
-          addStagingTemp(stgKey, 0)
         }
       }
     } else {
@@ -1529,9 +1518,17 @@ export function buildWmsDatasetPlan(input: WmsGeneratorInput): WmsDatasetPlan {
       return left.index - right.index
     })
 
+  // Always reserve at least 1 non-serial variant with storage buckets as healthy ('none')
+  // so single-variant linked pools still produce healthy stock, movements, and active reservations.
+  const totalNonSerialVariantsWithStorage = variants.filter(
+    (v) => v.trackingMode !== 'serial' && (pairCountByVariant.get(v.index)?.size ?? 0) > 0,
+  ).length
+  let remainingHealthyNonSerial = totalNonSerialVariantsWithStorage
+
   let assignedCriticalPairs = 0
   let assignedLowPairs = 0
   for (const variant of eligibleOverrideVariants) {
+    if (remainingHealthyNonSerial <= 1) break
     const pairs = pairCountByVariant.get(variant.index)?.size ?? 0
     if (pairs === 0) continue
     if (assignedCriticalPairs < targetCriticalPairs) {
@@ -1540,6 +1537,7 @@ export function buildWmsDatasetPlan(input: WmsGeneratorInput): WmsDatasetPlan {
       variant.safetyStock = 15
       assignedCriticalPairs += pairs
       assignedLowPairs += pairs
+      remainingHealthyNonSerial -= 1
       const profIdx = variantOverrideProfileIndex.get(variant.variantId)
       if (profIdx !== undefined) {
         profiles[profIdx].reorderPoint = formatNumeric4(40)
@@ -1550,6 +1548,7 @@ export function buildWmsDatasetPlan(input: WmsGeneratorInput): WmsDatasetPlan {
       variant.reorderPoint = 40
       variant.safetyStock = 15
       assignedLowPairs += pairs
+      remainingHealthyNonSerial -= 1
       const profIdx = variantOverrideProfileIndex.get(variant.variantId)
       if (profIdx !== undefined) {
         profiles[profIdx].reorderPoint = formatNumeric4(40)
@@ -1714,6 +1713,36 @@ export function buildWmsDatasetPlan(input: WmsGeneratorInput): WmsDatasetPlan {
     }
   }
 
+  // Top up any ASN-only healthy non-serial storage buckets so healthy (variant, warehouse) pairs
+  // never accidentally fall at or below reorderPoint=10 (especially in linked mode).
+  for (const b of buckets) {
+    if (!locations[b.locationIndex].isReservable) continue
+    const variant = variants[b.variantIndex]
+    if (variant.trackingMode === 'serial' || variant.lowStockTier !== 'none') continue
+    if (b.onHand > 25) continue
+    const topUpQty = rng.int(100, 160)
+    const receivedOffset = b.firstReceiptSec - anchorStartSec
+    b.onHand += topUpQty
+    pushMovement(movements, {
+      typeCode: 0, // receipt
+      warehouseIndex: b.warehouseIndex,
+      locationFromIndex: -1,
+      locationToIndex: b.locationIndex,
+      variantIndex: b.variantIndex,
+      lotIndex: b.lotIndex ?? -1,
+      bucketIndex: b.index,
+      quantity: topUpQty,
+      refTypeCode: 0, // po
+      refKind: MOVEMENT_REF_KIND.synthetic,
+      refIndex: syntheticRefSeq,
+      performedOffsetSec: receivedOffset,
+      receivedOffsetSec: receivedOffset,
+      ownerIndex: b.index % owners.length,
+    })
+    syntheticRefSeq += 1
+    receiptCount += 1
+  }
+
   // Reconcile low-stock profile thresholds against actual seeded reservable on-hand per (variant, warehouse)
   // so variants that received ASN stock stay strictly inside their assigned low-stock band.
   const reservableOnHandByVariantWh = new Map<number, Map<number, number>>()
@@ -1825,17 +1854,36 @@ export function buildWmsDatasetPlan(input: WmsGeneratorInput): WmsDatasetPlan {
     }
   }
 
-  // Fallback helper for movement timestamp: ~4% on anchor day (for todaysMoves KPI), rest across 180d history
+  // Fallback helper for movement timestamp: ~4% on anchor day (for todaysMoves KPI), rest across 180d history.
+  // Cap anchor-day offset at 78_000 (< 82_800 - 1_800) so follow-up putaway/pack/ship offsets never invert order.
   let movementSeq = 0
   const pickMovementTimeOffset = (minOffsetSec: number, maxOffsetSec: number): number => {
     movementSeq += 1
     if (movementSeq % 25 === 0) {
-      // Anchor day [0 .. 82800] (UTC today of anchor!)
-      return rng.int(60, 82_800)
+      return rng.int(60, 78_000)
     }
     const low = Math.min(minOffsetSec, maxOffsetSec)
     const high = Math.max(minOffsetSec, maxOffsetSec)
     return rng.int(low, high)
+  }
+
+  const gcd = (a: number, b: number): number => {
+    let x = Math.abs(a)
+    let y = Math.abs(b)
+    while (y !== 0) {
+      const t = x % y
+      x = y
+      y = t
+    }
+    return x || 1
+  }
+  const coprimeStride = (length: number, preferred: number): number => {
+    if (length <= 1) return 1
+    let candidate = Math.max(1, preferred % length)
+    while (gcd(candidate, length) !== 1) {
+      candidate = (candidate + 1) % length || 1
+    }
+    return candidate
   }
 
   // 6e. Fill remaining receipt + putaway pairs to reach targetPutawayCount & targetReceiptCount
@@ -1928,8 +1976,9 @@ export function buildWmsDatasetPlan(input: WmsGeneratorInput): WmsDatasetPlan {
 
     // 6f. Emit pick -> pack -> ship 3-step fulfillment chains (no triple deduction; staging & dock net to 0)
     const minRetainedHealthy = 40
+    const pickStride = coprimeStride(healthyStorageBuckets.length, 7)
     for (let c = 0; c < targetPickPackChainCount; c += 1) {
-      const bIdx = healthyStorageBuckets[(c * 7) % healthyStorageBuckets.length]
+      const bIdx = healthyStorageBuckets[(c * pickStride) % healthyStorageBuckets.length]
       const bucket = buckets[bIdx]
       const avail = bucket.onHand - minRetainedHealthy
       const qty = avail >= 10 ? rng.int(2, Math.min(12, avail)) : avail >= 1 ? 1 : 0
@@ -2003,8 +2052,9 @@ export function buildWmsDatasetPlan(input: WmsGeneratorInput): WmsDatasetPlan {
     }
 
     // Direct ships (storage -> null)
+    const shipStride = coprimeStride(healthyStorageBuckets.length, 11)
     for (let d = 0; d < targetDirectShipCount; d += 1) {
-      const bIdx = healthyStorageBuckets[(d * 11 + 3) % healthyStorageBuckets.length]
+      const bIdx = healthyStorageBuckets[(d * shipStride + 3) % healthyStorageBuckets.length]
       const bucket = buckets[bIdx]
       const avail = bucket.onHand - minRetainedHealthy
       const qty = avail >= 5 ? rng.int(1, Math.min(8, avail)) : avail >= 1 ? 1 : 0
@@ -2097,8 +2147,9 @@ export function buildWmsDatasetPlan(input: WmsGeneratorInput): WmsDatasetPlan {
     }
 
     // 6h. Adjust (4%) — signed ±, received_at = performed_at
+    const adjustStride = coprimeStride(healthyStorageBuckets.length, 13)
     for (let a = 0; a < targetAdjustCount; a += 1) {
-      const bIdx = healthyStorageBuckets[(a * 13 + 5) % healthyStorageBuckets.length]
+      const bIdx = healthyStorageBuckets[(a * adjustStride + 5) % healthyStorageBuckets.length]
       const bucket = buckets[bIdx]
       const negative = a % 3 === 0 && bucket.onHand > minRetainedHealthy + 5
       const delta = negative ? -rng.int(1, 3) : rng.int(1, 5)
@@ -2124,8 +2175,9 @@ export function buildWmsDatasetPlan(input: WmsGeneratorInput): WmsDatasetPlan {
     }
 
     // 6i. Cycle count (4%) — signed ±, received_at = originating receipt time <= performed_at
+    const ccStride = coprimeStride(healthyStorageBuckets.length, 17)
     for (let cc = 0; cc < targetCycleCountCount; cc += 1) {
-      const bIdx = healthyStorageBuckets[(cc * 17 + 2) % healthyStorageBuckets.length]
+      const bIdx = healthyStorageBuckets[(cc * ccStride + 2) % healthyStorageBuckets.length]
       const bucket = buckets[bIdx]
       const negative = cc % 3 === 0 && bucket.onHand > minRetainedHealthy + 5
       const delta = negative ? -rng.int(1, 3) : rng.int(1, 4)
@@ -2153,8 +2205,9 @@ export function buildWmsDatasetPlan(input: WmsGeneratorInput): WmsDatasetPlan {
 
     // 6j. Return receive (4%) — positive into RET storage (or healthy storage fallback), reference_type = 'rma', received_at = performed_at
     const returnPool = retStorageBuckets.length > 0 ? retStorageBuckets : healthyStorageBuckets
+    const returnStride = coprimeStride(returnPool.length, 5)
     for (let r = 0; r < targetReturnReceiveCount; r += 1) {
-      const bIdx = returnPool[(r * 5 + 1) % returnPool.length]
+      const bIdx = returnPool[(r * returnStride + 1) % returnPool.length]
       const bucket = buckets[bIdx]
       const qty = rng.int(1, 6)
       const rmaOffset = pickMovementTimeOffset(-historySec, -1_200)
@@ -2231,6 +2284,9 @@ export function buildWmsDatasetPlan(input: WmsGeneratorInput): WmsDatasetPlan {
     else reservableBucketsByWarehouse.set(b.warehouseIndex, [b.index])
   }
 
+  const minLeaveForBucket = (variant: PlannedVariant): number =>
+    variant.trackingMode === 'serial' ? 0 : 12
+
   const whCursor = new Map<number, number>()
   const pickEligibleBucketForWarehouse = (whIdx: number): number | null => {
     const list = reservableBucketsByWarehouse.get(whIdx)
@@ -2242,13 +2298,8 @@ export function buildWmsDatasetPlan(input: WmsGeneratorInput): WmsDatasetPlan {
       const b = buckets[bIdx]
       const variant = variants[b.variantIndex]
       const free = b.onHand - b.reserved - b.allocated
-      // Leave >= 1 available on expiringSoon lots and >= 12 on healthy non-serial buckets (above reorderPoint=10)
-      const minLeave =
-        variant.trackingMode === 'serial'
-          ? 0
-          : b.lotIndex !== null && lots[b.lotIndex].expiryCategory === 'expiringSoon'
-            ? 1
-            : 12
+      // Leave >= 12 on every healthy non-serial bucket (including expiringSoon) so available stays > reorderPoint=10
+      const minLeave = minLeaveForBucket(variant)
       if (free - minLeave >= 1) {
         whCursor.set(whIdx, (pos + 1) % list.length)
         return bIdx
@@ -2315,7 +2366,7 @@ export function buildWmsDatasetPlan(input: WmsGeneratorInput): WmsDatasetPlan {
       const bucket = buckets[allocatedBucketIdx]
       const variant = variants[bucket.variantIndex]
       const free = bucket.onHand - bucket.reserved - bucket.allocated
-      const minLeave = variant.trackingMode === 'serial' ? 0 : 12
+      const minLeave = minLeaveForBucket(variant)
       const maxReserve = Math.max(1, Math.min(variant.trackingMode === 'serial' ? 1 : 5, free - minLeave))
       qty = variant.trackingMode === 'serial' ? 1 : rng.int(1, maxReserve)
       if (allocationState === 'allocated') bucket.allocated += qty
