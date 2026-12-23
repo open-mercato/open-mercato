@@ -10,3 +10,7 @@
 ## 2026-12-23T15:53:04Z — checkpoint 1
 - Steps 1.1–2.5 verified (one Step past the 5-Step mark): assisted-selling tests 494/494, package typecheck, i18n:check-sync all pass. UI pass skipped: no UI in this change.
 - Decision: a missing rate limiter answers 503 even when RATE_LIMIT_ENABLED=false (prompt rule: all four routes fail closed without a limiter; the service is registered whenever the config is valid).
+
+## 2026-12-23T15:58:35Z — checkpoint 2
+- Steps 2.6–2.8 verified (Phase 2 close): assisted-selling 563/563, typecheck, generate without drift, core guard suites 520/520. UI pass skipped: no UI.
+- Decision: an invalid `since` is a zod validation error (400 invalidInput with issues, §6.10 "a `since` this route did not issue"); it is checked after the binding and before the thread read.
