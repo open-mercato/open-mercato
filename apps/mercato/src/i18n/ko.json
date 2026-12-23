@@ -1556,6 +1556,7 @@
   "ui.forms.optionsUnavailable": "선택 가능한 옵션이 없습니다",
   "ui.forms.organizationSwitch.discardAndSwitch": "버리고 전환",
   "ui.forms.organizationSwitch.unsavedChangesDescription": "지금 조직을 전환하면 편집한 내용이 사라집니다.",
+  "ui.forms.readOnly.emptyValue": "—",
   "ui.forms.richtext.bold": "굵게",
   "ui.forms.richtext.comment": "댓글 추가",
   "ui.forms.richtext.heading": "제목",

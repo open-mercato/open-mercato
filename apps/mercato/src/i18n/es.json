@@ -1556,6 +1556,7 @@
   "ui.forms.optionsUnavailable": "No hay opciones disponibles",
   "ui.forms.organizationSwitch.discardAndSwitch": "Descartar y cambiar",
   "ui.forms.organizationSwitch.unsavedChangesDescription": "Tus cambios se perderán si cambias de organización ahora.",
+  "ui.forms.readOnly.emptyValue": "—",
   "ui.forms.richtext.bold": "Negrita",
   "ui.forms.richtext.comment": "Añadir comentario",
   "ui.forms.richtext.heading": "Encabezado",

@@ -1556,6 +1556,7 @@
   "ui.forms.optionsUnavailable": "No options available",
   "ui.forms.organizationSwitch.discardAndSwitch": "Discard and switch",
   "ui.forms.organizationSwitch.unsavedChangesDescription": "Your edits will be lost if you switch the organization now.",
+  "ui.forms.readOnly.emptyValue": "—",
   "ui.forms.richtext.bold": "Bold",
   "ui.forms.richtext.comment": "Add comment",
   "ui.forms.richtext.heading": "Heading",
