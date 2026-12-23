@@ -188,7 +188,6 @@ export class VectorSearchStrategy implements SearchStrategy {
           title: fields.resultTitle,
           subtitle: fields.resultSubtitle ?? undefined,
           icon: fields.resultIcon ?? undefined,
-          badge: hit.presenter?.badge ?? hit.resultBadge ?? undefined,
         }
         : hit.presenter ?? undefined
       return {
@@ -238,7 +237,6 @@ export class VectorSearchStrategy implements SearchStrategy {
       resultTitle: record.presenter?.title ?? record.recordId,
       resultSubtitle: record.presenter?.subtitle,
       resultIcon: record.presenter?.icon,
-      resultBadge: record.presenter?.badge,
     }
 
     await this.vectorDriver.upsert(doc)

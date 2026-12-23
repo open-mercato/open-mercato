@@ -127,7 +127,6 @@ describe('createPresenterEnricher', () => {
       presenter: {
         title: 'Ada Lovelace',
         subtitle: 'Countess',
-        badge: 'Person',
       },
       links: [{ href: '/backend/customers/person-1/edit', label: 'Edit', kind: 'secondary' as const }],
     })
@@ -164,7 +163,6 @@ describe('createPresenterEnricher', () => {
     expect(enriched.presenter).toEqual({
       title: 'Ada Lovelace',
       subtitle: 'Countess',
-      badge: 'Person',
     })
     expect(enriched.url).toBe('/backend/customers/person-1')
     expect(enriched.links).toEqual([{ href: '/backend/customers/person-1/edit', label: 'Edit', kind: 'secondary' }])
@@ -258,7 +256,7 @@ describe('createPresenterEnricher', () => {
     const doc = { id: 'rec-1', display_name: 'Ada' }
     mockedDecryptIndexDocForSearch.mockResolvedValue(doc)
 
-    const formatResult = jest.fn(async () => ({ title: 'Fresh Title', badge: 'Fresh' }))
+    const formatResult = jest.fn(async () => ({ title: 'Fresh Title', subtitle: 'Fresh' }))
     const config = createConfig({
       entityId: 'customers:customer_person_profile' as EntityId,
       enabled: true,
