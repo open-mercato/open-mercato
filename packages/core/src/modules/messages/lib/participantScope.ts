@@ -24,6 +24,8 @@ export type MessagesParticipantScopeDatabase = {
     idempotency_key: string | null
     external_email_hash: string | null
     is_draft: boolean
+    status: string
+    scheduled_at: Date | null
     type: string
     sent_at: Date | null
     action_data: unknown
@@ -48,6 +50,13 @@ export type MessagesParticipantScopeDatabase = {
     message_id: string
     action_required: boolean
     action_type: string | null
+  }
+  message_external_participants: {
+    message_id: string
+    tenant_id: string
+    organization_id: string | null
+    email_hash: string
+    role: string
   }
   attachments: {
     entity_id: string

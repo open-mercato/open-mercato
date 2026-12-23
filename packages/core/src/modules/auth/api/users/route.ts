@@ -3,6 +3,7 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { logCrudAccess, makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -35,6 +36,7 @@ import {
 } from '@open-mercato/shared/lib/search/tokenLookup'
 import { resolveSearchTokenKeyDepsFromContainer, type SearchTokenKeyDeps } from '@open-mercato/shared/lib/search/tokenKey'
 import { normalizeDisplayNameInput } from '@open-mercato/core/modules/auth/lib/displayName'
+import { resolveAuthDeleteInput } from '@open-mercato/core/modules/auth/lib/deleteTarget'
 import {
   getSelectedTenantFromRequest,
   resolveOrganizationScopeForRequest,
@@ -220,13 +222,29 @@ const crud = makeCrudRoute<CrudInput, CrudInput, Record<string, unknown>>({
     },
     delete: {
       commandId: 'auth.users.delete',
-      mapInput: async ({ parsed, raw, ctx }) => {
-        const targetId = resolveDeleteTargetId(parsed, raw)
-        if (ctx.request && targetId) {
-          await assertCanModifySuperAdminTarget(ctx.request, targetId)
-          await assertCanAccessUserTarget(ctx.request, targetId)
+      mapInput: async ({ parsed, ctx }) => {
+        const { translate } = await resolveTranslations()
+        const input = resolveAuthDeleteInput(parsed, translate('auth.delete.errors.idRequired'), {
+          invalid: translate('auth.delete.errors.invalidId'),
+          conflicting: translate('auth.delete.errors.conflictingIds'),
+        })
+        if (!ctx.auth?.sub) throw new CrudHttpError(401, { error: translate('auth.delete.errors.unauthorized') })
+        const organizationScope = ctx.organizationScope
+        if (!organizationScope) throw new CrudHttpError(403, { error: translate('api.errors.forbidden') })
+        const targetContext = {
+          em: ctx.container.resolve('em') as EntityManager,
+          rbacService: ctx.container.resolve('rbacService') as RbacService,
+          actorUserId: ctx.auth.sub,
+          tenantId: ctx.auth.tenantId ?? null,
+          organizationId: ctx.selectedOrganizationId,
         }
-        return parsed
+        await assertActorCanModifySuperAdminUserTarget({ ...targetContext, targetUserId: input.id })
+        await assertActorCanAccessUserTarget({
+          ...targetContext,
+          targetUserId: input.id,
+          organizationScope,
+        })
+        return input
       },
       response: () => ({ ok: true }),
     },
@@ -605,21 +623,7 @@ export const PUT = async (req: Request) => {
   return crud.PUT(req)
 }
 
-export const DELETE = async (req: Request) => {
-  const targetId = new URL(req.url).searchParams.get('id')
-  if (targetId) {
-    try {
-      await assertCanModifySuperAdminTarget(req, targetId)
-      await assertCanAccessUserTarget(req, targetId)
-    } catch (err) {
-      if (err instanceof CrudHttpError) {
-        return NextResponse.json(err.body, { status: err.status })
-      }
-      throw err
-    }
-  }
-  return crud.DELETE(req)
-}
+export const DELETE = crud.DELETE
 
 function resolveAuthorizedSearchTokenOrganizationScope(params: {
   effectiveOrganizationIds: string[] | null
@@ -705,18 +709,6 @@ async function assertCanAccessUserTarget(req: Request, targetUserId: string) {
     targetUserId,
     organizationScope,
   })
-}
-
-function resolveDeleteTargetId(parsed: unknown, raw: unknown): string | null {
-  const fromParsed = readId((parsed as Record<string, unknown> | null | undefined))
-  if (fromParsed) return fromParsed
-  const rawRecord = raw as { body?: Record<string, unknown>; query?: Record<string, unknown> } | null | undefined
-  return readId(rawRecord?.query) ?? readId(rawRecord?.body)
-}
-
-function readId(record: Record<string, unknown> | null | undefined): string | null {
-  const value = record?.id
-  return typeof value === 'string' && value.length > 0 ? value : null
 }
 
 async function assertCanAssignRoles(req: Request, roles: unknown, payload: Record<string, unknown>) {
@@ -880,13 +872,13 @@ export const openApi: OpenApiRouteDoc = {
     },
     DELETE: {
       summary: 'Delete user',
-      description: 'Deletes a user by identifier. Rejected when the target is the last active holder of a protected role in the tenant. Undo support is provided via the command bus.',
-      query: z.object({ id: z.string().uuid().describe('User identifier') }),
+      description: 'Deletes a user by identifier. Accepts a query ID, a JSON body ID, or matching IDs in both; conflicting or invalid IDs return HTTP 400. Rejected when the target is the last active holder of a protected role in the tenant. Undo support is provided via the command bus.',
+      query: z.object({ id: z.string().uuid().describe('User identifier (also accepted in the JSON request body)') }),
       responses: [
         { status: 200, description: 'User deleted', schema: okResponseSchema },
       ],
       errors: [
-        { status: 400, description: 'User cannot be deleted, or is the last active holder of a protected role', schema: errorResponseSchema },
+        { status: 400, description: 'Missing, invalid or conflicting target IDs; user cannot be deleted, or is the last active holder of a protected role', schema: errorResponseSchema },
         { status: 401, description: 'Unauthorized', schema: errorResponseSchema },
         { status: 404, description: 'User not found', schema: errorResponseSchema },
       ],
