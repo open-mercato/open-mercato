@@ -14,6 +14,7 @@
   "assisted_selling.errors.invalid_thread_id": "Nieprawidłowy identyfikator rozmowy",
   "assisted_selling.errors.list_failed": "Nie udało się wczytać rozmów sprzedażowych.",
   "assisted_selling.errors.load_failed": "Nie udało się wczytać ustawień sprzedaży wspomaganej.",
+  "assisted_selling.errors.message_too_long": "Wiadomość może mieć maksymalnie {max} znaków.",
   "assisted_selling.errors.organization_scope_unavailable": "Nie udało się sprawdzić dostępu Twojej organizacji. Spróbuj ponownie później.",
   "assisted_selling.errors.save_failed": "Nie udało się zapisać ustawień sprzedaży wspomaganej.",
   "assisted_selling.errors.store_not_found": "Nie znaleziono sklepu",
