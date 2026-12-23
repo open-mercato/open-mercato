@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { raw, type EntityName } from '@mikro-orm/core'
 import type { ChannelAdapter } from '@open-mercato/core/modules/communication_channels/lib/adapter'
 import {
@@ -100,6 +101,7 @@ export async function checkPushReceipts(
   scope: { tenantId: string },
   resolve: Resolve,
   now: Date = new Date(),
+  container: CommandRuntimeContext['container'] | undefined = undefined,
 ): Promise<ReceiptReaperResult> {
   const registry = resolve('channelAdapterRegistry') as ChannelAdapterRegistryLike | undefined
   if (!registry) return { checked: 0, unregistered: 0 }
@@ -260,7 +262,7 @@ export async function checkPushReceipts(
     }
     await em.flush()
     for (const input of toDeactivate.values()) {
-      await softDeleteUnregisteredDevice(resolve, input)
+      await softDeleteUnregisteredDevice(resolve, input, container)
     }
   }
 

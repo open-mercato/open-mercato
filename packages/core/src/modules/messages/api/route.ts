@@ -388,7 +388,7 @@ export async function GET(req: Request) {
           .where('m.status', 'not in', ['scheduled', 'releasing'])
           .where((eb) => eb.or([
             eb('m.is_draft', '=', false),
-            eb('m.sender_user_id', '=', scope.userId),
+            buildAuthorSenderClause(eb, scope.userId, inboundMessagePredicate),
           ]))
         break
       default: {

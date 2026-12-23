@@ -1,4 +1,4 @@
-import { createContainer } from 'awilix'
+import { asValue, createContainer } from 'awilix'
 import type { QueuedJob } from '@open-mercato/queue'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -155,6 +155,10 @@ function makeDelivery({
     }
     throw new Error(`[internal] No fixture for ${name}`)
   }
+  const container = createContainer()
+  container.register(Object.fromEntries(
+    ['em', 'channelAdapterRegistry', 'commandBus'].map((name) => [name, asValue(resolve(name))]),
+  ))
   mockFindMany.mockResolvedValue(participants as never)
   mockFindOne.mockImplementation(async (em, entity, filters) => {
     if (!filters || typeof filters !== 'object' || !('tenantId' in filters) || !('organizationId' in filters)) {
@@ -179,7 +183,7 @@ function makeDelivery({
         payload,
         createdAt: new Date().toISOString(),
       }
-      return handle(job, { jobId: job.id, queueName: 'communication-channels-outbound', attemptNumber: 1, resolve })
+      return handle(job, { jobId: job.id, queueName: 'communication-channels-outbound', attemptNumber: 1, container, resolve: container.resolve.bind(container) })
     },
   }
 }
