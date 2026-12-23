@@ -39,6 +39,8 @@ Author a concise, implementation-ready specification at `.ai/specs/2026-12-23-wm
 
 ## Progress
 
+PR: #14206
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Author and audit specification
@@ -49,3 +51,4 @@ Author a concise, implementation-ready specification at `.ai/specs/2026-12-23-wm
 ### Phase 2: Docs-only validation and PR finalization
 
 - [x] 2.1 Run docs-only validation checks and diff audit — ffc625229df
+- [x] Post-review fix: clarify verifyBalances warehouse scoping, received_at <= performed_at, and standalone ASN vendor_id — 9d4b6f12d44
