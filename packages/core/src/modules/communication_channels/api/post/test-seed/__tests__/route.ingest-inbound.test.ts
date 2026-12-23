@@ -36,6 +36,12 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: (...args: unknown[]) => mockCreateRequestContainer(...args),
 }))
 
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: async () => ({
+    translate: (key: string, fallback?: string) =>
+      key === 'api.errors.serviceUnavailable' ? 'Service temporarily unavailable' : fallback ?? key,
+  }),
+}))
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: (...args: unknown[]) => mockFindOneWithDecryption(...args),
 }))
@@ -53,6 +59,7 @@ jest.mock('../../../../lib/test-seed', () => ({
 
 import { z } from 'zod'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { CommandInterceptorError } from '@open-mercato/shared/lib/commands/errors'
 import { POST } from '../route'
 
@@ -254,6 +261,18 @@ describe('POST /api/communication_channels/test-seed — ingest-inbound failures
 
     expect(response.status).toBe(409)
     expect(await response.json()).toEqual({ error: 'Conflict' })
+  })
+
+  it('answers an encryption outage with the translated message, its code and Retry-After (QA N2b)', async () => {
+    mockCommandExecute.mockRejectedValue(new EncryptionUnavailableError({ retryAfterSeconds: 5 }))
+
+    const response = await POST(ingestRequest())
+
+    expect(response.status).toBe(503)
+    expect(response.headers.get('Retry-After')).toBe('5')
+    const payload = await response.json()
+    expect(payload.code).toBe('ENCRYPTION_UNAVAILABLE')
+    expect(payload.error).toBe('Service temporarily unavailable')
   })
 
   it('passes a command interceptor rejection status and body through', async () => {

@@ -1,3 +1,4 @@
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -9,6 +10,8 @@ import { CustomerUserService } from '@open-mercato/core/modules/customer_account
 import { CustomerSessionService } from '@open-mercato/core/modules/customer_accounts/services/customerSessionService'
 import { adminResetPasswordSchema } from '@open-mercato/core/modules/customer_accounts/data/validators'
 import { emitCustomerAccountsEvent } from '@open-mercato/core/modules/customer_accounts/events'
+import { findAdminScopedCustomerUser } from '@open-mercato/core/modules/customer_accounts/lib/adminOrganizationScope'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 
 export const metadata = {}
 
@@ -34,16 +37,24 @@ export async function POST(req: Request, { params }: { params: { id: string } })
 
   const parsed = adminResetPasswordSchema.safeParse(body)
   if (!parsed.success) {
-    return NextResponse.json({ ok: false, error: 'Validation failed', details: parsed.error.flatten().fieldErrors }, { status: 400 })
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ ok: false, error: translate('customer_accounts.admin.detail.resetPassword.error.validation'), details: parsed.error.flatten().fieldErrors }, { status: 400 })
   }
 
   const customerUserService = container.resolve('customerUserService') as CustomerUserService
   const customerSessionService = container.resolve('customerSessionService') as CustomerSessionService
   const em = container.resolve('em') as EntityManager
-  const user = await customerUserService.findById(params.id, auth.tenantId!, auth.orgId)
-  if (!user) {
-    return NextResponse.json({ ok: false, error: 'User not found' }, { status: 404 })
-  }
+  const lookup = await findAdminScopedCustomerUser({
+    container,
+    auth,
+    request: req,
+    em,
+    userId: params.id,
+    requiredFeatures: ['customer_accounts.manage'],
+    mutation: true,
+  })
+  if (!lookup.ok) return lookup.response
+  const user = lookup.user
 
   await em.transactional(async (trx) => {
     await customerUserService.updatePassword(user, parsed.data.newPassword, trx)
@@ -57,16 +68,16 @@ export async function POST(req: Request, { params }: { params: { id: string } })
     tenantId: user.tenantId,
     organizationId: user.organizationId,
     resetBy: auth.sub,
-  }).catch(() => undefined)
+  }, organizationEventScope(user)).catch(() => undefined)
 
+  const eventScope = { tenantId: user.tenantId, organizationId: user.organizationId }
   void emitCustomerAccountsEvent('customer_accounts.password.changed', {
     userId: user.id,
-    tenantId: user.tenantId,
-    organizationId: user.organizationId,
+    ...eventScope,
     changedBy: 'admin',
     changedById: auth.sub,
     at: new Date().toISOString(),
-  }).catch(() => undefined)
+  }, eventScope).catch(() => undefined)
 
   return NextResponse.json({ ok: true })
 }

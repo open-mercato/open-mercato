@@ -59,6 +59,7 @@ COPY eslint.config.mjs ./
 RUN yarn build:packages
 
 COPY docker/preview/preview-entrypoint.sh /app/docker/preview/preview-entrypoint.sh
+COPY docker/preview/preview-preflight.mjs /app/docker/preview/preview-preflight.mjs
 RUN chmod +x /app/docker/preview/preview-entrypoint.sh
 
 CMD ["/bin/sh", "/app/docker/preview/preview-entrypoint.sh"]

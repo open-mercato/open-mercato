@@ -5,6 +5,8 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { HrdService } from '../../services/hrdService'
 import { hrdRequestSchema } from '../../data/validators'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { isDomainOwnershipEnforced, isLegacyInitiationEnabled } from '../../lib/domain-ownership'
+import { HRD_HANDOFF_COOKIE, HRD_HANDOFF_TTL_MS, issueHrdHandoff } from '../../lib/hrd-handoff'
 
 const logger = createLogger('sso').child({ component: 'hrd' })
 
@@ -23,17 +25,42 @@ export async function POST(req: Request) {
 
     const container = await createRequestContainer()
     const hrdService = container.resolve<HrdService>('hrdService')
-    const config = await hrdService.findActiveConfigByEmailDomain(parsed.data.email)
 
-    if (!config) {
+    if (!isDomainOwnershipEnforced()) {
+      const config = await hrdService.findActiveConfigByEmailDomain(parsed.data.email)
+      if (!config) {
+        return NextResponse.json({ hasSso: false })
+      }
+      return NextResponse.json({
+        hasSso: true,
+        configId: config.id,
+        protocol: config.protocol,
+      })
+    }
+
+    const tenantId = parsed.data.tenantId ?? null
+    const match = await hrdService.findVerifiedConfigByEmailDomain(parsed.data.email, tenantId)
+    if (!match) {
       return NextResponse.json({ hasSso: false })
     }
 
-    return NextResponse.json({
+    const handoff = issueHrdHandoff({ configId: match.config.id, domain: match.domain, tenantId })
+    const res = NextResponse.json({
       hasSso: true,
-      configId: config.id,
-      protocol: config.protocol,
+      configId: match.config.id,
+      protocol: match.config.protocol,
+      handoff,
     })
+    if (isLegacyInitiationEnabled()) {
+      res.cookies.set(HRD_HANDOFF_COOKIE, handoff, {
+        httpOnly: true,
+        path: '/api/sso/initiate',
+        sameSite: 'lax',
+        secure: process.env.NODE_ENV !== 'development',
+        maxAge: Math.floor(HRD_HANDOFF_TTL_MS / 1000),
+      })
+    }
+    return res
   } catch (err) {
     logger.error('SSO HRD error', { err })
     return ssoErrorResponse('sso.errors.internal', 'Internal server error', 500)
@@ -46,7 +73,7 @@ export const openApi: OpenApiRouteDoc = {
   methods: {
     POST: {
       summary: 'Check if email domain has SSO configured',
-      description: 'Given an email address, determines if the associated organization has an active SSO configuration. Called from the login page before authentication.',
+      description: 'Given an email address (and the optional tenant selected on the login page), determines whether an active SSO configuration owns a DNS-verified claim for the email domain. On a match the response carries a short-lived signed `handoff` that `GET /api/sso/initiate` requires. Unverified, ambiguous, out-of-scope and unknown domains all answer `hasSso: false`. With `OM_CUSTOMER_PORTAL_DISABLE_DOMAIN_OWNERSHIP_VERIFICATION=true` the pre-verification behavior applies.',
       tags: ['SSO'],
       requestBody: {
         contentType: 'application/json',

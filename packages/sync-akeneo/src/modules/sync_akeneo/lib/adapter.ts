@@ -1,4 +1,6 @@
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import type { IntegrationStateService } from '@open-mercato/core/modules/integrations/lib/state-service'
 import type { DataSyncAdapter, DataMapping, ImportBatch, ImportItem, ValidationResult } from '@open-mercato/core/modules/data_sync/lib/adapter'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { buildListResumeCursor, buildProductResumeCursor, parseCursor } from './cursor'
@@ -66,6 +68,13 @@ export const akeneoDataSyncAdapter: DataSyncAdapter = {
 
   async *streamImport(input): AsyncIterable<ImportBatch> {
     const entityType = assertEntityType(input.entityType)
+    const container = await createRequestContainer()
+    const integrationStateService = container.resolve<IntegrationStateService>('integrationStateService')
+    if (!(await integrationStateService.isEnabled('sync_akeneo', input.scope))) {
+      const { t } = await resolveTranslations()
+      throw new Error(t('data_sync.errors.integrationDisabled'))
+    }
+
     const mapping = normalizeAkeneoMapping(entityType, input.mapping as unknown as Record<string, unknown>)
     const client = createAkeneoClient(input.credentials)
     const importer = await createAkeneoImporter(client, input.scope)

@@ -6,6 +6,7 @@ import * as React from 'react'
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import { I18nProvider } from '@open-mercato/shared/lib/i18n/context'
 import {
+  HorizontalScrollRow,
   TimePicker,
   TimePickerSlot,
   TimePickerDurationChip,
@@ -562,5 +563,242 @@ describe('TimePicker scrolls the selected slot into view', () => {
       <TimePicker defaultValue="10:00" disabled startTime="00:00" endTime="23:45" intervalMinutes={15} />,
     )
     expect(slotListIn(container).scrollTop).toBe(centredScrollTop(40))
+  })
+})
+
+describe('TimePicker portaled scrolling', () => {
+  it.each(['wheel', 'touchmove'])('keeps %s events away from the document scroll lock without cancelling scrolling', (eventType) => {
+    renderWithI18n(<TimePicker defaultOpen trigger={<button type="button">Open times</button>} />)
+    const list = document.querySelector('[data-slot="time-picker-slots"]')
+    expect(list).not.toBeNull()
+    const documentScrollLock = jest.fn((event: Event) => event.preventDefault())
+    document.addEventListener(eventType, documentScrollLock)
+    try {
+      const event = new Event(eventType, { bubbles: true, cancelable: true })
+      fireEvent(list!, event)
+      expect(documentScrollLock).not.toHaveBeenCalled()
+      expect(event.defaultPrevented).toBe(false)
+    } finally {
+      document.removeEventListener(eventType, documentScrollLock)
+    }
+  })
+})
+
+describe('TimePicker popover modality', () => {
+  function renderOpenPicker(popoverModal?: boolean) {
+    renderWithI18n(
+      <div>
+        <p data-testid="page-content">Page behind the picker</p>
+        <TimePicker
+          value="10:00"
+          onChange={() => {}}
+          trigger={<button type="button">open</button>}
+          defaultOpen
+          popoverModal={popoverModal}
+        />
+      </div>,
+    )
+  }
+
+  it('leaves the page around a plain form picker interactive by default', () => {
+    renderOpenPicker()
+    expect(screen.getByTestId('page-content').closest('[aria-hidden="true"]')).toBeNull()
+  })
+
+  it('renders a modal popover when opted in, so a dialog scroll lock does not trap the slot list', () => {
+    renderOpenPicker(true)
+    expect(screen.getByTestId('page-content').closest('[aria-hidden="true"]')).not.toBeNull()
+  })
+})
+
+describe('HorizontalScrollRow', () => {
+  function overflow(group: HTMLElement, scrollWidth: number, clientWidth: number) {
+    Object.defineProperty(group, 'scrollWidth', { configurable: true, value: scrollWidth })
+    Object.defineProperty(group, 'clientWidth', { configurable: true, value: clientWidth })
+  }
+
+  it('shows the scroll arrow when the content outgrows the row after mount', () => {
+    const { rerender } = render(
+      <HorizontalScrollRow ariaLabel="Chips">
+        <button type="button">Stage</button>
+      </HorizontalScrollRow>,
+    )
+    const group = screen.getByRole('group', { name: 'Chips' })
+    expect(screen.queryByRole('button', { name: 'Scroll right' })).toBeNull()
+
+    overflow(group, 600, 300)
+    rerender(
+      <HorizontalScrollRow ariaLabel="Chips">
+        <button type="button">Stage: a much longer value</button>
+      </HorizontalScrollRow>,
+    )
+
+    expect(screen.getByRole('button', { name: 'Scroll right' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Scroll left' })).toBeNull()
+  })
+
+  it('paints the edge gradient by default and drops it on request', () => {
+    const { container, rerender } = render(
+      <HorizontalScrollRow ariaLabel="Chips">
+        <button type="button">Stage</button>
+      </HorizontalScrollRow>,
+    )
+    const group = screen.getByRole('group', { name: 'Chips' })
+    overflow(group, 600, 300)
+    fireEvent.scroll(group)
+    expect(container.querySelector('.bg-gradient-to-l')).not.toBeNull()
+
+    rerender(
+      <HorizontalScrollRow ariaLabel="Chips" edgeFade={false}>
+        <button type="button">Stage</button>
+      </HorizontalScrollRow>,
+    )
+    expect(container.querySelector('.bg-gradient-to-l')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Scroll right' })).toBeTruthy()
+  })
+
+  it('keeps its arrows in a local stacking context so they never paint over a sticky header', () => {
+    const { container } = render(
+      <HorizontalScrollRow ariaLabel="Chips">
+        <button type="button">Stage</button>
+      </HorizontalScrollRow>,
+    )
+
+    expect(container.querySelector('[data-slot="time-picker-scroll-row"]')?.className).toContain('isolate')
+  })
+})
+
+describe('TimePicker typed entry', () => {
+  function Harness({ initial = null, ...props }: { initial?: TimePickerValue } & Partial<React.ComponentProps<typeof TimePicker>>) {
+    const [value, setValue] = React.useState<TimePickerValue>(initial)
+    return (
+      <>
+        <TimePicker value={value} onChange={setValue} allowTypedEntry {...props} />
+        <output data-testid="value">{value ?? 'none'}</output>
+      </>
+    )
+  }
+
+  function typeAndEnter(text: string) {
+    const input = screen.getByRole('textbox', { name: 'Type a time' })
+    fireEvent.change(input, { target: { value: text } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    return input
+  }
+
+  it('renders no text field unless allowTypedEntry is set', () => {
+    renderWithI18n(<TimePicker value={null} onChange={() => {}} />)
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ['1445', '14:45'],
+    ['14:45', '14:45'],
+    ['9.05', '09:05'],
+    ['945', '09:45'],
+    ['7', '07:00'],
+    ['2:45 PM', '14:45'],
+    ['2pm', '14:00'],
+    ['12:05 a.m.', '00:05'],
+    ['12 PM', '12:00'],
+  ])('commits %s as %s through the same path as a slot click', (typed, expected) => {
+    renderWithI18n(<Harness />)
+    typeAndEnter(typed)
+    expect(screen.getByTestId('value')).toHaveTextContent(expected)
+  })
+
+  it.each(['25:00', '2460', '14:60', '13pm', '0am', 'abc', '', '12345'])(
+    'rejects %p, keeps the current value and flags the field',
+    (typed) => {
+      renderWithI18n(<Harness initial="10:30" />)
+      const input = typeAndEnter(typed)
+      expect(screen.getByTestId('value')).toHaveTextContent('10:30')
+      expect(input).toHaveAttribute('aria-invalid', 'true')
+      expect(screen.getByRole('alert')).toHaveTextContent('Enter a time such as 14:45 or 2:45 PM')
+    },
+  )
+
+  it('commits a valid entry when the field loses focus', () => {
+    renderWithI18n(<Harness />)
+    const input = screen.getByRole('textbox', { name: 'Type a time' })
+    fireEvent.change(input, { target: { value: '08:15' } })
+    fireEvent.blur(input)
+    expect(screen.getByTestId('value')).toHaveTextContent('08:15')
+  })
+
+  it('restores the formatted current value when an invalid entry loses focus', () => {
+    renderWithI18n(<Harness initial="10:30" format="24h" />)
+    const input = screen.getByRole('textbox', { name: 'Type a time' })
+    fireEvent.change(input, { target: { value: 'nope' } })
+    fireEvent.blur(input)
+    expect(screen.getByTestId('value')).toHaveTextContent('10:30')
+    expect(input).toHaveValue('10:30')
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('shows the current value in the field using the picker format', () => {
+    renderWithI18n(<Harness initial="14:45" />)
+    expect(screen.getByRole('textbox', { name: 'Type a time' })).toHaveValue('02:45 PM')
+  })
+
+  it('does not apply the picker when plain Enter is pressed in the field', () => {
+    const onApply = jest.fn()
+    renderWithI18n(<Harness onApply={onApply} />)
+    typeAndEnter('14:45')
+    expect(onApply).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['Ctrl', { ctrlKey: true }],
+    ['Cmd', { metaKey: true }],
+  ])('commits and applies the typed time on %s+Enter', (_label, modifier) => {
+    const onApply = jest.fn()
+    const onOpenChange = jest.fn()
+    renderWithI18n(
+      <Harness
+        initial="10:30"
+        onApply={onApply}
+        onOpenChange={onOpenChange}
+        trigger={<button type="button">open</button>}
+        defaultOpen
+      />,
+    )
+    const input = screen.getByRole('textbox', { name: 'Type a time' })
+    fireEvent.change(input, { target: { value: '1445' } })
+    fireEvent.keyDown(input, { key: 'Enter', ...modifier })
+    expect(onApply).toHaveBeenCalledTimes(1)
+    expect(onApply).toHaveBeenCalledWith('14:45')
+    expect(screen.getByTestId('value')).toHaveTextContent('14:45')
+    expect(onOpenChange).toHaveBeenLastCalledWith(false)
+  })
+
+  it('applies the current value on Ctrl+Enter when nothing was typed', () => {
+    const onApply = jest.fn()
+    renderWithI18n(<Harness initial="10:30" onApply={onApply} />)
+    fireEvent.keyDown(screen.getByRole('textbox', { name: 'Type a time' }), { key: 'Enter', ctrlKey: true })
+    expect(onApply).toHaveBeenCalledTimes(1)
+    expect(onApply).toHaveBeenCalledWith('10:30')
+  })
+
+  it('keeps the picker open and flags the field on Ctrl+Enter with an invalid time', () => {
+    const onApply = jest.fn()
+    const onOpenChange = jest.fn()
+    renderWithI18n(
+      <Harness
+        initial="10:30"
+        onApply={onApply}
+        onOpenChange={onOpenChange}
+        trigger={<button type="button">open</button>}
+        defaultOpen
+      />,
+    )
+    const input = screen.getByRole('textbox', { name: 'Type a time' })
+    fireEvent.change(input, { target: { value: '25:00' } })
+    fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true })
+    expect(onApply).not.toHaveBeenCalled()
+    expect(onOpenChange).not.toHaveBeenCalled()
+    expect(screen.getByTestId('value')).toHaveTextContent('10:30')
+    expect(screen.getByRole('textbox', { name: 'Type a time' })).toHaveAttribute('aria-invalid', 'true')
+    expect(screen.getByRole('alert')).toHaveTextContent('Enter a time such as 14:45 or 2:45 PM')
   })
 })

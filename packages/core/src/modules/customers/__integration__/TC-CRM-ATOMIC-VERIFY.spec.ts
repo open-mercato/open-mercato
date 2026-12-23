@@ -7,6 +7,8 @@ import {
   readJsonSafe,
 } from '@open-mercato/core/helpers/integration/crmFixtures'
 
+export const integrationMeta = { dependsOnModules: ['audit_logs'] }
+
 /**
  * TC-CRM-ATOMIC-VERIFY: backward-compatibility + data-safety guard for the
  * atomic-write refactor of the customers / customer_accounts modules (PR #2374).

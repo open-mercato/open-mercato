@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto'
-import { LockMode } from '@mikro-orm/core'
+import { LockMode, type FindOneOptions } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { registerCommand, type CommandHandler, type CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
@@ -34,6 +34,7 @@ import {
 } from '../lib/grading'
 import { assertDispositionAllowedForType, resolveClaimTypeUiConfig } from '../lib/claimTypeConfig'
 import { resolveEffectiveWarrantyClaimSettings } from '../lib/settings'
+import { computeWarrantySnapshot } from '../lib/coverage'
 import { computeHeaderRollups, lineStatusGuards } from '../lib/stateMachine'
 import {
   WARRANTY_CLAIM_LINE_RESOURCE_KIND,
@@ -52,7 +53,7 @@ import {
   withWarrantyExactAmounts,
   withoutWarrantyExactKeys,
 } from './shared'
-import { assertPendingClaimQuantitiesWithinSold, validateClaimReferences } from './claims'
+import { assertLineAdjustmentsAllowed, assertPendingClaimQuantitiesWithinSold, changeRecoveryLinks, type RecoveryLinks, validateClaimReferences } from './claims'
 import { decimalToString, parseDecimal } from '@open-mercato/shared/lib/decimal'
 
 const claimCrudEvents: CrudEventsConfig = {
@@ -126,6 +127,7 @@ type LineSnapshot = {
   vendorName: string | null
   deletedAt: string | null
   updatedAt: string | null
+  releasedLinks?: RecoveryLinks
 }
 
 type LineUndoPayload = {
@@ -231,27 +233,6 @@ function numberValue(value: string | number | null | undefined): number {
   return Number.isFinite(parsed) ? parsed : 0
 }
 
-function addMonths(date: Date, months: number): Date {
-  const target = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + months, 1))
-  const lastDay = new Date(Date.UTC(target.getUTCFullYear(), target.getUTCMonth() + 1, 0)).getUTCDate()
-  const copy = new Date(date.getTime())
-  copy.setUTCDate(1)
-  copy.setUTCFullYear(target.getUTCFullYear(), target.getUTCMonth(), Math.min(date.getUTCDate(), lastDay))
-  return copy
-}
-
-function computeWarrantyDates(
-  purchaseDate: Date | null | undefined,
-  warrantyMonths: number | null | undefined,
-): { warrantyExpiresAt: Date | null; warrantyStatus: WarrantyClaimWarrantyStatus } {
-  if (!purchaseDate || warrantyMonths === null || warrantyMonths === undefined) {
-    return { warrantyExpiresAt: null, warrantyStatus: 'unknown' }
-  }
-  const warrantyExpiresAt = addMonths(purchaseDate, warrantyMonths)
-  const warrantyStatus = warrantyExpiresAt.getTime() >= Date.now() ? 'in_warranty' : 'out_of_warranty'
-  return { warrantyExpiresAt, warrantyStatus }
-}
-
 function claimIdOf(line: WarrantyClaimLine): string {
   const claim = line.claim
   if (typeof claim === 'object' && claim && 'id' in claim && typeof claim.id === 'string') return claim.id
@@ -324,9 +305,18 @@ function buildLineCreateData(
   createdAt: Date
   updatedAt: Date
 } {
+  const createdAt = new Date()
   const purchaseDate = input.purchaseDate ?? null
   const warrantyMonths = input.warrantyMonths ?? null
-  const computedWarranty = computeWarrantyDates(purchaseDate, warrantyMonths)
+  const computedWarranty = computeWarrantySnapshot(
+    {
+      purchaseDate,
+      warrantyMonths,
+      warrantyExpiresAt: input.warrantyExpiresAt ?? null,
+      warrantyStatus: input.warrantyStatus ?? null,
+    },
+    createdAt,
+  )
   return {
     id: randomUUID(),
     claim,
@@ -342,7 +332,7 @@ function buildLineCreateData(
     lotNumber: input.lotNumber ?? null,
     purchaseDate,
     warrantyMonths,
-    warrantyExpiresAt: input.warrantyExpiresAt ?? computedWarranty.warrantyExpiresAt,
+    warrantyExpiresAt: computedWarranty.warrantyExpiresAt,
     warrantyStatus: input.warrantyStatus ?? computedWarranty.warrantyStatus,
     faultCode: input.faultCode ?? null,
     faultDescription: input.faultDescription ?? null,
@@ -358,15 +348,23 @@ function buildLineCreateData(
     restockingFee: nullableAmountString(exactMoneyInput(input, 'restockingFee')),
     coreChargeAmount: nullableAmountString(exactMoneyInput(input, 'coreChargeAmount')),
     coreCreditAmount: nullableAmountString(exactMoneyInput(input, 'coreCreditAmount')),
-    createdAt: new Date(),
-    updatedAt: new Date(),
+    createdAt,
+    updatedAt: createdAt,
   }
 }
 
 function applyLineUpdate(line: WarrantyClaimLine, input: ClaimLineUpdateInput): void {
-  const purchaseDateChanged = hasOwn(input, 'purchaseDate') && !sameDateValue(line.purchaseDate ?? null, input.purchaseDate ?? null)
-  const warrantyMonthsChanged = hasOwn(input, 'warrantyMonths') && (line.warrantyMonths ?? null) !== (input.warrantyMonths ?? null)
-  const hasExplicitWarranty = hasOwn(input, 'warrantyExpiresAt') || hasOwn(input, 'warrantyStatus')
+  const prevPurchaseDate = line.purchaseDate ?? null
+  const prevWarrantyMonths = line.warrantyMonths ?? null
+  const prevExpiresAt = line.warrantyExpiresAt ?? null
+  const hasPurchaseDateInput = hasOwn(input, 'purchaseDate') && input.purchaseDate !== undefined
+  const hasWarrantyMonthsInput = hasOwn(input, 'warrantyMonths') && input.warrantyMonths !== undefined
+  const purchaseDateChanged = hasPurchaseDateInput && !sameDateValue(prevPurchaseDate, input.purchaseDate ?? null)
+  const warrantyMonthsChanged = hasWarrantyMonthsInput && prevWarrantyMonths !== (input.warrantyMonths ?? null)
+  const warrantyExpiresAtChanged = hasOwn(input, 'warrantyExpiresAt') && input.warrantyExpiresAt !== undefined
+    && !sameDateValue(prevExpiresAt, input.warrantyExpiresAt ?? null)
+  const hasExplicitExpiresAt = hasOwn(input, 'warrantyExpiresAt') && input.warrantyExpiresAt !== undefined
+  const hasExplicitStatus = hasOwn(input, 'warrantyStatus') && input.warrantyStatus !== undefined
   if (hasOwn(input, 'lineNo') && input.lineNo !== undefined) line.lineNo = input.lineNo
   if (hasOwn(input, 'productId')) line.productId = input.productId ?? null
   if (hasOwn(input, 'variantId')) line.variantId = input.variantId ?? null
@@ -375,10 +373,10 @@ function applyLineUpdate(line: WarrantyClaimLine, input: ClaimLineUpdateInput): 
   if (hasOwn(input, 'orderLineId')) line.orderLineId = input.orderLineId ?? null
   if (hasOwn(input, 'serialNumber')) line.serialNumber = input.serialNumber ?? null
   if (hasOwn(input, 'lotNumber')) line.lotNumber = input.lotNumber ?? null
-  if (hasOwn(input, 'purchaseDate')) line.purchaseDate = input.purchaseDate ?? null
-  if (hasOwn(input, 'warrantyMonths')) line.warrantyMonths = input.warrantyMonths ?? null
-  if (hasOwn(input, 'warrantyExpiresAt')) line.warrantyExpiresAt = input.warrantyExpiresAt ?? null
-  if (hasOwn(input, 'warrantyStatus') && input.warrantyStatus) line.warrantyStatus = input.warrantyStatus
+  if (hasPurchaseDateInput) line.purchaseDate = input.purchaseDate ?? null
+  if (hasWarrantyMonthsInput) line.warrantyMonths = input.warrantyMonths ?? null
+  if (hasExplicitExpiresAt) line.warrantyExpiresAt = input.warrantyExpiresAt ?? null
+  if (hasExplicitStatus && input.warrantyStatus) line.warrantyStatus = input.warrantyStatus
   if (hasOwn(input, 'faultCode')) line.faultCode = input.faultCode ?? null
   if (hasOwn(input, 'faultDescription')) line.faultDescription = input.faultDescription ?? null
   if (hasOwn(input, 'qtyClaimed') && input.qtyClaimed !== undefined) line.qtyClaimed = amountString(input.qtyClaimed, '1') ?? '1'
@@ -396,12 +394,49 @@ function applyLineUpdate(line: WarrantyClaimLine, input: ClaimLineUpdateInput): 
   if (hasOwn(input, 'restockingFee')) line.restockingFee = nullableAmountString(exactMoneyInput(input, 'restockingFee'))
   if (hasOwn(input, 'coreChargeAmount')) line.coreChargeAmount = nullableAmountString(exactMoneyInput(input, 'coreChargeAmount'))
   if (hasOwn(input, 'coreCreditAmount')) line.coreCreditAmount = nullableAmountString(exactMoneyInput(input, 'coreCreditAmount'))
-  if ((purchaseDateChanged || warrantyMonthsChanged) && !hasExplicitWarranty) {
-    const computedWarranty = computeWarrantyDates(line.purchaseDate ?? null, line.warrantyMonths ?? null)
-    line.warrantyExpiresAt = computedWarranty.warrantyExpiresAt
+  const updatedAt = new Date()
+  if ((purchaseDateChanged || warrantyMonthsChanged) && !hasExplicitExpiresAt && !hasExplicitStatus) {
+    const prevDerivedExpiry = computeWarrantySnapshot(
+      { purchaseDate: prevPurchaseDate, warrantyMonths: prevWarrantyMonths },
+      updatedAt,
+    ).warrantyExpiresAt
+    const expiresAtWasDerived = prevExpiresAt === null || sameDateValue(prevExpiresAt, prevDerivedExpiry)
+    if (expiresAtWasDerived) {
+      const computedWarranty = computeWarrantySnapshot(
+        { purchaseDate: line.purchaseDate ?? null, warrantyMonths: line.warrantyMonths ?? null },
+        updatedAt,
+      )
+      line.warrantyExpiresAt = computedWarranty.warrantyExpiresAt
+      if (prevExpiresAt !== null || computedWarranty.warrantyExpiresAt !== null) {
+        line.warrantyStatus = computedWarranty.warrantyStatus
+      }
+    } else {
+      const computedWarranty = computeWarrantySnapshot(
+        {
+          purchaseDate: line.purchaseDate ?? null,
+          warrantyMonths: line.warrantyMonths ?? null,
+          warrantyExpiresAt: line.warrantyExpiresAt ?? null,
+          warrantyStatus: null,
+        },
+        updatedAt,
+      )
+      line.warrantyStatus = computedWarranty.warrantyStatus
+    }
+  } else if ((purchaseDateChanged || warrantyMonthsChanged || warrantyExpiresAtChanged) && !hasExplicitStatus) {
+    // Keep the caller's explicit warrantyExpiresAt (including null when cleared),
+    // and refresh warrantyStatus from the shared decision so intake state matches it.
+    const computedWarranty = computeWarrantySnapshot(
+      {
+        purchaseDate: line.purchaseDate ?? null,
+        warrantyMonths: line.warrantyMonths ?? null,
+        warrantyExpiresAt: line.warrantyExpiresAt ?? null,
+        warrantyStatus: null,
+      },
+      updatedAt,
+    )
     line.warrantyStatus = computedWarranty.warrantyStatus
   }
-  line.updatedAt = new Date()
+  line.updatedAt = updatedAt
 }
 
 function snapshotLine(line: WarrantyClaimLine): LineSnapshot {
@@ -560,6 +595,7 @@ async function validateLineRestore(
   const scope = { tenantId: state.claim.tenantId, organizationId: state.claim.organizationId }
   try {
     await validateClaimReferences(ctx, scope, {
+      customerId: state.claim.customerId,
       lineOrderRefs: [{ orderLineId: before.orderLineId, orderId: state.claim.orderId ?? null }],
     })
     if (before.lineStatus === 'rejected') return
@@ -585,12 +621,13 @@ async function requireScopedLine(
   em: EntityManager,
   lineId: string,
   scope: WarrantyClaimScope,
+  options: Pick<FindOneOptions<WarrantyClaimLine>, 'lockMode' | 'refresh'> = {},
 ): Promise<WarrantyClaimLine> {
   const line = await findOneWithDecryption(
     em,
     WarrantyClaimLine,
     { id: lineId, tenantId: scope.tenantId, organizationId: scope.organizationId, deletedAt: null },
-    { populate: ['claim'] },
+    { populate: ['claim'], ...options },
     scope,
   )
   if (!line) throw new CrudHttpError(404, { error: 'warranty_claims.errors.notFound' })
@@ -703,6 +740,7 @@ const createClaimLineCommand: CommandHandler<ClaimLineCreateInput, { lineId: str
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const claim = await requireScopedClaim(em, input.claimId, scope)
     assertDispositionAllowedForType(claim.claimType, input.disposition ?? null)
+    assertLineAdjustmentsAllowed(claim.claimType, input)
     await enforceWarrantyClaimOptimisticLock(ctx, claim)
     assertParentMutable(claim)
     let line!: WarrantyClaimLine
@@ -710,9 +748,11 @@ const createClaimLineCommand: CommandHandler<ClaimLineCreateInput, { lineId: str
     await withAtomicFlush(em, [
       async () => {
         await requireScopedClaim(em, claim.id, scope, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
+        await enforceWarrantyClaimOptimisticLock(ctx, claim)
         assertParentMutable(claim)
         if (input.orderLineId) {
           await validateClaimReferences(ctx, scope, {
+            customerId: claim.customerId,
             lineOrderRefs: [{ orderLineId: input.orderLineId, orderId: claim.orderId ?? null }],
           })
         }
@@ -787,26 +827,28 @@ const updateClaimLineCommand: CommandHandler<ClaimLineUpdateInput, { lineId: str
     const input = parseCommandInput(claimLineUpdateSchema, rawInput)
     const scope = resolveScope(ctx, input)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const line = await requireScopedLine(em, input.id, scope)
-    const claim = claimOf(line) ?? await requireScopedClaim(em, input.claimId ?? claimIdOf(line), scope)
-    if (input.claimId && input.claimId !== claim.id) {
-      throw new CrudHttpError(400, { error: 'warranty_claims.errors.notFound' })
-    }
-    assertParentMutable(claim)
-    await enforceWarrantyClaimOptimisticLock(ctx, line, WARRANTY_CLAIM_LINE_RESOURCE_KIND)
-    const effectiveOrderLineId = hasOwn(input, 'orderLineId') ? (input.orderLineId ?? null) : (line.orderLineId ?? null)
-    if (hasOwn(input, 'disposition')) {
-      assertDispositionAllowedForType(claim.claimType, input.disposition ?? null)
-      assertDispositionAllowedForGrade(toConditionGrade(line.conditionGrade), input.disposition ?? null)
-    }
+    let line = await requireScopedLine(em, input.id, scope)
+    let claim = await requireScopedClaim(em, claimIdOf(line), scope)
     const guardsClaimedQty = hasOwn(input, 'qtyClaimed') || hasOwn(input, 'orderLineId')
     await withAtomicFlush(em, [
       async () => {
-        await requireScopedClaim(em, claim.id, scope, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
+        claim = await requireScopedClaim(em, claim.id, scope, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
+        line = await requireScopedLine(em, input.id, scope, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
+        if (input.claimId && input.claimId !== claim.id) {
+          throw new CrudHttpError(400, { error: 'warranty_claims.errors.notFound' })
+        }
         assertParentMutable(claim)
+        await enforceWarrantyClaimOptimisticLock(ctx, line, WARRANTY_CLAIM_LINE_RESOURCE_KIND)
+        assertLineAdjustmentsAllowed(claim.claimType, input)
+        const effectiveOrderLineId = hasOwn(input, 'orderLineId') ? (input.orderLineId ?? null) : (line.orderLineId ?? null)
+        if (hasOwn(input, 'disposition')) {
+          assertDispositionAllowedForType(claim.claimType, input.disposition ?? null)
+          assertDispositionAllowedForGrade(toConditionGrade(line.conditionGrade), input.disposition ?? null)
+        }
         if (input.lineNo !== undefined) await assertClaimLineNumberAvailable(em, claim, input.lineNo, line.id, true)
-        if (effectiveOrderLineId && (claim.orderId || effectiveOrderLineId !== (line.orderLineId ?? null))) {
+        if (effectiveOrderLineId && (claim.orderId || claim.customerId || effectiveOrderLineId !== (line.orderLineId ?? null))) {
           await validateClaimReferences(ctx, scope, {
+            customerId: claim.customerId,
             lineOrderRefs: [{
               orderLineId: effectiveOrderLineId,
               orderId: claim.orderId ?? null,
@@ -868,7 +910,7 @@ const updateClaimLineCommand: CommandHandler<ClaimLineUpdateInput, { lineId: str
   },
 }
 
-const deleteClaimLineCommand: CommandHandler<LineDeleteInput, { lineId: string; claimId: string }> = {
+const deleteClaimLineCommand: CommandHandler<LineDeleteInput, { lineId: string; claimId: string; releasedLinks?: RecoveryLinks }> = {
   id: 'warranty_claims.claim_line.delete',
   isUndoable: true,
   prepare: async (rawInput, ctx) => {
@@ -881,16 +923,19 @@ const deleteClaimLineCommand: CommandHandler<LineDeleteInput, { lineId: string; 
     const input = parseCommandInput(lineDeleteSchema, rawInput)
     const scope = resolveScope(ctx, input)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const line = await requireScopedLine(em, input.id, scope)
-    const claim = claimOf(line) ?? await requireScopedClaim(em, input.claimId ?? claimIdOf(line), scope)
-    if (input.claimId && input.claimId !== claim.id) {
-      throw new CrudHttpError(400, { error: 'warranty_claims.errors.notFound' })
-    }
-    assertParentMutable(claim)
-    await enforceWarrantyClaimOptimisticLock(ctx, line, WARRANTY_CLAIM_LINE_RESOURCE_KIND)
+    let line = await requireScopedLine(em, input.id, scope)
+    let claim = await requireScopedClaim(em, claimIdOf(line), scope)
+    let released!: Awaited<ReturnType<typeof changeRecoveryLinks>>
     await withAtomicFlush(em, [
       async () => {
-        await requireScopedClaim(em, claim.id, scope, { lockMode: LockMode.PESSIMISTIC_WRITE })
+        claim = await requireScopedClaim(em, claim.id, scope, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
+        line = await requireScopedLine(em, input.id, scope, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
+        if (input.claimId && input.claimId !== claim.id) {
+          throw new CrudHttpError(400, { error: 'warranty_claims.errors.notFound' })
+        }
+        assertParentMutable(claim)
+        await enforceWarrantyClaimOptimisticLock(ctx, line, WARRANTY_CLAIM_LINE_RESOURCE_KIND)
+        released = await changeRecoveryLinks(em, claim, { remove: [line.id] })
       },
       () => {
         line.deletedAt = new Date()
@@ -900,13 +945,16 @@ const deleteClaimLineCommand: CommandHandler<LineDeleteInput, { lineId: string; 
     ], { transaction: true, label: 'warranty_claims.claim_line.delete' })
     await emitClaimUpdated(ctx, claim)
     await emitLineCrud(ctx, 'deleted', line)
-    return { lineId: line.id, claimId: claim.id }
+    await Promise.all(released.lines.map((source) => emitLineCrud(ctx, 'updated', source)))
+    return { lineId: line.id, claimId: claim.id, ...(released.lines.length ? { releasedLinks: released.links } : {}) }
   },
   captureAfter: async (rawInput, result, ctx) => {
     const input = parseCommandInput(lineDeleteSchema, rawInput)
     const scope = resolveScope(ctx, input)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    return loadLineSnapshot(em, result.lineId, scope)
+    const snapshot = await loadLineSnapshot(em, result.lineId, scope)
+    if (snapshot && result.releasedLinks) snapshot.releasedLinks = result.releasedLinks
+    return snapshot
   },
   buildLog: async ({ result, snapshots }) => buildLineLog('warranty_claims.audit.claim_line.delete', 'Delete claim line', result.lineId, snapshots),
   undo: async ({ logEntry, ctx }) => {
@@ -915,11 +963,13 @@ const deleteClaimLineCommand: CommandHandler<LineDeleteInput, { lineId: string; 
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     let state!: LineUndoState
+    let relinked: WarrantyClaimLine[] = []
     await withAtomicFlush(em, [
       async () => {
         state = await requireCurrentLineUndoState(em, payload?.after, mutableParentUndoRule)
         await assertLineSnapshotNumberAvailable(em, state.claim, before)
         await validateLineRestore(em, ctx, state, before)
+        if (payload.after?.releasedLinks) relinked = (await changeRecoveryLinks(em, state.claim, { restore: payload.after.releasedLinks })).lines
       },
       () => {
         restoreLineFromSnapshot(state.line, before)
@@ -927,6 +977,7 @@ const deleteClaimLineCommand: CommandHandler<LineDeleteInput, { lineId: string; 
       },
       () => recomputeClaimRollups(em, state.claim),
     ], { transaction: true, label: 'warranty_claims.claim_line.delete.undo' })
+    await Promise.all(relinked.map((source) => emitLineUndoCrud(ctx, 'updated', source)))
     await emitClaimUpdated(ctx, state.claim)
     await emitLineUndoCrud(ctx, 'created', state.line)
   },
@@ -946,10 +997,8 @@ const receiveClaimLineCommand: CommandHandler<ClaimLineReceiveInput, { lineId: s
     const input = parseCommandInput(claimLineReceiveSchema, rawInput)
     const scope = resolveScope(ctx, input)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const line = await requireScopedLine(em, input.id, scope)
-    const claim = await requireScopedClaim(em, claimIdOf(line), scope)
-    assertReceivingStatus(claim)
-    await enforceWarrantyClaimOptimisticLock(ctx, line, WARRANTY_CLAIM_LINE_RESOURCE_KIND, input.updatedAt ?? undefined)
+    let line = await requireScopedLine(em, input.id, scope)
+    let claim = await requireScopedClaim(em, claimIdOf(line), scope)
 
     const grade: ConditionGrade = input.conditionGrade
     const effectiveSettings = await resolveEffectiveWarrantyClaimSettings(em, scope)
@@ -957,7 +1006,10 @@ const receiveClaimLineCommand: CommandHandler<ClaimLineReceiveInput, { lineId: s
 
     await withAtomicFlush(em, [
       async () => {
-        await requireScopedClaim(em, claim.id, scope, { lockMode: LockMode.PESSIMISTIC_WRITE })
+        claim = await requireScopedClaim(em, claim.id, scope, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
+        line = await requireScopedLine(em, input.id, scope, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
+        assertReceivingStatus(claim)
+        await enforceWarrantyClaimOptimisticLock(ctx, line, WARRANTY_CLAIM_LINE_RESOURCE_KIND, input.updatedAt ?? undefined)
       },
       () => {
         line.conditionGrade = grade
@@ -1050,14 +1102,15 @@ const releaseClaimLineQuarantineCommand: CommandHandler<ClaimLineReleaseQuaranti
     const input = parseCommandInput(claimLineReleaseQuarantineSchema, rawInput)
     const scope = resolveScope(ctx, input)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const line = await requireScopedLine(em, input.id, scope)
-    const claim = await requireScopedClaim(em, claimIdOf(line), scope)
-    assertReceivingStatus(claim)
-    await enforceWarrantyClaimOptimisticLock(ctx, line, WARRANTY_CLAIM_LINE_RESOURCE_KIND, input.updatedAt ?? undefined)
+    let line = await requireScopedLine(em, input.id, scope)
+    let claim = await requireScopedClaim(em, claimIdOf(line), scope)
 
     await withAtomicFlush(em, [
       async () => {
-        await requireScopedClaim(em, claim.id, scope, { lockMode: LockMode.PESSIMISTIC_WRITE })
+        claim = await requireScopedClaim(em, claim.id, scope, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
+        line = await requireScopedLine(em, input.id, scope, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
+        assertReceivingStatus(claim)
+        await enforceWarrantyClaimOptimisticLock(ctx, line, WARRANTY_CLAIM_LINE_RESOURCE_KIND, input.updatedAt ?? undefined)
       },
       () => {
         line.quarantineStatus = 'released'
@@ -1120,14 +1173,15 @@ const setClaimLineAssessmentCommand: CommandHandler<LineSetAssessmentInput, { li
     const input = parseCommandInput(lineSetAssessmentSchema, rawInput)
     const scope = resolveScope(ctx, input)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const line = await requireScopedLine(em, input.id, scope)
-    const claim = claimOf(line) ?? await requireScopedClaim(em, claimIdOf(line), scope)
-    assertParentMutable(claim)
-    await enforceWarrantyClaimOptimisticLock(ctx, line, WARRANTY_CLAIM_LINE_RESOURCE_KIND, input.updatedAt ?? undefined)
+    let line = await requireScopedLine(em, input.id, scope)
+    let claim = await requireScopedClaim(em, claimIdOf(line), scope)
 
     await withAtomicFlush(em, [
       async () => {
-        await requireScopedClaim(em, claim.id, scope, { lockMode: LockMode.PESSIMISTIC_WRITE })
+        claim = await requireScopedClaim(em, claim.id, scope, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
+        line = await requireScopedLine(em, input.id, scope, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
+        assertParentMutable(claim)
+        await enforceWarrantyClaimOptimisticLock(ctx, line, WARRANTY_CLAIM_LINE_RESOURCE_KIND, input.updatedAt ?? undefined)
       },
       () => {
         line.assessmentPayload = input.assessmentPayload
@@ -1139,7 +1193,7 @@ const setClaimLineAssessmentCommand: CommandHandler<LineSetAssessmentInput, { li
             action: 'ai_assessment_recorded',
             lineId: line.id,
           },
-          actorUserId: ctx.auth?.sub ?? null,
+          actorUserId: ctx.auth?.isApiKey ? null : (ctx.auth?.sub ?? null),
         })
       },
     ], { transaction: true, label: 'warranty_claims.claim_line.set_assessment' })

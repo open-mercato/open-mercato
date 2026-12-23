@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { useUrlSearchState } from '@open-mercato/ui/backend/hooks/useUrlSearchState'
 import { extensionPoints } from '@open-mercato/core/modules/sales/extension-points'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
@@ -11,12 +12,14 @@ import { DataTable, type DataTableExportFormat, withDataTableNamespaces } from '
 import type { FilterDef, FilterValues } from '@open-mercato/ui/backend/FilterBar'
 import { RowActions } from '@open-mercato/ui/backend/RowActions'
 import { Button } from '@open-mercato/ui/primitives/button'
+import { formatDisplayDate, toUtcDateInputValue } from '@open-mercato/ui/primitives/date-format'
 import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { buildCrudExportUrl, deleteCrud } from '@open-mercato/ui/backend/utils/crud'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { E } from '#generated/entities.ids.generated'
 import {
@@ -26,6 +29,7 @@ import {
   normalizeDictionaryEntries,
 } from '@open-mercato/core/modules/dictionaries/components/dictionaryAppearance'
 import { SALES_DOCUMENT_NUMBER_COLUMN_META } from './salesDocumentsColumns'
+import { PriceWithCurrency } from '../PriceWithCurrency'
 import { useSalesChannelsEnabled } from '../useSalesChannelsEnabled'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
@@ -59,7 +63,9 @@ type ApiDocument = {
   channelName?: string | null
   lineItemCount?: number | null
   grandTotalNetAmount?: number | null
+  grandTotalNetAmountExact?: string | null
   grandTotalGrossAmount?: number | null
+  grandTotalGrossAmountExact?: string | null
   currencyCode?: string | null
   placedAt?: string | null
   validUntil?: string | null
@@ -85,10 +91,21 @@ type SalesDocumentRow = {
   channelName?: string | null
   lineItemCount?: number | null
   totalNet?: number | null
+  totalNetExact?: string | null
   totalGross?: number | null
+  totalGrossExact?: string | null
   currency?: string | null
   date?: string | null
+  dateIsPlacedAt: boolean
   updatedAt?: string | null
+}
+
+function formatDocumentRowDate(row: Pick<SalesDocumentRow, 'date' | 'dateIsPlacedAt'>, locale: string): string {
+  const { date, dateIsPlacedAt } = row
+  if (!date) return ''
+  return (dateIsPlacedAt
+    ? formatDisplayDate(toUtcDateInputValue(date), locale)
+    : formatDisplayDate(date, locale)) ?? ''
 }
 
 const PAGE_SIZE = 20
@@ -136,19 +153,6 @@ function toNumber(value: unknown): number | null {
   return null
 }
 
-function formatCurrency(amount: number | null | undefined, currency: string | null | undefined, fallback = '—') {
-  if (amount == null || Number.isNaN(amount)) return fallback
-  try {
-    if (currency && currency.trim().length) {
-      const formatter = new Intl.NumberFormat(undefined, { style: 'currency', currency })
-      return formatter.format(amount)
-    }
-    return new Intl.NumberFormat(undefined, { style: 'decimal', maximumFractionDigits: 2 }).format(amount)
-  } catch {
-    return String(amount)
-  }
-}
-
 function mergeOptions(existing: FilterOption[], next: FilterOption[]): FilterOption[] {
   const map = new Map<string, FilterOption>()
   existing.forEach((opt) => map.set(opt.value, opt))
@@ -165,9 +169,11 @@ function normalizeNumberInput(value: unknown): number | null {
   return null
 }
 
-export function SalesDocumentsTable({ kind }: { kind: SalesDocumentKind }) {
+export function SalesDocumentsTable({ kind, placedAt }: { kind: SalesDocumentKind; placedAt?: { from?: string; to?: string } }) {
   const t = useT()
+  const locale = useLocale()
   const { enabled: channelsEnabled } = useSalesChannelsEnabled()
+  const customersEnabled = useModuleEnabled('customers') === true
   const router = useRouter()
   const scopeVersion = useOrganizationScopeVersion()
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
@@ -177,8 +183,8 @@ export function SalesDocumentsTable({ kind }: { kind: SalesDocumentKind }) {
   const [totalPages, setTotalPages] = React.useState(1)
   const [totalIsCapped, setTotalIsCapped] = React.useState(false)
   const [sorting, setSorting] = React.useState<SortingState>([{ id: 'createdAt', desc: true }])
-  const [search, setSearch] = React.useState('')
-  const [filterValues, setFilterValues] = React.useState<FilterValues>({})
+  const [search, setSearch] = useUrlSearchState()
+  const [filterValues, setFilterValues] = React.useState<FilterValues>(() => placedAt ? { placedAt } : {})
   const [isLoading, setLoading] = React.useState(false)
   const [cacheStatus, setCacheStatus] = React.useState<'hit' | 'miss' | null>(null)
   const [reloadToken, setReloadToken] = React.useState(0)
@@ -263,6 +269,7 @@ export function SalesDocumentsTable({ kind }: { kind: SalesDocumentKind }) {
   }, [])
 
   const fetchCustomerOptions = React.useCallback(async (query?: string): Promise<FilterOption[]> => {
+    if (!customersEnabled) return []
     const params = new URLSearchParams({ page: '1', pageSize: '20' })
     if (query && query.trim().length) params.set('search', query.trim())
     try {
@@ -294,7 +301,7 @@ export function SalesDocumentsTable({ kind }: { kind: SalesDocumentKind }) {
     } catch {
       return []
     }
-  }, [])
+  }, [customersEnabled])
 
   const loadStatusMap = React.useCallback(async () => {
     try {
@@ -385,6 +392,7 @@ export function SalesDocumentsTable({ kind }: { kind: SalesDocumentKind }) {
           ? t('sales.documents.list.filters.channelUnassigned', '(No channel)')
           : channelOptions.find((opt) => opt.value === val)?.label ?? val,
     } satisfies FilterDef] : []),
+    ...(kind === 'order' ? [{ id: 'placedAt', label: t('sales.documents.history.fields.placedAt'), type: 'dateRange' } satisfies FilterDef] : []),
     {
       id: 'date',
       label: t('sales.documents.list.filters.date', 'Date'),
@@ -420,7 +428,7 @@ export function SalesDocumentsTable({ kind }: { kind: SalesDocumentKind }) {
       label: t('sales.documents.list.filters.totalGrossMax', 'Max total (gross)'),
       type: 'text',
     },
-    {
+    ...(customersEnabled ? [{
       id: 'customerId',
       label: t('sales.documents.list.filters.customer', 'Customer'),
       type: 'tags',
@@ -431,7 +439,7 @@ export function SalesDocumentsTable({ kind }: { kind: SalesDocumentKind }) {
         const match = customerOptions.find((opt) => opt.value === val)
         return match?.label ?? val
       },
-    },
+    } satisfies FilterDef] : []),
     {
       id: 'tagIds',
       label: t('sales.documents.list.filters.tags', 'Tags'),
@@ -441,7 +449,7 @@ export function SalesDocumentsTable({ kind }: { kind: SalesDocumentKind }) {
       formatValue: (val: string) => tagOptions.find((o) => o.value === val)?.label ?? val,
       formatDescription: (val: string) => tagOptions.find((o) => o.value === val)?.description ?? null,
     },
-  ], [channelsEnabled, channelFilterOptions, channelOptions, loadChannelFilterOptions, customerOptions, loadCustomerOptions, loadTagOptions, tagOptions, t])
+  ], [kind, channelsEnabled, channelFilterOptions, channelOptions, loadChannelFilterOptions, customersEnabled, customerOptions, loadCustomerOptions, loadTagOptions, tagOptions, t])
 
   const queryParams = React.useMemo(() => {
     const params = new URLSearchParams()
@@ -450,7 +458,7 @@ export function SalesDocumentsTable({ kind }: { kind: SalesDocumentKind }) {
     if (search.trim()) params.set('search', search.trim())
     const sort = sorting[0]
     if (sort?.id) {
-      params.set('sortField', sort.id)
+      params.set('sortField', sort.id === 'createdAt' ? 'documentDate' : sort.id)
       params.set('sortDir', sort.desc ? 'desc' : 'asc')
     }
     const channelSelection = normalizeChannelSelection(filterValues.channelId)
@@ -464,6 +472,11 @@ export function SalesDocumentsTable({ kind }: { kind: SalesDocumentKind }) {
       : []
     if (customerIds.length > 0) {
       params.set('customerId', customerIds[0])
+    }
+    const placedAt = filterValues.placedAt
+    if (placedAt && typeof placedAt === 'object' && !Array.isArray(placedAt)) {
+      if (placedAt.from) params.set('placedAtFrom', placedAt.from)
+      if (placedAt.to) params.set('placedAtTo', placedAt.to)
     }
     const date = filterValues.date
     if (date && typeof date === 'object') {
@@ -548,9 +561,12 @@ export function SalesDocumentsTable({ kind }: { kind: SalesDocumentKind }) {
         channelName: doc.channelName ?? null,
         lineItemCount: doc.lineItemCount ?? null,
         totalNet,
+        totalNetExact: doc.grandTotalNetAmountExact,
         totalGross,
+        totalGrossExact: doc.grandTotalGrossAmountExact,
         currency: doc.currencyCode ?? null,
         date,
+        dateIsPlacedAt: placedAt !== null,
         updatedAt: doc.updatedAt ?? null,
       }, item)
     },
@@ -742,28 +758,33 @@ export function SalesDocumentsTable({ kind }: { kind: SalesDocumentKind }) {
       id: 'grandTotalNetAmount',
       accessorKey: 'totalNet',
       header: t('sales.documents.list.table.totalNet', 'Total (net)'),
+      meta: { truncate: false },
       cell: ({ row }) => (
-        <span className="text-sm">{formatCurrency(row.original.totalNet ?? null, row.original.currency)}</span>
+        <PriceWithCurrency amount={row.original.totalNetExact ?? row.original.totalNet} currency={row.original.currency} className="font-sans wrap-anywhere" />
       ),
     },
     {
       id: 'grandTotalGrossAmount',
       accessorKey: 'totalGross',
       header: t('sales.documents.list.table.totalGross', 'Total (gross)'),
+      meta: { truncate: false },
       cell: ({ row }) => (
-        <span className="text-sm">{formatCurrency(row.original.totalGross ?? null, row.original.currency)}</span>
+        <PriceWithCurrency amount={row.original.totalGrossExact ?? row.original.totalGross} currency={row.original.currency} className="font-sans wrap-anywhere" />
       ),
     },
     {
       id: 'createdAt',
       accessorKey: 'date',
       header: t('sales.documents.list.table.date', 'Date'),
-      cell: ({ row }) =>
-        row.original.date
-          ? <span className="text-xs text-muted-foreground">{new Date(row.original.date).toLocaleString()}</span>
-          : <span className="text-xs text-muted-foreground">—</span>,
+      meta: {
+        tooltipContent: (row: SalesDocumentRow) => formatDocumentRowDate(row, locale) || undefined,
+      },
+      cell: ({ row }) => {
+        const displayDate = formatDocumentRowDate(row.original, locale)
+        return <span className="text-xs text-muted-foreground">{displayDate || '—'}</span>
+      },
     },
-  ], [channelsEnabled, kind, statusMap, t])
+  ], [channelsEnabled, kind, locale, statusMap, t])
 
   const emptyLabel = kind === 'order'
     ? t('sales.documents.list.table.emptyOrders', 'No orders yet.')
@@ -776,12 +797,11 @@ export function SalesDocumentsTable({ kind }: { kind: SalesDocumentKind }) {
           stickyFirstColumn
           stickyActionsColumn
           title={(
-            <span className="flex flex-col">
-              <span>{title}</span>
-              <span className="text-sm font-normal text-muted-foreground">{subtitle}</span>
-            </span>
+            <div className="flex flex-col">
+              <h1 className="text-base font-semibold">{title}</h1>
+              <p className="text-sm font-normal text-muted-foreground">{subtitle}</p>
+            </div>
           )}
-          titleHeadingLevel={1}
           actions={(
             <Button asChild>
               <Link href={`/backend/sales/documents/create?kind=${kind}`}>
@@ -842,7 +862,8 @@ export function SalesDocumentsTable({ kind }: { kind: SalesDocumentKind }) {
               ]}
             />
           )}
-          perspective={{
+          extensionTableId={kind === 'order' ? extensionPoints.hosts.ordersTable.tableId : extensionPoints.hosts.quotesTable.tableId}
+          perspective={placedAt ? undefined : {
             tableId: kind === 'order'
               ? extensionPoints.hosts.ordersTable.tableId
               : extensionPoints.hosts.quotesTable.tableId,

@@ -23,6 +23,8 @@ import {
   type OmnibusTenantActor,
 } from './omnibusHelpers';
 
+export const integrationMeta = { dependsOnModules: ['sales'] }
+
 /**
  * TC-CAT-OMNI-002: an announced promotion on an EU channel exposes the lowest prior price.
  * Source: `.ai/specs/2026-06-30-omnibus-price-tracking.md` — Phase 2 (`catalogOmnibusService`,
@@ -34,8 +36,9 @@ import {
  * - history before the promotion: 110.00 recorded 40 days ago (the price in effect at window start),
  *   95.00 recorded 20 days ago (the lowest prior price), 120.00 recorded 10 days ago;
  * - the price is then reduced through the API to 80.00 with `startsAt` 5 minutes ago (announced).
- * Expected: reference `lowestPriceGross = 95.0000` (not the promo 80, not the window-start 110),
- * `previousPriceGross = 110.0000`, `applicable = true`, `announced_promotion`, window anchored on
+ * High precision history references must serialize to fixed4 in both existing catalog responses.
+ * Expected: reference `lowestPriceGross = 95.1234` (not the promo 80),
+ * `previousPriceGross = 110.9876`, `applicable = true`, `announced_promotion`, window anchored on
  * `startsAt`. With Omnibus disabled the preview is `null` and the products list carries no block.
  *
  * The Omnibus config is tenant-wide, so the scenario runs in a fresh tenant. Older history rows are
@@ -87,8 +90,8 @@ test.describe('TC-CAT-OMNI-002: EU Omnibus reference price', () => {
         taxRate: '23.0000',
       };
       await insertPriceHistoryRows([
-        { ...baseRow, unitPriceNet: '89.4309', unitPriceGross: '110.0000', recordedAt: new Date(now - 40 * DAY_MS), changeType: 'create' },
-        { ...baseRow, unitPriceNet: '77.2358', unitPriceGross: '95.0000', recordedAt: new Date(now - 20 * DAY_MS), changeType: 'update' },
+        { ...baseRow, unitPriceNet: '89.4309512345678912345', unitPriceGross: '110.9876543210987654321', recordedAt: new Date(now - 40 * DAY_MS), changeType: 'create' },
+        { ...baseRow, unitPriceNet: '77.2358491234567891234', unitPriceGross: '95.1234567890123456789', recordedAt: new Date(now - 20 * DAY_MS), changeType: 'update' },
         { ...baseRow, unitPriceNet: '97.5610', unitPriceGross: '120.0000', recordedAt: new Date(now - 10 * DAY_MS), changeType: 'update' },
       ]);
 
@@ -166,9 +169,9 @@ test.describe('TC-CAT-OMNI-002: EU Omnibus reference price', () => {
         windowEnd: promotionStartsAt,
         coverageStartAt: null,
         lowestPriceNet: '77.2358',
-        lowestPriceGross: '95.0000',
+        lowestPriceGross: '95.1234',
         previousPriceNet: '89.4309',
-        previousPriceGross: '110.0000',
+        previousPriceGross: '110.9876',
         currencyCode: 'EUR',
         applicable: true,
         applicabilityReason: 'announced_promotion',
@@ -214,6 +217,105 @@ test.describe('TC-CAT-OMNI-002: EU Omnibus reference price', () => {
         await deleteEntityIfExists(request, actor.token, PRICES_PATH, priceId);
         await deleteEntityIfExists(request, actor.token, PRODUCTS_PATH, productId);
         await deleteEntityIfExists(request, actor.token, '/api/catalog/price-kinds', priceKindId);
+        await deleteSalesChannelIfExists(request, actor.token, channelId);
+      }
+      await cleanupOmnibusTenantActor(request, superadminToken, actor);
+    }
+  });
+
+  test('preview keeps persisted Sale and Regular histories separate from the configured list kind', async ({ request }) => {
+    const superadminToken = await getAuthToken(request, 'superadmin');
+    const stamp = uniqueStamp();
+    let actor: OmnibusTenantActor | null = null;
+    let channelId: string | null = null;
+    let productId: string | null = null;
+    const priceKindIds: string[] = [];
+    const priceIds: string[] = [];
+    try {
+      actor = await createOmnibusTenantActor(request, superadminToken, stamp, ACTOR_FEATURES);
+      const token = actor.token;
+      channelId = await createSalesChannelFixture(request, token, stamp);
+      productId = await createOmnibusProductFixture(request, token, stamp);
+      const promotionStartsAt = new Date(Date.now() - 5 * 60 * 1000).toISOString();
+      const kinds = [];
+      for (const fixture of [
+        { suffix: 'sale', prior: 20, current: 10, expected: '20.0000' },
+        { suffix: 'regular', prior: 50, current: 30, expected: '50.0000' },
+      ]) {
+        const priceKindId = await createPriceKindFixture(request, token, { stamp, suffix: fixture.suffix });
+        priceKindIds.push(priceKindId);
+        const priceId = await createPriceFixture(request, token, {
+          productId, priceKindId, channelId,
+          unitPriceNet: fixture.prior, unitPriceGross: fixture.prior, taxRate: 0,
+        });
+        priceIds.push(priceId);
+        await insertPriceHistoryRows([{
+          tenantId: actor.tenantId,
+          organizationId: actor.organizationId,
+          priceId, productId, channelId, priceKindId,
+          priceKindCode: await readPriceKindCode(priceKindId),
+          currencyCode: 'EUR', taxRate: '0.0000',
+          unitPriceNet: String(fixture.prior), unitPriceGross: String(fixture.prior),
+          recordedAt: new Date(Date.now() - 40 * DAY_MS), changeType: 'create',
+        }]);
+        const reduction = await apiRequest(request, 'PUT', PRICES_PATH, {
+          token,
+          data: {
+            id: priceId, productId, priceKindId, channelId, currencyCode: 'EUR',
+            unitPriceNet: fixture.current, unitPriceGross: fixture.current, taxRate: 0,
+            startsAt: promotionStartsAt,
+          },
+        });
+        expect(reduction.status(), await reduction.text()).toBe(200);
+        kinds.push({ priceKindId, expected: fixture.expected });
+      }
+
+      const [sale, regular] = kinds;
+      expect(runOmnibusBackfillCli({ tenantId: actor.tenantId, channelId })).toContain('[omnibus:backfill] Complete');
+      const enabled = await patchOmnibusConfig(request, token, {
+        enabled: true, enabledCountryCodes: ['PL'], lookbackDays: 30,
+        defaultPresentedPriceKindId: sale.priceKindId,
+        channels: { [channelId]: { presentedPriceKindId: sale.priceKindId, countryCode: 'PL' } },
+      });
+      expect(enabled.status, JSON.stringify(enabled.body)).toBe(200);
+
+      for (const kind of [sale, regular, regular, sale]) {
+        const preview = await fetchOmnibusPreview(request, token, {
+          productId, channelId, currencyCode: 'EUR', priceKindId: kind.priceKindId,
+        });
+        expect(preview.status, preview.text).toBe(200);
+        expect(preview.body).toMatchObject({
+          presentedPriceKindId: kind.priceKindId,
+          lowestPriceNet: kind.expected,
+          lowestPriceGross: kind.expected,
+          applicable: true,
+          applicabilityReason: 'announced_promotion',
+          promotionAnchorAt: promotionStartsAt,
+        });
+      }
+
+      for (const kind of [regular, sale, regular]) {
+        const list = await apiRequest(request, 'GET', `${PRODUCTS_PATH}?${new URLSearchParams({
+          id: productId, channelId, priceKindId: kind.priceKindId, pageSize: '10',
+        })}`, { token });
+        expect(list.status(), await list.text()).toBe(200);
+        const item = (await readJsonSafe<ProductListBody>(list))?.items?.find((entry) => entry.id === productId);
+        expect(item, 'the fixture product must be listed').toBeTruthy();
+        expect(item?.omnibus).toMatchObject({
+          presentedPriceKindId: sale.priceKindId,
+          lowestPriceNet: sale.expected,
+          lowestPriceGross: sale.expected,
+          applicable: true,
+          applicabilityReason: 'announced_promotion',
+        });
+      }
+    } finally {
+      if (actor) {
+        for (const priceId of priceIds) await deleteEntityIfExists(request, actor.token, PRICES_PATH, priceId);
+        await deleteEntityIfExists(request, actor.token, PRODUCTS_PATH, productId);
+        for (const priceKindId of priceKindIds) {
+          await deleteEntityIfExists(request, actor.token, '/api/catalog/price-kinds', priceKindId);
+        }
         await deleteSalesChannelIfExists(request, actor.token, channelId);
       }
       await cleanupOmnibusTenantActor(request, superadminToken, actor);

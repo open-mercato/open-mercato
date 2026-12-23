@@ -1,5 +1,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   getApiRouteManifests,
   type ApiRouteManifestEntry,
@@ -42,6 +44,8 @@ export type OpenMercatoCallValidationOptions = {
   grantCeilingOnly?: boolean
 }
 
+const logger = createLogger('business_rules').child({ component: 'openmercato-call-options' })
+
 const RESERVED_API_KEY_NAME_PREFIXES = ['__onetime__', '__business_rule_', '__workflow_', '__session_']
 
 const fallbackTranslator: OpenMercatoCallTranslator = (_key, fallback, params) => {
@@ -65,16 +69,21 @@ function hasPathSegment(path: string, segment: string): boolean {
   return path.split('/').some((part) => part === segment)
 }
 
-function shouldExposeEndpoint(path: string, method: string, operation: Record<string, any>): boolean {
-  if (!isOpenMercatoCallMethod(method.toUpperCase())) return false
+function isExcludedOpenMercatoEndpoint(endpoint: string): boolean {
+  const path = endpoint.trim().replace(/\/+$/, '')
+  return path === '/api/auth'
+    || path.startsWith('/api/auth/')
+    || path === '/api/business_rules/execute'
+}
+
+function isDiscoverableEndpointPath(path: string): boolean {
   if (!path.startsWith('/api/')) return false
   if (path.includes('{')) return false
   if (path.includes('[')) return false
   if (path.startsWith('/api/docs')) return false
   if (hasPathSegment(path, 'options')) return false
   if (path === '/api/business_rules/openmercato-call-options') return false
-  if (operation.deprecated === true) return false
-  return true
+  return !isExcludedOpenMercatoEndpoint(path)
 }
 
 export function dedupeOpenMercatoEndpointOptions(
@@ -114,20 +123,22 @@ export function collectOpenMercatoEndpointOptionsFromDocument(doc: { paths?: Rec
   const options: OpenMercatoEndpointOption[] = []
 
   for (const [path, methods] of Object.entries(doc.paths ?? {})) {
+    if (!isDiscoverableEndpointPath(path)) continue
     for (const [rawMethod, operation] of Object.entries(methods ?? {})) {
       const method = rawMethod.toUpperCase()
+      if (!isOpenMercatoCallMethod(method)) continue
       if (!operation || typeof operation !== 'object') continue
-      if (!shouldExposeEndpoint(path, method, operation as Record<string, any>)) continue
+      const methodDoc = operation as Partial<OpenApiMethodDoc>
+      if (methodDoc.deprecated === true) continue
 
-      const typedMethod = method as OpenMercatoCallMethod
-      const summary = typeof (operation as any).summary === 'string' ? (operation as any).summary : null
-      const operationId = typeof (operation as any).operationId === 'string' ? (operation as any).operationId : null
+      const summary = typeof methodDoc.summary === 'string' ? methodDoc.summary : null
+      const operationId = typeof methodDoc.operationId === 'string' ? methodDoc.operationId : null
 
       options.push({
-        id: `${typedMethod} ${path}`,
+        id: `${method} ${path}`,
         path,
-        method: typedMethod,
-        label: summary ? `${typedMethod} ${path} - ${summary}` : `${typedMethod} ${path}`,
+        method,
+        label: summary ? `${method} ${path} - ${summary}` : `${method} ${path}`,
         summary,
         operationId,
       })
@@ -152,8 +163,9 @@ function getRouteMethodDoc(routeDoc: OpenApiRouteDoc | undefined, method: OpenMe
 
 async function collectOpenMercatoEndpointOptionsFromApiRouteManifests(
   routes: ApiRouteManifestEntry[],
+  options: { failClosedOnLoadError?: boolean } = {},
 ): Promise<OpenMercatoEndpointOption[]> {
-  const options: OpenMercatoEndpointOption[] = []
+  const endpointOptions: OpenMercatoEndpointOption[] = []
 
   for (const route of routes) {
     const path = normalizeManifestPath(route.path)
@@ -161,28 +173,35 @@ async function collectOpenMercatoEndpointOptionsFromApiRouteManifests(
       .map((method) => method.toUpperCase())
       .filter(isOpenMercatoCallMethod)
     if (candidateMethods.length === 0) continue
-    if (!path.startsWith('/api/')) continue
-    if (path.includes('[')) continue
-    if (path.startsWith('/api/docs')) continue
-    if (hasPathSegment(path, 'options')) continue
-    if (path === '/api/business_rules/openmercato-call-options') continue
+    if (!isDiscoverableEndpointPath(path)) continue
 
     let routeDoc: OpenApiRouteDoc | undefined
     try {
       const routeModule = await route.load()
       routeDoc = routeModule.openApi as OpenApiRouteDoc | undefined
-    } catch {
+    } catch (error) {
+      if (options.failClosedOnLoadError) {
+        logger.error('Failed to load API route manifest entry for CALL_OPEN_MERCATO check', {
+          path,
+          moduleId: route.moduleId,
+          err: error,
+        })
+        reportTelemetryError(error, {
+          module: 'business_rules',
+          code: 'business_rules.openmercato_route_load_failed',
+        })
+        continue
+      }
       routeDoc = undefined
     }
 
     for (const typedMethod of candidateMethods) {
       const methodDoc = getRouteMethodDoc(routeDoc, typedMethod)
-      const operation = methodDoc ?? {}
-      if (!shouldExposeEndpoint(path, typedMethod, operation as Record<string, any>)) continue
+      if (methodDoc?.deprecated === true) continue
 
       const summary = typeof methodDoc?.summary === 'string' ? methodDoc.summary : null
       const operationId = typeof methodDoc?.operationId === 'string' ? methodDoc.operationId : null
-      options.push({
+      endpointOptions.push({
         id: `${typedMethod} ${path}`,
         path,
         method: typedMethod,
@@ -193,7 +212,7 @@ async function collectOpenMercatoEndpointOptionsFromApiRouteManifests(
     }
   }
 
-  return sortEndpointOptions(options)
+  return sortEndpointOptions(endpointOptions)
 }
 
 export async function getCurrentOpenMercatoEndpointOptions(): Promise<OpenMercatoEndpointOption[]> {
@@ -207,7 +226,46 @@ export async function getCurrentOpenMercatoEndpointOptions(): Promise<OpenMercat
 
   const apiRoutes = getApiRouteManifests()
   if (apiRoutes.length === 0) return []
-  return collectOpenMercatoEndpointOptionsFromApiRouteManifests(apiRoutes)
+  return collectOpenMercatoEndpointOptionsFromApiRouteManifests(apiRoutes, {
+    failClosedOnLoadError: true,
+  })
+}
+
+/**
+ * Resolves a single CALL_OPEN_MERCATO endpoint option without eagerly loading
+ * every API route module in the manifest. Preserves the same discoverability,
+ * exclusion (#11105), and deprecated-method checks as `getCurrentOpenMercatoEndpointOptions`.
+ */
+export async function findCurrentOpenMercatoEndpointOption(
+  endpoint: string,
+  method: string,
+): Promise<OpenMercatoEndpointOption | null> {
+  const normalizedMethod = method.trim().toUpperCase()
+  if (!isDiscoverableEndpointPath(endpoint) || !isOpenMercatoCallMethod(normalizedMethod)) {
+    return null
+  }
+
+  try {
+    const moduleOptions = collectOpenMercatoEndpointOptions(getModules())
+    if (moduleOptions.length > 0) {
+      return findOpenMercatoEndpointOption(endpoint, normalizedMethod, moduleOptions)
+    }
+  } catch {
+    // The runtime app route registry is the source of truth when modules were not
+    // registered in this package instance.
+  }
+
+  const apiRoutes = getApiRouteManifests()
+  if (apiRoutes.length === 0) return null
+  const matchingRoutes = apiRoutes.filter((route) => (
+    normalizeManifestPath(route.path) === endpoint
+    && route.methods.some((routeMethod) => routeMethod.toUpperCase() === normalizedMethod)
+  ))
+  if (matchingRoutes.length === 0) return null
+  const options = await collectOpenMercatoEndpointOptionsFromApiRouteManifests(matchingRoutes, {
+    failClosedOnLoadError: true,
+  })
+  return findOpenMercatoEndpointOption(endpoint, normalizedMethod, options)
 }
 
 export function findOpenMercatoEndpointOption(
@@ -216,7 +274,7 @@ export function findOpenMercatoEndpointOption(
   options: OpenMercatoEndpointOption[],
 ): OpenMercatoEndpointOption | null {
   const normalizedMethod = method.trim().toUpperCase()
-  if (!endpoint.startsWith('/api/')) return null
+  if (!endpoint.startsWith('/api/') || isExcludedOpenMercatoEndpoint(endpoint)) return null
   if (!isOpenMercatoCallMethod(normalizedMethod)) return null
   return options.find((option) => option.path === endpoint && option.method === normalizedMethod) ?? null
 }
@@ -378,7 +436,7 @@ export async function validateOpenMercatoCallActions(
 
   const translate = options.t ?? fallbackTranslator
   const errors: string[] = []
-  let availableEndpointOptions = endpointOptions
+  const endpointAvailabilityCache = new Map<string, boolean>()
   for (const [index, action] of actions.entries()) {
     if (!action || typeof action !== 'object') continue
     const typedAction = action as { type?: string; config?: Record<string, any> }
@@ -389,6 +447,28 @@ export async function validateOpenMercatoCallActions(
     const method = typeof config.method === 'string' ? config.method : ''
     const apiKeyId = typeof config.apiKeyId === 'string' ? config.apiKeyId : ''
     const params = { index: index + 1 }
+
+    let endpointUnavailable = isExcludedOpenMercatoEndpoint(endpoint)
+    if (!endpointUnavailable && !options.grantCeilingOnly) {
+      if (endpointOptions) {
+        endpointUnavailable = !findOpenMercatoEndpointOption(endpoint, method, endpointOptions)
+      } else {
+        const lookupKey = JSON.stringify([method.trim().toUpperCase(), endpoint])
+        let available = endpointAvailabilityCache.get(lookupKey)
+        if (available === undefined) {
+          available = Boolean(await findCurrentOpenMercatoEndpointOption(endpoint, method))
+          endpointAvailabilityCache.set(lookupKey, available)
+        }
+        endpointUnavailable = !available
+      }
+    }
+    if (endpointUnavailable) {
+      errors.push(translate(
+        'business_rules.errors.openMercatoCall.endpointUnavailable',
+        'Action {{index}}: selected OpenMercato endpoint is not available',
+        params,
+      ))
+    }
 
     if (options.grantCeilingOnly) {
       const storedApiKey = await resolveOpenMercatoApiKeyProfile(em, apiKeyId, scope)
@@ -407,15 +487,6 @@ export async function validateOpenMercatoCallActions(
         ))
       }
       continue
-    }
-
-    availableEndpointOptions ??= await getCurrentOpenMercatoEndpointOptions()
-    if (!findOpenMercatoEndpointOption(endpoint, method, availableEndpointOptions)) {
-      errors.push(translate(
-        'business_rules.errors.openMercatoCall.endpointUnavailable',
-        'Action {{index}}: selected OpenMercato endpoint is not available',
-        params,
-      ))
     }
 
     const apiKey = await resolveOpenMercatoApiKeyProfile(em, apiKeyId, scope)

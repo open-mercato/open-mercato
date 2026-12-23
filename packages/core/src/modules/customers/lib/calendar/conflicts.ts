@@ -73,12 +73,27 @@ function appendConflict(conflicts: Map<string, string[]>, itemId: string, otherI
   else conflicts.set(itemId, [otherId])
 }
 
+function isConflictCandidate(item: CalendarItem): boolean {
+  return item.status !== 'canceled' && (!item.external || item.external.busy)
+}
+
+function conflictingSubjects(first: CalendarItem, second: CalendarItem, options: FindConflictsOptions): ConflictSubject[] | null {
+  if (first.start >= second.end || second.start >= first.end) return null
+  const shared = sharedConflictSubjects(first, second)
+  if (shared.length === 0) return null
+  const { scope, currentUserId } = options
+  if (
+    scope === 'mine' && currentUserId
+    && !shared.some((subject) => subject.kind === 'resource')
+    && !(isActor(first, currentUserId) && isActor(second, currentUserId))
+  ) return null
+  return shared
+}
+
 export function findConflicts(items: CalendarItem[], options: FindConflictsOptions = {}): Map<string, string[]> {
   const conflicts = new Map<string, string[]>()
-  const restrictToCurrentUser = options.scope === 'mine' && Boolean(options.currentUserId)
-  const currentUserId = options.currentUserId ?? ''
   const candidates = items
-    .filter((item) => item.status !== 'canceled')
+    .filter(isConflictCandidate)
     .sort((first, second) => first.start.getTime() - second.start.getTime())
 
   for (let index = 0; index < candidates.length; index += 1) {
@@ -87,21 +102,7 @@ export function findConflicts(items: CalendarItem[], options: FindConflictsOptio
     for (let lookahead = index + 1; lookahead < candidates.length; lookahead += 1) {
       const other = candidates[lookahead]
       if (other.start.getTime() >= currentEnd) break
-      if (current.start.getTime() >= other.end.getTime()) continue
-      // Org-wide rule first: the two events must share at least one actor or
-      // booked resource.
-      const shared = sharedConflictSubjects(current, other)
-      if (shared.length === 0) continue
-      // 'mine' narrows the people overlaps to the current user's OWN
-      // double-bookings — they must be an actor of both events. Because they are
-      // then the shared actor, 'mine' is always a strict subset of 'all' (it never
-      // invents new conflicts). A double-booked resource is not anyone's in
-      // particular — a room cannot host two events — so it is flagged in both scopes.
-      if (
-        restrictToCurrentUser
-        && !shared.some((subject) => subject.kind === 'resource')
-        && !(isActor(current, currentUserId) && isActor(other, currentUserId))
-      ) continue
+      if (!conflictingSubjects(current, other, options)) continue
       appendConflict(conflicts, current.id, other.id)
       appendConflict(conflicts, other.id, current.id)
     }
@@ -118,7 +119,6 @@ export type EditorConflictDraft = {
   // exactly as the grid excludes canceled items, so the editor never warns about
   // a record the grid would not badge/ring. Defaults to 'planned'.
   status?: CalendarItemStatus
-  // Resources the draft books. Omitted when the type has no resources field.
   resources?: Array<{ id: string; label: string }>
   // Display name of `ownerUserId`, when the editor knows it (a task's assignee).
   // An owner who is not also a participant has no name on either event.
@@ -142,6 +142,7 @@ export function findEditorConflicts(
   options: FindConflictsOptions = {},
 ): EditorConflict[] {
   const draftStatus: CalendarItemStatus = draft.status ?? 'planned'
+  if (draftStatus === 'canceled') return []
   const draftItem: CalendarItem = {
     id: EDITOR_DRAFT_CONFLICT_ID,
     title: '',
@@ -172,21 +173,18 @@ export function findEditorConflicts(
   // also drops every expanded occurrence of an edited recurring series (those
   // share the series `raw.id` but get distinct display ids) so it never conflicts
   // with itself.
-  const candidates = others.filter(
-    (item) => item.id !== EDITOR_DRAFT_CONFLICT_ID && item.raw.id !== excludeId,
-  )
-  const conflictIds = findConflicts([draftItem, ...candidates], options).get(EDITOR_DRAFT_CONFLICT_ID) ?? []
-  const byId = new Map(candidates.map((item) => [item.id, item]))
-  return conflictIds
-    .map((id) => byId.get(id))
-    .filter((item): item is CalendarItem => Boolean(item))
-    .map((item) => ({
-      item,
-      shared: sharedConflictSubjects(draftItem, item).map((subject) =>
-        !subject.label && draft.ownerLabel && subject.key === `user:${draft.ownerUserId}`
-          ? { ...subject, label: draft.ownerLabel }
-          : subject),
-    }))
+  const conflicts: EditorConflict[] = []
+  for (const item of others) {
+    if (item.id === EDITOR_DRAFT_CONFLICT_ID || item.raw.id === excludeId || !isConflictCandidate(item)) continue
+    const shared = conflictingSubjects(draftItem, item, options)
+    if (!shared) continue
+    if (draft.ownerLabel) {
+      const owner = shared.find((subject) => subject.key === `user:${draft.ownerUserId}`)
+      if (owner && !owner.label) owner.label = draft.ownerLabel
+    }
+    conflicts.push({ item, shared })
+  }
+  return conflicts.sort((first, second) => first.item.start.getTime() - second.item.start.getTime())
 }
 
 export function findEditorConflictItems(

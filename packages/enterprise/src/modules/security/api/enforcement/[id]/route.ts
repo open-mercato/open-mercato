@@ -1,8 +1,8 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
-import { updateEnforcementPolicySchema } from '../../../data/validators'
-import { EnforcementScope } from '../../../data/entities'
+import { ENFORCEMENT_AUDIENCE_IMMUTABLE_MESSAGE, updateEnforcementPolicySchema } from '../../../data/validators'
+import { EnforcementAudience, EnforcementScope } from '../../../data/entities'
 import type { MfaEnforcementPolicy } from '../../../data/entities'
 import type { UpdateEnforcementPolicyInput } from '../../../data/validators'
 import { buildSecurityOpenApi, securityErrorSchema } from '../../openapi'
@@ -13,6 +13,16 @@ import {
   resolveEnforcementContext,
   type EnforcementRequestContext,
 } from '../_shared'
+import {
+  canAccessEnforcementAudience,
+  resolveEnforcementAudienceAccess,
+} from '../_access'
+import {
+  findUnsupportedEnforcementAllowedMethods,
+  buildUnsupportedAllowedMethodsError,
+  normalizeEnforcementAllowedMethods,
+  tryResolveMfaProviderRegistry,
+} from '../../../lib/enforcement-allowed-methods'
 
 const paramsSchema = z.object({
   id: z.string().uuid(),
@@ -49,8 +59,8 @@ const okResponseSchema = z.object({
 })
 
 export const metadata = {
-  PUT: { requireAuth: true, requireFeatures: ['security.admin.manage'] },
-  DELETE: { requireAuth: true, requireFeatures: ['security.admin.manage'] },
+  PUT: { requireAuth: true },
+  DELETE: { requireAuth: true },
 }
 
 export async function PUT(req: Request, context: { params: Promise<{ id: string }> }) {
@@ -75,18 +85,47 @@ export async function PUT(req: Request, context: { params: Promise<{ id: string 
   }
 
   try {
+    const access = await resolveEnforcementAudienceAccess(requestContext)
+    if (!access.backoffice && !access.portal) {
+      return securityApiError(403, 'Forbidden')
+    }
     const policy = await requestContext.enforcementService.getPolicyById(params.data.id)
     if (!policy) {
       return securityApiError(404, 'Enforcement policy not found')
     }
+    const policyAudience = policy.audience ?? EnforcementAudience.BACKOFFICE
+    if (!canAccessEnforcementAudience(access, policyAudience)) {
+      return securityApiError(403, 'Forbidden')
+    }
+    if (parsedBody.data.audience !== undefined && parsedBody.data.audience !== policyAudience) {
+      return securityApiError(400, ENFORCEMENT_AUDIENCE_IMMUTABLE_MESSAGE)
+    }
     await assertActorOwnsEnforcementScope(requestContext, policy.scope, scopeIdFromPolicy(policy))
     await assertActorOwnsRequestedPolicyScope(requestContext, policy, parsedBody.data)
+
+    if (parsedBody.data.allowedMethods !== undefined) {
+      const unsupportedMethods = findUnsupportedEnforcementAllowedMethods(
+        policyAudience,
+        parsedBody.data.allowedMethods,
+        tryResolveMfaProviderRegistry(requestContext.container),
+      )
+      if (unsupportedMethods.length > 0) {
+        return securityApiError(400, buildUnsupportedAllowedMethodsError(policyAudience, unsupportedMethods))
+      }
+    }
+
+    const normalizedData = parsedBody.data.allowedMethods === undefined
+      ? parsedBody.data
+      : {
+          ...parsedBody.data,
+          allowedMethods: normalizeEnforcementAllowedMethods(parsedBody.data.allowedMethods),
+        }
 
     const commandBus = requestContext.container.resolve<CommandBus>('commandBus')
     const { result } = await commandBus.execute('security.enforcement.update', {
       input: {
         id: params.data.id,
-        data: parsedBody.data,
+        data: normalizedData,
       },
       ctx: requestContext.commandContext,
     })
@@ -106,9 +145,17 @@ export async function DELETE(req: Request, context: { params: Promise<{ id: stri
   }
 
   try {
+    const access = await resolveEnforcementAudienceAccess(requestContext)
+    if (!access.backoffice && !access.portal) {
+      return securityApiError(403, 'Forbidden')
+    }
     const policy = await requestContext.enforcementService.getPolicyById(params.data.id)
     if (!policy) {
       return securityApiError(404, 'Enforcement policy not found')
+    }
+    const policyAudience = policy.audience ?? EnforcementAudience.BACKOFFICE
+    if (!canAccessEnforcementAudience(access, policyAudience)) {
+      return securityApiError(403, 'Forbidden')
     }
     await assertActorOwnsEnforcementScope(requestContext, policy.scope, scopeIdFromPolicy(policy))
 
@@ -137,9 +184,9 @@ export const openApi = buildSecurityOpenApi({
         { status: 200, description: 'Policy updated', schema: okResponseSchema },
       ],
       errors: [
-        { status: 400, description: 'Invalid input', schema: securityErrorSchema },
+        { status: 400, description: 'Invalid input or attempted audience change', schema: securityErrorSchema },
         { status: 401, description: 'Unauthorized', schema: securityErrorSchema },
-        { status: 403, description: 'Not authorized for the requested scope', schema: securityErrorSchema },
+        { status: 403, description: 'Not authorized for the requested scope or audience', schema: securityErrorSchema },
         { status: 404, description: 'Policy not found', schema: securityErrorSchema },
         { status: 409, description: 'Conflict', schema: securityErrorSchema },
       ],
@@ -153,7 +200,7 @@ export const openApi = buildSecurityOpenApi({
       errors: [
         { status: 400, description: 'Invalid policy id', schema: securityErrorSchema },
         { status: 401, description: 'Unauthorized', schema: securityErrorSchema },
-        { status: 403, description: 'Not authorized for the requested scope', schema: securityErrorSchema },
+        { status: 403, description: 'Not authorized for the requested scope or audience', schema: securityErrorSchema },
         { status: 404, description: 'Policy not found', schema: securityErrorSchema },
       ],
     },

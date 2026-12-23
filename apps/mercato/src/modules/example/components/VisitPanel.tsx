@@ -2,7 +2,7 @@
 
 import * as React from 'react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-import type { CalendarEventTypePanelProps } from '@open-mercato/core/modules/customers/calendar-event-types'
+import type { CalendarEventTypePanelProps } from '../lib/calendarEventTypeContract'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { Alert, AlertDescription, AlertTitle } from '@open-mercato/ui/primitives/alert'
 import { Button } from '@open-mercato/ui/primitives/button'

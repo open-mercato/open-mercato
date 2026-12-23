@@ -4,10 +4,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import {
-  validateCrudMutationGuard,
-  runCrudMutationGuardAfterSuccess,
-} from '@open-mercato/shared/lib/crud/mutation-guard'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import {
   enforceCommandOptimisticLock,
   enforceRecordGoneIsConflict,
@@ -49,18 +46,19 @@ const revokeGrantCommand: CommandHandler<RevokeGrantCommandInput, RevokeGrantCom
     const input = revokeGrantCommandInputSchema.parse(rawInput)
     const container = ctx.container
 
-    const guardResult = await validateCrudMutationGuard(container, {
-      tenantId: input.tenantId,
-      organizationId: input.organizationId,
-      userId: input.userId,
-      resourceKind: RESOURCE_KIND_GUARD,
-      resourceId: input.grantId,
-      operation: 'update',
-      requestMethod: ctx.request?.method ?? 'POST',
-      requestHeaders: ctx.request?.headers ?? new Headers(),
+    const guardResult = await runRouteMutationGuards({
+      container,
+      req: ctx.request ?? { method: 'POST', headers: new Headers() },
+      auth: {
+        tenantId: input.tenantId,
+        organizationId: input.organizationId,
+        userId: input.userId,
+        featurePrincipalId: ctx.auth?.sub,
+      },
+      input: { resourceKind: RESOURCE_KIND_GUARD, resourceId: input.grantId, operation: 'update' },
     })
-    if (guardResult && !guardResult.ok) {
-      throw new CrudHttpError(guardResult.status, guardResult.body)
+    if (!guardResult.ok) {
+      throw new CrudHttpError(guardResult.errorStatus, guardResult.errorBody)
     }
 
     const em = (container.resolve('em') as EntityManager).fork()
@@ -110,19 +108,7 @@ const revokeGrantCommand: CommandHandler<RevokeGrantCommandInput, RevokeGrantCom
       { transaction: true, label: 'agent_orchestrator.grants.revoke' },
     )
 
-    if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
-      await runCrudMutationGuardAfterSuccess(container, {
-        tenantId: input.tenantId,
-        organizationId: input.organizationId,
-        userId: input.userId,
-        resourceKind: RESOURCE_KIND_GUARD,
-        resourceId: grant.id,
-        operation: 'update',
-        requestMethod: ctx.request?.method ?? 'POST',
-        requestHeaders: ctx.request?.headers ?? new Headers(),
-        metadata: guardResult.metadata ?? null,
-      })
-    }
+    await guardResult.runAfterSuccess(grant.id)
 
     await emitAgentOrchestratorEvent(
       'agent_orchestrator.delegation_grant.revoked',

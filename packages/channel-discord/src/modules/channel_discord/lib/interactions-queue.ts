@@ -37,6 +37,8 @@ export type InteractionDispatchJobPayload = {
    * same constraint from the other side.
    */
   credentialScope: { tenantId: string; organizationId: string; userId: string | null }
+  /** Credentials row of a user-owned channel. Absent on jobs queued before per-channel rows. */
+  credentialsRef?: string | null
   interaction: DispatchableInteraction
 }
 

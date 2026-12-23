@@ -96,24 +96,51 @@ function normalizeText(text: string): string {
     .trim()
 }
 
-function generateContentHash(subject: string, from: string, text: string): string {
-  const input = `${subject}|${from}|${text.slice(0, 500)}`
-  const normalized = input.toLowerCase().replace(/\s+/g, ' ').trim()
-  return createHash('sha256').update(normalized).digest('hex')
+export function emailContentHash(subject: string, from: string, text: string | null, html: string | null): string {
+  // Include both MIME alternatives, before extraction truncation or quote removal.
+  // Frame the fields so punctuation in a subject cannot change their boundaries.
+  return createHash('sha256')
+    .update(JSON.stringify(['inbox-v2', subject, from, normalizeText(text ?? ''), normalizeText(html ?? '')]))
+    .digest('hex')
+}
+
+// Only use a historical key to locate a candidate for full comparison.
+export function legacyContentHash(email: ParsedEmail): string {
+  const text = email.rawText || stripHtml(email.rawHtml ?? '')
+  const input = `${email.subject}|${email.from.email}|${text.slice(0, 500)}`
+  return createHash('sha256').update(input.toLowerCase().replace(/\s+/g, ' ').trim()).digest('hex')
 }
 
 function parseAddressField(value: string | undefined | null): { name?: string; email: string } {
   if (!value) return { email: '' }
-  const match = value.match(/^(.+?)\s*<([^>]+)>$/)
+  const match = value.match(/^(.*?)\s*<([^>]+)>$/)
   if (match) {
     return { name: match[1].trim().replace(/(?:^["']|["']$)/g, ''), email: match[2].trim().toLowerCase() }
   }
   return { email: value.trim().toLowerCase() }
 }
 
-function parseAddressListField(value: string | string[] | undefined | null): { name?: string; email: string }[] {
+export function parseAddressListField(value: string | string[] | undefined | null): { name?: string; email: string }[] {
   if (!value) return []
-  const list = Array.isArray(value) ? value : value.split(',')
+  const list: string[] = []
+  for (const entry of Array.isArray(value) ? value : [value]) {
+    if (typeof entry !== 'string') continue
+    // A quoted display name may contain a comma, even in a single To field.
+    let quoted = false
+    let start = 0
+    for (let i = 0; i < entry.length; i++) {
+      if (quoted && entry[i] === '\\') {
+        i++
+        continue
+      }
+      if (entry[i] === '"') quoted = !quoted
+      if (entry[i] === ',' && !quoted) {
+        list.push(entry.slice(start, i))
+        start = i + 1
+      }
+    }
+    list.push(entry.slice(start))
+  }
   return list.map((v) => parseAddressField(v.trim())).filter((a) => a.email)
 }
 
@@ -249,11 +276,7 @@ export function parseInboundEmail(payload: {
     threadMessages[0].subject = subject
   }
 
-  const contentHash = generateContentHash(
-    subject,
-    fromParsed.email,
-    textContent,
-  )
+  const contentHash = emailContentHash(subject, fromParsed.email, rawText, rawHtml)
 
   const references = payload.references
     ? (Array.isArray(payload.references) ? payload.references : payload.references.split(/\s+/))

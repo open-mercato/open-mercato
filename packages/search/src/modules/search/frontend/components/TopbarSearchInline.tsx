@@ -59,9 +59,12 @@ import { parseSelectedOrganizationCookie } from '@open-mercato/core/modules/dire
 import { ForbiddenError } from '@open-mercato/ui/backend/utils/api'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
 import { resolveSearchMinTokenLength } from '@open-mercato/shared/lib/search/config'
-import { fetchGlobalSearchResults } from '../utils'
+import { fetchGlobalSearchResults, hasOnlyPartialMatches } from '../utils'
 
 const MIN_QUERY_LENGTH = resolveSearchMinTokenLength()
+const RESULTS_LISTBOX_ID = 'topbar-search-listbox'
+const SEARCH_PANEL_ID = 'topbar-search-panel'
+const resultOptionId = (index: number) => `topbar-search-option-${index}`
 
 function normalizeLinks(links?: SearchResultLink[] | null): SearchResultLink[] {
   if (!Array.isArray(links)) return []
@@ -155,6 +158,7 @@ export function TopbarSearchInline({
   const inputRef = React.useRef<HTMLInputElement | null>(null)
   const popoverRef = React.useRef<HTMLDivElement | null>(null)
   const containerRef = React.useRef<HTMLElement | null>(null)
+  const toggleRef = React.useRef<HTMLElement | null>(null)
   const listRef = React.useRef<HTMLDivElement | null>(null)
   const abortRef = React.useRef<AbortController | null>(null)
 
@@ -200,6 +204,7 @@ export function TopbarSearchInline({
       const target = event.target as Node | null
       if (!target) return
       if (containerRef.current?.contains(target)) return
+      if (toggleRef.current?.contains(target)) return
       if (popoverRef.current?.contains(target)) return
       collapseAndReset()
     }
@@ -320,6 +325,10 @@ export function TopbarSearchInline({
   const showPopover =
     open && (trimmed.length > 0 || loading || results.length > 0 || error !== null || showVectorWarning)
   const showClear = query.length > 0
+  // The combobox popup is the list of results. The panel also shows hints,
+  // warnings and errors, which are not part of the listbox, so the field only
+  // counts as expanded while there are results to choose from.
+  const listboxVisible = showPopover && results.length > 0
 
   // The results panel is portaled to <body> so it escapes the sticky header's
   // stacking context (z-sticky) — rendered inline it stays trapped at the
@@ -331,7 +340,8 @@ export function TopbarSearchInline({
       const el = containerRef.current
       if (!el) return
       const rect = el.getBoundingClientRect()
-      const width = Math.max(rect.width, 320)
+      const maxWidth = Math.max(window.innerWidth - 16, 0)
+      const width = maxWidth > 0 ? Math.min(Math.max(rect.width, 320), maxWidth) : Math.max(rect.width, 320)
       const left = Math.min(Math.max(rect.left, 8), Math.max(window.innerWidth - width - 8, 8))
       setAnchor({ top: rect.bottom + 4, left, width })
     }
@@ -357,6 +367,8 @@ export function TopbarSearchInline({
           variant="ghost"
           size="lg"
           onClick={expandAndFocus}
+          aria-expanded={false}
+          aria-controls={SEARCH_PANEL_ID}
           aria-label={t('search.dialog.actions.openGlobalSearch', 'Open global search')}
           title={t('search.dialog.actions.openGlobalSearch', 'Open global search')}
         >
@@ -367,13 +379,35 @@ export function TopbarSearchInline({
   }
 
   return (
-    <div
-      ref={(el) => {
-        containerRef.current = el
-      }}
-      data-search-expanded="true"
-      className="relative min-w-0 sm:w-[260px] md:w-[320px] max-sm:absolute max-sm:inset-x-3 max-sm:top-1/2 max-sm:-translate-y-1/2 max-sm:z-popover"
-    >
+    <>
+      <span
+        ref={(el) => {
+          toggleRef.current = el
+        }}
+        className="inline-flex sm:hidden"
+      >
+        <IconButton
+          type="button"
+          variant="ghost"
+          size="lg"
+          onClick={collapseAndReset}
+          aria-label={t('search.dialog.actions.cancel', 'Cancel (Esc)')}
+          title={t('search.dialog.actions.cancel', 'Cancel (Esc)')}
+          aria-expanded={true}
+          aria-controls={SEARCH_PANEL_ID}
+          className="bg-muted text-foreground"
+        >
+          <Search className="size-4" aria-hidden="true" />
+        </IconButton>
+      </span>
+      <div
+        id={SEARCH_PANEL_ID}
+        ref={(el) => {
+          containerRef.current = el
+        }}
+        data-search-expanded="true"
+        className="relative min-w-0 sm:w-64 md:w-80 max-sm:absolute max-sm:inset-x-0 max-sm:top-full max-sm:z-popover max-sm:border-b max-sm:bg-background max-sm:px-3 max-sm:py-2 max-sm:shadow-sm"
+      >
       <div
         className={cn(
           'flex h-9 items-center gap-2 rounded-md border border-input bg-background px-3 text-sm shadow-xs transition-colors hover:bg-muted/40',
@@ -393,10 +427,12 @@ export function TopbarSearchInline({
           onFocus={() => setOpen(true)}
           onKeyDown={handleKeyDown}
           placeholder={t('search.dialog.actions.search', 'Search')}
-          aria-label={t('search.dialog.actions.openGlobalSearch', 'Search')}
+          role="combobox"
+          aria-label={t('search.dialog.actions.search', 'Search')}
           aria-autocomplete="list"
-          aria-expanded={open}
-          aria-controls="topbar-search-results"
+          aria-expanded={listboxVisible}
+          aria-controls={listboxVisible ? RESULTS_LISTBOX_ID : undefined}
+          aria-activedescendant={listboxVisible ? resultOptionId(selectedIndex) : undefined}
           className="flex-1 min-w-0 bg-transparent placeholder:text-muted-foreground/70 focus:outline-none"
           // Inline search; no need for native browser autocomplete or autocapitalize
           autoComplete="off"
@@ -428,7 +464,6 @@ export function TopbarSearchInline({
         <div
           ref={popoverRef}
           id="topbar-search-results"
-          role="listbox"
           style={{ position: 'fixed', top: anchor.top, left: anchor.left, width: anchor.width }}
           className="z-popover rounded-md border bg-popover text-popover-foreground shadow-md"
         >
@@ -465,8 +500,20 @@ export function TopbarSearchInline({
             </div>
           ) : null}
 
+          {!loading && hasOnlyPartialMatches(results) ? (
+            <p role="status" className="border-b px-3 py-1.5 text-xs text-muted-foreground">
+              {t('search.results.partialMatchHint', 'No results contain all the words. Showing results that match some of them.')}
+            </p>
+          ) : null}
+
           {results.length > 0 ? (
-            <div ref={listRef} className="max-h-[380px] overflow-y-auto p-1">
+            <div
+              ref={listRef}
+              id={RESULTS_LISTBOX_ID}
+              role="listbox"
+              aria-label={t('search.dialog.results.label', 'Search results')}
+              className="max-h-96 overflow-y-auto p-1"
+            >
               {results.map((result, index) => {
                 const presenter = result.presenter
                 const isActive = index === selectedIndex
@@ -476,11 +523,14 @@ export function TopbarSearchInline({
                   <button
                     key={`${result.entityId}:${result.recordId}`}
                     type="button"
+                    id={resultOptionId(index)}
                     data-active={isActive}
                     onClick={() => openResult(result)}
                     onMouseEnter={() => setSelectedIndex(index)}
                     role="option"
                     aria-selected={isActive}
+                    // Focus stays in the field; the arrows move the highlight.
+                    tabIndex={-1}
                     className={cn(
                       'flex w-full items-start gap-3 rounded-sm px-2 py-2 text-left transition-colors',
                       isActive ? 'bg-muted' : 'hover:bg-muted/60',
@@ -525,7 +575,8 @@ export function TopbarSearchInline({
         </div>,
         document.body,
       ) : null}
-    </div>
+      </div>
+    </>
   )
 }
 

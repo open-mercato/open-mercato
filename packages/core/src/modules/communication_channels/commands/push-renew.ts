@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import type { AwilixContainer } from 'awilix'
-import { pushRegister } from './push-register'
+import { pushRegister, type PushRegisterOptions } from './push-register'
 
 /**
  * Spec C § Phase C4 — Renew a push registration.
@@ -34,12 +34,14 @@ export async function pushRenew(params: {
   container: AwilixContainer
   scope: PushRenewScope
   input: { channelId: string }
+  options?: PushRegisterOptions
 }): Promise<PushRenewResult> {
   const input = pushRenewSchema.parse(params.input)
   const result = await pushRegister({
     container: params.container,
     scope: params.scope,
     input: { channelId: input.channelId },
+    ...(params.options ? { options: params.options } : {}),
   })
   return {
     channelId: result.channelId,

@@ -23,6 +23,9 @@ import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import { DefaultSalesCalculationService } from '../../services/salesCalculationService'
 import { SalesOrder, SalesQuote, SalesShipment, SalesShipmentItem } from '../../data/entities'
 import { createSalesDocumentLockKyselyFixture } from './salesDocumentLockFixture'
+import { omitNullLineNumerics } from '../../lib/lineSnapshotInput'
+import { registerShippingProvider } from '../../lib/providers/registry'
+import { ensureProviderTotalsCalculator } from '../../lib/providers/totals'
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({
@@ -597,4 +600,202 @@ describe.each([
     expect(num(document.taxTotalAmount)).toBeCloseTo(20.7, 4)
     expect(num(document.grandTotalGrossAmount)).toBeCloseTo(120.7, 4)
   })
+})
+
+describe.each([
+  { upsertCommandId: 'sales.orders.lines.upsert', documentIdField: 'orderId' },
+  { upsertCommandId: 'sales.quotes.lines.upsert', documentIdField: 'quoteId' },
+])('$upsertCommandId — clearing the discount of an existing line', ({ upsertCommandId, documentIdField }) => {
+  beforeAll(async () => {
+    await import('../documents')
+  })
+
+  afterEach(() => {
+    delete (globalThis as any).__discountWorld
+  })
+
+  it.each([
+    { label: 'an explicit null discountAmount', discount: { discountAmount: null }, totalNetAmount: 100 },
+    { label: 'an explicit zero discountAmount', discount: { discountAmount: 0 }, totalNetAmount: 100 },
+    { label: 'an omitted discountAmount', discount: {}, totalNetAmount: 90 },
+  ])('writes the line total for $label', async ({ discount, totalNetAmount }) => {
+    setWorld([
+      buildLine({
+        id: EDITED_LINE_ID,
+        quantity: '4',
+        unitPriceNet: '25',
+        unitPriceGross: '25',
+        discountAmount: '10',
+        discountPercent: '0',
+        totalNetAmount: '90',
+        totalGrossAmount: '90',
+      }),
+    ])
+
+    const lines = await runUpsert(
+      {
+        id: EDITED_LINE_ID,
+        [documentIdField]: ORDER_ID,
+        organizationId: ORG_ID,
+        tenantId: TENANT_ID,
+        currencyCode: 'USD',
+        kind: 'product',
+        quantity: 4,
+        unitPriceNet: 25,
+        unitPriceGross: 25,
+        discountPercent: 0,
+        taxRate: 0,
+        ...discount,
+      },
+      upsertCommandId,
+    )
+
+    const edited = lines.get(EDITED_LINE_ID)!
+    expect(num(edited.totalNetAmount)).toBeCloseTo(totalNetAmount, 4)
+    expect(num(edited.discountAmount)).toBeCloseTo(100 - totalNetAmount, 4)
+  })
+})
+
+describe.each([
+  { createCommandId: 'sales.orders.create' },
+  { createCommandId: 'sales.quotes.create' },
+])('$createCommandId — a numeric null on a computed line', ({ createCommandId }) => {
+  beforeAll(async () => {
+    await import('../documents')
+  })
+
+  afterEach(() => {
+    delete (globalThis as any).__discountWorld
+  })
+
+  const GROSS_ONLY_LINE = {
+    kind: 'product',
+    lineNumber: 1,
+    name: 'Gross-priced item',
+    currencyCode: 'USD',
+    quantity: 1,
+    unitPriceNet: null,
+    unitPriceGross: 120,
+    taxRate: 20,
+  }
+
+  it('keeps reading an explicit null unit net price as zero', async () => {
+    const [line] = await runDocumentCreate(createCommandId, [GROSS_ONLY_LINE])
+    expect(num(line.unitPriceNet)).toBe(0)
+  })
+
+  it('derives the unit net price from gross once omitNullLineNumerics drops the null', async () => {
+    const [line] = await runDocumentCreate(createCommandId, [omitNullLineNumerics(GROSS_ONLY_LINE)])
+    expect(num(line.unitPriceNet)).toBeCloseTo(100, 4)
+    expect(num(line.totalNetAmount)).toBeCloseTo(100, 4)
+    expect(num(line.totalGrossAmount)).toBeCloseTo(120, 4)
+  })
+})
+
+describe('document currency integrity at persistence boundaries', () => {
+  beforeAll(async () => {
+    await import('../documents')
+  })
+
+  it.each(['sales.orders.create', 'sales.quotes.create'])('rejects native PLN lines on a USD document in %s', async (commandId) => {
+    await expect(runDocumentCreate(commandId, [{ kind: 'product', name: 'PLN catalog item', currencyCode: 'PLN', quantity: 2, unitPriceNet: 100, unitPriceGross: 100 }])).rejects.toMatchObject({ status: 400 })
+  })
+
+  it.each([
+    ['sales.orders.lines.upsert', 'orderId'],
+    ['sales.quotes.lines.upsert', 'quoteId'],
+  ])('does not silently switch an empty document currency in %s', async (commandId, documentKey) => {
+    const document = setWorld([])
+    const em = makeEm()
+    await expect(commandRegistry.get(commandId)!.execute({ body: {
+      [documentKey]: ORDER_ID, organizationId: ORG_ID, tenantId: TENANT_ID,
+      kind: 'service', name: 'PLN service', currencyCode: 'PLN', quantity: 1, unitPriceNet: 100, unitPriceGross: 100,
+    } } as never, makeCtx(em) as never)).rejects.toMatchObject({ status: 400 })
+    expect(document.currencyCode).toBe('USD')
+    expect(em.persist).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['sales.orders.adjustments.upsert', 'orderId'],
+    ['sales.quotes.adjustments.upsert', 'quoteId'],
+  ])('rejects a foreign shipping cost before persisting totals in %s', async (commandId, documentKey) => {
+    const document = setWorld([buildLine({ id: EDITED_LINE_ID, quantity: '3', unitPriceNet: '100', unitPriceGross: '100', discountAmount: '0', discountPercent: '0', totalNetAmount: '300', totalGrossAmount: '300' })])
+    const em = makeEm()
+    await expect(commandRegistry.get(commandId)!.execute({ body: {
+      [documentKey]: ORDER_ID, organizationId: ORG_ID, tenantId: TENANT_ID,
+      kind: 'shipping', scope: 'order', currencyCode: 'PLN', amountNet: 19.8, amountGross: 19.8,
+    } } as never, makeCtx(em) as never)).rejects.toMatchObject({ status: 400 })
+    expect(document.currencyCode).toBe('USD')
+    expect(em.persist).not.toHaveBeenCalled()
+  })
+  it('persists same-currency shipping without changing the existing line amounts', async () => {
+    const line = buildLine({ id: EDITED_LINE_ID, quantity: '3', unitPriceNet: '100', unitPriceGross: '123', discountAmount: '0', discountPercent: '0', totalNetAmount: '300', totalGrossAmount: '369' })
+    const document = setWorld([line])
+    const em = makeEm()
+    await commandRegistry.get('sales.orders.adjustments.upsert')!.execute({ body: {
+      orderId: ORDER_ID, organizationId: ORG_ID, tenantId: TENANT_ID,
+      kind: 'shipping', scope: 'order', currencyCode: 'USD', amountNet: 19.8, amountGross: 19.8,
+    } } as never, makeCtx(em) as never)
+    expect(document.currencyCode).toBe('USD')
+    expect(num((document as Record<string, unknown>).grandTotalNetAmount)).toBeCloseTo(319.8, 4)
+    expect(line.totalNetAmount).toBe('300')
+    expect(em.persist).toHaveBeenCalledWith(expect.objectContaining({ currencyCode: 'USD', amountNet: '19.8' }))
+  })
+
+  it('persists an explicit PLN shipping charge and PLN totals on a PLN order', async () => {
+    const line = buildLine({ id: EDITED_LINE_ID, quantity: '3', unitPriceNet: '100', unitPriceGross: '123', discountAmount: '0', discountPercent: '0', totalNetAmount: '300', totalGrossAmount: '369' })
+    Object.assign(line, { currencyCode: 'PLN', taxRate: '23', taxAmount: '69' })
+    const document = setWorld([line])
+    document.currencyCode = 'PLN'
+    const quote = { providerKey: 'test-foreign-carrier', currencyCode: 'USD', baseRateNet: '10', baseRateGross: '12.3' }
+    Object.assign(document, { shippingMethodSnapshot: quote })
+    const calculate = jest.fn(async () => ({ adjustments: [{ kind: 'shipping' as const, amountNet: 10, amountGross: 12.3, currencyCode: 'USD' }] }))
+    const unregister = registerShippingProvider({ key: 'test-foreign-carrier', label: 'Test carrier', calculate })
+    ensureProviderTotalsCalculator()
+    try {
+      const em = makeEm()
+      await commandRegistry.get('sales.orders.adjustments.upsert')!.execute({ body: {
+        orderId: ORDER_ID, organizationId: ORG_ID, tenantId: TENANT_ID,
+        kind: 'shipping', scope: 'order', currencyCode: 'PLN', amountNet: '80', amountGross: '98.4',
+        metadata: { shipmentId: 'shipment-id', shippingMethodId: 'usd-method', calculation: 'manual_document_currency', taxRate: 23, taxRateId: 'chosen-tax-class', manualOverride: true },
+        calculatorKey: 'shipping-provider:test-foreign-carrier',
+      } } as never, makeCtx(em) as never)
+      expect(document.currencyCode).toBe('PLN')
+      expect(num((document as Record<string, unknown>).grandTotalNetAmount)).toBeCloseTo(380, 4)
+      expect(num((document as Record<string, unknown>).grandTotalGrossAmount)).toBeCloseTo(467.4, 4)
+      expect(num((document as Record<string, unknown>).taxTotalAmount)).toBeCloseTo(87.4, 4)
+      expect(line.totalNetAmount).toBe('300')
+      expect(em.persist).toHaveBeenCalledWith(expect.objectContaining({ currencyCode: 'PLN', amountNet: '80', amountGross: '98.4' }))
+      expect(calculate).not.toHaveBeenCalled()
+      expect(document.shippingMethodSnapshot).toEqual(quote)
+    } finally {
+      unregister()
+    }
+  })
+
+  it.each(['document', 'line', 'adjustment'] as const)('rejects foreign calculator output at the %s boundary without persisting', async (boundary) => {
+    const line = buildLine({ id: EDITED_LINE_ID, unitPriceNet: '100', unitPriceGross: '123', totalNetAmount: '100', totalGrossAmount: '123' })
+    const document = setWorld([line])
+    const before = structuredClone({ document, line })
+    const em = makeEm()
+    const ctx = makeCtx(em)
+    const calculation = new DefaultSalesCalculationService(null)
+    ctx.container.register('salesCalculationService', asValue({
+      calculateLine: calculation.calculateLine.bind(calculation),
+      calculateDocumentTotals: async (input: Parameters<DefaultSalesCalculationService['calculateDocumentTotals']>[0]) => {
+        const result = await calculation.calculateDocumentTotals(input)
+        if (boundary === 'document') result.currencyCode = 'EUR'
+        if (boundary === 'line') result.lines[0].line.currencyCode = 'EUR'
+        if (boundary === 'adjustment') result.adjustments[0].currencyCode = 'EUR'
+        return result
+      },
+    }))
+    await expect(commandRegistry.get('sales.orders.adjustments.upsert')!.execute({ body: {
+      orderId: ORDER_ID, organizationId: ORG_ID, tenantId: TENANT_ID,
+      kind: 'shipping', scope: 'order', currencyCode: 'USD', amountNet: '10', amountGross: '10',
+    } } as never, ctx as never)).rejects.toMatchObject({ status: 400 })
+    expect(em.persist).not.toHaveBeenCalled()
+    expect({ document, line }).toEqual(before)
+  })
+
 })

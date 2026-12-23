@@ -4,6 +4,20 @@ import path from 'node:path'
 import { createEnvFileFromExample, fillEmptyEnvSecrets } from '../env-example'
 
 const fixedRandom = (size: number) => Buffer.alloc(size, 0xcd)
+const KEY_NAMES = ['TENANT_DATA_ENCRYPTION_FALLBACK_KEY', 'TENANT_DATA_ENCRYPTION_KEY'] as const
+const savedKeys = Object.fromEntries(KEY_NAMES.map((key) => [key, process.env[key]]))
+
+beforeEach(() => {
+  for (const key of KEY_NAMES) delete process.env[key]
+})
+
+afterEach(() => {
+  for (const key of KEY_NAMES) {
+    const value = savedKeys[key]
+    if (value === undefined) delete process.env[key]
+    else process.env[key] = value
+  }
+})
 
 describe('env-example', () => {
   it('generates an empty tenant encryption key without touching other lines', () => {

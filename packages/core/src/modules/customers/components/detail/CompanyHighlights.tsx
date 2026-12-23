@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { useDetailReadOnly } from '@open-mercato/ui/backend/detail/DetailReadOnly'
 import { FormHeader } from '@open-mercato/ui/backend/forms'
 import { VersionHistoryAction } from '@open-mercato/ui/backend/version-history'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
@@ -11,6 +12,8 @@ import {
   type InlineFieldProps,
   type NextInteractionPayload,
 } from './InlineEditors'
+import { CreatedByFact } from './CreatedByFact'
+import { LastContactedFact } from './LastContactedFact'
 
 type CompanyHighlightsCompany = {
   id: string
@@ -18,6 +21,7 @@ type CompanyHighlightsCompany = {
   primaryEmail?: string | null
   primaryPhone?: string | null
   status?: string | null
+  lastContactedAt?: string | null
   nextInteractionAt?: string | null
   nextInteractionName?: string | null
   nextInteractionRefId?: string | null
@@ -53,6 +57,8 @@ export type CompanyHighlightsProps = {
   onDelete: () => void
   isDeleting: boolean
   utilityActions?: React.ReactNode
+  createdByUserId?: string | null
+  createdByName?: string | null
 }
 
 export function CompanyHighlights({
@@ -67,7 +73,10 @@ export function CompanyHighlights({
   onDelete,
   isDeleting,
   utilityActions,
+  createdByUserId,
+  createdByName,
 }: CompanyHighlightsProps) {
+  const readOnly = useDetailReadOnly()
   const t = useT()
   const historyFallbackId =
     profile?.id && profile.id !== company.id ? profile.id : undefined
@@ -107,9 +116,7 @@ export function CompanyHighlights({
             containerClassName="max-w-full"
           />
         }
-        onDelete={() => {
-          onDelete()
-        }}
+        onDelete={readOnly ? undefined : onDelete}
         isDeleting={isDeleting}
         deleteLabel={t('customers.companies.detail.actions.delete', 'Delete company')}
       />
@@ -156,6 +163,8 @@ export function CompanyHighlights({
           onSave={onNextInteractionSave}
           activateOnClick
         />
+        <LastContactedFact variant="highlight" value={company.lastContactedAt} />
+        <CreatedByFact createdByUserId={createdByUserId} createdByName={createdByName} variant="highlight" />
       </div>
     </div>
   )

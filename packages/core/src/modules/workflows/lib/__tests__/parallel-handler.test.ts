@@ -1,6 +1,6 @@
 import { describe, test, expect, jest, beforeEach, afterEach } from '@jest/globals'
-import { applyParallelJoinOutputMapping, openFork, resumeBranchAfterActivities } from '../parallel-handler'
-import { WorkflowBranchInstance, WorkflowEvent, WorkflowInstance } from '../../data/entities'
+import { advanceBranches, applyParallelJoinOutputMapping, openFork, resumeBranchAfterActivities } from '../parallel-handler'
+import { UserTask, WorkflowBranchInstance, WorkflowEvent, WorkflowInstance } from '../../data/entities'
 
 jest.mock('../step-handler', () => ({
   executeStep: jest.fn(),
@@ -96,6 +96,47 @@ function makeDefinition() {
     },
   } as any
 }
+
+test('sibling cancellation closes pending and claimed tasks in its scope and preserves terminal tasks', async () => {
+  const { em, created } = makeEmStub()
+  const instance = makeInstance()
+  instance.activeForkStepId = 'fork'
+  const failed = { id: 'failed', forkStepId: 'fork', branchKey: 'failed', status: 'FAILED' }
+  const sibling = { id: 'sibling', forkStepId: 'fork', branchKey: 'sibling', status: 'PAUSED' }
+  const scope = { workflowInstanceId: instance.id, branchInstanceId: sibling.id, tenantId, organizationId }
+  const completed = { ...scope, status: 'COMPLETED', formData: { approved: true } }
+  const pending = { ...scope, status: 'PENDING' }
+  const claimed = { ...scope, status: 'IN_PROGRESS' }
+  const foreign = { ...pending, organizationId: 'another-organization' }
+  em.find = jest.fn(async (entity: unknown) => entity === WorkflowBranchInstance ? [failed, sibling] : [])
+  em.nativeUpdate = jest.fn(async (
+    _entity: unknown, where: Record<string, unknown>, changes: Record<string, unknown>,
+  ) => {
+    const matching = [completed, pending, claimed, foreign].filter((task) =>
+      Object.entries(where).every(([key, value]) =>
+        typeof value === 'object' && value !== null && '$in' in value
+          ? (value.$in as string[]).includes(task[key as keyof typeof pending])
+          : task[key as keyof typeof pending] === value,
+      ),
+    )
+    matching.forEach((task) => Object.assign(task, changes))
+    return matching.length
+  })
+
+  await expect(advanceBranches(em, {} as never, instance, makeDefinition(), {})).resolves.toMatchObject({
+    outcome: 'failed',
+  })
+
+  expect(em.nativeUpdate).toHaveBeenCalledWith(
+    UserTask, { ...scope, status: { $in: ['PENDING', 'IN_PROGRESS'] } }, { status: 'CANCELLED', updatedAt: expect.any(Date) },
+  )
+  expect(completed).toMatchObject({ status: 'COMPLETED', formData: { approved: true } })
+  expect(pending.status).toBe('CANCELLED')
+  expect(claimed.status).toBe('CANCELLED')
+  expect(foreign.status).toBe('PENDING')
+  expect(sibling.status).toBe('CANCELLED')
+  expect(created.map(({ data }) => data.eventType)).toEqual(['PARALLEL_BRANCH_CANCELLED', 'PARALLEL_FORK_FAILED'])
+})
 
 describe('openFork', () => {
   beforeEach(() => {
@@ -304,5 +345,97 @@ describe('resumeBranchAfterActivities', () => {
     expect(result).toEqual({ continueExecution: false })
     expect(branch.status).toBe('WAITING_FOR_ACTIVITIES')
     expect(em.flush).not.toHaveBeenCalled()
+  })
+
+  test('persists step details and errorCode on branch failure during async resume and clears stale details when absent', async () => {
+    const instance = makeInstance()
+    const definition = {
+      id: instance.definitionId,
+      definition: { steps: [{ stepId: 'review', stepType: 'USER_TASK' }], transitions: [] },
+    }
+    const details = { stepId: 'review', i18n: { key: 'workflows.validation.taskDeadline.invalidResolvedAt', params: { authored: '{{context.dueDate}}', resolved: 'soon' } } }
+    const branch = {
+      id: '00000000-0000-4000-8000-000000000033',
+      workflowInstanceId: instance.id,
+      status: 'WAITING_FOR_ACTIVITIES',
+      branchKey: 'branch-a',
+      currentStepId: 'start',
+      joinStepId: 'join',
+      pendingTransition: { fromStepId: 'start', toStepId: 'review', transitionId: 't1', userId: 'u1' },
+      contextNamespace: { _pendingAsyncActivities: [{ activityId: 'prep', jobId: 'job-1' }] },
+      errorDetails: { stale: true },
+      tenantId,
+      organizationId,
+      updatedAt: new Date(),
+    } as any
+    const events = [
+      { eventType: 'ACTIVITY_COMPLETED', eventData: { async: true, activityId: 'prep', jobId: 'job-1', output: { ok: true } } },
+    ]
+    const em: any = {
+      async findOne(entity: any) {
+        if (entity === WorkflowBranchInstance) return branch
+        if (entity === WorkflowInstance) return instance
+        return definition
+      },
+      async find(entity: any, where: any) {
+        if (entity !== WorkflowEvent) return []
+        return typeof where?.eventType === 'string' ? events.filter((event) => event.eventType === where.eventType) : events
+      },
+      async count(entity: any, where: any) {
+        return entity === WorkflowEvent ? events.filter((event) => event.eventType === where.eventType).length : 0
+      },
+      create: jest.fn((_e: unknown, payload: Record<string, unknown>) => payload),
+      persist() { return em },
+      flush: jest.fn().mockResolvedValue(undefined),
+    }
+
+    const { executeStep } = jest.requireMock('../step-handler') as { executeStep: jest.Mock }
+    executeStep.mockReset()
+    executeStep.mockResolvedValueOnce({
+      status: 'FAILED',
+      error: 'Invalid user task "deadlineAt"',
+      details,
+      errorCode: 'invoke_agent_input_unresolved',
+    })
+
+    await resumeBranchAfterActivities(em, { resolve: jest.fn() } as any, instance.id, branch.id)
+
+    expect(branch.status).toBe('FAILED')
+    expect(branch.errorDetails).toEqual({ ...details, code: 'invoke_agent_input_unresolved' })
+
+    // Re-failing with no details clears stale branch.errorDetails to null
+    branch.status = 'WAITING_FOR_ACTIVITIES'
+    branch.pendingTransition = { fromStepId: 'start', toStepId: 'review', transitionId: 't1', userId: 'u1' }
+    branch.contextNamespace = { _pendingAsyncActivities: [{ activityId: 'prep', jobId: 'job-1' }] }
+    executeStep.mockResolvedValueOnce({ status: 'FAILED', error: 'Plain failure' })
+
+    await resumeBranchAfterActivities(em, { resolve: jest.fn() } as any, instance.id, branch.id)
+
+    expect(branch.status).toBe('FAILED')
+    expect(branch.errorDetails).toBeNull()
+  })
+})
+
+describe('advanceBranches', () => {
+  test('a failed branch hands its error details to the instance', async () => {
+    const { em } = makeEmStub()
+    const errorDetails = { i18n: { key: 'workflows.some.key', params: {} } }
+    em.find = async () => [
+      {
+        id: 'branch-1',
+        branchKey: 'a',
+        status: 'FAILED',
+        errorMessage: 'English',
+        errorDetails,
+        forkStepId: 'fork',
+      },
+    ]
+    const instance = { ...makeInstance(), status: 'RUNNING', activeForkStepId: 'fork' }
+
+    const result = await advanceBranches(em, {} as never, instance as never, { definition: { steps: [], transitions: [] } } as never, {
+      workflowContext: {},
+    } as never)
+
+    expect(result).toEqual({ outcome: 'failed', error: 'English', details: errorDetails })
   })
 })

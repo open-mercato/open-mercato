@@ -25,6 +25,8 @@
 
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 export const DEFAULT_BASE_REF = 'origin/main'
@@ -103,10 +105,12 @@ function splitPackagePath(changedPath) {
 }
 
 /**
+ * Filters, deduplicates, sorts, and caps changed files per allowlisted package.
+ *
  * @param {string[]} changedFiles paths relative to the repository root
- * @returns {{ matrix: { include: Array<{ package: string, mutate: string }> }, dropped: Array<{ package: string, files: string[] }> }}
+ * @returns {Array<{ packageName: string, kept: string[], truncated: string[] }>}
  */
-export function computeScope(changedFiles, options = {}) {
+export function selectScopedFiles(changedFiles, options = {}) {
   const { allowlist = ALLOWLISTED_PACKAGES, maxFiles = DEFAULT_MAX_FILES } = options
   const byPackage = new Map()
 
@@ -121,19 +125,145 @@ export function computeScope(changedFiles, options = {}) {
     else existing.push(split.relativePath)
   }
 
+  const selected = []
+  for (const packageName of [...byPackage.keys()].sort(compareByCodePoint)) {
+    const files = [...new Set(byPackage.get(packageName))].sort(compareByCodePoint)
+    selected.push({
+      packageName,
+      kept: files.slice(0, maxFiles),
+      truncated: files.slice(maxFiles),
+    })
+  }
+
+  return selected
+}
+
+/**
+ * @param {string[]} changedFiles paths relative to the repository root
+ * @returns {{ matrix: { include: Array<{ package: string, mutate: string }> }, dropped: Array<{ package: string, files: string[] }> }}
+ */
+export function computeScope(changedFiles, options = {}) {
+  const { changedLines = null } = options
+  const selected = selectScopedFiles(changedFiles, options)
+
   const include = []
   const dropped = []
 
-  for (const packageName of [...byPackage.keys()].sort(compareByCodePoint)) {
-    const files = [...new Set(byPackage.get(packageName))].sort(compareByCodePoint)
-    const kept = files.slice(0, maxFiles)
-    const truncated = files.slice(maxFiles)
+  for (const { packageName, kept, truncated } of selected) {
+    const mutate =
+      changedLines === null
+        ? kept
+        : kept.flatMap((file) => toMutationRanges(file, changedLines.get(`packages/${packageName}/${file}`)))
 
-    if (kept.length > 0) include.push({ package: packageName, mutate: kept.join(',') })
+    if (mutate.length > 0) include.push({ package: packageName, mutate: mutate.join(',') })
     if (truncated.length > 0) dropped.push({ package: packageName, files: truncated })
   }
 
   return { matrix: { include }, dropped }
+}
+
+/**
+ * A file's added or modified lines as Stryker mutation ranges (`file:start-end`), so a
+ * pull request mutates the code it wrote rather than every line of the files it
+ * touched. A one-line fix in a 3,000-line shared file otherwise produces thousands of
+ * mutants for untouched code and blows the job's timeout (PR #10787: 58 changed lines,
+ * 4,907 mutants). A file with no added lines — a pure deletion or a rename — has
+ * nothing new to mutate and yields no entry.
+ */
+function toMutationRanges(file, ranges) {
+  if (!Array.isArray(ranges)) return []
+  return ranges.map((range) => `${file}:${range.start}-${range.end}`)
+}
+
+const DIFF_FILE_HEADER = /^\+\+\+ b\/(.+)$/
+const DIFF_HUNK_HEADER = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/
+
+/**
+ * Parses `git diff --unified=0` output into the added/modified line ranges of each
+ * file, keyed by repository-root path. Adjacent hunks are merged so the mutate list
+ * stays short.
+ *
+ * @returns {Map<string, Array<{ start: number, end: number }>>}
+ */
+export function parseChangedLineRanges(diffOutput) {
+  const rangesByFile = new Map()
+  let currentFile = null
+
+  for (const line of String(diffOutput ?? '').split('\n')) {
+    const fileMatch = DIFF_FILE_HEADER.exec(line)
+    if (fileMatch !== null) {
+      currentFile = fileMatch[1]
+      continue
+    }
+    if (line.startsWith('+++ ')) {
+      currentFile = null
+      continue
+    }
+
+    const hunkMatch = DIFF_HUNK_HEADER.exec(line)
+    if (hunkMatch === null || currentFile === null) continue
+
+    const start = Number(hunkMatch[1])
+    const count = hunkMatch[2] === undefined ? 1 : Number(hunkMatch[2])
+    if (count === 0) continue
+
+    const end = start + count - 1
+    const ranges = rangesByFile.get(currentFile) ?? []
+    const previous = ranges[ranges.length - 1]
+    if (previous !== undefined && start <= previous.end + 1) previous.end = Math.max(previous.end, end)
+    else ranges.push({ start, end })
+    rangesByFile.set(currentFile, ranges)
+  }
+
+  return rangesByFile
+}
+
+export function readChangedLineRanges(baseRef, runGit = defaultRunGit, paths = null) {
+  if (Array.isArray(paths) && paths.length === 0) return new Map()
+  const gitArgs = ['diff', '--unified=0', '--no-color', '--no-ext-diff', '--diff-filter=d', `${baseRef}...HEAD`]
+  if (Array.isArray(paths)) {
+    const uniquePaths = [...new Set(paths)]
+    gitArgs.push('--', ...uniquePaths.map((filePath) => `:(top,literal)${filePath}`))
+  }
+  return parseChangedLineRanges(runGit(gitArgs))
+}
+
+/**
+ * Reads non-deleted changed files together with rename/copy source paths from `git diff`.
+ * Passing both source and destination paths to a pathspec-scoped `git diff` preserves
+ * Git's rename detection so pure renames emit no added lines and edited renames emit
+ * only the modified lines.
+ *
+ * @returns {{ files: string[], renameSources: Map<string, string> }}
+ */
+export function readChangedEntries(baseRef, runGit = defaultRunGit) {
+  const output = runGit(['diff', '--name-status', '-z', '--diff-filter=d', `${baseRef}...HEAD`])
+  const tokens = String(output ?? '').split('\0')
+  const files = []
+  const renameSources = new Map()
+
+  for (let index = 0; index < tokens.length; ) {
+    const status = tokens[index]
+    if (status === '' || status === undefined) {
+      index += 1
+      continue
+    }
+    if (status.startsWith('R') || status.startsWith('C')) {
+      const oldPath = tokens[index + 1]
+      const newPath = tokens[index + 2]
+      index += 3
+      if (newPath) {
+        files.push(newPath)
+        if (oldPath) renameSources.set(newPath, oldPath)
+      }
+      continue
+    }
+    const filePath = tokens[index + 1]
+    index += 2
+    if (filePath) files.push(filePath)
+  }
+
+  return { files, renameSources }
 }
 
 export function readChangedFiles(baseRef, runGit = defaultRunGit) {
@@ -145,7 +275,17 @@ export function readChangedFiles(baseRef, runGit = defaultRunGit) {
 }
 
 function defaultRunGit(args) {
-  return execFileSync('git', args, { encoding: 'utf8' })
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'stryker-git-'))
+  const outputPath = path.join(directory, 'stdout')
+  let outputDescriptor
+  try {
+    outputDescriptor = fs.openSync(outputPath, 'w')
+    execFileSync('git', args, { stdio: ['ignore', outputDescriptor, 'pipe'] })
+    return fs.readFileSync(outputPath, 'utf8')
+  } finally {
+    if (outputDescriptor !== undefined) fs.closeSync(outputDescriptor)
+    fs.rmSync(directory, { recursive: true, force: true })
+  }
 }
 
 export function parseArgs(argv) {
@@ -185,11 +325,20 @@ export function explicitChangedFiles(packageName, mutateList) {
 
 function main() {
   const args = parseArgs(process.argv.slice(2))
-  const changedFiles =
-    args.package === null && args.mutate === null
-      ? readChangedFiles(args.base)
-      : explicitChangedFiles(args.package, args.mutate)
-  const { matrix, dropped } = computeScope(changedFiles)
+  const isDiff = args.package === null && args.mutate === null
+  const diffEntries = isDiff ? readChangedEntries(args.base) : null
+  const changedFiles = isDiff ? diffEntries.files : explicitChangedFiles(args.package, args.mutate)
+  const candidatePaths = isDiff
+    ? selectScopedFiles(changedFiles).flatMap(({ packageName, kept }) =>
+        kept.flatMap((file) => {
+          const fullPath = `packages/${packageName}/${file}`
+          const sourcePath = diffEntries.renameSources.get(fullPath)
+          return sourcePath ? [sourcePath, fullPath] : [fullPath]
+        }),
+      )
+    : null
+  const changedLines = isDiff ? readChangedLineRanges(args.base, defaultRunGit, candidatePaths) : null
+  const { matrix, dropped } = computeScope(changedFiles, { changedLines })
 
   for (const entry of dropped) {
     process.stderr.write(

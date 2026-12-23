@@ -197,8 +197,10 @@ export class AttachmentQuotaService {
     })
   }
 
-  async markStored(id: string, leaseToken: string): Promise<void> {
-    await this.transition(id, leaseToken, 'storing', 'stored')
+  async markStored(id: string, leaseToken: string, ttlMs = DEFAULT_RESERVATION_TTL_MS): Promise<void> {
+    await this.transition(id, leaseToken, 'storing', 'stored', {
+      expires_at: new Date(Date.now() + Math.max(1_000, ttlMs)),
+    })
   }
 
   async completeAttachment(id: string, leaseToken: string, manager: EntityManager = this.em): Promise<void> {
@@ -242,17 +244,19 @@ export class AttachmentQuotaService {
 
   async releaseCommittedByPath(input: {
     tenantId: string
+    organizationId?: string
     storageDriver: string
     storagePath: string
   }): Promise<void> {
     const db = this.em.getKysely<AttachmentQuotaDatabase>()
-    await db
+    let query = db
       .deleteFrom('attachment_quota_reservations')
       .where('tenant_id', '=', input.tenantId)
       .where('storage_driver', '=', input.storageDriver)
       .where('storage_path', '=', input.storagePath)
       .where('status', '=', 'committed')
-      .execute()
+    if (input.organizationId !== undefined) query = query.where('organization_id', '=', input.organizationId)
+    await query.execute()
   }
 
   async findPendingByUploadTokenHash(uploadTokenHash: string): Promise<AttachmentQuotaReservationRecord | null> {
@@ -271,10 +275,11 @@ export class AttachmentQuotaService {
   async claimPendingByUploadTokenHash(
     uploadTokenHash: string,
     ttlMs = DEFAULT_RESERVATION_TTL_MS,
+    filter?: { source?: AttachmentQuotaSource; storageDriver?: string },
   ): Promise<AttachmentQuotaReservationRecord | null> {
     const db = this.em.getKysely<AttachmentQuotaDatabase>()
     const leaseToken = randomUUID()
-    const row = await db
+    let query = db
       .updateTable('attachment_quota_reservations')
       .set({
         status: 'storing',
@@ -285,8 +290,13 @@ export class AttachmentQuotaService {
       .where('upload_token_hash', '=', uploadTokenHash)
       .where('status', '=', 'reserved')
       .where('expires_at', '>', new Date())
-      .returningAll()
-      .executeTakeFirst()
+    if (filter?.source) {
+      query = query.where('source', '=', filter.source)
+    }
+    if (filter?.storageDriver) {
+      query = query.where('storage_driver', '=', filter.storageDriver)
+    }
+    const row = await query.returningAll().executeTakeFirst()
     return row ? mapReservationRow(row) : null
   }
 

@@ -11,12 +11,14 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@open-mercato/ui/primitives/dialog'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import type { WorkflowInstance, WorkflowEvent } from '../../data/entities'
+import { localizeRuntimeErrorMessage, resolveWorkflowFailureMessage } from '../../lib/workflow-failure-message'
 import { WorkflowGraphReadOnly } from '../WorkflowGraph'
-import { MobileWorkflowTimeline, type TimelineStep } from './MobileWorkflowTimeline'
+import { MobileWorkflowTimeline, resolveMobileTimelineStatus, type TimelineStep } from './MobileWorkflowTimeline'
 import { ChevronDown, ChevronUp, Maximize2 } from 'lucide-react'
 import type { Node, Edge } from '@xyflow/react'
+import { formatDisplayDateTime, formatDisplayTime } from '@open-mercato/ui/primitives/date-format'
 
 interface MobileInstanceOverviewProps {
   instance: WorkflowInstance
@@ -42,6 +44,12 @@ export function MobileInstanceOverview({
   calculateDuration,
 }: MobileInstanceOverviewProps) {
   const t = useT()
+  const locale = useLocale()
+  const failureMessage = resolveWorkflowFailureMessage(
+    instance.errorMessage ? localizeRuntimeErrorMessage(instance.errorMessage, instance.errorDetails, t) : instance.errorMessage,
+    instance.errorDetails,
+    t,
+  )
   const [showFullGraph, setShowFullGraph] = useState(false)
   const [expandedEvents, setExpandedEvents] = useState<Set<string>>(new Set())
 
@@ -63,7 +71,7 @@ export function MobileInstanceOverview({
       id: node.id,
       label: (node.data?.label as string) || node.id,
       type: node.type || 'unknown',
-      status: (node.data?.status as TimelineStep['status']) || 'pending',
+      status: resolveMobileTimelineStatus(node.data?.status),
       duration: (node.data?.duration as string) || null,
     }))
   }, [graphNodes])
@@ -111,12 +119,12 @@ export function MobileInstanceOverview({
           </div>
           <div className="flex items-start justify-between">
             <dt className="text-xs font-medium text-muted-foreground">{t('workflows.instances.fields.startedAt')}</dt>
-            <dd className="text-xs">{new Date(instance.startedAt).toLocaleString()}</dd>
+            <dd className="text-xs">{formatDisplayDateTime(instance.startedAt, locale)}</dd>
           </div>
           {instance.completedAt && (
             <div className="flex items-start justify-between">
               <dt className="text-xs font-medium text-muted-foreground">{t('workflows.instances.fields.completedAt')}</dt>
-              <dd className="text-xs">{new Date(instance.completedAt).toLocaleString()}</dd>
+              <dd className="text-xs">{formatDisplayDateTime(instance.completedAt, locale)}</dd>
             </div>
           )}
           {instance.retryCount > 0 && (
@@ -154,11 +162,11 @@ export function MobileInstanceOverview({
         </div>
       )}
 
-      {instance.errorMessage && (
+      {failureMessage && (
         <div className="rounded-lg border border-destructive bg-destructive/5 p-4">
           <h2 className="mb-2 text-sm font-semibold text-destructive">{t('workflows.instances.fields.lastError')}</h2>
           <pre className="text-xs text-destructive whitespace-pre-wrap font-mono break-all">
-            {instance.errorMessage}
+            {failureMessage}
           </pre>
         </div>
       )}
@@ -185,7 +193,7 @@ export function MobileInstanceOverview({
                       {t(`workflows.events.types.${event.eventType}`) || event.eventType}
                     </span>
                     <span className="text-overline text-muted-foreground">
-                      {new Date(event.occurredAt).toLocaleTimeString()}
+                      {formatDisplayTime(event.occurredAt, locale)}
                     </span>
                   </div>
                   {event.eventData?.toStepId && (
@@ -219,7 +227,7 @@ export function MobileInstanceOverview({
                         </span>
                       </div>
                       <div className="mt-1 text-overline text-muted-foreground">
-                        {new Date(event.occurredAt).toLocaleString()}
+                        {formatDisplayDateTime(event.occurredAt, locale)}
                       </div>
                     </div>
                     {event.eventData && (

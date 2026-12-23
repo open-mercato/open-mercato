@@ -7,6 +7,8 @@ import {
   deleteEntityIfExists,
 } from '@open-mercato/core/helpers/integration/crmFixtures'
 
+export const integrationMeta = { dependsOnModules: ['customers'] }
+
 type SearchResultItem = { entityId?: string; presenter?: { title?: string } | null }
 type SearchResponse = { results?: SearchResultItem[] }
 

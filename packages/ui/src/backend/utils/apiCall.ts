@@ -7,6 +7,7 @@ import { createScopedHeaderStack } from './scopedHeaderStack'
 export type ApiCallOptions<TReturn> = {
   parse?: (res: Response) => Promise<TReturn | null>
   fallback?: TReturn | null
+  inheritScopedHeaders?: boolean
 }
 
 export type ApiCallResult<TReturn> = {
@@ -18,6 +19,29 @@ export type ApiCallResult<TReturn> = {
 }
 
 const scopedRequestHeaders = createScopedHeaderStack()
+
+export type ApiResponseObservation = {
+  ok: boolean
+  status: number
+  response: Response
+  result: unknown
+}
+
+type ApiResponseObserver = (observation: ApiResponseObservation) => void
+const apiResponseObservers: ApiResponseObserver[] = []
+
+export async function withApiResponseObserver<T>(
+  observer: ApiResponseObserver,
+  run: () => Promise<T>,
+): Promise<T> {
+  apiResponseObservers.push(observer)
+  try {
+    return await run()
+  } finally {
+    const index = apiResponseObservers.lastIndexOf(observer)
+    if (index !== -1) apiResponseObservers.splice(index, 1)
+  }
+}
 
 function isAbortError(error: unknown): boolean {
   return typeof error === 'object'
@@ -53,6 +77,10 @@ function mergeHeaders(base: HeadersInit | undefined, extra: Record<string, strin
   return { ...(base as Record<string, string>), ...extra }
 }
 
+export function readScopedApiRequestHeaders(): Readonly<Record<string, string>> {
+  return scopedRequestHeaders.resolveScopedHeaders()
+}
+
 export async function withScopedApiRequestHeaders<T>(
   headers: Record<string, string>,
   run: () => Promise<T>,
@@ -65,11 +93,14 @@ export async function apiCall<TReturn = Record<string, unknown>>(
   init?: RequestInit,
   options?: ApiCallOptions<TReturn>,
 ): Promise<ApiCallResult<TReturn>> {
-  const scopedHeaders = scopedRequestHeaders.resolveScopedHeaders()
+  const inheritScopedHeaders = options?.inheritScopedHeaders !== false
+  const scopedHeaders = inheritScopedHeaders ? scopedRequestHeaders.resolveScopedHeaders() : {}
   const requestInit = Object.keys(scopedHeaders).length > 0
     ? { ...(init ?? {}), headers: mergeHeaders(init?.headers, scopedHeaders) }
     : init
-  const response = await apiFetch(input, requestInit)
+  const response = inheritScopedHeaders
+    ? await apiFetch(input, requestInit)
+    : await apiFetch(input, requestInit, { inheritScopedHeaders: false })
   const parser = options?.parse
   const fallback = options?.fallback ?? null
   let result: TReturn | null = null
@@ -94,13 +125,23 @@ export async function apiCall<TReturn = Record<string, unknown>>(
   if (result == null && resolveAbortSignal(input, init)?.aborted) {
     throw createAbortError()
   }
-  return {
+  const callResult: ApiCallResult<TReturn> = {
     ok: response.ok,
     status: response.status,
     result,
     response,
     cacheStatus,
   }
+  if (apiResponseObservers.length > 0) {
+    for (const observer of [...apiResponseObservers]) {
+      try {
+        observer({ ok: callResult.ok, status: callResult.status, response: callResult.response, result: callResult.result })
+      } catch {
+        // observers must never interfere with API calls
+      }
+    }
+  }
+  return callResult
 }
 
 export type ApiCallOrThrowOptions<TReturn> = ApiCallOptions<TReturn> & {

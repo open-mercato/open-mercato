@@ -11,6 +11,12 @@ const mockInvalidateQueries = jest.fn()
 const mockTriggerEvent = jest.fn()
 const mockDispatchMutationError = jest.fn()
 
+jest.mock('next/navigation', () => ({
+  useRouter: () => ({ push: jest.fn(), replace: jest.fn(), refresh: jest.fn() }),
+  usePathname: () => '/backend',
+  useSearchParams: () => new URLSearchParams(),
+}))
+
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
   useT: () => (key: string, fallback?: string) => fallback ?? key,
   useLocale: () => 'en',
@@ -31,7 +37,7 @@ jest.mock('@open-mercato/ui/backend/injection/mutationEvents', () => ({
 jest.mock('@open-mercato/ui/backend/conflicts', () => ({ surfaceRecordConflict: jest.fn() }))
 jest.mock('@tanstack/react-query', () => ({
   useQueryClient: () => ({ invalidateQueries: (...args: unknown[]) => mockInvalidateQueries(...args) }),
-  useQuery: () => ({ data: { items: [{ id: 'reservation-1', status: 'active' }], total: 1, totalPages: 1 } }),
+  useQuery: () => ({ data: { items: [{ id: 'reservation-1', status: 'active', allocation_state: 'reserved' }], total: 1, totalPages: 1 } }),
 }))
 jest.mock('@open-mercato/ui/primitives/select', () => ({
   Select: ({ onValueChange }: { onValueChange: (value: string) => void }) => (

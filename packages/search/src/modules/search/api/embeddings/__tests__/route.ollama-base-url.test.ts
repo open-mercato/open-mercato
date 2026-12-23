@@ -1,3 +1,11 @@
+jest.mock('@open-mercato/shared/lib/db/advisoryLock', () => ({
+  withAdvisoryXactLock: (
+    em: { transactional: (callback: () => Promise<unknown>) => Promise<unknown> },
+    _key: string,
+    callback: (transactionEm: unknown) => Promise<unknown>,
+  ) => em.transactional(() => callback(em)),
+}))
+
 const mockGetAuthFromRequest = jest.fn()
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: (...args: unknown[]) => mockGetAuthFromRequest(...args),
@@ -36,6 +44,7 @@ jest.mock('../../../lib/auto-indexing', () => ({
   SEARCH_AUTO_INDEX_CONFIG_KEY: 'auto_indexing_enabled',
 }))
 
+import { asValue, createContainer } from 'awilix'
 import { POST } from '../route'
 
 const ORIGINAL_ENV = { ...process.env }
@@ -63,19 +72,16 @@ describe('POST /api/search/embeddings — Ollama baseUrl SSRF guard', () => {
 
     const moduleConfigService = {
       setValue: jest.fn().mockResolvedValue(undefined),
+      invalidate: jest.fn().mockResolvedValue(undefined),
     }
-    mockCreateRequestContainer.mockResolvedValue({
-      resolve: jest.fn((name: string) => {
-        if (name === 'moduleConfigService') return moduleConfigService
-        if (name === 'embeddingProviderProbe') {
-          return { checkAvailability: mockCheckAvailability }
-        }
-        if (name === 'em') return { transactional: (callback: () => Promise<void>) => callback() }
-        if (name === 'vectorDrivers') return [{ id: 'pgvector', getTableDimension: async () => 768 }]
-        throw new Error(`unexpected resolve(${name})`)
-      }),
-      dispose: jest.fn(),
+    const container = createContainer()
+    container.register({
+      moduleConfigService: asValue(moduleConfigService),
+      embeddingProviderProbe: asValue({ checkAvailability: mockCheckAvailability }),
+      em: asValue({ transactional: (callback: () => Promise<void>) => callback() }),
+      vectorDrivers: asValue([{ id: 'pgvector', getTableDimension: async () => 768 }]),
     })
+    mockCreateRequestContainer.mockResolvedValue(container)
 
     mockResolveEmbeddingConfig.mockResolvedValue(null)
     mockResolveEmbeddingConfigResult.mockResolvedValue({ config: null, source: 'env' })
@@ -113,7 +119,46 @@ describe('POST /api/search/embeddings — Ollama baseUrl SSRF guard', () => {
     expect(mockSaveEmbeddingConfig).not.toHaveBeenCalled()
   })
 
-  it('accepts an allowlisted host in production', async () => {
+  it('rejects an arbitrary public host before probing or saving', async () => {
+    process.env.NODE_ENV = 'production'
+    const res = await POST(makeReq({ embeddingConfig: {
+      providerId: 'ollama', model: 'nomic-embed-text', dimension: 768,
+      baseUrl: 'https://attacker.example',
+    } }))
+    expect(res.status).toBe(400)
+    expect((await res.json()).reason).toBe('operator_not_allowed')
+    expect(mockCheckAvailability).not.toHaveBeenCalled()
+    expect(mockSaveEmbeddingConfig).not.toHaveBeenCalled()
+  })
+
+  it('accepts the existing operator URL', async () => {
+    process.env.NODE_ENV = 'production'
+    process.env.OLLAMA_BASE_URL = 'https://operator.example/ollama'
+    const res = await POST(makeReq({ embeddingConfig: {
+      providerId: 'ollama', model: 'nomic-embed-text', dimension: 768,
+      baseUrl: 'https://operator.example/ollama/',
+    } }))
+    expect(res.status).toBe(200)
+    expect(mockSaveEmbeddingConfig).toHaveBeenCalledTimes(1)
+  })
+
+  it('rejects an allowlisted HTTP downgrade before probing or saving', async () => {
+    process.env.NODE_ENV = 'production'
+    process.env.OLLAMA_BASE_URL = 'https://operator.example/ollama'
+    process.env.OM_SEARCH_OLLAMA_BASE_URL_ALLOWLIST = 'ollama.example.com:11434'
+
+    const res = await POST(makeReq({ embeddingConfig: {
+      providerId: 'ollama', model: 'nomic-embed-text', dimension: 768,
+      baseUrl: 'http://ollama.example.com:11434',
+    } }))
+
+    expect(res.status).toBe(400)
+    expect((await res.json()).reason).toBe('operator_not_allowed')
+    expect(mockCheckAvailability).not.toHaveBeenCalled()
+    expect(mockSaveEmbeddingConfig).not.toHaveBeenCalled()
+  })
+
+  it('accepts an allowlisted HTTPS host in production', async () => {
     process.env.NODE_ENV = 'production'
     process.env.OM_SEARCH_OLLAMA_BASE_URL_ALLOWLIST = 'ollama.internal.example.com:11434'
 
@@ -123,7 +168,7 @@ describe('POST /api/search/embeddings — Ollama baseUrl SSRF guard', () => {
           providerId: 'ollama',
           model: 'nomic-embed-text',
           dimension: 768,
-          baseUrl: 'http://ollama.internal.example.com:11434',
+          baseUrl: 'https://ollama.internal.example.com:11434',
         },
       }),
     )
@@ -132,10 +177,11 @@ describe('POST /api/search/embeddings — Ollama baseUrl SSRF guard', () => {
     expect(mockSaveEmbeddingConfig).toHaveBeenCalledTimes(1)
     expect(mockCheckAvailability).toHaveBeenCalledWith('ollama', {
       force: true,
-      baseUrl: 'http://ollama.internal.example.com:11434',
+      baseUrl: 'https://ollama.internal.example.com:11434',
+      enforceTenantDestinationPolicy: true,
     })
     const savedConfig = mockSaveEmbeddingConfig.mock.calls[0][1] as { baseUrl?: string }
-    expect(savedConfig.baseUrl).toBe('http://ollama.internal.example.com:11434')
+    expect(savedConfig.baseUrl).toBe('https://ollama.internal.example.com:11434')
   })
 
   it('accepts loopback baseUrl in development', async () => {

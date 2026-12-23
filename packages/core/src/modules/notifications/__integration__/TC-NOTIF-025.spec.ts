@@ -6,6 +6,8 @@ import {
   test,
 } from './helpers/keyboardFixtures'
 
+export const integrationMeta = { dependsOnModules: ['dashboards'] }
+
 test.describe('TC-NOTIF-025: Completed action is prominent beside the notification title', () => {
   for (const locale of ['en', 'pl'] as const) {
     for (const action of ['Approve', 'Reject'] as const) {

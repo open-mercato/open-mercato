@@ -286,8 +286,8 @@ Schemas live in each module's `data/validators.ts` (zod); every route exports `o
 |---|---|---|
 | `POST` / `GET /api/devices` | `devices.manage` / `devices.view` | Idempotent upsert; caller's own devices, active org |
 | `PUT` / `DELETE /api/devices/:id` | `devices.manage` | Owner-only; 404 outside active org |
-| `GET|POST /api/devices/admin/devices` | `devices.admin` | Org-scoped; `?userId=`, `?platform=` |
-| `GET|PUT|DELETE /api/devices/admin/devices/:id` | `devices.admin` | 403 outside org scope |
+| `GET|POST /api/devices/admin/devices` | `devices.admin` | Org-scoped; `?userId=`, `?platform=`; `POST` for a super administrator needs a super-admin caller (403) |
+| `GET|PUT|DELETE /api/devices/admin/devices/:id` | `devices.admin` | 403 outside org scope; `PUT`/`DELETE` of a super administrator's device need a super-admin caller (403) |
 | `GET /api/notifications/types` | `notifications.view` | Tenant-filtered; excludes `hiddenFromSettings` types |
 | `GET /api/notifications/channels` | `notifications.view` | Registry-driven |
 | `GET|PUT /api/notifications/preferences` | `notifications.manage_preferences` | PUT sends only the diff; `setPreferences` refuses opt-out rows for `nonOptOut` types |
@@ -369,6 +369,7 @@ Integration specs are colocated in `__integration__/`, self-contained (fixtures 
 | Spec | Covers |
 |---|---|
 | `TC-DEV-001`, `005`, `006` | Self-serve + admin trees, `last_seen_at` presence semantics, optimistic lock, org dimension, `push_token` encryption at rest, admin cross-org denial |
+| `TC-DEV-12015` | Super-admin device target denial with unchanged state, authorized/self controls, tenant/org isolation and current-owner checks on audit undo/redo |
 | `TC-NOTIF-011..014` | Type catalogue, preferences round-trip, `data`/`pushOptions` payload, in-app/email opt-out + per-send channel targeting |
 | `TC-PUSH-001..003` | Delivery-log ACL/scoping/token secrecy; admin custom send; real pipeline → `sent` (org propagation) via `push_stub` |
 | `TC-PUSH-004..009` | Real adapters: `unregistered` → `failed` + device soft-deleted; `fail` → `MAX_ATTEMPTS` → `expired`, device survives; silent → data-only; `pushOptions` round-trip; Expo async receipt → device pruned; admin send page → delivery log |
@@ -494,6 +495,10 @@ The sibling `.meta.ts` (`requiredEnvVars: ['OM_PUSH_FAKE_PROVIDERS']`) already s
 | A fake push provider *server* | Rejected on testing grounds (§ Alternatives Considered). The stronger case would be **product**: giving a downstream mobile app a live endpoint to develop against. Revisit on that basis. |
 
 ## Changelog
+
+### 2026-12-09
+- Device command replay now checks the current device owner through the existing super-admin target guard for undo and redo. API integration regressions cover denied writes without side effects, allowed targets, tenant/org isolation and owner promotion between execution and replay (#12015).
+- Admin device `POST`, `PUT` and `DELETE` refuse a super-administrator target unless the caller is a super administrator (`assertDeviceAdminCanTargetUser`), so a `devices.admin` holder can no longer bind their push token to, or deactivate, a super administrator's device (#12015).
 
 ### 2026-10-01
 - Implemented #6746: grouped the admin Notification Delivery matrix using the existing category catalogue contract, with accessible row-group headings and fallback translations in all five locales. Added component regressions and a self-contained native browser integration case; delivery and preference semantics are unchanged.

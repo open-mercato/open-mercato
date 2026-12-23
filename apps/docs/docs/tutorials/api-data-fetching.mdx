@@ -205,7 +205,20 @@ export function ProductsTable() {
 
 ### Export what you view
 
-The DataTable-driven export mirrors the slice of data your users see: current filters, search, sort, and column transforms (including any `transformItem` logic) carry over into the CSV / JSON / XML / Markdown download. Use this when you want the export to be a faithful capture of the on-screen report.
+Use `exporter.view.prepare` when the download should follow the user's saved perspective. When the user chooses a format, DataTable supplies the current page's row IDs, visible data columns in display order, and accessor values. Return the columns and rows directly, or use the row IDs and column fields to apply a custom formatter. A view that builds a download URL can read the same snapshot from `exporter.view.getUrl(format, view)`. Set `meta.exportable` to `false` on a column to omit it.
+
+```tsx
+<DataTable
+  data={rows}
+  columns={columns}
+  exporter={{
+    view: {
+      prepare: (_format, view) =>
+        view ? { columns: view.columns, rows: view.rows } : null,
+    },
+  }}
+/>
+```
 
 ### Full data export
 

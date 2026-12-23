@@ -20,6 +20,7 @@ import {
   generateModuleRegistryCli,
 } from '../module-registry'
 import { generateModuleDi } from '../module-di'
+import { generateModuleInstrumentation } from '../module-instrumentation'
 import { generateModuleEntities } from '../module-entities'
 import { generateEntityIds } from '../entity-ids'
 
@@ -671,6 +672,25 @@ function captureGeneratedFiles(): Map<string, string> {
 }
 
 describe('generator output compatibility', () => {
+  it('only imports the validating workflow registrar when the engine is enabled', async () => {
+    const workflowEngine = { id: 'workflows', from: '@open-mercato/core' }
+    touchFile(pkgModulePath('workflows', 'index.ts'), "export const metadata = { name: 'workflows' }\n")
+    touchFile(
+      pkgModulePath('workflows', 'lib', 'code-registry.ts'),
+      'export function registerCodeWorkflows(_workflows: unknown[]) {}\n',
+    )
+    await generateModuleRegistry({ resolver: createMockResolver([workflowEngine]), quiet: true })
+    expect(readGenerated('workflows.generated.ts')).not.toContain('/modules/workflows/lib/code-registry')
+    expect(readGenerated('workflow-registrations.generated.ts')).toContain(
+      'import { registerCodeWorkflows } from "@open-mercato/core/modules/workflows/lib/code-registry"',
+    )
+    expect(readGenerated('workflow-registrations.generated.ts')).toContain('registerCodeWorkflows(allCodeWorkflows)')
+
+    await generateModuleRegistry({ resolver: createMockResolver([]), quiet: true })
+    expect(readGenerated('workflow-registrations.generated.ts')).toContain('export function registerGeneratedCodeWorkflows()')
+    expect(readGenerated('workflow-registrations.generated.ts')).not.toContain('/modules/workflows/lib/code-registry')
+  })
+
   const registryFiles = [
     'ai-tools.generated.ts',
     'ai-agents.generated.ts',
@@ -713,6 +733,7 @@ describe('generator output compatibility', () => {
 
     await generateModuleRegistry({ resolver, quiet: true })
     await generateModuleDi({ resolver, quiet: true })
+    await generateModuleInstrumentation({ resolver, quiet: true })
     await generateModuleEntities({ resolver, quiet: true })
     await generateEntityIds({ resolver, quiet: true })
     await generateModuleRegistryApp({ resolver, quiet: true })
@@ -722,6 +743,7 @@ describe('generator output compatibility', () => {
     expect(generatedFiles).toEqual(expect.arrayContaining([
       ...registryFiles,
       'di.generated.ts',
+      'instrumentation-hooks.generated.ts',
       'entities.generated.ts',
       'entities.ids.generated.ts',
       'entity-fields-registry.ts',
@@ -738,6 +760,7 @@ describe('generator output compatibility', () => {
 
     await generateModuleRegistry({ resolver, quiet: true })
     await generateModuleDi({ resolver, quiet: true })
+    await generateModuleInstrumentation({ resolver, quiet: true })
     await generateModuleEntities({ resolver, quiet: true })
     await generateEntityIds({ resolver, quiet: true })
     await generateModuleRegistryApp({ resolver, quiet: true })
@@ -747,6 +770,7 @@ describe('generator output compatibility', () => {
 
     await generateModuleRegistry({ resolver, quiet: true })
     await generateModuleDi({ resolver, quiet: true })
+    await generateModuleInstrumentation({ resolver, quiet: true })
     await generateModuleEntities({ resolver, quiet: true })
     await generateEntityIds({ resolver, quiet: true })
     await generateModuleRegistryApp({ resolver, quiet: true })
@@ -804,6 +828,7 @@ describe('generator output compatibility', () => {
 
     await generateModuleRegistry({ resolver, quiet: true })
     await generateModuleDi({ resolver, quiet: true })
+    await generateModuleInstrumentation({ resolver, quiet: true })
     await generateModuleEntities({ resolver, quiet: true })
     await generateEntityIds({ resolver, quiet: true })
     await generateModuleRegistryApp({ resolver, quiet: true })
@@ -813,6 +838,7 @@ describe('generator output compatibility', () => {
     expect(generatedFiles).toEqual(expect.arrayContaining([
       ...registryFiles,
       'di.generated.ts',
+      'instrumentation-hooks.generated.ts',
       'entities.generated.ts',
       'entities.ids.generated.ts',
       'entity-fields-registry.ts',

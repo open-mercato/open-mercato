@@ -73,6 +73,7 @@ function buildEm(record: Record<string, unknown> | null = null) {
     isInTransaction: jest.fn(() => em.begin.mock.calls.length > em.commit.mock.calls.length + em.rollback.mock.calls.length),
   }
   em.fork = jest.fn().mockReturnValue(em)
+  em.transactional = jest.fn((work: (manager: typeof em) => Promise<unknown>) => work(em))
   return em
 }
 
@@ -85,17 +86,29 @@ function buildExchangeCreateEm() {
   return em
 }
 
-function buildCtx(em: Record<string, jest.Mock>) {
+type OrganizationRow = { id: string; tenantId: string }
+
+function buildCtx(
+  em: Record<string, jest.Mock>,
+  organizations: OrganizationRow[] = [{ id: ACTOR_ORG, tenantId: ACTOR_TENANT }],
+) {
   const dataEngine = {
     markOrmEntityChange: jest.fn(),
     emitEvent: jest.fn(),
   }
+  const organizationHierarchyService = {
+    resolveAncestorIds: jest.fn(async (input: { tenantId: string; organizationId: string }) =>
+      organizations.some((row) => row.id === input.organizationId && row.tenantId === input.tenantId) ? [] : null,
+    ),
+  }
   return {
+    organizationHierarchyService,
     ctx: {
       container: {
         resolve: jest.fn((token: string) => {
           if (token === 'em') return em
           if (token === 'dataEngine') return dataEngine
+          if (token === 'organizationHierarchyService') return organizationHierarchyService
           return undefined
         }),
       },
@@ -152,6 +165,110 @@ describe('currency command tenant and organization scope', () => {
     jest.resetModules()
   })
 
+  it.each([
+    ['currencies', 'currencies.currencies.update'],
+    ['currencies', 'currencies.currencies.delete'],
+    ['exchange-rates', 'currencies.exchange_rates.delete'],
+  ] as const)('rejects a malformed ID before snapshot access for %s / %s', async (moduleName, commandId) => {
+    const command = loadCommand(moduleName, commandId)
+    const em = buildEm()
+    const { ctx } = buildCtx(em)
+
+    await expect(command.prepare?.({ id: 'zzz' }, ctx)).rejects.toMatchObject({
+      name: 'ZodError',
+      issues: [expect.objectContaining({ code: 'invalid_format', format: 'uuid' })],
+    })
+    expect(ctx.container.resolve).not.toHaveBeenCalled()
+    expect(em.findOne).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['currencies', 'currencies.currencies.update', foreignCurrency],
+    ['currencies', 'currencies.currencies.delete', foreignCurrency],
+    ['exchange-rates', 'currencies.exchange_rates.delete', foreignExchangeRate],
+  ] as const)('captures a valid scoped snapshot for %s / %s', async (moduleName, commandId, record) => {
+    const command = loadCommand(moduleName, commandId)
+    const em = buildEm({ ...record, tenantId: ACTOR_TENANT, organizationId: ACTOR_ORG })
+    const { ctx } = buildCtx(em)
+
+    await expect(command.prepare?.({ id: RECORD_ID }, ctx)).resolves.toMatchObject({
+      before: { id: RECORD_ID, tenantId: ACTOR_TENANT, organizationId: ACTOR_ORG },
+    })
+    expect(em.findOne).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      id: RECORD_ID,
+      tenantId: ACTOR_TENANT,
+      organizationId: ACTOR_ORG,
+    }))
+  })
+
+  it('rejects a malformed exchange-rate update ID before acquiring a snapshot lock', async () => {
+    const command = loadCommand('exchange-rates', 'currencies.exchange_rates.update')
+    const em = buildEm()
+    const { ctx } = buildCtx(em)
+
+    await expect(command.execute({ id: 'zzz' }, ctx)).rejects.toMatchObject({
+      name: 'ZodError',
+      issues: [expect.objectContaining({ code: 'invalid_format', format: 'uuid' })],
+    })
+    expect(ctx.container.resolve).not.toHaveBeenCalled()
+    expect(em.findOne).not.toHaveBeenCalled()
+  })
+
+  it('reads an exchange-rate update snapshot under the scoped row lock', async () => {
+    const command = loadCommand('exchange-rates', 'currencies.exchange_rates.update')
+    const em = buildEm({ ...foreignExchangeRate, tenantId: ACTOR_TENANT, organizationId: ACTOR_ORG })
+    const { ctx } = buildCtx(em)
+
+    await expect(command.execute({ id: RECORD_ID }, ctx)).resolves.toMatchObject({ exchangeRateId: RECORD_ID })
+    expect(em.findOne).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      id: RECORD_ID,
+      tenantId: ACTOR_TENANT,
+      organizationId: ACTOR_ORG,
+    }), expect.objectContaining({ lockMode: expect.any(Number) }))
+  })
+
+  it.each([
+    ['exchangeRateUpdateSchema', 'update', 'delete'],
+    ['exchangeRateDeleteSchema', 'delete', 'update'],
+  ] as const)('applies %s ID restrictions only to the %s snapshot read', async (schemaName, restrictedAction, allowedAction) => {
+    jest.doMock('../../data/validators', () => {
+      const validators = jest.requireActual<typeof import('../../data/validators')>('../../data/validators')
+      return {
+        ...validators,
+        [schemaName]: validators[schemaName].safeExtend({
+          id: validators[schemaName].shape.id.refine((id) => id !== RECORD_ID, 'ID restricted for this operation'),
+        }),
+      }
+    })
+
+    try {
+      const restrictedCommand = loadCommand('exchange-rates', `currencies.exchange_rates.${restrictedAction}`)
+      const em = buildEm({ ...foreignExchangeRate, tenantId: ACTOR_TENANT, organizationId: ACTOR_ORG })
+      const { ctx } = buildCtx(em)
+
+      const restrictedRead = restrictedAction === 'update'
+        ? restrictedCommand.execute({ id: RECORD_ID }, ctx)
+        : restrictedCommand.prepare?.({ id: RECORD_ID }, ctx)
+      await expect(restrictedRead).rejects.toMatchObject({
+        name: 'ZodError',
+        issues: [expect.objectContaining({ code: 'custom', message: 'ID restricted for this operation' })],
+      })
+      expect(ctx.container.resolve).not.toHaveBeenCalled()
+      expect(em.findOne).not.toHaveBeenCalled()
+
+      const allowedCommand = loadCommand('exchange-rates', `currencies.exchange_rates.${allowedAction}`)
+      if (allowedAction === 'update') {
+        await expect(allowedCommand.execute({ id: RECORD_ID }, ctx)).resolves.toMatchObject({ exchangeRateId: RECORD_ID })
+      } else {
+        await expect(allowedCommand.prepare?.({ id: RECORD_ID }, ctx)).resolves.toMatchObject({
+          before: { id: RECORD_ID, tenantId: ACTOR_TENANT, organizationId: ACTOR_ORG },
+        })
+      }
+    } finally {
+      jest.dontMock('../../data/validators')
+    }
+  })
+
   it('rejects creating a currency in a foreign tenant before persistence', async () => {
     const command = loadCommand('currencies', 'currencies.currencies.create')
     const em = buildEm()
@@ -192,8 +309,8 @@ describe('currency command tenant and organization scope', () => {
 
   it('rejects creating a currency in another tenant\'s organization for an admin with unrestricted org access (#7668)', async () => {
     const command = loadCommand('currencies', 'currencies.currencies.create')
-    const em = buildEm({ id: FOREIGN_ORG, tenant: { id: FOREIGN_TENANT } })
-    const { ctx } = buildCtx(em)
+    const em = buildEm()
+    const { ctx, organizationHierarchyService } = buildCtx(em, [{ id: FOREIGN_ORG, tenantId: FOREIGN_TENANT }])
     ctx.organizationScope = {
       tenantId: ACTOR_TENANT,
       selectedId: ACTOR_ORG,
@@ -212,7 +329,33 @@ describe('currency command tenant and organization scope', () => {
         ctx,
       ),
     ).rejects.toMatchObject({ status: 403 })
+    expect(organizationHierarchyService.resolveAncestorIds).toHaveBeenCalledWith({
+      tenantId: ACTOR_TENANT,
+      organizationId: FOREIGN_ORG,
+    })
     expect(em.create).not.toHaveBeenCalled()
+  })
+
+  it('creates a currency once the organization host contract confirms it lives in the target tenant', async () => {
+    const command = loadCommand('currencies', 'currencies.currencies.create')
+    const em = buildEm()
+    const { ctx, organizationHierarchyService } = buildCtx(em)
+
+    await expect(
+      command.execute(
+        {
+          organizationId: ACTOR_ORG,
+          tenantId: ACTOR_TENANT,
+          code: 'USD',
+          name: 'US Dollar',
+        },
+        ctx,
+      ),
+    ).resolves.toEqual({ currencyId: RECORD_ID })
+    expect(organizationHierarchyService.resolveAncestorIds).toHaveBeenCalledWith({
+      tenantId: ACTOR_TENANT,
+      organizationId: ACTOR_ORG,
+    })
   })
 
   it('rejects creating a currency in a nonexistent organization for an admin with unrestricted org access (#7668)', async () => {
@@ -400,12 +543,17 @@ describe('currency command tenant and organization scope', () => {
     expect(em.flush).not.toHaveBeenCalled()
   })
 
-  it('does not capture a foreign-tenant exchange-rate snapshot during update preparation', async () => {
+  it('checks scope before reading the rate for locked update snapshots', async () => {
     const command = loadCommand('exchange-rates', 'currencies.exchange_rates.update')
     const em = buildEm({ ...foreignExchangeRate, organizationId: ACTOR_ORG })
     const { ctx } = buildCtx(em)
 
-    await expect(command.prepare?.({ id: RECORD_ID }, ctx)).resolves.toEqual({ before: null })
+    await expect(command.execute({ id: RECORD_ID, rate: '0.95' }, ctx)).rejects.toMatchObject({ status: 404 })
+    expect(em.findOne).toHaveBeenCalledWith(
+      expect.any(Function),
+      expect.objectContaining({ id: RECORD_ID, tenantId: ACTOR_TENANT }),
+      expect.objectContaining({ lockMode: expect.any(Number) }),
+    )
   })
 
   it('does not capture a foreign-organization exchange-rate snapshot during delete preparation', async () => {

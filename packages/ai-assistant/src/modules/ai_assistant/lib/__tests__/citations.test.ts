@@ -16,8 +16,11 @@ import {
   AI_RUN_CITATIONS_MAX,
   aiCitationSchema,
   collectRunCitations,
+  AI_CITATION_CANDIDATES_MAX_PER_CALL,
   emitCitations,
   isSafeHref,
+  toRecordCitation,
+  type AiCitationCandidate,
 } from '../citations'
 import { createToolUiPartBuffer, mergeUiPartsIntoToolResult } from '../tool-ui-parts'
 import * as publicEntry from '../../../../index'
@@ -185,6 +188,86 @@ describe('emitCitations', () => {
     const buffer = createToolUiPartBuffer()
     expect(emitCitations({ uiParts: buffer }, [{ kind: 'kb' }])).toEqual([])
     expect(buffer.drain()).toEqual([])
+  })
+})
+
+describe('emitCitations with a candidate collector', () => {
+  function createCollector() {
+    const registered: AiCitationCandidate[][] = []
+    return {
+      registered,
+      collector: {
+        register: (candidates: readonly AiCitationCandidate[]) => {
+          registered.push([...candidates])
+        },
+        declare: () => ({ accepted: 0, rejected: [] }),
+      },
+    }
+  }
+
+  it('registers candidates instead of enqueueing a part and keeps aliases for matching', () => {
+    const buffer = createToolUiPartBuffer()
+    const { registered, collector } = createCollector()
+    const accepted = emitCitations({ uiParts: buffer, citationCandidates: collector }, [
+      { kind: 'record', ref: 'customers:customer_deal:d1', label: 'Deal', aliases: ['alias-1'] },
+      { kind: 'record', ref: 'bad', href: 'javascript:alert(1)' },
+    ])
+    expect(accepted).toEqual([{ kind: 'record', ref: 'customers:customer_deal:d1', label: 'Deal' }])
+    expect(registered).toEqual([
+      [{ kind: 'record', ref: 'customers:customer_deal:d1', label: 'Deal', aliases: ['alias-1'] }],
+    ])
+    expect(buffer.drain()).toEqual([])
+  })
+
+  it('registers up to the candidate cap while returning at most the per-call display cap', () => {
+    const { registered, collector } = createCollector()
+    const accepted = emitCitations(
+      { citationCandidates: collector },
+      Array.from({ length: 150 }, (_, index) => ({ kind: 'kb', ref: `doc-${index}` })),
+    )
+    expect(accepted).toHaveLength(AI_CITATIONS_MAX_PER_CALL)
+    expect(registered[0]).toHaveLength(AI_CITATION_CANDIDATES_MAX_PER_CALL)
+  })
+
+  it('emits nothing without a collector when candidatesOnly is set', () => {
+    const buffer = createToolUiPartBuffer()
+    expect(emitCitations({ uiParts: buffer }, [{ kind: 'kb', ref: 'a' }], { candidatesOnly: true })).toEqual([
+      { kind: 'kb', ref: 'a' },
+    ])
+    expect(buffer.drain()).toEqual([])
+  })
+
+  it('registers nothing when no citation is valid', () => {
+    const { registered, collector } = createCollector()
+    expect(emitCitations({ citationCandidates: collector }, [{ kind: 'kb' }])).toEqual([])
+    expect(registered).toEqual([])
+  })
+})
+
+describe('toRecordCitation', () => {
+  it('builds a record citation with the search entity id identity', () => {
+    expect(
+      toRecordCitation({
+        entityId: 'customers:customer_person_profile',
+        recordId: 'p1',
+        label: '  Jan Kowalski ',
+        href: '/backend/customers/people-v2/c1',
+        aliases: ['c1', null, 'c1', 'p1', ''],
+      }),
+    ).toEqual({
+      kind: 'record',
+      ref: 'customers:customer_person_profile:p1',
+      label: 'Jan Kowalski',
+      href: '/backend/customers/people-v2/c1',
+      aliases: ['c1'],
+    })
+  })
+
+  it('drops unsafe hrefs and empty labels', () => {
+    expect(toRecordCitation({ entityId: 'catalog:catalog_product', recordId: 'x', label: ' ', href: 'javascript:1' })).toEqual({
+      kind: 'record',
+      ref: 'catalog:catalog_product:x',
+    })
   })
 })
 

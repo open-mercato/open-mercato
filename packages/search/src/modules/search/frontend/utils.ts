@@ -85,3 +85,11 @@ export async function fetchGlobalSearchResults(
     error: typeof body?.error === 'string' ? body.error : null,
   }
 }
+
+/**
+ * True when every result matched only some of the query words: no record held all of them, so the
+ * search showed partial matches instead. A single full match (from any strategy) turns it off.
+ */
+export function hasOnlyPartialMatches(results: ReadonlyArray<Pick<SearchResult, 'partialMatch'>>): boolean {
+  return results.length > 0 && results.every((result) => result.partialMatch === true)
+}

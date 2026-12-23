@@ -2,9 +2,15 @@
  * @jest-environment jsdom
  */
 import * as React from 'react'
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { ReserveInventoryDialog } from '../ReserveInventoryDialog'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
+import { raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
+import {
+  loadInventoryProfileForVariant,
+  lookupLotIdByNumber,
+  resolveLotNumberFromId,
+} from '../inventoryMutationLoaders'
 
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
   useT: () => (_key: string, fallback: string) => fallback ?? _key,
@@ -40,6 +46,7 @@ jest.mock('@tanstack/react-query', () => ({
 type CapturedComboboxProps = {
   loadSuggestions?: (query?: string) => Promise<unknown>
   resolveLabel?: (value: string) => unknown
+  allowCustomValues?: boolean
 }
 
 // Keyed by placeholder so tests can assert that the `loadSuggestions`/
@@ -55,19 +62,23 @@ jest.mock('@open-mercato/ui/backend/inputs/ComboboxInput', () => ({
     onChange,
     loadSuggestions,
     resolveLabel,
+    allowCustomValues,
   }: {
     placeholder: string
     value: string
     onChange: (v: string) => void
   } & CapturedComboboxProps) => {
-    mockComboboxCaptures[placeholder] = { loadSuggestions, resolveLabel }
+    mockComboboxCaptures[placeholder] = { loadSuggestions, resolveLabel, allowCustomValues }
     return (
-      <input
-        placeholder={placeholder}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        data-testid={`combobox-${placeholder}`}
-      />
+      <>
+        <input
+          placeholder={placeholder}
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          data-testid={`combobox-${placeholder}`}
+        />
+        <input aria-label={`uncommitted ${placeholder}`} />
+      </>
     )
   },
 }))
@@ -77,14 +88,31 @@ jest.mock('../../../lib/inventoryMutationUi', () => ({
 }))
 
 jest.mock('../inventoryMutationLoaders', () => ({
+  lookupLotIdByNumber: jest.fn(async () => ({ status: 'not_found' })),
   loadCatalogVariantOptions: jest.fn(async () => []),
   loadInventoryProfileForVariant: jest.fn(async () => null),
-  loadLotNumberOptions: jest.fn(async () => []),
+  loadLotNumberOptions: jest.fn(async () => [
+    { value: 'LOT-A', label: 'LOT-A · exp 2026-12-31' },
+  ]),
+  loadLotOptions: jest.fn(async () => [
+    { value: '4b5a7a52-6f0c-4c55-9f0e-1f6f3c2d9a10', label: 'LOT-A · exp 2026-12-31' },
+  ]),
   loadWarehouseOptions: jest.fn(async () => []),
   resolveCatalogVariantLabel: jest.fn(async () => null),
   resolveLotNumberFromId: jest.fn(async () => null),
   resolveWarehouseLabel: jest.fn(async () => null),
 }))
+
+const mockedLoadInventoryProfileForVariant = loadInventoryProfileForVariant as jest.MockedFunction<
+  typeof loadInventoryProfileForVariant
+>
+const mockedRaiseCrudError = raiseCrudError as jest.MockedFunction<typeof raiseCrudError>
+const mockedLookupLotIdByNumber = lookupLotIdByNumber as jest.MockedFunction<
+  typeof lookupLotIdByNumber
+>
+const mockedResolveLotNumberFromId = resolveLotNumberFromId as jest.MockedFunction<
+  typeof resolveLotNumberFromId
+>
 
 const buildAccess = (overrides: Record<string, unknown> = {}) => ({
   loading: false,
@@ -105,6 +133,7 @@ const buildAccess = (overrides: Record<string, unknown> = {}) => ({
 describe('ReserveInventoryDialog', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    mockedLoadInventoryProfileForVariant.mockResolvedValue(null)
     for (const key of Object.keys(mockComboboxCaptures)) delete mockComboboxCaptures[key]
   })
 
@@ -267,6 +296,329 @@ describe('ReserveInventoryDialog', () => {
     expect(callArg.mutationPayload).not.toHaveProperty('lotId')
   })
 
+  it('submits the lot ID when a lot suggestion is selected', async () => {
+    mockRunMutation.mockResolvedValue(undefined)
+
+    render(
+      <ReserveInventoryDialog
+        open
+        onOpenChange={jest.fn()}
+        access={buildAccess()}
+        initialWarehouseId="wh-uuid-1"
+        initialCatalogVariantId="var-uuid-1"
+      />,
+    )
+
+    const lotField = await screen.findByPlaceholderText('Any lot (system selects)…')
+    const { loadSuggestions, resolveLabel } = mockComboboxCaptures['Any lot (system selects)…']
+    const [lotOption] = (await loadSuggestions?.()) as Array<{ value: string; label: string }>
+    expect(lotOption.label).toBe('LOT-A · exp 2026-12-31')
+    expect(await resolveLabel?.(lotOption.value)).toBe('LOT-A · exp 2026-12-31')
+
+    fireEvent.change(lotField, { target: { value: lotOption.value } })
+    fireEvent.click(screen.getByRole('button', { name: /Reserve/ }))
+
+    await waitFor(() => expect(mockRunMutation).toHaveBeenCalledTimes(1))
+    const callArg = mockRunMutation.mock.calls[0][0] as {
+      mutationPayload: Record<string, unknown>
+    }
+    expect(callArg.mutationPayload.lotId).toBe('4b5a7a52-6f0c-4c55-9f0e-1f6f3c2d9a10')
+    expect(mockedLookupLotIdByNumber).not.toHaveBeenCalled()
+  })
+
+  it('lets typed lot text reach the dialog instead of discarding it', () => {
+    render(
+      <ReserveInventoryDialog
+        open
+        onOpenChange={jest.fn()}
+        access={buildAccess()}
+        initialCatalogVariantId="var-uuid-1"
+      />,
+    )
+    expect(mockComboboxCaptures['Any lot (system selects)…'].allowCustomValues).not.toBe(false)
+  })
+
+  it('submits the ID of the lot whose number is typed without picking the suggestion', async () => {
+    mockRunMutation.mockResolvedValue(undefined)
+    mockedLookupLotIdByNumber.mockResolvedValue({
+      status: 'found',
+      lotId: '7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f',
+    })
+
+    render(
+      <ReserveInventoryDialog
+        open
+        onOpenChange={jest.fn()}
+        access={buildAccess()}
+        initialWarehouseId="wh-uuid-1"
+        initialCatalogVariantId="var-uuid-1"
+      />,
+    )
+
+    fireEvent.change(screen.getByPlaceholderText('Any lot (system selects)…'), {
+      target: { value: 'LOT-B' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /Reserve/ }))
+
+    await waitFor(() => expect(mockRunMutation).toHaveBeenCalledTimes(1))
+    expect(mockedLookupLotIdByNumber).toHaveBeenCalledWith('var-uuid-1', 'LOT-B')
+    const callArg = mockRunMutation.mock.calls[0][0] as {
+      mutationPayload: Record<string, unknown>
+    }
+    expect(callArg.mutationPayload.lotId).toBe('7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f')
+  })
+
+  it('shows a lot field error instead of reserving when the typed lot number does not exist', async () => {
+    mockedLookupLotIdByNumber.mockResolvedValue({ status: 'not_found' })
+
+    render(
+      <ReserveInventoryDialog
+        open
+        onOpenChange={jest.fn()}
+        access={buildAccess()}
+        initialWarehouseId="wh-uuid-1"
+        initialCatalogVariantId="var-uuid-1"
+      />,
+    )
+
+    fireEvent.change(screen.getByPlaceholderText('Any lot (system selects)…'), {
+      target: { value: 'LOT-MISSING' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /Reserve/ }))
+
+    expect(
+      await screen.findByText('No lot with this number exists for the selected variant.'),
+    ).toBeTruthy()
+    expect(mockedLookupLotIdByNumber).toHaveBeenCalledWith('var-uuid-1', 'LOT-MISSING')
+    expect(mockRunMutation).not.toHaveBeenCalled()
+  })
+
+  it('submits a typed lot number that the field has not committed yet', async () => {
+    mockRunMutation.mockResolvedValue(undefined)
+    mockedLookupLotIdByNumber.mockResolvedValue({
+      status: 'found',
+      lotId: '7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f',
+    })
+
+    render(
+      <ReserveInventoryDialog
+        open
+        onOpenChange={jest.fn()}
+        access={buildAccess()}
+        initialWarehouseId="wh-uuid-1"
+        initialCatalogVariantId="var-uuid-1"
+      />,
+    )
+
+    fireEvent.input(screen.getByLabelText('uncommitted Any lot (system selects)…'), {
+      target: { value: 'LOT-B' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /Reserve/ }))
+
+    await waitFor(() => expect(mockRunMutation).toHaveBeenCalledTimes(1))
+    expect(mockedLookupLotIdByNumber).toHaveBeenCalledWith('var-uuid-1', 'LOT-B')
+    const callArg = mockRunMutation.mock.calls[0][0] as {
+      mutationPayload: Record<string, unknown>
+    }
+    expect(callArg.mutationPayload.lotId).toBe('7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f')
+  })
+
+  it('shows a lot field error when an uncommitted typed lot number does not exist', async () => {
+    mockedLookupLotIdByNumber.mockResolvedValue({ status: 'not_found' })
+
+    render(
+      <ReserveInventoryDialog
+        open
+        onOpenChange={jest.fn()}
+        access={buildAccess()}
+        initialWarehouseId="wh-uuid-1"
+        initialCatalogVariantId="var-uuid-1"
+      />,
+    )
+
+    fireEvent.input(screen.getByLabelText('uncommitted Any lot (system selects)…'), {
+      target: { value: 'LOT-MISSING' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /Reserve/ }))
+
+    expect(
+      await screen.findByText('No lot with this number exists for the selected variant.'),
+    ).toBeTruthy()
+    expect(mockRunMutation).not.toHaveBeenCalled()
+  })
+
+  it('keeps the lot field error visible when a delayed blur commit fires for the same unknown text', async () => {
+    mockedLookupLotIdByNumber.mockResolvedValue({ status: 'not_found' })
+
+    render(
+      <ReserveInventoryDialog
+        open
+        onOpenChange={jest.fn()}
+        access={buildAccess()}
+        initialWarehouseId="wh-uuid-1"
+        initialCatalogVariantId="var-uuid-1"
+      />,
+    )
+
+    fireEvent.input(screen.getByLabelText('uncommitted Any lot (system selects)…'), {
+      target: { value: 'LOT-MISSING' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /Reserve/ }))
+
+    expect(
+      await screen.findByText('No lot with this number exists for the selected variant.'),
+    ).toBeTruthy()
+
+    // Simulate ComboboxInput's delayed blur commit firing after validation already failed
+    fireEvent.change(screen.getByPlaceholderText('Any lot (system selects)…'), {
+      target: { value: 'LOT-MISSING' },
+    })
+    expect(
+      screen.getByText('No lot with this number exists for the selected variant.'),
+    ).toBeTruthy()
+
+    // Editing to a different value clears the error
+    fireEvent.change(screen.getByPlaceholderText('Any lot (system selects)…'), {
+      target: { value: 'LOT-B' },
+    })
+    expect(
+      screen.queryByText('No lot with this number exists for the selected variant.'),
+    ).toBeNull()
+  })
+
+  it('reports a failed lot lookup as a reservation failure instead of a missing lot', async () => {
+    const failedResponse = new Response(null, { status: 500 })
+    mockedLookupLotIdByNumber.mockResolvedValue({ status: 'failed', response: failedResponse })
+    mockedRaiseCrudError.mockRejectedValue(new Error('Failed to reserve inventory.'))
+
+    render(
+      <ReserveInventoryDialog
+        open
+        onOpenChange={jest.fn()}
+        access={buildAccess()}
+        initialWarehouseId="wh-uuid-1"
+        initialCatalogVariantId="var-uuid-1"
+      />,
+    )
+
+    fireEvent.change(screen.getByPlaceholderText('Any lot (system selects)…'), {
+      target: { value: 'LOT-B' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /Reserve/ }))
+
+    await waitFor(() =>
+      expect(flash).toHaveBeenCalledWith('Failed to reserve inventory.', 'error'),
+    )
+    expect(mockedRaiseCrudError).toHaveBeenCalledWith(failedResponse, 'Failed to reserve inventory.')
+    expect(
+      screen.queryByText('No lot with this number exists for the selected variant.'),
+    ).toBeNull()
+    expect(mockRunMutation).not.toHaveBeenCalled()
+  })
+
+  it('reports an inconclusive lot lookup as a reservation failure instead of a missing lot', async () => {
+    mockedLookupLotIdByNumber.mockResolvedValue({ status: 'inconclusive' })
+
+    render(
+      <ReserveInventoryDialog
+        open
+        onOpenChange={jest.fn()}
+        access={buildAccess()}
+        initialWarehouseId="wh-uuid-1"
+        initialCatalogVariantId="var-uuid-1"
+      />,
+    )
+
+    fireEvent.change(screen.getByPlaceholderText('Any lot (system selects)…'), {
+      target: { value: 'L1' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /Reserve/ }))
+
+    await waitFor(() =>
+      expect(flash).toHaveBeenCalledWith('Failed to reserve inventory.', 'error'),
+    )
+    expect(
+      screen.queryByText('No lot with this number exists for the selected variant.'),
+    ).toBeNull()
+    expect(mockRunMutation).not.toHaveBeenCalled()
+  })
+
+  it('submits the suggestion ID when the uncommitted text equals that suggestion label', async () => {
+    mockRunMutation.mockResolvedValue(undefined)
+
+    render(
+      <ReserveInventoryDialog
+        open
+        onOpenChange={jest.fn()}
+        access={buildAccess()}
+        initialWarehouseId="wh-uuid-1"
+        initialCatalogVariantId="var-uuid-1"
+      />,
+    )
+
+    await mockComboboxCaptures['Any lot (system selects)…'].loadSuggestions?.()
+    fireEvent.input(screen.getByLabelText('uncommitted Any lot (system selects)…'), {
+      target: { value: 'LOT-A · exp 2026-12-31' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /Reserve/ }))
+
+    await waitFor(() => expect(mockRunMutation).toHaveBeenCalledTimes(1))
+    expect(mockedLookupLotIdByNumber).not.toHaveBeenCalled()
+    const callArg = mockRunMutation.mock.calls[0][0] as {
+      mutationPayload: Record<string, unknown>
+    }
+    expect(callArg.mutationPayload.lotId).toBe('4b5a7a52-6f0c-4c55-9f0e-1f6f3c2d9a10')
+  })
+
+  it('does not match typed text against lot labels loaded for a previous variant', async () => {
+    mockRunMutation.mockResolvedValue(undefined)
+    mockedLookupLotIdByNumber.mockResolvedValue({
+      status: 'found',
+      lotId: '7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f',
+    })
+
+    render(
+      <ReserveInventoryDialog
+        open
+        onOpenChange={jest.fn()}
+        access={buildAccess()}
+        initialWarehouseId="wh-uuid-1"
+        initialCatalogVariantId="var-uuid-1"
+      />,
+    )
+
+    await mockComboboxCaptures['Any lot (system selects)…'].loadSuggestions?.()
+    fireEvent.change(screen.getByPlaceholderText('Search SKU or name…'), {
+      target: { value: 'var-uuid-2' },
+    })
+    fireEvent.input(screen.getByLabelText('uncommitted Any lot (system selects)…'), {
+      target: { value: 'LOT-A · exp 2026-12-31' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /Reserve/ }))
+
+    await waitFor(() => expect(mockRunMutation).toHaveBeenCalledTimes(1))
+    expect(mockedLookupLotIdByNumber).toHaveBeenCalledWith('var-uuid-2', 'LOT-A · exp 2026-12-31')
+    const callArg = mockRunMutation.mock.calls[0][0] as {
+      mutationPayload: Record<string, unknown>
+    }
+    expect(callArg.mutationPayload.lotId).toBe('7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f')
+  })
+
+  it('does not look up typed lot text as a lot ID when resolving its label', async () => {
+    render(
+      <ReserveInventoryDialog
+        open
+        onOpenChange={jest.fn()}
+        access={buildAccess()}
+        initialCatalogVariantId="var-uuid-1"
+      />,
+    )
+
+    const { resolveLabel } = mockComboboxCaptures['Any lot (system selects)…']
+    expect(await resolveLabel?.('LOT-B')).toBe('LOT-B')
+    expect(mockedResolveLotNumberFromId).not.toHaveBeenCalled()
+  })
+
   it('shows lot field after variant is selected', () => {
     render(
       <ReserveInventoryDialog
@@ -277,6 +629,43 @@ describe('ReserveInventoryDialog', () => {
       />,
     )
     expect(screen.getByPlaceholderText('Any lot (system selects)…')).toBeTruthy()
+  })
+
+  it('keeps the lot optional for a lot-tracked variant so the system can allocate by strategy', async () => {
+    mockedLoadInventoryProfileForVariant.mockResolvedValue({ track_lot: true, track_serial: false })
+    mockRunMutation.mockResolvedValue(undefined)
+
+    render(
+      <ReserveInventoryDialog
+        open
+        onOpenChange={jest.fn()}
+        access={buildAccess()}
+        initialWarehouseId="wh-uuid-1"
+        initialCatalogVariantId="var-uuid-1"
+      />,
+    )
+
+    await waitFor(() => expect(mockedLoadInventoryProfileForVariant).toHaveBeenCalledWith('var-uuid-1'))
+    await act(async () => {
+      await mockedLoadInventoryProfileForVariant.mock.results[0]?.value
+    })
+    const lotField = screen
+      .getByPlaceholderText('Any lot (system selects)…')
+      .closest('[data-slot="form-field"]')
+    expect(lotField?.querySelector('label')?.textContent).toBe('Lot (optional)')
+
+    fireEvent.click(screen.getByRole('button', { name: /Reserve/ }))
+
+    await waitFor(() => expect(mockRunMutation).toHaveBeenCalledTimes(1))
+    expect(screen.queryByText('Select a lot for this variant.')).toBeNull()
+    const callArg = mockRunMutation.mock.calls[0][0] as {
+      mutationPayload: Record<string, unknown>
+    }
+    expect(callArg.mutationPayload).toMatchObject({
+      warehouseId: 'wh-uuid-1',
+      catalogVariantId: 'var-uuid-1',
+    })
+    expect(callArg.mutationPayload).not.toHaveProperty('lotId')
   })
 
   it('hides lot field when no variant is selected', () => {

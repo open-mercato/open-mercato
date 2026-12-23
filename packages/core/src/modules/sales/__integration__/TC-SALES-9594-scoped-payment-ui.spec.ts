@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { expect, test, type APIRequestContext } from '@playwright/test'
+import { expect, test as base, type APIRequestContext } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import {
   apiRequestWithSelectedOrg,
@@ -10,6 +10,11 @@ import {
 } from '@open-mercato/core/helpers/integration/authFixtures'
 import { expectId, getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { expectConflictBody, putWithLock } from '@open-mercato/core/helpers/integration/optimisticLockUi'
+import { setAuthSessionCookies } from '@open-mercato/core/helpers/integration/auth'
+
+export const integrationMeta = {
+  dependsOnModules: ['customers'],
+}
 
 const ORDERS = '/api/sales/orders'
 const PAYMENTS = '/api/sales/payments'
@@ -30,6 +35,25 @@ const languages = {
 type Order = Record<string, unknown> & { updatedAt: string }
 type Payment = Record<string, unknown> & { updated_at: string }
 
+type Cleanup = (request: APIRequestContext) => Promise<void>
+
+const test = base.extend<{ registerCleanup: (dispose: Cleanup) => void }>({
+  registerCleanup: async ({ request }, provideFixture) => {
+    const cleanup: Cleanup[] = []
+    try {
+      await provideFixture((dispose) => { cleanup.push(dispose) })
+    } finally {
+      for (const dispose of cleanup.reverse()) {
+        try {
+          await dispose(request)
+        } catch (error) {
+          expect.soft(String(error), 'Fixture cleanup should succeed').toBe('')
+        }
+      }
+    }
+  },
+})
+
 async function readSingleRecord<RecordType>(request: APIRequestContext, token: string, path: string) {
   const response = await apiRequest(request, 'GET', path, { token })
   expect(response.status(), `GET ${path}`).toBe(200)
@@ -38,18 +62,18 @@ async function readSingleRecord<RecordType>(request: APIRequestContext, token: s
   return body!.items[0]
 }
 
-test('TC-SALES-9594: scoped actors see localized payment metadata and preserve a concurrent order edit', async ({ page, request }, testInfo) => {
+test('TC-SALES-9594: scoped actors see localized payment metadata and preserve a concurrent order edit', async ({ page, request, registerCleanup }, testInfo) => {
   const bootstrap = await getAuthToken(request, 'superadmin')
   const { tenantId } = getTokenContext(bootstrap)
   const marker = `qa9594-${randomUUID()}`
   const password = `QaPayment1!${marker}`
-  const cleanup: (() => Promise<void>)[] = []
 
   function deleteOnExit(path: string, token = bootstrap, data?: Record<string, unknown>, selectedOrgId?: string) {
-    cleanup.push(async () => {
-      const response = selectedOrgId
-        ? await apiRequestWithSelectedOrg(request, 'DELETE', path, { token, data, selectedOrgId })
-        : await apiRequest(request, 'DELETE', path, { token, data, retryTransport: false })
+    registerCleanup(async (cleanupRequest) => {
+      const response = await apiRequest(cleanupRequest, 'DELETE', path, {
+        token, data, timeout: 1_000, retryTransport: false,
+        headers: selectedOrgId ? { Cookie: `om_selected_org=${selectedOrgId}` } : undefined,
+      })
       expect(response.ok(), `Cleanup DELETE ${path}: ${response.status()}`).toBe(true)
     })
   }
@@ -64,7 +88,7 @@ test('TC-SALES-9594: scoped actors see localized payment metadata and preserve a
     return id
   }
 
-  try {
+  await test.step('Verify scoped payment writes and localized actions', async () => {
     const organizationId = await createOrganizationFixture(request, bootstrap, { tenantId, name: `${marker} Sales` })
     deleteOnExit('/api/directory/organizations', bootstrap, { id: organizationId })
     const siblingId = await createOrganizationFixture(request, bootstrap, { tenantId, name: `${marker} Sibling` })
@@ -80,10 +104,10 @@ test('TC-SALES-9594: scoped actors see localized payment metadata and preserve a
       features: [
         'sales.orders.view', 'sales.orders.manage', 'sales.payments.manage',
         'sales.channels.view', 'sales.settings.view', 'customers.people.view', 'catalog.products.view',
-        'currencies.view', 'payment_gateways.view',
+        'currencies.view',
       ],
     })
-    await setRoleAclFeatures(request, bootstrap, { roleId: deniedRoleId, organizations: [organizationId], features: [] })
+    await setRoleAclFeatures(request, bootstrap, { roleId: deniedRoleId, organizations: [organizationId], features: ['sales.orders.view'] })
 
     const [actorEmail, editorEmail, deniedEmail] = ['actor', 'editor', 'denied'].map((name) => `${marker}-${name}@example.com`)
     for (const [email, roleId] of [[actorEmail, salesRoleId], [editorEmail, salesRoleId], [deniedEmail, deniedRoleId]]) {
@@ -137,6 +161,14 @@ test('TC-SALES-9594: scoped actors see localized payment metadata and preserve a
     const paymentEdit = { id: paymentId, paymentReference: `${marker}-edited` }
     const deniedWrite = await putWithLock(request, denied, PAYMENTS, paymentEdit, initialVersion)
     expect(deniedWrite.status()).toBe(403)
+    const deniedCreate = await apiRequest(request, 'POST', PAYMENTS, {
+      token: denied, data: { orderId, amount: 25, currencyCode: 'PLN' },
+    })
+    expect(deniedCreate.status()).toBe(403)
+    const deniedDelete = await apiRequest(request, 'DELETE', PAYMENTS, {
+      token: denied, data: { id: paymentId },
+    })
+    expect(deniedDelete.status()).toBe(403)
     expect(await readState()).toEqual(before)
 
     const customerReference = `${marker}-second-actor`
@@ -168,6 +200,7 @@ test('TC-SALES-9594: scoped actors see localized payment metadata and preserve a
       expect((await page.request.post('/api/auth/locale', { data: { locale } })).status()).toBe(200)
       await page.goto(`/backend/sales/orders/${orderId}`, { waitUntil: 'domcontentloaded' })
       await expect(page.locator('html')).toHaveAttribute('lang', locale)
+      await expect(page.getByRole('button', { name: new RegExp(`${marker} Sales$`) })).toBeVisible()
       await page.getByRole('button', { name: labels.tab, exact: true }).click()
       const reference = page.getByRole('cell', { name: paymentEdit.paymentReference, exact: true })
       const table = page.getByRole('table').filter({ has: reference })
@@ -188,19 +221,45 @@ test('TC-SALES-9594: scoped actors see localized payment metadata and preserve a
       const deleteItem = page.getByRole('menuitem', { name: labels.delete, exact: true })
       await expect(editItem).toBeVisible()
       await expect(deleteItem).toBeVisible()
+      await expect(editItem).toBeFocused()
       await page.keyboard.press('Escape')
       await expect(editItem).toBeHidden()
       await expect(deleteItem).toBeHidden()
       await expect(actions).toBeFocused()
       await testInfo.attach(`payments-${locale}`, { body: await table.screenshot(), contentType: 'image/png' })
     }
-  } finally {
-    for (const dispose of cleanup.reverse()) {
-      try {
-        await dispose()
-      } catch (error) {
-        expect.soft(String(error), 'Fixture cleanup should succeed').toBe('')
-      }
-    }
-  }
+
+    await setAuthSessionCookies(page, denied, { locale: 'en' })
+    await page.goto(`/backend/sales/orders/${orderId}`, { waitUntil: 'domcontentloaded' })
+    await page.getByRole('button', { name: 'Payments', exact: true }).click()
+    const readOnlyReference = page.getByRole('cell', { name: paymentEdit.paymentReference, exact: true })
+    await expect(readOnlyReference).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Add payment', exact: true })).toHaveCount(0)
+    await expect(page.getByRole('table').filter({ has: readOnlyReference }).getByRole('button', { name: 'Open actions' })).toHaveCount(0)
+    await readOnlyReference.click()
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+
+    const billingAddressSnapshot = { addressLine1: '12 Browser Street', city: 'London', country: 'GB' }
+    const addressSeed = await putWithLock(request, actor, ORDERS, { id: orderId, billingAddressSnapshot }, after.order.updatedAt)
+    expect(addressSeed.status()).toBe(200)
+    const addressedOrder = (await readState()).order
+    const customer = await apiRequestWithSelectedOrg(request, 'POST', '/api/customers/companies', {
+      token: bootstrap, selectedOrgId: organizationId, data: { displayName: `${marker} Customer` },
+    })
+    expect(customer.status()).toBe(201)
+    const customerId = expectId((await readJsonSafe<{ id?: string }>(customer))?.id, 'Created customer ID')
+    deleteOnExit('/api/customers/companies', bootstrap, { id: customerId }, organizationId)
+
+    const lockAddresses = await apiRequestWithSelectedOrg(request, 'PUT', '/api/sales/settings/order-editing', {
+      token: bootstrap, selectedOrgId: organizationId,
+      data: { orderCustomerEditableStatuses: null, orderAddressEditableStatuses: [] },
+    })
+    expect(lockAddresses.status()).toBe(200)
+    const reassignment = await putWithLock(request, actor, ORDERS, {
+      id: orderId, customerEntityId: customerId,
+    }, addressedOrder.updatedAt)
+    expect(reassignment.status()).toBe(400)
+    expect(await readJsonSafe(reassignment)).toMatchObject({ error: 'Addresses cannot be changed for the current status.' })
+    expect((await readState()).order).toEqual(addressedOrder)
+  })
 })

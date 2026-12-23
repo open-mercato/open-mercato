@@ -3,6 +3,8 @@ import { login } from '@open-mercato/core/helpers/integration/auth';
 import { getAuthToken, apiRequest } from '@open-mercato/core/helpers/integration/api';
 import { createPersonFixture, deleteEntityIfExists, readJsonSafe } from '@open-mercato/core/helpers/integration/crmFixtures';
 
+export const integrationMeta = { dependsOnModules: ['perspectives'] }
+
 /**
  * TC-CRM-5117: a saved DataTable view describes every column (#5117, PR #5823).
  *
@@ -39,7 +41,7 @@ test.describe('TC-CRM-5117: sparse saved view keeps meta.hidden columns hidden',
       await page.locator('tbody tr').first().waitFor({ state: 'visible', timeout: 10_000 });
     };
 
-    const headerButton = (label: string) => page.locator('thead button', { hasText: label }).first();
+    const headerCell = (label: string) => page.locator('thead th', { hasText: label }).first();
 
     try {
       token = await getAuthToken(request);
@@ -77,17 +79,17 @@ test.describe('TC-CRM-5117: sparse saved view keeps meta.hidden columns hidden',
       // "Buying role" is a custom-field column that registers after the
       // initial mount. Waiting for it settles the hydration window before the
       // header snapshot below — the exact race #5117 exploited.
-      const buyingRoleHeader = headerButton('Buying role');
+      const buyingRoleHeader = headerCell('Buying role');
       await buyingRoleHeader.waitFor({ state: 'visible', timeout: 15_000 });
 
       // -- The #5117 regression guard: the sparse default view is applied on
       //    load, so the column it names (email) is hidden, and so are the
       //    meta.hidden columns it never mentions (they must fall back to
       //    their declared default instead of defaulting to visible).
-      await expect(headerButton('Email')).toHaveCount(0);
-      await expect(headerButton('LinkedIn')).toHaveCount(0);
-      await expect(headerButton('Twitter')).toHaveCount(0);
-      await expect(headerButton('Description')).toHaveCount(0);
+      await expect(headerCell('Email')).toHaveCount(0);
+      await expect(headerCell('LinkedIn')).toHaveCount(0);
+      await expect(headerCell('Twitter')).toHaveCount(0);
+      await expect(headerCell('Description')).toHaveCount(0);
       await expect(buyingRoleHeader).toBeVisible();
 
       // -- Re-show Twitter from the column chooser (hosted in the Views
@@ -114,10 +116,11 @@ test.describe('TC-CRM-5117: sparse saved view keeps meta.hidden columns hidden',
         && res.status() === 200);
       await twitterSwitch.click();
       await autosaveResponse;
+      await expect(page.getByRole('alert').filter({ hasText: 'View saved' })).toBeVisible();
 
-      await page.getByRole('button', { name: 'Close', exact: true }).and(page.locator('[data-slot="button"]')).click();
+      await page.getByRole('button', { name: 'Close', exact: true }).click();
       await expect(searchInput).not.toBeVisible();
-      await expect(headerButton('Twitter')).toBeVisible();
+      await expect(headerCell('Twitter')).toBeVisible();
 
       // -- Dense persistence: the reconciled decision (an explicit `true` for
       //    Twitter) survives a hard reload. LinkedIn/Description, never turned
@@ -127,10 +130,10 @@ test.describe('TC-CRM-5117: sparse saved view keeps meta.hidden columns hidden',
       //    of the fix protects.
       await page.reload({ waitUntil: 'domcontentloaded' });
       await waitForTableReady();
-      await headerButton('Buying role').waitFor({ state: 'visible', timeout: 15_000 });
-      await expect(headerButton('Twitter')).toBeVisible();
-      await expect(headerButton('LinkedIn')).toHaveCount(0);
-      await expect(headerButton('Description')).toHaveCount(0);
+      await headerCell('Buying role').waitFor({ state: 'visible', timeout: 15_000 });
+      await expect(headerCell('Twitter')).toBeVisible();
+      await expect(headerCell('LinkedIn')).toHaveCount(0);
+      await expect(headerCell('Description')).toHaveCount(0);
 
       // -- Switching to "No view" clears the per-column decisions and
       //    restores the module's declared defaults: email visible again, the
@@ -139,10 +142,10 @@ test.describe('TC-CRM-5117: sparse saved view keeps meta.hidden columns hidden',
       await viewSwitcherTrigger.click();
       await page.getByRole('button', { name: '— No view —', exact: true }).click();
 
-      await expect(headerButton('Email')).toBeVisible();
-      await expect(headerButton('Twitter')).toHaveCount(0);
-      await expect(headerButton('LinkedIn')).toHaveCount(0);
-      await expect(headerButton('Description')).toHaveCount(0);
+      await expect(headerCell('Email')).toBeVisible();
+      await expect(headerCell('Twitter')).toHaveCount(0);
+      await expect(headerCell('LinkedIn')).toHaveCount(0);
+      await expect(headerCell('Description')).toHaveCount(0);
     } finally {
       if (perspectiveId && token) {
         await apiRequest(request, 'DELETE', `/api/perspectives/${encodeURIComponent(tableId)}/${perspectiveId}`, { token }).catch(() => {});

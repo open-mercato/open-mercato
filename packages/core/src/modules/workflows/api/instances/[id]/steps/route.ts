@@ -19,6 +19,7 @@ import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/d
 import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { WorkflowInstance, StepInstance } from '../../../../data/entities'
 import { workflowStepInstanceRowSchema, paginationSchema } from '../../../openapi'
+import { stripDeferredEnvelope, summarizeDeferredEnvelope } from '../../../../lib/invoke-agent-deferred-envelope'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('workflows')
@@ -90,7 +91,8 @@ export async function GET(request: NextRequest, context: RouteContext) {
 
     // Ordered by when the step was entered so the Gantt and the overlay read the
     // run in execution order. `createdAt` is the tiebreaker because a step
-    // instance is persisted before `enteredAt` is stamped on some paths.
+    // instance is persisted before `enteredAt` is stamped on some paths, and
+    // `id` comes last so steps sharing both timestamps page deterministically.
     const [steps, total] = await em.findAndCount(
       StepInstance,
       {
@@ -99,14 +101,23 @@ export async function GET(request: NextRequest, context: RouteContext) {
         ...orgFilter.where,
       },
       {
-        orderBy: [{ enteredAt: 'ASC' }, { createdAt: 'ASC' }],
+        orderBy: [{ enteredAt: 'ASC' }, { createdAt: 'ASC' }, { id: 'ASC' }],
         limit,
         offset,
       }
     )
 
+    // A step waiting for an external agent carries a server-only envelope (the
+    // run's principal and subject) on `outputData`; only its state and run id
+    // leave the server.
+    const data = steps.map((step: StepInstance) => ({
+      ...step,
+      outputData: stripDeferredEnvelope(step.outputData),
+      deferredAgent: summarizeDeferredEnvelope(step.outputData),
+    }))
+
     return NextResponse.json({
-      data: steps,
+      data,
       pagination: {
         total,
         limit,
