@@ -13,3 +13,9 @@
 - Checkout tests 1351 pass, typecheck, i18n sync, money check, R8 guards green.
 - Decision: create schemas stay Zod objects (BC of exported schema types); 1.4-review-fix by the main session.
 - Code size so far ~1,190 lines (non-test); R2 line ~2,200 is re-measured before Step 3.1.
+
+## 2026-12-23T17:21:29Z — checkpoint 2 (Steps 2.2 … 2.5)
+- Delegations: group C 2.2–2.3, 2.4, 2.5 (executors, standard tier).
+- Checkout 1409 pass, cart 1299 pass, typecheck, i18n sync/usage, money, R8, coupling, generate green; module-facts.bc-guard CPU cap fails under load (pre-existing, not raised).
+- Decisions logged by executors: resume check runs right after the scoped link load (spec §4.3 step 1); the route reads the body before the rate limiter to key the no-IP bucket by slug (429 still precedes 400); the delivery routes translate labelKey only when no link label replaces it; the Phase A preview of a simple_checkout link also answers 404.
+- TC-CHKT-060 not run locally (shared DB unmigrated) — CI first run.
