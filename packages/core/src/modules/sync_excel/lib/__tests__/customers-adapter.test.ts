@@ -105,6 +105,12 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 }))
 
 describe('sync_excel customers adapter', () => {
+  const requesterContext = expect.objectContaining({
+    auth: expect.objectContaining({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' }),
+    organizationScope: expect.objectContaining({ tenantId: 'tenant-1', selectedId: 'org-1', allowedIds: ['org-1'] }),
+    organizationIds: ['org-1'],
+  })
+
   beforeEach(() => {
     jest.clearAllMocks()
     mockOpenScoped.mockResolvedValue({ openStream: mockOpenStream, release: mockRelease })
@@ -313,9 +319,7 @@ describe('sync_excel customers adapter', () => {
           favorite_color: 'Blue',
         },
       }),
-      ctx: expect.objectContaining({
-        auth: null,
-      }),
+      ctx: requesterContext,
     }))
     expect(mockCommandBus.execute).toHaveBeenCalledWith('customers.addresses.create', expect.objectContaining({
       input: expect.objectContaining({
@@ -325,9 +329,7 @@ describe('sync_excel customers adapter', () => {
         postalCode: '78701',
         isPrimary: true,
       }),
-      ctx: expect.objectContaining({
-        auth: null,
-      }),
+      ctx: requesterContext,
     }))
     expect(mockExternalIdMappingService.storeExternalIdMapping).toHaveBeenCalledWith(
       'sync_excel',
@@ -522,9 +524,7 @@ describe('sync_excel customers adapter', () => {
           favorite_color: 'Purple',
         },
       }),
-      ctx: expect.objectContaining({
-        auth: null,
-      }),
+      ctx: requesterContext,
     }))
     expect(mockCommandBus.execute).toHaveBeenCalledWith('customers.addresses.update', expect.objectContaining({
       input: expect.objectContaining({
@@ -533,9 +533,7 @@ describe('sync_excel customers adapter', () => {
         city: 'Dallas',
         isPrimary: true,
       }),
-      ctx: expect.objectContaining({
-        auth: null,
-      }),
+      ctx: requesterContext,
     }))
     expect(mockFindOneWithDecryption).not.toHaveBeenCalledWith(
       expect.anything(),
