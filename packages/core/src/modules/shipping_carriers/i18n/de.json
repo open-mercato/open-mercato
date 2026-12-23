@@ -76,6 +76,7 @@
   "shipping_carriers.feature.view": "Sendungen der Versanddienstleister anzeigen",
   "shipping_carriers.history.acknowledge": "Ich habe die vorhandenen Sendungen geprüft und möchte eine weitere erstellen.",
   "shipping_carriers.history.carrier": "Versanddienstleister",
+  "shipping_carriers.history.countChanged": "Die Anzahl der Sendungen hat sich geändert, während Sie diese Bestellung geprüft haben. Bitte prüfen und erneut bestätigen.",
   "shipping_carriers.history.created": "Erstellt",
   "shipping_carriers.history.empty": "Keine Sendungen für diese Bestellung.",
   "shipping_carriers.history.forbidden": "Sie haben keine Berechtigung, Sendungen anzuzeigen.",

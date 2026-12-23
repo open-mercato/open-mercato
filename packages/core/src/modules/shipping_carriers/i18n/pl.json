@@ -76,6 +76,7 @@
   "shipping_carriers.feature.view": "Podglad przesylek przewoznikow",
   "shipping_carriers.history.acknowledge": "Sprawdziłem istniejące przesyłki i chcę utworzyć kolejną.",
   "shipping_carriers.history.carrier": "Przewoźnik",
+  "shipping_carriers.history.countChanged": "Liczba przesyłek zmieniła się podczas przeglądania tego zamówienia. Sprawdź i potwierdź ponownie.",
   "shipping_carriers.history.created": "Utworzono",
   "shipping_carriers.history.empty": "Brak przesyłek przewoźników dla tego zamówienia.",
   "shipping_carriers.history.forbidden": "Nie masz uprawnień do przeglądania przesyłek przewoźników.",
