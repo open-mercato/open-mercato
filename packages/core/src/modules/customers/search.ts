@@ -1351,6 +1351,24 @@ export const searchConfig: SearchModuleConfig = {
       aclFeatures: ['customers.companies.view'],
     },
     {
+      entityId: 'customers:customer_deal_line_item',
+      enabled: false,
+      shouldIndex: () => false,
+      fieldPolicy: {
+        excluded: ['name', 'sku'],
+      },
+      aclFeatures: ['customers.deals.view'],
+    },
+    {
+      entityId: 'customers:customer_deal_line_create_receipt',
+      enabled: false,
+      shouldIndex: () => false,
+      fieldPolicy: {
+        excluded: ['request', 'response'],
+      },
+      aclFeatures: ['customers.deals.view'],
+    },
+    {
       entityId: 'customers:customer_email_thread_summary',
       enabled: false,
       shouldIndex: () => false,
