@@ -200,6 +200,7 @@ export async function reconcilePendingUserDeletionCleanups(
   const now = options?.now ?? new Date()
   const limit = Math.max(1, Math.min(500, Math.floor(options?.limit ?? 50)))
   const leaseUntil = new Date(now.getTime() + DELETION_CLEANUP_LEASE_MS)
+  // Fork to isolate Kysely transaction and unit-of-work state per reconciliation pass.
   const workingEm = typeof em.fork === 'function' ? em.fork() : em
   const db = workingEm.getKysely<DeletionCleanupDatabase>()
 

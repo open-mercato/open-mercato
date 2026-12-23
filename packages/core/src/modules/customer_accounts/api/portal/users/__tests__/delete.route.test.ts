@@ -11,6 +11,7 @@ const buyerRoleId = '66666666-6666-4666-8666-666666666663'
 
 const mockGetCustomerAuthFromRequest = jest.fn()
 const mockRequireCustomerFeature = jest.fn()
+const mockFindOneWithDecryption = jest.fn()
 const mockFindWithDecryption = jest.fn()
 const mockLoadAcl = jest.fn()
 const mockSoftDelete = jest.fn(async () => undefined)
@@ -43,6 +44,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 }))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
+  findOneWithDecryption: (...args: unknown[]) => mockFindOneWithDecryption(...args),
   findWithDecryption: (...args: unknown[]) => mockFindWithDecryption(...args),
 }))
 
@@ -68,7 +70,7 @@ describe('DELETE /api/customer_accounts/portal/users/[id] (#9121)', () => {
       customerEntityId,
     })
     mockRequireCustomerFeature.mockResolvedValue(undefined)
-    em.findOne.mockResolvedValue({
+    mockFindOneWithDecryption.mockResolvedValue({
       id: targetUserId,
       email: 'target@example.com',
       tenantId,
@@ -140,6 +142,20 @@ describe('DELETE /api/customer_accounts/portal/users/[id] (#9121)', () => {
 
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({ ok: true })
+    expect(mockFindOneWithDecryption).toHaveBeenCalledWith(
+      em,
+      expect.anything(),
+      {
+        id: targetUserId,
+        customerEntityId,
+        tenantId,
+        organizationId,
+        deletedAt: null,
+      },
+      undefined,
+      { tenantId, organizationId },
+    )
+    expect(em.findOne).not.toHaveBeenCalled()
     expect(mockSoftDelete).toHaveBeenCalledWith(targetUserId, { tenantId, organizationId })
     expect(mockRevokeAllUserSessions).toHaveBeenCalledWith(targetUserId)
     expect(mockEmitCustomerAccountsEvent).toHaveBeenCalledWith(
@@ -174,7 +190,7 @@ describe('DELETE /api/customer_accounts/portal/users/[id] (#9121)', () => {
   })
 
   it('resumes and clears pending deletion cleanup when portal DELETE is retried after an enqueue failure', async () => {
-    em.findOne.mockImplementation(async (_entity: unknown, where: Record<string, unknown>) => {
+    mockFindOneWithDecryption.mockImplementation(async (_em: unknown, _entity: unknown, where: Record<string, unknown>) => {
       if (where.deletedAt === null) return null
       if (where.deletionCleanupPendingAt) {
         return {
@@ -195,6 +211,22 @@ describe('DELETE /api/customer_accounts/portal/users/[id] (#9121)', () => {
 
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({ ok: true })
+    expect(mockFindOneWithDecryption).toHaveBeenNthCalledWith(
+      2,
+      em,
+      expect.anything(),
+      {
+        id: targetUserId,
+        customerEntityId,
+        tenantId,
+        organizationId,
+        deletedAt: { $ne: null },
+        deletionCleanupPendingAt: { $ne: null },
+      },
+      undefined,
+      { tenantId, organizationId },
+    )
+    expect(em.findOne).not.toHaveBeenCalled()
     expect(mockSoftDelete).not.toHaveBeenCalled()
     expect(mockRevokeAllUserSessions).toHaveBeenCalledWith(targetUserId)
     expect(mockEmitCustomerAccountsEvent).toHaveBeenCalledWith(
@@ -215,7 +247,7 @@ describe('DELETE /api/customer_accounts/portal/users/[id] (#9121)', () => {
   })
 
   it('returns 404 when repeating portal DELETE for a deleted user without pending cleanup', async () => {
-    em.findOne.mockResolvedValue(null)
+    mockFindOneWithDecryption.mockResolvedValue(null)
 
     const res = await DELETE(makeDeleteRequest(), { params: { id: targetUserId } })
 
@@ -231,6 +263,20 @@ describe('DELETE /api/customer_accounts/portal/users/[id] (#9121)', () => {
 
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({ ok: true })
+    expect(mockFindOneWithDecryption).toHaveBeenCalledWith(
+      em,
+      expect.anything(),
+      {
+        id: targetUserId,
+        customerEntityId,
+        tenantId,
+        organizationId,
+        deletedAt: null,
+      },
+      undefined,
+      { tenantId, organizationId },
+    )
+    expect(em.findOne).not.toHaveBeenCalled()
     expect(mockSoftDelete).toHaveBeenCalledWith(targetUserId, { tenantId, organizationId })
     expect(mockRevokeAllUserSessions).toHaveBeenCalledWith(targetUserId)
   })

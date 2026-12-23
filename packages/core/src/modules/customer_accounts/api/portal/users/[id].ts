@@ -3,6 +3,7 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
 import { getCustomerAuthFromRequest, requireCustomerFeature } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CustomerRole, CustomerUser } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import {
   findActiveTargetUserRoles,
@@ -52,17 +53,33 @@ export async function DELETE(req: Request, { params }: { params: { id: string } 
     tenantId: auth.tenantId,
     ...(auth.orgId ? { organizationId: auth.orgId } : {}),
   }
-  const targetUser = await em.findOne(CustomerUser, {
-    ...baseWhere,
-    deletedAt: null,
-  })
+  const decryptionScope = {
+    tenantId: auth.tenantId,
+    organizationId: auth.orgId ?? null,
+  }
+  const targetUser = await findOneWithDecryption(
+    em,
+    CustomerUser,
+    {
+      ...baseWhere,
+      deletedAt: null,
+    },
+    undefined,
+    decryptionScope,
+  )
   const pendingCleanupUser = targetUser
     ? null
-    : await em.findOne(CustomerUser, {
-      ...baseWhere,
-      deletedAt: { $ne: null },
-      deletionCleanupPendingAt: { $ne: null },
-    })
+    : await findOneWithDecryption(
+      em,
+      CustomerUser,
+      {
+        ...baseWhere,
+        deletedAt: { $ne: null },
+        deletionCleanupPendingAt: { $ne: null },
+      },
+      undefined,
+      decryptionScope,
+    )
 
   if (!targetUser && !pendingCleanupUser) {
     return NextResponse.json({ ok: false, error: 'User not found' }, { status: 404 })
