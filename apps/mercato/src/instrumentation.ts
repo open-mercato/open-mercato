@@ -98,48 +98,6 @@ export async function register(): Promise<void> {
     for (const hook of moduleInstrumentationHooks) {
       await hook()
     }
-    if (
-      enabledModuleIds.includes('apm')
-      && parseBooleanWithDefault(process.env.OM_ENABLE_ENTERPRISE_MODULES, false)
-      && parseBooleanWithDefault(process.env.OM_ENABLE_ENTERPRISE_MODULES_APM, false)
-      && parseBooleanWithDefault(process.env.OM_APM_ENABLED, true)
-    ) {
-      // Load Enterprise APM lazily at runtime only when enabled, keeping public-only
-      // TypeScript and Next.js builds free of static Enterprise imports.
-      const apmBootstrapSpecifier = ['@open-mercato', 'enterprise', 'modules', 'apm', 'bootstrap'].join('/')
-      try {
-        const apmMod = await import(/* webpackIgnore: true */ /* turbopackIgnore: true */ apmBootstrapSpecifier)
-        await apmMod.startApmRuntime({ role: 'server' })
-      } catch (err) {
-        if (
-          typeof err === 'object'
-          && err !== null
-          && (err as { isApmStartupFatal?: unknown }).isApmStartupFatal === true
-        ) {
-          const nodeProcess = process
-          nodeProcess.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`)
-          nodeProcess.exit(1)
-        }
-        try {
-          const [{ createLogger }, { reportTelemetryError }] = await Promise.all([
-            import('@open-mercato/shared/lib/logger'),
-            import('@open-mercato/shared/lib/telemetry/runtime'),
-          ])
-          const safeMessage =
-            err instanceof Error
-              ? err.message.replace(/(\b[a-z][a-z0-9+.-]*:\/\/|\/\/)([^/\s?#]*@)/gi, '$1[redacted]@')
-              : String(err)
-          const safeErr = new Error(safeMessage)
-          createLogger('apm').child({ component: 'instrumentation' }).warn(
-            'Enterprise APM runtime failed to start; continuing fail-open',
-            { err: safeErr },
-          )
-          reportTelemetryError(safeErr, { module: 'apm', code: 'apm.server_bootstrap_failed' })
-        } catch {
-          // Never block server startup if fail-open telemetry logging itself fails.
-        }
-      }
-    }
 
     const processContainerEnabled = parseBooleanWithDefault(process.env.OM_PROCESS_CONTAINER_ROOT ?? process.env.OM_REQUEST_CONTAINER_MEMO, false)
     const passwordScheduleConfigured = process.env.OM_PASSWORD_VERIFY_SCHEDULE !== undefined
