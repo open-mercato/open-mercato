@@ -24,6 +24,7 @@
   "assisted_selling.errors.unauthorized": "Nicht autorisiert",
   "assisted_selling.errors.unexpected": "Etwas ist schiefgelaufen. Bitte versuchen Sie es erneut.",
   "assisted_selling.errors.version_required": "Laden Sie die Unterhaltung neu und versuchen Sie es erneut.",
+  "assisted_selling.optionalRequires.customer_accounts": "Kundenanmeldung für Gespräche mit identifizierten Käufern",
   "assisted_selling.optionalRequires.scheduler": "Stündliches Schließen inaktiver und tägliches Löschen abgelaufener Verkaufsgespräche",
   "assisted_selling.participants.roleLabel.customer": "Kunde",
   "assisted_selling.participants.roleLabel.formerTeamMember": "Ehemaliges Teammitglied",

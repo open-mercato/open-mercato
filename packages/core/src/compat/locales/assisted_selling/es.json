@@ -24,6 +24,7 @@
   "assisted_selling.errors.unauthorized": "No autorizado",
   "assisted_selling.errors.unexpected": "Algo salió mal. Inténtalo de nuevo.",
   "assisted_selling.errors.version_required": "Vuelve a cargar la conversación e inténtalo de nuevo.",
+  "assisted_selling.optionalRequires.customer_accounts": "Inicio de sesión de clientes para conversaciones con compradores identificados",
   "assisted_selling.optionalRequires.scheduler": "Cierre horario de conversaciones de venta inactivas y borrado diario de las caducadas",
   "assisted_selling.participants.roleLabel.customer": "Cliente",
   "assisted_selling.participants.roleLabel.formerTeamMember": "Antiguo miembro del equipo",

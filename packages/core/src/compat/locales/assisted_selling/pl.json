@@ -24,6 +24,7 @@
   "assisted_selling.errors.unauthorized": "Brak autoryzacji",
   "assisted_selling.errors.unexpected": "Coś poszło nie tak. Spróbuj ponownie.",
   "assisted_selling.errors.version_required": "Odśwież rozmowę i spróbuj ponownie.",
+  "assisted_selling.optionalRequires.customer_accounts": "Logowanie klienta w rozmowach z rozpoznanym kupującym",
   "assisted_selling.optionalRequires.scheduler": "Cogodzinne zamykanie nieaktywnych i codzienne usuwanie przeterminowanych rozmów sprzedażowych",
   "assisted_selling.participants.roleLabel.customer": "Klient",
   "assisted_selling.participants.roleLabel.formerTeamMember": "Były członek zespołu",
