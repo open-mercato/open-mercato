@@ -2868,16 +2868,18 @@ function DataTableImpl<T extends RowData>({
           queryClient.setQueryData<PerspectivesIndexResponse>(perspectiveQueryKey, (previous) => {
             if (!previous) return previous
             const exists = previous.perspectives.some((p) => p.id === saved.id)
+            const updateSibling = (p: PerspectiveDto): PerspectiveDto => (
+              saved.isDefault
+                ? {
+                    ...p,
+                    isDefault: false,
+                    ...(saved.updatedAt ? { updatedAt: saved.updatedAt } : {}),
+                  }
+                : p
+            )
             const nextPerspectives = exists
-              ? previous.perspectives.map((p) => (
-                  p.id === saved.id
-                    ? saved
-                    : (saved.isDefault ? { ...p, isDefault: false } : p)
-                ))
-              : [
-                  saved,
-                  ...previous.perspectives.map((p) => (saved.isDefault ? { ...p, isDefault: false } : p)),
-                ]
+              ? previous.perspectives.map((p) => (p.id === saved.id ? saved : updateSibling(p)))
+              : [saved, ...previous.perspectives.map(updateSibling)]
             const nextDefaultId = saved.isDefault
               ? saved.id
               : previous.defaultPerspectiveId === saved.id

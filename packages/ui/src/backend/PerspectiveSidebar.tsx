@@ -116,9 +116,11 @@ export function PerspectiveSidebar({
   const newViewSaveRef = React.useRef(false)
   const renameSaveRef = React.useRef(false)
   const cloneInFlightRef = React.useRef(false)
-  const defaultToggleInFlightRef = React.useRef(false)
+  const defaultToggleTargetIdRef = React.useRef<string | null>(null)
   const autosaveRef = React.useRef<ReturnType<typeof setTimeout> | null>(null)
   const pendingAutosaveActionRef = React.useRef<(() => void) | null>(null)
+  const modeTypeRef = React.useRef<SidebarMode['type']>(mode.type)
+  modeTypeRef.current = mode.type
   const isDefaultRef = React.useRef(isDefault)
   isDefaultRef.current = isDefault
 
@@ -189,6 +191,9 @@ export function PerspectiveSidebar({
     flushAutosave()
     const targetId = activePersonal.id
     const targetName = activePersonal.name
+    const targetIsDefault = defaultToggleTargetIdRef.current === targetId
+      ? isDefaultRef.current
+      : activePersonal.isDefault
     const runSave = () => {
       autosaveRef.current = null
       pendingAutosaveActionRef.current = null
@@ -196,7 +201,7 @@ export function PerspectiveSidebar({
         try {
           await onSaveRef.current({
             name: targetName,
-            isDefault: isDefaultRef.current,
+            isDefault: targetIsDefault,
             applyToRoles: [],
             setRoleDefault: false,
             perspectiveId: targetId,
@@ -255,7 +260,7 @@ export function PerspectiveSidebar({
 
   React.useEffect(() => {
     if (!open || mode.type === 'new') return
-    if (autosaveRef.current || defaultToggleInFlightRef.current) return
+    if (activePersonal && defaultToggleTargetIdRef.current === activePersonal.id) return
     const nextDefault = activePersonal ? activePersonal.isDefault : false
     isDefaultRef.current = nextDefault
     setIsDefault(nextDefault)
@@ -268,13 +273,13 @@ export function PerspectiveSidebar({
       setIsDefault(nextChecked)
       return
     }
-    if (!activePersonal || defaultToggleInFlightRef.current) return
+    if (!activePersonal || defaultToggleTargetIdRef.current !== null || deletingIds.includes(activePersonal.id)) return
     const nextChecked = checked === true
     const targetId = activePersonal.id
     const targetName = activePersonal.name
     const previousChecked = activePersonal.isDefault
     flushAutosave()
-    defaultToggleInFlightRef.current = true
+    defaultToggleTargetIdRef.current = targetId
     isDefaultRef.current = nextChecked
     setIsDefault(nextChecked)
     void (async () => {
@@ -288,7 +293,7 @@ export function PerspectiveSidebar({
         })
         flash(t('ui.perspectives.autosave.success', 'View saved'), 'success')
       } catch (err: unknown) {
-        if (activePerspectiveIdRef.current === targetId) {
+        if (activePerspectiveIdRef.current === targetId && modeTypeRef.current !== 'new') {
           const latest = perspectivesRef.current.find((p) => p.id === targetId)?.isDefault ?? previousChecked
           isDefaultRef.current = latest
           setIsDefault(latest)
@@ -296,10 +301,16 @@ export function PerspectiveSidebar({
         if (surfaceRecordConflict(err, t)) return
         flash(t('ui.perspectives.autosave.error', 'Failed to save view'), 'error')
       } finally {
-        defaultToggleInFlightRef.current = false
+        defaultToggleTargetIdRef.current = null
+        if (modeTypeRef.current !== 'new' && activePerspectiveIdRef.current !== targetId) {
+          const currentPersonal = perspectivesRef.current.find((p) => p.id === activePerspectiveIdRef.current)
+          const synced = currentPersonal ? currentPersonal.isDefault : false
+          isDefaultRef.current = synced
+          setIsDefault(synced)
+        }
       }
     })()
-  }, [mode.type, activePersonal, flushAutosave, t])
+  }, [mode.type, activePersonal, deletingIds, flushAutosave, t])
 
   const handleSaveNew = async () => {
     if (newViewSaveRef.current) return
@@ -486,7 +497,9 @@ export function PerspectiveSidebar({
 
   const isNew = mode.type === 'new'
   const isShare = mode.type === 'share'
+  const activePersonalDeleting = Boolean(activePersonal && deletingIds.includes(activePersonal.id))
   const canSetDefault = isNew || Boolean(activePersonal)
+  const isDefaultControlDisabled = !canSetDefault || saving || (!isNew && activePersonalDeleting)
   const defaultHelperText = canSetDefault
     ? null
     : activeRole
@@ -634,21 +647,21 @@ export function PerspectiveSidebar({
               className={`inline-flex items-center gap-2 text-sm leading-none ${
                 !canSetDefault
                   ? 'cursor-not-allowed text-muted-foreground'
-                  : saving
+                  : isDefaultControlDisabled
                     ? 'cursor-not-allowed'
                     : 'cursor-pointer'
               }`}
             >
               <Checkbox
                 checked={canSetDefault ? isDefault : false}
-                disabled={!canSetDefault || saving}
+                disabled={isDefaultControlDisabled}
                 aria-describedby={defaultHelperText ? defaultHintId : undefined}
                 onCheckedChange={handleDefaultChange}
               />
               {t('ui.perspectives.form.makeDefault', 'Set as default')}
             </label>
             {defaultHelperText ? (
-              <p id={defaultHintId} className="mt-1.5 text-xs text-muted-foreground">
+              <p id={defaultHintId} className="mt-1 text-xs text-muted-foreground">
                 {defaultHelperText}
               </p>
             ) : null}

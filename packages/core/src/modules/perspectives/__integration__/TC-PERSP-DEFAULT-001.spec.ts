@@ -175,6 +175,36 @@ test.describe('TC-PERSP-DEFAULT-001: Set as default clarity and persistence acro
       ).toHaveAttribute('aria-current', 'true')
       await expect(page.getByRole('checkbox', { name: 'Set as default' })).toBeChecked()
 
+      // 5b. Toggle "Set as default" directly on an existing saved view (Secondary View),
+      //     switch back to Default View, and reload -> Secondary View must now be restored!
+      await page.locator('[data-active]').getByRole('button', { name: secondaryViewName, exact: true }).click()
+      await expect(
+        page.locator('[data-active]').getByRole('button', { name: secondaryViewName, exact: true }),
+      ).toHaveAttribute('aria-current', 'true')
+      await expect(page.getByRole('checkbox', { name: 'Set as default' })).not.toBeChecked()
+
+      const promoteSecondaryResponse = page.waitForResponse(
+        (res) => res.request().method() === 'POST' && new URL(res.url()).pathname === `/api/perspectives/${TABLE_ID}`,
+      )
+      await page.getByRole('checkbox', { name: 'Set as default' }).click()
+      expect((await promoteSecondaryResponse).status()).toBe(200)
+      await expect(page.getByRole('checkbox', { name: 'Set as default' })).toBeChecked()
+
+      await page.locator('[data-active]').getByRole('button', { name: defaultViewName, exact: true }).click()
+      await expect(
+        page.locator('[data-active]').getByRole('button', { name: defaultViewName, exact: true }),
+      ).toHaveAttribute('aria-current', 'true')
+      await expect(page.getByRole('checkbox', { name: 'Set as default' })).not.toBeChecked()
+
+      await page.reload({ waitUntil: 'domcontentloaded' })
+      await page.getByText('Loading table', { exact: false }).waitFor({ state: 'hidden', timeout: 10_000 }).catch(() => {})
+      await page.getByTestId('data-table-open-views-sidebar').first().click()
+      await expect(page.getByRole('button', { name: 'Close', exact: true })).toBeVisible()
+      await expect(
+        page.locator('[data-active]').getByRole('button', { name: secondaryViewName, exact: true }),
+      ).toHaveAttribute('aria-current', 'true')
+      await expect(page.getByRole('checkbox', { name: 'Set as default' })).toBeChecked()
+
       // 6. Seed a shared role perspective for this user's role -> activating it disables "Set as default" with shared helper text.
       const seedRoleRes = await apiRequest(request, 'POST', `/api/perspectives/${encodeURIComponent(TABLE_ID)}`, {
         token: adminToken,

@@ -6,8 +6,16 @@ import type { PerspectiveDto, RolePerspectiveDto } from '@open-mercato/shared/mo
 import { PerspectiveSidebar, type PerspectiveSidebarProps } from '../PerspectiveSidebar'
 
 const mockFlash = jest.fn()
+const mockSurfaceRecordConflict = jest.fn(() => false)
 jest.mock('../FlashMessages', () => ({ flash: (...args: unknown[]) => mockFlash(...args) }))
-jest.mock('../columns/ColumnChooserPanel', () => ({ ColumnChooserSection: () => null }))
+jest.mock('../conflicts', () => ({
+  surfaceRecordConflict: (...args: unknown[]) => mockSurfaceRecordConflict(...args),
+}))
+jest.mock('../columns/ColumnChooserPanel', () => ({
+  ColumnChooserSection: (props: { onToggleColumn: (key: string) => void }) => (
+    <button type="button" data-testid="toggle-column" onClick={() => props.onToggleColumn('email')} />
+  ),
+}))
 
 const PERSONAL_VIEW: PerspectiveDto = {
   id: 'persp-1',
@@ -83,6 +91,8 @@ function renderSidebar(overrides: Partial<PerspectiveSidebarProps> = {}) {
 describe('PerspectiveSidebar "Set as default" control (#2036)', () => {
   beforeEach(() => {
     mockFlash.mockClear()
+    mockSurfaceRecordConflict.mockReset()
+    mockSurfaceRecordConflict.mockReturnValue(false)
   })
 
   it('disables "Set as default" and renders helper text when no saved view is active', () => {
@@ -220,6 +230,143 @@ describe('PerspectiveSidebar "Set as default" control (#2036)', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
     expect(checkbox).toBeEnabled()
+    expect(checkbox).toHaveAttribute('aria-checked', 'true')
+  })
+
+  it('unchecks "Set as default" on an active default personal view and persists isDefault: false', async () => {
+    const { onSave } = renderSidebar({
+      perspectives: [DEFAULT_PERSONAL_VIEW, PERSONAL_VIEW],
+      activePerspectiveId: DEFAULT_PERSONAL_VIEW.id,
+    })
+
+    const checkbox = screen.getByRole('checkbox', { name: 'Set as default' })
+    expect(checkbox).toBeEnabled()
+    expect(checkbox).toHaveAttribute('aria-checked', 'true')
+
+    await act(async () => {
+      fireEvent.click(checkbox)
+    })
+
+    expect(checkbox).toHaveAttribute('aria-checked', 'false')
+    expect(onSave).toHaveBeenCalledTimes(1)
+    expect(onSave).toHaveBeenCalledWith(expect.objectContaining({
+      name: DEFAULT_PERSONAL_VIEW.name,
+      isDefault: false,
+      perspectiveId: DEFAULT_PERSONAL_VIEW.id,
+    }))
+    expect(mockFlash).toHaveBeenCalledWith('View saved', 'success')
+  })
+
+  it('reverts checkbox state without generic error flash on 409 conflict', async () => {
+    mockSurfaceRecordConflict.mockReturnValue(true)
+    const conflictErr = Object.assign(new Error('Conflict'), { status: 409 })
+    const onSave = jest.fn(async () => {
+      throw conflictErr
+    })
+    renderSidebar({
+      perspectives: [PERSONAL_VIEW],
+      activePerspectiveId: PERSONAL_VIEW.id,
+      onSave,
+    })
+
+    const checkbox = screen.getByRole('checkbox', { name: 'Set as default' })
+    await act(async () => {
+      fireEvent.click(checkbox)
+    })
+
+    expect(mockSurfaceRecordConflict).toHaveBeenCalledWith(conflictErr, expect.any(Function))
+    expect(checkbox).toHaveAttribute('aria-checked', 'false')
+    expect(mockFlash).not.toHaveBeenCalled()
+  })
+
+  it('disables "Set as default" while the active personal view is being deleted', () => {
+    const { onSave } = renderSidebar({
+      perspectives: [PERSONAL_VIEW],
+      activePerspectiveId: PERSONAL_VIEW.id,
+      deletingIds: [PERSONAL_VIEW.id],
+    })
+
+    const checkbox = screen.getByRole('checkbox', { name: 'Set as default' })
+    expect(checkbox).toBeDisabled()
+    fireEvent.click(checkbox)
+    expect(onSave).not.toHaveBeenCalled()
+  })
+
+  it('syncs checkbox when switching from a role-view column toggle to a default personal view within 400ms', async () => {
+    jest.useFakeTimers()
+    try {
+      const { onSave, rerenderWith } = renderSidebar({
+        perspectives: [DEFAULT_PERSONAL_VIEW],
+        rolePerspectives: [ROLE_VIEW],
+        activePerspectiveId: ROLE_VIEW.id,
+      })
+
+      fireEvent.click(screen.getByTestId('toggle-column'))
+      rerenderWith({ activePerspectiveId: DEFAULT_PERSONAL_VIEW.id })
+
+      const checkbox = screen.getByRole('checkbox', { name: 'Set as default' })
+      expect(checkbox).toBeEnabled()
+      expect(checkbox).toHaveAttribute('aria-checked', 'true')
+
+      fireEvent.click(screen.getByTestId('toggle-column'))
+      await act(async () => {
+        jest.advanceTimersByTime(500)
+      })
+
+      expect(onSave).toHaveBeenCalledWith(expect.objectContaining({
+        perspectiveId: DEFAULT_PERSONAL_VIEW.id,
+        isDefault: true,
+      }))
+    } finally {
+      jest.runOnlyPendingTimers()
+      jest.useRealTimers()
+    }
+  })
+
+  it('preserves active personal isDefault in a pending column autosave when entering new-view mode', async () => {
+    jest.useFakeTimers()
+    try {
+      const { onSave } = renderSidebar({
+        perspectives: [DEFAULT_PERSONAL_VIEW],
+        activePerspectiveId: DEFAULT_PERSONAL_VIEW.id,
+      })
+
+      fireEvent.click(screen.getByTestId('toggle-column'))
+      fireEvent.click(screen.getByRole('button', { name: 'New' }))
+      await act(async () => {
+        jest.advanceTimersByTime(500)
+      })
+
+      expect(onSave).toHaveBeenCalledWith(expect.objectContaining({
+        perspectiveId: DEFAULT_PERSONAL_VIEW.id,
+        isDefault: true,
+      }))
+    } finally {
+      jest.runOnlyPendingTimers()
+      jest.useRealTimers()
+    }
+  })
+
+  it('syncs checkbox to the newly active view when switching views while a default toggle is in flight', async () => {
+    let rejectToggle: ((err: Error) => void) | undefined
+    const onSave = jest.fn(() => new Promise<void>((_resolve, reject) => { rejectToggle = reject }))
+    const { rerenderWith } = renderSidebar({
+      perspectives: [PERSONAL_VIEW, DEFAULT_PERSONAL_VIEW],
+      activePerspectiveId: PERSONAL_VIEW.id,
+      onSave,
+    })
+
+    const checkbox = screen.getByRole('checkbox', { name: 'Set as default' })
+    fireEvent.click(checkbox)
+    expect(checkbox).toHaveAttribute('aria-checked', 'true')
+
+    rerenderWith({ activePerspectiveId: DEFAULT_PERSONAL_VIEW.id })
+    expect(checkbox).toHaveAttribute('aria-checked', 'true')
+
+    await act(async () => {
+      rejectToggle?.(new Error('Failed'))
+    })
+
     expect(checkbox).toHaveAttribute('aria-checked', 'true')
   })
 })
