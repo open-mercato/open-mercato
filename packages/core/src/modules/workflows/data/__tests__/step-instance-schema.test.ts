@@ -100,6 +100,59 @@ describe('StepInstance.executionTimeMs lazy deprecation mapping', () => {
     expect(sql).not.toContain('execution_time_ms')
   })
 
+  it('omits execution_time_ms from INSERT and UPDATE queries when never written', async () => {
+    const executedQueries: string[] = []
+    const connection = orm.em.getConnection()
+    const now = new Date('2026-12-23T10:00:00.000Z')
+    const transactionalSpy = jest
+      .spyOn(connection, 'transactional')
+      .mockImplementation((async (cb: (trx: unknown) => Promise<unknown>) => cb({})) as typeof connection.transactional)
+    const executeSpy = jest
+      .spyOn(connection, 'execute')
+      .mockImplementation((async (query: string) => {
+        executedQueries.push(query)
+        if (/^insert\s+into/i.test(query)) {
+          return [{ id: '22222222-2222-4222-8222-222222222222' }]
+        }
+        return []
+      }) as typeof connection.execute)
+
+    try {
+      const em = orm.em.fork()
+      const step = em.create(StepInstance, {
+        id: '22222222-2222-4222-8222-222222222222',
+        workflowInstanceId: '11111111-1111-4111-8111-111111111111',
+        stepId: 'validate',
+        stepName: 'Validate',
+        stepType: 'AUTOMATED',
+        status: 'ACTIVE',
+        enteredAt: now,
+        retryCount: 0,
+        tenantId: '33333333-3333-4333-8333-333333333333',
+        organizationId: '44444444-4444-4444-8444-444444444444',
+        createdAt: now,
+        updatedAt: now,
+      })
+      em.persist(step)
+      await em.flush()
+
+      step.status = 'COMPLETED'
+      step.exitedAt = new Date(now.getTime() + 1500)
+      step.updatedAt = new Date(now.getTime() + 1500)
+      await em.flush()
+    } finally {
+      executeSpy.mockRestore()
+      transactionalSpy.mockRestore()
+    }
+
+    const insertSql = executedQueries.find((q) => /^insert\s+into/i.test(q))
+    const updateSql = executedQueries.find((q) => /^update\s+/i.test(q))
+    expect(insertSql).toBeDefined()
+    expect(updateSql).toBeDefined()
+    expect(insertSql).not.toContain('execution_time_ms')
+    expect(updateSql).not.toContain('execution_time_ms')
+  })
+
   it('produces identical execution_time_ms schema metadata to the migration snapshot (no migration diff)', () => {
     const snapshot = loadWorkflowsSnapshot()
     const platform = orm.em.getPlatform()
