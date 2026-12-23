@@ -157,15 +157,12 @@ test.describe('TC-PROM-074: tree builder save/reload with nested groups and bene
       await page.getByRole('option', { name: 'Fixed amount', exact: true }).click();
       await expect(discountTypeFields.nth(0).getByRole('combobox')).toContainText('Fixed amount');
 
-      // A benefit cannot be saved without at least one non-blank label.
+      // A benefit cannot be saved without at least one non-blank label. The
+      // interface locale row is now immediately visible with a buyer-facing field label.
       await expect(page.getByText('At least one label is required before this benefit can be saved.')).toBeVisible();
-      // The locale field used to be a free-text input; it is now a `Select`
-      // constrained to the app's supported locales (QA F4).
-      await page.getByRole('combobox', { name: 'Locale code (e.g. en)' }).click();
-      await page.getByRole('option', { name: 'en', exact: true }).click();
-      await page.getByRole('button', { name: 'Add locale' }).click();
-      await page.getByPlaceholder('Label text').fill('Fixed $25 off');
-      await expect(page.getByPlaceholder('Label text')).toHaveValue('Fixed $25 off');
+      const benefitLabelInput = page.getByLabel('Promotion name shown to the buyer');
+      await benefitLabelInput.fill('Fixed $25 off');
+      await expect(benefitLabelInput).toHaveValue('Fixed $25 off');
 
       // --- Save, then prove the round trip via a real browser reload --------
       await expect(page.getByText('Unsaved changes')).toBeVisible();
@@ -203,7 +200,7 @@ test.describe('TC-PROM-074: tree builder save/reload with nested groups and bene
       // (only an invalid/empty-labels benefit auto-expands it) — expand it to
       // read the persisted label back.
       await page.getByRole('button', { name: 'Expand Labels section' }).click();
-      await expect(page.getByPlaceholder('Label text')).toHaveValue('Fixed $25 off');
+      await expect(page.getByLabel('Promotion name shown to the buyer')).toHaveValue('Fixed $25 off');
 
       await expect(page.getByText('All changes saved')).toBeVisible();
     } finally {

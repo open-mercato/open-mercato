@@ -6,8 +6,7 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { parseNumberWithDefault } from '@open-mercato/shared/lib/number'
 import { readEndpointRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
-import { checkRateLimit, getClientIp, RATE_LIMIT_ERROR_FALLBACK, RATE_LIMIT_ERROR_KEY } from '@open-mercato/shared/lib/ratelimit/helpers'
-import type { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
+import { enforceIpRateLimit, getClientIp, RATE_LIMIT_ERROR_FALLBACK, RATE_LIMIT_ERROR_KEY } from '@open-mercato/shared/lib/ratelimit/helpers'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
   isWebhookTimestampWithinTolerance,
@@ -94,46 +93,38 @@ export async function POST(request: Request, context: RouteContext): Promise<Res
 
   const container = await createRequestContainer()
   const em = (container.resolve('em') as EntityManager).fork()
-  const rateLimiterService = tryResolve<RateLimiterService>(container, 'rateLimiterService')
-
-  if (rateLimiterService) {
-    let rateLimitResponse: Response | null = null
-    try {
-      rateLimitResponse = await checkRateLimit(
-        rateLimiterService,
-        readEndpointRateLimitConfig('WEBHOOKS_INBOUND', {
-          points: 60,
-          duration: 60,
-          keyPrefix: `webhooks:inbound:${params.endpointId}`,
-        }),
-        buildInboundRateLimitKey(params.endpointId, request, rateLimiterService.trustProxyDepth),
-        translate(RATE_LIMIT_ERROR_KEY, RATE_LIMIT_ERROR_FALLBACK),
-      )
-    } catch (error) {
-      // Fail-open: signature verification, bounded bodies, and replay checks
-      // remain enforced; letting a limiter failure return 5xx risks dropped
-      // deliveries or disabled provider webhooks.
-      logger.warn('Inbound webhook rate limit check failed; allowing request (fail-open)', {
-        endpointId: params.endpointId,
-        err: error,
-      })
-      try {
-        getTelemetryRuntime()?.reportError(error, {
-          module: 'webhooks',
-          code: 'webhooks.inbound_rate_limit_failed',
-          attributes: { endpointId: params.endpointId },
+  const rateLimitResponse = await enforceIpRateLimit(
+    request,
+    readEndpointRateLimitConfig('WEBHOOKS_INBOUND', {
+      points: 60,
+      duration: 60,
+      keyPrefix: `webhooks:inbound:${params.endpointId}`,
+    }),
+    {
+      container,
+      errorMessage: translate(RATE_LIMIT_ERROR_KEY, RATE_LIMIT_ERROR_FALLBACK),
+      key: (clientIp) => (clientIp ? `${params.endpointId}:ip:${clientIp}` : `${params.endpointId}:global`),
+      telemetryModule: 'webhooks',
+      telemetryCode: 'webhooks.inbound_rate_limit_failed',
+      telemetryAttributes: { endpointId: params.endpointId },
+      onMissingRateLimiter: () => logMissingRateLimiterOnce(params.endpointId),
+      onError: (error) => {
+        // Fail-open: signature verification, bounded bodies, and replay checks
+        // remain enforced; letting a limiter failure return 5xx risks dropped
+        // deliveries or disabled provider webhooks.
+        logger.warn('Inbound webhook rate limit check failed; allowing request (fail-open)', {
+          endpointId: params.endpointId,
+          err: error,
         })
-      } catch {
+      },
+      onTelemetryError: () => {
         logger.warn('Inbound webhook rate limit failure could not be reported', {
           endpointId: params.endpointId,
         })
-      }
-    }
-
-    if (rateLimitResponse) return rateLimitResponse
-  } else {
-    logMissingRateLimiterOnce(params.endpointId)
-  }
+      },
+    },
+  )
+  if (rateLimitResponse) return rateLimitResponse
 
   let body: string
   try {
