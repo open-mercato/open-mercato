@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { stableScheduleUuid } from '@open-mercato/shared/lib/retention/schedule'
 import type { AwilixContainer } from 'awilix'
 import { AGENT_ORCHESTRATOR_TRACE_CONTENT_RETENTION_QUEUE } from '../queue'
 
@@ -30,10 +30,7 @@ export type TraceContentRetentionScheduleScope = { tenantId: string; organizatio
  * registration key must be hashed into a uuid — this keeps register() an
  * idempotent upsert across seedDefaults re-runs.
  */
-export function stableScheduleUuid(stableKey: string): string {
-  const hex = createHash('sha256').update(stableKey).digest('hex')
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`
-}
+export { stableScheduleUuid }
 
 export function resolveSchedulerService(container: AwilixContainer): SchedulerServiceLike | null {
   const cradle = container as { hasRegistration?: (name: string) => boolean }

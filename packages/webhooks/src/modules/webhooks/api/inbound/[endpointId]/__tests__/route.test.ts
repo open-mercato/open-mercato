@@ -9,6 +9,25 @@ const mockResolveTranslations = jest.fn()
 const mockEmitWebhooksEvent = jest.fn()
 const mockGetWebhookEndpointAdapter = jest.fn()
 const mockIsWebhookIntegrationEnabled = jest.fn()
+const mockLoggerError = jest.fn()
+const mockLoggerWarn = jest.fn()
+const mockReportError = jest.fn()
+
+jest.mock('@open-mercato/shared/lib/logger', () => ({
+  createLogger: () => ({
+    error: (...args: unknown[]) => mockLoggerError(...args),
+    warn: (...args: unknown[]) => mockLoggerWarn(...args),
+    info: jest.fn(),
+    debug: jest.fn(),
+    child: function child() { return this },
+  }),
+}))
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({
+    reportError: (...args: unknown[]) => mockReportError(...args),
+  }),
+}))
 
 type MockRecord = Record<string, unknown>
 type MockEntityManager = {
@@ -103,7 +122,7 @@ jest.mock('../../../helpers', () => ({
 }))
 
 import type { WebhookEndpointAdapter } from '../../../../lib/adapter-registry'
-import { POST, buildInboundRateLimitKey, resolveInboundReceiptMessageId } from '../route'
+import { POST, buildInboundRateLimitKey, resetMissingRateLimiterDiagnostic, resolveInboundReceiptMessageId } from '../route'
 
 const routeContext = { params: Promise.resolve({ endpointId: 'mock_inbound' }) }
 
@@ -580,6 +599,126 @@ describe('POST', () => {
     const duplicate = await POST(signed.request(), routeContext)
     await expect(duplicate.json()).resolves.toEqual({ ok: true, duplicate: true })
     expect(mockEmitWebhooksEvent).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('POST rate-limit failure posture', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+    resetMissingRateLimiterDiagnostic()
+    mockEmitWebhooksEvent.mockReset()
+    mockEmitWebhooksEvent.mockResolvedValue(undefined)
+    mockPersistedEntities.length = 0
+    mockResolveTranslations.mockResolvedValue({
+      translate: (_key: string, fallback?: string) => fallback ?? '',
+    })
+    mockIsWebhookIntegrationEnabled.mockResolvedValue(true)
+    mockGetWebhookEndpointAdapter.mockReturnValue(createAdapter(
+      {
+        eventType: 'mock.inbound.received',
+        payload: { ok: true },
+      },
+      { allowUnscopedInbound: true },
+    ))
+  })
+
+  it('allows the webhook through (fail-open) when the rate limiter returns degraded', async () => {
+    const rateLimiterService = {
+      trustProxyDepth: 0,
+      consume: jest.fn(async () => ({
+        allowed: true,
+        degraded: true,
+        remainingPoints: 60,
+        consumedPoints: 0,
+        msBeforeNext: 0,
+      })),
+    }
+    mockCreateRequestContainer.mockResolvedValue({
+      resolve: (name: string) => {
+        if (name === 'em') return mockRootEm
+        if (name === 'rateLimiterService') return rateLimiterService
+        throw new Error(`Unexpected dependency: ${name}`)
+      },
+    })
+
+    const response = await POST(createRequest('{"ok":true}'), routeContext)
+    expect(response.status).toBe(200)
+    await expect(response.json()).resolves.toEqual({ ok: true })
+    expect(rateLimiterService.consume).toHaveBeenCalledTimes(1)
+  })
+
+  it('fails open and reports telemetry when the rate limiter throws unexpectedly', async () => {
+    const rateLimiterError = new Error('redis down')
+    const rateLimiterService = {
+      trustProxyDepth: 0,
+      consume: jest.fn(async () => {
+        throw rateLimiterError
+      }),
+    }
+    mockCreateRequestContainer.mockResolvedValue({
+      resolve: (name: string) => {
+        if (name === 'em') return mockRootEm
+        if (name === 'rateLimiterService') return rateLimiterService
+        throw new Error(`Unexpected dependency: ${name}`)
+      },
+    })
+
+    const response = await POST(createRequest('{"ok":true}'), routeContext)
+    expect(response.status).toBe(200)
+    await expect(response.json()).resolves.toEqual({ ok: true })
+    expect(mockLoggerWarn).toHaveBeenCalledWith(
+      expect.stringContaining('fail-open'),
+      expect.objectContaining({ endpointId: 'mock_inbound', err: rateLimiterError }),
+    )
+    expect(mockReportError).toHaveBeenCalledWith(
+      rateLimiterError,
+      expect.objectContaining({ module: 'webhooks', code: 'webhooks.inbound_rate_limit_failed' }),
+    )
+  })
+
+  it('stays fail-open even when telemetry reporting throws after a limiter error', async () => {
+    const rateLimiterError = new Error('redis down')
+    const rateLimiterService = {
+      trustProxyDepth: 0,
+      consume: jest.fn(async () => {
+        throw rateLimiterError
+      }),
+    }
+    mockReportError.mockImplementationOnce(() => {
+      throw new Error('telemetry down')
+    })
+    mockCreateRequestContainer.mockResolvedValue({
+      resolve: (name: string) => {
+        if (name === 'em') return mockRootEm
+        if (name === 'rateLimiterService') return rateLimiterService
+        throw new Error(`Unexpected dependency: ${name}`)
+      },
+    })
+
+    const response = await POST(createRequest('{"ok":true}'), routeContext)
+    expect(response.status).toBe(200)
+    await expect(response.json()).resolves.toEqual({ ok: true })
+    expect(mockLoggerWarn).toHaveBeenCalledWith(
+      expect.stringContaining('could not be reported'),
+      expect.objectContaining({ endpointId: 'mock_inbound' }),
+    )
+  })
+
+  it('logs the misconfiguration once per process and skips rate limiting instead of returning 503 when no limiter is registered', async () => {
+    mockCreateRequestContainer.mockResolvedValue(mockContainer)
+
+    const firstResponse = await POST(createRequest('{"ok":true}', { 'webhook-id': 'msg-missing-1' }), routeContext)
+    const secondResponse = await POST(createRequest('{"ok":true}', { 'webhook-id': 'msg-missing-2' }), routeContext)
+
+    expect(firstResponse.status).toBe(200)
+    await expect(firstResponse.json()).resolves.toEqual({ ok: true })
+    expect(secondResponse.status).toBe(200)
+    await expect(secondResponse.json()).resolves.toEqual({ ok: true })
+    expect(mockLoggerError).toHaveBeenCalledTimes(1)
+    expect(mockLoggerError).toHaveBeenCalledWith(
+      expect.stringContaining('Rate limiter service is not registered'),
+      expect.objectContaining({ endpointId: 'mock_inbound' }),
+    )
   })
 })
 

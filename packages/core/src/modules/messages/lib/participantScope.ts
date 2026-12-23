@@ -30,6 +30,7 @@ export type MessagesParticipantScopeDatabase = {
   message_channel_inbox_states: {
     tenant_id: string
     organization_id: string | null
+    message_id: string
     recipient_user_id: string
     archived_at: Date | null
   }
@@ -43,6 +44,8 @@ export type MessagesParticipantScopeDatabase = {
   }
   message_objects: {
     message_id: string
+    action_required: boolean
+    action_type: string | null
   }
   attachments: {
     entity_id: string

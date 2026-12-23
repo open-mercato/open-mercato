@@ -26,6 +26,7 @@ import {
   type SearchTokenSubqueryExpression,
 } from './tokenProvider'
 import { tokenizeQueryForField } from './tokenize'
+import type { ScopedIdRead } from '../query/scoped-id-read-batch'
 
 export type SearchTokenDatabase = {
   search_tokens: {
@@ -64,6 +65,7 @@ export type FindEntityIdsBySearchTokensAcrossSourcesInput<DB = SearchTokenDataba
   scope?: SearchTokenScope
   config?: SearchConfig
   keyDeps?: SearchTokenKeyDeps
+  readScopedIds?: ScopedIdRead
 }
 
 function isExplicitEmptyOrganizationScope(scope: SearchTokenScope | undefined): boolean {
@@ -135,6 +137,7 @@ export async function findEntityIdsBySearchTokensAcrossSources<DB = SearchTokenD
   scope,
   config,
   keyDeps,
+  readScopedIds,
 }: FindEntityIdsBySearchTokensAcrossSourcesInput<DB>): Promise<SearchTokenLookupResult> {
   const trimmed = query.trim()
   if (!trimmed) return { matched: false, reason: 'empty-query' }
@@ -170,6 +173,7 @@ export async function findEntityIdsBySearchTokensAcrossSources<DB = SearchTokenD
     scope,
     maxCrossTenantScopes: resolveSearchMaxCrossTenantScopes(searchConfig),
     keyDeps,
+    ...(readScopedIds ? { readScopedIds } : {}),
   })
 }
 

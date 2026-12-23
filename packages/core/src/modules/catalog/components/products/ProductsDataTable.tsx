@@ -28,6 +28,7 @@ import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
 import { E } from '#generated/entities.ids.generated'
 import { ProductImageCell } from './ProductImageCell'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 type PricingScope = {
   variant_id?: string | null
@@ -187,6 +188,7 @@ export default function ProductsDataTable({
   const [filterValues, setFilterValues] = React.useState<FilterValues>({})
   const [isLoading, setIsLoading] = React.useState(false)
   const [reloadToken, setReloadToken] = React.useState(0)
+  const [canViewPrices, setCanViewPrices] = React.useState(false)
   // Step 5.18 (spec §10 line 836, D18 demo): refresh the list when a
   // catalog.product.* event arrives via the DOM event bridge. Confirmed
   // AI bulk mutations (one `ai.action.confirmed` + one
@@ -457,11 +459,14 @@ export default function ProductsDataTable({
         header: t('catalog.products.table.active'),
         cell: ({ row }) => <BooleanIcon value={!!row.original.is_active} />,
       },
-      {
-        accessorKey: 'pricing',
-        header: t('catalog.products.table.price'),
-        cell: ({ row }) => renderPrice(row.original.pricing, row.original.primary_currency_code),
-      },
+      ...(canViewPrices
+        ? [{
+            accessorKey: 'pricing',
+            header: t('catalog.products.table.price'),
+            cell: ({ row }: { row: { original: ProductRow } }) =>
+              renderPrice(row.original.pricing, row.original.primary_currency_code),
+          }]
+        : []),
       {
         accessorKey: 'offers',
         header: t('catalog.products.table.channels'),
@@ -474,7 +479,7 @@ export default function ProductsDataTable({
       },
     ]
     return applyCustomFieldVisibility(base, customFieldDefs)
-  }, [customFieldDefs, productTypeLabelMap, t, dateLocale])
+  }, [canViewPrices, customFieldDefs, productTypeLabelMap, t, dateLocale])
 
   const handleSearchChange = React.useCallback((value: string) => {
     setSearch(value)
@@ -623,6 +628,34 @@ export default function ProductsDataTable({
       cancelled = true
     }
   }, [queryParams, reloadToken, scopeVersion, t])
+
+  React.useEffect(() => {
+    let cancelled = false
+    setCanViewPrices(false)
+    async function checkPricingView() {
+      try {
+        const call = await apiCall<{ granted?: string[]; ok?: boolean }>('/api/auth/feature-check', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ features: ['catalog.pricing.view'] }),
+        })
+        if (cancelled) return
+        const granted = Array.isArray(call?.result?.granted) ? call.result.granted : []
+        setCanViewPrices(
+          call?.ok === true &&
+            call?.result?.ok === true &&
+            granted.includes('catalog.pricing.view'),
+        )
+      } catch (error) {
+        reportTelemetryError(error, { module: 'catalog', code: 'catalog.products_pricing_feature_check_failed' })
+        if (!cancelled) setCanViewPrices(false)
+      }
+    }
+    void checkPricingView()
+    return () => {
+      cancelled = true
+    }
+  }, [scopeVersion])
 
   const handleDelete = React.useCallback(async (row: ProductRow) => {
     const confirmed = await confirm({

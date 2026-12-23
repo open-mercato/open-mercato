@@ -1,20 +1,10 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { EntityClass } from '@mikro-orm/core'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { normalized, resolveProduct, type CatalogCandidate } from './productMatching'
+import type { ContactMatchResult } from './contactMatcher'
 
-interface ContactMatch {
-  participant: { name: string; email: string }
-  match?: { contactId: string; contactType: string; confidence: number } | null
-}
-
-interface CatalogProduct {
-  id: string
-  name: string
-  sku?: string
-  price?: string
-}
-
-interface SalesChannelLike {
+export interface SalesChannelLike {
   id: string
   name: string
   tenantId?: string
@@ -22,9 +12,14 @@ interface SalesChannelLike {
   deletedAt?: Date | null
 }
 
-interface CustomerAddressLike {
+export interface CustomerAddressLike {
   id: string
   isPrimary: boolean
+  addressLine1?: string
+  addressLine2?: string | null
+  city?: string | null
+  postalCode?: string | null
+  country?: string | null
   tenantId?: string
   organizationId?: string
   entity?: { id: string } | string
@@ -34,8 +29,8 @@ interface CustomerAddressLike {
 interface EnrichmentContext {
   em: EntityManager
   scope: { tenantId: string; organizationId: string }
-  contactMatches: ContactMatch[]
-  catalogProducts: CatalogProduct[]
+  contactMatches: ContactMatchResult[]
+  catalogProducts: CatalogCandidate[]
   senderEmail: string
   salesChannelClass?: EntityClass<SalesChannelLike>
   customerAddressClass?: EntityClass<CustomerAddressLike>
@@ -44,11 +39,43 @@ interface EnrichmentContext {
 export interface EnrichmentResult {
   payload: Record<string, unknown>
   warnings: string[]
+  conflicts: Map<number, string[]>
 }
 
-export async function enrichOrderPayload(
-  payload: Record<string, unknown>,
-  ctx: EnrichmentContext,
+function memoizeLookup<T>(lookup: (key: string) => Promise<T>) {
+  const reads = new Map<string, Promise<T>>()
+  return (key: string) => {
+    let result = reads.get(key)
+    if (!result) {
+      result = lookup(key)
+      reads.set(key, result)
+    }
+    return result
+  }
+}
+
+// Keep reads local to a single extraction and its tenant/organization scope.
+export function createOrderEnricher(ctx: EnrichmentContext) {
+  const { em, salesChannelClass, customerAddressClass, scope } = ctx
+  const channel = memoizeLookup(async (id) => salesChannelClass && findOneWithDecryption(
+    em, salesChannelClass, { ...scope, deletedAt: null, ...(id && { id }) },
+    id ? undefined : { orderBy: { name: 'ASC' } }, scope,
+  ))
+  const address = memoizeLookup(async (entity) => customerAddressClass && findOneWithDecryption(
+    em, customerAddressClass, { ...scope, entity },
+    { orderBy: { isPrimary: 'DESC', createdAt: 'DESC' } }, scope,
+  ))
+  return (payload: Record<string, unknown>) => enrich(payload, ctx, channel, address)
+}
+
+export function enrichOrderPayload(payload: Record<string, unknown>, ctx: EnrichmentContext): Promise<EnrichmentResult> {
+  return createOrderEnricher(ctx)(payload)
+}
+
+async function enrich(
+  payload: Record<string, unknown>, ctx: EnrichmentContext,
+  readChannel: (id: string) => Promise<SalesChannelLike | null | undefined>,
+  readAddress: (id: string) => Promise<CustomerAddressLike | null | undefined>,
 ): Promise<EnrichmentResult> {
   const enriched = { ...payload }
   const warnings: string[] = []
@@ -56,21 +83,7 @@ export async function enrichOrderPayload(
   // 1. Resolve channelId if missing
   if (ctx.salesChannelClass) {
     try {
-      const channelWhere: Record<string, unknown> = {
-        tenantId: ctx.scope.tenantId,
-        organizationId: ctx.scope.organizationId,
-        deletedAt: null,
-      }
-      if (enriched.channelId) {
-        channelWhere.id = enriched.channelId
-      }
-      const channel = await findOneWithDecryption(
-        ctx.em,
-        ctx.salesChannelClass,
-        channelWhere,
-        enriched.channelId ? undefined : { orderBy: { name: 'ASC' } },
-        ctx.scope,
-      )
+      const channel = await readChannel(String(enriched.channelId ?? ''))
       if (channel) {
         if (!enriched.channelId) enriched.channelId = channel.id
       } else {
@@ -83,36 +96,45 @@ export async function enrichOrderPayload(
     warnings.push('no_channel_resolved')
   }
 
-  // 2. Resolve customerEntityId from contact matches
-  if (!enriched.customerEntityId) {
-    const senderMatch = ctx.contactMatches.find(
-      (m) => m.participant.email.toLowerCase() === ctx.senderEmail.toLowerCase() && m.match?.contactId,
-    )
-    if (senderMatch?.match) {
-      enriched.customerEntityId = senderMatch.match.contactId
-    }
+  // Do not infer the buyer from the forwarding employee or text submitter.
+  // A name match (even a perfect one) does not verify a CRM email address.
+  const buyerEmail = normalized(enriched.customerEmail)
+  const customerName = normalized(enriched.customerName)
+  const suppliedId = enriched.customerEntityId
+  const buyer = ctx.contactMatches.find(({ participant }) => buyerEmail
+    ? normalized(participant.email) === buyerEmail
+    : ctx.senderEmail && normalized(participant.email) === normalized(ctx.senderEmail)
+      && customerName && normalized(participant.name) === customerName)
+  const verified = buyer?.nameOnly || buyer?.ambiguous ? null : buyer?.match
+  const conflictingName = buyerEmail && customerName && ctx.contactMatches.some(({ participant, match, nameOnly }) =>
+    match && !nameOnly && match.contactId !== verified?.contactId && normalized(participant.email) !== buyerEmail
+      && (normalized(participant.name) === customerName || normalized(match.contactName) === customerName),
+  )
+  delete enriched.customerEntityId
+  delete enriched.resolvedCustomerName
+  delete enriched.resolvedAddress
+  // The prompt does not include address IDs. Only use IDs obtained from this
+  // customer's scoped address book, never model-provided foreign keys.
+  delete enriched.billingAddressId
+  delete enriched.shippingAddressId
+  if (buyer?.ambiguous || conflictingName || (suppliedId && suppliedId !== verified?.contactId)) {
+    warnings.push('customer_conflict')
+  } else if (verified) {
+    enriched.customerEntityId = verified.contactId
+    enriched.customerEmail = buyer?.participant.email
+    enriched.resolvedCustomerName = verified.contactName
   }
 
   // 3. Resolve billing/shipping address from CRM when not in email
   const customerEntityId = typeof enriched.customerEntityId === 'string' ? enriched.customerEntityId : null
-  if (customerEntityId && !enriched.billingAddress && !enriched.billingAddressId && ctx.customerAddressClass) {
+  if (customerEntityId && !enriched.billingAddress && !enriched.shippingAddress && ctx.customerAddressClass) {
     try {
-      const primaryAddress = await findOneWithDecryption(
-        ctx.em,
-        ctx.customerAddressClass,
-        {
-          entity: customerEntityId,
-          tenantId: ctx.scope.tenantId,
-          organizationId: ctx.scope.organizationId,
-        },
-        { orderBy: { isPrimary: 'DESC', createdAt: 'DESC' } },
-        ctx.scope,
-      )
+      const primaryAddress = await readAddress(customerEntityId)
       if (primaryAddress) {
         enriched.billingAddressId = primaryAddress.id
-        if (!enriched.shippingAddress && !enriched.shippingAddressId) {
-          enriched.shippingAddressId = primaryAddress.id
-        }
+        enriched.shippingAddressId = primaryAddress.id
+        const { addressLine1, addressLine2, city, postalCode, country } = primaryAddress
+        enriched.resolvedAddress = { addressLine1, addressLine2, city, postalCode, country }
       }
     } catch {
       // Customer address module not available — skip
@@ -124,33 +146,20 @@ export async function enrichOrderPayload(
     ? (enriched.lineItems as Record<string, unknown>[])
     : []
 
-  const catalogProductIds = new Set(ctx.catalogProducts.map((p) => p.id))
-
-  if (lineItems.length > 0) {
-    for (const item of lineItems) {
-      // Clear hallucinated productIds that don't match any real catalog product
-      if (item.productId && typeof item.productId === 'string' && !catalogProductIds.has(item.productId)) {
-        item.productId = undefined
-      }
-
-      if (item.productId) continue
-      const productName = typeof item.productName === 'string' ? item.productName.toLowerCase().trim() : ''
-      if (!productName || ctx.catalogProducts.length === 0) continue
-
-      const match = ctx.catalogProducts.find((p) => {
-        const catalogName = p.name.toLowerCase().trim()
-        const catalogSku = (p.sku || '').toLowerCase().trim()
-        return catalogName === productName
-          || catalogSku === productName
-          || catalogName.includes(productName)
-          || productName.includes(catalogName)
-      })
-
-      if (match) {
-        item.productId = match.id
-        if (match.sku) item.sku = match.sku
-        if (match.price && !item.unitPrice) item.catalogPrice = match.price
-      }
+  const conflicts = new Map<number, string[]>()
+  for (const [index, item] of lineItems.entries()) {
+    const result = resolveProduct(item, ctx.catalogProducts)
+    delete item.productId
+    delete item.variantId
+    delete item.resolvedProductName
+    if (result.conflicts) conflicts.set(index, result.conflicts)
+    if (result.match) {
+      const match = result.match
+      item.productId = match.id
+      item.resolvedProductName = match.name
+      if (match.variantId) item.variantId = match.variantId
+      if (match.sku && !item.sku) item.sku = match.sku
+      if (match.price && !item.unitPrice) item.catalogPrice = match.price
     }
   }
 
@@ -169,5 +178,5 @@ export async function enrichOrderPayload(
     warnings.push('no_currency_resolved')
   }
 
-  return { payload: enriched, warnings }
+  return { payload: enriched, warnings, conflicts }
 }

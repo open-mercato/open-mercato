@@ -7,8 +7,12 @@ import { IconButton } from '@open-mercato/ui/primitives/icon-button'
 import { Input } from '@open-mercato/ui/primitives/input'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { useBackendChromePolicy } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+import { hasFeature } from '@open-mercato/shared/security/features'
+import { OPTIONAL_REQUEST_INIT } from '../../../components/optionalRequest'
+import { AUTOMATION_VIEW_FEATURE } from '../../../lib/automationLinks'
 import { PROCESS_MILESTONES_MAX, type ProcessMilestone } from '../../../data/validators'
 import {
   collectMilestoneIssues,
@@ -50,7 +54,7 @@ function suggestKey(label: string): string {
 export async function fetchEmittedMilestoneKeys(workflowId: string): Promise<string[] | null> {
   const call = await apiCall<{ data?: Array<Record<string, unknown>> }>(
     `/api/workflows/definitions?workflowId=${encodeURIComponent(workflowId)}&limit=1`,
-    undefined,
+    OPTIONAL_REQUEST_INIT,
     { fallback: {} },
   )
   if (!call.ok) return null
@@ -90,6 +94,8 @@ export function MilestoneEditor({
   t,
 }: MilestoneEditorProps) {
   const scopeVersion = useOrganizationScopeVersion()
+  const { state: chromeState, features } = useBackendChromePolicy()
+  const canInspectWorkflow = !readOnly && chromeState === 'ready' && hasFeature(features, AUTOMATION_VIEW_FEATURE)
   const [emitted, setEmitted] = React.useState<string[] | null>(null)
   // A workflow still in flight is NOT an unresolved one: reporting drift — or
   // saying the workflow could not be loaded — while the request is open would be
@@ -98,7 +104,7 @@ export function MilestoneEditor({
 
   React.useEffect(() => {
     let cancelled = false
-    if (!workflowId) {
+    if (!workflowId || !canInspectWorkflow) {
       setEmitted(null)
       setEmittedLoading(false)
       return () => { cancelled = true }
@@ -111,7 +117,7 @@ export function MilestoneEditor({
       setEmittedLoading(false)
     })
     return () => { cancelled = true }
-  }, [workflowId, scopeVersion])
+  }, [workflowId, scopeVersion, canInspectWorkflow])
 
   const emittedKeys = React.useMemo(() => (emitted ? new Set(emitted) : null), [emitted])
 
@@ -286,7 +292,7 @@ export function MilestoneEditor({
             {t('agent_orchestrator.processDefinitions.milestones.emittedLoading')}
           </span>
         ) : null}
-        {!emittedLoading && emitted === null && workflowId ? (
+        {!emittedLoading && canInspectWorkflow && emitted === null && workflowId ? (
           <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
             <Flag className="size-3.5 shrink-0" />
             {t('agent_orchestrator.processDefinitions.milestones.emittedUnresolved')}

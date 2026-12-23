@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { runWithCacheTenant } from '@open-mercato/cache'
-import { rejectProposal } from '../../../../lib/executionEngine'
+import { tryRejectProposal } from '../../../../lib/executionEngine'
 import { resolveCache, invalidateCountsCache } from '../../../../lib/cache'
 import {
   resolveRequestContext,
@@ -21,7 +21,9 @@ export async function POST(req: Request) {
     const proposal = await resolveProposal(new URL(req.url), ctx)
     if (isErrorResponse(proposal)) return proposal
 
-    await rejectProposal(proposal.id, toExecutionContext(ctx))
+    if (!await tryRejectProposal(proposal.id, toExecutionContext(ctx))) {
+      return NextResponse.json({ error: 'Proposal is inactive or an action is processing' }, { status: 409 })
+    }
 
     const cache = resolveCache(ctx.container)
     await runWithCacheTenant(ctx.tenantId, () => invalidateCountsCache(cache, ctx.tenantId))
@@ -41,6 +43,7 @@ export const openApi: OpenApiRouteDoc = {
       responses: [
         { status: 200, description: 'Proposal rejected' },
         { status: 404, description: 'Proposal not found' },
+        { status: 409, description: 'Proposal is inactive or an action is processing' },
       ],
     },
   },

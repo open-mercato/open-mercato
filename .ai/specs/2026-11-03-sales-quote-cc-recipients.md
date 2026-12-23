@@ -112,3 +112,4 @@ Failed-copy and throwing-reporter behaviour is covered by `sales/api/__tests__/q
 - 2026-11-26: Recorded the CC separator, validation, and keyboard focus fixes for #9555.
 
 - 2026-12-16: Isolated dialog CC state from document-page updates and added zero-delay controlled-parent and quote-route regressions for #11002.
+- 2026-12-21: Fixed #9554 so `TagInput` retains overflow text and shows a localized limit alert/status and placeholder at `maxTags`, `QuoteSendDialog` passes `sales.quotes.send.ccLimit` as `maxTagsMessage` without duplicating the status row, and `commitPendingCc` reports multi-address overflow at the limit as `'limit'`.
