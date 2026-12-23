@@ -232,6 +232,9 @@ describe('MCP exposure CLI flags', () => {
         deny: [],
         mutationMode: 'approval',
         includeAgentTools: true,
+        maxMutationMode: null,
+        mutationModeSource: 'env',
+        maxMutationModeSource: null,
       })
     })
 
