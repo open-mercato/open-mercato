@@ -18,7 +18,7 @@
 | 2 | 2.1 | Pure display helpers for the admin cart pages | inline | done | f4516220b6 |
 | 2 | 2.2 | Admin cart list page with filters, badges and its locale keys | inline | done | 29bfeca209 |
 | 2 | 2.3 | Admin cart detail page with Re-price and its locale keys | inline | done | b94941d98c |
-| 2 | 2.4 | Translate the twelve Release-4 cart strings | inline | todo | — |
+| 2 | 2.4 | Translate the twelve Release-4 cart strings | inline | done | e16cf4e419 |
 | 3 | 3.1 | Playwright TC-CART-ADM-07 for the admin pages | inline | todo | — |
 | 3 | 3.2 | Upgrade note and cart AGENTS.md updates | inline | todo | — |
 
