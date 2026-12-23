@@ -53,9 +53,10 @@ describe('fetchOptionalCatalogVariant (real apiCall/apiFetch)', () => {
   }
 
   it('resolves to a bare row on 403 instead of throwing ForbiddenError', async () => {
-    const fetchMock = mockFetchWith(403, { error: 'Forbidden', requiredFeatures: ['catalog.products.view'] })
+    const fetchMock = mockFetchWith(403, { error: 'Forbidden', requiredFeatures: ['wms.view'] })
     await expect(fetchOptionalCatalogVariant('v1', raise)).resolves.toEqual({ id: 'v1' })
     expect(raise).not.toHaveBeenCalled()
+    expect(String(fetchMock.mock.calls[0][0])).toContain('/api/wms/catalog-variant-labels?')
     const init = fetchMock.mock.calls[0][1] as RequestInit
     expect(new Headers(init.headers).get('x-om-forbidden-redirect')).toBe('0')
   })

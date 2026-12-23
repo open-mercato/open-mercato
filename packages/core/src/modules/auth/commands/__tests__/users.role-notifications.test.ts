@@ -49,7 +49,10 @@ const oldRoleId = '44444444-4444-4444-8444-444444444444'
 const newRoleId = '55555555-5555-4555-8555-555555555555'
 const userEmail = 'role-notifications@example.com'
 
-function buildHarness(storedEmail = userEmail) {
+function buildHarness(
+  storedEmail = userEmail,
+  options: { pruneForTenant?: jest.Mock } = {},
+) {
   const user = {
     id: userId,
     email: userEmail,
@@ -90,6 +93,7 @@ function buildHarness(storedEmail = userEmail) {
       return em
     }),
     flush: jest.fn(async () => undefined),
+    fork: jest.fn((): unknown => em),
     nativeDelete: jest.fn(async () => 0),
     isInTransaction: jest.fn(() => inTransaction),
     begin: jest.fn(async () => { inTransaction = true }),
@@ -113,6 +117,9 @@ function buildHarness(storedEmail = userEmail) {
       if (name === 'dataEngine') return dataEngine
       if (name === 'rbacService') return { invalidateUserCache: jest.fn(async () => undefined) }
       if (name === 'cache') return { deleteByTags: jest.fn(async () => undefined) }
+      if (name === 'messagesClearChannelInboxStates' && options.pruneForTenant) {
+        return { pruneForTenant: options.pruneForTenant }
+      }
       throw new Error(`Unexpected dependency: ${name}`)
     },
   }
@@ -201,5 +208,15 @@ describe('auth.users.update role notifications', () => {
     }], { transaction: true })).rejects.toBe(rollbackError)
 
     expect(mockCreateNotification).not.toHaveBeenCalled()
+  })
+
+  it('prunes stale channel inbox states for the updated user when roles change', async () => {
+    const pruneForTenant = jest.fn(async () => undefined)
+    const { ctx, em } = buildHarness(userEmail, { pruneForTenant })
+
+    await handler.execute({ id: userId, roles: [newRoleId] }, ctx)
+
+    expect(pruneForTenant).toHaveBeenCalledTimes(1)
+    expect(pruneForTenant).toHaveBeenCalledWith(em, ctx.container, tenantId, userId)
   })
 })

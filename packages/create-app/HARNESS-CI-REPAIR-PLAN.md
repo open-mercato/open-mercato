@@ -23,3 +23,11 @@ Completed verification (local Node 24.22.3):
 - `git diff --check` passes. No runtime fixtures, production contracts, pipeline/governance or dependencies changed. No remote writes.
 
 Residual gates: root independent review and parent integration/revalidation on its eventual PR head; hosted CI/native QA and fresh packed-preset/certified release/knowledge-change manifest lanes were not run (outside the explicit no-build/no-other-worktree scope). No CI-green, native QA or approval claim.
+
+
+## PR12983 propagation (a987cdee)
+
+The preceding PR12999 plan and evidence are historical and unchanged. PR12983 starts from accepted privacy head `b927eeb6b5c7ece8ca1392a1417d61cde239c497`, with own plan committed/pushed first (`b3ab2b7ecf`). All four harness preimages exactly matched the original repair's parent. Only the three accepted commits were cherry-picked with `-x`; their author and source-SHA provenance are preserved. No platform branch history or runtime surface is imported. The own eight-file Node24 gate and final identity checks are pending. Existing privacy native/source rounds qualify `c726356c` only; no new native run, full bundle approval, CI-green or QA waiver is claimed. Propagation progress is tracked in `.ai/runs/2026-12-17-bundle-v011-platform-ui-privacy-workflows.md` Phase7.
+
+
+PR12983 own-source propagation validation: exact scoped eight-file Node24 gate245/245 PASS (zero failures/skips,55.1s) atc6c76a7b366e057e05f2eea5b8e079e88e5ee5b6;256-case catalog/rejection checks intact. Four accepted harness blobs identical. Generated root12087/12288; inventory177/151/153 and source-links8 assets/136 dispositions/177 topics PASS. All109 privacy/GDPR files and every non-allowed tracked blob unchanged fromb927/c726. Subsequent commits update plans only; historical PR12999 proof above is not rewritten. Hosted CI and independent native/human approval are separate pending gates; no new native run, full bundle qualification or waiver. Final outcome/claim record audit publication and lease-last cleanup.

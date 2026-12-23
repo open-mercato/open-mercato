@@ -112,7 +112,7 @@ test.describe('TC-WMS-TRACK-001: adjust, cycle count and import keep lot-tracked
       await expect(adjustDialog).toBeVisible()
       await fillCombobox(page, 'Search variant or SKU', variantSku, {
         scope: adjustDialog,
-        suggestionsApiPath: '/api/catalog/variants',
+        suggestionsApiPath: '/api/wms/catalog-variant-labels',
       })
       await fillCombobox(page, 'Select warehouse', warehouseName, {
         scope: adjustDialog,

@@ -182,6 +182,7 @@ export default searchConfig
 | Callback | Purpose |
 |----------|---------|
 | `buildSource` | Returns text to index and optional presenter metadata |
+| `shouldIndex` | Optional per-record gate. Return `false` for a record that must not be searchable (for example a customer profile whose parent is soft-deleted); the search indexer removes it from every strategy (tokens, fulltext, vector) and the query index deletes its search tokens instead of writing them. A throw counts as `false` (fail closed) |
 | `formatResult` | Shapes the result payload for UI consumers |
 | `resolveUrl` | Primary URL when a result is clicked |
 | `resolveLinks` | Additional action links (edit, view) |
@@ -335,7 +336,7 @@ The exported opt-in `VectorIndexService` applies the same callback and query-eng
 MEILISEARCH_HOST=http://localhost:7700
 MEILISEARCH_API_KEY=your_master_key_here
 MEILISEARCH_INDEX_PREFIX=om
-SEARCH_EXCLUDE_ENCRYPTED_FIELDS=false   # keep encrypted fields out of the fulltext index
+# SEARCH_EXCLUDE_ENCRYPTED_FIELDS=true   # defaults to tenant data encryption. Explicit false permits plaintext.
 
 # Enterprise cloud full-text adapters additionally require:
 # OM_ENABLE_ENTERPRISE_MODULES=true

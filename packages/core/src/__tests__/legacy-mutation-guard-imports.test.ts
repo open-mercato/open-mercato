@@ -3,9 +3,6 @@ import { join, resolve, sep } from 'node:path'
 import ts from 'typescript-js'
 
 const repoRoot = resolve(__dirname, '../../../..')
-const separatelyTracked = new Set([
-  'packages/core/src/modules/workflows/api/definitions/[id]/route.ts',
-])
 const deprecated = new Set(['validateCrudMutationGuard', 'runCrudMutationGuardAfterSuccess'])
 
 function importsLegacyGuard(source: string, file: string): boolean {
@@ -32,7 +29,7 @@ it('uses registry-aware mutation guards in production callers', () => {
     exclude: ['**/node_modules/**', '**/__tests__/**', '**/__integration__/**', '**/__fixtures__/**', '**/*.test.*', '**/*.spec.*', 'packages/shared/src/lib/crud/**'],
   })
   const violations = paths.map((file) => file.split(sep).join('/')).filter((file) =>
-    !separatelyTracked.has(file) && importsLegacyGuard(readFileSync(join(repoRoot, file), 'utf8'), file),
+    importsLegacyGuard(readFileSync(join(repoRoot, file), 'utf8'), file),
   )
   expect(paths).toContain(join('packages', 'core', 'src', 'modules', 'forms', 'api', 'helpers.ts'))
   expect(violations).toEqual([])

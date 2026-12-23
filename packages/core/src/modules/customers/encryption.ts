@@ -1,5 +1,10 @@
 import type { ModuleEncryptionMap } from '@open-mercato/shared/modules/encryption'
 
+export const emailThreadSummaryEncryptionMap: ModuleEncryptionMap = {
+  entityId: 'customers:customer_email_thread_summary',
+  fields: [{ field: 'summary' }],
+}
+
 export const defaultEncryptionMaps: ModuleEncryptionMap[] = [
   {
     entityId: 'customers:customer_address',
@@ -26,6 +31,7 @@ export const defaultEncryptionMaps: ModuleEncryptionMap[] = [
       // Use findPeopleByAddresses for exact lookup. Existing scopes must reconcile this rule.
       { field: 'primary_email', hashField: 'primary_email_hash', requireKeyedHash: true },
       { field: 'primary_phone' },
+      { field: 'relationship_health', hashField: 'relationship_health_hash', requireKeyedHash: true },
       { field: 'next_interaction_name' },
       { field: 'description' },
     ],
@@ -92,6 +98,7 @@ export const defaultEncryptionMaps: ModuleEncryptionMap[] = [
     entityId: 'customers:customer_company_identifier',
     fields: [{ field: 'value' }, { field: 'raw_value' }],
   },
+  emailThreadSummaryEncryptionMap,
 ]
 
 export default defaultEncryptionMaps

@@ -85,6 +85,10 @@
       "types": "./src/lib/bootstrap/index.ts",
       "default": "./dist/lib/bootstrap/index.js"
     },
+    "./lib/encryption/kmsReadiness": {
+      "types": "./src/lib/encryption/kmsReadiness.ts",
+      "default": "./dist/lib/encryption/kmsReadiness.js"
+    },
     "./lib/bootstrap/dynamicLoader": {
       "types": "./src/lib/bootstrap/dynamicLoader.ts",
       "default": "./dist/lib/bootstrap/dynamicLoader.js"
