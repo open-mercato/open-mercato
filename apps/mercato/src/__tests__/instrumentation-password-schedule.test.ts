@@ -43,7 +43,7 @@ describe.each([
     '@/.mercato/generated/event-transport-providers.generated': { eventTransportProviders: [] },
     '@/.mercato/generated/vector-providers.generated': { vectorProviders: [] },
     '@/.mercato/generated/fulltext-providers.generated': { fulltextProviders: [] },
-    '@/.mercato/generated/enabled-module-ids.generated': { enabledModuleIds: [] },
+    '@/.mercato/generated/instrumentation-hooks.generated': { moduleInstrumentationHooks: [] },
   }
   const sourcePath = path.resolve(__dirname, `${instrumentationPath}.ts`)
   const compiled = ts.transpileModule(readFileSync(sourcePath, 'utf8'), {
