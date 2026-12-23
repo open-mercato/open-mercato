@@ -29,7 +29,7 @@
 | 3 | 3.3 | Upgrade note fragment assisted-selling-buyer-thread-routes | inline | done | 5621ef717e |
 | 3 | 3.4-gate-fix | Name the tenant in the buyer command contexts (auth-null-command-context guard) | inline | done | 51fbce5946 |
 | 3 | 3.5-review-fix | Buyer post: 404 when the thread was re-pointed before the lock; monotonic updatedAt for the events cursor | inline | done | eb0d4140aa |
-| 3 | 3.6-review-fix | Buyer write routes: drop the duplicate interceptor-rejection branch (the shared mapper handles it) | inline | done | pending |
+| 3 | 3.6-review-fix | Buyer write routes: drop the duplicate interceptor-rejection branch (the shared mapper handles it) | inline | done | f3111f312e |
 
 ## Goal
 

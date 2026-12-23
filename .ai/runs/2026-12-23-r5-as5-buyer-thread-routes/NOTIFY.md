@@ -19,3 +19,7 @@
 - Validation commands: build:packages, generate, i18n x3, typecheck, build:app (16 GB heap) pass. `yarn test`: one real failure fixed (3.4-gate-fix, auth-null command context without tenantId); remaining failures pre-existing (module-facts bc-guard CPU 102 s vs 90 s, Polish-locale cli/core tests, create-app bwrap sandbox).
 - Card extras pass: module-coupling, money check, db:generate (assisted_selling no changes; unrelated output deleted).
 - Playwright on an ephemeral stack: TC-ASSIST-002/006/008/009 6 passed, 1 skipped (rate-limit mode). UI/DS pass skipped: no UI.
+
+## 2026-12-23T18:47:25Z — review and run end
+- om-auto-review-pr --autofix: no blockers/majors; fixes 3.5-review-fix (eb0d4140aa) and 3.6-review-fix (f3111f312e); assisted-selling 565/565 + typecheck after fixes. One minor deferred (thread-level customerUserId check, beyond spec as written).
+- Run end: PR #14190 https://github.com/open-mercato/open-mercato/pull/14190 marked ready, left in `review`.

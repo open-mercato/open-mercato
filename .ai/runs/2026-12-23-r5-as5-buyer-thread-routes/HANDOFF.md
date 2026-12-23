@@ -1,18 +1,18 @@
 # Handoff — 2026-12-23-r5-as5-buyer-thread-routes
 
-**Last updated:** 2026-12-23T18:38:15Z
+**Last updated:** 2026-12-23T18:47:25Z
 **Branch:** feat/r5-as5-buyer-thread-routes
-**PR:** #14190 https://github.com/open-mercato/open-mercato/pull/14190
-**Current phase/step:** all Tasks rows done; final gate recorded; om-auto-review-pr pass next
-**Last commit:** 51fbce5946 — fix(assisted_selling): name the tenant in the buyer command contexts
+**PR:** #14190 https://github.com/open-mercato/open-mercato/pull/14190 (ready, `review`)
+**Current phase/step:** run complete — every Tasks row done, review pass done
+**Last commit:** f3111f312e — refactor(assisted_selling): let the shared buyer error mapper answer interceptor rejections
 
 ## What just happened
-- Final gate: validation commands green except pre-existing environment failures (Polish locale, bwrap sandbox, module-facts CPU cap); build:app needs the 16 GB heap on this machine.
-- The gate caught one real defect: the buyer command contexts lacked `tenantId` (core auth-null-command-context guard). Fixed in 3.4-gate-fix.
-- Playwright TC-ASSIST-002/006/008/009 pass on an ephemeral stack (6 passed, 1 skipped: the rate-limit case needs OM_TEST_RATE_LIMIT_MODE=enabled).
+- om-auto-review-pr --autofix: approvable, posted as a comment review (self-approval blocked). Fixed 3.5-review-fix (re-pointed thread → 404 on post; monotonic updatedAt for the events cursor) and 3.6-review-fix (duplicate interceptor branch).
+- Deferred: also checking the thread's own customerUserId (beyond spec §6.2 as written) as a follow-up.
+- Manual QA instructions posted; the PR was flipped to ready so CI runs.
 
 ## Next concrete action
-- Run `om-auto-review-pr 14190 --autofix` and apply any fix as an X.Y-review-fix Step.
+- An independent reviewer approves, then manual QA (`needs-qa`). CI runs for the first time on the ready PR (including the full integration suite).
 
 ## Blockers / open questions
 - none
