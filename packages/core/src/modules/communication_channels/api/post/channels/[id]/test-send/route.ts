@@ -331,7 +331,16 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
   if (isEmailChannel) {
     const recipientEmail = typeof body.to === 'string' ? body.to : ''
     if (!recipientEmail) {
-      return NextResponse.json({ error: 'Recipient is required' }, { status: 422 })
+      const { t } = await resolveTranslations()
+      return NextResponse.json(
+        {
+          error: t(
+            'communication_channels.errors.sendRecipientRequired',
+            'At least one recipient is required',
+          ),
+        },
+        { status: 422 },
+      )
     }
     if (isOperatorEmailCredentials(channel.providerKey, credentials)) {
       let callerEmail: string | null
