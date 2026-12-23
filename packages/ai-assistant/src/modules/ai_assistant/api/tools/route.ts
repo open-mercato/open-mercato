@@ -135,6 +135,8 @@ async function buildMcpExposureView(
           tool.external?.expose === true &&
           tool.external?.allowMutation === true &&
           !isDestructive
+        const mutationModeSource =
+          resolved?.source === 'cli' ? 'env' : (resolved?.source ?? null)
         return {
           name: tool.name,
           module: moduleOf(tool.name),
@@ -143,7 +145,7 @@ async function buildMcpExposureView(
           isMutation: tool.isMutation === true,
           agentRef: tool.agentRef ? { agentId: tool.agentRef.agentId, engine: tool.agentRef.engine } : null,
           effectiveMutationMode: resolved?.effective ?? null,
-          mutationModeSource: resolved?.source ?? null,
+          mutationModeSource,
           isDestructive,
           externalWriteEligible,
         }

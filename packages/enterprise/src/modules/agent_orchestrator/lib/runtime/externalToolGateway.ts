@@ -685,14 +685,15 @@ export function createAgentExternalToolGateway(
     const correlationId = generateId()
     const isMutation = isMutationTool(tool)
     const exposure = resolveMcpExposureConfig(env)
-    const resolvedWritePolicy = isMutation
-      ? await resolveExternalRuntimeToolMutationMode(container, tool, {
-          tenantId: run.tenantId,
-          organizationId: run.organizationId,
-          env,
-          bypassCache: true,
-        })
-      : null
+    const resolvedWritePolicy =
+      isMutation && tool
+        ? await resolveExternalRuntimeToolMutationMode(container, tool, {
+            tenantId: run.tenantId,
+            organizationId: run.organizationId,
+            env,
+            bypassCache: true,
+          })
+        : null
     safeProgress({ run, toolName: request.toolName, callId: idempotencyKeyHash, phase: 'started', status: 'running' })
 
     const context: McpToolContext = {

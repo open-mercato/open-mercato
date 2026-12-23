@@ -445,6 +445,7 @@ export function McpToolsPolicyPageClient() {
               },
             ),
           ),
+        context: {},
         mutationPayload: { overrides: overridesPayload },
       })
 
@@ -510,6 +511,7 @@ export function McpToolsPolicyPageClient() {
               { method: 'DELETE' },
             ),
           ),
+        context: {},
         mutationPayload: { resetAll: true },
       })
 
