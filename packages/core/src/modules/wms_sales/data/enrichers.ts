@@ -1,12 +1,16 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { runWithCacheTenant } from '@open-mercato/cache'
 import type { ResponseEnricher, EnricherContext } from '@open-mercato/shared/lib/crud/response-enricher'
+import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { E } from '#generated/entities.ids.generated'
 import { formatCatalogVariantLabel } from '@open-mercato/core/modules/wms/lib/inventoryDisplayUi'
 import { isBalanceLocationReservable } from '@open-mercato/core/modules/wms/lib/inventoryPolicy'
 import { resolvePrimaryWarehouseId } from '@open-mercato/core/modules/wms/lib/primaryWarehousePolicy'
 import { loadExplicitAssignments } from '@open-mercato/core/modules/wms/lib/salesOrderWarehouseAssignment'
 import {
+  hasAnyWmsSalesOrderData,
   loadInboundSummary,
   loadInventoryBalances,
   loadInventoryReservations,
@@ -21,8 +25,102 @@ import {
 } from '@open-mercato/core/modules/wms/lib/enricherCacheTags'
 import { readWmsIntegrationToggle } from '@open-mercato/core/modules/wms/lib/wmsIntegrationToggles'
 
+const logger = createLogger('wms_sales').child({ component: 'sales-order-enricher' })
+
 type EnricherScope = EnricherContext & { em: EntityManager }
 type Scope = { organizationId: string; tenantId: string }
+type CacheLike = {
+  get: (key: string) => Promise<unknown>
+  set: (key: string, value: unknown, options?: { ttl?: number; tags?: string[] }) => Promise<unknown>
+}
+
+function resolveCache(context: EnricherContext): CacheLike | null {
+  const container = context.container as { resolve?: (name: string) => unknown } | undefined
+  if (!container?.resolve) return null
+  try {
+    const candidate = container.resolve('cache') as CacheLike
+    if (candidate && typeof candidate.get === 'function' && typeof candidate.set === 'function') {
+      return candidate
+    }
+  } catch {
+    // Cache service is optional; fail open when unregistered.
+    return null
+  }
+  return null
+}
+
+function buildSalesOrderExistenceCacheKey(scope: Scope): string {
+  return `wms:sales-order:has-data:${scope.tenantId}:${scope.organizationId}`
+}
+
+async function hasCachedWmsSalesOrderData(
+  context: EnricherScope,
+  scope: Scope,
+): Promise<boolean> {
+  if (!scope.tenantId || !scope.organizationId) return true
+  const cache = resolveCache(context)
+  if (!cache) return true
+
+  const cacheKey = buildSalesOrderExistenceCacheKey(scope)
+  return runWithCacheTenant(scope.tenantId, async () => {
+    try {
+      const cached = await cache.get(cacheKey)
+      if (typeof cached === 'boolean') return cached
+    } catch (err) {
+      logger.warn('Failed to read WMS sales-order existence cache; failing open', {
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+        err,
+      })
+      reportTelemetryError(err, {
+        module: 'wms_sales',
+        code: 'wms_sales.sales_order_existence_cache_failed',
+        attributes: { operation: 'get' },
+      })
+      return true
+    }
+
+    let hasData: boolean
+    try {
+      hasData = await hasAnyWmsSalesOrderData(context.em, scope)
+    } catch (err) {
+      logger.warn('Failed to query WMS sales-order existence; failing open', {
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+        err,
+      })
+      reportTelemetryError(err, {
+        module: 'wms_sales',
+        code: 'wms_sales.sales_order_existence_query_failed',
+      })
+      return true
+    }
+
+    try {
+      await cache.set(cacheKey, hasData, {
+        ttl: WMS_ENRICHER_CACHE_TTL_MS,
+        tags: [
+          WMS_INVENTORY_CACHE_TAG,
+          WMS_WAREHOUSE_CACHE_TAG,
+          `tenant:${scope.tenantId}`,
+          `organization:${scope.organizationId}`,
+        ],
+      })
+    } catch (err) {
+      logger.warn('Failed to write WMS sales-order existence cache', {
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+        err,
+      })
+      reportTelemetryError(err, {
+        module: 'wms_sales',
+        code: 'wms_sales.sales_order_existence_cache_failed',
+        attributes: { operation: 'set' },
+      })
+    }
+    return hasData
+  })
+}
 
 type SalesOrderRecord = Record<string, unknown> & { id?: string }
 
@@ -261,8 +359,13 @@ const salesOrderInventoryEnricher: ResponseEnricher<SalesOrderRecord, SalesOrder
       return records.map((record) => ({ ...record, ...EMPTY_ENRICHMENT }))
     }
 
-    const em = context.em.fork()
     const scope = { organizationId: context.organizationId, tenantId: context.tenantId }
+    if (!(await hasCachedWmsSalesOrderData(context, scope))) {
+      return records.map((record) => ({ ...record, ...EMPTY_ENRICHMENT }))
+    }
+
+    // Isolate concurrent WMS inventory reads from the caller's request EM identity map.
+    const em = context.em.fork()
 
     const lines = await loadOrderLines(context, orderIds, scope)
 
