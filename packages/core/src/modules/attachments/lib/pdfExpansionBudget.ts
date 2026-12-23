@@ -806,12 +806,12 @@ function fingerprintPdfValue(value: PdfValue, budget: { remaining: number }): st
       const keys = Array.from(value.entries.keys()).sort((left, right) => (left < right ? -1 : left > right ? 1 : 0))
       const parts: string[] = []
       for (let i = 0; i < keys.length; i += 1) {
-        const k = keys[i]
-        const entryVal = value.entries.get(k)
+        const key = keys[i]
+        const entryVal = value.entries.get(key)
         if (!entryVal) continue
         const valKey = fingerprintPdfValue(entryVal, budget)
         if (valKey === null) return null
-        parts.push(`${k.length}:${k}=${valKey}`)
+        parts.push(`${key.length}:${key}=${valKey}`)
       }
       return `{${parts.length}:${parts.join(',')}}`
     }
@@ -2220,7 +2220,7 @@ function inspectAndIndexObjStm(
 
   // Compute per-entry slice boundaries matching `pdfjs-dist`'s `XRef.fetchCompressed`
   // so an unclosed string or comment in entry `i` cannot mask a stream in entry `i + 1`.
-  const sortedOffsets = [...new Set(entries.map((entry) => entry.relOffset))].sort((a, b) => a - b)
+  const sortedOffsets = [...new Set(entries.map((entry) => entry.relOffset))].sort((left, right) => left - right)
   const nextOffsetByStart = new Map<number, number>()
   for (let i = 0; i < sortedOffsets.length; i += 1) {
     nextOffsetByStart.set(
@@ -2793,7 +2793,7 @@ type ByteRange = { start: number; end: number }
 
 function mergeSortedRanges(ranges: ByteRange[]): ByteRange[] {
   if (ranges.length <= 1) return ranges
-  ranges.sort((a, b) => a.start - b.start || a.end - b.end)
+  ranges.sort((left, right) => left.start - right.start || left.end - right.end)
   const merged: ByteRange[] = [ranges[0]]
   for (let i = 1; i < ranges.length; i += 1) {
     const prev = merged[merged.length - 1]
