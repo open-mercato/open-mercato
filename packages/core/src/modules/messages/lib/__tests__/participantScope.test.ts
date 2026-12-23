@@ -58,7 +58,7 @@ describe('applyMessageParticipantScope (#4133, #13873)', () => {
     expect(recorder.joinOnCalls).toContainEqual(['r.deleted_at', 'is', null])
   })
 
-  it('scopes visibility to genuine author sender (excluding technical senders) OR matched recipient', () => {
+  it('scopes visibility to genuine author sender (excluding technical senders) OR matched non-draft recipient (#13912)', () => {
     const recorder = makeRecorder()
     applyMessageParticipantScope(recorder.query.selectFrom('messages as m'), 'user-1')
 
@@ -66,6 +66,14 @@ describe('applyMessageParticipantScope (#4133, #13873)', () => {
     expect(recorder.expressionCalls).toContainEqual(['m.sender_user_id', '!=', SYSTEM_SENDER_USER_ID])
     expect(recorder.expressionCalls).toContainEqual(['m.idempotency_key', 'like', 'cc:%'])
     expect(recorder.expressionCalls).toContainEqual(['r.message_id', 'is not', null])
+    expect(recorder.expressionCalls).toContainEqual(['m.is_draft', '=', false])
+  })
+
+  it('requires m.is_draft = false on the recipient branch so drafts stay author-only (#13912)', () => {
+    const { sql: text, parameters } = compileScope('user-1')
+
+    expect(text).toMatch(/\("r"\."message_id" is not null and "m"\."is_draft" = \$\d+\)/)
+    expect(parameters).toContain(false)
   })
 
   it('emits NULL-safe technical-sender exclusion and optional inbound predicate in SQL (#13873)', () => {
@@ -140,13 +148,24 @@ describe('applyMessageParticipantScope — channel-inbox widening (#6106)', () =
     expect(text).toContain('not inbound_link(m.id)')
   })
 
-  it('adds the widening as a third OR branch next to sender and recipient', () => {
+  it('adds the widening as a third OR branch next to sender and non-draft recipient', () => {
     const { sql: text } = compileScope('user-1', hubPredicate)
 
     expect(text).toMatch(/"m"\."sender_user_id" = \$\d+/)
-    expect(text).toContain('"r"."message_id" is not null')
-    expect(text).toMatch(/"r"\."message_id" is not null or \("m"\."visibility" = \$\d+ and/)
+    expect(text).toMatch(/\("r"\."message_id" is not null and "m"\."is_draft" = \$\d+\)/)
+    expect(text).toMatch(/\("r"\."message_id" is not null and "m"\."is_draft" = \$\d+\) or \("m"\."is_draft" = \$\d+ and "m"\."visibility" = \$\d+ and/)
     expect(text).toContain('hub_predicate(m.id)')
+  })
+
+  it('excludes drafts from channelInboxWideningClause (#13912)', () => {
+    const compiled = compileDb()
+      .selectFrom('messages as m')
+      .select('m.id')
+      .where((eb) => channelInboxWideningClause(eb, 'user-9', hubPredicate))
+      .compile()
+
+    expect(compiled.sql).toContain('"m"."is_draft" = $1')
+    expect(compiled.parameters[0]).toBe(false)
   })
 
   it('confines the widening to public external-conversation messages', () => {

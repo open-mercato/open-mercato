@@ -509,4 +509,62 @@ describePg('actual inbox routes with PostgreSQL and warm legacy caches', () => {
     expect(enriched.find(row => row.id === widenedId)?._reactions).toEqual([])
     expect(enriched.find(row => row.id === recipientId)?._reactions).toHaveLength(1)
   })
+
+  it('hides an unsent draft from a named recipient in folder=all, inbox, drafts, detail, actions and enrichers until sent (#13912)', async () => {
+    const draftId = randomUUID()
+    await client.query(
+      `insert into messages (id, tenant_id, organization_id, sender_user_id, thread_id, is_draft, status, visibility, source_entity_type, sent_at)
+       values ($1,$2,$3,$4,$5,true,'draft','internal',null,null)`,
+      [draftId, tenantId, organizationId, senderId, draftId],
+    )
+    await client.query(
+      `insert into message_recipients (id, message_id, recipient_user_id, recipient_type, status)
+       values ($1,$2,$3,'to','unread')`,
+      [randomUUID(), draftId, userId],
+    )
+
+    for (const folder of ['all', 'inbox', 'drafts', 'archived'] as const) {
+      const payload: ListPayload = await (await list(request(folder))).json()
+      expect(payload.items.map(item => item.id)).not.toContain(draftId)
+    }
+
+    const enricher = enrichers.find(entry => entry.id === 'communication_channels.message-reactions')
+    if (!enricher?.enrichMany) throw new Error('[internal] Missing reaction enricher')
+    const enrichedBeforeSend = await enricher.enrichMany([{ id: draftId }], { container, em, userId, tenantId, organizationId })
+    expect(enrichedBeforeSend[0]?._reactions).toEqual([])
+
+    const liveEm = orm.em.fork()
+    const liveContainer = {
+      resolve: (name: string) => {
+        if (name === 'em') return liveEm
+        if (name === 'rbacService') return rbac
+        if (name === 'commandBus') return { execute: jest.fn(async () => ({ result: { ok: true }, logEntry: null })) }
+        return null
+      },
+    }
+    resolveMessageContextMock.mockResolvedValue({
+      ctx: { container: liveContainer, auth: { sub: userId, tenantId, orgId: organizationId } },
+      scope: { tenantId, organizationId, userId },
+    })
+
+    expect((await openMessage(new Request(`http://localhost/api/messages/${draftId}`), { params: { id: draftId } })).status).toBe(403)
+    expect((await markRead(new Request(`http://localhost/api/messages/${draftId}/read`, { method: 'PUT' }), { params: { id: draftId } })).status).toBe(403)
+    expect((await archive(new Request(`http://localhost/api/messages/${draftId}/archive`, { method: 'PUT' }), { params: { id: draftId } })).status).toBe(403)
+    expect((await deleteMessage(new Request(`http://localhost/api/messages/${draftId}`, { method: 'DELETE' }), { params: { id: draftId } })).status).toBe(403)
+
+    await client.query(`update messages set is_draft=false, status='sent', sent_at=now() where id=$1`, [draftId])
+    await runWithCacheTenant(tenantId, () => cache.clear())
+
+    resolveMessageContextMock.mockResolvedValue({
+      ctx: { container, auth: { sub: userId, tenantId, orgId: organizationId } },
+      scope: { tenantId, organizationId, userId },
+    })
+    const allAfterSend: ListPayload = await (await list(request('all'))).json()
+    expect(allAfterSend.items.map(item => item.id)).toContain(draftId)
+    const inboxAfterSend: ListPayload = await (await list(request('inbox'))).json()
+    expect(inboxAfterSend.items.map(item => item.id)).toContain(draftId)
+
+    const enrichedAfterSend = await enricher.enrichMany([{ id: draftId }], { container, em, userId, tenantId, organizationId })
+    expect(enrichedAfterSend[0]?._reactions).toHaveLength(1)
+  })
 })
