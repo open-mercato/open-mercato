@@ -488,6 +488,25 @@ describe('API Route Authorization', () => {
       }
     })
 
+    it('still returns 403 when denial diagnostic logging throws', async () => {
+      mockResolveAuthFromRequestDetailed.mockResolvedValue(authenticatedAuth(['admin'], 'admin@test.com'))
+      mockRbac.userHasAllFeatures.mockResolvedValueOnce(false)
+      const debugSpy = jest.spyOn(createLogger('api'), 'debug').mockImplementation(() => {
+        throw new Error('[internal] logger sink failed')
+      })
+
+      try {
+        const request = new NextRequest('http://localhost:3001/api/example/test')
+        const response = await GET(request, { params: Promise.resolve({ slug: ['example', 'test'] }) })
+
+        expect(response.status).toBe(403)
+        await expect(response.json()).resolves.toEqual({ error: 'Forbidden', requiredFeatures: ['example.todos.view'] })
+        expect(mockRbac.loadAcl).not.toHaveBeenCalled()
+      } finally {
+        debugSpy.mockRestore()
+      }
+    })
+
     it('returns a retryable 503 without invoking the protected route when organization scope cannot be resolved', async () => {
       mockResolveAuthFromRequestDetailed.mockResolvedValue(authenticatedAuth(['admin']))
       const error = new Error('[internal] organization scope unavailable')
