@@ -38,8 +38,8 @@ Remove the deprecated, unrendered `badge` field from `SearchResultPresenter` (`@
 
 ### Phase 1: Core types and search package
 
-- [ ] 1.1 Remove `badge` from `SearchResultPresenter` and `VectorResultPresenter`
-- [ ] 1.2 Remove `badge` from `packages/search` runtime utilities, OpenAPI schema, and unit tests
+- [x] 1.1 Remove `badge` from `SearchResultPresenter` and `VectorResultPresenter` — ae50fcbd77e
+- [x] 1.2 Remove `badge` from `packages/search` runtime utilities, OpenAPI schema, and unit tests — 3b57c4e549e
 
 ### Phase 2: Module search configs and i18n
 
