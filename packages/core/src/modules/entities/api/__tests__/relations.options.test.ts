@@ -35,6 +35,7 @@ const registeredTables: Record<string, string> = {
   CustomerEntity: 'customer_entities', CustomerPersonProfile: 'customer_person_profiles', SalesOrder: 'sales_orders', User: 'users',
 }
 const labelProperties: Record<string, Record<string, string>> = {
+  customer_interactions: { title: 'title' },
   staff_time_entries: { notes: 'notes' }, attachments: { fileName: 'file_name' },
   catalog_products: { title: 'title' },
   catalog_product_variants: { sku: 'sku' },
@@ -150,15 +151,20 @@ describe('GET /api/entities/relations/options', () => {
     expect(mockQE.query).not.toHaveBeenCalled()
   })
 
-  it('intersects time-entry search with the owning module scope', async () => {
+  it.each([
+    ['staff:staff_time_entry', 'notes'],
+    ['customers:customer_interaction', 'title'],
+  ])('intersects %s search with the owning module scope and keeps search on encrypted labels', async (entityId, labelField) => {
     const filters = { staff_member_id: 'staff-1', $or: [{ time_project_id: 'project-1' }] }
     mockRelationAccess.mockReturnValueOnce(async () => ({ filters }))
-    mockQE.query.mockResolvedValueOnce({ items: [{ id: 'entry-1', notes: 'Allowed' }] })
-    const response = await GET(new Request('http://x/api/entities/relations/options?entityId=staff:staff_time_entry&q=allowed'))
-    expect(mockQE.query).toHaveBeenCalledWith('staff:staff_time_entry', expect.objectContaining({
-      filters: { $and: [{ tenant_id: 't1', organization_id: 'org' }, { notes: { $ilike: '%allowed%' } }, filters] },
-      omitAutomaticTenantOrgScope: true,
+    mockQE.query.mockResolvedValueOnce({ items: [{ id: 'entry-1', [labelField]: 'Allowed' }] })
+    const response = await GET(new Request(`http://x/api/entities/relations/options?entityId=${entityId}&q=allowed`))
+    expect(mockQE.query).toHaveBeenCalledWith(entityId, expect.objectContaining({
+      tenantId: 't1',
+      organizationId: 'org',
+      filters: { $and: [{ tenant_id: 't1', organization_id: 'org' }, { [labelField]: { $ilike: '%allowed%' } }, filters] },
     }))
+    expect(mockQE.query.mock.calls[0]?.[1]).not.toHaveProperty('omitAutomaticTenantOrgScope')
     await expect(response.json()).resolves.toEqual({ items: [{ value: 'entry-1', label: 'Allowed' }] })
   })
 
