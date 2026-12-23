@@ -29,7 +29,7 @@
 | 2 | 2.5 | Guards, generate, upgrade note, Phase A 404 for simple_checkout, TC-CHKT-060 | dispatch | done | 0ccd4e8c3a |
 | 3 | 3.1 | Admin link form: checkout type, cart lines group, sales channel, flat rate | group:D | done | 7e84a9554b |
 | 3 | 3.2 | Playwright TC-CHKT-061 link cart lines form | group:D | done | 6a359dfc04 |
-| 3 | 3.3 | Checkout spec §21 v2.4.21 and Status line | inline | todo | — |
+| 3 | 3.3 | Checkout spec §21 v2.4.21 and Status line | inline | done | 4d73ff92de |
 
 Prompt Step N maps to row N in table order (prompt Step 1 = 1.1 … Step 12 = 3.2, "Last Step" = 3.3).
 
