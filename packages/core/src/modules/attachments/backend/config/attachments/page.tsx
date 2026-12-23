@@ -10,9 +10,11 @@ import { isPartitionSettingsLocked } from '../../../lib/partitions'
 export default async function AttachmentsConfigurationPage() {
   const partitionsLocked = isPartitionSettingsLocked()
   const s3Enabled = parseBooleanWithDefault(process.env.OM_ENABLE_STORAGE_S3, false)
-  const storageProviders = partitionsLocked ? [] : await getStorageProviderCatalogAsync(process.env)
-  const ocrDeployment = partitionsLocked ? null : await getAttachmentOcrDeploymentSnapshot()
-  const { t } = await resolveTranslations()
+  const [storageProviders, ocrDeployment, { t }] = await Promise.all([
+    partitionsLocked ? [] : getStorageProviderCatalogAsync(process.env),
+    partitionsLocked ? null : getAttachmentOcrDeploymentSnapshot(),
+    resolveTranslations(),
+  ])
   const lockedTitle = t('attachments.partitions.locked.title', 'Partition settings locked')
   const lockedDescription = t(
     'attachments.partitions.locked.description',

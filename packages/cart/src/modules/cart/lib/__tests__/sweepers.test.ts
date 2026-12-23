@@ -32,13 +32,16 @@ jest.mock('../lineMutationLock', () => {
 })
 
 import { registerTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
-import { Cart, CartMergeLog } from '../../data/entities'
+import { Cart, CartLine, CartMergeLog, CartPromotionApplication } from '../../data/entities'
 import { emitCartEvent } from '../../events'
 import {
   purgeExpiredCarts,
+  releaseCartCodeReservations,
   releaseStaleCartLocks,
   sweepAbandonedCarts,
   sweepExpiredCarts,
+  sweepExpiredProposals,
+  type CartCodeServiceLike,
 } from '../sweepers'
 
 const emitMock = emitCartEvent as jest.MockedFunction<typeof emitCartEvent>
@@ -54,6 +57,13 @@ function makeCart(overrides: Partial<Cart> = {}): Cart {
     organizationId: ORG,
     kind: 'basket',
     status: 'active',
+    channel: 'storefront',
+    storeId: null,
+    customerId: null,
+    customerUserId: null,
+    email: null,
+    currencyCode: 'EUR',
+    grandTotalGrossAmount: null,
     lastActivityAt: NOW,
     expiresAt: new Date(NOW.getTime() + 7 * 24 * 60 * 60 * 1000),
     resolvedAt: null,
@@ -84,6 +94,66 @@ function makeMergeLog(overrides: Partial<CartMergeLog> = {}): CartMergeLog {
     ...overrides,
   } as CartMergeLog
 }
+
+function makeCartLine(overrides: Partial<CartLine> = {}): CartLine {
+  return {
+    id: `line-${Math.random().toString(36).slice(2)}`,
+    tenantId: TENANT,
+    organizationId: ORG,
+    cartId: 'unset',
+    origin: 'customer',
+    deletedAt: null,
+    ...overrides,
+  } as CartLine
+}
+
+function makeCartPromotionApplication(overrides: Partial<CartPromotionApplication> = {}): CartPromotionApplication {
+  return {
+    id: `application-${Math.random().toString(36).slice(2)}`,
+    tenantId: TENANT,
+    organizationId: ORG,
+    cartId: 'unset',
+    promotionId: 'promotion-1',
+    codeId: null,
+    ...overrides,
+  } as CartPromotionApplication
+}
+
+function makeCodeService(): jest.Mocked<CartCodeServiceLike> {
+  return { releaseCode: jest.fn(async () => undefined) }
+}
+
+function findCallsFor(em: { find: jest.Mock }, entity: unknown): number {
+  return em.find.mock.calls.filter(([calledEntity]) => calledEntity === entity).length
+}
+
+function withTelemetryReporter(): { reportError: jest.Mock; unregister: () => void } {
+  const reportError = jest.fn()
+  const unregister = registerTelemetryRuntime({
+    canUseGlobalTracePropagation: () => false,
+    captureTraceContext: () => ({}),
+    continueTrace: (_carrier, _name, operation) => operation(),
+    recordHttpDuration: () => undefined,
+    reportError,
+    shutdown: async () => undefined,
+  })
+  return { reportError, unregister }
+}
+
+const ABANDONED_PAYLOAD_KEYS = [
+  'cartId',
+  'channel',
+  'currencyCode',
+  'customerId',
+  'customerUserId',
+  'grandTotalGrossAmount',
+  'hasEmail',
+  'lastActivityAt',
+  'lineCount',
+  'organizationId',
+  'storeId',
+  'tenantId',
+]
 
 // Evaluates one MikroORM-style filter value ($in/$lt/$gt/$ne, ANDed when combined on one key).
 function matchesValue(actual: unknown, condition: unknown): boolean {
@@ -119,13 +189,19 @@ function matchesWhere(row: Record<string, unknown>, where: Record<string, unknow
 // exact WHERE shape the sweep under test issues; `nativeUpdate`/`nativeDelete` apply the same
 // guard to the matching rows. Mirrors
 // push_notifications/lib/__tests__/push-reaper.test.ts's own `makeEm` helper.
-function makeEm(initialCarts: Cart[], initialMergeLogs: CartMergeLog[] = []) {
+function makeEm(
+  initialCarts: Cart[],
+  initialMergeLogs: CartMergeLog[] = [],
+  lines: CartLine[] = [],
+  applications: CartPromotionApplication[] = [],
+) {
   let carts = initialCarts
   let mergeLogs = initialMergeLogs
 
   return {
     find: jest.fn(async (entity: unknown, where: Record<string, unknown>, options?: { limit?: number; orderBy?: Record<string, 'ASC' | 'DESC'>; fields?: string[] }) => {
-      const table = entity === CartMergeLog ? mergeLogs : carts
+      const table: unknown[] =
+        entity === CartMergeLog ? mergeLogs : entity === CartLine ? lines : entity === CartPromotionApplication ? applications : carts
       let matched = table.filter((row) => matchesWhere(row as unknown as Record<string, unknown>, where))
       if (options?.orderBy) {
         const entries = Object.entries(options.orderBy)
@@ -182,9 +258,88 @@ describe('sweepAbandonedCarts', () => {
     expect(stale.updatedAt).toEqual(NOW)
     expect(emitMock).toHaveBeenCalledWith(
       'cart.cart.abandoned',
-      { cartId: 'stale-1' },
+      {
+        cartId: 'stale-1',
+        tenantId: TENANT,
+        organizationId: ORG,
+        storeId: null,
+        channel: 'storefront',
+        customerId: null,
+        customerUserId: null,
+        hasEmail: false,
+        currencyCode: 'EUR',
+        grandTotalGrossAmount: null,
+        lineCount: 0,
+        lastActivityAt: stale.lastActivityAt.toISOString(),
+      },
       { persistent: true, tenantId: TENANT, organizationId: ORG },
     )
+  })
+
+  it('emits the full K9 payload shape, with a line count and hasEmail instead of the stored e-mail', async () => {
+    const richCart = makeCart({
+      id: 'rich-1',
+      lastActivityAt: new Date(NOW.getTime() - 25 * 60 * 60 * 1000),
+      channel: 'pos',
+      storeId: 'store-1',
+      customerId: 'customer-1',
+      customerUserId: 'customer-user-1',
+      email: 'buyer@example.com',
+      currencyCode: 'USD',
+      grandTotalGrossAmount: '42.5000',
+    })
+    const lines = [makeCartLine({ cartId: 'rich-1' }), makeCartLine({ cartId: 'rich-1' }), makeCartLine({ cartId: 'other-cart' })]
+    const em = makeEm([richCart], [], lines)
+
+    const result = await sweepAbandonedCarts(em as never, { tenantId: TENANT }, NOW)
+
+    expect(result).toEqual({ transitioned: 1 })
+    expect(emitMock).toHaveBeenCalledTimes(1)
+    const payload = emitMock.mock.calls[0][1] as Record<string, unknown>
+    expect(Object.keys(payload).sort()).toEqual(ABANDONED_PAYLOAD_KEYS)
+    expect(payload).toEqual({
+      cartId: 'rich-1',
+      tenantId: TENANT,
+      organizationId: ORG,
+      storeId: 'store-1',
+      channel: 'pos',
+      customerId: 'customer-1',
+      customerUserId: 'customer-user-1',
+      hasEmail: true,
+      currencyCode: 'USD',
+      grandTotalGrossAmount: '42.5000',
+      lineCount: 2,
+      lastActivityAt: '2026-10-14T11:00:00.000Z',
+    })
+    expect(JSON.stringify(payload)).not.toContain('buyer@example.com')
+  })
+
+  it('counts live lines only, gift lines included, in one query for a page of several carts', async () => {
+    const stale = (id: string) => makeCart({ id, lastActivityAt: new Date(NOW.getTime() - 25 * 60 * 60 * 1000) })
+    const carts = [stale('page-a'), stale('page-b'), stale('page-c')]
+    const lines = [
+      makeCartLine({ cartId: 'page-a' }),
+      makeCartLine({ cartId: 'page-a', origin: 'promotion' }),
+      makeCartLine({ cartId: 'page-a', deletedAt: new Date(NOW.getTime() - 1000) }),
+      makeCartLine({ cartId: 'page-b' }),
+    ]
+    const applications = [
+      makeCartPromotionApplication({ cartId: 'page-a', codeId: 'code-a' }),
+      makeCartPromotionApplication({ cartId: 'page-c', codeId: 'code-c' }),
+    ]
+    const em = makeEm(carts, [], lines, applications)
+    const codeService = makeCodeService()
+
+    const result = await sweepAbandonedCarts(em as never, { tenantId: TENANT }, NOW, { codeService })
+
+    expect(result).toEqual({ transitioned: 3 })
+    const lineCounts = Object.fromEntries(
+      emitMock.mock.calls.map(([, payload]) => [(payload as Record<string, unknown>).cartId, (payload as Record<string, unknown>).lineCount]),
+    )
+    expect(lineCounts).toEqual({ 'page-a': 2, 'page-b': 1, 'page-c': 0 })
+    expect(findCallsFor(em, CartLine)).toBe(1)
+    expect(findCallsFor(em, CartPromotionApplication)).toBe(1)
+    expect(codeService.releaseCode).toHaveBeenCalledTimes(2)
   })
 
   it('leaves a basket with recent activity alone', async () => {
@@ -264,9 +419,167 @@ describe('sweepAbandonedCarts', () => {
     expect(emitMock).toHaveBeenCalledTimes(1)
     expect(emitMock).toHaveBeenCalledWith(
       'cart.cart.abandoned',
-      { cartId: 'race-won' },
+      expect.objectContaining({ cartId: 'race-won' }),
       { persistent: true, tenantId: TENANT, organizationId: ORG },
     )
+  })
+
+  it('gives a racing tick\'s rows neither a code release nor an event', async () => {
+    const raceLost = makeCart({ id: 'race-lost-codes', lastActivityAt: new Date(NOW.getTime() - 25 * 60 * 60 * 1000) })
+    const raceWon = makeCart({ id: 'race-won-codes', lastActivityAt: new Date(NOW.getTime() - 25 * 60 * 60 * 1000) })
+    const applications = [
+      makeCartPromotionApplication({ cartId: 'race-lost-codes', codeId: 'code-lost' }),
+      makeCartPromotionApplication({ cartId: 'race-won-codes', codeId: 'code-won' }),
+    ]
+    const em = makeEm([raceLost, raceWon], [], [], applications)
+    const originalFind = em.find.getMockImplementation()!
+    em.find.mockImplementationOnce(async (...args: Parameters<typeof originalFind>) => {
+      const result = await originalFind(...args)
+      raceLost.status = 'abandoned'
+      raceLost.resolvedAt = new Date(NOW.getTime() - 1000)
+      return result
+    })
+    const codeService = makeCodeService()
+
+    const result = await sweepAbandonedCarts(em as never, { tenantId: TENANT }, NOW, { codeService })
+
+    expect(result).toEqual({ transitioned: 1 })
+    expect(codeService.releaseCode).toHaveBeenCalledTimes(1)
+    expect(codeService.releaseCode).toHaveBeenCalledWith(em, 'code-won', 'race-won-codes', { tenantId: TENANT, organizationId: ORG })
+    expect(emitMock).toHaveBeenCalledTimes(1)
+    expect((emitMock.mock.calls[0][1] as Record<string, unknown>).cartId).toBe('race-won-codes')
+  })
+
+  it('releases every distinct code reservation on an abandoned basket, exactly once each', async () => {
+    const stale = makeCart({ id: 'stale-codes-1', lastActivityAt: new Date(NOW.getTime() - 25 * 60 * 60 * 1000) })
+    const applications = [
+      makeCartPromotionApplication({ cartId: 'stale-codes-1', codeId: 'code-1' }),
+      makeCartPromotionApplication({ cartId: 'stale-codes-1', codeId: 'code-1', promotionId: 'promotion-2' }),
+      makeCartPromotionApplication({ cartId: 'stale-codes-1', codeId: 'code-2' }),
+      makeCartPromotionApplication({ cartId: 'stale-codes-1', codeId: null, promotionId: 'promotion-automatic' }),
+      makeCartPromotionApplication({ cartId: 'other-cart', codeId: 'code-should-not-release' }),
+    ]
+    const em = makeEm([stale], [], [], applications)
+    const codeService = makeCodeService()
+
+    const result = await sweepAbandonedCarts(em as never, { tenantId: TENANT }, NOW, { codeService })
+
+    expect(result).toEqual({ transitioned: 1 })
+    expect(codeService.releaseCode).toHaveBeenCalledTimes(2)
+    expect(codeService.releaseCode).toHaveBeenCalledWith(em, 'code-1', 'stale-codes-1', { tenantId: TENANT, organizationId: ORG })
+    expect(codeService.releaseCode).toHaveBeenCalledWith(em, 'code-2', 'stale-codes-1', { tenantId: TENANT, organizationId: ORG })
+  })
+
+  it('never calls releaseCode for a basket with no code reservations', async () => {
+    const stale = makeCart({ id: 'stale-no-codes-1', lastActivityAt: new Date(NOW.getTime() - 25 * 60 * 60 * 1000) })
+    const em = makeEm([stale])
+    const codeService = makeCodeService()
+
+    const result = await sweepAbandonedCarts(em as never, { tenantId: TENANT }, NOW, { codeService })
+
+    expect(result).toEqual({ transitioned: 1 })
+    expect(codeService.releaseCode).not.toHaveBeenCalled()
+  })
+
+  it('releases the codes before it emits cart.cart.abandoned', async () => {
+    const stale = makeCart({ id: 'stale-order-1', lastActivityAt: new Date(NOW.getTime() - 25 * 60 * 60 * 1000) })
+    const em = makeEm([stale], [], [], [makeCartPromotionApplication({ cartId: 'stale-order-1', codeId: 'code-1' })])
+    const codeService = makeCodeService()
+
+    await sweepAbandonedCarts(em as never, { tenantId: TENANT }, NOW, { codeService })
+
+    expect(codeService.releaseCode.mock.invocationCallOrder[0]).toBeLessThan(emitMock.mock.invocationCallOrder[0])
+  })
+
+  it('does not let a failed code release block the event emission or the sweep tick', async () => {
+    const failing = makeCart({ id: 'stale-release-fails-1', lastActivityAt: new Date(NOW.getTime() - 25 * 60 * 60 * 1000) })
+    const next = makeCart({ id: 'stale-release-fails-2', lastActivityAt: new Date(NOW.getTime() - 25 * 60 * 60 * 1000) })
+    const applications = [
+      makeCartPromotionApplication({ cartId: 'stale-release-fails-1', codeId: 'code-1' }),
+      makeCartPromotionApplication({ cartId: 'stale-release-fails-1', codeId: 'code-2' }),
+      makeCartPromotionApplication({ cartId: 'stale-release-fails-2', codeId: 'code-3' }),
+    ]
+    const em = makeEm([failing, next], [], [], applications)
+    const codeService = makeCodeService()
+    const releaseError = new Error('promotions unavailable')
+    codeService.releaseCode.mockRejectedValueOnce(releaseError)
+    const telemetry = withTelemetryReporter()
+
+    try {
+      const result = await sweepAbandonedCarts(em as never, { tenantId: TENANT }, NOW, { codeService })
+
+      expect(result).toEqual({ transitioned: 2 })
+      expect(failing.status).toBe('abandoned')
+      expect(next.status).toBe('abandoned')
+      expect(codeService.releaseCode).toHaveBeenCalledTimes(3)
+      expect(emitMock).toHaveBeenCalledTimes(2)
+      expect(telemetry.reportError).toHaveBeenCalledTimes(1)
+      expect(telemetry.reportError).toHaveBeenCalledWith(releaseError, { module: 'cart', code: 'cart.code_reservation_release_failed' })
+    } finally {
+      telemetry.unregister()
+    }
+  })
+
+  it('reports a failed code read and still emits for the page', async () => {
+    const stale = makeCart({ id: 'stale-read-fails-1', lastActivityAt: new Date(NOW.getTime() - 25 * 60 * 60 * 1000) })
+    const em = makeEm([stale])
+    const readError = new Error('application read failed')
+    const originalFind = em.find.getMockImplementation()!
+    em.find.mockImplementation(async (...args: Parameters<typeof originalFind>) => {
+      if (args[0] === CartPromotionApplication) throw readError
+      return originalFind(...args)
+    })
+    const codeService = makeCodeService()
+    const telemetry = withTelemetryReporter()
+
+    try {
+      const result = await sweepAbandonedCarts(em as never, { tenantId: TENANT }, NOW, { codeService })
+
+      expect(result).toEqual({ transitioned: 1 })
+      expect(codeService.releaseCode).not.toHaveBeenCalled()
+      expect(emitMock).toHaveBeenCalledTimes(1)
+      expect(telemetry.reportError).toHaveBeenCalledWith(readError, { module: 'cart', code: 'cart.code_reservation_release_failed' })
+    } finally {
+      telemetry.unregister()
+    }
+  })
+
+  it('reports a failed line count and still releases and emits with lineCount null', async () => {
+    const stale = makeCart({ id: 'stale-count-fails-1', lastActivityAt: new Date(NOW.getTime() - 25 * 60 * 60 * 1000) })
+    const em = makeEm([stale], [], [makeCartLine({ cartId: 'stale-count-fails-1' })], [
+      makeCartPromotionApplication({ cartId: 'stale-count-fails-1', codeId: 'code-1' }),
+    ])
+    const countError = new Error('line read timed out')
+    const originalFind = em.find.getMockImplementation()!
+    em.find.mockImplementation(async (...args: Parameters<typeof originalFind>) => {
+      if (args[0] === CartLine) throw countError
+      return originalFind(...args)
+    })
+    const codeService = makeCodeService()
+    const telemetry = withTelemetryReporter()
+
+    try {
+      const result = await sweepAbandonedCarts(em as never, { tenantId: TENANT }, NOW, { codeService })
+
+      expect(result).toEqual({ transitioned: 1 })
+      expect(codeService.releaseCode).toHaveBeenCalledTimes(1)
+      expect(emitMock).toHaveBeenCalledTimes(1)
+      expect((emitMock.mock.calls[0][1] as Record<string, unknown>).lineCount).toBeNull()
+      expect(telemetry.reportError).toHaveBeenCalledWith(countError, { module: 'cart', code: 'cart.abandoned_line_count_failed' })
+    } finally {
+      telemetry.unregister()
+    }
+  })
+
+  it('reads no code ids and releases nothing without options.codeService', async () => {
+    const stale = makeCart({ id: 'stale-no-service-1', lastActivityAt: new Date(NOW.getTime() - 25 * 60 * 60 * 1000) })
+    const em = makeEm([stale], [], [], [makeCartPromotionApplication({ cartId: 'stale-no-service-1', codeId: 'code-1' })])
+
+    const result = await sweepAbandonedCarts(em as never, { tenantId: TENANT }, NOW)
+
+    expect(result).toEqual({ transitioned: 1 })
+    expect(findCallsFor(em, CartPromotionApplication)).toBe(0)
+    expect(emitMock).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -320,6 +633,114 @@ describe('sweepExpiredCarts', () => {
 
     expect(result).toEqual({ transitioned: 0 })
     expect(proposal.status).toBe('active')
+  })
+
+  it('releases every distinct code reservation on an expired basket, before cart.cart.expired', async () => {
+    const expired = makeCart({ id: 'expired-codes-1', status: 'abandoned', expiresAt: new Date(NOW.getTime() - 1000) })
+    const applications = [
+      makeCartPromotionApplication({ cartId: 'expired-codes-1', codeId: 'code-1' }),
+      makeCartPromotionApplication({ cartId: 'expired-codes-1', codeId: 'code-1', promotionId: 'promotion-2' }),
+      makeCartPromotionApplication({ cartId: 'other-cart', codeId: 'code-should-not-release' }),
+    ]
+    const em = makeEm([expired], [], [], applications)
+    const codeService = makeCodeService()
+
+    const result = await sweepExpiredCarts(em as never, { tenantId: TENANT }, NOW, { codeService })
+
+    expect(result).toEqual({ transitioned: 1 })
+    expect(codeService.releaseCode).toHaveBeenCalledTimes(1)
+    expect(codeService.releaseCode).toHaveBeenCalledWith(em, 'code-1', 'expired-codes-1', { tenantId: TENANT, organizationId: ORG })
+    expect(codeService.releaseCode.mock.invocationCallOrder[0]).toBeLessThan(emitMock.mock.invocationCallOrder[0])
+    expect(emitMock).toHaveBeenCalledWith('cart.cart.expired', { cartId: 'expired-codes-1' }, { persistent: true, tenantId: TENANT, organizationId: ORG })
+  })
+
+  it('reads the code ids of a whole page in one query', async () => {
+    const carts = ['exp-page-a', 'exp-page-b', 'exp-page-c'].map((id) => makeCart({ id, expiresAt: new Date(NOW.getTime() - 1000) }))
+    const applications = carts.map((cart, index) => makeCartPromotionApplication({ cartId: cart.id, codeId: `code-${index}` }))
+    const em = makeEm(carts, [], [], applications)
+    const codeService = makeCodeService()
+
+    const result = await sweepExpiredCarts(em as never, { tenantId: TENANT }, NOW, { codeService })
+
+    expect(result).toEqual({ transitioned: 3 })
+    expect(findCallsFor(em, CartPromotionApplication)).toBe(1)
+    expect(codeService.releaseCode).toHaveBeenCalledTimes(3)
+  })
+
+  it('never calls releaseCode for an expiring basket with no code reservations', async () => {
+    const expired = makeCart({ id: 'expired-no-codes-1', expiresAt: new Date(NOW.getTime() - 1000) })
+    const em = makeEm([expired])
+    const codeService = makeCodeService()
+
+    const result = await sweepExpiredCarts(em as never, { tenantId: TENANT }, NOW, { codeService })
+
+    expect(result).toEqual({ transitioned: 1 })
+    expect(codeService.releaseCode).not.toHaveBeenCalled()
+  })
+
+  it('never transitions or releases codes for a basket under a different tenant', async () => {
+    const otherTenantCart = makeCart({
+      id: 'other-tenant-1',
+      tenantId: 'tenant-other',
+      organizationId: 'org-other',
+      expiresAt: new Date(NOW.getTime() - 1000),
+    })
+    const em = makeEm([otherTenantCart], [], [], [
+      makeCartPromotionApplication({ cartId: 'other-tenant-1', tenantId: 'tenant-other', organizationId: 'org-other', codeId: 'code-other' }),
+    ])
+    const codeService = makeCodeService()
+
+    const result = await sweepExpiredCarts(em as never, { tenantId: TENANT }, NOW, { codeService })
+
+    expect(result).toEqual({ transitioned: 0 })
+    expect(otherTenantCart.status).toBe('active')
+    expect(codeService.releaseCode).not.toHaveBeenCalled()
+    expect(emitMock).not.toHaveBeenCalled()
+  })
+})
+
+describe('releaseCartCodeReservations', () => {
+  it('releases with each cart\'s own organization and only that cart\'s codes', async () => {
+    const cartInOrgA = makeCart({ id: 'org-a-cart', organizationId: 'org-a' })
+    const cartInOrgB = makeCart({ id: 'org-b-cart', organizationId: 'org-b' })
+    const em = makeEm([cartInOrgA, cartInOrgB], [], [], [
+      makeCartPromotionApplication({ cartId: 'org-a-cart', organizationId: 'org-a', codeId: 'code-a' }),
+      makeCartPromotionApplication({ cartId: 'org-b-cart', organizationId: 'org-b', codeId: 'code-b' }),
+    ])
+    const codeService = makeCodeService()
+
+    await releaseCartCodeReservations(em as never, codeService, cartInOrgA, 'test')
+    await releaseCartCodeReservations(em as never, codeService, cartInOrgB, 'test')
+
+    expect(codeService.releaseCode.mock.calls).toEqual([
+      [em, 'code-a', 'org-a-cart', { tenantId: TENANT, organizationId: 'org-a' }],
+      [em, 'code-b', 'org-b-cart', { tenantId: TENANT, organizationId: 'org-b' }],
+    ])
+    expect(em.find).toHaveBeenCalledWith(
+      CartPromotionApplication,
+      expect.objectContaining({ cartId: { $in: ['org-a-cart'] }, tenantId: TENANT, organizationId: 'org-a' }),
+      expect.anything(),
+    )
+  })
+
+  it('never throws: a failed release is reported and the next code still released', async () => {
+    const cart = makeCart({ id: 'single-cart' })
+    const em = makeEm([cart], [], [], [
+      makeCartPromotionApplication({ cartId: 'single-cart', codeId: 'code-1' }),
+      makeCartPromotionApplication({ cartId: 'single-cart', codeId: 'code-2' }),
+    ])
+    const codeService = makeCodeService()
+    const releaseError = new Error('release failed')
+    codeService.releaseCode.mockRejectedValueOnce(releaseError)
+    const telemetry = withTelemetryReporter()
+
+    try {
+      await expect(releaseCartCodeReservations(em as never, codeService, cart, 'cart.merge')).resolves.toBeUndefined()
+      expect(codeService.releaseCode).toHaveBeenCalledTimes(2)
+      expect(telemetry.reportError).toHaveBeenCalledWith(releaseError, { module: 'cart', code: 'cart.code_reservation_release_failed' })
+    } finally {
+      telemetry.unregister()
+    }
   })
 })
 
@@ -544,7 +965,7 @@ describe('purgeExpiredCarts', () => {
     expect((em.find as jest.Mock).mock.calls.length).toBeGreaterThan(0)
     expect(emitMock).toHaveBeenCalledWith(
       'cart.cart.purged',
-      { cartId: 'old-1', kind: 'basket', proposedToCartId: null },
+      { cartId: 'old-1', tenantId: TENANT, organizationId: ORG, kind: 'basket', proposedToCartId: null },
       { persistent: true, tenantId: TENANT, organizationId: ORG },
     )
   })
@@ -586,17 +1007,200 @@ describe('purgeExpiredCarts', () => {
     expect(emitMock).toHaveBeenCalledTimes(1)
     expect(emitMock).toHaveBeenCalledWith(
       'cart.cart.purged',
-      { cartId: 'free-to-purge', kind: 'basket', proposedToCartId: null },
+      { cartId: 'free-to-purge', tenantId: TENANT, organizationId: ORG, kind: 'basket', proposedToCartId: null },
       { persistent: true, tenantId: TENANT, organizationId: ORG },
     )
   })
 
-  it('never purges a proposal-kind cart through this sweep (kind filter)', async () => {
-    const proposal = makeCart({ id: 'proposal-purge-1', kind: 'proposal', status: 'expired', resolvedAt: RESOLVED_91_DAYS_AGO })
-    const em = makeEm([proposal])
+  it('purges a rejected and an expired proposal 90 days after resolvedAt, with the scoped payload (SWP-04)', async () => {
+    const rejected = makeCart({ id: 'proposal-rejected', kind: 'proposal', status: 'abandoned', proposedToCartId: 'live-basket', resolvedAt: RESOLVED_91_DAYS_AGO })
+    const expired = makeCart({ id: 'proposal-expired', kind: 'proposal', status: 'expired', proposedToCartId: 'live-basket', resolvedAt: RESOLVED_91_DAYS_AGO })
+    const basket = makeCart({ id: 'live-basket' })
+    const em = makeEm([rejected, expired, basket])
+
+    const result = await purgeExpiredCarts(em as never, { tenantId: TENANT }, NOW)
+
+    expect(result).toEqual({ transitioned: 2 })
+    for (const cartId of ['proposal-rejected', 'proposal-expired']) {
+      expect(emitMock).toHaveBeenCalledWith(
+        'cart.cart.purged',
+        { cartId, tenantId: TENANT, organizationId: ORG, kind: 'proposal', proposedToCartId: 'live-basket' },
+        { persistent: true, tenantId: TENANT, organizationId: ORG },
+      )
+    }
+  })
+
+  it('keeps an accepted proposal that CartMergeLog still references', async () => {
+    const accepted = makeCart({ id: 'proposal-accepted', kind: 'proposal', status: 'merged', proposedToCartId: 'live-basket', resolvedAt: RESOLVED_91_DAYS_AGO })
+    const em = makeEm([accepted, makeCart({ id: 'live-basket' })], [makeMergeLog({ sourceCartId: 'proposal-accepted', targetCartId: 'live-basket', proposalCartId: 'proposal-accepted' })])
 
     const result = await purgeExpiredCarts(em as never, { tenantId: TENANT }, NOW)
 
     expect(result).toEqual({ transitioned: 0 })
+    expect(em.nativeDelete).not.toHaveBeenCalled()
+  })
+
+  it('skips a basket a remaining proposal still references (restrict FK), then purges it once the proposal is gone', async () => {
+    const basket = makeCart({ id: 'old-basket', status: 'expired', resolvedAt: new Date(RESOLVED_91_DAYS_AGO.getTime() - 1000) })
+    const liveProposal = makeCart({ id: 'proposal-still-live', kind: 'proposal', status: 'expired', proposedToCartId: 'old-basket', resolvedAt: RESOLVED_10_DAYS_AGO })
+    const em = makeEm([basket, liveProposal])
+
+    const first = await purgeExpiredCarts(em as never, { tenantId: TENANT }, NOW)
+
+    expect(first).toEqual({ transitioned: 0 })
+    expect(em.nativeDelete).not.toHaveBeenCalled()
+
+    await em.nativeDelete(Cart, { id: 'proposal-still-live' })
+    em.nativeDelete.mockClear()
+    const second = await purgeExpiredCarts(em as never, { tenantId: TENANT }, NOW)
+
+    expect(second).toEqual({ transitioned: 1 })
+    expect(emitMock).toHaveBeenCalledWith(
+      'cart.cart.purged',
+      { cartId: 'old-basket', tenantId: TENANT, organizationId: ORG, kind: 'basket', proposedToCartId: null },
+      { persistent: true, tenantId: TENANT, organizationId: ORG },
+    )
+  })
+
+  it('reads the proposal references of a whole page in one query', async () => {
+    const carts = ['purge-page-a', 'purge-page-b', 'purge-page-c'].map((id) => makeCart({ id, status: 'expired', resolvedAt: RESOLVED_91_DAYS_AGO }))
+    const em = makeEm(carts)
+
+    await purgeExpiredCarts(em as never, { tenantId: TENANT }, NOW)
+
+    const proposalReferenceReads = (em.find as jest.Mock).mock.calls.filter(
+      ([entity, where]) => entity === Cart && where && typeof where === 'object' && 'proposedToCartId' in where,
+    )
+    expect(proposalReferenceReads).toHaveLength(1)
+  })
+})
+
+describe('sweepExpiredProposals', () => {
+  const PAST = new Date(NOW.getTime() - 1000)
+
+  function makeProposal(overrides: Partial<Cart> = {}): Cart {
+    return makeCart({ kind: 'proposal', proposedToCartId: 'target-basket', expiresAt: PAST, ...overrides })
+  }
+
+  it('expires an active proposal past its TTL and emits the full §11 payload, persistent and scoped (SWP-03)', async () => {
+    const proposal = makeProposal({ id: 'proposal-1' })
+    const lines = [
+      makeCartLine({ cartId: 'proposal-1', lineNumber: 2, addedByActorType: 'rep', addedByActorId: 'second-author' }),
+      makeCartLine({ cartId: 'proposal-1', lineNumber: 1, addedByActorType: 'rep', addedByActorId: 'first-author' }),
+      makeCartLine({ cartId: 'proposal-1', lineNumber: 3, origin: 'promotion', addedByActorType: 'system', addedByActorId: null }),
+      makeCartLine({ cartId: 'proposal-1', lineNumber: 0, deletedAt: NOW, addedByActorId: 'deleted-author' }),
+    ]
+    const em = makeEm([proposal], [], lines)
+
+    const result = await sweepExpiredProposals(em as never, { tenantId: TENANT }, NOW)
+
+    expect(result).toEqual({ transitioned: 1 })
+    expect(proposal).toMatchObject({ status: 'expired', resolvedAt: NOW, updatedAt: NOW })
+    expect(emitMock).toHaveBeenCalledWith(
+      'cart.proposal.expired',
+      {
+        proposalCartId: 'proposal-1',
+        targetCartId: 'target-basket',
+        tenantId: TENANT,
+        organizationId: ORG,
+        authoredByActorType: 'rep',
+        authoredByActorId: 'first-author',
+        lineCount: 2,
+      },
+      { persistent: true, tenantId: TENANT, organizationId: ORG },
+    )
+  })
+
+  it('leaves proposals before their TTL, already resolved proposals and baskets alone', async () => {
+    const notYet = makeProposal({ id: 'not-yet', expiresAt: new Date(NOW.getTime() + 1000) })
+    const rejected = makeProposal({ id: 'rejected', status: 'abandoned' })
+    const merged = makeProposal({ id: 'merged', status: 'merged' })
+    const basket = makeCart({ id: 'basket', expiresAt: PAST })
+    const em = makeEm([notYet, rejected, merged, basket])
+
+    const result = await sweepExpiredProposals(em as never, { tenantId: TENANT }, NOW)
+
+    expect(result).toEqual({ transitioned: 0 })
+    expect([notYet.status, rejected.status, merged.status, basket.status]).toEqual(['active', 'abandoned', 'merged', 'active'])
+    expect(emitMock).not.toHaveBeenCalled()
+  })
+
+  it('emits only for the proposals this call transitioned (race guard)', async () => {
+    const won = makeProposal({ id: 'won' })
+    const lost = makeProposal({ id: 'lost' })
+    const em = makeEm([won, lost])
+    const nativeUpdate = em.nativeUpdate.getMockImplementation()!
+    em.nativeUpdate.mockImplementationOnce(async (entity: unknown, where: Record<string, unknown>, data: Record<string, unknown>) => {
+      Object.assign(lost, { status: 'merged', resolvedAt: new Date(NOW.getTime() - 5) })
+      return nativeUpdate(entity, where, data)
+    })
+
+    const result = await sweepExpiredProposals(em as never, { tenantId: TENANT }, NOW)
+
+    expect(result).toEqual({ transitioned: 1 })
+    expect(emitMock).toHaveBeenCalledTimes(1)
+    expect(emitMock.mock.calls[0][1]).toMatchObject({ proposalCartId: 'won' })
+  })
+
+  it('releases the code reservations of each expired proposal before its event, and reads lines and codes once per page', async () => {
+    const proposals = ['page-a', 'page-b'].map((id) => makeProposal({ id }))
+    const applications = [
+      makeCartPromotionApplication({ cartId: 'page-a', codeId: 'code-a' }),
+      makeCartPromotionApplication({ cartId: 'page-b', codeId: 'code-b' }),
+    ]
+    const em = makeEm(proposals, [], [], applications)
+    const codeService = makeCodeService()
+
+    await sweepExpiredProposals(em as never, { tenantId: TENANT }, NOW, { codeService })
+
+    expect(codeService.releaseCode).toHaveBeenCalledWith(em, 'code-a', 'page-a', { tenantId: TENANT, organizationId: ORG })
+    expect(codeService.releaseCode).toHaveBeenCalledWith(em, 'code-b', 'page-b', { tenantId: TENANT, organizationId: ORG })
+    expect(codeService.releaseCode.mock.invocationCallOrder[0]).toBeLessThan(emitMock.mock.invocationCallOrder[0])
+    expect(findCallsFor(em, CartLine)).toBe(1)
+    expect(findCallsFor(em, CartPromotionApplication)).toBe(1)
+  })
+
+  it('releases nothing without a code service', async () => {
+    const proposal = makeProposal({ id: 'no-service' })
+    const em = makeEm([proposal], [], [], [makeCartPromotionApplication({ cartId: 'no-service', codeId: 'code-1' })])
+
+    const result = await sweepExpiredProposals(em as never, { tenantId: TENANT }, NOW)
+
+    expect(result).toEqual({ transitioned: 1 })
+    expect(findCallsFor(em, CartPromotionApplication)).toBe(0)
+  })
+
+  it('reports a failed line read and still emits with null author fields and lineCount', async () => {
+    const telemetry = withTelemetryReporter()
+    try {
+      const proposal = makeProposal({ id: 'line-read-fails' })
+      const em = makeEm([proposal])
+      const find = em.find.getMockImplementation()!
+      em.find.mockImplementation(async (entity: unknown, where: Record<string, unknown>, options?: Record<string, unknown>) => {
+        if (entity === CartLine) throw new Error('line read failed')
+        return find(entity, where, options as never)
+      })
+
+      const result = await sweepExpiredProposals(em as never, { tenantId: TENANT }, NOW)
+
+      expect(result).toEqual({ transitioned: 1 })
+      expect(telemetry.reportError).toHaveBeenCalledWith(expect.any(Error), { module: 'cart', code: 'cart.proposal_author_read_failed' })
+      expect(emitMock).toHaveBeenCalledWith(
+        'cart.proposal.expired',
+        expect.objectContaining({ proposalCartId: 'line-read-fails', authoredByActorType: null, authoredByActorId: null, lineCount: null }),
+        expect.any(Object),
+      )
+    } finally {
+      telemetry.unregister()
+    }
+  })
+
+  it('reports lineCount 0 and null author fields for a proposal with no live customer line', async () => {
+    const proposal = makeProposal({ id: 'empty' })
+    const em = makeEm([proposal])
+
+    await sweepExpiredProposals(em as never, { tenantId: TENANT }, NOW)
+
+    expect(emitMock.mock.calls[0][1]).toMatchObject({ authoredByActorType: null, authoredByActorId: null, lineCount: 0 })
   })
 })

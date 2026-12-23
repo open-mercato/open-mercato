@@ -189,3 +189,17 @@ export function collectFeatures(featureCollection: unknown): { ok: true; feature
   if (featureCollection.features.length > MAX_FEATURE_COLLECTION_FEATURES) return { ok: false, errorKey: 'importTooManyFeatures' }
   return { ok: true, features: featureCollection.features }
 }
+
+export function validatedGeolocations(input: unknown): GeoJsonFeature[] {
+  const collection = isRecord(input) && input.type === 'FeatureCollection'
+  const result = collection ? collectFeatures(input) : { ok: true as const, features: [input] }
+  const features: GeoJsonFeature[] = []
+  if (!result.ok || !result.features) return features
+  for (const item of result.features) {
+    if (collection && (!isRecord(item) || item.type !== 'Feature')) return []
+    const validated = validatePlotGeometry(item)
+    if (!validated.ok) return []
+    features.push(validated.feature)
+  }
+  return features
+}

@@ -34,6 +34,7 @@ type Props = {
   showHeader?: boolean
   compact?: boolean
   readOnly?: boolean
+  readOnlyNotice?: React.ReactNode
   hideWhenUnavailable?: boolean
   onChanged?: () => void
 }
@@ -47,6 +48,7 @@ function AttachmentsSectionImpl({
   showHeader = true,
   compact = false,
   readOnly = false,
+  readOnlyNotice,
   hideWhenUnavailable = false,
   onChanged,
 }: Props) {
@@ -267,7 +269,7 @@ function AttachmentsSectionImpl({
         </div>
       ) : null}
 
-      {readOnly ? null : !recordId ? (
+      {readOnly ? (readOnlyNotice ?? null) : !recordId ? (
         <div className="rounded-md border border-dashed border-border/70 px-4 py-6 text-sm text-muted-foreground">
           {t('attachments.library.upload.saveFirst', 'Save the record before uploading files.')}
         </div>
@@ -376,7 +378,7 @@ function AttachmentsSectionImpl({
             )
           })}
         </div>
-      ) : (
+      ) : readOnly && readOnlyNotice ? null : (
         <div className="text-sm text-muted-foreground">
           {t('attachments.library.table.empty', 'No attachments found.')}
         </div>

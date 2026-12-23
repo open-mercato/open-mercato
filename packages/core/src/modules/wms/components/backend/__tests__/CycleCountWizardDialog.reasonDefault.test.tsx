@@ -119,8 +119,14 @@ const access = {
   canRelease: true,
 } as unknown as React.ComponentProps<typeof CycleCountWizardDialog>['access']
 
-async function advanceToReviewStep(countedQuantity = '0'): Promise<HTMLTextAreaElement> {
+async function advanceToReviewStep(countedQuantity = '0', assigneeId?: string): Promise<HTMLTextAreaElement> {
   render(<CycleCountWizardDialog open onOpenChange={jest.fn()} access={access} />)
+
+  if (assigneeId) {
+    fireEvent.change(await screen.findByPlaceholderText('Select assignee'), {
+      target: { value: assigneeId },
+    })
+  }
 
   fireEvent.change(screen.getByPlaceholderText('Select warehouse'), {
     target: { value: UUID_WAREHOUSE },
@@ -374,5 +380,28 @@ describe('CycleCountWizardDialog success flash (issue #11344)', () => {
       ),
     )
     expect(flash).toHaveBeenCalledWith('Cycle count posted (+2)', 'success')
+  })
+})
+
+describe('CycleCountWizardDialog performedBy', () => {
+  const UUID_ASSIGNEE = '88888888-8888-4888-8888-888888888888'
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    ;(apiCall as jest.Mock).mockResolvedValue({
+      ok: true,
+      result: { ok: true, adjustmentDelta: '0', movementId: null },
+      response: { ok: true, status: 200 },
+    })
+  })
+
+  it('AC-1: posts the signed-in user as performedBy and keeps a different assignee only in the setup metadata', async () => {
+    await advanceToReviewStep('0', UUID_ASSIGNEE)
+    fireEvent.click(screen.getByRole('button', { name: 'Commit & count next' }))
+
+    await waitFor(() => expect(postedPayloads()).toHaveLength(1))
+    const payload = postedPayload()
+    expect(payload.performedBy).toBe(UUID_USER)
+    expect((payload.metadata as { setup?: { assigneeId?: string } } | undefined)?.setup?.assigneeId).toBe(UUID_ASSIGNEE)
   })
 })

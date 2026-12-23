@@ -32,7 +32,7 @@ import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
-import { LockMode } from '@mikro-orm/core'
+import { LockMode, type FilterQuery } from '@mikro-orm/core'
 import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { emitWmsEvent } from '../events'
 import {
@@ -102,6 +102,10 @@ export type ReservationMetadata = {
   allocatedAt?: string
   lastTrimmedReason?: string
   lastTrimmedAt?: string
+  /** Set on a row `convertInTransaction` moved from a checkout hold to its order; such a row never counts as covering. */
+  convertedFromCheckout?: boolean
+  /** How much of this `order` row a conversion of the same order already counted as covering (§4.4). */
+  coverageClaimedForOrderConversion?: number
   [key: string]: unknown
 }
 
@@ -187,7 +191,40 @@ export type ReserveLinesForCheckoutResult =
   | { ok: true; lines: ReserveLinesForCheckoutLineResult[]; sideEffects: WmsSideEffects }
   | { ok: false; lines: ReserveLinesForCheckoutShortfallLine[] }
 
+export type ConvertInTransactionInput = {
+  tenantId: string
+  organizationId: string
+  reservationId: string
+  sourceType: 'order'
+  sourceId: string
+  /** The hold's own `sourceId`; a row owned by another source is `not_convertible`. */
+  expectedSourceId?: string
+  /** The checkout hold the row belongs to; the rebuilt key keeps it (RL-36). */
+  holdId?: string
+}
+
+export type ConvertNotConvertibleReason = 'missing' | 'not_active' | 'not_checkout' | 'source_mismatch'
+
+export type ConvertInTransactionResult = {
+  reservationId: string
+  reservationEntity: InventoryReservation | null
+  outcome: 'converted' | 'already_converted' | 'covered_released' | 'not_convertible'
+  reason?: ConvertNotConvertibleReason
+  touchedBalances: InventoryBalance[]
+  /** Set for `covered_released` and for a `converted` row shrunk by its cover. */
+  releasedQuantity?: string
+}
+
+export type LockOrderDemandInput = {
+  scope: Scope
+  orderId: string
+  lines: Array<{ catalogProductId: string; catalogVariantId: string }>
+  warehouseIds?: string[] | null
+}
+
 const QUANTITY_EPSILON = 0.000001
+
+const COVERED_RELEASE_REASON = 'covered_by_order_reservation'
 
 const logger = createLogger('wms').child({ component: 'wms-reservation-service' })
 
@@ -244,13 +281,31 @@ async function requireScopedWarehouse(
     em,
     Warehouse,
     { id: warehouseId, ...scopePredicate(scope), deletedAt: null },
-    { lockMode: LockMode.PESSIMISTIC_WRITE },
+    { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
     scope,
   )
   if (!warehouse) throw new CrudHttpError(404, { error: 'Warehouse not found.' })
   ensureTenantScope(ctx, warehouse.tenantId)
   ensureOrganizationScope(ctx, warehouse.organizationId)
   return warehouse
+}
+
+/** Locks a warehouse row without requiring it to be live: a conversion keeps the global lock order even for a row whose warehouse was archived. */
+async function lockWarehouseRow(em: EntityManager, scope: Scope, warehouseId: string): Promise<void> {
+  await findOneWithDecryption(
+    em,
+    Warehouse,
+    { id: warehouseId, ...scopePredicate(scope) },
+    { lockMode: LockMode.PESSIMISTIC_WRITE },
+    scope,
+  )
+}
+
+function compareCreatedAtThenId(left: InventoryReservation, right: InventoryReservation): number {
+  const leftTime = left.createdAt instanceof Date ? left.createdAt.getTime() : 0
+  const rightTime = right.createdAt instanceof Date ? right.createdAt.getTime() : 0
+  if (leftTime !== rightTime) return leftTime - rightTime
+  return compareIds(left.id, right.id)
 }
 
 async function findScopedExactBalanceForUpdate(
@@ -598,6 +653,7 @@ function requireSufficientAvailability(remaining: number) {
  * Every wms writer locks the warehouse row before its balances (`requireScopedWarehouse`,
  * `requireWarehouse`, warehouse archiving). The gate reads its candidate warehouses without a
  * lock, then locks them ordered by id, so it never holds a balance while waiting for a warehouse.
+ * Only active warehouses contribute stock to the gate.
  */
 async function lockCandidateWarehouses(
   em: EntityManager,
@@ -621,14 +677,14 @@ async function lockCandidateWarehouses(
     em,
     Warehouse,
     { id: { $in: candidateIds }, ...scopePredicate(scope), deletedAt: null },
-    { lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { id: 'asc' } },
+    { lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { id: 'asc' }, refresh: true },
     scope,
   )
   for (const warehouse of warehouses) {
     ensureTenantScope(ctx, warehouse.tenantId)
     ensureOrganizationScope(ctx, warehouse.organizationId)
   }
-  return warehouses.map((warehouse) => warehouse.id)
+  return warehouses.filter((warehouse) => warehouse.isActive).map((warehouse) => warehouse.id)
 }
 
 /**
@@ -669,6 +725,22 @@ async function lockCandidateBalances(
     reservable.push(balance)
   }
   return reservable
+}
+
+/**
+ * Takes the `FOR KEY SHARE` lock every stock write takes on a catalog variant, for each line variant
+ * in id order, after the balance locks (where `reserveInTransaction` takes it too). Returns the
+ * variants that are still live; a missing or soft-deleted variant is a shortfall line (§4.1).
+ */
+async function lockLiveLineVariants(em: EntityManager, scope: Scope, variantIds: string[]): Promise<Set<string>> {
+  const variantClause = buildSqlInClause('id', [...variantIds].sort(compareIds))
+  const rows = await em.execute<Array<{ id: string }>>(
+    `select id from catalog_product_variants
+     where ${variantClause.sql} and organization_id = ? and tenant_id = ? and deleted_at is null
+     order by id for key share`,
+    [...variantClause.params, scope.organizationId, scope.tenantId],
+  )
+  return new Set(rows.map((row) => row.id))
 }
 
 type SafetyStockProfileRow = {
@@ -738,6 +810,48 @@ async function loadActiveVariantIdsByProduct(
     result.set(row.product_id, list)
   }
   return result
+}
+
+type GateLockPlan = {
+  lineVariantIds: string[]
+  poolRows: SafetyStockProfileRow[]
+  rollups: Array<{ productId: string; variantIds: string[] }>
+  lockVariantIds: string[]
+  activeWarehouseIds: string[]
+}
+
+/**
+ * The variants a gate call over `lines` can touch (the line variants plus every active variant of a
+ * pooled product) and the warehouses holding their balances, narrowed by `warehouseIds` and locked by
+ * id. Shared by the gate and `lockOrderDemandInTransaction`, so a commit locks exactly the warehouse
+ * rows its re-gate can touch, before any demand lock.
+ */
+async function lockGateWarehouses(
+  em: EntityManager,
+  ctx: CommandRuntimeContext,
+  scope: Scope,
+  lines: Array<{ catalogProductId: string; catalogVariantId: string }>,
+  warehouseIds?: string[] | null,
+): Promise<GateLockPlan> {
+  const lineVariantIds = Array.from(new Set(lines.map((line) => line.catalogVariantId)))
+  const productIds = Array.from(new Set(lines.map((line) => line.catalogProductId))).sort(compareIds)
+  const poolRows = await loadProductPoolRows(em, scope, productIds)
+  const pooledProductIds = Array.from(new Set(poolRows.map((row) => row.catalog_product_id))).sort(compareIds)
+  const activeVariantsByProduct = await loadActiveVariantIdsByProduct(em, scope, pooledProductIds)
+  const rollups = pooledProductIds.map((productId) => ({
+    productId,
+    variantIds: Array.from(
+      new Set([
+        ...(activeVariantsByProduct.get(productId) ?? []),
+        ...lines.filter((line) => line.catalogProductId === productId).map((line) => line.catalogVariantId),
+      ]),
+    ).sort(compareIds),
+  }))
+  const lockVariantIds = Array.from(
+    new Set([...lineVariantIds, ...rollups.flatMap((rollup) => rollup.variantIds)]),
+  ).sort(compareIds)
+  const activeWarehouseIds = await lockCandidateWarehouses(em, ctx, scope, lockVariantIds, warehouseIds)
+  return { lineVariantIds, poolRows, rollups, lockVariantIds, activeWarehouseIds }
 }
 
 /** The gate's input to the §4.2 sellable computation: the locked rows, eligible lots only, summed per variant. */
@@ -842,7 +956,7 @@ export class WmsReservationService {
   ): Promise<ReserveInTransactionResult | null> {
     const scope = resolveAuthorizedScope(ctx, input)
     return runInTransaction(trx, async (innerTrx) => {
-      await requireScopedWarehouse(innerTrx, ctx, input.warehouseId, scope)
+      const warehouse = await requireScopedWarehouse(innerTrx, ctx, input.warehouseId, scope)
       await innerTrx.execute(RESERVATION_DEMAND_LOCK_SQL, [reservationDemandLockKey(scope, input)])
       const { lotId: targetLotIdInput, serialNumber: targetSerialNumberInput, ...untargetedInput } = input
       const targetLotId = targetLotIdInput?.trim().toLowerCase() ?? ''
@@ -904,7 +1018,7 @@ export class WmsReservationService {
         effectiveQuantity = Math.min(input.quantity, remainingDemand)
         if (effectiveQuantity <= 0.000001) return null
       }
-      if (!(await lockCatalogVariantForStockWrite(innerTrx, scope, input.catalogVariantId))) {
+      if (warehouse.isActive === false || !(await lockCatalogVariantForStockWrite(innerTrx, scope, input.catalogVariantId))) {
         throw new CrudHttpError(409, { error: 'insufficient_stock' })
       }
       const strategy = await resolveReservationStrategy(innerTrx, ctx, input, scope)
@@ -1149,7 +1263,8 @@ export class WmsReservationService {
    * locked rows, and either refuses the call (`ok: false`, nothing written) or allocates each line
    * across warehouses, primary first, through `reserveInTransaction` on the same transaction.
    * `exact` lines take a product pool first; `up_to_sellable` lines take what they leave (§4.1).
-   * Each line's `reservationIds` are ordered by warehouse id.
+   * Each line's `reservationIds` are ordered by warehouse id. A line whose catalog variant is missing
+   * or soft-deleted is a shortfall line with `sellable: 0` in either mode, never a raw 409.
    * Side effects are returned, never emitted: the caller runs `emitSideEffects` after its commit.
    */
   async reserveLinesForCheckout(
@@ -1163,28 +1278,17 @@ export class WmsReservationService {
       if (lines.length === 0) {
         return { ok: true as const, lines: [], sideEffects: {} }
       }
-      const lineVariantIds = Array.from(new Set(lines.map((line) => line.catalogVariantId)))
-      const productIds = Array.from(new Set(lines.map((line) => line.catalogProductId))).sort(compareIds)
       const now = new Date()
 
-      const poolRows = await loadProductPoolRows(innerTrx, scope, productIds)
-      const pooledProductIds = Array.from(new Set(poolRows.map((row) => row.catalog_product_id))).sort(compareIds)
-      const activeVariantsByProduct = await loadActiveVariantIdsByProduct(innerTrx, scope, pooledProductIds)
-      const rollups = pooledProductIds.map((productId) => ({
-        productId,
-        variantIds: Array.from(
-          new Set([
-            ...(activeVariantsByProduct.get(productId) ?? []),
-            ...lines.filter((line) => line.catalogProductId === productId).map((line) => line.catalogVariantId),
-          ]),
-        ).sort(compareIds),
-      }))
-      const lockVariantIds = Array.from(
-        new Set([...lineVariantIds, ...rollups.flatMap((rollup) => rollup.variantIds)]),
-      ).sort(compareIds)
-
-      const lockedWarehouseIds = await lockCandidateWarehouses(innerTrx, ctx, scope, lockVariantIds, warehouseIds)
-      const lockedBalances = await lockCandidateBalances(innerTrx, ctx, scope, lockVariantIds, lockedWarehouseIds)
+      const { lineVariantIds, poolRows, rollups, lockVariantIds, activeWarehouseIds } = await lockGateWarehouses(
+        innerTrx,
+        ctx,
+        scope,
+        lines,
+        warehouseIds,
+      )
+      const lockedBalances = await lockCandidateBalances(innerTrx, ctx, scope, lockVariantIds, activeWarehouseIds)
+      const liveLineVariantIds = await lockLiveLineVariants(innerTrx, scope, lineVariantIds)
       const variantProfileRows = await loadVariantSafetyStockRows(innerTrx, scope, lockVariantIds)
       const sellable = computeSellableQuantities(
         { balances: aggregateAvailableByVariant(lockedBalances, now), profiles: [...variantProfileRows, ...poolRows] },
@@ -1199,6 +1303,10 @@ export class WmsReservationService {
         ...lines.filter((line) => line.mode === 'up_to_sellable'),
       ]
       for (const line of budgetOrder) {
+        if (!liveLineVariantIds.has(line.catalogVariantId)) {
+          shortfalls.push({ key: line.key, requested: line.quantity, sellable: 0 })
+          continue
+        }
         const variantSellable = sellable.perVariant.get(line.catalogVariantId) ?? 0
         const productBudget = remainingProductBudget.get(line.catalogProductId)
         const sellableForLine = roundQuantity(
@@ -1266,6 +1374,254 @@ export class WmsReservationService {
 
       return { ok: true as const, lines: resultLines, sideEffects: { reservations, balances } }
     })
+  }
+
+  /**
+   * Converts one active `'checkout'` row of a hold into an `order` row in place (§4.1 "Commit", §4.4):
+   * `source_type`, `source_id` and the idempotency key are rewritten and `expires_at` is cleared, so the
+   * stock is never unheld. Locks in the global order: the row's warehouse, the order demand lock of its
+   * variant (both re-entrant when `commit` already took them), the row, then the covering rows (the
+   * order's other active rows of the variant, across warehouses, not themselves converted from
+   * checkout). Covering quantity is claimed row by row on the covering row's metadata, so two checkout
+   * rows of one order never spend the same cover. A fully covered row is released; a partly covered row
+   * is shrunk newest bucket first, then converted. A row that is missing, not active, not `'checkout'`
+   * or owned by another source is `not_convertible` and left untouched.
+   */
+  async convertInTransaction(
+    trx: EntityManager,
+    ctx: CommandRuntimeContext,
+    input: ConvertInTransactionInput,
+  ): Promise<ConvertInTransactionResult> {
+    const scope = resolveAuthorizedScope(ctx, input)
+    return runInTransaction(trx, async (innerTrx) => {
+      const missing: ConvertInTransactionResult = {
+        reservationId: input.reservationId,
+        reservationEntity: null,
+        outcome: 'not_convertible',
+        reason: 'missing',
+        touchedBalances: [],
+      }
+      const [located] = await innerTrx.execute<Array<{ warehouse_id: string; catalog_variant_id: string }>>(
+        `select warehouse_id, catalog_variant_id from wms_inventory_reservations
+         where id = ? and tenant_id = ? and organization_id = ? and deleted_at is null`,
+        [input.reservationId, scope.tenantId, scope.organizationId],
+      )
+      if (!located) return missing
+      await lockWarehouseRow(innerTrx, scope, located.warehouse_id)
+      await innerTrx.execute(RESERVATION_DEMAND_LOCK_SQL, [
+        reservationDemandLockKey(scope, {
+          sourceType: input.sourceType,
+          sourceId: input.sourceId,
+          catalogVariantId: located.catalog_variant_id,
+        }),
+      ])
+      const reservation = await findOneWithDecryption(
+        innerTrx,
+        InventoryReservation,
+        { id: input.reservationId, ...scopePredicate(scope), deletedAt: null },
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+        scope,
+      )
+      if (!reservation) return missing
+      const notConvertible = (reason: ConvertNotConvertibleReason): ConvertInTransactionResult => ({
+        reservationId: reservation.id,
+        reservationEntity: reservation,
+        outcome: 'not_convertible',
+        reason,
+        touchedBalances: [],
+      })
+      if (
+        reservation.status === 'active' &&
+        reservation.sourceType === input.sourceType &&
+        reservation.sourceId === input.sourceId
+      ) {
+        return { reservationId: reservation.id, reservationEntity: reservation, outcome: 'already_converted', touchedBalances: [] }
+      }
+      if (reservation.status !== 'active') return notConvertible('not_active')
+      if (reservation.sourceType !== 'checkout') return notConvertible('not_checkout')
+      if (input.expectedSourceId && reservation.sourceId !== input.expectedSourceId) return notConvertible('source_mismatch')
+
+      const covering = await findWithDecryption(
+        innerTrx,
+        InventoryReservation,
+        {
+          ...scopePredicate(scope),
+          sourceType: input.sourceType,
+          sourceId: input.sourceId,
+          catalogVariantId: reservation.catalogVariantId,
+          status: 'active',
+          deletedAt: null,
+          id: { $ne: reservation.id },
+        },
+        { lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { createdAt: 'asc', id: 'asc' }, refresh: true },
+        scope,
+      )
+      const independentCovering = covering
+        .filter((row) => extractReservationMetadata(row).convertedFromCheckout !== true)
+        .sort(compareCreatedAtThenId)
+      const heldQuantity = toNumber(reservation.quantity)
+      let remainingNeed = heldQuantity
+      let coveredQuantity = 0
+      for (const row of independentCovering) {
+        if (remainingNeed <= QUANTITY_EPSILON) break
+        const rowMetadata = extractReservationMetadata(row)
+        const alreadyClaimed = toNumber(rowMetadata.coverageClaimedForOrderConversion)
+        const claimable = roundQuantity(toNumber(row.quantity) - alreadyClaimed)
+        if (claimable <= QUANTITY_EPSILON) continue
+        const claim = roundQuantity(Math.min(claimable, remainingNeed))
+        row.metadata = { ...rowMetadata, coverageClaimedForOrderConversion: roundQuantity(alreadyClaimed + claim) }
+        coveredQuantity = roundQuantity(coveredQuantity + claim)
+        remainingNeed = roundQuantity(remainingNeed - claim)
+      }
+      if (coveredQuantity > QUANTITY_EPSILON) await innerTrx.flush()
+
+      if (coveredQuantity > QUANTITY_EPSILON && coveredQuantity >= heldQuantity - QUANTITY_EPSILON) {
+        const released = await this.releaseInTransaction(innerTrx, ctx, {
+          tenantId: scope.tenantId,
+          organizationId: scope.organizationId,
+          reservationId: reservation.id,
+          reason: COVERED_RELEASE_REASON,
+        })
+        return {
+          reservationId: reservation.id,
+          reservationEntity: released.reservationEntity,
+          outcome: 'covered_released',
+          touchedBalances: released.touchedBalances,
+          releasedQuantity: released.quantity,
+        }
+      }
+
+      let converted = reservation
+      let touchedBalances: InventoryBalance[] = []
+      let releasedQuantity: string | undefined
+      if (coveredQuantity > QUANTITY_EPSILON) {
+        const shrunk = await this.releaseInTransaction(innerTrx, ctx, {
+          tenantId: scope.tenantId,
+          organizationId: scope.organizationId,
+          reservationId: reservation.id,
+          reason: COVERED_RELEASE_REASON,
+          quantity: coveredQuantity,
+        })
+        touchedBalances = shrunk.touchedBalances
+        releasedQuantity = shrunk.quantity
+        converted =
+          (await findOneWithDecryption(
+            innerTrx,
+            InventoryReservation,
+            { id: reservation.id, ...scopePredicate(scope), deletedAt: null },
+            { refresh: true },
+            scope,
+          )) ?? reservation
+      }
+
+      const baseKey = buildReservationIdempotencyKey({
+        sourceType: input.sourceType,
+        sourceId: input.sourceId,
+        catalogVariantId: converted.catalogVariantId,
+        warehouseId: warehouseIdOf(converted),
+        quantity: toNumber(converted.quantity),
+        holdId: input.holdId,
+      })
+      const keyOwner = await findExistingActiveReservationByIdempotencyKey(innerTrx, scope, baseKey)
+      converted.sourceType = input.sourceType
+      converted.sourceId = input.sourceId
+      converted.expiresAt = null
+      converted.metadata = { ...extractReservationMetadata(converted), convertedFromCheckout: true }
+      converted.idempotencyKey = keyOwner && keyOwner.id !== converted.id ? `${baseKey}|converted|${converted.id}` : baseKey
+      await innerTrx.flush()
+      return {
+        reservationId: converted.id,
+        reservationEntity: converted,
+        outcome: 'converted',
+        touchedBalances,
+        ...(releasedQuantity !== undefined ? { releasedQuantity } : {}),
+      }
+    })
+  }
+
+  /**
+   * @internal — availability's commit only; not part of the frozen contract.
+   * Takes, on the caller's transaction, the locks a commit needs before it touches any reservation or
+   * balance row (§4.1b "Deadlocks"): the gate's candidate warehouse rows by id, then the order demand
+   * lock of every line variant in variant id order (the lock the order's automation reserve takes).
+   * Returns the order's active `order` quantity per variant, read under those locks. The locks last
+   * until the caller's transaction ends.
+   */
+  async lockOrderDemandInTransaction(
+    trx: EntityManager,
+    ctx: CommandRuntimeContext,
+    input: LockOrderDemandInput,
+  ): Promise<Map<string, number>> {
+    const scope = resolveAuthorizedScope(ctx, input.scope)
+    const heldByVariant = new Map<string, number>()
+    if (input.lines.length === 0) return heldByVariant
+    await lockGateWarehouses(trx, ctx, scope, input.lines, input.warehouseIds)
+    const variantIds = Array.from(new Set(input.lines.map((line) => line.catalogVariantId))).sort(compareIds)
+    for (const catalogVariantId of variantIds) {
+      await trx.execute(RESERVATION_DEMAND_LOCK_SQL, [
+        reservationDemandLockKey(scope, { sourceType: 'order', sourceId: input.orderId, catalogVariantId }),
+      ])
+    }
+    for (const catalogVariantId of variantIds) {
+      const held = await loadActiveReservedQuantity(trx, scope, {
+        sourceType: 'order',
+        sourceId: input.orderId,
+        catalogVariantId,
+      })
+      heldByVariant.set(catalogVariantId, roundQuantity(held))
+    }
+    return heldByVariant
+  }
+
+  /**
+   * @internal — availability's commit recovery and drift check only; not part of the frozen contract.
+   * The rows of `ids` in the input scope, in the order of `ids`. Reads without a lock.
+   */
+  async findReservationsByIds(
+    trx: EntityManager,
+    ctx: CommandRuntimeContext,
+    input: Scope & { ids: string[] },
+  ): Promise<InventoryReservation[]> {
+    const scope = resolveAuthorizedScope(ctx, input)
+    if (input.ids.length === 0) return []
+    const rows = await findWithDecryption(
+      trx,
+      InventoryReservation,
+      { id: { $in: input.ids }, ...scopePredicate(scope), deletedAt: null },
+      undefined,
+      scope,
+    )
+    const position = new Map(input.ids.map((id, index) => [id, index]))
+    return [...rows].sort(
+      (left, right) => (position.get(left.id) ?? Number.MAX_SAFE_INTEGER) - (position.get(right.id) ?? Number.MAX_SAFE_INTEGER),
+    )
+  }
+
+  /**
+   * @internal — availability's drift check (b) only; not part of the frozen contract.
+   * One page of the tenant's active rows of a source type created before `createdBefore`, across
+   * organizations, ordered by id after `cursor`. Tenant-wide by its `tenant_id` filter: each row
+   * carries its own organization, and the caller builds that row's scope before it writes.
+   */
+  async listActiveReservationsBySourceType(
+    trx: EntityManager,
+    input: { tenantId: string; sourceType: string; createdBefore: Date; cursor?: string | null; limit: number },
+  ): Promise<InventoryReservation[]> {
+    const where: FilterQuery<InventoryReservation> = {
+      tenantId: input.tenantId,
+      sourceType: input.sourceType as InventoryReservationSourceType,
+      status: 'active',
+      createdAt: { $lt: input.createdBefore },
+      deletedAt: null,
+      ...(input.cursor ? { id: { $gt: input.cursor } } : {}),
+    }
+    return findWithDecryption(
+      trx,
+      InventoryReservation,
+      where,
+      { orderBy: { id: 'asc' }, limit: input.limit },
+      { tenantId: input.tenantId },
+    )
   }
 
   /**

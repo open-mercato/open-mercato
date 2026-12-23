@@ -22,9 +22,9 @@ const CUSTOMER_GROUP_ASSORTMENT_SCOPE_ALLOWED_PATHS = [
  * exclusions, denyFields, or tenant-shared opt-in).
  *
  * Scoping notes:
- * - `customer_credit_accounts`, `customer_credit_ledger_entries`, and `customer_purchase_approvals` carry
- *   non-null `tenant_id` and non-null `organization_id` for strict
- *   tenant+organization isolation.
+ * - `customer_credit_accounts`, `customer_credit_ledger_entries`, `customer_purchase_approvals` and
+ *   `customer_purchase_approval_email_deliveries` carry non-null `tenant_id` and non-null
+ *   `organization_id` for strict tenant+organization isolation.
  * - `customer_groups`, `customer_group_memberships`, and `customer_group_terms`
  *   carry non-null `tenant_id` and nullable `organization_id` (groups and terms
  *   are tenant-scoped by design, mirroring `catalog_price_kinds`). Leaving
@@ -42,7 +42,8 @@ const CUSTOMER_GROUP_ASSORTMENT_SCOPE_ALLOWED_PATHS = [
  * - `tenant_id`: omitted across all entities as the scope root.
  * - `customer_groups.metadata` and `customer_group_terms.metadata`: arbitrary
  *   opaque `Record<string, unknown>` JSONB bags with no fixed reviewed schema.
- * - Purchase approval actor IDs and encrypted decision notes are omitted.
+ * - Purchase approval actor IDs and encrypted decision notes are omitted, and so is the
+ *   e-mail delivery `recipient_key` (a portal user id).
  * - Unreviewed keys and recursive `allOf` entries inside
  *   `customer_group_terms.assortment_scope`.
  *
@@ -150,6 +151,15 @@ export const dataExit: DataExitModuleDeclaration = {
           'expires_at',
           'created_at',
           'updated_at',
+        ],
+      },
+      'customer_groups:customer_purchase_approval_email_delivery': {
+        allowFields: [
+          'id',
+          'organization_id',
+          'approval_id',
+          'kind',
+          'created_at',
         ],
       },
       'customer_groups:customer_credit_ledger_entry': {

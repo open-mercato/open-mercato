@@ -136,17 +136,23 @@ describe('PortalLoginPage', () => {
     expect(navigateWithPageReloadMock).not.toHaveBeenCalled()
   })
 
-  it('shows the org-not-found guard when tenantId is missing and never calls the API', async () => {
-    portalContextState.tenant = { tenantId: undefined, organizationId: undefined, organizationName: undefined, loading: false, error: null }
+  it('shows the org-not-found state immediately without credentials or signup options', () => {
+    portalContextState.tenant = { tenantId: undefined, organizationId: undefined, loading: false, error: null }
+    const { getByText, queryByLabelText, queryByRole } = renderWithProviders(<PortalLoginPage params={{ orgSlug: 'missing' }} />)
+    expect(getByText(/organization not found/i)).toBeVisible()
+    expect(queryByLabelText(/email/i)).toBeNull()
+    expect(queryByRole('link', { name: /sign up/i })).toBeNull()
+    expect(apiCallMock).not.toHaveBeenCalled()
+  })
 
-    const { getByLabelText, getByRole, findByText } = renderWithProviders(<PortalLoginPage params={{ orgSlug: 'acme' }} />)
-    fireEvent.change(getByLabelText(/email/i), { target: { value: 'u@example.com' } })
-    fireEvent.change(getByLabelText(/^password$/i), { target: { value: 'pw' } })
-    await act(async () => {
-      fireEvent.click(getByRole('button', { name: /sign in/i }))
-    })
-
-    await findByText(/organization not found/i)
+  it.each([
+    [{ loading: true, error: null }, false],
+    [{ loading: false, error: 'lookup failed' }, true],
+  ])('preserves pending and error states: %j', (state, notFound) => {
+    portalContextState.tenant = { ...portalContextState.tenant, ...state }
+    const { queryByLabelText, queryByText } = renderWithProviders(<PortalLoginPage params={{ orgSlug: 'acme' }} />)
+    expect(queryByLabelText(/email/i)).toBeNull()
+    expect(!!queryByText(/organization not found/i)).toBe(notFound)
     expect(apiCallMock).not.toHaveBeenCalled()
   })
 

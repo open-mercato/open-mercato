@@ -335,8 +335,10 @@ export function CalendarScreen({ resourcesEnabled = false, staffEnabled = true }
   }, [baseItems, tab])
 
   const conflictMap = React.useMemo(
-    () => findConflicts(baseItems, { scope: preferences.conflictScope, currentUserId }),
-    [baseItems, preferences.conflictScope, currentUserId],
+    () => preferences.conflictWarnings
+      ? findConflicts(baseItems, { scope: preferences.conflictScope, currentUserId })
+      : new Map<string, string[]>(),
+    [baseItems, preferences.conflictScope, preferences.conflictWarnings, currentUserId],
   )
   const staffCandidates = React.useMemo(
     () => preferences.conflictWarnings ? calendarStaffAvailabilityCandidates(baseItems, preferences.conflictScope, currentUserId) : [],
@@ -416,7 +418,10 @@ export function CalendarScreen({ resourcesEnabled = false, staffEnabled = true }
       .sort((first, second) => first.label.localeCompare(second.label))
   }, [visibleItems])
 
-  const timezoneLabel = React.useMemo(() => buildTimezoneLabel(timeZone), [timeZone])
+  const [timezoneLabel, setTimezoneLabel] = React.useState('')
+  React.useEffect(() => {
+    setTimezoneLabel(buildTimezoneLabel(timeZone))
+  }, [timeZone])
 
   const canManage = useCanManageInteractions()
 

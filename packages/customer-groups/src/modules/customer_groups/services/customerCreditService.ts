@@ -283,7 +283,7 @@ function creditLimitOf(account: CustomerCreditAccount): Money {
   return moneyFromColumns(account.creditLimit)
 }
 
-function restoreExposure(account: CustomerCreditAccount, total: string): Money {
+export function restoreExposure(account: CustomerCreditAccount, total: string): Money {
   return restoreMoney({
     amount: total,
     currencyCode: account.creditLimit.currencyCode,
