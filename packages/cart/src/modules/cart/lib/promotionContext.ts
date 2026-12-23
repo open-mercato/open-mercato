@@ -112,7 +112,7 @@ function giftLineKey(promotionId: string, productId: string, variantId: string |
   return `${promotionId}:${productId}:${variantId ?? ''}`
 }
 
-function giftLineMatchesEffect(giftLine: CartLine, quantity: number): boolean {
+function giftLineMatchesEffect(giftLine: CartLine, quantity: number, currencyCode: string): boolean {
   const currentQuantity = parseDecimal(giftLine.quantity)
   const targetQuantity = parseDecimal(quantity)
   if (currentQuantity === null || targetQuantity === null || compareDecimals(currentQuantity, targetQuantity) !== 0) {
@@ -126,14 +126,33 @@ function giftLineMatchesEffect(giftLine: CartLine, quantity: number): boolean {
   if (giftLine.taxRate != null || giftLine.discountTotalNet != null) {
     return false
   }
-  const totals = giftLine.lineTotals as { line?: { quantity?: unknown }; netAmount?: unknown; grossAmount?: unknown } | null | undefined
+  const totals = giftLine.lineTotals as
+    | {
+        line?: { quantity?: unknown; currencyCode?: unknown }
+        netAmount?: unknown
+        grossAmount?: unknown
+        taxAmount?: unknown
+        discountAmount?: unknown
+      }
+    | null
+    | undefined
+  if (totals?.line?.currencyCode !== currencyCode) {
+    return false
+  }
   const totalsQuantity = parseDecimal(totals?.line?.quantity)
   if (totalsQuantity === null || compareDecimals(totalsQuantity, targetQuantity) !== 0) {
     return false
   }
   const netAmount = parseDecimal(totals?.netAmount)
   const grossAmount = parseDecimal(totals?.grossAmount)
-  if (netAmount === null || !isZeroDecimal(netAmount) || grossAmount === null || !isZeroDecimal(grossAmount)) {
+  const taxAmount = parseDecimal(totals?.taxAmount)
+  const discountAmount = parseDecimal(totals?.discountAmount)
+  if (
+    netAmount === null || !isZeroDecimal(netAmount) ||
+    grossAmount === null || !isZeroDecimal(grossAmount) ||
+    taxAmount === null || !isZeroDecimal(taxAmount) ||
+    discountAmount === null || !isZeroDecimal(discountAmount)
+  ) {
     return false
   }
   return true
@@ -431,7 +450,7 @@ export function buildPromotionsEffectsPhase(params: BuildPromotionsEffectsPhaseP
     // current evaluation so lowering/raising paid quantity (or fixing an already-open stale
     // cart) takes effect immediately rather than freezing the quantity written on creation.
     for (const { effect, line: giftLine } of keptFreeItemEffects) {
-      if (giftLineMatchesEffect(giftLine, effect.quantity)) continue
+      if (giftLineMatchesEffect(giftLine, effect.quantity, cart.currencyCode)) continue
       const giftLineTotals = await salesCalculationService.calculateLine({
         documentKind: 'quote',
         line: {

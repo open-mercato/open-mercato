@@ -654,7 +654,7 @@ describe('buildPromotionsEffectsPhase', () => {
       unitPriceGross: '0',
       taxRate: null,
       discountTotalNet: null,
-      lineTotals: { line: { quantity: 1 }, netAmount: 0, grossAmount: 0, taxAmount: 0, discountAmount: 0, adjustments: [] },
+      lineTotals: { line: { quantity: 1, currencyCode: 'USD' }, netAmount: 0, grossAmount: 0, taxAmount: 0, discountAmount: 0, adjustments: [] },
     })
     const lines = [giftLine]
 
@@ -832,7 +832,7 @@ describe('buildPromotionsEffectsPhase', () => {
         taxRate: null,
         discountTotalNet: null,
         pricedAt: initialNow,
-        lineTotals: { line: { quantity: 1 }, netAmount: 0, grossAmount: 0, taxAmount: 0, discountAmount: 0, adjustments: [] },
+        lineTotals: { line: { quantity: 1, currencyCode: 'USD' }, netAmount: 0, grossAmount: 0, taxAmount: 0, discountAmount: 0, adjustments: [] },
       })
       const lines = [makeLine({ id: 'line-1', quantity: '5' }), giftLine]
 
@@ -851,10 +851,12 @@ describe('buildPromotionsEffectsPhase', () => {
     })
 
     it.each([
-      ['stale lineTotals quantity', { quantity: '1', lineTotals: { line: { quantity: 100 }, netAmount: 0, grossAmount: 0 } }],
+      ['stale lineTotals quantity', { quantity: '1', lineTotals: { line: { quantity: 100, currencyCode: 'USD' }, netAmount: 0, grossAmount: 0, taxAmount: 0, discountAmount: 0 } }],
       ['missing lineTotals', { quantity: '1', lineTotals: {} }],
-      ['non-zero gift unitPriceNet', { quantity: '1', unitPriceNet: '10', unitPriceGross: '0', lineTotals: { line: { quantity: 1 }, netAmount: 0, grossAmount: 0 } }],
-      ['non-zero lineTotals netAmount', { quantity: '1', lineTotals: { line: { quantity: 1 }, netAmount: 10, grossAmount: 12 } }],
+      ['non-zero gift unitPriceNet', { quantity: '1', unitPriceNet: '10', unitPriceGross: '0', lineTotals: { line: { quantity: 1, currencyCode: 'USD' }, netAmount: 0, grossAmount: 0, taxAmount: 0, discountAmount: 0 } }],
+      ['non-zero lineTotals netAmount', { quantity: '1', lineTotals: { line: { quantity: 1, currencyCode: 'USD' }, netAmount: 10, grossAmount: 12, taxAmount: 2, discountAmount: 0 } }],
+      ['non-zero lineTotals taxAmount', { quantity: '1', lineTotals: { line: { quantity: 1, currencyCode: 'USD' }, netAmount: 0, grossAmount: 0, taxAmount: 5, discountAmount: 0 } }],
+      ['stale lineTotals currencyCode', { quantity: '1', lineTotals: { line: { quantity: 1, currencyCode: 'EUR' }, netAmount: 0, grossAmount: 0, taxAmount: 0, discountAmount: 0 } }],
     ])('repairs an already-open stale gift line with %s even when quantity matches', async (_label, overrides) => {
       const giftLine = makeLine({
         id: 'gift-line-1',
@@ -894,7 +896,7 @@ describe('buildPromotionsEffectsPhase', () => {
         taxRate: null,
         discountTotalNet: null,
         pricedAt: initialNow,
-        lineTotals: { line: { quantity: 100 }, netAmount: '0.0000', grossAmount: '0.0000' },
+        lineTotals: { line: { quantity: 100, currencyCode: 'USD' }, netAmount: '0.0000', grossAmount: '0.0000', taxAmount: '0.0000', discountAmount: '0.0000' },
       })
       const { container } = await runGiftPhase({ lines: [makeLine({ id: 'line-1', quantity: '100' }), giftLine], effectQuantity: 100, now: laterNow })
 
