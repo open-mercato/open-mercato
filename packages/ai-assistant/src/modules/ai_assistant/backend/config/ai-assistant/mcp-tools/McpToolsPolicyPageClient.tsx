@@ -1404,8 +1404,8 @@ export function McpToolsPolicyPageClient() {
                     </dt>
                     <dd className="font-medium">
                       {selectedTool.isDestructive
-                        ? t('ai_assistant.mcpPolicies.detail.yes', 'Yes')
-                        : t('ai_assistant.mcpPolicies.detail.no', 'No')}
+                        ? t('ai_assistant.mcpPolicies.detail.yes', 'Yes (high risk)')
+                        : t('ai_assistant.mcpPolicies.detail.no', 'No (non-destructive)')}
                     </dd>
                   </div>
                   <div className="flex justify-between gap-2">

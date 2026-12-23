@@ -2,7 +2,7 @@
 
 import * as React from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Bot, Loader2, CheckCircle2, XCircle, ChevronDown, ChevronRight, Server, Wrench, Eye, EyeOff, Database, Link2, Settings, Key, X } from 'lucide-react'
+import { Bot, Loader2, CheckCircle2, XCircle, Server, Wrench, Eye, EyeOff, Database, Link2, Settings, Key, X } from 'lucide-react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { AI_ASSISTANT_LAUNCHER_OPEN_EVENT } from '@open-mercato/ui/ai/AiAssistantLauncher'
@@ -479,7 +479,6 @@ function AiAssistantSettingsContent({
 }) {
   const t = useT()
   const queryClient = useQueryClient()
-  const [toolsExpanded, setToolsExpanded] = React.useState(false)
   const [mcpConfigOpen, setMcpConfigOpen] = React.useState(false)
   const [sessionKeyOpen, setSessionKeyOpen] = React.useState(false)
 
@@ -521,13 +520,6 @@ function AiAssistantSettingsContent({
   const health = healthQuery.data
   const settings = settingsQuery.data
   const tools = toolsQuery.data?.tools ?? []
-
-  const toolsByModule = tools.reduce<Record<string, ToolInfo[]>>((acc, tool) => {
-    const moduleName = tool.module || 'other'
-    if (!acc[moduleName]) acc[moduleName] = []
-    acc[moduleName].push(tool)
-    return acc
-  }, {})
 
   const provider = settings?.provider
 
@@ -851,45 +843,6 @@ function AiAssistantSettingsContent({
       />
 
       <McpExposureSection />
-
-      <div className="rounded-lg border bg-card p-6">
-        <button
-          type="button"
-          onClick={() => setToolsExpanded((prev) => !prev)}
-          className="flex w-full items-center justify-between text-left"
-        >
-          <h2 className="flex items-center gap-2 text-sm font-semibold">
-            <Wrench className="size-4" />
-            {t('ai_assistant.settings.mcpToolsTitle', 'MCP Tools')} ({tools.length}{' '}
-            {t('ai_assistant.settings.mcpToolsCount', 'tools')})
-          </h2>
-          {toolsExpanded ? (
-            <ChevronDown className="size-4 text-muted-foreground" />
-          ) : (
-            <ChevronRight className="size-4 text-muted-foreground" />
-          )}
-        </button>
-
-        {toolsExpanded ? (
-          <div className="mt-4 space-y-4">
-            {Object.entries(toolsByModule).map(([module, moduleTools]) => (
-              <div key={module} className="space-y-2">
-                <h3 className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                  {module}
-                </h3>
-                <div className="space-y-1">
-                  {moduleTools.map((tool) => (
-                    <div key={tool.name} className="border-l-2 border-muted py-1 pl-2">
-                      <p className="text-sm font-medium">{tool.name}</p>
-                      <p className="text-xs text-muted-foreground">{tool.description}</p>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            ))}
-          </div>
-        ) : null}
-      </div>
     </div>
   )
 }
