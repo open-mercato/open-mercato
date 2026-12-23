@@ -136,6 +136,6 @@ test.each([
 
   expect(operation).toBeDefined()
   expect(operation?.requestBody).toBeUndefined()
-  expect(operation?.parameters).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'id', in: 'query' })]))
+  expect(operation?.parameters).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'id', in: 'query', required: true })]))
   expect(operation?.description).toContain('JSON body ID')
 })

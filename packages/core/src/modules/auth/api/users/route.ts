@@ -873,7 +873,7 @@ export const openApi: OpenApiRouteDoc = {
     DELETE: {
       summary: 'Delete user',
       description: 'Deletes a user by identifier. Accepts a query ID, a JSON body ID, or matching IDs in both; conflicting or invalid IDs return HTTP 400. Rejected when the target is the last active holder of a protected role in the tenant. Undo support is provided via the command bus.',
-      query: z.object({ id: z.string().uuid().optional().describe('User identifier; required when absent from the JSON body') }),
+      query: z.object({ id: z.string().uuid().describe('User identifier (also accepted in the JSON request body)') }),
       responses: [
         { status: 200, description: 'User deleted', schema: okResponseSchema },
       ],
