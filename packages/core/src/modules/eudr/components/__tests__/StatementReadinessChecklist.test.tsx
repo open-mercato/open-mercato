@@ -6,6 +6,11 @@ import { render, screen, waitFor } from '@testing-library/react'
 import { StatementReadinessChecklist } from '../StatementReadinessChecklist'
 
 const apiCallMock = jest.fn()
+let mockGrantedFeatures: string[] = []
+
+jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
+  useBackendChrome: () => ({ isReady: true, payload: { grantedFeatures: mockGrantedFeatures } }),
+}))
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCall: (...args: unknown[]) => apiCallMock(...args),
@@ -26,6 +31,20 @@ jest.mock('@open-mercato/ui/primitives/alert', () => ({
 describe('StatementReadinessChecklist', () => {
   beforeEach(() => {
     apiCallMock.mockReset()
+    mockGrantedFeatures = ['eudr.submissions.manage']
+  })
+
+  it('retains the reason but hides the create link for an evidence viewer', () => {
+    mockGrantedFeatures = ['eudr.statements.manage', 'eudr.submissions.view']
+    apiCallMock.mockResolvedValue({ ok: true, result: null })
+    render(
+      <StatementReadinessChecklist
+        statementId="st-1" status="draft" updatedAt="2026-07-30T10:00:00Z"
+        gateReasons={['eudr.gate.noSubmissions']}
+      />,
+    )
+    expect(screen.getByText('eudr.gate.noSubmissions')).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'eudr.statements.detail.addEvidence' })).toBeNull()
   })
 
   it('lists unmet gate reasons for a draft statement without a submit attempt', async () => {

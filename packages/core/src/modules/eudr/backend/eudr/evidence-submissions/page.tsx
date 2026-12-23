@@ -6,7 +6,6 @@ import { useRefusedUndoTokens } from '@open-mercato/ui/backend/operations/store'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
-import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
 import { ListEmptyState } from '@open-mercato/ui/backend/filters/ListEmptyState'
 import { RowActions } from '@open-mercato/ui/backend/RowActions'
@@ -26,7 +25,7 @@ import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { resolveCountryName } from '@open-mercato/shared/lib/location/countries'
-import { hasFeature } from '@open-mercato/shared/security/features'
+import { useEudrPermissions } from '../../../components/useEudrPermissions'
 import type { EudrCommodity, EudrSubmissionStatus } from '../../../data/validators'
 import { commodityOptions, statusBadgeVariant, submissionStatusOptions, type CompanySnapshot } from '../../../components/formConfig'
 import { loadSubmissionStatements } from '../../../lib/load-submission-statements'
@@ -79,11 +78,7 @@ export default function EudrEvidenceSubmissionsPage() {
   const locale = useLocale()
   const router = useRouter()
   const scopeVersion = useOrganizationScopeVersion()
-  const { payload: backendChromePayload, isReady: backendChromeReady } = useBackendChrome()
-  const canManageSubmissions = backendChromeReady && hasFeature(
-    backendChromePayload?.grantedFeatures,
-    'eudr.submissions.manage',
-  )
+  const { canManageSubmissions } = useEudrPermissions()
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const [rows, setRows] = React.useState<EvidenceSubmissionRow[]>([])
   const [page, setPage] = React.useState(1)

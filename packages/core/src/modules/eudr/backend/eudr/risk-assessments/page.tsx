@@ -8,6 +8,7 @@ import { useRouter } from 'next/navigation'
 import { Plus } from 'lucide-react'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { useEudrPermissions } from '../../../components/useEudrPermissions'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
 import type { FilterDef, FilterValues } from '@open-mercato/ui/backend/FilterBar'
@@ -98,6 +99,7 @@ export default function EudrRiskAssessmentsPage() {
   const locale = useLocale()
   const router = useRouter()
   const scopeVersion = useOrganizationScopeVersion()
+  const { canManageRisk, canManageStatements } = useEudrPermissions()
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const [rows, setRows] = React.useState<RiskAssessmentRow[]>([])
   const [page, setPage] = React.useState(1)
@@ -224,11 +226,20 @@ export default function EudrRiskAssessmentsPage() {
       accessorKey: 'statementId',
       header: translate('eudr.riskAssessments.list.columns.statement'),
       enableSorting: false,
-      cell: ({ row }) => row.original.statementId ? (
-        <Link href={`/backend/eudr/statements/${row.original.statementId}`} className="line-clamp-2 w-36 max-w-full whitespace-normal font-medium hover:underline md:block md:w-60 md:truncate" title={row.original.statementTitle ?? undefined}>
-          {row.original.statementTitle ?? translate('eudr.common.recordUnavailable')}
-        </Link>
-      ) : translate('eudr.common.empty'),
+      cell: ({ row }) => {
+        const { statementId, statementTitle } = row.original
+        if (!statementId) return translate('eudr.common.empty')
+        const label = (
+          <span className="line-clamp-2 w-36 max-w-full whitespace-normal font-medium md:block md:w-60 md:truncate" title={statementTitle ?? undefined}>
+            {statementTitle ?? translate('eudr.common.recordUnavailable')}
+          </span>
+        )
+        return canManageStatements ? (
+          <Link href={`/backend/eudr/statements/${statementId}`} className="hover:underline" onClick={(event) => event.stopPropagation()}>
+            {label}
+          </Link>
+        ) : label
+      },
       meta: { truncate: false },
     },
     {
@@ -268,7 +279,7 @@ export default function EudrRiskAssessmentsPage() {
       header: translate('eudr.riskAssessments.list.columns.updatedAt'),
       cell: ({ row }) => formatDateTime(row.original.updatedAt, translate('eudr.common.empty'), locale),
     },
-  ], [locale, translate])
+  ], [canManageStatements, locale, translate])
 
   const filterDefs = React.useMemo<FilterDef[]>(() => [
     {
@@ -331,15 +342,17 @@ export default function EudrRiskAssessmentsPage() {
                   setPage(1)
                 }}
               />
-              <Button asChild>
-                <Link href="/backend/eudr/risk-assessments/create">
-                  <Plus className="size-4" aria-hidden />
-                  {translate('eudr.riskAssessments.list.actions.create')}
-                </Link>
-              </Button>
+              {canManageRisk ? (
+                <Button asChild>
+                  <Link href="/backend/eudr/risk-assessments/create">
+                    <Plus className="size-4" aria-hidden />
+                    {translate('eudr.riskAssessments.list.actions.create')}
+                  </Link>
+                </Button>
+              ) : null}
             </>
           )}
-          rowActions={(row) => (
+          rowActions={canManageRisk ? (row) => (
             <RowActions
               items={[
                 {
@@ -357,14 +370,14 @@ export default function EudrRiskAssessmentsPage() {
                 },
               ]}
             />
-          )}
-          onRowClick={(row) => router.push(`/backend/eudr/risk-assessments/${row.id}`)}
+          ) : undefined}
+          onRowClick={canManageRisk ? (row) => router.push(`/backend/eudr/risk-assessments/${row.id}`) : undefined}
           rowClickActionIds={['edit']}
           emptyState={(
             <ListEmptyState
               entityName={translate('eudr.riskAssessments.list.entityName')}
-              createHref="/backend/eudr/risk-assessments/create"
-              createLabel={translate('eudr.riskAssessments.list.actions.create')}
+              createHref={canManageRisk ? '/backend/eudr/risk-assessments/create' : undefined}
+              createLabel={canManageRisk ? translate('eudr.riskAssessments.list.actions.create') : undefined}
             />
           )}
           sortable

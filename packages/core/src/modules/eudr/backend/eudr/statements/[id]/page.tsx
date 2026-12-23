@@ -33,6 +33,7 @@ import {
 } from '../../../../components/formConfig'
 import { canDeleteStatement } from '../../../../lib/statement-lifecycle'
 import { StatementLifecycleBar } from '../../../../components/StatementLifecycleBar'
+import { useEudrPermissions } from '../../../../components/useEudrPermissions'
 import { StatementRiskSection, type StatementLatestRisk } from '../../../../components/StatementRiskSection'
 import { PlotMapPreview } from '../../../../components/PlotMapPreview'
 import type {
@@ -158,6 +159,7 @@ function supplierLabel(row: LinkedSubmissionRow, unavailableLabel: string): stri
 
 export default function EditEudrStatementPage({ params }: { params?: { id?: string } }) {
   const translate = useT()
+  const { canManageSubmissions } = useEudrPermissions()
   const locale = useLocale()
   const router = useRouter()
   const statementId = React.useMemo(() => getRouteId(params), [params])
@@ -454,16 +456,24 @@ export default function EditEudrStatementPage({ params }: { params?: { id?: stri
     {
       accessorKey: 'supplierEntityId',
       header: translate('eudr.statements.detail.columns.supplier'),
-      cell: ({ row }) => (
-        <Link
-          href={`/backend/eudr/evidence-submissions/${row.original.id}`}
-          className="block font-medium hover:underline"
-          onClick={(event) => event.stopPropagation()}
-        >
-          {supplierLabel(row.original, translate('eudr.common.recordUnavailable'))}
-          {row.original.batchNumber ? <span className="block text-xs text-muted-foreground">{row.original.batchNumber}</span> : null}
-        </Link>
-      ),
+      cell: ({ row }) => {
+        const label = (
+          <span className="block font-medium">
+            {supplierLabel(row.original, translate('eudr.common.recordUnavailable'))}
+            {row.original.batchNumber ? <span className="block text-xs text-muted-foreground">{row.original.batchNumber}</span> : null}
+          </span>
+        )
+        if (!canManageSubmissions) return label
+        return (
+          <Link
+            href={`/backend/eudr/evidence-submissions/${row.original.id}`}
+            className="block hover:underline"
+            onClick={(event) => event.stopPropagation()}
+          >
+            {label}
+          </Link>
+        )
+      },
     },
     {
       accessorKey: 'originCountry',
@@ -493,7 +503,7 @@ export default function EditEudrStatementPage({ params }: { params?: { id?: stri
       header: translate('eudr.statements.detail.columns.completeness'),
       cell: ({ row }) => <span className="tabular-nums">{row.original.completenessScore}%</span>,
     },
-  ], [locale, translate])
+  ], [canManageSubmissions, locale, translate])
 
   const initialValues = React.useMemo<StatementFormValues | null>(() => {
     if (!record) return null
@@ -675,7 +685,7 @@ export default function EditEudrStatementPage({ params }: { params?: { id?: stri
           <DataTable<LinkedSubmissionRow>
             title={translate('eudr.statements.detail.submissions')}
             titleHeadingLevel={2}
-            actions={record.status === 'draft' ? (
+            actions={record.status === 'draft' && canManageSubmissions ? (
               <Button asChild type="button" variant="outline" size="sm">
                 <Link href={`/backend/eudr/evidence-submissions/create?statementId=${encodeURIComponent(record.id)}`}>
                   <Plus className="size-4" aria-hidden />
@@ -703,7 +713,7 @@ export default function EditEudrStatementPage({ params }: { params?: { id?: stri
               />
             )}
             perspective={{ tableId: 'eudr.statements.detail.submissions' }}
-            onRowClick={(row) => router.push(`/backend/eudr/evidence-submissions/${row.id}`)}
+            onRowClick={canManageSubmissions ? (row) => router.push(`/backend/eudr/evidence-submissions/${row.id}`) : undefined}
           />
         </section>
 

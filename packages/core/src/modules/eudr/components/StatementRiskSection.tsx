@@ -6,6 +6,7 @@ import { useRouter } from 'next/navigation'
 import { AlertTriangle, ArrowRight, ShieldCheck } from 'lucide-react'
 import { resolveCountryName } from '@open-mercato/shared/lib/location/countries'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { useEudrPermissions } from './useEudrPermissions'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
 import { CollapsibleSection } from '@open-mercato/ui/backend/SectionHeader'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
@@ -93,6 +94,7 @@ export function StatementRiskSection({
   const translate = useT()
   const locale = useLocale()
   const router = useRouter()
+  const { canManageRisk } = useEudrPermissions()
   const [historyRows, setHistoryRows] = React.useState<RiskHistoryRow[]>([])
   const [historyLoading, setHistoryLoading] = React.useState(false)
   const [historyError, setHistoryError] = React.useState<string | null>(null)
@@ -132,15 +134,19 @@ export function StatementRiskSection({
     {
       accessorKey: 'assessedAt',
       header: translate('eudr.risk.history.columns.assessedAt'),
-      cell: ({ row }) => (
-        <Link
-          href={`/backend/eudr/risk-assessments/${row.original.id}`}
-          className="font-medium hover:underline"
-          onClick={(event) => event.stopPropagation()}
-        >
-          {formatDate(row.original.assessedAt, translate('eudr.common.empty'), locale)}
-        </Link>
-      ),
+      cell: ({ row }) => {
+        const date = formatDate(row.original.assessedAt, translate('eudr.common.empty'), locale)
+        if (!canManageRisk) return date
+        return (
+          <Link
+            href={`/backend/eudr/risk-assessments/${row.original.id}`}
+            className="font-medium hover:underline"
+            onClick={(event) => event.stopPropagation()}
+          >
+            {date}
+          </Link>
+        )
+      },
     },
     {
       accessorKey: 'conclusion',
@@ -160,18 +166,20 @@ export function StatementRiskSection({
         </StatusBadge>
       ),
     },
-  ], [locale, translate])
+  ], [canManageRisk, locale, translate])
 
   return (
     <section id="statement-risk" className="scroll-mt-20 space-y-3 rounded-lg border border-border bg-card p-4">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <h2 className="text-base font-semibold">{translate('eudr.risk.statementSection.title')}</h2>
-        <Button asChild type="button" size="sm" variant="outline">
-          <Link href={assessHref} onClick={onAssess}>
-            <ShieldCheck className="size-4" aria-hidden="true" />
-            {latestRisk ? translate('eudr.risk.statementSection.reassess') : translate('eudr.risk.statementSection.assess')}
-          </Link>
-        </Button>
+        {canManageRisk ? (
+          <Button asChild type="button" size="sm" variant="outline">
+            <Link href={assessHref} onClick={onAssess}>
+              <ShieldCheck className="size-4" aria-hidden="true" />
+              {latestRisk ? translate('eudr.risk.statementSection.reassess') : translate('eudr.risk.statementSection.assess')}
+            </Link>
+          </Button>
+        ) : null}
       </div>
 
       {!latestRisk ? (
@@ -179,7 +187,7 @@ export function StatementRiskSection({
           size="sm"
           variant="subtle"
           title={translate('eudr.risk.statementSection.emptyTitle')}
-          description={translate('eudr.risk.statementSection.emptyDescription')}
+          description={canManageRisk ? translate('eudr.risk.statementSection.emptyDescription') : undefined}
         />
       ) : (
         <div className="space-y-3">
@@ -211,7 +219,7 @@ export function StatementRiskSection({
               ))}
             </div>
           ) : null}
-          {latestRiskId ? (
+          {canManageRisk && latestRiskId ? (
             <div className="flex flex-wrap items-center gap-3 text-sm">
               <Link href={`/backend/eudr/risk-assessments/${latestRiskId}`} className="inline-flex items-center gap-1 font-medium hover:underline">
                 {translate('eudr.risk.statementSection.viewAssessment')}
@@ -231,7 +239,7 @@ export function StatementRiskSection({
             isLoading={historyLoading}
             error={historyError}
             perspective={{ tableId: 'eudr.statements.detail.risk_history' }}
-            onRowClick={(row) => router.push(`/backend/eudr/risk-assessments/${row.id}`)}
+            onRowClick={canManageRisk ? (row) => router.push(`/backend/eudr/risk-assessments/${row.id}`) : undefined}
           />
         </CollapsibleSection>
       ) : null}

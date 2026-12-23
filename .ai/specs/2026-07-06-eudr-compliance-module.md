@@ -357,6 +357,8 @@ Implemented on `feat/eudr-compliance-module` across five delivery batches (see C
 
 ### 2026-12-23 — Local QA and workflow corrections
 
+- Verify risk list creation, edit and delete controls against `eudr.risk.manage`. The statement title should navigate only to the statement and only for statement managers.
+- The statement detail page must respect `eudr.submissions.manage` and `eudr.risk.manage` for creation and edit links. Verify that an editor with only view access to evidence and risk can still read the missing-evidence reason, linked suppliers and risk history without seeing unavailable actions.
 - Use the same decimal field for new and existing plots. Accept comma and dot decimals, reject precision beyond four decimal places, and keep polygon areas computed. TC-EUDR-025 checks keyboard focus after dismissing or submitting the inline dialog, reads the saved 0.3 ha back from the API after typing `0,3`, and verifies the supplier filter label after remote search, clear and reapply.
 - A status transition requires a clean statement form. Reject incomplete upstream reference rows before saving. Keep the original assessment date and linked statement visible as decision metadata on edit.
 - Preserve unsaved evidence when adding a plot, restrict linking to compatible drafts, and prevent futile edits against filed statements. Scope searches to supplier snapshots or linked statement titles within the active organization scope.

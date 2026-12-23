@@ -7,6 +7,7 @@ import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { Alert, AlertTitle } from '@open-mercato/ui/primitives/alert'
 import type { EudrStatementStatus } from '../data/validators'
+import { useEudrPermissions } from './useEudrPermissions'
 
 type ReadinessResponse = {
   status?: string
@@ -28,6 +29,7 @@ export function StatementReadinessChecklist({
   gateReasons,
 }: StatementReadinessChecklistProps) {
   const translate = useT()
+  const { canManageSubmissions } = useEudrPermissions()
   const [loaded, setReadiness] = React.useState<{ allowed: boolean; reasons: string[] } | null>(null)
 
   React.useEffect(() => {
@@ -94,7 +96,7 @@ export function StatementReadinessChecklist({
         ))}
       </ul>
       <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm font-medium">
-        {needsEvidence ? (
+        {needsEvidence && canManageSubmissions ? (
           <Link className="underline underline-offset-4" href={`/backend/eudr/evidence-submissions/create?statementId=${encodeURIComponent(statementId)}`}>
             {translate('eudr.statements.detail.addEvidence')}
           </Link>
