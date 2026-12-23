@@ -65,6 +65,7 @@ describe('perfSeed prng', () => {
     expect(hits[1]).toBeGreaterThan(hits[0])
     expect(() => rng.weighted([])).toThrow(/empty array/)
     expect(() => rng.weighted([0, 0])).toThrow(/positive total weight/)
+    expect(() => rng.weighted([-1, 5])).toThrow(/non-negative finite weights/)
   })
 
   it('produces zipf-skewed ranks and weights', () => {

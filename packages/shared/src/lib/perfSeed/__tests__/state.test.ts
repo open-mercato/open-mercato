@@ -257,6 +257,9 @@ describe('perfSeed state', () => {
       const corruptedPath = path.join(outDir, STATE_FILE_NAME)
       await writeJsonAtomic(corruptedPath, { version: 2 })
       await expect(readSeedState(outDir)).rejects.toThrow(/invalid seed checkpoint/)
+
+      await fs.writeFile(corruptedPath, '{broken', 'utf8')
+      await expect(readSeedState(outDir)).rejects.toThrow(/invalid seed checkpoint/)
     } finally {
       await fs.rm(outDir, { recursive: true, force: true })
     }

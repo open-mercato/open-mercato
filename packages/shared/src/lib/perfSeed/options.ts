@@ -282,7 +282,14 @@ const ownersFileSchema = z.object({
 
 export async function readOwnersFile(filePath: string): Promise<string[]> {
   const raw = await fs.readFile(filePath, 'utf8')
-  const parsed = ownersFileSchema.safeParse(JSON.parse(raw))
+  let parsedJson: unknown
+  try {
+    parsedJson = JSON.parse(raw)
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error)
+    throw new Error(`[internal] perfSeed: invalid JSON in owners file ${filePath}: ${detail}`)
+  }
+  const parsed = ownersFileSchema.safeParse(parsedJson)
   if (!parsed.success) {
     throw new Error(
       `[internal] perfSeed: invalid owners file ${filePath}: ${parsed.error.issues.map((issue) => issue.message).join('; ')}`,

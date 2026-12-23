@@ -399,7 +399,13 @@ export async function writeJsonAtomic(filePath: string, value: unknown): Promise
 
 export async function readJsonFile<T = unknown>(filePath: string, schema?: z.ZodType<T>): Promise<T> {
   const raw = await fs.readFile(filePath, 'utf8')
-  const parsedJson: unknown = JSON.parse(raw)
+  let parsedJson: unknown
+  try {
+    parsedJson = JSON.parse(raw)
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error)
+    throw new Error(`[internal] perfSeed: invalid JSON file at ${filePath}: ${detail}`)
+  }
   if (!schema) return parsedJson as T
   const validated = schema.safeParse(parsedJson)
   if (!validated.success) {
@@ -420,8 +426,15 @@ export async function readSeedState<TState extends SeedStateFile = SeedStateFile
     if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return null
     throw error
   }
+  let parsedJson: unknown
+  try {
+    parsedJson = JSON.parse(raw)
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error)
+    throw new Error(`[internal] perfSeed: invalid seed checkpoint at ${filePath}: ${detail}`)
+  }
   const validator = (schema ?? seedStateFileSchema) as z.ZodType<TState>
-  const parsed = validator.safeParse(JSON.parse(raw))
+  const parsed = validator.safeParse(parsedJson)
   if (!parsed.success) {
     throw new Error(`[internal] perfSeed: invalid seed checkpoint at ${filePath}: ${parsed.error.message}`)
   }

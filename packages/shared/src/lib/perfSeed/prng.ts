@@ -47,7 +47,13 @@ export function createRng(seed: string | number): Rng {
     if (!weights.length) {
       throw new Error('[internal] perfSeed: cannot select weighted index from an empty array')
     }
-    const total = weights.reduce((sum, weight) => sum + weight, 0)
+    let total = 0
+    for (const weight of weights) {
+      if (!Number.isFinite(weight) || weight < 0) {
+        throw new Error('[internal] perfSeed: weighted selection requires non-negative finite weights')
+      }
+      total += weight
+    }
     if (!(total > 0)) {
       throw new Error('[internal] perfSeed: weighted selection requires a positive total weight')
     }

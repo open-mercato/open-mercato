@@ -138,11 +138,14 @@ export async function withPerfSeedLock<T>(
       timeoutChanged = true
       return await run()
     } finally {
-      if (held.length > 0) {
-        await sql`select pg_advisory_unlock(hashtextextended(key, 0)) from unnest(${held}::text[]) as keys(key)`.execute(connection)
-      }
-      if (timeoutChanged) {
-        await sql`select set_config('idle_session_timeout', ${timeout}, false)`.execute(connection)
+      try {
+        if (held.length > 0) {
+          await sql`select pg_advisory_unlock(hashtextextended(key, 0)) from unnest(${held}::text[]) as keys(key)`.execute(connection)
+        }
+      } finally {
+        if (timeoutChanged) {
+          await sql`select set_config('idle_session_timeout', ${timeout}, false)`.execute(connection)
+        }
       }
     }
   })

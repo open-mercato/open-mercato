@@ -212,6 +212,10 @@ describe('perfSeed options', () => {
       const invalidPath = path.join(tempDir, 'invalid.json')
       await fs.writeFile(invalidPath, JSON.stringify({ owners: [] }), 'utf8')
       await expect(readOwnersFile(invalidPath)).rejects.toThrow(/invalid owners file/)
+
+      const malformedPath = path.join(tempDir, 'malformed.json')
+      await fs.writeFile(malformedPath, '{not-json', 'utf8')
+      await expect(readOwnersFile(malformedPath)).rejects.toThrow(/invalid JSON in owners file/)
     } finally {
       await fs.rm(tempDir, { recursive: true, force: true })
     }
