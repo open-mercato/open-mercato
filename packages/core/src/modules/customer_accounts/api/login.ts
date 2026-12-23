@@ -27,6 +27,7 @@ import { isCrossSiteBrowserRequest } from '@open-mercato/shared/lib/url'
 import { issueCustomerSessionResponse } from '@open-mercato/core/modules/customer_accounts/lib/sessionIssuance'
 import { consultCustomerSecondFactorGate } from '@open-mercato/core/modules/customer_accounts/lib/secondFactorGateConsult'
 import { isCustomerTenantActive } from '@open-mercato/core/modules/customer_accounts/lib/tenantEligibility'
+import { requireCustomerPortalEnabled } from '@open-mercato/core/modules/customer_accounts/lib/portalAccess'
 import type { EntityManager } from '@mikro-orm/postgresql'
 
 export const metadata: { path?: string; requireAuth?: boolean } = { requireAuth: false }
@@ -72,6 +73,15 @@ async function handlePortalLoginRequest(req: Request) {
   }
 
   const { email, password } = parsed.data
+  const { error: rateLimitError, compoundKey } = await checkAuthRateLimit({
+    req,
+    ipConfig: customerLoginIpRateLimitConfig,
+    compoundConfig: customerLoginRateLimitConfig,
+    compoundIdentifier: email,
+    isolateByIdentifierWithoutTrustedIp: true,
+  })
+  if (rateLimitError) return rateLimitError
+
   let tenantId: string
   try {
     const context = await resolveTenantContext(req, parsed.data.tenantId, {
@@ -85,16 +95,8 @@ async function handlePortalLoginRequest(req: Request) {
     throw err
   }
 
-  const { error: rateLimitError, compoundKey } = await checkAuthRateLimit({
-    req,
-    ipConfig: customerLoginIpRateLimitConfig,
-    compoundConfig: customerLoginRateLimitConfig,
-    compoundIdentifier: email,
-    isolateByIdentifierWithoutTrustedIp: true,
-  })
-  if (rateLimitError) return rateLimitError
-
   const container = await createRequestContainer()
+  await requireCustomerPortalEnabled(container, tenantId)
   const customerUserService = container.resolve('customerUserService') as CustomerUserService
 
   const user = await customerUserService.findByEmail(email, tenantId)

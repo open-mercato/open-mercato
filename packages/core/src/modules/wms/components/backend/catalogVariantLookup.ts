@@ -1,4 +1,5 @@
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+export const CATALOG_VARIANT_LABELS_ENDPOINT = '/api/wms/catalog-variant-labels'
 
 export type CatalogVariantLookupCall<Row> = {
   ok: boolean
@@ -8,9 +9,7 @@ export type CatalogVariantLookupCall<Row> = {
 }
 
 /**
- * The WMS detail pages read the variant name from `/api/catalog/variants`, which needs
- * `catalog.products.view`. A `wms.view` user without catalog access gets 403 there; the
- * WMS data itself is still readable, so a 403 yields a bare row (id only) instead of an error.
+ * A forbidden label lookup still lets the WMS detail page render the underlying record.
  */
 export async function readOptionalCatalogVariant<Row extends { id: string }>(
   call: CatalogVariantLookupCall<Row>,
@@ -33,7 +32,7 @@ export async function fetchOptionalCatalogVariant<Row extends { id: string }>(
   raise: (response: Response) => Promise<unknown>,
 ): Promise<Row | null> {
   const params = new URLSearchParams({ id: catalogVariantId, page: '1', pageSize: '1' })
-  const call = await apiCall<{ items?: Row[] }>(`/api/catalog/variants?${params.toString()}`, {
+  const call = await apiCall<{ items?: Row[] }>(`${CATALOG_VARIANT_LABELS_ENDPOINT}?${params}`, {
     headers: { 'x-om-forbidden-redirect': '0' },
   })
   return readOptionalCatalogVariant(call, catalogVariantId, raise)

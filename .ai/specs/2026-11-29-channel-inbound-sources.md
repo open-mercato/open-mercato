@@ -100,6 +100,14 @@ interface ChannelAdapter {
   - `registerPush` watches the configured labels with `labelFilterBehavior: 'include'`; `applyPushNotification` passes `inboundSources` into its own `fetchHistory` call.
   - Once per poll with the setting, `users.labels.list` checks that configured labels exist; missing ones go to `sourceIssues` and are left out of the walk.
 
+### Gmail inbound size limits
+
+Gmail limits RAW MIME to 36 MiB before base64url decoding. The REST client reads the RAW response through a capped stream with room for its base64url encoding and JSON metadata. History, message and label list responses have a 2 MiB limit. Oversized history and message list responses fail the read and leave the checkpoint available for retry. Messages above the RAW limit or too large to fit in an empty batch are skipped and recorded in telemetry without their content.
+
+Poll, push and backlog import share a 64 MiB message budget per returned batch. Each message counts for the larger of its decoded MIME size and its serialized normalized size. Import admits results in provider order and allows up to two concurrent capped reads. A split retains the same page token and records the IDs consumed from that provider page. Message list continuations retain the page's original request size. The next slice re-reads the page, tests IDs against the checkpoint and advances only after the remaining entries are consumed. A label selection change clears the page checkpoint. Import also retains the remaining candidate allowance and selected-label deduplication IDs for the split batch. Old cursors remain readable, and import continues to leave the live history cursor alone.
+
+The Gmail regression tests exercise capped mocked response reads, history retries after a split, expired-history fallback with default and selected labels, and import continuation with its query, token, message cap and selected-label deduplication.
+
 ### Changing the setting
 
 `PUT /api/communication_channels/channels/{id}/inbound-sources`:
@@ -335,6 +343,8 @@ Provider behaviour (IMAP folders, Gmail labels, SENT/DRAFT rule, cursor reconcil
 - New user-facing strings go through locale files; DS tokens only in the dialog.
 
 ## Changelog
+
+- 2026-12-19 — Bounded Gmail inbound response and message batch sizes with resumable provider pages (#13189).
 
 - 2026-11-29 — Proposed per-channel inbound sources for IMAP folders and Gmail labels (#11160), with resolved decisions D1–D16.
 - 2026-11-29 — Revised after the specification review on #11176: ingest fence for poll, push and history import (D7), rollback procedure, watch registration converges on the newest setting (D14), explicit shared-channel access matrix with independent delegation (D6), acceptance criteria. Also folded in the security review of the implementation branch: rate limit on both routes, the change runs as a registered, action-logged command, INBOX canonicalized case-insensitively for both providers (D3).

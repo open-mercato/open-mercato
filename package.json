@@ -234,7 +234,7 @@
     "turbo": "^2.10.12",
     "typescript": "7.0.2",
     "typescript-js": "npm:typescript@6.0.3",
-    "vite": "8.2.4",
+    "vite": "8.2.6",
     "yaml": "2.9.0"
   },
   "resolutions": {
@@ -326,7 +326,8 @@
     "fast-xml-parser": "5.12.1",
     "sharp": "0.35.5",
     "apache-ignite-client/long": "5.3.2",
-    "apache-ignite-client/decimal.js": "10.6.0"
+    "apache-ignite-client/decimal.js": "10.6.0",
+    "parse5": "8.1.1"
   },
   "dependenciesMeta": {
     "@datadog/pprof": {

@@ -452,7 +452,7 @@ export const asnReceiveLineSchema = scopedSchema
      * delta alone — QC-fail still advances audit receivedQty.
      */
     targetReceivedQty: positiveQuantity.optional(),
-    /** Optional client-stable attempt id; extra stabilizer alongside absolute target. */
+    /** Client-stable ID for one batch. Use a new ID for each new batch. */
     idempotencyKey: uuid().optional(),
     targetStagingLocationId: uuid().optional(),
     lotId: uuid().optional(),
@@ -602,7 +602,7 @@ export const scanReceiveSchema = scopedSchema
      * prior+delta in scan resolve — that doubles stock/audit qty on retry.
      */
     targetReceivedQty: positiveQuantity.optional(),
-    /** Optional client-stable attempt id; extra stabilizer alongside absolute target. */
+    /** Client-stable ID for one batch. Use a new ID for each new batch. */
     idempotencyKey: uuid().optional(),
     qcStatus: z.enum(['passed', 'failed']),
     rejectionReason: z.string().trim().max(500).optional(),

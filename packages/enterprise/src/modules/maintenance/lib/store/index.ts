@@ -56,14 +56,36 @@ export async function waitForRedisReady(client: ConnectingRedis, timeoutMs: numb
   })
 }
 
-function loadRedisConstructor(): RedisConstructor {
-  const loaded = createRequire(`${process.cwd()}/package.json`)('ioredis') as {
-    default?: RedisConstructor
-    Redis?: RedisConstructor
-  } & RedisConstructor
-  const candidate = loaded.default ?? loaded.Redis ?? loaded
-  if (typeof candidate !== 'function') throw new Error('[internal] ioredis is not installed; it is required for OM_MAINTENANCE_STORE=redis')
-  return candidate
+function extractRedisConstructor(loaded: unknown): RedisConstructor | null {
+  if (typeof loaded === 'function') return loaded as RedisConstructor
+  if (loaded && typeof loaded === 'object') {
+    const mod = loaded as { default?: unknown; Redis?: unknown }
+    if (typeof mod.default === 'function') return mod.default as RedisConstructor
+    if (typeof mod.Redis === 'function') return mod.Redis as RedisConstructor
+  }
+  return null
+}
+
+async function loadRedisConstructor(): Promise<RedisConstructor> {
+  let lastError: unknown
+  try {
+    const imported = await import('ioredis')
+    const candidate = extractRedisConstructor(imported)
+    if (candidate) return candidate
+  } catch (error) {
+    lastError = error
+  }
+  try {
+    const required = createRequire(`${process.cwd()}/package.json`)('ioredis')
+    const candidate = extractRedisConstructor(required)
+    if (candidate) return candidate
+  } catch (error) {
+    lastError = error
+  }
+  throw new Error(
+    '[internal] ioredis is not installed; it is required for OM_MAINTENANCE_STORE=redis',
+    lastError !== undefined ? { cause: lastError } : undefined,
+  )
 }
 
 export async function createMaintenanceStore(config: MaintenanceConfig, env: NodeJS.ProcessEnv = process.env): Promise<MaintenanceStateStore> {
@@ -71,7 +93,7 @@ export async function createMaintenanceStore(config: MaintenanceConfig, env: Nod
   const useRedis = config.storeKind === 'redis' || (config.storeKind === 'auto' && !!redisUrl)
   if (!useRedis) return createFileMaintenanceStore(config.stateDir)
   if (!redisUrl) throw new Error('[internal] OM_MAINTENANCE_STORE=redis requires REDIS_URL (or MAINTENANCE_REDIS_URL)')
-  const Redis = loadRedisConstructor()
+  const Redis = await loadRedisConstructor()
   const client = new Redis({
     ...parseRedisUrl(redisUrl),
     protocol: REDIS_WIRE_PROTOCOL,

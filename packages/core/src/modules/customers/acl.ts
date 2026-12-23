@@ -91,6 +91,12 @@ export const features = [
     module: 'customers',
     dependsOn: ['customers.people.view'],
   },
+  {
+    id: 'customers.email.summarize',
+    title: 'Generate AI email thread summaries',
+    module: 'customers',
+    dependsOn: ['customers.interactions.view'],
+  },
   // Reserved for a future v2 admin-oversight capability. In v1 the email
   // privacy model is strict owner-only with NO admin bypass, so this feature is
   // declared but INERT — granting it does not unlock other users' private emails

@@ -4,12 +4,14 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { putawayTaskCompleteSchema } from '../../../../data/validators'
+import { PUTAWAY_EXECUTION_FEATURES } from '../../../../lib/putaway'
 import { executeWmsCustomPostRoute } from '../../../inventory/helpers'
 
 export const metadata = {
-  // Floor ACL: stock-moving operators (`wms.adjust_inventory`) and managers both hold this.
-  // Command also allows `wms.manage_putaway` for any task, or adjust + assignee match.
-  POST: { requireAuth: true, requireFeatures: ['wms.adjust_inventory'] },
+  // Floor ACL is enforced via `requiredFeatureSets` (either `wms.manage_putaway`
+  // or `wms.adjust_inventory`) before validation/lookup; the command enforces
+  // that `wms.adjust_inventory`-only operators may complete only their own assigned tasks.
+  POST: { requireAuth: true },
 }
 
 const paramsSchema = z.object({
@@ -37,6 +39,7 @@ export async function POST(request: Request, routeContext: { params: { id: strin
     routePath: `wms/putaway-tasks/${parsedParams.id}/complete`,
     inputSchema: putawayTaskCompleteSchema,
     commandId: 'wms.putaway-tasks.complete',
+    requiredFeatureSets: PUTAWAY_EXECUTION_FEATURES,
     describeResource: (input) => ({
       resourceKind: 'wms.putawayTask',
       resourceId: input.id,
@@ -61,7 +64,7 @@ export const openApi: OpenApiRouteDoc = {
     POST: {
       summary: 'Complete putaway task',
       description:
-        'Confirms putaway quantity and target location, then moves stock staging→storage via an InventoryMovement of type putaway. Requires `wms.adjust_inventory`. Callers with `wms.manage_putaway` may complete any task; operators may complete only when the task is assigned to them.',
+        'Confirms putaway quantity and target location, then moves stock staging→storage via an InventoryMovement of type putaway. Callers with `wms.manage_putaway` may complete any task in organization scope; callers with `wms.adjust_inventory` may complete only tasks assigned to themselves.',
       requestBody: { contentType: 'application/json', schema: putawayTaskCompleteSchema },
       responses: [{ status: 200, description: 'Putaway completed', schema: successSchema }],
       errors: [

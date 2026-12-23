@@ -150,7 +150,7 @@ export const attachmentAccessResolvers: AttachmentAccessResolver[] = [{
     let allowedAny = false
     for (const target of targets) {
       const capabilities = await capabilitiesForMessage(input, target.recordId)
-      const allowed = input.action === 'delete' || input.action === 'reassign'
+      const allowed = input.action === 'delete' || input.action === 'reassign' || input.action === 'create'
         ? capabilities.canManage
         : capabilities.canRead
       if (!allowed && requireEvery) {

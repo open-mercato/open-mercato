@@ -17,6 +17,7 @@ yarn mercato api_keys add \
   --tenantId 4c1378aa-1d27-4bc5-9a82-5afecf05c8f3 \
   --organizationId 6b4b3a5d-9a5d-4fcf-927f-830e1d9b3eee \
   --roles admin,employee \
+  --ownerEmail admin@example.com \
   --description "Deployments from GitHub Actions" \
   --expiresAt 2025-12-31T23:59:59Z
 ```
@@ -27,6 +28,7 @@ yarn mercato api_keys add \
 - `--tenantId` (required unless `--organizationId` resolves to a tenant) – UUID of the tenant the key should impersonate.
 - `--organizationId` (optional) – UUID of the organization the key should limit itself to.
 - `--roles` (optional) – comma-separated list of role IDs or role names to attach to the key.
+- `--ownerEmail` (optional) – email of the user who owns the key: an active, confirmed user of the key's tenant and, when `--organizationId` is set, of that organization. Keys created in the admin UI are owned by the user who created them; CLI keys have no owner unless you pass this flag. The MCP server resolves a key's permissions through its owner, so a key without one lists no MCP tools (only `context_whoami`). REST API calls use the key's roles in both cases, but an owned key stops authenticating once its owner is deleted or moves out of the key's tenant (or, for an organization-scoped key, out of its organization).
 - `--description` (optional) – short memo that helps your teammates remember why the key exists.
 - `--expiresAt` (optional) – ISO timestamp after which the key can no longer authenticate.
 
@@ -38,6 +40,8 @@ API key created:
   name: CI deployer
   tenantId: 4c1378aa-1d27-4bc5-9a82-5afecf05c8f3
   organizationId: 6b4b3a5d-9a5d-4fcf-927f-830e1d9b3eee
+  roles: admin, employee
+  owner: admin@example.com
   keyPrefix: omk_live_j1s8
 
 Secret (store immediately):

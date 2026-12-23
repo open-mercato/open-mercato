@@ -25,6 +25,7 @@ type SalesOrderDraftLinesProps = {
   organizationId: string | null
   tenantId: string | null
   lines: SalesOrderLineDraft[]
+  helpText?: string
   error?: string | null
   errorRef?: React.Ref<HTMLParagraphElement>
   onChange: (lines: SalesOrderLineDraft[]) => void
@@ -107,6 +108,7 @@ export function SalesOrderDraftLines({
   organizationId,
   tenantId,
   lines,
+  helpText,
   error,
   errorRef,
   onChange,
@@ -172,8 +174,15 @@ export function SalesOrderDraftLines({
       <div className="flex items-center justify-between gap-4">
         <div>
           <h3 className="text-sm font-medium">{t('sales.orders.form.lines', 'Line Items')}</h3>
-          <p className="text-sm text-muted-foreground">
-            {t('sales.orders.linesRequired', 'Add at least one line item before creating the order.')}
+          <p
+            ref={error ? errorRef : undefined}
+            role={error ? 'alert' : undefined}
+            tabIndex={error ? -1 : undefined}
+            className={error
+              ? 'scroll-mt-24 text-sm font-medium text-status-error-text focus-visible:outline-none focus-visible:shadow-focus'
+              : 'text-sm text-muted-foreground'}
+          >
+            {error || helpText || t('sales.orders.linesRequired', 'Add at least one line item before creating the order.')}
           </p>
         </div>
         <Button type="button" variant="outline" onClick={openCreate}>
@@ -181,16 +190,6 @@ export function SalesOrderDraftLines({
           {t('sales.documents.items.add', 'Add item')}
         </Button>
       </div>
-      {error ? (
-        <p
-          ref={errorRef}
-          role="alert"
-          tabIndex={-1}
-          className="scroll-mt-24 text-sm text-status-error-text focus-visible:outline-none focus-visible:shadow-focus"
-        >
-          {error}
-        </p>
-      ) : null}
       <div className="min-w-0 overflow-x-auto">
         <DataTable
           columns={columns}
@@ -202,7 +201,6 @@ export function SalesOrderDraftLines({
             <EmptyState
               size="sm"
               title={t('sales.documents.items.empty', 'No items yet.')}
-              description={t('sales.orders.linesRequired', 'Add at least one line item before creating the order.')}
               actions={<Button type="button" variant="outline" size="sm" onClick={openCreate}>{t('sales.documents.items.add', 'Add item')}</Button>}
             />
           )}

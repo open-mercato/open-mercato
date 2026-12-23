@@ -38,6 +38,7 @@ import { DELETE_WORKFLOW_DEFINITION_COMMAND, UPDATE_WORKFLOW_DEFINITION_COMMAND,
 import { createGenericOptimisticLockReader } from '@open-mercato/shared/lib/crud/optimistic-lock'
 import { registerOptimisticLockReaderIfAbsent } from '@open-mercato/shared/lib/crud/optimistic-lock-store'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { resolveDetailTenantScope } from '@open-mercato/shared/lib/crud/detailTenantScope'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { collectAgentInvokeGrantWarnings } from '../../../lib/agent-invoke-grant-warnings'
 
@@ -91,7 +92,6 @@ export async function GET(
     }
 
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request })
-    const tenantId = auth.tenantId
     const orgFilter = resolveOrganizationScopeFilter(scope, auth)
 
     // Handle code-based workflow definitions (code:<workflowId>)
@@ -109,12 +109,23 @@ export async function GET(
       })
     }
 
-    const definition = await em.findOne(WorkflowDefinition, {
-      id: params.id,
-      tenantId,
-      ...orgFilter.where,
-      deletedAt: null,
-    })
+    const tenantScope = resolveDetailTenantScope(
+      {
+        id: params.id,
+        ...orgFilter.where,
+        deletedAt: null,
+      },
+      auth,
+    )
+    if (!tenantScope.allowed) {
+      const { translate } = await resolveTranslations()
+      return NextResponse.json(
+        { error: translate('workflows.errors.definitionNotFound', 'Workflow definition not found') },
+        { status: 404 },
+      )
+    }
+
+    const definition = await em.findOne(WorkflowDefinition, tenantScope.where)
 
     if (!definition) {
       // Instances started from an unpersisted code definition store the
@@ -129,9 +140,10 @@ export async function GET(
           data: serializeCodeWorkflowDefinition(codeDef, `code:${codeDef.workflowId}`),
         })
       }
+      const { translate } = await resolveTranslations()
       return NextResponse.json(
-        { error: 'Workflow definition not found' },
-        { status: 404 }
+        { error: translate('workflows.errors.definitionNotFound', 'Workflow definition not found') },
+        { status: 404 },
       )
     }
 

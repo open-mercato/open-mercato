@@ -20,6 +20,13 @@ import {
   type AiPendingActionRecordDiff,
   type AiPendingActionStatus,
 } from '../../lib/pending-action-types'
+import {
+  AiPendingActionExecutionActiveError,
+  isPendingActionExecutionActive,
+  tryFencePendingActionExecutionInTransaction,
+  withPendingActionExecutionLease,
+  type PendingActionExecutionLeaseScope,
+} from '../../lib/pending-action-execution-lease'
 
 export interface AiPendingActionContext {
   tenantId: string
@@ -109,6 +116,13 @@ export interface AiPendingActionSetStatusExtra {
   resolvedByUserId?: string | null
   executionResult?: AiPendingActionExecutionResult | null
   failedRecords?: AiPendingActionFailedRecord[] | null
+  /**
+   * When true and the row is currently in `executing`, require that no live
+   * worker holds the execution lease (in-process or PostgreSQL advisory lock)
+   * before committing the transition; throws {@link AiPendingActionExecutionActiveError}
+   * otherwise.
+   */
+  requireExecutionIdle?: boolean
   /** Optional explicit `now` for deterministic tests. */
   now?: Date
 }
@@ -437,6 +451,15 @@ export class AiPendingActionRepository {
       if (!allowed.includes(nextStatus) || (nextStatus === 'executing' && existing.executionResult != null)) {
         throw new AiPendingActionStateError(existing.status, nextStatus)
       }
+      if (extra?.requireExecutionIdle === true && existing.status === 'executing') {
+        const fenced = await tryFencePendingActionExecutionInTransaction(
+          tx as unknown as EntityManager,
+          { tenantId: ctx.tenantId, pendingActionId: id },
+        )
+        if (!fenced) {
+          throw new AiPendingActionExecutionActiveError(id)
+        }
+      }
       const now = extra?.now ?? new Date()
       existing.status = nextStatus
       if (
@@ -461,6 +484,19 @@ export class AiPendingActionRepository {
       await tx.persist(existing).flush()
       return existing
     })
+  }
+
+  async withExecutionLease<T>(
+    scope: PendingActionExecutionLeaseScope,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    return withPendingActionExecutionLease(this.em, scope, fn)
+  }
+
+  async isExecutionActive(
+    scope: PendingActionExecutionLeaseScope,
+  ): Promise<boolean> {
+    return isPendingActionExecutionActive(this.em, scope)
   }
 
   async listExpired(
