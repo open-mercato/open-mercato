@@ -299,10 +299,6 @@ export const REPO_WIDE_GUARDS = [
         scans: 'every packages/*/src runtime tree — raw pg Pool/Client connections that skip getPgSessionConfig() and so keep the server default TimeZone instead of OM_DB_DEFAULT_TIMEZONE. The connections it guards live in cli, events, search and other packages rather than in shared, so the turbo filter never selects this workspace for the PRs that add them.',
       },
       {
-        path: 'src/modules/__tests__/setup-integration-presets.test.ts',
-        scans: 'packages and apps module setup hooks for integration environment preset callers',
-      },
-      {
         path: 'src/modules/__tests__/cli-registry-boundary.test.ts',
         scans: 'packages/ and apps/ — runtime files reading the CLI-only module registry',
       },
@@ -313,6 +309,10 @@ export const REPO_WIDE_GUARDS = [
       {
         path: 'src/lib/retention/__tests__/schedule-uuid-guard.test.ts',
         scans: 'every apps/* and packages/* source file — forbids new local stableScheduleUuid or stableUuidFromString declarations outside packages/shared/src/lib/retention/schedule.ts (#11210)',
+      },
+      {
+        path: 'src/modules/__tests__/setup-integration-presets.test.ts',
+        scans: 'every module setup.ts under packages/ and apps/ — environment preset providers must stay wired through applyIntegrationPresets rather than onTenantCreated or seedDefaults (#13871)',
       },
     ],
   },
