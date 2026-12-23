@@ -24,7 +24,7 @@ import { useConfirmDialog } from "@open-mercato/ui/backend/confirm-dialog";
 import { emitSalesDocumentTotalsRefresh } from "@open-mercato/core/modules/sales/lib/frontend/documentTotalsEvents";
 import { isActiveShipmentStatus } from "@open-mercato/core/modules/sales/lib/shipments/status";
 import { LineItemDialog } from "./LineItemDialog";
-import { handleSectionMutationError } from "./optimisticLock";
+import { handleSectionMutationError, salesDocumentMutationVersion } from "./optimisticLock";
 import { useSalesDocumentMutation } from "./useSalesDocumentMutation";
 import type { SalesLineRecord } from "./lineItemTypes";
 import {
@@ -206,6 +206,7 @@ type SalesDocumentItemsSectionProps = {
   tenantId?: string | null;
   onActionChange?: (action: SectionAction | null) => void;
   onItemsChange?: (items: SalesLineRecord[]) => void;
+  onDocumentChanged?: () => Promise<void>;
   /** Disables line writes: on an external order they would all be rejected. */
   amountsReadOnly?: boolean;
 };
@@ -221,6 +222,7 @@ export function SalesDocumentItemsSection({
   tenantId: tenantFromProps,
   onActionChange,
   onItemsChange,
+  onDocumentChanged,
   amountsReadOnly = false,
 }: SalesDocumentItemsSectionProps) {
   const t = useT();
@@ -645,30 +647,45 @@ export function SalesDocumentItemsSection({
         variant: "destructive",
       });
       if (!confirmed) return;
+      let deletedOk = false;
       try {
-        const result = await runDocumentMutation(() => withScopedApiRequestHeaders(
-          buildOptimisticLockHeader(documentUpdatedAt),
-          () =>
-            deleteCrud(resourcePath, {
-              body: {
-                id: line.id,
-                [documentKey]: documentId,
-                organizationId: resolvedOrganizationId ?? undefined,
-                tenantId: resolvedTenantId ?? undefined,
-              },
-              errorMessage: t(
-                "sales.documents.items.errorDelete",
-                "Failed to delete line.",
-              ),
-            }),
-        ), { id: line.id, [documentKey]: documentId });
-        if (result.ok) {
-          flash(t("sales.documents.items.deleted", "Line removed."), "success");
-          await loadItems();
-          emitSalesDocumentTotalsRefresh({ documentId, kind });
-        }
+        await runDocumentMutation(
+          async () => {
+            const result = await withScopedApiRequestHeaders(
+              buildOptimisticLockHeader(salesDocumentMutationVersion({ kind, id: documentId, updatedAt: documentUpdatedAt }, t)),
+              () =>
+                deleteCrud(resourcePath, {
+                  body: {
+                    id: line.id,
+                    [documentKey]: documentId,
+                    organizationId: resolvedOrganizationId ?? undefined,
+                    tenantId: resolvedTenantId ?? undefined,
+                  },
+                  errorMessage: t(
+                    "sales.documents.items.errorDelete",
+                    "Failed to delete line.",
+                  ),
+                }),
+            );
+            deletedOk = Boolean(result.ok);
+            return result;
+          },
+          { id: line.id, [documentKey]: documentId },
+          {
+            onSuccess: async () => {
+              if (!deletedOk) return;
+              flash(t("sales.documents.items.deleted", "Line removed."), "success");
+              await loadItems();
+              if (onDocumentChanged) await onDocumentChanged();
+              emitSalesDocumentTotalsRefresh({ documentId, kind });
+            },
+          },
+        );
       } catch (err) {
-        if (handleSectionMutationError(err, t, () => void loadItems())) return;
+        if (handleSectionMutationError(err, t, () => {
+          void loadItems();
+          void onDocumentChanged?.();
+        })) return;
         logger.error('sales.document.items.delete', { err });
         const normalized = normalizeCrudServerError(err);
         const fallback = t(
@@ -685,6 +702,7 @@ export function SalesDocumentItemsSection({
       documentUpdatedAt,
       kind,
       loadItems,
+      onDocumentChanged,
       resolvedOrganizationId,
       resourcePath,
       t,
@@ -1140,6 +1158,7 @@ export function SalesDocumentItemsSection({
         shippedQuantityResolved={shippedTotalsResolved}
         onSaved={async () => {
           await loadItems();
+          if (onDocumentChanged) await onDocumentChanged();
           emitSalesDocumentTotalsRefresh({ documentId, kind });
         }}
       />

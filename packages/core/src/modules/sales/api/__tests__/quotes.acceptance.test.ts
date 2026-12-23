@@ -112,6 +112,11 @@ function makeAcceptRequest(body: unknown) {
   })
 }
 
+afterAll(async () => {
+  const { setRateLimiterResolver } = await import('@open-mercato/shared/lib/ratelimit/helpers')
+  setRateLimiterResolver(null)
+})
+
 describe('quote send + accept flow', () => {
   beforeEach(async () => {
     jest.clearAllMocks()
@@ -120,6 +125,7 @@ describe('quote send + accept flow', () => {
     mockRateLimiterService.consume.mockResolvedValue({ allowed: true, remainingPoints: 9, msBeforeNext: 0 })
     const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
     const { getCachedRateLimiterService } = await import('@open-mercato/core/bootstrap')
+    const { setRateLimiterResolver } = await import('@open-mercato/shared/lib/ratelimit/helpers')
     const { resolveOrganizationScopeForRequest } = await import('@open-mercato/core/modules/directory/utils/organizationScope')
     ;(getAuthFromRequest as jest.Mock).mockResolvedValue({
       sub: 'user-1',
@@ -128,6 +134,7 @@ describe('quote send + accept flow', () => {
       roles: ['admin'],
     })
     ;(getCachedRateLimiterService as jest.Mock).mockReturnValue(mockRateLimiterService)
+    setRateLimiterResolver(() => mockRateLimiterService as never)
     ;(resolveOrganizationScopeForRequest as jest.Mock).mockResolvedValue({
       selectedId: '11111111-1111-4111-8111-111111111111',
       filterIds: ['11111111-1111-4111-8111-111111111111'],
@@ -954,8 +961,10 @@ describe('accept - TOCTOU concurrency guard', () => {
     mockRateLimiterService.consume.mockResolvedValue({ allowed: true, remainingPoints: 9, msBeforeNext: 0 })
     const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
     const { getCachedRateLimiterService } = await import('@open-mercato/core/bootstrap')
+    const { setRateLimiterResolver } = await import('@open-mercato/shared/lib/ratelimit/helpers')
     ;(getAuthFromRequest as jest.Mock).mockResolvedValue(null)
     ;(getCachedRateLimiterService as jest.Mock).mockReturnValue(mockRateLimiterService)
+    setRateLimiterResolver(() => mockRateLimiterService as never)
   })
 
   test('accept uses pessimistic write lock and transaction to prevent TOCTOU', async () => {
@@ -1034,8 +1043,10 @@ describe('accept - atomic conversion (fix: #1415, #2114)', () => {
     mockRateLimiterService.consume.mockResolvedValue({ allowed: true, remainingPoints: 9, msBeforeNext: 0 })
     const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
     const { getCachedRateLimiterService } = await import('@open-mercato/core/bootstrap')
+    const { setRateLimiterResolver } = await import('@open-mercato/shared/lib/ratelimit/helpers')
     ;(getAuthFromRequest as jest.Mock).mockResolvedValue(null)
     ;(getCachedRateLimiterService as jest.Mock).mockReturnValue(mockRateLimiterService)
+    setRateLimiterResolver(() => mockRateLimiterService as never)
   })
 
   test('runs the conversion inside the locking transaction with no out-of-band compensating write on failure', async () => {
@@ -1491,8 +1502,10 @@ describe('accept - always uses em.transactional (no fallback)', () => {
     mockRateLimiterService.consume.mockResolvedValue({ allowed: true, remainingPoints: 9, msBeforeNext: 0 })
     const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
     const { getCachedRateLimiterService } = await import('@open-mercato/core/bootstrap')
+    const { setRateLimiterResolver } = await import('@open-mercato/shared/lib/ratelimit/helpers')
     ;(getAuthFromRequest as jest.Mock).mockResolvedValue(null)
     ;(getCachedRateLimiterService as jest.Mock).mockReturnValue(mockRateLimiterService)
+    setRateLimiterResolver(() => mockRateLimiterService as never)
   })
 
   test('accept calls em.transactional unconditionally — no non-transactional fallback path', async () => {
@@ -1679,8 +1692,10 @@ describe('accept - re-checks the approval bound to a checkout quote', () => {
     mockRateLimiterService.consume.mockResolvedValue({ allowed: true, remainingPoints: 9, msBeforeNext: 0 })
     const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
     const { getCachedRateLimiterService } = await import('@open-mercato/core/bootstrap')
+    const { setRateLimiterResolver } = await import('@open-mercato/shared/lib/ratelimit/helpers')
     ;(getAuthFromRequest as jest.Mock).mockResolvedValue(null)
     ;(getCachedRateLimiterService as jest.Mock).mockReturnValue(mockRateLimiterService)
+    setRateLimiterResolver(() => mockRateLimiterService as never)
   })
 
   test('refuses with 409 quote_requires_approval when no approval ever existed', async () => {

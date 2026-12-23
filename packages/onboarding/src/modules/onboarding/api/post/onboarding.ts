@@ -1,3 +1,8 @@
+import {
+  PublicRequestBodyTooLargeError,
+  publicRequestBodyTooLargeOkErrorSchema,
+  readPublicRequestJson,
+} from '@open-mercato/shared/lib/http/publicRequestBody'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -55,8 +60,9 @@ export async function POST(req: Request) {
   }
   let payload: unknown
   try {
-    payload = await req.json()
-  } catch {
+    payload = await readPublicRequestJson(req)
+  } catch (error) {
+    if (error instanceof PublicRequestBodyTooLargeError) return NextResponse.json({ ok: false, error: 'payload_too_large' }, { status: 413 })
     return NextResponse.json({ ok: false, error: 'Invalid payload' }, { status: 400 })
   }
 
@@ -331,6 +337,7 @@ const onboardingPostDoc: OpenApiMethodDoc = {
     { status: 400, description: 'Validation failed', schema: onboardingErrorSchema },
     { status: 403, description: 'Signup blocked by operator jurisdiction screening policy', schema: onboardingErrorSchema },
     { status: 404, description: 'Self-service onboarding disabled', schema: onboardingErrorSchema },
+    { status: 413, description: 'Request body exceeds 1 MiB', schema: publicRequestBodyTooLargeOkErrorSchema },
     { status: 429, description: 'Too many onboarding submissions from this IP', schema: rateLimitErrorSchema },
     { status: 500, description: 'Unexpected server error', schema: onboardingErrorSchema },
     { status: 502, description: 'Outbound email could not be queued for delivery', schema: onboardingErrorSchema },

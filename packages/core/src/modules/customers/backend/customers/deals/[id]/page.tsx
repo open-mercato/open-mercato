@@ -33,6 +33,7 @@ import { DealPeopleSection } from '../../../../components/detail/DealPeopleSecti
 import { ConfirmDealLostDialog } from '../../../../components/detail/ConfirmDealLostDialog'
 import { DealLostSummaryDialog } from '../../../../components/detail/DealLostSummaryDialog'
 import { DealWonPopup } from '../../../../components/detail/DealWonPopup'
+import { lazyCompanySection } from '../../../../components/detail/lazyCompanySection'
 import { InlineActivityComposer } from '../../../../components/detail/InlineActivityComposer'
 import { PipelineStepper } from '../../../../components/detail/PipelineStepper'
 import { ReopenDealAction } from '../../../../components/detail/ReopenDealAction'
@@ -59,6 +60,8 @@ import { useDealInjectedTabs } from './hooks/useDealInjectedTabs'
 import { useDealMutationContext } from './hooks/useDealMutationContext'
 import { useDealPipeline } from './hooks/useDealPipeline'
 import { useScheduleDialog } from './hooks/useScheduleDialog'
+
+const DealLineItemsSection = lazyCompanySection(async () => (await import('../../../../components/dealLines/DealLineItemsSection')).default)
 
 export default function DealDetailPage({ params }: { params?: { id?: string } }) {
   const id = params?.id ?? ''
@@ -95,6 +98,7 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
   } = useDealData(id)
   const recordAccess = useRecordAccess(data?.deal)
   const canEditDeal = canManageDeal && recordAccess.canEdit
+  const canViewLines = !recordAccess.isHidden('valueAmount') && !recordAccess.isMasked('valueAmount')
   const [isDirty, setIsDirty] = React.useState(false)
   const {
     scheduleDialogOpen,
@@ -632,6 +636,18 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
           )
         }
 
+        if (activeTab === 'lines' && canViewLines) {
+          return (
+            <DealLineItemsSection
+              deal={data.deal}
+              canManage={canEditDeal}
+              dealBusy={isDirty || isSaving || isStageSaving}
+              onDealChanged={loadData}
+              runGuardedMutation={runMutationWithContext}
+            />
+          )
+        }
+
         if (activeTab === 'notes' && canViewNotes) {
           return (
             <NotesSection
@@ -754,7 +770,7 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
           <DealDetailTabs
             isLoadingInjectedTabs={injectedTabsLoading}
             activeTab={activeTab}
-            hiddenTabIds={hiddenTabIds}
+            hiddenTabIds={canViewLines ? hiddenTabIds : [...(hiddenTabIds ?? []), 'lines']}
             onTabChange={handleTabChange}
             injectedTabs={injectedTabs.map((tab) => ({ id: tab.id, label: tab.label, icon: tab.icon, priority: tab.priority }))}
             peopleCount={data.counts.people}
