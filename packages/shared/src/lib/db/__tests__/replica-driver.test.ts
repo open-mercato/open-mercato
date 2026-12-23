@@ -504,6 +504,16 @@ describe('instrumentReplicaPool', () => {
     expect(health.status).toBe('cooling')
   })
 
+  test('opens circuit breaker and marks fallback on EAI_AGAIN DNS failure during acquire', async () => {
+    const pool = createPool()
+    const health = new ReplicaHealth('replica:0', 1_000, () => 0, async () => undefined)
+    pool.connect.mockRejectedValueOnce(Object.assign(new Error('getaddrinfo EAI_AGAIN standby'), { code: 'EAI_AGAIN' }))
+    instrumentReplicaPool(pool as never, health)
+    const failure = await (pool.connect as () => Promise<unknown>)().catch((error: unknown) => error)
+    expect(replicaFallbackReason(failure)).toBe('connection')
+    expect(health.status).toBe('cooling')
+  })
+
   test('tags statement errors on clients, in promise and callback form, without affecting health for SQL errors', async () => {
     const pool = createPool()
     const health = new ReplicaHealth('replica:0', 1_000, () => 0, async () => undefined)
