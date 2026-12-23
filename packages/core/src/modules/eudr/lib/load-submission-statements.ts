@@ -1,3 +1,4 @@
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import type { EudrCommodity, EudrStatementStatus } from '../data/validators'
 
@@ -13,7 +14,8 @@ export async function loadSubmissionStatements(ids: string[]): Promise<Map<strin
     })
     if (!call.ok || !Array.isArray(call.result?.items)) return new Map()
     return new Map(call.result.items.map((item) => [item.id, item]))
-  } catch {
+  } catch (error) {
+    reportTelemetryError(error, { module: 'eudr', code: 'eudr.submission_statements_load_failed' })
     return new Map()
   }
 }

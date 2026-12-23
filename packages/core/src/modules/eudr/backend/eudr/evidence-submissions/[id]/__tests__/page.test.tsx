@@ -4,6 +4,7 @@
 import * as React from 'react'
 import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
+import { registerTelemetryErrorReporter } from '@open-mercato/shared/lib/telemetry/runtime'
 import { updateCrud } from '@open-mercato/ui/backend/utils/crud'
 import EditEudrEvidenceSubmissionPage from '../page'
 
@@ -146,6 +147,24 @@ describe('EditEudrEvidenceSubmissionPage optimistic-lock snapshot', () => {
     expect(crudFormPropsCapture.current?.deleteVisible).toBe(!readOnly)
     if (status === 'available' || status === 'submitted') {
       expect(screen.getByRole('link', { name: /eudr.statements.list.actions.view/ })).toHaveAttribute('href', '/backend/eudr/statements/stmt-1')
+    }
+  })
+
+  it('reports a failed statement lookup and keeps the submission read-only', async () => {
+    const failure = new TypeError('Failed to fetch')
+    apiCallMock
+      .mockResolvedValueOnce({ ok: true, result: { items: [{ ...submissionRecord(STALE_UPDATED_AT), statementId: 'stmt-1' }] } })
+      .mockRejectedValueOnce(failure)
+    const report = jest.fn()
+    const unregister = registerTelemetryErrorReporter(report)
+    try {
+      renderWithProviders(<EditEudrEvidenceSubmissionPage params={{ id: 'sub-1' }} />)
+      expect(await screen.findByTestId('mock-upload')).toBeDisabled()
+      expect(crudFormPropsCapture.current?.readOnly).toBe(true)
+      expect(report).toHaveBeenCalledTimes(1)
+      expect(report).toHaveBeenCalledWith(failure, { module: 'eudr', code: 'eudr.submission_statements_load_failed' })
+    } finally {
+      unregister()
     }
   })
 
