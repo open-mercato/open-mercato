@@ -47,7 +47,7 @@ Implement tenant/organization-scoped per-tool MCP mutation modes (`deny | approv
 - [x] 1.2 Extend mcp-exposure with per-tool resolution, ceiling, and observability — ca82dce0b18
 - [x] 1.3 Add AiMcpToolPolicy entity, migration, privacy, and data-exit — ecafdf41f30
 - [x] 1.4 Implement AiMcpToolPolicyRepository and DI-cached / live-recheck policy loader — 73783faf6c1
-- [ ] 1.5 Add ACL feature, event, and undoable ai_assistant.mcp_tool_policy.save command
+- [x] 1.5 Add ACL feature, event, and undoable ai_assistant.mcp_tool_policy.save command — dfe969b8887
 
 ### Phase 2: Runtime Enforcement & API Routes
 
