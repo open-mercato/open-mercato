@@ -2,6 +2,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { WebhookHandlerContext, WebhookHandlerPayload } from '@open-mercato/shared/lib/webhooks'
 
 const findOneWithDecryption = jest.fn()
+const findWithDecryption = jest.fn()
 const emitWebhooksEvent = jest.fn(async () => undefined)
 const enqueueInboundDispatch = jest.fn(async () => 'recheck-job-1')
 const reportError = jest.fn()
@@ -10,6 +11,7 @@ const loggerError = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: (...args: unknown[]) => findOneWithDecryption(...args),
+  findWithDecryption: (...args: unknown[]) => findWithDecryption(...args),
 }))
 jest.mock('@open-mercato/shared/lib/logger', () => {
   const mocked = {
@@ -118,6 +120,7 @@ beforeEach(() => {
   clearWebhookHandlers()
   resetInboundDispatchReclaimThrottle()
   findOneWithDecryption.mockReset()
+  findWithDecryption.mockReset()
   emitWebhooksEvent.mockClear()
   enqueueInboundDispatch.mockClear()
   reportError.mockClear()
@@ -245,15 +248,23 @@ it('isolates a failing handler, marks failed, reports telemetry, and still runs 
 it.each(['processed', 'duplicate'])('is idempotent when the ingestion is already %s', async (status) => {
   const em = makeEm({
     nativeUpdate: jest.fn(async () => 0),
-    findOne: jest.fn(async () => makeIngestion({ status })),
   })
+  findOneWithDecryption.mockResolvedValueOnce(makeIngestion({ status }))
   const handler = jest.fn(async () => ({ default: async () => undefined }))
   registerWebhookHandler({ meta: { source: 'stripe', event: '*', id: 'x' }, handler })
 
   await processInboundDispatchJob(em as unknown as EntityManager, job, ctx)
 
   expect(handler).not.toHaveBeenCalled()
-  expect(findOneWithDecryption).not.toHaveBeenCalled()
+  expect(em.findOne).not.toHaveBeenCalled()
+  expect(findOneWithDecryption).toHaveBeenCalledTimes(1)
+  expect(findOneWithDecryption).toHaveBeenCalledWith(
+    em,
+    expect.anything(),
+    { id: 'ing-1', tenantId: 't1', organizationId: 'o1' },
+    { fields: ['id', 'status', 'claimExpiresAt', 'updatedAt'], refresh: true },
+    { tenantId: 't1', organizationId: 'o1' },
+  )
   expect(enqueueInboundDispatch).not.toHaveBeenCalled()
   expect(emitWebhooksEvent).not.toHaveBeenCalled()
 })
@@ -261,12 +272,13 @@ it.each(['processed', 'duplicate'])('is idempotent when the ingestion is already
 it('returns early when the ingestion is missing in the verified scope', async () => {
   const em = makeEm({
     nativeUpdate: jest.fn(async () => 0),
-    findOne: jest.fn(async () => null),
   })
+  findOneWithDecryption.mockResolvedValueOnce(null)
 
   await processInboundDispatchJob(em as unknown as EntityManager, job, ctx)
 
-  expect(findOneWithDecryption).not.toHaveBeenCalled()
+  expect(em.findOne).not.toHaveBeenCalled()
+  expect(findOneWithDecryption).toHaveBeenCalledTimes(1)
   expect(enqueueInboundDispatch).not.toHaveBeenCalled()
   expect(emitWebhooksEvent).not.toHaveBeenCalled()
 })
@@ -276,19 +288,20 @@ it('does not double-dispatch an active unexpired processing lease and schedules 
   const expiresAt = new Date(now.getTime() + 45_000)
   const em = makeEm({
     nativeUpdate: jest.fn(async () => 0),
-    findOne: jest.fn(async () => makeIngestion({
-      status: 'processing',
-      claimToken: 'other-worker-token',
-      claimExpiresAt: expiresAt,
-    })),
   })
+  findOneWithDecryption.mockResolvedValueOnce(makeIngestion({
+    status: 'processing',
+    claimToken: 'other-worker-token',
+    claimExpiresAt: expiresAt,
+  }))
   const handler = jest.fn(async () => ({ default: async () => undefined }))
   registerWebhookHandler({ meta: { source: 'stripe', event: '*', id: 'x' }, handler })
 
   await processInboundDispatchJob(em as unknown as EntityManager, job, ctx, { now: () => now })
 
   expect(handler).not.toHaveBeenCalled()
-  expect(findOneWithDecryption).not.toHaveBeenCalled()
+  expect(em.findOne).not.toHaveBeenCalled()
+  expect(findOneWithDecryption).toHaveBeenCalledTimes(1)
   expect(emitWebhooksEvent).not.toHaveBeenCalled()
   expect(enqueueInboundDispatch).toHaveBeenCalledTimes(1)
   expect(enqueueInboundDispatch).toHaveBeenCalledWith(job, {
@@ -304,19 +317,20 @@ it('honors a fresh legacy processing row without claimExpiresAt and schedules a 
   const leaseMs = 60_000
   const em = makeEm({
     nativeUpdate: jest.fn(async () => 0),
-    findOne: jest.fn(async () => makeIngestion({
-      status: 'processing',
-      claimToken: null,
-      claimExpiresAt: null,
-      updatedAt,
-    })),
   })
+  findOneWithDecryption.mockResolvedValueOnce(makeIngestion({
+    status: 'processing',
+    claimToken: null,
+    claimExpiresAt: null,
+    updatedAt,
+  }))
   const handler = jest.fn(async () => ({ default: async () => undefined }))
   registerWebhookHandler({ meta: { source: 'stripe', event: '*', id: 'x' }, handler })
 
   await processInboundDispatchJob(em as unknown as EntityManager, job, ctx, { leaseMs, now: () => now })
 
   expect(handler).not.toHaveBeenCalled()
+  expect(em.findOne).not.toHaveBeenCalled()
   expect(enqueueInboundDispatch).toHaveBeenCalledWith(job, {
     startLocalWorker: false,
     delayMs: 31_000,
@@ -332,8 +346,8 @@ it('suppresses recheck enqueue when scheduleRecheck is false and propagates rech
   })
   const em = makeEm({
     nativeUpdate: jest.fn(async () => 0),
-    findOne: jest.fn(async () => active),
   })
+  findOneWithDecryption.mockResolvedValue(active)
 
   await processInboundDispatchJob(em as unknown as EntityManager, job, ctx, {
     now: () => now,
@@ -354,9 +368,10 @@ it('retries CAS once when a lost claim becomes claimable between UPDATE and SELE
       .mockResolvedValueOnce(0)
       .mockResolvedValueOnce(1)
       .mockResolvedValueOnce(1),
-    findOne: jest.fn(async () => makeIngestion({ status: 'received' })),
   })
-  findOneWithDecryption.mockResolvedValue(ingestion)
+  findOneWithDecryption
+    .mockResolvedValueOnce(makeIngestion({ status: 'received' }))
+    .mockResolvedValueOnce(ingestion)
   const calls: string[] = []
   registerWebhookHandler({
     meta: { source: 'stripe', event: '*', id: 'a' },
@@ -366,6 +381,7 @@ it('retries CAS once when a lost claim becomes claimable between UPDATE and SELE
   await processInboundDispatchJob(em as unknown as EntityManager, job, ctx)
 
   expect(calls).toEqual(['a'])
+  expect(em.findOne).not.toHaveBeenCalled()
   expect(em.nativeUpdate).toHaveBeenCalledTimes(3)
   expect(enqueueInboundDispatch).not.toHaveBeenCalled()
   expect(emitWebhooksEvent).toHaveBeenCalledWith('webhooks.inbound.processed', expect.anything())
@@ -517,11 +533,12 @@ it('schedules a short fallback recheck when CAS retries are exhausted against a 
   const now = new Date('2026-12-22T12:00:00.000Z')
   const em = makeEm({
     nativeUpdate: jest.fn(async () => 0),
-    findOne: jest.fn(async () => makeIngestion({ status: 'received' })),
   })
+  findOneWithDecryption.mockResolvedValue(makeIngestion({ status: 'received' }))
 
   await processInboundDispatchJob(em as unknown as EntityManager, job, ctx, { now: () => now })
 
+  expect(em.findOne).not.toHaveBeenCalled()
   expect(em.nativeUpdate).toHaveBeenCalledTimes(2)
   expect(enqueueInboundDispatch).toHaveBeenCalledTimes(1)
   expect(enqueueInboundDispatch).toHaveBeenCalledWith(job, {
@@ -555,15 +572,16 @@ it('caps lease duration and recheck delay within 32-bit timer bounds', async () 
   const farFutureExpiry = new Date(now.getTime() + 365 * 24 * 60 * 60 * 1000)
   const em = makeEm({
     nativeUpdate: jest.fn(async () => 0),
-    findOne: jest.fn(async () => makeIngestion({
-      status: 'processing',
-      claimToken: 'active-token',
-      claimExpiresAt: farFutureExpiry,
-    })),
   })
+  findOneWithDecryption.mockResolvedValueOnce(makeIngestion({
+    status: 'processing',
+    claimToken: 'active-token',
+    claimExpiresAt: farFutureExpiry,
+  }))
 
   await processInboundDispatchJob(em as unknown as EntityManager, job, ctx, { now: () => now })
 
+  expect(em.findOne).not.toHaveBeenCalled()
   expect(enqueueInboundDispatch).toHaveBeenCalledWith(job, {
     startLocalWorker: false,
     delayMs: MAX_INBOUND_DISPATCH_LEASE_MS,
@@ -606,9 +624,8 @@ describe('reclaimStaleInboundIngestions & maybeReclaimStaleInboundIngestions', (
     const leaseMs = 60_000
     const row1 = makeIngestion({ id: 'ing-stale-1', status: 'processing' })
     const row2 = makeIngestion({ id: 'ing-stale-2', status: 'processing' })
-    const em = makeEm({
-      find: jest.fn(async () => [row1, row2]),
-    })
+    const em = makeEm()
+    findWithDecryption.mockResolvedValueOnce([row1, row2])
     enqueueInboundDispatch
       .mockRejectedValueOnce(new Error('redis timeout'))
       .mockResolvedValueOnce('reclaim-ok')
@@ -623,7 +640,9 @@ describe('reclaimStaleInboundIngestions & maybeReclaimStaleInboundIngestions', (
     })
 
     expect(result).toEqual({ scanned: 2, enqueued: 1, failed: 1 })
-    expect(em.find).toHaveBeenCalledWith(
+    expect(em.find).not.toHaveBeenCalled()
+    expect(findWithDecryption).toHaveBeenCalledWith(
+      em,
       expect.anything(),
       expect.objectContaining({
         tenantId: 't1',
@@ -631,7 +650,13 @@ describe('reclaimStaleInboundIngestions & maybeReclaimStaleInboundIngestions', (
         sourceKey: 'stripe',
         status: 'processing',
       }),
-      expect.objectContaining({ limit: 10, refresh: true }),
+      expect.objectContaining({
+        fields: ['id', 'sourceKey', 'eventType', 'tenantId', 'organizationId', 'claimExpiresAt', 'updatedAt'],
+        orderBy: { updatedAt: 'ASC' },
+        limit: 10,
+        refresh: true,
+      }),
+      { tenantId: 't1', organizationId: 'o1' },
     )
     const bucket = Math.floor(now.getTime() / leaseMs)
     expect(enqueueInboundDispatch).toHaveBeenNthCalledWith(
@@ -658,9 +683,8 @@ describe('reclaimStaleInboundIngestions & maybeReclaimStaleInboundIngestions', (
   })
 
   it('throttles opportunistic reclaim per tenant/org/source scope and swallows sweep errors', async () => {
-    const em = makeEm({
-      find: jest.fn(async () => []),
-    })
+    const em = makeEm()
+    findWithDecryption.mockResolvedValue([])
     const t0 = new Date('2026-12-22T12:00:00.000Z')
     const t1 = new Date('2026-12-22T12:00:30.000Z')
     const t2 = new Date('2026-12-22T12:01:05.000Z')
@@ -679,7 +703,8 @@ describe('reclaimStaleInboundIngestions & maybeReclaimStaleInboundIngestions', (
       sourceKey: 'stripe',
       now: t1,
     })).resolves.toBeNull()
-    expect(em.find).toHaveBeenCalledTimes(1)
+    expect(em.find).not.toHaveBeenCalled()
+    expect(findWithDecryption).toHaveBeenCalledTimes(1)
 
     // Different scope is not throttled by t1/o1
     await expect(maybeReclaimStaleInboundIngestions(em as unknown as EntityManager, {
@@ -688,10 +713,10 @@ describe('reclaimStaleInboundIngestions & maybeReclaimStaleInboundIngestions', (
       sourceKey: 'stripe',
       now: t1,
     })).resolves.toEqual({ scanned: 0, enqueued: 0, failed: 0 })
-    expect(em.find).toHaveBeenCalledTimes(2)
+    expect(findWithDecryption).toHaveBeenCalledTimes(2)
 
     // After throttle window, sweep failure is reported and swallowed
-    em.find.mockRejectedValueOnce(new Error('db sweep error'))
+    findWithDecryption.mockRejectedValueOnce(new Error('db sweep error'))
     await expect(maybeReclaimStaleInboundIngestions(em as unknown as EntityManager, {
       tenantId: 't1',
       organizationId: 'o1',

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { parseNumberWithDefault } from '@open-mercato/shared/lib/number'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -261,7 +261,8 @@ export async function processInboundDispatchJob(
       break
     }
 
-    const current = await em.findOne(
+    const current = await findOneWithDecryption(
+      em,
       WebhookIngestionEntity,
       {
         id: job.ingestionId,
@@ -272,6 +273,7 @@ export async function processInboundDispatchJob(
         fields: ['id', 'status', 'claimExpiresAt', 'updatedAt'],
         refresh: true,
       },
+      { tenantId: job.tenantId, organizationId: job.organizationId },
     )
 
     if (!current || current.status === 'processed' || current.status === 'duplicate') {
@@ -519,7 +521,8 @@ export async function reclaimStaleInboundIngestions(
     Math.max(1, Math.floor(options.limit ?? DEFAULT_STALE_RECLAIM_LIMIT)),
   )
 
-  const staleRows = await em.find(
+  const staleRows = await findWithDecryption(
+    em,
     WebhookIngestionEntity,
     {
       tenantId: options.tenantId,
@@ -537,6 +540,7 @@ export async function reclaimStaleInboundIngestions(
       limit,
       refresh: true,
     },
+    { tenantId: options.tenantId, organizationId: options.organizationId },
   )
 
   const windowBucket = Math.floor(now.getTime() / Math.max(leaseMs, 1))

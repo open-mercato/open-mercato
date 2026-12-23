@@ -28,6 +28,12 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
     where: unknown,
     options?: unknown,
   ) => em.findOne(entityName as never, where as never, options as never),
+  findWithDecryption: (
+    em: EntityManager,
+    entityName: unknown,
+    where: unknown,
+    options?: unknown,
+  ) => em.find(entityName as never, where as never, options as never),
 }))
 
 import {
