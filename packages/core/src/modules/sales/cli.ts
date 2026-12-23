@@ -8,6 +8,7 @@ import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared
 import { seedSalesTaxRates } from './lib/seeds'
 import { ensureExamplePaymentMethods, ensureExampleShippingMethods } from './seed/examples-data'
 import { seedSalesExamples } from './seed/examples'
+import { runPerfSeed } from './lib/perfSeed/run'
 import { seedRevenueScenarios } from './seed/revenueScenarios'
 import { runWithCacheTenant, type CacheStrategy } from '@open-mercato/cache'
 import { resolveOptionalBaseCurrencyResolver } from '@open-mercato/core/modules/dashboards/lib/optionalBaseCurrency'
@@ -219,6 +220,18 @@ const seedExamplesCommand: ModuleCli = {
   },
 }
 
+const seedPerfCommand: ModuleCli = {
+  databaseAccess: 'tenant-or-maintenance' as const,
+  command: 'seed-perf',
+  async run(rest) {
+    process.exitCode = await runPerfSeed(rest, {
+      createContainer: () => createRequestContainer(),
+      writeLine: (line) => console.log(line),
+      writeError: (line) => console.error(line),
+    })
+  },
+}
+
 const seedRevenueScenariosCommand: ModuleCli = {
   command: 'seed-revenue-scenarios',
   async run(rest) {
@@ -247,7 +260,7 @@ const seedRevenueScenariosCommand: ModuleCli = {
   },
 }
 
-export default [
+const salesCliCommands: ModuleCli[] = [
   seedTaxRatesCommand,
   seedStatusesCommand,
   seedAdjustmentKindsCommand,
@@ -255,5 +268,8 @@ export default [
   seedShippingMethodsCommand,
   seedPaymentMethodsCommand,
   seedExamplesCommand,
+  seedPerfCommand,
   seedRevenueScenariosCommand,
 ]
+
+export default salesCliCommands

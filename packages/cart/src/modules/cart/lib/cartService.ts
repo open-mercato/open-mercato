@@ -26,11 +26,18 @@ import { getCartCheckoutView, resolveCheckoutCartRefByToken } from './checkoutVi
 import { hashCartToken } from './token'
 import type { CartServiceCheckoutCartRef, CartServiceCheckoutView, CartServiceCheckoutViewInput } from './checkoutView'
 
-import { getCartSalesSnapshot } from './toSalesSnapshots'
-import type { CartSalesSnapshot, GetCartSalesSnapshotInput } from './toSalesSnapshots'
+import { getCartCheckoutPricingInput, getCartSalesSnapshot } from './toSalesSnapshots'
+import type {
+  CartCheckoutPricingInput,
+  CartCheckoutPromotionContext,
+  CartSalesSnapshot,
+  GetCartCheckoutPricingInputArgs,
+  GetCartSalesSnapshotInput,
+} from './toSalesSnapshots'
 
 export type { CartServiceCheckoutCartRef, CartServiceCheckoutView, CartServiceCheckoutViewInput }
 export type { CartSalesSnapshot, GetCartSalesSnapshotInput }
+export type { CartCheckoutPricingInput, CartCheckoutPromotionContext, GetCartCheckoutPricingInputArgs }
 
 // Step 7.5 — §9/§3.1a's own prose repeatedly says `cartService.lock`/`.unlock`/
 // `.markConverted` ("checkout calls the DI service/command directly, in-process") — but
@@ -151,6 +158,14 @@ export type CartService = {
    */
   getSalesSnapshot?(input: GetCartSalesSnapshotInput): Promise<CartSalesSnapshot>
   /**
+   * §3.1a (rev 10.20): `getSalesSnapshot`'s lines, adjustments, applied codes, totals, currency and
+   * `updatedAt` for a scoped basket, plus the promotion context `cart.reprice` evaluates (non-flagged,
+   * non-gift items, the buyer, every entered code). No lock, no write; `null` for an unknown,
+   * out-of-scope or proposal cart. Optional so a replacement still compiles; checkout then shows no
+   * delivery discount and stores no `quoted_totals`.
+   */
+  getCheckoutPricingInput?(input: GetCartCheckoutPricingInputArgs): Promise<CartCheckoutPricingInput | null>
+  /**
    * §3.1a (rev 10.1): a `kind = 'basket'` cart of the tenant within `organizationIds` (`null` =
    * every organization of the tenant, `[]` = none), or `null`.
    */
@@ -266,6 +281,11 @@ export class CartServiceImpl implements CartService {
 
   async getSalesSnapshot(input: GetCartSalesSnapshotInput): Promise<CartSalesSnapshot> {
     return getCartSalesSnapshot(this.container.resolve<EntityManager>('em').fork(), input)
+  }
+
+  async getCheckoutPricingInput(input: GetCartCheckoutPricingInputArgs): Promise<CartCheckoutPricingInput | null> {
+    if (!isUuid(input.cartId) || !isUuid(input.tenantId) || !isUuid(input.organizationId)) return null
+    return getCartCheckoutPricingInput(this.container.resolve<EntityManager>('em').fork(), input)
   }
 
   async getForOrganizations(input: CartServiceGetForOrganizationsInput): Promise<CartSummary | null> {

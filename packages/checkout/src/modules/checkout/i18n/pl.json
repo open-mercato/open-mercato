@@ -452,6 +452,7 @@
   "checkout.sessions.errors.delivery_unavailable": "Dla tego adresu nie ma dostępnej opcji dostawy. Sprawdź adres wysyłki lub skontaktuj się ze sklepem.",
   "checkout.sessions.errors.invalid_request": "Żądanie jest nieprawidłowe.",
   "checkout.sessions.errors.not_found": "Nie znaleziono sesji płatności.",
+  "checkout.sessions.errors.payment_method_unavailable": "Ta metoda płatności nie jest dostępna dla tego zamówienia. Wybierz inną.",
   "checkout.sessions.errors.rate_limited": "Zbyt wiele żądań zamówienia. Spróbuj ponownie później.",
   "checkout.sessions.errors.sales_channel_unresolved": "Dla tego koszyka nie skonfigurowano kanału sprzedaży.",
   "checkout.sessions.errors.session_not_open": "Tej sesji płatności nie można już zmienić.",
