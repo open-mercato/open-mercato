@@ -1167,7 +1167,7 @@ describe('Ms365ChannelAdapter.sendMessage', () => {
       },
     })
     const mime = drafts[0].toString('utf-8')
-    expect(mime).toContain('From: "Alice Example" <alice@contoso.com>')
+    expect(mime).toContain('From: Alice Example <alice@contoso.com>')
     expect(mime).toContain('To: bob@example.com')
     expect(mime).toContain('Subject: Hello')
     expect(mime).toContain('In-Reply-To: <orig@example.com>')
