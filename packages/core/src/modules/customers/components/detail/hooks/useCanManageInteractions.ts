@@ -12,9 +12,10 @@ const MANAGE_INTERACTIONS_FEATURE = 'customers.interactions.manage'
  * permission is confirmed. The server enforces the feature either way; this only keeps a
  * view-only user from being offered actions that would be refused.
  */
-export function useCanManageInteractions(): boolean {
+export function useCanManageInteractions({ enabled = true }: { enabled?: boolean } = {}): boolean {
   const [canManage, setCanManage] = React.useState(false)
   React.useEffect(() => {
+    if (!enabled) return
     const controller = new AbortController()
     let cancelled = false
     apiCall<{ granted?: unknown[] }>('/api/auth/feature-check', {
@@ -37,6 +38,6 @@ export function useCanManageInteractions(): boolean {
       cancelled = true
       controller.abort()
     }
-  }, [])
+  }, [enabled])
   return canManage
 }

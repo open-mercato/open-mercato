@@ -11,6 +11,7 @@ const buyerRoleId = '66666666-6666-4666-8666-666666666663'
 
 const mockGetCustomerAuthFromRequest = jest.fn()
 const mockRequireCustomerFeature = jest.fn()
+const mockFindOneWithDecryption = jest.fn()
 const mockFindWithDecryption = jest.fn()
 const mockLoadAcl = jest.fn()
 const mockSoftDelete = jest.fn(async () => undefined)
@@ -20,6 +21,7 @@ const mockEmitCustomerAccountsEvent = jest.fn().mockResolvedValue(undefined)
 const em = {
   findOne: jest.fn(),
   find: jest.fn(),
+  nativeUpdate: jest.fn(async () => 1),
 }
 
 const container = {
@@ -42,6 +44,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 }))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
+  findOneWithDecryption: (...args: unknown[]) => mockFindOneWithDecryption(...args),
   findWithDecryption: (...args: unknown[]) => mockFindWithDecryption(...args),
 }))
 
@@ -67,7 +70,7 @@ describe('DELETE /api/customer_accounts/portal/users/[id] (#9121)', () => {
       customerEntityId,
     })
     mockRequireCustomerFeature.mockResolvedValue(undefined)
-    em.findOne.mockResolvedValue({
+    mockFindOneWithDecryption.mockResolvedValue({
       id: targetUserId,
       email: 'target@example.com',
       tenantId,
@@ -139,13 +142,118 @@ describe('DELETE /api/customer_accounts/portal/users/[id] (#9121)', () => {
 
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({ ok: true })
+    expect(mockFindOneWithDecryption).toHaveBeenCalledWith(
+      em,
+      expect.anything(),
+      {
+        id: targetUserId,
+        customerEntityId,
+        tenantId,
+        organizationId,
+        deletedAt: null,
+      },
+      undefined,
+      { tenantId, organizationId },
+    )
+    expect(em.findOne).not.toHaveBeenCalled()
     expect(mockSoftDelete).toHaveBeenCalledWith(targetUserId, { tenantId, organizationId })
     expect(mockRevokeAllUserSessions).toHaveBeenCalledWith(targetUserId)
     expect(mockEmitCustomerAccountsEvent).toHaveBeenCalledWith(
       'customer_accounts.user.deleted',
-      expect.objectContaining({ id: targetUserId, tenantId, organizationId }),
+      { id: targetUserId, email: 'target@example.com', tenantId, organizationId },
+      { tenantId, organizationId, persistent: true },
+    )
+  })
+
+  it('surfaces a deletion enqueue failure after the user deletion commits', async () => {
+    const enqueueError = new Error('test enqueue failure')
+    const deletion = Promise.withResolvers<undefined>()
+    const deletionStarted = Promise.withResolvers<void>()
+    mockSoftDelete.mockImplementationOnce(() => {
+      deletionStarted.resolve()
+      return deletion.promise
+    })
+    mockEmitCustomerAccountsEvent.mockRejectedValueOnce(enqueueError)
+
+    const response = DELETE(makeDeleteRequest(), { params: { id: targetUserId } })
+    await Promise.race([deletionStarted.promise, response])
+    expect(mockEmitCustomerAccountsEvent).not.toHaveBeenCalled()
+    deletion.resolve(undefined)
+
+    await expect(response).rejects.toBe(enqueueError)
+    expect(mockRevokeAllUserSessions).toHaveBeenCalledWith(targetUserId)
+    expect(em.nativeUpdate).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ id: targetUserId, tenantId, organizationId, deletionCleanupPendingAt: { $ne: null } }),
+      expect.objectContaining({ deletionCleanupAttempts: 1, deletionCleanupNextAttemptAt: expect.any(Date) }),
+    )
+  })
+
+  it('resumes and clears pending deletion cleanup when portal DELETE is retried after an enqueue failure', async () => {
+    mockFindOneWithDecryption.mockImplementation(async (_em: unknown, _entity: unknown, where: Record<string, unknown>) => {
+      if (where.deletedAt === null) return null
+      if (where.deletionCleanupPendingAt) {
+        return {
+          id: targetUserId,
+          email: `erased+${targetUserId}@erased.invalid`,
+          tenantId,
+          organizationId,
+          customerEntityId,
+          deletedAt: new Date('2026-12-22T10:00:00.000Z'),
+          deletionCleanupPendingAt: new Date('2026-12-22T10:00:00.000Z'),
+          deletionCleanupAttempts: 1,
+        }
+      }
+      return null
+    })
+
+    const res = await DELETE(makeDeleteRequest(), { params: { id: targetUserId } })
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ ok: true })
+    expect(mockFindOneWithDecryption).toHaveBeenNthCalledWith(
+      2,
+      em,
+      expect.anything(),
+      {
+        id: targetUserId,
+        customerEntityId,
+        tenantId,
+        organizationId,
+        deletedAt: { $ne: null },
+        deletionCleanupPendingAt: { $ne: null },
+      },
+      undefined,
       { tenantId, organizationId },
     )
+    expect(em.findOne).not.toHaveBeenCalled()
+    expect(mockSoftDelete).not.toHaveBeenCalled()
+    expect(mockRevokeAllUserSessions).toHaveBeenCalledWith(targetUserId)
+    expect(mockEmitCustomerAccountsEvent).toHaveBeenCalledWith(
+      'customer_accounts.user.deleted',
+      { id: targetUserId, email: `erased+${targetUserId}@erased.invalid`, tenantId, organizationId },
+      { tenantId, organizationId, persistent: true },
+    )
+    expect(em.nativeUpdate).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ id: targetUserId, tenantId, organizationId, deletionCleanupPendingAt: { $ne: null } }),
+      {
+        deletionCleanupPendingAt: null,
+        deletionCleanupDeletedBy: null,
+        deletionCleanupNextAttemptAt: null,
+        deletionCleanupAttempts: 0,
+      },
+    )
+  })
+
+  it('returns 404 when repeating portal DELETE for a deleted user without pending cleanup', async () => {
+    mockFindOneWithDecryption.mockResolvedValue(null)
+
+    const res = await DELETE(makeDeleteRequest(), { params: { id: targetUserId } })
+
+    expect(res.status).toBe(404)
+    expect(mockSoftDelete).not.toHaveBeenCalled()
+    expect(mockEmitCustomerAccountsEvent).not.toHaveBeenCalled()
   })
 
   it('allows a Portal Admin to delete a target holding portal_admin or non-assignable roles', async () => {
@@ -155,6 +263,20 @@ describe('DELETE /api/customer_accounts/portal/users/[id] (#9121)', () => {
 
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({ ok: true })
+    expect(mockFindOneWithDecryption).toHaveBeenCalledWith(
+      em,
+      expect.anything(),
+      {
+        id: targetUserId,
+        customerEntityId,
+        tenantId,
+        organizationId,
+        deletedAt: null,
+      },
+      undefined,
+      { tenantId, organizationId },
+    )
+    expect(em.findOne).not.toHaveBeenCalled()
     expect(mockSoftDelete).toHaveBeenCalledWith(targetUserId, { tenantId, organizationId })
     expect(mockRevokeAllUserSessions).toHaveBeenCalledWith(targetUserId)
   })

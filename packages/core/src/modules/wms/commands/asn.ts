@@ -1,7 +1,12 @@
 import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
-import { withRequiredFeatures } from './featureGuard'
+import {
+  assertRecordCommandFeatures,
+  resolveInputFeatureScope,
+  withRequiredFeatures,
+  type CommandFeatureRequirement,
+} from './featureGuard'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
@@ -117,6 +122,9 @@ type ReceivingLineSnapshot = {
   updatedAt: string
 }
 
+const ASN_FEATURES = [['wms.manage_asn']] as const
+const RECEIVE_FEATURES = [['wms.receive_inventory']] as const
+
 function resolveScope(
   ctx: CommandRuntimeContext,
   fallback?: { tenantId?: string | null; organizationId?: string | null },
@@ -199,11 +207,11 @@ async function loadAsn(
   ctx: CommandRuntimeContext,
   id: string,
   scope?: { tenantId?: string | null; organizationId?: string | null },
+  requiredFeatures: CommandFeatureRequirement = ASN_FEATURES,
 ): Promise<Asn> {
   const asn = await findOneWithDecryption(em, Asn, { id, deletedAt: null }, undefined, resolveScope(ctx, scope))
   if (!asn) throw new CrudHttpError(404, { error: 'ASN not found.' })
-  ensureTenantScope(ctx, asn.tenantId)
-  ensureOrganizationScope(ctx, asn.organizationId)
+  await assertRecordCommandFeatures(ctx, asn, requiredFeatures)
   return asn
 }
 
@@ -219,6 +227,7 @@ async function withLockedAsn<T>(
   id: string,
   scope: Scope,
   fn: (asn: Asn, trx: EntityManager) => Promise<T>,
+  requiredFeatures: CommandFeatureRequirement = ASN_FEATURES,
 ): Promise<T> {
   return em.transactional(async (trx) => {
     const asn = await findOneWithDecryption(
@@ -229,8 +238,7 @@ async function withLockedAsn<T>(
       scope,
     )
     if (!asn) throw new CrudHttpError(404, { error: 'ASN not found.' })
-    ensureTenantScope(ctx, asn.tenantId)
-    ensureOrganizationScope(ctx, asn.organizationId)
+    await assertRecordCommandFeatures(ctx, asn, requiredFeatures)
     return fn(asn, trx)
   })
 }
@@ -287,6 +295,7 @@ async function loadReceivingLine(
   em: EntityManager,
   ctx: CommandRuntimeContext,
   id: string,
+  requiredFeatures: CommandFeatureRequirement = ASN_FEATURES,
 ): Promise<ReceivingLine> {
   const line = await findOneWithDecryption(
     em,
@@ -296,12 +305,17 @@ async function loadReceivingLine(
     resolveScope(ctx),
   )
   if (!line) throw new CrudHttpError(404, { error: 'Receiving line not found.' })
-  ensureTenantScope(ctx, line.tenantId)
-  ensureOrganizationScope(ctx, line.organizationId)
+  await assertRecordCommandFeatures(ctx, line, requiredFeatures)
   return line
 }
 
-async function requireWarehouse(em: EntityManager, ctx: CommandRuntimeContext, warehouseId: string, scope: Scope) {
+async function requireWarehouse(
+  em: EntityManager,
+  ctx: CommandRuntimeContext,
+  warehouseId: string,
+  scope: Scope,
+  requiredFeatures: CommandFeatureRequirement = ASN_FEATURES,
+) {
   const warehouse = await findOneWithDecryption(
     em,
     Warehouse,
@@ -310,8 +324,7 @@ async function requireWarehouse(em: EntityManager, ctx: CommandRuntimeContext, w
     scope,
   )
   if (!warehouse) throw new CrudHttpError(404, { error: 'Warehouse not found.' })
-  ensureTenantScope(ctx, warehouse.tenantId)
-  ensureOrganizationScope(ctx, warehouse.organizationId)
+  await assertRecordCommandFeatures(ctx, warehouse, requiredFeatures)
   return warehouse
 }
 
@@ -1369,8 +1382,7 @@ const updateReceivingLineCommand: CommandHandler<ReceivingLineUpdateInput, { lin
         resolveScope(ctx),
       )
       if (!unlocked) throw new CrudHttpError(404, { error: 'Receiving line not found.' })
-      ensureTenantScope(ctx, unlocked.tenantId)
-      ensureOrganizationScope(ctx, unlocked.organizationId)
+      await assertRecordCommandFeatures(ctx, unlocked, ASN_FEATURES)
       const asnId = typeof unlocked.asn === 'string' ? unlocked.asn : unlocked.asn.id
       const scope = { tenantId: unlocked.tenantId, organizationId: unlocked.organizationId }
 
@@ -1382,8 +1394,7 @@ const updateReceivingLineCommand: CommandHandler<ReceivingLineUpdateInput, { lin
         scope,
       )
       if (!asn) throw new CrudHttpError(404, { error: 'ASN not found.' })
-      ensureTenantScope(ctx, asn.tenantId)
-      ensureOrganizationScope(ctx, asn.organizationId)
+      await assertRecordCommandFeatures(ctx, asn, ASN_FEATURES)
       assertAsnMutable(asn)
 
       const locked = await findOneWithDecryption(
@@ -1394,8 +1405,7 @@ const updateReceivingLineCommand: CommandHandler<ReceivingLineUpdateInput, { lin
         scope,
       )
       if (!locked) throw new CrudHttpError(404, { error: 'Receiving line not found.' })
-      ensureTenantScope(ctx, locked.tenantId)
-      ensureOrganizationScope(ctx, locked.organizationId)
+      await assertRecordCommandFeatures(ctx, locked, ASN_FEATURES)
       await enforceCommandOptimisticLockWithGuards(ctx.container, {
         resourceKind: WMS_RECEIVING_LINE_RESOURCE,
         resourceId: locked.id,
@@ -1529,8 +1539,7 @@ const deleteReceivingLineCommand: CommandHandler<{ id: string }, { lineId: strin
         resolveScope(ctx),
       )
       if (!unlocked) throw new CrudHttpError(404, { error: 'Receiving line not found.' })
-      ensureTenantScope(ctx, unlocked.tenantId)
-      ensureOrganizationScope(ctx, unlocked.organizationId)
+      await assertRecordCommandFeatures(ctx, unlocked, ASN_FEATURES)
       const asnId = typeof unlocked.asn === 'string' ? unlocked.asn : unlocked.asn.id
       const scope = { tenantId: unlocked.tenantId, organizationId: unlocked.organizationId }
 
@@ -1542,8 +1551,7 @@ const deleteReceivingLineCommand: CommandHandler<{ id: string }, { lineId: strin
         scope,
       )
       if (!asn) throw new CrudHttpError(404, { error: 'ASN not found.' })
-      ensureTenantScope(ctx, asn.tenantId)
-      ensureOrganizationScope(ctx, asn.organizationId)
+      await assertRecordCommandFeatures(ctx, asn, ASN_FEATURES)
       assertAsnMutable(asn)
 
       const locked = await findOneWithDecryption(
@@ -1554,8 +1562,7 @@ const deleteReceivingLineCommand: CommandHandler<{ id: string }, { lineId: strin
         scope,
       )
       if (!locked) throw new CrudHttpError(404, { error: 'Receiving line not found.' })
-      ensureTenantScope(ctx, locked.tenantId)
-      ensureOrganizationScope(ctx, locked.organizationId)
+      await assertRecordCommandFeatures(ctx, locked, ASN_FEATURES)
       await enforceCommandOptimisticLockWithGuards(ctx.container, {
         resourceKind: WMS_RECEIVING_LINE_RESOURCE,
         resourceId: locked.id,
@@ -1752,8 +1759,7 @@ const receiveAsnLineCommand: CommandHandler<AsnReceiveLineInput, ReceiveAsnLineR
           scope,
         )
         if (!asn) throw new CrudHttpError(404, { error: 'ASN not found.' })
-        ensureTenantScope(ctx, asn.tenantId)
-        ensureOrganizationScope(ctx, asn.organizationId)
+        await assertRecordCommandFeatures(ctx, asn, RECEIVE_FEATURES)
         assertAsnMutable(asn)
 
         const line = await findOneWithDecryption(
@@ -1764,8 +1770,7 @@ const receiveAsnLineCommand: CommandHandler<AsnReceiveLineInput, ReceiveAsnLineR
           scope,
         )
         if (!line) throw new CrudHttpError(404, { error: 'Receiving line not found.' })
-        ensureTenantScope(ctx, line.tenantId)
-        ensureOrganizationScope(ctx, line.organizationId)
+        await assertRecordCommandFeatures(ctx, line, RECEIVE_FEATURES)
 
         const lineAsnId = typeof line.asn === 'string' ? line.asn : line.asn.id
         if (lineAsnId !== asn.id) {
@@ -1916,8 +1921,7 @@ const receiveAsnLineCommand: CommandHandler<AsnReceiveLineInput, ReceiveAsnLineR
         scope,
       )
       if (!asn) throw new CrudHttpError(404, { error: 'ASN not found.' })
-      ensureTenantScope(ctx, asn.tenantId)
-      ensureOrganizationScope(ctx, asn.organizationId)
+      await assertRecordCommandFeatures(ctx, asn, RECEIVE_FEATURES)
       assertAsnMutable(asn)
 
       const line = await findOneWithDecryption(
@@ -1928,8 +1932,7 @@ const receiveAsnLineCommand: CommandHandler<AsnReceiveLineInput, ReceiveAsnLineR
         scope,
       )
       if (!line) throw new CrudHttpError(404, { error: 'Receiving line not found.' })
-      ensureTenantScope(ctx, line.tenantId)
-      ensureOrganizationScope(ctx, line.organizationId)
+      await assertRecordCommandFeatures(ctx, line, RECEIVE_FEATURES)
 
       const lineAsnId = typeof line.asn === 'string' ? line.asn : line.asn.id
       if (lineAsnId !== asn.id) {
@@ -2295,8 +2298,7 @@ const closeAsnCommand: CommandHandler<AsnCloseInput, { asnId: string; status: As
         scope,
       )
       if (!asn) throw new CrudHttpError(404, { error: 'ASN not found.' })
-      ensureTenantScope(ctx, asn.tenantId)
-      ensureOrganizationScope(ctx, asn.organizationId)
+      await assertRecordCommandFeatures(ctx, asn, ASN_FEATURES)
       await enforceCommandOptimisticLockWithGuards(ctx.container, {
         resourceKind: WMS_ASN_RESOURCE,
         resourceId: asn.id,
@@ -2345,11 +2347,11 @@ const closeAsnCommand: CommandHandler<AsnCloseInput, { asnId: string; status: As
     buildCrudLog(ctx, input, result?.asnId ?? null, 'wms.audit.asn.close', 'Complete ASN', WMS_ASN_RESOURCE),
 }
 
-registerCommand(withRequiredFeatures(createAsnCommand, [['wms.manage_asn']]))
-registerCommand(withRequiredFeatures(updateAsnCommand, [['wms.manage_asn']]))
-registerCommand(withRequiredFeatures(deleteAsnCommand, [['wms.manage_asn']]))
-registerCommand(withRequiredFeatures(createReceivingLineCommand, [['wms.manage_asn']]))
-registerCommand(withRequiredFeatures(updateReceivingLineCommand, [['wms.manage_asn']]))
-registerCommand(withRequiredFeatures(deleteReceivingLineCommand, [['wms.manage_asn']]))
-registerCommand(withRequiredFeatures(receiveAsnLineCommand, [['wms.receive_inventory']]))
-registerCommand(withRequiredFeatures(closeAsnCommand, [['wms.manage_asn']]))
+registerCommand(withRequiredFeatures(createAsnCommand, ASN_FEATURES, resolveInputFeatureScope))
+registerCommand(withRequiredFeatures(updateAsnCommand, ASN_FEATURES, resolveInputFeatureScope))
+registerCommand(withRequiredFeatures(deleteAsnCommand, ASN_FEATURES, resolveInputFeatureScope))
+registerCommand(withRequiredFeatures(createReceivingLineCommand, ASN_FEATURES, resolveInputFeatureScope))
+registerCommand(withRequiredFeatures(updateReceivingLineCommand, ASN_FEATURES, resolveInputFeatureScope))
+registerCommand(withRequiredFeatures(deleteReceivingLineCommand, ASN_FEATURES, resolveInputFeatureScope))
+registerCommand(withRequiredFeatures(receiveAsnLineCommand, RECEIVE_FEATURES, resolveInputFeatureScope))
+registerCommand(withRequiredFeatures(closeAsnCommand, ASN_FEATURES, resolveInputFeatureScope))

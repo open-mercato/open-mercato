@@ -594,7 +594,7 @@ as it always did (guarded by a regression test in `lib/__tests__/error-routing.t
   detail page, the run Gantt and the Studio's "Show last run" overlay all derive from it, so they
   cannot disagree about which steps ran or which routes were taken. Two inputs, deliberately ranked:
   `StepInstance` rows are AUTHORITATIVE for step state (one row per execution, carrying the status,
-  both timestamps, the measured duration and the attempt count), and `WorkflowEvent` rows are the
+  both timestamps and the attempt count; duration is derived from `exitedAt - enteredAt`), and `WorkflowEvent` rows are the
   fallback plus the ONLY source for the taken path — a transition leaves no row of its own. That
   ranking is a bug fix: the detail page reads the newest 100 events, so on a long run an early
   step's `STEP_ENTERED` has fallen off the page and an event-only derivation painted a completed
@@ -603,8 +603,12 @@ as it always did (guarded by a regression test in `lib/__tests__/error-routing.t
   pass them.
 - **`StepInstance` finally has a read surface.** `GET api/instances/[id]/steps` (feature
   `workflows.instances.view`, page size capped at 100) serves the per-step input/output/error/
-  duration/attempts the §8.3 inspector and the Gantt need. Before it, `inputData`, `outputData`,
-  `executionTimeMs` and `retryCount` were written by the engine and read by nothing.
+  timestamps/attempts the §8.3 inspector and the Gantt need. Before it, `inputData`, `outputData`,
+  and `retryCount` were written by the engine and read by nothing (the deprecated
+  `StepInstance.executionTimeMs` column is no longer written or selected as of 0.12.0 and remains
+  `lazy: true` until `DROP COLUMN` in 0.13.0; `GET api/instances/[id]/steps` retains a deprecated
+  in-memory `executionTimeMs` compatibility bridge derived from `exitedAt - enteredAt` for
+  `COMPLETED` steps until 0.13.0).
 - **The run detail is Flow / Timeline / Context / Raw.** Selecting a node inspects it (spec §8.3)
   instead of navigating away; sub-workflow navigation moved INTO the inspector, which lists every
   child a step spawned. The failure banner stays ABOVE the tabs — it is the reason an operator
@@ -673,8 +677,8 @@ as it always did (guarded by a regression test in `lib/__tests__/error-routing.t
   passes in one bucket therefore produce byte-identical rows; a pass after the bucket rolls over
   adds a row rather than mutating history. MUST NOT convert this to an incremental counter.
 - **Only metrics the engine actually populates ship.** `StepInstance.executionTimeMs` is
-  deliberately NOT used: `exitStep` writes it on the COMPLETED path only, and every FAILED path
-  leaves it null, so a "step p95" would be a success-only latency wearing the wrong name. Run
+  deprecated and no longer written or selected (removed from application usage in 0.12.0; physical
+  `DROP COLUMN` deferred to 0.13.0). Run
   duration is `startedAt` → the terminal timestamp instead. `successRate` counts the run's VERDICT
   (`outcome`), never its status: `partial_failure` and `compensated` are their own numbers.
   Mechanism: `apps/docs/docs/framework/workflows/run-outcomes.mdx`.

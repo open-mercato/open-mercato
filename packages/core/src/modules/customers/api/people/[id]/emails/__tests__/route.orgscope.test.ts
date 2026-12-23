@@ -90,4 +90,87 @@ describe('POST person emails — organization scoping', () => {
     expect(mockValidateMutation).not.toHaveBeenCalled()
     expect(mockSendAsUser).not.toHaveBeenCalled()
   })
+
+  it('rejects an oversized HTML body (> 100,000 chars) with 422', async () => {
+    ;(getAuthFromRequest as jest.Mock).mockResolvedValue({
+      sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-9',
+    })
+
+    const oversized = new Request(`http://localhost/api/customers/people/${PERSON_ID}/emails`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        userChannelId: CHANNEL_ID,
+        to: ['x@y.io'],
+        subject: 'hi',
+        body: '<'.repeat(100_001),
+        bodyFormat: 'html',
+      }),
+    })
+
+    const response = await POST(oversized, { params: { id: PERSON_ID } })
+
+    expect(response.status).toBe(422)
+    expect(mockValidateMutation).not.toHaveBeenCalled()
+    expect(mockSendAsUser).not.toHaveBeenCalled()
+  })
+
+  it('rejects an oversized plain-text body (> 50,000 chars) with 422', async () => {
+    ;(getAuthFromRequest as jest.Mock).mockResolvedValue({
+      sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-9',
+    })
+
+    const oversized = new Request(`http://localhost/api/customers/people/${PERSON_ID}/emails`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        userChannelId: CHANNEL_ID,
+        to: ['x@y.io'],
+        subject: 'hi',
+        body: 'a'.repeat(50_001),
+        bodyFormat: 'text',
+      }),
+    })
+
+    const response = await POST(oversized, { params: { id: PERSON_ID } })
+
+    expect(response.status).toBe(422)
+    expect(mockValidateMutation).not.toHaveBeenCalled()
+    expect(mockSendAsUser).not.toHaveBeenCalled()
+  })
+
+  it('accepts exact boundary lengths for plain-text (50,000) and default/HTML (100,000)', async () => {
+    ;(getAuthFromRequest as jest.Mock).mockResolvedValue({
+      sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-9',
+    })
+    ;(resolveOrganizationScopeForRequest as jest.Mock).mockResolvedValue({
+      selectedId: 'org-9', filterIds: ['org-9'], allowedIds: ['org-9'], tenantId: 'tenant-1',
+    })
+
+    const plainAtCap = new Request(`http://localhost/api/customers/people/${PERSON_ID}/emails`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        userChannelId: CHANNEL_ID,
+        to: ['x@y.io'],
+        subject: 'hi',
+        body: 'a'.repeat(50_000),
+        bodyFormat: 'text',
+      }),
+    })
+    expect((await POST(plainAtCap, { params: { id: PERSON_ID } })).status).toBe(200)
+
+    const defaultHtmlAtCap = new Request(`http://localhost/api/customers/people/${PERSON_ID}/emails`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        userChannelId: CHANNEL_ID,
+        to: ['x@y.io'],
+        subject: 'hi',
+        body: '<p>'.padEnd(100_000, 'a'),
+      }),
+    })
+    expect((await POST(defaultHtmlAtCap, { params: { id: PERSON_ID } })).status).toBe(200)
+    expect(mockSendAsUser).toHaveBeenCalledTimes(2)
+  })
 })
