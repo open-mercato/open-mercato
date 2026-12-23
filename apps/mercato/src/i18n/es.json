@@ -1663,6 +1663,8 @@
   "ui.perspectives.form.columns": "Columnas",
   "ui.perspectives.form.confirmCreate": "Crear vista",
   "ui.perspectives.form.makeDefault": "Hacer esta mi perspectiva predeterminada",
+  "ui.perspectives.form.makeDefaultRequiresSavedView": "Crea o selecciona una vista guardada antes de establecerla como predeterminada.",
+  "ui.perspectives.form.makeDefaultSharedViewHint": "Las vistas compartidas no se pueden establecer directamente como tu vista predeterminada personal. Clona esta vista para guardar primero una copia personal.",
   "ui.perspectives.form.nameLabel": "Nombre",
   "ui.perspectives.form.namePlaceholder": "ej. Mi vista condensada",
   "ui.perspectives.form.nameRequired": "Escribe un nombre para crear la vista",

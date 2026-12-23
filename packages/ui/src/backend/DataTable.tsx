@@ -2863,6 +2863,33 @@ function DataTableImpl<T extends RowData>({
     },
     onSuccess: (data) => {
       if (perspectiveTableId) {
+        if (data.perspective) {
+          const saved = data.perspective
+          queryClient.setQueryData<PerspectivesIndexResponse>(perspectiveQueryKey, (previous) => {
+            if (!previous) return previous
+            const exists = previous.perspectives.some((p) => p.id === saved.id)
+            const nextPerspectives = exists
+              ? previous.perspectives.map((p) => (
+                  p.id === saved.id
+                    ? saved
+                    : (saved.isDefault ? { ...p, isDefault: false } : p)
+                ))
+              : [
+                  saved,
+                  ...previous.perspectives.map((p) => (saved.isDefault ? { ...p, isDefault: false } : p)),
+                ]
+            const nextDefaultId = saved.isDefault
+              ? saved.id
+              : previous.defaultPerspectiveId === saved.id
+                ? null
+                : previous.defaultPerspectiveId
+            return {
+              ...previous,
+              perspectives: nextPerspectives,
+              defaultPerspectiveId: nextDefaultId,
+            }
+          })
+        }
         void queryClient.invalidateQueries({ queryKey: perspectiveQueryKey })
       }
       if (data.perspective) {
@@ -3306,6 +3333,11 @@ function DataTableImpl<T extends RowData>({
         ?? source.rolePerspectives.find((p) => p.id === id)
     }
 
+    const serverDefault = source.defaultPerspectiveId
+      ? tryResolve(source.defaultPerspectiveId)
+      : undefined
+    const hasControlledSorting = Boolean(sortingPropRef.current && sortingPropRef.current.length > 0)
+
     // Whatever was painted at mount — the server's initial settings or the
     // localStorage snapshot — is a paint-flash optimisation, not a source of
     // truth. Reconcile it against the server response exactly once per table:
@@ -3328,6 +3360,24 @@ function DataTableImpl<T extends RowData>({
       if (!localId) return
       const local = tryResolve(localId)
       if (local) {
+        // A personal default view wins over a different last-selected view's
+        // local snapshot on return/reload (#2036), unless the user already
+        // switched views in this session (`hydrated` exists while `snapshot` is null).
+        if (serverDefault && serverDefault.id !== local.id && (snapshot != null || hydrated == null)) {
+          const hasActiveHostFilter = Boolean(currentFilters)
+          const defaultHasFilter = isPersistedFilterTree(serverDefault.settings.filters)
+            && serverDefault.settings.filters.root.children.length > 0
+          const preserveFilterForDefaultSwitch = !!advancedFilter?.onApplyTree && (
+            (hasActiveHostFilter && !restoredFilterStillActive)
+            || (!hasActiveHostFilter && !defaultHasFilter)
+          )
+          applyPerspectiveSettings(serverDefault.settings, serverDefault.id, {
+            preserveAdvancedFilter: preserveFilterForDefaultSwitch,
+            preserveSorting: hasControlledSorting,
+          })
+          initialPerspectiveAppliedRef.current = true
+          return
+        }
         const serverUpdatedAt = local.updatedAt ? Date.parse(local.updatedAt) : NaN
         const serverIsNewer = snapshot != null
           && Number.isFinite(serverUpdatedAt)
@@ -3346,7 +3396,7 @@ function DataTableImpl<T extends RowData>({
           // it must not overwrite the filter currently on screen.
           applyPerspectiveSettings(local.settings, local.id, {
             preserveAdvancedFilter,
-            preserveSorting: Boolean(sortingPropRef.current && sortingPropRef.current.length > 0),
+            preserveSorting: hasControlledSorting,
           })
           initialPerspectiveAppliedRef.current = true
         }
@@ -3366,11 +3416,11 @@ function DataTableImpl<T extends RowData>({
     if (activePerspectiveId) {
       target = tryResolve(activePerspectiveId)
     }
+    if (!target && serverDefault) {
+      target = serverDefault
+    }
     const cookieId = readPerspectiveCookie(perspectiveTableId)
     if (!target && cookieId) target = tryResolve(cookieId)
-    if (!target && source.defaultPerspectiveId) {
-      target = tryResolve(source.defaultPerspectiveId)
-    }
     if (!target) {
       target = source.rolePerspectives.find((p) => p.isDefault)
     }
@@ -3383,7 +3433,6 @@ function DataTableImpl<T extends RowData>({
       // at all — the active view was deleted, unshared, or reassigned in
       // another session — so it must not clobber a host-owned advanced filter
       // either. A fresh mount with no snapshot keeps applying normally.
-      const hasControlledSorting = Boolean(sortingPropRef.current && sortingPropRef.current.length > 0)
       applyPerspectiveSettings(
         target.settings,
         target.id,
@@ -3397,9 +3446,10 @@ function DataTableImpl<T extends RowData>({
     } else if (orphanedSnapshotDropped) {
       applyPerspectiveSettings({}, null, {
         preserveAdvancedFilter,
-        preserveSorting: Boolean(sortingPropRef.current && sortingPropRef.current.length > 0),
+        preserveSorting: hasControlledSorting,
       })
     }
+    serverReconciledTableRef.current = perspectiveTableId
     initialPerspectiveAppliedRef.current = true
   }, [canUsePerspectives, perspectiveData, perspectiveTableId, perspectiveConfig, applyPerspectiveSettings, activePerspectiveId, advancedFilter?.onApplyTree, getCurrentSettings])
 

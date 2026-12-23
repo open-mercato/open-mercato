@@ -628,3 +628,153 @@ describe('DataTable localStorage snapshot vs. server perspective reconciliation 
     expect(revisited.getTree()).toEqual(newerTree)
   })
 })
+
+describe('DataTable default perspective priority on reload/return (#2036)', () => {
+  beforeEach(() => {
+    localStorage.clear()
+    for (const cookie of document.cookie ? document.cookie.split(';') : []) {
+      const name = cookie.split('=')[0].trim()
+      if (name) document.cookie = `${name}=; Path=/; Max-Age=0`
+    }
+  })
+
+  it('opens the server default perspective instead of a different last-selected snapshot on reload', () => {
+    writePerspectiveSnapshot(TABLE_ID, {
+      perspectiveId: 'persp-last',
+      settings: { searchValue: 'last-selected' },
+      updatedAt: SERVER_UPDATED_AT_MS + 60_000,
+    })
+    document.cookie = `om_table_perspective:${TABLE_ID}=persp-last; Path=/`
+
+    const defaultView = { ...buildPerspective('persp-default', 'default-search'), isDefault: true }
+    const lastView = buildPerspective('persp-last', 'last-selected')
+    const { searchChanges } = renderTable(
+      buildIndexResponse([defaultView, lastView], { defaultPerspectiveId: 'persp-default' }),
+    )
+
+    expect(searchChanges[searchChanges.length - 1]).toBe('default-search')
+    expect(readPerspectiveSnapshot(TABLE_ID)?.perspectiveId).toBe('persp-default')
+  })
+
+  it('opens the server default perspective instead of a last-selected cookie when no snapshot exists', () => {
+    document.cookie = `om_table_perspective:${TABLE_ID}=persp-last; Path=/`
+
+    const defaultView = { ...buildPerspective('persp-default', 'default-search'), isDefault: true }
+    const lastView = buildPerspective('persp-last', 'last-selected')
+    const { searchChanges } = renderTable(
+      buildIndexResponse([defaultView, lastView], { defaultPerspectiveId: 'persp-default' }),
+    )
+
+    expect(searchChanges[searchChanges.length - 1]).toBe('default-search')
+    expect(readPerspectiveSnapshot(TABLE_ID)?.perspectiveId).toBe('persp-default')
+  })
+
+  it('allows switching away from the default view in-session without snapping back, then restores the default on remount', () => {
+    const defaultTree = buildFilterTree('DefaultAlice')
+    const otherTree = buildFilterTree('OtherBob')
+    const defaultFilters = { ...serializeTreeForPersist(defaultTree) }
+    const otherFilters = { ...serializeTreeForPersist(otherTree) }
+
+    const defaultView = {
+      ...buildPerspective('persp-default', 'default-search'),
+      isDefault: true,
+      settings: { searchValue: 'default-search', filters: defaultFilters },
+    }
+    const otherView = {
+      ...buildPerspective('persp-other', 'other-search'),
+      settings: { searchValue: 'other-search', filters: otherFilters },
+    }
+    const response = buildIndexResponse([defaultView, otherView], { defaultPerspectiveId: 'persp-default' })
+
+    // Fresh mount with no snapshot: resolves to the default view.
+    const rendered = renderAdvancedFilterTable(response)
+    expect(rendered.viewApiRef.current?.getDirtyState().activePerspectiveId).toBe('persp-default')
+    expect(rendered.getTree()).toEqual(defaultTree)
+
+    // In-session switch to the non-default view must stay active.
+    fireEvent.click(screen.getByRole('button', { name: 'persp-default' }))
+    fireEvent.click(screen.getByRole('button', { name: 'persp-other' }))
+    expect(rendered.viewApiRef.current?.getDirtyState().activePerspectiveId).toBe('persp-other')
+    expect(rendered.getTree()).toEqual(otherTree)
+    expect(readPerspectiveSnapshot(TABLE_ID)?.perspectiveId).toBe('persp-other')
+
+    // A later refetch must not yank the user back during the same session.
+    act(() => {
+      rendered.queryClient.setQueryData(['table-perspectives', TABLE_ID], { ...response })
+    })
+    expect(rendered.viewApiRef.current?.getDirtyState().activePerspectiveId).toBe('persp-other')
+    rendered.unmount()
+
+    // Returning/reloading opens the marked default view again, with its saved filter.
+    const revisited = renderAdvancedFilterTable(response)
+    expect(revisited.viewApiRef.current?.getDirtyState().activePerspectiveId).toBe('persp-default')
+    expect(revisited.getTree()).toEqual(defaultTree)
+    expect(readPerspectiveSnapshot(TABLE_ID)?.perspectiveId).toBe('persp-default')
+  })
+
+  it('applies the default view saved filter even when the previous last-selected view had no filter', () => {
+    const defaultTree = buildFilterTree('DefaultOnly')
+    const defaultFilters = { ...serializeTreeForPersist(defaultTree) }
+    writePerspectiveSnapshot(TABLE_ID, {
+      perspectiveId: 'persp-empty',
+      settings: { searchValue: '' },
+      updatedAt: SERVER_UPDATED_AT_MS + 60_000,
+    })
+
+    const defaultView = {
+      ...buildPerspective('persp-default', 'default-search'),
+      isDefault: true,
+      settings: { searchValue: 'default-search', filters: defaultFilters },
+    }
+    const emptyView = buildPerspective('persp-empty', '')
+    const rendered = renderAdvancedFilterTable(
+      buildIndexResponse([defaultView, emptyView], { defaultPerspectiveId: 'persp-default' }),
+    )
+
+    expect(rendered.viewApiRef.current?.getDirtyState().activePerspectiveId).toBe('persp-default')
+    expect(rendered.getTree()).toEqual(defaultTree)
+  })
+
+  it('preserves a URL-derived advanced filter when reconciling to the default view, while keeping the default view filter for a bare revisit', () => {
+    const defaultTree = buildFilterTree('DefaultAlice')
+    const urlTree = buildFilterTree('UrlCharlie')
+    const defaultFilters = { ...serializeTreeForPersist(defaultTree) }
+    writePerspectiveSnapshot(TABLE_ID, {
+      perspectiveId: 'persp-other',
+      settings: { searchValue: 'other' },
+      updatedAt: SERVER_UPDATED_AT_MS + 60_000,
+    })
+
+    const defaultView = {
+      ...buildPerspective('persp-default', 'default-search'),
+      isDefault: true,
+      settings: { searchValue: 'default-search', filters: defaultFilters },
+    }
+    const otherView = buildPerspective('persp-other', 'other')
+    const response = buildIndexResponse([defaultView, otherView], { defaultPerspectiveId: 'persp-default' })
+
+    const rendered = renderAdvancedFilterTable(response, { initialTree: urlTree })
+    expect(rendered.viewApiRef.current?.getDirtyState().activePerspectiveId).toBe('persp-default')
+    expect(rendered.getTree()).toEqual(urlTree)
+    expect(rendered.appliedTrees).toHaveLength(0)
+    expect(readPerspectiveSnapshot(TABLE_ID)?.settings.filters).toEqual(defaultFilters)
+    rendered.unmount()
+
+    const bareRevisit = renderAdvancedFilterTable(response)
+    expect(bareRevisit.viewApiRef.current?.getDirtyState().activePerspectiveId).toBe('persp-default')
+    expect(bareRevisit.getTree()).toEqual(defaultTree)
+  })
+
+  it('keeps the last-selected cookie view when no default perspective is configured', () => {
+    document.cookie = `om_table_perspective:${TABLE_ID}=persp-second; Path=/`
+
+    const firstView = buildPerspective('persp-first', 'first-search')
+    const secondView = buildPerspective('persp-second', 'second-search')
+    const { searchChanges } = renderTable(
+      buildIndexResponse([firstView, secondView], { defaultPerspectiveId: null }),
+    )
+
+    expect(searchChanges[searchChanges.length - 1]).toBe('second-search')
+    expect(readPerspectiveSnapshot(TABLE_ID)?.perspectiveId).toBe('persp-second')
+  })
+})
