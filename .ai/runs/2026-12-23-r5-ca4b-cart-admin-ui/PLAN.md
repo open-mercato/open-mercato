@@ -20,7 +20,7 @@
 | 2 | 2.3 | Admin cart detail page with Re-price and its locale keys | inline | done | b94941d98c |
 | 2 | 2.4 | Translate the twelve Release-4 cart strings | inline | done | e16cf4e419 |
 | 3 | 3.1 | Playwright TC-CART-ADM-07 for the admin pages | inline | done | 205bc702d3 |
-| 3 | 3.2 | Upgrade note and cart AGENTS.md updates | inline | todo | — |
+| 3 | 3.2 | Upgrade note and cart AGENTS.md updates | inline | done | 6e5d990c26 |
 
 ## Goal
 
