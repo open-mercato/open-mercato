@@ -1,6 +1,7 @@
 /** @jest-environment node */
 
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 
 const mockSharp = jest.fn()
 jest.mock('sharp', () => ({
@@ -62,13 +63,14 @@ const mockRateLimiter = {
   trustProxyDepth: 0,
   consume: jest.fn(),
 }
+let registerRateLimiter = true
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => ({
     resolve: (key: string) => {
       if (key === 'em') return mockEm
       if (key === 'storageDriverFactory') return mockStorageDriverFactory
-      if (key === 'rateLimiterService') return mockRateLimiter
+      if (key === 'rateLimiterService') return registerRateLimiter ? mockRateLimiter : undefined
       return null
     },
   })),
@@ -85,6 +87,7 @@ describe('attachments image route for an anonymous visitor', () => {
 
   beforeEach(() => {
     jest.clearAllMocks()
+    registerRateLimiter = true
     mockRateLimiter.trustProxyDepth = 0
     mockRateLimiter.consume.mockResolvedValue({ allowed: true })
   })
@@ -136,6 +139,36 @@ describe('attachments image route for an anonymous visitor', () => {
     expect(response.status).toBe(503)
     expect(mockStorageDriverFactory.resolveForPartition).not.toHaveBeenCalled()
     expect(mockSharp).not.toHaveBeenCalled()
+  })
+
+  it('returns 503 without rendering when the rate limiter service is unregistered', async () => {
+    registerRateLimiter = false
+    const request = new Request('http://localhost/api/attachments/image/global-logo') as Parameters<ImageRoute['GET']>[0]
+
+    const response = await GET(request, { params: Promise.resolve({ id: 'global-logo' }) })
+
+    expect(response.status).toBe(503)
+    expect(mockEm.findOne).not.toHaveBeenCalled()
+    expect(mockStorageDriverFactory.resolveForPartition).not.toHaveBeenCalled()
+    expect(mockSharp).not.toHaveBeenCalled()
+  })
+
+  it('defers translation loading on allowed requests', async () => {
+    partitionIsPublic = true
+    mockSharp
+      .mockReturnValueOnce({ metadata: async () => ({ width: 1, height: 1, format: 'png' }) })
+      .mockReturnValueOnce({
+        resize: jest.fn().mockReturnThis(),
+        toBuffer: async () => Buffer.from('rendered-ok'),
+      })
+
+    const response = await GET(
+      new Request('http://localhost/api/attachments/image/global-logo') as Parameters<ImageRoute['GET']>[0],
+      { params: Promise.resolve({ id: 'global-logo' }) },
+    )
+
+    expect(response.status).toBe(200)
+    expect(resolveTranslations).not.toHaveBeenCalled()
   })
 
   it.each([

@@ -97,12 +97,14 @@ Behaviour, in order:
    Cache writes happen in the background and a write failure is reported separately without
    changing the response. Vector input never reaches Sharp.
 
-   The shared local thumbnail cache reserves space before each write across all partitions and
-   attachments. It keeps at most 256 MiB of thumbnails and 2,048 files, evicting the oldest
-   renditions by modification time. The next admitted write also prunes existing cache files.
-   A writer skips caching if another writer holds the cache lock. If the owner exits abruptly,
-   an operator can remove the abandoned `storage/.cache/thumbnails/.write-lock` directory after
-   confirming that the writer has stopped. Cache reads and image rendering remain available.
+   The shared local thumbnail cache enforces both the per-attachment cap (32 renditions) and a
+   global budget across all partitions and attachments inside its write lock. It keeps at most
+   256 MiB of thumbnails and 2,048 files, evicting the oldest renditions by modification time
+   without double-counting overwrites of an existing rendition. The next admitted write also
+   prunes existing cache files. A writer skips caching if another writer holds the cache lock.
+   If the owner exits abruptly, an operator can remove the abandoned
+   `storage/.cache/thumbnails/.write-lock` directory after confirming that the writer has
+   stopped. Cache reads and image rendering remain available.
 
    The HTTP image route uses the existing rate limiter before database, storage or image work.
    It allows 120 requests per minute per authenticated tenant/principal or trusted client IP.
@@ -393,6 +395,9 @@ Regression proofs:
 
 ## Changelog
 
+- 2026-12-23 — Carry-forward review of #13200 (#13178) after #13179 landed: runs per-attachment
+  eviction inside the write lock before global space reservation, excludes overwritten cache keys
+  from global space accounting, and defers translation loading on allowed image requests.
 - 2026-12-19 — #13178 adds HTTP rendition request budgets and bounds the shared local thumbnail
   cache. Route tests exercise ordinary requests against mocked limiter decisions, and cache tests
   verify cross-partition eviction, write contention and recovery after a failed write.

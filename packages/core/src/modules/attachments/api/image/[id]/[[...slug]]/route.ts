@@ -78,22 +78,31 @@ async function checkImageRequestBudget(
 ) {
   if (!readRateLimitEnabled()) return null
   const rateLimiter = container.resolve<RateLimiterService>('rateLimiterService', { allowUnregistered: true })
-  const { t } = await resolveTranslations()
-  const unavailableMessage = t(RATE_LIMIT_UNAVAILABLE_KEY, RATE_LIMIT_UNAVAILABLE_FALLBACK)
-  if (!rateLimiter) return rateLimitUnavailableResponse(unavailableMessage)
+  if (!rateLimiter) {
+    const { t } = await resolveTranslations()
+    return rateLimitUnavailableResponse(t(RATE_LIMIT_UNAVAILABLE_KEY, RATE_LIMIT_UNAVAILABLE_FALLBACK))
+  }
 
   const ip = getClientIp(req, rateLimiter.trustProxyDepth)
   const principal = auth?.sub || auth?.userId
   const clientKey = principal
     ? `principal:${auth?.tenantId ?? ''}:${principal}`
     : ip && isIP(ip) ? `ip:${ip}` : null
-  return checkRateLimit(
+  const response = await checkRateLimit(
     rateLimiter,
     clientKey ? imageRateLimit : anonymousImageRateLimit,
     clientKey ?? 'anonymous',
-    t(RATE_LIMIT_ERROR_KEY, RATE_LIMIT_ERROR_FALLBACK),
-    { failClosed: true, unavailableMessage },
+    RATE_LIMIT_ERROR_FALLBACK,
+    { failClosed: true, unavailableMessage: RATE_LIMIT_UNAVAILABLE_FALLBACK },
   )
+  if (!response) return null
+  const { t } = await resolveTranslations()
+  const message = response.status === 503
+    ? t(RATE_LIMIT_UNAVAILABLE_KEY, RATE_LIMIT_UNAVAILABLE_FALLBACK)
+    : t(RATE_LIMIT_ERROR_KEY, RATE_LIMIT_ERROR_FALLBACK)
+  const headers = new Headers(response.headers)
+  headers.delete('content-length')
+  return NextResponse.json({ error: message }, { status: response.status, headers })
 }
 
 async function readAttachmentImage(

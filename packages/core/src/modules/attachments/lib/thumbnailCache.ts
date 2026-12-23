@@ -30,7 +30,7 @@ async function removeEmptyCacheDirectory(directory: string): Promise<void> {
   }
 }
 
-async function reserveThumbnailCacheSpace(root: string, incomingBytes: number): Promise<void> {
+async function reserveThumbnailCacheSpace(root: string, incomingBytes: number, targetPath: string): Promise<void> {
   const entries: { filename: string; size: number; mtimeMs: number }[] = []
   let totalBytes = incomingBytes
   for (const partition of await readCacheDirectory(root)) {
@@ -44,6 +44,7 @@ async function reserveThumbnailCacheSpace(root: string, incomingBytes: number): 
       for (const thumbnail of thumbnails) {
         if (!thumbnail.isFile()) continue
         const filename = path.join(attachmentDir, thumbnail.name)
+        if (filename === targetPath) continue
         try {
           const stats = await fs.lstat(filename)
           if (!stats.isFile()) continue
@@ -129,6 +130,8 @@ export async function writeThumbnailCache(
   if (data.length > MAX_THUMBNAIL_CACHE_BYTES) return
   const root = thumbnailCacheDirectory()
   const lockDir = path.join(root, '.write-lock')
+  const cachePath = resolveCachePath(partitionCode, attachmentId, cacheKey)
+  const cacheDir = path.dirname(cachePath)
   await fs.mkdir(root, { recursive: true })
   try {
     await fs.mkdir(lockDir)
@@ -137,11 +140,12 @@ export async function writeThumbnailCache(
     throw error
   }
   try {
-    await reserveThumbnailCacheSpace(root, data.length)
+    await evictOldestThumbnails(cacheDir, path.basename(cachePath))
+    await reserveThumbnailCacheSpace(root, data.length, cachePath)
     try {
-      await writeReservedThumbnailCache(partitionCode, attachmentId, cacheKey, data)
+      await writeReservedThumbnailCache(cacheDir, cachePath, data)
     } catch (error) {
-      await fs.rm(resolveCachePath(partitionCode, attachmentId, cacheKey), { force: true })
+      await fs.rm(cachePath, { force: true })
       throw error
     }
   } finally {
@@ -150,15 +154,11 @@ export async function writeThumbnailCache(
 }
 
 async function writeReservedThumbnailCache(
-  partitionCode: string,
-  attachmentId: string,
-  cacheKey: string,
+  cacheDir: string,
+  cachePath: string,
   data: Buffer,
 ): Promise<void> {
-  const cachePath = resolveCachePath(partitionCode, attachmentId, cacheKey)
-  const cacheDir = path.dirname(cachePath)
   await fs.mkdir(cacheDir, { recursive: true })
-  await evictOldestThumbnails(cacheDir, path.basename(cachePath))
   await fs.writeFile(cachePath, data)
 }
 
@@ -168,7 +168,7 @@ async function readCacheEntries(cacheDir: string): Promise<string[]> {
   try {
     return await fs.readdir(cacheDir)
   } catch (error) {
-    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return []
+    if (hasFsErrorCode(error, 'ENOENT')) return []
     throw error
   }
 }
@@ -181,9 +181,10 @@ async function evictOldestThumbnails(cacheDir: string, incomingEntry: string): P
   const stats = await Promise.all(
     entries.map(async (entry) => {
       try {
-        return { entry, mtimeMs: (await fs.stat(path.join(cacheDir, entry))).mtimeMs }
-      } catch {
-        return null
+        return { entry, mtimeMs: (await fs.lstat(path.join(cacheDir, entry))).mtimeMs }
+      } catch (error) {
+        if (hasFsErrorCode(error, 'ENOENT')) return null
+        throw error
       }
     }),
   )
