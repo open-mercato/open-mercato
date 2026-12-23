@@ -1380,6 +1380,7 @@ describe('executeCallApi', () => {
       ['CRLF injection in path', 'prod-1\r\nX-Injected: 1'],
       ['null byte in path', 'prod-1\0evil'],
       ['malformed percent encoding hiding traversal', '%2e%2e%2f%ZZ'],
+      ['unpaired UTF-16 surrogate in path', '\uD800'],
       ['empty path segment', ''],
     ])('refuses unsafe path placeholder (%s) without retries, API key minting, or fetch', async (_label, payload) => {
       const result = await runCallApiActivity(
@@ -1455,6 +1456,33 @@ describe('executeCallApi', () => {
       const [requestedUrl, init] = mockFetch.mock.calls[0] as any
       expect(requestedUrl).toBe('https://shop.example.com/api/catalog/products/%7B%7Bcontext.secret%7D%7D')
       expect(JSON.parse(init.body)).toEqual({ note: '{{context.secret}}' })
+    })
+
+    it('refuses unpaired UTF-16 surrogates in query placeholders without retrying', async () => {
+      const result = await runCallApiActivity(
+        '/api/customers/people?search={{context.q}}',
+        { q: '\uD800' },
+      )
+
+      expect(result.success).toBe(false)
+      expect(result.retryCount).toBe(1)
+      expect(result.error).toContain('CALL_API refused an interpolated endpoint value')
+      expect(mockFetch).not.toHaveBeenCalled()
+      expect(createdApiKeys).toHaveLength(0)
+    })
+
+    it.each([
+      ['query before path slash', 'https://shop.example.com?x=/api/catalog/products/{{context.id}}'],
+      ['fragment before path slash', 'https://shop.example.com#/api/catalog/products/{{context.id}}'],
+      ['backslash before path slash', 'https://shop.example.com\\backend/api/catalog/products/{{context.id}}'],
+    ])('refuses malformed absolute templates with delimiters before path (%s)', async (_label, endpoint) => {
+      const result = await runCallApiActivity(endpoint, { id: 'prod-1' })
+
+      expect(result.success).toBe(false)
+      expect(result.retryCount).toBe(1)
+      expect(result.error).toContain('Invalid endpoint URL')
+      expect(mockFetch).not.toHaveBeenCalled()
+      expect(createdApiKeys).toHaveLength(0)
     })
 
     it('preserves strict interpolation failures for unresolved endpoint placeholders', async () => {

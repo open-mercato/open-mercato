@@ -197,10 +197,18 @@ function splitPathPartsIntoSegments(pathParts: TemplatePart[]): TemplatePart[][]
   return segments
 }
 
+function safeEncodeURIComponent(value: string): string | null {
+  try {
+    return encodeURIComponent(value)
+  } catch {
+    return null
+  }
+}
+
 function interpolateEncodedParts(
   parts: TemplatePart[],
   resolveToken: CallApiEndpointTokenResolver,
-): string {
+): string | null {
   let out = ''
   for (const part of parts) {
     if (part.kind === 'literal') {
@@ -208,7 +216,11 @@ function interpolateEncodedParts(
       continue
     }
     const outcome = resolveToken(part.token)
-    out += outcome.resolved ? encodeURIComponent(String(outcome.value)) : encodeURIComponent(part.rawMatch)
+    const encoded = safeEncodeURIComponent(
+      outcome.resolved ? String(outcome.value) : part.rawMatch,
+    )
+    if (encoded === null) return null
+    out += encoded
   }
   return out
 }
@@ -318,10 +330,16 @@ export function resolveTemplatedCallApiUrl(
       }
       const originText = firstText.slice(0, pathStart)
       const restText = firstText.slice(pathStart)
+      if (originText.includes('\\') || originText.includes('?') || originText.includes('#')) {
+        return { ok: false, code: 'invalidUrl', endpoint: endpointTemplate }
+      }
       let originUrl: URL
       try {
         originUrl = new URL(originText)
       } catch {
+        return { ok: false, code: 'invalidUrl', endpoint: endpointTemplate }
+      }
+      if (originUrl.pathname !== '/' || originUrl.search !== '' || originUrl.hash !== '') {
         return { ok: false, code: 'invalidUrl', endpoint: endpointTemplate }
       }
       if (originUrl.username || originUrl.password) {
@@ -399,14 +417,22 @@ export function resolveTemplatedCallApiUrl(
       }
       const outcome = resolveToken(part.token)
       if (!outcome.resolved) {
-        assembled += encodeURIComponent(part.rawMatch)
+        const encodedMatch = safeEncodeURIComponent(part.rawMatch)
+        if (encodedMatch === null) {
+          return { ok: false, code: 'unsafeInterpolatedSegment' }
+        }
+        assembled += encodedMatch
         continue
       }
       const rawValue = String(outcome.value)
       if (isUnsafePathPlaceholderValue(rawValue)) {
         return { ok: false, code: 'unsafeInterpolatedSegment' }
       }
-      assembled += encodeURIComponent(rawValue)
+      const encodedValue = safeEncodeURIComponent(rawValue)
+      if (encodedValue === null) {
+        return { ok: false, code: 'unsafeInterpolatedSegment' }
+      }
+      assembled += encodedValue
     }
 
     if (assembled.length === 0 || isDotSegment(assembled)) {
@@ -418,6 +444,9 @@ export function resolveTemplatedCallApiUrl(
   const resolvedPath = resolvedSegments.join('/')
   const resolvedQuery = hasQuery ? interpolateEncodedParts(queryParts, resolveToken) : ''
   const resolvedFragment = hasFragment ? interpolateEncodedParts(fragmentParts, resolveToken) : ''
+  if (resolvedQuery === null || resolvedFragment === null) {
+    return { ok: false, code: 'unsafeInterpolatedSegment' }
+  }
 
   const interpolatedRelative =
     resolvedPath +
