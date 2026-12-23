@@ -45,4 +45,4 @@ Custom status codes need policy mapping before activation. Keep activation off b
 ### Phase 3: coverage and delivery
 
 - [x] 3.1 Integration tests and activation documentation
-- [ ] 3.2 Validation, independent review and ready implementation PR
+- [x] 3.2 Validation, independent review and ready implementation PR (carried forward via `carry/pr-10305-ready`)

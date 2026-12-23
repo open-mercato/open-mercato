@@ -11,6 +11,7 @@ const manager = {} as EntityManager
 const shipments = [
   { id: 'pending', status: 'pending' },
   { id: 'cancelled', status: 'canceled' },
+  { id: 'custom', status: 'custom_dispatch' },
   { id: 'shipped', status: 'shipped' },
   { id: 'delivered', status: 'delivered' },
 ]
@@ -28,19 +29,28 @@ beforeEach(() => {
 })
 
 it('counts only eligible shipment states and keeps both reads scoped', async () => {
-  const result = await loadShippedQuantityByLine(manager, 'order-one', scope, ['shipped', 'delivered'])
+  const result = await loadShippedQuantityByLine(manager, 'order-one', scope, {
+    allowedShipmentStatuses: ['shipped', 'delivered'],
+  })
   expect(result.get('line-one')).toBe(4)
   expect(find).toHaveBeenNthCalledWith(1, manager, SalesShipment, { order: 'order-one', deletedAt: null }, {}, scope)
   expect(find).toHaveBeenNthCalledWith(2, manager, SalesShipmentItem, { shipment: { $in: ['shipped', 'delivered'] } }, {}, scope)
 })
 
-it('preserves existing quantity aggregation when no policy is supplied', async () => {
+it('preserves default dispatched quantity aggregation when no policy allowlist is supplied', async () => {
   const result = await loadShippedQuantityByLine(manager, 'order-one', scope)
+  expect(result.get('line-one')).toBe(6)
+})
+
+it('preserves includeUndispatched aggregation when no policy allowlist is supplied', async () => {
+  const result = await loadShippedQuantityByLine(manager, 'order-one', scope, { includeUndispatched: true })
   expect(result.get('line-one')).toBe(8)
 })
 
 it('does not query item quantities when no shipment is eligible', async () => {
-  const result = await loadShippedQuantityByLine(manager, 'order-one', scope, [])
+  const result = await loadShippedQuantityByLine(manager, 'order-one', scope, {
+    allowedShipmentStatuses: [],
+  })
   expect(result.size).toBe(0)
   expect(find).toHaveBeenCalledTimes(1)
 })

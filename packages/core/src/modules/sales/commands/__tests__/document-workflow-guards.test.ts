@@ -19,7 +19,10 @@ jest.mock('@open-mercato/shared/lib/commands/helpers', () => ({
 }))
 jest.mock('@open-mercato/shared/lib/crud/cache', () => ({ invalidateCrudCache: jest.fn() }))
 jest.mock('@open-mercato/shared/lib/crud/custom-fields', () => ({ loadCustomFieldValues: jest.fn(async () => ({})) }))
-jest.mock('../../lib/dictionaries', () => ({ resolveDictionaryEntryValue: jest.fn(async () => null) }))
+jest.mock('../../lib/dictionaries', () => ({
+  resolveDictionaryEntryValue: jest.fn(async () => null),
+  resolveSalesStatusValue: jest.fn(async () => null),
+}))
 jest.mock('../../services/salesDocumentNumberGenerator', () => ({
   SalesDocumentNumberGenerator: class { async generate() { return { number: 'DOC-TEST-1' } } },
 }))
@@ -62,6 +65,7 @@ function harness(status = 'draft', shipmentStatus = 'shipped', returnedQuantity 
     findOne: jest.fn(async () => null),
     persist: jest.fn(),
     flush: jest.fn(async () => {}),
+    clear: jest.fn(),
     getReference: (_entity: unknown, id: string) => ({ id }),
     getConnection: () => ({ execute: jest.fn(async () => [{ value: 1 }]) }),
     create: jest.fn((_entity: unknown, data: Record<string, unknown>) => {
@@ -79,6 +83,7 @@ function harness(status = 'draft', shipmentStatus = 'shipped', returnedQuantity 
   const resolve = jest.fn((name: string): unknown => {
     if (name === 'em') return manager
     if (name === 'salesDocumentWorkflowPolicy') return createSalesDocumentWorkflowPolicy()
+    if (name === 'rbacService') return { userHasAllFeatures: jest.fn(async () => true) }
     if (name === 'salesCalculationService') return { calculateDocumentTotals: jest.fn(async () => ({ totals: {}, lines: [] })) }
     if (name === 'salesDocumentNumberGenerator') return { generate: async () => ({ number: 'INV-TEST-1' }) }
     return {}
@@ -121,7 +126,7 @@ it.each(['sales.returns.create', 'sales.shipments.create', 'sales.invoices.creat
   expect(world.transactionStates).toContain('rollback')
 })
 
-it.each(['pending', 'canceled'])('refuses a new return against only %s shipments', async (status) => {
+it.each(['pending', 'canceled', 'custom_dispatch'])('refuses a new return against only %s shipments when workflow guards are enabled', async (status) => {
   const world = harness('confirmed', status)
   await expect(execute('sales.returns.create', world.ctx)).rejects.toMatchObject({ status: 400 })
   expect(world.created).toHaveLength(0)
@@ -155,6 +160,38 @@ it('preserves draft-linked invoice creation when enforcement is disabled', async
   const world = harness()
   await expect(execute('sales.invoices.create', world.ctx, { lines: [] })).resolves.toMatchObject({ invoiceId: expect.any(String) })
   expect(world.ctx.container.resolve).not.toHaveBeenCalledWith('salesDocumentWorkflowPolicy')
+})
+
+it('preserves historical invoice redo even when enforcement is enabled on a draft order', async () => {
+  const world = harness('draft')
+  const invoiceCommand = commandRegistry.get('sales.invoices.create')!
+  const originalInvoiceId = '11111111-1111-4111-8111-111111111111'
+  await expect(
+    invoiceCommand.redo!({
+      input: {
+        tenantId: TENANT,
+        organizationId: ORG,
+        orderId: ORDER,
+        invoiceNumber: 'INV-TEST-1',
+        currencyCode: 'USD',
+        lines: [],
+      },
+      ctx: world.ctx,
+      logEntry: {
+        snapshotAfter: {
+          invoice: {
+            id: originalInvoiceId,
+            invoiceNumber: 'INV-TEST-1',
+            tenantId: TENANT,
+            organizationId: ORG,
+            issueDate: null,
+            dueDate: null,
+          },
+          lines: [],
+        },
+      } as never,
+    }),
+  ).resolves.toMatchObject({ invoiceId: originalInvoiceId })
 })
 
 it('refuses a shipment when every positive line has already been fully returned', async () => {

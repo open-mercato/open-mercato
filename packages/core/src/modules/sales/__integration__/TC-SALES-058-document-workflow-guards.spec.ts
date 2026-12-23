@@ -10,6 +10,15 @@ const enabled = parseBooleanWithDefault(process.env.OM_SALES_DOCUMENT_WORKFLOW_G
 
 export const integrationMeta = { dependsOnModules: ['sales'] }
 
+function readCreatedId(body: JsonRecord | null): string | null {
+  if (!body) return null
+  for (const key of ['id', 'invoiceId', 'shipmentId', 'returnId', 'orderId']) {
+    const value = body[key]
+    if (typeof value === 'string' && value.length > 0) return value
+  }
+  return null
+}
+
 async function withOrder(request: APIRequestContext, run: (context: {
   token: string; orderId: string; lineId: string;
   status: (kind: 'order' | 'shipment', value: string) => Promise<string>;
@@ -21,9 +30,9 @@ async function withOrder(request: APIRequestContext, run: (context: {
   const post = async (path: string, data: JsonRecord) => {
     const response = await apiRequest(request, 'POST', path, { token, data })
     if (response.status() === 201) {
-      const body = await readJsonSafe<JsonRecord>(response)
-      if (typeof body?.id === 'string') {
-        fixtures.push({ path, id: body.id, ...(typeof data.orderId === 'string' ? { orderId: data.orderId } : {}) })
+      const id = readCreatedId(await readJsonSafe<JsonRecord>(response))
+      if (id) {
+        fixtures.push({ path, id, ...(typeof data.orderId === 'string' ? { orderId: data.orderId } : {}) })
       }
     }
     return response
@@ -31,9 +40,9 @@ async function withOrder(request: APIRequestContext, run: (context: {
   const create = async (path: string, data: JsonRecord) => {
     const response = await post(path, data)
     expect(response.status(), `POST ${path}: ${await response.text()}`).toBe(201)
-    const result = await readJsonSafe<JsonRecord>(response)
-    expect(typeof result?.id).toBe('string')
-    return result!.id as string
+    const id = readCreatedId(await readJsonSafe<JsonRecord>(response))
+    expect(typeof id).toBe('string')
+    return id as string
   }
   const status = async (kind: 'order' | 'shipment', value: string) => {
     const path = `/api/sales/${kind}-statuses`
@@ -58,8 +67,12 @@ async function withOrder(request: APIRequestContext, run: (context: {
   } finally {
     const cleanupFailures: string[] = []
     for (const fixture of [...fixtures].reverse()) {
-      const [result] = await Promise.allSettled([apiRequest(request, 'DELETE', fixture.path, {
-        token, data: { id: fixture.id, ...(fixture.orderId ? { orderId: fixture.orderId } : {}) },
+      const deletePath = `${fixture.path}?id=${encodeURIComponent(fixture.id)}`
+      const deleteData = fixture.orderId
+        ? { id: fixture.id, orderId: fixture.orderId }
+        : { id: fixture.id }
+      const [result] = await Promise.allSettled([apiRequest(request, 'DELETE', deletePath, {
+        token, data: deleteData,
       })])
       if (result.status === 'rejected') cleanupFailures.push(`cleanup request failed: ${fixture.path}/${fixture.id}`)
       else if (result.value.status() !== 200) cleanupFailures.push(`cleanup ${fixture.path}/${fixture.id}: HTTP ${result.value.status()}`)
@@ -92,13 +105,13 @@ test.describe('TC-SALES-058: opt-in sales document workflow guards', () => {
     })
   })
 
-  test('counts pending shipment quantities only in legacy mode', async ({ request }) => {
+  test('counts custom unmapped shipment statuses only in legacy mode', async ({ request }) => {
     await withOrder(request, async ({ token, orderId, lineId, status, create, post }) => {
       const confirmed = await status('order', 'confirmed')
       const updated = await apiRequest(request, 'PUT', '/api/sales/orders', { token, data: { id: orderId, statusEntryId: confirmed } })
       expect(updated.status()).toBe(200)
-      const pending = await status('shipment', 'pending')
-      await create('/api/sales/shipments', { orderId, statusEntryId: pending, items: [{ orderLineId: lineId, quantity: 2 }] })
+      const customStatus = await status('shipment', `tc_sales_058_custom_${randomUUID().slice(0, 8)}`)
+      await create('/api/sales/shipments', { orderId, statusEntryId: customStatus, items: [{ orderLineId: lineId, quantity: 2 }] })
       const data = { orderId, lines: [{ orderLineId: lineId, quantity: 1 }] }
       if (enabled) {
         const response = await post('/api/sales/returns', data)
