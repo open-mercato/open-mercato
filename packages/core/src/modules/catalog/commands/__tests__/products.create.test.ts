@@ -96,4 +96,93 @@ describe('catalog.products.create', () => {
       expect.arrayContaining(['catalog.product', 'catalog.offer']),
     )
   })
+
+  it('preserves existing option codes and rejects 32,000-dash legacy metadata option titles quickly (#13925)', async () => {
+    let createCommand: any
+    jest.isolateModules(() => {
+      require('../products')
+      createCommand = registerCommand.mock.calls.find(([cmd]) => cmd.id === 'catalog.products.create')?.[0]
+    })
+    expect(createCommand).toBeDefined()
+
+    const organizationId = '22222222-2222-4222-8222-222222222222'
+    const tenantId = '33333333-3333-4333-8333-333333333333'
+    const stopAfterTemplate = new Error('stop after template')
+    let capturedSchema: any = null
+    const em = {
+      create: jest.fn((_entity: unknown, payload: Record<string, unknown>) => {
+        if (payload.schema) {
+          capturedSchema = payload.schema
+          throw stopAfterTemplate
+        }
+        return payload
+      }),
+      findOne: jest.fn().mockResolvedValue(null),
+      persist: jest.fn(),
+      fork: jest.fn(),
+    }
+    em.fork.mockReturnValue(em)
+    const context = {
+      container: { resolve: jest.fn(() => em) },
+      auth: { tenantId, orgId: organizationId },
+      organizationScope: null,
+      selectedOrganizationId: null,
+      organizationIds: null,
+    }
+
+    const start = performance.now()
+    await expect(
+      createCommand.execute(
+        {
+          title: 'Product',
+          organizationId,
+          tenantId,
+          metadata: {
+            optionSchema: [{ title: `a${'-'.repeat(32_000)}a`, values: [] }],
+          },
+        },
+        context,
+      ),
+    ).rejects.toThrow()
+    expect(performance.now() - start).toBeLessThan(100)
+    expect(em.create).not.toHaveBeenCalled()
+
+    await expect(
+      createCommand.execute(
+        {
+          title: 'Product',
+          organizationId,
+          tenantId,
+          metadata: {
+            optionSchema: [
+              {
+                title: '  --Shirt Color--  ',
+                values: [{ label: 'Dark Blue' }, { label: 'a---b' }, { label: 'Foo_Bar' }],
+              },
+            ],
+          },
+        },
+        context,
+      ),
+    ).rejects.toBe(stopAfterTemplate)
+
+    expect(capturedSchema).toEqual({
+      version: 1,
+      options: [
+        {
+          code: 'shirt-color',
+          label: '--Shirt Color--',
+          description: null,
+          inputType: 'select',
+          isRequired: false,
+          isMultiple: false,
+          choices: [
+            { code: 'dark-blue', label: 'Dark Blue' },
+            { code: 'a---b', label: 'a---b' },
+            { code: 'foo-bar', label: 'Foo_Bar' },
+          ],
+        },
+      ],
+    })
+  })
 })

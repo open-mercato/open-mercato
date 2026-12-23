@@ -30,6 +30,7 @@ import {
 import { CATALOG_PRODUCT_AI_CATEGORIZE_MAX_PRODUCTS } from '../lib/aiCategorization/bulkLimits'
 import { splitCustomFieldPayload } from '@open-mercato/shared/lib/crud/custom-fields'
 import { isNotYetSavedVersion } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
+import { slugify } from '@open-mercato/shared/lib/slugify'
 
 const uuid = () => z.string().uuid()
 
@@ -84,27 +85,103 @@ const variantOptionValuesSchema = z
   )
   .optional()
 
+const OPTION_SCHEMA_MAX_OPTIONS = 64
+const OPTION_SCHEMA_MAX_CHOICES = 200
+const OPTION_SCHEMA_MAX_LABEL_LENGTH = 255
+const OPTION_SCHEMA_MAX_CODE_LENGTH = 150
+const LEGACY_OPTION_SCHEMA_KEYS = ['optionSchema', 'option_schema'] as const
+
 const optionChoiceSchema = z.object({
   code: slugSchema,
-  label: z.string().trim().max(255).optional(),
+  label: z.string().trim().max(OPTION_SCHEMA_MAX_LABEL_LENGTH).optional(),
 })
 
 const optionDefinitionSchema = z.object({
   code: slugSchema,
-  label: z.string().trim().min(1).max(255),
+  label: z.string().trim().min(1).max(OPTION_SCHEMA_MAX_LABEL_LENGTH),
   description: z.string().trim().max(2000).nullable().optional(),
   inputType: z.enum(['select', 'text', 'textarea', 'number']),
   isRequired: z.boolean().optional(),
   isMultiple: z.boolean().optional(),
-  choices: z.array(optionChoiceSchema).max(200).optional(),
+  choices: z.array(optionChoiceSchema).max(OPTION_SCHEMA_MAX_CHOICES).optional(),
 })
 
 const optionSchema = z.object({
   version: z.number().int().min(1).optional(),
   name: z.string().trim().max(255).nullable().optional(),
   description: z.string().trim().max(4000).nullable().optional(),
-  options: z.array(optionDefinitionSchema).max(64),
+  options: z.array(optionDefinitionSchema).max(OPTION_SCHEMA_MAX_OPTIONS),
 })
+
+const productLegacyOptionSchemaRefinement = (
+  input: { metadata?: Record<string, unknown> },
+  ctx: z.RefinementCtx,
+) => {
+  const metadata = input.metadata
+  if (!metadata || typeof metadata !== 'object') return
+
+  for (const key of LEGACY_OPTION_SCHEMA_KEYS) {
+    const raw = metadata[key]
+    if (!Array.isArray(raw)) continue
+    if (raw.length > OPTION_SCHEMA_MAX_OPTIONS) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['metadata', key],
+        message: `optionSchema cannot contain more than ${OPTION_SCHEMA_MAX_OPTIONS} options`,
+      })
+      continue
+    }
+    raw.forEach((entry, optionIndex) => {
+      if (!entry || typeof entry !== 'object') return
+      const source = entry as Record<string, unknown>
+      if (typeof source.title === 'string') {
+        const title = source.title.trim()
+        if (title.length > OPTION_SCHEMA_MAX_LABEL_LENGTH) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['metadata', key, optionIndex, 'title'],
+            message: `option title must be at most ${OPTION_SCHEMA_MAX_LABEL_LENGTH} characters`,
+          })
+        } else if (title.length > 0 && slugify(title).length > OPTION_SCHEMA_MAX_CODE_LENGTH) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['metadata', key, optionIndex, 'title'],
+            message: `option code must be at most ${OPTION_SCHEMA_MAX_CODE_LENGTH} characters`,
+          })
+        }
+      }
+      const values = source.values
+      if (!Array.isArray(values)) return
+      if (values.length > OPTION_SCHEMA_MAX_CHOICES) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['metadata', key, optionIndex, 'values'],
+          message: `option cannot contain more than ${OPTION_SCHEMA_MAX_CHOICES} values`,
+        })
+        return
+      }
+      values.forEach((value, choiceIndex) => {
+        if (!value || typeof value !== 'object') return
+        const choice = value as Record<string, unknown>
+        if (typeof choice.label !== 'string') return
+        const label = choice.label.trim()
+        if (label.length > OPTION_SCHEMA_MAX_LABEL_LENGTH) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['metadata', key, optionIndex, 'values', choiceIndex, 'label'],
+            message: `option value label must be at most ${OPTION_SCHEMA_MAX_LABEL_LENGTH} characters`,
+          })
+        } else if (label.length > 0 && slugify(label).length > OPTION_SCHEMA_MAX_CODE_LENGTH) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['metadata', key, optionIndex, 'values', choiceIndex, 'label'],
+            message: `option value code must be at most ${OPTION_SCHEMA_MAX_CODE_LENGTH} characters`,
+          })
+        }
+      })
+    })
+  }
+}
 
 const tagLabelSchema = z.string().trim().min(1).max(100)
 
@@ -399,11 +476,13 @@ const productComplianceCrossFieldRefinement = (
 export const productCreateSchema = productBaseSchema
   .superRefine(productUomCrossFieldRefinement)
   .superRefine(productComplianceCrossFieldRefinement)
+  .superRefine(productLegacyOptionSchemaRefinement)
 
 export const productBulkCreateRowSchema = productBaseSchema
   .omit({ organizationId: true, tenantId: true })
   .superRefine(productUomCrossFieldRefinement)
   .superRefine(productComplianceCrossFieldRefinement)
+  .superRefine(productLegacyOptionSchemaRefinement)
 
 export const productsBulkCreateSchema = z.object({
   items: z.array(productBulkCreateRowSchema).min(1).max(2000),
@@ -425,6 +504,7 @@ export const productUpdateSchema = z
   })
   .superRefine(productUomCrossFieldRefinement)
   .superRefine(productComplianceCrossFieldRefinement)
+  .superRefine(productLegacyOptionSchemaRefinement)
 
 export const serviceMediaInputSchema = z.object({
   id: uuid().optional(),
