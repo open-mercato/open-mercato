@@ -71,7 +71,7 @@ async function fillFormattedDocumentNote(page: Page, plainPrefix: string, boldWo
   await editable.click()
   await page.keyboard.type(`${plainPrefix} `)
 
-  const boldButton = editorContainer.getByRole('button', { name: /Bold/i }).first()
+  const boldButton = editorContainer.getByRole('radio', { name: 'Bold', exact: true }).first()
   await expect(boldButton).toBeVisible({ timeout: 10_000 })
   await boldButton.click()
   await page.keyboard.type(boldWord)
