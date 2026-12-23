@@ -44,6 +44,8 @@ Remove the deprecated legacy New Relic host-agent preload (`applyLegacyNewRelicA
 
 ## Progress
 
+PR: #14127
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Remove legacy New Relic code, config, and dependencies
@@ -51,6 +53,7 @@ Remove the deprecated legacy New Relic host-agent preload (`applyLegacyNewRelicA
 - [x] 1.1 Remove root newrelic.js and its unit test — `804b4dc5ce9`
 - [x] 1.2 Remove legacy New Relic preload from server-process-environment and update tests — `dea1340b8b8`
 - [x] 1.3 Remove newrelic dependencies and refresh yarn.lock — `a57da9764bf`
+- [x] Validation fix: prune 4 orphaned resolutions exposed by `yarn check:resolutions` after removing `newrelic` — `1a158e43e69`
 
 ### Phase 2: Clean up Docker, Compose, env templates, docs, spec, and upgrade note
 
