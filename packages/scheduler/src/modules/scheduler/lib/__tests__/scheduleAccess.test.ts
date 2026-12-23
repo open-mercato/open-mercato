@@ -294,6 +294,24 @@ describe('resolveScheduleAccess — resolved OrganizationScope (#5385)', () => {
       resolveScheduleAccess(orgSchedule, { tenantId: 't-other', orgId: null, isSuperAdmin: true }, scope),
     ).toBe('allowed')
   })
+
+  it('fails closed when an explicit scope resolves tenantId as null, even if actor carries a tenantId', () => {
+    const unresolvedTenantScope: ScheduleOrganizationScope = {
+      tenantId: null,
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+    }
+    expect(
+      resolveScheduleAccess(orgSchedule, { tenantId: 't1', orgId: 'o1', isSuperAdmin: false }, unresolvedTenantScope),
+    ).toBe('not_found')
+    expect(
+      resolveScheduleAccess(tenantSchedule, { tenantId: 't1', orgId: 'o1', isSuperAdmin: true }, unresolvedTenantScope),
+    ).toBe('not_found')
+    expect(
+      resolveScheduleAccess(systemSchedule, { tenantId: 't1', orgId: 'o1', isSuperAdmin: true }, unresolvedTenantScope),
+    ).toBe('allowed')
+  })
 })
 
 describe('resolveScheduleRequestScope', () => {
@@ -350,6 +368,22 @@ describe('resolveScheduleRequestScope', () => {
       request: req,
     })
 
+    expect(result.organizationIds).toEqual([])
+  })
+
+  it('fails closed to empty organizationIds when filterIds is null and allowedIds is malformed', async () => {
+    const resolveForRequest = jest.fn(async () => ({
+      tenantId: null,
+      selectedId: 'o-home',
+      filterIds: null,
+    }))
+    const result = await resolveScheduleRequestScope({
+      container: { resolve: () => ({ resolveForRequest }) as never },
+      auth: baseAuth,
+      request: req,
+    })
+
+    expect(result.auth.tenantId).toBeNull()
     expect(result.organizationIds).toEqual([])
   })
 

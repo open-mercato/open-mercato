@@ -42,6 +42,12 @@ export async function GET(
   const em = container.resolve<EntityManager>('em')
 
   try {
+    const { auth: scopedAuth, organizationScope } = await resolveScheduleRequestScope({
+      container,
+      auth,
+      request: req,
+    })
+
     // Load by id alone, then apply isolation to the loaded row. Folding the actor's
     // tenant/org into the lookup would make every system-scoped schedule unmatchable.
     const schedule = await em.findOne(ScheduledJob, { id: scheduleId, deletedAt: null })
@@ -49,12 +55,6 @@ export async function GET(
     if (!schedule) {
       return NextResponse.json({ error: translate('scheduler.error.not_found', 'Schedule not found') }, { status: 404 })
     }
-
-    const { auth: scopedAuth, organizationScope } = await resolveScheduleRequestScope({
-      container,
-      auth,
-      request: req,
-    })
 
     const access = resolveScheduleAccess(schedule, scopedAuth, organizationScope)
     if (access === 'not_found') {

@@ -51,25 +51,66 @@ async function createActor(
     label: string
   },
 ): Promise<ActorFixture> {
-  const roleId = await createRoleFixture(request, superadminToken, {
-    name: `sched-scope-${input.label}-${input.stamp}`,
-    tenantId: input.tenantId,
-  })
-  await setRoleAclFeatures(request, superadminToken, {
-    roleId,
-    features: SCHEDULER_FEATURES,
-    organizations: input.organizations,
-  })
-  const email = `sched-scope-${input.label}-${input.stamp}@test.invalid`
-  const password = 'QaValid1!Pass'
-  const userId = await createUserFixture(request, superadminToken, {
-    email,
-    password,
-    organizationId: input.homeOrganizationId,
-    roles: [roleId],
-  })
-  const token = await getAuthToken(request, email, password)
-  return { roleId, userId, token }
+  let roleId: string | null = null
+  let userId: string | null = null
+  try {
+    roleId = await createRoleFixture(request, superadminToken, {
+      name: `sched-scope-${input.label}-${input.stamp}`,
+      tenantId: input.tenantId,
+    })
+    await setRoleAclFeatures(request, superadminToken, {
+      roleId,
+      features: SCHEDULER_FEATURES,
+      organizations: input.organizations,
+    })
+    const email = `sched-scope-${input.label}-${input.stamp}@test.invalid`
+    const password = 'QaValid1!Pass'
+    userId = await createUserFixture(request, superadminToken, {
+      email,
+      password,
+      organizationId: input.homeOrganizationId,
+      roles: [roleId],
+    })
+    const token = await getAuthToken(request, email, password)
+    return { roleId, userId, token }
+  } catch (error) {
+    await deleteUserIfExists(request, superadminToken, userId)
+    await deleteRoleIfExists(request, superadminToken, roleId)
+    throw error
+  }
+}
+
+async function expectAuthorizedExecutionsResponse(
+  response: Awaited<ReturnType<typeof apiRequest>>,
+  contextLabel: string,
+): Promise<void> {
+  const allowedStatuses = process.env.QUEUE_STRATEGY === 'async' ? [200] : [200, 400]
+  expect(allowedStatuses, `${contextLabel} should pass access checks`).toContain(response.status())
+  const body = await readJsonSafe<{ items?: unknown[]; code?: string }>(response)
+  expect(Array.isArray(body?.items), `${contextLabel} should include an items array`).toBe(true)
+  if (response.status() === 400) {
+    expect(
+      body?.code,
+      `${contextLabel} 400 must be the post-access local-strategy gate, not a validation error`,
+    ).toBe('history_unavailable_for_strategy')
+  }
+}
+
+async function expectAuthorizedTriggerResponse(
+  response: Awaited<ReturnType<typeof apiRequest>>,
+  contextLabel: string,
+): Promise<void> {
+  const allowedStatuses = process.env.QUEUE_STRATEGY === 'async' ? [200] : [200, 400]
+  expect(allowedStatuses, `${contextLabel} should pass access checks (never 403/404)`).toContain(response.status())
+  const body = await readJsonSafe<{ ok?: boolean; error?: string }>(response)
+  if (response.status() === 200) {
+    expect(body?.ok, `${contextLabel} 200 should report ok=true`).toBe(true)
+  } else {
+    expect(
+      body?.error ?? '',
+      `${contextLabel} 400 must be the post-access async-strategy gate`,
+    ).toMatch(/async/i)
+  }
 }
 
 async function cleanupActor(
@@ -152,19 +193,14 @@ test.describe('TC-SCHED-014: single-route scheduler scope follows resolved Organ
             headers: { cookie: `om_selected_org=${encodeURIComponent(resolvedOrgBId)}` },
           },
         )
-        expect(execOrgB.status(), 'switched OrgB executions should return 200').toBe(200)
-        const execOrgBBody = await readJsonSafe<{ items?: unknown[]; total?: number }>(execOrgB)
-        expect(Array.isArray(execOrgBBody?.items)).toBe(true)
+        await expectAuthorizedExecutionsResponse(execOrgB, 'switched OrgB executions')
 
         const triggerOrgB = await apiRequest(isolated, 'POST', SCHEDULER_TRIGGER_PATH, {
           token: multiToken,
           headers: { cookie: `om_selected_org=${encodeURIComponent(resolvedOrgBId)}` },
           data: { id: resolvedSchedBId },
         })
-        expect(
-          [200, 400],
-          'switched OrgB trigger should pass access checks (200 in async or 400 strategy_unsupported in local, never 403/404)',
-        ).toContain(triggerOrgB.status())
+        await expectAuthorizedTriggerResponse(triggerOrgB, 'switched OrgB trigger')
 
         // 2. Multi-org user under "All organizations" can also access OrgB executions & trigger.
         const execAllOrgs = await apiRequest(
@@ -176,17 +212,14 @@ test.describe('TC-SCHED-014: single-route scheduler scope follows resolved Organ
             headers: { cookie: 'om_selected_org=__all__' },
           },
         )
-        expect(execAllOrgs.status(), 'All-organizations executions should return 200').toBe(200)
+        await expectAuthorizedExecutionsResponse(execAllOrgs, 'All-organizations executions')
 
         const triggerAllOrgs = await apiRequest(isolated, 'POST', SCHEDULER_TRIGGER_PATH, {
           token: multiToken,
           headers: { cookie: 'om_selected_org=__all__' },
           data: { id: resolvedSchedBId },
         })
-        expect(
-          [200, 400],
-          'All-organizations trigger should pass access checks (200 in async or 400 strategy_unsupported in local)',
-        ).toContain(triggerAllOrgs.status())
+        await expectAuthorizedTriggerResponse(triggerAllOrgs, 'All-organizations trigger')
 
         // 3. Authorized control: restricted OrgA user can access OrgA's schedule executions.
         const execOwn = await apiRequest(
@@ -195,7 +228,7 @@ test.describe('TC-SCHED-014: single-route scheduler scope follows resolved Organ
           `${SCHEDULER_JOBS_PATH}/${encodeURIComponent(resolvedSchedAId)}/executions?view=durable`,
           { token: restrictedToken },
         )
-        expect(execOwn.status(), 'restricted OrgA user should read own OrgA executions').toBe(200)
+        await expectAuthorizedExecutionsResponse(execOwn, 'restricted OrgA user own executions')
 
         // 4. Negative controls: restricted OrgA user gets 404 for OrgB even with forged cookies.
         for (const cookie of [`om_selected_org=${encodeURIComponent(resolvedOrgBId)}`, 'om_selected_org=__all__']) {

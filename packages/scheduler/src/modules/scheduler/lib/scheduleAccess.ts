@@ -73,7 +73,7 @@ export async function resolveScheduleRequestScope(input: {
     auth: input.auth,
     request: input.request,
   })
-  const scopedTenantId = scope.tenantId ?? input.auth.tenantId ?? null
+  const scopedTenantId = scope.tenantId ?? null
   const scopedOrgId = scope.selectedId ?? null
   const scopedAuth: NonNullable<AuthContext> = {
     ...input.auth,
@@ -95,7 +95,7 @@ export async function resolveScheduleRequestScope(input: {
       ? null
       : (normalizedAllowedIds && normalizedAllowedIds.length > 0
           ? Array.from(new Set(normalizedAllowedIds))
-          : (scopedOrgId ? [scopedOrgId] : []))
+          : [])
   } else if (normalizedFilterIds !== null && normalizedFilterIds.length > 0) {
     organizationIds = Array.from(new Set(normalizedFilterIds))
   } else if (
@@ -160,7 +160,7 @@ export function resolveScheduleAccess(
 ): ScheduleAccessDecision {
   const isSuperAdmin = actor?.isSuperAdmin === true
   const scheduleTenantId = schedule.tenantId ?? null
-  const actorTenantId = scope?.tenantId ?? actor?.tenantId ?? null
+  const actorTenantId = scope ? (scope.tenantId ?? null) : (actor?.tenantId ?? null)
 
   if (schedule.scopeType === 'system' || scheduleTenantId === null) {
     if (isSuperAdmin) return 'allowed'

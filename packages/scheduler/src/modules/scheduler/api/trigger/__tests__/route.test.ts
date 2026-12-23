@@ -11,6 +11,7 @@ const secondaryOrganizationId = '66666666-6666-4666-8666-666666666666'
 const commandBusExecuteMock = jest.fn()
 const getAuthFromRequestMock = jest.fn()
 const resolveScopeForRequestMock = jest.fn()
+const reportErrorMock = jest.fn()
 
 const container = {
   resolve: jest.fn((token: string) => {
@@ -32,6 +33,10 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({
     translate: (key: string, fallback?: string) => fallback ?? key,
   }),
+}))
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError: reportErrorMock }),
 }))
 
 import { POST } from '../route'
@@ -239,11 +244,18 @@ describe('POST /api/scheduler/trigger', () => {
   })
 
   it('fails closed with 500 without dispatching the command when organizationScopeService fails', async () => {
-    resolveScopeForRequestMock.mockRejectedValueOnce(new Error('scope service unavailable'))
+    const scopeError = new Error('private scope backend connection error')
+    resolveScopeForRequestMock.mockRejectedValueOnce(scopeError)
 
     const response = await POST(request())
+    const body = await response.json()
 
     expect(response.status).toBe(500)
+    expect(body).toEqual({ error: 'Failed to trigger schedule' })
     expect(commandBusExecuteMock).not.toHaveBeenCalled()
+    expect(reportErrorMock).toHaveBeenCalledWith(scopeError, {
+      module: 'scheduler',
+      code: 'scheduler.trigger_scope_resolution_failed',
+    })
   })
 })
