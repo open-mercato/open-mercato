@@ -4869,7 +4869,7 @@ function CrudFormImpl<
             <form
               key={identityResetVersion}
               id={formId}
-              aria-busy={recordGuardsLoading || undefined}
+              aria-busy={recordGuardsLoading || isLoadingCustomFields || undefined}
               onSubmit={handleSubmit}
               onKeyDownCapture={handleFormKeyDownCapture}
               onKeyDown={handleFormKeyDown}
@@ -4968,7 +4968,7 @@ function CrudFormImpl<
           <form
             key={identityResetVersion}
             id={formId}
-            aria-busy={recordGuardsLoading || undefined}
+            aria-busy={recordGuardsLoading || isLoadingCustomFields || undefined}
             onSubmit={handleSubmit}
             onKeyDownCapture={handleFormKeyDownCapture}
             onKeyDown={handleFormKeyDown}
