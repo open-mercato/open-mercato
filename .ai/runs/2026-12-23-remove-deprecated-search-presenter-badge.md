@@ -48,7 +48,7 @@ Remove the deprecated, unrendered `badge` field from `SearchResultPresenter` (`@
 
 ### Phase 3: Docs, spec, and upgrade note
 
-- [ ] 3.1 Update docs, agent guides, spec status, and add removal upgrade-note fragment
+- [x] 3.1 Update docs, agent guides, spec status, and add removal upgrade-note fragment — 220d850f237
 
 ### Phase 4: Validation
 
