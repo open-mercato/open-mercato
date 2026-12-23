@@ -59,6 +59,7 @@ import { E } from '#generated/entities.ids.generated'
 import { findWithDecryption, findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { isMissingDealStageTransitionTable, warnMissingDealStageTransitionTable } from '../lib/dealStageTransitionTable'
 import {
+  closureOutcomeFromPipelineStageLabel,
   dealClosureOutcomeFromStatus,
   loadClosurePipelineStageSnapshot,
   type DealClosureOutcome,
@@ -936,6 +937,7 @@ const updateDealCommand = {
     let pipelineStageAssignmentChanged = false
     let stageDefaultProbability: number | null = null
     let requestedClosureOutcome: DealClosureOutcome | null = null
+    let stageClosureOutcome: DealClosureOutcome | null = null
     const createdDictionaryKinds = new Set<string>()
 
     const de = ctx.container.resolve<DataEngine>('dataEngine')
@@ -1082,6 +1084,19 @@ const updateDealCommand = {
               organizationId: record.organizationId,
             })
             : null
+          // The reverse of the status-driven move above (#5107): a write that enters a won/lost
+          // stage closes the deal, so the closure event, reports and the Won/Lost actions agree
+          // with the pipeline column (#12269). A write that changes the status or sets the
+          // outcome decides the closure itself; a status equal to the current one, which the
+          // deal forms always send, does not. A save that echoes the current stage closes nothing.
+          const statusChanged =
+            parsed.status !== undefined &&
+            canonicalDealStatus(parsed.status ?? '', vocabulary) !== canonicalDealStatus(record.status ?? '', vocabulary)
+          stageClosureOutcome =
+            !reopen && enteredStageId && nextStageSnapshot &&
+            !statusChanged && parsed.closureOutcome === undefined
+              ? closureOutcomeFromPipelineStageLabel(nextStageSnapshot.label, vocabulary)
+              : null
         },
         () => {
           if (parsed.title !== undefined) record.title = parsed.title
@@ -1126,6 +1141,10 @@ const updateDealCommand = {
             record.closureOutcome = null
             if (parsed.lossReasonId === undefined) record.lossReasonId = null
             if (parsed.lossNotes === undefined) record.lossNotes = null
+          }
+          if (stageClosureOutcome) {
+            record.status = canonicalDealStatus(stageClosureOutcome, vocabulary)
+            record.closureOutcome = stageClosureOutcome
           }
           if (parsed.lossReasonId !== undefined) record.lossReasonId = parsed.lossReasonId ?? null
           if (parsed.lossNotes !== undefined) record.lossNotes = parsed.lossNotes ?? null
@@ -1193,7 +1212,10 @@ const updateDealCommand = {
     const newStatus = record.status
     // `loose` stays mapped here for deals written before the 0.7.1 rename.
     const normalizedStatus = dealClosureOutcomeFromStatus(newStatus, vocabulary)
-    if (previousStatus !== newStatus && (normalizedStatus === 'won' || normalizedStatus === 'lost')) {
+    // Compare outcomes, not spellings: rewriting a stored `won` / `loose` to its canonical
+    // form is not a new closure and must not rerun the closure subscribers.
+    const outcomeChanged = dealClosureOutcomeFromStatus(previousStatus, vocabulary) !== normalizedStatus
+    if (outcomeChanged && (normalizedStatus === 'won' || normalizedStatus === 'lost')) {
       const closureEvent = normalizedStatus === 'won' ? 'customers.deal.won' : 'customers.deal.lost'
       try {
         const eventBus = ctx.container.resolve('eventBus') as { emitEvent(event: string, payload: unknown, options?: unknown): Promise<void> } | undefined

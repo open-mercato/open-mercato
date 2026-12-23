@@ -29,8 +29,10 @@ import { CustomerPipelineStage } from '../data/entities'
 import { loadDealForScope, projectDealStageSnapshot, resolveEm } from './_shared'
 import { resolveAiToolRecordReadGuard } from '@open-mercato/shared/lib/access/aiTool'
 import {
+  closureOutcomeFromPipelineStageLabel,
   dealClosureOutcomeFromStatus,
   loadClosurePipelineStageSnapshot,
+  type DealClosureOutcome,
 } from '../lib/closureStage'
 import { canonicalDealStatus, isClosedDealStatus } from '../lib/dealStatus'
 import { resolveDealStatusVocabulary } from '../lib/dealStatusVocabulary'
@@ -513,6 +515,7 @@ const updateDealStageTool: CustomersAiToolDefinition = {
     let afterStatus = visible.status
     let afterPipelineStageId = visible.pipelineStageId
     let afterPipelineStageLabel = visible.pipelineStage
+    let stageClosureOutcome: DealClosureOutcome | null = null
     if (input.toPipelineStageId) {
       const organizationId = deal.organizationId
       const stage = organizationId
@@ -520,6 +523,12 @@ const updateDealStageTool: CustomersAiToolDefinition = {
         : null
       afterPipelineStageId = input.toPipelineStageId
       afterPipelineStageLabel = stage?.label ?? input.toPipelineStageId
+      // The update command closes a deal that a stage-only write moves into a won/lost
+      // stage (#12269) — preview that same projection.
+      if (input.toPipelineStageId !== (deal.pipelineStageId ?? null)) {
+        stageClosureOutcome = closureOutcomeFromPipelineStageLabel(stage?.label, vocabulary)
+        if (stageClosureOutcome) afterStatus = canonicalDealStatus(stageClosureOutcome, vocabulary)
+      }
     } else if (input.toStage) {
       afterStatus = canonicalDealStatus(input.toStage, vocabulary)
       // The update command derives a closure outcome from terminal status spellings and
@@ -561,7 +570,7 @@ const updateDealStageTool: CustomersAiToolDefinition = {
       !isClosedDealStatus(canonicalDealStatus(input.toStage, vocabulary), vocabulary)
     const afterClosureOutcome = clearsClosure
       ? null
-      : requestedOutcome ?? beforeClosureOutcome
+      : stageClosureOutcome ?? requestedOutcome ?? beforeClosureOutcome
     const closureOutcomeCleared = beforeClosureOutcome !== null && afterClosureOutcome === null
     const afterLossReasonId = closureOutcomeCleared ? null : beforeLossReasonId
     const afterLossNotes = closureOutcomeCleared ? null : beforeLossNotes
