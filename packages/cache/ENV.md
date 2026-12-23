@@ -101,6 +101,20 @@ CACHE_COMPRESSION=zstd
 CACHE_COMPRESSION_MIN_BYTES=1024
 ```
 
+### `CACHE_PERSISTENCE_ENCRYPTION_MODE`
+
+**Values:** `off` (default), `read-only`, `write`
+
+**v0.10 rollout.** Sealing is opt-in. Set the mode explicitly on each application, worker and maintenance process sharing a persistent store, including services managed by Compose.
+
+**Description:** `read-only` accepts sealed and legacy records and writes the legacy format. `write` reads and writes only sealed records for scoped entries with a usable tenant data key. Unscoped entries keep the legacy format only when their logical key is on Core's fixed-prefix allowlist (`domain_routing:*`, `sso:scim-admission:*`, `module-config:*`, `rbac:*`, `customer_rbac:*`, `org-scope:*`, `nav:sidebar:*`, `crud:cf-def-index:*`, `inbox_ops:rate_limit:*`, plus reserved prefixes shared with v0.11/official modules: `content:legal-documents:*`, `content:legal-document-domains:*`, `database_usage:*`, `query_index:cf-defs:*`, `query_index:cf-kinds:*`, `communication_channels:poll-lease:*`). Note: on v0.10.x, global-scope users without a session tenant (`auth.tenantId === null`, such as superadmins switching tenants via scope parameters) store `nav:sidebar:*` and ambient `rbac:*` entries under the global namespace, so those entries remain unsealed in `write` mode; tenant-scoped users are sealed. Other unscoped entries and unavailable keys produce misses and skip persistent fills. Memory is unaffected. `write` needs `TENANT_DATA_ENCRYPTION`; without it Core logs a startup warning and every tenant fill is skipped.
+
+Skipped seals and failed opens are counted in `om.cache.sealing_issues` (labels `operation`, `reason`, `strategy`); monitor both `reason=key_unavailable` and `reason=error` (key-resolver outages report `error` on `seal` and `key_unavailable` on `open`). Sealer errors are reported as `cache.seal_failed` / `cache.open_failed` and warnings are logged at most once a minute per reason.
+
+Sealing happens before `CACHE_COMPRESSION`, so sealed entries compress only back to about their plaintext JSON size: ~1.35× the legacy size with compression off, ~7× the compressed legacy size with `zstd`. Size Redis `maxmemory` for that before switching to `write`.
+
+Enable `write` on an existing store only after all application, worker and maintenance processes can read and invalidate sealed records. During pattern-scoped structural purges (such as after `yarn generate`), sealed records whose logical key cannot be established—whether because tenant keys are temporarily unavailable (`key_unavailable`), an unexpected sealer error occurs (`error`), or the stored envelope is corrupted (`unreadable`)—are skipped and reported via `om.cache.sealing_issues` rather than treated as matching every pattern. Follow the [rollout and legacy cleanup procedure](../../upgrade-notes/unreleased/2026-12-21-persistent-cache-sealing-v010.md) before treating the store as protected.
+
 ## Example Configurations
 
 ### Development (In-Memory)
