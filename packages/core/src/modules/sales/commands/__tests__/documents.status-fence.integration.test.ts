@@ -107,9 +107,11 @@ describeWithPostgres('sales order transition fence against PostgreSQL', () => {
   }, 30_000)
 
   const flushedEntityChanges: Array<{ action?: string; id?: string }> = []
+  const staffNotificationEvents: Array<{ orderId?: string }> = []
 
   beforeEach(() => {
     flushedEntityChanges.length = 0
+    staffNotificationEvents.length = 0
     createForFeatureMock.mockClear()
     emitSalesEventMock.mockReset()
     emitSalesEventMock.mockResolvedValue(undefined)
@@ -160,7 +162,14 @@ describeWithPostgres('sales order transition fence against PostgreSQL', () => {
     container.register({
       em: asValue(em),
       dataEngine: asValue(recordingDataEngine()),
-      eventBus: asValue({ emit: async () => undefined, emitEvent: async () => undefined }),
+      eventBus: asValue({
+        emit: async (eventId: string, payload?: { orderId?: string }) => {
+          if (eventId === 'sales.order.staff_notification.requested') {
+            staffNotificationEvents.push({ orderId: payload?.orderId })
+          }
+        },
+        emitEvent: async () => undefined,
+      }),
       actionLogService: asValue(new ActionLogService(em)),
       currencyPrecisionService: asValue(new CurrencyPrecisionService(em)),
       salesCalculationService: asValue(calculation),
@@ -221,10 +230,8 @@ describeWithPostgres('sales order transition fence against PostgreSQL', () => {
   }
 
   function createdNotifications(orderId: string): number {
-    return createForFeatureMock.mock.calls.filter((call) => {
-      const input = call[0] as { type?: string; sourceEntityId?: string }
-      return input.type === 'sales.order.created' && input.sourceEntityId === orderId
-    }).length
+    expect(createForFeatureMock).not.toHaveBeenCalled()
+    return staffNotificationEvents.filter((event) => event.orderId === orderId).length
   }
 
   async function updateLogs(orderId: string): Promise<number> {
