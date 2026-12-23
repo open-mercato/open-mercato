@@ -53,6 +53,15 @@ describe('organizationIdsFromScope', () => {
       organizationIdsFromScope({ selectedId: null, filterIds: [], allowedIds: [ORG_A], tenantId: TENANT_ID }, ORG_A),
     ).toEqual([ORG_A])
   })
+
+  it('fails closed to an empty array when allowedIds is explicitly empty even with a fallback org', () => {
+    expect(
+      organizationIdsFromScope({ selectedId: null, filterIds: [], allowedIds: [], tenantId: TENANT_ID }, ORG_A),
+    ).toEqual([])
+    expect(
+      organizationIdsFromScope({ selectedId: null, filterIds: null, allowedIds: [], tenantId: TENANT_ID }, ORG_A),
+    ).toEqual([])
+  })
 })
 
 describe('permittedOrganizationIds and resolvePermittedOrganizationIdsForFeature', () => {

@@ -146,7 +146,9 @@ test.describe('TC-CGRP-042: customer groups org-scoped write protection (#13883)
         groupId: sharedGroupId,
         customerId: customerAId,
       });
-      membershipBId = await createCustomerGroupMembershipFixture(request, tenantAdmin.token, {
+      // `customerBId` belongs to Org B; create its membership under Org B scope so
+      // `tenantAdmin`'s default home-org filter (Org A) does not reject it.
+      membershipBId = await createCustomerGroupMembershipFixture(request, orgBAdmin.token, {
         groupId: orgBGroupId,
         customerId: customerBId!,
       });
@@ -323,14 +325,28 @@ test.describe('TC-CGRP-042: customer groups org-scoped write protection (#13883)
     } finally {
       if (tenantAdmin) {
         await deleteCustomerGroupMembershipIfExists(request, tenantAdmin.token, membershipAId);
-        await deleteCustomerGroupMembershipIfExists(request, tenantAdmin.token, membershipBId);
+        if (membershipBId && orgBId) {
+          await apiRequestWithSelectedOrg(
+            request,
+            'DELETE',
+            `${MEMBERSHIPS_PATH}?id=${encodeURIComponent(membershipBId)}`,
+            { token: tenantAdmin.token, selectedOrgId: orgBId },
+          ).catch(() => undefined);
+        }
         await deleteCustomerGroupIfExists(request, tenantAdmin.token, orgBCreatedGroupId);
         await deleteCustomerGroupIfExists(request, tenantAdmin.token, orgBGroupId);
         await deleteCustomerGroupIfExists(request, tenantAdmin.token, defaultGroupId);
         await deleteCustomerGroupIfExists(request, tenantAdmin.token, sharedGroupId);
         await deleteCustomerGroupIfExists(request, tenantAdmin.token, parentGroupId);
         await deleteEntityIfExists(request, tenantAdmin.token, '/api/customers/people', customerAId);
-        await deleteEntityIfExists(request, tenantAdmin.token, '/api/customers/people', customerBId);
+        if (customerBId && orgBId) {
+          await apiRequestWithSelectedOrg(
+            request,
+            'DELETE',
+            `/api/customers/people?id=${encodeURIComponent(customerBId)}`,
+            { token: tenantAdmin.token, selectedOrgId: orgBId },
+          ).catch(() => undefined);
+        }
       }
       await cleanupScopedActor(request, superadminToken, orgBAdmin);
       await deleteOrganizationIfExists(request, superadminToken, orgBId);

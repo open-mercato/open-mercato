@@ -248,11 +248,14 @@ export async function PUT(req: Request, context: RouteContext) {
     const rawInput = termsBodySchema.parse(rawBody)
 
     const existing = await em.findOne(CustomerGroupTerms, { groupId, tenantId: scope.tenantId, deletedAt: null })
+    const organizationScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+    const selectedOrganizationId = organizationScope ? (organizationScope.selectedId ?? null) : scope.organizationId
+    const organizationIds = organizationIdsFromScope(organizationScope, selectedOrganizationId)
 
     const guarded = await runRouteMutationGuards({
       container,
       req,
-      auth: { userId, tenantId: scope.tenantId, organizationId: scope.organizationId },
+      auth: { userId, tenantId: scope.tenantId, organizationId: selectedOrganizationId },
       input: {
         resourceKind: TERMS_RESOURCE_KIND,
         resourceId: existing?.id ?? groupId,
@@ -261,10 +264,6 @@ export async function PUT(req: Request, context: RouteContext) {
       },
     })
     if (!guarded.ok) return guarded.response
-
-    const organizationScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-    const selectedOrganizationId = organizationScope?.selectedId ?? scope.organizationId
-    const organizationIds = organizationIdsFromScope(organizationScope, selectedOrganizationId)
 
     const commandBus = container.resolve<CommandBus>('commandBus')
     const { result, logEntry } = await commandBus.execute<TermsWriteInput, TermsWriteResult>(TERMS_UPSERT_COMMAND_ID, {

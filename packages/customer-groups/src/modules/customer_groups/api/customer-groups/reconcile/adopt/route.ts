@@ -53,7 +53,7 @@ export async function POST(req: Request) {
       )
     }
     const organizationScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-    const organizationId = organizationScope?.selectedId ?? auth.orgId ?? null
+    const organizationId = organizationScope ? (organizationScope.selectedId ?? null) : (auth.orgId ?? null)
     const em = container.resolve<EntityManager>('em')
     const permittedOrgIds = await resolvePermittedOrganizationIdsForFeature(
       {

@@ -342,7 +342,6 @@ function groupCommand(operation: Operation): Omit<CommandHandler<Record<string, 
             const touchesDefault =
               existing.isDefault
               || parsed?.isDefault === true
-              || (parsed?.isDefault !== undefined && parsed.isDefault !== existing.isDefault)
               || await isDefaultGroupOrAncestor(em, tenantId, id)
             if (touchesDefault) assertAllOrganizationsAccess(organizationIds, translate, 'defaultGroup')
             if (parsed && parsed.priority !== undefined && parsed.priority !== existing.priority) {
@@ -441,8 +440,11 @@ function groupCommand(operation: Operation): Omit<CommandHandler<Record<string, 
           if (group.isDefault || Boolean(undo.previousDefault) || await isDefaultGroupOrAncestor(em, tenantId, id)) {
             assertAllOrganizationsAccess(organizationIds, translate, 'defaultGroup')
           }
-        } else if (undo.before?.fields.isDefault || await isDefaultGroupOrAncestor(em, tenantId, id)) {
-          assertAllOrganizationsAccess(organizationIds, translate, 'defaultGroup')
+        } else {
+          await assertGroupMembershipsInScope(em, tenantId, id, organizationIds, translate, 'update')
+          if (undo.before?.fields.isDefault || await isDefaultGroupOrAncestor(em, tenantId, id)) {
+            assertAllOrganizationsAccess(organizationIds, translate, 'defaultGroup')
+          }
         }
       }
       const scope = { tenantId, organizationIds }

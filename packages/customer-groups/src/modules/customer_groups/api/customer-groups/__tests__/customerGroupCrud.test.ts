@@ -257,6 +257,26 @@ describe('customer group command routing', () => {
     ).rejects.toMatchObject({ status: 409 })
   })
 
+  it('rejects undoing a group delete when a live descendant later holds an out-of-scope member', async () => {
+    const parent = makeGroup({ id: PARENT_ID, code: 'parent', priority: 10 })
+    const { ctx, em } = makeContext([parent])
+    em.getConnection = () => ({
+      execute: jest.fn(async (sql: string) => (sql.includes('to_regclass') ? [{ present: true }] : [{ total: '0' }])),
+    })
+    const restrictedCtx = { ...ctx, organizationIds: [OTHER_ID] }
+    const input = { id: PARENT_ID }
+    const result = await deleteCustomerGroup.execute(input, restrictedCtx)
+    const log = await deleteCustomerGroup.buildLog!({ input, ctx: restrictedCtx, result, snapshots: {} })
+
+    em.getConnection = () => ({
+      execute: jest.fn(async (sql: string) => (sql.includes('to_regclass') ? [{ present: true }] : [{ total: '1' }])),
+    })
+    await expect(
+      deleteCustomerGroup.undo!({ input, ctx: restrictedCtx, logEntry: { commandPayload: log?.payload } }),
+    ).rejects.toMatchObject({ status: 409 })
+    expect(parent.deletedAt).toBeInstanceOf(Date)
+  })
+
   it('rejects undoing a delete when the restored group parent was deleted in the meantime', async () => {
     const parent = makeGroup({ id: PARENT_ID, code: 'parent', priority: 10 })
     const child = makeGroup({ id: GROUP_ID, code: 'child', priority: 20, parentId: PARENT_ID })

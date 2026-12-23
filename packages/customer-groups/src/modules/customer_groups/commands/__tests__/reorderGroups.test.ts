@@ -349,6 +349,21 @@ describe('reorderCustomerGroupsCommand', () => {
     expect(em.flush).not.toHaveBeenCalled()
   })
 
+  it('rejects reordering with 403 for an org-restricted caller even when no listed id resolves in the tenant', async () => {
+    const ORG_B = '22222222-2222-4222-8222-222222222222'
+    const em = makeEm([makeGroup({ id: GROUP_A, priority: 10 })], 0)
+    const ctx = {
+      ...makeCtx(em, TENANT_ID),
+      organizationScope: { selectedId: ORG_B, filterIds: [ORG_B], allowedIds: [ORG_B], tenantId: TENANT_ID },
+      organizationIds: [ORG_B],
+    }
+
+    await expect(
+      reorderCustomerGroupsCommand.execute({ tenantId: TENANT_ID, ids: [GROUP_B] }, ctx as never),
+    ).rejects.toMatchObject({ status: 403 })
+    expect(em.begin).not.toHaveBeenCalled()
+  })
+
   it('allows an unrestricted caller with a selected org to reorder groups', async () => {
     const ORG_B = '22222222-2222-4222-8222-222222222222'
     const groups = [makeGroup({ id: GROUP_A, priority: 10 }), makeGroup({ id: GROUP_B, priority: 20 })]

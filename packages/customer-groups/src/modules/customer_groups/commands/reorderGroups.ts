@@ -162,7 +162,6 @@ const reorderCustomerGroupsCommand: CommandHandler<CustomerGroupReorderInput, Re
     await ctx.beforeTransactionalWrite?.(em, parsed)
     const tenantGroups = await loadTenantGroups(em, ctx, parsed.tenantId)
     const assignments = planPriorityAssignments(parsed.ids, tenantGroups)
-    if (!assignments.length) return
     const organizationIds = await resolvePermittedOrganizationIdsForFeature(ctx, em, 'customer_groups.groups.manage')
     if (organizationIds !== null) {
       const { translate } = await resolveTranslations()
@@ -176,6 +175,7 @@ const reorderCustomerGroupsCommand: CommandHandler<CustomerGroupReorderInput, Re
       )
       assertAllOrganizationsAccess(organizationIds, translate, 'priority')
     }
+    if (!assignments.length) return
     await writePriorities(em, ctx, parsed.tenantId, assignments)
     return {
       tenantId: parsed.tenantId,

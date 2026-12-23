@@ -156,6 +156,7 @@ export async function resolvePermittedOrganizationIdsForFeature(
   feature: string,
 ): Promise<string[] | null> {
   const baseIds = permittedOrganizationIds(ctx)
+  if (Array.isArray(baseIds) && baseIds.length === 0) return []
   const tenantId = ctx.auth?.tenantId ?? null
   const subject = ctx.auth?.sub ?? null
   if (!tenantId || !subject) return baseIds
@@ -318,6 +319,7 @@ export function organizationIdsFromScope(
   fallbackOrganizationId: string | null,
 ): string[] | null {
   if (!scope) return fallbackOrganizationId ? [fallbackOrganizationId] : null
+  if (Array.isArray(scope.allowedIds) && scope.allowedIds.length === 0) return []
   const filterIds = Array.isArray(scope.filterIds)
     ? scope.filterIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
     : null
@@ -328,7 +330,7 @@ export function organizationIdsFromScope(
   if (filterIds.length > 0) return Array.from(new Set(filterIds))
   if (!fallbackOrganizationId) return []
   const allowedIds = Array.isArray(scope.allowedIds) ? scope.allowedIds : null
-  if (allowedIds === null || allowedIds.length === 0 || allowedIds.includes(fallbackOrganizationId)) {
+  if (allowedIds === null || allowedIds.includes(fallbackOrganizationId)) {
     return [fallbackOrganizationId]
   }
   return []
