@@ -27,7 +27,7 @@ const mockQE = {
 const mockRelationAccess = jest.fn()
 
 const registeredTables: Record<string, string> = {
-  StaffTimeEntry: 'staff_time_entries', Attachment: 'attachments', SalesDocumentAddress: 'sales_document_addresses',
+  CustomerInteraction: 'customer_interactions', StaffTimeEntry: 'staff_time_entries', Attachment: 'attachments', SalesDocumentAddress: 'sales_document_addresses',
   StaffTimeProject: 'staff_time_projects', StaffTimeTask: 'staff_time_tasks', StaffTimeReport: 'staff_time_reports',
   CatalogProduct: 'catalog_products', CustomerUser: 'customer_users',
   CatalogProductVariant: 'catalog_product_variants',
@@ -101,6 +101,7 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
     { id: 'third_party:staff_time_entry', labelField: 'notes' },
     { id: 'sales:sales_document_address', labelField: 'name' },
     { id: 'customers:customer_entity', labelField: 'title' },
+    { id: 'customers:customer_interaction', labelField: 'title' },
     { id: 'customers:customer_person_profile', labelField: 'displayName' },
     { id: 'catalog:catalog_product', labelField: 'name' },
     { id: 'checkout:checkout_transaction', labelField: 'id' },
@@ -123,6 +124,7 @@ describe('GET /api/entities/relations/options', () => {
 
   it.each([
     'attachments:attachment',
+    'customers:customer_interaction',
     'staff:staff_time_entry',
     'staff:staff_time_project',
     'staff:staff_time_report',

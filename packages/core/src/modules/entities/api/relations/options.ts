@@ -33,6 +33,7 @@ export const metadata = {
 const ALLOWED_ROUTE_CONTEXT_FIELDS = new Set(['kind', 'entity_id', 'product_id'])
 const RECORD_POLICY_TARGETS = new Map([
   ['attachments', 'attachments:attachment'],
+  ['customer_interactions', 'customers:customer_interaction'],
   ['staff_time_entries', 'staff:staff_time_entry'],
   ['staff_time_projects', 'staff:staff_time_project'],
   ['staff_time_reports', 'staff:staff_time_report'],

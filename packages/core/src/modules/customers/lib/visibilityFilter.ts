@@ -1,5 +1,6 @@
 import type { FilterQuery } from '@mikro-orm/postgresql'
 import { expressionBuilder, sql, type Expression, type ExpressionBuilder, type SqlBool } from 'kysely'
+import type { Where } from '@open-mercato/shared/lib/query/types'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { CustomerInteraction } from '../data/entities'
 import type { ConversationShareGrant } from './conversationShares'
@@ -389,4 +390,22 @@ export function buildEmailVisibilityMikroFilter(
       ...(sharedChannelIds.length > 0 ? [{ channelId: { $in: sharedChannelIds } }] : []),
     ],
   } as EmailVisibilityFilterFragment
+}
+
+/** Query engine form of {@link buildEmailVisibilityMikroFilter}, keyed by column name. */
+export function buildEmailVisibilityQueryFilter(opts: ApplyEmailVisibilityFilterOptions): Where {
+  const sharedChannelIds = opts.sharedChannelIds ?? []
+  return {
+    $or: [
+      { interaction_type: { $ne: 'email' } },
+      { visibility: { $eq: null } },
+      { visibility: { $ne: 'private' } },
+      ...(opts.currentUserId ? [{ author_user_id: { $eq: opts.currentUserId } }] : []),
+      ...(opts.sharedConversations ?? []).map((grant) => ({
+        entity_id: { $eq: grant.personEntityId },
+        author_user_id: { $eq: grant.ownerUserId },
+      })),
+      ...(sharedChannelIds.length > 0 ? [{ channel_id: { $in: sharedChannelIds } }] : []),
+    ],
+  }
 }
