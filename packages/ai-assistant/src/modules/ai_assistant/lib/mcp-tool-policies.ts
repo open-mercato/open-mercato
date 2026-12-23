@@ -59,10 +59,18 @@ function resolveOptional<T>(container: ResolverLike | null | undefined, name: st
 
 function resolveEmStrict(container: ResolverLike | null | undefined): EntityManager | null {
   if (!container) return null
-  if (typeof container.hasRegistration === 'function' && !container.hasRegistration('em')) {
+  const canCheckRegistration = typeof container.hasRegistration === 'function'
+  if (canCheckRegistration && !container.hasRegistration!('em')) {
     return null
   }
-  return (container.resolve('em', { allowUnregistered: true }) as EntityManager | null | undefined) ?? null
+  try {
+    return (container.resolve('em', { allowUnregistered: true }) as EntityManager | null | undefined) ?? null
+  } catch (error) {
+    // Real Awilix containers expose hasRegistration; rethrow so DI/pool errors fail closed to deny.
+    // Minimal test stubs without hasRegistration throw "not registered" on unknown keys.
+    if (canCheckRegistration) throw error
+    return null
+  }
 }
 
 function forkCleanEm(em: EntityManager): EntityManager {
