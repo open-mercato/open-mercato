@@ -28,8 +28,7 @@ type ShareState = {
 type PersonEmailShareControlProps = {
   personId: string
   /**
-   * Bumped by the host whenever it re-reads the thread list, so this control
-   * re-reads with it.
+   * Changes when the host sees a new set of linked messages.
    *
    * Required because `canShare` only turns true once the caller owns a private
    * email interaction with this Person, and that row is written by a queue
@@ -38,7 +37,7 @@ type PersonEmailShareControlProps = {
    * refresh (#6455). The host's post-send burst poll covers that window; this
    * control follows it rather than running a second timer of its own.
    */
-  reloadToken?: number
+  reloadToken?: number | string
   /** Called after a successful flip so the thread list can refetch. */
   onChanged?: () => void
 }
@@ -79,7 +78,9 @@ export function PersonEmailShareControl({
     blockedMessage: t('ui.forms.flash.saveBlocked', 'Save blocked by validation'),
   })
 
+  const loadSequence = React.useRef(0)
   const load = React.useCallback(async () => {
+    const request = ++loadSequence.current
     try {
       const response = await apiCall<ShareState>(
         `/api/customers/people/${encodeURIComponent(personId)}/email-share`,
@@ -90,6 +91,7 @@ export function PersonEmailShareControl({
           headers: { 'x-om-forbidden-redirect': '0', 'x-om-unauthorized-redirect': '0' },
         },
       )
+      if (request !== loadSequence.current) return
       if (!response.ok || !response.result) {
         setState(EMPTY_STATE)
         return
@@ -102,6 +104,7 @@ export function PersonEmailShareControl({
         sharedBy: Array.isArray(result.sharedBy) ? result.sharedBy : [],
       })
     } catch {
+      if (request !== loadSequence.current) return
       // The control is additive — hide it rather than break the Emails tab.
       setState(EMPTY_STATE)
     }
@@ -177,6 +180,7 @@ export function PersonEmailShareControl({
         if (!confirmed) return
       }
 
+      loadSequence.current += 1
       setBusy(true)
       try {
         const result = await applyShared(nextShared)

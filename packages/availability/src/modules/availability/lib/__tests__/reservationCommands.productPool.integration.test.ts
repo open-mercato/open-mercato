@@ -17,6 +17,7 @@ import { WmsReservationService } from '@open-mercato/core/modules/wms/lib/wmsRes
 import { AvailabilityPolicy, AvailabilityReservation } from '../../data/entities'
 import { createPolicyResolutionService } from '../policyResolution'
 import type { ReserveAvailabilityResult } from '../reservationCommands'
+import { CATALOG_VARIANTS_TABLE_SQL, seedCatalogVariant } from './reservationCatalogFixture'
 import '../../commands/reservations'
 
 jest.mock('../../events', () => {
@@ -52,15 +53,6 @@ const entityClasses = [
   AvailabilityPolicy,
   AvailabilityReservation,
 ]
-
-const CATALOG_VARIANTS_TABLE_SQL = `create table catalog_product_variants (
-  id uuid primary key,
-  organization_id uuid not null,
-  tenant_id uuid not null,
-  product_id uuid not null,
-  is_active boolean not null default true,
-  deleted_at timestamptz null
-)`
 
 function sumValues(values: Iterable<number>): number {
   return Array.from(values).reduce((total, value) => total + value, 0)
@@ -109,10 +101,7 @@ describeWithPostgres('availability.reserve across variants sharing one product-l
     const productId = randomUUID()
     const variantIds = Array.from({ length: input.variantCount }, () => randomUUID())
     for (const variantId of variantIds) {
-      await em.execute(
-        'insert into catalog_product_variants (id, organization_id, tenant_id, product_id, is_active) values (?, ?, ?, ?, true)',
-        [variantId, scope.organizationId, scope.tenantId, productId],
-      )
+      await seedCatalogVariant(em, scope, productId, variantId)
     }
     const warehouse = em.create(Warehouse, { ...scope, name: `Pool ${suffix}`, code: `WH-${suffix}`, isActive: true })
     const location = em.create(WarehouseLocation, { ...scope, warehouse, code: `BIN-${suffix}`, type: 'bin', isActive: true })

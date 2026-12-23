@@ -55,7 +55,7 @@ function createEm() {
     })),
     persist: jest.fn(),
     flush: jest.fn(async () => undefined),
-    execute: jest.fn(),
+    execute: jest.fn(async () => [{ id: VARIANT_ID }]),
     getReference: jest.fn((_entity: unknown, id: string) => ({ id })),
     fork: jest.fn(),
     transactional: jest.fn(),
@@ -331,8 +331,10 @@ describe('wms inventory cycle count command', () => {
       )
       expect(lockedReads).toHaveLength(2)
       expect(em.execute).toHaveBeenCalledWith(expect.stringContaining('pg_advisory_xact_lock'), expect.any(Array))
-      expect(lockedReads[0]).toBeLessThan(em.execute.mock.invocationCallOrder[0])
-      expect(lockedReads[1]).toBeGreaterThan(em.execute.mock.invocationCallOrder[0])
+      const advisoryIndex = em.execute.mock.calls.findIndex(([query]) => String(query).includes('pg_advisory_xact_lock'))
+      const advisoryOrder = em.execute.mock.invocationCallOrder[advisoryIndex]
+      expect(lockedReads[0]).toBeLessThan(advisoryOrder)
+      expect(lockedReads[1]).toBeGreaterThan(advisoryOrder)
       expect(em.create).not.toHaveBeenCalled()
       expect(em.flush).not.toHaveBeenCalled()
     })
@@ -461,6 +463,29 @@ describe('wms inventory cycle count command', () => {
       expect(result.adjustmentDelta).toBe('8')
       expect(balance.quantityOnHand).toBe('110')
       expect(availableOf(balance)).toBe(100)
+    })
+
+    it('rejects a count increasing stock after its catalog variant was deleted', async () => {
+      const em = createEm()
+      const balance = buildBalance('5', '0')
+      mockLookups(balance)
+      em.execute.mockResolvedValue([])
+
+      await expect(runCycleCount(em, 7)).rejects.toMatchObject({ status: 422 })
+
+      expect(balance.quantityOnHand).toBe('5')
+      expect(persistedMovements(em)).toHaveLength(0)
+    })
+
+    it('allows legacy stock reductions after its catalog variant was deleted', async () => {
+      const em = createEm()
+      const balance = buildBalance('5', '0')
+      mockLookups(balance)
+      em.execute.mockResolvedValue([])
+
+      await expect(runCycleCount(em, 3)).resolves.toMatchObject({ adjustmentDelta: '-2' })
+
+      expect(balance.quantityOnHand).toBe('3')
     })
 
     it('still lets a count raise on-hand on an already overcommitted balance', async () => {

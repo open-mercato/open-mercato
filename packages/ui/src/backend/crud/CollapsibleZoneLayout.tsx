@@ -178,107 +178,93 @@ export function CollapsibleZoneLayout({
       )}
     >
       {showCollapsedRail ? (
-        <>
-          <div className="hidden lg:flex shrink-0 flex-col items-center gap-3">
-            <Button
-              ref={expandButtonRef}
-              type="button"
-              variant="default"
-              size="sm"
-              onClick={handleExpand}
-              className="h-auto rounded-[10px] px-1.5 py-2 shadow-sm"
-              aria-label={t('ui.zone.expand', 'Expand form panel')}
-            >
-              <ChevronsRight className="size-4" />
-            </Button>
-            {sections?.length ? (
-              <div className="flex flex-col items-center gap-2 rounded-[14px] border border-border/70 bg-card px-2 py-3">
-                {sections.map((section) => {
-                  const SectionIcon = section.icon
-                  const hasErrors = Boolean(section.errorCount && section.errorCount > 0)
-                  return (
-                    <IconButton
-                      key={section.id}
-                      type="button"
-                      variant="ghost"
-                      size="default"
-                      onClick={() => handleSectionActivate(section)}
-                      className="relative size-9 rounded-[10px] border border-transparent bg-muted/70 text-muted-foreground hover:border-border hover:bg-accent hover:text-accent-foreground"
-                      title={section.label}
-                      aria-label={section.ariaLabel ?? section.label}
-                    >
-                      <SectionIcon className="size-4" />
-                      {hasErrors ? (
-                        <span className="absolute right-1.5 top-1.5 size-1.5 rounded-full bg-destructive" />
-                      ) : null}
-                    </IconButton>
-                  )
-                })}
-              </div>
-            ) : null}
-          </div>
-          {/* Zone 2 takes full width */}
-          <div className="min-w-0 flex-1">
-            {zone2}
-          </div>
-        </>
-      ) : showStackedExpanded ? (
-        <>
-          <div className="w-full space-y-2">
-            {canCollapse ? (
-              <div className="flex justify-end">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={handleCollapse}
-                  className="h-auto rounded-[6px] border bg-card px-1.5 py-2"
-                  aria-label={t('ui.zone.collapse', 'Collapse form panel')}
-                >
-                  <ChevronsLeft className="size-4" />
-                </Button>
-              </div>
-            ) : null}
-            <div className="w-full">
-              {zone1}
-            </div>
-          </div>
-
-          <div className="min-w-0 w-full">
-            {zone2}
-          </div>
-        </>
-      ) : (
-        <>
-          {/* Zone 1 — CrudForm area */}
-          <div
-            className={cn('w-full lg:shrink-0', zone1DefaultWidth ? undefined : 'lg:w-[40%]')}
-            style={zone1SideBySideStyle}
+        <div className="hidden lg:flex shrink-0 flex-col items-center gap-3">
+          <Button
+            ref={expandButtonRef}
+            data-zone-expand=""
+            type="button"
+            variant="default"
+            size="sm"
+            onClick={handleExpand}
+            className="h-auto rounded-lg px-1.5 py-2 shadow-sm"
+            aria-label={t('ui.zone.expand', 'Expand form panel')}
           >
-            {zone1}
-          </div>
+            <ChevronsRight className="size-4" />
+          </Button>
+          {sections?.length ? (
+            <div className="flex flex-col items-center gap-2 rounded-xl border border-border/70 bg-card px-2 py-3">
+              {sections.map((section) => {
+                const SectionIcon = section.icon
+                const hasErrors = Boolean(section.errorCount && section.errorCount > 0)
+                return (
+                  <IconButton
+                    key={section.id}
+                    type="button"
+                    variant="ghost"
+                    size="default"
+                    onClick={() => handleSectionActivate(section)}
+                    className="relative size-9 rounded-lg border border-transparent bg-muted/70 text-muted-foreground hover:border-border hover:bg-accent hover:text-accent-foreground"
+                    title={section.label}
+                    aria-label={section.ariaLabel ?? section.label}
+                  >
+                    <SectionIcon className="size-4" />
+                    {hasErrors ? (
+                      <span className="absolute right-1.5 top-1.5 size-1.5 rounded-full bg-destructive" />
+                    ) : null}
+                  </IconButton>
+                )
+              })}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
 
-          {/* Divider with collapse toggle */}
-          <div className="hidden lg:flex relative shrink-0 w-8 items-start justify-center pt-4">
-            <div className="absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-border" />
+      <div
+        hidden={showCollapsedRail}
+        className={cn(
+          'w-full',
+          showStackedExpanded && 'space-y-2',
+          layoutMode === 'side-by-side' && 'lg:shrink-0',
+          layoutMode === 'side-by-side' && !zone1DefaultWidth && 'lg:w-2/5',
+        )}
+        style={layoutMode === 'side-by-side' ? zone1SideBySideStyle : undefined}
+      >
+        {showStackedExpanded && canCollapse ? (
+          <div className="flex justify-end">
             <Button
               type="button"
               variant="outline"
               size="sm"
               onClick={handleCollapse}
-              className="relative z-10 h-auto rounded-[6px] border bg-card px-1.5 py-2"
+              className="h-auto rounded-md border bg-card px-1.5 py-2"
               aria-label={t('ui.zone.collapse', 'Collapse form panel')}
             >
               <ChevronsLeft className="size-4" />
             </Button>
           </div>
+        ) : null}
+        {!showCollapsedRail || isDirty ? zone1 : null}
+      </div>
 
-          {/* Zone 2 — Tabs / related data area */}
-          <div className="min-w-0 w-full lg:flex-1">
-            {zone2}
-          </div>
-        </>
-      )}
+      {layoutMode === 'side-by-side' ? (
+        <div className="hidden lg:flex relative shrink-0 w-8 items-start justify-center pt-4">
+          <div className="absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-border" />
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={handleCollapse}
+            className="relative z-10 h-auto rounded-md border bg-card px-1.5 py-2"
+            aria-label={t('ui.zone.collapse', 'Collapse form panel')}
+          >
+            <ChevronsLeft className="size-4" />
+          </Button>
+        </div>
+      ) : null}
+
+      <div className={cn('min-w-0', showCollapsedRail ? 'flex-1' : 'w-full', layoutMode === 'side-by-side' && 'lg:flex-1')}>
+        {zone2}
+      </div>
     </div>
   )
 }

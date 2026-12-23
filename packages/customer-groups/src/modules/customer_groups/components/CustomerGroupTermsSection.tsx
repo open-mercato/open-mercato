@@ -18,7 +18,7 @@ import {
   productLookupSource,
   tagLookupSource,
 } from '@open-mercato/core/modules/catalog/components/lookupSources'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useOptionalLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import {
   decimalToString,
@@ -26,6 +26,7 @@ import {
   isNegativeDecimal,
   resolveExactDecimal,
 } from '@open-mercato/shared/lib/decimal'
+import { formatLocaleDecimalInput } from '@open-mercato/shared/lib/number'
 import { CustomerGroupTermsPriceKindField } from './CustomerGroupTermsPriceKindField'
 import {
   buildAssortmentScopePayload,
@@ -239,6 +240,7 @@ function formatInheritedValue(
   field: CustomerGroupInheritedTermsField,
   value: string | number | boolean | null,
   t: Translate,
+  locale?: string,
 ): string {
   if (value === null) return t('customer_groups.groups.form.terms.inherited.notSet', 'not set')
   switch (field) {
@@ -258,6 +260,9 @@ function formatInheritedValue(
       if (value === 'merchant') return t('customer_groups.groups.form.terms.field.approvalPolicyOptions.merchant', 'Merchant')
       if (value === 'both') return t('customer_groups.groups.form.terms.field.approvalPolicyOptions.both', 'Buyer and merchant')
       return t('customer_groups.groups.form.terms.field.approvalPolicyOptions.buyer', 'Buyer')
+    case 'approvalRequiredAbove':
+    case 'minOrderValue':
+      return isDecimalInput(value) ? formatLocaleDecimalInput(value, locale) : String(value)
     default:
       return String(value)
   }
@@ -271,6 +276,7 @@ function InheritedTermHint({
   inherited: CustomerGroupInheritedTermsDTO
 }) {
   const t = useT()
+  const locale = useOptionalLocale()
   const entry = inherited[field]
   const source =
     entry.source === 'base_currency'
@@ -281,7 +287,7 @@ function InheritedTermHint({
   return (
     <span className="block" data-testid={`customer-group-terms-inherited-${field}`}>
       {t('customer_groups.groups.form.terms.inherited.hint', 'Inherited: {value} ({source})', {
-        value: formatInheritedValue(field, entry.value, t),
+        value: formatInheritedValue(field, entry.value, t, locale),
         source,
       })}
     </span>

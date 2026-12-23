@@ -6,6 +6,7 @@ import { getEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { sql } from 'kysely'
 import { readCoverageSnapshots, refreshCoverageSnapshot, type CoverageSnapshot } from '../lib/coverage'
+import { isQueryIndexEntityExcluded } from '../lib/entity-exclusions'
 import { mapWithConcurrency } from '@open-mercato/shared/lib/query/bounded-decrypt'
 import type { FullTextSearchStrategy } from '@open-mercato/search/strategies'
 import type { SearchModuleConfig } from '@open-mercato/shared/modules/search'
@@ -93,6 +94,7 @@ export async function GET(req: Request) {
   const forceRefresh = url.searchParams.has('refresh') && url.searchParams.get('refresh') !== '0'
 
   const generatedIds = flattenSystemEntityIds(getEntityIds() as Record<string, Record<string, string>>)
+    .filter((entityId) => !isQueryIndexEntityExcluded(entityId))
   const generated = generatedIds.map((entityId) => ({ entityId, label: entityId }))
 
   const byId = new Map<string, { entityId: string; label: string }>()

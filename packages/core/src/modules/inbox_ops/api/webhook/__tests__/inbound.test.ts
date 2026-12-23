@@ -2,6 +2,7 @@
 
 import { createHmac } from 'node:crypto'
 import { Webhook } from 'svix'
+import { legacyContentHash, parseInboundEmail } from '@open-mercato/core/modules/inbox_ops/lib/emailParser'
 import { POST } from '../inbound'
 import { InboxSettings, InboxEmail } from '../../../data/entities'
 
@@ -22,8 +23,10 @@ const mockEm: MockEntityManager = {
 }
 
 const mockFindOneWithDecryption = jest.fn()
+const mockFindWithDecryption = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
+  findWithDecryption: (...args: unknown[]) => mockFindWithDecryption(...args),
   findOneWithDecryption: (...args: unknown[]) => mockFindOneWithDecryption(...args),
 }))
 
@@ -107,6 +110,12 @@ const mockSettings = {
 describe('POST /api/inbox_ops/webhook/inbound', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    mockFindOneWithDecryption.mockReset()
+    mockFindWithDecryption.mockImplementation(async (em, entity, where) => {
+      const matches = await Promise.all(where.inboxAddress.$in.map((inboxAddress: string) =>
+        mockFindOneWithDecryption(em, entity, { inboxAddress })))
+      return matches.filter(Boolean)
+    })
     process.env.INBOX_OPS_WEBHOOK_SECRET = WEBHOOK_SECRET
     mockEm.fork.mockReturnValue(mockEm)
     mockEm.flush.mockResolvedValue(undefined)
@@ -279,6 +288,81 @@ describe('POST /api/inbox_ops/webhook/inbound', () => {
     expect(response.status).toBe(200)
     expect(result.ok).toBe(true)
     expect(mockEm.create).not.toHaveBeenCalled()
+  })
+
+  it('compares the complete message when a historical prefix hash matches', async () => {
+    const prefix = 'Standard order details. '.repeat(40)
+    const historical = { ...validPayload, text: prefix + '10 cartons' }
+    const legacy = {
+      contentHash: legacyContentHash(parseInboundEmail(historical)),
+      rawText: historical.text, subject: historical.subject, forwardedByAddress: 'john@example.com',
+    }
+    mockFindOneWithDecryption.mockImplementation(async (_, entity, where) => {
+      if (entity === InboxSettings) return mockSettings
+      return where.contentHash === legacy.contentHash ? legacy : null
+    })
+    for (const text of [historical.text, prefix + '20 cartons']) {
+      expect((await POST(makeSignedRequest({ ...validPayload, text }))).status).toBe(200)
+    }
+    expect(mockEm.persist).toHaveBeenCalledTimes(1)
+    expect(mockEm.persist).toHaveBeenCalledWith(expect.objectContaining({ rawText: prefix + '20 cartons' }))
+    const cleared = { ...legacy, rawText: null }
+    mockFindOneWithDecryption.mockResolvedValueOnce(mockSettings).mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(null).mockResolvedValueOnce(cleared)
+    await POST(makeSignedRequest(historical))
+    expect(mockEm.persist).toHaveBeenCalledTimes(2)
+  })
+
+  it('suppresses deleted delivery replays including a concurrent insert winner', async () => {
+    const winner = { id: 'winner', messageId: validPayload.messageId, deletedAt: new Date() }
+    mockFindOneWithDecryption.mockResolvedValueOnce(mockSettings).mockResolvedValueOnce(winner)
+    expect((await POST(makeSignedRequest(validPayload))).status).toBe(200)
+    expect(mockFindOneWithDecryption.mock.calls[1][2]).not.toHaveProperty('deletedAt')
+    expect(mockEm.persist).not.toHaveBeenCalled()
+    mockFindOneWithDecryption.mockResolvedValueOnce(mockSettings).mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(null).mockResolvedValueOnce(null).mockResolvedValueOnce(winner)
+    mockEm.flush.mockRejectedValueOnce(Object.assign(new Error('duplicate key'), { code: '23505' }))
+    expect((await POST(makeSignedRequest(validPayload))).status).toBe(200)
+    expect(mockEmitInboxOpsEvent.mock.calls.map(([event]) => event)).toEqual([
+      'inbox_ops.email.deduplicated', 'inbox_ops.email.deduplicated',
+    ])
+  })
+
+  it.each(['custom', 'resend'])('routes %s to exactly one configured recipient', async (provider) => {
+    const original = process.env
+    const secret = `whsec_${Buffer.from('test-resend-signing-secret').toString('base64')}`
+    process.env = { ...original, RESEND_WEBHOOK_SIGNING_SECRET: secret, RESEND_API_KEY: 'test-key' }
+    const send = async (to: string[]) => {
+      if (provider === 'custom') return POST(makeSignedRequest({ ...validPayload, to }))
+      const timestamp = new Date()
+      const body = JSON.stringify({ type: 'email.received', data: { email_id: 'email-id', to } })
+      mockGetResendEmail.mockResolvedValueOnce({ data: { ...validPayload, to: [] }, error: null })
+      return POST(new Request('http://localhost/api/inbox_ops/webhook/inbound', {
+        method: 'POST', body,
+        headers: {
+          'svix-id': 'test-id',
+          'svix-timestamp': String(Math.floor(timestamp.getTime() / 1000)),
+          'svix-signature': new Webhook(secret).sign('test-id', timestamp, body),
+        },
+      }))
+    }
+    mockFindOneWithDecryption.mockImplementation(async (_, entity, where) => {
+      if (entity !== InboxSettings) return null
+      if (where.inboxAddress === validPayload.to) return mockSettings
+      if (where.inboxAddress === 'other@example.com') return { ...mockSettings, id: 'other' }
+      return null
+    })
+    try {
+      const destination = `"Order, Ops" <${validPayload.to.toUpperCase()}>`
+      expect((await send([destination, 'first@example.com'])).status).toBe(200)
+      expect((await send(['first@example.com', destination, validPayload.to])).status).toBe(200)
+      expect((await send([])).status).toBe(400)
+      expect((await send([destination, 'other@example.com'])).status).toBe(400)
+      expect(mockEm.persist).toHaveBeenCalledTimes(2)
+      expect(mockEm.persist).toHaveBeenCalledWith(expect.objectContaining({ toAddress: validPayload.to }))
+    } finally {
+      process.env = original
+    }
   })
 
   it('handles missing signature header', async () => {

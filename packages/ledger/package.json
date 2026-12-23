@@ -30,6 +30,102 @@
   },
   "exports": {
     ".": "./dist/index.js",
+    "./modules/sales_invoices_gl_posting/*.ts": {
+      "types": "./src/modules/ledger_invoices/*.ts",
+      "default": "./dist/modules/ledger_invoices/*.js"
+    },
+    "./modules/sales_invoices_gl_posting/*.tsx": {
+      "types": "./src/modules/ledger_invoices/*.tsx",
+      "default": "./dist/modules/ledger_invoices/*.js"
+    },
+    "./modules/sales_invoices_gl_posting/*.json": "./src/modules/ledger_invoices/*.json",
+    "./modules/sales_invoices_gl_posting/*": {
+      "types": [
+        "./src/modules/ledger_invoices/*.ts",
+        "./src/modules/ledger_invoices/*.tsx"
+      ],
+      "default": "./dist/modules/ledger_invoices/*.js"
+    },
+    "./modules/sales_invoices_gl_posting/*/*.json": "./src/modules/ledger_invoices/*/*.json",
+    "./modules/sales_invoices_gl_posting/*/*": {
+      "types": [
+        "./src/modules/ledger_invoices/*/*.ts",
+        "./src/modules/ledger_invoices/*/*.tsx"
+      ],
+      "default": "./dist/modules/ledger_invoices/*/*.js"
+    },
+    "./modules/sales_invoices_gl_posting/*/*/*.json": "./src/modules/ledger_invoices/*/*/*.json",
+    "./modules/sales_invoices_gl_posting/*/*/*": {
+      "types": [
+        "./src/modules/ledger_invoices/*/*/*.ts",
+        "./src/modules/ledger_invoices/*/*/*.tsx"
+      ],
+      "default": "./dist/modules/ledger_invoices/*/*/*.js"
+    },
+    "./modules/sales_invoices_gl_posting/*/*/*/*.json": "./src/modules/ledger_invoices/*/*/*/*.json",
+    "./modules/sales_invoices_gl_posting/*/*/*/*": {
+      "types": [
+        "./src/modules/ledger_invoices/*/*/*/*.ts",
+        "./src/modules/ledger_invoices/*/*/*/*.tsx"
+      ],
+      "default": "./dist/modules/ledger_invoices/*/*/*/*.js"
+    },
+    "./modules/sales_invoices_gl_posting/*/*/*/*/*.json": "./src/modules/ledger_invoices/*/*/*/*/*.json",
+    "./modules/sales_invoices_gl_posting/*/*/*/*/*": {
+      "types": [
+        "./src/modules/ledger_invoices/*/*/*/*/*.ts",
+        "./src/modules/ledger_invoices/*/*/*/*/*.tsx"
+      ],
+      "default": "./dist/modules/ledger_invoices/*/*/*/*/*.js"
+    },
+    "./modules/journal_entry_line_dimensions/*.ts": {
+      "types": "./src/modules/ledger_dimensions/*.ts",
+      "default": "./dist/modules/ledger_dimensions/*.js"
+    },
+    "./modules/journal_entry_line_dimensions/*.tsx": {
+      "types": "./src/modules/ledger_dimensions/*.tsx",
+      "default": "./dist/modules/ledger_dimensions/*.js"
+    },
+    "./modules/journal_entry_line_dimensions/*.json": "./src/modules/ledger_dimensions/*.json",
+    "./modules/journal_entry_line_dimensions/*": {
+      "types": [
+        "./src/modules/ledger_dimensions/*.ts",
+        "./src/modules/ledger_dimensions/*.tsx"
+      ],
+      "default": "./dist/modules/ledger_dimensions/*.js"
+    },
+    "./modules/journal_entry_line_dimensions/*/*.json": "./src/modules/ledger_dimensions/*/*.json",
+    "./modules/journal_entry_line_dimensions/*/*": {
+      "types": [
+        "./src/modules/ledger_dimensions/*/*.ts",
+        "./src/modules/ledger_dimensions/*/*.tsx"
+      ],
+      "default": "./dist/modules/ledger_dimensions/*/*.js"
+    },
+    "./modules/journal_entry_line_dimensions/*/*/*.json": "./src/modules/ledger_dimensions/*/*/*.json",
+    "./modules/journal_entry_line_dimensions/*/*/*": {
+      "types": [
+        "./src/modules/ledger_dimensions/*/*/*.ts",
+        "./src/modules/ledger_dimensions/*/*/*.tsx"
+      ],
+      "default": "./dist/modules/ledger_dimensions/*/*/*.js"
+    },
+    "./modules/journal_entry_line_dimensions/*/*/*/*.json": "./src/modules/ledger_dimensions/*/*/*/*.json",
+    "./modules/journal_entry_line_dimensions/*/*/*/*": {
+      "types": [
+        "./src/modules/ledger_dimensions/*/*/*/*.ts",
+        "./src/modules/ledger_dimensions/*/*/*/*.tsx"
+      ],
+      "default": "./dist/modules/ledger_dimensions/*/*/*/*.js"
+    },
+    "./modules/journal_entry_line_dimensions/*/*/*/*/*.json": "./src/modules/ledger_dimensions/*/*/*/*/*.json",
+    "./modules/journal_entry_line_dimensions/*/*/*/*/*": {
+      "types": [
+        "./src/modules/ledger_dimensions/*/*/*/*/*.ts",
+        "./src/modules/ledger_dimensions/*/*/*/*/*.tsx"
+      ],
+      "default": "./dist/modules/ledger_dimensions/*/*/*/*/*.js"
+    },
     "./*.ts": {
       "types": "./src/*.ts",
       "default": "./dist/*.js"

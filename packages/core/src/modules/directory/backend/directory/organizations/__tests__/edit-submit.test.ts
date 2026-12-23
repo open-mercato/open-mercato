@@ -47,6 +47,26 @@ describe('submitUpdateOrganization', () => {
     })
   })
 
+  it('rejects oversized names with the localized field message before sending a mutation', async () => {
+    const request = jest.fn(async () => {})
+    const message = 'Nazwa może zawierać najwyżej 200 znaków'
+    await expect(submitUpdateOrganization({
+      values: { name: 'x'.repeat(201) },
+      orgId: 'org-1', tenantId: null, originalChildIds: [],
+      updateOrganization: request,
+      messages: { nameTooLong: message },
+    })).rejects.toMatchObject({ message, fieldErrors: { name: message } })
+    expect(request).not.toHaveBeenCalled()
+
+    await submitUpdateOrganization({
+      values: { name: 'x'.repeat(200) },
+      orgId: 'org-1', tenantId: null, originalChildIds: [],
+      updateOrganization: request,
+      messages: { nameTooLong: message },
+    })
+    expect(request).toHaveBeenCalledTimes(1)
+  })
+
   it('omits hierarchy fields when the form has not changed the visible parent', async () => {
     const updateOrganization = jest.fn(async () => {})
     await submitUpdateOrganization({

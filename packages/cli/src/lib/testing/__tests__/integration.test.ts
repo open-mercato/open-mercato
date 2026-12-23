@@ -1120,6 +1120,39 @@ describe('waitForApplicationReadiness', () => {
     }
   })
 
+  it.each([200, 503])('preserves the auth rate-limit fixture quota when infrastructure returns %i', async (status) => {
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      OM_INTEGRATION_AUTH_RATE_LIMIT_FIXTURE: '1',
+      OM_TEST_RATE_LIMIT_MODE: 'enabled',
+      OM_PREVIEW_DEPLOYMENT: '0',
+    })
+    const fetchSpy = jest.spyOn(global, 'fetch').mockImplementation(async (input) => {
+      const { pathname } = new URL(String(input))
+      if (pathname === '/api/healthz') return new Response(null, { status })
+      if (pathname === '/login') return new Response('<!doctype html><script src="/_next/static/chunks/app.js"></script>')
+      throw new Error(`[internal] Unexpected fixture readiness probe: ${pathname}`)
+    })
+
+    try {
+      const readiness = waitForApplicationReadiness('http://127.0.0.1:5001', makeFakeProcess(), {
+        timeoutMs: 80,
+        intervalMs: 5,
+        stabilizationMs: 0,
+      })
+      if (status === 200) {
+        await expect(readiness).resolves.toBeUndefined()
+      } else {
+        await expect(readiness).rejects.toThrow('GET /api/healthz returned 503')
+      }
+      const paths = fetchSpy.mock.calls.map(([url]) => new URL(String(url)).pathname)
+      expect(new Set(paths)).toEqual(new Set(['/login', '/api/healthz']))
+    } finally {
+      fetchSpy.mockRestore()
+      env.restore()
+    }
+  })
+
   it('reports the auth profile probe status when the authenticated API check fails', async () => {
     const { fetchSpy } = mockAppWithoutCustomersModule(401)
 
@@ -1988,11 +2021,20 @@ describe('isolated initialization password policy', () => {
 })
 
 describe('buildCoverageReportEnvironment', () => {
-  it('gives the coverage report an 8 GB heap', () => {
+  it('defaults to an 8 GB heap outside GitHub Actions', () => {
     expect(buildCoverageReportEnvironment({ NODE_ENV: 'test' })).toEqual({
       NODE_ENV: 'test',
       NODE_OPTIONS: '--max-old-space-size=8192',
     })
+  })
+
+  it('raises only the report heap to 12 GB on GitHub Actions', () => {
+    const environment = { GITHUB_ACTIONS: 'true', NODE_OPTIONS: '--enable-source-maps --max-old-space-size=8192' }
+    expect(buildCoverageReportEnvironment(environment)).toEqual({
+      GITHUB_ACTIONS: 'true',
+      NODE_OPTIONS: '--enable-source-maps --max-old-space-size=8192 --max-old-space-size=12288',
+    })
+    expect(environment.NODE_OPTIONS).toBe('--enable-source-maps --max-old-space-size=8192')
   })
 
   it('keeps existing NODE_OPTIONS and overrides an earlier heap limit', () => {
@@ -2175,6 +2217,7 @@ describe('ephemeral encryption keys (create, reuse, attach, stale state)', () =>
     const createdKeys = generateEphemeralEncryptionKeys()
     const fetchSpy = mockHealthyReadinessFetch()
     const consoleLogSpy = jest.spyOn(console, 'log').mockImplementation(() => {})
+    const previousJwtSecret = process.env.JWT_SECRET
 
     try {
       await writeEphemeralEnvironmentState({
@@ -2186,16 +2229,19 @@ describe('ephemeral encryption keys (create, reuse, attach, stale state)', () =>
         captureScreenshots: false,
         tenantEncryptionKey: createdKeys.tenantEncryptionKey,
         formsEncryptionMasterKey: createdKeys.formsEncryptionMasterKey,
+        jwtSecret: 'ephemeral-jwt-secret-persisted',
       })
 
       const stored = await readEphemeralEnvironmentState()
       expect(stored?.tenantEncryptionKey).toBe(createdKeys.tenantEncryptionKey)
       expect(stored?.formsEncryptionMasterKey).toBe(createdKeys.formsEncryptionMasterKey)
+      expect(stored?.jwtSecret).toBe('ephemeral-jwt-secret-persisted')
 
       // Simulate reusing/attaching from a shell with unrelated/published host env vars
       process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY = PUBLISHED_INTEGRATION_TENANT_PROBE
       process.env.TENANT_DATA_ENCRYPTION_KEY = 'host-legacy-key-must-not-leak-0123456789abcdef'
       process.env.FORMS_ENCRYPTION_MASTER_KEY = PUBLISHED_INTEGRATION_FORMS_HEX_PROBE
+      process.env.JWT_SECRET = 'unrelated-host-jwt-secret-must-not-override-1234567890'
 
       const reused = await tryReuseExistingEnvironment({
         verbose: false,
@@ -2209,6 +2255,7 @@ describe('ephemeral encryption keys (create, reuse, attach, stale state)', () =>
       expect(reused?.commandEnvironment.TENANT_DATA_ENCRYPTION_FALLBACK_KEY).toBe(createdKeys.tenantEncryptionKey)
       expect(reused?.commandEnvironment.FORMS_ENCRYPTION_MASTER_KEY).toBe(createdKeys.formsEncryptionMasterKey)
       expect(reused?.commandEnvironment.TENANT_DATA_ENCRYPTION_KEY).toBeUndefined()
+      expect(reused?.commandEnvironment.JWT_SECRET).toBe('ephemeral-jwt-secret-persisted')
 
       let attachedEnv: NodeJS.ProcessEnv | null = null
       await runIntegrationTestsInEphemeralEnvironment([], {
@@ -2229,14 +2276,64 @@ describe('ephemeral encryption keys (create, reuse, attach, stale state)', () =>
       expect(attachedEnv?.TENANT_DATA_ENCRYPTION_FALLBACK_KEY).toBe(createdKeys.tenantEncryptionKey)
       expect(attachedEnv?.FORMS_ENCRYPTION_MASTER_KEY).toBe(createdKeys.formsEncryptionMasterKey)
       expect(attachedEnv?.TENANT_DATA_ENCRYPTION_KEY).toBeUndefined()
+      expect(attachedEnv?.JWT_SECRET).toBe('ephemeral-jwt-secret-persisted')
       expect(consoleLogSpy).toHaveBeenCalledWith(
         '[integration] Attached to an already running ephemeral environment from .ai/qa/ephemeral-env.json.',
       )
     } finally {
+      if (previousJwtSecret === undefined) delete process.env.JWT_SECRET
+      else process.env.JWT_SECRET = previousJwtSecret
       consoleLogSpy.mockRestore()
       fetchSpy.mockRestore()
     }
   }, 60000)
+
+  it('omits jwtSecret from ephemeral-env.json in preview deployment mode', async () => {
+    const previousPreview = process.env.OM_PREVIEW_DEPLOYMENT
+    process.env.OM_PREVIEW_DEPLOYMENT = 'true'
+    try {
+      const createdKeys = generateEphemeralEncryptionKeys()
+      await writeEphemeralEnvironmentState({
+        baseUrl: 'http://127.0.0.1:5001',
+        port: 5001,
+        databaseUrl: 'postgres://integration:integration@127.0.0.1:5432/open_mercato',
+        queueBaseDir: '/tmp/open-mercato-queue',
+        logPrefix: 'preview',
+        captureScreenshots: false,
+        tenantEncryptionKey: createdKeys.tenantEncryptionKey,
+        formsEncryptionMasterKey: createdKeys.formsEncryptionMasterKey,
+        superadminPassword: 'Unique-Preview-Password-2026!',
+        jwtSecret: 'preview-jwt-secret-must-not-be-written',
+      })
+      const stored = await readEphemeralEnvironmentState()
+      expect(stored?.jwtSecret).toBeUndefined()
+
+      // Defense-in-depth: even if a state file on disk carries jwtSecret, preview mode ignores it.
+      await writeFile(
+        ephemeralEnvFilePath,
+        JSON.stringify({
+          status: 'running',
+          baseUrl: 'http://127.0.0.1:5001',
+          port: 5001,
+          databaseUrl: 'postgres://integration:integration@127.0.0.1:5432/open_mercato',
+          queueBaseDir: '/tmp/open-mercato-queue',
+          source: 'preview',
+          crudApiCache: 'true',
+          captureScreenshots: false,
+          startedAt: new Date().toISOString(),
+          tenantEncryptionKey: createdKeys.tenantEncryptionKey,
+          formsEncryptionMasterKey: createdKeys.formsEncryptionMasterKey,
+          superadminPassword: 'Unique-Preview-Password-2026!',
+          jwtSecret: 'preview-on-disk-jwt-secret-must-be-ignored',
+        }),
+        'utf8',
+      )
+      expect((await readEphemeralEnvironmentState())?.jwtSecret).toBeUndefined()
+    } finally {
+      if (previousPreview === undefined) delete process.env.OM_PREVIEW_DEPLOYMENT
+      else process.env.OM_PREVIEW_DEPLOYMENT = previousPreview
+    }
+  })
 
   it.each([
     ['missing both keys', {}],

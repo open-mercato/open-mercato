@@ -26,3 +26,45 @@ export const assistedSellingStoreSettingsSaveSchema = scopedSchema
   .extend({ storeId: uuid() })
   .strict()
 export type AssistedSellingStoreSettingsSaveInput = z.infer<typeof assistedSellingStoreSettingsSaveSchema>
+
+export const ASSISTED_SELLING_MESSAGE_MAX_LENGTH = 2000
+
+export const assistedSellingThreadOpenRequestSchema = z
+  .object({
+    cartId: uuid(),
+    message: z.string().trim().max(ASSISTED_SELLING_MESSAGE_MAX_LENGTH).optional(),
+  })
+  .strict()
+export type AssistedSellingThreadOpenRequest = z.infer<typeof assistedSellingThreadOpenRequestSchema>
+
+export const assistedSellingThreadListQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).optional(),
+  pageSize: z.coerce.number().int().min(1).max(100).optional(),
+  storeId: uuid().optional(),
+  status: z.enum(['open', 'closed']).optional(),
+  assignedActorId: z.union([z.literal('me'), z.literal('unassigned'), uuid()]).optional(),
+  hasLiveProposals: z.string().optional(),
+})
+export type AssistedSellingThreadListQuery = z.infer<typeof assistedSellingThreadListQuerySchema>
+
+export const assistedSellingThreadJoinRequestSchema = z.object({}).strict()
+export type AssistedSellingThreadJoinRequest = z.infer<typeof assistedSellingThreadJoinRequestSchema>
+
+export const assistedSellingThreadLeaveRequestSchema = z.object({}).strict()
+export type AssistedSellingThreadLeaveRequest = z.infer<typeof assistedSellingThreadLeaveRequestSchema>
+
+export const assistedSellingThreadAssignRequestSchema = z
+  .object({
+    actorId: uuid().optional(),
+    updatedAt: z.string().trim().min(1).optional(),
+  })
+  .strict()
+export type AssistedSellingThreadAssignRequest = z.infer<typeof assistedSellingThreadAssignRequestSchema>
+
+export const assistedSellingMessagePostRequestSchema = z
+  .object({
+    body: z.string().trim().min(1).max(ASSISTED_SELLING_MESSAGE_MAX_LENGTH),
+    bodyFormat: z.literal('text').optional(),
+  })
+  .strict()
+export type AssistedSellingMessagePostRequest = z.infer<typeof assistedSellingMessagePostRequestSchema>

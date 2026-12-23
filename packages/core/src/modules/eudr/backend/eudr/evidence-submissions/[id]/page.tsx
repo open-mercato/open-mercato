@@ -12,7 +12,8 @@ import { ErrorMessage, LoadingMessage, RecordNotFoundState } from '@open-mercato
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { Textarea } from '@open-mercato/ui/primitives/textarea'
 import { AttachmentInput } from '@open-mercato/core/modules/attachments/fields/attachment'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { formatLocaleDecimalInput, parseLocaleNumber } from '@open-mercato/shared/lib/number'
 import {
   CompanySelectField,
   CountrySelectField,
@@ -87,11 +88,11 @@ function optionalUpperText(value: unknown): string | null {
   return text ? text.toUpperCase() : null
 }
 
-function optionalNumber(value: unknown, translate: ReturnType<typeof useT>): number | null {
+function optionalNumber(value: unknown, translate: ReturnType<typeof useT>, locale: string): number | null {
   const text = optionalText(value)
   if (!text) return null
-  const parsedNumber = Number(text)
-  if (!Number.isFinite(parsedNumber)) {
+  const parsedNumber = parseLocaleNumber(text, locale)
+  if (parsedNumber === null) {
     const message = translate('eudr.evidenceSubmissions.form.quantityKgInvalid')
     throw createCrudFormError(message, { quantityKg: message })
   }
@@ -158,6 +159,7 @@ function EvidenceAdvancedFields({
 
 export default function EditEudrEvidenceSubmissionPage({ params }: { params?: { id?: string } }) {
   const translate = useT()
+  const locale = useLocale()
   const router = useRouter()
   const submissionId = React.useMemo(() => getRouteId(params), [params])
   const [record, setRecord] = React.useState<EvidenceSubmissionRecord | null>(null)
@@ -217,11 +219,19 @@ export default function EditEudrEvidenceSubmissionPage({ params }: { params?: { 
     )
     if (!call.ok) return
     const items = Array.isArray(call.result?.items) ? call.result.items : []
-    const nextUpdatedAt = items[0]?.updatedAt
-    if (typeof nextUpdatedAt === 'string' && nextUpdatedAt.length > 0) {
-      setLockUpdatedAt(nextUpdatedAt)
+    const next = items[0]
+    if (!record || !next?.updatedAt || next.id !== record.id) return
+    // Only advance past a projection refresh. Keep the original version if
+    // another editor changed a form field while this upload was in flight.
+    const editable = [
+      'supplierEntityId', 'supplierSnapshot', 'commodity', 'productMappingId', 'statementId',
+      'plotIds', 'originCountry', 'geolocation', 'quantityKg', 'batchNumber', 'harvestFrom',
+      'harvestTo', 'producerName', 'status', 'notes',
+    ] as const
+    if (editable.every((field) => JSON.stringify(record[field]) === JSON.stringify(next[field]))) {
+      setLockUpdatedAt(next.updatedAt)
     }
-  }, [submissionId])
+  }, [record, submissionId])
 
   const fields = React.useMemo<CrudField[]>(() => [
     {
@@ -417,7 +427,7 @@ export default function EditEudrEvidenceSubmissionPage({ params }: { params?: { 
       plotIds: Array.isArray(record.plotIds) ? record.plotIds : [],
       originCountry: record.originCountry ?? '',
       geolocation: formatGeolocation(record.geolocation),
-      quantityKg: record.quantityKg === null || record.quantityKg === undefined ? '' : String(record.quantityKg),
+      quantityKg: record.quantityKg == null ? '' : formatLocaleDecimalInput(record.quantityKg, locale),
       batchNumber: record.batchNumber ?? '',
       harvestFrom: formatDateInput(record.harvestFrom),
       harvestTo: formatDateInput(record.harvestTo),
@@ -426,7 +436,7 @@ export default function EditEudrEvidenceSubmissionPage({ params }: { params?: { 
       notes: record.notes ?? '',
       updatedAt: record.updatedAt,
     }
-  }, [record])
+  }, [locale, record])
 
   if (loading) {
     return (
@@ -504,7 +514,7 @@ export default function EditEudrEvidenceSubmissionPage({ params }: { params?: { 
               statementId: optionalText(values.statementId),
               originCountry: optionalUpperText(values.originCountry),
               geolocation: parseGeolocationInput(typeof values.geolocation === 'string' ? values.geolocation : '', translate),
-              quantityKg: optionalNumber(values.quantityKg, translate),
+              quantityKg: optionalNumber(values.quantityKg, translate, locale),
               batchNumber: optionalText(values.batchNumber),
               harvestFrom: optionalText(values.harvestFrom),
               harvestTo: optionalText(values.harvestTo),

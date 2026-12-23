@@ -92,6 +92,7 @@ type AcquireResponse = {
 }
 
 export const RECORD_LOCK_VALIDATION_UNAVAILABLE_CODE = 'record_lock_validation_unavailable' as const
+export const RECORD_LOCK_RECORD_NOT_FOUND_CODE = 'record_not_found' as const
 
 const RECORD_LOCK_VALIDATION_UNAVAILABLE_MESSAGE_KEY = 'record_locks.errors.validation_unavailable'
 
@@ -839,6 +840,20 @@ export default function RecordLockingWidget({
         ? currentState.latestActionLogId
         : (payload.latestActionLogId ?? null)
       if (!call.ok) {
+        if (call.status === 404 && payload.code === RECORD_LOCK_RECORD_NOT_FOUND_CODE) {
+          setRecordLockFormState(formId, {
+            formId,
+            resourceKind,
+            resourceId,
+            acquired: false,
+            lock: null,
+            currentUserId: payload.currentUserId ?? null,
+            heartbeatSeconds: payload.heartbeatSeconds ?? 15,
+            latestActionLogId,
+            allowForceUnlock: false,
+          })
+          return
+        }
         const defaultMessage = call.status === 403
           ? t('api.errors.forbidden', 'Forbidden')
           : t('record_locks.errors.acquire_failed', 'Failed to load record lock status.')
@@ -1724,6 +1739,9 @@ export async function validateBeforeSave(
   }
   if (call.status >= 500 && !call.result?.conflict) {
     return { ok: false, status: call.status, code: RECORD_LOCK_VALIDATION_UNAVAILABLE_CODE }
+  }
+  if (call.status === 404 && call.result?.code === RECORD_LOCK_RECORD_NOT_FOUND_CODE) {
+    return { ok: false, status: 404, code: RECORD_LOCK_RECORD_NOT_FOUND_CODE, lock: null }
   }
   const payload = call.result ?? { ok: false }
   if (payload.ok) {
