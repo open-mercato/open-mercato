@@ -14,6 +14,7 @@ const mockComposer = jest.fn((_props: MessageComposerProps) => null)
 jest.mock('next/navigation', () => ({ useRouter: () => ({ push: mockPush, replace: mockReplace }) }))
 jest.mock('@open-mercato/ui/backend/messages', () => ({
   MessageComposer: (props: MessageComposerProps) => mockComposer(props),
+  useComposeScheduling: () => null,
 }))
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({ apiCall: async () => ({ ok: true, result: { items: [] } }) }))
 jest.mock('@open-mercato/ui/backend/injection/InjectionSpot', () => ({ InjectionSpot: () => null }))

@@ -68,6 +68,7 @@ export async function POST(request: Request) {
       request: scopedRequest,
       routePath: 'wms/scan/receive',
       inputSchema: asnReceiveLineSchema,
+      stampAuthenticatedActor: true,
       commandId: 'wms.asns.receive-line',
       requiredFeatureSets: [['wms.receive_inventory']],
       describeResource: (input) => ({
@@ -110,7 +111,7 @@ export const openApi: OpenApiRouteDoc = {
     POST: {
       summary: 'Receive ASN line from scanned location/lot codes',
       description:
-        'Resolves scanned location and optional lot codes, then executes the same command as POST /api/wms/asns/:id/receive. The authenticated session provides the organization. Both QC outcomes require absolute targetReceivedQty. An optional idempotencyKey identifies the client attempt; attemptReplayed confirms that the same attempt already committed.',
+        'Resolves scanned location and optional lot codes, then executes the same command as POST /api/wms/asns/:id/receive. The authenticated session provides the organization. Both QC outcomes require absolute targetReceivedQty. An optional idempotencyKey identifies the client attempt; attemptReplayed confirms that the same attempt already committed. Audit attribution uses the authenticated staff user or API key. The request still requires `performedBy` for compatibility.',
       requestBody: { contentType: 'application/json', schema: scanReceiveSchema },
       responses: [{ status: 200, description: 'ASN line received', schema: successSchema }],
       errors: [

@@ -12,6 +12,7 @@ export async function POST(request: Request) {
     request,
     routePath: 'wms/inventory/receive',
     inputSchema: inventoryReceiveSchema,
+    stampAuthenticatedActor: true,
     commandId: 'wms.inventory.receive',
     requiredFeatureSets: [['wms.receive_inventory']],
     describeResource: (input) => ({
@@ -38,7 +39,7 @@ export const openApi: OpenApiRouteDoc = {
     POST: {
       summary: 'Receive inventory',
       description:
-        'Records inbound inventory receipt and appends a receipt movement ledger row. When `organizationId` is present it must be in the caller organization scope; otherwise the session-selected organization is used.',
+        'Records inbound inventory receipt and appends a receipt movement ledger row. When `organizationId` is present it must be in the caller organization scope; otherwise the session-selected organization is used. Audit attribution uses the authenticated staff user or API key. The request still requires `performedBy` for compatibility.',
       requestBody: { contentType: 'application/json', schema: inventoryReceiveSchema },
       responses: [{ status: 200, description: 'Inventory received', schema: successSchema }],
       errors: [

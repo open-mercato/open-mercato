@@ -1,6 +1,7 @@
 import { EntityManager, LockMode, type FilterQuery, type RequiredEntityData } from '@mikro-orm/postgresql'
 import { User, Session } from '@open-mercato/core/modules/auth/data/entities'
 import { computeEmailHash, emailHashLookupValues } from '@open-mercato/core/modules/auth/lib/emailHash'
+import { isReservedInternalEmail } from '@open-mercato/core/modules/auth/lib/reservedEmails'
 import { lockAuthorizationUserRows } from '@open-mercato/core/modules/auth/lib/authorizationStateLocks'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { SsoConfig, SsoIdentity, SsoUserDeactivation, ScimProvisioningLog } from '../data/entities'
@@ -31,6 +32,12 @@ export class ScimService {
     if (!email) {
       throw new ScimServiceError(400, 'userName or emails[0].value is required')
     }
+    const emailCandidates = [parsed.email, parsed.userName].filter(
+      (value): value is string => typeof value === 'string' && value.trim().length > 0,
+    )
+    if (emailCandidates.some((candidate) => isReservedInternalEmail(candidate, scope.tenantId ?? null))) {
+      throw new ScimServiceError(400, 'This email address is reserved for internal system use')
+    }
 
     return this.withConfigTransaction(scope, async (txEm, scope, authorization) => {
       if (parsed.externalId) {
@@ -49,6 +56,16 @@ export class ScimService {
             { tenantId: scope.tenantId ?? '', organizationId: scope.organizationId },
           )
           if (existingUser) {
+            const effectiveTenantId = existingUser.tenantId ?? scope.tenantId ?? null
+            if (existingUser.kind && existingUser.kind !== 'human') {
+              throw new ScimServiceError(400, 'Cannot provision or link a non-human system account via SCIM')
+            }
+            if (
+              isReservedInternalEmail(existingUser.email, effectiveTenantId)
+              || emailCandidates.some((candidate) => isReservedInternalEmail(candidate, effectiveTenantId))
+            ) {
+              throw new ScimServiceError(400, 'This email address is reserved for internal system use')
+            }
             await authorization.assertAccount(txEm, scope.config, existingUser, scope.actorUserId ?? null)
             const deactivation = await txEm.findOne(SsoUserDeactivation, {
               userId: existingUser.id, ssoConfigId: scope.ssoConfigId,
@@ -75,6 +92,16 @@ export class ScimService {
       )
 
       if (existingUser) {
+        const effectiveTenantId = existingUser.tenantId ?? scope.tenantId ?? null
+        if (existingUser.kind && existingUser.kind !== 'human') {
+          throw new ScimServiceError(400, 'Cannot provision or link a non-human system account via SCIM')
+        }
+        if (
+          isReservedInternalEmail(existingUser.email, effectiveTenantId)
+          || emailCandidates.some((candidate) => isReservedInternalEmail(candidate, effectiveTenantId))
+        ) {
+          throw new ScimServiceError(400, 'This email address is reserved for internal system use')
+        }
         await authorization.assertAccount(txEm, scope.config, existingUser, scope.actorUserId ?? null)
         const existingLink = await txEm.findOne(SsoIdentity, {
           ssoConfigId: scope.ssoConfigId,
@@ -116,6 +143,9 @@ export class ScimService {
       }
 
       const tenantId = await authorization.assertConfiguration(txEm, scope.config, undefined, scope.actorUserId ?? null)
+      if (emailCandidates.some((candidate) => isReservedInternalEmail(candidate, tenantId))) {
+        throw new ScimServiceError(400, 'This email address is reserved for internal system use')
+      }
       const user = txEm.create(User, {
         tenantId,
         organizationId: scope.organizationId,
@@ -259,14 +289,21 @@ export class ScimService {
       if (!user) throw new ScimServiceError(404, 'User not found')
 
       await authorization.assertAccount(txEm, scope.config, user, scope.actorUserId ?? null)
+      const effectiveTenantId = scope.tenantId ?? user.tenantId ?? null
+      if (user.kind && user.kind !== 'human') {
+        throw new ScimServiceError(400, 'Cannot provision or link a non-human system account via SCIM')
+      }
+      if (isReservedInternalEmail(user.email, effectiveTenantId)) {
+        throw new ScimServiceError(400, 'This email address is reserved for internal system use')
+      }
 
       for (const op of operations) {
         const normalizedOp = op.op.toLowerCase()
         if (normalizedOp === 'replace' || normalizedOp === 'add') {
-          this.applyPatchValue(user, identity, op.path, op.value)
+          this.applyPatchValue(user, identity, op.path, op.value, effectiveTenantId)
         }
         if (normalizedOp === 'remove' && op.path) {
-          this.applyPatchValue(user, identity, op.path, null)
+          this.applyPatchValue(user, identity, op.path, null, effectiveTenantId)
         }
       }
 
@@ -358,19 +395,40 @@ export class ScimService {
     identity: SsoIdentity,
     path: string | undefined,
     value: unknown,
+    tenantId: string | null,
   ): void {
     if (!path) {
       // No path means value is an object with attribute keys
       if (value && typeof value === 'object') {
         const obj = value as Record<string, unknown>
         for (const [key, val] of Object.entries(obj)) {
-          this.applyPatchValue(user, identity, key, val)
+          this.applyPatchValue(user, identity, key, val, tenantId)
         }
       }
       return
     }
 
     const normalizedPath = path.toLowerCase()
+    if (normalizedPath === 'emails' || normalizedPath.startsWith('emails[') || normalizedPath.startsWith('emails.')) {
+      const emailValues: string[] = []
+      if (typeof value === 'string') {
+        emailValues.push(value)
+      } else if (Array.isArray(value)) {
+        for (const entry of value) {
+          if (typeof entry === 'string') emailValues.push(entry)
+          else if (entry && typeof entry === 'object' && typeof (entry as { value?: unknown }).value === 'string') {
+            emailValues.push((entry as { value: string }).value)
+          }
+        }
+      } else if (value && typeof value === 'object' && typeof (value as { value?: unknown }).value === 'string') {
+        emailValues.push((value as { value: string }).value)
+      }
+      if (emailValues.some((addr) => isReservedInternalEmail(addr, tenantId))) {
+        throw new ScimServiceError(400, 'This email address is reserved for internal system use')
+      }
+      return
+    }
+
     switch (normalizedPath) {
       case 'displayname':
         user.name = (value as string) || undefined
@@ -389,6 +447,9 @@ export class ScimService {
         break
       }
       case 'username':
+        if (typeof value === 'string' && isReservedInternalEmail(value, tenantId)) {
+          throw new ScimServiceError(400, 'This email address is reserved for internal system use')
+        }
         identity.idpEmail = (value as string) ?? identity.idpEmail
         break
       case 'externalid':

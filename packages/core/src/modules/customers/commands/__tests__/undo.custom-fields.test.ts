@@ -70,6 +70,7 @@ function createKyselyStub() {
   chain.onConflict = jest.fn(() => chain)
   chain.returning = jest.fn(() => chain)
   chain.executeTakeFirst = jest.fn(async () => undefined)
+  chain.executeTakeFirstOrThrow = jest.fn(async () => ({ count: '0' }))
   chain.execute = jest.fn(async () => [])
   return {
     selectFrom: jest.fn(() => chain),
@@ -567,6 +568,7 @@ describe('customers commands undo custom fields', () => {
       pipelineStage: 'closed',
       valueAmount: '5000',
       valueCurrency: 'USD',
+      valueMode: 'manual',
       probability: 90,
       expectedCloseAt: new Date('2024-01-01'),
       ownerUserId: 'user-10',

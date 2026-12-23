@@ -14,11 +14,11 @@ export const setup: ModuleSetupConfig = {
     admin: ['sync_shopify.view', 'sync_shopify.configure'],
   },
 
-  async seedDefaults({ tenantId, organizationId, container }) {
-    const credentialsService = container.resolve('integrationCredentialsService') as CredentialsService
-    const integrationStateService = container.resolve('integrationStateService') as IntegrationStateService
-    const integrationLogService = container.resolve('integrationLogService') as IntegrationLogService
+  async applyIntegrationPresets({ tenantId, organizationId, container }) {
     try {
+      const credentialsService = container.resolve('integrationCredentialsService') as CredentialsService
+      const integrationStateService = container.resolve('integrationStateService') as IntegrationStateService
+      const integrationLogService = container.resolve('integrationLogService') as IntegrationLogService
       await applyShopifyEnvPreset({
         credentialsService,
         integrationStateService,
