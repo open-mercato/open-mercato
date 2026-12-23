@@ -2,6 +2,7 @@
 let mockVerificationNow = 0
 jest.mock('node:perf_hooks', () => ({ performance: { now: () => mockVerificationNow } }))
 
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { createCacheService } from '@open-mercato/cache/service'
 import { NextRequest } from 'next/server'
 import { findApiRouteManifestMatch } from '@open-mercato/shared/modules/registry'
@@ -9,6 +10,12 @@ import { getCachedRateLimiterService } from '@open-mercato/core/bootstrap'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resetSharedApiKeyAuthCacheForTests } from '@open-mercato/shared/lib/auth/apiKeyAuthCache'
 import { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
+import { runWithCacheTenant } from '@open-mercato/cache'
+import {
+  currentDatabaseExecutionContext,
+  registerDatabaseRuntimeAdapter,
+  type DatabaseExecutionContext,
+} from '@open-mercato/shared/lib/db/runtime'
 import { resolveCustomerAuthFromRequestDetailed } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
 import { resolveScimContext } from '@open-mercato/enterprise/modules/sso/api/scim/context'
 import { ScimTokenService } from '@open-mercato/enterprise/modules/sso/services/scimTokenService'
@@ -62,7 +69,7 @@ jest.mock('@open-mercato/core/modules/auth/services/rbacService', () => ({ RbacS
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({}))
 jest.mock('@open-mercato/core/modules/auth/lib/tenantAccess', () => ({}))
 jest.mock('@open-mercato/cache', () => ({
-  runWithCacheTenant: (_tenant: string | null, run: () => Promise<Response>) => run(),
+  runWithCacheTenant: jest.fn((_tenant: string | null, run: () => Promise<Response>) => run()),
 }))
 jest.mock('@open-mercato/shared/lib/modules/resource-usage', () => ({
   withModuleResourceUsage: (_options: unknown, run: () => Promise<Response>) => run(),
@@ -87,6 +94,8 @@ const operations = [
 ] as const
 
 describe('SCIM admission through the API dispatcher', () => {
+  const dbContextStorage = new AsyncLocalStorage<DatabaseExecutionContext>()
+  const dbRuntimeSymbol = Symbol.for('@open-mercato/shared.databaseRuntime.v1')
   const configKeys = ['RATE_LIMIT_SCIM_POINTS', 'RATE_LIMIT_SCIM_DURATION', 'RATE_LIMIT_SCIM_BLOCK_DURATION']
   const originalConfig = Object.fromEntries(configKeys.map((key) => [key, process.env[key]]))
   const find = jest.fn()
@@ -95,6 +104,21 @@ describe('SCIM admission through the API dispatcher', () => {
   let scimRouteAuthenticator: typeof resolveScimContext | undefined
   let limiter: RateLimiterService
   let admissionCache: ReturnType<typeof createCacheService>
+
+  beforeAll(() => {
+    registerDatabaseRuntimeAdapter({
+      id: 'test-rls-scope',
+      version: '1',
+      configurationKey: 'test-rls-scope',
+      configurePool: () => ({ ready: async () => undefined, dispose: () => undefined }),
+      run: (context, callback) => dbContextStorage.run(context, callback),
+      currentContext: () => dbContextStorage.getStore(),
+    })
+  })
+
+  afterAll(() => {
+    delete (globalThis as Record<symbol, unknown>)[dbRuntimeSymbol]
+  })
 
   beforeEach(() => {
     for (const key of configKeys) delete process.env[key]
@@ -166,11 +190,18 @@ describe('SCIM admission through the API dispatcher', () => {
       resolvedFeatures: [], isPortalAdmin: false,
       customerEntityId: null, personEntityId: null,
     }
+    let observedDbContext: ReturnType<typeof currentDatabaseExecutionContext>
+    handler.mockImplementationOnce(() => {
+      observedDbContext = currentDatabaseExecutionContext()
+      return new Response(null, { status: 204 })
+    })
     jest.mocked(resolveCustomerAuthFromRequestDetailed).mockResolvedValueOnce({ status: 'authenticated', auth: customer })
     expect((await dispatch(operations[0], 2, route, kind)).status).toBe(204)
     expect(handler).toHaveBeenCalledWith(expect.any(Request), {
       auth: null, customerAuth: customer, params: { id: 'user-1' },
     })
+    expect(observedDbContext).toMatchObject({ kind: 'tenant', tenantId: 'tenant-1' })
+    expect(runWithCacheTenant).toHaveBeenLastCalledWith('tenant-1', expect.any(Function))
     expect(find).not.toHaveBeenCalled()
   })
 
@@ -199,11 +230,48 @@ describe('SCIM admission through the API dispatcher', () => {
       id: 'config-1', organizationId: 'org-1', tenantId: 'tenant-1', isActive: true, jitEnabled: false,
     })
     mockCompare.mockImplementation(async (value: string, hash: string) => value === rawToken && hash === 'scim-hash')
+    let observedDbContext: ReturnType<typeof currentDatabaseExecutionContext>
+    handler.mockImplementationOnce(() => {
+      observedDbContext = currentDatabaseExecutionContext()
+      return new Response(null, { status: 204 })
+    })
     expect((await dispatch(operations[0], 2, route, 'route-file', rawToken)).status).toBe(204)
     expect(handler).toHaveBeenCalledWith(expect.any(Request), {
       auth: null, params: { id: 'user-1' },
       scimContext: expect.objectContaining({ ssoConfigId: 'config-1', organizationId: 'org-1', tenantId: 'tenant-1' }),
     })
+    expect(observedDbContext).toMatchObject({ kind: 'tenant', tenantId: 'tenant-1' })
+    expect(runWithCacheTenant).toHaveBeenLastCalledWith('tenant-1', expect.any(Function))
+  })
+
+  it('returns SCIM-formatted 503 when SCIM auth has no tenantId or throws before handler execution', async () => {
+    const handler = jest.fn(() => new Response(null, { status: 204 }))
+    const route = { metadata: { GET: { requireAuth: 'scim' } }, GET: handler }
+
+    scimRouteAuthenticator = async () => ({
+      ok: true,
+      scope: { ssoConfigId: 'config-1', organizationId: 'org-1', tenantId: null, config: {} as never },
+    })
+    const noTenant = await dispatch(operations[0], 0, route)
+    expect(noTenant.status).toBe(503)
+    expect(noTenant.headers.get('content-type')).toBe('application/scim+json')
+    await expect(noTenant.json()).resolves.toMatchObject({
+      schemas: ['urn:ietf:params:scim:api:messages:2.0:Error'],
+      status: '503',
+    })
+    expect(handler).not.toHaveBeenCalled()
+
+    scimRouteAuthenticator = async () => {
+      throw new Error('verifier offline')
+    }
+    const thrown = await dispatch(operations[0], 1, route)
+    expect(thrown.status).toBe(503)
+    expect(thrown.headers.get('content-type')).toBe('application/scim+json')
+    await expect(thrown.json()).resolves.toMatchObject({
+      schemas: ['urn:ietf:params:scim:api:messages:2.0:Error'],
+      status: '503',
+    })
+    expect(handler).not.toHaveBeenCalled()
   })
 
   it.each([
@@ -226,9 +294,15 @@ describe('SCIM admission through the API dispatcher', () => {
   })
 
   it('keeps custom authentication with the route and injects no verifier context', async () => {
-    const handler = jest.fn(() => new Response(null, { status: 204 }))
+    let observedDbContext: ReturnType<typeof currentDatabaseExecutionContext>
+    const handler = jest.fn(() => {
+      observedDbContext = currentDatabaseExecutionContext()
+      return new Response(null, { status: 204 })
+    })
     expect((await dispatch(operations[0], 0, { metadata: { requireAuth: 'custom' }, GET: handler })).status).toBe(204)
     expect(handler).toHaveBeenCalledWith(expect.any(Request), { params: { id: 'user-1' }, auth: null })
+    expect(observedDbContext).toBeUndefined()
+    expect(runWithCacheTenant).toHaveBeenLastCalledWith(null, expect.any(Function))
     expect(createRequestContainer).not.toHaveBeenCalled()
   })
 

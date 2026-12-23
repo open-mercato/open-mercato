@@ -37,7 +37,15 @@ export function register(container: AppContainer) {
     scimRouteAuthenticator: asValue<ScimRouteAuthenticator>(async (req) => {
       const { resolveScimContext } = await import('./api/scim/context')
       try {
-        return await resolveScimContext(req)
+        const result = await resolveScimContext(req)
+        if (result.ok && (typeof result.scope.tenantId !== 'string' || result.scope.tenantId.trim().length === 0)) {
+          const { buildScimError, scimJson } = await import('./lib/scim-response')
+          return {
+            ok: false as const,
+            response: scimJson(buildScimError(503, 'Tenant scope unavailable for SCIM authentication'), 503),
+          }
+        }
+        return result
       } catch (error) {
         const { handleScimApiError } = await import('./api/error-handler')
         return { ok: false as const, response: handleScimApiError(error, 'SCIM route authentication') }
