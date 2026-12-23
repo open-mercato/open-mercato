@@ -245,7 +245,6 @@ COPY scripts/ ./scripts/
 COPY AGENTS.md BACKWARD_COMPATIBILITY.md ./
 
 # Copy other necessary files
-COPY newrelic.js ./
 COPY jest.config.cjs jest.setup.ts jest.dom.setup.ts ./
 COPY eslint.config.mjs ./
 
@@ -461,7 +460,6 @@ COPY packages/ ./packages/
 COPY apps/ ./apps/
 COPY scripts/ ./scripts/
 COPY AGENTS.md BACKWARD_COMPATIBILITY.md ./
-COPY newrelic.js ./
 COPY jest.config.cjs jest.setup.ts jest.dom.setup.ts ./
 COPY eslint.config.mjs ./
 
@@ -637,9 +635,6 @@ COPY --from=builder /app/apps/mercato/src ./apps/mercato/src
 COPY --from=builder /app/apps/mercato/types ./apps/mercato/types
 # The init/migration entrypoint invokes the workspace CLI through this launcher.
 COPY --from=builder /app/apps/mercato/scripts ./apps/mercato/scripts
-
-# Copy runtime configuration files
-COPY --from=builder /app/newrelic.js ./
 
 # Copy Railway entrypoint script
 COPY docker/scripts/railway-entrypoint.sh /app/docker/scripts/railway-entrypoint.sh
