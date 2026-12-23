@@ -14,6 +14,8 @@ import {
   resolveExactDecimal,
 } from '@open-mercato/shared/lib/decimal'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { hasFeature } from '@open-mercato/shared/security/features'
+import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { CrudForm, type CrudField, type CrudFormGroup } from '@open-mercato/ui/backend/CrudForm'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
@@ -911,6 +913,13 @@ export function DealForm({
 
   const disabled = pending || isSubmitting
   const canDelete = mode === 'edit' && typeof onDelete === 'function'
+  const { payload: chrome, isReady: isChromeReady = true } = useBackendChrome()
+  const hasChromeFeature = (feature: string) =>
+    isChromeReady && (!chrome || hasFeature(chrome.grantedFeatures, feature))
+  const canViewPipelines = hasChromeFeature('customers.pipelines.view')
+  const canManageCustomerSettings = hasChromeFeature('customers.settings.manage')
+  const canManageDictionaries = hasChromeFeature('dictionaries.manage')
+  const canManageCustomFields = hasChromeFeature('entities.definitions.manage')
 
   const scopeVersion = useOrganizationScopeVersion()
   const [seedScope] = React.useState(scopeVersion)
@@ -922,7 +931,10 @@ export function DealForm({
     ? selection.id
     : initialPipelineId
   const canUseSeeds = scopeVersion === seedScope
-  const pipelinesQuery = useQuery(pipelinesQueryOptions<PipelineOption>(scopeVersion))
+  const pipelinesQuery = useQuery({
+    ...pipelinesQueryOptions<PipelineOption>(scopeVersion),
+    enabled: canViewPipelines,
+  })
   const pipelines = React.useMemo(
     () => mergePipelineOptions(
       normalizePipelineOptions(canUseSeeds ? initialPipelineOptions : undefined),
@@ -933,7 +945,7 @@ export function DealForm({
   const seededStages = canUseSeeds && selectedPipelineId === initialPipelineId ? initialPipelineStageOptions : undefined
   const stagesQuery = useQuery({
     ...pipelineStagesQueryOptions<PipelineStageOption>(scopeVersion, selectedPipelineId),
-    enabled: Boolean(selectedPipelineId) && !seededStages,
+    enabled: canViewPipelines && Boolean(selectedPipelineId) && !seededStages,
   })
   const pipelineStages = React.useMemo(
     () => selectedPipelineId ? normalizePipelineStageOptions(seededStages ?? stagesQuery.data) : [],
@@ -952,16 +964,22 @@ export function DealForm({
       label: t('customers.people.detail.deals.fields.status', 'Status'),
       type: 'custom',
       layout: 'half',
-      component: ({ value, setValue }) => (
-        <DictionarySelectField
-          kind="deal-statuses"
-          value={typeof value === 'string' ? value : undefined}
-          onChange={(next) => setValue(next ?? '')}
-          labels={dictionaryLabels.status}
-          selectClassName="w-full"
-          organizationId={dealOrganizationId}
-        />
-      ),
+      component: ({ value, setValue, disabled: fieldDisabled }) => {
+        const isFieldDisabled = disabled || Boolean(fieldDisabled)
+        return (
+          <DictionarySelectField
+            kind="deal-statuses"
+            value={typeof value === 'string' ? value : undefined}
+            onChange={(next) => setValue(next ?? '')}
+            labels={dictionaryLabels.status}
+            selectClassName="w-full"
+            organizationId={dealOrganizationId}
+            disabled={isFieldDisabled}
+            allowInlineCreate={canManageCustomerSettings && !isFieldDisabled}
+            showManage={canManageCustomerSettings && !isFieldDisabled}
+          />
+        )
+      },
     } as CrudField,
     {
       id: 'dealType',
@@ -987,7 +1005,7 @@ export function DealForm({
       label: t('customers.people.detail.deals.fields.pipeline', 'Pipeline'),
       type: 'custom',
       layout: 'half',
-      component: ({ value, setValue, setFormValue }) => (
+      component: ({ value, setValue, setFormValue, disabled: fieldDisabled }) => (
         <Select
           value={typeof value === 'string' && value ? value : undefined}
           onValueChange={(next) => {
@@ -995,7 +1013,7 @@ export function DealForm({
             setFormValue?.('pipelineStageId', '')
             setSelection({ dealId, initialId: initialPipelineId, id: next ?? '' })
           }}
-          disabled={disabled}
+          disabled={disabled || Boolean(fieldDisabled)}
         >
           <SelectTrigger>
             <SelectValue placeholder={t('customers.deals.form.pipeline.placeholder', 'Select pipeline…')} />
@@ -1013,7 +1031,7 @@ export function DealForm({
       label: t('customers.people.detail.deals.fields.pipelineStage', 'Pipeline stage'),
       type: 'custom',
       layout: 'half',
-      component: ({ value, values, setValue, setFormValue }) => (
+      component: ({ value, values, setValue, setFormValue, disabled: fieldDisabled }) => (
         <Select
           value={typeof value === 'string' && value ? value : undefined}
           onValueChange={(next) => {
@@ -1024,7 +1042,7 @@ export function DealForm({
               setFormValue?.('probability', stage.defaultProbability)
             }
           }}
-          disabled={disabled || !pipelineStages.length}
+          disabled={disabled || Boolean(fieldDisabled) || !pipelineStages.length}
         >
           <SelectTrigger>
             <SelectValue placeholder={t('customers.deals.form.pipelineStage.placeholder', 'Select stage…')} />
@@ -1050,26 +1068,30 @@ export function DealForm({
       label: t('customers.people.detail.deals.fields.valueCurrency', 'Currency'),
       type: 'custom',
       layout: 'half',
-      component: ({ value, setValue }) => (
-        <div className="space-y-1">
-          <DictionaryEntrySelect
-            value={typeof value === 'string' ? value : undefined}
-            onChange={(next) => setValue(next ?? '')}
-            fetchOptions={fetchCurrencyOptions}
-            labels={currencyDictionaryLabels}
-            manageHref="/backend/config/dictionaries?key=currency"
-            allowInlineCreate={false}
-            allowAppearance={false}
-            selectClassName="w-full"
-            sortOptions="none"
-            disabled={disabled}
-            showLabelInput={false}
-          />
-          {resolvedCurrencyError ? (
-            <div className="text-xs text-muted-foreground">{resolvedCurrencyError}</div>
-          ) : null}
-        </div>
-      ),
+      component: ({ value, setValue, disabled: fieldDisabled }) => {
+        const isFieldDisabled = disabled || Boolean(fieldDisabled)
+        return (
+          <div className="space-y-1">
+            <DictionaryEntrySelect
+              value={typeof value === 'string' ? value : undefined}
+              onChange={(next) => setValue(next ?? '')}
+              fetchOptions={fetchCurrencyOptions}
+              labels={currencyDictionaryLabels}
+              manageHref="/backend/config/dictionaries?key=currency"
+              allowInlineCreate={false}
+              allowAppearance={false}
+              showManage={canManageDictionaries && !isFieldDisabled}
+              selectClassName="w-full"
+              sortOptions="none"
+              disabled={isFieldDisabled}
+              showLabelInput={false}
+            />
+            {resolvedCurrencyError ? (
+              <div className="text-xs text-muted-foreground">{resolvedCurrencyError}</div>
+            ) : null}
+          </div>
+        )
+      },
     } as CrudField,
     {
       id: 'probability',
@@ -1088,12 +1110,12 @@ export function DealForm({
       label: t('customers.deals.fields.owner', 'Owner'),
       type: 'custom',
       layout: 'half',
-      component: ({ value, setValue }) => {
+      component: ({ value, setValue, disabled: fieldDisabled }) => {
         const controlProps = {
           value: typeof value === 'string' ? value : null,
           setValue: (next: string) => setValue(next),
           initialOption: initialOwnerOption ?? null,
-          disabled,
+          disabled: disabled || Boolean(fieldDisabled),
         }
         return mode === 'create'
           ? <DealOwnerCreateField {...controlProps} />
@@ -1109,7 +1131,7 @@ export function DealForm({
       id: 'personIds',
       label: t('customers.people.detail.deals.fields.people', 'People'),
       type: 'custom',
-      component: ({ value, setValue, autoFocus }) => (
+      component: ({ value, setValue, autoFocus, disabled: fieldDisabled }) => (
         <EntityMultiSelect
           value={Array.isArray(value) ? value : []}
           onChange={(next) => setValue(next)}
@@ -1121,7 +1143,7 @@ export function DealForm({
           errorLabel={t('customers.deals.form.people.error', 'Failed to load people.')}
           search={searchPeople}
           fetchByIds={fetchPeopleByIds}
-          disabled={disabled}
+          disabled={disabled || Boolean(fieldDisabled)}
           autoFocus={autoFocus}
         />
       ),
@@ -1130,7 +1152,7 @@ export function DealForm({
       id: 'companyIds',
       label: t('customers.people.detail.deals.fields.companies', 'Companies'),
       type: 'custom',
-      component: ({ value, setValue }) => (
+      component: ({ value, setValue, disabled: fieldDisabled }) => (
         <EntityMultiSelect
           value={Array.isArray(value) ? value : []}
           onChange={(next) => setValue(next)}
@@ -1142,11 +1164,11 @@ export function DealForm({
           errorLabel={t('customers.deals.form.companies.error', 'Failed to load companies.')}
           search={searchCompanies}
           fetchByIds={fetchCompaniesByIds}
-          disabled={disabled}
+          disabled={disabled || Boolean(fieldDisabled)}
         />
       ),
     } as CrudField,
-  ], [currencyDictionaryLabels, dealOrganizationId, fetchCurrencyOptions, resolvedCurrencyError, pipelines, pipelineStages, dealId, initialPipelineId, dictionaryLabels.status, disabled, fetchCompaniesByIds, fetchPeopleByIds, hasCalculatedValue, hasInitialDealType, initialOwnerOption, mode, searchCompanies, searchPeople, t])
+  ], [canManageCustomerSettings, canManageDictionaries, currencyDictionaryLabels, dealOrganizationId, fetchCurrencyOptions, resolvedCurrencyError, pipelines, pipelineStages, dealId, initialPipelineId, dictionaryLabels.status, disabled, fetchCompaniesByIds, fetchPeopleByIds, hasCalculatedValue, hasInitialDealType, initialOwnerOption, mode, searchCompanies, searchPeople, t])
 
   const groups = React.useMemo<CrudFormGroup[]>(() => {
     const nextGroups: CrudFormGroup[] = [
@@ -1315,6 +1337,7 @@ export function DealForm({
       resourceId={typeof initialValues?.id === 'string' ? initialValues.id : undefined}
       entityIds={DEAL_ENTITY_IDS}
       initialValues={embeddedInitialValues}
+      customFieldsManageMode={canManageCustomFields ? undefined : 'hidden'}
       onSubmit={handleSubmit}
       onDelete={canDelete ? onDelete : undefined}
       deleteVisible={canDelete}

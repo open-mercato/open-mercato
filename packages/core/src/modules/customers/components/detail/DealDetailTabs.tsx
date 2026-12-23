@@ -35,6 +35,7 @@ export type DealDetailTabsProps = {
   onTabChange: (tab: DealTabId) => void
   injectedTabs?: Array<{ id: string; label: string; icon?: string; priority?: number }>
   isLoadingInjectedTabs?: boolean
+  isAccessReady?: boolean
   hiddenTabIds?: string[]
   peopleCount?: number
   companiesCount?: number
@@ -60,6 +61,7 @@ function DefaultDealDetailTabs({
   onTabChange,
   injectedTabs = [],
   isLoadingInjectedTabs = false,
+  isAccessReady = true,
   hiddenTabIds = [],
   peopleCount = 0,
   companiesCount = 0,
@@ -127,10 +129,10 @@ function DefaultDealDetailTabs({
   }, [builtInTabs, hiddenTabIds, injectedTabs])
 
   React.useEffect(() => {
-    if (isLoadingInjectedTabs || allTabs.some((tab) => tab.id === activeTab)) return
+    if (isLoadingInjectedTabs || !isAccessReady || allTabs.some((tab) => tab.id === activeTab)) return
     const fallback = allTabs[0]?.id
     if (fallback) onTabChange(fallback)
-  }, [activeTab, allTabs, isLoadingInjectedTabs, onTabChange])
+  }, [activeTab, allTabs, isAccessReady, isLoadingInjectedTabs, onTabChange])
 
   return (
     <DetailTabRail

@@ -6,6 +6,12 @@ import { userLoginSchema } from '@open-mercato/core/modules/auth/data/validators
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { AuthService } from '@open-mercato/core/modules/auth/services/authService'
 import { signJwt } from '@open-mercato/shared/lib/auth/jwt'
+import {
+  buildClearSessionCookieOptions,
+  buildSessionCookieOptions,
+  getStaffAuthCookieName,
+  getStaffSessionCookieName,
+} from '@open-mercato/shared/lib/auth/cookies'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { EventBus } from '@open-mercato/events/types'
 import { parseBooleanToken, parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
@@ -414,7 +420,11 @@ async function handleLoginRequest(req: Request) {
   }
 
   const res = NextResponse.json(interceptedBody, { status: interceptedResponse.statusCode, headers: interceptedResponse.headers })
-  res.cookies.set('auth_token', authTokenForCookie, { httpOnly: true, path: '/', sameSite: 'lax', secure: process.env.NODE_ENV === 'production', maxAge: accessTokenMaxAgeSeconds })
+  res.cookies.set(
+    getStaffAuthCookieName(),
+    authTokenForCookie,
+    buildSessionCookieOptions({ maxAge: accessTokenMaxAgeSeconds }),
+  )
   const rateLimitClientToken = createAuthRateLimitClientToken(parsed.data.email)
   if (rateLimitClientToken) {
     res.cookies.set(AUTH_RATE_LIMIT_CLIENT_COOKIE, rateLimitClientToken, {
@@ -439,11 +449,19 @@ async function handleLoginRequest(req: Request) {
   res.cookies.set(SELECTED_TENANT_COOKIE, '', { path: '/', maxAge: 0 })
   if (remember && refreshTokenForCookie) {
     const expiresAt = new Date(Date.now() + rememberMeDays * 24 * 60 * 60 * 1000)
-    res.cookies.set('session_token', refreshTokenForCookie, { httpOnly: true, path: '/', sameSite: 'lax', secure: process.env.NODE_ENV === 'production', expires: expiresAt })
+    res.cookies.set(
+      getStaffSessionCookieName(),
+      refreshTokenForCookie,
+      buildSessionCookieOptions({ expires: expiresAt }),
+    )
   } else if (!remember && !authTokenReplacedByInterceptor) {
-    res.cookies.set('session_token', sessionRefreshToken, { httpOnly: true, path: '/', sameSite: 'lax', secure: process.env.NODE_ENV === 'production', maxAge: accessTokenMaxAgeSeconds })
+    res.cookies.set(
+      getStaffSessionCookieName(),
+      sessionRefreshToken,
+      buildSessionCookieOptions({ maxAge: accessTokenMaxAgeSeconds }),
+    )
   } else if (authTokenReplacedByInterceptor) {
-    res.cookies.set('session_token', '', { httpOnly: true, path: '/', sameSite: 'lax', secure: process.env.NODE_ENV === 'production', maxAge: 0 })
+    res.cookies.set(getStaffSessionCookieName(), '', buildClearSessionCookieOptions())
   }
   if (loginDevice && !loginDevice.isNew) expireLegacyAuthDeviceCookie(res)
   return res

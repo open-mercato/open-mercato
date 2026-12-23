@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from 'react'
-import { useDetailReadOnly } from './DetailReadOnly'
+import { useEffectiveDetailReadOnly } from './DetailReadOnly'
 import Link from 'next/link'
 import type { PluggableList } from 'unified'
 import { Pencil, X } from 'lucide-react'
@@ -117,6 +117,7 @@ export type CustomDataSectionProps = {
   loadFieldsKey?: string
   labels: CustomDataLabels
   definitionHref?: string
+  readOnly?: boolean
 }
 
 function formatFieldValue(
@@ -270,6 +271,7 @@ function CustomDataSectionImpl({
   loadFieldsKey,
   labels,
   definitionHref: explicitDefinitionHref,
+  readOnly: readOnlyProp = false,
 }: CustomDataSectionProps) {
   const queryClient = useQueryClient()
   const t = useT()
@@ -357,7 +359,7 @@ function CustomDataSectionImpl({
   const [dictionaryLoading, setDictionaryLoading] = React.useState(false)
   const [relationLoading, setRelationLoading] = React.useState(false)
   const loading = customFieldFormsQuery.isLoading || dictionaryLoading || relationLoading
-  const readOnly = useDetailReadOnly()
+  const readOnly = useEffectiveDetailReadOnly(readOnlyProp)
   const hasFields = fields.length > 0
   const canActivate = hasFields && !loading && !readOnly
   const definitionHref = explicitDefinitionHref ?? (primaryEntityId
@@ -365,10 +367,10 @@ function CustomDataSectionImpl({
     : undefined)
 
   React.useEffect(() => {
-    if (!hasFields && editing) {
+    if ((!hasFields || readOnly) && editing) {
       setEditing(false)
     }
-  }, [editing, hasFields])
+  }, [editing, hasFields, readOnly])
 
   const submitActiveForm = React.useCallback(() => {
     const node = sectionRef.current?.querySelector('form')
@@ -398,19 +400,19 @@ function CustomDataSectionImpl({
   )
 
   const handleActivate = React.useCallback(() => {
-    if (loading || editing || !hasFields) return
+    if (readOnly || loading || editing || !hasFields) return
     setEditing(true)
-  }, [editing, hasFields, loading])
+  }, [editing, hasFields, loading, readOnly])
 
   const handleReadOnlyKeyDown = React.useCallback(
     (event: React.KeyboardEvent<HTMLDivElement>) => {
-      if (loading || editing || !hasFields) return
+      if (readOnly || loading || editing || !hasFields) return
       if (event.key === 'Enter' || event.key === ' ') {
         event.preventDefault()
         setEditing(true)
       }
     },
-    [editing, hasFields, loading],
+    [editing, hasFields, loading, readOnly],
   )
 
   React.useEffect(() => {
@@ -619,10 +621,11 @@ function CustomDataSectionImpl({
 
   const handleSubmit = React.useCallback(
     async (input: Record<string, unknown>) => {
+      if (readOnly) return
       await onSubmit(input)
       setEditing(false)
     },
-    [onSubmit],
+    [onSubmit, readOnly],
   )
 
   return (
@@ -656,7 +659,7 @@ function CustomDataSectionImpl({
         spinnerSize="md"
         className="min-h-[120px]"
       >
-        {editing ? (
+        {editing && !readOnly ? (
           <div
             ref={sectionRef}
             className="rounded-lg border bg-card p-3 sm:p-4"
