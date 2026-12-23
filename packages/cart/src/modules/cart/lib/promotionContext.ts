@@ -3,6 +3,7 @@ import { TransactionContext } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
+  compareDecimals,
   decimalToNumber,
   divideDecimals,
   isZeroDecimal,
@@ -50,7 +51,7 @@ import type { CartVisibilityResult, ResolvedAssortmentScope } from './visibility
 // body is split into a READ section (the code housekeeping below, `promotionsService.evaluate()`,
 // the gift-line visibility batch check, the product/variant/line-numbering fetches — every
 // one of them a query against the SAME forked `em` the caller's earlier phases already
-// mutated) followed by a MUTATE section (line discount amounts, gift-line create/remove,
+// mutated) followed by a MUTATE section (line discount amounts, gift-line create/update/remove,
 // the CartPromotionApplication sync). No query runs after any mutation inside this phase —
 // an interleaved read would silently drop the earlier scalar changes under MikroORM v7.
 // `promotionsService.extendReservation()`/the `CodeReservation` existence check below are
@@ -109,6 +110,33 @@ function pickEffectLabel(labels: Record<string, string>, locale: string): string
 
 function giftLineKey(promotionId: string, productId: string, variantId: string | null): string {
   return `${promotionId}:${productId}:${variantId ?? ''}`
+}
+
+function giftLineMatchesEffect(giftLine: CartLine, quantity: number): boolean {
+  const currentQuantity = parseDecimal(giftLine.quantity)
+  const targetQuantity = parseDecimal(quantity)
+  if (currentQuantity === null || targetQuantity === null || compareDecimals(currentQuantity, targetQuantity) !== 0) {
+    return false
+  }
+  const unitNet = parseDecimal(giftLine.unitPriceNet)
+  const unitGross = parseDecimal(giftLine.unitPriceGross)
+  if (unitNet === null || !isZeroDecimal(unitNet) || unitGross === null || !isZeroDecimal(unitGross)) {
+    return false
+  }
+  if (giftLine.taxRate != null || giftLine.discountTotalNet != null) {
+    return false
+  }
+  const totals = giftLine.lineTotals as { line?: { quantity?: unknown }; netAmount?: unknown; grossAmount?: unknown } | null | undefined
+  const totalsQuantity = parseDecimal(totals?.line?.quantity)
+  if (totalsQuantity === null || compareDecimals(totalsQuantity, targetQuantity) !== 0) {
+    return false
+  }
+  const netAmount = parseDecimal(totals?.netAmount)
+  const grossAmount = parseDecimal(totals?.grossAmount)
+  if (netAmount === null || !isZeroDecimal(netAmount) || grossAmount === null || !isZeroDecimal(grossAmount)) {
+    return false
+  }
+  return true
 }
 
 function discountTaxRate(amountNet: unknown, amountGross: unknown): number | null {
@@ -199,7 +227,7 @@ export type BuildPromotionsEffectsPhaseParams = {
  * Builds the ONE `withAtomicFlush` phase that: calls `promotionsService.evaluate()` against
  * the cart's non-flagged, non-gift lines (and its own currently-held, still-reserved codes —
  * Step 7.2); maps `LINE_DISCOUNT` onto `CartLine.discountTotalNet` and `CART_DISCOUNT` onto
- * `adjustments`; creates/removes `ADD_FREE_ITEM` gift lines (assortment-checked, buyer-immutable
+ * `adjustments`; creates/updates/removes `ADD_FREE_ITEM` gift lines (assortment-checked, buyer-immutable
  * per `commands/lines.ts`'s existing `promotion_line_immutable` guard); drops `DELIVERY_DISCOUNT`;
  * extends every held code's reservation ("cart activity", D-R4-8); and syncs
  * `CartPromotionApplication` rows to the current evaluation.
@@ -306,7 +334,9 @@ export function buildPromotionsEffectsPhase(params: BuildPromotionsEffectsPhaseP
         } else if (effect.type === 'CART_DISCOUNT') {
           cartDiscountEntries.push({ promotionId: applied.promotionId, effect })
         } else if (effect.type === 'ADD_FREE_ITEM') {
-          freeItemEffects.push({ promotionId: applied.promotionId, effect })
+          if (Number.isFinite(effect.quantity) && effect.quantity > 0) {
+            freeItemEffects.push({ promotionId: applied.promotionId, effect })
+          }
         }
         // `DELIVERY_DISCOUNT` — dropped (D-R4-14/§6): never mapped to anything.
       }
@@ -322,9 +352,13 @@ export function buildPromotionsEffectsPhase(params: BuildPromotionsEffectsPhaseP
     const giftLinesToRemove = Array.from(existingGiftByKey.entries())
       .filter(([key]) => !keepKeys.has(key))
       .map(([, line]) => line)
-    const newFreeItemEffects = freeItemEffects.filter(
-      ({ promotionId, effect }) => !existingGiftByKey.has(giftLineKey(promotionId, effect.productId, effect.variantId ?? null)),
-    )
+    const keptFreeItemEffects: Array<{ promotionId: string; effect: AddFreeItemEffect; line: CartLine }> = []
+    const newFreeItemEffects: Array<{ promotionId: string; effect: AddFreeItemEffect }> = []
+    for (const entry of freeItemEffects) {
+      const existing = existingGiftByKey.get(giftLineKey(entry.promotionId, entry.effect.productId, entry.effect.variantId ?? null))
+      if (existing) keptFreeItemEffects.push({ ...entry, line: existing })
+      else newFreeItemEffects.push(entry)
+    }
 
     // ---- READ section part 2: every remaining `em` query this phase needs, before any
     // mutation below ----
@@ -391,6 +425,36 @@ export function buildPromotionsEffectsPhase(params: BuildPromotionsEffectsPhaseP
       const index = lines.indexOf(giftLine)
       if (index >= 0) lines.splice(index, 1)
       removedGiftLines.push(giftLine)
+    }
+
+    // Reconcile every kept gift line's quantity, free-unit pricing, and lineTotals from the
+    // current evaluation so lowering/raising paid quantity (or fixing an already-open stale
+    // cart) takes effect immediately rather than freezing the quantity written on creation.
+    for (const { effect, line: giftLine } of keptFreeItemEffects) {
+      if (giftLineMatchesEffect(giftLine, effect.quantity)) continue
+      const giftLineTotals = await salesCalculationService.calculateLine({
+        documentKind: 'quote',
+        line: {
+          kind: 'product',
+          productId: giftLine.productId,
+          productVariantId: giftLine.variantId ?? null,
+          name: giftLine.name,
+          quantity: effect.quantity,
+          currencyCode: cart.currencyCode,
+          unitPriceNet: 0,
+          unitPriceGross: 0,
+          taxRate: null,
+          configuration: null,
+        },
+        context: { tenantId: cart.tenantId, organizationId: cart.organizationId, currencyCode: cart.currencyCode, amountDecimalPlaces },
+      })
+      giftLine.quantity = String(effect.quantity)
+      giftLine.unitPriceNet = '0'
+      giftLine.unitPriceGross = '0'
+      giftLine.taxRate = null
+      giftLine.discountTotalNet = null
+      giftLine.pricedAt = now
+      giftLine.lineTotals = giftLineTotals as unknown as Record<string, unknown>
     }
 
     const createdGiftLineByKey = new Map<string, CartLine>()
