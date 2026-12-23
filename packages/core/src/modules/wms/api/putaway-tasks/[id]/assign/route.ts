@@ -35,6 +35,7 @@ export async function POST(request: Request, routeContext: { params: { id: strin
     routePath: `wms/putaway-tasks/${parsedParams.id}/assign`,
     inputSchema: putawayTaskAssignSchema,
     commandId: 'wms.putaway-tasks.assign',
+    requiredFeatureSets: [['wms.manage_putaway']],
     describeResource: (input) => ({
       resourceKind: 'wms.putawayTask',
       resourceId: input.id,

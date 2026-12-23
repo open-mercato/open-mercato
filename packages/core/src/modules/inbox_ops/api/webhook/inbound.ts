@@ -1,3 +1,4 @@
+import { dispatchExtraction } from '../../lib/extractionDispatch'
 import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { NextResponse } from 'next/server'
 import { createHmac, timingSafeEqual } from 'node:crypto'
@@ -10,9 +11,10 @@ import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CacheStrategy } from '@open-mercato/cache'
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { UniqueConstraintViolationException } from '@mikro-orm/core'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { InboxSettings, InboxEmail } from '../../data/entities'
-import { parseInboundEmail } from '../../lib/emailParser'
+import { emailContentHash, legacyContentHash, parseAddressListField, parseInboundEmail, type ParsedEmail } from '../../lib/emailParser'
 import { checkRateLimit } from '../../lib/rateLimiter'
 import { emitInboxOpsEvent } from '../../events'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -35,12 +37,23 @@ const MAX_PAYLOAD_SIZE = resolveWebhookBodyLimitBytes(
   2 * 1024 * 1024,
 )
 const REPLAY_WINDOW_MS = 5 * 60 * 1000 // 5 minutes
+const MAX_RECIPIENTS = 1000
 
 function isTimestampFresh(timestamp: string): boolean {
   if (!timestamp) return false
   const timestampMs = parseInt(timestamp, 10) * 1000
   if (isNaN(timestampMs)) return false
   return Math.abs(Date.now() - timestampMs) <= REPLAY_WINDOW_MS
+}
+
+const HMAC_HEX_PATTERN = /^[0-9a-fA-F]{64}$/
+
+function extractHmacHex(signature: string): string | null {
+  if (!signature) return null
+  const received = signature.startsWith('sha256=')
+    ? signature.slice('sha256='.length)
+    : signature
+  return HMAC_HEX_PATTERN.test(received) ? received : null
 }
 
 function verifyHmacSignature(
@@ -53,22 +66,17 @@ function verifyHmacSignature(
 
   if (!isTimestampFresh(timestamp)) return false
 
+  const received = extractHmacHex(signature)
+  if (!received) return false
+
   const expected = createHmac('sha256', secret)
     .update(`${timestamp}.${payload}`)
     .digest('hex')
-  const received = signature.startsWith('sha256=')
-    ? signature.slice('sha256='.length)
-    : signature
 
-  try {
-    if (received.length !== expected.length) return false
-    return timingSafeEqual(
-      Buffer.from(received, 'hex'),
-      Buffer.from(expected, 'hex'),
-    )
-  } catch {
-    return false
-  }
+  return timingSafeEqual(
+    Buffer.from(received, 'hex'),
+    Buffer.from(expected, 'hex'),
+  )
 }
 
 // True when the signature verifies against ANY of the candidate secrets. Used
@@ -143,14 +151,14 @@ async function fetchResendEmail(emailId: string): Promise<{
   }
 }
 
-type VerifiedPayload =
-  | { kind: 'custom'; payload: Record<string, unknown>; signature: string; timestamp: string }
-  | { kind: 'resend'; emailFields: Awaited<ReturnType<typeof fetchResendEmail>>; to: string[] }
+type AuthenticatedWebhook =
+  | { kind: 'custom'; signature: string; timestamp: string }
+  | { kind: 'resend' }
 
-async function verifyAndParse(req: Request, rawBody: string): Promise<
-  | { ok: true; data: VerifiedPayload }
+function authenticateWebhookHeaders(req: Request, rawBody: string):
+  | { ok: true; data: AuthenticatedWebhook }
   | { ok: false; response: NextResponse }
-> {
+{
   const customSig = req.headers.get('x-webhook-signature')
   const svixId = req.headers.get('svix-id')
 
@@ -162,19 +170,13 @@ async function verifyAndParse(req: Request, rawBody: string): Promise<
     }
     const timestamp = req.headers.get('x-webhook-timestamp') || ''
     // Cheap, secret-independent gate first: reject replayed/stale requests
-    // before parsing. The HMAC itself is verified later, against the secret
-    // bound to the resolved inbox (see the POST handler), so a holder of the
+    // before rate limiting or parsing. The HMAC itself is verified later,
+    // against the secret bound to the resolved inbox, so a holder of the
     // global secret cannot inject into a tenant that owns its own secret.
     if (!isTimestampFresh(timestamp)) {
       return { ok: false, response: NextResponse.json({ error: 'Invalid signature' }, { status: 400 }) }
     }
-    let payload: Record<string, unknown>
-    try {
-      payload = JSON.parse(rawBody)
-    } catch {
-      return { ok: false, response: NextResponse.json({ error: 'Invalid JSON' }, { status: 400 }) }
-    }
-    return { ok: true, data: { kind: 'custom', payload, signature: customSig, timestamp } }
+    return { ok: true, data: { kind: 'custom', signature: customSig, timestamp } }
   }
 
   if (svixId) {
@@ -191,25 +193,22 @@ async function verifyAndParse(req: Request, rawBody: string): Promise<
     if (!verifySvixSignature(rawBody, headers, signingSecret)) {
       return { ok: false, response: NextResponse.json({ error: 'Invalid signature' }, { status: 400 }) }
     }
-    let envelope: { type?: string; data?: { email_id?: string; from?: string; to?: string[] } }
-    try {
-      envelope = JSON.parse(rawBody)
-    } catch {
-      return { ok: false, response: NextResponse.json({ error: 'Invalid JSON' }, { status: 400 }) }
-    }
-    if (envelope.type !== 'email.received') {
-      return { ok: false, response: NextResponse.json({ ok: true }) }
-    }
-    const emailId = envelope.data?.email_id
-    if (!emailId) {
-      return { ok: false, response: NextResponse.json({ error: 'Missing email_id in Resend payload' }, { status: 400 }) }
-    }
-    const emailFields = await fetchResendEmail(emailId)
-    const to = emailFields.to || envelope.data?.to || []
-    return { ok: true, data: { kind: 'resend', emailFields, to } }
+    return { ok: true, data: { kind: 'resend' } }
   }
 
   return { ok: false, response: NextResponse.json({ error: 'Missing signature headers' }, { status: 400 }) }
+}
+
+function parseJsonObject(rawBody: string): Record<string, unknown> | null {
+  try {
+    const parsed: unknown = JSON.parse(rawBody)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return null
+    }
+    return parsed as Record<string, unknown>
+  } catch {
+    return null
+  }
 }
 
 export async function POST(req: Request) {
@@ -230,46 +229,9 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: 'Bad request' }, { status: 400 })
   }
 
-  const verified = await verifyAndParse(req, rawBody)
+  const verified = authenticateWebhookHeaders(req, rawBody)
   if (!verified.ok) {
     return verified.response
-  }
-
-  let toAddress: string | null
-  let emailInput: Parameters<typeof parseInboundEmail>[0]
-
-  if (verified.data.kind === 'custom') {
-    const payload = verified.data.payload
-    toAddress = extractToAddress(payload)
-    emailInput = {
-      from: payload.from as string | undefined,
-      to: payload.to as string | string[] | undefined,
-      subject: payload.subject as string | undefined,
-      text: payload.text as string | undefined,
-      html: payload.html as string | undefined,
-      messageId: payload.messageId as string | undefined,
-      replyTo: payload.replyTo as string | undefined,
-      inReplyTo: payload.inReplyTo as string | undefined,
-      references: payload.references as string | string[] | undefined,
-    }
-  } else {
-    const { emailFields, to } = verified.data
-    toAddress = to.length > 0 ? to[0].toLowerCase() : null
-    emailInput = {
-      from: emailFields.from,
-      to: emailFields.to,
-      subject: emailFields.subject,
-      text: emailFields.text,
-      html: emailFields.html,
-      messageId: emailFields.messageId,
-      replyTo: emailFields.replyTo,
-      inReplyTo: emailFields.inReplyTo,
-      references: emailFields.references,
-    }
-  }
-
-  if (!toAddress) {
-    return NextResponse.json({ error: 'Missing recipient address' }, { status: 400 })
   }
 
   const container = await createRequestContainer()
@@ -282,6 +244,8 @@ export async function POST(req: Request) {
     // bucket instead of waving the request through.
   }
 
+  // Enforce the admission rate limit before parsing JSON or recipient headers,
+  // so throttled requests are rejected without spending CPU on payload parsing.
   const globalSecret = process.env.INBOX_OPS_WEBHOOK_SECRET || ''
   let admissionBucketKey = 'webhook:resend'
   if (verified.data.kind === 'custom') {
@@ -305,19 +269,75 @@ export async function POST(req: Request) {
     return rateLimitedResponse(admissionRateCheck.retryAfterSeconds)
   }
 
+  let emailInput: Parameters<typeof parseInboundEmail>[0]
+
+  if (verified.data.kind === 'custom') {
+    if (!extractHmacHex(verified.data.signature)) {
+      return NextResponse.json({ error: 'Invalid signature' }, { status: 400 })
+    }
+    const payload = parseJsonObject(rawBody)
+    if (!payload) {
+      return NextResponse.json({ error: 'Invalid JSON' }, { status: 400 })
+    }
+    emailInput = {
+      from: payload.from as string | undefined,
+      to: payload.to as string | string[] | undefined,
+      subject: payload.subject as string | undefined,
+      text: payload.text as string | undefined,
+      html: payload.html as string | undefined,
+      messageId: payload.messageId as string | undefined,
+      replyTo: payload.replyTo as string | undefined,
+      inReplyTo: payload.inReplyTo as string | undefined,
+      references: payload.references as string | string[] | undefined,
+    }
+  } else {
+    const rawEnvelope = parseJsonObject(rawBody)
+    if (!rawEnvelope) {
+      return NextResponse.json({ error: 'Invalid JSON' }, { status: 400 })
+    }
+    const envelope = rawEnvelope as { type?: string; data?: { email_id?: string; from?: string; to?: string[] } }
+    if (envelope.type !== 'email.received') {
+      return NextResponse.json({ ok: true })
+    }
+    const emailId = envelope.data?.email_id
+    if (!emailId) {
+      return NextResponse.json({ error: 'Missing email_id in Resend payload' }, { status: 400 })
+    }
+    const emailFields = await fetchResendEmail(emailId)
+    const to = [...(envelope.data?.to ?? []), ...(emailFields.to ?? [])]
+    emailInput = {
+      from: emailFields.from,
+      to,
+      subject: emailFields.subject,
+      text: emailFields.text,
+      html: emailFields.html,
+      messageId: emailFields.messageId,
+      replyTo: emailFields.replyTo,
+      inReplyTo: emailFields.inReplyTo,
+      references: emailFields.references,
+    }
+  }
+
+  const parsedRecipients = parseAddressListField(emailInput.to, { maxItems: MAX_RECIPIENTS + 1 })
+  if (parsedRecipients.length === 0) {
+    return NextResponse.json({ error: 'Missing recipient address' }, { status: 400 })
+  }
+
+  if (parsedRecipients.length > MAX_RECIPIENTS) {
+    return NextResponse.json({ error: 'Too many recipients' }, { status: 400 })
+  }
+
+  const recipients = [...new Set(parsedRecipients.map(({ email }) => email))]
+
   const em = (container.resolve('em') as EntityManager).fork()
 
   // No explicit scope: decryptEntitiesWithFallbackScope reads tenant/org off the
   // resolved row, which is exactly what binds webhook_secret to its own tenant.
-  const settings = await findOneWithDecryption(
-    em,
-    InboxSettings,
-    {
-      inboxAddress: toAddress.toLowerCase(),
-      isActive: true,
-      deletedAt: null,
-    },
-  )
+  const active = { isActive: true, deletedAt: null }
+  const matches = recipients.length === 1
+    ? [await findOneWithDecryption(em, InboxSettings, { ...active, inboxAddress: recipients[0] })]
+    : await findWithDecryption(em, InboxSettings, { ...active, inboxAddress: { $in: recipients } }, { limit: 2 })
+  const settings = matches[0]
 
   // Final HMAC verification for the custom provider path: bind the signature to
   // the resolved tenant. When the inbox declares its own secret, ONLY that
@@ -346,6 +366,9 @@ export async function POST(req: Request) {
     }
   }
 
+  if (matches.length > 1) {
+    return NextResponse.json({ error: 'Multiple destination inboxes' }, { status: 400 })
+  }
   if (!settings) {
     return NextResponse.json({ ok: true })
   }
@@ -361,10 +384,10 @@ export async function POST(req: Request) {
     return rateLimitedResponse(tenantRateCheck.retryAfterSeconds)
   }
 
+  const toAddress = settings.inboxAddress
   const parsed = parseInboundEmail(emailInput)
 
-  const isDuplicate = await checkDuplicate(em, settings, parsed.messageId, parsed.contentHash)
-  if (isDuplicate) {
+  const acknowledgeDuplicate = async () => {
     try {
       await emitInboxOpsEvent('inbox_ops.email.deduplicated', {
         tenantId: settings.tenantId,
@@ -376,6 +399,8 @@ export async function POST(req: Request) {
     }
     return NextResponse.json({ ok: true })
   }
+
+  if (await checkDuplicate(em, settings, parsed)) return acknowledgeDuplicate()
 
   const maxTextSize = parseInt(process.env.INBOX_OPS_MAX_TEXT_SIZE || '204800', 10)
   const cleanedText = parsed.cleanedText.slice(0, maxTextSize)
@@ -403,23 +428,18 @@ export async function POST(req: Request) {
   })
 
   em.persist(email)
-  await em.flush()
-
   try {
-    await emitInboxOpsEvent('inbox_ops.email.received', {
-      emailId: email.id,
-      tenantId: settings.tenantId,
-      organizationId: settings.organizationId,
-      forwardedByAddress: parsed.from.email,
-      subject: parsed.subject,
-    }, {
-      persistent: true,
-      tenantId: settings.tenantId,
-      organizationId: settings.organizationId,
-    })
-  } catch (eventError) {
-    logger.error('Failed to emit email.received event', { err: eventError })
+    await em.flush()
+  } catch (error) {
+    // Another delivery may have won the unique index race. Confirm the
+    // scoped winner on a clean manager before acknowledging the loser.
+    if (!(error instanceof UniqueConstraintViolationException) &&
+        !(error instanceof Error && 'code' in error && error.code === '23505')) throw error
+    if (!await checkDuplicate(em.fork(), settings, parsed)) throw error
+    return acknowledgeDuplicate()
   }
+
+  await dispatchExtraction(email)
 
   return NextResponse.json({ ok: true })
 }
@@ -434,49 +454,22 @@ function rateLimitedResponse(retryAfterSeconds?: number): NextResponse {
   )
 }
 
-function extractToAddress(payload: Record<string, unknown>): string | null {
-  const to = payload.to
-  if (typeof to === 'string') {
-    const match = to.match(/<([^>]+)>/)
-    return match ? match[1].toLowerCase() : to.trim().toLowerCase()
-  }
-  if (Array.isArray(to) && to.length > 0) {
-    const first = to[0]
-    if (typeof first === 'string') {
-      const match = first.match(/<([^>]+)>/)
-      return match ? match[1].toLowerCase() : first.trim().toLowerCase()
-    }
-  }
-  return null
-}
+async function checkDuplicate(em: EntityManager, settings: InboxSettings, parsed: ParsedEmail): Promise<boolean> {
+  const scope = { tenantId: settings.tenantId, organizationId: settings.organizationId }
+  // Soft deletion intentionally suppresses replay, matching both unique indexes.
+  if (parsed.messageId && await findOneWithDecryption(
+    em, InboxEmail, { ...scope, messageId: parsed.messageId }, undefined, scope,
+  )) return true
 
-async function checkDuplicate(
-  em: EntityManager,
-  settings: InboxSettings,
-  messageId: string | null | undefined,
-  contentHash: string | null | undefined,
-): Promise<boolean> {
-  const encScope = {
-    tenantId: settings.tenantId,
-    organizationId: settings.organizationId,
+  if (await findOneWithDecryption(em, InboxEmail, { ...scope, contentHash: parsed.contentHash }, undefined, scope)) {
+    return true
   }
-  const whereBase = {
-    organizationId: settings.organizationId,
-    tenantId: settings.tenantId,
-    deletedAt: null,
-  }
-
-  if (messageId) {
-    const byMessageId = await findOneWithDecryption(em, InboxEmail, { ...whereBase, messageId }, undefined, encScope)
-    if (byMessageId) return true
-  }
-
-  if (contentHash) {
-    const byHash = await findOneWithDecryption(em, InboxEmail, { ...whereBase, contentHash }, undefined, encScope)
-    if (byHash) return true
-  }
-
-  return false
+  const legacy = await findOneWithDecryption(
+    em, InboxEmail, { ...scope, contentHash: legacyContentHash(parsed) }, undefined, scope,
+  )
+  // Retention may have removed the body. A prefix alone cannot prove a replay.
+  return Boolean(legacy && (legacy.rawText || legacy.rawHtml) &&
+    emailContentHash(legacy.subject, legacy.forwardedByAddress, legacy.rawText ?? null, legacy.rawHtml ?? null) === parsed.contentHash)
 }
 
 export const openApi: OpenApiRouteDoc = {

@@ -1,4 +1,6 @@
 /** @jest-environment node */
+import { CommandBus } from '@open-mercato/shared/lib/commands'
+import '@open-mercato/core/modules/customer_accounts/commands'
 
 import { LockMode } from '@mikro-orm/core'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
@@ -33,12 +35,14 @@ const mockEm = {
 
 const mockRbacService = { userHasAllFeatures: jest.fn(async () => true) }
 
+const mockServiceFactories = new Map<string, () => unknown>([
+  ['em', () => mockEm],
+  ['commandBus', () => new CommandBus()],
+  ['rbacService', () => mockRbacService],
+])
 const mockContainer = {
-  resolve: jest.fn((token: string) => {
-    if (token === 'em') return mockEm
-    if (token === 'rbacService') return mockRbacService
-    return null
-  }),
+  hasRegistration: (token: string) => mockServiceFactories.has(token),
+  resolve: jest.fn((token: string) => mockServiceFactories.get(token)?.() ?? null),
 }
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({

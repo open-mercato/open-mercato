@@ -38,7 +38,7 @@ export const metadata: WorkerMeta = {
   concurrency: envConcurrency ? parseInt(envConcurrency, 10) : DEFAULT_CONCURRENCY,
 }
 
-type HandlerContext = { resolve: <T = unknown>(name: string) => T }
+type HandlerContext = { resolve: <T = unknown>(name: string) => T; container?: AwilixContainer }
 
 /**
  * Process a workflow activity job.
@@ -62,9 +62,9 @@ export default async function handle(
   // Resolve services from DI container
   const em = ctx.resolve<EntityManager>('em')
 
-  // Create a container-like object from ctx.resolve for activity executors
-  // The ctx already has the resolve method we need, we just need to cast it
-  const container = ctx as unknown as AwilixContainer
+  // Prefer the real per-job DI container when supplied by the worker runner so
+  // downstream CommandBus admission sees exact registrations (hasRegistration).
+  const container = (ctx.container ?? ctx) as unknown as AwilixContainer
 
   // Timer jobs (kind: 'timer') are a distinct flow — they resume a paused
   // workflow at a WAIT_FOR_TIMER step rather than running an activity.
@@ -340,15 +340,20 @@ async function checkAndResumeWorkflow(
   // Import here to avoid circular dependency
   const { resumeWorkflowAfterActivities } = await import('../lib/workflow-executor')
 
-  // Cast ctx to AwilixContainer for the resume function
-  const container = ctx as unknown as AwilixContainer
+  // Prefer the real per-job DI container when supplied by the worker runner
+  const container = (ctx.container ?? ctx) as unknown as AwilixContainer
 
   try {
     await resumeWorkflowAfterActivities(em, container, workflowInstanceId, branchInstanceId)
   } catch (error: any) {
-    // Ignore error if workflow not ready to resume yet (activities still pending)
-    if (!error.message?.includes('Activities still pending')) {
-      logger.error('Failed to resume workflow instance', { instanceId: workflowInstanceId, err: error })
+    // Ignore expected contention states (sibling still running or already resumed)
+    if (error.message?.includes('Activities still pending')) {
+      return
     }
+    if (error.message?.includes('Workflow instance not waiting for activities')) {
+      logger.debug('Workflow instance not waiting for activities during resume', { instanceId: workflowInstanceId })
+      return
+    }
+    logger.error('Failed to resume workflow instance', { instanceId: workflowInstanceId, err: error })
   }
 }

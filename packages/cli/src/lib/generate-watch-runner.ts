@@ -51,6 +51,7 @@ export async function runGenerateWatchSuite(
   }
   if (selected('entities')) record(await generators.generateModuleEntities({ resolver, quiet }))
   if (selected('di')) record(await generators.generateModuleDi({ resolver, quiet }))
+  if (selected('instrumentation')) record(await generators.generateModuleInstrumentation({ resolver, quiet }))
   if (selected('package-sources')) record(await generators.generateModulePackageSources({ resolver, quiet }))
   if (selected('web-research-adapters')) record(await generators.generateWebResearchAdapters({ resolver, quiet }))
   if (selected('cache-providers')) record(await generators.generateCacheProviders({ resolver, quiet }))

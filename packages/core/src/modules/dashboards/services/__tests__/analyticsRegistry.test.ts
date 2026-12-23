@@ -109,6 +109,32 @@ describe('DefaultAnalyticsRegistry security hardening (#10332)', () => {
     })
   })
 
+  it('keeps a declared fallback label column and tenant scope on a label resolver', () => {
+    const moduleConfig = buildBaseModuleConfig()
+    moduleConfig.entities[0].labelResolvers!.ownerUserId = {
+      table: 'users',
+      idColumn: 'id',
+      labelColumn: 'name',
+      fallbackLabelColumn: 'email',
+      tenantScoped: true,
+    }
+    const registry = createAnalyticsRegistry([moduleConfig])
+
+    expect(registry.getLabelResolverConfig('sales:orders', 'ownerUserId')).toEqual({
+      table: 'users',
+      idColumn: 'id',
+      labelColumn: 'name',
+      fallbackLabelColumn: 'email',
+      tenantScoped: true,
+    })
+
+    const badFallback = buildBaseModuleConfig()
+    badFallback.entities[0].labelResolvers!.customerEntityId.fallbackLabelColumn = 'email; --'
+    expect(() =>
+      createAnalyticsRegistry([badFallback]).getLabelResolverConfig('sales:orders', 'customerEntityId'),
+    ).toThrow(/Invalid fallback label column/)
+  })
+
   it('requires a declared feature list before making an analytics entity available', () => {
     const moduleConfig = buildBaseModuleConfig()
     const [entity] = moduleConfig.entities

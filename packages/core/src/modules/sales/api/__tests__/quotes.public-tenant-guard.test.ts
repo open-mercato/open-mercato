@@ -108,8 +108,17 @@ function staffToken(payload: Record<string, unknown>) {
   return signJwt({ sub: USER_ID, email: 'staff@example.com', ...payload }, { audience: 'staff' })
 }
 
+let previousRateLimitEnabled: string | undefined
+
 beforeAll(() => {
   process.env.JWT_SECRET = process.env.JWT_SECRET ?? 'test-secret-for-public-quote-tenant-guard'
+  previousRateLimitEnabled = process.env.RATE_LIMIT_ENABLED
+  process.env.RATE_LIMIT_ENABLED = 'false'
+})
+
+afterAll(() => {
+  if (previousRateLimitEnabled === undefined) delete process.env.RATE_LIMIT_ENABLED
+  else process.env.RATE_LIMIT_ENABLED = previousRateLimitEnabled
 })
 
 beforeEach(() => {

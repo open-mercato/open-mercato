@@ -91,6 +91,7 @@ describeWithPostgres('availability policy undo against later policy writes on re
       organizationIds: [seed.organizationId],
       organizationScope: null,
       container: {
+        hasRegistration: (name: string) => ['em', 'dataEngine', 'actionLogService', 'tenantEncryptionService'].includes(name),
         resolve: (name: string) => {
           if (name === 'em') return root
           if (name === 'dataEngine') return dataEngine

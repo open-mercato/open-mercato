@@ -14,6 +14,7 @@ import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { E } from '#generated/entities.ids.generated'
 
@@ -37,6 +38,7 @@ import { recordBasketMutationActivity } from '../lib/cartActivity'
 import { resolveCustomerSessionUserId } from '../lib/customerSession'
 import { assertCartCurrencyUnchanged, resolveCartCurrencyDecimalPlaces } from '../lib/exactPricing'
 import { releaseCartCodeReservations } from '../lib/sweepers'
+import { withdrawAndClearCartApproval } from '../lib/approvalLifecycle'
 import type { CartCodeServiceLike } from '../lib/sweepers'
 import { emitCartEvent } from '../events'
 import { loadCartRepriceLines, prepareCartReprice } from './cart'
@@ -393,8 +395,10 @@ function buildMergeOutcome(
         // §6a.2 whole-cart pass (trigger 2) to resolve, same as any other line's.
         flagState: sourceLine.flagState ?? null,
         configuration: sourceLine.configuration ?? null,
-        addedByActorType: 'merge' as const,
-        addedByActorId: null,
+        // Preserved rather than reset so line attribution survives a merge unchanged
+        // (assisted-selling §6.7: a rep/ai_agent/buyer line keeps its original actor).
+        addedByActorType: sourceLine.addedByActorType,
+        addedByActorId: sourceLine.addedByActorId ?? null,
         metadata: sourceLine.metadata ?? null,
       })
       nextLineNumber += 1
@@ -712,6 +716,7 @@ const mergeCartCommand: CommandHandler<CartMergeInput, CartMergeResult> = {
     if (!locked.decision || !locked.reprice) throw new Error('[internal] cart.merge finished without a merge decision')
     const { strategy, survivorCart, absorbedCart, outcome, newLines, mergeLog } = locked.decision
     await releaseAbsorbedCartCodes(ctx, em, absorbedCart)
+    await withdrawAndClearCartApproval(ctx.container, em, absorbedCart, 'cart_merged')
 
     const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
     // The SURVIVOR cart's own `cart.cart.updated` + indexing fires from the re-price's side
@@ -746,7 +751,7 @@ const mergeCartCommand: CommandHandler<CartMergeInput, CartMergeResult> = {
       proposalCartId: null,
       customerId: survivorCart.customerId ?? null,
       customerUserId: survivorCart.customerUserId ?? null,
-    })
+    }, { persistent: true, ...organizationEventScope(survivorCart) })
     if (strategy === 'replace') {
       await emitCartEvent('cart.cart.adopted', {
         cartId: survivorCart.id,
@@ -754,7 +759,7 @@ const mergeCartCommand: CommandHandler<CartMergeInput, CartMergeResult> = {
         organizationId: survivorCart.organizationId,
         customerId: survivorCart.customerId ?? null,
         customerUserId: survivorCart.customerUserId ?? null,
-      })
+      }, { persistent: true, ...organizationEventScope(survivorCart) })
     }
 
     await locked.reprice.emitSideEffects()

@@ -13,6 +13,11 @@ export type GmailClientCredentials = GoogleClientCredentials
 export const gmailUserCredentialsSchema = googleUserCredentialsSchema
 export type GmailUserCredentials = GoogleUserCredentials
 
+export const gmailPageProgressSchema = z.object({
+  consumedIds: z.array(z.string()),
+  maxResults: z.number().int().positive().max(500).optional(),
+})
+
 export const gmailChannelStateSchema = z
   .object({
     historyId: z.union([z.string(), z.number()]).optional(),
@@ -20,6 +25,7 @@ export const gmailChannelStateSchema = z
     pendingHistoryPageToken: z.string().optional(),
     pendingMessagesPageToken: z.string().optional(),
     pendingMessagesHistoryIdSnapshot: z.string().optional(),
+    pendingPageProgress: gmailPageProgressSchema.optional(),
     pendingMessagesLabelIndex: z.number().int().nonnegative().optional(),
   })
   .partial()

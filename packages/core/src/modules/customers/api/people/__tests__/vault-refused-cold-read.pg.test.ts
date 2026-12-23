@@ -23,7 +23,7 @@ import { GET, POST } from '../route'
 import { GET as GET_DETAIL } from '../[id]/route'
 import { startFakeVault, type FakeVault, type FakeVaultMode } from '../../../../../__tests__/support/fake-vault'
 
-type RequestContainer = { resolve: (name: string) => unknown }
+type RequestContainer = { resolve: (name: string) => unknown; hasRegistration: (name: string) => boolean }
 
 let mockRequestContainer: (() => RequestContainer) | null = null
 const mockActor = { sub: randomUUID(), tenantId: randomUUID(), orgId: randomUUID(), roles: ['admin'] }
@@ -144,6 +144,7 @@ describeWithPostgres('Vault-only cold reads while Vault refuses the tenant key r
       const encryption = new TenantDataEncryptionService(em, { kms })
       const queryEngine = new BasicQueryEngine(em, () => em.getKysely(), () => encryption)
       const container: RequestContainer = {
+        hasRegistration: (name: string) => ['em', 'dataEngine', 'tenantEncryptionService', 'eventBus', 'crudMutationGuardService', 'rbacService', 'featureTogglesService', 'cache', 'commandBus', 'queryEngine', 'accessScopeQueryHook', 'accessScopeFieldHook'].includes(name),
         resolve: (name: string) => {
           switch (name) {
             case 'em': return em
@@ -186,6 +187,7 @@ describeWithPostgres('Vault-only cold reads while Vault refuses the tenant key r
       registerTenantEncryptionSubscriber(em, encryption)
       const queryEngine = new BasicQueryEngine(em, () => em.getKysely(), () => encryption)
       const container: RequestContainer = {
+        hasRegistration: (name: string) => ['em', 'dataEngine', 'tenantEncryptionService', 'eventBus', 'crudMutationGuardService', 'rbacService', 'featureTogglesService', 'cache', 'commandBus', 'queryEngine', 'accessScopeQueryHook', 'accessScopeFieldHook'].includes(name),
         resolve: (name: string) => {
           switch (name) {
             case 'em': return em

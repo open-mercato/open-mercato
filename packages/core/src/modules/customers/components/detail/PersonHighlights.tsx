@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { useDetailReadOnly } from '@open-mercato/ui/backend/detail/DetailReadOnly'
 import { useRouter } from 'next/navigation'
 import { Building2, Loader2, Pencil, X } from 'lucide-react'
 import { Button } from '@open-mercato/ui/primitives/button'
@@ -18,6 +19,7 @@ import {
   type NextInteractionPayload,
 } from './InlineEditors'
 import { CreatedByFact } from './CreatedByFact'
+import { LastContactedFact } from './LastContactedFact'
 
 type PersonHighlightsPerson = {
   id: string
@@ -25,6 +27,7 @@ type PersonHighlightsPerson = {
   primaryEmail?: string | null
   primaryPhone?: string | null
   status?: string | null
+  lastContactedAt?: string | null
   nextInteractionAt?: string | null
   nextInteractionName?: string | null
   nextInteractionRefId?: string | null
@@ -80,6 +83,7 @@ export function PersonHighlights({
   createdByName,
 }: PersonHighlightsProps) {
   const router = useRouter()
+  const readOnly = useDetailReadOnly()
   const t = useT()
   const runMutation = React.useCallback(async (operation: () => Promise<void>) => operation(), [])
   const [editingCompany, setEditingCompany] = React.useState(false)
@@ -314,30 +318,32 @@ export function PersonHighlights({
             </div>
           )}
         </div>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          onClick={() => {
-            if (companySaving) return
-            setEditingCompany((prev) => !prev)
-            setCompanyError(null)
-            setCompanyDraftId(activeCompanyId ?? '')
-          }}
-          className={
-            editingCompany
-              ? 'opacity-100'
-              // The enclosing panel only activates once a company is assigned, and then it
-              // navigates to that company instead of opening this editor — so without the
-              // coarse-pointer reveal the Company field cannot be set or changed on touch.
-              : 'opacity-0 transition-opacity duration-150 group-hover:opacity-100 hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100'
-          }
-        >
-          {editingCompany ? <X className="h-4 w-4" /> : <Pencil className="h-4 w-4" />}
-          <span className="sr-only">
-            {editingCompany ? t('ui.forms.actions.cancel') : t('ui.forms.actions.edit')}
-          </span>
-        </Button>
+        {!readOnly ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            onClick={() => {
+              if (companySaving) return
+              setEditingCompany((prev) => !prev)
+              setCompanyError(null)
+              setCompanyDraftId(activeCompanyId ?? '')
+            }}
+            className={
+              editingCompany
+                ? 'opacity-100'
+                // The enclosing panel only activates once a company is assigned, and then it
+                // navigates to that company instead of opening this editor — so without the
+                // coarse-pointer reveal the Company field cannot be set or changed on touch.
+                : 'opacity-0 transition-opacity duration-150 group-hover:opacity-100 hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100'
+            }
+          >
+            {editingCompany ? <X className="h-4 w-4" /> : <Pencil className="h-4 w-4" />}
+            <span className="sr-only">
+              {editingCompany ? t('ui.forms.actions.cancel') : t('ui.forms.actions.edit')}
+            </span>
+          </Button>
+        ) : null}
       </div>
     </div>
   )
@@ -377,9 +383,7 @@ export function PersonHighlights({
             containerClassName="max-w-full"
           />
         }
-        onDelete={() => {
-          onDelete()
-        }}
+        onDelete={readOnly ? undefined : onDelete}
         isDeleting={isDeleting}
         deleteLabel={t('customers.people.list.actions.delete')}
       />
@@ -428,6 +432,7 @@ export function PersonHighlights({
           onSave={onNextInteractionSave}
           activateOnClick
         />
+        <LastContactedFact variant="highlight" value={person.lastContactedAt} />
         <CreatedByFact createdByUserId={createdByUserId} createdByName={createdByName} variant="highlight" />
       </div>
     </div>

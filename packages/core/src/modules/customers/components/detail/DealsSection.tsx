@@ -2,7 +2,7 @@
 
 import * as React from 'react'
 import Link from 'next/link'
-import { Link2, Pencil, Plus } from 'lucide-react'
+import { Link2, Pencil, Plus, ExternalLink } from 'lucide-react'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
@@ -12,6 +12,9 @@ import { LinkEntityDialog } from '../linking/LinkEntityDialog'
 import { useDealStatusVocabulary } from '../hooks/useDealStatusVocabulary'
 import { createDealLinkAdapter } from '../linking/adapters/dealAdapter'
 import { LoadingMessage, TabEmptyState } from '@open-mercato/ui/backend/detail'
+import { useDetailReadOnly } from '@open-mercato/ui/backend/detail/DetailReadOnly'
+import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
+import { hasFeature } from '@open-mercato/shared/security/features'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import { hasMoreFromPage } from '@open-mercato/shared/lib/pagination/load-more'
@@ -317,7 +320,7 @@ export type DealsSectionProps = {
 
 export function DealsSection({
   scope,
-  canManage = true,
+  canManage: canManageProp = true,
   addActionLabel,
   emptyLabel,
   emptyState,
@@ -328,6 +331,10 @@ export function DealsSection({
   translator,
   runGuardedMutation,
 }: DealsSectionProps) {
+  const inheritedReadOnly = useDetailReadOnly()
+  const canManage = canManageProp && !inheritedReadOnly
+  const { payload: chrome, isReady: isChromeReady = true } = useBackendChrome()
+  const canViewDictionaries = isChromeReady && (!chrome || hasFeature(chrome.grantedFeatures, 'dictionaries.view'))
   const tHook = useT()
   const { vocabulary } = useDealStatusVocabulary()
   const locale = useLocale()
@@ -340,7 +347,9 @@ export function DealsSection({
   const statusDictionaryMap = statusDictionaryQuery.data?.map ?? null
   const stageDictionaryQuery = useCustomerDictionary('pipeline-stages', scopeVersion)
   const stageDictionaryMap = stageDictionaryQuery.data?.map ?? null
-  const customFieldResources = useCustomFieldDisplay(E.customers.customer_deal)
+  const customFieldResources = useCustomFieldDisplay(E.customers.customer_deal, {
+    includeDictionaryEntries: canViewDictionaries,
+  })
 
   const [deals, setDeals] = React.useState<NormalizedDeal[]>([])
   const [isLoading, setIsLoading] = React.useState<boolean>(() => Boolean(scope))
@@ -350,6 +359,11 @@ export function DealsSection({
   const pageRef = React.useRef(0)
   const hasMoreRef = React.useRef(true)
   const [dialogOpen, setDialogOpen] = React.useState(false)
+  React.useEffect(() => {
+    if (!canManage && dialogOpen) {
+      setDialogOpen(false)
+    }
+  }, [canManage, dialogOpen])
   const [initialValues, setInitialValues] = React.useState<
     Partial<DealFormBaseValues & Record<string, unknown>> | undefined
   >(undefined)
@@ -1022,7 +1036,7 @@ export function DealsSection({
                         href={`/backend/customers/deals/${encodeURIComponent(deal.id)}`}
                         aria-label={t('customers.people.detail.deals.edit', 'Open deal details')}
                       >
-                        <Pencil className="size-4" />
+                        {canManage ? <Pencil className="size-4" /> : <ExternalLink className="size-4" />}
                       </Link>
                     </IconButton>
                     {canManage ? (

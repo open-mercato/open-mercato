@@ -233,7 +233,9 @@ export async function GET(req: Request) {
           while (rows.length < pageSize) {
             const candidates = await qe.query<{ id: string }>(entityId, {
               ...scopedOptions,
+              // Candidate enumeration only reads/filters/sorts by id; label projection keeps decryption (#5845).
               fields: ['id'],
+              decryptEncryptedFields: false,
               filters: { $and: [scopeFilters, candidateFilters, ...(lastId ? [{ id: { $gt: lastId } }] : [])] },
               sort: [{ field: 'id', dir: SortDir.Asc }],
               page: { page: 1, pageSize: 100 },

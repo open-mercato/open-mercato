@@ -1,7 +1,29 @@
 import { z } from 'zod'
-import { isDecimalInput } from '@open-mercato/shared/lib/decimal'
+import { isDecimalInput, parseDecimal } from '@open-mercato/shared/lib/decimal'
 
 const uuid = () => z.string().uuid()
+
+export const promotionSummaryQueryWireSchema = z.object({
+  ids: z.string().max(3700).describe('Comma-separated list of up to 100 promotion IDs'),
+})
+
+export const promotionSummaryQuerySchema = promotionSummaryQueryWireSchema.extend({
+  ids: promotionSummaryQueryWireSchema.shape.ids
+    .transform((value) => value.split(','))
+    .pipe(z.array(uuid()).min(1).max(100)),
+})
+
+export const promotionSummarySchema = z.object({
+  id: uuid(),
+  useCount: z.number().int().nonnegative(),
+  ruleCount: z.number().int().nonnegative(),
+  benefitCount: z.number().int().nonnegative(),
+  codeCount: z.number().int().nonnegative(),
+  codes: z.array(z.object({ id: uuid(), name: z.string(), useCount: z.number().int().nonnegative() })).optional(),
+})
+
+export const promotionSummariesResponseSchema = z.object({ items: z.array(promotionSummarySchema) })
+export type PromotionSummary = z.infer<typeof promotionSummarySchema>
 
 const emptyStringToNull = (value: unknown): unknown => {
   if (typeof value !== 'string') return value
@@ -1115,12 +1137,25 @@ export const codeRefSchema = z
   })
   .strict()
 
+// Matches cart's `CART_QUANTITY_STORAGE_MAX` (`numeric(16,4)`) so `/api/promotions/evaluate`
+// and `/api/promotions/free-products` enforce the same line quantity ceiling as cart lines
+// and stay within JS safe-integer range for `lineQuantity`/`appliedQuantity`.
+export const MAX_EVALUATE_ITEM_QUANTITY = '999999999999.9999'
+
+const evaluateItemQuantitySchema = decimalStringSchema.refine(
+  (value) => {
+    const parsed = parseDecimal(value)
+    return parsed !== null && parsed.lte(MAX_EVALUATE_ITEM_QUANTITY)
+  },
+  `Must not exceed ${MAX_EVALUATE_ITEM_QUANTITY}`,
+)
+
 export const evaluateItemSchema = z
   .object({
     lineId: z.string().trim().min(1),
     productId: uuid(),
     variantId: uuid().nullable(),
-    quantity: decimalStringSchema,
+    quantity: evaluateItemQuantitySchema,
     unitPriceNet: decimalStringSchema,
     unitPriceGross: decimalStringSchema,
     priceIsPromotional: z.boolean(),

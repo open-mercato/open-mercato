@@ -1,4 +1,6 @@
 /** @jest-environment node */
+import { CommandBus } from '@open-mercato/shared/lib/commands'
+import '@open-mercato/core/modules/customer_accounts/commands'
 import {
   CustomerRole,
   CustomerUserRole,
@@ -60,16 +62,18 @@ const mockEm: Record<string, unknown> = {
   transactional: (cb: (tx: unknown) => Promise<unknown>) => cb(mockEm),
 }
 
+const mockServiceFactories = new Map<string, () => unknown>([
+  ['commandBus', () => new CommandBus()],
+  ['rbacService', () => mockRbac],
+  ['em', () => mockEm],
+  ['customerUserService', () => ({
+    findByEmail: mockFindByEmail,
+    createUser: mockCreateUser,
+  })],
+])
 const mockContainer = {
-  resolve: jest.fn((token: string) => {
-    if (token === 'rbacService') return mockRbac
-    if (token === 'em') return mockEm
-    if (token === 'customerUserService') return {
-      findByEmail: mockFindByEmail,
-      createUser: mockCreateUser,
-    }
-    return null
-  }),
+  hasRegistration: (token: string) => mockServiceFactories.has(token),
+  resolve: jest.fn((token: string) => mockServiceFactories.get(token)?.() ?? null),
 }
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
@@ -200,6 +204,18 @@ describe('admin /api/customer_accounts/admin/users — GET listing', () => {
       (call) => call[0] === CustomerUserRole,
     )
     expect(customerUserRoleCalls).toHaveLength(0)
+  })
+
+  it('exposes createdAt as updatedAt when a legacy user has updatedAt = null', async () => {
+    const createdAt = new Date('2026-01-01T00:00:00.000Z')
+    mockEmFindAndCount.mockResolvedValue([[makeUser('u-legacy', { createdAt, updatedAt: null })], 1])
+    mockEmFind.mockResolvedValue([])
+
+    const res = await GET(buildRequest())
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.items[0].updatedAt).toBe(createdAt.toISOString())
   })
 
   it('returns an empty page and never queries the junction table when roleId is out of scope', async () => {

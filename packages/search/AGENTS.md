@@ -337,18 +337,10 @@ interface SearchResultPresenter {
 
   /** Icon identifier (e.g., 'lucide:user', 'user', 'building') */
   icon?: string
-
-  /**
-   * @deprecated Never rendered by any search UI. earliest-removal=0.11.0
-   * Do not populate it. For an entity-type label add a
-   * `search.entityType.<module>.<entity>` key in your own module's `i18n/*.json`
-   * (dictionaries merge flat, so a `search.*` key resolves from any module), which
-   * all three surfaces do render; for per-record detail use `subtitle`.
-   * `VectorResultPresenter.badge` is deprecated on the same terms.
-   */
-  badge?: string
 }
 ```
+
+For an entity-type label, declare a `search.entityType.<module>.<entity>` translation key in your module's `i18n/*.json` (dictionaries merge flat, so a `search.*` key resolves from any module); all search surfaces render that label beside the result title. For per-record detail (such as a status or date), put it in `subtitle`.
 
 ### When you need to define action links on results, use SearchResultLink
 
@@ -574,7 +566,7 @@ curl "https://your-app.com/api/search?q=john%20doe&limit=20" \
 | `OM_SEARCH_MAX_QUERY_TERMS` | When bounding the words one `tokens` query looks up | Default: `10`. Distinct query words looked up by global search, Cmd+K, storefront search, AI search tools, and list-route lookups (`findEntityIdsBySearchTokens` / `findEntityIdsBySearchTokensAcrossSources`); later words are ignored; `0` disables the limit. **Token strategy only** |
 | `OM_SEARCH_TOKEN_PRESENCE_CACHE_MS` | When tuning the query engines' "does this entity have search tokens?" probe | Default: `30000` (ms); `0` disables. Process-level TTL cache in `@open-mercato/shared/lib/search/availability` — bounds how long a token purge or first-index is invisible to like/ilike routing. **Token strategy only** |
 | `OM_SEARCH_CUSTOMERS_INDEX_BASE_ENTITY` | When base `customers:customer_entity` rows should stay searchable | Default: `false`. A customer is found through their person/company profile, which carries the detail-page link; the base row adds only a navigation-less duplicate, and one that superadmins saw while nobody else did (#5046). `false` filters the type out of token results; `true` restores the previous behavior, where both rows are returned and the presenter enricher merges the pair. **Read-side only** — the `search_tokens` rows are still written, because `findEntityIdsBySearchTokens` (People/Companies list search) and the query engines' encrypted `like`/`ilike` rewrite resolve ids through them. No reindex needed either way. Policy lives in `packages/core/src/modules/query_index/lib/search-entity-policy.ts`. **Token strategy only** |
-| `SEARCH_EXCLUDE_ENCRYPTED_FIELDS` | When you need to keep encrypted fields out of fulltext | Set to `true` to exclude encrypted fields from fulltext index |
+| `SEARCH_EXCLUDE_ENCRYPTED_FIELDS` | Defaults to tenant data encryption | `false` allows plaintext. Rebuild via `POST /api/search/reindex` after changes. |
 | `OM_LOG_LEVEL` | When debugging presenter enrichment | Set to `debug` to surface presenter enricher diagnostics (replaces the former `DEBUG_SEARCH_ENRICHER` flag) |
 
 ## Run Queue Workers

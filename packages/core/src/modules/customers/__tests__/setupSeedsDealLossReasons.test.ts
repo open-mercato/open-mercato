@@ -36,6 +36,10 @@ jest.mock('../lib/dealTypes', () => ({
   seedDealTypes: jest.fn(async () => ({ outcome: 'present', organizationIds: [] })),
 }))
 
+jest.mock('../lib/relationshipHealthSeed', () => ({
+  seedRelationshipHealth: jest.fn(async () => ({ outcome: 'present', organizationIds: [] })),
+}))
+
 type Row = Record<string, unknown> & { id: string }
 type SeedDefaultsContext = Parameters<NonNullable<ModuleSetupConfig['seedDefaults']>>[0]
 

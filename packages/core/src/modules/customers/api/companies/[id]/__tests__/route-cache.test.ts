@@ -34,7 +34,14 @@ const mockMergeCompanyCustomFieldValues = jest.fn()
 const mockFindWithDecryption = jest.fn()
 const mockFindOneWithDecryption = jest.fn()
 
+const mockLoadLastContactedAt = jest.fn(async () => new Map<string, string | null>())
+jest.mock('../../../../lib/interactionRecency', () => ({
+  ...jest.requireActual('../../../../lib/interactionRecency'),
+  loadLastContactedAt: mockLoadLastContactedAt,
+}))
+
 const mockEm = {
+  getMetadata: () => ({ getByClassName: () => undefined }),
   findOne: jest.fn(),
   find: jest.fn(),
   count: jest.fn(),
@@ -51,7 +58,7 @@ const mockBaseCurrencyService = {
 const mockContainer = {
   resolve: jest.fn((token: string) => {
     if (token === 'em') return mockEm
-    if (token === 'rbacService') return { getGrantedFeatures: mockGetGrantedFeatures }
+    if (token === 'rbacService') return { getGrantedFeatures: mockGetGrantedFeatures, userHasAllFeatures: async () => true }
     if (token === 'baseCurrencyService') return mockBaseCurrencyService
     return null
   }),
@@ -178,6 +185,31 @@ describe('GET /api/customers/companies/[id] — detail cache (#3664)', () => {
     mockFindWithDecryption.mockResolvedValue([])
   })
 
+  it('computes the current last contact on both a cache miss and a hit without storing it', async () => {
+    cacheEnabled = true
+    mockFindOneWithDecryption.mockResolvedValueOnce(buildCompany()).mockResolvedValueOnce(null)
+    const { GET } = await import('../route')
+    const first = '2026-04-10T09:00:00.000Z'
+    const second = '2026-04-12T10:00:00.000Z'
+    mockLoadLastContactedAt.mockClear()
+      .mockResolvedValueOnce(new Map([[COMPANY_ID, first]]))
+      .mockResolvedValueOnce(new Map([[COMPANY_ID, second]]))
+    mockCache.get.mockResolvedValueOnce(null)
+    const miss = await GET(makeRequest(), { params: { id: COMPANY_ID } })
+    expect((await miss.json()).company.lastContactedAt).toBe(first)
+    const [key, stored] = mockCache.set.mock.calls[0]
+    expect(JSON.stringify(stored)).not.toContain('lastContactedAt')
+
+    mockFindOneWithDecryption.mockResolvedValueOnce(buildCompany())
+    mockCache.get.mockResolvedValueOnce(stored)
+    const hit = await GET(makeRequest(), { params: { id: COMPANY_ID } })
+    expect((await hit.json()).company.lastContactedAt).toBe(second)
+    expect(mockCache.get).toHaveBeenLastCalledWith(key)
+    expect(mockCache.set).toHaveBeenCalledTimes(1)
+    expect(mockLoadLastContactedAt).toHaveBeenCalledTimes(2)
+    expect(JSON.stringify(stored)).not.toContain('lastContactedAt')
+  })
+
   it('does not touch the cache when the CRUD cache flag is off', async () => {
     cacheEnabled = false
     mockFindOneWithDecryption.mockResolvedValueOnce(buildCompany()).mockResolvedValueOnce(null)
@@ -232,10 +264,11 @@ describe('GET /api/customers/companies/[id] — detail cache (#3664)', () => {
         'crud:customers.person.company.link:tenant:tenant-1:org:org-1:collection',
         'crud:customers.interaction:tenant:tenant-1:org:org-1:collection',
         'crud:customers.activity:tenant:tenant-1:org:org-1:collection',
+        'crud:customers.deal:tenant:tenant-1:org:org-1:collection',
         'crud:customers.deal.status.vocabulary:tenant:tenant-1:org:null:collection',
       ]),
     )
-    expect(storeOptions.tags).toHaveLength(8)
+    expect(storeOptions.tags).toHaveLength(9)
   })
 
   it.each([false, true])('skips restricted related reads when unified interactions are %s', async (unified) => {

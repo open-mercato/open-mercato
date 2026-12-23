@@ -13,7 +13,7 @@ let mockFixture: RecordAccessFixture | null = null
 const mockContainer = {
   resolve: jest.fn((token: string) => {
     if (token === 'em') return mockEm
-    if (token === 'rbacService') return { userHasAllFeatures: jest.fn(async () => true) }
+    if (token === 'rbacService') return { userHasAllFeatures: async (_userId: string, [feature]: string[]) => feature !== 'customers.interactions.view' }
     if (token === 'accessScopeQueryHook') return mockFixture?.queryHook ?? null
     if (token === 'accessScopeFieldHook') return mockFixture?.fieldHook ?? null
     return null
@@ -63,6 +63,8 @@ function buildDeal() {
     pipelineStageId: null,
     valueAmount: '12000',
     valueCurrency: 'USD',
+    valueMode: 'line_items',
+    calculatedValue: { amount: '12000', currencyCode: 'USD', currencyDecimalPlaces: 2 },
     probability: 50,
     expectedCloseAt: null,
     ownerUserId: null,
@@ -135,6 +137,18 @@ describe('GET /api/customers/deals/[id] — record access', () => {
     expect(body.deal).not.toHaveProperty('description')
   })
 
+  it('hides the calculated value together with the amount', async () => {
+    mockFixture = createRecordAccessFixture({
+      decisions: { [DEAL_ENTITY]: { kind: 'unrestricted' } },
+      fieldLevels: { [DEAL_ENTITY]: { valueAmount: 'masked' } },
+    })
+
+    const { status, body } = await callDetail()
+
+    expect(status).toBe(200)
+    expect(body.deal).toMatchObject({ valueAmount: '••••', calculatedValue: null })
+  })
+
   it('keeps the payload unchanged without a provider', async () => {
     const { status, body } = await callDetail()
 
@@ -142,5 +156,6 @@ describe('GET /api/customers/deals/[id] — record access', () => {
     expect(body.people.map((entry: { id: string }) => entry.id)).toEqual(['person-1'])
     expect(body.companies.map((entry: { id: string }) => entry.id)).toEqual(['company-1'])
     expect(body.deal.description).toBe('Confidential renewal terms')
+    expect(body.deal.calculatedValue).toEqual({ amount: '12000', currencyCode: 'USD' })
   })
 })

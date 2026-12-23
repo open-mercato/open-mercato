@@ -57,13 +57,21 @@ function createEm() {
   return em
 }
 
-function createCtx(em: ReturnType<typeof createEm>) {
+function createCtx(
+  em: ReturnType<typeof createEm>,
+  features?: string[],
+) {
   return {
     container: {
       resolve: (name: string) => {
         if (name === 'em') return em
         if (name === 'dataEngine') return {}
-        if (name === 'rbacService') return { userHasAllFeatures: async () => true }
+        if (name === 'rbacService') {
+          return {
+            userHasAllFeatures: async (_userId: string, required: string[]) =>
+              features ? required.every((feature) => features.includes(feature)) : true,
+          }
+        }
         throw new Error(`Unexpected resolve: ${name}`)
       },
     },
@@ -135,11 +143,69 @@ describe('putaway lifecycle commands — pessimistic lock', () => {
     expect(findOneWithDecryption).toHaveBeenCalledWith(
       em,
       PutawayTask,
-      { id: TASK_ID, deletedAt: null },
+      { id: TASK_ID, tenantId: TENANT, organizationId: ORG, deletedAt: null },
       { lockMode: LockMode.PESSIMISTIC_WRITE },
       expect.objectContaining({ tenantId: TENANT, organizationId: ORG }),
     )
   })
+
+  it('start allows wms.manage_putaway-only lead on unassigned or another user task', async () => {
+    const handler = commandRegistry.get('wms.putaway-tasks.start')!
+    for (const assignedTo of [null, ASSIGNEE]) {
+      const em = createEm()
+      const ctx = createCtx(em, ['wms.manage_putaway'])
+      const task = openTask({ assignedTo })
+      findOneWithDecryption.mockResolvedValueOnce(task)
+
+      const result = await handler.execute(
+        { organizationId: ORG, tenantId: TENANT, id: TASK_ID },
+        ctx as never,
+      )
+      expect(result).toEqual({ taskId: TASK_ID })
+      expect(task.status).toBe('in_progress')
+      expect(em.flush).toHaveBeenCalledTimes(1)
+    }
+  })
+
+  it('start allows wms.adjust_inventory-only operator on their own assigned task', async () => {
+    const em = createEm()
+    const ctx = createCtx(em, ['wms.adjust_inventory'])
+    const task = openTask({ assignedTo: USER_ID })
+    findOneWithDecryption.mockResolvedValueOnce(task)
+
+    const handler = commandRegistry.get('wms.putaway-tasks.start')!
+    const result = await handler.execute(
+      { organizationId: ORG, tenantId: TENANT, id: TASK_ID },
+      ctx as never,
+    )
+    expect(result).toEqual({ taskId: TASK_ID })
+    expect(task.status).toBe('in_progress')
+    expect(em.flush).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([null, ASSIGNEE])(
+    'start refuses wms.adjust_inventory-only operator when assignedTo=%s before optimistic lock',
+    async (assignedTo) => {
+      const em = createEm()
+      const ctx = {
+        ...createCtx(em, ['wms.adjust_inventory']),
+        // Stale If-Match would raise 409 if optimistic lock ran before authorization.
+        request: new Request('http://localhost/api/wms/putaway-tasks/start', {
+          method: 'POST',
+          headers: { 'if-match': '"2020-01-01T00:00:00.000Z"' },
+        }),
+      }
+      const task = openTask({ assignedTo, status: 'done' })
+      findOneWithDecryption.mockResolvedValueOnce(task)
+
+      const handler = commandRegistry.get('wms.putaway-tasks.start')!
+      await expect(
+        handler.execute({ organizationId: ORG, tenantId: TENANT, id: TASK_ID }, ctx as never),
+      ).rejects.toMatchObject({ status: 403 })
+      expect(task.status).toBe('done')
+      expect(em.flush).not.toHaveBeenCalled()
+    },
+  )
 
   it('delete loads cancelled task with PESSIMISTIC_WRITE inside a transaction', async () => {
     const em = createEm()
@@ -161,7 +227,7 @@ describe('putaway lifecycle commands — pessimistic lock', () => {
     expect(findOneWithDecryption).toHaveBeenCalledWith(
       em,
       PutawayTask,
-      { id: TASK_ID, deletedAt: null },
+      { id: TASK_ID, tenantId: TENANT, organizationId: ORG, deletedAt: null },
       { lockMode: LockMode.PESSIMISTIC_WRITE },
       expect.objectContaining({ tenantId: TENANT, organizationId: ORG }),
     )
@@ -412,7 +478,7 @@ describe('wms.putaway-tasks.update execute lock', () => {
     expect(findOneWithDecryption).toHaveBeenCalledWith(
       em,
       PutawayTask,
-      { id: TASK_ID, deletedAt: null },
+      { id: TASK_ID, tenantId: TENANT, organizationId: ORG, deletedAt: null },
       { lockMode: LockMode.PESSIMISTIC_WRITE },
       expect.objectContaining({ tenantId: TENANT, organizationId: ORG }),
     )

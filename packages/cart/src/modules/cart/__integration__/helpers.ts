@@ -34,6 +34,7 @@ export const CART_LINES_BULK_PATH = '/api/cart/current/lines/bulk';
 export const CART_MERGE_PATH = '/api/cart/current/merge';
 export const CART_UNDO_MERGE_PATH = '/api/cart/current/undo-merge';
 export const CART_PROMOTIONS_PATH = '/api/cart/current/promotions';
+export const CART_REQUEST_APPROVAL_PATH = '/api/cart/current/request-approval';
 export const cartLinePath = (lineId: string): string => `/api/cart/current/lines/${encodeURIComponent(lineId)}`;
 
 const DOMAIN_MAPPINGS_PATH = '/api/customer_accounts/admin/domain-mappings';
@@ -44,7 +45,7 @@ const DOMAIN_BINDINGS_PATH = '/api/ecommerce/store-domain-bindings';
 const CATEGORIES_PATH = '/api/catalog/categories';
 const PRODUCTS_PATH = '/api/catalog/products';
 const PRICE_KINDS_PATH = '/api/catalog/price-kinds';
-const PRICES_PATH = '/api/catalog/prices';
+export const PRICES_PATH = '/api/catalog/prices';
 const VARIANTS_PATH = '/api/catalog/variants';
 
 const PRODUCT_DESCRIPTION =

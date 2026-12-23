@@ -2,10 +2,15 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { notFound } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { SalesAdjustmentDraft, SalesLineSnapshot } from '@open-mercato/core/modules/sales/lib/types'
-import type { CartDiscountEffect } from '@open-mercato/promotions/modules/promotions/lib/types'
+import type {
+  BuyerContext,
+  CartDiscountEffect,
+  CodeRef,
+  EvaluateItem,
+} from '@open-mercato/promotions/modules/promotions/lib/types'
 import { Cart, CartLine, CartPromotionApplication } from '../data/entities'
 import { isLockHeldBy } from '../commands/lock'
-import { buildOrderDiscountDraft } from './promotionContext'
+import { buildOrderDiscountDraft, toPromotionCartLine } from './promotionContext'
 import { toCartTotalsLineSnapshot } from './reprice'
 
 /**
@@ -90,7 +95,10 @@ export function buildCartSalesSnapshot(
   const liveLines = lines.filter((line) => line.flagState == null)
   const giftLineIds = new Set(liveLines.filter((line) => line.origin === 'promotion').map((line) => line.id))
   return {
-    lines: liveLines.map((line) => ({ cartLineId: line.id, snapshot: toCartTotalsLineSnapshot(line, cart.currencyCode) })),
+    lines: liveLines.map((line) => ({
+      cartLineId: line.id,
+      snapshot: toCartTotalsLineSnapshot(line, cart.currencyCode, cart.taxMode),
+    })),
     adjustments: buildAdjustments(cart, applications),
     appliedCodes: collectAppliedCodes(applications, giftLineIds),
     totals: { ...(cart.totals ?? {}) },
@@ -132,4 +140,91 @@ export async function getCartSalesSnapshot(em: EntityManager, input: GetCartSale
     scope,
   )) as CartPromotionApplication[]
   return buildCartSalesSnapshot(cart, lines, applications)
+}
+
+export type GetCartCheckoutPricingInputArgs = {
+  cartId: string
+  tenantId: string
+  organizationId: string
+}
+
+/** What `cart.reprice` sends to `promotionsService.evaluate` for this cart, minus the reservation housekeeping. */
+export type CartCheckoutPromotionContext = {
+  items: EvaluateItem[]
+  buyer: BuyerContext
+  codes: CodeRef[]
+}
+
+export type CartCheckoutPricingInput = CartSalesSnapshot & { promotion: CartCheckoutPromotionContext }
+
+/**
+ * Every code entered on the cart: one entry per distinct `code_id`, whatever effect its promotion
+ * retained. Unlike `appliedCodes`, a code whose promotion has no cart-stage effect stays in.
+ */
+export function collectEnteredCodes(applications: CartPromotionApplication[]): CodeRef[] {
+  const codes = new Map<string, CodeRef>()
+  for (const application of applications) {
+    if (!application.codeId || codes.has(application.codeId)) continue
+    codes.set(application.codeId, {
+      id: application.codeId,
+      type: application.codeType === 'dynamic' ? 'dynamic' : 'static',
+    })
+  }
+  return Array.from(codes.values())
+}
+
+/** Pure over an already-loaded cart, its live lines and its application rows. */
+export function buildCartCheckoutPricingInput(
+  cart: Cart,
+  lines: CartLine[],
+  applications: CartPromotionApplication[],
+): CartCheckoutPricingInput {
+  const evaluableLines = lines.filter((line) => line.flagState == null && line.origin !== 'promotion')
+  return {
+    ...buildCartSalesSnapshot(cart, lines, applications),
+    promotion: {
+      items: evaluableLines.map(toPromotionCartLine),
+      buyer: {
+        customerId: cart.customerId ?? null,
+        customerIds: [...(cart.customerIds ?? [])],
+        customerGroupIds: [...(cart.customerGroupIds ?? [])],
+      },
+      codes: collectEnteredCodes(applications),
+    },
+  }
+}
+
+/**
+ * §3.1a (rev 10.20): the pricing input of a scoped basket for checkout's delivery evaluation and
+ * `quoted_totals`. No lock, no write, no reservation extension; `null` for an unknown,
+ * out-of-scope or proposal cart.
+ */
+export async function getCartCheckoutPricingInput(
+  em: EntityManager,
+  input: GetCartCheckoutPricingInputArgs,
+): Promise<CartCheckoutPricingInput | null> {
+  const scope = { tenantId: input.tenantId, organizationId: input.organizationId }
+  const cart = await findOneWithDecryption(
+    em,
+    Cart,
+    { id: input.cartId, tenantId: scope.tenantId, organizationId: scope.organizationId, kind: 'basket' as const },
+    {},
+    scope,
+  )
+  if (!cart) return null
+  const lines = (await findWithDecryption(
+    em,
+    CartLine,
+    { cartId: cart.id, deletedAt: null, tenantId: scope.tenantId, organizationId: scope.organizationId },
+    { orderBy: { lineNumber: 'ASC' } },
+    scope,
+  )) as CartLine[]
+  const applications = (await findWithDecryption(
+    em,
+    CartPromotionApplication,
+    { cartId: cart.id, tenantId: scope.tenantId, organizationId: scope.organizationId },
+    {},
+    scope,
+  )) as CartPromotionApplication[]
+  return buildCartCheckoutPricingInput(cart, lines, applications)
 }
