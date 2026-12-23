@@ -2604,6 +2604,7 @@
   "customers.notifications.deal.won.title": "Deal Won",
   "customers.optionalRequires.attachments": "Files on CRM person and deal details",
   "customers.optionalRequires.communication_channels": "Mailbox connections and email replies in CRM",
+  "customers.optionalRequires.currencies": "Currencies for deal lines",
   "customers.optionalRequires.example": "Links to legacy example tasks",
   "customers.optionalRequires.messages": "Internal messaging from CRM person details",
   "customers.optionalRequires.perspectives": "Saved views in the deals timeline",

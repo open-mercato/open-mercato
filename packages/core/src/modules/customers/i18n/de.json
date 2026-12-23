@@ -2604,6 +2604,7 @@
   "customers.notifications.deal.won.title": "Geschäft gewonnen",
   "customers.optionalRequires.attachments": "Dateien in den CRM-Personen- und Verkaufschancendetails",
   "customers.optionalRequires.communication_channels": "Postfachverbindungen und E-Mail-Antworten im CRM",
+  "customers.optionalRequires.currencies": "Währungen für Verkaufschancen-Positionen",
   "customers.optionalRequires.example": "Links zu Beispielaufgaben aus früheren Versionen",
   "customers.optionalRequires.messages": "Interne Nachrichten aus den CRM-Personendetails",
   "customers.optionalRequires.perspectives": "Gespeicherte Ansichten in der Verkaufschancen-Zeitleiste",

@@ -21,6 +21,7 @@ const lineSchema = z.object({
 export const dealLinePageSchema = z.object({
   items: z.array(lineSchema),
   total: z.number().int().nonnegative(),
+  totalIsCapped: z.boolean().optional(),
   dealUpdatedAt: z.string(),
 })
 

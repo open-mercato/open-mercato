@@ -60,7 +60,7 @@ export default function DealLineItemsSection({ deal, canManage, dealBusy, onDeal
       if (controller.signal.aborted) return
       const next = dealLinePageSchema.parse(result)
       const lastPage = Math.max(1, Math.ceil(next.total / pageSize))
-      if (page > lastPage) setPage(lastPage)
+      if (!next.totalIsCapped && page > lastPage) setPage(lastPage)
       else {
         setData(next)
         setLoading(false)
@@ -178,7 +178,14 @@ export default function DealLineItemsSection({ deal, canManage, dealBusy, onDeal
                 { id: 'delete', label: t('customers.deals.lineItems.delete'), destructive: true, disabled: !editable, onSelect: () => { void remove(line) } },
               ]} />
             ) : undefined}
-            pagination={{ page, pageSize, total: data.total, totalPages: Math.ceil(data.total / pageSize), onPageChange: setPage }}
+            pagination={{
+              page,
+              pageSize,
+              total: data.total,
+              totalPages: Math.ceil(data.total / pageSize),
+              totalIsCapped: data.totalIsCapped,
+              onPageChange: setPage,
+            }}
           />
         </div>
       )}

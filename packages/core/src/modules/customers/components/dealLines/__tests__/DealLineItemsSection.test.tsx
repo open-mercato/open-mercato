@@ -37,8 +37,12 @@ type Write = { method: string; url: string; headers: Record<string, string>; bod
 type Reply = () => Promise<Response> | Response
 const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status })
 
-function renderSection({ items = [], replies = [], dealUpdatedAt = versions.deal, ...props }: {
-  items?: unknown[]; replies?: Reply[]; dealUpdatedAt?: string; deal?: Partial<DealWithLines>; canManage?: boolean; dealBusy?: boolean
+const linePage = (page: string) => Array.from({ length: 20 }, (_, index) => ({
+  ...line, id: `9610a642-a34c-487c-905${page}-${String(index).padStart(12, '0')}`, name: `Page ${page}`,
+}))
+
+function renderSection({ items = [], list, replies = [], dealUpdatedAt = versions.deal, ...props }: {
+  items?: unknown[]; list?: (page: string) => object; replies?: Reply[]; dealUpdatedAt?: string; deal?: Partial<DealWithLines>; canManage?: boolean; dealBusy?: boolean
 }) {
   const writes: Write[] = []
   jest.mocked(apiFetch).mockImplementation(async (input, init) => {
@@ -50,7 +54,10 @@ function renderSection({ items = [], replies = [], dealUpdatedAt = versions.deal
       return replies.shift()!()
     }
     if (url.includes('view=lite')) return reply({ deal: { ...deal, ...props.deal, updatedAt: versions.reloaded } })
-    if (url.includes('deal-line-items')) return reply({ items, total: items.length, dealUpdatedAt })
+    if (url.includes('deal-line-items')) {
+      const page = new URL(url, 'http://localhost').searchParams.get('page') ?? ''
+      return reply({ items, total: items.length, dealUpdatedAt, ...list?.(page) })
+    }
     return reply({ items: [] })
   })
   const onDealChanged = jest.fn(async () => {})
@@ -115,6 +122,28 @@ it('shows incomplete legacy or restricted rows as not available and does not ope
   expect(await screen.findByText('Restricted')).toBeVisible()
   expect(screen.getAllByText(text('notAvailable'))).toHaveLength(4)
   expect(screen.queryByRole('button', { name: 'Open actions' })).not.toBeInTheDocument()
+})
+
+it('opens the page after a capped count and stays there', async () => {
+  const pages: string[] = []
+  renderSection({ list: (page) => {
+    pages.push(page)
+    return { items: linePage(page), total: 20, totalIsCapped: true }
+  } })
+  fireEvent.click(await screen.findByRole('button', { name: /next/i }))
+  expect(await screen.findAllByText('Page 2')).toHaveLength(20)
+  expect(pages).toEqual(['1', '2'])
+})
+
+it('returns to the last page when an exact count shrinks', async () => {
+  const pages: string[] = []
+  renderSection({ list: (page) => {
+    pages.push(page)
+    return { items: linePage(page), total: page === '1' && pages.length === 1 ? 21 : 20 }
+  } })
+  fireEvent.click(await screen.findByRole('button', { name: /next/i }))
+  await waitFor(() => expect(pages).toEqual(['1', '2', '1']))
+  expect(await screen.findAllByText('Page 1')).toHaveLength(20)
 })
 
 it('offers a retry when the lines cannot be loaded', async () => {

@@ -2604,6 +2604,7 @@
   "customers.notifications.deal.won.title": "Negocio ganado",
   "customers.optionalRequires.attachments": "Archivos en las fichas de personas y oportunidades del CRM",
   "customers.optionalRequires.communication_channels": "Conexiones de buzones y respuestas por correo en CRM",
+  "customers.optionalRequires.currencies": "Monedas para las líneas de las oportunidades",
   "customers.optionalRequires.example": "Enlaces a tareas de ejemplo heredadas",
   "customers.optionalRequires.messages": "Mensajes internos desde la ficha de persona del CRM",
   "customers.optionalRequires.perspectives": "Vistas guardadas en la cronología de oportunidades",
