@@ -10,6 +10,7 @@ import {
   MAX_PORTAL_APPROVAL_RECIPIENTS,
   NO_PORTAL_RECIPIENT_ID,
   PORTAL_APPROVAL_DECIDE_FEATURE,
+  createApprovalAudienceCache,
   resolveApprovalPortalRecipientIds,
   type ApprovalAudienceFacts,
 } from '../approvalPortalAudience'
@@ -71,7 +72,7 @@ describe('resolveApprovalPortalRecipientIds', () => {
     const recipients = await resolveApprovalPortalRecipientIds({ em, rbac: { userHasAllFeatures }, approval: APPROVAL })
 
     expect(recipients).toEqual([REQUESTER_ID, APPROVER_ID])
-    expect(userHasAllFeatures).toHaveBeenCalledTimes(2)
+    expect(userHasAllFeatures).toHaveBeenCalledTimes(3)
     expect(userHasAllFeatures).toHaveBeenCalledWith(APPROVER_ID, [PORTAL_APPROVAL_DECIDE_FEATURE], {
       tenantId: TENANT_ID,
       organizationId: ORG_ID,
@@ -108,6 +109,55 @@ describe('resolveApprovalPortalRecipientIds', () => {
 
     await expect(resolveApprovalPortalRecipientIds({ em, rbac: { userHasAllFeatures }, approval: APPROVAL })).resolves.toEqual([VIEWER_ID])
     expect(mockReportError).toHaveBeenCalledWith(expect.any(Error), expect.objectContaining({ code: 'customer_groups.approval_audience.rbac_failed' }))
+  })
+})
+
+describe('resolveApprovalPortalRecipientIds with a per-tick audience cache', () => {
+  it('checks each company user once across events of the same company', async () => {
+    const { em, execute } = fakeEm({ requesterCompany: COMPANY_ID, companyUsers: [APPROVER_ID, VIEWER_ID] })
+    const userHasAllFeatures = jest.fn(async (userId: string) => userId === APPROVER_ID)
+    const cache = createApprovalAudienceCache()
+    const otherRequester = { ...APPROVAL, requestedByActorId: VIEWER_ID }
+
+    await expect(resolveApprovalPortalRecipientIds({ em, rbac: { userHasAllFeatures }, approval: APPROVAL, cache })).resolves.toEqual([REQUESTER_ID, APPROVER_ID])
+    await expect(resolveApprovalPortalRecipientIds({ em, rbac: { userHasAllFeatures }, approval: otherRequester, cache })).resolves.toEqual([VIEWER_ID, APPROVER_ID])
+    await expect(resolveApprovalPortalRecipientIds({ em, rbac: { userHasAllFeatures }, approval: APPROVAL, cache })).resolves.toEqual([REQUESTER_ID, APPROVER_ID])
+
+    expect(userHasAllFeatures).toHaveBeenCalledTimes(2)
+    const companyLookups = execute.mock.calls.filter(([sql]) => !String(sql).includes('select customer_entity_id'))
+    expect(companyLookups).toHaveLength(1)
+  })
+
+  it('keeps companies and organizations apart', async () => {
+    const { em } = fakeEm({ companyUsers: [APPROVER_ID] })
+    const userHasAllFeatures = jest.fn(async () => true)
+    const cache = createApprovalAudienceCache()
+
+    await resolveApprovalPortalRecipientIds({ em, rbac: { userHasAllFeatures }, approval: APPROVAL, cache })
+    await resolveApprovalPortalRecipientIds({ em, rbac: { userHasAllFeatures }, approval: { ...APPROVAL, customerId: OTHER_COMPANY_ID }, cache })
+    await resolveApprovalPortalRecipientIds({ em, rbac: { userHasAllFeatures }, approval: { ...APPROVAL, organizationId: OTHER_COMPANY_ID }, cache })
+
+    expect(userHasAllFeatures).toHaveBeenCalledTimes(3)
+    expect(userHasAllFeatures).toHaveBeenLastCalledWith(APPROVER_ID, [PORTAL_APPROVAL_DECIDE_FEATURE], {
+      tenantId: TENANT_ID,
+      organizationId: OTHER_COMPANY_ID,
+    })
+  })
+
+  it('does not cache a lookup that failed, so the next event retries it', async () => {
+    const { em } = fakeEm({ companyUsers: [APPROVER_ID] })
+    const userHasAllFeatures = jest
+      .fn<Promise<boolean>, [string, string[], { tenantId: string; organizationId: string }]>()
+      .mockRejectedValueOnce(new Error('rbac down'))
+      .mockResolvedValue(true)
+    const cache = createApprovalAudienceCache()
+    const staffApproval = { ...APPROVAL, requestedByActorType: 'staff_user' }
+
+    await expect(resolveApprovalPortalRecipientIds({ em, rbac: { userHasAllFeatures }, approval: staffApproval, cache })).resolves.toEqual([NO_PORTAL_RECIPIENT_ID])
+    await expect(resolveApprovalPortalRecipientIds({ em, rbac: { userHasAllFeatures }, approval: staffApproval, cache })).resolves.toEqual([APPROVER_ID])
+    await expect(resolveApprovalPortalRecipientIds({ em, rbac: { userHasAllFeatures }, approval: staffApproval, cache })).resolves.toEqual([APPROVER_ID])
+
+    expect(userHasAllFeatures).toHaveBeenCalledTimes(2)
   })
 })
 

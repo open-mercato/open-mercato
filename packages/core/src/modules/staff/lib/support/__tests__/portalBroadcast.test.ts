@@ -88,6 +88,10 @@ describe('publishTaskPortalStatus', () => {
     expect(flush).toHaveBeenCalledTimes(1)
     expect(portalUpdates()).toHaveLength(1)
     expect(portalUpdates()[0][1]).toEqual(expect.objectContaining({ portalStatus: 'in_progress', kind: 'status', recipientUserIds: ['portal-user-1'] }))
+    expect(portalUpdates()[0][2]).toEqual({ persistent: true, tenantId: SCOPE.tenantId, organizationId: SCOPE.organizationId })
+    const activityUpdates = mockEmitStaffEvent.mock.calls.filter(([eventId]) => eventId === 'staff.support_ticket.activity_recorded')
+    expect(activityUpdates).toHaveLength(1)
+    expect(activityUpdates[0][2]).toEqual({ persistent: true, tenantId: SCOPE.tenantId, organizationId: SCOPE.organizationId })
   })
 
   it('emits nothing and writes nothing when the derived status is unchanged', async () => {

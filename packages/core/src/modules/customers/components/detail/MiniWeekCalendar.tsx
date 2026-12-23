@@ -3,6 +3,7 @@
 import * as React from 'react'
 import { Calendar, ChevronLeft, ChevronRight } from 'lucide-react'
 import { cn } from '@open-mercato/shared/lib/utils'
+import { differenceInCalendarWeeks } from 'date-fns'
 import { fromZonedTime } from 'date-fns-tz'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import type { FirstDayOfWeek } from '@open-mercato/shared/lib/date-locale/types'
@@ -24,6 +25,7 @@ interface MiniWeekCalendarProps {
   /** Host refresh signal: the week reloads whenever it changes (an activity was created, changed or deleted elsewhere on the page). */
   refreshKey?: number
   selectedDay?: Date | null
+  renderDayAction?: (day: Date) => React.ReactNode
   onSelectedDayChange?: (day: Date | null) => void
 }
 
@@ -74,6 +76,7 @@ export function MiniWeekCalendar({
   refreshRef,
   refreshKey = 0,
   selectedDay: controlledSelectedDay,
+  renderDayAction,
   onSelectedDayChange,
 }: MiniWeekCalendarProps) {
   const t = useT()
@@ -82,7 +85,9 @@ export function MiniWeekCalendar({
   const timeZone = useDisplayTimeZone()
   const weekStartsOn = useWeekStartsOn()
   const today = React.useMemo(() => toLocalZonedDate(new Date()), [])
-  const [weekOffset, setWeekOffset] = React.useState(0)
+  const [weekOffset, setWeekOffset] = React.useState(() =>
+    controlledSelectedDay ? differenceInCalendarWeeks(controlledSelectedDay, today, { weekStartsOn }) : 0,
+  )
   const [events, setEvents] = React.useState<InteractionSummary[]>([])
 
   const baseDate = React.useMemo(() => {
@@ -197,7 +202,21 @@ export function MiniWeekCalendar({
   // Selected day for summary (defaults to today)
   const [internalSelectedDay, setSelectedDay] = React.useState<Date | null>(null)
   const selectedDay = controlledSelectedDay === undefined ? internalSelectedDay : controlledSelectedDay
-  const activeDay = selectedDay ?? today
+  const activeDay = selectedDay && weekDays.some((day) => isSameDay(day, selectedDay)) ? selectedDay : baseDate
+
+  const selectDay = (day: Date | null) => {
+    setSelectedDay(day)
+    onSelectedDayChange?.(day)
+  }
+
+  const changeWeek = (direction: number) => {
+    setWeekOffset((offset) => offset + direction)
+    if (renderDayAction) {
+      const nextDay = new Date(activeDay)
+      nextDay.setDate(nextDay.getDate() + direction * 7)
+      selectDay(nextDay)
+    }
+  }
 
   // Collect events for the active day + tomorrow for the summary list
   const summaryEvents = React.useMemo(() => {
@@ -222,6 +241,7 @@ export function MiniWeekCalendar({
 
   const dayLabelsByWeekday = getDayLabelsByWeekday(t)
   const dayLabels = weekDays.map((day) => dayLabelsByWeekday[day.getDay()])
+  const dayAction = renderDayAction?.(activeDay)
 
   return (
     <div className="rounded-lg border border-border/60 p-4">
@@ -232,10 +252,10 @@ export function MiniWeekCalendar({
           {monthLabel}
         </div>
         <div className="flex items-center gap-1">
-          <IconButton type="button" variant="ghost" size="xs" onClick={() => setWeekOffset((w) => w - 1)} aria-label={t('customers.calendar.previousWeek', 'Previous week')}>
+          <IconButton type="button" variant="ghost" size="xs" onClick={() => changeWeek(-1)} aria-label={t('customers.calendar.previousWeek', 'Previous week')}>
             <ChevronLeft className="size-3.5" />
           </IconButton>
-          <IconButton type="button" variant="ghost" size="xs" onClick={() => setWeekOffset((w) => w + 1)} aria-label={t('customers.calendar.nextWeek', 'Next week')}>
+          <IconButton type="button" variant="ghost" size="xs" onClick={() => changeWeek(1)} aria-label={t('customers.calendar.nextWeek', 'Next week')}>
             <ChevronRight className="size-3.5" />
           </IconButton>
         </div>
@@ -253,8 +273,7 @@ export function MiniWeekCalendar({
       {/* Day cells — bordered grid like Figma */}
       <div role="group" aria-label={monthLabel} className="grid grid-cols-7 overflow-hidden rounded-lg border">
         {weekDays.map((day) => {
-          const isToday = isSameDay(day, today)
-          const isSelected = selectedDay ? isSameDay(day, selectedDay) : isToday
+          const isSelected = isSameDay(day, activeDay)
           const dayEvents = eventsByDay.get(day.toDateString()) ?? []
           const hasEvents = dayEvents.length > 0
           return (
@@ -264,11 +283,7 @@ export function MiniWeekCalendar({
               size="sm"
               key={day.toISOString()}
               aria-pressed={isSelected}
-              onClick={() => {
-                const nextDay = selectedDay && isSameDay(day, selectedDay) ? null : day
-                setSelectedDay(nextDay)
-                onSelectedDayChange?.(nextDay)
-              }}
+              onClick={() => selectDay(!renderDayAction && selectedDay && isSameDay(day, selectedDay) ? null : day)}
               className={cn(
                 'h-auto min-w-0 flex flex-col items-center border-r last:border-r-0 px-0 py-3 text-sm transition-colors cursor-pointer rounded-none',
                 isSelected ? 'bg-foreground text-background font-bold' : 'hover:bg-accent/50',
@@ -321,6 +336,7 @@ export function MiniWeekCalendar({
           })}
         </div>
       )}
+      {dayAction ? <div className="mt-3 flex justify-end">{dayAction}</div> : null}
     </div>
   )
 }

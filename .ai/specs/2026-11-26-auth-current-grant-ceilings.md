@@ -28,6 +28,9 @@ administrators modify account authority or replace a role or user ACL.
 - `RbacService.loadAcl` and `loadAclWithEntityManager` accept an optional
   `tenantWide` scope flag that returns only the grants effective in every
   organization. `organizationId: null` still merges the features of all roles.
+- User and role deletes use one canonical identifier for target authorization,
+  mutation guards, and command execution. A query ID, a body ID, or matching
+  IDs are accepted.
 - Routine profile edits and existing system call paths keep their authorization
   model. The target tenant and organization remain part of each grant check.
 
@@ -56,3 +59,9 @@ assignment for an administrator whose features differ between organizations, plu
 tenant-wide grants. `grantChecks.target-organizations.test.ts` covers the same
 rules against the real `RbacService`, including inherited organizations, empty
 organization lists and API keys.
+
+`TC-AUTH-DELETE-TARGET-001.spec.ts` exercises both DELETE routes over HTTP
+with query-only, body-only and matching identifiers. Missing delete permissions
+and foreign-tenant targets are denied while the records remain unchanged.
+Non-superadmin actors select a non-home organization. Conflicting query/body
+identifiers are rejected before either target changes.

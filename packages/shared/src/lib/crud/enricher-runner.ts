@@ -16,7 +16,7 @@ import { getEnrichersForEntity } from './enricher-registry'
 import { logEnricherTiming } from '../umes/enricher-timing'
 import { createLogger } from '../logger'
 import {
-  getTelemetryRuntime,
+  recordTelemetryMetric,
   reportTelemetryError,
   withTelemetrySpan,
 } from '../telemetry/runtime'
@@ -74,12 +74,13 @@ function recordEnricherDuration(
 ): void {
   logEnricherTiming(enricherId, moduleId, targetEntity, elapsedMs)
   try {
-    getTelemetryRuntime()?.recordHistogram?.(
-      ENRICHER_DURATION_METRIC,
-      Math.max(0, elapsedMs) / 1000,
-      { 'enricher.id': enricherId, outcome },
-      's',
-    )
+    recordTelemetryMetric({
+      kind: 'histogram',
+      name: ENRICHER_DURATION_METRIC,
+      value: Math.max(0, elapsedMs) / 1000,
+      labels: { 'enricher.id': enricherId, outcome },
+      unit: 's',
+    })
   } catch (err) {
     logMetricRecordingFailure(enricherId, err, finishedAt)
   }

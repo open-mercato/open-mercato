@@ -1,6 +1,7 @@
 import { sql } from 'kysely'
 import type { Expression, ExpressionBuilder, Nullable, SelectQueryBuilder, SqlBool } from 'kysely'
 import { EXTERNAL_CONVERSATION_SOURCE_ENTITY_TYPE } from './composeSourceChannelType'
+import { SYSTEM_SENDER_USER_ID } from './constants'
 
 /**
  * Minimal Kysely schema contract the message participant-scope predicate depends
@@ -20,8 +21,11 @@ export type MessagesParticipantScopeDatabase = {
     visibility: string | null
     source_entity_type: string | null
     source_entity_id: string | null
+    idempotency_key: string | null
     external_email_hash: string | null
     is_draft: boolean
+    status: string
+    scheduled_at: Date | null
     type: string
     sent_at: Date | null
     action_data: unknown
@@ -44,6 +48,15 @@ export type MessagesParticipantScopeDatabase = {
   }
   message_objects: {
     message_id: string
+    action_required: boolean
+    action_type: string | null
+  }
+  message_external_participants: {
+    message_id: string
+    tenant_id: string
+    organization_id: string | null
+    email_hash: string
+    role: string
   }
   attachments: {
     entity_id: string
@@ -65,6 +78,43 @@ type MessagesJoinedFrom = MessagesFrom & { r: Nullable<MessageRecipientsTable> }
  * `messages` never touches the hub's tables itself.
  */
 export type ChannelInboxPredicate = (eb: ExpressionBuilder<MessagesFrom, 'm'>) => Expression<SqlBool>
+
+/**
+ * SQL predicate over `messages as m` identifying messages linked as inbound
+ * external/channel deliveries (provided through DI by `communication_channels`).
+ * Used by {@link buildAuthorSenderClause} to ensure a technical sender never
+ * receives author-side visibility (#13873).
+ */
+export type InboundMessagePredicate = (eb: ExpressionBuilder<MessagesFrom, 'm'>) => Expression<SqlBool>
+
+/**
+ * SQL clause matching messages genuinely authored by `userId` (excluding
+ * technical senders on external/channel messages and the sentinel system UUID).
+ *
+ * Uses NULL-safe comparisons so internal messages (`source_entity_type IS NULL`)
+ * and operator replies (`idempotency_key IS NULL`) remain visible while every
+ * `cc:`-keyed or inbound-linked channel message is excluded (#13873).
+ */
+export function buildAuthorSenderClause(
+  eb: ExpressionBuilder<MessagesFrom, 'm'>,
+  userId: string,
+  inboundMessagePredicate?: InboundMessagePredicate | null,
+): Expression<SqlBool> {
+  const conditions: Expression<SqlBool>[] = [
+    eb('m.sender_user_id', '=', userId),
+    eb('m.sender_user_id', '!=', SYSTEM_SENDER_USER_ID),
+    eb.or([
+      eb('m.source_entity_type', 'is', null),
+      eb('m.source_entity_type', '!=', EXTERNAL_CONVERSATION_SOURCE_ENTITY_TYPE),
+      eb('m.idempotency_key', 'is', null),
+      eb.not(eb('m.idempotency_key', 'like', 'cc:%')),
+    ]),
+  ]
+  if (inboundMessagePredicate) {
+    conditions.push(eb.not(inboundMessagePredicate(eb)))
+  }
+  return eb.and(conditions)
+}
 
 export function channelInboxStateColumn<Column extends 'status' | 'read_at' | 'archived_at' | 'deleted_at'>(
   userId: string,
@@ -109,8 +159,9 @@ export function channelInboxWideningClause(
 /**
  * Apply the shared message participant-scope predicate to a query already built
  * from `messages as m`. A message is visible to `userId` when they are the
- * sender, a non-deleted recipient, or — when `channelInboxPredicate` is given —
- * the message is a channel-inbox message they may work (see
+ * genuine author (excluding technical senders on inbound channel messages), a
+ * non-deleted recipient, or — when `channelInboxPredicate` is given — the
+ * message is a channel-inbox message they may work (see
  * {@link channelInboxWideningClause}). It is the single source of truth — the
  * recipient-visibility boundary cannot drift between the list route and the
  * enricher.
@@ -127,6 +178,7 @@ export function applyMessageParticipantScope<O>(
   query: SelectQueryBuilder<MessagesFrom, 'm', O>,
   userId: string,
   channelInboxPredicate?: ChannelInboxPredicate | null,
+  inboundMessagePredicate?: InboundMessagePredicate | null,
 ): SelectQueryBuilder<MessagesJoinedFrom, 'm' | 'r', O> {
   return query
     .leftJoin('message_recipients as r', (join) =>
@@ -137,7 +189,7 @@ export function applyMessageParticipantScope<O>(
     )
     .where((eb) => {
       const branches: Expression<SqlBool>[] = [
-        eb('m.sender_user_id', '=', userId),
+        buildAuthorSenderClause(eb, userId, inboundMessagePredicate),
         eb('r.message_id', 'is not', null),
       ]
       if (channelInboxPredicate) {

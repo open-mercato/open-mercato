@@ -96,25 +96,97 @@ function normalizeText(text: string): string {
     .trim()
 }
 
-function generateContentHash(subject: string, from: string, text: string): string {
-  const input = `${subject}|${from}|${text.slice(0, 500)}`
-  const normalized = input.toLowerCase().replace(/\s+/g, ' ').trim()
-  return createHash('sha256').update(normalized).digest('hex')
+export function emailContentHash(subject: string, from: string, text: string | null, html: string | null): string {
+  // Include both MIME alternatives, before extraction truncation or quote removal.
+  // Frame the fields so punctuation in a subject cannot change their boundaries.
+  return createHash('sha256')
+    .update(JSON.stringify(['inbox-v2', subject, from, normalizeText(text ?? ''), normalizeText(html ?? '')]))
+    .digest('hex')
+}
+
+// Only use a historical key to locate a candidate for full comparison.
+export function legacyContentHash(email: ParsedEmail): string {
+  const text = email.rawText || stripHtml(email.rawHtml ?? '')
+  const input = `${email.subject}|${email.from.email}|${text.slice(0, 500)}`
+  return createHash('sha256').update(input.toLowerCase().replace(/\s+/g, ' ').trim()).digest('hex')
+}
+
+export const MAX_ADDRESS_FIELD_LENGTH = 1000
+
+function stripSurroundingQuotes(value: string): string {
+  let start = 0
+  let end = value.length
+  if (start < end && (value[start] === '"' || value[start] === "'")) start++
+  if (start < end && (value[end - 1] === '"' || value[end - 1] === "'")) end--
+  return value.slice(start, end)
 }
 
 function parseAddressField(value: string | undefined | null): { name?: string; email: string } {
-  if (!value) return { email: '' }
-  const match = value.match(/^(.+?)\s*<([^>]+)>$/)
-  if (match) {
-    return { name: match[1].trim().replace(/(?:^["']|["']$)/g, ''), email: match[2].trim().toLowerCase() }
+  if (typeof value !== 'string' || !value || value.length > MAX_ADDRESS_FIELD_LENGTH) return { email: '' }
+  const trimmed = value.trim()
+  if (!trimmed) return { email: '' }
+
+  if (trimmed.endsWith('>')) {
+    const openIndex = trimmed.lastIndexOf('<')
+    if (openIndex !== -1) {
+      const inside = trimmed.slice(openIndex + 1, -1)
+      if (inside.length > 0 && !inside.includes('>')) {
+        const rawName = trimmed.slice(0, openIndex).trim()
+        return {
+          name: stripSurroundingQuotes(rawName),
+          email: inside.trim().toLowerCase(),
+        }
+      }
+    }
   }
-  return { email: value.trim().toLowerCase() }
+
+  return { email: trimmed.toLowerCase() }
 }
 
-function parseAddressListField(value: string | string[] | undefined | null): { name?: string; email: string }[] {
+export function parseAddressListField(
+  value: string | string[] | undefined | null,
+  options?: { maxItems?: number },
+): { name?: string; email: string }[] {
   if (!value) return []
-  const list = Array.isArray(value) ? value : value.split(',')
-  return list.map((v) => parseAddressField(v.trim())).filter((a) => a.email)
+  const maxItems = options?.maxItems
+  if (maxItems !== undefined && maxItems <= 0) return []
+  const results: { name?: string; email: string }[] = []
+  const reachedLimit = () => maxItems !== undefined && results.length >= maxItems
+  const pushSegment = (entry: string, start: number, end: number) => {
+    if (reachedLimit()) return
+    if (end <= start) return
+    if (end - start > MAX_ADDRESS_FIELD_LENGTH) return
+    const parsed = parseAddressField(entry.slice(start, end))
+    if (parsed.email) results.push(parsed)
+  }
+
+  for (const entry of Array.isArray(value) ? value : [value]) {
+    if (reachedLimit()) break
+    if (typeof entry !== 'string') continue
+    if (!entry.includes(',')) {
+      pushSegment(entry, 0, entry.length)
+      continue
+    }
+    // A quoted display name may contain a comma, even in a single To field.
+    let quoted = false
+    let start = 0
+    for (let index = 0; index < entry.length; index++) {
+      if (quoted && entry[index] === '\\') {
+        index++
+        continue
+      }
+      if (entry[index] === '"') quoted = !quoted
+      if (entry[index] === ',' && !quoted) {
+        pushSegment(entry, start, index)
+        if (reachedLimit()) break
+        start = index + 1
+      }
+    }
+    if (!reachedLimit()) {
+      pushSegment(entry, start, entry.length)
+    }
+  }
+  return results
 }
 
 function parseDateFromBlock(block: string): string {
@@ -249,11 +321,7 @@ export function parseInboundEmail(payload: {
     threadMessages[0].subject = subject
   }
 
-  const contentHash = generateContentHash(
-    subject,
-    fromParsed.email,
-    textContent,
-  )
+  const contentHash = emailContentHash(subject, fromParsed.email, rawText, rawHtml)
 
   const references = payload.references
     ? (Array.isArray(payload.references) ? payload.references : payload.references.split(/\s+/))

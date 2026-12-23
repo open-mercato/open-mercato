@@ -1,3 +1,4 @@
+import { attachCustomerGroupOperation } from '../../../lib/writeOperation'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -94,11 +95,13 @@ export async function POST(req: Request) {
     }
 
     const commandBus = ctx.container.resolve('commandBus') as CommandBus
-    await commandBus.execute<CustomerGroupReorderInput, void>('customer_groups.groups.reorder', { input, ctx })
+    const { logEntry } = await commandBus.execute('customer_groups.groups.reorder', { input, ctx })
 
     await guardResult.runAfterSuccess()
 
-    return NextResponse.json({ ok: true })
+    const response = NextResponse.json({ ok: true })
+    attachCustomerGroupOperation(response, logEntry)
+    return response
   } catch (err) {
     if (isCrudHttpError(err)) {
       return NextResponse.json(err.body, { status: err.status })

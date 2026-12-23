@@ -66,7 +66,11 @@ const consumeTokenCommand: CommandHandler<unknown, { messageId: string; recipien
           tenantId: message.tenantId,
           organizationId: message.organizationId ?? null,
         },
-        { persistent: true },
+        {
+          persistent: true,
+          tenantId: message.tenantId,
+          organizationId: message.organizationId ?? null,
+        },
       )
     }
 

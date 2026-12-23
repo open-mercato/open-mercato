@@ -1,8 +1,10 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { registerCommand, type CommandHandler } from '@open-mercato/shared/lib/commands'
+import type { SoftResolver } from '@open-mercato/shared/lib/di/tryResolve'
 import { Message, MessageRecipient } from '../data/entities'
 import { emitMessagesEvent } from '../events'
+import { isTechnicalSenderMessage, resolveTechnicalSenderMessageIds } from '../lib/technicalSender'
 import { assertOrganizationAccess, type MessageScopeInput } from './shared'
 
 const conversationCommandSchema = z.object({
@@ -22,6 +24,7 @@ type ConversationScope = {
 }
 
 async function resolveConversationScope(
+  container: SoftResolver,
   em: EntityManager,
   input: ConversationCommandInput,
 ): Promise<ConversationScope> {
@@ -40,7 +43,9 @@ async function resolveConversationScope(
     deletedAt: null,
   })
 
-  const canAccessAnchor = anchorMessage.senderUserId === input.userId || Boolean(anchorRecipient)
+  const anchorIsAuthor = anchorMessage.senderUserId === input.userId
+    && !(await isTechnicalSenderMessage(container, em, input, anchorMessage))
+  const canAccessAnchor = anchorIsAuthor || Boolean(anchorRecipient)
   if (!canAccessAnchor) throw new Error('Access denied')
 
   const threadId = anchorMessage.threadId ?? anchorMessage.id
@@ -123,9 +128,15 @@ async function resolveConversationScope(
     : []
 
   const recipientMessageIds = new Set(recipientRows.map((item) => item.messageId))
+  const technicalSenderIds = await resolveTechnicalSenderMessageIds(
+    container,
+    em,
+    input,
+    scopedMessages.filter((item) => item.senderUserId === input.userId),
+  )
   const senderMessageIds = new Set(
     scopedMessages
-      .filter((item) => item.senderUserId === input.userId)
+      .filter((item) => item.senderUserId === input.userId && !technicalSenderIds.has(item.id))
       .map((item) => item.id),
   )
 
@@ -148,7 +159,7 @@ const archiveConversationForActorCommand: CommandHandler<unknown, { ok: true; af
   async execute(rawInput, ctx) {
     const input = conversationCommandSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const scope = await resolveConversationScope(em, input)
+    const scope = await resolveConversationScope(ctx.container, em, input)
     const messageIdsToArchive = scope.messageIds.filter((messageId) => scope.recipientMessageIds.has(messageId))
 
     if (messageIdsToArchive.length === 0) {
@@ -179,7 +190,7 @@ const archiveConversationForActorCommand: CommandHandler<unknown, { ok: true; af
         userId: input.userId,
         tenantId: input.tenantId,
         organizationId: input.organizationId,
-      }, { persistent: true })
+      }, { persistent: true, tenantId: input.tenantId, organizationId: input.organizationId ?? null })
     }
 
     return { ok: true, affectedCount: archivedIds.length }
@@ -191,7 +202,7 @@ const markConversationUnreadForActorCommand: CommandHandler<unknown, { ok: true;
   async execute(rawInput, ctx) {
     const input = conversationCommandSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const scope = await resolveConversationScope(em, input)
+    const scope = await resolveConversationScope(ctx.container, em, input)
     const messageIdsToMarkUnread = scope.messageIds.filter((messageId) => scope.recipientMessageIds.has(messageId))
 
     if (messageIdsToMarkUnread.length === 0) {
@@ -221,7 +232,7 @@ const markConversationUnreadForActorCommand: CommandHandler<unknown, { ok: true;
         userId: input.userId,
         tenantId: input.tenantId,
         organizationId: input.organizationId,
-      }, { persistent: true })
+      }, { persistent: true, tenantId: input.tenantId, organizationId: input.organizationId ?? null })
     }
 
     return { ok: true, affectedCount: markedIds.length }
@@ -233,7 +244,7 @@ const unarchiveConversationForActorCommand: CommandHandler<unknown, { ok: true; 
   async execute(rawInput, ctx) {
     const input = conversationCommandSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const scope = await resolveConversationScope(em, input)
+    const scope = await resolveConversationScope(ctx.container, em, input)
     const messageIdsToUnarchive = scope.messageIds.filter((messageId) => scope.recipientMessageIds.has(messageId))
 
     if (messageIdsToUnarchive.length === 0) {
@@ -263,7 +274,7 @@ const unarchiveConversationForActorCommand: CommandHandler<unknown, { ok: true; 
         userId: input.userId,
         tenantId: input.tenantId,
         organizationId: input.organizationId,
-      }, { persistent: true })
+      }, { persistent: true, tenantId: input.tenantId, organizationId: input.organizationId ?? null })
     }
 
     return { ok: true, affectedCount: unarchivedIds.length }
@@ -275,7 +286,7 @@ const markConversationReadForActorCommand: CommandHandler<unknown, { ok: true; a
   async execute(rawInput, ctx) {
     const input = conversationCommandSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const scope = await resolveConversationScope(em, input)
+    const scope = await resolveConversationScope(ctx.container, em, input)
     const messageIdsToMarkRead = scope.messageIds.filter((messageId) => scope.recipientMessageIds.has(messageId))
 
     if (messageIdsToMarkRead.length === 0) {
@@ -306,7 +317,7 @@ const markConversationReadForActorCommand: CommandHandler<unknown, { ok: true; a
         userId: input.userId,
         tenantId: input.tenantId,
         organizationId: input.organizationId,
-      }, { persistent: true })
+      }, { persistent: true, tenantId: input.tenantId, organizationId: input.organizationId ?? null })
     }
 
     return { ok: true, affectedCount: markedIds.length }
@@ -320,7 +331,7 @@ const deleteConversationForActorCommand: CommandHandler<unknown, { ok: true; aff
   async execute(rawInput, ctx) {
     const input = conversationCommandSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const scope = await resolveConversationScope(em, input)
+    const scope = await resolveConversationScope(ctx.container, em, input)
     const messageIdsToDelete = scope.messageIds.filter(
       (messageId) => scope.recipientMessageIds.has(messageId) || scope.senderMessageIds.has(messageId),
     )
@@ -366,7 +377,7 @@ const deleteConversationForActorCommand: CommandHandler<unknown, { ok: true; aff
         target,
         tenantId: input.tenantId,
         organizationId: input.organizationId,
-      }, { persistent: true })
+      }, { persistent: true, tenantId: input.tenantId, organizationId: input.organizationId ?? null })
     }
 
     return { ok: true, affectedCount: deletedTargets.length }

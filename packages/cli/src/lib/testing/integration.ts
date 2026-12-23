@@ -27,6 +27,7 @@ import {
   isAppOwnedIntegrationSpecPath,
 } from './integration-discovery'
 import { resolveDockerHostFromContext, runCommandAndCapture } from './runtime-utils'
+import { assertStrictNativeLifecycleUnavailable, createNativeLifecycle, cleanupNativeEnvironment, finalizeNativeSetup, executeEphemeralBootPipeline, NativeLifecycleError, type NativeLifecycle, type NativeLifecycleSnapshot } from './native-lifecycle'
 
 type EphemeralRuntimeOptions = {
   verbose: boolean
@@ -38,6 +39,9 @@ type EphemeralRuntimeOptions = {
   loopbackHost?: '127.0.0.1' | '[::1]'
   environmentOverrides?: NodeJS.ProcessEnv
   log?: (message: string) => void
+  databaseStartAttempts?: 1 | 3
+  nativeLifecycle?: NativeLifecycle
+  strictNativeLifecycle?: true
 }
 
 const TEST_EMAIL_CAPTURE_ACCESS_TOKEN =
@@ -52,6 +56,7 @@ export type EphemeralEnvironmentHandle = {
   commandEnvironment: NodeJS.ProcessEnv
   ownedByCurrentProcess: boolean
   stop: () => Promise<void>
+  getNativeLifecycleSnapshot?: () => NativeLifecycleSnapshot
 }
 
 type IntegrationOptions = {
@@ -259,6 +264,7 @@ type EphemeralEnvironmentState = {
   ownerPid?: number
   logPath?: string
   superadminPassword?: string
+  jwtSecret?: string
 }
 
 type PlaywrightRunOptions = Pick<InteractiveIntegrationOptions, 'verbose' | 'captureScreenshots' | 'workers' | 'retries'> & {
@@ -739,6 +745,7 @@ const BUILD_SHAPING_ENV_KEYS = [
   'OM_ENABLE_ENTERPRISE_MODULES_SECURITY',
   'OM_ENABLE_ENTERPRISE_MODULES_AGENTS',
   'OM_ENABLE_ENTERPRISE_MODULES_BACKUPS',
+  'OM_ENABLE_ENTERPRISE_MODULES_APM',
   'OM_ENABLE_ENTERPRISE_MODULES_DATA_EXIT',
   'OM_ENABLE_MARKETING_AUTOMATION',
   'OM_ENABLE_STORAGE_S3',
@@ -2125,9 +2132,13 @@ export async function writeEphemeralEnvironmentState(input: {
   ownerPid?: number
   logPath?: string
   superadminPassword?: string
+  jwtSecret?: string
 }): Promise<void> {
   const providedTenantKey = input.tenantEncryptionKey?.trim()
   const providedFormsKey = input.formsEncryptionMasterKey?.trim()
+  const providedJwtSecret = !isPreviewDeploymentEnvironment() && input.jwtSecret?.trim()
+    ? input.jwtSecret
+    : undefined
   const generatedKeys =
     !providedTenantKey || !providedFormsKey
       ? generateEphemeralEncryptionKeys()
@@ -2145,6 +2156,7 @@ export async function writeEphemeralEnvironmentState(input: {
     superadminPassword: input.superadminPassword ?? resolveEphemeralSuperadminPassword(),
     tenantEncryptionKey: providedTenantKey || generatedKeys!.tenantEncryptionKey,
     formsEncryptionMasterKey: providedFormsKey || generatedKeys!.formsEncryptionMasterKey,
+    ...(providedJwtSecret !== undefined ? { jwtSecret: providedJwtSecret } : {}),
     ...(typeof input.ownerPid === 'number' && Number.isInteger(input.ownerPid) && input.ownerPid > 0
       ? { ownerPid: input.ownerPid }
       : {}),
@@ -2231,6 +2243,12 @@ export async function readEphemeralEnvironmentState(): Promise<EphemeralEnvironm
     typeof record.ownerPid === 'number' && Number.isInteger(record.ownerPid) && record.ownerPid > 0
       ? record.ownerPid
       : undefined
+  const jwtSecret =
+    !isPreviewDeploymentEnvironment() &&
+    typeof record.jwtSecret === 'string' &&
+    record.jwtSecret.trim().length > 0
+      ? record.jwtSecret
+      : undefined
   const logPath = typeof record.logPath === 'string' && record.logPath.length > 0 ? record.logPath : undefined
 
   return {
@@ -2246,6 +2264,7 @@ export async function readEphemeralEnvironmentState(): Promise<EphemeralEnvironm
     superadminPassword: typeof record.superadminPassword === 'string' && record.superadminPassword.length > 0
       ? record.superadminPassword
       : undefined,
+    ...(jwtSecret !== undefined ? { jwtSecret } : {}),
     ...(tenantEncryptionKey !== undefined ? { tenantEncryptionKey } : {}),
     ...(formsEncryptionMasterKey !== undefined ? { formsEncryptionMasterKey } : {}),
     ...(ownerPid !== undefined ? { ownerPid } : {}),
@@ -3062,6 +3081,7 @@ function buildReusableEnvironment(
   captureScreenshots: boolean,
   superadminPassword: string,
   encryptionKeys: EphemeralEncryptionKeys,
+  jwtSecret?: string,
 ): NodeJS.ProcessEnv {
   const isPreview = isPreviewDeploymentEnvironment()
   const enterpriseModulesFlag = process.env.OM_ENABLE_ENTERPRISE_MODULES ?? 'false'
@@ -3082,7 +3102,7 @@ function buildReusableEnvironment(
       // stale CRUD response until the TTL (TC-CRM-028/079, TC-SX-001).
       CACHE_STRATEGY: 'sqlite',
       CACHE_SQLITE_PATH: EPHEMERAL_CACHE_DB_PATH,
-      JWT_SECRET: resolveEphemeralJwtSecret(),
+      JWT_SECRET: !isPreview && jwtSecret ? jwtSecret : resolveEphemeralJwtSecret(),
       OM_SECURITY_MFA_SETUP_SECRET: resolveEphemeralSecretValue(
         'OM_SECURITY_MFA_SETUP_SECRET',
         'om-ephemeral-integration-mfa-setup-secret',
@@ -3280,6 +3300,7 @@ export async function tryReuseExistingEnvironment(options: EphemeralRuntimeOptio
       state.captureScreenshots,
       state.superadminPassword,
       storedEncryptionKeys,
+      state.jwtSecret,
     ),
     ownedByCurrentProcess: false,
     stop: async () => {},
@@ -4309,13 +4330,17 @@ export function buildEphemeralAppBuildEnvironment(environment: NodeJS.ProcessEnv
 }
 
 // `c8 report` holds every process's raw V8 coverage in memory at once, and each extra app server a
-// spec starts adds about 200 MB. Shard 15 outgrew Node's ~4 GB default heap (#11703).
+// spec starts adds about 200 MB. Shard 15 now exceeds 8 GB on GitHub Actions.
 const COVERAGE_REPORT_HEAP_OPTION = '--max-old-space-size=8192'
+const GITHUB_COVERAGE_REPORT_HEAP_OPTION = '--max-old-space-size=12288'
 
 export function buildCoverageReportEnvironment(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const heapOption = environment.GITHUB_ACTIONS === 'true'
+    ? GITHUB_COVERAGE_REPORT_HEAP_OPTION
+    : COVERAGE_REPORT_HEAP_OPTION
   return {
     ...environment,
-    NODE_OPTIONS: [environment.NODE_OPTIONS, COVERAGE_REPORT_HEAP_OPTION].filter(Boolean).join(' '),
+    NODE_OPTIONS: [environment.NODE_OPTIONS, heapOption].filter(Boolean).join(' '),
   }
 }
 
@@ -4765,91 +4790,15 @@ async function promptAfterRun(
   return 'menu'
 }
 
-export type EphemeralBootPipelineOptions<TDatabase> = {
-  buildMode: EphemeralBuildDecision['mode']
-  concurrentBoot: boolean
-  startDatabase: () => Promise<TDatabase>
-  onDatabaseReady?: (database: TDatabase) => void
-  runPackageBuildPipeline: (signal?: AbortSignal) => Promise<void>
-  runInitialize: (database: TDatabase, signal?: AbortSignal) => Promise<void>
-  runAppBuild: (signal?: AbortSignal) => Promise<void>
-}
-
-async function runConcurrentBootPair<TLeft, TRight>(
-  leftTask: (signal: AbortSignal) => Promise<TLeft>,
-  rightTask: (signal: AbortSignal) => Promise<TRight>,
-): Promise<[TLeft, TRight]> {
-  const controller = new AbortController()
-  let hasError = false
-  let firstError: unknown = null
-
-  const runBranch = async <T>(task: (signal: AbortSignal) => Promise<T>): Promise<T> => {
-    try {
-      return await task(controller.signal)
-    } catch (error) {
-      if (!hasError) {
-        hasError = true
-        firstError = error
-        controller.abort(error)
-      }
-      throw error
-    }
-  }
-
-  const [leftResult, rightResult] = await Promise.allSettled([
-    runBranch(leftTask),
-    runBranch(rightTask),
-  ])
-
-  if (hasError) {
-    throw firstError
-  }
-  if (leftResult.status === 'rejected') {
-    throw leftResult.reason
-  }
-  if (rightResult.status === 'rejected') {
-    throw rightResult.reason
-  }
-  return [leftResult.value, rightResult.value]
-}
-
-export async function executeEphemeralBootPipeline<TDatabase>(
-  options: EphemeralBootPipelineOptions<TDatabase>,
-): Promise<TDatabase> {
-  if (options.buildMode !== 'rebuild') {
-    const database = await options.startDatabase()
-    options.onDatabaseReady?.(database)
-    await options.runInitialize(database)
-    return database
-  }
-
-  if (!options.concurrentBoot) {
-    await options.runPackageBuildPipeline()
-    const database = await options.startDatabase()
-    options.onDatabaseReady?.(database)
-    await options.runInitialize(database)
-    await options.runAppBuild()
-    return database
-  }
-
-  const [database] = await runConcurrentBootPair(
-    async () => {
-      const started = await options.startDatabase()
-      options.onDatabaseReady?.(started)
-      return started
-    },
-    (signal) => options.runPackageBuildPipeline(signal),
-  )
-
-  await runConcurrentBootPair(
-    (signal) => options.runInitialize(database, signal),
-    (signal) => options.runAppBuild(signal),
-  )
-
-  return database
-}
+export { executeEphemeralBootPipeline } from './native-lifecycle'
+export type { EphemeralBootPipelineOptions } from './native-lifecycle'
 
 export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions): Promise<EphemeralEnvironmentHandle> {
+  assertStrictNativeLifecycleUnavailable(options.strictNativeLifecycle)
+  if (options.databaseStartAttempts !== undefined && ![1, 3].includes(options.databaseStartAttempts)) {
+    throw new Error('[internal] Native database start attempts must be 1 or 3.')
+  }
+  const lifecycle = options.nativeLifecycle ?? createNativeLifecycle()
   assertNode24Runtime()
 
   // Auto-detect Docker socket from active context for non-standard setups (e.g., Colima)
@@ -4864,6 +4813,8 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
   const setupLock = await acquireEphemeralEnvironmentLock(options.logPrefix)
   const releaseSetupLock = createOnceAsync(() => setupLock.release())
   let bootFailed = false
+  let bootFailure: unknown
+  let stopAfterSetupFailure: (() => Promise<void>) | null = null
   try {
     const existingStateBeforeReuseAttempt = await readEphemeralEnvironmentState()
     if (options.reuseExisting === false) {
@@ -5113,6 +5064,7 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
       url: string
     }
     let databaseStartPromise: Promise<StartedEphemeralDatabase> | null = null
+    let databaseOwner: InstanceType<typeof LoopbackPostgresContainer> | null = null
     let isStopping = false
     let stopRequestedBySignal = false
     let shutdownHandlers: EphemeralShutdownHandlers | null = null
@@ -5120,40 +5072,27 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
     // so the second caller waits for the in-flight teardown instead of racing to `process.exit()`.
     const stop = createOnceAsync(async (): Promise<void> => {
       isStopping = true
-      try {
-        for (const bootProcess of Array.from(activeBootProcesses)) {
-          if (!bootProcess.killed) {
-            try {
-              await terminateProcessTree(bootProcess)
-            } catch (error) {
-              console.error(`[${options.logPrefix}] Failed to terminate a boot child process tree:`, error)
-            }
-          }
-        }
-        activeBootProcesses.clear()
-        if (applicationProcess && !applicationProcess.killed) {
-          try {
-            await terminateProcessTree(applicationProcess)
-          } catch (error) {
-            // `killProcessTreeIfRunning` rethrows anything that is not `ESRCH`, and this call sits
-            // ahead of the container and state cleanup. A kill that fails must not strand the
-            // Postgres container and the state file too — report it and finish tearing down.
-            console.error(`[${options.logPrefix}] Failed to terminate the application process tree:`, error)
-          }
-        }
-        if (databaseStartPromise) {
-          const startedDatabase = await databaseStartPromise.catch(() => null)
-          if (startedDatabase) {
-            await startedDatabase.stop()
-          }
-        }
-        await clearEphemeralEnvironmentState()
-      } finally {
-        await runtimeLock.release()
-        await releaseSetupLock()
-        shutdownHandlers?.dispose()
-      }
+      const report = await cleanupNativeEnvironment({
+        lifecycle,
+        bootProcesses: Array.from(activeBootProcesses).map((child) => async () => {
+          if (!child.killed) await terminateProcessTree(child)
+        }),
+        stopApplication: async () => {
+          if (applicationProcess && !applicationProcess.killed) await terminateProcessTree(applicationProcess)
+        },
+        databaseStart: databaseStartPromise,
+        cleanupObservedDatabase: async () => { await databaseOwner?.cleanupObservedContainers() },
+        clearState: async () => {
+          activeBootProcesses.clear()
+          await clearEphemeralEnvironmentState()
+        },
+        releaseRuntimeLock: () => runtimeLock.release(),
+        releaseSetupLock,
+        dispose: () => shutdownHandlers?.dispose(),
+      })
+      if (report.cleanupFailures.length) throw new NativeLifecycleError(report.startupFailure, report.cleanupFailures)
     })
+    stopAfterSetupFailure = stop
     shutdownHandlers = registerEphemeralShutdownHandlers({
       stop,
       onSignal: (signal) => {
@@ -5204,6 +5143,7 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
           signal,
           onSpawn: (child) => {
             activeBootProcesses.add(child)
+            lifecycle.trackChildExit('boot-child-exit', child)
           },
           onExit: (child) => {
             activeBootProcesses.delete(child)
@@ -5232,8 +5172,10 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
 
       const startDatabase = (): Promise<StartedEphemeralDatabase> => {
         assertNotStopping()
+        databaseOwner = new LoopbackPostgresContainer(resolveEphemeralPostgresImage(), { maxStartAttempts: options.databaseStartAttempts, lifecycle })
+        const owner = databaseOwner
         const promise = (async () => {
-          const databaseContainer = await new LoopbackPostgresContainer(resolveEphemeralPostgresImage())
+          const databaseContainer = await owner
             .withEnvironment({
               POSTGRES_DB: databaseName,
               POSTGRES_USER: databaseUser,
@@ -5270,6 +5212,7 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
       })
 
       const startedDatabase = await executeEphemeralBootPipeline({
+        lifecycle,
         buildMode: buildDecision.mode,
         concurrentBoot,
         startDatabase,
@@ -5279,24 +5222,24 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
         runPackageBuildPipeline: async (signal) => {
           if (PROJECT_SUPPORTS_PACKAGE_BUILDS) {
             console.log(`[${options.logPrefix}] Building packages...`)
-            await runTimedStep(options.logPrefix, 'Building packages', { expectedSeconds: 20 }, async () =>
-              runYarnCommand(['build:packages'], buildToolEnvironment, trackBootCommand(signal)))
+            await lifecycle.run('build-before', () => runTimedStep(options.logPrefix, 'Building packages', { expectedSeconds: 20 }, async () =>
+              runYarnCommand(['build:packages'], buildToolEnvironment, trackBootCommand(signal))))
           } else {
             console.log(`[${options.logPrefix}] Skipping package build step (no build:packages script at project root).`)
           }
 
           assertNotStopping()
           console.log(`[${options.logPrefix}] Regenerating module artifacts...`)
-          await rm(APP_MODULES_CHECKSUM_PATH, {
-            force: true,
+          await lifecycle.run('generate', async () => {
+            await rm(APP_MODULES_CHECKSUM_PATH, { force: true })
+            await runTimedStep(options.logPrefix, 'Regenerating module artifacts', { expectedSeconds: 12 }, async () =>
+              runYarnCommand(['generate'], buildToolEnvironment, trackBootCommand(signal), appDirectory))
           })
-          await runTimedStep(options.logPrefix, 'Regenerating module artifacts', { expectedSeconds: 12 }, async () =>
-            runYarnCommand(['generate'], buildToolEnvironment, trackBootCommand(signal), appDirectory))
 
           if (PROJECT_SUPPORTS_PACKAGE_BUILDS) {
             console.log(`[${options.logPrefix}] Rebuilding packages after generation...`)
-            await runTimedStep(options.logPrefix, 'Rebuilding packages after generation', { expectedSeconds: 2 }, async () =>
-              runYarnCommand(['build:packages'], buildToolEnvironment, trackBootCommand(signal)))
+            await lifecycle.run('build-after', () => runTimedStep(options.logPrefix, 'Rebuilding packages after generation', { expectedSeconds: 2 }, async () =>
+              runYarnCommand(['build:packages'], buildToolEnvironment, trackBootCommand(signal))))
           }
         },
         runInitialize: async (database, signal) => {
@@ -5327,11 +5270,13 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
 
       assertNotStopping()
       console.log(`[${options.logPrefix}] Starting application on ${applicationBaseUrl}...`)
-      const startedAppProcess = startYarnCommand(['start'], commandEnvironment, {
-        silent: !options.verbose,
-        detached: true,
-      }, appDirectory)
-      applicationProcess = startedAppProcess
+      const startedAppProcess = await lifecycle.run('app-start', async () => {
+        assertNotStopping()
+        const child = startYarnCommand(['start'], commandEnvironment, { silent: !options.verbose, detached: true }, appDirectory)
+        applicationProcess = child
+        lifecycle.trackChildExit('app-child-exit', child)
+        return child
+      })
 
       await runTimedStep(
         options.logPrefix,
@@ -5356,6 +5301,7 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
         ownerPid: process.pid,
         logPath: process.env[DETACHED_EPHEMERAL_LOG_PATH_ENV_VAR]?.trim() || undefined,
         superadminPassword: commandEnvironment.OM_INIT_SUPERADMIN_PASSWORD,
+        jwtSecret: isPreview ? undefined : commandEnvironment.JWT_SECRET,
       })
       return {
         baseUrl: applicationBaseUrl,
@@ -5363,6 +5309,7 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
         databaseUrl,
         commandEnvironment,
         ownedByCurrentProcess: true,
+        getNativeLifecycleSnapshot: () => lifecycle.snapshot(),
         stop,
       }
     } catch (error) {
@@ -5378,17 +5325,14 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
         // the CLI report a bogus `💥 Failed` and `process.exit(1)` before that re-raise lands.
         await keepEnvironmentRunningForever()
       }
-      throw error
+      throw lifecycle.failure(error)
     }
   } catch (error) {
     bootFailed = true
+    bootFailure = error
     throw error
   } finally {
-    try {
-      await releaseSetupLock()
-    } catch (cleanupError) {
-      if (!bootFailed) throw cleanupError
-    }
+    await finalizeNativeSetup({ lifecycle, releaseSetupLock, stop: stopAfterSetupFailure, bootFailed, bootFailure })
   }
 }
 

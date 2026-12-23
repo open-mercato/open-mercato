@@ -777,10 +777,7 @@ export async function POST(req: NextRequest): Promise<Response> {
       return jsonError(503, 'Content safety check temporarily unavailable.', 'moderation_unavailable')
     }
     logger.error('AI Chat Agent — Dispatch failure', { err: error })
-    return jsonError(
-      500,
-      error instanceof Error ? error.message : 'Agent dispatch failed.',
-      'internal_error',
-    )
+    reportAiAssistantError(error, 'ai_assistant.chat_dispatch_failed')
+    return jsonError(500, 'Agent dispatch failed.', 'internal_error')
   }
 }

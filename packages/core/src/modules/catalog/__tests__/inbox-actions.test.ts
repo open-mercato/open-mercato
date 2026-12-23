@@ -7,7 +7,6 @@ jest.mock('../../inbox_ops/lib/executionHelpers', () => ({
   asHelperContext: (ctx: unknown) => ctx,
   ExecutionError: class ExecutionError extends Error {},
   executeCommand: (...args: unknown[]) => executeCommandMock(...args),
-  resolveProductDiscrepanciesInProposal: jest.fn(async () => undefined),
 }))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
@@ -30,7 +29,7 @@ function buildContext(): InboxActionExecutionContext {
     userId: '33333333-3333-4333-8333-333333333333',
     tenantId,
     organizationId,
-    container: {},
+    container: { resolve: jest.fn() },
     executeCommand: jest.fn(),
     resolveEntityClass: () => null,
   }

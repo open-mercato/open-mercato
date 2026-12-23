@@ -95,6 +95,7 @@
   "attachments.library.title": "Attachments",
   "attachments.library.upload.assignments.add": "Add assignment",
   "attachments.library.upload.assignments.description": "Optionally link this file to existing records now or add them later.",
+  "attachments.library.upload.assignments.empty": "No assignments yet.",
   "attachments.library.upload.assignments.href": "Link",
   "attachments.library.upload.assignments.id": "Record ID",
   "attachments.library.upload.assignments.label": "Label",
@@ -229,7 +230,6 @@
   "attachments.partitions.table.title": "Title",
   "attachments.partitions.table.visibility": "Visibility",
   "attachments.partitions.title": "Attachment partitions",
-  "attachments.search.badge.section": "Section",
   "attachments.search.fallback.title": "Document section",
   "attachments.storage.nav.title": "Storage",
   "attachments.storageProviders.auth.env": "Environment variables",
@@ -316,5 +316,6 @@
   "attachments.structure.status.pending": "Queued",
   "attachments.structure.status.processing": "Processing",
   "attachments.structure.status.skipped": "Skipped",
-  "attachments.structure.summary": "{pages} pages — {sections} sections"
+  "attachments.structure.summary": "{pages} pages — {sections} sections",
+  "search.entityType.attachments.attachment_document_section": "Document section"
 }

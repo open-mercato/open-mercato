@@ -100,7 +100,6 @@ beforeEach(() => {
     if (url.startsWith('/api/warranty_claims/risk?')) {
       return jsonResponse({ ok: true, result: { level: 'none', signals: [] } })
     }
-    if (url === '/api/warranty_claims/stats') return jsonResponse({ ok: true, result: {} })
     if (url.startsWith('/api/attachments?')) {
       const recordId = new URL(url, window.location.origin).searchParams.get('recordId') ?? ''
       return attachmentResponse(recordId)
@@ -113,6 +112,28 @@ afterEach(() => {
   delete (window as unknown as { __omOriginalFetch?: typeof fetch }).__omOriginalFetch
 })
 
+it('requests the latest staff timeline page and prepends older comments on demand', async () => {
+  const respond = fetchMock.getMockImplementation()
+  fetchMock.mockImplementation(async (input, options) => {
+    const url = String(input)
+    if (!url.startsWith('/api/warranty_claims/events?') && respond) return respond(input, options)
+    const older = url.includes('&cursor=older')
+    return jsonResponse({
+      items: [{ id: older ? '1' : '2', kind: 'comment', visibility: 'internal', body: older ? 'Earlier note' : 'Recent note' }],
+      nextCursor: older ? null : 'older',
+    })
+  })
+  renderClaim()
+  fireEvent.click(await screen.findByRole('tab', { name: /^Timeline/ }))
+  fireEvent.click(await screen.findByText('Load older events'))
+  expect(await screen.findByText('Earlier note')).toBeInTheDocument()
+  expect(screen.getByText('Recent note')).toBeInTheDocument()
+  expect(screen.queryByText('Load older events')).not.toBeInTheDocument()
+  const urls = fetchMock.mock.calls.map(([input]) => String(input))
+  expect(urls).toContain('/api/warranty_claims/events?claimId=claim-1&pageSize=50')
+  expect(urls).toContain('/api/warranty_claims/events?claimId=claim-1&pageSize=50&cursor=older')
+})
+
 describe('claim detail attachment access (#7846)', () => {
   it('loads a claim for a claim-only viewer without requesting or exposing attachments', async () => {
     renderClaim()
@@ -121,6 +142,7 @@ describe('claim detail attachment access (#7846)', () => {
     expect(screen.getByRole('tab', { name: /^Lines/ })).toBeInTheDocument()
     expect(screen.queryByRole('tab', { name: /^Attachments/ })).not.toBeInTheDocument()
     expect(attachmentRequests()).toHaveLength(0)
+    expect(fetchMock.mock.calls.some(([input]) => String(input).startsWith('/api/warranty_claims/stats'))).toBe(false)
     expect(flash).not.toHaveBeenCalled()
 
     const featureRequest = fetchMock.mock.calls.find(([input]) => input === '/api/auth/feature-check')

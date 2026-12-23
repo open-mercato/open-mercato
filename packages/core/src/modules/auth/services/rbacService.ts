@@ -1,3 +1,4 @@
+import { invalidateStaffAuth } from '../lib/staffAuthCache'
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import type { CacheStrategy } from '@open-mercato/cache'
 import { getCurrentCacheTenant, runWithCacheTenant } from '@open-mercato/cache'
@@ -473,6 +474,7 @@ export class RbacService {
    * @param userId - The ID of the user whose cache should be invalidated
    */
   async invalidateUserCache(userId: string): Promise<void> {
+    invalidateStaffAuth(userId)
     this.globalSuperAdminCache.delete(userId)
     // Also drop the directory OrganizationScope cache for this user. That scope's
     // accessible-org set is derived from this user's ACL/role grants, so any
@@ -490,6 +492,7 @@ export class RbacService {
    * @param tenantId - The ID of the tenant whose cache should be invalidated
    */
   async invalidateTenantCache(tenantId: string): Promise<void> {
+    invalidateStaffAuth()
     this.globalSuperAdminCache.clear()
     // Role ACL changes invalidate every user in the tenant; the resolved
     // OrganizationScope for those users derives from the same grants, so drop
@@ -504,6 +507,7 @@ export class RbacService {
    * @param organizationId - The ID of the organization whose cache should be invalidated
    */
   async invalidateOrganizationCache(organizationId: string): Promise<void> {
+    invalidateStaffAuth()
     await this.deleteCacheByTags([this.getOrganizationTag(organizationId)])
   }
 
@@ -512,6 +516,7 @@ export class RbacService {
    * Use this for bulk operations or system-wide ACL changes.
    */
   async invalidateAllCache(): Promise<void> {
+    invalidateStaffAuth()
     this.globalSuperAdminCache.clear()
     await this.deleteCacheByTags(['rbac:all'])
   }

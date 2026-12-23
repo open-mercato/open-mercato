@@ -12,13 +12,20 @@ import {
 } from '../CustomerGroupTermsSection'
 import { OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 
+let mockLocale: string | undefined = undefined
+
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
   ...jest.requireActual('@open-mercato/shared/lib/i18n/context'),
   useT: () => (_key: string, fallback?: string, params?: Record<string, string>) =>
     (fallback ?? _key).replace(/\{(\w+)\}/g, (match, name: string) => params?.[name] ?? match),
+  useOptionalLocale: () => mockLocale,
 }))
 
 type MockCrudFormProps = {
+  entityId?: string
+  injectionSpotId?: string
+  resourceKind?: string
+  resourceId?: string
   disableInitialFocus?: boolean
   readOnly?: boolean
   readOnlyOverlay?: React.ReactNode
@@ -32,7 +39,8 @@ type MockCrudFormProps = {
     description?: React.ReactNode
     component?: (props: { values?: Record<string, unknown> }) => React.ReactNode
   }>
-  onSubmit?: (values: Record<string, unknown>) => Promise<void>
+  onSubmit?: (values: Record<string, unknown>) => Promise<unknown>
+  onSubmitSuccess?: () => void
 }
 
 let lastFormProps: MockCrudFormProps | null = null
@@ -368,6 +376,11 @@ describe('CustomerGroupTermsSection inherited terms on a child group', () => {
 
   beforeEach(() => {
     lastFormProps = null
+    mockLocale = undefined
+  })
+
+  afterEach(() => {
+    mockLocale = undefined
   })
 
   function renderFieldDescription(fieldId: string) {
@@ -423,5 +436,162 @@ describe('CustomerGroupTermsSection inherited terms on a child group', () => {
     expect(screen.getByTestId('customer-group-terms-missing-currency-warning').textContent).toContain(
       'No terms currency resolves for this group',
     )
+  })
+
+  it.each([
+    ['pl', '1234,5', '99,9'],
+    ['de', '1234,5', '99,9'],
+    ['es', '1234,5', '99,9'],
+    ['en', '1234.5', '99.9'],
+    ['ko', '1234.5', '99.9'],
+  ] as const)(
+    'formats inherited approval threshold and minimum order value for locale %s',
+    (locale, expectedApproval, expectedMinOrder) => {
+      mockLocale = locale
+      renderSection(null, true, false, {
+        ...parentInherited,
+        approvalRequiredAbove: { value: 1234.5, source: 'group', sourceGroup: parentGroup },
+        minOrderValue: { value: 99.9, source: 'group', sourceGroup: parentGroup },
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Set terms for this group' }))
+      renderFieldDescription('approvalRequiredAbove')
+      expect(screen.getByTestId('customer-group-terms-inherited-approvalRequiredAbove').textContent).toBe(
+        `Inherited: ${expectedApproval} (from Parent group)`,
+      )
+      renderFieldDescription('minOrderValue')
+      expect(screen.getByTestId('customer-group-terms-inherited-minOrderValue').textContent).toBe(
+        `Inherited: ${expectedMinOrder} (from Parent group)`,
+      )
+    },
+  )
+
+  it('preserves exact decimal strings and strips trailing zeros using the active locale separator', () => {
+    mockLocale = 'pl'
+    renderSection(storedTerms, true, false, {
+      ...parentInherited,
+      approvalRequiredAbove: { value: '1234.50', source: 'group', sourceGroup: parentGroup },
+      minOrderValue: { value: '1000.000000000000000001', source: 'group', sourceGroup: parentGroup },
+    })
+    renderFieldDescription('approvalRequiredAbove')
+    expect(screen.getByTestId('customer-group-terms-inherited-approvalRequiredAbove').textContent).toBe(
+      'Inherited: 1234,5 (from Parent group)',
+    )
+    renderFieldDescription('minOrderValue')
+    expect(screen.getByTestId('customer-group-terms-inherited-minOrderValue').textContent).toBe(
+      'Inherited: 1000,000000000000000001 (from Parent group)',
+    )
+  })
+
+  it('falls back safely to dot decimals without a locale provider and leaves non-decimal hints unchanged', () => {
+    mockLocale = undefined
+    renderSection(storedTerms, true, false, {
+      ...parentInherited,
+      paymentTermsDays: { value: 30, source: 'group', sourceGroup: parentGroup },
+      approvalRequiredAbove: { value: 1234.5, source: 'group', sourceGroup: parentGroup },
+      minOrderValue: { value: 'not-a-decimal', source: 'group', sourceGroup: parentGroup },
+    })
+    renderFieldDescription('approvalRequiredAbove')
+    expect(screen.getByTestId('customer-group-terms-inherited-approvalRequiredAbove').textContent).toBe(
+      'Inherited: 1234.5 (from Parent group)',
+    )
+    renderFieldDescription('minOrderValue')
+    expect(screen.getByTestId('customer-group-terms-inherited-minOrderValue').textContent).toBe(
+      'Inherited: not-a-decimal (from Parent group)',
+    )
+    renderFieldDescription('paymentTermsDays')
+    expect(screen.getByTestId('customer-group-terms-inherited-paymentTermsDays').textContent).toBe(
+      'Inherited: 30 (from Parent group)',
+    )
+  })
+
+  it('formats zero and whole inherited amounts without unnecessary separators', () => {
+    mockLocale = 'de'
+    renderSection(storedTerms, true, false, {
+      ...parentInherited,
+      approvalRequiredAbove: { value: 500, source: 'group', sourceGroup: parentGroup },
+      minOrderValue: { value: 0, source: 'group', sourceGroup: parentGroup },
+    })
+    renderFieldDescription('approvalRequiredAbove')
+    expect(screen.getByTestId('customer-group-terms-inherited-approvalRequiredAbove').textContent).toBe(
+      'Inherited: 500 (from Parent group)',
+    )
+    renderFieldDescription('minOrderValue')
+    expect(screen.getByTestId('customer-group-terms-inherited-minOrderValue').textContent).toBe(
+      'Inherited: 0 (from Parent group)',
+    )
+  })
+})
+
+describe('CustomerGroupTermsSection form extensibility wiring', () => {
+  const updateCrudMock = updateCrud as jest.Mock
+
+  beforeEach(() => {
+    updateCrudMock.mockReset()
+    updateCrudMock.mockResolvedValue({ result: { terms: storedTerms } })
+    lastFormProps = null
+  })
+
+  it('passes entityId, injectionSpotId, resourceKind, and resourceId to CrudForm', () => {
+    const { unmount } = renderSection(null, true)
+    fireEvent.click(screen.getByRole('button', { name: 'Set terms for this group' }))
+    expect(lastFormProps?.entityId).toBe('customer_groups:customer_group_terms')
+    expect(lastFormProps?.injectionSpotId).toBe('crud-form:customer_groups.customer_group_terms')
+    expect(lastFormProps?.resourceKind).toBe('customer_groups:customer_group_terms')
+    expect(lastFormProps?.resourceId).toBeUndefined()
+    expect(lastFormProps?.initialValues).toMatchObject({ groupId: 'group-1' })
+    expect(lastFormProps?.initialValues?.id).toBeUndefined()
+    unmount()
+
+    renderSection(storedTerms, true)
+    expect(lastFormProps?.entityId).toBe('customer_groups:customer_group_terms')
+    expect(lastFormProps?.injectionSpotId).toBe('crud-form:customer_groups.customer_group_terms')
+    expect(lastFormProps?.resourceKind).toBe('customer_groups:customer_group_terms')
+    expect(lastFormProps?.resourceId).toBe(storedTerms.id)
+    expect(lastFormProps?.initialValues).toMatchObject({ id: storedTerms.id, groupId: 'group-1' })
+  })
+
+  it('returns the saved resourceId from onSubmit, defers onSaved to onSubmitSuccess, and preserves omitted hidden fields while clearing explicit undefined numeric fields', async () => {
+    const existingWithScope: CustomerGroupTermsDTO = {
+      ...storedTerms,
+      defaultCreditLimit: 5000,
+      defaultCreditLimitExact: '5000',
+      approvalRequiredAbove: 1000,
+      approvalRequiredAboveExact: '1000',
+      minOrderValue: 50,
+      minOrderValueExact: '50',
+      allowQuoteRequests: true,
+      termsCurrencyCode: 'EUR',
+      assortmentScope: { categoryIds: ['cat-1'], tagIds: ['tag-1'] },
+    }
+    const onSaved = jest.fn()
+    render(
+      <CustomerGroupTermsSection
+        groupId="group-1"
+        terms={existingWithScope}
+        loading={false}
+        canManage
+        onSaved={onSaved}
+      />,
+    )
+    const parsed = lastFormProps?.schema?.safeParse({
+      paymentTermsDays: 60,
+      minOrderValue: undefined,
+      categoryIds: ['cat-2'],
+    })
+    expect(parsed?.success).toBe(true)
+    const result = await lastFormProps?.onSubmit?.(parsed?.data ?? {})
+    expect(result).toEqual({ resourceId: storedTerms.id })
+    expect(onSaved).not.toHaveBeenCalled()
+    lastFormProps?.onSubmitSuccess?.()
+    expect(onSaved).toHaveBeenCalledWith(storedTerms)
+    await waitFor(() => expect(updateCrudMock).toHaveBeenCalledTimes(1))
+    const payload = updateCrudMock.mock.calls[0][1] as Record<string, unknown>
+    expect(payload.paymentTermsDays).toBe(60)
+    expect(payload.minOrderValue).toBeNull()
+    expect(Object.prototype.hasOwnProperty.call(payload, 'defaultCreditLimit')).toBe(false)
+    expect(Object.prototype.hasOwnProperty.call(payload, 'approvalRequiredAbove')).toBe(false)
+    expect(Object.prototype.hasOwnProperty.call(payload, 'allowQuoteRequests')).toBe(false)
+    expect(Object.prototype.hasOwnProperty.call(payload, 'termsCurrencyCode')).toBe(false)
+    expect(payload.assortmentScope).toEqual({ categoryIds: ['cat-2'], tagIds: ['tag-1'] })
   })
 })

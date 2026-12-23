@@ -1,6 +1,6 @@
 /** @jest-environment node */
 
-import { parseInboundEmail } from '../emailParser'
+import { MAX_ADDRESS_FIELD_LENGTH, parseAddressListField, parseInboundEmail } from '../emailParser'
 
 describe('parseInboundEmail', () => {
   it('parses basic email fields', () => {
@@ -95,6 +95,19 @@ describe('parseInboundEmail', () => {
     expect(result1.contentHash).toHaveLength(64) // SHA-256 hex
   })
 
+  it('keeps display names containing commas together across recipient lists', () => {
+    const { to } = parseInboundEmail({ to: ['"Doe, Alex" <alex@example.com>, <ops@EXAMPLE.COM>'] })
+    expect(to).toEqual([{ name: 'Doe, Alex', email: 'alex@example.com' }, { name: '', email: 'ops@example.com' }])
+  })
+
+  it('includes the entire body and both alternatives even for long templates', () => {
+    const prefix = 'Order terms '.repeat(100)
+    const hash = (text: string, html?: string) => parseInboundEmail({ text, html }).contentHash
+    expect(hash(prefix + '10 units')).not.toBe(hash(prefix + '20 units'))
+    expect(hash(prefix, '<b>10 units</b>')).not.toBe(hash(prefix, '<b>20 units</b>'))
+    expect(hash('a\r\nb')).toBe(hash('a\nb'))
+  })
+
   it('generates different hashes for different content', () => {
     const result1 = parseInboundEmail({ from: 'a@b.com', subject: 'A', text: 'Hello' })
     const result2 = parseInboundEmail({ from: 'a@b.com', subject: 'B', text: 'Hello' })
@@ -187,5 +200,63 @@ describe('parseInboundEmail', () => {
     })
 
     expect(result.from).toEqual({ name: 'Doe, John', email: 'john@example.com' })
+  })
+
+  it('preserves display names with single quotes or embedded angle brackets', () => {
+    expect(parseAddressListField("'Alice Smith' <alice@example.com>")).toEqual([
+      { name: 'Alice Smith', email: 'alice@example.com' },
+    ])
+    expect(parseAddressListField('Team <ops> <ops@example.com>')).toEqual([
+      { name: 'Team <ops>', email: 'ops@example.com' },
+    ])
+  })
+
+  it('rejects oversized address inputs including 32,000 spaces and 32,000 angle brackets in linear time', () => {
+    const longSpaces = `a${' '.repeat(32_000)}b`
+    const longOpenAngles = '<'.repeat(32_000)
+    const longOpenAnglesClosed = `${'<'.repeat(32_000)}>`
+
+    const startedAt = performance.now()
+    expect(parseAddressListField(longSpaces)).toEqual([])
+    expect(parseAddressListField(longOpenAngles)).toEqual([])
+    expect(parseAddressListField(longOpenAnglesClosed)).toEqual([])
+    expect(parseInboundEmail({ from: longSpaces, to: longOpenAngles }).from).toEqual({ email: '' })
+    const elapsedMs = performance.now() - startedAt
+
+    expect(elapsedMs).toBeLessThan(100)
+  })
+
+  it('handles near-limit runs of spaces and angle brackets without quadratic backtracking', () => {
+    const nearLimitSpaces = `a${' '.repeat(MAX_ADDRESS_FIELD_LENGTH - 2)}b`
+    const nearLimitAngles = `${'<'.repeat(MAX_ADDRESS_FIELD_LENGTH - 1)}>`
+    const validAtLimit = `${'A'.repeat(MAX_ADDRESS_FIELD_LENGTH - ' <ops@example.com>'.length)} <ops@example.com>`
+    const overLimit = `${'A'.repeat(MAX_ADDRESS_FIELD_LENGTH - ' <ops@example.com>'.length + 1)} <ops@example.com>`
+
+    expect(validAtLimit.length).toBe(MAX_ADDRESS_FIELD_LENGTH)
+    expect(overLimit.length).toBe(MAX_ADDRESS_FIELD_LENGTH + 1)
+
+    const startedAt = performance.now()
+    expect(parseAddressListField(nearLimitSpaces)).toEqual([{ email: nearLimitSpaces }])
+    expect(parseAddressListField(nearLimitAngles)).toEqual([{ email: nearLimitAngles }])
+    expect(parseAddressListField(validAtLimit)).toEqual([
+      { name: 'A'.repeat(MAX_ADDRESS_FIELD_LENGTH - ' <ops@example.com>'.length), email: 'ops@example.com' },
+    ])
+    expect(parseAddressListField(overLimit)).toEqual([])
+    expect(parseAddressListField(['John Doe <john@example.com>', `a${' '.repeat(32_000)}b`])).toEqual([
+      { name: 'John Doe', email: 'john@example.com' },
+    ])
+    const elapsedMs = performance.now() - startedAt
+
+    expect(elapsedMs).toBeLessThan(100)
+  })
+
+  it('caps parsed recipient count when maxItems is specified and ignores non-string from values', () => {
+    const manyCommaAddresses = Array.from({ length: 5_000 }, (_, idx) => `u${idx}@example.com`).join(',')
+    const manyArrayAddresses = Array.from({ length: 5_000 }, () => 'dup@example.com')
+
+    expect(parseAddressListField(manyCommaAddresses, { maxItems: 1001 })).toHaveLength(1001)
+    expect(parseAddressListField(manyArrayAddresses, { maxItems: 1001 })).toHaveLength(1001)
+    expect(parseAddressListField(manyCommaAddresses, { maxItems: 0 })).toEqual([])
+    expect(parseInboundEmail({ from: 12345 as unknown as string, text: 'hello' }).from).toEqual({ email: '' })
   })
 })

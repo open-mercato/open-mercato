@@ -197,8 +197,10 @@ export class AttachmentQuotaService {
     })
   }
 
-  async markStored(id: string, leaseToken: string): Promise<void> {
-    await this.transition(id, leaseToken, 'storing', 'stored')
+  async markStored(id: string, leaseToken: string, ttlMs = DEFAULT_RESERVATION_TTL_MS): Promise<void> {
+    await this.transition(id, leaseToken, 'storing', 'stored', {
+      expires_at: new Date(Date.now() + Math.max(1_000, ttlMs)),
+    })
   }
 
   async completeAttachment(id: string, leaseToken: string, manager: EntityManager = this.em): Promise<void> {

@@ -3,7 +3,9 @@
 import * as React from 'react'
 import { Mail, Phone, X } from 'lucide-react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { apiCallOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
+import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { LookupSelect, type LookupSelectItem } from '@open-mercato/ui/backend/inputs/LookupSelect'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
@@ -43,6 +45,7 @@ interface RoleAssignmentRowProps {
   onUpdated: () => void
   /** Opens the shared assignment dialog in reassign mode; without it the row falls back to its inline lookup. */
   onChangeUser?: () => void
+  readOnly?: boolean
 }
 
 function formatAssignedAt(value: string | undefined, t: ReturnType<typeof useT>): string | null {
@@ -65,11 +68,12 @@ export function RoleAssignmentRow({
   onRemoved,
   onUpdated,
   onChangeUser,
+  readOnly = false,
 }: RoleAssignmentRowProps) {
   const t = useT()
   const activeOrgId = useCurrentOrganization()?.id ?? null
-  const { payload } = useBackendChrome()
-  const canManageRoles = hasFeature(payload?.grantedFeatures ?? [], 'customers.roles.manage')
+  const { payload, isReady: isChromeReady = true } = useBackendChrome()
+  const canManageRoles = !readOnly && isChromeReady && hasFeature(payload?.grantedFeatures ?? [], 'customers.roles.manage')
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const [removing, setRemoving] = React.useState(false)
   const [changingUser, setChangingUser] = React.useState(false)
@@ -95,25 +99,32 @@ export function RoleAssignmentRow({
     try {
       await runMutationWithContext(
         () =>
-          // optimistic-lock-exempt: role assignment add/remove
-          apiCallOrThrow(`/api/customers/${basePath}/${entityId}/roles?roleId=${role.id}`, {
-            method: 'PUT',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ userId }),
-          }),
+          withScopedApiRequestHeaders(
+            buildOptimisticLockHeader(role.updatedAt),
+            () =>
+              apiCallOrThrow(`/api/customers/${basePath}/${entityId}/roles?roleId=${role.id}`, {
+                method: 'PUT',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ userId }),
+              }),
+          ),
         { roleId: role.id, userId },
       )
       setChangingUser(false)
       onUpdated()
     } catch (error) {
       logger.error('customers.roles.update failed', { err: error })
-      flash(resolveRoleMutationErrorMessage(error, fallbackMessage, t), 'error')
       setChangingUser(false)
+      if (surfaceRecordConflict(error, t, { onRefresh: onUpdated })) {
+        onUpdated()
+        return
+      }
+      flash(resolveRoleMutationErrorMessage(error, fallbackMessage, t), 'error')
       if (isStaleRoleMutationError(error)) {
         onUpdated()
       }
     }
-  }, [entityId, entityType, onUpdated, role.id, role.userId, runMutationWithContext, t])
+  }, [entityId, entityType, onUpdated, role.id, role.updatedAt, role.userId, runMutationWithContext, t])
 
   const handleRemove = React.useCallback(async () => {
     const confirmed = await confirm({
