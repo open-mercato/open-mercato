@@ -156,7 +156,7 @@ describePg('actual inbox routes with PostgreSQL and warm legacy caches', () => {
     cacheSet.mockClear()
     rbac.userHasAllFeatures.mockClear()
     resolveMessageContextMock.mockResolvedValue({ ctx: { container }, scope: { userId, tenantId, organizationId } })
-    await client.query('truncate messages, message_channel_inbox_states, message_recipients, message_channel_links, channel_thread_mappings, external_conversations, communication_channels')
+    await client.query('truncate messages, message_external_participants, message_channel_inbox_states, message_recipients, message_channel_links, channel_thread_mappings, external_conversations, communication_channels')
     await client.query('insert into communication_channels values ($1,$2,$3,null,null)', [channelId, tenantId, organizationId])
     await client.query('insert into external_conversations values ($1,$2,$3,$4)', [conversationId, channelId, tenantId, organizationId])
     await client.query('insert into channel_thread_mappings values ($1,$2,$3,$4,$5,null)', [conversationId, threadId, channelId, tenantId, organizationId])
@@ -385,10 +385,10 @@ describePg('actual inbox routes with PostgreSQL and warm legacy caches', () => {
     expect(statements).toHaveLength(1)
   })
 
-  it('retains the original recipient branch draft behavior', async () => {
+  it('excludes drafts from the recipient unread count', async () => {
     featuresGranted = false
     await client.query('update messages set is_draft=true')
-    await expect((await unread(countRequest())).json()).resolves.toEqual({ unreadCount: 1 })
+    await expect((await unread(countRequest())).json()).resolves.toEqual({ unreadCount: 0 })
   })
 
   it('reflects an out-of-band recipient read update immediately despite a warmed Inbox payload', async () => {

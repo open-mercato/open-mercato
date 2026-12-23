@@ -13,6 +13,7 @@ import {
   AiAgentRuntimeOverrideValidationError,
 } from '../../../../../data/repositories/AiAgentRuntimeOverrideRepository'
 import type { AiAgentRuntimeOverride } from '../../../../../data/entities'
+import { reportAiAssistantError } from '../../../../../lib/report-ai-assistant-error'
 
 const logger = createLogger('ai_assistant')
 
@@ -237,11 +238,8 @@ export async function GET(req: NextRequest, context: RouteContext): Promise<Resp
     })
   } catch (error) {
     logger.error('AI Loop Override GET — Failure', { err: error })
-    return jsonError(
-      500,
-      error instanceof Error ? error.message : 'Failed to load loop override.',
-      'internal_error',
-    )
+    reportAiAssistantError(error, 'ai_assistant.loop_override_load_failed')
+    return jsonError(500, 'Failed to load loop override.', 'internal_error')
   }
 }
 
@@ -317,11 +315,8 @@ export async function PUT(req: NextRequest, context: RouteContext): Promise<Resp
       return jsonError(400, error.message, error.code)
     }
     logger.error('AI Loop Override PUT — Failure', { err: error })
-    return jsonError(
-      500,
-      error instanceof Error ? error.message : 'Failed to save loop override.',
-      'internal_error',
-    )
+    reportAiAssistantError(error, 'ai_assistant.loop_override_save_failed')
+    return jsonError(500, 'Failed to save loop override.', 'internal_error')
   }
 }
 
@@ -382,10 +377,7 @@ export async function DELETE(req: NextRequest, context: RouteContext): Promise<R
     return NextResponse.json({ ok: true, agentId: agent.id, cleared: true })
   } catch (error) {
     logger.error('AI Loop Override DELETE — Failure', { err: error })
-    return jsonError(
-      500,
-      error instanceof Error ? error.message : 'Failed to clear loop override.',
-      'internal_error',
-    )
+    reportAiAssistantError(error, 'ai_assistant.loop_override_clear_failed')
+    return jsonError(500, 'Failed to clear loop override.', 'internal_error')
   }
 }
