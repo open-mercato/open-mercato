@@ -79,7 +79,7 @@ Non-goals (handled in separate parallel PRs — untouched here):
 
 ### Phase 3: Telemetry `collapseInLists` removal
 
-- [ ] 3.1 Remove `SanitizeSqlOptions.collapseInLists` fallback from `packages/telemetry/src/provider/sanitize-sql.ts` and update tests and docs
+- [x] 3.1 Remove `SanitizeSqlOptions.collapseInLists` fallback from `packages/telemetry/src/provider/sanitize-sql.ts` and update tests and docs — c098a775218
 
 ### Phase 4: Upgrade notes and validation
 
