@@ -2,7 +2,7 @@
 
 import * as React from 'react'
 import { CheckCircle2 } from 'lucide-react'
-import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { CrudForm, type CrudField, type CrudFormGroup } from '@open-mercato/ui/backend/CrudForm'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
@@ -29,7 +29,6 @@ import {
   EUDR_STATEMENT_TRANSITIONS,
 } from '../lib/statement-lifecycle'
 import { statusBadgeVariant } from './formConfig'
-import { formatDisplayDate } from '@open-mercato/ui/primitives/date-format'
 
 type StatementLifecycleRecord = {
   id: string
@@ -85,12 +84,6 @@ function parseDate(value: string | null | undefined): Date | null {
   return Number.isNaN(date.getTime()) ? null : date
 }
 
-function addYears(date: Date, years: number): Date {
-  const next = new Date(date)
-  next.setFullYear(next.getFullYear() + years)
-  return next
-}
-
 function remainingParts(ms: number): { hours: number; minutes: number } {
   const totalMinutes = Math.max(0, Math.ceil(ms / 60_000))
   return { hours: Math.floor(totalMinutes / 60), minutes: totalMinutes % 60 }
@@ -133,7 +126,6 @@ export function StatementLifecycleBar({
   onChanged,
 }: StatementLifecycleBarProps) {
   const translate = useT()
-  const locale = useLocale()
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const [now, setNow] = React.useState(() => new Date())
   const [referenceDialogOpen, setReferenceDialogOpen] = React.useState(false)
@@ -160,7 +152,6 @@ export function StatementLifecycleBar({
     && issuedAt !== null
     && now.getTime() >= issuedAt.getTime()
     && amendRemainingMs > 0
-  const retainUntil = submittedAt ? addYears(submittedAt, 5) : null
 
   const performTransition = React.useCallback(async (
     nextStatus: EudrStatementStatus,
@@ -274,9 +265,9 @@ export function StatementLifecycleBar({
               </StatusBadge>
             ) : null}
           </div>
-          {retainUntil ? (
+          {submittedAt ? (
             <p className="text-sm text-muted-foreground">
-              {translate('eudr.lifecycle.retainUntil', { date: formatDisplayDate(retainUntil, locale || undefined) ?? '' })}
+              {translate('eudr.lifecycle.retentionPending')}
             </p>
           ) : null}
         </div>

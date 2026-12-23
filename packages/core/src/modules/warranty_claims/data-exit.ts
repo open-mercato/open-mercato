@@ -81,6 +81,7 @@ const WARRANTY_ASSESSMENT_PAYLOAD_ALLOWED_PATHS = [
 export const dataExit: DataExitModuleDeclaration = {
   denyFields: {
     'warranty_claims:warranty_claim_sla_signal': ['lease_token'],
+    'warranty_claims:warranty_claim_return_label_operation': ['lease_token'],
   },
   gdprReturn: {
     entities: {
@@ -277,6 +278,24 @@ export const dataExit: DataExitModuleDeclaration = {
           'lease_expires_at',
           'published_at',
           'created_at',
+        ],
+      },
+      'warranty_claims:warranty_claim_return_label_operation': {
+        allowFields: [
+          'id',
+          'organization_id',
+          'claim_id',
+          'status',
+          'provider_supports_idempotency',
+          'expected_updated_at',
+          'lease_expires_at',
+          'tracking_number',
+          'carrier',
+          'external_label_id',
+          'last_error_code',
+          'completed_at',
+          'created_at',
+          'updated_at',
         ],
       },
       'warranty_claims:warranty_claim_sequence': {

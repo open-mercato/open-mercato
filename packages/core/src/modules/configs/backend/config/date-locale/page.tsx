@@ -100,7 +100,7 @@ export default function DateLocaleSettingsPage() {
   const sourceLabel = React.useCallback(
     (source: DateLocaleSource, field: DateLocaleField) => {
       if (source === 'env') return t('configs.dateLocale.source.env', 'from the deployment environment')
-      if (field === 'timeZone') return t('configs.dateLocale.source.device', 'nothing configured')
+      if (field === 'timeZone') return t('configs.dateLocale.source.device', 'no environment default')
       return t('configs.dateLocale.source.fallback', 'from the language')
     },
     [t],

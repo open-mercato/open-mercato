@@ -51,7 +51,7 @@ function buildUpdatePayload(
     startsAt: values.startsAt?.trim() || undefined,
     endsAt: values.endsAt?.trim() || undefined,
     customerId: values.customerId?.trim() || undefined,
-    customerGroupId: values.customerGroupId?.trim() || undefined,
+    customerGroupId: values.customerGroupId?.trim() || null,
     channelId: values.channelId?.trim() || undefined,
     offerId: values.offerId?.trim() || undefined,
     userId: values.userId?.trim() || undefined,

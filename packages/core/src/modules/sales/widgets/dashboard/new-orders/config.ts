@@ -1,4 +1,5 @@
-export type DatePeriodOption = 'last24h' | 'last7d' | 'last30d' | 'custom'
+/** `dashboard` follows the range picked on the dashboard bar; the others are the widget's own period. */
+export type DatePeriodOption = 'dashboard' | 'last24h' | 'last7d' | 'last30d' | 'custom'
 
 export type SalesNewOrdersSettings = {
   pageSize: number
@@ -9,10 +10,10 @@ export type SalesNewOrdersSettings = {
 
 export const DEFAULT_SETTINGS: SalesNewOrdersSettings = {
   pageSize: 5,
-  datePeriod: 'last24h',
+  datePeriod: 'dashboard',
 }
 
-const VALID_PERIODS: DatePeriodOption[] = ['last24h', 'last7d', 'last30d', 'custom']
+const VALID_PERIODS: DatePeriodOption[] = ['dashboard', 'last24h', 'last7d', 'last30d', 'custom']
 
 function isValidDateString(value: string): boolean {
   const parsed = new Date(value)

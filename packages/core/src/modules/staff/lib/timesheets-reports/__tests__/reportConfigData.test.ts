@@ -10,7 +10,43 @@ describe('toCandidateProject', () => {
   it('reads the snake_case list row and the decimal-string rate', () => {
     expect(
       toCandidateProject({ id: 'p1', name: 'Nordvik', hourly_rate: '320.0000', currency_code: 'PLN' }),
-    ).toEqual({ id: 'p1', name: 'Nordvik', hourlyRate: 320, currencyCode: 'PLN' })
+    ).toEqual({ id: 'p1', name: 'Nordvik', hourlyRate: 320, hourlyRateExact: '320', currencyCode: 'PLN' })
+  })
+
+  it('preserves hourlyRateExact beyond float precision and prefers _staff enrichment over float hourly_rate', () => {
+    const precise = '1234567890123456789.12'
+    expect(
+      toCandidateProject({ id: 'p1', name: 'Big', hourly_rate: precise, currency_code: 'PLN' })?.hourlyRateExact,
+    ).toBe(precise)
+    expect(
+      toCandidateProject({
+        id: 'p1',
+        name: 'Big',
+        hourly_rate: Number(precise),
+        _staff: { hourlyRateExact: precise },
+        currency_code: 'PLN',
+      })?.hourlyRateExact,
+    ).toBe(precise)
+    expect(
+      toCandidateProject({
+        id: 'p1',
+        name: 'Big',
+        hourlyRateExact: '',
+        hourly_rate: Number(precise),
+        _staff: { hourlyRateExact: precise },
+        currency_code: 'PLN',
+      })?.hourlyRateExact,
+    ).toBe(precise)
+    expect(
+      toCandidateProject({
+        id: 'p1',
+        name: 'Big',
+        hourlyRateExact: '9876543210987654321.45',
+        hourly_rate: Number(precise),
+        _staff: { hourlyRateExact: precise },
+        currency_code: 'PLN',
+      })?.hourlyRateExact,
+    ).toBe('9876543210987654321.45')
   })
 
   it('falls back to the code, then the id, rather than rendering an empty row', () => {
@@ -90,6 +126,16 @@ describe('parseReportPreview', () => {
     expect(parsed?.groups[0].lines[0].children[0].amount).toBe(533.33)
     expect(parsed?.alreadyReportedIn[0].reference).toBe('RAP-2026-0041')
     expect(parsed?.rounding).toEqual({ unitMinutes: 15, direction: 'up' })
+    expect(parsed?.projects[0].hourlyRateExact).toBeNull()
+  })
+
+  it('preserves hourlyRateExact on preview project rows when provided', () => {
+    const precise = '1234567890123456789.12'
+    const parsed = parseReportPreview({
+      ...payload,
+      projects: [{ ...payload.projects[0], hourlyRate: Number(precise), hourlyRateExact: precise }],
+    })
+    expect(parsed?.projects[0].hourlyRateExact).toBe(precise)
   })
 
   it('yields an empty sheet rather than a plausible wrong number on a shape surprise', () => {

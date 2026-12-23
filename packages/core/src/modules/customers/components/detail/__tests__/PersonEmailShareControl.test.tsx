@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 import * as React from 'react'
-import { screen, waitFor } from '@testing-library/react'
+import { act, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { PersonEmailShareControl } from '../PersonEmailShareControl'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
@@ -47,7 +47,7 @@ beforeEach(() => {
  * with this Person, and that row is written by a queue worker AFTER the send
  * completes. The control read the endpoint once on mount, so on a first send the
  * read was always too early and the switch stayed hidden until a manual refresh.
- * It now re-reads whenever the host re-reads the thread list.
+ * It re-reads when the host detects linked messages.
  */
 describe('PersonEmailShareControl reload cadence (#6455)', () => {
   it('renders nothing while the caller has no conversation to share', async () => {
@@ -56,6 +56,19 @@ describe('PersonEmailShareControl reload cadence (#6455)', () => {
 
     await waitFor(() => expect(mockApiCall).toHaveBeenCalledTimes(1))
     expect(screen.queryByRole('switch', { name: SWITCH_LABEL })).not.toBeInTheDocument()
+  })
+
+  it('ignores a slower share response for an older thread revision', async () => {
+    let finish!: () => void
+    mockApiCall.mockImplementationOnce(() => new Promise((resolve) => {
+      finish = () => resolve(shareState())
+    }))
+    mockApiCall.mockResolvedValue(shareState({ canShare: true }))
+    const { rerender } = renderWithProviders(<PersonEmailShareControl personId="p1" reloadToken="before" />)
+    rerender(<PersonEmailShareControl personId="p1" reloadToken="linked" />)
+    await screen.findByRole('switch', { name: SWITCH_LABEL })
+    await act(async () => { finish() })
+    expect(screen.getByRole('switch', { name: SWITCH_LABEL })).toBeInTheDocument()
   })
 
   it('reveals the switch when a later reload reports canShare, with no remount', async () => {

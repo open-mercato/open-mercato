@@ -95,6 +95,7 @@
   "attachments.library.title": "Attachments",
   "attachments.library.upload.assignments.add": "Add assignment",
   "attachments.library.upload.assignments.description": "Optionally link this file to existing records now or add them later.",
+  "attachments.library.upload.assignments.empty": "No assignments yet.",
   "attachments.library.upload.assignments.href": "Link",
   "attachments.library.upload.assignments.id": "Record ID",
   "attachments.library.upload.assignments.label": "Label",

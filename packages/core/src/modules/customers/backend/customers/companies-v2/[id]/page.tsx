@@ -23,6 +23,7 @@ import { buildRecordInjectionContext, useSetCurrentRecordInjectionContext } from
 import { createTranslatorWithFallback } from '@open-mercato/shared/lib/i18n/translate'
 import { CrudForm } from '@open-mercato/ui/backend/CrudForm'
 import { CollapsibleZoneLayout, type ZoneSectionDescriptor } from '@open-mercato/ui/backend/crud/CollapsibleZoneLayout'
+import { useGroupCollapse } from '@open-mercato/ui/backend/crud/useGroupCollapse'
 import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { E } from '#generated/entities.ids.generated'
 import { useOrganizationScopeDetail, useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
@@ -46,6 +47,7 @@ import { ScheduleActivityDialog, type ScheduleActivityEditData } from '../../../
 import { resolveActivityStartOnDay } from '../../../../components/detail/schedule/useScheduleFormState'
 import { ChangelogTab } from '../../../../components/detail/ChangelogTab'
 import { usePlannedActivities } from '../../../../components/detail/hooks/usePlannedActivities'
+import { useInteractionUndoRefresh } from '../../../../components/detail/hooks/useInteractionUndoRefresh'
 import {
   buildCompanyEditPayload,
   createCompanyEditFields,
@@ -114,6 +116,9 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
   const grantedFeatures = chrome?.grantedFeatures
   const canManageCompany = hasFeature(grantedFeatures, 'customers.companies.manage')
   const canEditCompany = canManageCompany && recordAccess.canEdit
+  const canSetParent = canEditCompany && Boolean(data?.company?.organizationId)
+    && [recordAccess, profileAccess].every((access) => access.canEdit
+      && access.levelOf('parentCompanyId') === 'editable' && access.levelOf('parent_company_id') === 'editable')
   const vatAccess = [recordAccess, profileAccess].flatMap((access) => [access.levelOf('taxId'), access.levelOf('tax_id')])
   const vatLevel = vatAccess.includes('hidden') ? 'hidden' : vatAccess.includes('masked') ? 'masked'
     : !profileAccess.canEdit || vatAccess.includes('read_only') ? 'read_only' : 'editable'
@@ -129,6 +134,8 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
   const [companyRefreshKey, setCompanyRefreshKey] = React.useState(0)
   const [isSaving, setIsSaving] = React.useState(false)
   const formWrapperRef = React.useRef<HTMLDivElement>(null)
+  const detailRef = React.useRef<HTMLDivElement>(null)
+  const { setExpanded: setBusinessProfileExpanded } = useGroupCollapse('company-v2', 'businessProfile')
   const { organizationId } = useOrganizationScopeDetail()
   const scopeVersion = useOrganizationScopeVersion()
   const relationshipTypesLoaded = Array.isArray(data?.company?.relationshipType)
@@ -272,10 +279,15 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
     [currentCompanyId, data, isDirty, isSaving, id, mutationContextId, retryLastMutation],
   )
   const runMutationWithContext = React.useCallback(
-    async <T,>(operation: () => Promise<T>, mutationPayload?: Record<string, unknown>): Promise<T> => {
+    async <T,>(
+      operation: () => Promise<T>,
+      mutationPayload?: Record<string, unknown>,
+      onSuccess?: () => void | Promise<void>,
+    ): Promise<T> => {
       return runMutation({
         operation,
         mutationPayload,
+        onSuccess,
         context: injectionContext,
       })
     },
@@ -303,6 +315,7 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
     if (!isActivityTabActive) return
     void loadPlannedActivities({ cache: true })
   }, [isActivityTabActive, loadPlannedActivities])
+  useInteractionUndoRefresh(isActivityTabActive ? undefined : refreshCompany, 'customers.companies-v2')
 
   // Publish page-load record context to the AppShell-owned `backend:record:current`
   // mount so the enterprise record_locks widget resolves `customers.company` + id
@@ -498,6 +511,18 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
     [canEditCompany, companyFormOptions, initialValues, loadData, locale, manageIdentifiers, organizationId, t],
   )
 
+  const openParentCompanyPicker = React.useCallback(() => {
+    detailRef.current?.querySelector<HTMLButtonElement>('[data-zone-expand]')?.click()
+    setBusinessProfileExpanded(true)
+    requestAnimationFrame(() => {
+      const trigger = formWrapperRef.current?.querySelector<HTMLButtonElement>('[data-crud-field-id="parentCompanyId"] button[aria-haspopup]')
+      if (!trigger || trigger.disabled) return
+      trigger.scrollIntoView({ block: 'center' })
+      trigger.focus({ preventScroll: true })
+      trigger.click()
+    })
+  }, [setBusinessProfileExpanded])
+
   // Save handler (triggers form submit via ref)
   const handleHeaderSave = React.useCallback(() => {
     if (!canEditCompany) return
@@ -555,7 +580,7 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
   return (
     <Page>
       <PageBody>
-        <div className="space-y-4">
+        <div ref={detailRef} className="space-y-4">
           {/* UMES header injection */}
           <InjectionSpot spotId={extensionPoints.hosts.companyHeader.spotId} context={injectionContext} data={data} />
           <InjectionSpot spotId={extensionPoints.hosts.companyStatusBadges.spotId} context={injectionContext} data={data} />
@@ -659,7 +684,13 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
                 )}
 
                 {activeTab === 'hierarchy' && (
-                  <CompanyHierarchySection key={companyId} companyId={companyId} refreshKey={companyRefreshKey} />
+                  <CompanyHierarchySection
+                    key={companyId}
+                    companyId={companyId}
+                    refreshKey={companyRefreshKey}
+                    onSetParent={canSetParent ? openParentCompanyPicker : undefined}
+                    isSaving={isSaving}
+                  />
                 )}
 
                 {activeTab === 'identifiers' && showIdentifiers && (
@@ -753,6 +784,7 @@ export default function CompanyDetailV2Page({ params }: { params?: { id?: string
             open={scheduleDialogOpen}
             onClose={() => { setScheduleDialogOpen(false); setScheduleEditData(null) }}
             entityId={companyId}
+            organizationId={data.company.organizationId ?? null}
             entityName={companyName}
             entityType="company"
             onActivityCreated={() => { void handleActivityCreated() }}
