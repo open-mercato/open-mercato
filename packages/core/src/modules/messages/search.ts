@@ -286,7 +286,6 @@ function buildMessagePresenter(translate: TranslateFn, record: Record<string, un
     title: String(title),
     subtitle,
     icon: 'mail',
-    badge: translate('messages.search.badge.message', 'Message'),
   }
 }
 

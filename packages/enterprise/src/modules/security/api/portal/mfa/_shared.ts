@@ -7,10 +7,12 @@ import { isCrossSiteBrowserRequest } from '@open-mercato/shared/lib/url'
 import { checkAuthRateLimit } from '@open-mercato/core/modules/auth/lib/rateLimitCheck'
 import {
   getCustomerAuthFromRequest,
-  readCookieFromHeader,
   type CustomerAuthContext,
 } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
-import { CUSTOMER_SESSION_COOKIE_NAME } from '@open-mercato/core/modules/customer_accounts/lib/sessionIssuance'
+import {
+  CUSTOMER_SESSION_COOKIE_NAME,
+  readUniqueSessionCookieFromHeader,
+} from '@open-mercato/shared/lib/auth/cookies'
 import { EnforcementAudience, MfaChallengeStep, PrincipalType } from '../../../data/constants'
 import type { UserMfaMethod } from '../../../data/entities'
 import type { PortalMfaReauthInput } from '../../../data/validators'
@@ -340,11 +342,11 @@ export async function enforcePortalReauth(
 
 async function resolveCurrentSessionId(context: PortalMfaCustomerContext, req: Request): Promise<string | null> {
   if (typeof context.auth.sid === 'string' && context.auth.sid.length > 0) return context.auth.sid
-  const rawToken = readCookieFromHeader(req.headers.get('cookie'), CUSTOMER_SESSION_COOKIE_NAME)
+  const sessionRead = readUniqueSessionCookieFromHeader(req.headers.get('cookie'), CUSTOMER_SESSION_COOKIE_NAME, { decodeFallback: 'null' })
   const sessionService = context.resolver.getSessionService()
-  if (!rawToken || !sessionService) return null
+  if (sessionRead.status !== 'present' || !sessionService) return null
   try {
-    const session = await sessionService.findByToken(decodeURIComponent(rawToken), context.tenantId)
+    const session = await sessionService.findByToken(sessionRead.value, context.tenantId)
     return session?.id ?? null
   } catch {
     return null
