@@ -11,6 +11,7 @@ import { hasRequiredFeatures } from '../../../../../lib/auth'
 import { AiAgentPromptOverrideRepository } from '../../../../../data/repositories/AiAgentPromptOverrideRepository'
 import type { AiAgentPromptOverride } from '../../../../../data/entities'
 import { findReservedKeys } from '../../../../../lib/prompt-override-merge'
+import { reportAiAssistantError } from '../../../../../lib/report-ai-assistant-error'
 
 const logger = createLogger('ai_assistant')
 
@@ -218,11 +219,8 @@ export async function GET(req: NextRequest, context: RouteContext): Promise<Resp
     })
   } catch (error) {
     logger.error('AI Prompt Override GET — Failure', { err: error })
-    return jsonError(
-      500,
-      error instanceof Error ? error.message : 'Failed to load prompt override.',
-      'internal_error',
-    )
+    reportAiAssistantError(error, 'ai_assistant.prompt_override_load_failed')
+    return jsonError(500, 'Failed to load prompt override.', 'internal_error')
   }
 }
 
@@ -301,10 +299,7 @@ export async function POST(req: NextRequest, context: RouteContext): Promise<Res
     })
   } catch (error) {
     logger.error('AI Prompt Override POST — Failure', { err: error })
-    return jsonError(
-      500,
-      error instanceof Error ? error.message : 'Failed to save prompt override.',
-      'internal_error',
-    )
+    reportAiAssistantError(error, 'ai_assistant.prompt_override_save_failed')
+    return jsonError(500, 'Failed to save prompt override.', 'internal_error')
   }
 }
