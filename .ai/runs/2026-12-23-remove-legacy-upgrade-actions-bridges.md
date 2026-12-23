@@ -59,9 +59,9 @@ Remove the deprecated legacy `configs` and `ui` upgrade-actions compatibility br
 
 ### Phase 2: Update tests, docs, deprecation allowlist, and upgrade notes
 
-- [ ] 2.1 Update unit tests, integration tests, and docs
-- [ ] 2.2 Prune deprecation allowlist and verify deprecation check
-- [ ] 2.3 Add removal upgrade-note fragment
+- [x] 2.1 Update unit tests, integration tests, and docs — 4ee14605212
+- [x] 2.2 Prune deprecation allowlist and verify deprecation check — fc63c18a286
+- [x] 2.3 Add removal upgrade-note fragment — 67b3cc0cbde
 
 ### Phase 3: Validation gate
 
