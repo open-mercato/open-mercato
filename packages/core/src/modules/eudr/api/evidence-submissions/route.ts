@@ -252,8 +252,6 @@ const crud = makeCrudRoute({
       if (typeof ctx.query.id !== 'string' || ctx.query.id.length === 0) return
       const items: unknown[] = Array.isArray(payload?.items) ? payload.items : []
       if (!items.length) return
-      // Fails closed: without tenant + organization scope the re-fetch is skipped
-      // rather than widened to the whole tenant.
       const scope = resolveDetailReadScope(ctx)
       if (!scope) return
       const ids = items
@@ -265,7 +263,7 @@ const crud = makeCrudRoute({
         id: { $in: ids },
         deletedAt: null,
         tenantId: scope.tenantId,
-        organizationId: scope.organizationFilter,
+        ...(scope.organizationFilter === null ? {} : { organizationId: scope.organizationFilter }),
       }
       const decrypted = await findWithDecryption(
         em,

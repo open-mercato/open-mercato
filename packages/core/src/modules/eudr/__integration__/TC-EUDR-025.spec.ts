@@ -6,6 +6,8 @@ import { createCompanyFixture, deleteEntityIfExists } from '@open-mercato/core/h
 import { expectId, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { createMinimalRoleUser, createMultiOrgAdmin } from '@open-mercato/core/helpers/integration/scopedActorFixtures'
 import { EUDR_RISK_CRITERIA_KEYS } from '../lib/reference-data'
+import { setRoleAclFeatures } from '@open-mercato/core/helpers/integration/authFixtures'
+import { ALL_ORGANIZATIONS_COOKIE_VALUE } from '@open-mercato/core/modules/directory/constants'
 
 export const integrationMeta = { dependsOnModules: ['eudr', 'customers'] }
 
@@ -130,26 +132,26 @@ test('TC-EUDR-025 mitigation row edits refuse stale saves from another actor', a
   }
 })
 
-test('TC-EUDR-025 searches displayed names within the selected organization', async ({ request }) => {
-  const actor = await createMultiOrgAdmin(request, {
-    label: 'eudr-list-search',
-    features: [
-      'eudr.statements.view', 'eudr.statements.manage', 'eudr.plots.view', 'eudr.plots.manage',
-      'eudr.submissions.view', 'eudr.submissions.manage', 'eudr.risk.view', 'eudr.risk.manage',
-    ],
-  })
+test('TC-EUDR-025 searches displayed names across selected and aggregate organization scopes', async ({ request }) => {
+  const features = [
+    'eudr.statements.view', 'eudr.statements.manage', 'eudr.plots.view', 'eudr.plots.manage',
+    'eudr.submissions.view', 'eudr.submissions.manage', 'eudr.risk.view', 'eudr.risk.manage',
+  ]
+  const actor = await createMultiOrgAdmin(request, { label: 'eudr-list-search', features })
+  const selectedOrgId = expectId(actor.otherOrgId, 'Scoped actor second organization')
   const stamp = randomUUID()
   const supplierName = `Supplier ${stamp}`
   const title = `TC-EUDR-025 ${stamp}`
-  const created: Array<{ path: string; headers: Record<string, string> }> = []
+  const created: Array<{ path: string; headers: Record<string, string>; token: string }> = []
+  const scopeCleanup: Array<() => Promise<unknown>> = []
 
-  async function seed(headers: Record<string, string>) {
+  async function seed(headers: Record<string, string>, token = actor.token) {
     async function create(resource: string, data: Record<string, unknown>) {
       const path = '/api/eudr/' + resource
-      const response = await apiRequest(request, 'POST', path, { token: actor.token, headers, data })
+      const response = await apiRequest(request, 'POST', path, { token, headers, data })
       expect(response.status(), path).toBe(201)
       const id = expectId((await readJsonSafe<{ id?: string }>(response))?.id, path)
-      created.unshift({ path: path + '?id=' + id, headers })
+      created.unshift({ path: path + '?id=' + id, headers, token })
       return id
     }
 
@@ -170,7 +172,7 @@ test('TC-EUDR-025 searches displayed names within the selected organization', as
   }
 
   try {
-    await seed({ Cookie: `om_selected_org=${actor.homeOrgId}` })
+    const home = await seed({ Cookie: `om_selected_org=${actor.homeOrgId}` })
     const selected = await seed(actor.selectedOrgHeaders)
     for (const [resource, search, page, id, total] of [
       ['plots', supplierName, 1, selected.firstPlotId, 2],
@@ -191,13 +193,94 @@ test('TC-EUDR-025 searches displayed names within the selected organization', as
       expect(body?.total, resource).toBe(total)
       expect(body?.items.map(item => item.id), resource).toEqual([id])
     }
+
+    const superadminToken = await getAuthToken(request, 'superadmin')
+    const tenantResponse = await apiRequest(request, 'POST', '/api/directory/tenants', {
+      token: superadminToken, data: { name: `TC-EUDR-025 foreign ${stamp}` },
+    })
+    expect(tenantResponse.status()).toBe(201)
+    const foreignTenantId = expectId((await readJsonSafe<{ id?: string }>(tenantResponse))?.id, 'Foreign tenant')
+    scopeCleanup.unshift(() => apiRequest(request, 'DELETE', '/api/directory/tenants?id=' + foreignTenantId, { token: superadminToken }))
+    const foreignTenantHeaders = { Cookie: `om_selected_tenant=${foreignTenantId}` }
+    const organizationResponse = await apiRequest(request, 'POST', '/api/directory/organizations', {
+      token: superadminToken, headers: foreignTenantHeaders, data: { tenantId: foreignTenantId, name: `Foreign ${stamp}` },
+    })
+    expect(organizationResponse.status()).toBe(201)
+    const foreignOrgId = expectId((await readJsonSafe<{ id?: string }>(organizationResponse))?.id, 'Foreign organization')
+    scopeCleanup.unshift(() => apiRequest(request, 'DELETE', '/api/directory/organizations', {
+      token: superadminToken, headers: foreignTenantHeaders, data: { id: foreignOrgId },
+    }))
+    const foreignHeaders = { Cookie: `om_selected_tenant=${foreignTenantId}; om_selected_org=${foreignOrgId}` }
+    const foreign = await seed(foreignHeaders, superadminToken)
+    await setRoleAclFeatures(request, superadminToken, { roleId: actor.roleId, features, organizations: null })
+    const allHeaders = { Cookie: `om_selected_org=${ALL_ORGANIZATIONS_COOKIE_VALUE}` }
+    const switcher = await apiRequest(request, 'GET', '/api/directory/organization-switcher', { token: actor.token, headers: allHeaders })
+    expect(switcher.status()).toBe(200)
+    expect(await readJsonSafe(switcher)).toMatchObject({ isSuperAdmin: false, canViewAllOrganizations: true })
+
+    for (const [resource, search, homeIds, selectedIds, foreignIds] of [
+      ['plots', supplierName, [home.firstPlotId, home.secondPlotId], [selected.firstPlotId, selected.secondPlotId], [foreign.firstPlotId, foreign.secondPlotId]],
+      ['evidence-submissions', supplierName, [home.evidenceId], [selected.evidenceId], [foreign.evidenceId]],
+      ['risk-assessments', title, [home.riskId], [selected.riskId], [foreign.riskId]],
+    ] as const) {
+      const expectedIds = [...homeIds, ...selectedIds]
+      const seen: string[] = []
+      for (let page = 1; page <= expectedIds.length; page++) {
+        const params = new URLSearchParams({ search, page: String(page), pageSize: '1' })
+        const response = await apiRequest(request, 'GET', `/api/eudr/${resource}?${params}`, { token: actor.token, headers: allHeaders })
+        expect(response.status(), resource).toBe(200)
+        const body = await readJsonSafe<{ items: Array<{ id: string }>; total: number }>(response)
+        expect(body?.total, resource).toBe(expectedIds.length)
+        expect(body?.items, resource).toHaveLength(1)
+        seen.push(body!.items[0].id)
+      }
+      expect([...new Set(seen)].sort(), resource).toEqual(expectedIds.sort())
+      for (const [ids, headers] of [
+        [homeIds, { Cookie: `om_selected_org=${actor.homeOrgId}` }],
+        [selectedIds, actor.selectedOrgHeaders],
+      ] as const) {
+        for (const id of ids) {
+          const detailPath = `/api/eudr/${resource}?id=${id}`
+          const scoped = await apiRequest(request, 'GET', detailPath, { token: actor.token, headers })
+          const aggregate = await apiRequest(request, 'GET', detailPath, { token: actor.token, headers: allHeaders })
+          expect(scoped.status()).toBe(200)
+          expect(aggregate.status()).toBe(200)
+          const scopedBody = await readJsonSafe<{ items: Array<Record<string, unknown>> }>(scoped)
+          const aggregateBody = await readJsonSafe<{ items: Array<Record<string, unknown>> }>(aggregate)
+          expect(scopedBody?.items).toHaveLength(1)
+          expect(aggregateBody?.items).toEqual(scopedBody?.items)
+          if (resource === 'plots') expect(aggregateBody?.items[0].geometry).toEqual({ type: 'Point', coordinates: [-1.611222, 6.711223] })
+          if (resource === 'risk-assessments') expect(aggregateBody?.items[0].statementTitle).toBe(title)
+        }
+      }
+      const foreignPositive = await apiRequest(request, 'GET', `/api/eudr/${resource}?search=${encodeURIComponent(search)}`, { token: superadminToken, headers: foreignHeaders })
+      expect(foreignPositive.status()).toBe(200)
+      expect((await readJsonSafe<{ items: Array<{ id: string }> }>(foreignPositive))?.items.map(item => item.id).sort()).toEqual([...foreignIds].sort())
+      for (const id of foreignIds) {
+        const denied = await apiRequest(request, 'GET', `/api/eudr/${resource}?id=${id}`, { token: actor.token, headers: allHeaders })
+        expect(denied.status()).toBe(200)
+        expect(await readJsonSafe(denied)).toMatchObject({ items: [], total: 0 })
+      }
+    }
+    await setRoleAclFeatures(request, superadminToken, { roleId: actor.roleId, features, organizations: [] })
+    for (const resource of ['plots', 'evidence-submissions', 'risk-assessments']) {
+      const denied = await apiRequest(request, 'GET', `/api/eudr/${resource}?search=${encodeURIComponent(resource === 'risk-assessments' ? title : supplierName)}`, { token: actor.token, headers: allHeaders })
+      expect([200, 403], resource).toContain(denied.status())
+      if (denied.status() === 200) expect(await readJsonSafe(denied)).toMatchObject({ items: [], total: 0 })
+    }
   } finally {
     try {
-      for (const { path, headers } of created) {
-        await apiRequest(request, 'DELETE', path, { token: actor.token, headers })
+      const cleanupToken = await getAuthToken(request, 'superadmin')
+      await setRoleAclFeatures(request, cleanupToken, { roleId: actor.roleId, features, organizations: [actor.homeOrgId, selectedOrgId] })
+      for (const { path, headers, token } of created) {
+        await apiRequest(request, 'DELETE', path, { token, headers })
       }
     } finally {
-      await actor.cleanup()
+      try {
+        for (const remove of scopeCleanup) await remove()
+      } finally {
+        await actor.cleanup()
+      }
     }
   }
 })

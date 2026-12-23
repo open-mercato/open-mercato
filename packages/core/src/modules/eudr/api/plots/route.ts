@@ -231,7 +231,7 @@ const crud = makeCrudRoute({
         id: { $in: ids },
         deletedAt: null,
         tenantId: scope.tenantId,
-        organizationId: scope.organizationFilter,
+        ...(scope.organizationFilter === null ? {} : { organizationId: scope.organizationFilter }),
       }
       const decrypted = await findWithDecryption(
         em,

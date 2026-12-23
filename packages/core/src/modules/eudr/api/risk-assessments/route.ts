@@ -10,7 +10,7 @@ import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { E } from '#generated/entities.ids.generated'
 import { EudrDueDiligenceStatement, EudrRiskAssessment } from '../../data/entities'
 import { labelIdFilter } from '../../lib/list-search'
-import { resolveDetailReadScope } from '../../lib/detail-read-scope'
+import { resolveDetailReadScope, type DetailReadScope } from '../../lib/detail-read-scope'
 import {
   EUDR_RISK_CONCLUSIONS,
   EUDR_RISK_TIERS,
@@ -121,7 +121,7 @@ function transformRiskAssessmentItem(item: unknown) {
 async function attachStatementTitles(
   em: EntityManager,
   items: unknown[],
-  scope: { tenantId: string; organizationIds: string[] },
+  scope: DetailReadScope,
 ): Promise<void> {
   const statementIds = [...new Set(
     items
@@ -133,7 +133,7 @@ async function attachStatementTitles(
     id: { $in: statementIds },
     deletedAt: null,
     tenantId: scope.tenantId,
-    organizationId: { $in: scope.organizationIds },
+    ...(scope.organizationFilter === null ? {} : { organizationId: scope.organizationFilter }),
   }
   const statements = await em.find(EudrDueDiligenceStatement, where, { fields: ['id', 'title'] })
   const titleById = new Map(statements.map((statement) => [statement.id, statement.title]))
@@ -238,29 +238,22 @@ const crud = makeCrudRoute({
     afterList: async (payload, ctx) => {
       const items: unknown[] = Array.isArray(payload?.items) ? payload.items : []
       if (!items.length) return
-      const tenantId = ctx.auth?.tenantId ?? null
-      const organizationIds = ctx.organizationIds ?? (ctx.selectedOrganizationId
-        ? [ctx.selectedOrganizationId]
-        : (ctx.auth?.orgId ? [ctx.auth.orgId] : null))
-      if (tenantId && organizationIds?.length) {
-        const em = ctx.container.resolve('em') as EntityManager
-        await attachStatementTitles(em, items, { tenantId, organizationIds })
-      }
+      const scope = resolveDetailReadScope(ctx)
+      if (!scope) return
+      const em = ctx.container.resolve('em') as EntityManager
+      await attachStatementTitles(em, items, scope)
       const detailRead = (typeof ctx.query.id === 'string' && ctx.query.id.length > 0)
         || (typeof ctx.query.ids === 'string' && ctx.query.ids.length > 0)
       if (!detailRead) return
-      const scope = resolveDetailReadScope(ctx)
-      if (!scope) return
       const ids = items
         .map((item) => (item && typeof item === 'object' ? asStringOrNull((item as Record<string, unknown>).id) : null))
         .filter((id): id is string => id !== null)
       if (!ids.length) return
-      const em = ctx.container.resolve('em') as EntityManager
       const where: FilterQuery<EudrRiskAssessment> = {
         id: { $in: ids },
         deletedAt: null,
         tenantId: scope.tenantId,
-        organizationId: scope.organizationFilter,
+        ...(scope.organizationFilter === null ? {} : { organizationId: scope.organizationFilter }),
       }
       const decrypted = await findWithDecryption(
         em,
