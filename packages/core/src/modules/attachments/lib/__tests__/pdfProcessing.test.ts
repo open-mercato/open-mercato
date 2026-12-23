@@ -3,12 +3,14 @@ import { deflateSync } from 'node:zlib'
 import { PdfExpansionBudgetExceededError } from '../pdfExpansionBudget'
 
 const mockReadFile = jest.fn()
+const mockStat = jest.fn()
 const mockGetDocument = jest.fn()
 
 jest.mock('fs/promises', () => ({
   __esModule: true,
   default: {
     readFile: (...args: unknown[]) => mockReadFile(...args),
+    stat: (...args: unknown[]) => mockStat(...args),
   },
 }))
 
@@ -77,6 +79,7 @@ describe('preparePdfPagesForOcr page selection', () => {
     jest.clearAllMocks()
     delete process.env.OM_ATTACHMENT_OCR_MAX_PAGES
     delete process.env.OM_ATTACHMENT_TEXT_EXTRACTION_MAX_CHARS
+    mockStat.mockResolvedValue({ size: 4 })
     mockReadFile.mockResolvedValue(Buffer.from('%PDF'))
   })
 
@@ -162,10 +165,21 @@ describe('preparePdfPagesForOcr page selection', () => {
       compressed,
       Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1'),
     ])
+    mockStat.mockResolvedValueOnce({ size: bomb.length })
     mockReadFile.mockResolvedValueOnce(bomb)
 
     const { preparePdfPagesForOcr } = await import('../pdfProcessing')
     await expect(preparePdfPagesForOcr('/tmp/bomb.pdf')).rejects.toBeInstanceOf(PdfExpansionBudgetExceededError)
+    expect(mockGetDocument).not.toHaveBeenCalled()
+  })
+
+  it('rejects an oversized PDF via fs.stat before reading the file into memory', async () => {
+    mockStat.mockResolvedValueOnce({ size: 20 * 1024 * 1024 })
+    const { preparePdfPagesForOcr } = await import('../pdfProcessing')
+    await expect(preparePdfPagesForOcr('/tmp/oversized.pdf', { maxBytes: 1024 })).rejects.toMatchObject({
+      reason: 'input_too_large',
+    })
+    expect(mockReadFile).not.toHaveBeenCalled()
     expect(mockGetDocument).not.toHaveBeenCalled()
   })
 })

@@ -1,5 +1,5 @@
 /** @jest-environment node */
-import { deflateSync } from 'node:zlib'
+import { brotliCompressSync, deflateSync } from 'node:zlib'
 import { PDFDocument, StandardFonts } from 'pdf-lib'
 import {
   DEFAULT_PDF_MAX_COMPRESSION_RATIO,
@@ -212,9 +212,9 @@ describe('pdfExpansionBudget', () => {
   })
 
   it('rejects a bomb split across multiple small streams via aggregate ratio cap', async () => {
-    // Each stream expands to 32 KB (below 64 KB per-stream floor) from ~50 bytes (~640:1).
-    // Four streams together expand to 128 KB from ~200 bytes (> 64 KB floor & > 100:1 aggregate ratio).
-    const chunkCompressed = deflateSync(Buffer.alloc(32 * 1024, 0x20), { level: 9 })
+    // Each stream expands to 128 KB (below 256 KB per-stream floor) from ~160 bytes (~800:1).
+    // Four streams together expand to 512 KB from ~640 bytes (> 256 KB floor & > 100:1 aggregate ratio).
+    const chunkCompressed = deflateSync(Buffer.alloc(128 * 1024, 0x20), { level: 9 })
     const streams = Array.from({ length: 4 }, (_, index) =>
       Buffer.concat([
         Buffer.from(`${index + 5} 0 obj\n<< /Length ${chunkCompressed.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'),
@@ -388,6 +388,174 @@ describe('pdfExpansionBudget', () => {
     const validZlib = deflateSync(Buffer.from('BT /F1 12 Tf (hello) Tj ET', 'latin1'))
     const padded = Buffer.concat([validZlib, Buffer.alloc(6 * 1024, 0x20)])
     const pdf = buildSingleStreamPdf(padded)
+    const result = await checkPdfExpansionBudget(pdf, TEN_MB)
+    expect(result.ok).toBe(true)
+  })
+
+  it('blocks wrapper/shadow stream bypass attempting to hide an inner FlateDecode bomb', async () => {
+    const compressed = deflateSync(Buffer.alloc(1024 * 1024, 0x20), { level: 9 })
+    const wrappedBomb = Buffer.concat([
+      Buffer.from('%PDF-1.4\n', 'latin1'),
+      // Dummy unfiltered wrapper stream whose body spans the real bomb object
+      Buffer.from('99 0 obj\n<< >>\nstream\n', 'latin1'),
+      Buffer.from(`4 0 obj\n<< /Length ${compressed.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'),
+      compressed,
+      Buffer.from('\nendstream\nendobj\n', 'latin1'),
+      Buffer.from('endstream\nendobj\n%%EOF\n', 'latin1'),
+    ])
+    const result = await checkPdfExpansionBudget(wrappedBomb, TEN_MB)
+    expect(result.ok).toBe(false)
+    if (!result.ok) {
+      expect(['compression_ratio_exceeded', 'expanded_size_exceeded']).toContain(result.reason)
+    }
+  })
+
+  it('enforces abbreviated /F filter key before /Filter (matching pdfjs-dist)', async () => {
+    const compressed = deflateSync(Buffer.alloc(512 * 1024, 0x20), { level: 9 })
+    const shortFilterPdf = buildSingleStreamPdf(compressed, {
+      filter: null,
+      extraDictEntries: '/F /FlateDecode',
+    })
+    const result = await checkPdfExpansionBudget(shortFilterPdf, TEN_MB)
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.reason).toBe('compression_ratio_exceeded')
+  })
+
+  it('fails closed when a trailing duplicate object attempts to shadow an indirect /Filter', async () => {
+    const compressed = deflateSync(Buffer.alloc(512 * 1024, 0x20), { level: 9 })
+    const shadowedPdf = buildSingleStreamPdf(compressed, {
+      filter: '5 0 R',
+      extraObjects: ['/FlateDecode'],
+      trailerExtra: '',
+    })
+    // Append a conflicting duplicate `5 0 obj null endobj` after the trailer
+    const poisoned = Buffer.concat([shadowedPdf, Buffer.from('\n5 0 obj\nnull\nendobj\n', 'latin1')])
+    const result = await checkPdfExpansionBudget(poisoned, TEN_MB)
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.reason).toBe('unresolved_filter')
+  })
+
+  it('handles stream keyword followed by comment or NUL byte before EOL (matching pdfjs-dist)', async () => {
+    const compressed = deflateSync(Buffer.alloc(512 * 1024, 0x20), { level: 9 })
+    const streamWithComment = Buffer.concat([
+      Buffer.from(`%PDF-1.4\n1 0 obj\n<< /Length ${compressed.length} /Filter /FlateDecode >>\nstream%comment\n`, 'latin1'),
+      compressed,
+      Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1'),
+    ])
+    const result = await checkPdfExpansionBudget(streamWithComment, TEN_MB)
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.reason).toBe('compression_ratio_exceeded')
+  })
+
+  it('handles >4096-byte comments between >> and stream without skipping the stream', async () => {
+    const compressed = deflateSync(Buffer.alloc(512 * 1024, 0x20), { level: 9 })
+    const longComment = `%${'x'.repeat(8192)}\n`
+    const commentedPdf = Buffer.concat([
+      Buffer.from(`%PDF-1.4\n1 0 obj\n<< /Length ${compressed.length} /Filter /FlateDecode >>\n${longComment}stream\n`, 'latin1'),
+      compressed,
+      Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1'),
+    ])
+    const result = await checkPdfExpansionBudget(commentedPdf, TEN_MB)
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.reason).toBe('compression_ratio_exceeded')
+  })
+
+  it('does not allow CCITTFaxDecode /Rows 0 to bypass /Height pixel estimation', async () => {
+    const tinyFax = Buffer.from([0x00, 0x01, 0x02, 0x03])
+    const faxRowsZeroBomb = buildSingleStreamPdf(tinyFax, {
+      filter: '/CCITTFaxDecode',
+      extraDictEntries: '/Subtype /Image /Width 100000 /Height 100000 /DecodeParms << /Columns 100000 /Rows 0 >>',
+    })
+    const result = await checkPdfExpansionBudget(faxRowsZeroBomb, TEN_MB)
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.reason).toBe('expanded_size_exceeded')
+  })
+
+  it('blocks PredictorStream allocation bombs with huge /Columns in /DecodeParms', async () => {
+    const tinyFlate = deflateSync(Buffer.from([0x00, 0x01]))
+    const predictorBomb = buildSingleStreamPdf(tinyFlate, {
+      filter: '/FlateDecode',
+      extraDictEntries: '/DecodeParms << /Predictor 12 /Columns 50000000 /Colors 4 /BitsPerComponent 8 >>',
+    })
+    const result = await checkPdfExpansionBudget(predictorBomb, TEN_MB)
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.reason).toBe('expanded_size_exceeded')
+  })
+
+  it('blocks DCTDecode JPEG pixel bombs via SOF header and dictionary dimensions', async () => {
+    // Minimal JPEG with SOI + SOF0 declaring 20000x20000 (400 MP)
+    const hugeJpeg = Buffer.from([
+      0xff, 0xd8, // SOI
+      0xff, 0xc0, // SOF0
+      0x00, 0x0b, // segment length 11
+      0x08, // 8-bit precision
+      0x4e, 0x20, // height = 20000
+      0x4e, 0x20, // width = 20000
+      0x01, 0x01, 0x11, 0x00,
+      0xff, 0xd9, // EOI
+    ])
+    const jpegBomb = buildSingleStreamPdf(hugeJpeg, {
+      filter: '/DCTDecode',
+      extraDictEntries: '/Subtype /Image /Width 10 /Height 10',
+    })
+    const result = await checkPdfExpansionBudget(jpegBomb, TEN_MB)
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.reason).toBe('expanded_size_exceeded')
+  })
+
+  it('blocks FlateDecode bombs hidden inside inline images (BI ... ID ... EI)', async () => {
+    const compressed = deflateSync(Buffer.alloc(512 * 1024, 0x20), { level: 9 })
+    const contentStream = Buffer.concat([
+      Buffer.from('q BI /W 100 /H 100 /CS /G /BPC 8 /F /Fl ID ', 'latin1'),
+      compressed,
+      Buffer.from(' EI Q', 'latin1'),
+    ])
+    const inlineBombPdf = buildSingleStreamPdf(contentStream, { filter: null })
+    const result = await checkPdfExpansionBudget(inlineBombPdf, TEN_MB)
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.reason).toBe('compression_ratio_exceeded')
+  })
+
+  it('bounds BrotliDecode streams supported by pdfjs-dist v6', async () => {
+    const brotliBomb = brotliCompressSync(Buffer.alloc(512 * 1024, 0x20))
+    const brotliPdf = buildSingleStreamPdf(brotliBomb, { filter: '/BrotliDecode' })
+    const result = await checkPdfExpansionBudget(brotliPdf, TEN_MB)
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.reason).toBe('compression_ratio_exceeded')
+  })
+
+  it('avoids quadratic CPU stalls on repeated obj tokens before a stream dictionary', async () => {
+    const repeatedObjs = ' obj '.repeat(50_000)
+    const malicious = Buffer.from(`%PDF-1.4\n${repeatedObjs}>>\nstream\nhello\nendstream\n%%EOF\n`, 'latin1')
+    const startedAt = Date.now()
+    const result = await checkPdfExpansionBudget(malicious, TEN_MB)
+    expect(Date.now() - startedAt).toBeLessThan(1_000)
+    expect(result.ok).toBe(false)
+  })
+
+  it('aborts promptly when AbortSignal is triggered', async () => {
+    const controller = new AbortController()
+    controller.abort()
+    const pdf = await buildNormalPdfLibDocument('abort check')
+    const result = await checkPdfExpansionBudget(pdf, TEN_MB, { signal: controller.signal })
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.reason).toBe('aborted')
+  })
+
+  it('does not falsely throttle shrinking ASCIIHexDecode streams after a near-floor Flate stream', async () => {
+    // First stream expands to 250 KB (under 256 KB floor) from ~300 bytes
+    const flateNearFloor = deflateSync(Buffer.alloc(250 * 1024, 0x20), { level: 9 })
+    // Second stream is ASCIIHexDecode (200 bytes -> 100 bytes, shrinking)
+    const hexPayload = Buffer.from(`${'41'.repeat(100)}>`, 'latin1')
+    const pdf = Buffer.concat([
+      Buffer.from('%PDF-1.4\n', 'latin1'),
+      Buffer.from(`1 0 obj\n<< /Length ${flateNearFloor.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'),
+      flateNearFloor,
+      Buffer.from('\nendstream\nendobj\n', 'latin1'),
+      Buffer.from(`2 0 obj\n<< /Length ${hexPayload.length} /Filter /ASCIIHexDecode >>\nstream\n`, 'latin1'),
+      hexPayload,
+      Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1'),
+    ])
     const result = await checkPdfExpansionBudget(pdf, TEN_MB)
     expect(result.ok).toBe(true)
   })

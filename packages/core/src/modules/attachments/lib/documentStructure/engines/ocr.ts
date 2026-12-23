@@ -122,7 +122,10 @@ async function resolveDefaultOcrProcessor(): Promise<ResolvedOcrProcessor> {
 
 const defaultPreparePdfPages: OcrPdfPagePreparer = async (filePath, options) => {
   const { preparePdfPagesForOcr } = await import('../../pdfProcessing')
-  return preparePdfPagesForOcr(filePath, options)
+  return preparePdfPagesForOcr(filePath, {
+    maxBytes: resolveMaxDocumentStructureBytes(),
+    ...options,
+  })
 }
 
 const defaultRunInSlot: OcrSlotRunner = async (run) => {

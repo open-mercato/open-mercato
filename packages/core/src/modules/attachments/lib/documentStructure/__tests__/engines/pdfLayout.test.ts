@@ -6,6 +6,7 @@ import { deflateSync } from 'node:zlib'
 import { PDFDocument, PDFName, PDFString, StandardFonts, type PDFFont, type PDFPage, type PDFRef } from 'pdf-lib'
 import type { TextContent } from 'pdfjs-dist/types/src/display/api'
 import { openPdfDocument } from '../../../pdfJsLoader'
+import { PdfExpansionBudgetExceededError } from '../../../pdfExpansionBudget'
 import {
   DocumentStructurePdfEncryptedError,
   createPdfLayoutEngine,
@@ -725,11 +726,48 @@ describe('pdf layout engine', () => {
     const encryptedPath = path.join(workDir, 'encrypted.pdf')
     writeFileSync(encryptedPath, encryptedPdf)
 
-    const engine = createPdfLayoutEngine()
+    const loadSource = jest.fn(async () => fakeSource([]))
+    const engine = createPdfLayoutEngine({ loadSource })
     await expect(engine.extract({ filePath: encryptedPath, mimeType: 'application/pdf' })).rejects.toBeInstanceOf(
       DocumentStructurePdfEncryptedError,
     )
+    expect(loadSource).not.toHaveBeenCalled()
     expect(openPdfDocument).not.toHaveBeenCalled()
+  })
+
+  it('does not misclassify corrupt compressed streams as too_large', async () => {
+    const corruptBytes = Buffer.from('not-zlib-corrupt-payload-0123456789', 'latin1')
+    const corruptPdf = Buffer.concat([
+      Buffer.from(`%PDF-1.4\n1 0 obj\n<< /Length ${corruptBytes.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'),
+      corruptBytes,
+      Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1'),
+    ])
+    const corruptPath = path.join(workDir, 'corrupt-stream.pdf')
+    writeFileSync(corruptPath, corruptPdf)
+
+    const loadSource = jest.fn(async () => fakeSource([]))
+    const engine = createPdfLayoutEngine({ loadSource })
+    await expect(engine.extract({ filePath: corruptPath, mimeType: 'application/pdf' })).rejects.toBeInstanceOf(
+      PdfExpansionBudgetExceededError,
+    )
+    expect(loadSource).not.toHaveBeenCalled()
+  })
+
+  it('maps PdfExpansionBudgetExceededError from openPdfDocument on the default path', async () => {
+    jest.mocked(openPdfDocument).mockRejectedValueOnce(
+      new PdfExpansionBudgetExceededError('compression_ratio_exceeded', 10_000_000, 16_000_000),
+    )
+    const engine = createPdfLayoutEngine()
+    await expect(engine.extract({ filePath: pdfFile(), mimeType: 'application/pdf' })).rejects.toBeInstanceOf(
+      DocumentStructureFileTooLargeError,
+    )
+
+    jest.mocked(openPdfDocument).mockRejectedValueOnce(
+      new PdfExpansionBudgetExceededError('encrypted_pdf', 10_000_000, 0),
+    )
+    await expect(engine.extract({ filePath: pdfFile(), mimeType: 'application/pdf' })).rejects.toBeInstanceOf(
+      DocumentStructurePdfEncryptedError,
+    )
   })
 
   it('closes the source when a page fails to load', async () => {

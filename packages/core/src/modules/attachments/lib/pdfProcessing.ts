@@ -152,12 +152,10 @@ export async function preparePdfPagesForOcr(
   options: PreparePdfPagesForOcrOptions = {},
 ): Promise<PdfOcrPreparationResult> {
   const maxBytes = options.maxBytes ?? resolveTextExtractionMaxBytes()
-  if (typeof fs.stat === 'function') {
-    const stats = await fs.stat(filePath)
-    if (stats.size > maxBytes) {
-      logger.warn('PDF OCR preparation skipped: file exceeds size budget', { filePath, size: stats.size, maxBytes })
-      throw new PdfExpansionBudgetExceededError('input_too_large', maxBytes, stats.size)
-    }
+  const stats = await fs.stat(filePath)
+  if (stats.size > maxBytes) {
+    logger.warn('PDF OCR preparation skipped: file exceeds size budget', { filePath, size: stats.size, maxBytes })
+    throw new PdfExpansionBudgetExceededError('input_too_large', maxBytes, stats.size)
   }
   const data = new Uint8Array(await fs.readFile(filePath))
   let loadingTask: Awaited<ReturnType<typeof openPdfDocument>>

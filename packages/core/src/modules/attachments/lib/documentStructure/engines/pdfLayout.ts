@@ -5,6 +5,7 @@ import { openPdfDocument } from '../../pdfJsLoader'
 import {
   checkPdfExpansionBudget,
   PdfExpansionBudgetExceededError,
+  type PdfExpansionBudgetFailureReason,
   type PdfExpansionBudgetOptions,
 } from '../../pdfExpansionBudget'
 import type {
@@ -15,6 +16,7 @@ import type {
   DocumentStructureEngineInput,
 } from '../types'
 import {
+  DocumentStructureAbortedError,
   DocumentStructureFileTooLargeError,
   throwIfDocumentStructureAborted,
   normalizeExtension,
@@ -598,6 +600,27 @@ async function readPdfJsOutline(pdfDocument: PDFDocumentProxy): Promise<Document
   return entries
 }
 
+const PDF_BUDGET_TOO_LARGE_REASONS = new Set<PdfExpansionBudgetFailureReason>([
+  'input_too_large',
+  'expanded_size_exceeded',
+  'compression_ratio_exceeded',
+  'too_many_streams',
+  'filter_chain_too_deep',
+])
+
+function mapPdfBudgetFailure(
+  reason: PdfExpansionBudgetFailureReason,
+  observedBytes: number,
+  maxBytes: number,
+): Error {
+  if (reason === 'aborted') return new DocumentStructureAbortedError()
+  if (reason === 'encrypted_pdf') return new DocumentStructurePdfEncryptedError()
+  if (PDF_BUDGET_TOO_LARGE_REASONS.has(reason)) {
+    return new DocumentStructureFileTooLargeError(observedBytes, maxBytes)
+  }
+  return new PdfExpansionBudgetExceededError(reason, maxBytes, observedBytes)
+}
+
 async function openPdfJsLayoutSource(
   data: Uint8Array,
   { maxTextChars = MAX_LAYOUT_TEXT_CHARS, maxTextRuns = MAX_LAYOUT_TEXT_RUNS, expansionBudget }: PdfLayoutEngineOptions = {},
@@ -612,9 +635,11 @@ async function openPdfJsLayoutSource(
       ? Math.min(MAX_LAYOUT_TEXT_RUNS, maxTextRuns)
       : MAX_LAYOUT_TEXT_RUNS,
   }
+  const mergedBudgetOptions: PdfExpansionBudgetOptions | undefined =
+    expansionBudget || signal ? { ...expansionBudget, ...(signal ? { signal } : {}) } : undefined
   const loadingTask = await openPdfDocument(data, {
     ...(maxBytes !== undefined ? { maxExpandedBytes: maxBytes } : {}),
-    ...(expansionBudget ? { expansionBudget } : {}),
+    ...(mergedBudgetOptions ? { expansionBudget: mergedBudgetOptions } : {}),
   })
   let pdfDocument: PDFDocumentProxy
   try {
@@ -661,23 +686,30 @@ export function createPdfLayoutEngine(options: PdfLayoutEngineOptions = {}): Doc
         throw new DocumentStructureFileTooLargeError(Math.max(stats.size, data.byteLength), maxBytes)
       }
       throwIfDocumentStructureAborted(input.signal)
-      const budget = await checkPdfExpansionBudget(data, maxBytes, options.expansionBudget)
-      if (!budget.ok) {
-        if (budget.reason === 'encrypted_pdf') throw new DocumentStructurePdfEncryptedError()
-        throw new DocumentStructureFileTooLargeError(Math.max(stats.size, data.byteLength, budget.expandedBytes), maxBytes)
-      }
-      throwIfDocumentStructureAborted(input.signal)
       let source: PdfLayoutSource
-      try {
-        source = await (options.loadSource
-          ? options.loadSource(data)
-          : openPdfJsLayoutSource(data, options, input.signal, maxBytes))
-      } catch (error) {
-        if (error instanceof PdfExpansionBudgetExceededError) {
-          if (error.reason === 'encrypted_pdf') throw new DocumentStructurePdfEncryptedError()
-          throw new DocumentStructureFileTooLargeError(Math.max(stats.size, data.byteLength, error.expandedBytes), maxBytes)
+      if (options.loadSource) {
+        const budget = await checkPdfExpansionBudget(data, maxBytes, {
+          ...options.expansionBudget,
+          ...(input.signal ? { signal: input.signal } : {}),
+        })
+        if (!budget.ok) {
+          throw mapPdfBudgetFailure(budget.reason, Math.max(stats.size, data.byteLength, budget.expandedBytes), maxBytes)
         }
-        throw error
+        throwIfDocumentStructureAborted(input.signal)
+        source = await options.loadSource(data)
+      } else {
+        try {
+          source = await openPdfJsLayoutSource(data, options, input.signal, maxBytes)
+        } catch (error) {
+          if (error instanceof PdfExpansionBudgetExceededError) {
+            throw mapPdfBudgetFailure(
+              error.reason,
+              Math.max(stats.size, data.byteLength, error.expandedBytes),
+              maxBytes,
+            )
+          }
+          throw error
+        }
       }
       try {
         const pageLimit = resolvePageLimit(source.numPages, resolveMaxPages(), input.maxPages)

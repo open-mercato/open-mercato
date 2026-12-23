@@ -1,12 +1,14 @@
 /** @jest-environment node */
 
 const mockReadFile = jest.fn()
+const mockStat = jest.fn()
 const mockGetDocument = jest.fn()
 
 jest.mock('fs/promises', () => ({
   __esModule: true,
   default: {
     readFile: (...args: unknown[]) => mockReadFile(...args),
+    stat: (...args: unknown[]) => mockStat(...args),
   },
 }))
 
@@ -49,6 +51,7 @@ function mockPdfWithPage(baseWidth: number, baseHeight: number) {
 describe('preparePdfPagesForOcr render canvas bounds', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    mockStat.mockResolvedValue({ size: 4 })
     mockReadFile.mockResolvedValue(Buffer.from('%PDF'))
   })
 
