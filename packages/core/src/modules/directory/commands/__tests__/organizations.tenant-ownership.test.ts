@@ -1617,6 +1617,7 @@ describe('directory organization command tenant ownership', () => {
         invalidateTenantCache,
         ctx: {
           container: {
+            hasRegistration: () => false,
             resolve: (token: string) => {
               if (token === 'em') return harness.em
               if (token === 'dataEngine') return harness.dataEngine

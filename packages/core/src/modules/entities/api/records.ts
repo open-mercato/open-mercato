@@ -427,7 +427,10 @@ export async function POST(req: Request) {
     const em = resolve('em') as any
     const rbac = resolve('rbacService') as RbacService
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-    if (scope.selectionRejected) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+    if (scope.selectionRejected) {
+      const { translate } = await resolveTranslations()
+      return NextResponse.json({ error: translate('api.errors.forbidden', 'Forbidden') }, { status: 403 })
+    }
     const targetOrgId = resolveSingleOrganizationIdOrDeny(scope, auth)
     if (!targetOrgId) return NextResponse.json({ error: 'Organization context is required' }, { status: 400 })
     const { kind: entityKind, restricted: isRestricted } = await classifyRecordsEntity(em, entityId, { tenantId: auth.tenantId ?? null, organizationId: targetOrgId })
@@ -527,7 +530,10 @@ export async function PUT(req: Request) {
     const em = resolve('em') as any
     const rbac = resolve('rbacService') as RbacService
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-    if (scope.selectionRejected) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+    if (scope.selectionRejected) {
+      const { translate } = await resolveTranslations()
+      return NextResponse.json({ error: translate('api.errors.forbidden', 'Forbidden') }, { status: 403 })
+    }
     const targetOrgId = resolveSingleOrganizationIdOrDeny(scope, auth)
     if (!targetOrgId) return NextResponse.json({ error: 'Organization context is required' }, { status: 400 })
     const { kind: entityKind, restricted: isRestricted } = await classifyRecordsEntity(em, entityId, { tenantId: auth.tenantId ?? null, organizationId: targetOrgId })
@@ -654,7 +660,10 @@ export async function DELETE(req: Request) {
     const em = resolve('em') as any
     const rbac = resolve('rbacService') as RbacService
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-    if (scope.selectionRejected) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+    if (scope.selectionRejected) {
+      const { translate } = await resolveTranslations()
+      return NextResponse.json({ error: translate('api.errors.forbidden', 'Forbidden') }, { status: 403 })
+    }
     const targetOrgId = resolveSingleOrganizationIdOrDeny(scope, auth)
     if (!targetOrgId) return NextResponse.json({ error: 'Organization context is required' }, { status: 400 })
     const { kind: entityKind, restricted: isRestricted } = await classifyRecordsEntity(em, entityId, { tenantId: auth.tenantId ?? null, organizationId: targetOrgId })

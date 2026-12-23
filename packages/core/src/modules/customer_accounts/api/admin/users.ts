@@ -62,7 +62,11 @@ export async function GET(req: Request) {
       organizationId: organizationScope.selectedId,
     })
   ) {
-    return NextResponse.json({ ok: false, error: 'Insufficient permissions' }, { status: 403 })
+    const { translate } = await resolveTranslations()
+    return NextResponse.json(
+      { ok: false, error: translate('customer_accounts.admin.errors.insufficientPermissions', 'Insufficient permissions') },
+      { status: 403 },
+    )
   }
   let scopedFilterIds = organizationScope.filterIds
   if (

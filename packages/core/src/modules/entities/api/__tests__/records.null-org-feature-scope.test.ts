@@ -75,6 +75,11 @@ const container = {
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({ getAuthFromRequest: jest.fn() }))
 jest.mock('@open-mercato/shared/lib/di/container', () => ({ createRequestContainer: jest.fn(async () => container) }))
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: jest.fn(async () => ({
+    translate: (_key: string, fallback?: string) => fallback ?? _key,
+  })),
+}))
 jest.mock('@open-mercato/core/modules/entities/lib/entityClassification', () => ({
   classifyRecordsEntity: jest.fn(async () => classification),
 }))
@@ -177,6 +182,12 @@ describe('GET /api/entities/records for a tenant-level API key without an organi
         },
       )
 
+      const { resolveTranslations } = await import('@open-mercato/shared/lib/i18n/server')
+      const translate = jest.fn((key: string, fallback?: string) => (
+        key === 'api.errors.forbidden' ? 'Zabroniony' : (fallback ?? key)
+      ))
+      jest.mocked(resolveTranslations).mockResolvedValue({ locale: 'pl', dict: {}, t: translate, translate } as never)
+
       for (const [method, handler] of [['POST', POST], ['PUT', PUT], ['DELETE', DELETE]] as const) {
         const req = makeReq(method)
         await resolveFeatureCheckContext({
@@ -187,7 +198,9 @@ describe('GET /api/entities/records for a tenant-level API key without an organi
         })
         const res = await handler(req)
         expect(res.status).toBe(403)
+        await expect(res.json()).resolves.toEqual({ error: 'Zabroniony' })
       }
+      expect(translate).toHaveBeenCalledWith('api.errors.forbidden', 'Forbidden')
       expect(dataEngine.createCustomEntityRecord).not.toHaveBeenCalled()
       expect(dataEngine.updateCustomEntityRecord).not.toHaveBeenCalled()
       expect(dataEngine.deleteCustomEntityRecord).not.toHaveBeenCalled()
