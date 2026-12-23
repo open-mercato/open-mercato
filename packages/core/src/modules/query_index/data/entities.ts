@@ -33,6 +33,11 @@ import { Entity, Index, PrimaryKey, Property, Unique } from '@mikro-orm/decorato
     `create index "entity_indexes_customer_company_profile_tenant_doc_idx" on "entity_indexes" ("tenant_id", "entity_id") where deleted_at is null and entity_type = 'customers:customer_company_profile' and organization_id is null and tenant_id is not null`,
 })
 @Index({ name: 'entity_indexes_type_tenant_idx', properties: ['entityType', 'tenantId'] })
+@Index({
+  name: 'entity_indexes_type_tenant_org_active_idx',
+  expression:
+    'create index "entity_indexes_type_tenant_org_active_idx" on "entity_indexes" ("entity_type", "tenant_id", "organization_id") where "deleted_at" is null',
+})
 @Unique({
   name: 'entity_indexes_type_entity_org_coalesced_unique',
   properties: ['entityType', 'entityId', 'organizationIdCoalesced'],
