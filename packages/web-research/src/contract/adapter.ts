@@ -76,20 +76,26 @@ export interface SearchAdapter {
 }
 
 /**
+ * Host-supplied runtime capabilities passed outside the tenant-writable
+ * `optionsSchema` (for example an LLM resolver or sidecar options).
+ */
+export type AdapterHostCapabilities = Readonly<Record<string, unknown>>
+
+/**
  * What an adapter package default-exports. A descriptor rather than an instance,
  * because the engine builds one instance per tenant from that tenant's options.
  */
-export type AdapterModule<TOptions = unknown> = {
+export type AdapterModule<TOptions = unknown, THost = AdapterHostCapabilities> = {
   readonly id: string
   readonly kind: AdapterKind
   readonly contractVersion: number
   readonly optionsSchema: z.ZodType<TOptions>
-  createAdapter(options: TOptions): SearchAdapter
+  createAdapter(options: TOptions, host?: THost): SearchAdapter
 }
 
-export function defineAdapterModule<TOptions>(
-  module: AdapterModule<TOptions>,
-): AdapterModule<TOptions> {
+export function defineAdapterModule<TOptions, THost = AdapterHostCapabilities>(
+  module: AdapterModule<TOptions, THost>,
+): AdapterModule<TOptions, THost> {
   return module
 }
 

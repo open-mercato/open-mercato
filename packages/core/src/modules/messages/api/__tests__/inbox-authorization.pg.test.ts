@@ -5,6 +5,10 @@ import type { StartedTestContainer } from 'testcontainers'
 import { Kysely, PostgresDialect, type CompiledQuery } from 'kysely'
 import { createCacheService, runWithCacheTenant } from '@open-mercato/cache'
 import { buildChannelInboxPredicate } from '../../../communication_channels/lib/channel-inbox-predicate'
+import {
+  buildInboundMessagePredicate,
+  findInboundChannelMessageIds,
+} from '../../../communication_channels/lib/inbound-message-predicate'
 import { enrichers } from '../../../communication_channels/data/enrichers'
 import { MikroORM, PostgreSqlDriver } from '@mikro-orm/postgresql'
 import { commandRegistry, type CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
@@ -87,6 +91,8 @@ describePg('actual inbox routes with PostgreSQL and warm legacy caches', () => {
     if (name === 'cache') return cache
     if (name === 'rbacService') return rbac
     if (name === 'communicationChannelsBuildChannelInboxPredicate') return buildChannelInboxPredicate
+    if (name === 'communicationChannelsBuildInboundMessagePredicate') return buildInboundMessagePredicate
+    if (name === 'communicationChannelsIsInboundMessage') return findInboundChannelMessageIds
     throw new Error(`[internal] Unexpected test dependency ${name}`)
   } }
 
@@ -156,7 +162,7 @@ describePg('actual inbox routes with PostgreSQL and warm legacy caches', () => {
     cacheSet.mockClear()
     rbac.userHasAllFeatures.mockClear()
     resolveMessageContextMock.mockResolvedValue({ ctx: { container }, scope: { userId, tenantId, organizationId } })
-    await client.query('truncate messages, message_channel_inbox_states, message_recipients, message_channel_links, channel_thread_mappings, external_conversations, communication_channels')
+    await client.query('truncate messages, message_external_participants, message_channel_inbox_states, message_recipients, message_channel_links, channel_thread_mappings, external_conversations, communication_channels')
     await client.query('insert into communication_channels values ($1,$2,$3,null,null)', [channelId, tenantId, organizationId])
     await client.query('insert into external_conversations values ($1,$2,$3,$4)', [conversationId, channelId, tenantId, organizationId])
     await client.query('insert into channel_thread_mappings values ($1,$2,$3,$4,$5,null)', [conversationId, threadId, channelId, tenantId, organizationId])
@@ -385,10 +391,10 @@ describePg('actual inbox routes with PostgreSQL and warm legacy caches', () => {
     expect(statements).toHaveLength(1)
   })
 
-  it('retains the original recipient branch draft behavior', async () => {
+  it('excludes drafts from the recipient unread count', async () => {
     featuresGranted = false
     await client.query('update messages set is_draft=true')
-    await expect((await unread(countRequest())).json()).resolves.toEqual({ unreadCount: 1 })
+    await expect((await unread(countRequest())).json()).resolves.toEqual({ unreadCount: 0 })
   })
 
   it('reflects an out-of-band recipient read update immediately despite a warmed Inbox payload', async () => {
@@ -405,7 +411,12 @@ describePg('actual inbox routes with PostgreSQL and warm legacy caches', () => {
   it.each(['sent', 'drafts', 'archived'])('retains cache hits for unaffected %s folder', async (folder) => {
     featuresGranted = false
     if (folder === 'archived') await client.query('update message_recipients set archived_at=now()')
-    else await client.query('update messages set sender_user_id=$1,is_draft=$2 where id=$3', [userId, folder === 'drafts', widenedId])
+    else {
+      // Clear the inbound channel link when repurposing widenedId as a user-authored
+      // sent/draft message: inbound channel rows are excluded from sent/drafts (#13873).
+      await client.query('delete from message_channel_links where message_id=$1', [widenedId])
+      await client.query('update messages set sender_user_id=$1,is_draft=$2 where id=$3', [userId, folder === 'drafts', widenedId])
+    }
     const expectedId = folder === 'archived' ? recipientId : widenedId
     const payload: ListPayload = await (await list(request(folder))).json()
     expect(payload.items.map(item => item.id)).toEqual([expectedId])
@@ -483,5 +494,19 @@ describePg('actual inbox routes with PostgreSQL and warm legacy caches', () => {
     const result = await enricher.enrichMany([{ id: widenedId }, { id: recipientId }], { container: null, em, userId, tenantId, organizationId })
     expect(result.find(row => row.id === widenedId)?._reactions).toEqual([])
     expect(result.find(row => row.id === recipientId)?._reactions).toHaveLength(1)
+  })
+
+  it('excludes an inbound-linked channel message from sent, drafts, all, and enrichers for its technical sender (#13873)', async () => {
+    featuresGranted = false
+    await client.query('update messages set sender_user_id=$1 where id=$2', [userId, widenedId])
+    for (const folder of ['sent', 'drafts', 'all'] as const) {
+      const payload: ListPayload = await (await list(request(folder))).json()
+      expect(payload.items.map(item => item.id)).not.toContain(widenedId)
+    }
+    const enricher = enrichers.find(entry => entry.id === 'communication_channels.message-reactions')
+    if (!enricher?.enrichMany) throw new Error('[internal] Missing reaction enricher')
+    const enriched = await enricher.enrichMany([{ id: widenedId }, { id: recipientId }], { container, em, userId, tenantId, organizationId })
+    expect(enriched.find(row => row.id === widenedId)?._reactions).toEqual([])
+    expect(enriched.find(row => row.id === recipientId)?._reactions).toHaveLength(1)
   })
 })
