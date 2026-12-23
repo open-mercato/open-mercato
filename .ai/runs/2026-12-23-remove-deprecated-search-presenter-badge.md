@@ -34,6 +34,8 @@ Remove the deprecated, unrendered `badge` field from `SearchResultPresenter` (`@
 
 ## Progress
 
+PR: #14131
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Core types and search package
@@ -52,4 +54,4 @@ Remove the deprecated, unrendered `badge` field from `SearchResultPresenter` (`@
 
 ### Phase 4: Validation
 
-- [ ] 4.1 Run deprecation check, i18n checks, package builds, typecheck, and tests
+- [x] 4.1 Run deprecation check, i18n checks, package builds, typecheck, and tests — verified (local mode)
