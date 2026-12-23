@@ -1,7 +1,11 @@
 import type { PaymentGatewayPresentationRequest } from '@open-mercato/shared/modules/payment_gateways/types'
 import type Stripe from 'stripe'
 import { decimalToNumber, decimalToString, divideDecimals, roundDecimal, toDecimal } from '@open-mercato/shared/lib/decimal'
+import { ISO_4217_MINOR_UNITS } from '@open-mercato/shared/lib/isoCurrencyMinorUnits'
 
+// Stripe zero-decimal currencies (https://docs.stripe.com/currencies).
+// UGX and ISK are intentionally omitted: Stripe requires two-decimal minor-unit
+// representation (trailing `00`) for backward compatibility.
 const ZERO_DECIMAL_CURRENCIES = new Set([
   'BIF',
   'CLP',
@@ -13,7 +17,6 @@ const ZERO_DECIMAL_CURRENCIES = new Set([
   'MGA',
   'PYG',
   'RWF',
-  'UGX',
   'VND',
   'VUV',
   'XAF',
@@ -21,17 +24,61 @@ const ZERO_DECIMAL_CURRENCIES = new Set([
   'XPF',
 ])
 
-function isZeroDecimalCurrency(currencyCode: string): boolean {
-  return ZERO_DECIMAL_CURRENCIES.has(currencyCode.toUpperCase())
+// Stripe three-decimal currencies (https://docs.stripe.com/currencies).
+const THREE_DECIMAL_CURRENCIES = new Set([
+  'BHD',
+  'JOD',
+  'KWD',
+  'OMR',
+  'TND',
+])
+
+// Currencies that ISO 4217 defines as zero-decimal but Stripe represents with factor 100.
+const TWO_DECIMAL_OVERRIDE_CURRENCIES = new Set([
+  'ISK',
+  'UGX',
+])
+
+const SUPPORTED_CURRENCY_DECIMALS: ReadonlyMap<string, 0 | 2 | 3> = (() => {
+  const map = new Map<string, 0 | 2 | 3>()
+  for (const code of ZERO_DECIMAL_CURRENCIES) map.set(code, 0)
+  for (const code of THREE_DECIMAL_CURRENCIES) map.set(code, 3)
+  for (const code of TWO_DECIMAL_OVERRIDE_CURRENCIES) map.set(code, 2)
+  for (const [code, minorUnits] of Object.entries(ISO_4217_MINOR_UNITS)) {
+    if (minorUnits === 2 && !map.has(code)) {
+      map.set(code, 2)
+    }
+  }
+  return map
+})()
+
+export const STRIPE_SUPPORTED_CURRENCIES: readonly string[] = Object.freeze(
+  Array.from(SUPPORTED_CURRENCY_DECIMALS.keys()).sort(),
+)
+
+function resolveCurrencyDecimals(currencyCode: string): 0 | 2 | 3 {
+  if (typeof currencyCode !== 'string') {
+    throw new Error(`Unsupported Stripe currency: ${String(currencyCode)}`)
+  }
+  const normalized = currencyCode.trim().toUpperCase()
+  const decimals = SUPPORTED_CURRENCY_DECIMALS.get(normalized)
+  if (decimals === undefined) {
+    const label = normalized.length > 0 ? normalized.slice(0, 16) : '<empty>'
+    throw new Error(`Unsupported Stripe currency: ${label}`)
+  }
+  return decimals
 }
 
-function minorUnitFactor(currencyCode: string): number {
-  return isZeroDecimalCurrency(currencyCode) ? 1 : 100
+function minorUnitFactor(decimals: 0 | 2 | 3): 1 | 100 | 1000 {
+  if (decimals === 0) return 1
+  if (decimals === 3) return 1000
+  return 100
 }
 
 /** Stripe minor units (rounded half-up) for an amount given as a number or an exact decimal string. */
 export function toCents(amount: number | string, currencyCode: string): number {
-  return decimalToNumber(roundDecimal(toDecimal(amount).times(minorUnitFactor(currencyCode)), 0))
+  const decimals = resolveCurrencyDecimals(currencyCode)
+  return decimalToNumber(roundDecimal(toDecimal(amount).times(minorUnitFactor(decimals)), 0))
 }
 
 export function fromCents(amount: number, currencyCode: string): number {
@@ -40,7 +87,8 @@ export function fromCents(amount: number, currencyCode: string): number {
 
 /** Exact decimal string for a Stripe minor-unit amount. */
 export function fromCentsExact(amount: number, currencyCode: string): string {
-  return decimalToString(divideDecimals(amount, minorUnitFactor(currencyCode), 2))
+  const decimals = resolveCurrencyDecimals(currencyCode)
+  return decimalToString(divideDecimals(amount, minorUnitFactor(decimals), decimals))
 }
 
 export function stripeIdempotencyOptions(idempotencyKey?: string): { idempotencyKey: string } | undefined {
