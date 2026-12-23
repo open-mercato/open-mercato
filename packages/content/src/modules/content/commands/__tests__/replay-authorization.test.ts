@@ -10,18 +10,22 @@ const ORG_A = '33333333-3333-4333-8333-333333333333'
 const DOMAIN_ID = '44444444-4444-4444-8444-444444444444'
 const DOC_ID = '55555555-5555-4555-8555-555555555555'
 
-type ActorKind = 'tenantAdmin' | 'otherTenantAdmin' | 'superadminWithTenant' | 'superadminGlobal'
+type ActorKind = 'tenantAdmin' | 'spoofedSuperadminRole' | 'otherTenantAdmin' | 'superadminWithTenant' | 'superadminGlobal' | 'unauthenticated'
 
 function makeActorAuth(kind: ActorKind) {
   switch (kind) {
     case 'tenantAdmin':
       return { sub: 'tenant-admin-a', tenantId: TENANT_A, orgId: ORG_A, isSuperAdmin: false, roles: ['admin'] }
+    case 'spoofedSuperadminRole':
+      return { sub: 'spoofed-admin', tenantId: TENANT_A, orgId: ORG_A, isSuperAdmin: false, roles: ['superadmin'] }
     case 'otherTenantAdmin':
       return { sub: 'tenant-admin-b', tenantId: TENANT_B, orgId: null, isSuperAdmin: false, roles: ['admin'] }
     case 'superadminWithTenant':
       return { sub: 'superadmin', tenantId: TENANT_A, orgId: ORG_A, isSuperAdmin: true, roles: ['superadmin'] }
     case 'superadminGlobal':
       return { sub: 'superadmin', tenantId: null, orgId: null, isSuperAdmin: true, roles: ['superadmin'] }
+    case 'unauthenticated':
+      return null
   }
 }
 
@@ -42,11 +46,11 @@ function makeCtx(actor: ActorKind, em: Record<string, unknown>): CommandRuntimeC
   const auth = makeActorAuth(actor)
   return {
     auth,
-    selectedOrganizationId: auth.orgId,
+    selectedOrganizationId: auth?.orgId ?? null,
     container: {
       resolve: (name: string) => {
         if (name === 'em') return em
-        if (name === 'rbacService') return { loadAcl: async () => ({ isSuperAdmin: auth.isSuperAdmin }) }
+        if (name === 'rbacService') return { loadAcl: async () => ({ isSuperAdmin: auth?.isSuperAdmin === true }) }
         throw new Error(`missing ${name}`)
       },
     },
@@ -343,6 +347,38 @@ describe('content command replay authorization (issue #13903)', () => {
       ).resolves.toBeUndefined()
       expect(txEm.findOne).toHaveBeenCalled()
       expect(baseEm.fork).not.toHaveBeenCalled()
+    })
+
+    it('rejects spoofed superadmin role name (403) and unauthenticated caller (401) on instance-scoped replay', async () => {
+      const handler = commandRegistry.get(commandId)!
+      const liveRow = Object.assign(new LegalDocument(), {
+        id: DOC_ID,
+        tenantId: null,
+        kind: 'privacy',
+        version: 1,
+        status: 'draft',
+        locales: { en: { title: 'Privacy', markdown: 'Body' } },
+      })
+      const em = makeEm(liveRow)
+      const logEntry = legalDocLogEntry(kind, null)
+
+      await expect(
+        handler.authorizeReplay!({
+          operation: 'undo',
+          input: logEntry.commandPayload.__redoInput,
+          ctx: makeCtx('spoofedSuperadminRole', em),
+          logEntry,
+        } as CommandReplayAuthorizationArgs<unknown>),
+      ).rejects.toMatchObject({ status: 403 })
+
+      await expect(
+        handler.authorizeReplay!({
+          operation: 'undo',
+          input: logEntry.commandPayload.__redoInput,
+          ctx: makeCtx('unauthenticated', em),
+          logEntry,
+        } as CommandReplayAuthorizationArgs<unknown>),
+      ).rejects.toMatchObject({ status: 401 })
     })
   })
 })

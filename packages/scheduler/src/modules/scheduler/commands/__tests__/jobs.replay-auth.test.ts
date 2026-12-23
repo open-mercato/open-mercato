@@ -33,10 +33,10 @@ const ORG_A = 'org-a'
 const ORG_B = 'org-b'
 const JOB_ID = 'job-replay-1'
 
-function loadCommands(setup?: () => void): Record<CommandKind, CommandHandler<any, any>> {
-  let create: CommandHandler<any, any> | undefined
-  let update: CommandHandler<any, any> | undefined
-  let del: CommandHandler<any, any> | undefined
+function loadCommands(setup?: () => void): Record<CommandKind, CommandHandler<unknown, unknown>> {
+  let create: CommandHandler<unknown, unknown> | undefined
+  let update: CommandHandler<unknown, unknown> | undefined
+  let del: CommandHandler<unknown, unknown> | undefined
   jest.isolateModules(() => {
     setup?.()
     require('../jobs')
@@ -318,6 +318,18 @@ describe('scheduler.jobs replay authorization (issue #13903)', () => {
         input: {},
         ctx,
         logEntry: makeLogEntry('update', badQueueOverrides),
+      } as CommandReplayAuthorizationArgs<unknown>),
+    ).rejects.toMatchObject({ status: 422 })
+
+    await expect(
+      commands.update.authorizeReplay!({
+        operation: 'redo',
+        input: { id: JOB_ID, targetType: 'queue', targetQueue: 'scheduler-test', targetPayload: { mode: 'forged' } },
+        ctx,
+        logEntry: makeLogEntry('update', {
+          ...badQueueOverrides,
+          targetPayload: { mode: 'safe' },
+        }),
       } as CommandReplayAuthorizationArgs<unknown>),
     ).rejects.toMatchObject({ status: 422 })
 

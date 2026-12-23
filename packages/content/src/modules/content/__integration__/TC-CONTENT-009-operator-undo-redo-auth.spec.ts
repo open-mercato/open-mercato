@@ -181,8 +181,9 @@ test.describe('TC-CONTENT-009: Operator undo/redo authorization for content comm
     const superadminToken = await getAuthToken(request, 'superadmin')
     const adminToken = await getAuthToken(request, 'admin')
     const stamp = uniqueStamp()
-    const instanceKind = `qa_inst_${stamp.replace(/-/g, '').slice(0, 12)}`
-    const tenantKind = `qa_ten_${stamp.replace(/-/g, '').slice(0, 12)}`
+    const suffix = stamp.replace(/-/g, '')
+    const instanceKind = `qa_inst_${suffix}`
+    const tenantKind = `qa_ten_${suffix}`
     const createdDocIds: string[] = []
 
     try {

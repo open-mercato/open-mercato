@@ -789,13 +789,14 @@ describe('feature_toggles.global commands', () => {
         ] as const
 
         it.each(commandCases)('$id rejects non-super-admin on undo and redo via authorizeReplay and direct handlers', async ({ id, hasDirectRedo }) => {
-            let cmd: any
+            let cmd: CommandHandler<unknown, unknown> | undefined
             jest.isolateModules(() => {
                 require('../global')
                 cmd = registerCommand.mock.calls.find(([registered]) => registered.id === id)?.[0]
             })
             expect(cmd).toBeDefined()
-            expect(cmd.authorizeReplay).toBeDefined()
+            expect(cmd?.authorizeReplay).toBeDefined()
+            const command = cmd as CommandHandler<unknown, unknown>
 
             const toggleId = '123e4567-e89b-12d3-a456-426614174000'
             const snapshot = {
@@ -824,33 +825,36 @@ describe('feature_toggles.global commands', () => {
                 flush: jest.fn().mockResolvedValue(undefined),
             }
             const container = { resolve: jest.fn(() => em) }
-            const tenantAdminCtx: any = {
+            const tenantAdminCtx = {
                 container,
                 auth: { isSuperAdmin: false, tenantId: 'tenant-a', orgId: 'org-a', roles: ['superadmin'] },
-            }
+            } as unknown as CommandRuntimeContext
 
             await expect(
-                Promise.resolve().then(() => cmd.authorizeReplay({ operation: 'undo', input: {}, ctx: tenantAdminCtx, logEntry })),
+                Promise.resolve().then(() => command.authorizeReplay!({ operation: 'undo', input: {}, ctx: tenantAdminCtx, logEntry })),
             ).rejects.toMatchObject({ status: 403 })
             await expect(
-                Promise.resolve().then(() => cmd.authorizeReplay({ operation: 'redo', input: {}, ctx: tenantAdminCtx, logEntry })),
+                Promise.resolve().then(() => command.authorizeReplay!({ operation: 'redo', input: {}, ctx: tenantAdminCtx, logEntry })),
             ).rejects.toMatchObject({ status: 403 })
-            await expect(cmd.undo({ input: {}, ctx: tenantAdminCtx, logEntry })).rejects.toMatchObject({ status: 403 })
+            await expect(command.undo!({ input: {}, ctx: tenantAdminCtx, logEntry })).rejects.toMatchObject({ status: 403 })
             if (hasDirectRedo) {
-                await expect(cmd.redo({ input: {}, ctx: tenantAdminCtx, logEntry })).rejects.toMatchObject({ status: 403 })
+                await expect(command.redo!({ input: {}, ctx: tenantAdminCtx, logEntry })).rejects.toMatchObject({ status: 403 })
             }
 
             expect(em.flush).not.toHaveBeenCalled()
             expect(em.persist).not.toHaveBeenCalled()
             expect(em.remove).not.toHaveBeenCalled()
 
-            const superAdminCtx: any = { container, auth: { isSuperAdmin: true, tenantId: 'tenant-a', orgId: 'org-a' } }
-            expect(() => cmd.authorizeReplay({ operation: 'undo', input: {}, ctx: superAdminCtx, logEntry })).not.toThrow()
-            expect(() => cmd.authorizeReplay({ operation: 'redo', input: {}, ctx: superAdminCtx, logEntry })).not.toThrow()
+            const superAdminCtx = {
+                container,
+                auth: { isSuperAdmin: true, tenantId: 'tenant-a', orgId: 'org-a' },
+            } as unknown as CommandRuntimeContext
+            expect(() => command.authorizeReplay!({ operation: 'undo', input: {}, ctx: superAdminCtx, logEntry })).not.toThrow()
+            expect(() => command.authorizeReplay!({ operation: 'redo', input: {}, ctx: superAdminCtx, logEntry })).not.toThrow()
 
-            const systemActorCtx: any = { container, auth: null, systemActor: true }
-            expect(() => cmd.authorizeReplay({ operation: 'undo', input: {}, ctx: systemActorCtx, logEntry })).not.toThrow()
-            expect(() => cmd.authorizeReplay({ operation: 'redo', input: {}, ctx: systemActorCtx, logEntry })).not.toThrow()
+            const systemActorCtx = { container, auth: null, systemActor: true } as unknown as CommandRuntimeContext
+            expect(() => command.authorizeReplay!({ operation: 'undo', input: {}, ctx: systemActorCtx, logEntry })).not.toThrow()
+            expect(() => command.authorizeReplay!({ operation: 'redo', input: {}, ctx: systemActorCtx, logEntry })).not.toThrow()
         })
     })
 })

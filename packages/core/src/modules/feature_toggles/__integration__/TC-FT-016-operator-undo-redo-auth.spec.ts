@@ -17,6 +17,8 @@ import {
   uniqueUndoIdentifier,
 } from './undoTestHelpers'
 
+export const integrationMeta = { dependsOnModules: ['feature_toggles', 'query_index', 'audit_logs'] }
+
 async function settleAuditClock(): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, 50))
 }
