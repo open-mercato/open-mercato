@@ -15,7 +15,7 @@
 
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
-| 1 | 1.1 | Spec rev 6.9: buyer route rules, message cap, clock skew, changelog | inline | todo | — |
+| 1 | 1.1 | Spec rev 6.9: buyer route rules, message cap, clock skew, changelog | inline | done | pending |
 | 2 | 2.1 | Buyer schemas, message limit, buyer participant, customer_accounts optional dependency | inline | todo | — |
 | 2 | 2.2 | Buyer rate limits: two buckets, fail closed, unknown client IP flagged once | inline | todo | — |
 | 2 | 2.3 | Buyer identity: token header, host scope, identified binding, error mapper | inline | todo | — |
