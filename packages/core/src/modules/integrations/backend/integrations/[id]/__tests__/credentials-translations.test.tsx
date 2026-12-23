@@ -207,6 +207,32 @@ describe('Polish integration credential forms (#9966)', () => {
     await waitFor(() => expect(container).toHaveTextContent('Pole „Adres URL Akeneo” musi zawierać prawidłowy adres URL http(s).'))
     expect(apiCallMock.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(false)
   })
+
+  it('rejects an invalid fromAddress inline before sending PUT and accepts a valid one (#5815)', async () => {
+    const emailProvider: IntegrationDefinition = {
+      id: 'channel_ses',
+      title: 'Amazon SES',
+      category: 'communication',
+      credentials: {
+        fields: [
+          { key: 'region', label: 'AWS region', type: 'text', required: true },
+          { key: 'fromAddress', label: 'From address', type: 'text', required: true },
+        ],
+      },
+    }
+    mockProvider(emailProvider)
+    const { container } = renderWithProviders(<IntegrationDetailPage params={{ id: 'channel_ses' }} />, { dict, locale: 'pl' })
+    await waitFor(() => expect(container.querySelector('form')).not.toBeNull())
+    const fromInput = container.querySelector('[data-crud-field-id="fromAddress"] input')!
+    fireEvent.change(fromInput, { target: { value: 'NOT-AN-EMAIL-1234' } })
+    await act(async () => { fireEvent.submit(container.querySelector('form')!) })
+    await waitFor(() => expect(container).toHaveTextContent('Pole „From address” musi zawierać prawidłowy adres e-mail.'))
+    expect(apiCallMock.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(false)
+
+    fireEvent.change(fromInput, { target: { value: 'ok@example.com' } })
+    await act(async () => { fireEvent.submit(container.querySelector('form')!) })
+    await waitFor(() => expect(apiCallMock.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(true))
+  })
 })
 
 const englishDict = { ...gateway_tpayEn, ...gateway_stripeEn, ...sync_akeneoEn }
