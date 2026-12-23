@@ -2,8 +2,11 @@ import { NextResponse } from 'next/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { organizationScopeRequiredResponse } from '@open-mercato/shared/lib/auth/organizationScope'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import type { ProgressService } from '@open-mercato/core/modules/progress/lib/progressService'
 import { getSyncQueue } from '@open-mercato/core/modules/data_sync/lib/queue'
 import {
@@ -22,7 +25,7 @@ const responseSchema = z.object({
 })
 
 export const metadata = {
-  POST: { requireAuth: true, requireFeatures: ['data_sync.configure'] },
+  POST: { requireAuth: true, requireFeatures: ['data_sync.configure', 'catalog.products.manage'] },
 }
 
 export const openApi = {
@@ -32,7 +35,7 @@ export const openApi = {
 
 export async function POST(req: Request) {
   const auth = await getAuthFromRequest(req)
-  if (!auth?.tenantId || !auth.orgId) {
+  if (!auth?.tenantId) {
     return NextResponse.json(responseSchema.parse({
       ok: false,
       progressJobId: null,
@@ -50,10 +53,23 @@ export async function POST(req: Request) {
   }
 
   const container = await createRequestContainer()
+  let organizationId: string | null
+  try {
+    organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
+  } catch (error) {
+    if (isCrudHttpError(error)) {
+      return NextResponse.json(error.body, { status: error.status, headers: error.headers })
+    }
+    throw error
+  }
+  if (!organizationId) {
+    return organizationScopeRequiredResponse()
+  }
+
   const em = container.resolve('em') as EntityManager
   const progressService = container.resolve('progressService') as ProgressService
   const scope = {
-    organizationId: auth.orgId,
+    organizationId,
     tenantId: auth.tenantId,
     userId: auth.sub,
   }
@@ -81,7 +97,7 @@ export async function POST(req: Request) {
     },
     {
       tenantId: auth.tenantId,
-      organizationId: auth.orgId,
+      organizationId,
       userId: auth.sub,
     },
   )
