@@ -24,6 +24,7 @@ export type ExternalRuntimeToolDescriptor = {
   timeoutMs: number
   subjectArg: string | null
   inputJsonSchema: Record<string, unknown>
+  mcp?: AiToolDefinition['mcp']
 }
 
 export type ExternalRuntimeToolFilter = {
@@ -70,6 +71,7 @@ export function toExternalRuntimeToolDescriptor(tool: McpToolDefinition): Extern
     timeoutMs: resolveExternalRuntimeTimeoutMs(tool),
     subjectArg,
     inputJsonSchema: buildExternalRuntimeInputJsonSchema(tool, subjectArg),
+    ...(aiTool.mcp ? { mcp: aiTool.mcp } : {}),
   }
 }
 

@@ -304,7 +304,7 @@
   "elevenlabs.tools.none": "Żadne narzędzia nie są jeszcze udostępnione zewnętrznym środowiskom wykonawczym.",
   "elevenlabs.tools.writes": "Zapisuje dane",
   "elevenlabs.tools.writesBlocked": "Zapis zablokowany (Zatwierdzenie/Odmowa)",
-  "elevenlabs.tools.writesDirectActive": "Bezpośredni · zapis aktywny",
+  "elevenlabs.tools.writesDirectActive": "Bezpośredni — zapis aktywny",
   "elevenlabs.tools.writesInactive": "Zapis nieaktywny",
   "elevenlabs.variables.add": "Dodaj zmienną",
   "elevenlabs.variables.help": "Każdą zmienną dynamiczną używaną w prompcie ElevenLabs można wypełnić z obiektu rozmowy, danych startowych lub stałej wartości.",

@@ -14,6 +14,7 @@ import { conflict, CrudHttpError, forbidden } from '@open-mercato/shared/lib/cru
 import { acquireAdvisoryXactLock } from '@open-mercato/shared/lib/db/advisoryLock'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   AiMcpToolPolicyRepository,
   MCP_TOOL_POLICY_RESOURCE_KIND,
@@ -148,6 +149,14 @@ async function schedulePostCommitSideEffects(
       )
     } catch (error) {
       logger.warn('Failed to emit ai_assistant.mcp_tool_policy.updated event', { err: error })
+      reportTelemetryError(error, {
+        module: 'ai_assistant',
+        code: 'ai_assistant.mcp_tool_policy_event_emit_failed',
+        attributes: {
+          tenantId: params.tenantId,
+          organizationId: params.organizationId ?? 'null',
+        },
+      })
     }
   }
 

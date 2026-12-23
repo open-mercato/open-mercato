@@ -178,7 +178,7 @@ export function assertValidMcpExposureConfig(
 
 /**
  * @deprecated An invalid `OM_MCP_MUTATION_MODE` is now a startup error; use
- * `findMcpExposureConfigError` / `assertValidMcpExposureConfig`.
+ * `findMcpExposureConfigError` / `assertValidMcpExposureConfig` (earliest-removal=0.14.0).
  */
 export function collectMcpExposureWarnings(env: McpExposureEnv): string[] {
   const raw = env.OM_MCP_MUTATION_MODE

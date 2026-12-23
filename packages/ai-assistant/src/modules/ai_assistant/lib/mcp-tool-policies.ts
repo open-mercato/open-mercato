@@ -67,6 +67,7 @@ function resolveEmStrict(container: ResolverLike | null | undefined): EntityMana
 
 function forkCleanEm(em: EntityManager): EntityManager {
   if (typeof (em as { fork?: unknown }).fork === 'function') {
+    // Clear identity map so long-lived MCP sidecars and request paths always read fresh committed DB state.
     return em.fork({ clear: true })
   }
   return em
@@ -346,6 +347,14 @@ export async function invalidateMcpToolPolicyCache(
       err,
       tenantId: params.tenantId,
       organizationId: params.organizationId,
+    })
+    reportTelemetryError(err, {
+      module: 'ai_assistant',
+      code: 'ai_assistant.mcp_tool_policy_cache_invalidate_failed',
+      attributes: {
+        tenantId: params.tenantId,
+        organizationId: params.organizationId ?? 'null',
+      },
     })
   }
 }

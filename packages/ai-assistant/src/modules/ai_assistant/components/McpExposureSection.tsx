@@ -63,6 +63,17 @@ function mutationModeLabel(t: TranslateFn, mode: McpMutationMode): string {
   }
 }
 
+function ceilingModeLabel(t: TranslateFn, mode: McpMutationMode): string {
+  switch (mode) {
+    case 'deny':
+      return t('ai_assistant.mcpPolicies.modes.deny', 'Deny')
+    case 'approval':
+      return t('ai_assistant.mcpPolicies.modes.approval', 'Approval')
+    default:
+      return t('ai_assistant.mcpPolicies.modes.direct', 'Direct')
+  }
+}
+
 function computePostureCounts(view: McpExposureView) {
   let direct = 0
   let directDestructive = 0
@@ -99,7 +110,7 @@ export function McpExposureSectionContent({ view }: { view: McpExposureView }) {
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4" data-mcp-exposure-posture="">
-        <div className="rounded-md border bg-muted/20 p-3">
+        <div className="rounded-md bg-muted/20 p-3">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-medium text-muted-foreground">
               {t('ai_assistant.mcpPolicies.kpi.direct', 'Direct')}
@@ -113,7 +124,7 @@ export function McpExposureSectionContent({ view }: { view: McpExposureView }) {
             )}
           </div>
         </div>
-        <div className="rounded-md border bg-muted/20 p-3">
+        <div className="rounded-md bg-muted/20 p-3">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-medium text-muted-foreground">
               {t('ai_assistant.mcpPolicies.kpi.approval', 'Approval')}
@@ -123,7 +134,7 @@ export function McpExposureSectionContent({ view }: { view: McpExposureView }) {
             </StatusBadge>
           </div>
         </div>
-        <div className="rounded-md border bg-muted/20 p-3">
+        <div className="rounded-md bg-muted/20 p-3">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-medium text-muted-foreground">
               {t('ai_assistant.mcpPolicies.kpi.deny', 'Deny')}
@@ -133,7 +144,7 @@ export function McpExposureSectionContent({ view }: { view: McpExposureView }) {
             </StatusBadge>
           </div>
         </div>
-        <div className="rounded-md border bg-muted/20 p-3">
+        <div className="rounded-md bg-muted/20 p-3">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-medium text-muted-foreground">
               {t('ai_assistant.mcpPolicies.kpi.readOnly', 'Read-only')}
@@ -143,7 +154,7 @@ export function McpExposureSectionContent({ view }: { view: McpExposureView }) {
         </div>
       </div>
 
-      <dl className="flex flex-wrap items-center gap-x-6 gap-y-2 rounded-md border bg-muted/30 px-3 py-2 text-xs">
+      <dl className="flex flex-wrap items-center gap-x-6 gap-y-2 rounded-md bg-muted/30 px-3 py-2 text-xs">
         <div className="flex items-center gap-2">
           <dt className="font-medium text-muted-foreground">
             {t('ai_assistant.mcp.exposure.mutationModeLabel', 'Mutation mode')}:
@@ -156,7 +167,7 @@ export function McpExposureSectionContent({ view }: { view: McpExposureView }) {
               {t('ai_assistant.mcpPolicies.env.ceilingLabel', 'Server ceiling')}:
             </dt>
             <dd>
-              <Badge variant="outline">{view.envCeiling}</Badge>
+              <Badge variant="outline">{ceilingModeLabel(t, view.envCeiling)}</Badge>
             </dd>
           </div>
         ) : null}
@@ -192,7 +203,7 @@ export function McpExposureSection() {
         <Button asChild variant="outline" size="sm" className="shrink-0">
           <Link href="/backend/config/ai-assistant/mcp-tools" data-mcp-exposure-manage-link="">
             {t('ai_assistant.mcp.exposure.manageTools', 'Manage MCP tools')}
-            <ArrowRight className="size-3.5" aria-hidden="true" />
+            <ArrowRight className="size-4" aria-hidden="true" />
           </Link>
         </Button>
       </div>

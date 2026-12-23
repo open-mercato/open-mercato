@@ -42,7 +42,10 @@ test.describe('TC-ELEVENLABS-009: ElevenLabs per-tool write policy status', () =
         data: { overrides: { [eligibleWrite!.name]: 'direct' } },
       })
       if (putDirect.status() === 400) {
-        test.skip(true, 'Active server ceiling prevents per-tool direct overrides in this environment')
+        const errBody = await readJsonSafe<{ code?: string }>(putDirect)
+        if (errBody?.code === 'exceeds_env_ceiling') {
+          test.skip(true, 'Active server ceiling prevents per-tool direct overrides in this environment')
+        }
       }
       expect(putDirect.status(), await putDirect.text()).toBe(200)
 
@@ -72,6 +75,12 @@ test.describe('TC-ELEVENLABS-009: ElevenLabs per-tool write policy status', () =
       const revokedCandidate = afterRevoke?.items.find((item) => item.name === eligibleWrite!.name)
       expect(revokedCandidate?.writeActive).toBe(false)
       expect(revokedCandidate?.effectiveMutationMode).toBe('deny')
+
+      const statusAfterRevoke = await readJsonSafe<{ writesEnabled?: boolean }>(
+        await apiRequest(request, 'GET', STATUS_PATH, { token: adminToken }),
+      )
+      const anyRemainingActive = afterRevoke?.items.some((item) => item.writeActive) ?? false
+      expect(statusAfterRevoke?.writesEnabled).toBe(anyRemainingActive)
     } finally {
       await apiRequest(request, 'DELETE', POLICIES_PATH, { token: adminToken }).catch(() => undefined)
     }

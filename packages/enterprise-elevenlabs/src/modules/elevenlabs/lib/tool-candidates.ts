@@ -72,6 +72,7 @@ export async function loadToolCandidates(filter?: ToolCandidateFilter): Promise<
           {
             name: descriptor.name,
             isMutation: descriptor.isMutation,
+            ...(descriptor.mcp ? { mcp: descriptor.mcp } : {}),
           },
           policyContext.policy,
         )

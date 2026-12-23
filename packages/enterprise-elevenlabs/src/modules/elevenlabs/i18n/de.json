@@ -304,7 +304,7 @@
   "elevenlabs.tools.none": "Es sind noch keine Tools für externe Laufzeitumgebungen freigegeben.",
   "elevenlabs.tools.writes": "Schreibt Daten",
   "elevenlabs.tools.writesBlocked": "Schreibvorgänge blockiert (Genehmigung/Ablehnen)",
-  "elevenlabs.tools.writesDirectActive": "Direkt · Schreiben aktiv",
+  "elevenlabs.tools.writesDirectActive": "Direkt — Schreiben aktiv",
   "elevenlabs.tools.writesInactive": "Schreiben inaktiv",
   "elevenlabs.variables.add": "Variable hinzufügen",
   "elevenlabs.variables.help": "Jede im ElevenLabs-Prompt verwendete dynamische Variable kann aus dem Gesprächsobjekt, der Starteingabe oder einem festen Wert befüllt werden.",

@@ -8,6 +8,7 @@ import {
 } from '@open-mercato/core/helpers/integration/authFixtures'
 import { createDealFixture } from '@open-mercato/core/helpers/integration/crmFixtures'
 import { getTokenContext, getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { createMultiOrgAdmin, type ScopedActor } from '@open-mercato/core/helpers/integration/scopedActorFixtures'
 import {
   OPTIMISTIC_LOCK_HEADER_NAME,
   OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION,
@@ -27,7 +28,7 @@ import {
   type McpHttpServerHandle,
 } from './helpers/mcpHttpServer'
 
-export const integrationMeta = { dependsOnModules: ['customers'] }
+export const integrationMeta = { dependsOnModules: ['customers', 'audit_logs'] }
 
 const POLICIES_PATH = '/api/ai_assistant/mcp-policies'
 
@@ -37,6 +38,7 @@ type PolicyToolItem = {
   isDestructive: boolean
   effectiveMutationMode: 'deny' | 'approval' | 'direct' | null
   storedOverride: 'deny' | 'approval' | 'direct' | null
+  inheritedTenantOverride?: 'deny' | 'approval' | 'direct' | null
   allowedMutationModes: Array<'deny' | 'approval' | 'direct'>
 }
 
@@ -109,18 +111,37 @@ test.describe('TC-AI-MCP-POLICY-020: Per-tool MCP mutation policies', () => {
       })
       expect(forbiddenPut.status(), 'settings.manage without mcp_policies.manage must be 403').toBe(403)
 
-      // Destructive confirmation gate (400 without confirmDestructiveDirect)
-      if (destructiveTool) {
-        const unconfirmed = await apiRequest(request, 'PUT', POLICIES_PATH, {
-          token: adminToken,
-          data: { overrides: { [destructiveTool.name]: 'direct' } },
-        })
-        expect(unconfirmed.status()).toBe(400)
-        expect((await readJsonSafe<{ code?: string }>(unconfirmed))?.code).toBe('destructive_confirmation_required')
-      }
+      // Destructive confirmation gate (400 without confirmDestructiveDirect, 200 with explicit confirmation)
+      expect(destructiveTool, 'at least one destructive mutation tool should exist').toBeTruthy()
+      const unconfirmed = await apiRequest(request, 'PUT', POLICIES_PATH, {
+        token: adminToken,
+        data: { overrides: { [destructiveTool!.name]: 'direct' } },
+      })
+      expect(unconfirmed.status()).toBe(400)
+      expect((await readJsonSafe<{ code?: string }>(unconfirmed))?.code).toBe('destructive_confirmation_required')
+
+      const confirmedDirect = await apiRequest(request, 'PUT', POLICIES_PATH, {
+        token: adminToken,
+        data: {
+          overrides: { [destructiveTool!.name]: 'direct' },
+          confirmDestructiveDirect: [destructiveTool!.name],
+        },
+      })
+      expect(confirmedDirect.status(), await confirmedDirect.text()).toBe(200)
+      const confirmedSnapshot = await readJsonSafe<PoliciesSnapshot>(confirmedDirect)
+      expect(
+        confirmedSnapshot?.tools.find((item) => item.name === destructiveTool!.name)?.storedOverride,
+      ).toBe('direct')
+
+      // Reset destructive override before testing optimistic lock and audit undo
+      const resetAfterDestructive = await apiRequest(request, 'DELETE', POLICIES_PATH, { token: adminToken })
+      expect(resetAfterDestructive.status(), await resetAfterDestructive.text()).toBe(200)
+      const resetSnapshot = await readJsonSafe<PoliciesSnapshot>(
+        await apiRequest(request, 'GET', POLICIES_PATH, { token: adminToken }),
+      )
 
       // First save with optimistic lock header
-      const lockHeader = initial!.updatedAt ?? OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION
+      const lockHeader = resetSnapshot!.updatedAt ?? OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION
       const firstPut = await apiRequest(request, 'PUT', POLICIES_PATH, {
         token: adminToken,
         headers: { [OPTIMISTIC_LOCK_HEADER_NAME]: lockHeader },
@@ -142,19 +163,18 @@ test.describe('TC-AI-MCP-POLICY-020: Per-tool MCP mutation policies', () => {
       expect(stalePut.status()).toBe(409)
       expect((await readJsonSafe<{ code?: string }>(stalePut))?.code).toBe('optimistic_lock_conflict')
 
-      // Audit undo restores default state when undoToken is recorded
-      if (saved?.undoToken) {
-        const undoRes = await apiRequest(request, 'POST', '/api/audit_logs/audit-logs/actions/undo', {
-          token: adminToken,
-          data: { undoToken: saved.undoToken },
-        })
-        expect(undoRes.status(), await undoRes.text()).toBe(200)
-        const afterUndo = await readJsonSafe<PoliciesSnapshot>(
-          await apiRequest(request, 'GET', POLICIES_PATH, { token: adminToken }),
-        )
-        const restored = afterUndo?.tools.find((item) => item.name === safeMutationTool!.name)
-        expect(restored?.storedOverride).toBeNull()
-      }
+      // Audit undo restores default state unconditionally
+      expect(saved?.undoToken, 'PUT /api/ai_assistant/mcp-policies must return undoToken').toBeTruthy()
+      const undoRes = await apiRequest(request, 'POST', '/api/audit_logs/audit-logs/actions/undo', {
+        token: adminToken,
+        data: { undoToken: saved!.undoToken },
+      })
+      expect(undoRes.status(), await undoRes.text()).toBe(200)
+      const afterUndo = await readJsonSafe<PoliciesSnapshot>(
+        await apiRequest(request, 'GET', POLICIES_PATH, { token: adminToken }),
+      )
+      const restored = afterUndo?.tools.find((item) => item.name === safeMutationTool!.name)
+      expect(restored?.storedOverride).toBeNull()
     } finally {
       await apiRequest(request, 'DELETE', POLICIES_PATH, { token: adminToken }).catch(() => undefined)
       await deleteScopedUser(request, adminToken, settingsOnlyUser).catch(() => undefined)
@@ -265,27 +285,148 @@ test.describe('TC-AI-MCP-POLICY-020: Per-tool MCP mutation policies', () => {
       await expect(page.locator('[data-mcp-policy-scope-badge]')).toBeVisible()
       await expect(page.locator('[data-mcp-policy-kpi-strip]')).toBeVisible()
 
-      const firstToolRow = page.locator('[data-mcp-policy-tool]').first()
-      await expect(firstToolRow).toBeVisible()
-      const toolName = await firstToolRow.getAttribute('data-mcp-policy-tool')
+      const candidateRow = page
+        .locator('[data-mcp-policy-tool]:has(button[value="deny"][data-state="unchecked"])')
+        .first()
+      await expect(candidateRow).toBeVisible({ timeout: 20_000 })
+      const toolName = await candidateRow.getAttribute('data-mcp-policy-tool')
       expect(toolName).toBeTruthy()
 
-      const denyRadio = firstToolRow.locator('button[value="deny"]')
-      if ((await denyRadio.getAttribute('data-state')) !== 'checked') {
-        await denyRadio.click()
-        await expect(page.locator('[data-mcp-policy-save-bar]')).toBeVisible()
-        await page.locator('[data-mcp-policy-save]').click()
-        await expect(page.locator('[data-mcp-policy-save-bar]')).toBeHidden({ timeout: 15_000 })
+      // Filter by tool name before staging and saving the override
+      const searchInput = page.locator('[data-mcp-policy-search]')
+      await expect(searchInput).toBeVisible()
+      await searchInput.fill(toolName!)
+      const filteredRow = page.locator(`[data-mcp-policy-tool="${toolName}"]`)
+      await expect(filteredRow).toBeVisible()
 
-        await page.reload()
-        await expect(page.locator(`[data-mcp-policy-tool="${toolName}"] button[value="deny"]`)).toHaveAttribute(
-          'data-state',
-          'checked',
-          { timeout: 15_000 },
-        )
-      }
+      const denyRadio = filteredRow.locator('button[value="deny"]')
+      await expect(denyRadio).toHaveAttribute('data-state', 'unchecked')
+      await denyRadio.click()
+      await expect(page.locator('[data-mcp-policy-save-bar]')).toBeVisible()
+      await page.locator('[data-mcp-policy-save]').click()
+      await expect(page.locator('[data-mcp-policy-save-bar]')).toBeHidden({ timeout: 15_000 })
+
+      await page.reload()
+      await expect(page.locator(`[data-mcp-policy-tool="${toolName}"] button[value="deny"]`)).toHaveAttribute(
+        'data-state',
+        'checked',
+        { timeout: 15_000 },
+      )
     } finally {
       await apiRequest(request, 'DELETE', POLICIES_PATH, { token: adminToken }).catch(() => undefined)
+    }
+  })
+
+  test('multi-org isolation, non-superadmin selectedOrg != homeOrg, __all__ 403, and tenant-wide inheritance', async ({ request }) => {
+    test.slow()
+    const superadminToken = await getAuthToken(request, 'superadmin')
+    let multiOrgManager: ScopedActor | null = null
+
+    try {
+      multiOrgManager = await createMultiOrgAdmin(request, {
+        label: 'mcp-policy-multiorg',
+        features: ['ai_assistant.view', 'ai_assistant.mcp_policies.manage'],
+      })
+      const homeOrgHeaders = { Cookie: `om_selected_org=${multiOrgManager.homeOrgId}` }
+      const otherOrgHeaders = multiOrgManager.selectedOrgHeaders
+      const allOrgsHeaders = { Cookie: 'om_selected_org=__all__' }
+
+      await apiRequest(request, 'DELETE', POLICIES_PATH, { token: superadminToken, headers: allOrgsHeaders })
+      await apiRequest(request, 'DELETE', POLICIES_PATH, { token: multiOrgManager.token, headers: homeOrgHeaders })
+      await apiRequest(request, 'DELETE', POLICIES_PATH, { token: multiOrgManager.token, headers: otherOrgHeaders })
+
+      // Non-superadmin reading with selectedOrg !== homeOrg resolves otherOrgId
+      const otherRes = await apiRequest(request, 'GET', POLICIES_PATH, {
+        token: multiOrgManager.token,
+        headers: otherOrgHeaders,
+      })
+      expect(otherRes.status(), await otherRes.text()).toBe(200)
+      const otherSnapshot = await readJsonSafe<PoliciesSnapshot>(otherRes)
+      expect(otherSnapshot?.scope.kind).toBe('organization')
+      expect(otherSnapshot?.scope.organizationId).toBe(multiOrgManager.otherOrgId)
+      expect(otherSnapshot?.canManage).toBe(true)
+
+      const safeMutationTool = otherSnapshot!.tools.find(
+        (item) =>
+          item.isMutation &&
+          !item.isDestructive &&
+          item.allowedMutationModes.includes('deny'),
+      )
+      expect(safeMutationTool, 'at least one non-destructive mutation tool should exist').toBeTruthy()
+
+      // Org-scoped write in otherOrgId must NOT leak into homeOrgId
+      const putOther = await apiRequest(request, 'PUT', POLICIES_PATH, {
+        token: multiOrgManager.token,
+        headers: otherOrgHeaders,
+        data: { overrides: { [safeMutationTool!.name]: 'deny' } },
+      })
+      expect(putOther.status(), await putOther.text()).toBe(200)
+
+      const homeAfterOtherPut = await readJsonSafe<PoliciesSnapshot>(
+        await apiRequest(request, 'GET', POLICIES_PATH, {
+          token: multiOrgManager.token,
+          headers: homeOrgHeaders,
+        }),
+      )
+      expect(homeAfterOtherPut?.scope.organizationId).toBe(multiOrgManager.homeOrgId)
+      expect(
+        homeAfterOtherPut?.tools.find((item) => item.name === safeMutationTool!.name)?.storedOverride,
+      ).toBeNull()
+
+      // Org-restricted non-superadmin selecting __all__ is denied tenant-wide writes (403)
+      const putAllForbidden = await apiRequest(request, 'PUT', POLICIES_PATH, {
+        token: multiOrgManager.token,
+        headers: allOrgsHeaders,
+        data: { overrides: { [safeMutationTool!.name]: 'deny' } },
+      })
+      expect(putAllForbidden.status()).toBe(403)
+      expect((await readJsonSafe<{ code?: string }>(putAllForbidden))?.code).toBe(
+        'tenant_wide_authority_required',
+      )
+
+      const deleteAllForbidden = await apiRequest(request, 'DELETE', POLICIES_PATH, {
+        token: multiOrgManager.token,
+        headers: allOrgsHeaders,
+      })
+      expect(deleteAllForbidden.status()).toBe(403)
+      expect((await readJsonSafe<{ code?: string }>(deleteAllForbidden))?.code).toBe(
+        'tenant_wide_authority_required',
+      )
+
+      // Tenant-wide write by superadmin inherits into homeOrgId without populating storedOverride
+      const putTenant = await apiRequest(request, 'PUT', POLICIES_PATH, {
+        token: superadminToken,
+        headers: allOrgsHeaders,
+        data: { overrides: { [safeMutationTool!.name]: 'deny' } },
+      })
+      expect(putTenant.status(), await putTenant.text()).toBe(200)
+
+      const homeInherited = await readJsonSafe<PoliciesSnapshot>(
+        await apiRequest(request, 'GET', POLICIES_PATH, {
+          token: multiOrgManager.token,
+          headers: homeOrgHeaders,
+        }),
+      )
+      const inheritedTool = homeInherited?.tools.find((item) => item.name === safeMutationTool!.name)
+      expect(inheritedTool?.storedOverride).toBeNull()
+      expect(inheritedTool?.inheritedTenantOverride).toBe('deny')
+      expect(inheritedTool?.effectiveMutationMode).toBe('deny')
+    } finally {
+      await apiRequest(request, 'DELETE', POLICIES_PATH, {
+        token: superadminToken,
+        headers: { Cookie: 'om_selected_org=__all__' },
+      }).catch(() => undefined)
+      if (multiOrgManager) {
+        await apiRequest(request, 'DELETE', POLICIES_PATH, {
+          token: multiOrgManager.token,
+          headers: multiOrgManager.selectedOrgHeaders,
+        }).catch(() => undefined)
+        await apiRequest(request, 'DELETE', POLICIES_PATH, {
+          token: multiOrgManager.token,
+          headers: { Cookie: `om_selected_org=${multiOrgManager.homeOrgId}` },
+        }).catch(() => undefined)
+        await multiOrgManager.cleanup().catch(() => undefined)
+      }
     }
   })
 })

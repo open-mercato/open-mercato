@@ -2,7 +2,7 @@ import { NextResponse, type NextRequest } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -347,7 +347,17 @@ async function buildMcpPoliciesSnapshot(params: {
   }
 }
 
-function handleError(error: unknown, method: string): NextResponse {
+const MCP_POLICY_ERROR_CODES = {
+  GET: 'ai_assistant.mcp_policies_get_failed',
+  PUT: 'ai_assistant.mcp_policies_put_failed',
+  DELETE: 'ai_assistant.mcp_policies_delete_failed',
+} as const
+
+type McpPoliciesRouteContext = {
+  auth?: AuthContext | null
+}
+
+function handleError(error: unknown, method: keyof typeof MCP_POLICY_ERROR_CODES): NextResponse {
   if (isCrudHttpError(error)) {
     return NextResponse.json(error.body, {
       status: error.status,
@@ -361,13 +371,13 @@ function handleError(error: unknown, method: string): NextResponse {
   logger.error(`MCP policies ${method} failed`, { err: error })
   reportTelemetryError(error, {
     module: 'ai_assistant',
-    code: `ai_assistant.mcp_policies_${method.toLowerCase()}_failed`,
+    code: MCP_POLICY_ERROR_CODES[method],
   })
   return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
 }
 
-export async function GET(req: NextRequest) {
-  const auth = await getAuthFromRequest(req)
+export async function GET(req: NextRequest, context?: McpPoliciesRouteContext) {
+  const auth = context?.auth === undefined ? await getAuthFromRequest(req) : context.auth
   if (!auth) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
@@ -393,8 +403,8 @@ export async function GET(req: NextRequest) {
   }
 }
 
-export async function PUT(req: NextRequest) {
-  const auth = await getAuthFromRequest(req)
+export async function PUT(req: NextRequest, context?: McpPoliciesRouteContext) {
+  const auth = context?.auth === undefined ? await getAuthFromRequest(req) : context.auth
   if (!auth) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
@@ -429,6 +439,7 @@ export async function PUT(req: NextRequest) {
     const envCeiling = envConfig.maxMutationModeInvalid ? 'deny' : (envConfig.maxMutationMode ?? null)
 
     const em = container.resolve<EntityManager>('em')
+    // Fork with a cleared identity map so destructive-transition checks read fresh committed DB state.
     const cleanEm = typeof em.fork === 'function' ? em.fork({ clear: true }) : em
     const repo = new AiMcpToolPolicyRepository(cleanEm)
     const currentExactOverrides = await repo.loadExactScopeOverrides(
@@ -574,8 +585,8 @@ export async function PUT(req: NextRequest) {
   }
 }
 
-export async function DELETE(req: NextRequest) {
-  const auth = await getAuthFromRequest(req)
+export async function DELETE(req: NextRequest, context?: McpPoliciesRouteContext) {
+  const auth = context?.auth === undefined ? await getAuthFromRequest(req) : context.auth
   if (!auth) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }

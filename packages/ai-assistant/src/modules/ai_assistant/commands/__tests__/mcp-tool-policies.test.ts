@@ -440,4 +440,84 @@ describe('saveMcpToolPolicyCommand', () => {
     expect((invalidCeilingErr as { body: { code?: string } }).body.code).toBe('exceeds_env_ceiling')
     expect(MCP_TOOL_POLICY_MANAGE_FEATURE).toBe('ai_assistant.mcp_policies.manage')
   })
+
+  it('serializes two concurrent contenders with one winner, one 409 conflict, and a deterministic retry', async () => {
+    const store = makeStore()
+    store.setInTx(true)
+    const ctx = makeCtx({ em: store.em, transactionalEm: store.em, selectedOrganizationId: 'org-1' })
+
+    // Seed baseline row to establish an initial optimistic lock watermark
+    const initial = await saveMcpToolPolicyCommand.execute(
+      { tenantId: 'tenant-1', organizationId: 'org-1', overrides: { 'staff.start_timer': 'approval' } },
+      ctx,
+    )
+    expect(initial.updatedAt).toBeTruthy()
+
+    // Async mutex simulating PostgreSQL transaction-scoped advisory lock serialization
+    let lockChain = Promise.resolve()
+    const runSerialized = async <T,>(fn: () => Promise<T>): Promise<T> => {
+      const prev = lockChain
+      let release!: () => void
+      lockChain = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      await prev
+      try {
+        // Advance clock by 2 ms between contenders so watermarks are strictly ordered
+        await new Promise((resolve) => setTimeout(resolve, 2))
+        return await fn()
+      } finally {
+        release()
+      }
+    }
+
+    const [firstOutcome, secondOutcome] = await Promise.allSettled([
+      runSerialized(() =>
+        saveMcpToolPolicyCommand.execute(
+          {
+            tenantId: 'tenant-1',
+            organizationId: 'org-1',
+            overrides: { 'staff.start_timer': 'direct' },
+            expectedUpdatedAt: initial.updatedAt,
+          },
+          ctx,
+        ),
+      ),
+      runSerialized(() =>
+        saveMcpToolPolicyCommand.execute(
+          {
+            tenantId: 'tenant-1',
+            organizationId: 'org-1',
+            overrides: { 'catalog.update_product': 'deny' },
+            expectedUpdatedAt: initial.updatedAt,
+          },
+          ctx,
+        ),
+      ),
+    ])
+
+    expect(firstOutcome.status).toBe('fulfilled')
+    expect(secondOutcome.status).toBe('rejected')
+    const winner = (firstOutcome as PromiseFulfilledResult<Awaited<ReturnType<typeof saveMcpToolPolicyCommand.execute>>>).value
+    const loserErr = (secondOutcome as PromiseRejectedResult).reason
+    expect(isCrudHttpError(loserErr)).toBe(true)
+    expect((loserErr as { status: number; body: { code?: string } }).status).toBe(409)
+    expect((loserErr as { body: { code?: string } }).body.code).toBe('optimistic_lock_conflict')
+
+    // Deterministic retry with winner's fresh updatedAt succeeds and preserves both overrides
+    const retried = await saveMcpToolPolicyCommand.execute(
+      {
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        overrides: { 'catalog.update_product': 'deny' },
+        expectedUpdatedAt: winner.updatedAt,
+      },
+      ctx,
+    )
+    expect(retried.changed).toBe(true)
+    expect(retried.afterOverrides).toEqual({
+      'staff.start_timer': 'direct',
+      'catalog.update_product': 'deny',
+    })
+  })
 })

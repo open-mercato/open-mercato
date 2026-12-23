@@ -284,6 +284,65 @@ describe('/api/ai_assistant/mcp-policies route', () => {
     expect(timer.inheritedTenantOverride).toBe('direct')
   })
 
+  it('uses dispatcher-supplied context.auth without calling getAuthFromRequest and scopes non-superadmin selectedOrg != homeOrg', async () => {
+    policyRows = [
+      {
+        id: 'row-tenant',
+        tenantId: 'tenant-1',
+        organizationId: null,
+        toolName: 'staff.start_timer',
+        mutationMode: 'deny',
+        createdAt: new Date('2026-12-23T09:00:00.000Z'),
+        updatedAt: new Date('2026-12-23T09:00:00.000Z'),
+        deletedAt: null,
+      },
+    ]
+    setupContainer({ orgName: 'Sibling Org' })
+    userHasAllFeaturesMock.mockImplementation(
+      async (_userId: string, _features: string[], scope?: { organizationId?: string | null }) =>
+        scope?.organizationId === 'org-1',
+    )
+    resolveFeatureOrganizationAccessMock.mockResolvedValue({ unrestricted: false, allowedIds: ['org-1'] })
+    loadAclMock.mockResolvedValue({ features: ['staff.manage'], isSuperAdmin: false })
+    getAuthFromRequestMock.mockClear()
+    getSelectedOrganizationFromRequestMock.mockReturnValue('org-2')
+    resolveFeatureCheckContextMock.mockResolvedValue({
+      organizationId: 'org-2',
+      scope: { tenantId: 'tenant-1', selectedId: 'org-2', filterIds: ['org-2'], allowedIds: ['org-1', 'org-2'] },
+    })
+
+    const dispatcherAuth = { sub: 'user-multi', tenantId: 'tenant-1', orgId: 'org-1', isSuperAdmin: false }
+    const getRes = await GET(makeRequest('GET', undefined, { cookie: 'om_selected_org=org-2' }), {
+      auth: dispatcherAuth,
+    })
+    expect(getAuthFromRequestMock).not.toHaveBeenCalled()
+    expect(getRes.status).toBe(200)
+    const getBody = await getRes.json()
+    expect(getBody.scope).toEqual({
+      kind: 'organization',
+      organizationId: 'org-2',
+      organizationName: 'Sibling Org',
+    })
+    expect(getBody.canManage).toBe(false)
+    const timer = getBody.tools.find((t: { name: string }) => t.name === 'staff.start_timer')
+    expect(timer.storedOverride).toBeNull()
+    expect(timer.inheritedTenantOverride).toBe('deny')
+    expect(timer.effectiveMutationMode).toBe('deny')
+
+    // Manager permission only in home org-1 must be denied (403) when targeting selected org-2
+    const putRes = await PUT(
+      makeRequest('PUT', { overrides: { 'staff.start_timer': 'direct' } }, { cookie: 'om_selected_org=org-2' }),
+      { auth: dispatcherAuth },
+    )
+    expect(getAuthFromRequestMock).not.toHaveBeenCalled()
+    expect(putRes.status).toBe(403)
+    expect(userHasAllFeaturesMock).toHaveBeenCalledWith(
+      'user-multi',
+      ['ai_assistant.mcp_policies.manage'],
+      { tenantId: 'tenant-1', organizationId: 'org-2' },
+    )
+  })
+
   it('validates unknown tools, non-mutation tools, approval_not_supported, exceeds_env_ceiling, and destructive_confirmation_required', async () => {
     setupContainer()
 

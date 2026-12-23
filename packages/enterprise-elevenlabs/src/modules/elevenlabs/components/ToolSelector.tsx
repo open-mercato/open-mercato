@@ -18,12 +18,20 @@ export function useToolCandidates() {
   const [error, setError] = React.useState(false)
   React.useEffect(() => {
     let cancelled = false
+    setState(null)
     setError(false)
-    apiCall<ToolCandidatesResponse>('/api/elevenlabs/tool-candidates').then((response) => {
-      if (cancelled) return
-      if (response.ok && response.result) setState({ items: response.result.items, writesEnabled: response.result.writesEnabled })
-      else setError(true)
-    })
+    apiCall<ToolCandidatesResponse>('/api/elevenlabs/tool-candidates')
+      .then((response) => {
+        if (cancelled) return
+        if (response.ok && response.result) {
+          setState({ items: response.result.items, writesEnabled: response.result.writesEnabled })
+        } else {
+          setError(true)
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setError(true)
+      })
     return () => { cancelled = true }
   }, [scopeVersion])
   return { candidates: state, error }
@@ -85,7 +93,7 @@ export function ToolSelector({ value, onChange, disabled }: Props) {
               tool.isMutation ? (
                 <StatusBadge variant={isWriteActive ? 'warning' : 'neutral'}>
                   {isWriteActive
-                    ? t('elevenlabs.tools.writesDirectActive', 'Direct · writes active')
+                    ? t('elevenlabs.tools.writesDirectActive', 'Direct — writes active')
                     : t('elevenlabs.tools.writesBlocked', 'Writes blocked (Approval/Deny)')}
                 </StatusBadge>
               ) : undefined

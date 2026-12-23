@@ -231,7 +231,7 @@ export function McpToolsPolicyPageClient() {
   const [confirmedDestructiveTools, setConfirmedDestructiveTools] = React.useState<Record<string, boolean>>({})
   const [pendingRiskTool, setPendingRiskTool] = React.useState<McpPolicyToolItem | null>(null)
   const [riskAckChecked, setRiskAckChecked] = React.useState(false)
-  const [selectedTool, setSelectedTool] = React.useState<McpPolicyToolItem | null>(null)
+  const [selectedToolName, setSelectedToolName] = React.useState<string | null>(null)
   const [saving, setSaving] = React.useState(false)
   const [resetting, setResetting] = React.useState(false)
 
@@ -241,6 +241,7 @@ export function McpToolsPolicyPageClient() {
     setConfirmedDestructiveTools({})
     setPendingRiskTool(null)
     setRiskAckChecked(false)
+    setSelectedToolName(null)
   }, [scopeVersion])
 
   // Sync ?q= deep-link parameter on navigation
@@ -282,6 +283,11 @@ export function McpToolsPolicyPageClient() {
     }
     return map
   }, [data])
+
+  const selectedTool = React.useMemo(
+    () => (selectedToolName ? (toolByName.get(selectedToolName) ?? null) : null),
+    [selectedToolName, toolByName],
+  )
 
   const dirtyChanges = React.useMemo(() => {
     if (!data) return []
@@ -483,6 +489,12 @@ export function McpToolsPolicyPageClient() {
         t('ai_assistant.mcpPolicies.saveSuccess', 'MCP tool policies saved.'),
         'success',
       )
+    } catch (error) {
+      const message =
+        error instanceof Error && error.message
+          ? error.message
+          : t('ai_assistant.mcpPolicies.saveError', 'Failed to save MCP tool policies.')
+      flash(message, 'error')
     } finally {
       setSaving(false)
     }
@@ -545,6 +557,12 @@ export function McpToolsPolicyPageClient() {
         t('ai_assistant.mcpPolicies.resetAll.success', 'All MCP tool overrides were reset.'),
         'success',
       )
+    } catch (error) {
+      const message =
+        error instanceof Error && error.message
+          ? error.message
+          : t('ai_assistant.mcpPolicies.resetAll.error', 'Failed to reset MCP tool overrides.')
+      flash(message, 'error')
     } finally {
       setResetting(false)
     }
@@ -561,7 +579,9 @@ export function McpToolsPolicyPageClient() {
       }
       if (customOnly) {
         const currentOverride = getDraftStoredOverride(tool, draftOverrides)
-        if (currentOverride === null && tool.mutationModeSource !== 'tenant_override') {
+        const hasInheritedTenant =
+          data.scope.kind === 'organization' && tool.inheritedTenantOverride !== null
+        if (currentOverride === null && !hasInheritedTenant) {
           return false
         }
       }
@@ -648,6 +668,11 @@ export function McpToolsPolicyPageClient() {
     return (
       <ErrorMessage
         label={t('ai_assistant.mcpPolicies.error', 'Failed to load MCP tool policies.')}
+        action={
+          <Button variant="outline" size="sm" onClick={() => void policyQuery.refetch()}>
+            {t('ai_assistant.mcpPolicies.retry', 'Try again')}
+          </Button>
+        }
       />
     )
   }
@@ -698,7 +723,7 @@ export function McpToolsPolicyPageClient() {
                 onClick={() => void handleResetAll()}
                 data-mcp-policy-reset-all=""
               >
-                <RotateCcw className="size-3.5" aria-hidden="true" />
+                <RotateCcw className="size-4" aria-hidden="true" />
                 {t('ai_assistant.mcpPolicies.resetAll.button', 'Reset overrides')}
               </Button>
             ) : null}
@@ -714,12 +739,12 @@ export function McpToolsPolicyPageClient() {
           aria-pressed={postureFilter === 'direct'}
           data-mcp-kpi-card="direct"
           className={cn(
-            'h-auto flex-col items-start gap-1.5 rounded-lg p-4 text-left',
+            'h-auto flex-col items-start gap-2 rounded-lg p-4 text-left',
             postureFilter === 'direct' && 'ring-2 ring-ring',
             data.counts.directDestructive > 0
-              ? 'border-status-error-border bg-status-error-bg/40'
+              ? 'border-status-error-border bg-status-error-bg/30'
               : data.counts.direct > 0
-                ? 'border-status-warning-border bg-status-warning-bg/40'
+                ? 'border-status-warning-border bg-status-warning-bg/30'
                 : '',
           )}
         >
@@ -749,7 +774,7 @@ export function McpToolsPolicyPageClient() {
           aria-pressed={postureFilter === 'approval'}
           data-mcp-kpi-card="approval"
           className={cn(
-            'h-auto flex-col items-start gap-1.5 rounded-lg p-4 text-left',
+            'h-auto flex-col items-start gap-2 rounded-lg p-4 text-left',
             postureFilter === 'approval' && 'ring-2 ring-ring',
           )}
         >
@@ -769,7 +794,7 @@ export function McpToolsPolicyPageClient() {
           aria-pressed={postureFilter === 'deny'}
           data-mcp-kpi-card="deny"
           className={cn(
-            'h-auto flex-col items-start gap-1.5 rounded-lg p-4 text-left',
+            'h-auto flex-col items-start gap-2 rounded-lg p-4 text-left',
             postureFilter === 'deny' && 'ring-2 ring-ring',
           )}
         >
@@ -793,7 +818,7 @@ export function McpToolsPolicyPageClient() {
           aria-pressed={postureFilter === 'read-only'}
           data-mcp-kpi-card="read-only"
           className={cn(
-            'h-auto flex-col items-start gap-1.5 rounded-lg p-4 text-left',
+            'h-auto flex-col items-start gap-2 rounded-lg p-4 text-left',
             postureFilter === 'read-only' && 'ring-2 ring-ring',
           )}
         >
@@ -1117,7 +1142,7 @@ export function McpToolsPolicyPageClient() {
                             <Button
                               variant="link"
                               size="sm"
-                              onClick={() => setSelectedTool(tool)}
+                              onClick={() => setSelectedToolName(tool.name)}
                               className="h-auto p-0 font-mono text-sm font-medium text-foreground"
                               data-mcp-policy-tool-detail-trigger={tool.name}
                             >
@@ -1172,7 +1197,7 @@ export function McpToolsPolicyPageClient() {
                                 onClick={() => applyDraftChange(tool, null)}
                                 data-mcp-policy-reset-tool={tool.name}
                               >
-                                <RotateCcw className="size-3.5" aria-hidden="true" />
+                                <RotateCcw className="size-4" aria-hidden="true" />
                               </IconButton>
                             ) : null}
                             <SegmentedControl
@@ -1244,16 +1269,16 @@ export function McpToolsPolicyPageClient() {
       {/* Sticky Save Bar */}
       {data.canManage && dirtyChanges.length > 0 ? (
         <div
-          className="sticky bottom-4 z-20 flex flex-col gap-3 rounded-lg border bg-card p-4 shadow-lg sm:flex-row sm:items-center sm:justify-between"
+          className="sticky bottom-4 z-sticky flex flex-col gap-3 rounded-lg border bg-card p-4 shadow-lg sm:flex-row sm:items-center sm:justify-between"
           data-mcp-policy-save-bar=""
         >
-          <div className="min-w-0 space-y-1.5">
+          <div className="min-w-0 space-y-2">
             <p className="text-sm font-medium text-foreground">
               {t('ai_assistant.mcpPolicies.saveBar.count', '{count} unsaved change(s)', {
                 count: dirtyChanges.length,
               })}
             </p>
-            <div className="flex flex-wrap gap-1.5">
+            <div className="flex flex-wrap gap-2">
               {dirtyChanges.slice(0, 5).map((change) => (
                 <Badge key={change.tool.name} variant="outline" className="font-mono text-xs">
                   {change.tool.name}:{' '}
@@ -1348,7 +1373,7 @@ export function McpToolsPolicyPageClient() {
               {t('ai_assistant.mcpPolicies.riskDialog.cancel', 'Cancel')}
             </Button>
             <Button
-              variant="destructive"
+              variant="destructive-solid"
               disabled={!riskAckChecked}
               onClick={confirmRiskModal}
               data-mcp-policy-risk-confirm=""
@@ -1363,7 +1388,7 @@ export function McpToolsPolicyPageClient() {
       <Sheet
         open={selectedTool !== null}
         onOpenChange={(open) => {
-          if (!open) setSelectedTool(null)
+          if (!open) setSelectedToolName(null)
         }}
       >
         <SheetContent side="right" data-mcp-policy-detail-sheet="">
@@ -1376,7 +1401,7 @@ export function McpToolsPolicyPageClient() {
                 </SheetDescription>
               </SheetHeader>
               <div className="space-y-4 overflow-y-auto px-4 pb-6 text-sm">
-                <dl className="space-y-2 rounded-md border bg-muted/30 p-3 text-xs">
+                <dl className="space-y-2 rounded-md bg-muted/30 p-3 text-xs">
                   <div className="flex justify-between gap-2">
                     <dt className="text-muted-foreground">
                       {t('ai_assistant.mcpPolicies.detail.module', 'Module')}
@@ -1428,12 +1453,12 @@ export function McpToolsPolicyPageClient() {
                 </dl>
 
                 <div className="space-y-2">
-                  <h3 className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
-                    <Shield className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                  <h3 className="flex items-center gap-2 text-xs font-semibold text-foreground">
+                    <Shield className="size-4 text-muted-foreground" aria-hidden="true" />
                     {t('ai_assistant.mcpPolicies.detail.requiredFeatures', 'Required ACL features')}
                   </h3>
                   {selectedTool.requiredFeatures.length > 0 ? (
-                    <div className="flex flex-wrap gap-1.5">
+                    <div className="flex flex-wrap gap-2">
                       {selectedTool.requiredFeatures.map((feature) => (
                         <Badge key={feature} variant="outline" className="font-mono text-xs">
                           {feature}

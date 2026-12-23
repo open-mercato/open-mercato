@@ -304,7 +304,7 @@
   "elevenlabs.tools.none": "Todavía no hay herramientas expuestas a entornos de ejecución externos.",
   "elevenlabs.tools.writes": "Escribe datos",
   "elevenlabs.tools.writesBlocked": "Escrituras bloqueadas (Aprobación/Denegar)",
-  "elevenlabs.tools.writesDirectActive": "Directo · escrituras activas",
+  "elevenlabs.tools.writesDirectActive": "Directo — escrituras activas",
   "elevenlabs.tools.writesInactive": "Escritura inactiva",
   "elevenlabs.variables.add": "Añadir variable",
   "elevenlabs.variables.help": "Cada variable dinámica usada en el prompt de ElevenLabs puede rellenarse desde el objeto de la conversación, la entrada inicial o un valor fijo.",

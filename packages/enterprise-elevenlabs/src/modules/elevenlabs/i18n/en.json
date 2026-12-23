@@ -304,7 +304,7 @@
   "elevenlabs.tools.none": "No tools are exposed to external runtimes yet.",
   "elevenlabs.tools.writes": "Writes data",
   "elevenlabs.tools.writesBlocked": "Writes blocked (Approval/Deny)",
-  "elevenlabs.tools.writesDirectActive": "Direct · writes active",
+  "elevenlabs.tools.writesDirectActive": "Direct — writes active",
   "elevenlabs.tools.writesInactive": "Writes inactive",
   "elevenlabs.variables.add": "Add variable",
   "elevenlabs.variables.help": "Each dynamic variable used in the ElevenLabs prompt can be filled from the conversation subject, the start input, or a fixed value.",

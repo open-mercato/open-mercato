@@ -15,8 +15,13 @@ import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/aut
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { isSuperAdminAuth } from '@open-mercato/shared/lib/auth/superAdmin'
 import { CrudHttpError, forbidden } from '@open-mercato/shared/lib/crud/errors'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { MCP_TOOL_POLICY_MANAGE_FEATURE } from '../commands/mcp-tool-policies'
+
+const logger = createLogger('ai_assistant').child({ component: 'mcp-policy-scope' })
 
 export type ResolvedMcpPolicyRequestScope = {
   tenantId: string
@@ -169,14 +174,30 @@ export async function resolveMcpPolicyRequestScope(params: {
     try {
       const em = container.resolve<EntityManager>('em', { allowUnregistered: true })
       if (em && typeof em.findOne === 'function') {
-        const org = await em.findOne(Organization, {
-          id: targetOrganizationId,
-          tenant: tenantId,
-          deletedAt: null,
-        })
+        const org = await findOneWithDecryption(
+          em,
+          Organization,
+          {
+            id: targetOrganizationId,
+            tenant: tenantId,
+            deletedAt: null,
+          },
+          undefined,
+          { tenantId, organizationId: targetOrganizationId },
+        )
         if (org?.name) organizationName = String(org.name)
       }
-    } catch {
+    } catch (error) {
+      logger.warn('Failed to resolve organization name for MCP policy scope', {
+        err: error,
+        tenantId,
+        organizationId: targetOrganizationId,
+      })
+      reportTelemetryError(error, {
+        module: 'ai_assistant',
+        code: 'ai_assistant.mcp_policy_org_name_lookup_failed',
+        attributes: { tenantId, organizationId: targetOrganizationId },
+      })
       organizationName = null
     }
   }

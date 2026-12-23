@@ -54,7 +54,12 @@ jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
 
 jest.mock('@open-mercato/ui/backend/detail', () => ({
   LoadingMessage: ({ label }: { label: string }) => <div>{label}</div>,
-  ErrorMessage: ({ label }: { label: string }) => <div role="alert">{label}</div>,
+  ErrorMessage: ({ label, action }: { label: string; action?: React.ReactNode }) => (
+    <div role="alert">
+      {label}
+      {action}
+    </div>
+  ),
 }))
 
 function makePoliciesResponse(overrides: Partial<McpPoliciesResponse> = {}): McpPoliciesResponse {
@@ -297,6 +302,62 @@ describe('McpToolsPolicyPageClient', () => {
         expect.any(Function),
         expect.objectContaining({ onRefresh: expect.any(Function) }),
       )
+    })
+  })
+
+  it('renders loading state, error state with retry action, and handles rejected save promises', async () => {
+    let resolveFirst!: (value: unknown) => void
+    const pendingPromise = new Promise((resolve) => {
+      resolveFirst = resolve
+    })
+    apiCallMock
+      .mockImplementationOnce(() => pendingPromise)
+      .mockResolvedValueOnce({ ok: true, status: 200, result: makePoliciesResponse() })
+      .mockRejectedValueOnce(new Error('Network unavailable'))
+
+    renderPage()
+    expect(screen.getByText('Loading MCP tool policies...')).toBeTruthy()
+
+    resolveFirst({ ok: false, status: 500, result: null })
+    expect(await screen.findByText('Failed to load MCP tool policies.')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    await screen.findByText('staff.start_timer')
+
+    const staffRow = screen.getByText('staff.start_timer').closest('li')!
+    fireEvent.click(staffRow.querySelector('button[value="deny"]') as HTMLElement)
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+
+    await waitFor(() => {
+      expect(flashMock).toHaveBeenCalledWith('Network unavailable', 'error')
+    })
+  })
+
+  it('supports Escape cancel and Cmd/Ctrl+Enter submit in the destructive confirmation dialog', async () => {
+    apiCallMock.mockResolvedValue({ ok: true, status: 200, result: makePoliciesResponse() })
+
+    renderPage()
+    await screen.findByText('catalog.delete_product')
+
+    const deleteRow = screen.getByText('catalog.delete_product').closest('li')!
+    fireEvent.click(deleteRow.querySelector('button[value="direct"]') as HTMLElement)
+    expect(await screen.findByText('Allow direct execution for a high-risk tool?')).toBeTruthy()
+
+    // Escape closes dialog without staging a change
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
+    await waitFor(() => {
+      expect(screen.queryByText('Allow direct execution for a high-risk tool?')).toBeNull()
+    })
+    expect(screen.queryByText('1 unsaved change(s)')).toBeNull()
+
+    // Reopen, acknowledge, and confirm with Ctrl+Enter
+    fireEvent.click(deleteRow.querySelector('button[value="direct"]') as HTMLElement)
+    expect(await screen.findByText('Allow direct execution for a high-risk tool?')).toBeTruthy()
+    fireEvent.click(screen.getByRole('checkbox'))
+    fireEvent.keyDown(window, { key: 'Enter', ctrlKey: true })
+
+    await waitFor(() => {
+      expect(screen.getByText('1 unsaved change(s)')).toBeTruthy()
     })
   })
 })

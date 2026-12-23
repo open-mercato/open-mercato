@@ -304,7 +304,7 @@
   "elevenlabs.tools.none": "아직 외부 런타임에 공개된 도구가 없습니다.",
   "elevenlabs.tools.writes": "데이터 쓰기",
   "elevenlabs.tools.writesBlocked": "쓰기 차단됨 (승인/거부)",
-  "elevenlabs.tools.writesDirectActive": "직접 · 쓰기 활성",
+  "elevenlabs.tools.writesDirectActive": "직접 — 쓰기 활성",
   "elevenlabs.tools.writesInactive": "쓰기 비활성",
   "elevenlabs.variables.add": "변수 추가",
   "elevenlabs.variables.help": "ElevenLabs 프롬프트에 사용되는 각 동적 변수는 대화 대상, 시작 입력 또는 고정 값으로 채울 수 있습니다.",
