@@ -48,7 +48,7 @@ const em: Record<string, jest.Mock> = {
       if (where.isSuperAdmin === true) return []
       return [
         { role: { id: ROLE_VISIBLE }, tenantId: TENANT, isSuperAdmin: false, featuresJson: ['dashboards.view'], organizationsJson: null },
-        { role: { id: ROLE_IDENTITY }, tenantId: TENANT, isSuperAdmin: false, featuresJson: [FEATURE], organizationsJson: world.identityRoleOrganizations },
+        { role: { id: ROLE_IDENTITY }, tenantId: TENANT, isSuperAdmin: false, featuresJson: [FEATURE, 'audit_logs.view_tenant'], organizationsJson: world.identityRoleOrganizations },
       ]
     }
     if (entity === UserRole) return []
@@ -157,7 +157,7 @@ describe('GET /api/agent_orchestrator/audit/by-instigator/[humanUserId] organiza
 
     const response = await GET(req, { params: Promise.resolve({ humanUserId: HUMAN }) })
     expect(response.status).toBe(200)
-    expect(await response.json()).toEqual({ humanUserId: HUMAN, items: [], total: 0 })
+    expect(await response.json()).toEqual({ humanUserId: HUMAN, humanUserName: null, items: [], total: 0 })
     expect(kyselyChain.execute).not.toHaveBeenCalled()
   })
 

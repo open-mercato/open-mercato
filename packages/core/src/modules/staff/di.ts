@@ -1,8 +1,11 @@
-import { defineProcessDiRegistrar } from '@open-mercato/shared/lib/di/process-registrar'
+import { asScopedService, defineProcessDiRegistrar } from '@open-mercato/shared/lib/di/process-registrar'
 import { relationOptionAccessKey, type RelationOptionAccess } from '@open-mercato/shared/lib/query/relationOptionAccess'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { asValue } from 'awilix'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
+import { createGenericOptimisticLockReader } from '@open-mercato/shared/lib/crud/optimistic-lock'
+import { registerOptimisticLockReaders } from '@open-mercato/shared/lib/crud/optimistic-lock-store'
+import { StaffLeaveRequest } from './data/entities'
 import {
   resolveAvailabilityWriteAccess,
   type AvailabilityAccessContext,
@@ -46,6 +49,11 @@ import {
   type ProjectCodeContext,
 } from './lib/time-tracking/projectCode'
 import type { ScopedResolverContext } from './lib/time-tracking/registries/scope'
+import { createStaffPrivacyHandler } from './lib/privacy'
+
+registerOptimisticLockReaders({
+  'staff.leave_request': createGenericOptimisticLockReader({ entity: StaffLeaveRequest }),
+})
 
 export type AvailabilityAccessResolver = {
   resolveAvailabilityWriteAccess(
@@ -149,6 +157,9 @@ export function register(container: AppContainer) {
     timeCapacityResolver: asValue(timeCapacityResolver),
     timeOverlapPolicyResolver: asValue(timeOverlapPolicyResolver),
     timeProjectCodeResolver: asValue(timeProjectCodeResolver),
+    staffPrivacyHandler: asScopedService((scope) =>
+      createStaffPrivacyHandler(scope.resolve<EntityManager>('em')),
+    ),
   })
 }
 

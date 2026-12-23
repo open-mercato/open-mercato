@@ -1,12 +1,49 @@
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { parseNumberWithDefault } from '@open-mercato/shared/lib/number'
 import { parseCommaSeparatedList } from '@open-mercato/shared/lib/string'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+
+const configLogger = createLogger('search').child({ component: 'config' })
+const DEPRECATED_CONFIG_WARNINGS_KEY = Symbol.for('@open-mercato/shared/search-deprecated-config-warnings')
+
+function getWarnedDeprecatedConfigKeys(): Set<string> {
+  const g = globalThis as Record<symbol, unknown>
+  let warned = g[DEPRECATED_CONFIG_WARNINGS_KEY] as Set<string> | undefined
+  if (!warned) {
+    warned = new Set<string>()
+    g[DEPRECATED_CONFIG_WARNINGS_KEY] = warned
+  }
+  return warned
+}
+
+export type ScopedFieldOverrides = {
+  includeGlobal: string[]
+  excludeGlobal: string[]
+  includeByEntity: Record<string, string[]>
+  excludeByEntity: Record<string, string[]>
+}
 
 export type SearchConfig = {
   enabled: boolean
   minTokenLength: number
   enablePartials: boolean
+  /**
+   * When true, restores prefix expansion on fields classified as `longTextFields` or
+   * multiline custom fields (`OM_SEARCH_LONG_TEXT_PARTIALS`, default `false`).
+   */
+  longTextPartials?: boolean
+  /**
+   * @deprecated Ignored on compact `search_tokens` (`compact_v2` always uses keyed
+   * `HMAC-SHA256` truncated to signed `int8`). Retained for legacy pre-swap bridges.
+   * earliest-removal=0.13.0
+   */
   hashAlgorithm: 'sha256' | 'sha1' | 'md5'
+  /**
+   * @deprecated Raw plaintext `search_tokens.token` storage was removed on compact
+   * `search_tokens` (`compact_v2`) for security. Setting `OM_SEARCH_STORE_RAW_TOKENS=true`
+   * logs a warning and is ignored on `compact_v2`.
+   * earliest-removal=0.13.0
+   */
   storeRawTokens: boolean
   /**
    * When true, a like/ilike on a PLAINTEXT base column runs as SQL ILIKE — one containment
@@ -42,6 +79,9 @@ export type SearchConfig = {
   useIlikeForNonEncryptedFields?: boolean
   blocklistedFields: string[]
   entityBlocklistedFields?: Record<string, string[]>
+  enumFieldOverrides?: ScopedFieldOverrides
+  literalSearchFieldOverrides?: ScopedFieldOverrides
+  longTextFieldOverrides?: ScopedFieldOverrides
   maxFieldChars?: number
   maxTokensPerField?: number
   /**
@@ -52,12 +92,27 @@ export type SearchConfig = {
    * from a document that did not come straight from the indexer.
    */
   maxTokensPerRecord?: number
+  /**
+   * Ceiling on distinct words the `tokens` search strategy looks up for one query; `0` disables it.
+   * Each word is one posting-list read, so a pasted paragraph would otherwise read hundreds of them.
+   * Words past the limit are ignored, which can only widen the result.
+   */
+  maxQueryTerms?: number
+  /**
+   * Keyset page size (maximum distinct tenant scopes queried per SQL batch) during complete
+   * superadmin cross-tenant token lookups (`scope.tenantId === undefined`,
+   * `OM_SEARCH_MAX_CROSS_TENANT_SCOPES`, default `500`). All authorized tenant pages are
+   * exhausted rather than truncated.
+   */
+  maxCrossTenantScopes?: number
 }
 
 export const DEFAULT_SEARCH_MIN_TOKEN_LENGTH = 3
 export const DEFAULT_SEARCH_MAX_FIELD_CHARS = 20_000
 export const DEFAULT_SEARCH_MAX_TOKENS_PER_FIELD = 5_000
 export const DEFAULT_SEARCH_MAX_TOKENS_PER_RECORD = 20_000
+export const DEFAULT_SEARCH_MAX_QUERY_TERMS = 10
+export const DEFAULT_SEARCH_MAX_CROSS_TENANT_SCOPES = 500
 
 export type SearchTokenLimits = {
   maxFieldChars: number
@@ -65,7 +120,7 @@ export type SearchTokenLimits = {
   maxTokensPerRecord: number
 }
 
-const DEFAULT_BLOCKLIST = ['password', 'token', 'secret', 'hash']
+const DEFAULT_BLOCKLIST = ['password', 'token', 'secret', 'hash', 'private_key', 'credential']
 
 const ENTITY_BLOCKLIST_SEPARATOR = '@'
 
@@ -88,6 +143,54 @@ export function resolveSearchTokenLimits(config: SearchConfig): SearchTokenLimit
     maxTokensPerField: resolveLimit(config.maxTokensPerField, DEFAULT_SEARCH_MAX_TOKENS_PER_FIELD),
     maxTokensPerRecord: resolveLimit(config.maxTokensPerRecord, DEFAULT_SEARCH_MAX_TOKENS_PER_RECORD),
   }
+}
+
+export function resolveSearchMaxQueryTerms(config: SearchConfig): number {
+  const value = config.maxQueryTerms
+  if (value === undefined || !Number.isFinite(value) || value < 0) return DEFAULT_SEARCH_MAX_QUERY_TERMS
+  return Math.trunc(value)
+}
+
+export function resolveSearchLongTextPartials(config?: SearchConfig): boolean {
+  if (config?.longTextPartials !== undefined) return config.longTextPartials === true
+  return parseBoolean(process.env.OM_SEARCH_LONG_TEXT_PARTIALS, false)
+}
+
+export function resolveSearchMaxCrossTenantScopes(config?: SearchConfig): number {
+  const value = config?.maxCrossTenantScopes
+  if (value !== undefined && Number.isFinite(value) && value >= 1) return Math.trunc(value)
+  return parseNumber(process.env.OM_SEARCH_MAX_CROSS_TENANT_SCOPES, DEFAULT_SEARCH_MAX_CROSS_TENANT_SCOPES, 1)
+}
+
+/**
+ * Emit once-per-process deprecation warnings when legacy `OM_SEARCH_STORE_RAW_TOKENS`
+ * or non-default `OM_SEARCH_HASH_ALGO` env settings are configured on `compact_v2`.
+ */
+export function warnDeprecatedSearchConfigForCompactV2(config?: SearchConfig): void {
+  const cfg = config ?? resolveSearchConfig()
+  const warned = getWarnedDeprecatedConfigKeys()
+
+  if (cfg.storeRawTokens && !warned.has('OM_SEARCH_STORE_RAW_TOKENS')) {
+    warned.add('OM_SEARCH_STORE_RAW_TOKENS')
+    configLogger.warn(
+      'OM_SEARCH_STORE_RAW_TOKENS=true is deprecated (earliest-removal=0.13.0) and ignored on compact search_tokens; raw token storage is disabled for security.',
+      { env: 'OM_SEARCH_STORE_RAW_TOKENS' },
+    )
+  }
+
+  const rawAlgo = (process.env.OM_SEARCH_HASH_ALGO ?? '').trim().toLowerCase()
+  const nonDefaultAlgo = (rawAlgo.length > 0 && rawAlgo !== 'sha256') || cfg.hashAlgorithm !== 'sha256'
+  if (nonDefaultAlgo && !warned.has('OM_SEARCH_HASH_ALGO')) {
+    warned.add('OM_SEARCH_HASH_ALGO')
+    configLogger.warn(
+      'OM_SEARCH_HASH_ALGO is deprecated (earliest-removal=0.13.0) and ignored on compact search_tokens; compact storage always uses per-tenant keyed HMAC-SHA256 truncated to int8.',
+      { env: 'OM_SEARCH_HASH_ALGO', configuredAlgorithm: rawAlgo || cfg.hashAlgorithm },
+    )
+  }
+}
+
+export function resetDeprecatedSearchConfigWarnings(): void {
+  getWarnedDeprecatedConfigKeys().clear()
 }
 
 function parseHashAlgorithm(raw: string | undefined): 'sha256' | 'sha1' | 'md5' {
@@ -143,20 +246,79 @@ function parseFieldBlocklist(raw: string | undefined): {
   return { global, byEntity: scopedBlocklist }
 }
 
+/**
+ * Parses comma-separated exact-match field policy overrides supporting:
+ * - `field` (global include)
+ * - `-field` (global opt-out)
+ * - `entityType@field` (entity-scoped include)
+ * - `-entityType@field` (entity-scoped opt-out)
+ */
+export function parseScopedFieldList(raw: string | undefined): ScopedFieldOverrides {
+  const includeGlobal: string[] = []
+  const excludeGlobal: string[] = []
+  const includeByEntityMap = new Map<string, string[]>()
+  const excludeByEntityMap = new Map<string, string[]>()
+
+  for (const rawEntry of parseCommaSeparatedList(raw)) {
+    const normalized = rawEntry.toLowerCase()
+    const isExclude = normalized.startsWith('-')
+    const body = (isExclude ? normalized.slice(1) : normalized).trim()
+    if (!body.length) continue
+
+    const separatorIndex = body.indexOf(ENTITY_BLOCKLIST_SEPARATOR)
+    if (separatorIndex >= 0) {
+      const entityType = body.slice(0, separatorIndex).trim()
+      const field = body.slice(separatorIndex + 1).trim()
+      if (!entityType.length || !field.length) continue
+      const targetMap = isExclude ? excludeByEntityMap : includeByEntityMap
+      const list = targetMap.get(entityType) ?? []
+      if (!list.includes(field)) list.push(field)
+      targetMap.set(entityType, list)
+      continue
+    }
+
+    const targetList = isExclude ? excludeGlobal : includeGlobal
+    if (!targetList.includes(body)) targetList.push(body)
+  }
+
+  const includeByEntity = Object.create(null) as Record<string, string[]>
+  for (const [entityType, fields] of includeByEntityMap) includeByEntity[entityType] = fields
+
+  const excludeByEntity = Object.create(null) as Record<string, string[]>
+  for (const [entityType, fields] of excludeByEntityMap) excludeByEntity[entityType] = fields
+
+  return {
+    includeGlobal,
+    excludeGlobal,
+    includeByEntity,
+    excludeByEntity,
+  }
+}
+
 export function resolveSearchConfig(): SearchConfig {
   const blocklist = parseFieldBlocklist(process.env.OM_SEARCH_FIELD_BLOCKLIST)
   return {
     enabled: parseBoolean(process.env.OM_SEARCH_ENABLED, true),
     minTokenLength: resolveSearchMinTokenLength(),
     enablePartials: parseBoolean(process.env.OM_SEARCH_ENABLE_PARTIAL, true),
+    longTextPartials: parseBoolean(process.env.OM_SEARCH_LONG_TEXT_PARTIALS, false),
     hashAlgorithm: parseHashAlgorithm(process.env.OM_SEARCH_HASH_ALGO),
     storeRawTokens: parseBoolean(process.env.OM_SEARCH_STORE_RAW_TOKENS, false),
     useIlikeForNonEncryptedFields: parseBoolean(process.env.OM_SEARCH_USE_ILIKE_FOR_NON_ENCRYPTED_FIELDS, false),
     blocklistedFields: blocklist.global,
     entityBlocklistedFields: blocklist.byEntity,
+    enumFieldOverrides: parseScopedFieldList(process.env.OM_SEARCH_ENUM_FIELDS),
+    literalSearchFieldOverrides: parseScopedFieldList(process.env.OM_SEARCH_LITERAL_SEARCH_FIELDS),
+    longTextFieldOverrides: parseScopedFieldList(process.env.OM_SEARCH_LONG_TEXT_FIELDS),
     maxFieldChars: parseNumber(process.env.OM_SEARCH_MAX_FIELD_CHARS, DEFAULT_SEARCH_MAX_FIELD_CHARS, 0),
     maxTokensPerField: parseNumber(process.env.OM_SEARCH_MAX_TOKENS_PER_FIELD, DEFAULT_SEARCH_MAX_TOKENS_PER_FIELD, 0),
     maxTokensPerRecord: parseNumber(process.env.OM_SEARCH_MAX_TOKENS_PER_RECORD, DEFAULT_SEARCH_MAX_TOKENS_PER_RECORD, 0),
+    maxQueryTerms: parseNumber(process.env.OM_SEARCH_MAX_QUERY_TERMS, DEFAULT_SEARCH_MAX_QUERY_TERMS, 0),
+    maxCrossTenantScopes: parseNumber(
+      process.env.OM_SEARCH_MAX_CROSS_TENANT_SCOPES,
+      DEFAULT_SEARCH_MAX_CROSS_TENANT_SCOPES,
+      1,
+    ),
   }
 }
 

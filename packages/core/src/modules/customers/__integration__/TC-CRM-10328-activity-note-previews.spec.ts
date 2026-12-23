@@ -10,10 +10,12 @@ import {
   readJsonSafe,
 } from '@open-mercato/core/helpers/integration/crmFixtures'
 import { expectId } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { CUSTOMER_INTERACTION_ACTIVITY_ADAPTER_SOURCE } from '../lib/interactionCompatibility'
 
 const interactionsPath = '/api/customers/interactions'
 const activitiesPath = '/api/customers/activities'
 const authoredBody = 'Follow up on the activity and keep the literal &#x20; and &amp; in the note. '
+const serializedBody = String.raw`Follow up on the activity and keep the literal \&#x20; and \&amp; in the note.&#x20;`
 const legacyBody = 'Literal plaintext <reference> &amp; &#x20;'
 
 type Note = {
@@ -22,13 +24,20 @@ type Note = {
   occurredAt: string
   subject: string
   body: string
+  bodyFormat?: 'markdown'
   appearanceIcon?: string
 }
 
 async function createCompletedNote(request: APIRequestContext, token: string, note: Note): Promise<string> {
-  const response = await apiRequest(request, 'POST', activitiesPath, {
+  const { subject, bodyFormat, ...fields } = note
+  const response = await apiRequest(request, 'POST', bodyFormat ? interactionsPath : activitiesPath, {
     token,
-    data: { ...note, activityType: 'note' },
+    data: bodyFormat
+      ? {
+        ...fields, title: subject, bodyFormat, interactionType: 'note', status: 'done',
+        source: CUSTOMER_INTERACTION_ACTIVITY_ADAPTER_SOURCE,
+      }
+      : { ...note, activityType: 'note' },
   })
   expect(response.status(), await response.text()).toBe(201)
   const result = await readJsonSafe<{ id?: string }>(response)
@@ -75,7 +84,7 @@ async function expectPreviews(page: Page) {
   await markdownPreview.scrollIntoViewIfNeeded()
 }
 
-test('TC-CRM-10328: deal and person previews distinguish serialized Markdown from literal entities', async ({ page, request }) => {
+test('TC-CRM-10328: V2 person note editing preserves serialized Markdown and literal entities', async ({ page, request }) => {
   const token = await getAuthToken(request, 'admin')
   const stamp = randomUUID()
   const title = `Markdown note ${stamp}`
@@ -102,6 +111,7 @@ test('TC-CRM-10328: deal and person previews distinguish serialized Markdown fro
     await login(page, 'admin')
     await page.goto(`/backend/customers/people-v2/${personId}?tab=activities`, { waitUntil: 'domcontentloaded' })
     const savedBody = await editNote(page, title)
+    expect(savedBody, 'the editor should emit the Markdown used in the deal and legacy person fixtures').toBe(serializedBody)
     await expectPreviews(page)
 
     const storedResponse = await apiRequest(request, 'GET', `${interactionsPath}?entityId=${personId}&dealId=${dealId}`, { token })
@@ -123,20 +133,54 @@ test('TC-CRM-10328: deal and person previews distinguish serialized Markdown fro
     await expect.poll(async () => (await editor.textContent())?.replace(/\u00a0/g, ' ')).toBe(authoredBody)
     await dialog.press('Escape')
     await expect(dialog).toBeHidden()
-
-    await page.goto(`/backend/customers/deals/${dealId}?tab=activities`, { waitUntil: 'domcontentloaded' })
-    await expectPreviews(page)
-
-    await page.route((url) => url.pathname === interactionsPath && url.searchParams.get('limit') === '50', (route) =>
-      route.fulfill({ json: { items: [] } }))
-    await page.goto(`/backend/customers/people/${personId}?tab=activities`, { waitUntil: 'domcontentloaded' })
-    await expectPreviews(page)
   } finally {
     for (const id of noteIds) await deleteEntityIfExists(request, token, interactionsPath, id)
     await deleteEntityIfExists(request, token, '/api/customers/deals', dealId)
     await deleteEntityIfExists(request, token, '/api/customers/people', personId)
   }
 })
+
+for (const view of ['deal', 'legacy person'] as const) {
+  test(`TC-CRM-10328: ${view} previews distinguish serialized Markdown from literal entities`, async ({ page, request }) => {
+    const token = await getAuthToken(request, 'admin')
+    const stamp = randomUUID()
+    const occurredAt = new Date().toISOString()
+    let personId: string | null = null
+    let dealId: string | null = null
+    const noteIds: string[] = []
+
+    try {
+      personId = await createPersonFixture(request, token, {
+        firstName: 'QA', lastName: stamp, displayName: `Activity preview person ${stamp}`,
+      })
+      dealId = await createDealFixture(request, token, {
+        title: `Activity preview deal ${stamp}`, personIds: [personId],
+      })
+      noteIds.push(await createCompletedNote(request, token, {
+        entityId: personId, dealId, occurredAt, subject: `Markdown note ${stamp}`,
+        body: serializedBody, bodyFormat: 'markdown', appearanceIcon: 'StickyNote',
+      }))
+      noteIds.push(await createCompletedNote(request, token, {
+        entityId: personId, dealId, occurredAt, subject: `Plain note ${stamp}`, body: legacyBody,
+      }))
+
+      await login(page, 'admin')
+      if (view === 'legacy person') {
+        await page.route((url) => url.pathname === interactionsPath && url.searchParams.get('limit') === '50', (route) =>
+          route.fulfill({ json: { items: [] } }))
+      }
+      const path = view === 'deal'
+        ? `/backend/customers/deals/${dealId}?tab=activities`
+        : `/backend/customers/people/${personId}?tab=activities`
+      await page.goto(path, { waitUntil: 'domcontentloaded' })
+      await expectPreviews(page)
+    } finally {
+      for (const id of noteIds) await deleteEntityIfExists(request, token, interactionsPath, id)
+      await deleteEntityIfExists(request, token, '/api/customers/deals', dealId)
+      await deleteEntityIfExists(request, token, '/api/customers/people', personId)
+    }
+  })
+}
 
 test('TC-CRM-10328: legacy and V2 company previews preserve literal entities', async ({ page, request }) => {
   const token = await getAuthToken(request, 'admin')

@@ -48,6 +48,7 @@ Each HTTP method exports `metadata` declaring `requireAuth`, `requireRoles`, and
 - Most entities require an active tenant; requests without one fail with `400` or `403`.
 - When a module opts into organization scoping, create/update requests inject the active organization automatically; list requests are filtered to the allowed organizations resolved from RBAC + cookies.
 - The `GET /directory/organization-switcher` endpoint returns the organization tree the current user may access. Clients can persist a new selection by setting the `om_selected_org` cookie before subsequent API calls.
+- A superadmin who sends no `om_selected_org` cookie lists records across all organizations. A create of an organization-owned record (a `makeCrudRoute` route with an `orgField`) that does not name an `organizationId` lands in the superadmin's own organization (the `orgId` of the session), the same organization the switcher selects in that state. An explicit "All organizations" selection (`om_selected_org=__all__`), or a tenant the superadmin switched into, gives such a create no default organization.
 
 Full examples live in the [Directory service guide](./directory).
 

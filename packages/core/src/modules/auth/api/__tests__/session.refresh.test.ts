@@ -1,5 +1,6 @@
 /** @jest-environment node */
 import { GET, POST } from '@open-mercato/core/modules/auth/api/session/refresh'
+import { encryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
 
 const refreshFromSessionToken = jest.fn()
 const signJwt = jest.fn(() => 'jwt-token')
@@ -53,6 +54,25 @@ describe('/api/auth/session/refresh', () => {
     const setCookie = response.headers.get('set-cookie') || ''
     expect(setCookie).toContain('auth_token=;')
     expect(setCookie).toContain('session_token=;')
+  })
+
+  it('keeps the session cookies and returns 503 when the stored email is unreadable', async () => {
+    const email = encryptWithAesGcm('admin@example.test', Buffer.alloc(32, 7).toString('base64')).raw
+    refreshFromSessionToken.mockResolvedValueOnce({ user: { email }, roles: ['admin'] })
+
+    const response = await POST(new Request('https://demo.openmercato.com/api/auth/session/refresh', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ refreshToken: 'refresh-token' }),
+    }))
+
+    expect(response.status).toBe(503)
+    expect(response.headers.has('set-cookie')).toBe(false)
+    expect(signJwt).not.toHaveBeenCalled()
+    expect(await response.json()).toEqual({
+      ok: false,
+      error: 'Service temporarily unavailable. Please try again in a moment.',
+    })
   })
 
   it('GET treats a session_token with a malformed %-escape as missing instead of 500ing', async () => {

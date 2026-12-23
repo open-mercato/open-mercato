@@ -2,6 +2,41 @@
 # Before first run: cp .env.example .env && yarn install
 # Usage: docker compose -f docker-compose.fullapp.dev.yml up --build
 
+x-kms-driver-environment: &kms-driver-environment
+  OM_KMS_DRIVER:
+  OM_KMS_DRIVER_STARTUP_TIMEOUT_MS:
+  OM_KMS_DRIVER_PROBE_TIMEOUT_MS:
+  OM_KMS_DRIVER_PROBE_CACHE_MS:
+  OM_ENCRYPTION_PREFLIGHT_TIMEOUT_MS:
+  VAULT_ADDR:
+  VAULT_TOKEN:
+  VAULT_TOKEN_FILE:
+  VAULT_KV_PATH:
+  VAULT_REQUEST_TIMEOUT_MS:
+  VAULT_DEK_CACHE_TTL_MS:
+  VAULT_RECOVERY_COOLDOWN_MS:
+  # Opt-in OpenBao driver (@open-mercato/kms-driver-openbao): install package, register in src/providers/kms.ts,
+  # run `yarn generate`, and forward the same settings to web, workers, scheduler, and CLI.
+  # Guide: apps/docs/docs/user-guide/encryption.mdx (never use dev-mode OpenBao in production).
+  # OM_KMS_DRIVER: open-mercato/openbao
+  # OPENBAO_ADDR: https://openbao.internal:8200
+  # OPENBAO_TOKEN_FILE: /var/run/secrets/openbao/token
+  # OPENBAO_DEPLOYMENT_NAMESPACE: <deployment-namespace>
+  # OPENBAO_TRANSIT_MOUNT: transit
+  # OPENBAO_TRANSIT_KEY_NAME: <transit-aes256-gcm-key-name>
+  # OPENBAO_KV_MOUNT: secret
+  # OPENBAO_KV_PREFIX: open-mercato/deks
+
+# Keep AUDIT_LOGS_* identical across app and mcp: AccessLogService runs
+# retention rotation opportunistically on writes in every process, so mismatched
+# settings cause one container to delete rows another intended to retain.
+x-audit-logs-environment: &audit-logs-environment
+  AUDIT_LOGS_CORE_RETENTION_DAYS: ${AUDIT_LOGS_CORE_RETENTION_DAYS:-}
+  AUDIT_LOGS_NON_CORE_RETENTION_HOURS: ${AUDIT_LOGS_NON_CORE_RETENTION_HOURS:-}
+  AUDIT_LOGS_CORE_RESOURCE_KINDS_EXTRA: ${AUDIT_LOGS_CORE_RESOURCE_KINDS_EXTRA:-}
+  AUDIT_LOGS_ROTATE_INTERVAL_MS: ${AUDIT_LOGS_ROTATE_INTERVAL_MS:-}
+  AUDIT_LOGS_MAX_PENDING: ${AUDIT_LOGS_MAX_PENDING:-}
+
 services:
   app:
     build:
@@ -36,8 +71,29 @@ services:
       WATCHPACK_POLLING: ${WATCHPACK_POLLING:-true}
       REDIS_URL: redis://redis:6379
       QUEUE_REDIS_URL: redis://redis:6379
+      # QUEUE_STRATEGY: ${QUEUE_STRATEGY:-local}
+      # External queue driver (Enterprise). Install and register it in src/providers/queue.ts,
+      # regenerate, then rebuild the app image with OM_ENABLE_ENTERPRISE_MODULES=true.
+      # Use the same selection, routes, and credential references in app and worker containers.
+      # RabbitMQ example in the Compose .env file (provision RabbitMQ 4.3 with TLS first):
+      # QUEUE_STRATEGY=npm:@open-mercato/enterprise-queue-rabbitmq
+      # QUEUE_ROUTES='{"baseline":"async","queues":{"example-todos-bulk-complete":{"broker":"amqps://rabbitmq.example.test/%2F","source":"todo-work","deadLetter":"todo-dead","urlEnv":"QUEUE_RABBITMQ_URL"}}}'
+      # Uncomment these environment entries to pass the route and RabbitMQ secret into the container.
+      # QUEUE_ROUTES: ${QUEUE_ROUTES:-}
+      # QUEUE_RABBITMQ_URL: ${QUEUE_RABBITMQ_URL:-}
+      # The secret AMQPS URI must use the same host, port, and vhost as the broker in the route.
+      # Set QUEUE_REDIS_URL or REDIS_URL for the async baseline, or use local for single-instance workloads.
+      # Managed alternatives use different route JSON and workload identity:
+      # QUEUE_STRATEGY=npm:@open-mercato/enterprise-queue-sqs
+      # QUEUE_STRATEGY=npm:@open-mercato/enterprise-queue-azure-storage
+      # QUEUE_STRATEGY=npm:@open-mercato/enterprise-queue-gcp-pubsub
+      # Setup, provider-specific route settings, and QA:
+      # https://docs.openmercato.com/framework/events/queue-workers#enterprise-queue-drivers
+      <<: [*kms-driver-environment, *audit-logs-environment]
       TENANT_DATA_ENCRYPTION: ${TENANT_DATA_ENCRYPTION:-true}
+      CACHE_PERSISTENCE_ENCRYPTION_MODE: ${CACHE_PERSISTENCE_ENCRYPTION_MODE:-write}
       TENANT_DATA_ENCRYPTION_DEBUG: ${TENANT_DATA_ENCRYPTION_DEBUG:-false}
+      OM_ALLOW_PUBLISHED_DEV_KEY: "1"
       TENANT_DATA_ENCRYPTION_FALLBACK_KEY: ${TENANT_DATA_ENCRYPTION_FALLBACK_KEY:-dev-tenant-encryption-fallback-key-32chars}
       NODE_ENV: development
       NODE_OPTIONS: ${NODE_OPTIONS:---max-old-space-size=3072}
@@ -48,6 +104,11 @@ services:
       APP_URL: ${APP_URL:-http://localhost:3000}
       # Additional trusted app/dev origins for the Open Mercato origin allowlist (resolveAllowedDevOrigins)
       APP_ALLOWED_ORIGINS: ${APP_ALLOWED_ORIGINS:-}
+      # The Compose profile runs a separate service. Keep host-only auto-start off.
+      DOCUMENTS_COLLAB_DEV_AUTO: "false"
+      DOCUMENTS_COLLAB_MODE: ${DOCUMENTS_COLLAB_MODE:-}
+      DOCUMENTS_COLLAB_URL: ${DOCUMENTS_COLLAB_URL:-}
+      DOCUMENTS_COLLAB_PORT: ${DOCUMENTS_COLLAB_PORT:-4101}
       NEXT_PUBLIC_DOCUMENTS_COLLAB_URL: ${NEXT_PUBLIC_DOCUMENTS_COLLAB_URL:-}
       DOCUMENTS_COLLAB_JWT_SECRET_V2: ${DOCUMENTS_COLLAB_JWT_SECRET_V2:-dev-only-documents-collab-v2-secret}
       CACHE_REDIS_URL: redis://redis:6379
@@ -72,9 +133,12 @@ services:
       RESEND_API_KEY: ${RESEND_API_KEY:-}
       EMAIL_FROM: ${EMAIL_FROM:-}
       TENANT_DATA_ENCRYPTION_KEY: ${TENANT_DATA_ENCRYPTION_KEY:-}
+      OM_ENCRYPTION_UNAVAILABLE_POLICY: ${OM_ENCRYPTION_UNAVAILABLE_POLICY:-}
       ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@example.com}
       OM_INIT_SUPERADMIN_EMAIL: ${OM_INIT_SUPERADMIN_EMAIL:-}
-      OM_INIT_SUPERADMIN_PASSWORD: ${OM_INIT_SUPERADMIN_PASSWORD:-password}
+      OM_INIT_SUPERADMIN_PASSWORD: ${OM_INIT_SUPERADMIN_PASSWORD:-}
+      OM_INIT_DEV_FALLBACK_EMAIL: ${OM_INIT_DEV_FALLBACK_EMAIL:-}
+      OM_INIT_DEV_FALLBACK_PASSWORD: ${OM_INIT_DEV_FALLBACK_PASSWORD:-password}
       OM_INIT_ADMIN_EMAIL: ${OM_INIT_ADMIN_EMAIL:-}
       OM_INIT_ADMIN_PASSWORD: ${OM_INIT_ADMIN_PASSWORD:-}
       OM_INIT_EMPLOYEE_EMAIL: ${OM_INIT_EMPLOYEE_EMAIL:-}
@@ -110,6 +174,11 @@ services:
       - app_node_modules:/app/node_modules
     ports:
       - "${INFRA_BIND_HOST:-127.0.0.1}:${DOCUMENTS_COLLAB_PORT:-4101}:${DOCUMENTS_COLLAB_PORT:-4101}"
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"require('http').get('http://127.0.0.1:'+(process.env.DOCUMENTS_COLLAB_PORT||4101)+'/healthz',res=>process.exit(res.statusCode===200?0:1)).on('error',()=>process.exit(1))\""]
+      interval: 30s
+      timeout: 5s
+      retries: 3
     environment:
       NODE_ENV: development
       DATABASE_URL: postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-open-mercato}
@@ -128,10 +197,14 @@ services:
       DOCUMENTS_COLLAB_APP_ROOT: /app
       # Mirror the app service's tenant-encryption configuration so the sidecar
       # can decrypt the same data as the app.
+      <<: *kms-driver-environment
       TENANT_DATA_ENCRYPTION: ${TENANT_DATA_ENCRYPTION:-true}
+      CACHE_PERSISTENCE_ENCRYPTION_MODE: ${CACHE_PERSISTENCE_ENCRYPTION_MODE:-write}
       TENANT_DATA_ENCRYPTION_DEBUG: ${TENANT_DATA_ENCRYPTION_DEBUG:-false}
+      OM_ALLOW_PUBLISHED_DEV_KEY: "1"
       TENANT_DATA_ENCRYPTION_FALLBACK_KEY: ${TENANT_DATA_ENCRYPTION_FALLBACK_KEY:-dev-tenant-encryption-fallback-key-32chars}
       TENANT_DATA_ENCRYPTION_KEY: ${TENANT_DATA_ENCRYPTION_KEY:-}
+      OM_ENCRYPTION_UNAVAILABLE_POLICY: ${OM_ENCRYPTION_UNAVAILABLE_POLICY:-}
       CACHE_REDIS_URL: redis://redis:6379
       CACHE_STRATEGY: ${CACHE_STRATEGY:-redis}
     depends_on:
@@ -267,11 +340,16 @@ services:
       NEXT_PUBLIC_APP_URL: http://app:${CONTAINER_PORT:-3000}
       NEXT_PUBLIC_API_BASE_URL: ""
       # Session-token (tier 2) decryption requires the app's encryption config.
+      <<: [*kms-driver-environment, *audit-logs-environment]
       TENANT_DATA_ENCRYPTION: ${TENANT_DATA_ENCRYPTION:-true}
+      CACHE_PERSISTENCE_ENCRYPTION_MODE: ${CACHE_PERSISTENCE_ENCRYPTION_MODE:-write}
       TENANT_DATA_ENCRYPTION_DEBUG: ${TENANT_DATA_ENCRYPTION_DEBUG:-false}
+      OM_ALLOW_PUBLISHED_DEV_KEY: "1"
       TENANT_DATA_ENCRYPTION_FALLBACK_KEY: ${TENANT_DATA_ENCRYPTION_FALLBACK_KEY:-dev-tenant-encryption-fallback-key-32chars}
       TENANT_DATA_ENCRYPTION_KEY: ${TENANT_DATA_ENCRYPTION_KEY:-}
+      OM_ENCRYPTION_UNAVAILABLE_POLICY: ${OM_ENCRYPTION_UNAVAILABLE_POLICY:-}
       OM_INIT_SUPERADMIN_EMAIL: ${OM_INIT_SUPERADMIN_EMAIL:-}
+      OM_INIT_DEV_FALLBACK_EMAIL: ${OM_INIT_DEV_FALLBACK_EMAIL:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       GOOGLE_GENERATIVE_AI_API_KEY: ${GOOGLE_GENERATIVE_AI_API_KEY:-}

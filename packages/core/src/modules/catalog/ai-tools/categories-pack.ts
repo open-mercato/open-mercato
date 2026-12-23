@@ -4,21 +4,15 @@
  * Read-only category tools scoped by tenant + organization. `parentId: null`
  * returns root nodes; any concrete UUID restricts to direct children.
  */
-import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
+import { isInAiToolScope, resolveAiToolScope } from '@open-mercato/core/modules/directory/utils/aiToolScope'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { loadCustomFieldValues } from '@open-mercato/shared/lib/crud/custom-fields'
 import { E } from '#generated/entities.ids.generated'
 import { CatalogProductCategory } from '../data/entities'
-import { assertTenantScope, type CatalogAiToolDefinition, type CatalogToolContext } from './types'
-
-function resolveEm(ctx: CatalogToolContext): EntityManager {
-  return ctx.container.resolve<EntityManager>('em')
-}
-
-function buildScope(ctx: CatalogToolContext, tenantId: string) {
-  return { tenantId, organizationId: ctx.organizationId }
-}
+import type { CatalogAiToolDefinition } from './types'
+import { resolveEm } from './_shared'
+import { emitCatalogCitations, toCategoryCitation } from './_citations'
 
 const listCategoriesInput = z
   .object({
@@ -42,15 +36,14 @@ const listCategoriesTool: CatalogAiToolDefinition = {
     'List catalog categories scoped to tenant + organization. Use `parentId: null` to list roots or a specific uuid to fetch direct children.',
   inputSchema: listCategoriesInput,
   requiredFeatures: ['catalog.categories.view'],
-  tags: ['read', 'catalog'],
+  tags: ['read', 'catalog', 'citations'],
   handler: async (rawInput, ctx) => {
-    const { tenantId } = assertTenantScope(ctx)
+    const scope = await resolveAiToolScope(ctx)
     const input = listCategoriesInput.parse(rawInput)
     const em = resolveEm(ctx)
     const limit = input.limit ?? 50
     const offset = input.offset ?? 0
-    const where: Record<string, unknown> = { tenantId }
-    if (ctx.organizationId) where.organizationId = ctx.organizationId
+    const where: Record<string, unknown> = { ...scope.where }
     if (!input.includeArchived) where.deletedAt = null
     if ('parentId' in input) {
       where.parentId = input.parentId ?? null
@@ -61,11 +54,12 @@ const listCategoriesTool: CatalogAiToolDefinition = {
         CatalogProductCategory,
         where as any,
         { limit, offset, orderBy: { depth: 'asc', name: 'asc' } as any } as any,
-        buildScope(ctx, tenantId),
+        scope,
       ),
       em.count(CatalogProductCategory, where as any),
     ])
-    const filtered = rows.filter((row) => row.tenantId === tenantId)
+    const filtered = rows.filter((row) => isInAiToolScope(row, scope))
+    emitCatalogCitations(ctx, filtered.map((row) => toCategoryCitation({ id: row.id, name: row.name, slug: row.slug })))
     return {
       items: filtered.map((row) => ({
         id: row.id,
@@ -106,25 +100,24 @@ const getCategoryTool: CatalogAiToolDefinition = {
     'Fetch a catalog category by id with core fields and (optionally) children + ancestor inheritance + custom fields. Returns { found: false } when missing or cross-tenant.',
   inputSchema: getCategoryInput,
   requiredFeatures: ['catalog.categories.view'],
-  tags: ['read', 'catalog'],
+  tags: ['read', 'catalog', 'citations'],
   handler: async (rawInput, ctx) => {
-    const { tenantId } = assertTenantScope(ctx)
+    const scope = await resolveAiToolScope(ctx)
     const input = getCategoryInput.parse(rawInput)
     const em = resolveEm(ctx)
     const where: Record<string, unknown> = {
       id: input.categoryId,
-      tenantId,
+      ...scope.where,
       deletedAt: null,
     }
-    if (ctx.organizationId) where.organizationId = ctx.organizationId
     const category = await findOneWithDecryption<CatalogProductCategory>(
       em,
       CatalogProductCategory,
       where as any,
       undefined,
-      buildScope(ctx, tenantId),
+      scope,
     )
-    if (!category || category.tenantId !== tenantId) {
+    if (!category || !isInAiToolScope(category, scope)) {
       return { found: false as const, categoryId: input.categoryId }
     }
     const customFieldValues = await loadCustomFieldValues({
@@ -133,22 +126,22 @@ const getCategoryTool: CatalogAiToolDefinition = {
       recordIds: [category.id],
       tenantIdByRecord: { [category.id]: category.tenantId ?? null },
       organizationIdByRecord: { [category.id]: category.organizationId ?? null },
-      tenantFallbacks: [category.tenantId ?? tenantId].filter((value): value is string => !!value),
+      tenantFallbacks: [scope.tenantId],
     })
     const customFields = customFieldValues[category.id] ?? {}
     let related: Record<string, unknown> | null = null
     if (input.includeRelated) {
-      const scope = buildScope(ctx, tenantId)
+      const categoryScope = { tenantId: scope.tenantId, organizationId: category.organizationId }
       const children = await findWithDecryption<CatalogProductCategory>(
         em,
         CatalogProductCategory,
-        { tenantId, parentId: category.id, deletedAt: null } as any,
+        { ...categoryScope, parentId: category.id, deletedAt: null } as any,
         { limit: 100, orderBy: { name: 'asc' } as any } as any,
-        scope,
+        categoryScope,
       )
       related = {
         children: children
-          .filter((row) => row.tenantId === tenantId)
+          .filter((row) => isInAiToolScope(row, scope))
           .map((row) => ({
             id: row.id,
             name: row.name,
@@ -160,6 +153,7 @@ const getCategoryTool: CatalogAiToolDefinition = {
         descendantIds: Array.isArray(category.descendantIds) ? [...category.descendantIds] : [],
       }
     }
+    emitCatalogCitations(ctx, [toCategoryCitation({ id: category.id, name: category.name, slug: category.slug })])
     return {
       found: true as const,
       category: {

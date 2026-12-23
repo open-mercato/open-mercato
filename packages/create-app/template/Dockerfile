@@ -137,7 +137,8 @@ ENV NODE_ENV=production \
     NEXT_TELEMETRY_DISABLED=1 \
     PATH=/app/node_modules/.bin:$PATH \
     PORT=${CONTAINER_PORT} \
-    PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium
+    PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium \
+    UV_THREADPOOL_SIZE=16
 
 WORKDIR /app
 
@@ -193,4 +194,4 @@ RUN mkdir -p /app/storage /app/node_modules/.cache \
 USER omuser
 
 EXPOSE ${CONTAINER_PORT} ${DOCUMENTS_COLLAB_PORT}
-CMD ["yarn", "start"]
+CMD ["sh", "./scripts/start-production.sh"]

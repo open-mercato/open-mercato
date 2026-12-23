@@ -3,5 +3,11 @@ import { fileURLToPath } from 'node:url'
 import { buildPackage } from '../../scripts/build-package.mjs'
 
 const packageDir = dirname(fileURLToPath(import.meta.url))
+const watch = process.argv.includes('--watch')
 
-await buildPackage(packageDir, { name: 'content' })
+await buildPackage(packageDir, {
+  name: 'content',
+  clearDist: true,
+  copyJson: true,
+  watch,
+})

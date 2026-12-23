@@ -1,10 +1,11 @@
-import { createHash } from 'node:crypto'
+import { stableScheduleUuid } from '@open-mercato/shared/lib/retention/schedule'
 import type { AwilixContainer } from 'awilix'
 import type { ModuleSetupConfig } from '@open-mercato/shared/modules/setup'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { installCustomEntitiesFromModules } from '@open-mercato/core/modules/entities/lib/install-from-ce'
+import { inspectStoredCredentials } from '@open-mercato/core/modules/integrations/lib/credentials-service'
 import { seedExampleTodos } from './cli'
 import { EXAMPLE_TODO_BULK_DISPATCH_QUEUE } from './lib/todoBulkComplete'
 import {
@@ -45,7 +46,8 @@ type TodoErpCredentials = {
 async function ensureTodoErpCredentials(container: AwilixContainer, scope: TodoErpScope) {
   if (!container?.hasRegistration?.('integrationCredentialsService')) return
   const credentials = container.resolve<TodoErpCredentials>('integrationCredentialsService')
-  if (await credentials.resolve('example_todo_erp', scope) === null) {
+  const stored = await inspectStoredCredentials(credentials, 'example_todo_erp', scope, { via: 'resolve' })
+  if (stored.state === 'absent') {
     await credentials.save('example_todo_erp', {}, scope)
   }
 }
@@ -54,11 +56,6 @@ const logger = createLogger('example').child({ component: 'setup' })
 
 type SchedulerServiceLike = {
   register: (registration: Record<string, unknown>) => Promise<void>
-}
-
-function stableScheduleUuid(stableKey: string): string {
-  const hex = createHash('sha256').update(stableKey).digest('hex')
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`
 }
 
 /**

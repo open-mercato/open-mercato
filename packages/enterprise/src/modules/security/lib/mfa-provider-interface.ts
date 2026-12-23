@@ -1,4 +1,5 @@
 import type { z } from 'zod'
+import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import type React from 'react'
 
 export type MfaMethodRecord = {
@@ -11,6 +12,11 @@ export type MfaMethodRecord = {
   providerMetadata?: Record<string, unknown> | null
 }
 
+export type MfaProviderSetupResult = {
+  setupId: string
+  clientData: Record<string, unknown>
+}
+
 export type MfaProviderConfirmResult = {
   metadata: Record<string, unknown>
   secret?: string | null
@@ -20,8 +26,16 @@ export type MfaVerifyContext = {
   challenge?: Record<string, unknown> | null
 }
 
+export type MfaProviderWebAuthnOverride = {
+  rpId: string
+  expectedOrigins: string[]
+}
+
 export type MfaProviderRuntimeContext = {
   request?: Request
+  commandContext?: Pick<CommandRuntimeContext, 'auth' | 'container'>
+  audience?: MfaProviderAudience
+  webauthn?: MfaProviderWebAuthnOverride
 }
 
 export type MfaProviderUser = {
@@ -53,11 +67,16 @@ export interface MfaProviderInterface {
   readonly verifySchema: z.ZodSchema
 
   resolveSetupPayload?(user: MfaProviderUser, payload: unknown): Promise<unknown> | unknown
+  prepareSetup?(
+    userId: string,
+    payload: unknown,
+    context?: MfaProviderRuntimeContext,
+  ): Promise<() => MfaProviderSetupResult>
   setup(
     userId: string,
     payload: unknown,
     context?: MfaProviderRuntimeContext,
-  ): Promise<{ setupId: string; clientData: Record<string, unknown> }>
+  ): Promise<MfaProviderSetupResult>
   confirmSetup(
     userId: string,
     setupId: string,
@@ -85,8 +104,24 @@ export type MfaProviderComponents = {
   challenge?: string
 }
 
+export type MfaProviderAudience = 'backoffice' | 'portal'
+
+export const ALL_MFA_PROVIDER_AUDIENCES: readonly MfaProviderAudience[] = ['backoffice', 'portal']
+
 export type MfaProviderSetup = MfaProviderInterface & {
   readonly components?: MfaProviderComponents
+  readonly audiences?: MfaProviderAudience[]
+}
+
+export function resolveMfaProviderAudiences(provider: Pick<MfaProviderSetup, 'audiences'>): MfaProviderAudience[] {
+  return provider.audiences?.length ? [...provider.audiences] : [...ALL_MFA_PROVIDER_AUDIENCES]
+}
+
+export function mfaProviderSupportsAudience(
+  provider: Pick<MfaProviderSetup, 'audiences'>,
+  audience: MfaProviderAudience,
+): boolean {
+  return resolveMfaProviderAudiences(provider).includes(audience)
 }
 
 export function buildMfaProviderComponentHandles(providerType: string): Required<MfaProviderComponents> {
@@ -101,6 +136,7 @@ export function buildMfaProviderComponentHandles(providerType: string): Required
 export function createMfaProviderSetup(
   provider: MfaProviderInterface,
   components?: MfaProviderComponents,
+  audiences?: MfaProviderAudience[],
 ): MfaProviderSetup {
   return {
     type: provider.type,
@@ -110,11 +146,13 @@ export function createMfaProviderSetup(
     setupSchema: provider.setupSchema,
     verifySchema: provider.verifySchema,
     resolveSetupPayload: provider.resolveSetupPayload?.bind(provider),
+    ...(provider.prepareSetup ? { prepareSetup: provider.prepareSetup.bind(provider) } : {}),
     setup: provider.setup.bind(provider),
     confirmSetup: provider.confirmSetup.bind(provider),
     prepareChallenge: provider.prepareChallenge.bind(provider),
     verify: provider.verify.bind(provider),
     components,
+    ...(audiences?.length ? { audiences: [...audiences] } : {}),
   }
 }
 

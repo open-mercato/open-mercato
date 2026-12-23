@@ -120,6 +120,7 @@ describe('LocalSchedulerService', () => {
       find: jest.fn(),
       findOne: jest.fn(),
       flush: jest.fn(),
+      getConnection: jest.fn().mockReturnValue({ execute: jest.fn().mockResolvedValue({ affectedRows: 1 }) }),
     } as any
 
     // Create mock main EM
@@ -208,6 +209,33 @@ describe('LocalSchedulerService', () => {
 
       expect(mockForkedEm.find).toHaveBeenCalled()
     })
+
+    it('should skip overlapping timer ticks while a poll is still active', async () => {
+      mockForkedEm.find.mockResolvedValueOnce([])
+      await service.start()
+      mockForkedEm.find.mockClear()
+
+      let finishPoll: (() => void) | undefined
+      mockForkedEm.find.mockImplementationOnce(
+        () => new Promise<ScheduledJob[]>((resolve) => { finishPoll = () => resolve([]) }),
+      )
+
+      jest.advanceTimersByTime(1000)
+      expect(mockForkedEm.find).toHaveBeenCalledTimes(1)
+
+      // Subsequent interval ticks must not overlap the in-flight poll
+      jest.advanceTimersByTime(3000)
+      expect(mockForkedEm.find).toHaveBeenCalledTimes(1)
+      expect(loggerDebug).toHaveBeenCalledWith('Scheduler tick skipped: previous poll still active')
+
+      finishPoll?.()
+      await jest.advanceTimersByTimeAsync(0)
+
+      // Once finished, the next tick polls normally
+      mockForkedEm.find.mockResolvedValueOnce([])
+      await jest.advanceTimersByTimeAsync(1000)
+      expect(mockForkedEm.find).toHaveBeenCalledTimes(2)
+    })
   })
 
   describe('stop', () => {
@@ -271,6 +299,43 @@ describe('LocalSchedulerService', () => {
       await service.start()
 
       expect(loggerDebug).toHaveBeenCalledWith('No due schedules')
+    })
+
+    it('should skip the tick while a worker gate pauses the scheduler', async () => {
+      const { registerWorkerGate, unregisterWorkerGate } = jest.requireActual('@open-mercato/shared/lib/runtime/worker-gate')
+      registerWorkerGate({ id: 'scheduler-test-gate', shouldPause: (info: { kind: string }) => info.kind === 'scheduler' })
+      try {
+        mockForkedEm.find.mockResolvedValue([])
+        await service.start()
+        expect(mockForkedEm.find).not.toHaveBeenCalled()
+      } finally {
+        unregisterWorkerGate('scheduler-test-gate')
+      }
+    })
+
+    it('should count the tick in flight while a gate is registered', async () => {
+      const { registerWorkerGate, unregisterWorkerGate } = jest.requireActual('@open-mercato/shared/lib/runtime/worker-gate')
+      let inflight = 0
+      let observed = -1
+      registerWorkerGate({
+        id: 'scheduler-test-gate',
+        shouldPause: () => false,
+        onJobStarted: () => {
+          inflight += 1
+          return () => { inflight -= 1 }
+        },
+      })
+      try {
+        mockForkedEm.find.mockImplementation(async () => {
+          observed = inflight
+          return []
+        })
+        await service.start()
+        expect(observed).toBe(1)
+        expect(inflight).toBe(0)
+      } finally {
+        unregisterWorkerGate('scheduler-test-gate')
+      }
     })
 
     it('should handle poll errors gracefully', async () => {
@@ -344,7 +409,12 @@ describe('LocalSchedulerService', () => {
       )
       expect(loggerError).not.toHaveBeenCalled()
       expect(freshSchedule.nextRunAt).toBeInstanceOf(Date)
-      expect(mockForkedEm.flush).toHaveBeenCalled()
+      expect(mockForkedEm.getConnection().execute).toHaveBeenCalledWith(
+        expect.stringContaining('set last_run_at = coalesce(?, last_run_at)'),
+        expect.arrayContaining([schedule.id]),
+        'run',
+      )
+      expect(mockForkedEm.flush).not.toHaveBeenCalled()
     })
 
     it('skips a disabled source module command target before resolving the command (#8381)', async () => {
@@ -454,7 +524,8 @@ describe('LocalSchedulerService', () => {
         expect.objectContaining({
           id: 'test-1',
           error: expect.stringContaining('not an approved scheduler target'),
-        })
+        }),
+        { tenantId: null, organizationId: null }
       )
     })
 
@@ -484,7 +555,8 @@ describe('LocalSchedulerService', () => {
         expect.objectContaining({
           id: 'test-1',
           error: expect.stringContaining('not an approved scheduler target'),
-        })
+        }),
+        { tenantId: null, organizationId: null }
       )
     })
 
@@ -510,7 +582,8 @@ describe('LocalSchedulerService', () => {
         expect.objectContaining({
           id: 'test-1',
           error: expect.stringContaining('not an approved scheduler target'),
-        })
+        }),
+        { tenantId: null, organizationId: null }
       )
     })
 
@@ -600,7 +673,8 @@ describe('LocalSchedulerService', () => {
         expect.objectContaining({
           id: 'test-1',
           error: 'Scheduled command is not allowed',
-        })
+        }),
+        { tenantId: null, organizationId: null }
       )
       consoleErrorSpy.mockRestore()
     })
@@ -635,7 +709,8 @@ describe('LocalSchedulerService', () => {
         expect.objectContaining({
           id: 'test-1',
           error: 'Scheduled command actor is not authorized',
-        })
+        }),
+        { tenantId: null, organizationId: null }
       )
       consoleErrorSpy.mockRestore()
     })
@@ -659,7 +734,8 @@ describe('LocalSchedulerService', () => {
           id: 'test-1',
           scheduleName: 'Test Schedule',
           triggerType: 'scheduled',
-        })
+        }),
+        { tenantId: null, organizationId: null }
       )
     })
 
@@ -681,7 +757,8 @@ describe('LocalSchedulerService', () => {
         expect.objectContaining({
           id: 'test-1',
           scheduleName: 'Test Schedule',
-        })
+        }),
+        { tenantId: null, organizationId: null }
       )
     })
 
@@ -705,7 +782,8 @@ describe('LocalSchedulerService', () => {
           id: 'test-1',
           scheduleName: 'Test Schedule',
           error: 'Execution failed',
-        })
+        }),
+        { tenantId: null, organizationId: null }
       )
     })
 
@@ -725,7 +803,12 @@ describe('LocalSchedulerService', () => {
 
       expect(freshSchedule.lastRunAt).toBeInstanceOf(Date)
       expect(freshSchedule.nextRunAt).toBeInstanceOf(Date)
-      expect(mockForkedEm.flush).toHaveBeenCalled()
+      expect(mockForkedEm.getConnection().execute).toHaveBeenCalledWith(
+        expect.stringContaining('set last_run_at = coalesce(?, last_run_at)'),
+        expect.arrayContaining([schedule.id]),
+        'run',
+      )
+      expect(mockForkedEm.flush).not.toHaveBeenCalled()
     })
 
     it('should execute inside lock wrapper', async () => {
@@ -742,7 +825,7 @@ describe('LocalSchedulerService', () => {
 
       await service.start()
 
-      expect(mockLockStrategy.runWithLock).toHaveBeenCalledWith('schedule:test-1', expect.any(Function))
+      expect(mockLockStrategy.runWithLock).toHaveBeenCalledWith('schedule:test-1', expect.any(Function), expect.any(Function))
     })
 
     it('should check feature flag if required', async () => {
@@ -795,7 +878,8 @@ describe('LocalSchedulerService', () => {
         expect.objectContaining({
           id: 'test-1',
           reason: 'Missing required feature: test.feature',
-        })
+        }),
+        { tenantId: null, organizationId: null }
       )
       expect(mockQueue.enqueue).not.toHaveBeenCalled()
     })
@@ -835,7 +919,12 @@ describe('LocalSchedulerService', () => {
 
       await service.start()
 
-      expect(mockForkedEm.flush).toHaveBeenCalled()
+      expect(mockForkedEm.getConnection().execute).toHaveBeenCalledWith(
+        expect.stringContaining('next_run_at = coalesce(?, next_run_at)'),
+        expect.arrayContaining([schedule.id]),
+        'run',
+      )
+      expect(mockForkedEm.flush).not.toHaveBeenCalled()
     })
 
     it('should throw if target queue is missing for queue target', async () => {
@@ -855,7 +944,8 @@ describe('LocalSchedulerService', () => {
         'scheduler.job.failed',
         expect.objectContaining({
           error: 'Target queue is required for queue target type',
-        })
+        }),
+        { tenantId: null, organizationId: null }
       )
     })
 
@@ -878,7 +968,8 @@ describe('LocalSchedulerService', () => {
         'scheduler.job.failed',
         expect.objectContaining({
           error: 'Target command is required for command target type',
-        })
+        }),
+        { tenantId: null, organizationId: null }
       )
     })
 
@@ -954,6 +1045,34 @@ describe('LocalSchedulerService', () => {
           }),
         })
       )
+    })
+
+    it('updates runtime lastRunAt and nextRunAt via SQL without mutating updated_at or calling em.flush()', async () => {
+      const originalUpdatedAt = new Date('2026-01-01T00:00:00.000Z')
+      const schedule = createSchedule({ updatedAt: originalUpdatedAt })
+      const persisted = { ...schedule }
+
+      mockForkedEm.find.mockResolvedValue([schedule])
+      mockForkedEm.findOne.mockResolvedValue(persisted)
+      mockLockStrategy.runWithLock.mockImplementation(async (_key: string, fn: () => Promise<unknown>) => {
+        await fn()
+        return { acquired: true }
+      })
+      mockQueue.enqueue.mockResolvedValue('scheduler-job-id')
+
+      await service.start()
+
+      expect(persisted.lastRunAt).toBeInstanceOf(Date)
+      expect(persisted.nextRunAt).toBeInstanceOf(Date)
+      expect(persisted.updatedAt).toEqual(originalUpdatedAt)
+      expect(mockForkedEm.flush).not.toHaveBeenCalled()
+      const execute = mockForkedEm.getConnection().execute as jest.Mock
+      expect(execute).toHaveBeenCalledWith(
+        expect.stringContaining('set last_run_at = coalesce(?, last_run_at)'),
+        [persisted.lastRunAt, persisted.nextRunAt, schedule.id, schedule.tenantId, schedule.organizationId],
+        'run',
+      )
+      expect(execute.mock.calls[0][0]).not.toMatch(/updated_at/i)
     })
   })
 })

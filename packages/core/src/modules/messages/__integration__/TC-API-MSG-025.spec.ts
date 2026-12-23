@@ -13,6 +13,8 @@ import {
 } from '@open-mercato/core/modules/attachments/__integration__/helpers/documentStructure';
 import { decodeJwtSubject, deleteMessageIfExists } from './helpers';
 
+export const integrationMeta = { dependsOnModules: ['attachments'] }
+
 /**
  * TC-API-MSG-025: removing a draft attachment purges its document structure (C-13, PR #9648)
  * Surfaces: DELETE /api/messages/:id/attachments (messages.attachments.unlink_from_draft) and

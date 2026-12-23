@@ -12,7 +12,7 @@ import {
 import { createCompanyFixture, deleteEntityIfExists } from '@open-mercato/core/helpers/integration/crmFixtures'
 import { getTokenScope } from '@open-mercato/core/helpers/integration/generalFixtures'
 
-export const integrationMeta = { dependsOnModules: ['auth', 'customers'] }
+export const integrationMeta = { dependsOnModules: ['auth', 'customers', 'dashboards'] }
 
 test('TC-CRM-9335: company-only viewers do not see deal KPI cards', async ({ baseURL, browser, page, request }) => {
   const adminToken = await getAuthToken(request, 'admin')

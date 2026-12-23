@@ -59,7 +59,7 @@ Public SCIM provisioning routes use this hook before generic credential resoluti
 
 Lookup fingerprints are internal metadata and never appear in token-management responses or limiter keys. No raw bearer or bcrypt hash is cached or logged. Every admitted request still verifies the active token with bcrypt and checks organization/configuration scope. Revocation persists first, then invalidates its cache tag best-effort; cache or telemetry failures cannot turn a committed revocation into an API failure, and stale hints cannot authenticate revoked tokens. Admission-cache reads, fingerprint lookups, and limiter decisions fail closed with SCIM 503 when unavailable.
 
-Legacy tokens keep working with a nullable fingerprint. After a successful bcrypt comparison, backfill checks the token ID, tenant, organization, configuration, active state, compared bcrypt hash, and an absent or identical fingerprint before writing. Until enrollment, legacy tokens still use the bounded unverified budget on a cache miss. The full cold-start protection guarantee requires **zero active unenrolled legacy tokens**. Follow the [SCIM fingerprint rollout and cutover procedure](https://github.com/open-mercato/open-mercato/blob/main/UPGRADE_NOTES.md#scim-token-fingerprint-rollout) to enroll them through existing SCIM requests or rotate them through existing token APIs; a schema migration cannot reconstruct fingerprints from bcrypt hashes. No token is silently invalidated by the migration.
+Legacy tokens keep working with a nullable fingerprint. After a successful bcrypt comparison, backfill checks the token ID, tenant, organization, configuration, active state, compared bcrypt hash, and an absent or identical fingerprint before writing. Until enrollment, legacy tokens still use the bounded unverified budget on a cache miss. The full cold-start protection guarantee requires **zero active unenrolled legacy tokens**. Follow the [SCIM fingerprint rollout and cutover procedure](https://github.com/open-mercato/open-mercato/blob/main/upgrade-notes/versions/0.9.0-to-0.10.0.md#scim-token-fingerprint-rollout) to enroll them through existing SCIM requests or rotate them through existing token APIs; a schema migration cannot reconstruct fingerprints from bcrypt hashes. No token is silently invalidated by the migration.
 
 Forwarding headers remain ignored until the actual proxy depth is configured. Size `RATE_LIMIT_SCIM_POINTS` for legitimate provisioning bursts and have IdPs honor `Retry-After`; raising this limit is not a mitigation for unenrolled legacy tokens. Redis shares cache entries and invalidation across replicas, while the database fingerprint preserves enrolled-token admission independently of cache warmth.
 
@@ -102,7 +102,7 @@ export async function POST(req: Request) {
 }
 ```
 
-The centralizer internally resolves the rate limiter service, extracts the client IP, hashes the email via `computeEmailHash()` (SHA-256), and wraps everything in a fail-open `try/catch`. If the service is unavailable or the IP cannot be determined, it allows the request through.
+The centralizer internally resolves the rate limiter service, extracts the client IP, hashes the email via `computeEmailHash()` (SHA-256), and wraps everything in a fail-open `try/catch`. Staff sign-in can require shared enforcement with `RATE_LIMIT_LOGIN_REQUIRE_SHARED=true`. With this setting, an unavailable limiter returns 503. Requests without a trusted client IP continue to use the handler’s fallback keys.
 
 ### When to Use Which
 
@@ -134,6 +134,8 @@ The following authentication endpoints have two-layer rate limiting built in:
 The reset-confirm and reset-validate endpoints use IP-only limiting because no email is available at that point — both are reached with a token alone. Reset-validate is the read-only check the reset page makes on load to decide whether to render the password form or a terminal "link is no longer valid" state; it never consumes the token, so it gets a slightly larger budget than reset-confirm.
 
 On successful login, the compound counter is automatically reset so legitimate users aren't penalized for prior typos. The IP-only counter is not reset.
+
+When `RATE_LIMIT_TRUST_PROXY_DEPTH=0` (the default direct mode where no trusted client IP is extracted), `POST /api/auth/login` continues to enforce both layers (`LOGIN_IP` and `LOGIN`, default `5 / 60s`, `60s` block) strictly **pre-auth** on `global:<emailHash>` for unknown callers so password brute-force protection is never weakened. After a successful sign-in, the response sets an `HttpOnly` HMAC-signed returning-client cookie (`om_rl_client`, scoped to `/api/auth` and bound to the hashed email). On subsequent sign-ins without a trusted client IP, a valid `om_rl_client` cookie for that email isolates the returning browser's rate-limit buckets (`client:<id>:<emailHash>`) from anonymous floods on `global:<emailHash>`, while still enforcing the exact same `LOGIN` and `LOGIN_IP` ceilings on that client bucket. When `RATE_LIMIT_TRUST_PROXY_DEPTH > 0` and a trusted client IP is extracted, both layers (`IP` and `IP:emailHash`) remain keyed by the trusted IP as before.
 
 **Attachment uploads** (handler-level, per tenant + authenticated user):
 
@@ -194,7 +196,9 @@ Content-Type: application/json
 The message deliberately reveals nothing about the limiter or its backing store; the cause is
 logged instead. `POST /api/checkout/pay/[slug]/submit` and
 `POST /api/checkout/pay/[slug]/verify-password` return it, so a client of those routes should
-treat `503` as retryable rather than as a submission failure.
+treat `503` as retryable rather than as a submission failure. These two routes also answer `503`
+when no `rateLimiterService` is registered (an invalid `RATE_LIMIT_*` configuration), until the
+configuration is fixed.
 
 AI agent tools also fail closed. `POST /api/ai_assistant/tools/execute` answers `503` with
 `{ "success": false, "error": "...", "code": "RATE_LIMIT_UNAVAILABLE" }`; over MCP the call returns
@@ -209,7 +213,7 @@ the `RATE_LIMIT_UNAVAILABLE` error code. The agent is not started; retry later.
 | `RATE_LIMIT_ENABLED` | `true` | Master switch. Set to `false` to disable all rate limiting. |
 | `RATE_LIMIT_STRATEGY` | `memory` | Backend: `memory` (single instance) or `redis` (distributed). |
 | `RATE_LIMIT_KEY_PREFIX` | `rl` | Key prefix in storage. Prevents collisions with other Redis data. |
-| `RATE_LIMIT_TRUST_PROXY_DEPTH` | `0` | Number of trusted reverse proxies for `X-Forwarded-For` IP extraction. `0` is safe direct mode: forwarding headers are ignored and rate limiters use endpoint-scoped `global` fallback buckets. Positive values must match the trusted proxy chain exactly. Invalid values warn and fall back to `0`. |
+| `RATE_LIMIT_TRUST_PROXY_DEPTH` | `0` | Number of trusted reverse proxies for `X-Forwarded-For` IP extraction. `0` is safe direct mode: forwarding headers are ignored, each endpoint uses its identity fallback policy (on `POST /api/auth/login`, both layers remain enforced pre-auth while a server-signed `om_rl_client` cookie isolates returning browsers from anonymous floods), and production logs a one-time warning advising operators behind a reverse proxy to set the exact hop count. Positive values must match the trusted proxy chain exactly. Invalid values warn and fall back to `0`. |
 
 When using `redis` strategy, the service reads `REDIS_URL` (already used by cache, events, and queue modules).
 
@@ -230,6 +234,7 @@ When using `redis` strategy, the service reads `REDIS_URL` (already used by cach
 
 | Variable | Default | Description |
 |----------|---------|-------------|
+| `RATE_LIMIT_LOGIN_REQUIRE_SHARED` | `false` | Require shared enforcement for staff sign-in. Set to `true` with `RATE_LIMIT_STRATEGY=redis` and `REDIS_URL`. Staff sign-in returns 503 while the shared limiter is unavailable. The global disable still takes precedence. |
 | `RATE_LIMIT_LOGIN_IP_POINTS` | `20` | Max total login attempts per IP per window |
 | `RATE_LIMIT_LOGIN_IP_DURATION` | `60` | Window in seconds |
 | `RATE_LIMIT_LOGIN_IP_BLOCK_DURATION` | `60` | Block duration after exceeding IP limit |
@@ -248,6 +253,16 @@ When using `redis` strategy, the service reads `REDIS_URL` (already used by cach
 | `RATE_LIMIT_ATTACHMENTS_UPLOAD_POINTS` | `100` | Max uploads per tenant+user per window |
 | `RATE_LIMIT_ATTACHMENTS_UPLOAD_DURATION` | `60` | Window in seconds |
 | `RATE_LIMIT_ATTACHMENTS_UPLOAD_BLOCK_DURATION` | &mdash; | Optional block duration after exceeding limit |
+
+**Sudo step-up verification (enterprise `security` module):**
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `RATE_LIMIT_SUDO_VERIFY_POINTS` | `10` | Max `POST /api/security/sudo/verify` attempts per tenant+user per window |
+| `RATE_LIMIT_SUDO_VERIFY_DURATION` | `60` | Window in seconds |
+| `RATE_LIMIT_SUDO_VERIFY_BLOCK_DURATION` | `300` | Block duration after exceeding the limit |
+
+The bucket is keyed on the authenticated principal, not the client IP, and a successful verification resets it. Exhausted buckets return HTTP 429 with `Retry-After`; an unavailable limiter fails open.
 
 **AI agent tools:**
 
@@ -422,11 +437,68 @@ Two conditions that look alike are worth keeping apart at the call site: a limit
 **registered but cannot decide** is a transient outage and is what `failClosed` is for, while a
 `rateLimiterService` that is **not registered at all** means `readRateLimitConfig()` rejected the
 environment and lasts until an operator fixes it. Reporting the second as "temporarily
-unavailable" would take the endpoint down indefinitely, so resolve the service outside the
-fail-closed guard and skip the check when it is absent — as
-`packages/core/src/modules/sales/api/quotes/accept/route.ts` and
-`packages/checkout/src/modules/checkout/lib/rateLimiter.ts` both do — logging the
+unavailable" would take the endpoint down indefinitely, so by default resolve the service
+outside the fail-closed guard and skip the check when it is absent — as
+`packages/core/src/modules/sales/api/quotes/accept/route.ts` does — logging the
 misconfiguration for what it is.
+
+An endpoint where an unmetered request is worse than an outage can reject the missing-limiter
+case too. The checkout pay-link routes do: `enforceCheckoutRateLimit`
+(`packages/checkout/src/modules/checkout/lib/rateLimiter.ts`) answers `503` under `fail-closed`
+when `rateLimiterService` is not registered, and skips the check only under `fail-open`. Either
+way, log the misconfiguration so the operator can find the cause.
+
+### Failure Posture Rule & Repository Inventory
+
+The repo-wide rule (decided in [#5083](https://github.com/open-mercato/open-mercato/issues/5083)) is:
+
+- **Public user-triggered state mutations** (`failClosed: true`): callers can safely retry a `503`, while an unmetered outage would allow brute-force, resource creation, payment, cart, or quote/order state mutations.
+- **Third-party provider inbound webhooks** (fail-open, with `try/catch` so unexpected limiter throws never emit an unhandled `500`): signature verification, bounded request bodies, and replay-window checks are the primary authorization gates. Rejecting valid deliveries with `5xx` during a transient limiter outage risks dropped events or providers disabling the webhook endpoint. (Exception: `inbox_ops` uses its own cache-backed limiter that falls back to a bounded in-memory limiter instead of failing open or returning `503`.)
+- **Read-only public endpoints** (fail-open): a limiter outage must not take down login, portal, checkout view, or storefront pages.
+- **Authenticated / internal endpoints** (fail-open unless noted): exceptions that run paid/external loops or queue writes (`ai_assistant` agent tools, `agent_orchestrator` OTEL export test) fail closed.
+- **Absent vs degraded**: unless a route explicitly documents rejecting an unregistered limiter (checkout fail-closed, cart, SCIM), resolving a `null` / unregistered `rateLimiterService` logs the misconfiguration and skips the check rather than returning `503`.
+
+#### Public & Unauthenticated Endpoints
+
+| Endpoint / Helper | Source | Mutates State | Posture | Absent Limiter | Rationale |
+|---|---|---|---|---|---|
+| `POST /api/sales/quotes/accept` | `packages/core/src/modules/sales/api/quotes/accept/route.ts` | Yes | `fail-closed` (`{ failClosed: true }`, both IP and `!clientIp` quote/fallback branches) | Log error once & skip | User-triggered quote-to-order conversion; client can retry `503`. |
+| `POST /api/checkout/pay/[slug]/submit` | `packages/checkout/src/modules/checkout/api/pay/[slug]/submit/route.ts` | Yes | `fail-closed` | `503` (unless `RATE_LIMIT_ENABLED=false`) | Payment submission (#5030). |
+| `POST /api/checkout/pay/[slug]/verify-password` | `packages/checkout/src/modules/checkout/api/pay/[slug]/verify-password/route.ts` | Yes (brute-force target) | `fail-closed` | `503` (unless `RATE_LIMIT_ENABLED=false`) | Password verification (#5030). |
+| `POST /api/checkout/sessions` & `current` write | `packages/checkout/src/modules/checkout/api/sessions/route.ts`, `lib/currentSessionWrite.ts` | Yes | `fail-closed` | `503` (unless `RATE_LIMIT_ENABLED=false`) | Public session creation and mutation. |
+| `GET /api/checkout/pay/[slug]`, `/logo`, `/status/[transactionId]`, `/sessions/current` | `packages/checkout/src/modules/checkout/api/pay/[slug]/**`, `api/sessions/current/route.ts` | No | `fail-open` | Log error & skip | Read-only public checkout views. |
+| Cart create/mutate/read & promotion attempts | `packages/cart/src/modules/cart/lib/{rateLimit,promotionRateLimit}.ts` | Yes / No | `fail-closed` | `503` (unless `RATE_LIMIT_ENABLED=false` for cart) | Public cart creation, mutation, and promo brute-force protection. |
+| `POST /api/webhooks/inbound/[endpointId]` | `packages/webhooks/src/modules/webhooks/api/inbound/[endpointId]/route.ts` | Yes | `fail-open` (`try/catch` guards throws) | Log error once & skip | Third-party webhook; signature verification, body bounds, and replay window enforce auth; avoid dropping deliveries on transient limiter outage. |
+| `POST /api/payment_gateways/webhook/[provider]` | `packages/core/src/modules/payment_gateways/api/webhook/[provider]/route.ts` | Yes | `fail-open` | Skip | Third-party payment webhook; per-tenant signature verification is primary gate. (Uncaught throw handling tracked in PR #13659 / #4184.) |
+| `POST /api/shipping-carriers/webhook/[provider]` | `packages/core/src/modules/shipping_carriers/api/webhook/[provider]/route.ts` | Yes | `fail-open` | Skip | Third-party carrier webhook; per-tenant signature verification is primary gate. (Uncaught throw handling tracked in PR #13659 / #4184.) |
+| `GET /api/gateway_autopay/{launch,return}` | `packages/gateway-autopay/src/modules/gateway_autopay/lib/public-route.ts` | Yes (return) / No (launch) | `fail-open` | Skip | Provider redirect/launch flow; launch token or return hash signature authenticates candidates; dropping return loses browser completion. |
+| `POST /api/communication_channels/webhook/[provider]` | `packages/core/src/modules/communication_channels/api/post/webhook/[provider]/route.ts` (`metadata.rateLimit`) | Yes | `fail-open` | Skip | Dispatcher-level limit for signed third-party provider webhook. |
+| `POST /api/communication_channels/webhooks/gmail` | `packages/core/src/modules/communication_channels/api/post/webhooks/gmail/route.ts` (`metadata.rateLimit`) | Yes | `fail-open` | Skip | Dispatcher-level limit for Google-signed Pub/Sub push webhook. |
+| `POST /api/channel_discord/interactions` | `packages/channel-discord/src/modules/channel_discord/api/interactions/route.ts` (`metadata.rateLimit`) | Yes | `fail-open` | Skip | Dispatcher-level limit for Ed25519-signed Discord interactions webhook. |
+| `POST /api/inbox_ops/webhook/inbound` | `packages/core/src/modules/inbox_ops/api/webhook/inbound.ts` (`inbox_ops/lib/rateLimiter.ts`) | Yes | Separate cache limiter (bounded in-memory fallback) | Falls back to process-local bucket | Does not use shared `checkRateLimit`; cache errors never fail open or return `503`. |
+| `GET /api/directory/tenants/lookup`, `/organizations/lookup` | `packages/core/src/modules/directory/api/get/{tenants,organizations}/lookup.ts` | No | `fail-open` | Skip | Read-only unauthenticated login/portal bootstrap resolvers. |
+| `GET /api/customer_accounts/domain-resolve/all` | `packages/core/src/modules/customer_accounts/api/domain-resolve/all.ts` | No | `fail-open` (via `checkAuthRateLimit`) | Skip | Read-only secret-gated domain lookup. |
+| Auth routes (`login`, `reset`, `reset/confirm`, `reset/validate`) | `packages/core/src/modules/auth/lib/rateLimitCheck.ts` | Yes | `fail-open` by default; `fail-closed` when `RATE_LIMIT_LOGIN_REQUIRE_SHARED=true` | Skip (or `503` when `requireShared`) | Explicit operator opt-in for shared enforcement on staff sign-in. |
+| Storefront public reads (`context`, `products`, `categories`, `searchSuggest`) | `packages/ecommerce/src/modules/ecommerce/lib/storefrontRateLimit.ts` | No | `fail-open` (`try/catch`) | Skip | Read-only storefront catalog browsing. |
+| SCIM provisioning & discovery | `packages/enterprise/src/modules/sso/api/scim/rate-limit.ts` | Yes / No | `fail-closed` | `503` (unless `RATE_LIMIT_ENABLED=false`) | Pre-auth admission budget before bcrypt verification; IdPs honor `Retry-After`. |
+| Agent orchestrator public identity & trace ingest | `packages/enterprise/src/modules/agent_orchestrator/lib/guardrails/publicEndpointRateLimit.ts` | Yes | `fail-closed` (`broken` → `503`, `degraded` → `503`) | Skip (`absent`) | Pre-auth credential verification and ingest endpoints. |
+
+#### Authenticated & Internal Endpoints
+
+| Endpoint / Helper | Source | Posture | Absent Limiter | Rationale |
+|---|---|---|---|---|
+| `POST /api/attachments` | `packages/core/src/modules/attachments/api/route.ts` | `fail-open` | Log warning & skip | Authenticated upload throttling. |
+| `POST`/`PUT /api/warranty_claims/portal/attachments` | `packages/core/src/modules/warranty_claims/api/portal/attachments/route.ts` | `fail-open` | Log warning & skip | Authenticated customer-portal upload throttling. |
+| `POST /api/warranty_claims/external/claims` | `packages/core/src/modules/warranty_claims/api/external/claims/route.ts` | `fail-open` | Skip | Authenticated API-key intake throttling. |
+| Support portal actions (`create`, `message`, `upload`) | `packages/core/src/modules/staff/lib/support/portalRoute.ts` | `fail-open` | Skip | Authenticated customer-portal throttling. |
+| Communication channels inbound sources | `packages/core/src/modules/communication_channels/lib/inbound-sources-route.ts` | `fail-open` | Skip | Authenticated admin mailbox-folder listing. |
+| Privacy intake | `packages/enterprise/src/modules/privacy/lib/access.ts` | `fail-open` | Skip | Authenticated portal DSAR intake. |
+| AI chat dispatch | `packages/ai-assistant/src/modules/ai_assistant/lib/rate-limit.ts` | `fail-open` | Skip | Interactive authenticated chat turns. |
+| AI agent tools (MCP / `POST /api/ai_assistant/tools/execute`) | `packages/ai-assistant/src/modules/ai_assistant/lib/agent-tool-rate-limit.ts` | `fail-closed` | Skip (absent / unregistered); `503` / `RATE_LIMIT_UNAVAILABLE` when registered & throws/degraded | Paid agent loop; can queue mutations in approval mode. |
+| `POST /api/agent_orchestrator/otel-export/test` | `packages/enterprise/src/modules/agent_orchestrator/api/otel-export/test/route.ts` | `fail-closed` (`broken` → `503`, `degraded` → `503`) | Skip (`absent`) | Sends outbound network test span. |
+| Generic `metadata.rateLimit` routes (`dispatcher.ts`) | `packages/core/src/api/dispatcher.ts` | `fail-open` | Skip | Default automatic IP-based dispatcher protection. |
+
+> **Note on active refactors:** Open PR #13659 (`#4184`) consolidates several IP rate-limit preambles into a shared `enforceIpRateLimit` helper in `packages/shared/src/lib/ratelimit/helpers.ts` (including adding `try/catch` fail-open guards on payment and shipping webhooks). Open PR #13169 (`#10973`) makes inbound webhook limits configurable. Neither changes the posture decisions recorded above.
 
 ## Testing
 
@@ -450,8 +522,10 @@ This lets you assert both 200 and 429 paths deterministically without tearing th
 ## Security Notes
 
 - **Two-layer protection**: Auth endpoints use an IP-only layer (caps total attempts from one IP regardless of email) and a compound `IP:emailHash` layer (caps attempts per account). The email is SHA-256 hashed — raw emails never appear in rate limit storage keys.
-- **Failure posture is per endpoint**: rate-limit infrastructure failures never block authentication flows — the `checkAuthRateLimit` centralizer wraps all checks in `try/catch` and the service allows requests through on unexpected storage errors. State-mutating public endpoints may opt into the opposite posture with `checkRateLimit(..., { failClosed: true })`, which answers `503` while the limiter cannot decide; `POST /api/checkout/pay/[slug]/submit` and `POST /api/checkout/pay/[slug]/verify-password` do, because an unmetered payment-session or password-verification endpoint is worse than a rejected request. The read-only checkout endpoints stay fail-open. AI agent tools (MCP `tools/call`, `POST /api/ai_assistant/tools/execute`) fail closed as well: every call runs a paid agent loop, callers are mostly API keys, and in `OM_MCP_MUTATION_MODE=approval` the agent can queue writes. The AI chat routes stay fail-open. See [Choosing a Failure Posture](#choosing-a-failure-posture). Missing trusted client IP data is not an infrastructure failure and still consumes a fallback bucket.
-- **IP extraction and `X-Forwarded-For` spoofing prevention**: `RATE_LIMIT_TRUST_PROXY_DEPTH=0` is the safe default for direct deployments and ignores both `X-Forwarded-For` and `X-Real-IP`; the standard route-handler `Request` does not expose a trustworthy peer socket address. Auth, metadata-driven, and checkout rate limiters therefore use endpoint-scoped `global` fallback keys, and compound auth keys use `global:<identifierHash>`. With a positive depth, `getClientIp` reads the Nth-from-last `X-Forwarded-For` entry. The configured depth must match the exact trusted proxy chain; a missing or shorter chain falls back globally instead of trusting an attacker-controlled entry. Direct-mode fallback traffic shares each endpoint's configured limit, so deployments behind a trusted proxy should set the exact depth to preserve per-client buckets and avoid unnecessary shared-bucket contention.
+- **Failure posture is per endpoint**: Auth checks fail open by default. Staff sign-in can opt into a generic 503 on limiter outages with `RATE_LIMIT_LOGIN_REQUIRE_SHARED=true`. State-mutating public endpoints may opt into the opposite posture with `checkRateLimit(..., { failClosed: true })`, which answers `503` while the limiter cannot decide; `POST /api/checkout/pay/[slug]/submit` and `POST /api/checkout/pay/[slug]/verify-password` do, because an unmetered payment-session or password-verification endpoint is worse than a rejected request. The read-only checkout endpoints stay fail-open. AI agent tools (MCP `tools/call`, `POST /api/ai_assistant/tools/execute`) fail closed as well: every call runs a paid agent loop, callers are mostly API keys, and in `OM_MCP_MUTATION_MODE=approval` the agent can queue writes. The AI chat routes stay fail-open. See [Choosing a Failure Posture](#choosing-a-failure-posture). Missing trusted client IP data is not an infrastructure failure and still consumes a fallback bucket.
+- **IP extraction and `X-Forwarded-For` spoofing prevention**: `RATE_LIMIT_TRUST_PROXY_DEPTH=0` is the safe default for direct deployments and ignores both `X-Forwarded-For` and `X-Real-IP`; the standard route-handler `Request` does not expose a trustworthy peer socket address. In production (`NODE_ENV=production`), `checkAuthRateLimit` emits a one-time structured warning (`auth.rate_limit_trust_proxy_depth_zero`) when `RATE_LIMIT_TRUST_PROXY_DEPTH=0` so deployments behind a reverse proxy know to configure the exact trusted hop count. Without a trusted IP, metadata-driven limiters generally use endpoint-scoped `global` fallback keys, compound auth keys use `global:<identifierHash>`, and `POST /api/auth/login` keeps both `LOGIN_IP` and `LOGIN` strictly enforced pre-auth on `global:<emailHash>` for unknown callers while using an `HttpOnly` HMAC-signed `om_rl_client` cookie (minted on successful sign-in and bound to `emailHash`) to isolate returning browsers into `client:<id>:<emailHash>` buckets so anonymous floods cannot lock them out. With a positive depth, `getClientIp` reads the Nth-from-last `X-Forwarded-For` entry and keys both layers by the trusted client IP. Set the depth to match the exact trusted proxy chain, and configure the ingress to sanitize forwarding headers and prevent direct access around it. Missing or shorter chains use the endpoint's fallback policy.
+
+- **Public checkout fallback** uses an operation-specific budget per server-resolved payment link when no trusted address is available. View, status, password verification, and submission each keep their own budget. The key hashes the resolved tenant, organization, and link IDs. Unresolved or ineligible links share a separate bucket for that operation. Request headers, slugs, and transaction IDs cannot create their own buckets. A trusted address uses the operation's existing per-IP budget across links. Password verification always applies the per-link budget as well, after the per-IP budget when a trusted address is available.
 - **No information leakage**: The generic "Too many requests" message does not reveal whether an account exists.
 - **Counter reset on success**: Successful login resets the compound counter (IP:emailHash) so legitimate users aren't locked out after a few typos. The IP-only counter is not reset.
 

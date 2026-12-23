@@ -40,6 +40,7 @@ import {
 import * as stepHandler from './step-handler'
 import { branchToken, mergeTokenContext, type ExecutionToken } from './execution-token'
 import { WORKFLOW_ERROR_CONTEXT_KEY, buildErrorContextEntry, resolveStepFailureHandling } from './error-routing'
+import { mergeFailureDetails } from './workflow-failure-message'
 import { findDefinitionForInstance } from './find-definition'
 import { isSafeMappingTargetPath, safeGetNestedValue } from './safe-mapping-path'
 
@@ -48,6 +49,8 @@ const logger = createLogger('workflows')
 export interface AdvanceBranchesResult {
   outcome: 'joined' | 'waiting' | 'failed'
   error?: string
+  /** The failed branch's error details, when it carries any. */
+  details?: unknown
 }
 
 export interface ResumeBranchOptions {
@@ -206,10 +209,18 @@ export async function resumeBranchAfterActivities(
   instanceId: string,
   branchInstanceId: string,
 ): Promise<{ continueExecution: boolean }> {
+  // Lock the parent instance before the branch (matching advanceBranches'
+  // lock order) so a fast worker waits for the transition transaction that
+  // persists WAITING_FOR_ACTIVITIES to commit before reading branch.status.
+  const instance = await em.findOne(
+    WorkflowInstance,
+    { id: instanceId },
+    { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+  )
   const branch = await em.findOne(
     WorkflowBranchInstance,
     { id: branchInstanceId, workflowInstanceId: instanceId },
-    { lockMode: LockMode.PESSIMISTIC_WRITE },
+    { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
   )
   if (!branch) {
     throw new Error('[internal] Branch not found during async resume')
@@ -273,7 +284,6 @@ export async function resumeBranchAfterActivities(
   // resume) so the branch cursor lands on an executed step. The step may pause
   // the branch again (e.g. a following USER_TASK); that is handled by the loop.
   if (pending) {
-    const instance = await em.findOne(WorkflowInstance, { id: instanceId })
     if (instance) {
       branch.currentStepId = pending.toStepId
       await em.flush()
@@ -323,7 +333,7 @@ export async function resumeBranchAfterActivities(
                 : undefined,
             }, evalContext)
             if (!routed) {
-              await failBranch(em, instance, branch, error)
+              await failBranch(em, instance, branch, error, mergeFailureDetails(stepResult.details, stepResult.errorCode))
             } else if (branch.currentStepId === branch.joinStepId) {
               await completeBranchAtJoin(em, instance, branch)
             }
@@ -390,7 +400,7 @@ export async function advanceBranches(
         // A branch failed out-of-band (e.g. async-activity resume marked it
         // FAILED); cancel any non-terminal siblings before failing the instance.
         await cancelSiblings(em, instance, failed)
-        return { outcome: 'failed', error: failed.errorMessage || 'Branch failed' }
+        return { outcome: 'failed', error: failed.errorMessage || 'Branch failed', details: failed.errorDetails ?? undefined }
       }
       if (branches.every((b) => b.status === 'COMPLETED')) {
         await fireJoin(em, instance, definition, branches, forkStepId)
@@ -404,7 +414,7 @@ export async function advanceBranches(
       const result = await advanceOneBranch(em, container, instance, definition, branch, context)
       if (result === 'failed') {
         await cancelSiblings(em, instance, branch)
-        return { outcome: 'failed', error: branch.errorMessage || 'Branch failed' }
+        return { outcome: 'failed', error: branch.errorMessage || 'Branch failed', details: branch.errorDetails ?? undefined }
       }
     }
   }
@@ -491,7 +501,13 @@ async function advanceOneBranch(
         }
         return 'advanced'
       }
-      await failBranch(em, instance, branch, transitionResult.error || 'Branch transition failed')
+      await failBranch(
+        em,
+        instance,
+        branch,
+        transitionResult.error || 'Branch transition failed',
+        mergeFailureDetails(transitionResult.details, transitionResult.errorCode),
+      )
       return 'failed'
     }
 
@@ -591,10 +607,12 @@ async function failBranch(
   instance: WorkflowInstance,
   branch: WorkflowBranchInstance,
   message: string,
+  details?: unknown,
 ): Promise<void> {
   const now = new Date()
   branch.status = 'FAILED'
   branch.errorMessage = message
+  branch.errorDetails = details ?? null
   branch.updatedAt = now
   await em.flush()
 
@@ -620,6 +638,8 @@ async function cancelSiblings(
   const siblings = await em.find(WorkflowBranchInstance, {
     workflowInstanceId: instance.id,
     forkStepId: failedBranch.forkStepId,
+    tenantId: instance.tenantId,
+    organizationId: instance.organizationId,
   })
 
   const now = new Date()
@@ -630,15 +650,13 @@ async function cancelSiblings(
       sibling.updatedAt = now
 
       // Best-effort: cancel the branch's open user tasks.
-      const openTasks = await em.find(UserTask, {
+      await em.nativeUpdate(UserTask, {
         workflowInstanceId: instance.id,
         branchInstanceId: sibling.id,
-        status: 'PENDING',
-      })
-      for (const task of openTasks) {
-        task.status = 'CANCELLED'
-        task.updatedAt = now
-      }
+        tenantId: instance.tenantId,
+        organizationId: instance.organizationId,
+        status: { $in: ['PENDING', 'IN_PROGRESS'] },
+      }, { status: 'CANCELLED', updatedAt: now })
 
       await em.flush()
 

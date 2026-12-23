@@ -20,6 +20,7 @@ jest.mock('../events', () => ({
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { ProcessDefinition, ProcessInstance } from '../data/entities'
 import handle from '../workers/process-execution-starter'
+import projectWorkflowProgress from '../subscribers/process-workflow-started'
 
 function buildHarness(registrations: Record<string, unknown>) {
   const execution = {
@@ -29,6 +30,7 @@ function buildHarness(registrations: Record<string, unknown>) {
     processDefinitionId: 'def-1',
     workflowId: 'wf-1',
     workflowInstanceId: null,
+    startEventPublishedAt: new Date(),
     status: 'running',
     input: {},
     triggeredBy: null,
@@ -45,6 +47,18 @@ function buildHarness(registrations: Record<string, unknown>) {
     }),
     flush: jest.fn().mockResolvedValue(undefined),
   }
+  const transactional = jest.fn(async (callback: (trx: typeof em) => Promise<unknown>) => {
+    const before = { ...execution }
+    try {
+      const result = await callback(em)
+      await em.flush()
+      return result
+    } catch (error) {
+      Object.assign(execution, before)
+      throw error
+    }
+  })
+  Object.assign(em, { transactional })
   em.fork.mockReturnValue(em)
   const all: Record<string, unknown> = { em, ...registrations }
   const container = {
@@ -55,8 +69,12 @@ function buildHarness(registrations: Record<string, unknown>) {
     }),
   }
   mockCreateRequestContainer.mockResolvedValue(container)
-  jest.mocked(findOneWithDecryption).mockResolvedValue(execution as never)
-  return { execution, em, container }
+  jest.mocked(findOneWithDecryption).mockImplementation(async (_em, entity, where) => {
+    if (entity === ProcessInstance && execution.status === (where as { status: string }).status) return execution as never
+    if (entity === ProcessDefinition) return definition as never
+    return null
+  })
+  return { execution, em, container, transactional }
 }
 
 type HandlerArgs = Parameters<typeof handle>
@@ -87,7 +105,7 @@ describe('process-execution-starter without the workflows module (#9188)', () =>
 
   test('starts the workflow when the executor is registered', async () => {
     const workflowExecutor = {
-      startWorkflow: jest.fn().mockResolvedValue({ id: 'instance-1', version: 3 }),
+      startWorkflow: jest.fn().mockResolvedValue({ id: 'instance-1', version: 3, currentStepId: 'start' }),
       executeWorkflow: jest.fn().mockResolvedValue(undefined),
     }
     const { execution, container } = buildHarness({ workflowExecutor })
@@ -96,12 +114,66 @@ describe('process-execution-starter without the workflows module (#9188)', () =>
 
     expect(workflowExecutor.startWorkflow).toHaveBeenCalledWith(
       expect.anything(),
-      expect.objectContaining({ workflowId: 'wf-1', correlationKey: 'process_execution:exec-1' }),
+      expect.objectContaining({
+        workflowId: 'wf-1',
+        correlationKey: 'process_execution:exec-1',
+        deferLifecycleEventsUntilCommit: true,
+      }),
       container,
     )
-    expect(workflowExecutor.executeWorkflow).toHaveBeenCalled()
+    expect(workflowExecutor.executeWorkflow).toHaveBeenCalledWith(
+      expect.anything(), container, 'instance-1', { initialExecutionOnly: true },
+    )
     expect(execution.workflowInstanceId).toBe('instance-1')
+    expect(execution).toMatchObject({ currentStage: 'start' })
     expect(execution.status).toBe('running')
     expect(mockEmitEvent).not.toHaveBeenCalled()
+  })
+
+  test('a delayed initial lifecycle event leaves the current stage alone', async () => {
+    const resolve = jest.fn()
+    await projectWorkflowProgress({ id: 'instance-1', stepId: 'start' }, { resolve })
+    expect(resolve).not.toHaveBeenCalled()
+  })
+
+  test('replays kickoff of the same instance after interruption at the committed link', async () => {
+    const workflowExecutor = {
+      startWorkflow: jest.fn().mockResolvedValue({ id: 'instance-1', version: 3 }),
+      executeWorkflow: jest.fn().mockRejectedValueOnce(new Error('interrupted after commit')).mockResolvedValue(undefined),
+    }
+    const { execution } = buildHarness({ workflowExecutor })
+
+    await expect(handle(job, ctx)).rejects.toThrow('interrupted after commit')
+    expect(execution.workflowInstanceId).toBe('instance-1')
+    await handle(job, ctx)
+
+    expect(workflowExecutor.startWorkflow).toHaveBeenCalledTimes(1)
+    expect(workflowExecutor.executeWorkflow.mock.calls.map((call) => call[2])).toEqual(['instance-1', 'instance-1'])
+  })
+
+  test('retries a transient workflow creation error without making the projection terminal', async () => {
+    const workflowExecutor = {
+      startWorkflow: jest.fn().mockRejectedValueOnce(new Error('database connection lost')).mockResolvedValue({ id: 'instance-1' }),
+      executeWorkflow: jest.fn().mockResolvedValue(undefined),
+    }
+    const { execution } = buildHarness({ workflowExecutor })
+
+    await expect(handle(job, ctx)).rejects.toThrow('database connection lost')
+    expect(execution.status).toBe('running')
+    expect(execution.workflowInstanceId).toBeNull()
+    expect(mockEmitEvent).not.toHaveBeenCalled()
+    await handle(job, ctx)
+    expect(execution.workflowInstanceId).toBe('instance-1')
+  })
+
+  test('ignores delayed jobs for a terminal execution', async () => {
+    const workflowExecutor = { startWorkflow: jest.fn(), executeWorkflow: jest.fn() }
+    const { execution } = buildHarness({ workflowExecutor })
+    execution.status = 'completed'
+
+    await handle(job, ctx)
+
+    expect(workflowExecutor.startWorkflow).not.toHaveBeenCalled()
+    expect(workflowExecutor.executeWorkflow).not.toHaveBeenCalled()
   })
 })

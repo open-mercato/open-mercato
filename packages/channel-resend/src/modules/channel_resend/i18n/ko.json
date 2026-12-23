@@ -1,0 +1,7 @@
+{
+  "channel_resend.credentials.apiKey.helpText": "트랜잭션 이메일 발송용 Resend API 키입니다.",
+  "channel_resend.credentials.apiKey.label": "API 키",
+  "channel_resend.credentials.fromAddress.helpText": "Resend에서 확인된 발신 이메일 주소 또는 도메인입니다.",
+  "channel_resend.credentials.fromAddress.label": "보낸 사람 주소",
+  "channel_resend.credentials.fromAddress.placeholder": "no-reply@example.com"
+}

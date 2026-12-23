@@ -19,6 +19,8 @@ import { createUserFixture, deleteUserIfExists } from '@open-mercato/core/helper
 import { createCompanyFixture, deleteEntityIfExists } from '@open-mercato/core/helpers/integration/crmFixtures'
 import { expectId, getTokenScope } from '@open-mercato/core/helpers/integration/generalFixtures'
 
+export const integrationMeta = { dependsOnModules: ['staff'] }
+
 type RoleItem = { id: string; roleType: string; userId: string; userName?: string | null }
 
 test.describe('TC-CRM-7490: role assignment and reassignment share one dialog', () => {

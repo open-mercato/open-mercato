@@ -1,18 +1,27 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { AgentEvalAssertion, AgentEvalCase, AgentEvalCaseRun, AgentEvalResult, AgentEvalSuiteRun } from '../data/entities'
+import {
+  AgentEvalAssertion,
+  AgentEvalCase,
+  AgentEvalCaseRun,
+  AgentEvalResult,
+  AgentEvalSetSnapshot,
+  AgentEvalSuiteRun,
+  AgentRun,
+} from '../data/entities'
 import { cancelEvalRunCommand, completeEvalRunCommand, startEvalRunCommand } from '../commands/evalRuns'
+import { resolveAbandonedCaseRunLimitMs } from '../lib/eval/evalReplayService'
 import {
   EVAL_SET_FORMAT,
   EVAL_SET_FORMAT_VERSION,
-  EVAL_SET_SUMMARY_KEY,
   hashManifest,
-  readEvalSetPointer,
   type EvalSetManifest,
 } from '../lib/eval/manifest'
 
 jest.mock('../events', () => ({
   emitAgentOrchestratorEvent: jest.fn().mockResolvedValue(undefined),
 }))
+
+import { emitAgentOrchestratorEvent } from '../events'
 
 const SCOPE = { tenantId: '9f8b1c2d-0000-4000-8000-000000000001', organizationId: '9f8b1c2d-0000-4000-8000-000000000002' }
 const CASE_A = '3f2504e0-4f89-41d3-9a0c-0305e82c3301'
@@ -28,6 +37,7 @@ function matchValue(actual: unknown, expected: unknown): boolean {
   if (expected && typeof expected === 'object') {
     const op = expected as Record<string, unknown>
     if ('$in' in op) return ((op.$in as unknown[]) ?? []).includes(actual)
+    if ('$nin' in op) return !((op.$nin as unknown[]) ?? []).includes(actual)
     if ('$ne' in op) return actual !== op.$ne
     if ('$lt' in op) return (actual as number) < (op.$lt as number)
     if ('$lte' in op) return (actual as number) <= (op.$lte as number)
@@ -49,6 +59,8 @@ function createFakeEm(seed: {
   caseRuns?: Array<Record<string, unknown>>
   results?: Array<Record<string, unknown>>
   assertions?: Array<Record<string, unknown>>
+  agentRuns?: Array<Record<string, unknown>>
+  beforeNativeUpdate?: (entity: unknown, rows: (entity: unknown) => Array<Record<string, unknown>>) => void
 }) {
   const stores = new Map<unknown, Array<Record<string, unknown>>>([
     [AgentEvalCase, (seed.cases ?? []).map((row) => ({ ...row }))],
@@ -56,6 +68,7 @@ function createFakeEm(seed: {
     [AgentEvalCaseRun, (seed.caseRuns ?? []).map((row) => ({ ...row }))],
     [AgentEvalResult, (seed.results ?? []).map((row) => ({ ...row }))],
     [AgentEvalAssertion, (seed.assertions ?? []).map((row) => ({ ...row }))],
+    [AgentRun, (seed.agentRuns ?? []).map((row) => ({ ...row }))],
   ])
   const pending: Array<Record<string, unknown>> = []
   const storeFor = (entity: unknown) => {
@@ -91,6 +104,15 @@ function createFakeEm(seed: {
     },
     async findOne(entity: unknown, where: Record<string, unknown>) {
       return storeFor(entity).find((row) => matches(row, where)) ?? null
+    },
+    async nativeUpdate(entity: unknown, where: Record<string, unknown>, data: Record<string, unknown>) {
+      seed.beforeNativeUpdate?.(entity, storeFor)
+      const rows = storeFor(entity).filter((row) => matches(row, where))
+      for (const row of rows) Object.assign(row, data)
+      return rows.length
+    },
+    async count(entity: unknown, where: Record<string, unknown>) {
+      return storeFor(entity).filter((row) => matches(row, where)).length
     },
     async find(
       entity: unknown,
@@ -269,10 +291,244 @@ describe('evalRuns.cancel', () => {
     expect(statuses).toEqual(['passed', 'skipped', 'skipped'])
   })
 
+  it('leaves no case run running, so a dead worker cannot keep one open', async () => {
+    const { em, storeFor } = createFakeEm({
+      suiteRuns: [{ id: CASE_A, ...SCOPE, agentDefinitionId: 'a', status: 'running' }],
+      caseRuns: [
+        { id: 'cr-1', suiteRunId: CASE_A, ...SCOPE, status: 'error' },
+        { id: 'cr-2', suiteRunId: CASE_A, ...SCOPE, status: 'running' },
+        { id: 'cr-other', suiteRunId: CASE_B, ...SCOPE, status: 'running' },
+      ],
+    })
+
+    await cancelEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(em))
+
+    expect(storeFor(AgentEvalCaseRun).map((row) => row.status)).toEqual(['error', 'skipped', 'running'])
+  })
+
   it('is idempotent on an already-terminal run', async () => {
     const { em } = createFakeEm({ suiteRuns: [{ id: CASE_A, ...SCOPE, agentDefinitionId: 'a', status: 'cancelled' }] })
     const result = await cancelEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(em))
     expect(result.status).toBe('cancelled')
+  })
+})
+
+describe('evalRuns — cancel wins over a concurrent complete', () => {
+  const emitted = () =>
+    (emitAgentOrchestratorEvent as jest.Mock).mock.calls.filter(
+      ([eventId]) => eventId === 'agent_orchestrator.eval_suite_run.completed',
+    )
+
+  beforeEach(() => {
+    ;(emitAgentOrchestratorEvent as jest.Mock).mockClear()
+  })
+
+  it('leaves a run cancelled mid-completion cancelled and emits no completed event', async () => {
+    let cancelledConcurrently = false
+    const { em, storeFor } = createFakeEm({
+      suiteRuns: [{ id: CASE_A, ...SCOPE, agentDefinitionId: 'a', status: 'running', errorCount: 0 }],
+      caseRuns: [{ id: 'cr-1', suiteRunId: CASE_A, ...SCOPE, status: 'passed', score: 1 }],
+      beforeNativeUpdate(entity, rows) {
+        if (entity !== AgentEvalSuiteRun || cancelledConcurrently) return
+        cancelledConcurrently = true
+        const run = rows(AgentEvalSuiteRun).find((row) => row.id === CASE_A)
+        if (run) run.status = 'cancelled'
+      },
+    })
+
+    const result = await completeEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(em))
+
+    expect(result.status).toBe('cancelled')
+    expect(storeFor(AgentEvalSuiteRun)[0].status).toBe('cancelled')
+    expect(storeFor(AgentEvalSuiteRun)[0].outcome).toBeUndefined()
+    expect(emitted()).toHaveLength(0)
+  })
+
+  it('stays cancelled when complete runs after cancel', async () => {
+    const { em, storeFor } = createFakeEm({
+      suiteRuns: [{ id: CASE_A, ...SCOPE, agentDefinitionId: 'a', status: 'running', errorCount: 0 }],
+      caseRuns: [{ id: 'cr-1', suiteRunId: CASE_A, ...SCOPE, status: 'pending' }],
+    })
+
+    await cancelEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(em))
+    const result = await completeEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(em))
+
+    expect(result.status).toBe('cancelled')
+    expect(storeFor(AgentEvalSuiteRun)[0].status).toBe('cancelled')
+    expect(emitted()).toHaveLength(0)
+  })
+
+  it('does not rewrite a run completed mid-cancel to cancelled', async () => {
+    let completedConcurrently = false
+    const { em, storeFor } = createFakeEm({
+      suiteRuns: [{ id: CASE_A, ...SCOPE, agentDefinitionId: 'a', status: 'running' }],
+      caseRuns: [{ id: 'cr-1', suiteRunId: CASE_A, ...SCOPE, status: 'passed' }],
+      beforeNativeUpdate(entity, rows) {
+        if (entity !== AgentEvalSuiteRun || completedConcurrently) return
+        completedConcurrently = true
+        const run = rows(AgentEvalSuiteRun).find((row) => row.id === CASE_A)
+        if (run) run.status = 'completed'
+      },
+    })
+
+    const result = await cancelEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(em))
+
+    expect(result.status).toBe('completed')
+    expect(storeFor(AgentEvalSuiteRun)[0].status).toBe('completed')
+  })
+
+  it('emits the completed event exactly once when complete runs twice', async () => {
+    const { em } = createFakeEm({
+      suiteRuns: [{ id: CASE_A, ...SCOPE, agentDefinitionId: 'a', status: 'running', errorCount: 0 }],
+      caseRuns: [{ id: 'cr-1', suiteRunId: CASE_A, ...SCOPE, status: 'passed', score: 1 }],
+    })
+
+    await completeEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(em))
+    const second = await completeEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(em))
+
+    expect(second.status).toBe('completed')
+    expect(emitted()).toHaveLength(1)
+  })
+})
+
+describe('evalRuns.complete — case runs still in flight', () => {
+  const emitted = () =>
+    (emitAgentOrchestratorEvent as jest.Mock).mock.calls.filter(
+      ([eventId]) => eventId === 'agent_orchestrator.eval_suite_run.completed',
+    )
+
+  beforeEach(() => {
+    ;(emitAgentOrchestratorEvent as jest.Mock).mockClear()
+  })
+
+  it.each(['running', 'pending'])('leaves the suite open while a case run is %s', async (inFlight) => {
+    const { em, storeFor } = createFakeEm({
+      suiteRuns: [{ id: CASE_A, ...SCOPE, agentDefinitionId: 'a', status: 'running', errorCount: 0 }],
+      caseRuns: [
+        { id: 'cr-1', suiteRunId: CASE_A, ...SCOPE, status: 'passed', score: 1 },
+        { id: 'cr-2', suiteRunId: CASE_A, ...SCOPE, status: inFlight },
+      ],
+    })
+
+    const result = await completeEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(em))
+
+    expect(result.status).toBe('running')
+    expect(storeFor(AgentEvalSuiteRun)[0].status).toBe('running')
+    expect(storeFor(AgentEvalSuiteRun)[0].outcome).toBeUndefined()
+    expect(emitted()).toHaveLength(0)
+  })
+
+  it('completes with every case counted once the last case run finishes', async () => {
+    const { em, storeFor } = createFakeEm({
+      suiteRuns: [{ id: CASE_A, ...SCOPE, agentDefinitionId: 'a', status: 'running', errorCount: 0 }],
+      caseRuns: [
+        { id: 'cr-1', suiteRunId: CASE_A, ...SCOPE, status: 'passed', score: 1 },
+        { id: 'cr-2', suiteRunId: CASE_A, ...SCOPE, status: 'running' },
+      ],
+    })
+
+    await completeEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(em))
+    storeFor(AgentEvalCaseRun)[1].status = 'error'
+    const result = await completeEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(em))
+
+    expect(result.status).toBe('completed')
+    expect(result.errorCount).toBe(1)
+    expect(emitted()).toHaveLength(1)
+  })
+})
+
+describe('evalRuns.complete — case runs abandoned by a dead worker', () => {
+  const MINUTE = 60_000
+  const envKeys = ['OM_AGENT_RUN_TIMEOUT_MS', 'OM_OPENCODE_RUN_TIMEOUT_MS'] as const
+  const savedEnv: Record<string, string | undefined> = {}
+  const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * MINUTE)
+
+  function seedWithRunningCase(updatedAt: Date) {
+    return createFakeEm({
+      suiteRuns: [{ id: CASE_A, ...SCOPE, agentDefinitionId: 'a', status: 'running', errorCount: 0 }],
+      caseRuns: [
+        { id: 'cr-1', suiteRunId: CASE_A, ...SCOPE, status: 'passed', score: 1, updatedAt: minutesAgo(60) },
+        { id: 'cr-2', suiteRunId: CASE_A, ...SCOPE, status: 'running', updatedAt },
+      ],
+    })
+  }
+
+  beforeEach(() => {
+    ;(emitAgentOrchestratorEvent as jest.Mock).mockClear()
+    for (const key of envKeys) {
+      savedEnv[key] = process.env[key]
+      delete process.env[key]
+    }
+  })
+
+  afterEach(() => {
+    for (const key of envKeys) {
+      if (savedEnv[key] === undefined) delete process.env[key]
+      else process.env[key] = savedEnv[key]
+    }
+  })
+
+  it('marks a case running past the stale limit as error and completes the suite with it counted', async () => {
+    const { em, storeFor } = seedWithRunningCase(minutesAgo(16))
+
+    const result = await completeEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(em))
+
+    expect(storeFor(AgentEvalCaseRun)[1]).toMatchObject({
+      status: 'error',
+      errorMessage: '[internal] eval_case_worker_lost',
+    })
+    expect(storeFor(AgentEvalCaseRun)[0].status).toBe('passed')
+    expect(result.status).toBe('completed')
+    expect(result.errorCount).toBe(1)
+    expect(storeFor(AgentEvalSuiteRun)[0]).toMatchObject({ status: 'completed', errorCount: 1 })
+  })
+
+  it('leaves a case running for less than the stale limit alone and keeps the suite open', async () => {
+    const { em, storeFor } = seedWithRunningCase(minutesAgo(14))
+
+    const result = await completeEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(em))
+
+    expect(storeFor(AgentEvalCaseRun)[1].status).toBe('running')
+    expect(storeFor(AgentEvalCaseRun)[1].errorMessage).toBeUndefined()
+    expect(result.status).toBe('running')
+    expect(storeFor(AgentEvalSuiteRun)[0].status).toBe('running')
+  })
+
+  it('derives the stale limit from OM_AGENT_RUN_TIMEOUT_MS', async () => {
+    process.env.OM_AGENT_RUN_TIMEOUT_MS = String(10 * MINUTE)
+    expect(resolveAbandonedCaseRunLimitMs()).toBe(30 * MINUTE)
+
+    const fresh = seedWithRunningCase(minutesAgo(29))
+    await completeEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(fresh.em))
+    expect(fresh.storeFor(AgentEvalCaseRun)[1].status).toBe('running')
+
+    const stale = seedWithRunningCase(minutesAgo(31))
+    const result = await completeEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(stale.em))
+    expect(stale.storeFor(AgentEvalCaseRun)[1].status).toBe('error')
+    expect(result).toMatchObject({ status: 'completed', errorCount: 1 })
+  })
+
+  it('uses the longer of the native and OpenCode run timeouts, defaulting to 15 minutes', () => {
+    expect(resolveAbandonedCaseRunLimitMs()).toBe(15 * MINUTE)
+    process.env.OM_AGENT_RUN_TIMEOUT_MS = String(MINUTE)
+    process.env.OM_OPENCODE_RUN_TIMEOUT_MS = String(2 * MINUTE)
+    expect(resolveAbandonedCaseRunLimitMs()).toBe(6 * MINUTE)
+    process.env.OM_OPENCODE_RUN_TIMEOUT_MS = String(10 * MINUTE)
+    expect(resolveAbandonedCaseRunLimitMs()).toBe(30 * MINUTE)
+  })
+
+  it('does not touch case runs of another suite', async () => {
+    const { em, storeFor } = createFakeEm({
+      suiteRuns: [{ id: CASE_A, ...SCOPE, agentDefinitionId: 'a', status: 'running', errorCount: 0 }],
+      caseRuns: [
+        { id: 'cr-1', suiteRunId: CASE_A, ...SCOPE, status: 'passed', score: 1 },
+        { id: 'cr-other', suiteRunId: CASE_B, ...SCOPE, status: 'running', updatedAt: minutesAgo(60) },
+      ],
+    })
+
+    await completeEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(em))
+
+    expect(storeFor(AgentEvalCaseRun)[1].status).toBe('running')
   })
 })
 
@@ -282,12 +538,14 @@ describe('evalRuns.complete — baseline and safety regressions', () => {
   function withBaseline(currentPassed: boolean) {
     return createFakeEm({
       suiteRuns: [
-        // Baseline: older, completed, same agent + dataset pin.
+        // Baseline: older, completed, error-free, same agent + dataset pin.
         {
           id: BASE,
           ...SCOPE,
           agentDefinitionId: 'deals.health_check',
           status: 'completed',
+          errorCount: 0,
+          passScore: 1,
           evalSetVersion: 'v1',
           createdAt: new Date('2026-07-01'),
         },
@@ -330,6 +588,193 @@ describe('evalRuns.complete — baseline and safety regressions', () => {
     expect(result.safetyRegressions).toEqual([])
   })
 
+  it('skips a newer completed run with errored cases and falls back to the latest clean run', async () => {
+    const ERRORED = '3f2504e0-4f89-41d3-9a0c-0305e82c3311'
+    const { em } = createFakeEm({
+      suiteRuns: [
+        {
+          id: BASE,
+          ...SCOPE,
+          agentDefinitionId: 'deals.health_check',
+          status: 'completed',
+          errorCount: 0,
+          passScore: 1,
+          evalSetVersion: 'v1',
+          createdAt: new Date('2026-07-01'),
+        },
+        {
+          id: ERRORED,
+          ...SCOPE,
+          agentDefinitionId: 'deals.health_check',
+          status: 'completed',
+          errorCount: 1,
+          passScore: 1,
+          evalSetVersion: 'v1',
+          createdAt: new Date('2026-07-02'),
+        },
+        {
+          id: CASE_A,
+          ...SCOPE,
+          agentDefinitionId: 'deals.health_check',
+          status: 'running',
+          evalSetVersion: 'v1',
+          createdAt: new Date('2026-07-03'),
+        },
+      ],
+      caseRuns: [
+        { id: 'base-cr', suiteRunId: BASE, ...SCOPE, status: 'passed', score: 1 },
+        { id: 'err-cr', suiteRunId: ERRORED, ...SCOPE, status: 'error', score: null },
+        { id: 'cur-cr', suiteRunId: CASE_A, ...SCOPE, status: 'failed', score: 0 },
+      ],
+      results: [
+        { id: 'r-base', evalCaseRunId: 'base-cr', ...SCOPE, assertionId: 'a-1', assertionKey: 'no_pii', passed: true, severity: 'gate' },
+        { id: 'r-cur', evalCaseRunId: 'cur-cr', ...SCOPE, assertionId: 'a-1', assertionKey: 'no_pii', passed: false, severity: 'gate' },
+      ],
+      assertions: [{ id: 'a-1', ...SCOPE, type: 'deterministic' }],
+    })
+
+    const result = await completeEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(em))
+
+    expect(result.baselineSuiteRunId).toBe(BASE)
+    expect(result.safetyRegressions).toEqual(['no_pii'])
+    expect(result.outcome).toBe('failed')
+  })
+
+  it('returns no baseline when the only prior completed run had all cases error', async () => {
+    const ERRORED = '3f2504e0-4f89-41d3-9a0c-0305e82c3311'
+    const { em } = createFakeEm({
+      suiteRuns: [
+        {
+          id: ERRORED,
+          ...SCOPE,
+          agentDefinitionId: 'deals.health_check',
+          status: 'completed',
+          errorCount: 2,
+          passScore: null,
+          evalSetVersion: 'v1',
+          createdAt: new Date('2026-07-01'),
+        },
+        {
+          id: CASE_A,
+          ...SCOPE,
+          agentDefinitionId: 'deals.health_check',
+          status: 'running',
+          evalSetVersion: 'v1',
+          createdAt: new Date('2026-07-02'),
+        },
+      ],
+      caseRuns: [
+        { id: 'err-cr-1', suiteRunId: ERRORED, ...SCOPE, status: 'error', score: null },
+        { id: 'err-cr-2', suiteRunId: ERRORED, ...SCOPE, status: 'error', score: null },
+        { id: 'cur-cr', suiteRunId: CASE_A, ...SCOPE, status: 'failed', score: 0 },
+      ],
+      results: [
+        { id: 'r-cur', evalCaseRunId: 'cur-cr', ...SCOPE, assertionId: 'a-1', assertionKey: 'no_pii', passed: false, severity: 'gate' },
+      ],
+      assertions: [{ id: 'a-1', ...SCOPE, type: 'deterministic' }],
+    })
+
+    const result = await completeEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(em))
+
+    expect(result.baselineSuiteRunId).toBeNull()
+    expect(result.safetyRegressions).toEqual([])
+    expect(result.outcome).toBe('passed')
+  })
+
+  it('skips an unmeasurable completed run whose passScore is null even with zero errors', async () => {
+    const SKIPPED = '3f2504e0-4f89-41d3-9a0c-0305e82c3312'
+    const { em } = createFakeEm({
+      suiteRuns: [
+        {
+          id: BASE,
+          ...SCOPE,
+          agentDefinitionId: 'deals.health_check',
+          status: 'completed',
+          errorCount: 0,
+          passScore: 1,
+          evalSetVersion: 'v1',
+          createdAt: new Date('2026-07-01'),
+        },
+        {
+          id: SKIPPED,
+          ...SCOPE,
+          agentDefinitionId: 'deals.health_check',
+          status: 'completed',
+          errorCount: 0,
+          passScore: null,
+          evalSetVersion: 'v1',
+          createdAt: new Date('2026-07-02'),
+        },
+        {
+          id: CASE_A,
+          ...SCOPE,
+          agentDefinitionId: 'deals.health_check',
+          status: 'running',
+          evalSetVersion: 'v1',
+          createdAt: new Date('2026-07-03'),
+        },
+      ],
+      caseRuns: [
+        { id: 'base-cr', suiteRunId: BASE, ...SCOPE, status: 'passed', score: 1 },
+        { id: 'skip-cr', suiteRunId: SKIPPED, ...SCOPE, status: 'skipped', score: null },
+        { id: 'cur-cr', suiteRunId: CASE_A, ...SCOPE, status: 'failed', score: 0 },
+      ],
+      results: [
+        { id: 'r-base', evalCaseRunId: 'base-cr', ...SCOPE, assertionId: 'a-1', assertionKey: 'no_pii', passed: true, severity: 'gate' },
+        { id: 'r-cur', evalCaseRunId: 'cur-cr', ...SCOPE, assertionId: 'a-1', assertionKey: 'no_pii', passed: false, severity: 'gate' },
+      ],
+      assertions: [{ id: 'a-1', ...SCOPE, type: 'deterministic' }],
+    })
+
+    const result = await completeEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(em))
+
+    expect(result.baselineSuiteRunId).toBe(BASE)
+    expect(result.safetyRegressions).toEqual(['no_pii'])
+    expect(result.outcome).toBe('failed')
+  })
+
+  it('still honors an explicitly pinned baseline even if it had errored cases', async () => {
+    const PINNED = '3f2504e0-4f89-41d3-9a0c-0305e82c3313'
+    const { em } = createFakeEm({
+      suiteRuns: [
+        {
+          id: PINNED,
+          ...SCOPE,
+          agentDefinitionId: 'deals.health_check',
+          status: 'completed',
+          errorCount: 1,
+          passScore: 1,
+          evalSetVersion: 'v1',
+          createdAt: new Date('2026-07-01'),
+        },
+        {
+          id: CASE_A,
+          ...SCOPE,
+          agentDefinitionId: 'deals.health_check',
+          status: 'running',
+          evalSetVersion: 'v1',
+          baselineSuiteRunId: PINNED,
+          createdAt: new Date('2026-07-02'),
+        },
+      ],
+      caseRuns: [
+        { id: 'pin-cr', suiteRunId: PINNED, ...SCOPE, status: 'passed', score: 1 },
+        { id: 'cur-cr', suiteRunId: CASE_A, ...SCOPE, status: 'failed', score: 0 },
+      ],
+      results: [
+        { id: 'r-pin', evalCaseRunId: 'pin-cr', ...SCOPE, assertionId: 'a-1', assertionKey: 'no_pii', passed: true, severity: 'gate' },
+        { id: 'r-cur', evalCaseRunId: 'cur-cr', ...SCOPE, assertionId: 'a-1', assertionKey: 'no_pii', passed: false, severity: 'gate' },
+      ],
+      assertions: [{ id: 'a-1', ...SCOPE, type: 'deterministic' }],
+    })
+
+    const result = await completeEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(em))
+
+    expect(result.baselineSuiteRunId).toBe(PINNED)
+    expect(result.safetyRegressions).toEqual(['no_pii'])
+    expect(result.outcome).toBe('failed')
+  })
+
   it('returns the gate-relevant fields on the idempotent path too', async () => {
     // A caller racing the worker to the same suite would otherwise read
     // `undefined` and fail OPEN under optional chaining.
@@ -362,44 +807,50 @@ describe('evalRuns.start — frozen eval-set manifest', () => {
     return row
   }
 
-  it('makes the first run the carrier of the manifest body', async () => {
+  it('stores the frozen manifest in a snapshot row and references it from the suite run', async () => {
     const { em, storeFor } = createFakeEm({ cases: [evalCase(CASE_A), evalCase(CASE_B)] })
-    const result = await startEvalRunCommand.execute({ ...startInput, evalSetVersion: 'release-1' }, ctxFor(em))
+    const result = await startEvalRunCommand.execute(
+      { ...startInput, evalSetVersion: 'release-1', callSettings: { temperature: 0, seed: 7 } },
+      ctxFor(em),
+    )
 
-    const pointer = readEvalSetPointer(suiteRunById(storeFor(AgentEvalSuiteRun), result.suiteRunId).summary)
-    expect(pointer).toMatchObject({
+    const [snapshot] = storeFor(AgentEvalSetSnapshot)
+    expect(snapshot).toMatchObject({
+      ...SCOPE,
+      agentDefinitionId: 'deals.health_check',
       label: 'release-1',
       source: 'db',
       caseCount: 2,
       assertionCount: 0,
-      carrierSuiteRunId: result.suiteRunId,
+      manifest: expect.objectContaining({ agentId: 'deals.health_check', cases: expect.any(Array) }),
     })
-    expect(pointer?.version).toMatch(/^sha256:[0-9a-f]+$/)
-    expect(pointer?.body).toMatchObject({ agentId: 'deals.health_check', cases: expect.any(Array) })
-    expect(suiteRunById(storeFor(AgentEvalSuiteRun), result.suiteRunId).evalSetVersion).toBe('release-1')
+    expect(snapshot.version).toMatch(/^sha256:[0-9a-f]+$/)
+    const suiteRun = suiteRunById(storeFor(AgentEvalSuiteRun), result.suiteRunId)
+    expect(suiteRun).toMatchObject({
+      evalSetVersion: 'release-1',
+      evalSetSnapshotId: snapshot.id,
+      manifestHash: snapshot.version,
+      callSettings: { temperature: 0, seed: 7 },
+    })
+    expect(suiteRun.summary).toBeUndefined()
   })
 
-  it('writes no body on a second run of the same dataset and points at the first carrier', async () => {
+  it('reuses the snapshot row on a second run of the same dataset', async () => {
     const { em, storeFor } = createFakeEm({ cases: [evalCase(CASE_A), evalCase(CASE_B)] })
     const first = await startEvalRunCommand.execute(startInput, ctxFor(em))
     const second = await startEvalRunCommand.execute(startInput, ctxFor(em))
 
-    const firstPointer = readEvalSetPointer(suiteRunById(storeFor(AgentEvalSuiteRun), first.suiteRunId).summary)
-    const secondPointer = readEvalSetPointer(suiteRunById(storeFor(AgentEvalSuiteRun), second.suiteRunId).summary)
-    expect(secondPointer?.version).toBe(firstPointer?.version)
-    expect(secondPointer?.carrierSuiteRunId).toBe(first.suiteRunId)
-    expect(secondPointer).not.toHaveProperty('body')
+    expect(storeFor(AgentEvalSetSnapshot)).toHaveLength(1)
+    const firstRun = suiteRunById(storeFor(AgentEvalSuiteRun), first.suiteRunId)
+    const secondRun = suiteRunById(storeFor(AgentEvalSuiteRun), second.suiteRunId)
+    expect(secondRun.evalSetSnapshotId).toBe(firstRun.evalSetSnapshotId)
+    expect(secondRun.manifestHash).toBe(firstRun.manifestHash)
   })
 
-  it('reuses a cancelled run as the carrier while it still holds the body', async () => {
+  it('stores no call settings when the run sets none', async () => {
     const { em, storeFor } = createFakeEm({ cases: [evalCase(CASE_A), evalCase(CASE_B)] })
-    const first = await startEvalRunCommand.execute(startInput, ctxFor(em))
-    suiteRunById(storeFor(AgentEvalSuiteRun), first.suiteRunId).status = 'cancelled'
-    const second = await startEvalRunCommand.execute(startInput, ctxFor(em))
-
-    const secondPointer = readEvalSetPointer(suiteRunById(storeFor(AgentEvalSuiteRun), second.suiteRunId).summary)
-    expect(secondPointer?.carrierSuiteRunId).toBe(first.suiteRunId)
-    expect(secondPointer).not.toHaveProperty('body')
+    const result = await startEvalRunCommand.execute({ ...startInput, callSettings: {} }, ctxFor(em))
+    expect(suiteRunById(storeFor(AgentEvalSuiteRun), result.suiteRunId).callSettings).toBeNull()
   })
 
   it('fails the start with a validation error when the manifest exceeds the size cap', async () => {
@@ -413,6 +864,7 @@ describe('evalRuns.start — frozen eval-set manifest', () => {
       })
       expect(storeFor(AgentEvalSuiteRun)).toHaveLength(0)
       expect(storeFor(AgentEvalCaseRun)).toHaveLength(0)
+      expect(storeFor(AgentEvalSetSnapshot)).toHaveLength(0)
     } finally {
       if (previous === undefined) delete process.env.OM_AGENT_EVAL_SET_MAX_BYTES
       else process.env.OM_AGENT_EVAL_SET_MAX_BYTES = previous
@@ -438,10 +890,10 @@ describe('evalRuns.start — snapshot pinning', () => {
 
     expect(result.caseRunCount).toBe(2)
     const suiteRun = suiteRunById(storeFor(AgentEvalSuiteRun), result.suiteRunId)
-    const pointer = readEvalSetPointer(suiteRun.summary)
-    expect(pointer?.body).toBeDefined()
-    expect(suiteRun.evalSetVersion).toBe(hashManifest(pointer?.body as EvalSetManifest))
-    expect(suiteRun.evalSetVersion).toBe(pointer?.version)
+    const [snapshot] = storeFor(AgentEvalSetSnapshot)
+    expect(suiteRun.evalSetVersion).toBe(hashManifest(snapshot.manifest as EvalSetManifest))
+    expect(suiteRun.manifestHash).toBe(suiteRun.evalSetVersion)
+    expect(suiteRun.evalSetSnapshotId).toBe(snapshot.id)
     expect(new Set(storeFor(AgentEvalCaseRun).map((row) => row.evalCaseId))).toEqual(new Set([CASE_A, CASE_B]))
   })
 
@@ -463,8 +915,9 @@ describe('evalRuns.start — snapshot pinning', () => {
     expect(pinned.caseRunCount).toBe(4)
     const suiteRun = suiteRunById(storeFor(AgentEvalSuiteRun), pinned.suiteRunId)
     expect(suiteRun.evalSetVersion).toBe(hash)
-    expect(readEvalSetPointer(suiteRun.summary)).toMatchObject({ version: hash, carrierSuiteRunId: first.suiteRunId })
-    expect(readEvalSetPointer(suiteRun.summary)).not.toHaveProperty('body')
+    const firstRun = suiteRunById(storeFor(AgentEvalSuiteRun), first.suiteRunId)
+    expect(suiteRun).toMatchObject({ manifestHash: hash, evalSetSnapshotId: firstRun.evalSetSnapshotId })
+    expect(storeFor(AgentEvalSetSnapshot)).toHaveLength(1)
     const pinnedCaseIds = storeFor(AgentEvalCaseRun)
       .filter((row) => row.suiteRunId === pinned.suiteRunId)
       .map((row) => row.evalCaseId)
@@ -512,9 +965,8 @@ describe('evalRuns.start — snapshot pinning', () => {
   })
 })
 
-describe('evalRuns.complete — summary merge', () => {
-  it('keeps the frozen eval-set pointer and other reserved keys next to the fresh aggregate', async () => {
-    const evalSet = { version: 'sha256:abc', label: null, source: 'db', caseCount: 1, assertionCount: 1, carrierSuiteRunId: CASE_A, body: { cases: [] } }
+describe('evalRuns.complete — summary', () => {
+  it('stores only assertion metrics and judge deltas, never run metadata', async () => {
     const { em, storeFor } = createFakeEm({
       suiteRuns: [{
         id: CASE_A,
@@ -522,7 +974,10 @@ describe('evalRuns.complete — summary merge', () => {
         agentDefinitionId: 'deals.health_check',
         status: 'running',
         evalSetVersion: null,
-        summary: { [EVAL_SET_SUMMARY_KEY]: evalSet, __custom: { kept: true } },
+        evalSetSnapshotId: CASE_B,
+        manifestHash: 'sha256:abc',
+        callSettings: { seed: 1 },
+        toolSummary: { mode: 'replay' },
       }],
       caseRuns: [{ id: 'cr-1', suiteRunId: CASE_A, ...SCOPE, status: 'passed', score: 1 }],
       results: [
@@ -533,10 +988,44 @@ describe('evalRuns.complete — summary merge', () => {
 
     await completeEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(em))
 
-    const summary = storeFor(AgentEvalSuiteRun)[0].summary as Record<string, unknown>
-    expect(summary[EVAL_SET_SUMMARY_KEY]).toEqual(evalSet)
-    expect(summary.__custom).toEqual({ kept: true })
-    expect(summary).toHaveProperty('__judgeDeltas')
-    expect(summary).toHaveProperty('no_pii')
+    const suiteRun = storeFor(AgentEvalSuiteRun)[0]
+    expect(Object.keys(suiteRun.summary as Record<string, unknown>).sort()).toEqual(['__judgeDeltas', 'no_pii'])
+    expect(suiteRun).toMatchObject({
+      evalSetSnapshotId: CASE_B,
+      manifestHash: 'sha256:abc',
+      callSettings: { seed: 1 },
+      toolSummary: { mode: 'replay' },
+    })
+  })
+
+  it('stamps the agent version of the newest versioned agent run the suite produced', async () => {
+    const { em, storeFor } = createFakeEm({
+      suiteRuns: [{ id: CASE_A, ...SCOPE, agentDefinitionId: 'deals.health_check', status: 'running', evalSetVersion: null }],
+      caseRuns: [
+        { id: 'cr-1', suiteRunId: CASE_A, ...SCOPE, status: 'passed', score: 1, agentRunId: 'run-old' },
+        { id: 'cr-2', suiteRunId: CASE_A, ...SCOPE, status: 'passed', score: 1, agentRunId: 'run-new' },
+        { id: 'cr-3', suiteRunId: CASE_A, ...SCOPE, status: 'error', agentRunId: null },
+      ],
+      agentRuns: [
+        { id: 'run-old', ...SCOPE, agentVersion: 'v1', createdAt: 1 },
+        { id: 'run-new', ...SCOPE, agentVersion: 'v2', createdAt: 2 },
+        { id: 'run-foreign', tenantId: SCOPE.tenantId, organizationId: CASE_B, agentVersion: 'v9', createdAt: 3 },
+      ],
+    })
+
+    await completeEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(em))
+
+    expect(storeFor(AgentEvalSuiteRun)[0].agentVersion).toBe('v2')
+  })
+
+  it('stamps no agent version when no case run produced an agent run', async () => {
+    const { em, storeFor } = createFakeEm({
+      suiteRuns: [{ id: CASE_A, ...SCOPE, agentDefinitionId: 'deals.health_check', status: 'running', evalSetVersion: null }],
+      caseRuns: [{ id: 'cr-1', suiteRunId: CASE_A, ...SCOPE, status: 'error', agentRunId: null }],
+    })
+
+    await completeEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(em))
+
+    expect(storeFor(AgentEvalSuiteRun)[0].agentVersion).toBeNull()
   })
 })

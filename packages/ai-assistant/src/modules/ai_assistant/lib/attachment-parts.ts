@@ -1,8 +1,10 @@
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { promises as fs } from 'fs'
 import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { filterAttachmentRowsByOwnerAccess } from './attachment-owner-access'
 import type {
   AiAgentAcceptedMediaType,
   AiAgentDefinition,
@@ -95,6 +97,34 @@ function resolveEm(container: AwilixContainer | undefined): EntityManager | null
   }
 }
 
+type AttachmentStorageDriverFactory = {
+  resolveForPartition(
+    partitionCode: string,
+    scope?: { tenantId: string; organizationId: string },
+  ): Promise<{ read(partitionCode: string, storagePath: string): Promise<{ buffer: Buffer }> }>
+  resolveForAttachmentRecord?(
+    record: { partitionCode: string; storageDriver?: string | null },
+    scope?: { tenantId: string; organizationId: string },
+  ): Promise<{ read(partitionCode: string, storagePath: string): Promise<{ buffer: Buffer }> }>
+}
+
+function resolveStorageDriverFactory(container: AwilixContainer | undefined): AttachmentStorageDriverFactory | null {
+  if (!container) return null
+  try {
+    const candidate = container.resolve('storageDriverFactory') as AttachmentStorageDriverFactory | undefined
+    if (
+      candidate &&
+      (typeof candidate.resolveForAttachmentRecord === 'function' ||
+        typeof candidate.resolveForPartition === 'function')
+    ) {
+      return candidate
+    }
+  } catch {
+    return null
+  }
+  return null
+}
+
 function resolveSigner(container: AwilixContainer | undefined): AttachmentSigner | null {
   if (!container) return null
   try {
@@ -111,6 +141,8 @@ function resolveSigner(container: AwilixContainer | undefined): AttachmentSigner
 type AttachmentRow = {
   id: string
   entityId: string
+  recordId: string
+  storageMetadata: unknown
   fileName: string
   mimeType: string
   fileSize: number
@@ -159,6 +191,8 @@ async function loadAttachmentRow(
   return {
     id: row.id,
     entityId: row.entityId,
+    recordId: row.recordId,
+    storageMetadata: row.storageMetadata ?? null,
     fileName: row.fileName,
     mimeType: row.mimeType,
     fileSize: row.fileSize,
@@ -188,16 +222,43 @@ function rowBelongsToCaller(row: AttachmentRow, authContext: AiChatRequestContex
   return true
 }
 
-async function readAttachmentBytes(row: AttachmentRow): Promise<Uint8Array | null> {
-  const { resolveAttachmentAbsolutePath } = await import(
-    '@open-mercato/core/modules/attachments/lib/storage'
-  )
-  const absolutePath = resolveAttachmentAbsolutePath(
-    row.partitionCode,
-    row.storagePath,
-    row.storageDriver,
-  )
+async function readAttachmentBytes(
+  row: AttachmentRow,
+  storageDriverFactory: AttachmentStorageDriverFactory | null,
+  em: EntityManager,
+): Promise<Uint8Array | null> {
+  const scope =
+    row.tenantId && row.organizationId
+      ? { tenantId: row.tenantId, organizationId: row.organizationId }
+      : undefined
   try {
+    let factory = storageDriverFactory
+    const driverKey = row.storageDriver?.trim()
+    if (!factory && driverKey && driverKey !== 'local' && driverKey !== 'legacyPublic') {
+      const { StorageDriverFactory } = await import(
+        '@open-mercato/core/modules/attachments/lib/drivers'
+      )
+      factory = new StorageDriverFactory(em)
+    }
+    if (factory) {
+      const driver =
+        typeof factory.resolveForAttachmentRecord === 'function'
+          ? await factory.resolveForAttachmentRecord(
+              { partitionCode: row.partitionCode, storageDriver: row.storageDriver },
+              scope,
+            )
+          : await factory.resolveForPartition(row.partitionCode, scope)
+      const { buffer } = await driver.read(row.partitionCode, row.storagePath)
+      return new Uint8Array(buffer)
+    }
+    const { resolveAttachmentAbsolutePath } = await import(
+      '@open-mercato/core/modules/attachments/lib/storage'
+    )
+    const absolutePath = resolveAttachmentAbsolutePath(
+      row.partitionCode,
+      row.storagePath,
+      row.storageDriver,
+    )
     const buffer = await fs.readFile(absolutePath)
     return new Uint8Array(buffer)
   } catch (error) {
@@ -213,6 +274,8 @@ async function classifyAndBuildPart(
   maxTextChars: number,
   signer: AttachmentSigner | null,
   authContext: AiChatRequestContext,
+  storageDriverFactory: AttachmentStorageDriverFactory | null,
+  em: EntityManager,
 ): Promise<AiResolvedAttachmentPart> {
   const base: Pick<AiResolvedAttachmentPart, 'attachmentId' | 'fileName' | 'mediaType'> = {
     attachmentId: row.id,
@@ -233,7 +296,7 @@ async function classifyAndBuildPart(
   // if the container registered an attachmentSigner; otherwise metadata-only.
   if (mediaClass === 'image' || mediaClass === 'pdf') {
     if (row.fileSize > 0 && row.fileSize <= maxInlineBytes) {
-      const bytes = await readAttachmentBytes(row)
+      const bytes = await readAttachmentBytes(row, storageDriverFactory, em)
       if (bytes) {
         return {
           ...base,
@@ -303,11 +366,12 @@ export async function resolveAttachmentParts(
   const maxInlineBytes = input.maxInlineBytes ?? DEFAULT_MAX_INLINE_BYTES
   const maxTextChars = input.maxTextChars ?? DEFAULT_MAX_TEXT_CHARS
   const signer = resolveSigner(input.container)
+  const storageDriverFactory = resolveStorageDriverFactory(input.container)
   const acceptedSet = input.acceptedMediaTypes
     ? new Set<AiAgentAcceptedMediaType>(input.acceptedMediaTypes)
     : null
 
-  const parts: AiResolvedAttachmentPart[] = []
+  const scopedRows: AttachmentRow[] = []
   for (const id of ids) {
     if (typeof id !== 'string' || id.length === 0) continue
     let row: AttachmentRow | null
@@ -325,9 +389,43 @@ export async function resolveAttachmentParts(
       logger.warn('Attachment is out of scope for caller; skipping', { attachmentId: id, tenantId: input.authContext.tenantId, organizationId: input.authContext.organizationId })
       continue
     }
+    scopedRows.push(row)
+  }
+
+  let deniedIds: Set<string>
+  try {
+    const { denied } = await filterAttachmentRowsByOwnerAccess(
+      {
+        tenantId: input.authContext.tenantId,
+        organizationId: input.authContext.organizationId,
+        userId: input.authContext.userId,
+        principalApiKeyId: input.authContext.principalApiKeyId ?? undefined,
+        apiKeyUserId: input.authContext.apiKeyUserId ?? undefined,
+        isSuperAdmin: input.authContext.isSuperAdmin,
+        container: input.container,
+        em,
+      },
+      scopedRows,
+      'read',
+    )
+    deniedIds = new Set(denied.map((row) => row.id))
+  } catch (error) {
+    logger.warn('Attachment owner access evaluation failed; skipping all attachments', { attachmentCount: scopedRows.length, err: error })
+    getTelemetryRuntime()?.reportError(new Error('[internal] Attachment owner access evaluation failed'), {
+      module: 'ai_assistant', code: 'ai_assistant.attachment_owner_access_failed', attributes: { attachmentCount: scopedRows.length },
+    })
+    return []
+  }
+
+  const parts: AiResolvedAttachmentPart[] = []
+  for (const row of scopedRows) {
+    if (deniedIds.has(row.id)) {
+      logger.warn('Attachment owner access denied for caller; skipping', { attachmentId: row.id })
+      continue
+    }
     const mediaClass = classifyMediaType(row.mimeType)
     if (acceptedSet && !acceptedSet.has(mediaClass)) {
-      logger.warn('Attachment is not in agent acceptedMediaTypes; skipping', { attachmentId: id, mimeType: row.mimeType, acceptedMediaTypes: [...acceptedSet].join(',') })
+      logger.warn('Attachment is not in agent acceptedMediaTypes; skipping', { attachmentId: row.id, mimeType: row.mimeType, acceptedMediaTypes: [...acceptedSet].join(',') })
       continue
     }
     try {
@@ -338,10 +436,12 @@ export async function resolveAttachmentParts(
         maxTextChars,
         signer,
         input.authContext,
+        storageDriverFactory,
+        em,
       )
       parts.push(part)
     } catch (error) {
-      logger.warn('Failed to build attachment part; skipping', { attachmentId: id, err: error })
+      logger.warn('Failed to build attachment part; skipping', { attachmentId: row.id, err: error })
     }
   }
 

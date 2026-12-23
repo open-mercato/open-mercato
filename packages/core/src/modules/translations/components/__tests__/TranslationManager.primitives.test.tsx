@@ -80,7 +80,8 @@ jest.mock('@open-mercato/shared/lib/i18n/context', () => {
       return value !== undefined ? String(value) : match
     })
   }
-  return { useT: () => translate }
+  const supportedLocales = ['en', 'pl', 'es', 'de', 'ko']
+  return { useT: () => translate, useSupportedLocales: () => supportedLocales }
 })
 
 import { TranslationManager, LocaleManager } from '../TranslationManager'

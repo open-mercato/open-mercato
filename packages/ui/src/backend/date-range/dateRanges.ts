@@ -35,6 +35,8 @@ export type DateRange = {
   end: Date
 }
 
+export type DateRangeComparisonType = 'previous_period' | 'previous_year'
+
 export type DateRangeOption = {
   value: DateRangePreset
   labelKey: string
@@ -56,8 +58,18 @@ export const DATE_RANGE_OPTIONS: DateRangeOption[] = [
   { value: 'last_90_days', labelKey: 'dashboards.analytics.dateRange.last90Days' },
 ]
 
-export function resolveDateRange(preset: DateRangePreset, referenceDate: Date = new Date()): DateRange {
+export type ResolveDateRangeOptions = {
+  /** 0 = Sunday … 6 = Saturday. Defaults to Monday, the long-standing behavior. */
+  weekStartsOn?: 0 | 1 | 2 | 3 | 4 | 5 | 6
+}
+
+export function resolveDateRange(
+  preset: DateRangePreset,
+  referenceDate: Date = new Date(),
+  options: ResolveDateRangeOptions = {},
+): DateRange {
   const today = referenceDate
+  const weekStartsOn = options.weekStartsOn ?? 1
 
   switch (preset) {
     case 'today':
@@ -69,11 +81,11 @@ export function resolveDateRange(preset: DateRangePreset, referenceDate: Date = 
     }
 
     case 'this_week':
-      return { start: startOfWeek(today, { weekStartsOn: 1 }), end: endOfWeek(today, { weekStartsOn: 1 }) }
+      return { start: startOfWeek(today, { weekStartsOn }), end: endOfWeek(today, { weekStartsOn }) }
 
     case 'last_week': {
       const lastWeek = subWeeks(today, 1)
-      return { start: startOfWeek(lastWeek, { weekStartsOn: 1 }), end: endOfWeek(lastWeek, { weekStartsOn: 1 }) }
+      return { start: startOfWeek(lastWeek, { weekStartsOn }), end: endOfWeek(lastWeek, { weekStartsOn }) }
     }
 
     case 'this_month':
@@ -114,8 +126,32 @@ export function resolveDateRange(preset: DateRangePreset, referenceDate: Date = 
   }
 }
 
-export function getPreviousPeriod(range: DateRange, preset: DateRangePreset): DateRange {
+function getRangeBasedPreviousPeriod(range: DateRange): DateRange {
   const daysDiff = differenceInDays(range.end, range.start) + 1
+  return {
+    start: subDays(range.start, daysDiff),
+    end: subDays(range.end, daysDiff),
+  }
+}
+
+function getPreviousYearRange(range: DateRange): DateRange {
+  return {
+    start: subYears(range.start, 1),
+    end: subYears(range.end, 1),
+  }
+}
+
+export function getPreviousPeriod(range: DateRange, preset: DateRangePreset): DateRange
+export function getPreviousPeriod(range: DateRange, comparisonType: DateRangeComparisonType): DateRange
+export function getPreviousPeriod(range: DateRange, presetOrComparisonType: DateRangePreset | DateRangeComparisonType): DateRange {
+  if (presetOrComparisonType === 'previous_period') {
+    return getRangeBasedPreviousPeriod(range)
+  }
+  if (presetOrComparisonType === 'previous_year') {
+    return getPreviousYearRange(range)
+  }
+
+  const preset = presetOrComparisonType
 
   switch (preset) {
     case 'today':
@@ -157,10 +193,7 @@ export function getPreviousPeriod(range: DateRange, preset: DateRangePreset): Da
     case 'last_30_days':
     case 'last_90_days':
     default:
-      return {
-        start: subDays(range.start, daysDiff),
-        end: subDays(range.end, daysDiff),
-      }
+      return getRangeBasedPreviousPeriod(range)
   }
 }
 

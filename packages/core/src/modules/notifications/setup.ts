@@ -5,6 +5,7 @@ import {
   NOTIFICATIONS_DELIVERY_CONFIG_KEY,
   resolveStoredDefaultNotificationDeliveryConfig,
 } from './lib/deliveryConfig'
+import { registerNotificationsRetentionSchedule } from './lib/retention'
 
 const logger = createLogger('notifications')
 
@@ -23,6 +24,8 @@ export const setup: ModuleSetupConfig = {
   },
 
   async seedDefaults({ container, tenantId, organizationId }) {
+    await registerNotificationsRetentionSchedule(container)
+
     // Best-effort: nudge the type catalogue into the DB at init time. The
     // `GET /api/notifications/types` lazy reconcile is the reliable fallback, so
     // a failure here must never break tenant initialization.

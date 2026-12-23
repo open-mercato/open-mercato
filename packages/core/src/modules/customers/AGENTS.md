@@ -53,7 +53,7 @@ yarn workspace @open-mercato/core build
 - **People** — individual customers. MUST have name; email/phone optional but searchable
 - **Companies** — business customers. MUST have name; tax ID optional
 - **Deals** — sales opportunities. MUST link to a person or company
-- **Activities** — logged interactions. MUST reference the parent entity
+- **Activities** — native non-email interactions can be unlinked. Email MUST reference a person or company.
 - **Todos** — action items. MUST have an assigned user
 - **Comments** — notes on records. MUST reference the parent entity
 - **Addresses** — multi-address support. MUST link to person or company via FK
@@ -115,9 +115,30 @@ Use `collectCustomFieldValues()` from `@open-mercato/ui/backend/utils/customFiel
 - **Create page**: `CrudForm` with fields, groups, custom fields
 - **Detail page**: Tabbed layout with entity data, related entities, activities, timeline
 
+## Component replacement handles
+
+Target these sections from `widgets/components.ts`. The avatar props types are exported from `@open-mercato/core/modules/customers/components/detail/DetailHeaderAvatar`.
+
+| Handle | Props |
+| --- | --- |
+| `section:customers.companies.detailHeader.avatar` | `CompanyDetailHeaderAvatarProps` with `data: CompanyOverview` and `displayName: string` |
+| `section:customers.people.detailHeader.avatar` | `PersonDetailHeaderAvatarProps` with `data: PersonOverview` and `displayName: string` |
+| `section:customers.companies.detailTabs` | `CompanyDetailTabsProps` |
+| `section:customers.people.detailTabs` | `PersonDetailTabsProps` |
+| `section:customers.deals.detailTabs` | `DealDetailTabsProps` |
+| `section:customers.deals.pipelineCard` | `DealCardProps` |
+| `section:customers.deals.viewTabs` | `ViewTabsRowProps` |
+| `section:customers.calendar-event-editor.type-panel` | `CalendarEventTypePanelProps` |
+
+Keep the avatar footprint at `xl` for companies and `lg` for people. When a wrapper fetches an image, cache the lookup by record ID and render `Original` with the received props while it loads.
+
 ## Module Files Checklist — All MUST Be Present
 
 `acl.ts`, `ce.ts`, `di.ts`, `events.ts`, `index.ts`, `notifications.ts`, `search.ts`, `setup.ts`, `analytics.ts`, `vector.ts`
+
+## CLI Commands
+
+- `mercato customers seed-perf` generates deterministic CRM fixtures for dedicated test tenants. Supply a tenant, an organization within it, and an owners file containing users from that tenant. Use a distinct output directory per dataset and keep it for `--resume`. Reusing an output directory requires the same generation inputs. An existing, unrelated dataset requires explicit `--allow-non-empty`. The command uses `TenantDataEncryptionService`. After seeding, run both `mercato search reindex --tenant <id> --org <id> --force` and `mercato query_index reindex --tenant <id> --force` to populate search and query indexes.
 
 ## AI Agents in This Module
 
@@ -129,6 +150,7 @@ This module is the reference implementation for the AI framework. Copy `ai-agent
 | `customers.update_deal_stage` | tool (mutation) | Agent mutation policy applies through `prepareMutation` + the approval card | Moves deals between stages or open/won/lost statuses. Declared in `ai-tools/deals-pack.ts`; blocked when the agent is read-only. |
 | `customers.deal_analyzer` | chat, `executionEngine: 'stream-text'` | `confirm-required` | Multi-step agentic demo that exercises loop primitives from PRs #1856..#1869. Calls `customers.analyze_deals`, ranks deals by health score, then calls `customers.update_deal_stage` for the highest-value stalled deal — loop stops immediately after (loop.stopWhen). `loop.prepareStep` scopes the active tool set by step without overriding the model. It intentionally leaves `defaultProvider` and `defaultModel` unset so runtime resolution uses `OM_AI_PROVIDER` / `OM_AI_MODEL` or tenant/runtime overrides. |
 | `customers.deal_analyzer_tool_loop` | chat, `executionEngine: 'tool-loop-agent'` | `confirm-required` | Sibling agent identical to `customers.deal_analyzer` but dispatched via `ToolLoopAgent`. Proves the mutation-approval gate holds for both execution engines (TC-AI-AGENT-LOOP-006). |
+| `customers.email_thread_summarizer` | object, tool-less | `read-only` | Summarizes one CRM email thread and rates the counterparty sentiment for the timeline's Summarize toggle. The feature runs it only through `POST /api/customers/interactions/{id}/thread-summary` and the shared `aiAgentObjectRunner` port (`lib/emailThreadSummaryRunner.ts`). Like every object-mode agent it can also be run with caller-supplied text through `POST /api/ai_assistant/ai/run-object`, never through chat; requires `customers.email.summarize`. Email bodies are untrusted input: never give this agent tools. |
 
 `<AiChat agent="customers.account_assistant" />` is injected in two places (both live in `widgets/injection/`):
 - People list: `data-table:customers.people.list:search-trailing` via the `ai-assistant-trigger` widget.

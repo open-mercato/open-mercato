@@ -104,6 +104,8 @@ const fallbackEventRegistryState: EventRegistryState = {
   registeredEventConfigs: null,
 }
 
+const declaredEventPositions = new WeakMap<EventDefinition[], Map<string, number>>()
+
 function isEventRegistryState(value: unknown): value is EventRegistryState {
   if (!value || typeof value !== 'object') return false
   const candidate = value as Partial<EventRegistryState>
@@ -189,6 +191,21 @@ export function getAllDeclaredEventIds(): string[] {
  */
 export function getDeclaredEvents(): EventDefinition[] {
   return [...getEventRegistryState().declaredEvents]
+}
+
+export function getDeclaredEvent(eventId: string): EventDefinition | undefined {
+  const state = getEventRegistryState()
+  if (!state.declaredEventIds.has(eventId)) return undefined
+
+  const definitions = state.declaredEvents
+  let positions = declaredEventPositions.get(definitions)
+  if (positions?.size !== definitions.length) {
+    positions = new Map(definitions.map((definition, index) => [definition.id, index]))
+    declaredEventPositions.set(definitions, positions)
+  }
+
+  const position = positions.get(eventId)
+  return position === undefined ? undefined : definitions[position]
 }
 
 /**

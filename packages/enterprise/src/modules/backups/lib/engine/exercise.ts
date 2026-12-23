@@ -16,7 +16,7 @@ export async function exerciseBackup(options: RestoreBackupOptions & { checksFil
   for (const check of checks) {
     if (check.type === 'encrypted-canary' && (!Object.hasOwn(keys, check.keyHandle) || !keys[check.keyHandle] || !options.target.readCanary)) throw new BackupError('BACKUP_CANARY_CUSTODY_REQUIRED',3)
   }
-  return restoreBackup({ ...options, async afterDataVerified(target) {
+  return restoreBackup({ ...options, async afterDataVerified(target, context) {
     if (!target.migrationFingerprint || await target.migrationFingerprint() !== artifact.index.migrationFingerprint) throw new BackupError('BACKUP_MIGRATION_FINGERPRINT_FAILED',6)
     for (const check of checks) {
       if (check.type === 'artifact-integrity') continue
@@ -38,8 +38,8 @@ export async function exerciseBackup(options: RestoreBackupOptions & { checksFil
         } catch { throw new BackupError('BACKUP_CANARY_FAILED',6) }
       }
     }
-    const additional=await options.afterDataVerified?.(target)
+    const additional=await options.afterDataVerified?.(target, context)
     const testedCanaries=checks.filter((check)=>check.type==='encrypted-canary').length
-    return { keyRecovery:{status:testedCanaries?'passed' as const:'not-tested' as const,testedCanaries},checks:[...checks.map((check)=>({type:check.type,status:'passed' as const,...('entityKey' in check?{entityKey:check.entityKey}:{})})),...(additional?.checks??[])] }
+    return { keyRecovery:{status:testedCanaries?'passed' as const:'not-tested' as const,testedCanaries},checks:[...checks.map((check)=>({type:check.type,status:'passed' as const,...('entityKey' in check?{entityKey:check.entityKey}:{})})),...(additional?.checks??[])],...(additional?.kmsCustody?{kmsCustody:additional.kmsCustody}:{}) }
   } })
 }

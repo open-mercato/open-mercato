@@ -4,6 +4,8 @@ import * as React from 'react'
 import { extensionPoints } from '@open-mercato/core/modules/customers/extension-points'
 import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
+import { DetailReadOnly } from '@open-mercato/ui/backend/detail/DetailReadOnly'
+import { useCustomerDetailAccess } from '../../../../components/detail/useCustomerDetailAccess'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Separator } from '@open-mercato/ui/primitives/separator'
@@ -11,6 +13,7 @@ import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { apiCallOrThrow, readApiResultOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { collectCustomFieldValues } from '@open-mercato/ui/backend/utils/customFieldValues'
 import { mapCrudServerErrorToFormErrors } from '@open-mercato/ui/backend/utils/serverErrors'
 import { E } from '#generated/entities.ids.generated'
@@ -22,6 +25,7 @@ import { DetailFieldsSection, type DetailFieldConfig } from '@open-mercato/ui/ba
 import {
   ActivitiesSection,
 } from '../../../../components/detail/ActivitiesSection'
+import { useInteractionUndoRefresh } from '../../../../components/detail/hooks/useInteractionUndoRefresh'
 import {
   NotesSection,
   type CommentSummary,
@@ -34,6 +38,9 @@ import {
 import { DealsSection } from '../../../../components/detail/DealsSection'
 import { AddressesSection } from '../../../../components/detail/AddressesSection'
 import { TasksSection } from '../../../../components/detail/TasksSection'
+import { readLegacyRelationshipHealthState, withoutLegacyRelationshipHealth } from '../../../../components/detail/relationshipHealthDisplay'
+import { RelationshipHealthLegacyAlert } from '../../../../components/detail/RelationshipHealthLegacyAlert'
+import { RELATIONSHIP_HEALTH_ROUTE_KIND } from '../../../../lib/relationshipHealthConstants'
 import { CustomDataSection } from '../../../../components/detail/CustomDataSection'
 import { CompanyHighlights } from '../../../../components/detail/CompanyHighlights'
 import { normalizeCustomFieldSubmitValue } from '../../../../components/detail/customFieldUtils'
@@ -41,7 +48,7 @@ import { InlineDictionaryEditor, renderMultilineMarkdownDisplay } from '../../..
 import { formatTemplate } from '../../../../components/detail/utils'
 import { coerceDisplayName } from '../../../../lib/displayName'
 import { isDetailNotFoundStatus } from '@open-mercato/core/modules/customers/lib/detailHelpers'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createTranslatorWithFallback } from '@open-mercato/shared/lib/i18n/translate'
 import {
   CompanyPeopleSection,
@@ -55,21 +62,26 @@ import { createCustomerNotesAdapter } from '../../../../components/detail/notesA
 import { readMarkdownPreferenceCookie, writeMarkdownPreferenceCookie } from '../../../../lib/markdownPreference'
 import { InjectionSpot, useInjectionWidgets } from '@open-mercato/ui/backend/injection/InjectionSpot'
 import { DetailTabsLayout } from '../../../../components/detail/DetailTabsLayout'
+import { usePeopleAccess } from '../../../../components/detail/usePeopleAccess'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { SendObjectMessageDialog } from '@open-mercato/ui/backend/messages'
 
 type CompanyOverview = {
+  interactionMode?: 'legacy' | 'canonical'
   company: {
     id: string
     displayName: string
     description?: string | null
     ownerUserId?: string | null
     createdByUserId?: string | null
+    createdByName?: string | null
     primaryEmail?: string | null
     primaryPhone?: string | null
     status?: string | null
     lifecycleStage?: string | null
+    relationshipHealth?: string | null
     source?: string | null
+    lastContactedAt?: string | null
     nextInteractionAt?: string | null
     nextInteractionName?: string | null
     nextInteractionRefId?: string | null
@@ -95,6 +107,7 @@ type CompanyOverview = {
   deals: DealSummary[]
   todos: TodoLinkSummary[]
   people: CompanyPersonSummary[]
+  counts?: { people?: number }
   viewer?: {
     userId: string | null
     name?: string | null
@@ -124,7 +137,9 @@ export default function CustomerCompanyDetailPage({ params }: { params?: { id?: 
   const [isLoading, setIsLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
   const [isNotFound, setIsNotFound] = React.useState(false)
+  const access = useCustomerDetailAccess('companies', data?.company, data?.interactionMode)
   const [activeTab, setActiveTab] = React.useState<SectionKey>(initialTab)
+  const { canViewPeople } = usePeopleAccess()
   const [sectionAction, setSectionAction] = React.useState<SectionAction | null>(null)
   const [isDeleting, setIsDeleting] = React.useState(false)
   const currentCompanyId = data?.company?.id ?? null
@@ -189,10 +204,15 @@ export default function CustomerCompanyDetailPage({ params }: { params?: { id?: 
     [currentCompanyId, data, id, mutationContextId, retryLastMutation],
   )
   const runMutationWithContext = React.useCallback(
-    async <T,>(operation: () => Promise<T>, mutationPayload?: Record<string, unknown>): Promise<T> => {
+    async <T,>(
+      operation: () => Promise<T>,
+      mutationPayload?: Record<string, unknown>,
+      onSuccess?: () => void | Promise<void>,
+    ): Promise<T> => {
       return runMutation({
         operation,
         mutationPayload,
+        onSuccess,
         context: injectionContext,
       })
     },
@@ -277,16 +297,21 @@ export default function CustomerCompanyDetailPage({ params }: { params?: { id?: 
 
   const tabs = React.useMemo(
     () => [
-      { id: 'notes' as const, label: t('customers.companies.detail.tabs.notes', 'Notes') },
-      { id: 'activities' as const, label: t('customers.companies.detail.tabs.activities', 'Activities') },
-      { id: 'deals' as const, label: t('customers.companies.detail.tabs.deals', 'Deals') },
-      { id: 'people' as const, label: t('customers.companies.detail.tabs.people', 'People') },
-      { id: 'addresses' as const, label: t('customers.companies.detail.tabs.addresses', 'Addresses') },
-      { id: 'tasks' as const, label: t('customers.companies.detail.tabs.tasks', 'Tasks') },
+      ...(access.canViewActivities ? [{ id: 'notes' as const, label: t('customers.companies.detail.tabs.notes', 'Notes') }] : []),
+      ...(access.canViewActivities ? [{ id: 'activities' as const, label: t('customers.companies.detail.tabs.activities', 'Activities') }] : []),
+      ...(access.canViewDeals ? [{ id: 'deals' as const, label: t('customers.companies.detail.tabs.deals', 'Deals') }] : []),
+      ...(canViewPeople ? [{ id: 'people' as const, label: t('customers.companies.detail.tabs.people', 'People') }] : []),
+      ...(access.canViewActivities ? [{ id: 'addresses' as const, label: t('customers.companies.detail.tabs.addresses', 'Addresses') }] : []),
+      ...(access.canViewTasks ? [{ id: 'tasks' as const, label: t('customers.companies.detail.tabs.tasks', 'Tasks') }] : []),
       ...injectedTabs.map((tab) => ({ id: tab.id as SectionKey, label: tab.label })),
     ],
-    [injectedTabs, t],
+    [access.canViewActivities, access.canViewDeals, access.canViewTasks, canViewPeople, injectedTabs, t],
   )
+  const visibleTab = tabs.some((tab) => tab.id === activeTab) ? activeTab : tabs[0]?.id
+
+  React.useEffect(() => {
+    if (access.isReady && data && visibleTab && activeTab !== visibleTab) setActiveTab(visibleTab)
+  }, [access.isReady, activeTab, data, visibleTab])
 
   // Bumped per request and on effect cleanup so only the latest response lands.
   const loadRequestRef = React.useRef(0)
@@ -339,7 +364,7 @@ export default function CustomerCompanyDetailPage({ params }: { params?: { id?: 
         setData(null)
       } else {
         // Background refresh: keep the overview on screen, but report the failure.
-        getTelemetryRuntime()?.reportError(err, {
+        reportTelemetryError(err, {
           module: 'customers',
           code: 'customers.company_overview_refresh_failed',
           attributes: { companyId },
@@ -349,6 +374,7 @@ export default function CustomerCompanyDetailPage({ params }: { params?: { id?: 
       if (requestId === loadRequestRef.current) setIsLoading(false)
     }
   }, [id, t])
+  useInteractionUndoRefresh(activeTab === 'activities' ? undefined : loadData, 'customers.companies.detail')
 
   React.useEffect(() => {
     loadData().catch(() => {})
@@ -424,6 +450,36 @@ export default function CustomerCompanyDetailPage({ params }: { params?: { id?: 
     [saveCompany],
   )
 
+  const saveRelationshipHealth = React.useCallback(
+    async (next: string | null) => {
+      const relationshipHealth = next && next.trim().length ? next : null
+      await saveCompany(
+        { relationshipHealth },
+        (previous) => ({
+          ...previous,
+          company: { ...previous.company, relationshipHealth },
+          customFields: relationshipHealth === null
+            ? withoutLegacyRelationshipHealth(previous.customFields)
+            : previous.customFields,
+        }),
+      )
+    },
+    [saveCompany],
+  )
+
+  const applyLegacyRelationshipHealth = React.useCallback(
+    async (next: string | null) => {
+      try {
+        await saveRelationshipHealth(next)
+      } catch (err) {
+        if (surfaceRecordConflict(err, t)) return
+        reportTelemetryError(err, { module: 'customers', code: 'customers.company_legacy_health_update_failed' })
+        flash(err instanceof Error ? err.message : t('customers.companies.detail.inline.error', 'Unable to update company.'), 'error')
+      }
+    },
+    [saveRelationshipHealth, t],
+  )
+
   const updateProfileField = React.useCallback(
     async (
       field: 'brandName' | 'legalName' | 'websiteUrl' | 'industry' | 'domain' | 'sizeBucket',
@@ -451,9 +507,9 @@ export default function CustomerCompanyDetailPage({ params }: { params?: { id?: 
   const submitCustomFields = React.useCallback(
     async (prefixedValues: Record<string, unknown>, { showFlash = true } = {}) => {
       if (!data) throw new Error(t('customers.companies.detail.inline.error', 'Unable to update company.'))
-      const customPayload = collectCustomFieldValues(prefixedValues, {
+      const customPayload = withoutLegacyRelationshipHealth(collectCustomFieldValues(prefixedValues, {
         transform: (value) => normalizeCustomFieldSubmitValue(value),
-      })
+      }))
       const normalized: Record<string, unknown> = {}
       for (const [fieldId, value] of Object.entries(customPayload)) {
         normalized[`cf_${fieldId}`] = value
@@ -528,25 +584,19 @@ export default function CustomerCompanyDetailPage({ params }: { params?: { id?: 
     }) => {
       const exactRevenue = amountExact ?? (amount === null ? null : String(amount))
       await saveCompany(
-        { annualRevenue: exactRevenue },
-        (prev) => {
-          if (!prev.profile) return prev
-          return {
-            ...prev,
-            profile: {
-              ...prev.profile,
-              annualRevenue: exactRevenue,
-            },
-          }
-        }
-      )
-      await submitCustomFields(
-        { cf_annual_revenue_currency: currency ?? null },
-        { showFlash: false },
+        {
+          annualRevenue: exactRevenue,
+          customFields: { annual_revenue_currency: currency ?? null },
+        },
+        (prev) => ({
+          ...prev,
+          profile: prev.profile ? { ...prev.profile, annualRevenue: exactRevenue } : prev.profile,
+          customFields: { ...prev.customFields, annual_revenue_currency: currency ?? null },
+        }),
       )
       flash(t('ui.forms.flash.saveSuccess', 'Saved successfully.'), 'success')
     },
-    [saveCompany, submitCustomFields, t],
+    [saveCompany, t],
   )
 
   const handleDelete = React.useCallback(async () => {
@@ -657,6 +707,7 @@ export default function CustomerCompanyDetailPage({ params }: { params?: { id?: 
   }
 
   const { company, profile } = data
+  const legacyRelationshipHealth = readLegacyRelationshipHealthState(data.customFields)
   const companyId = company.id
 
   const annualRevenueCurrency =
@@ -729,6 +780,33 @@ export default function CustomerCompanyDetailPage({ params }: { params?: { id?: 
           variant="muted"
           activateOnClick
         />
+      ),
+    },
+    {
+      key: 'relationshipHealth',
+      kind: 'custom',
+      label: t('customers.relationshipHealth.label'),
+      emptyLabel: t('customers.companies.detail.noValue'),
+      render: () => (
+        <div className="space-y-2">
+          <InlineDictionaryEditor
+            label={t('customers.relationshipHealth.label')}
+            value={company.relationshipHealth ?? null}
+            emptyLabel={t('customers.companies.detail.noValue', 'Not provided')}
+            kind={RELATIONSHIP_HEALTH_ROUTE_KIND}
+            onSave={saveRelationshipHealth}
+            selectClassName="h-9 w-full rounded border px-3 text-sm"
+            variant="muted"
+            activateOnClick
+          />
+          <RelationshipHealthLegacyAlert
+            native={company.relationshipHealth}
+            legacy={legacyRelationshipHealth?.value ?? null}
+            promotable={legacyRelationshipHealth?.promotable}
+            organizationId={company.organizationId}
+            onChange={(next) => void applyLegacyRelationshipHealth(next)}
+          />
+        </div>
       ),
     },
     {
@@ -818,79 +896,83 @@ export default function CustomerCompanyDetailPage({ params }: { params?: { id?: 
     <Page>
       <PageBody>
         <div className="space-y-8">
-          <CompanyHighlights
-            company={company}
-            profile={profile ?? null}
-            createdByUserId={company.createdByUserId}
-            validators={validators}
-            onDisplayNameSave={updateDisplayName}
-            utilityActions={(
-              <SendObjectMessageDialog
-                object={{
-                  entityModule: 'customers',
-                  entityType: 'company',
-                  entityId: companyId,
-                  previewData: {
-                    title: company.displayName,
-                    subtitle: company.primaryEmail ?? undefined,
-                    metadata: {
-                      [t('customers.companies.detail.highlights.primaryPhone')]: company.primaryPhone ?? '-',
-                      [t('customers.companies.detail.fields.industry')]: profile?.industry ?? '-',
+          <DetailReadOnly readOnly={!access.canEdit}>
+            <CompanyHighlights
+              company={company}
+              profile={profile ?? null}
+              createdByUserId={company.createdByUserId}
+              createdByName={company.createdByName}
+              validators={validators}
+              onDisplayNameSave={updateDisplayName}
+              utilityActions={access.canCompose ? (
+                <SendObjectMessageDialog
+                  object={{
+                    entityModule: 'customers',
+                    entityType: 'company',
+                    entityId: companyId,
+                    previewData: {
+                      title: company.displayName,
+                      subtitle: company.primaryEmail ?? undefined,
+                      metadata: {
+                        [t('customers.companies.detail.highlights.primaryPhone')]: company.primaryPhone ?? '-',
+                        [t('customers.companies.detail.fields.industry')]: profile?.industry ?? '-',
+                      },
                     },
+                  }}
+                  viewHref={`/backend/customers/companies/${companyId}`}
+                />
+              ) : null}
+              onPrimaryEmailSave={(value) => updateCompanyField('primaryEmail', value)}
+              onPrimaryPhoneSave={(value) => updateCompanyField('primaryPhone', value)}
+              onStatusSave={(value) => updateCompanyField('status', value)}
+              onNextInteractionSave={async (payload) => {
+                await saveCompany(
+                  {
+                    nextInteraction: payload
+                      ? {
+                          at: payload.at,
+                          name: payload.name ?? undefined,
+                          refId: payload.refId ?? undefined,
+                          icon: payload.icon ?? undefined,
+                          color: payload.color ?? undefined,
+                        }
+                      : null,
                   },
-                }}
-                viewHref={`/backend/customers/companies/${companyId}`}
-              />
-            )}
-            onPrimaryEmailSave={(value) => updateCompanyField('primaryEmail', value)}
-            onPrimaryPhoneSave={(value) => updateCompanyField('primaryPhone', value)}
-            onStatusSave={(value) => updateCompanyField('status', value)}
-            onNextInteractionSave={async (payload) => {
-              await saveCompany(
-                {
-                  nextInteraction: payload
-                    ? {
-                        at: payload.at,
-                        name: payload.name ?? undefined,
-                        refId: payload.refId ?? undefined,
-                        icon: payload.icon ?? undefined,
-                        color: payload.color ?? undefined,
-                      }
-                    : null,
-                },
-                (prev) => ({
-                  ...prev,
-                  company: {
-                    ...prev.company,
-                    nextInteractionAt: payload?.at ?? null,
-                    nextInteractionName: payload?.name ?? null,
-                    nextInteractionRefId: payload?.refId ?? null,
-                    nextInteractionIcon: payload?.icon ?? null,
-                    nextInteractionColor: payload?.color ?? null,
-                  },
-                })
-              )
-            }}
-            onDelete={handleDelete}
-            isDeleting={isDeleting}
-          />
+                  (prev) => ({
+                    ...prev,
+                    company: {
+                      ...prev.company,
+                      nextInteractionAt: payload?.at ?? null,
+                      nextInteractionName: payload?.name ?? null,
+                      nextInteractionRefId: payload?.refId ?? null,
+                      nextInteractionIcon: payload?.icon ?? null,
+                      nextInteractionColor: payload?.color ?? null,
+                    },
+                  })
+                )
+              }}
+              onDelete={handleDelete}
+              isDeleting={isDeleting}
+            />
+          </DetailReadOnly>
 
-          <DetailTabsLayout
+          {visibleTab ? <DetailTabsLayout
             className="space-y-6"
             tabs={tabs}
-            activeTab={activeTab}
+            activeTab={visibleTab}
             onTabChange={handleTabChange}
-            sectionAction={sectionAction}
+            sectionAction={visibleTab === activeTab ? sectionAction : null}
             onSectionAction={handleSectionAction}
             navAriaLabel={t('customers.companies.detail.tabs.label', 'Company detail sections')}
             navClassName="gap-4"
           >
             {(() => {
-              const injected = injectedTabMap.get(activeTab)
+              const injected = injectedTabMap.get(visibleTab)
               if (injected) return injected()
-              if (activeTab === 'notes') {
+              if (visibleTab === 'notes') {
                 return (
                   <NotesSection
+                    readOnly={!access.canManageActivities}
                     entityId={companyId}
                     emptyLabel={t('customers.companies.detail.empty.comments', 'No notes yet.')}
                     viewerUserId={data.viewer?.userId ?? null}
@@ -913,9 +995,12 @@ export default function CustomerCompanyDetailPage({ params }: { params?: { id?: 
                   />
                 )
               }
-              if (activeTab === 'activities') {
+              if (visibleTab === 'activities') {
                 return (
                   <ActivitiesSection
+                    canViewInteractions={access.canViewInteractions}
+                    canMarkDone={access.canManageInteractions}
+                    readOnly={!access.canManageActivities && !access.canManageInteractions}
                     entityId={companyId}
                     runGuardedMutation={runMutationWithContext}
                     addActionLabel={t('customers.companies.detail.activities.add', 'Log activity')}
@@ -929,9 +1014,10 @@ export default function CustomerCompanyDetailPage({ params }: { params?: { id?: 
                   />
                 )
               }
-              if (activeTab === 'deals') {
+              if (visibleTab === 'deals') {
                 return (
                   <DealsSection
+                    canManage={access.canManageDeals}
                     scope={dealsScope}
                     emptyLabel={t('customers.companies.detail.empty.deals', 'No deals linked to this company.')}
                     addActionLabel={t('customers.companies.detail.actions.addDeal', 'Add deal')}
@@ -946,11 +1032,12 @@ export default function CustomerCompanyDetailPage({ params }: { params?: { id?: 
                   />
                 )
               }
-              if (activeTab === 'people') {
+              if (visibleTab === 'people' && canViewPeople) {
                 return (
                   <CompanyPeopleSection
                     companyId={companyId}
                     initialPeople={data.people ?? []}
+                    activePeopleCount={data.counts?.people}
                     addActionLabel={t('customers.companies.detail.people.add', 'Add person')}
                     emptyLabel={t('customers.companies.detail.people.empty', 'No people linked to this company yet.')}
                     emptyState={{
@@ -959,6 +1046,7 @@ export default function CustomerCompanyDetailPage({ params }: { params?: { id?: 
                     }}
                     onActionChange={handleSectionActionChange}
                     onLoadingChange={handlePeopleLoadingChange}
+                    onDataRefresh={loadData}
                     translator={detailTranslator}
                     runGuardedMutation={runMutationWithContext}
                     onPeopleChange={(next) => {
@@ -967,9 +1055,10 @@ export default function CustomerCompanyDetailPage({ params }: { params?: { id?: 
                   />
                 )
               }
-              if (activeTab === 'addresses') {
+              if (visibleTab === 'addresses') {
                 return (
                   <AddressesSection
+                    readOnly={!access.canManageActivities}
                     entityId={companyId}
                     emptyLabel={t('customers.companies.detail.empty.addresses', 'No addresses recorded.')}
                     addActionLabel={t('customers.companies.detail.addresses.add', 'Add address')}
@@ -983,9 +1072,11 @@ export default function CustomerCompanyDetailPage({ params }: { params?: { id?: 
                   />
                 )
               }
-              if (activeTab === 'tasks') {
+              if (visibleTab === 'tasks') {
                 return (
                   <TasksSection
+                    useLegacyReadEndpoint={access.useLegacyTaskRead}
+                    readOnly={!access.canManageInteractions}
                     entityId={companyId}
                     initialTasks={data.todos}
                     runGuardedMutation={runMutationWithContext}
@@ -1006,12 +1097,14 @@ export default function CustomerCompanyDetailPage({ params }: { params?: { id?: 
               }
               return null
             })()}
-          </DetailTabsLayout>
+          </DetailTabsLayout> : null}
 
           <div className="space-y-6">
             <div className="space-y-3">
               <h2 className="text-sm font-semibold">{t('customers.companies.detail.sections.details', 'Company details')}</h2>
-              <DetailFieldsSection fields={detailFields} />
+              <DetailReadOnly readOnly={!access.canEdit}>
+                <DetailFieldsSection fields={detailFields} />
+              </DetailReadOnly>
               <InjectionSpot
                 spotId={extensionPoints.hosts.companyLegacyDetails.spotId}
                 context={injectionContext}
@@ -1020,12 +1113,15 @@ export default function CustomerCompanyDetailPage({ params }: { params?: { id?: 
               />
             </div>
 
-            <CustomDataSection
-              entityIds={[E.customers.customer_entity, E.customers.customer_company_profile]}
-              values={data.customFields ?? {}}
-              onSubmit={handleCustomFieldsSubmit}
-              title={t('customers.companies.detail.sections.customFields', 'Custom fields')}
-            />
+            <DetailReadOnly readOnly={!access.canEdit}>
+              <CustomDataSection
+                hideLegacyRelationshipHealth
+                entityIds={[E.customers.customer_entity, E.customers.customer_company_profile]}
+                values={data.customFields ?? {}}
+                onSubmit={handleCustomFieldsSubmit}
+                title={t('customers.companies.detail.sections.customFields', 'Custom fields')}
+              />
+            </DetailReadOnly>
 
             <TagsSection
               entityId={companyId}

@@ -17,6 +17,7 @@
  *    re-derived from the persisted submission downstream (see runtime-principal).
  */
 
+import { randomUUID } from 'node:crypto'
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
@@ -28,7 +29,7 @@ import {
   FormVersion,
 } from '../data/entities'
 import type { CompiledFormVersion } from './form-version-compiler'
-import type { SubmissionService, SubmissionViewModel } from './submission-service'
+import { SubmissionServiceError, type StartArgs, type SubmissionService, type SubmissionViewModel } from './submission-service'
 import type { StructuredLogger } from '../lib/log-redaction'
 import { buildFrameAncestorsCsp, isEmbedEnabled, readEmbedSettings } from '../lib/embed-frame-policy'
 import { formsEventPayloadSchemas } from '../events-payloads'
@@ -97,6 +98,7 @@ export const INVITATION_ACCESS_CLOSED_STATUSES: ReadonlySet<string> = new Set(['
 const INVITATION_TERMINAL_STATUSES: ReadonlySet<string> = new Set(['submitted', ...INVITATION_ACCESS_CLOSED_STATUSES])
 
 export type BeginAnonymousArgs = {
+  startSubmission?: (input: StartArgs, persistInvitation: () => Promise<void>) => Promise<SubmissionViewModel>
   distribution: FormDistribution
   invitation?: FormInvitation
   locale?: string | null
@@ -301,6 +303,7 @@ export class DistributionService {
     } else {
       const now = this.now()
       invitation = em.create(FormInvitation, {
+        id: randomUUID(),
         distributionId: distribution.id,
         organizationId: distribution.organizationId,
         tenantId: distribution.tenantId,
@@ -316,12 +319,19 @@ export class DistributionService {
         createdBy: null,
         createdAt: now,
         updatedAt: now,
-      })
+      }, { persist: false })
+    }
+
+    const persistInvitation = async () => {
+      if (args.invitation) return
       em.persist(invitation)
       await em.flush()
     }
-
-    const view = await this.submissionService.start({
+    const startSubmission = args.startSubmission ?? (async (input: StartArgs) => {
+      await persistInvitation()
+      return this.submissionService.start(input)
+    })
+    const view = await startSubmission({
       organizationId: distribution.organizationId,
       tenantId: distribution.tenantId,
       formKey: form.key,
@@ -330,7 +340,7 @@ export class DistributionService {
       startedBy: invitation.id,
       initialRole: invitation.role ?? null,
       pinnedVersionId: distribution.pinnedVersionId ?? undefined,
-    })
+    }, persistInvitation)
 
     const now = this.now()
     invitation.submissionId = view.submission.id
@@ -422,12 +432,17 @@ export class DistributionService {
   // Slide the access-token expiry (used by the autosave route)
   // --------------------------------------------------------------------------
 
-  refreshAccessToken(submissionId: string, invitationId: string, role: string | null): string {
+  refreshAccessToken(
+    submissionId: string,
+    invitationId: string,
+    role: string | null,
+    invitationExpiresAt?: Date | null,
+  ): string {
     return signAccessToken({
       submissionId,
       invitationId,
       role,
-      expiresAtSeconds: this.expiresAtSeconds(),
+      expiresAtSeconds: this.expiresAtSeconds(invitationExpiresAt),
     })
   }
 
@@ -447,6 +462,13 @@ export class DistributionService {
       viewerRole: invitation.role ?? null,
       viewerUserId: invitation.id,
     })
+    if (view.submission.erasedAt) {
+      throw new SubmissionServiceError(
+        'SUBMISSION_ERASED',
+        'Submission has been erased and cannot be resumed.',
+        409,
+      )
+    }
     void distribution
     void formKey
     const role = view.actors.find((actor) => actor.userId === invitation.id)?.role
@@ -461,7 +483,7 @@ export class DistributionService {
     invitation: FormInvitation,
     role: string | null,
   ): BeginAnonymousResult {
-    const expiresAtSeconds = this.expiresAtSeconds()
+    const expiresAtSeconds = this.expiresAtSeconds(invitation.expiresAt)
     const accessToken = signAccessToken({
       submissionId: view.submission.id,
       invitationId: invitation.id,
@@ -476,8 +498,11 @@ export class DistributionService {
     }
   }
 
-  private expiresAtSeconds(): number {
-    return Math.floor(this.now().getTime() / 1000) + getAccessTokenTtlSeconds()
+  private expiresAtSeconds(invitationExpiresAt?: Date | null): number {
+    const tokenExpiresAt = Math.floor(this.now().getTime() / 1000) + getAccessTokenTtlSeconds()
+    return invitationExpiresAt
+      ? Math.min(tokenExpiresAt, Math.floor(invitationExpiresAt.getTime() / 1000))
+      : tokenExpiresAt
   }
 
   private assertDistributionAvailable(distribution: FormDistribution): void {
@@ -504,7 +529,7 @@ export class DistributionService {
         status: invitation.status,
       })
     }
-    if (invitation.expiresAt && this.now().getTime() > invitation.expiresAt.getTime()) {
+    if (invitation.expiresAt && this.now().getTime() >= invitation.expiresAt.getTime()) {
       throw new DistributionServiceError('GONE', 'Invitation is expired.', 410)
     }
   }

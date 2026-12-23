@@ -10,7 +10,7 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 import type { ModuleEntry, PackageResolver } from '../resolver'
 import { getEnabledModuleIdentities } from '../module-identity'
-import { isModuleRouteFile } from './scanner'
+import { SCAN_CONFIGS, stripModuleCodeExtension } from './scanner'
 import { resolveNamedObjectExport } from './module-registry'
 import { generatedDerivedCrudRouteIndex, readDerivedCrudFormSectionRouteIndex } from './form-sections'
 import {
@@ -30,11 +30,15 @@ export interface GenerateOpenApiOptions {
 
 type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
 
+const HTTP_METHODS: HttpMethod[] = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE']
+
 interface ApiRouteInfo {
   path: string
   moduleId: string
   methods: HttpMethod[]
   openApiPath: string
+  /** Set for legacy per-method files (`api/<method>/*.ts`), which serve exactly this method. */
+  method?: HttpMethod
 }
 
 interface OpenApiInputManifest {
@@ -185,6 +189,45 @@ function resolveExistingPath(paths: string[]): string | null {
   return null
 }
 
+function findNearestPackageRoot(startDir: string): string | null {
+  let currentDir = startDir
+  while (true) {
+    if (fs.existsSync(path.join(currentDir, 'package.json'))) return currentDir
+    const parentDir = path.dirname(currentDir)
+    if (parentDir === currentDir) return null
+    currentDir = parentDir
+  }
+}
+
+/**
+ * Walk API directories and return files keyed by their extensionless relative path.
+ * Later bases override earlier ones, so pass the package directory before the app directory.
+ */
+function collectApiFiles(
+  bases: string[],
+  include: (name: string) => boolean,
+  skipDirs?: (name: string) => boolean,
+): Map<string, string> {
+  const files = new Map<string, string>()
+  const walk = (base: string, dir: string) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const fullPath = path.join(dir, entry.name)
+      if (entry.isDirectory()) {
+        if (entry.name === '__tests__' || entry.name === '__mocks__') continue
+        if (skipDirs?.(entry.name)) continue
+        walk(base, fullPath)
+      } else if (entry.isFile() && include(entry.name)) {
+        const relPath = path.relative(base, fullPath).split(path.sep).join('/')
+        files.set(stripModuleCodeExtension(relPath), fullPath)
+      }
+    }
+  }
+  for (const base of bases) {
+    if (fs.existsSync(base)) walk(base, base)
+  }
+  return files
+}
+
 /**
  * Find all API route files and extract their OpenAPI specs.
  */
@@ -201,38 +244,7 @@ async function findApiRoutes(
     const apiApp = path.join(roots.appBase, 'api')
     const apiPkg = path.join(roots.pkgBase, 'api')
 
-    // Scan route files
-    const routeFiles: Array<{ relativePath: string; fullPath: string }> = []
-
-    const walkDir = (dir: string, rel: string[] = []) => {
-      if (!fs.existsSync(dir)) return
-      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-        if (e.isDirectory()) {
-          if (e.name === '__tests__' || e.name === '__mocks__') continue
-          walkDir(path.join(dir, e.name), [...rel, e.name])
-        } else if (e.isFile() && isModuleRouteFile(e.name)) {
-          routeFiles.push({
-            relativePath: [...rel].join('/'),
-            fullPath: path.join(dir, e.name),
-          })
-        }
-      }
-    }
-
-    // Scan package first, then app (app overrides)
-    if (fs.existsSync(apiPkg)) walkDir(apiPkg)
-    if (fs.existsSync(apiApp)) walkDir(apiApp)
-
-    // Process unique routes (later app files overwrite earlier package files)
-    const filesByRelativePath = new Map<string, string>()
-    for (const { relativePath, fullPath } of routeFiles) {
-      filesByRelativePath.set(relativePath, fullPath)
-    }
-
-    for (const [relativePath, fullPath] of filesByRelativePath) {
-
-      // Build API path
-      const routeSegs = relativePath ? relativePath.split('/') : []
+    const addRoute = (fullPath: string, routeSegs: string[], methods: HttpMethod[], method?: HttpMethod) => {
       const metadataPath = resolveNamedObjectExport(fullPath, 'metadata')?.path
       const routePath = typeof metadataPath === 'string' && metadataPath
         ? metadataPath
@@ -244,9 +256,39 @@ async function findApiRoutes(
       routes.push({
         path: fullPath,
         moduleId: modId,
-        methods: await detectMethods(fullPath),
+        methods,
         openApiPath: apiPath,
+        ...(method ? { method } : {}),
       })
+    }
+
+    // Collect the same files the API route manifest serves (package first, app overrides):
+    // route.* files, plain api/*.ts files, and legacy api/<method>/*.ts files.
+    const routeFiles = collectApiFiles([apiPkg, apiApp], SCAN_CONFIGS.apiRoutes.include)
+    for (const [logicalPath, fullPath] of routeFiles) {
+      addRoute(fullPath, logicalPath.split('/').slice(0, -1), await detectMethods(fullPath))
+    }
+
+    const plainFiles = collectApiFiles(
+      [apiPkg, apiApp],
+      SCAN_CONFIGS.apiPlainFiles.include,
+      SCAN_CONFIGS.apiPlainFiles.skipDirs,
+    )
+    for (const [logicalPath, fullPath] of plainFiles) {
+      const methods = await detectMethods(fullPath)
+      if (methods.length === 0) continue
+      addRoute(fullPath, logicalPath.split('/'), methods)
+    }
+
+    for (const method of HTTP_METHODS) {
+      const methodDir = method.toLowerCase()
+      const methodFiles = collectApiFiles(
+        [path.join(apiPkg, methodDir), path.join(apiApp, methodDir)],
+        SCAN_CONFIGS.apiMethodFiles.include,
+      )
+      for (const [logicalPath, fullPath] of methodFiles) {
+        addRoute(fullPath, logicalPath.split('/'), [method], method)
+      }
     }
   }
 
@@ -267,8 +309,7 @@ async function detectMethods(filePath: string): Promise<HttpMethod[]> {
   const methods: HttpMethod[] = []
   const content = fs.readFileSync(filePath, 'utf-8')
 
-  const methodPatterns: HttpMethod[] = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE']
-  for (const method of methodPatterns) {
+  for (const method of HTTP_METHODS) {
     // Check for export { GET }, export const GET, export async function GET
     const patterns = [
       new RegExp(`export\\s+(const|async\\s+function|function)\\s+${method}\\b`),
@@ -401,7 +442,7 @@ async function generateOpenApiViaBundle(
     importLines.push(`import * as R${i} from ${JSON.stringify(route.path)};`)
     // Use [param] format so normalizePath in buildOpenApiDocument extracts path params
     const bracketPath = route.openApiPath.replace(/\{([^}]+)\}/g, '[$1]')
-    routeMapLines.push(`  [${JSON.stringify(bracketPath)}, ${JSON.stringify(route.moduleId)}, R${i}],`)
+    routeMapLines.push(`  [${JSON.stringify(bracketPath)}, ${JSON.stringify(route.moduleId)}, ${JSON.stringify(route.method ?? null)}, R${i}],`)
   }
 
   const entryScript = `${importLines.join('\n')}
@@ -411,11 +452,15 @@ ${routeMapLines.join('\n')}
 ];
 
 const modules = new Map();
-for (const [apiPath, moduleId, mod] of routeEntries) {
+for (const [apiPath, moduleId, method, mod] of routeEntries) {
   if (!modules.has(moduleId)) modules.set(moduleId, { id: moduleId, apis: [] });
+  // Legacy per-method files serve only their directory's method, via a default or named handler.
+  const handlers = method
+    ? { [method]: mod.default ?? mod[method] ?? mod.handler, openApi: mod.openApi }
+    : mod;
   modules.get(moduleId).apis.push({
     path: apiPath,
-    handlers: mod,
+    handlers,
     metadata: mod.metadata,
   });
 }
@@ -468,7 +513,7 @@ process.stdout.write(JSON.stringify(deepClone(doc), (_, v) =>
           '  construct() { return p; },',
           '});',
           'export default p;',
-          'export const NextRequest = p, NextResponse = p, headers = p, cookies = p;',
+          'export const NextRequest = p, NextResponse = p, headers = p, cookies = p, after = p;',
           'export const redirect = p, notFound = p, useRouter = p, usePathname = p;',
           'export const useSearchParams = p, permanentRedirect = p, revalidatePath = p;',
         ].join('\n'),
@@ -520,12 +565,19 @@ process.stdout.write(JSON.stringify(deepClone(doc), (_, v) =>
         return undefined
       })
 
-      // #generated/* → core package generated/* (Node subpath imports)
+      // #generated/* → importer package generated/*, then core package generated/* (Node subpath imports)
       build.onResolve({ filter: /^#generated\// }, (args: any) => {
         const rest = args.path.slice('#generated/'.length)
-        const base = path.join(coreGeneratedRoot, rest)
-        for (const ext of ['.ts', '/index.ts']) {
-          if (fs.existsSync(base + ext)) return { path: base + ext }
+        const generatedRoots = [coreGeneratedRoot]
+        const importerPackageRoot = typeof args.importer === 'string' && args.importer
+          ? findNearestPackageRoot(path.dirname(args.importer))
+          : null
+        if (importerPackageRoot) generatedRoots.unshift(path.join(importerPackageRoot, 'generated'))
+        for (const generatedRoot of generatedRoots) {
+          const base = path.join(generatedRoot, rest)
+          for (const ext of ['.ts', '/index.ts']) {
+            if (fs.existsSync(base + ext)) return { path: base + ext }
+          }
         }
         return undefined
       })
@@ -588,7 +640,7 @@ process.stdout.write(JSON.stringify(deepClone(doc), (_, v) =>
       absWorkingDir: rootDir,
       format: 'esm',
       platform: 'node',
-      target: 'node18',
+      target: 'node24',
       outfile: bundlePath,
       write: true,
       ...(tsconfigPath ? { tsconfig: tsconfigPath } : {}),
@@ -699,7 +751,7 @@ function buildOpenApiPaths(routes: ApiRouteInfo[]): Record<string, any> {
     }
 
     if (Object.keys(pathEntry).length > 0) {
-      paths[route.openApiPath] = pathEntry
+      paths[route.openApiPath] = { ...paths[route.openApiPath], ...pathEntry }
     }
   }
 

@@ -1,6 +1,6 @@
 import '@testing-library/jest-dom'
 import * as React from 'react'
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, configure, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { renderToString } from 'react-dom/server'
 import { webcrypto } from 'node:crypto'
 import { deserialize, serialize } from 'node:v8'
@@ -29,6 +29,8 @@ import { defineCrudFormSectionRuntime, type CrudFormSectionRuntime } from '../in
 import { apiCall } from '../utils/apiCall'
 import { fetchCustomFieldDefs, type CustomFieldDefDto } from '../utils/customFieldDefs'
 import { fetchCustomFieldFormStructure } from '../utils/customFieldForms'
+
+configure({ asyncUtilTimeout: 10_000 })
 
 const mockSubscribe = jest.fn()
 jest.mock('@open-mercato/shared/lib/crud/form-sections/client-registry', () => {

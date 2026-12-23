@@ -5,13 +5,33 @@ import { z } from 'zod'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { ApiKey } from '@open-mercato/core/modules/api_keys/data/entities'
 import { isSessionBoundApiKey } from '@open-mercato/core/modules/api_keys/services/sessionKeyRoles'
-import { isAllOrganizationsSelection } from '@open-mercato/core/modules/directory/constants'
+import {
+  SELECTED_ORGANIZATION_COOKIE,
+  SELECTED_TENANT_COOKIE,
+  isAllOrganizationsSelection,
+} from '@open-mercato/core/modules/directory/constants'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
+import { isSuperAdminAuth } from '@open-mercato/shared/lib/auth/superAdmin'
+import {
+  isExplicitlyEmptyOrganizationScope,
+  resolveActiveOrganizationId,
+} from '@open-mercato/shared/lib/auth/organizationScope'
+import { CrudHttpError, forbidden } from '@open-mercato/shared/lib/crud/errors'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { OrganizationScope } from '@open-mercato/shared/lib/auth/principal-service'
 import { getCurrentCacheTenant, runWithCacheTenant, type CacheStrategy } from '@open-mercato/cache'
 import { parseSelectedOrganizationCookie, parseSelectedTenantCookie } from './scopeCookies'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+import { runOnPrimary } from '@open-mercato/shared/lib/db/read-routing'
+import {
+  parseEffectiveOrganizationHeader,
+  type EffectiveOrganizationResolution,
+  type ResolveEffectiveOrganizationInput,
+} from '@open-mercato/shared/lib/access/effectiveOrganization'
+import { readLegacyFeatureSets } from '@open-mercato/shared/security/featurePolicy'
 
 const organizationIdSchema = z.guid()
 
@@ -141,15 +161,39 @@ export async function invalidateOrganizationScopeCacheForTenant(
 // selectedId/tenant overrides on one request stay independent. There is no
 // staleness risk: the memo lives only for the lifetime of one request and is
 // dropped with the request object by the GC.
-const orgScopeRequestMemo = new WeakMap<object, Map<string, Promise<OrganizationScope>>>()
+const ORG_SCOPE_REQUEST_MEMO_SYMBOL = Symbol.for('@open-mercato/core/directory/orgScopeRequestMemo')
+const FEATURE_SCOPE_REQUEST_MEMO_SYMBOL = Symbol.for('@open-mercato/core/directory/featureScopeRequestMemo')
+
+function getGlobalRequestWeakMap<V>(symbol: symbol): WeakMap<object, V> {
+  const store = globalThis as Record<symbol, WeakMap<object, V> | undefined>
+  let map = store[symbol]
+  if (!map) {
+    map = new WeakMap<object, V>()
+    store[symbol] = map
+  }
+  return map
+}
+
+// Keep per-request WeakMaps on globalThis via Symbol.for so bindings written by
+// one bundled Next.js/Turbopack server chunk (e.g. DI `organizationScopeService`)
+// are visible to `resolveOrganizationScopeForRequest` in another chunk (e.g.
+// CRUD route handlers).
+const orgScopeRequestMemo = getGlobalRequestWeakMap<Map<string, Promise<OrganizationScope>>>(
+  ORG_SCOPE_REQUEST_MEMO_SYMBOL,
+)
+const aclErrorScopes = new WeakSet<OrganizationScope>()
 
 type BoundFeatureScope = {
   userId: string
   scope: OrganizationScope
   organizationId: string | null
+  adjusted?: boolean
+  outsideScope?: boolean
 }
 
-const featureScopeRequestMemo = new WeakMap<object, BoundFeatureScope>()
+const featureScopeRequestMemo = getGlobalRequestWeakMap<BoundFeatureScope>(
+  FEATURE_SCOPE_REQUEST_MEMO_SYMBOL,
+)
 
 function getRequestScopeMemo(request: unknown): Map<string, Promise<OrganizationScope>> | null {
   if (!request || (typeof request !== 'object' && typeof request !== 'function')) return null
@@ -193,8 +237,8 @@ function isMalformedOrganizationSelection(selection: string | null): boolean {
 export function getSelectedOrganizationFromRequest(req: Request | { cookies?: { get: (name: string) => { value: string } | undefined }; headers?: { get(name: string): string | null } }): string | null {
   const cookieContainer = (req as { cookies?: { get: (name: string) => { value: string } | undefined } }).cookies
   if (cookieContainer && typeof cookieContainer.get === 'function') {
-    const val = cookieContainer.get('om_selected_org')?.value
-    return val ?? null
+    const val = cookieContainer.get(SELECTED_ORGANIZATION_COOKIE)?.value
+    return val || null
   }
   const headerContainer = (req as { headers?: { get(name: string): string | null } }).headers
   const header = typeof headerContainer?.get === 'function' ? headerContainer.get('cookie') : null
@@ -206,8 +250,8 @@ export function getSelectedTenantFromRequest(
 ): string | null {
   const cookieContainer = (req as { cookies?: { get: (name: string) => { value: string } | undefined } }).cookies
   if (cookieContainer && typeof cookieContainer.get === 'function') {
-    const val = cookieContainer.get('om_selected_tenant')?.value
-    return val ?? null
+    const val = cookieContainer.get(SELECTED_TENANT_COOKIE)?.value
+    return val || null
   }
   const headerContainer = (req as { headers?: { get(name: string): string | null } }).headers
   const header = typeof headerContainer?.get === 'function' ? headerContainer.get('cookie') : null
@@ -294,8 +338,8 @@ export async function resolveOrganizationScope({
     return { selectedId: null, filterIds: null, allowedIds: null, tenantId: null }
   }
   const usingOverride = candidateTenantId !== actorTenantId
-  const isSuperAdminActor = auth.isSuperAdmin === true
-  const tenantId = usingOverride && actorTenantId && !isSuperAdminActor ? actorTenantId : candidateTenantId
+  const superAdminHint = auth.isSuperAdmin === true
+  let tenantId = usingOverride && actorTenantId && !superAdminHint ? actorTenantId : candidateTenantId
   if (!tenantId) {
     return { selectedId: null, filterIds: null, allowedIds: null, tenantId: null }
   }
@@ -304,10 +348,45 @@ export async function resolveOrganizationScope({
     normalizedRequestedSelection !== null && isAllOrganizationsSelection(normalizedRequestedSelection)
   const normalizedSelectedId = explicitAllOrgsChoice ? null : normalizedRequestedSelection
   const malformedSelection = isMalformedOrganizationSelection(normalizedSelectedId)
-  const contextOrgId = actorTenantId && actorTenantId === tenantId ? normalizeOrganizationId(auth.orgId) : null
-  const acl = await rbac.loadAcl(auth.sub, { tenantId, organizationId: contextOrgId })
-  const aclIsSuperAdmin = acl?.isSuperAdmin === true
-  const effectiveSuperAdmin = aclIsSuperAdmin || isSuperAdminActor
+  const actorOrgId = actorTenantId ? normalizeOrganizationId(auth.orgId) : null
+  const contextOrgId = actorTenantId && actorTenantId === tenantId ? actorOrgId : null
+  let acl: Awaited<ReturnType<RbacService['loadAcl']>> | null = null
+  try {
+    acl = await rbac.loadAcl(auth.sub, { tenantId, organizationId: contextOrgId })
+  } catch (err) {
+    logger.error('Failed to resolve ACL for organization scope', { err, userId: auth.sub, tenantId })
+    reportTelemetryError(err, { module: 'directory', code: 'directory.org_scope_acl_failed' })
+    const failedScope: OrganizationScope = {
+      selectedId: null,
+      filterIds: [],
+      allowedIds: [],
+      tenantId: actorTenantId ?? tenantId,
+      ...(normalizedSelectedId ? { selectionRejected: true } : {}),
+    }
+    aclErrorScopes.add(failedScope)
+    return failedScope
+  }
+  let aclIsSuperAdmin = acl?.isSuperAdmin === true
+  if (usingOverride && actorTenantId && !aclIsSuperAdmin && tenantId !== actorTenantId) {
+    tenantId = actorTenantId
+    try {
+      acl = await rbac.loadAcl(auth.sub, { tenantId, organizationId: actorOrgId })
+    } catch (err) {
+      logger.error('Failed to resolve ACL for clamped organization scope', { err, userId: auth.sub, tenantId })
+      reportTelemetryError(err, { module: 'directory', code: 'directory.org_scope_clamped_acl_failed' })
+      const failedScope: OrganizationScope = {
+        selectedId: null,
+        filterIds: [],
+        allowedIds: [],
+        tenantId,
+        ...(normalizedSelectedId ? { selectionRejected: true } : {}),
+      }
+      aclErrorScopes.add(failedScope)
+      return failedScope
+    }
+    aclIsSuperAdmin = acl?.isSuperAdmin === true
+  }
+  const effectiveSuperAdmin = aclIsSuperAdmin
   const normalizedAccessible = effectiveSuperAdmin
     ? null
     : Array.isArray(acl?.organizations)
@@ -415,6 +494,18 @@ export async function resolveOrganizationScope({
   }
 }
 
+function resolveOptionalScopeDependency<T>(container: AwilixContainer, name: string): T | null {
+  const hasRegistration = (container as { hasRegistration?: (key: string) => boolean }).hasRegistration
+  if (typeof hasRegistration === 'function') {
+    return tryResolve<T>(container, name) ?? null
+  }
+  try {
+    return (container.resolve(name, { allowUnregistered: true }) as T | null | undefined) ?? null
+  } catch {
+    return null
+  }
+}
+
 export async function resolveOrganizationScopeForRequest({
   container,
   auth,
@@ -437,10 +528,8 @@ export async function resolveOrganizationScopeForRequest({
     if (boundFeatureScope) return boundFeatureScope.scope
   }
 
-  let em: EntityManager | null = null
-  let rbac: RbacService | null = null
-  try { em = container.resolve<EntityManager>('em') } catch { em = null }
-  try { rbac = container.resolve<RbacService>('rbacService') } catch { rbac = null }
+  const em = resolveOptionalScopeDependency<EntityManager>(container, 'em')
+  const rbac = resolveOptionalScopeDependency<RbacService>(container, 'rbacService')
   const normalizeString = (value: unknown): string | null => {
     if (typeof value === 'string' && value.trim().length > 0) return value.trim()
     return null
@@ -488,9 +577,9 @@ export async function resolveOrganizationScopeForRequest({
         ? cookieTenant
         : undefined
   const requestedTenantId = typeof requestedTenant === 'string' && requestedTenant.trim().length > 0 ? requestedTenant.trim() : null
-  const isSuperAdminActor = auth.isSuperAdmin === true
+  const superAdminHint = auth.isSuperAdmin === true
   let effectiveTenantId = requestedTenantId ?? actorTenant ?? null
-  if (actorTenant && effectiveTenantId && effectiveTenantId !== actorTenant && !isSuperAdminActor) {
+  if (actorTenant && effectiveTenantId && effectiveTenantId !== actorTenant && !superAdminHint) {
     effectiveTenantId = actorTenant
   }
   if (!effectiveTenantId) {
@@ -499,8 +588,8 @@ export async function resolveOrganizationScopeForRequest({
 
   const scopedAuth = {
     ...auth,
-    tenantId: effectiveTenantId,
-    orgId: actorTenant && actorTenant === effectiveTenantId ? actorOrgId ?? null : null,
+    tenantId: actorTenant ?? effectiveTenantId,
+    orgId: actorTenant ? actorOrgId ?? null : null,
   }
 
   const userId = typeof auth.sub === 'string' && auth.sub.length > 0 ? auth.sub : null
@@ -522,7 +611,7 @@ export async function resolveOrganizationScopeForRequest({
     if (memoized) return memoized
   }
 
-  const resolveScope = async (): Promise<OrganizationScope> => {
+  const resolveScope = (): Promise<OrganizationScope> => runOnPrimary(async (): Promise<OrganizationScope> => {
     let crossRequestCache = cache
     if (crossRequestCache && userId?.startsWith('api_key:')) {
       const key = await em.findOne(ApiKey, { id: userId.slice('api_key:'.length), deletedAt: null })
@@ -545,7 +634,14 @@ export async function resolveOrganizationScopeForRequest({
       tenantId: effectiveTenantId,
     })
 
-    if (crossRequestCache && cacheKey && userId && typeof crossRequestCache.set === 'function') {
+    if (
+      crossRequestCache
+      && cacheKey
+      && userId
+      && baseScope.tenantId === effectiveTenantId
+      && !aclErrorScopes.has(baseScope)
+      && typeof crossRequestCache.set === 'function'
+    ) {
       try {
         await crossRequestCache.set(cacheKey, baseScope, {
           ttl: ttlMs,
@@ -557,7 +653,7 @@ export async function resolveOrganizationScopeForRequest({
     }
 
     return baseScope
-  }
+  })
 
   if (requestMemo && cacheKey) {
     const pending = resolveScope()
@@ -572,6 +668,161 @@ export type FeatureCheckContext = {
   organizationId: string | null
   scope: OrganizationScope
   allowedOrganizationIds: string[] | null
+  adjusted?: boolean
+  outsideScope?: boolean
+}
+
+type EffectiveOrganizationResolverFn = (input: ResolveEffectiveOrganizationInput) => Promise<EffectiveOrganizationResolution | null>
+
+type FeatureCheckRequest = Request | {
+  cookies?: { get: (name: string) => { value: string } | undefined }
+  headers?: { get(name: string): string | null }
+  method?: string
+}
+
+function resolveEffectiveOrganizationResolver(container: AwilixContainer): EffectiveOrganizationResolverFn | null {
+  let rbac: unknown = null
+  try {
+    rbac = container.resolve('rbacService')
+  } catch {
+    return null
+  }
+  if (!rbac || typeof rbac !== 'object') return null
+  const candidate = (rbac as { resolveEffectiveOrganization?: unknown }).resolveEffectiveOrganization
+  if (typeof candidate !== 'function') return null
+  return (input) => candidate.call(rbac, input) as Promise<EffectiveOrganizationResolution | null>
+}
+
+function readRequestMethod(request: FeatureCheckRequest | undefined): string {
+  const method = request && typeof (request as { method?: unknown }).method === 'string'
+    ? (request as { method: string }).method
+    : null
+  return method ? method.toUpperCase() : 'GET'
+}
+
+function intersectAllowedOrganizationIds(baseIds: string[] | null | undefined, resolvedIds: readonly string[]): string[] {
+  if (!Array.isArray(baseIds)) return [...resolvedIds]
+  const permitted = new Set(baseIds)
+  return resolvedIds.filter((id) => permitted.has(id))
+}
+
+function applyEffectiveOrganizationResolution(
+  baseScope: OrganizationScope,
+  resolution: EffectiveOrganizationResolution,
+): OrganizationScope {
+  const resolvedIds = Array.isArray(resolution.allowedOrganizationIds)
+    ? intersectAllowedOrganizationIds(baseScope.allowedIds, resolution.allowedOrganizationIds)
+    : null
+  if (resolution.organizationId === null && resolvedIds) {
+    return {
+      ...baseScope,
+      selectedId: null,
+      filterIds: [...resolvedIds],
+      allowedIds: [...resolvedIds],
+    }
+  }
+  const allowedIds = resolvedIds ?? baseScope.allowedIds ?? null
+  return { ...baseScope, allowedIds: allowedIds ? [...allowedIds] : null }
+}
+
+async function resolveDelegatedFeatureCheckContext({
+  container,
+  auth,
+  request,
+  selectedId,
+  tenantId,
+  requiredFeatures,
+  legacyFeatureSets,
+  method,
+  resolveEffectiveOrganization,
+}: {
+  container: AwilixContainer
+  auth: NonNullable<AuthContext>
+  request?: FeatureCheckRequest
+  selectedId?: string | null
+  tenantId?: string | null
+  requiredFeatures?: readonly string[]
+  legacyFeatureSets?: readonly (readonly string[])[]
+  method?: string
+  resolveEffectiveOrganization: EffectiveOrganizationResolverFn
+}): Promise<FeatureCheckContext | null> {
+  const baseScope = await resolveOrganizationScopeForRequest({ container, auth, request, selectedId, tenantId })
+  const cookieOrganizationId = normalizeOrganizationId(
+    selectedId !== undefined ? selectedId : (request ? getSelectedOrganizationFromRequest(request) : null),
+  )
+  const resolution = await resolveEffectiveOrganization({
+    auth,
+    tenantId: baseScope.tenantId ?? normalizeOrganizationId(auth.tenantId),
+    cookieOrganizationId,
+    headerOrganizationId: parseEffectiveOrganizationHeader(request?.headers),
+    requiredFeatures: [...(requiredFeatures ?? [])],
+    ...(legacyFeatureSets?.length ? { legacyFeatureSets: legacyFeatureSets.map((featureSet) => [...featureSet]) } : {}),
+    method: method ? method.toUpperCase() : readRequestMethod(request),
+  })
+  if (!resolution) return null
+  const organizationId = resolution.organizationId ?? null
+  const scopeForOrganization = organizationId === baseScope.selectedId
+    ? baseScope
+    : await resolveOrganizationScopeForRequest({ container, auth, request, selectedId: organizationId, tenantId })
+  const scope = applyEffectiveOrganizationResolution(scopeForOrganization, resolution)
+  const adjusted = resolution.adjusted === true
+  const outsideScope = resolution.outsideScope === true
+  if (request) {
+    bindFeatureScopeToRequest(request, {
+      userId: auth.sub,
+      scope,
+      organizationId,
+      ...(adjusted ? { adjusted } : {}),
+      ...(outsideScope ? { outsideScope } : {}),
+    })
+  }
+  return {
+    organizationId,
+    scope,
+    allowedOrganizationIds: scope.allowedIds ?? null,
+    ...(adjusted ? { adjusted } : {}),
+    ...(outsideScope ? { outsideScope } : {}),
+  }
+}
+
+export async function resolveFeatureScopedOrganizationIds({
+  em,
+  rbac,
+  subject,
+  tenantId,
+  organizationIds,
+  requiredFeatures,
+  legacyFeatureSets,
+}: {
+  em: EntityManager
+  rbac: Pick<RbacService, 'resolveFeatureOrganizationAccess'>
+  subject: string
+  tenantId: string
+  organizationIds: readonly string[] | null
+  requiredFeatures: readonly string[]
+  /** @deprecated Include these scoped grants while migrating to requiredFeatures. earliest-removal=0.13.0 */
+  legacyFeatureSets?: readonly (readonly string[])[]
+}): Promise<string[] | null> {
+  return runOnPrimary(async () => {
+    const restrictedAccess = []
+    for (const featureSet of [requiredFeatures, ...readLegacyFeatureSets(legacyFeatureSets)]) {
+      const access = await rbac.resolveFeatureOrganizationAccess(subject, featureSet, { tenantId })
+      if (access.unrestricted) return null
+      restrictedAccess.push(access)
+    }
+    const organizations = await em.find(Organization, {
+      tenant: tenantId,
+      deletedAt: null,
+      ...(organizationIds ? { id: { $in: [...organizationIds] } } : {}),
+    }, { fields: ['id', 'ancestorIds'] })
+    const candidates = organizations.map((organization) => ({
+      id: String(organization.id),
+      ancestorIds: Array.isArray(organization.ancestorIds) ? organization.ancestorIds : [],
+    }))
+    const candidateIds = new Set(candidates.map(({ id }) => id))
+    const approvedIds = restrictedAccess.flatMap((access) => access.filterOrganizationIds(candidates))
+    return [...new Set(approvedIds.filter((id) => candidateIds.has(id)))].sort((left, right) => left.localeCompare(right))
+  })
 }
 
 export async function resolveFeatureCheckContext({
@@ -581,20 +832,48 @@ export async function resolveFeatureCheckContext({
   selectedId,
   tenantId,
   requiredFeatures,
+  method,
+  legacyFeatureSets,
 }: {
   container: AwilixContainer
   auth: AuthContext | null | undefined
-  request?: Request | {
-    cookies?: { get: (name: string) => { value: string } | undefined }
-    headers?: { get(name: string): string | null }
-  }
+  request?: FeatureCheckRequest
   selectedId?: string | null
   tenantId?: string | null
   requiredFeatures?: readonly string[]
+  method?: string
+  /** @deprecated Include these scoped grants while migrating to requiredFeatures. earliest-removal=0.13.0 */
+  legacyFeatureSets?: readonly (readonly string[])[]
 }): Promise<FeatureCheckContext> {
   const boundFeatureScope = auth?.sub && selectedId === undefined
     ? getFeatureScopeForRequest(request, auth.sub, tenantId)
     : null
+  if (boundFeatureScope && (boundFeatureScope.adjusted || boundFeatureScope.outsideScope)) {
+    return {
+      organizationId: boundFeatureScope.organizationId,
+      scope: boundFeatureScope.scope,
+      allowedOrganizationIds: boundFeatureScope.scope.allowedIds ?? null,
+      ...(boundFeatureScope.adjusted ? { adjusted: true } : {}),
+      ...(boundFeatureScope.outsideScope ? { outsideScope: true } : {}),
+    }
+  }
+  if (!boundFeatureScope && auth?.sub) {
+    const resolveEffectiveOrganization = resolveEffectiveOrganizationResolver(container)
+    if (resolveEffectiveOrganization) {
+      const delegated = await resolveDelegatedFeatureCheckContext({
+        container,
+        auth,
+        request,
+        selectedId,
+        tenantId,
+        requiredFeatures,
+        legacyFeatureSets,
+        method,
+        resolveEffectiveOrganization,
+      })
+      if (delegated) return delegated
+    }
+  }
   let scope = boundFeatureScope
     ? boundFeatureScope.scope
     : await resolveOrganizationScopeForRequest({ container, auth, request, selectedId, tenantId })
@@ -611,32 +890,16 @@ export async function resolveFeatureCheckContext({
   ) {
     const em = container.resolve<EntityManager>('em')
     const rbac = container.resolve<RbacService>('rbacService')
-    const featureAccess = await rbac.resolveFeatureOrganizationAccess(
-      auth.sub,
+    const approvedOrganizationIds = await resolveFeatureScopedOrganizationIds({
+      em,
+      rbac,
+      subject: auth.sub,
+      tenantId: scope.tenantId,
+      organizationIds: scope.filterIds ?? null,
       requiredFeatures,
-      { tenantId: scope.tenantId },
-    )
-    if (!featureAccess.unrestricted) {
-      const organizationFilter: FilterQuery<Organization> = {
-        tenant: scope.tenantId,
-        deletedAt: null,
-        ...(Array.isArray(scope.filterIds) ? { id: { $in: scope.filterIds } } : {}),
-      }
-      const organizations = await em.find(Organization, organizationFilter, {
-        fields: ['id', 'ancestorIds'],
-      })
-      const candidateOrganizationIds = new Set(
-        organizations.map((organization) => String(organization.id)),
-      )
-      const featureOrganizationIds = featureAccess.filterOrganizationIds(
-        organizations.map((organization) => ({
-          id: String(organization.id),
-          ancestorIds: Array.isArray(organization.ancestorIds) ? organization.ancestorIds : [],
-        })),
-      )
-      const approvedOrganizationIds = Array.from(new Set(
-        featureOrganizationIds.filter((featureOrganizationId) => candidateOrganizationIds.has(featureOrganizationId)),
-      )).sort((left, right) => left.localeCompare(right))
+      legacyFeatureSets,
+    })
+    if (approvedOrganizationIds) {
       scope = {
         ...scope,
         selectedId: null,
@@ -650,6 +913,60 @@ export async function resolveFeatureCheckContext({
   }
 
   return { organizationId, scope, allowedOrganizationIds: scope.allowedIds ?? null }
+}
+
+/**
+ * Returns the organization a custom route handler may act in: the organization the
+ * API dispatcher checked the route's `requireFeatures` against for this request.
+ *
+ * For a non-superadmin, `auth.orgId` is always the home organization, while the
+ * dispatcher authorizes in the selected (or first allowed) organization. A handler
+ * that scopes to `auth.orgId` can therefore use a feature granted in one
+ * organization against another organization's records. This helper reuses the scope
+ * the dispatcher bound to the request, so it adds no query on the dispatcher path.
+ *
+ * Superadmins keep their existing resolution, because their `auth.orgId` already
+ * follows the selected organization: `resolveActiveOrganizationId(auth)` by default,
+ * or `auth.orgId` itself (`null` under "All organizations") when the route serves a
+ * tenant-wide view and passes `allowAllOrganizations: true`. Rejects an explicitly
+ * empty scope with 403 and an unavailable selection with 422. Rejected GET requests
+ * expire the stale selection cookie; writes require an explicit valid reselection.
+ * Returns `null` when no organization resolves.
+ */
+export async function resolveAuthorizedOrganizationIdForRequest({
+  container,
+  auth,
+  request,
+  allowAllOrganizations = false,
+}: {
+  container: AwilixContainer
+  auth: AuthContext | null | undefined
+  request: Request | {
+    cookies?: { get: (name: string) => { value: string } | undefined }
+    headers?: { get(name: string): string | null }
+  }
+  allowAllOrganizations?: boolean
+}): Promise<string | null> {
+  if (!auth?.sub) return null
+  if (isSuperAdminAuth(auth)) {
+    return allowAllOrganizations ? auth.orgId ?? null : resolveActiveOrganizationId(auth)
+  }
+  const { organizationId, scope } = await resolveFeatureCheckContext({ container, auth, request })
+  if (isExplicitlyEmptyOrganizationScope(scope)) throw forbidden()
+  if (scope.selectionRejected) {
+    const { translate } = await resolveTranslations()
+    const headers = 'method' in request && request.method === 'GET'
+      ? { 'set-cookie': `${SELECTED_ORGANIZATION_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax` }
+      : undefined
+    throw new CrudHttpError(422, {
+      error: translate(
+        'directory.errors.organizationSelectionInvalid',
+        'Your selected organization is no longer available. Please re-select an organization and try again.',
+      ),
+      code: 'organization_selection_invalid',
+    }, { headers })
+  }
+  return organizationId
 }
 
 function resolveFeatureCheckOrganizationId(

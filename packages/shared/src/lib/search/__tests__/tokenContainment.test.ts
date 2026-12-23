@@ -33,6 +33,7 @@ describe('buildTokenContainmentPatterns (#5803)', () => {
   test('folds case and diacritics exactly like the tokenizer', () => {
     expect(buildTokenContainmentPatterns('%Łukasz Müller%')).toEqual(['%lukasz%', '%muller%'])
     expect(buildTokenContainmentPatterns('%Straße%')).toEqual(['%strasse%'])
+    expect(buildTokenContainmentPatterns('%Əhməd ədəbiyyat%')).toEqual(['%ehmed%', '%edebiyyat%'])
   })
 
   test('drops LIKE escapes and wildcards instead of comparing them', () => {

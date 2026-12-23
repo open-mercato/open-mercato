@@ -12,6 +12,11 @@ const loadCustomFieldValuesMock = jest.fn()
 const runMock = jest.fn()
 const createRunnerMock = jest.fn(() => ({ run: runMock }))
 
+jest.mock('@open-mercato/core/modules/directory/utils/aiToolScope', () => ({
+  ...jest.requireActual('@open-mercato/core/modules/directory/utils/aiToolScope'),
+  resolveAiToolScope: require('./shared').resolveFixtureAiToolScope,
+}))
+
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: (...args: unknown[]) => findWithDecryptionMock(...args),
   findOneWithDecryption: (...args: unknown[]) => findOneWithDecryptionMock(...args),
@@ -22,10 +27,10 @@ jest.mock('@open-mercato/shared/lib/crud/custom-fields', () => ({
 }))
 
 jest.mock(
-  '@open-mercato/ai-assistant/modules/ai_assistant/lib/ai-api-operation-runner',
+  '@open-mercato/shared/lib/ai/api-operation-runner',
   () => {
     const actual = jest.requireActual(
-      '@open-mercato/ai-assistant/modules/ai_assistant/lib/ai-api-operation-runner',
+      '@open-mercato/shared/lib/ai/api-operation-runner',
     )
     return {
       ...actual,
@@ -183,6 +188,16 @@ describe('catalog.get_product', () => {
     expect(result.found).toBe(false)
   })
 
+  it('uses the allowed organizations when fetching a product without an active selection', async () => {
+    findOneWithDecryptionMock.mockResolvedValue({ id: existingId, tenantId: 'tenant-1', organizationId: 'org-2' })
+    const ctx = makeCtx({ organizationId: null, allowedOrganizationIds: ['org-1'] })
+    const result = await tool.handler({ productId: existingId }, ctx as any)
+    expect(result).toEqual({ found: false, productId: existingId })
+    expect(findOneWithDecryptionMock.mock.calls[0][2]).toMatchObject({
+      id: existingId, tenantId: 'tenant-1', organizationId: { $in: ['org-1'] },
+    })
+  })
+
   it('minimal product fetch (no includeRelated) returns product + null related', async () => {
     findOneWithDecryptionMock.mockResolvedValue({
       id: existingId,
@@ -220,10 +235,10 @@ describe('catalog.get_product', () => {
       .mockResolvedValueOnce([{ tag: { id: 'tag-1', label: 'Hot', slug: 'hot' }, tenantId: 'tenant-1' }])
       .mockResolvedValueOnce([{ id: 'var-1', tenantId: 'tenant-1', name: 'Default', sku: 'SKU-1', isActive: true, isDefault: true }])
       .mockResolvedValueOnce([{ id: 'pr-1', tenantId: 'tenant-1', currencyCode: 'EUR', kind: 'regular', minQuantity: 1 }])
-      .mockResolvedValueOnce([{ id: 'att-1', tenantId: 'tenant-1', fileName: 'a.jpg', mimeType: 'image/jpeg', fileSize: 100, url: '/a' }])
+      .mockResolvedValueOnce([{ id: 'att-1', tenantId: 'tenant-1', organizationId: 'org-1', entityId: 'catalog:catalog_product', recordId: existingId, fileName: 'a.jpg', mimeType: 'image/jpeg', fileSize: 100, url: '/a' }])
       .mockResolvedValueOnce([{ id: 'uc-1', tenantId: 'tenant-1', unitCode: 'kg', toBaseFactor: '1', sortOrder: 0, isActive: true }])
     loadCustomFieldValuesMock.mockResolvedValue({ [existingId]: { note: 'vip' } })
-    const ctx = makeCtx()
+    const ctx = makeCtx({ userFeatures: ['catalog.products.view', 'catalog.pricing.view'] })
     const result = (await tool.handler({ productId: existingId, includeRelated: true }, ctx as any)) as Record<string, unknown>
     expect(result.found).toBe(true)
     const related = result.related as Record<string, unknown>
@@ -237,5 +252,107 @@ describe('catalog.get_product', () => {
     expect((related.media as any[])[0].fileName).toBe('a.jpg')
     expect((related.unitConversions as any[])[0].unitCode).toBe('kg')
     expect(result.customFields).toEqual({ note: 'vip' })
+  })
+
+  it('includeRelated: true omits prices without querying them when catalog.pricing.view is absent', async () => {
+    findOneWithDecryptionMock.mockResolvedValue({
+      id: existingId,
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      title: 'Blue Widget',
+      productType: 'simple',
+      isActive: true,
+      createdAt: new Date('2024-01-01'),
+      updatedAt: new Date('2024-01-02'),
+    })
+    findWithDecryptionMock.mockResolvedValue([])
+    loadCustomFieldValuesMock.mockResolvedValue({})
+    const ctx = makeCtx({ userFeatures: ['catalog.products.view'] })
+    const result = (await tool.handler({ productId: existingId, includeRelated: true }, ctx as any)) as Record<string, unknown>
+    const related = result.related as Record<string, unknown>
+    expect(related.prices).toEqual([])
+    expect(findWithDecryptionMock).toHaveBeenCalledTimes(5)
+  })
+
+  it('includeRelated: true evaluates api_key:<id> instead of owning userId for session-bound API keys', async () => {
+    findOneWithDecryptionMock.mockResolvedValue({
+      id: existingId,
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      title: 'Blue Widget',
+      productType: 'simple',
+      isActive: true,
+      createdAt: new Date('2024-01-01'),
+      updatedAt: new Date('2024-01-02'),
+    })
+    findWithDecryptionMock.mockResolvedValue([])
+    loadCustomFieldValuesMock.mockResolvedValue({})
+    const ctx = makeCtx({ userFeatures: ['catalog.products.view', 'catalog.pricing.view'] })
+    const loadOrganizationAcls = jest.fn(async (subject: string) =>
+      new Map([
+        [
+          'org-1',
+          {
+            isSuperAdmin: false,
+            organizations: null,
+            features: subject === 'api_key:key-restricted' ? ['catalog.products.view'] : ['catalog.products.view', 'catalog.pricing.view'],
+          },
+        ],
+      ]),
+    )
+    const origResolve = ctx.container.resolve
+    ctx.container.resolve = jest.fn((key: string) =>
+      key === 'rbacService' ? { loadOrganizationAcls, loadAcl: jest.fn(), getEffectiveFeatures: jest.fn() } : origResolve(key),
+    )
+    ;(ctx as Record<string, unknown>).principalApiKeyId = 'key-restricted'
+    const result = (await tool.handler({ productId: existingId, includeRelated: true }, ctx as any)) as Record<string, unknown>
+    const related = result.related as Record<string, unknown>
+    expect(loadOrganizationAcls).toHaveBeenCalledWith('api_key:key-restricted', 'tenant-1', ['org-1'])
+    expect(related.prices).toEqual([])
+    expect(findWithDecryptionMock).toHaveBeenCalledTimes(5)
+  })
+
+  it('includeRelated: true allows standalone API keys (userId: null) holding catalog.pricing.view', async () => {
+    findOneWithDecryptionMock.mockResolvedValue({
+      id: existingId,
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      title: 'Blue Widget',
+      productType: 'simple',
+      isActive: true,
+      createdAt: new Date('2024-01-01'),
+      updatedAt: new Date('2024-01-02'),
+    })
+    findWithDecryptionMock
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ id: 'pr-1', tenantId: 'tenant-1', currencyCode: 'EUR', kind: 'regular', minQuantity: 1 }])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+    loadCustomFieldValuesMock.mockResolvedValue({})
+    const ctx = makeCtx({ userFeatures: ['catalog.products.view', 'catalog.pricing.view'] })
+    const loadOrganizationAcls = jest.fn(async (subject: string) =>
+      new Map([
+        [
+          'org-1',
+          {
+            isSuperAdmin: false,
+            organizations: null,
+            features: subject === 'api_key:key-viewer' ? ['catalog.products.view', 'catalog.pricing.view'] : [],
+          },
+        ],
+      ]),
+    )
+    const origResolve = ctx.container.resolve
+    ctx.container.resolve = jest.fn((key: string) =>
+      key === 'rbacService' ? { loadOrganizationAcls, loadAcl: jest.fn(), getEffectiveFeatures: jest.fn() } : origResolve(key),
+    )
+    ;(ctx as Record<string, unknown>).userId = null
+    ;(ctx as Record<string, unknown>).principalApiKeyId = 'key-viewer'
+    const result = (await tool.handler({ productId: existingId, includeRelated: true }, ctx as any)) as Record<string, unknown>
+    const related = result.related as Record<string, unknown>
+    expect(loadOrganizationAcls).toHaveBeenCalledWith('api_key:key-viewer', 'tenant-1', ['org-1'])
+    expect((related.prices as any[])[0].currencyCode).toBe('EUR')
   })
 })

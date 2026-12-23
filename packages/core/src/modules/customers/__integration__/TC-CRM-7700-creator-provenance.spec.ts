@@ -30,6 +30,8 @@ import {
 } from '@open-mercato/core/helpers/integration/undoHarness'
 import { buildDealDuplicatePayload } from '../lib/duplicateDeal'
 
+export const integrationMeta = { dependsOnModules: ['audit_logs'] }
+
 const provenanceListItemSchema = z.object({
   id: z.string().uuid(),
   created_by_user_id: z.string().uuid().nullable().optional(),

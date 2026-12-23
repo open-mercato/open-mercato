@@ -17,7 +17,7 @@ let mockScopeVersion = 0
 
 jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({ useOrganizationScopeVersion: () => mockScopeVersion }))
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
-  getTelemetryRuntime: () => ({ reportError: (...args: unknown[]) => reportErrorMock(...args) }),
+  reportTelemetryError: (...args: unknown[]) => reportErrorMock(...args),
 }))
 jest.mock('@open-mercato/ui/backend/conflicts', () => ({ surfaceRecordConflict: () => false }))
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({

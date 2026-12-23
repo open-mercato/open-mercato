@@ -30,11 +30,12 @@ describe('directory tenant command encryption policies (#7687)', () => {
     const execute = jest.fn(async (_sql: string, _params: unknown[]) => [{ id: 'map-1', updated_at: new Date() }])
     const em = { execute, fork: jest.fn(() => em) }
     const resolve = <T = unknown>(name: string): T => {
+      if (name === 'rbacService') return { loadAcl: async () => ({ isSuperAdmin: true }) } as T
       if (name === 'em') return em as T
       if (name === 'dataEngine') return dataEngine as T
       if (name === 'eventBus') return eventBus as T
       if (name === 'kmsService') return { isHealthy: () => true, createTenantDek: async () => {} } as T
-      if (name === 'tenantEncryptionService') return { invalidateMap: async () => {} } as T
+      if (name === 'tenantEncryptionService') return { invalidateMap: async () => {}, requireWriteDek: async (id: string) => ({ tenantId: id, key: 'k', fetchedAt: 0 }) } as T
       throw new Error(`[internal] Unexpected DI key: ${name}`)
     }
     const container = { resolve } as ConstructorParameters<typeof DefaultDataEngine>[1]

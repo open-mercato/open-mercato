@@ -25,6 +25,12 @@ export const features = [
     module: 'customers',
     dependsOn: ['customers.deals.view'],
   },
+  {
+    id: 'sales.reopen',
+    title: 'Reopen CRM deals',
+    module: 'customers',
+    dependsOn: ['customers.deals.manage'],
+  },
   { id: 'customers.activities.view', title: 'View activities', module: 'customers' },
   {
     id: 'customers.activities.manage',
@@ -84,6 +90,12 @@ export const features = [
     title: 'Compose / send emails from CRM',
     module: 'customers',
     dependsOn: ['customers.people.view'],
+  },
+  {
+    id: 'customers.email.summarize',
+    title: 'Generate AI email thread summaries',
+    module: 'customers',
+    dependsOn: ['customers.interactions.view'],
   },
   // Reserved for a future v2 admin-oversight capability. In v1 the email
   // privacy model is strict owner-only with NO admin bypass, so this feature is

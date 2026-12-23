@@ -1,3 +1,4 @@
+import { withReadReplica } from '@open-mercato/shared/lib/db/read-routing'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -8,20 +9,29 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import {
+  buildWidgetDataCachePartitionKey,
   createWidgetDataService,
   type WidgetDataRequest,
+  WidgetDataForbiddenError,
   WidgetDataValidationError,
   WidgetDataScanLimitError,
   WidgetDataEncryptionUnavailableError,
 } from '../../../../services/widgetDataService'
 import { runWidgetDataBeforeInterceptors } from '../../../../lib/widgetDataInterceptors'
-import { runWidgetDataBatch } from '../../../../lib/widgetDataBatch'
+import {
+  resolveEntityApprovedOrganizationScope,
+  runWidgetDataBatch,
+  type EntityOrganizationAccessResult,
+} from '../../../../lib/widgetDataBatch'
+import type { InterceptorContext } from '@open-mercato/shared/lib/crud/api-interceptor'
 import type { AnalyticsRegistry } from '../../../../services/analyticsRegistry'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { dashboardsTag, dashboardsErrorSchema } from '../../../openapi'
 import { widgetDataRequestSchema, widgetDataResponseSchema } from '../schema'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
 import { resolveOptionalBaseCurrencyResolver } from '../../../../lib/optionalBaseCurrency'
+import { resolveWeekStartsOnScope } from '../../../../lib/weekStartsOnScope'
 
 const logger = createLogger('dashboards').child({ component: 'widgets-data-batch' })
 
@@ -101,23 +111,106 @@ export async function POST(req: Request) {
 
   const { organizationIds, rbacOrganizationId } = resolveOrganizationScopeFilter(scope, auth)
 
-  const cache = container.resolve<CacheStrategy>('cache')
-  const service = createWidgetDataService(
-    em,
-    { tenantId, organizationIds },
-    analyticsRegistry,
-    cache,
-    resolveOptionalBaseCurrencyResolver(container),
-  )
-
   const rbacService = container.resolve<RbacService>('rbacService')
+  const featureCheckCache = new Map<string, Promise<boolean>>()
+  const orgAccessCheckCache = new Map<
+    string,
+    Promise<Awaited<ReturnType<RbacService['resolveFeatureOrganizationAccess']>>>
+  >()
+  const requestRbacService: Pick<RbacService, 'userHasAllFeatures'> & Partial<Pick<RbacService, 'resolveFeatureOrganizationAccess'>> = {
+    userHasAllFeatures(subject, required, checkScope) {
+      const key = JSON.stringify([subject, checkScope.tenantId ?? null, checkScope.organizationId ?? null, [...new Set(required)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))])
+      let pending = featureCheckCache.get(key)
+      if (!pending) {
+        pending = rbacService.userHasAllFeatures(subject, required, checkScope).catch((err) => {
+          featureCheckCache.delete(key)
+          throw err
+        })
+        featureCheckCache.set(key, pending)
+      }
+      return pending
+    },
+    ...(typeof rbacService.resolveFeatureOrganizationAccess === 'function'
+      ? {
+          resolveFeatureOrganizationAccess(subject, required, input) {
+            const key = JSON.stringify([subject, input.tenantId ?? null, [...new Set(required)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))])
+            let pending = orgAccessCheckCache.get(key)
+            if (!pending) {
+              pending = rbacService.resolveFeatureOrganizationAccess(subject, required, input).catch((err) => {
+                orgAccessCheckCache.delete(key)
+                throw err
+              })
+              orgAccessCheckCache.set(key, pending)
+            }
+            return pending
+          },
+        }
+      : {}),
+  }
   const userFeatures = await rbacService.getGrantedFeatures(auth.sub, {
     tenantId,
     organizationId: rbacOrganizationId,
   })
+  const cachePartitionKey = buildWidgetDataCachePartitionKey({
+    actorUserId: auth.sub,
+    userFeatures,
+    isSuperAdmin: typeof auth.isSuperAdmin === 'boolean' ? auth.isSuperAdmin : null,
+  })
+
+  const cache = container.resolve<CacheStrategy>('cache')
+  const weekStartsOnScope = await resolveWeekStartsOnScope(container, tenantId)
+  const baseCurrencyResolver = resolveOptionalBaseCurrencyResolver(container)
+  const recordReadGuard = resolveRouteRecordReadGuard(container, { request: req, auth })
+  const servicesByOrgScope = new Map<string, ReturnType<typeof createWidgetDataService>>()
+  const getServiceForOrgScope = (entityOrganizationIds: string[] | undefined) => {
+    const key = entityOrganizationIds === undefined ? '__all__' : entityOrganizationIds.join('\u0000')
+    let existing = servicesByOrgScope.get(key)
+    if (!existing) {
+      existing = createWidgetDataService(
+        em,
+        { tenantId, organizationIds: entityOrganizationIds, actorUserId: auth.sub, cachePartitionKey, ...weekStartsOnScope },
+        analyticsRegistry,
+        cache,
+        baseCurrencyResolver,
+        recordReadGuard,
+        {
+          rbacService: requestRbacService,
+          subject: auth.sub,
+          rbacOrganizationId: entityOrganizationIds?.length === 1 ? entityOrganizationIds[0] : rbacOrganizationId,
+        },
+      )
+      servicesByOrgScope.set(key, existing)
+    }
+    return existing
+  }
+
+  const isSingleMatchingOrg =
+    Array.isArray(organizationIds) &&
+    organizationIds.length === 1 &&
+    organizationIds[0] === rbacOrganizationId
+
+  const entityAccessCache = new Map<string, Promise<EntityOrganizationAccessResult>>()
+  const resolveEntityOrgAccess = (entityType: string): Promise<EntityOrganizationAccessResult> => {
+    let pending = entityAccessCache.get(entityType)
+    if (!pending) {
+      pending = resolveEntityApprovedOrganizationScope({
+        em,
+        rbacService: requestRbacService,
+        subject: auth.sub,
+        tenantId,
+        organizationIds,
+        rbacOrganizationId,
+        requiredFeatures: analyticsRegistry.getRequiredFeatures(entityType),
+        legacyFeatureSets: analyticsRegistry.getLegacyRequiredFeatures?.(entityType),
+      })
+      entityAccessCache.set(entityType, pending)
+    }
+    return pending
+  }
+
   const checkFeatures = (features: string[]): Promise<boolean> => {
     if (!features.length) return Promise.resolve(true)
-    return rbacService.userHasAllFeatures(auth.sub, features, {
+    return requestRbacService.userHasAllFeatures(auth.sub, features, {
       tenantId,
       organizationId: rbacOrganizationId,
     })
@@ -126,24 +219,47 @@ export async function POST(req: Request) {
   try {
     const results = await runWidgetDataBatch(parsed.data.requests as Array<{ id: string; request: WidgetDataRequest }>, {
       getRequiredFeatures: (entityType) => analyticsRegistry.getRequiredFeatures(entityType),
+      getLegacyRequiredFeatures: (entityType) => analyticsRegistry.getLegacyRequiredFeatures?.(entityType),
       checkFeatures,
+      ...(isSingleMatchingOrg
+        ? {}
+        : { resolveEntityAccess: async (entityType) => (await resolveEntityOrgAccess(entityType)).allowed }),
       fetchOne: async (request) => {
-        const intercepted = await runWidgetDataBeforeInterceptors(req, request, {
+        const entityOrganizationIds = isSingleMatchingOrg
+          ? organizationIds
+          : (await resolveEntityOrgAccess(request.entityType)).organizationIds
+        const effectiveInterceptorOrgId =
+          entityOrganizationIds?.length === 1 ? entityOrganizationIds[0] : (rbacOrganizationId ?? '')
+        const interceptorContext: InterceptorContext = {
           em,
           container,
           userId: auth.sub,
           tenantId,
-          organizationId: rbacOrganizationId ?? '',
+          organizationId: effectiveInterceptorOrgId,
+          organizationIds: entityOrganizationIds ?? null,
+          auth,
           userFeatures,
-        })
-        if (!intercepted.ok) {
-          const message = intercepted.body.error
-          throw new WidgetDataValidationError(typeof message === 'string' ? message : 'Forbidden')
+          metadata: {
+            authenticatedScope: {
+              auth,
+              organizationScope: { ...scope, filterIds: entityOrganizationIds ?? null },
+              selectedOrganizationId: entityOrganizationIds?.length === 1 ? entityOrganizationIds[0] : null,
+              organizationIds: entityOrganizationIds,
+            },
+          },
         }
-        return service.fetchWidgetData(intercepted.request)
+        const intercepted = await runWidgetDataBeforeInterceptors(req, request, interceptorContext)
+        if (!intercepted.ok) {
+          const message = intercepted.body?.error
+          throw new WidgetDataValidationError(typeof message === 'string' && message.length > 0 ? message : 'Forbidden')
+        }
+        const service = getServiceForOrgScope(entityOrganizationIds)
+        return withReadReplica(() => service.fetchWidgetData(intercepted.request), { source: 'api', module: 'dashboards' })
       },
+
       describeError: (error) =>
-        error instanceof WidgetDataValidationError
+        error instanceof WidgetDataForbiddenError
+        || error instanceof WidgetDataValidationError
         || error instanceof WidgetDataScanLimitError
         || error instanceof WidgetDataEncryptionUnavailableError
           ? error.message

@@ -17,6 +17,8 @@ import {
   seedConnectedChannel,
 } from '@open-mercato/core/helpers/integration/communicationChannelsFixtures'
 
+export const integrationMeta = { dependsOnModules: ['messages'] }
+
 /**
  * TC-CHANNEL-REPLY-002 — the negative half of the channel-thread boundary
  * TC-CHANNEL-REPLY-001 opens: an operator who holds every `messages` feature but

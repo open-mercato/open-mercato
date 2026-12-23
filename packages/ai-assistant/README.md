@@ -86,6 +86,10 @@ yarn infra:up
 yarn dev
 ```
 
+On POSIX hosts, hybrid startup creates a private directory (`0700`) and key file (`0600`). It replaces previously exposed keys and checks the configured owner's current roles before reuse. OpenCode reads the key through a read-only mount. On native Linux the hybrid starter maps OpenCode to the non-root host UID and GID and provides a private writable home when needed. For direct Compose launches, set `OM_HYBRID_OPENCODE_USER="$(id -u):$(id -g)"` as a non-root user.
+
+If startup rejects the path, stop the development services, inspect ownership and links, and move unsafe entries aside. Create a private directory owned by the development user, then restart to provision a fresh key. For custom paths, set directory permissions yourself. Never copy a key into logs or issue reports.
+
 The MCP endpoint (`MCP_PORT`, default 3001) is owned by `yarn dev` from the start, but the server process itself only starts on the first MCP request, so an idle session does not pay for it. Set `OM_DEV_MCP_LAZY=0` to start it together with `yarn dev`.
 
 Cold starts accept the provisioned key (or `MCP_SERVER_API_KEY`) from any peer. Other user-created keys can start MCP only from loopback or an explicitly trusted socket peer: set `OM_DEV_MCP_TRUSTED_PEERS=172.18.0.2` on the `yarn dev` process for a trusted container's exact source IP (comma-separated IPv4/IPv6 addresses, not CIDRs or hostnames). The shipped OpenCode sidecar uses the provisioned key and needs no change. Unknown keys from other peers receive `401` before startup or queue admission, even with spoofed forwarded headers. Trust authorizes startup work only; the upstream still authenticates every key. Do not trust a reverse proxy that forwards untrusted callers without its own access control.
@@ -144,6 +148,7 @@ curl http://localhost:4096/mcp
 | `LITELLM_BASE_URL` | If using LiteLLM | `http://localhost:4000/v1` | LiteLLM proxy URL |
 | `OLLAMA_API_KEY` | If using Ollama | `ollama` | Ollama API key (usually `ollama`) |
 | `OLLAMA_BASE_URL` | If using Ollama | `http://localhost:11434/v1` | Ollama local URL |
+| `CHEAPER_INFERENCE_API_KEY` | If using Cheaper Inference | - | Cheaper Inference API key (OpenAI-compatible preset) |
 | `OPENCODE_PROVIDER` | Yes | - | LLM provider id (any registered provider, see below) |
 | `OPENCODE_MODEL` | No | See table below | Override the model for selected provider |
 | `MCP_SERVER_API_KEY` | For production | - | Open Mercato API key (`omk_...`) for MCP server auth |
@@ -153,7 +158,7 @@ curl http://localhost:4096/mcp
 
 ### Built-in Providers
 
-The registry ships 14 built-in providers via the ports & adapters
+The registry ships 15 built-in providers via the ports & adapters
 architecture (see [`.ai/specs/implemented/2026-04-14-llm-provider-ports-and-adapters.md`](../../.ai/specs/implemented/2026-04-14-llm-provider-ports-and-adapters.md)).
 
 Native protocol adapters:
@@ -180,6 +185,7 @@ OpenAI-compatible presets (all share one protocol adapter with different
 | `openrouter` | `openrouter.ai/api/v1` | `meta-llama/llama-3.3-70b-instruct` | 131K |
 | `requesty` | `router.requesty.ai/v1` | `openai/gpt-4o-mini` | 128K |
 | `lm-studio` | `$LM_STUDIO_BASE_URL` | (auto-detected) | - |
+| `cheaperinference` | `api.cheaperinference.com/v1` | `gpt-5.4-mini` | 400K |
 
 DeepInfra preset ships a curated model catalog including `GLM-5.1`,
 `GLM-4.7-Flash`, `Qwen3-235B-A22B-Instruct-2507`,
@@ -607,6 +613,8 @@ When a session expires, the AI receives:
 > "Your chat session has expired. Please close and reopen the chat window to continue."
 
 The AI will relay this message naturally to the user.
+
+When tenant encryption is unavailable, the call is still refused but returns `ENCRYPTION_UNAVAILABLE` with a message to retry later (or to reopen the chat once encryption is back), not an expiry message.
 
 ---
 

@@ -47,7 +47,6 @@ import {
   readSynthesizedResultMetadata,
   type ModelCallObserverHooks,
 } from './agent-call-observer'
-import { resolveAllowlistedBaseurl } from './baseurl-allowlist'
 import { reportAiAssistantError } from './report-ai-assistant-error'
 import { computeEndUserIdentifier } from '@open-mercato/shared/lib/ai/safety-identifier'
 import { llmProviderRegistry } from './llm-registry'
@@ -107,6 +106,7 @@ import type { AiAgentMutationPolicy } from './ai-agent-definition'
 import { recordTokenUsage } from './token-usage-recorder'
 import { injectTaskPlanIntoStream } from './task-plan-stream'
 import { TASK_PLAN_RUNTIME_PROMPT_SECTION } from './task-plan-labels'
+import { CITATION_RUNTIME_PROMPT_SECTION, citationDeclarationStopCondition } from './citation-prompt'
 
 const logger = createLogger('ai_assistant').child({ component: 'agent-runtime' })
 
@@ -1243,6 +1243,7 @@ function resolveAgentModel(
     providerOverride,
     baseUrlOverride,
     allowRuntimeOverride: resolveAllowRuntimeOverride(agent),
+    rejectDisallowedSavedBaseURL: true,
     tenantOverride: tenantOverride ?? undefined,
     requestOverride: requestOverride ?? undefined,
     tenantAllowlist: tenantAllowlist ?? null,
@@ -1261,8 +1262,7 @@ function resolveAgentModel(
 }
 
 /**
- * Concatenates the text parts of the most recent user message. Only the new
- * user turn is moderated (prior history was screened on its own turn). Returns
+ * Concatenates the text parts of the most recent user message for run recording. Returns
  * an empty string when there is no user message or no text content.
  */
 export function extractLatestUserText(messages: UIMessage[]): string {
@@ -1282,6 +1282,26 @@ export function extractLatestUserText(messages: UIMessage[]): string {
     return typeof raw.content === 'string' ? raw.content : ''
   }
   return ''
+}
+
+const MAX_MODERATION_TEXT_LENGTH = 128 * 1024
+
+function collectModerationText(messages: UIMessage[], attachmentSummary: string | null): string {
+  const texts: string[] = []
+  let length = 0
+  function append(text: string) {
+    if (!text) return
+    length += text.length + (texts.length ? 1 : 0)
+    if (length > MAX_MODERATION_TEXT_LENGTH) throw new AiModerationBlockedError({})
+    texts.push(text)
+  }
+  for (const message of messages) {
+    for (const part of message.parts) {
+      if (part.type === 'text') append(part.text)
+    }
+  }
+  if (attachmentSummary) append(attachmentSummary)
+  return texts.join('\n')
 }
 
 export interface InputModerationGateParams {
@@ -1311,8 +1331,8 @@ export interface InputModerationGateParams {
 }
 
 /**
- * Pre-loop input moderation gate. Runs the moderation check for the current
- * user turn before the model call. Decoupled from the registry/container so it
+ * Pre-loop input moderation gate. Screens caller-supplied chat text before
+ * the model call. Decoupled from the registry/container so it
  * is unit-testable: the caller resolves the {@link ModerationService} and API
  * key. Throws {@link AiModerationBlockedError} when flagged; honors
  * fail-closed (enforced) vs fail-open (opt-in) on endpoint unavailability.
@@ -1624,8 +1644,8 @@ async function resolveMutationPolicyOverride(
  * Mirrors the fail-open contract of {@link resolveMutationPolicyOverride}: any
  * error — missing container, missing `em`, repository throw, missing migration
  * — is logged at `warn` level and returns null so the model factory falls
- * through to lower-priority sources. A chat turn MUST never fail on override
- * lookup.
+ * through to lower-priority sources. Allowlist validation happens during
+ * model resolution, where higher-priority endpoint overrides are known.
  */
 async function resolveRuntimeModelOverride(
   agentId: string,
@@ -1649,18 +1669,10 @@ async function resolveRuntimeModelOverride(
       agentId,
     })
     if (!row) return null
-    const baseURL = resolveAllowlistedBaseurl(row.baseUrl)
-    if (!baseURL && row.baseUrl?.trim()) {
-      logger.warn('Stored AI runtime baseURL is not allowed by AI_RUNTIME_BASEURL_ALLOWLIST; ignoring it', {
-        agentId,
-        tenantId,
-        organizationId,
-      })
-    }
     return {
       providerId: row.providerId ?? null,
       modelId: row.modelId ?? null,
-      baseURL,
+      baseURL: row.baseUrl ?? null,
     }
   } catch (error) {
     logger.warn('Runtime model override lookup failed; falling back to lower-priority sources', { agentId, err: error })
@@ -1767,11 +1779,7 @@ function attachAttachmentsToMessages(
   return next
 }
 
-function appendAttachmentSummary(
-  systemPrompt: string,
-  parts: readonly AiResolvedAttachmentPart[],
-): string {
-  const summary = summarizeAttachmentPartsForPrompt(parts)
+function appendAttachmentSummary(systemPrompt: string, summary: string | null): string {
   if (!summary) return systemPrompt
   return `${systemPrompt}\n\n${summary}`
 }
@@ -1871,8 +1879,8 @@ function buildRuntimeMutationPolicySection(
     )
     lines.push(
       channel === 'agent'
-        ? 'When you call any of these, the dispatcher returns an "awaiting confirmation" envelope and renders an inline approval card. Tell the operator the change is pending their confirmation; do NOT claim it has been applied.'
-        : 'When you call any of these, the change is queued as a pending action and the dispatcher returns an "awaiting confirmation" envelope. It will NOT run until it is approved on the Pending AI actions page. Report it as pending approval; do NOT claim it has been applied.',
+        ? 'Read the tool result envelope `status` before replying: when `status` is `"pending-confirmation"`, the dispatcher rendered an inline approval card — tell the operator the change awaits their confirmation and do NOT claim it has been applied. When `status` is `"already-executed"` (`approvalCardShown: false`), NO approval card was shown — this exact change was already applied by a prior confirmed call; tell the operator it was already applied (summarizing `executionResult` when present) and NEVER say it was sent for approval or awaits confirmation. When `status` is `"executing"` (`approvalCardShown: false`), NO approval card was shown — tell the operator the previously confirmed change is already running.'
+        : 'Read the tool result envelope `status` before replying: when `status` is `"pending-confirmation"`, the change is queued as a pending action and will NOT run until approved on the Pending AI actions page — report it as pending approval and do NOT claim it has been applied. When `status` is `"already-executed"`, this exact change was already applied by a prior confirmed call — tell the operator it was already applied and NEVER say it awaits approval. When `status` is `"executing"`, tell the operator the previously confirmed change is already running.',
     )
   }
   if (conditional.length > 0) {
@@ -1881,7 +1889,7 @@ function buildRuntimeMutationPolicySection(
       `Tools whose approval requirement DEPENDS ON THE INPUT under the effective policy: ${conditional.join(', ')}.`,
     )
     lines.push(
-      'These multi-operation tools gate ONLY the destructive branches (typically `operation: "delete"` or similar). Read the tool result envelope: if it carries `status: "pending-confirmation"` then the change is pending — tell the operator it needs their approval. If it carries direct success data, the change has ALREADY BEEN APPLIED — report it in the past tense. Never assume one branch behaves like another.',
+      'These multi-operation tools gate ONLY the destructive branches (typically `operation: "delete"` or similar). Read the tool result envelope: if it carries `status: "pending-confirmation"` then the change is pending — tell the operator it needs their approval. If it carries `status: "already-executed"`, NO approval card was shown and the change was ALREADY applied by a prior confirmed call — tell the operator it was already applied and NEVER say it awaits approval. If it carries `status: "executing"`, tell the operator it is already running. If it carries direct success data, the change has ALREADY BEEN APPLIED — report it in the past tense. Never assume one branch behaves like another.',
     )
   }
   if (blocked.length > 0) {
@@ -1909,6 +1917,19 @@ function appendRuntimeMutationPolicy(
   const block = buildRuntimeMutationPolicySection(agent, mutationPolicyOverride, channel)
   if (!block) return systemPrompt
   return `${systemPrompt}\n\n${block}`
+}
+
+function appendRuntimeCitationPrompt(systemPrompt: string, citationsEnabled: boolean): string {
+  if (!citationsEnabled) return systemPrompt
+  return `${systemPrompt}\n\n${CITATION_RUNTIME_PROMPT_SECTION}`
+}
+
+function withCitationStopCondition(
+  conditions: StopCondition<ToolSet>[],
+  enabled: boolean,
+): StopCondition<ToolSet>[] {
+  if (!enabled) return conditions
+  return [citationDeclarationStopCondition as StopCondition<ToolSet>, ...conditions]
 }
 
 function appendRuntimeTaskPlanPrompt(systemPrompt: string, agent: Pick<AiAgentDefinition, 'taskPlan'>): string {
@@ -1957,7 +1978,7 @@ export async function runAiAgentText(input: RunAiAgentTextInput): Promise<Respon
   // idempotency hashes are always correlated within the same session.
   const effectiveSessionId = (input.sessionId ?? input.conversationId) || randomUUID()
 
-  const { agent, tools, toolCallTimings } = await resolveAiAgentTools({
+  const { agent, tools, toolCallTimings, citationLedger, citationsEnabled } = await resolveAiAgentTools({
     agentId: input.agentId,
     authContext: input.authContext,
     pageContext: input.pageContext,
@@ -1965,6 +1986,8 @@ export async function runAiAgentText(input: RunAiAgentTextInput): Promise<Respon
     mutationPolicyOverride,
     container: input.container,
     conversationId: effectiveSessionId,
+    citations: true,
+    resolveCitationActiveTools: (agent) => resolveEffectiveLoopConfig(agent, input.loop).activeTools,
   })
   assertCallSettingsOverrideAllowed(agent, input.callSettings)
 
@@ -1983,8 +2006,12 @@ export async function runAiAgentText(input: RunAiAgentTextInput): Promise<Respon
     input.authContext.organizationId,
     input.authContext.userId,
   )
+  const attachmentSummary = summarizeAttachmentPartsForPrompt(resolvedAttachments)
   const systemPrompt = appendRuntimeMutationPolicy(
-    appendRuntimeTaskPlanPrompt(appendAttachmentSummary(composedPrompt.prompt, resolvedAttachments), agent),
+    appendRuntimeCitationPrompt(
+      appendRuntimeTaskPlanPrompt(appendAttachmentSummary(composedPrompt.prompt, attachmentSummary), agent),
+      citationsEnabled,
+    ),
     agent,
     mutationPolicyOverride,
   )
@@ -2022,6 +2049,7 @@ export async function runAiAgentText(input: RunAiAgentTextInput): Promise<Respon
     baseUrl: resolvedModel.baseURL,
     systemPrompt,
     promptOverride: composedPrompt.promptOverride,
+    citationLedger,
   })
   const observe = composeCallObservers(input.observe, runCapture?.observer)
   const runPromptContext: AgentRunPromptContext = {
@@ -2070,7 +2098,9 @@ export async function runAiAgentText(input: RunAiAgentTextInput): Promise<Respon
     supportsInputModeration: resolvedModel.supportsInputModeration,
     perAgentOverride: moderationOverrides.perAgentOverride,
     tenantWideOverride: moderationOverrides.tenantWideOverride,
-    userText: extractLatestUserText(normalizedMessages),
+    get userText() {
+      return collectModerationText(normalizedMessages, attachmentSummary)
+    },
     service: moderationService,
     resolveApiKey: () => llmProviderRegistry.get(resolvedModel.providerId)?.resolveApiKey() ?? null,
     baseURL: resolvedModel.baseURL,
@@ -2094,7 +2124,10 @@ export async function runAiAgentText(input: RunAiAgentTextInput): Promise<Respon
   const modelMessages = await convertToModelMessages(hydratedMessages)
 
   const effectiveLoop = resolveEffectiveLoopConfig(agent, input.loop, WRAPPER_DEFAULT_LOOP_CHAT)
-  const stopConditions = translateStopConditions(effectiveLoop, sanitizeToolNameForModel)
+  const stopConditions = withCitationStopCondition(
+    translateStopConditions(effectiveLoop, sanitizeToolNameForModel),
+    citationsEnabled && agent.citations?.stopAfterDeclaration !== false,
+  )
   const wrapperPrepareStep = buildWrapperPrepareStep(agent, effectiveLoop, tools)
   const sdkActiveTools = mapActiveToolsForModel(effectiveLoop.activeTools, tools)
   const sdkToolChoice = mapToolChoiceForModel(effectiveLoop.toolChoice)
@@ -2260,7 +2293,7 @@ export async function runAiAgentText(input: RunAiAgentTextInput): Promise<Respon
             Connection: 'keep-alive',
           },
         })
-        return injectTaskPlanIntoStream(baseResponse, taskPlanId)
+        return injectTaskPlanIntoStream(baseResponse, taskPlanId, { citationLedger })
       } finally {
         if (wallClockTimer !== undefined) clearTimeout(wallClockTimer)
       }
@@ -2288,7 +2321,7 @@ export async function runAiAgentText(input: RunAiAgentTextInput): Promise<Respon
           Connection: 'keep-alive',
         },
       })
-      return injectTaskPlanIntoStream(baseResponse, taskPlanId)
+      return injectTaskPlanIntoStream(baseResponse, taskPlanId, { citationLedger })
     }
 
     // Default stream-text path (executionEngine === 'stream-text' or unset).
@@ -2323,7 +2356,7 @@ export async function runAiAgentText(input: RunAiAgentTextInput): Promise<Respon
         Connection: 'keep-alive',
       },
     })
-    return injectTaskPlanIntoStream(baseResponse, taskPlanId)
+    return injectTaskPlanIntoStream(baseResponse, taskPlanId, { citationLedger })
   }
 
   let streamResponse: Response
@@ -2672,8 +2705,9 @@ export async function runAiAgentObject<TSchema = unknown>(
     input.authContext.organizationId,
     input.authContext.userId,
   )
+  const attachmentSummary = summarizeAttachmentPartsForPrompt(resolvedAttachments)
   const systemPrompt = appendRuntimeMutationPolicy(
-    appendRuntimeTaskPlanPrompt(appendAttachmentSummary(composedPrompt.prompt, resolvedAttachments), agent),
+    appendRuntimeTaskPlanPrompt(appendAttachmentSummary(composedPrompt.prompt, attachmentSummary), agent),
     agent,
     runMutationPolicyOverride,
     input.channel,

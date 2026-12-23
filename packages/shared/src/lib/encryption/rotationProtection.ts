@@ -1,5 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { KmsService } from './kms'
+import type { ModuleEncryptionMap } from '../../modules/encryption'
 
 export type RotationTimestampIntent = {
   table: string
@@ -34,6 +35,7 @@ export type RotationProtectionContext = {
   entityManager: EntityManager
   previousKey: string | null
   systemScopedEntityIds?: readonly string[]
+  systemRotationMaps?: readonly ModuleEncryptionMap[]
 }
 
 export interface RotationProtectionService {

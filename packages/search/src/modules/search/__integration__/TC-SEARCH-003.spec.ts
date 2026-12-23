@@ -9,6 +9,8 @@ import {
   setRoleAclFeatures,
 } from '@open-mercato/core/helpers/integration/authFixtures'
 
+export const integrationMeta = { dependsOnModules: ['customers'] }
+
 /**
  * TC-SEARCH-003: Search API requires authentication and feature gates (401/403)
  * Source: issue #2483 (expand `search` integration coverage)

@@ -28,7 +28,7 @@ import { isRunManifestSpan, parseRunManifestAttributes, type RunManifestView } f
 export const RUN_EXPORT_ROOT_RUN_MAX_DEPTH = 10
 export const EFFECTOR_CLAIM_SPAN_PREFIX = 'proposal-execution:'
 
-export type RunExportTerminalStatus = Exclude<AgentRunStatus, 'running'>
+export type RunExportTerminalStatus = Exclude<AgentRunStatus, 'running' | 'waiting_external'>
 
 export type RunExportRun = {
   id: string
@@ -54,6 +54,13 @@ export type RunExportRun = {
   latencyMs: number | null
   resultKind: string | null
   agentType: AgentType | null
+  invokerKind: string | null
+  invokerUserId: string | null
+  entryPoint: string | null
+  channel: string | null
+  correlationId: string | null
+  definitionHash: string | null
+  captureLevel: string | null
   createdAt: Date
   completedAt: Date | null
 }
@@ -161,9 +168,10 @@ function toAttributeRecord(value: unknown): Record<string, unknown> | null {
   return value as Record<string, unknown>
 }
 
-function toDispositionByKind(value: string | null | undefined): RunExportDispositionByKind | null {
-  if (typeof value !== 'string' || value.length === 0) return null
-  return value.startsWith('rule:') ? 'rule' : 'user'
+function toDispositionByKind(row: { dispositionByUserId?: string | null; dispositionRule?: string | null }): RunExportDispositionByKind | null {
+  if (row.dispositionRule) return 'rule'
+  if (row.dispositionByUserId) return 'user'
+  return null
 }
 
 function effectorClaimSpanId(proposalId: string): string {
@@ -274,12 +282,19 @@ export async function loadRunExportBundle(
         'latencyMs',
         'resultKind',
         'agentType',
+        'invokerKind',
+        'invokerUserId',
+        'entryPoint',
+        'channel',
+        'correlationId',
+        'definitionHash',
+        'captureLevel',
         'createdAt',
         'completedAt',
       ],
     },
   )
-  if (!run || run.status === 'running') return null
+  if (!run || run.status === 'running' || run.status === 'waiting_external') return null
   const status: RunExportTerminalStatus = run.status
 
   const scope: RunExportScope = { tenantId: run.tenantId, organizationId: run.organizationId }
@@ -301,7 +316,7 @@ export async function loadRunExportBundle(
       { ...where, runId: run.id, deletedAt: null },
       {
         orderBy: { createdAt: 'asc' },
-        fields: ['id', 'disposition', 'dispositionBy', 'selectedOptionId', 'autoDispositionBlock', 'createdAt', 'updatedAt'],
+        fields: ['id', 'disposition', 'dispositionByUserId', 'dispositionRule', 'selectedOptionId', 'autoDispositionBlock', 'createdAt', 'updatedAt'],
       },
     ),
     em.find(
@@ -397,6 +412,13 @@ export async function loadRunExportBundle(
       latencyMs: run.latencyMs ?? null,
       resultKind: run.resultKind ?? null,
       agentType: run.agentType ?? null,
+      invokerKind: run.invokerKind ?? null,
+      invokerUserId: run.invokerUserId ?? null,
+      entryPoint: run.entryPoint ?? null,
+      channel: run.channel ?? null,
+      correlationId: run.correlationId ?? null,
+      definitionHash: run.definitionHash ?? null,
+      captureLevel: run.captureLevel ?? null,
       createdAt: run.createdAt,
       completedAt: run.completedAt ?? null,
     },
@@ -417,7 +439,7 @@ export async function loadRunExportBundle(
     proposals: proposalRows.map((row) => ({
       id: row.id,
       disposition: row.disposition,
-      dispositionByKind: toDispositionByKind(row.dispositionBy),
+      dispositionByKind: toDispositionByKind(row),
       selectedOptionId: row.selectedOptionId ?? null,
       autoDispositionBlock: row.autoDispositionBlock ?? null,
       createdAt: row.createdAt,

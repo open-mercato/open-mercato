@@ -22,7 +22,7 @@ import { FormSubmission } from '../../../../data/entities'
 import { resolveAccessAuditActorId, type AccessAuditLogger } from '../../../../services/access-audit-logger'
 import {
   PdfSnapshotService,
-  PdfSnapshotServiceError,
+  isPdfSnapshotServiceError,
 } from '../../../../services/pdf-snapshot-service'
 
 export const metadata = {
@@ -57,6 +57,15 @@ export async function GET(
   if (!submission) {
     return NextResponse.json({ error: 'forms.errors.submission_not_found' }, { status: 404 })
   }
+  if (submission.erasedAt) {
+    return NextResponse.json(
+      {
+        error: 'SUBMISSION_ERASED',
+        message: 'Submission has been erased and its PDF snapshot cannot be regenerated.',
+      },
+      { status: 409 },
+    )
+  }
   if (submission.status !== 'submitted') {
     return NextResponse.json(
       {
@@ -75,7 +84,10 @@ export async function GET(
       submissionId,
     })
   } catch (error) {
-    if (error instanceof PdfSnapshotServiceError) {
+    if (isPdfSnapshotServiceError(error)) {
+      if (error.code === 'SUBMISSION_ERASED') {
+        return NextResponse.json({ error: error.code, message: error.message }, { status: error.httpStatus })
+      }
       return NextResponse.json({ error: 'forms.errors.snapshot_pending', message: error.message }, { status: 404 })
     }
     throw error

@@ -2,12 +2,15 @@ import { attachmentPartitionVisibility, canUseAttachmentPartition, resolveAttach
 import { attachmentErrorSchema } from './openapi'
 import { withAttachmentStorageErrors } from '@open-mercato/core/modules/attachments/lib/storageErrors'
 import { assertAttachmentStoragePartitionExists, getAttachmentStoragePolicy } from '@open-mercato/core/modules/attachments/lib/drivers/storageValidation'
-import { LockMode } from '@mikro-orm/core'
+import { LockMode, QueryOrder } from '@mikro-orm/core'
+import { createVisibleDefinitionScopeClause } from '@open-mercato/core/modules/entities/lib/definition-scope-where'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { prepareAttachmentMutation } from '../lib/access-mutation'
-import { throwAttachmentAccessError } from '../lib/access-errors'
-import { createAttachmentAccessContext } from '../lib/access-runner'
+import { assertUploadOwnerAccess } from '../lib/upload-owner-access'
+import { attachmentAccessErrorBody, throwAttachmentAccessError } from '../lib/access-errors'
+import { createAttachmentAccessContext, evaluateAttachmentAccess } from '../lib/access-runner'
 import { assertAttachmentOwnerAccess, requiresAttachmentAccessScan, scanAuthorizedAttachments } from '../lib/access-query'
+import { authorizeAttachmentParentEntityRequest } from '../lib/parent-entity-access'
 import { withAttachmentAccessErrors } from '../lib/access-errors'
 import { NextResponse } from 'next/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -17,16 +20,18 @@ import { sql } from 'kysely'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { buildAttachmentFileUrl, buildAttachmentImageUrl, slugifyAttachmentFileName } from '../lib/imageUrls'
 import { ensureAttachmentPartitionProtection } from '../lib/access-protection'
-import { ensureDefaultPartitions, resolveDefaultPartitionCode, sanitizePartitionCode } from '../lib/partitions'
+import { RESERVED_SYSTEM_PARTITION_CODES, ensureDefaultPartitions, resolveDefaultPartitionCode, sanitizePartitionCode } from '../lib/partitions'
 import { Attachment, AttachmentPartition } from '../data/entities'
 import { extractAttachmentContent } from '../lib/textExtraction'
 import { requestOcrProcessing } from '../lib/ocrQueue'
 import { StorageDriverFactory } from '../lib/drivers'
-import { OcrService, shouldUseLlmOcr } from '../lib/ocrService'
+import { shouldUseLlmOcr } from '../lib/ocrService'
+import { isAttachmentOcrAvailable } from '../lib/ocrHost'
 import { clearAttachmentThumbnailCache } from '../lib/thumbnailCache'
-import { lockAttachmentStorageReferences, resolveAttachmentStorageRelease } from '../lib/storageReferences'
+import { lockAttachmentStorageForRemoval } from '../lib/storageReferences'
 import { enqueuePurgedSectionSearchDelete, purgeDocumentStructure } from '../lib/documentStructure/purge'
 import { assertAttachmentScopeInvariant } from '../lib/access'
+import { withUploadProvenance } from '../lib/uploadProvenance'
 import { resolveAttachmentRequestScope } from '../lib/requestScope'
 import {
   mergeAttachmentMetadata,
@@ -45,8 +50,9 @@ import { attachmentCrudEvents, attachmentCrudIndexer } from '../lib/crud'
 import { E } from '#generated/entities.ids.generated'
 import { resolveDefaultAttachmentOcrEnabled } from '../lib/ocrConfig'
 import {
+  canRenderInlineAttachment,
   detectAttachmentMimeType,
-  hasDangerousExecutableExtension,
+  hasDangerousExecutableUploadName,
   isActiveContentAttachment,
   sanitizeAttachmentDisplayName,
   sanitizeUploadedFileName,
@@ -64,8 +70,29 @@ import type { AttachmentQuotaService } from '../lib/quota-service'
 import { resolveAttachmentsUploadRateLimitConfig } from '../lib/ocrLimits'
 import { checkRateLimit, RATE_LIMIT_ERROR_FALLBACK, RATE_LIMIT_ERROR_KEY } from '@open-mercato/shared/lib/ratelimit/helpers'
 import type { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
+import { isStorageDriverError } from '@open-mercato/shared/lib/storage/storage-driver'
 
 const logger = createLogger('attachments')
+
+function isStorageObjectAlreadyExistsError(error: unknown): boolean {
+  if (isStorageDriverError(error) && error.code === 'object_already_exists') return true
+  if (!error || typeof error !== 'object') return false
+  const candidate = error as {
+    code?: unknown
+    Code?: unknown
+    name?: unknown
+    details?: { errorCode?: unknown }
+  }
+  return [candidate.code, candidate.Code, candidate.name, candidate.details?.errorCode].some(
+    (value) =>
+      value === 'EEXIST' ||
+      value === 'PreconditionFailed' ||
+      value === 'BlobAlreadyExists' ||
+      value === 'object_already_exists',
+  )
+}
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['attachments.view'] },
@@ -227,6 +254,22 @@ async function listRecordAttachments(req: Request) {
   const requestScope = await resolveAttachmentRequestScope(container, auth, req)
   if (requestScope.denied) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   const orgId = requestScope.organizationId
+  const parentAccess = await authorizeAttachmentParentEntityRequest({
+    container,
+    em,
+    auth: { ...auth, orgId },
+    entityId,
+    recordId,
+    action: 'view',
+    tenantId: auth.tenantId,
+    organizationId: orgId,
+  })
+  if (!parentAccess.ok) {
+    return NextResponse.json(
+      await attachmentAccessErrorBody(parentAccess.status),
+      { status: parentAccess.status },
+    )
+  }
   const filter: Record<string, unknown> = { entityId, recordId, tenantId: auth.tenantId! }
   if (orgId) filter.organizationId = orgId
   const orderBy: Record<string, 'ASC' | 'DESC'> = { createdAt: 'DESC', id: 'DESC' }
@@ -266,11 +309,13 @@ async function listRecordAttachments(req: Request) {
         mimeType: a.mimeType ?? null,
         partitionCode: a.partitionCode,
         content: a.content ?? null,
-        thumbnailUrl: buildAttachmentImageUrl(a.id, {
-          width: 320,
-          height: 320,
-          slug: slugifyAttachmentFileName(a.fileName),
-        }),
+        thumbnailUrl: canRenderInlineAttachment(a.mimeType)
+          ? buildAttachmentImageUrl(a.id, {
+              width: 320,
+              height: 320,
+              slug: slugifyAttachmentFileName(a.fileName),
+            })
+          : undefined,
         tags: metadata.tags ?? [],
         assignments: metadata.assignments ?? [],
       }
@@ -283,7 +328,7 @@ async function listRecordAttachments(req: Request) {
           totalPages,
         }
       : {}),
-  }, { headers: protectedScan ? { 'Cache-Control': 'private, no-store' } : undefined })
+  }, { headers: { 'Cache-Control': 'private, no-store' } })
 }
 
 export const GET = withAttachmentAccessErrors(listRecordAttachments)
@@ -355,8 +400,8 @@ async function uploadAttachment(req: Request) {
   }
   const formPayload = buildFormPayload(form)
   const customFieldValues = splitCustomFieldPayload(formPayload).custom
-  const entityId = String(form.get('entityId') || '')
-  const recordId = String(form.get('recordId') || '')
+  const entityId = String(form.get('entityId') || '').trim()
+  const recordId = String(form.get('recordId') || '').trim()
   const fieldKey = String(form.get('fieldKey') || '')
   const file = form.get('file') as unknown as File | null
   if (!entityId || !recordId || !file) return NextResponse.json({ error: 'entityId, recordId and file are required' }, { status: 400 })
@@ -367,6 +412,8 @@ async function uploadAttachment(req: Request) {
       : null
   const tags = parseFormTags(form.get('tags'))
   const assignmentsFromForm = parseFormAssignments(form.get('assignments'))
+  const primaryOwner = { type: entityId.trim(), id: recordId.trim() }
+  const assignments = entityId === LIBRARY_ENTITY_ID ? assignmentsFromForm : upsertAssignment(assignmentsFromForm, primaryOwner)
 
   const em = container.resolve('em') as EntityManager
   const dataEngine = container.resolve('dataEngine')
@@ -390,6 +437,12 @@ async function uploadAttachment(req: Request) {
   if (uploadScope.denied) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   const orgId = uploadScope.organizationId
   if (!orgId) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  const scopedAuth = { ...auth, orgId }
+  const metadata = withUploadProvenance(mergeAttachmentMetadata(null, { assignments, tags }), scopedAuth)
+  await assertUploadOwnerAccess({
+    auth, container, em, scope: { tenantId, organizationId: orgId },
+    owners: [primaryOwner, ...assignmentsFromForm],
+  })
   if (getAttachmentStoragePolicy() === 'legacy') await ensureDefaultPartitions(em)
   // Optional per-field validations
   let partitionFromField: string | null = null
@@ -400,15 +453,20 @@ async function uploadAttachment(req: Request) {
       const def = await em.findOne(CustomFieldDef, {
         entityId,
         key: fieldKey,
-        $and: [
-          { $or: [ { tenantId: auth.tenantId }, { tenantId: null } ] },
-        ],
+        ...createVisibleDefinitionScopeClause({ tenantId, organizationId: orgId }),
         isActive: true,
+        deletedAt: null,
+      }, {
+        orderBy: {
+          tenantId: QueryOrder.DESC_NULLS_LAST,
+          organizationId: QueryOrder.DESC_NULLS_LAST,
+          updatedAt: QueryOrder.DESC,
+        },
       })
-      const cfg = (def as any)?.configJson || {}
+      const cfg: Record<string, unknown> = def?.configJson ?? {}
       const ext = (file.name || '').split('.').pop()?.toLowerCase() || ''
       if (Array.isArray(cfg.acceptExtensions) && cfg.acceptExtensions.length) {
-        const allowed = new Set((cfg.acceptExtensions as any[]).map((x: any) => String(x).toLowerCase().replace(/^\./, '')))
+        const allowed = new Set(cfg.acceptExtensions.map((extension: unknown) => String(extension).toLowerCase().replace(/^\./, '')))
         if (!allowed.has(ext)) return NextResponse.json({ error: 'File type not allowed' }, { status: 400 })
       }
       if (typeof cfg.maxAttachmentSizeMb === 'number' && cfg.maxAttachmentSizeMb > 0) {
@@ -419,9 +477,12 @@ async function uploadAttachment(req: Request) {
       }
     } catch {}
   }
-  if (hasDangerousExecutableExtension(file.name)) {
+  if (
+    (partitionOverride && RESERVED_SYSTEM_PARTITION_CODES.has(partitionOverride))
+    || (partitionFromField && RESERVED_SYSTEM_PARTITION_CODES.has(partitionFromField))
+  ) {
     return NextResponse.json({
-      error: t('attachments.errors.dangerousExecutable', 'Executable file types are not allowed as attachments.'),
+      error: t('attachments.errors.systemPartitionUpload', 'This storage partition is reserved for system use and cannot receive uploads.'),
     }, { status: 400 })
   }
   const effectiveMaxBytes = resolveAttachmentMaxBytes(fieldMaxAttachmentSizeMb)
@@ -446,6 +507,11 @@ async function uploadAttachment(req: Request) {
     }
   }
   const buf = Buffer.from(await file.arrayBuffer())
+  if (hasDangerousExecutableUploadName(file.name, buf)) {
+    return NextResponse.json({
+      error: t('attachments.errors.dangerousExecutable', 'Executable file types are not allowed as attachments.'),
+    }, { status: 400 })
+  }
   const safeName = sanitizeUploadedFileName(file.name)
   const displayName = sanitizeAttachmentDisplayName(file.name)
   const fileMimeType = detectAttachmentMimeType(buf, safeName, (file as any).type)
@@ -477,7 +543,11 @@ async function uploadAttachment(req: Request) {
     assertAttachmentStoragePartitionExists(false)
     return NextResponse.json({ error: 'Storage partition is not configured.' }, { status: 400 })
   }
-  await ensureAttachmentPartitionProtection(em, partition)
+  if (RESERVED_SYSTEM_PARTITION_CODES.has(partition.code)) {
+    return NextResponse.json({
+      error: t('attachments.errors.systemPartitionUpload', 'This storage partition is reserved for system use and cannot receive uploads.'),
+    }, { status: 400 })
+  }
   const requestedPublicOverride =
     typeof partitionOverride === 'string' &&
     partitionOverride.length > 0 &&
@@ -488,6 +558,25 @@ async function uploadAttachment(req: Request) {
   if (requestedPublicOverride) {
     return NextResponse.json({ error: t('attachments.errors.publicPartitionBlocked', 'Public storage partitions cannot be selected explicitly for this upload.') }, { status: 403 })
   }
+  const attachmentId = randomUUID()
+  assertAttachmentScopeInvariant({ tenantId, organizationId: orgId })
+  // Creating an attachment adds owner links. Apply the same manage policy as reassignment
+  // to the proposed row and every destination before reserving quota or storing bytes.
+  const ownerAccess = await evaluateAttachmentAccess({
+    auth: scopedAuth, context: createAttachmentAccessContext(container), em, partition,
+    attachment: {
+      id: attachmentId, entityId, recordId, partitionCode: partition.code,
+      tenantId, organizationId: orgId, fileName: displayName, mimeType: fileMimeType,
+      storageMetadata: metadata,
+    },
+    action: 'create', requireAuthForPublic: true, requireParentEntityAccess: true,
+    requireAllParentEntities: true,
+  })
+  if (!ownerAccess.ok) {
+    return NextResponse.json(await attachmentAccessErrorBody(ownerAccess.status), { status: ownerAccess.status })
+  }
+
+  await ensureAttachmentPartitionProtection(em, partition)
   const uploadDriver = await storageDriverFactory.resolveForPartition(partition.code, { tenantId, organizationId: orgId })
   const preparedStoragePath = attachmentQuotaService
     ? uploadDriver.prepareStoragePath?.({
@@ -560,11 +649,27 @@ async function uploadAttachment(req: Request) {
       await attachmentQuotaService!.markStored(quotaReservation.id, quotaReservation.leaseToken)
     }
   } catch (error) {
+    if (isStorageObjectAlreadyExistsError(error)) {
+      if (quotaReservation) {
+        await attachmentQuotaService!.release(quotaReservation.id, quotaReservation.leaseToken).catch(() => {})
+      }
+      return NextResponse.json({
+        error: t('attachments.errors.storagePathExists', 'The target storage path already exists.'),
+      }, { status: 409 })
+    }
     logger.error('Failed to persist file', { err: error })
     if (preparedStoragePath) {
       try {
-        await (uploadDriver.deleteStrict?.(partition.code, preparedStoragePath)
-          ?? uploadDriver.delete(partition.code, preparedStoragePath))
+        const driverWithPending = uploadDriver as {
+          deletePendingUpload?: (partitionCode: string, storagePath: string) => Promise<void>
+        }
+        if (typeof driverWithPending.deletePendingUpload === 'function') {
+          await driverWithPending.deletePendingUpload(partition.code, preparedStoragePath)
+        } else if (typeof uploadDriver.deleteStrict === 'function') {
+          await uploadDriver.deleteStrict(partition.code, preparedStoragePath)
+        } else {
+          await uploadDriver.delete(partition.code, preparedStoragePath)
+        }
         if (quotaReservation) {
           await attachmentQuotaService!.release(quotaReservation.id, quotaReservation.leaseToken)
         }
@@ -581,8 +686,7 @@ async function uploadAttachment(req: Request) {
       : resolveDefaultAttachmentOcrEnabled()
   let extractedContent: string | null = null
   const wantsLlmOcr = requiresOcr && shouldUseLlmOcr(fileMimeType, safeName)
-  const ocrService = wantsLlmOcr ? new OcrService() : null
-  const useLlmOcr = Boolean(wantsLlmOcr && ocrService?.available)
+  const useLlmOcr = wantsLlmOcr ? await isAttachmentOcrAvailable() : false
 
   if (requiresOcr && !useLlmOcr) {
     const { filePath: localPath, cleanup } = await uploadDriver.toLocalPath(partition.code, storedPath)
@@ -598,13 +702,6 @@ async function uploadAttachment(req: Request) {
     }
   }
 
-  let assignments = assignmentsFromForm.slice()
-  if (entityId !== LIBRARY_ENTITY_ID) {
-    assignments = upsertAssignment(assignments, { type: entityId, id: recordId })
-  }
-  const metadata = mergeAttachmentMetadata(null, { assignments, tags })
-  const attachmentId = randomUUID()
-  assertAttachmentScopeInvariant({ tenantId: auth.tenantId, organizationId: orgId })
   const att = em.create(Attachment, {
     id: attachmentId,
     entityId,
@@ -615,7 +712,7 @@ async function uploadAttachment(req: Request) {
     mimeType: fileMimeType,
     fileSize: buf.length,
     partitionCode: partition.code,
-    storageDriver: partition.storageDriver || 'local',
+    storageDriver: uploadDriver.key || partition.storageDriver || 'local',
     storagePath: storedPath,
     url: buildAttachmentFileUrl(attachmentId),
     content: extractedContent,
@@ -625,6 +722,24 @@ async function uploadAttachment(req: Request) {
   // custom-field failure cannot leave behind a committed orphan attachment.
   try {
     await em.transactional(async (tx) => {
+      // Recheck owner access at the commit boundary (#8891 review) — the early
+      // check above ran before storage/OCR; an editor's share or the owner
+      // itself can be revoked/archived while that work was in flight. Use a
+      // fresh context so this evaluation never reuses the earlier subject or
+      // resolver cache. `commitBoundary: true` tells a resolver that owns a
+      // locking protocol for its aggregate (e.g. Documents' pessimistic write
+      // lock on archive/share mutations) to take that same lock on `tx` here,
+      // so this recheck is serialized against those mutations rather than
+      // racing them with a plain read (#8975 review).
+      await assertAttachmentOwnerAccess({
+        em: tx,
+        context: createAttachmentAccessContext(container),
+        auth: scopedAuth,
+        attachment: att,
+        action: 'create',
+        commitBoundary: true,
+        requireAllParentEntities: true,
+      })
       await tx.persist(att).flush()
       if (dataEngine) {
         await setCustomFieldsIfAny({
@@ -641,7 +756,6 @@ async function uploadAttachment(req: Request) {
       }
     })
   } catch (error) {
-    logger.error('Failed to persist attachment with custom attributes', { err: error })
     try {
       await (uploadDriver.deleteStrict?.(partition.code, storedPath)
         ?? uploadDriver.delete(partition.code, storedPath))
@@ -651,6 +765,10 @@ async function uploadAttachment(req: Request) {
     } catch (cleanupError) {
       logger.error('Failed to compensate attachment persistence', { err: cleanupError })
     }
+    // A commit-boundary owner-access denial must still surface as the usual
+    // non-disclosing access error (e.g. 404), not the generic 500 below.
+    if (isCrudHttpError(error)) return crudHttpErrorResponse(error)
+    logger.error('Failed to persist attachment with custom attributes', { err: error })
     return NextResponse.json({ error: 'Failed to save attachment attributes.' }, { status: 500 })
   }
 
@@ -664,7 +782,7 @@ async function uploadAttachment(req: Request) {
       logger.error('Failed to queue OCR processing', { err: error })
     }
   } else if (wantsLlmOcr) {
-    logger.warn('OCR requested but OPENAI_API_KEY not configured, falling back to text extraction when available')
+    logger.warn('OCR requested but no document OCR provider is available; falling back to native text extraction when supported')
   }
 
   if (dataEngine) {
@@ -691,11 +809,13 @@ async function uploadAttachment(req: Request) {
       fileName: displayName,
       fileSize: buf.length,
       partitionCode: partition.code,
-      thumbnailUrl: buildAttachmentImageUrl(attachmentId, {
-        width: 320,
-        height: 320,
-        slug: slugifyAttachmentFileName(safeName),
-      }),
+      thumbnailUrl: canRenderInlineAttachment(fileMimeType)
+        ? buildAttachmentImageUrl(attachmentId, {
+            width: 320,
+            height: 320,
+            slug: slugifyAttachmentFileName(safeName),
+          })
+        : undefined,
       content: extractedContent ?? null,
       tags: metadata.tags ?? [],
       assignments: metadata.assignments ?? [],
@@ -751,8 +871,7 @@ async function deleteAttachment(req: Request) {
       tenantId: auth.tenantId, organizationId: orgId,
     })
     if (!candidate) return throwAttachmentAccessError(404)
-    const referenceIds = await lockAttachmentStorageReferences(tx, candidate)
-    const removal = resolveAttachmentStorageRelease(referenceIds, candidate.id)
+    const removal = await lockAttachmentStorageForRemoval(tx, candidate)
     if (!removal.removed) return throwAttachmentAccessError(404)
     const record = await findOneWithDecryption(tx, Attachment, deleteFilter, {
       lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true,
@@ -760,9 +879,18 @@ async function deleteAttachment(req: Request) {
     if (!record) return throwAttachmentAccessError(404)
     const guard = await prepareAttachmentMutation({ container, req, auth: scopedAuth, recordId: record.id, operation: 'delete' })
     await assertAttachmentOwnerAccess({ em: tx, context: createAttachmentAccessContext(container), auth: scopedAuth, attachment: record, action: 'delete' })
-    const driver = record.storagePath ? await storageDriverFactory.resolveForPartition(record.partitionCode, {
-      tenantId: record.tenantId ?? auth.tenantId!, organizationId: record.organizationId ?? orgId ?? '',
-    }) : null
+    const storageScope = {
+      tenantId: record.tenantId ?? auth.tenantId!,
+      organizationId: record.organizationId ?? orgId ?? '',
+    }
+    const driver = record.storagePath
+      ? (typeof storageDriverFactory.resolveForAttachmentRecord === 'function'
+          ? await storageDriverFactory.resolveForAttachmentRecord(
+              { partitionCode: record.partitionCode, storageDriver: record.storageDriver },
+              storageScope,
+            )
+          : await storageDriverFactory.resolveForPartition(record.partitionCode, storageScope))
+      : null
     const purgeScope = { tenantId: record.tenantId ?? null, organizationId: record.organizationId ?? null }
     const purge = await purgeDocumentStructure(tx, { attachmentId: record.id, ...purgeScope }, { flush: false })
     tx.remove(record)
@@ -832,7 +960,9 @@ export const openApi: OpenApiRouteDoc = {
         { status: 503, description: 'Attachment storage configuration rejected by policy', schema: attachmentErrorSchema },
         { status: 400, description: 'Payload validation error', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
-        { status: 403, description: 'Attachment violates field constraints', schema: errorSchema },
+        { status: 403, description: 'Owner policy, partition, or field constraints deny the upload', schema: errorSchema },
+        { status: 404, description: 'Attachment owner is unavailable', schema: errorSchema },
+        { status: 504, description: 'Owner authorization timed out', schema: errorSchema },
       ],
     },
     DELETE: {

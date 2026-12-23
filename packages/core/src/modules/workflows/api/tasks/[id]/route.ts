@@ -5,6 +5,7 @@
  * - GET /api/workflows/tasks/[id] - Get task details
  */
 
+import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-response'
 import { NextRequest, NextResponse } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { z } from 'zod'
@@ -15,6 +16,7 @@ import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/direc
 import { UserTask } from '../../../data/entities'
 import { serializeUserTask } from '../serialize'
 import { loadTaskDecisionContext } from '../../../lib/task-decision-context'
+import { withEntityRecordHrefs } from '../../../lib/work-inbox/entity-links'
 import { evaluateTaskCompletionGuards } from '../../../lib/task-completion-guards'
 import {
   workflowsTag,
@@ -130,9 +132,12 @@ export async function GET(
       completionBlock,
     )
 
+    const serialized = serializeUserTask(task)
+
     return NextResponse.json({
       data: {
-        ...serializeUserTask(task),
+        ...serialized,
+        entityBindings: withEntityRecordHrefs(serialized.entityBindings),
         stepId,
         decisions,
         formKey,
@@ -141,13 +146,12 @@ export async function GET(
     })
   } catch (error) {
     logger.error('Error fetching user task', { err: error })
-    return NextResponse.json(
-      {
-        error: 'Failed to fetch user task',
-        details: error instanceof Error ? error.message : String(error),
-      },
-      { status: 500 }
-    )
+    return toRouteErrorResponse(error, {
+      request,
+      module: 'workflows',
+      code: 'workflows.task_fetch_failed',
+      body: (message) => ({ error: 'Failed to fetch user task', details: message }),
+    })
   }
 }
 

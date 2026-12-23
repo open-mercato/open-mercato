@@ -2,7 +2,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { emitAgentOrchestratorEvent } from '../../../events'
 import type { AgentInvoker } from '../../runtime/persistence'
-import type { IntegrityReviewRequest } from './types'
+import type { IntegrityFailureReport, IntegrityReviewRequest } from './types'
 
 const logger = createLogger('agent_orchestrator').child({ component: 'integrity-review-requested' })
 
@@ -46,6 +46,7 @@ export async function emitRunReviewRequested(
         agentId: input.agentId,
         ruleId: reviewRequest.ruleId,
         reasons: reviewRequest.reasons,
+        ...(reviewRequest.kind ? { kind: reviewRequest.kind } : {}),
         ...(input.workflowInstanceId ? { workflowInstanceId: input.workflowInstanceId } : {}),
         ...(input.invokedByUserId ? { invokedByUserId: input.invokedByUserId } : {}),
         tenantId: input.tenantId,
@@ -62,6 +63,52 @@ export async function emitRunReviewRequested(
     getTelemetryRuntime()?.reportError(error, {
       module: 'agent_orchestrator',
       code: 'agent_orchestrator.review_requested_emit_failed',
+      attributes: { runId: input.agentRunId },
+    })
+    return false
+  }
+}
+
+export type RunFailureDetectedInput = Omit<RunReviewRequestedInput, 'reviewRequest'> & {
+  failureReport: IntegrityFailureReport | undefined
+}
+
+/**
+ * Tell subscribers that an `abstain_or_review` signal fired because a tool call
+ * or retrieval failed. Emitted whatever the rule's route, so the failure
+ * notification is the recipient's choice (their notification preferences), not
+ * the agent author's. The payload carries only stable failure codes.
+ */
+export async function emitRunFailureDetected(
+  input: RunFailureDetectedInput,
+  emit: typeof emitAgentOrchestratorEvent = emitAgentOrchestratorEvent,
+): Promise<boolean> {
+  const { failureReport } = input
+  if (!failureReport || failureReport.failures.length === 0) return false
+  try {
+    await emit(
+      'agent_orchestrator.run.failure_detected',
+      {
+        agentRunId: input.agentRunId,
+        agentId: input.agentId,
+        ruleId: failureReport.ruleId,
+        failures: failureReport.failures,
+        ...(input.workflowInstanceId ? { workflowInstanceId: input.workflowInstanceId } : {}),
+        ...(input.invokedByUserId ? { invokedByUserId: input.invokedByUserId } : {}),
+        tenantId: input.tenantId,
+        organizationId: input.organizationId,
+      },
+      { persistent: true },
+    )
+    return true
+  } catch (error) {
+    logger.warn('run.failure_detected emit failed', {
+      runId: input.agentRunId,
+      error: error instanceof Error ? error.message : String(error),
+    })
+    getTelemetryRuntime()?.reportError(error, {
+      module: 'agent_orchestrator',
+      code: 'agent_orchestrator.failure_detected_emit_failed',
       attributes: { runId: input.agentRunId },
     })
     return false

@@ -5,6 +5,8 @@ import {
   deleteCatalogProductIfExists,
 } from '@open-mercato/core/modules/core/__integration__/helpers/catalogFixtures'
 
+export const integrationMeta = { dependsOnModules: ['sales'] }
+
 async function getOrCreateChannel(
   request: Parameters<typeof apiRequest>[0],
   token: string,

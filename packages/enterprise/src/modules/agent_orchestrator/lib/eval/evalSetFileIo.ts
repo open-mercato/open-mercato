@@ -110,9 +110,13 @@ export type EvalSetFileExport =
  */
 export function evalSetFileForExport(
   manifest: EvalSetManifest,
-  options: { maxBytes?: number } = {},
+  options: { maxBytes?: number; caseVersions?: ReadonlyMap<string, string> } = {},
 ): EvalSetFileExport {
   const { file, downgradedKeys } = downgradeJudgeGateAssertions(fileFromManifest(manifest))
+  for (const entry of file.cases) {
+    const updatedAt = options.caseVersions?.get(entry.key)
+    if (updatedAt) entry.updatedAt = updatedAt
+  }
   const validation = validateEvalSetFile(file, options)
   return validation.ok
     ? { ok: true, file: validation.file, downgradedKeys }

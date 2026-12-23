@@ -16,6 +16,7 @@ import type { AwilixContainer } from 'awilix'
 const mockEmitCrudSideEffects = jest.fn()
 const mockResolveProjectAccess = jest.fn()
 const mockGetStaffMemberByUserId = jest.fn()
+const mockGetOwnStaffMemberIds = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/commands/helpers', () => {
   const actual = jest.requireActual('@open-mercato/shared/lib/commands/helpers')
@@ -49,6 +50,7 @@ jest.mock('../../lib/time-tracking/access', () => {
 
 jest.mock('../../lib/staffMemberResolver', () => ({
   getStaffMemberByUserId: jest.fn((...args: unknown[]) => mockGetStaffMemberByUserId(...args)),
+  getOwnStaffMemberIds: jest.fn((...args: unknown[]) => mockGetOwnStaffMemberIds(...args)),
 }))
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
@@ -291,6 +293,60 @@ describe('staff timesheets extended time-entry write path (T4.1)', () => {
     jest.clearAllMocks()
     mockResolveProjectAccess.mockResolvedValue(MANAGES_ALL_PROJECTS)
     mockGetStaffMemberByUserId.mockResolvedValue({ id: STAFF_MEMBER_ID })
+    mockGetOwnStaffMemberIds.mockImplementation(async (...args: unknown[]) => {
+      const member = await mockGetStaffMemberByUserId(...args)
+      return member ? [member.id] : []
+    })
+  })
+
+  describe('a caller with several staff records in one organization', () => {
+    const SECOND_OWN_MEMBER_ID = '44444444-4444-4444-8444-4444444444aa'
+    const COLLEAGUE_MEMBER_ID = '44444444-4444-4444-8444-4444444444cc'
+
+    beforeEach(() => {
+      mockGetOwnStaffMemberIds.mockResolvedValue([STAFF_MEMBER_ID, SECOND_OWN_MEMBER_ID])
+      mockResolveProjectAccess.mockResolvedValue({
+        canManageAll: false,
+        projectIds: [],
+        staffMemberId: STAFF_MEMBER_ID,
+        staffMemberIds: [STAFF_MEMBER_ID, SECOND_OWN_MEMBER_ID],
+      })
+    })
+
+    it('edits a project-less entry logged under their second record', async () => {
+      const { update, entities } = await loadCommands()
+      const entry = entryRow({ staffMemberId: SECOND_OWN_MEMBER_ID, timeProjectId: null, rateCurrencyCode: null })
+      const world: World = { projects: [], tasks: [], entries: [entry], created: [] }
+      const em = makeEm(world, entities)
+      const { ctx } = makeCtx(em, { manageAll: false })
+
+      await update.execute({ id: ENTRY_ID, durationMinutes: 30 }, ctx)
+
+      expect(entry.durationMinutes).toBe(30)
+    })
+
+    it('still refuses a colleague\'s project-less entry', async () => {
+      const { update, entities } = await loadCommands()
+      const entry = entryRow({ staffMemberId: COLLEAGUE_MEMBER_ID, timeProjectId: null })
+      const world: World = { projects: [], tasks: [], entries: [entry], created: [] }
+      const em = makeEm(world, entities)
+      const { ctx } = makeCtx(em, { manageAll: false })
+
+      await expect(update.execute({ id: ENTRY_ID, durationMinutes: 30 }, ctx)).rejects.toMatchObject({ status: 403 })
+      expect(entry.durationMinutes).toBe(60)
+    })
+
+    it('logs a new entry under the requested record when it is their own, else under the primary one', async () => {
+      const { create, entities } = await loadCommands()
+      const world: World = { projects: [], tasks: [], entries: [], created: [] }
+      const em = makeEm(world, entities)
+      const { ctx } = makeCtx(em, { manageAll: false })
+
+      await create.execute(createInput({ staffMemberId: SECOND_OWN_MEMBER_ID }), ctx)
+      await create.execute(createInput({ staffMemberId: COLLEAGUE_MEMBER_ID }), ctx)
+
+      expect(world.created.map((row) => row.staffMemberId)).toEqual([SECOND_OWN_MEMBER_ID, STAFF_MEMBER_ID])
+    })
   })
 
   describe('create', () => {

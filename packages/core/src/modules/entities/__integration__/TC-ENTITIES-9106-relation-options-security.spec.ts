@@ -6,6 +6,8 @@ import { createProductFixture, deleteCatalogProductIfExists } from '@open-mercat
 import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { createCustomEntity, expectUuid, saveFieldDefinitions, uniqueEntityId } from './helpers/entitiesApi'
 
+export const integrationMeta = { optionalModules: ['catalog', 'customer_accounts', 'staff'] }
+
 test('TC-ENTITIES-9106: metadata access cannot read system secrets; permitted relation labels remain available', async ({ request }) => {
   const administrator = await getAuthToken(request, 'superadmin')
   const { organizationId } = getTokenContext(administrator)
@@ -42,20 +44,24 @@ test('TC-ENTITIES-9106: metadata access cannot read system secrets; permitted re
     recordCreated = true
     const metadataOnly = await apiRequest(request, 'GET', `/api/entities/relations/options?entityId=${entityId}&labelField=title&ids=${recordId}`, { token: actor })
     expect(metadataOnly.status()).toBe(403)
+    const staff = await apiRequest(request, 'GET', '/api/staff/team-members?pageSize=1', { token: administrator })
+    const staffEnabled = staff.status() !== 404
     readerRoleId = await createRoleFixture(request, administrator, { name: `relation-reader-9106-${randomUUID()}` })
     await setRoleAclFeatures(request, administrator, {
       roleId: readerRoleId,
       features: [
         'entities.definitions.view', 'entities.records.view',
-        'staff.timesheets.projects.view', 'staff.timesheets.tasks.view', 'staff.timesheets.reports.view',
+        ...(staffEnabled ? ['staff.timesheets.projects.view', 'staff.timesheets.tasks.view', 'staff.timesheets.reports.view'] : []),
       ],
     })
     const readerEmail = `relation-reader-${randomUUID()}@example.test`
     readerUserId = await createUserFixture(request, administrator, { email: readerEmail, password, organizationId, roles: [readerRoleId] })
     const reader = await getAuthToken(request, readerEmail, password)
-    for (const target of ['staff:staff_time_project', 'staff:staff_time_task', 'staff:staff_time_report']) {
-      const response = await apiRequest(request, 'GET', `/api/entities/relations/options?entityId=${target}`, { token: reader })
-      expect(response.status(), `${target} must require its owning record policy`).toBe(403)
+    if (staffEnabled) {
+      for (const target of ['staff:staff_time_project', 'staff:staff_time_task', 'staff:staff_time_report']) {
+        const response = await apiRequest(request, 'GET', `/api/entities/relations/options?entityId=${target}`, { token: reader })
+        expect(response.status(), `${target} must require its owning record policy`).toBe(403)
+      }
     }
     const label = await apiRequest(request, 'GET', `/api/entities/relations/options?entityId=${entityId}&labelField=title&ids=${recordId}`, { token: reader })
     expect(label.status()).toBe(200)
@@ -77,6 +83,11 @@ test('TC-ENTITIES-9106: metadata access cannot read system secrets; permitted re
 
 test('TC-ENTITIES-9106: product and portal user relation labels display and search by name', async ({ request }) => {
   const token = await getAuthToken(request, 'admin')
+  const [products, portalUsers] = await Promise.all([
+    apiRequest(request, 'GET', '/api/catalog/products?pageSize=1', { token }),
+    apiRequest(request, 'GET', '/api/customer_accounts/admin/users?pageSize=1', { token }),
+  ])
+  test.skip(products.status() === 404 || portalUsers.status() === 404, 'Requires Catalog and Customer Accounts')
   const suffix = randomUUID().slice(0, 8)
   const productTitle = `Atlas${suffix}`
   const userName = `Ada${suffix}`
@@ -99,9 +110,19 @@ test('TC-ENTITIES-9106: product and portal user relation labels display and sear
       const lookups: Record<string, string>[] = [{ ids: id }, { ids: id, labelField: selector }, { q: label }]
       for (const lookup of lookups) {
         const params = new URLSearchParams({ entityId, ...lookup })
-        const response = await apiRequest(request, 'GET', `/api/entities/relations/options?${params}`, { token })
-        expect(response.status(), `${entityId} ${params}`).toBe(200)
-        expect(await response.json()).toEqual({ items: [{ value: id, label }] })
+        const readOptions = async () => {
+          const response = await apiRequest(request, 'GET', `/api/entities/relations/options?${params}`, { token })
+          expect(response.status(), params.toString()).toBe(200)
+          return readJsonSafe<{ items: { value: string; label: string }[] }>(response)
+        }
+        let result = await readOptions()
+        if (entityId === 'customer_accounts:customer_user' && lookup.q && result?.items?.length === 0) {
+          await expect.poll(async () => {
+            result = await readOptions()
+            return result?.items?.length
+          }, { message: `Waiting for portal user search indexing: ${params}`, timeout: 10_000 }).not.toBe(0)
+        }
+        expect(result, params.toString()).toEqual({ items: [{ value: id, label }] })
       }
     }
   } finally {

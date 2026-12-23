@@ -1,7 +1,9 @@
 /** @jest-environment node */
 
+import { MetadataStorage } from '@mikro-orm/core'
 import { validatePrices } from '../priceValidator'
 import { selectBestPrice } from '@open-mercato/core/modules/catalog/lib/pricing'
+import { CatalogProductPrice } from '@open-mercato/core/modules/catalog/data/entities'
 
 const mockFindWithDecryption = jest.fn()
 
@@ -43,7 +45,7 @@ describe('validatePrices', () => {
     expect(mockFindWithDecryption).not.toHaveBeenCalled()
   })
 
-  it('returns empty array when the catalog pricing service is unavailable', async () => {
+  it('warns when the catalog pricing service is unavailable', async () => {
     const result = await validatePrices(mockEm, [
       {
         actionType: 'create_order',
@@ -57,13 +59,13 @@ describe('validatePrices', () => {
       },
     ], scope, { catalogProductPriceClass: MockPriceClass } as any)
 
-    expect(result).toEqual([])
+    expect(result).toMatchObject([{ description: 'inbox_ops.discrepancy.desc.price_unavailable' }])
     expect(mockFindWithDecryption).not.toHaveBeenCalled()
   })
 
   it('detects warning-level price mismatch (5-20%)', async () => {
     mockFindWithDecryption.mockResolvedValueOnce([
-      { kind: 'regular', unitPriceNet: '100.00', currencyCode: 'EUR' },
+      { product: 'prod-1', kind: 'regular', unitPriceNet: '100.00', currencyCode: 'EUR' },
     ])
 
     const result = await validatePrices(mockEm, [
@@ -89,7 +91,7 @@ describe('validatePrices', () => {
 
   it('detects error-level price mismatch (>20%)', async () => {
     mockFindWithDecryption.mockResolvedValueOnce([
-      { kind: 'regular', unitPriceNet: '100.00', currencyCode: 'EUR' },
+      { product: 'prod-1', kind: 'regular', unitPriceNet: '100.00', currencyCode: 'EUR' },
     ])
 
     const result = await validatePrices(mockEm, [
@@ -111,7 +113,7 @@ describe('validatePrices', () => {
 
   it('detects currency mismatch between order and catalog', async () => {
     mockFindWithDecryption.mockResolvedValueOnce([
-      { kind: 'regular', unitPriceNet: '100.00', currencyCode: 'USD' },
+      { product: 'prod-1', kind: 'regular', unitPriceNet: '100.00', currencyCode: 'USD' },
     ])
 
     const result = await validatePrices(mockEm, [
@@ -168,7 +170,7 @@ describe('validatePrices', () => {
     expect(mockFindWithDecryption).not.toHaveBeenCalled()
   })
 
-  it('skips when catalog price is not found', async () => {
+  it('warns when catalog price is not found', async () => {
     mockFindWithDecryption.mockResolvedValueOnce([])
 
     const result = await validatePrices(mockEm, [
@@ -183,12 +185,12 @@ describe('validatePrices', () => {
       },
     ], scope, deps)
 
-    expect(result).toEqual([])
+    expect(result).toMatchObject([{ description: 'inbox_ops.discrepancy.desc.price_unavailable' }])
   })
 
   it('passes when price is within threshold', async () => {
     mockFindWithDecryption.mockResolvedValueOnce([
-      { kind: 'regular', unitPriceNet: '100.00', currencyCode: 'EUR' },
+      { product: 'prod-1', kind: 'regular', unitPriceNet: '100.00', currencyCode: 'EUR' },
     ])
 
     const result = await validatePrices(mockEm, [
@@ -211,7 +213,7 @@ describe('validatePrices', () => {
     process.env.INBOX_OPS_PRICE_MISMATCH_THRESHOLD = '0.10'
 
     mockFindWithDecryption.mockResolvedValueOnce([
-      { kind: 'regular', unitPriceNet: '100.00', currencyCode: 'EUR' },
+      { product: 'prod-1', kind: 'regular', unitPriceNet: '100.00', currencyCode: 'EUR' },
     ])
 
     // 8% diff - under 10% custom threshold
@@ -232,9 +234,10 @@ describe('validatePrices', () => {
   })
 
   it('handles multiple line items and multiple actions', async () => {
-    mockFindWithDecryption
-      .mockResolvedValueOnce([{ kind: 'regular', unitPriceNet: '10', currencyCode: 'EUR' }])   // prod-1: 10 vs 10 = ok
-      .mockResolvedValueOnce([{ kind: 'regular', unitPriceNet: '50', currencyCode: 'EUR' }])   // prod-2: 50 vs 100 = 100% diff
+    mockFindWithDecryption.mockResolvedValueOnce([
+      { product: 'prod-1', kind: 'regular', unitPriceNet: '10', currencyCode: 'EUR' },
+      { product: { id: 'prod-2' }, kind: 'regular', unitPriceNet: '50', currencyCode: 'EUR' },
+    ])
 
     const result = await validatePrices(mockEm, [
       {
@@ -269,7 +272,20 @@ describe('validatePrices', () => {
       },
     ], scope, deps)
 
+    expect(result).toMatchObject([{ description: 'inbox_ops.discrepancy.desc.price_unavailable' }])
+  })
+
+  it.each([1, 100])('loads prices once for %i repeated lines and excludes sibling variants', async (size) => {
+    mockFindWithDecryption.mockResolvedValueOnce([
+      { product: 'p', variant: 'red', kind: 'regular', unitPriceNet: '90', currencyCode: 'EUR' },
+      { product: 'p', variant: { id: 'blue' }, kind: 'regular', unitPriceNet: '10', currencyCode: 'EUR' },
+    ])
+    const line = { productName: 'Widget', productId: 'p', variantId: 'blue', unitPrice: '10', quantity: '3' }
+    const result = await validatePrices(mockEm, [{
+      actionType: 'create_order', payload: { currencyCode: 'EUR', lineItems: Array(size).fill(line) }, index: 0,
+    }], scope, deps)
     expect(result).toEqual([])
+    expect(mockFindWithDecryption).toHaveBeenCalledTimes(1)
   })
 
   it('handles empty lineItems array', async () => {
@@ -290,8 +306,8 @@ describe('validatePrices', () => {
   it('ignores an expired promotional price and compares against the valid base price', async () => {
     // Rows ordered promo-first to emulate the buggy "newest row wins" path.
     mockFindWithDecryption.mockResolvedValueOnce([
-      { kind: 'promotion', unitPriceNet: '50.00', currencyCode: 'EUR', endsAt: new Date('2020-01-01T00:00:00Z') },
-      { kind: 'regular', unitPriceNet: '100.00', currencyCode: 'EUR' },
+      { product: 'prod-1', kind: 'promotion', unitPriceNet: '50.00', currencyCode: 'EUR', endsAt: new Date('2020-01-01T00:00:00Z') },
+      { product: 'prod-1', kind: 'regular', unitPriceNet: '100.00', currencyCode: 'EUR' },
     ])
 
     const result = await validatePrices(mockEm, [
@@ -312,8 +328,8 @@ describe('validatePrices', () => {
 
   it('ignores a price scoped to a different sales channel when the order has no channel', async () => {
     mockFindWithDecryption.mockResolvedValueOnce([
-      { kind: 'regular', unitPriceNet: '70.00', currencyCode: 'EUR', channelId: 'channel-x' },
-      { kind: 'regular', unitPriceNet: '100.00', currencyCode: 'EUR' },
+      { product: 'prod-1', kind: 'regular', unitPriceNet: '70.00', currencyCode: 'EUR', channelId: 'channel-x' },
+      { product: 'prod-1', kind: 'regular', unitPriceNet: '100.00', currencyCode: 'EUR' },
     ])
 
     const result = await validatePrices(mockEm, [
@@ -335,13 +351,8 @@ describe('validatePrices', () => {
   it('respects quantity tiers when selecting the applicable price', async () => {
     // Below-tier quantity: the bulk tier must not apply, so the base price wins.
     mockFindWithDecryption.mockResolvedValueOnce([
-      { kind: 'tier', unitPriceNet: '8.00', currencyCode: 'EUR', minQuantity: 100 },
-      { kind: 'regular', unitPriceNet: '10.00', currencyCode: 'EUR', minQuantity: 1 },
-    ])
-    // At/above tier quantity: the bulk tier applies.
-    mockFindWithDecryption.mockResolvedValueOnce([
-      { kind: 'tier', unitPriceNet: '8.00', currencyCode: 'EUR', minQuantity: 100 },
-      { kind: 'regular', unitPriceNet: '10.00', currencyCode: 'EUR', minQuantity: 1 },
+      { product: 'prod-1', kind: 'tier', unitPriceNet: '8.00', currencyCode: 'EUR', minQuantity: 100 },
+      { product: 'prod-1', kind: 'regular', unitPriceNet: '10.00', currencyCode: 'EUR', minQuantity: 1 },
     ])
 
     const result = await validatePrices(mockEm, [
@@ -351,7 +362,7 @@ describe('validatePrices', () => {
           currencyCode: 'EUR',
           lineItems: [
             { productName: 'Below tier', productId: 'prod-1', unitPrice: '10', quantity: '5' },
-            { productName: 'At tier', productId: 'prod-2', unitPrice: '8', quantity: '100' },
+            { productName: 'At tier', productId: 'prod-1', unitPrice: '8', quantity: '100' },
           ],
         },
         index: 0,
@@ -363,8 +374,8 @@ describe('validatePrices', () => {
 
   it('uses a customer-specific price when the order carries the customer reference', async () => {
     mockFindWithDecryption.mockResolvedValueOnce([
-      { kind: 'regular', unitPriceNet: '100.00', currencyCode: 'EUR' },
-      { kind: 'custom', unitPriceNet: '80.00', currencyCode: 'EUR', customerId: 'cust-1' },
+      { product: 'prod-1', kind: 'regular', unitPriceNet: '100.00', currencyCode: 'EUR' },
+      { product: 'prod-1', kind: 'custom', unitPriceNet: '80.00', currencyCode: 'EUR', customerId: 'cust-1' },
     ])
 
     const result = await validatePrices(mockEm, [
@@ -386,8 +397,8 @@ describe('validatePrices', () => {
 
   it('does not treat a customer-specific price as the default when the order omits the customer', async () => {
     mockFindWithDecryption.mockResolvedValueOnce([
-      { kind: 'custom', unitPriceNet: '80.00', currencyCode: 'EUR', customerId: 'cust-1' },
-      { kind: 'regular', unitPriceNet: '100.00', currencyCode: 'EUR' },
+      { product: 'prod-1', kind: 'custom', unitPriceNet: '80.00', currencyCode: 'EUR', customerId: 'cust-1' },
+      { product: 'prod-1', kind: 'regular', unitPriceNet: '100.00', currencyCode: 'EUR' },
     ])
 
     const result = await validatePrices(mockEm, [
@@ -412,8 +423,8 @@ describe('validatePrices', () => {
 
   it('selects the price matching the order currency instead of an unrelated-currency row', async () => {
     mockFindWithDecryption.mockResolvedValueOnce([
-      { kind: 'regular', unitPriceNet: '100.00', currencyCode: 'USD' },
-      { kind: 'regular', unitPriceNet: '90.00', currencyCode: 'EUR' },
+      { product: 'prod-1', kind: 'regular', unitPriceNet: '100.00', currencyCode: 'USD' },
+      { product: 'prod-1', kind: 'regular', unitPriceNet: '90.00', currencyCode: 'EUR' },
     ])
 
     const result = await validatePrices(mockEm, [
@@ -430,5 +441,40 @@ describe('validatePrices', () => {
     ], scope, deps)
 
     expect(result).toEqual([])
+  })
+
+  it('filters catalog prices only by properties that CatalogProductPrice declares', async () => {
+    mockFindWithDecryption.mockResolvedValueOnce([
+      { product: 'prod-1', kind: 'regular', unitPriceNet: '100.00', currencyCode: 'EUR' },
+    ])
+
+    await validatePrices(mockEm, [
+      {
+        actionType: 'create_order',
+        payload: {
+          currencyCode: 'EUR',
+          lineItems: [
+            { productName: 'Widget A', productId: 'prod-1', unitPrice: '100', quantity: '1' },
+          ],
+        },
+        index: 0,
+      },
+    ], scope, { ...deps, catalogProductPriceClass: CatalogProductPrice })
+
+    expect(mockFindWithDecryption).toHaveBeenCalledTimes(1)
+    const [, entityClass, where] = mockFindWithDecryption.mock.calls[0]
+    expect(entityClass).toBe(CatalogProductPrice)
+
+    // MikroORM throws "Trying to query by not existing property" for unknown keys,
+    // and lookupCatalogPrice swallows that error, which silently disables the check.
+    const meta = (Object.values(MetadataStorage.getMetadata()) as Array<{
+      className?: string
+      properties?: Record<string, unknown>
+    }>).find((entry) => entry.className === 'CatalogProductPrice')
+    expect(meta?.properties).toBeDefined()
+    const declared = new Set(Object.keys(meta?.properties ?? {}))
+    for (const key of Object.keys(where)) {
+      expect({ key, declared: declared.has(key) }).toEqual({ key, declared: true })
+    }
   })
 })

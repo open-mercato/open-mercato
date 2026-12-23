@@ -55,6 +55,28 @@ export const CATALOG_GTIN_TYPES = ['ean13', 'ean8', 'upc', 'isbn', 'asin', 'mpn'
 
 export type CatalogGtinType = (typeof CATALOG_GTIN_TYPES)[number]
 
+export const CATALOG_SKU_MAX_LENGTH = 191
+
+export const CATALOG_SKU_PATTERN = /^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]*$/u
+
+export const CATALOG_SKU_FORMAT_ERROR_KEY = 'catalog.products.validation.skuFormat'
+
+export const CATALOG_SKU_FORMAT_FALLBACK =
+  'SKU must not contain control characters, invisible formatting characters, or line breaks.'
+
+const SKU_TRIMMED_INVISIBLE_CHARACTERS = /[\uFEFF\p{Zl}\p{Zp}]/u
+
+export function isCatalogSkuFormatValid(value: string): boolean {
+  return !SKU_TRIMMED_INVISIBLE_CHARACTERS.test(value) && CATALOG_SKU_PATTERN.test(value.trim())
+}
+
+export function isUnchangedCatalogSku(
+  currentSku: string | null | undefined,
+  initialSku: string | null | undefined,
+): boolean {
+  return typeof currentSku === 'string' && typeof initialSku === 'string' && currentSku === initialSku
+}
+
 export type CatalogProductOptionChoice = {
   code: string
   label?: string | null
@@ -89,3 +111,18 @@ export type CatalogPricingScope = {
 export const CATALOG_PRICE_DISPLAY_MODES = ['including-tax', 'excluding-tax'] as const
 
 export type CatalogPriceDisplayMode = (typeof CATALOG_PRICE_DISPLAY_MODES)[number]
+
+export const CATALOG_SERVICE_WORK_TARGET_TYPES = [
+  'staff_team',
+  'staff_role',
+  'staff_member',
+  'resource',
+  'resource_type',
+  'generic',
+] as const
+
+export type CatalogServiceWorkTargetType = (typeof CATALOG_SERVICE_WORK_TARGET_TYPES)[number]
+
+export const CATALOG_SERVICE_WORK_ALLOCATION_MODES = ['ratio', 'fixed_hours'] as const
+
+export type CatalogServiceWorkAllocationMode = (typeof CATALOG_SERVICE_WORK_ALLOCATION_MODES)[number]
