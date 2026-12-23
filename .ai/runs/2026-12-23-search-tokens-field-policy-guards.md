@@ -76,4 +76,4 @@ Prevent `search_tokens` (and `entity_indexes.doc.search_text`) from indexing unw
 
 ### Phase 4: Contract tests & repo-wide CI audit guard
 
-- [ ] 4.1 Add behavioral contract tests in `query_index` and static repo-wide CI guard in `scripts/__tests__/`
+- [x] 4.1 Add behavioral contract tests in `query_index` and static repo-wide CI guard in `scripts/__tests__/` — 8fed43f5295
