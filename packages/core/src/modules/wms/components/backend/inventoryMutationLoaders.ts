@@ -2,6 +2,7 @@ import type { CrudFieldOption } from '@open-mercato/ui/backend/CrudForm'
 import { ForbiddenError } from '@open-mercato/ui/backend/utils/api'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { decimalStringSchema } from '@open-mercato/shared/lib/decimal'
+import { CATALOG_VARIANT_LABELS_ENDPOINT } from './catalogVariantLookup'
 import {
   buildQuery,
   loadCatalogVariantOptions,
@@ -22,10 +23,20 @@ type InventoryLotListRow = {
   expires_at?: string | null
 }
 
+const OPTIONAL_LOOKUP_HEADERS = { 'x-om-forbidden-redirect': '0' }
+type LabelLookupOptions = { throwOnFailure: true }
+
+function assertLabelLookupSucceeded(status: number): void {
+  if (status !== 403 && status !== 404) {
+    throw new Error(`[internal] WMS label lookup failed with HTTP ${status}`)
+  }
+}
+
 async function loadCrudOptionsByIds<T>(
   endpoint: string,
   ids: string[],
   mapItem: (item: T) => CrudFieldOption | null,
+  options?: LabelLookupOptions,
 ): Promise<CrudFieldOption[]> {
   const normalizedIds = [...new Set(ids.map((id) => id.trim()).filter(Boolean))]
   if (normalizedIds.length === 0) return []
@@ -34,14 +45,17 @@ async function loadCrudOptionsByIds<T>(
     pageSize: normalizedIds.length,
     ids: normalizedIds.join(','),
   })
-  const call = await apiCall<PagedResponse<T>>(`${endpoint}?${params}`)
-  if (!call.ok) return []
+  const call = options
+    ? await apiCall<PagedResponse<T>>(`${endpoint}?${params}`, { headers: OPTIONAL_LOOKUP_HEADERS })
+    : await apiCall<PagedResponse<T>>(`${endpoint}?${params}`)
+  if (!call.ok) {
+    if (options) assertLabelLookupSucceeded(call.status)
+    return []
+  }
   return (call.result?.items ?? [])
     .map(mapItem)
     .filter((option): option is CrudFieldOption => option !== null)
 }
-
-const OPTIONAL_LOOKUP_HEADERS = { 'x-om-forbidden-redirect': '0' }
 
 function readStringList(value: unknown): string[] | null {
   return Array.isArray(value) ? value.map((entry) => String(entry)) : null
@@ -56,22 +70,26 @@ function buildSilentForbiddenError(body: unknown): ForbiddenError {
   })
 }
 
-export async function resolveCatalogVariantLabel(catalogVariantId: string): Promise<string | null> {
+export async function resolveCatalogVariantLabel(catalogVariantId: string, options?: LabelLookupOptions): Promise<string | null> {
   const id = catalogVariantId.trim()
   if (!id) return null
   const params = buildQuery({ page: 1, pageSize: 1, id })
+  // Best-effort label: a 403 must not raise the global access-denied banner.
   const call = await apiCall<PagedResponse<{ id?: string | null; name?: string | null; sku?: string | null }>>(
-    `/api/catalog/variants?${params}`,
+    `${CATALOG_VARIANT_LABELS_ENDPOINT}?${params}`,
     { headers: OPTIONAL_LOOKUP_HEADERS },
   )
   if (call.status === 403) throw buildSilentForbiddenError(call.result)
-  if (!call.ok) return null
+  if (!call.ok) {
+    if (options) assertLabelLookupSucceeded(call.status)
+    return null
+  }
   const item = call.result?.items?.[0]
   if (!item) return null
   return item.sku?.trim() || item.name?.trim() || id
 }
 
-export async function resolveWarehouseLabel(warehouseId: string): Promise<string | null> {
+export async function resolveWarehouseLabel(warehouseId: string, options?: LabelLookupOptions): Promise<string | null> {
   const [option] = await loadCrudOptionsByIds<{ id?: string | null; name?: string | null; code?: string | null }>(
     '/api/wms/warehouses',
     [warehouseId],
@@ -80,11 +98,12 @@ export async function resolveWarehouseLabel(warehouseId: string): Promise<string
       if (!value) return null
       return { value, label: item.name || item.code || value }
     },
+    options,
   )
   return option?.label ?? null
 }
 
-export async function resolveLocationLabel(locationId: string): Promise<string | null> {
+export async function resolveLocationLabel(locationId: string, options?: LabelLookupOptions): Promise<string | null> {
   const [option] = await loadCrudOptionsByIds<{ id?: string | null; code?: string | null }>(
     '/api/wms/locations',
     [locationId],
@@ -93,6 +112,7 @@ export async function resolveLocationLabel(locationId: string): Promise<string |
       if (!value) return null
       return { value, label: item.code || value }
     },
+    options,
   )
   return option?.label ?? null
 }
@@ -132,7 +152,8 @@ export async function resolveCatalogVariantSku(catalogVariantId: string): Promis
   if (!id) return null
   const params = buildQuery({ page: 1, pageSize: 1, id })
   const call = await apiCall<PagedResponse<{ id?: string | null; sku?: string | null }>>(
-    `/api/catalog/variants?${params}`,
+    `${CATALOG_VARIANT_LABELS_ENDPOINT}?${params}`,
+    { headers: OPTIONAL_LOOKUP_HEADERS },
   )
   if (!call.ok) return null
   const sku = call.result?.items?.[0]?.sku?.trim()
@@ -199,6 +220,42 @@ export async function findLotIdByNumber(
     (item) => item.lot_number?.trim().toLowerCase() === normalizedLotNumber.toLowerCase(),
   )
   return typeof match?.id === 'string' ? match.id : null
+}
+
+export type LotNumberLookupResult =
+  | { status: 'found'; lotId: string }
+  | { status: 'not_found' }
+  | { status: 'inconclusive' }
+  | { status: 'failed'; response: Response }
+
+const LOT_NUMBER_LOOKUP_PAGE_SIZE = 100
+const LOT_NUMBER_LOOKUP_MAX_PAGES = 5
+
+export async function lookupLotIdByNumber(
+  catalogVariantId: string,
+  lotNumber: string,
+): Promise<LotNumberLookupResult> {
+  const variantId = catalogVariantId.trim()
+  const normalizedLotNumber = lotNumber.trim()
+  if (!variantId || !normalizedLotNumber) return { status: 'not_found' }
+  const target = normalizedLotNumber.toLowerCase()
+
+  for (let page = 1; page <= LOT_NUMBER_LOOKUP_MAX_PAGES; page += 1) {
+    const params = buildQuery({
+      page,
+      pageSize: LOT_NUMBER_LOOKUP_PAGE_SIZE,
+      catalogVariantId: variantId,
+      search: normalizedLotNumber,
+    })
+    const call = await apiCall<PagedResponse<InventoryLotListRow>>(`/api/wms/lots?${params}`)
+    if (!call.ok) return { status: 'failed', response: call.response }
+    const items = call.result?.items ?? []
+    const match = items.find((item) => item.lot_number?.trim().toLowerCase() === target)
+    if (typeof match?.id === 'string') return { status: 'found', lotId: match.id }
+    const totalPages = call.result?.totalPages ?? 1
+    if (items.length === 0 || page >= totalPages) return { status: 'not_found' }
+  }
+  return { status: 'inconclusive' }
 }
 
 export class InventoryLotMutationError extends Error {

@@ -27,6 +27,7 @@ import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { Input } from '@open-mercato/ui/primitives/input'
 import { EmailInput } from '@open-mercato/ui/primitives/email-input'
 import { formatDisplayDate, formatDisplayDateTime, toDateInputValue, toUtcDateInputValue } from '@open-mercato/ui/primitives/date-format'
+import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@open-mercato/ui/primitives/dialog'
 import { ArrowRightLeft, Building2, CreditCard, Mail, Pencil, Plus, Send, Store, Truck, UserRound, Wand2, X } from 'lucide-react'
 import { FormHeader, type ActionItem } from '@open-mercato/ui/backend/forms'
@@ -75,6 +76,7 @@ import {
   subscribeSalesDocumentDataRefresh,
 } from '@open-mercato/core/modules/sales/lib/frontend/documentDataEvents'
 import { isEditableDocumentStatus } from '@open-mercato/core/modules/sales/lib/frontend/documentStatusOptions'
+import { isCancelledOrderStatus } from '@open-mercato/shared/lib/sales/orderStatus'
 import type { CommentSummary, SectionAction } from '@open-mercato/ui/backend/detail'
 import { ICON_SUGGESTIONS } from '@open-mercato/core/modules/customers/lib/dictionaries'
 import { readMarkdownPreferenceCookie, writeMarkdownPreferenceCookie } from '@open-mercato/core/modules/customers/lib/markdownPreference'
@@ -2010,6 +2012,7 @@ function ScopedSalesDocumentDetail({
 }: SalesDocumentDetailPageProps & { scopeVersion: number }) {
   const t = useT()
   const locale = useLocale()
+  const dateLocaleSettings = useDateLocaleSettings()
   const { enabled: channelsEnabled } = useSalesChannelsEnabled()
   const customersEnabled = useModuleEnabled('customers') === true
   const router = useRouter()
@@ -2916,6 +2919,7 @@ function ScopedSalesDocumentDetail({
   const metadataEmail = readDocumentEmail(record?.metadata as Record<string, unknown> | null | undefined)
   const contactEmail = metadataEmail ?? resolveCustomerEmail(customerSnapshot) ?? record?.contactEmail ?? null
   const statusDisplay = record?.status ? statusDictionaryMap[record.status] ?? null : null
+  const quoteCanceled = isCancelledOrderStatus(record?.status)
   const previewAmount = formatMessageAmount(record?.grandTotalGrossAmount ?? null, record?.currencyCode ?? null, locale)
   const messagePreviewMetadata: Record<string, string> = {}
   if (includeAmountInMessageMetadata && previewAmount) {
@@ -3835,7 +3839,7 @@ function ScopedSalesDocumentDetail({
   )
 
   const handleConvert = React.useCallback(async () => {
-    if (!record || kind !== 'quote') return
+    if (!record || kind !== 'quote' || isCancelledOrderStatus(record.status)) return
     setConverting(true)
     try {
       const orderId = await runMutation({
@@ -4111,10 +4115,10 @@ function ScopedSalesDocumentDetail({
         render: () => (
           <SectionCard title={t('sales.documents.detail.timestamps', 'Timestamps')} muted>
             <p className="text-sm text-muted-foreground">
-              {t('sales.documents.detail.created', 'Created')}: {formatDisplayDateTime(record?.createdAt, locale) ?? '—'}
+              {t('sales.documents.detail.created', 'Created')}: {formatDisplayDateTime(record?.createdAt, locale, dateLocaleSettings) ?? '—'}
             </p>
             <p className="text-sm text-muted-foreground">
-              {t('sales.documents.detail.updated', 'Updated')}: {formatDisplayDateTime(record?.updatedAt, locale) ?? '—'}
+              {t('sales.documents.detail.updated', 'Updated')}: {formatDisplayDateTime(record?.updatedAt, locale, dateLocaleSettings) ?? '—'}
             </p>
           </SectionCard>
         ),
@@ -4147,6 +4151,7 @@ function ScopedSalesDocumentDetail({
     shippingMethodOptions,
     t,
     locale,
+    dateLocaleSettings,
     kind,
     saveShortcutLabel,
   ])
@@ -4887,7 +4892,7 @@ function ScopedSalesDocumentDetail({
             </Badge>
           ) : undefined}
           menuActions={kind === 'quote' ? ([
-            { id: 'convert', label: t('sales.documents.detail.convertToOrder', 'Convert to order'), icon: ArrowRightLeft, onSelect: () => void handleConvert(), disabled: converting, loading: converting },
+            { id: 'convert', label: t('sales.documents.detail.convertToOrder', 'Convert to order'), icon: ArrowRightLeft, onSelect: () => void handleConvert(), disabled: converting || quoteCanceled, loading: converting },
             { id: 'send', label: t('sales.quotes.send.action', 'Send to customer'), icon: Send, onSelect: () => { void openSendDialog() }, disabled: !contactEmail || sending || loadingSendDefaults, loading: sending || loadingSendDefaults },
           ] satisfies ActionItem[]).filter((action) => action.id !== 'send' || canSendQuote) : undefined}
           onDelete={() => void handleDelete()}
@@ -4926,9 +4931,9 @@ function ScopedSalesDocumentDetail({
             label={t('sales.documents.detail.date', 'Date')}
             // Two readings on purpose. `placedAt` is settable from this date input, so it is
             // stored as UTC midnight and must be read back in UTC or the field flips a day west
-            // of UTC. `createdAt` is only ever stamped from a clock — a real instant, whose local
-            // day is the one to show.
-            value={toUtcDateInputValue(record?.placedAt) ?? toDateInputValue(record?.createdAt)}
+            // of UTC. `createdAt` is only ever stamped from a clock — a real instant, whose day
+            // in the active display time zone matches "Created" below.
+            value={toUtcDateInputValue(record?.placedAt) ?? toDateInputValue(record?.createdAt, dateLocaleSettings.timeZone)}
             emptyLabel={t('sales.documents.detail.empty', 'Not set')}
             onSave={handleUpdatePlacedAt}
             inputType="date"
@@ -4937,7 +4942,7 @@ function ScopedSalesDocumentDetail({
             saveLabel={t('customers.people.detail.inline.saveShortcut')}
             renderDisplay={({ value, emptyLabel }) => (
               <span className="text-sm text-muted-foreground">
-                {formatDisplayDate(value, locale) ?? emptyLabel}
+                {formatDisplayDate(value, locale, dateLocaleSettings) ?? emptyLabel}
               </span>
             )}
           />

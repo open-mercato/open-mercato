@@ -338,7 +338,9 @@ Returns on error: error message with appropriate detail.`,
     }
 
     // Check if action was already processed
-    if (action.status !== 'pending' && action.status !== 'failed') {
+    const resume = (action.status === 'executed' && action.createdEntityId && action.executionError)
+      || (action.status === 'processing' && (action.actionType === 'create_order' || action.actionType === 'create_quote'))
+    if (action.status !== 'pending' && action.status !== 'failed' && !resume) {
       return { error: 'Action already processed', status: action.status }
     }
 
@@ -371,7 +373,7 @@ Returns on error: error message with appropriate detail.`,
 
     if (!result.success) {
       if (result.statusCode === 409) {
-        return { error: 'Action already processed', status: 'accepted' }
+        return { error: 'Action no longer available for approval', status: 'conflict' }
       }
       if (result.statusCode === 403) {
         return {
@@ -392,6 +394,7 @@ Returns on error: error message with appropriate detail.`,
 
     return {
       ok: true,
+      ...(result.warning && { warning: result.warning }),
       createdEntityId: result.createdEntityId ?? null,
       createdEntityType: result.createdEntityType ?? null,
     }

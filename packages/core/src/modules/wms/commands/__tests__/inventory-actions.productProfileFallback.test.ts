@@ -80,7 +80,7 @@ function createEm() {
     persist: jest.fn(),
     flush: jest.fn(async () => undefined),
     getReference: jest.fn((_entity: unknown, id: string) => ({ id })),
-    execute: jest.fn(async () => undefined),
+    execute: jest.fn(async () => [{ id: VARIANT_ID }]),
     getConnection: jest.fn(() => ({ execute })),
     getTransactionContext: jest.fn(() => TRANSACTION_CONTEXT),
     fork: jest.fn(),

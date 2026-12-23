@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
+import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -12,7 +13,9 @@ import {
 } from '../../../lib/collabToken'
 import { resolveUserLabels } from '../../../lib/userLabels'
 import { resolveCollaborationUserColor } from '../../../lib/collaborationAwareness'
-import { resolveDocumentsCollaborationEndpoint } from '../../../lib/collabEndpoint'
+import { resolveServerCollaborationRuntime } from '../../../lib/collabEndpoint'
+import { withCollaborationGeneration } from '../../../lib/collabCloseEvents'
+import { loadDocumentCollaborationGeneration } from '../../../lib/contentService'
 import { resolvePermission } from '../../../lib/permissions'
 import {
   loadDocumentArchivedState,
@@ -25,12 +28,14 @@ import {
 } from '../../_shared'
 
 type RouteContext = {
+  auth?: AuthContext
   params: Promise<{ id: string }> | { id: string }
 }
 
 const collabTokenResponseSchema = z.object({
   token: z.string(),
   url: z.string().nullable(),
+  collaborationStatus: z.enum(['disabled', 'misconfigured', 'configured']).optional(),
   documentId: z.string(),
   tier: z.enum(['owner', 'editor', 'commenter', 'viewer']),
   expiresInSec: z.number(),
@@ -69,8 +74,8 @@ function warnCollabEndpointInvalidOnce(): void {
   if (warnedCollabEndpointInvalid) return
   warnedCollabEndpointInvalid = true
   logger.warn(
-    'Ignoring NEXT_PUBLIC_DOCUMENTS_COLLAB_URL because it is not a valid browser-reachable '
-    + 'ws(s) endpoint; collaboration is disabled and clients fall back to non-collaborative editing.',
+    'Invalid collaboration configuration. Check DOCUMENTS_COLLAB_URL or NEXT_PUBLIC_DOCUMENTS_COLLAB_URL '
+    + 'and run mercato documents doctor.',
   )
 }
 
@@ -78,7 +83,7 @@ export async function GET(request: Request, context: RouteContext): Promise<Resp
   try {
     const params = await context.params
     const id = params.id
-    const ctx = await resolveDocumentsContext(request, ['documents.view'])
+    const ctx = await resolveDocumentsContext(request, ['documents.view'], context.auth)
     // The collaboration sidecar currently reauthorizes the signed user
     // identity and has no API-key subject with which to reload the key's
     // restricted ACL/roles. Do not mint a token that would silently promote a
@@ -113,16 +118,18 @@ export async function GET(request: Request, context: RouteContext): Promise<Resp
       ?? translations.translate('documents.users.unknown', 'Unknown user')
     const userColor = resolveCollaborationUserColor(userId)
     const readOnly = !capabilities.canEdit
+    const { mode, endpoint, error } = resolveServerCollaborationRuntime()
     if (!isCollabTokenV2Ready()) {
       // A misconfigured capability secret must degrade to the same graceful
       // non-collaborative response as an unset NEXT_PUBLIC_DOCUMENTS_COLLAB_URL
       // (url: null) instead of a 500 the client would classify as transient
       // and retry until its fallback timer.
-      warnCollabTokenSecretNotReadyOnce()
+      if (mode !== 'off') warnCollabTokenSecretNotReadyOnce()
       return NextResponse.json(
         {
           token: '',
           url: null,
+          collaborationStatus: mode === 'off' ? 'disabled' : 'misconfigured',
           documentId: id,
           tier: relationshipTier,
           expiresInSec: COLLAB_TOKEN_TTL_SECONDS,
@@ -140,10 +147,14 @@ export async function GET(request: Request, context: RouteContext): Promise<Resp
         { headers: { 'Cache-Control': 'private, no-store' } },
       )
     }
-    const collaborationEndpoint = resolveDocumentsCollaborationEndpoint()
-    if (process.env.NEXT_PUBLIC_DOCUMENTS_COLLAB_URL && !collaborationEndpoint) {
-      warnCollabEndpointInvalidOnce()
-    }
+    if (error) warnCollabEndpointInvalidOnce()
+    // Missing legacy content rows are initialized by the sidecar at generation 1.
+    const url = endpoint
+      ? withCollaborationGeneration(endpoint, await loadDocumentCollaborationGeneration(ctx.em, id, {
+        tenantId: ctx.tenantId,
+        organizationId: ctx.organizationId,
+      }) ?? 1)
+      : null
     const token = mintCollabTokenV2({
       userId,
       tenantId: ctx.tenantId,
@@ -161,7 +172,8 @@ export async function GET(request: Request, context: RouteContext): Promise<Resp
     return NextResponse.json(
       {
         token,
-        url: collaborationEndpoint,
+        url,
+        collaborationStatus: mode === 'off' ? 'disabled' : url ? 'configured' : 'misconfigured',
         documentId: id,
         tier: relationshipTier,
         expiresInSec: COLLAB_TOKEN_TTL_SECONDS,
@@ -200,4 +212,5 @@ export const openApi: OpenApiRouteDoc = withDocumentsContextErrors({
   },
 })
 
-export default { GET }
+const route = { GET }
+export default route

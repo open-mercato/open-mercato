@@ -2,13 +2,20 @@
  * @jest-environment jsdom
  */
 import * as React from 'react'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { createCrud } from '@open-mercato/ui/backend/utils/crud'
 
 jest.setTimeout(20000)
 
 const mockApiCall = jest.fn()
 type KindField = { id: string; component?: (props: { value: string; setValue: (next: string) => void }) => React.ReactElement }
-type CapturedCrudFormProps = { fields: KindField[]; hiddenGroupIds?: readonly string[] }
+type CapturedCrudFormProps = {
+  fields: KindField[]
+  hiddenGroupIds?: readonly string[]
+  initialValues: Record<string, unknown>
+  onSubmit: (values: Record<string, unknown>) => Promise<void>
+}
+let capturedForm: CapturedCrudFormProps
 type WrapperProps = { children?: React.ReactNode }
 let capturedFields: KindField[] | undefined
 let capturedHiddenGroupIds: readonly string[] | undefined
@@ -26,9 +33,10 @@ jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
 }))
 
 jest.mock('@open-mercato/ui/backend/CrudForm', () => ({
-  CrudForm: ({ fields, hiddenGroupIds }: CapturedCrudFormProps) => {
-    capturedFields = fields
-    capturedHiddenGroupIds = hiddenGroupIds
+  CrudForm: (props: CapturedCrudFormProps) => {
+    capturedForm = props
+    capturedFields = props.fields
+    capturedHiddenGroupIds = props.hiddenGroupIds
     return <div data-testid="crud-form" />
   },
 }))
@@ -173,6 +181,26 @@ describe('SalesDocumentForm order lines card', () => {
     render(<SalesDocumentForm onCreated={jest.fn()} initialKind={initialKind} />)
     await waitFor(() => expect(capturedFields).toBeDefined())
     expect(capturedHiddenGroupIds).toEqual(['lines'])
+  })
+
+  it('submits the reviewed inbox quote lines and replay key with the document', async () => {
+    const beforeCreate = jest.fn()
+    const onCreated = jest.fn()
+    const inboxPreFill = { beforeCreate, creationKey: 'inbox-ops:action', currencyCode: 'EUR', lineItems: [{ productName: 'Original' }] }
+    render(<SalesDocumentForm onCreated={onCreated} initialKind="quote" inboxPreFill={inboxPreFill} />)
+    await waitFor(() => expect(capturedFields).toBeDefined())
+    expect(capturedHiddenGroupIds).toBeUndefined()
+    const lines = ['One', 'Two', 'Three'].map((name) => ({ payload: { name, quantity: 1 } }))
+    const create = createCrud as jest.Mock
+    create.mockResolvedValueOnce({ result: { id: 'quote' } })
+    await act(async () => { await capturedForm.onSubmit({ ...capturedForm.initialValues, lines }) })
+    expect(beforeCreate).toHaveBeenCalledTimes(1)
+    expect(create).toHaveBeenCalledTimes(1)
+    expect(create).toHaveBeenCalledWith('sales/quotes', expect.objectContaining({
+      creationKey: inboxPreFill.creationKey,
+      lines: lines.map(({ payload }) => ({ ...payload, currencyCode: 'EUR' })),
+    }), expect.anything())
+    expect(onCreated).toHaveBeenCalledWith({ id: 'quote', kind: 'quote' })
   })
 
   it('shows the lines group for an order', async () => {

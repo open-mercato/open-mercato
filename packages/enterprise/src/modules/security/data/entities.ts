@@ -413,6 +413,9 @@ export class SignInMfaReceipt {
   @Property({ name: 'verified_at', type: Date, nullable: true })
   verifiedAt?: Date | null
 
+  @Property({ name: 'verified_device', type: 'jsonb', nullable: true })
+  verifiedDevice?: { deviceId: string; deviceKey: string; isNewDevice: boolean } | null
+
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()
 }

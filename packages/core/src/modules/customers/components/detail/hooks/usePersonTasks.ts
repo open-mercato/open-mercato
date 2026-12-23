@@ -12,6 +12,7 @@ import { hasMoreFromPage } from '@open-mercato/shared/lib/pagination/load-more'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { CUSTOMER_INTERACTION_TASK_SOURCE } from '../../../lib/interactionCompatibility'
 
+const EMPTY_TASKS: TodoLinkSummary[] = []
 const DEFAULT_TODO_SOURCE = CUSTOMER_INTERACTION_TASK_SOURCE
 
 type CustomerTodoRow = {
@@ -178,7 +179,7 @@ function buildLegacyTaskCustomValues(
 
 export function usePersonTasks({
   entityId,
-  initialTasks = [],
+  initialTasks = EMPTY_TASKS,
   pageSize = 20,
   useLegacyReadEndpoint = false,
 }: UsePersonTasksOptions): UsePersonTasksResult {

@@ -21,6 +21,7 @@
 import { NextResponse, type NextRequest } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
+import { executeSubmissionCommand, submissionContext } from '../../../lib/submission-commands'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { DistributionService } from '../../../services/distribution-service'
 import type { FormInvitation, FormDistribution } from '../../../data/entities'
@@ -139,6 +140,11 @@ export async function POST(req: NextRequest) {
     }
 
     const result = await service.beginAnonymous({
+      startSubmission: (input, persistInvitation) => {
+        const ctx = submissionContext(container, req, { ...input, source: 'token', principal: input.startedBy })
+        ctx.beforeSubmissionWrite = persistInvitation
+        return executeSubmissionCommand(ctx, 'start', input)
+      },
       distribution,
       invitation,
       locale: parsed.data.locale ?? null,

@@ -161,11 +161,23 @@ describe('POST /api/checkout/pay/[slug]/submit', () => {
       expect(mockCreatePaymentSession).not.toHaveBeenCalled()
     })
 
+    it('rejects an over-precise USD amount even when tenant precision is 2', async () => {
+      mockCurrencyDecimalPlaces.mockResolvedValue(2)
+      ;(findOneWithDecryption as jest.Mock)
+        .mockResolvedValueOnce({ ...createLink(), customAmountCurrencyCode: 'USD' })
+        .mockResolvedValueOnce(null)
+
+      const response = await submitAmount('10.0051')
+
+      expect(response.status).toBe(400)
+      expect(mockCommandExecute).not.toHaveBeenCalled()
+      expect(mockCreatePaymentSession).not.toHaveBeenCalled()
+    })
+
     it.each([
       { currencyCode: 'USD', decimalPlaces: 4, amount: '10.01', storedAmount: '10.01' },
-      { currencyCode: 'USD', decimalPlaces: 2, amount: '10.0051', storedAmount: '10.01' },
       { currencyCode: 'ETH', decimalPlaces: 18, amount: '1.123456789012345678', storedAmount: '1.123456789012345678' },
-    ])('accepts $currencyCode amount $amount after normal checkout rounding', async ({ currencyCode, decimalPlaces, amount, storedAmount }) => {
+    ])('accepts $currencyCode amount $amount within the currency precision', async ({ currencyCode, decimalPlaces, amount, storedAmount }) => {
       mockCurrencyDecimalPlaces.mockResolvedValue(decimalPlaces)
       const transaction = createTransaction({ currencyCode, amount: storedAmount })
       ;(findOneWithDecryption as jest.Mock)
@@ -180,6 +192,30 @@ describe('POST /api/checkout/pay/[slug]/submit', () => {
       expect(response.status).toBe(201)
       expect(mockCommandExecute).toHaveBeenCalledWith('checkout.transaction.create', expect.anything())
       expect(mockCreatePaymentSession).toHaveBeenCalledWith(expect.objectContaining({ currencyCode, amountExact: storedAmount }))
+    })
+
+    it('preserves exact amounts while ignoring undeclared invalid payer fields', async () => {
+      mockCurrencyDecimalPlaces.mockResolvedValue(18)
+      const amount = '1.123456789012345678'
+      const transaction = createTransaction({ currencyCode: 'ETH', amount })
+      ;(findOneWithDecryption as jest.Mock)
+        .mockResolvedValueOnce({ ...createLink(), customAmountCurrencyCode: 'ETH', collectCustomerDetails: true, customerFieldsSchema: [{ key: 'custom' }] })
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(transaction)
+        .mockResolvedValueOnce({ ...transaction, gatewayTransactionId: GATEWAY_TRANSACTION_ID })
+      mockCommandExecute.mockResolvedValue({ result: { id: TRANSACTION_ID } })
+
+      const response = await POST(new Request('https://merchant.example/api/checkout/pay/donate/submit', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'Idempotency-Key': 'exact-filtered-key-123456', origin: 'https://merchant.example' },
+        body: JSON.stringify({ customerData: { email: 'invalid', custom: 'kept' }, amount }),
+      }), { params: { slug: 'donate' } })
+
+      expect(response.status).toBe(201)
+      expect(mockCommandExecute).toHaveBeenCalledWith('checkout.transaction.create', expect.objectContaining({
+        input: expect.objectContaining({ customerData: { custom: 'kept' } }),
+      }))
+      expect(mockCreatePaymentSession).toHaveBeenCalledWith(expect.objectContaining({ amountExact: amount }))
     })
   })
 
@@ -224,7 +260,9 @@ describe('POST /api/checkout/pay/[slug]/submit', () => {
 
   it('forwards the collected payer email and name to the gateway session metadata', async () => {
     ;(findOneWithDecryption as jest.Mock)
-      .mockResolvedValueOnce({ ...createLink(), collectCustomerDetails: true })
+      .mockResolvedValueOnce({ ...createLink(), collectCustomerDetails: true, customerFieldsSchema: [
+        { key: 'email' }, { key: 'firstName' }, { key: 'lastName' },
+      ] })
       .mockResolvedValueOnce(createTransaction())
       .mockResolvedValueOnce(createTransaction())
       .mockResolvedValueOnce(createTransaction({ gatewayTransactionId: GATEWAY_TRANSACTION_ID }))
@@ -257,6 +295,121 @@ describe('POST /api/checkout/pay/[slug]/submit', () => {
         },
       }),
     )
+  })
+
+  it('drops undeclared customer fields before persistence and gateway metadata', async () => {
+    ;(findOneWithDecryption as jest.Mock)
+      .mockResolvedValueOnce({ ...createLink(), collectCustomerDetails: true, customerFieldsSchema: [{ key: 'custom' }] })
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(createTransaction())
+      .mockResolvedValueOnce(createTransaction({ gatewayTransactionId: GATEWAY_TRANSACTION_ID }))
+    mockCommandExecute.mockResolvedValueOnce({ result: { id: TRANSACTION_ID } })
+    const response = await POST(new Request('https://merchant.example/api/checkout/pay/donate/submit', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'Idempotency-Key': 'filtered-key-123456', origin: 'https://merchant.example' },
+      body: JSON.stringify({ customerData: {
+        email: 'invalid', firstName: 'Injected'.repeat(20), lastName: 'Name', phone: '+123456789', custom: 'kept', unexpected: true,
+      }, amount: 1 }),
+    }), { params: { slug: 'donate' } })
+    expect(response.status).toBe(201)
+    expect(mockCommandExecute).toHaveBeenCalledWith('checkout.transaction.create', expect.objectContaining({
+      input: expect.objectContaining({ customerData: { custom: 'kept' }, firstName: null, lastName: null, email: null, phone: null }),
+    }))
+    expect(mockCreatePaymentSession).toHaveBeenCalledWith(expect.objectContaining({
+      metadata: { checkoutLinkId: LINK_ID, checkoutSlug: 'donate' },
+    }))
+  })
+
+  it('returns all declared field errors with 422 before creating a transaction or gateway session', async () => {
+    ;(findOneWithDecryption as jest.Mock).mockResolvedValueOnce({
+      ...createLink(), collectCustomerDetails: true, customerFieldsSchema: [
+        { key: 'email' }, { key: 'phone' }, { key: 'firstName' },
+      ],
+    })
+    const response = await POST(new Request('https://merchant.example/api/checkout/pay/donate/submit', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'Idempotency-Key': 'invalid-email-123456', origin: 'https://merchant.example' },
+      body: JSON.stringify({ customerData: { email: 'invalid', phone: 'invalid', firstName: 'A'.repeat(101) }, amount: 1 }),
+    }), { params: { slug: 'donate' } })
+    expect(response.status).toBe(422)
+    expect(await response.json()).toEqual(expect.objectContaining({
+      fieldErrors: {
+        'customerData.email': 'checkout.payPage.validation.invalidEmail',
+        'customerData.phone': 'checkout.payPage.validation.invalidPhone',
+        'customerData.firstName': 'checkout.payPage.validation.nameTooLong',
+      },
+    }))
+    expect(mockCommandExecute).not.toHaveBeenCalled()
+    expect(mockCreatePaymentSession).not.toHaveBeenCalled()
+  })
+
+  it('returns localized invalidName errors for non-string declared names', async () => {
+    ;(findOneWithDecryption as jest.Mock).mockResolvedValueOnce({
+      ...createLink(), collectCustomerDetails: true, customerFieldsSchema: [
+        { key: 'firstName' }, { key: 'lastName' },
+      ],
+    })
+    const response = await POST(new Request('https://merchant.example/api/checkout/pay/donate/submit', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'Idempotency-Key': 'invalid-name-type-1234', origin: 'https://merchant.example' },
+      body: JSON.stringify({ customerData: { firstName: 123, lastName: { nested: true } }, amount: 1 }),
+    }), { params: { slug: 'donate' } })
+    expect(response.status).toBe(422)
+    expect(await response.json()).toEqual(expect.objectContaining({
+      fieldErrors: {
+        'customerData.firstName': 'checkout.payPage.validation.invalidName',
+        'customerData.lastName': 'checkout.payPage.validation.invalidName',
+      },
+    }))
+    expect(mockCommandExecute).not.toHaveBeenCalled()
+    expect(mockCreatePaymentSession).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { email: { toString: null }, phone: 'invalid' },
+    { email: 'invalid', phone: { toString: null } },
+  ])('returns combined 422 errors for structured customer values: %p', async (customerData) => {
+    ;(findOneWithDecryption as jest.Mock).mockResolvedValueOnce({
+      ...createLink(), collectCustomerDetails: true, customerFieldsSchema: [
+        { key: 'email' }, { key: 'phone' }, { key: 'firstName' }, { key: 'lastName' },
+      ],
+    })
+    const response = await POST(new Request('https://merchant.example/api/checkout/pay/donate/submit', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'Idempotency-Key': 'structured-email-123456', origin: 'https://merchant.example' },
+      body: JSON.stringify({ customerData: { ...customerData, firstName: 'Jan', lastName: 'Kowalski' }, amount: 1 }),
+    }), { params: { slug: 'donate' } })
+
+    expect(response.status).toBe(422)
+    expect(await response.json()).toEqual(expect.objectContaining({
+      fieldErrors: {
+        'customerData.email': 'checkout.payPage.validation.invalidEmail',
+        'customerData.phone': 'checkout.payPage.validation.invalidPhone',
+      },
+    }))
+    expect(mockCommandExecute).not.toHaveBeenCalled()
+    expect(mockCreatePaymentSession).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { company: [] }, { company: {} }, { company: { toString: null } },
+  ])('rejects unsupported required custom field values: %p', async ({ company }) => {
+    ;(findOneWithDecryption as jest.Mock).mockResolvedValueOnce({
+      ...createLink(), collectCustomerDetails: true,
+      customerFieldsSchema: [{ key: 'company', kind: 'text', required: true }],
+    })
+    const response = await POST(new Request('https://merchant.example/api/checkout/pay/donate/submit', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'Idempotency-Key': 'required-company-123456', origin: 'https://merchant.example' },
+      body: JSON.stringify({ customerData: { company }, amount: 1 }),
+    }), { params: { slug: 'donate' } })
+
+    expect(response.status).toBe(422)
+    expect(await response.json()).toEqual(expect.objectContaining({
+      fieldErrors: { 'customerData.company': 'checkout.payPage.validation.requiredField' },
+    }))
+    expect(mockCommandExecute).not.toHaveBeenCalled()
+    expect(mockCreatePaymentSession).not.toHaveBeenCalled()
   })
 
   it('omits payer metadata when the link does not collect customer details', async () => {
@@ -573,21 +726,36 @@ describe('POST /api/checkout/pay/[slug]/submit', () => {
       expect(mockCreatePaymentSession).not.toHaveBeenCalled()
     })
 
-    it('checks the amount after rounding it to the currency decimals checkout stores', async () => {
+    it('rejects an over-precise custom amount before rounding or reserving the link', async () => {
       useCurrencyDecimalPlaces(2)
       ;(findOneWithDecryption as jest.Mock)
         .mockResolvedValueOnce(createLink())
         .mockResolvedValueOnce(null)
-        .mockResolvedValueOnce(createTransaction({ amount: '10.00' }))
-        .mockResolvedValueOnce(createTransaction({ amount: '10.00', gatewayTransactionId: GATEWAY_TRANSACTION_ID }))
-      mockCommandExecute.mockResolvedValueOnce({ result: { id: TRANSACTION_ID } })
 
       const response = await submitPrecisionRequest('precision-rounded-key-1', { amount: 10.00001 })
 
-      expect(response.status).toBe(201)
-      expect(mockCreatePaymentSession).toHaveBeenCalledWith(
-        expect.objectContaining({ amount: 10, currencyCode: 'USD' }),
-      )
+      expect(response.status).toBe(400)
+      const payload = await response.json()
+      expect(typeof payload.error).toBe('string')
+      expect(payload.error).toContain('10.00001')
+      expect(mockCommandExecute).not.toHaveBeenCalled()
+      expect(mockCreatePaymentSession).not.toHaveBeenCalled()
+    })
+
+    it('rejects 12.345 PLN instead of rounding to 12.35', async () => {
+      useCurrencyDecimalPlaces(2)
+      ;(findOneWithDecryption as jest.Mock)
+        .mockResolvedValueOnce({ ...createLink(), customAmountCurrencyCode: 'PLN' })
+        .mockResolvedValueOnce(null)
+
+      const response = await submitPrecisionRequest('precision-pln-key-1', { amount: '12.345' })
+
+      expect(response.status).toBe(400)
+      const payload = await response.json()
+      expect(payload.error).toContain('12.345')
+      expect(payload.error).toContain('PLN')
+      expect(mockCommandExecute).not.toHaveBeenCalled()
+      expect(mockCreatePaymentSession).not.toHaveBeenCalled()
     })
   })
 

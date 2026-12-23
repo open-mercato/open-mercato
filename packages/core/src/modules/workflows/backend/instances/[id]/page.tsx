@@ -21,7 +21,7 @@ import type { WorkflowInstance, WorkflowEvent, WorkflowDefinition } from '../../
 import { WorkflowGraphReadOnly } from '../../../components/WorkflowGraph'
 import { WorkflowLegend } from '../../../components/WorkflowLegend'
 import { MobileInstanceOverview } from '../../../components/mobile/MobileInstanceOverview'
-import { RunStepInspector } from '../../../components/run/RunStepInspector'
+import { DeferredAgentStatusSpot, RunStepInspector } from '../../../components/run/RunStepInspector'
 import { RunGantt } from '../../../components/run/RunGantt'
 import { RerunStepDialog } from '../../../components/run/RerunStepDialog'
 import { useLiveRunUpdates } from '../../../components/run/useLiveRunUpdates'
@@ -50,7 +50,7 @@ import {
 } from '../../../lib/step-presentation'
 import { useAgentLabels } from '../../../components/run/useAgentLabels'
 import { formatElapsedSince, formatRunDuration } from '../../../lib/run-duration'
-import { resolveWorkflowFailureMessage } from '../../../lib/workflow-failure-message'
+import { localizeRuntimeErrorMessage, resolveWorkflowFailureMessage } from '../../../lib/workflow-failure-message'
 import { isRunMilestoneEvent } from '../../../lib/run-event-tone'
 import type { Node } from '@xyflow/react'
 import { RecordNotFoundState, ErrorMessage } from '@open-mercato/ui/backend/detail'
@@ -603,7 +603,11 @@ export default function WorkflowInstanceDetailPage({ params }: { params?: { id?:
     )
   }
 
-  const failureMessage = resolveWorkflowFailureMessage(instance.errorMessage, instance.errorDetails, t)
+  const failureMessage = resolveWorkflowFailureMessage(
+    instance.errorMessage ? localizeRuntimeErrorMessage(instance.errorMessage, instance.errorDetails, t) : instance.errorMessage,
+    instance.errorDetails,
+    t,
+  )
   const compensationEvents = events.filter(
     (event) => event.eventType.includes('COMPENSATION') || event.eventType.includes('Compensation')
   )
@@ -739,6 +743,12 @@ export default function WorkflowInstanceDetailPage({ params }: { params?: { id?:
                   <span className="font-mono">{waitingExternalAgent.runId}</span>
                 </AlertDescription>
               ) : null}
+              <DeferredAgentStatusSpot
+                deferredAgent={waitingExternalAgent}
+                stepId={instance.currentStepId ?? null}
+                instanceId={id ?? null}
+                placement="banner"
+              />
             </Alert>
           )}
 
@@ -857,6 +867,7 @@ export default function WorkflowInstanceDetailPage({ params }: { params?: { id?:
                     childInstanceIds={selectedStepId ? (childrenByStepId.get(selectedStepId) ?? []).map((child) => child.id) : []}
                     onOpenChildInstance={goToInstance}
                     isLoading={stepsLoading}
+                    instanceId={id ?? null}
                   />
                 </div>
               </div>

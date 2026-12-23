@@ -19,7 +19,14 @@ const mockLoadPersonCompanyLinks = jest.fn()
 const mockSummarizePersonCompanies = jest.fn()
 const mockUserHasAllFeatures = jest.fn()
 
+const mockLoadLastContactedAt = jest.fn(async () => new Map<string, string | null>())
+jest.mock('../../../../lib/interactionRecency', () => ({
+  ...jest.requireActual('../../../../lib/interactionRecency'),
+  loadLastContactedAt: mockLoadLastContactedAt,
+}))
+
 const mockEm = {
+  getMetadata: () => ({ getByClassName: () => undefined }),
   findOne: jest.fn(),
   find: jest.fn(),
   count: jest.fn(),
@@ -161,6 +168,30 @@ describe('GET /api/customers/people/[id] — caching (issue #3663)', () => {
 
   afterAll(() => {
     process.env = ORIGINAL_ENV
+  })
+
+  it('computes the current last contact on both a cache miss and a hit without storing it', async () => {
+    process.env.ENABLE_CRUD_API_CACHE = 'true'
+    const { GET } = await loadRoute()
+    const first = '2026-04-10T09:00:00.000Z'
+    const second = '2026-04-12T10:00:00.000Z'
+    mockLoadLastContactedAt.mockClear()
+      .mockResolvedValueOnce(new Map([[PERSON_ID, first]]))
+      .mockResolvedValueOnce(new Map([[PERSON_ID, second]]))
+    cache.get.mockResolvedValueOnce(null)
+    const miss = await GET(makeRequest(), { params: { id: PERSON_ID } })
+    expect((await miss.json()).person.lastContactedAt).toBe(first)
+    const [key, stored] = cache.set.mock.calls[0]
+    expect(JSON.stringify(stored)).not.toContain('lastContactedAt')
+
+    mockFindOneWithDecryption.mockResolvedValueOnce(buildPerson())
+    cache.get.mockResolvedValueOnce(stored)
+    const hit = await GET(makeRequest(), { params: { id: PERSON_ID } })
+    expect((await hit.json()).person.lastContactedAt).toBe(second)
+    expect(cache.get).toHaveBeenLastCalledWith(key)
+    expect(cache.set).toHaveBeenCalledTimes(1)
+    expect(mockLoadLastContactedAt).toHaveBeenCalledTimes(2)
+    expect(JSON.stringify(stored)).not.toContain('lastContactedAt')
   })
 
   it('does not touch the cache when the crud cache flag is off', async () => {

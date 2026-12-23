@@ -105,6 +105,10 @@ export const REPO_WIDE_GUARDS = [
         scans: 'every packages/* and apps/mercato module acl.ts — localized ACL feature catalog coverage and English title drift (#5500)',
       },
       {
+        path: 'src/modules/customers/commands/__tests__/emailThreadSummaries.test.ts',
+        scans: 'packages and apps — ensures customers.email_thread_summary.create stays excluded from unattended workflow/scheduler/agent allowlists (#13163)',
+      },
+      {
         path: 'src/modules/entities/lib/__tests__/entityAcl.firstPartyCoverage.test.ts',
         scans: 'first-party entity and ACL declarations across packages and apps — relation target permissions (#9106)',
       },
@@ -157,6 +161,10 @@ export const REPO_WIDE_GUARDS = [
         scans: 'packages/ and apps/ — CRUD indexer configuration',
       },
       {
+        path: 'src/modules/dashboards/__tests__/generative-format-boundary.test.ts',
+        scans: 'packages/ and apps/ sources and workspace manifests — the generated-view format stays internal to the dashboards module',
+      },
+      {
         path: 'src/modules/portal/__tests__/boundaryNavigation.test.ts',
         scans: 'every portal source tree under packages/ and apps/ — boundary-crossing portal navigations must be full page loads. The rule exists because the portal (frontend) layout sits above [...slug], so a client-side navigation across the public/authenticated line leaves the previous side\'s chrome painted over the new page (#5678). The guard lives in core while the call sites it protects include packages/ui (the portal shell and hooks) and any module contributing portal pages, so the turbo filter would skip it on exactly the PRs that break it (#5958).',
       },
@@ -206,6 +214,10 @@ export const REPO_WIDE_GUARDS = [
       {
         path: 'src/__tests__/documented-queue-subcommands.test.ts',
         scans: 'apps/docs/docs/**/*.mdx — documented queue subcommands resolve through the real CLI dispatcher (#8511)',
+      },
+      {
+        path: 'src/__tests__/mercato.test.ts',
+        scans: 'docker/scripts and packages/create-app/template/docker/scripts — actual initialization output preserves credential redaction, exit status and marker behavior through both first-run flows (#7822)',
       },
       {
         path: 'src/lib/generators/__tests__/attachment-access.test.ts',
@@ -293,6 +305,10 @@ export const REPO_WIDE_GUARDS = [
       {
         path: 'src/lib/di/__tests__/di-injection-mode.test.ts',
         scans: 'every di.ts and container.ts under packages/ and apps/ — argument-taking asFunction registrations that skip .proxy(), which CLASSIC injection resolves by parameter name and a bundler may rename. The registrations it guards live in core, enterprise and app modules rather than in shared, so the turbo filter never selects this workspace for the PRs that can break them (#5861).',
+      },
+      {
+        path: 'src/lib/retention/__tests__/schedule-uuid-guard.test.ts',
+        scans: 'every apps/* and packages/* source file — forbids new local stableScheduleUuid or stableUuidFromString declarations outside packages/shared/src/lib/retention/schedule.ts (#11210)',
       },
     ],
   },
@@ -497,6 +513,10 @@ export const REPO_WIDE_GUARDS = [
         path: 'src/modules/example_customers_sync/lib/__tests__/customerInteractions.contract.test.ts',
         scans: 'packages/core customers customerInteractionReader — compiles the example_customers_sync local reader shape against the owner service',
       },
+      {
+        path: 'src/__tests__/product-configurator-opt-in.test.ts',
+        scans: 'packages/create-app/template/src/modules.ts — product_configurator is registered only behind OM_ENABLE_PRODUCT_CONFIGURATOR',
+      },
     ],
   },
 ]
@@ -506,6 +526,10 @@ export const REPO_WIDE_GUARDS = [
  * Each entry needs a reason, so the next person can tell "already covered" from "forgotten".
  */
 export const CROSS_PACKAGE_EXCEPTIONS = [
+  {
+    path: 'packages/cli/src/lib/__tests__/documents-collaboration.test.ts',
+    reason: 'Creates a fake Documents package under a per-test mkdtemp app root; its package paths are fixtures, not reads of repository Documents source. The CLI test suite owns this supervisor behavior.',
+  },
   {
     path: 'apps/mercato/src/components/__tests__/DemoFeedbackWidget.test.tsx',
     reason: 'Reads onboarding locale dictionaries as fixture data for the app widget; it does not audit onboarding source. The app-owned Jest suite runs when this component changes, and onboarding owns dictionary validation.',
@@ -605,6 +629,10 @@ export const CROSS_PACKAGE_EXCEPTIONS = [
   {
     path: 'packages/core/src/modules/entities/__tests__/cli-enc-key-003.integration.test.ts',
     reason: 'Live PostgreSQL / testcontainers integration test gated behind OM_PG_INTEGRATION=1; bundles the local CLI entry point from repoRoot rather than auditing other packages statically.',
+  },
+  {
+    path: 'packages/enterprise/src/modules/maintenance/__tests__/store.test.ts',
+    reason: 'Package-local unit test — `apps` is a synthetic temp-dir path and `process.cwd()` only asserts the argument passed to a mocked `createRequire`; it reads nothing outside packages/enterprise.',
   },
 ]
 

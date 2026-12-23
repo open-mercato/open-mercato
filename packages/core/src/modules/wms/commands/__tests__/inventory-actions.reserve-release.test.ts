@@ -63,10 +63,10 @@ function createEm() {
     })),
     persist: jest.fn(),
     flush: jest.fn(async () => undefined),
+    execute: jest.fn(async () => [{ id: VARIANT_ID }]),
     getReference: jest.fn((_entity: unknown, id: string) => ({ id })),
     getConnection: jest.fn(() => ({ execute: jest.fn(async () => []) })),
     getTransactionContext: jest.fn(() => undefined),
-    execute: jest.fn(async () => undefined),
     fork: jest.fn(),
     transactional: jest.fn(),
   }
@@ -615,7 +615,7 @@ describe('wms inventory reserve command', () => {
       em,
       Warehouse,
       { id: WAREHOUSE_ID, organizationId: ORG, tenantId: TENANT, deletedAt: null },
-      { lockMode: LockMode.PESSIMISTIC_WRITE },
+      { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
       { organizationId: ORG, tenantId: TENANT },
     )
     expect(findWithDecryption).not.toHaveBeenCalled()

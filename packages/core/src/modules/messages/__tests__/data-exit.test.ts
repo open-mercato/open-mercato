@@ -117,7 +117,7 @@ describe('messages data-exit GDPR return declaration', () => {
   it('covers 100% of messages ORM entities and migration snapshot tables with disjoint policies and safe columns', () => {
     const { entities, snapshotTables } = loadMessagesOrmAndSnapshot()
     expect(entities).toHaveLength(snapshotTables.length)
-    expect(entities).toHaveLength(7)
+    expect(entities).toHaveLength(8)
 
     const declaredEntities = messagesDataExit.gdprReturn?.entities ?? {}
     const excludedEntities = messagesDataExit.exclude ?? {}

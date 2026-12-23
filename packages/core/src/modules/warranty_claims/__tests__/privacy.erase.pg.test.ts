@@ -6,7 +6,13 @@ import { createKmsService, resetKmsServiceForTests } from '@open-mercato/shared/
 import { EncryptionMap } from '@open-mercato/core/modules/entities/data/entities'
 import { MikroORM, ReflectMetadataProvider } from '@mikro-orm/postgresql'
 import type { StartedTestContainer } from 'testcontainers'
-import { WarrantyClaim, WarrantyClaimEvent, WarrantyClaimLine, WarrantyClaimRegistration } from '../data/entities'
+import {
+  WarrantyClaim,
+  WarrantyClaimEvent,
+  WarrantyClaimLine,
+  WarrantyClaimRegistration,
+  WarrantyClaimReturnLabelOperation,
+} from '../data/entities'
 import { createWarrantyClaimsPrivacyHandler } from '../lib/privacy'
 
 const describeWithPostgres = process.env.OM_PG_INTEGRATION === '1' ? describe : describe.skip
@@ -29,7 +35,14 @@ describeWithPostgres('warranty claim hard deletion on PostgreSQL', () => {
       user: 'warranty_test',
       password: 'warranty_test',
       metadataProvider: ReflectMetadataProvider,
-      entities: [WarrantyClaim, WarrantyClaimLine, WarrantyClaimEvent, WarrantyClaimRegistration, EncryptionMap],
+      entities: [
+        WarrantyClaim,
+        WarrantyClaimLine,
+        WarrantyClaimEvent,
+        WarrantyClaimRegistration,
+        WarrantyClaimReturnLabelOperation,
+        EncryptionMap,
+      ],
     })
     await orm.schema.create()
   }, 120_000)

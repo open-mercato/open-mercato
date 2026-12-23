@@ -2,6 +2,7 @@
 
 import * as React from 'react'
 import { Clock, Search } from 'lucide-react'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { hasFeature } from '@open-mercato/shared/security/features'
 import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
@@ -25,17 +26,13 @@ import { ActivityTimelineFilters } from './ActivityTimelineFilters'
 import { ActivityTimeline } from './ActivityTimeline'
 import { useActivityDelete } from './hooks/useActivityDelete'
 import { useInteractionUndoRefresh } from './hooks/useInteractionUndoRefresh'
+import { runGuardedActivityWrite, type RetryAwareMutationRunner } from './activityRefresh'
 import { resolveAuthorUserNames } from './authorUserLookup'
 import type { ActivitySummary, InteractionSummary } from './types'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('customers')
-
-type GuardedMutationRunner = <T>(
-  operation: () => Promise<T>,
-  mutationPayload?: Record<string, unknown>,
-) => Promise<T>
 
 export type ActivitiesSectionProps = {
   entityId: string | null
@@ -50,12 +47,14 @@ export type ActivitiesSectionProps = {
   dealOptions?: Array<{ id: string; label: string }>
   entityOptions?: Array<{ id: string; label: string }>
   defaultEntityId?: string | null
-  runGuardedMutation?: GuardedMutationRunner
+  runGuardedMutation?: RetryAwareMutationRunner
   refreshKey?: number
   onEditActivity?: (activity: InteractionSummary) => void
   /** Hides the row write actions for a user who cannot manage interactions. */
   readOnly?: boolean
   canViewLegacyActivities?: boolean
+  canViewInteractions?: boolean
+  canMarkDone?: boolean
   /** Interaction type hidden from the timeline by default ('task'). Pass null or an empty string to disable the exclusion. */
   excludeInteractionType?: string | null
   /** Sends the search term and a sort choice to the interactions API, shows the sort control and surfaces failed interaction loads as an error with retry. Callers that omit it keep the local filter over loaded rows. */
@@ -65,6 +64,17 @@ export type ActivitiesSectionProps = {
 }
 
 type HistorySortMode = 'recent' | 'title-asc' | 'title-desc'
+
+type CanonicalPages = { items: InteractionSummary[]; cursor?: string }
+type HistoryPages = {
+  scope: string
+  key: string
+  depth: number
+  browse: CanonicalPages
+  search: CanonicalPages | null
+  legacy: InteractionSummary[]
+  legacyTotalPages: number
+}
 
 type CanonicalInteractionsResponse = { items?: InteractionSummary[]; nextCursor?: string }
 
@@ -101,7 +111,7 @@ function normalizeLegacyActivity(activity: ActivitySummary): InteractionSummary 
     dealTitle: activity.dealTitle ?? null,
     customValues: activity.customValues ?? null,
     createdAt: activity.createdAt,
-    updatedAt: activity.createdAt,
+    updatedAt: activity.updatedAt ?? activity.createdAt,
   }
 }
 
@@ -178,12 +188,14 @@ export function ActivitiesSection({
   onActionChange,
   onLoadingChange,
   onDataRefresh,
-  refreshKey = 0,
+  refreshKey,
   onEditActivity,
   readOnly = false,
   runGuardedMutation,
   excludeInteractionType = 'task',
   canViewLegacyActivities = true,
+  canViewInteractions = true,
+  canMarkDone = true,
   serverHistoryControls = false,
   includeLinked = false,
 }: ActivitiesSectionProps) {
@@ -197,10 +209,13 @@ export function ActivitiesSection({
   const [serverSearchTerm, setServerSearchTerm] = React.useState('')
   const [sortMode, setSortMode] = React.useState<HistorySortMode>('recent')
   const [loadFailed, setLoadFailed] = React.useState(false)
+  const [loadedRefreshKey, setLoadedRefreshKey] = React.useState(refreshKey)
   const [activities, setActivities] = React.useState<InteractionSummary[]>([])
   const [loading, setLoading] = React.useState(false)
   const [hasMore, setHasMore] = React.useState(false)
-  const [loadedPages, setLoadedPages] = React.useState(1)
+  const scopeVersion = useOrganizationScopeVersion()
+  const authorNamesRef = React.useRef(new Map<string, string | null>())
+  const pagesRef = React.useRef<HistoryPages | null>(null)
   const [countsRefreshKey, setCountsRefreshKey] = React.useState(0)
   const searchInputRef = React.useRef<HTMLInputElement>(null)
   const loadSequenceRef = React.useRef(0)
@@ -223,7 +238,6 @@ export function ActivitiesSection({
     if (nextTerm === serverSearchTerm) return
     const timeout = window.setTimeout(() => {
       setServerSearchTerm(nextTerm)
-      setLoadedPages(1)
     }, SEARCH_DEBOUNCE_MS)
     return () => window.clearTimeout(timeout)
   }, [searchTerm, serverHistoryControls, serverSearchTerm])
@@ -243,13 +257,15 @@ export function ActivitiesSection({
     onLoadingChange?.(loading)
   }, [loading, onLoadingChange])
 
-  const loadActivities = React.useCallback(async () => {
+  const loadActivities = React.useCallback(async (append = false) => {
     const loadSequence = loadSequenceRef.current + 1
     loadSequenceRef.current = loadSequence
     const isStale = () => loadSequence !== loadSequenceRef.current
 
     setLoadFailed(false)
     if (!entityId) {
+      pagesRef.current = null
+      setHasMore(false)
       setActivities([])
       setLoading(false)
       return
@@ -257,7 +273,6 @@ export function ActivitiesSection({
 
     setLoading(true)
     try {
-      // Always fetch canonical interactions (new activities are always created here)
       const canonicalParams = new URLSearchParams({
         entityId,
         limit: '50',
@@ -278,11 +293,26 @@ export function ActivitiesSection({
       if (filterDateTo) canonicalParams.set('to', filterDateTo)
 
       const surfaceCanonicalFailure = useCanonicalInteractions || serverHistoryControls
-      const fetchCanonicalPages = async (search?: string) => {
-        const items: InteractionSummary[] = []
-        let cursor: string | undefined
-        let pageIndex = 0
-        do {
+      const scope = JSON.stringify([
+        scopeVersion, entityId, dealId, includeLinked, useCanonicalInteractions, canViewInteractions, canViewLegacyActivities, canListAuthUsers,
+      ])
+      const key = JSON.stringify([scope, canonicalParams.toString(), serverSearchTerm, serverHistoryControls])
+      const current = pagesRef.current?.key === key ? pagesRef.current : null
+      if (pagesRef.current?.scope !== scope) {
+        setActivities([])
+        setHasMore(false)
+      }
+      if (!current) pagesRef.current = null
+      // A host refresh or mutation rebuilds the visible depth from scratch.
+      // An append resumes each stream separately, skipping exhausted streams.
+      const previous = append ? current : null
+      const depth = previous ? previous.depth + 1 : current?.depth ?? 1
+      const fetchCanonicalPages = async (prior?: CanonicalPages | null, search?: string): Promise<CanonicalPages> => {
+        if (!canViewInteractions) return { items: [], cursor: undefined }
+        if (prior && !prior.cursor) return prior
+        const items = prior ? [...prior.items] : []
+        let cursor = prior?.cursor
+        for (let page = previous?.depth ?? 0; page < depth; page++) {
           const params = new URLSearchParams(canonicalParams)
           if (search) params.set('search', search)
           if (cursor) params.set('cursor', cursor)
@@ -291,66 +321,52 @@ export function ActivitiesSection({
           )
           const payload: CanonicalInteractionsResponse = await (surfaceCanonicalFailure
             ? request
-            : request.catch(() => ({ items: [] as InteractionSummary[], nextCursor: undefined })))
-          if (isStale()) return { items, hasMore: false }
+            : request.catch(() => ({ items: [] })))
+          if (isStale()) break
           items.push(...(Array.isArray(payload?.items) ? payload.items : []))
           cursor = typeof payload?.nextCursor === 'string' ? payload.nextCursor : undefined
-          pageIndex += 1
-        } while (cursor && pageIndex < loadedPages)
-        return { items, hasMore: Boolean(cursor) }
+          if (!cursor) break
+        }
+        return { items, cursor }
       }
 
-      // The API search covers title and body. It never covers author, deal or type, so
-      // the rows of the unsearched pages are matched here as well, and those pages keep
-      // "Load more" able to reach such matches.
+      const legacyPages = useCanonicalInteractions || !canViewLegacyActivities
+        ? []
+        : previous
+          ? (depth <= previous.legacyTotalPages ? [depth] : [])
+          : Array.from({ length: depth }, (_, index) => index + 1)
+      const fetchLegacyPage = (page: number) => {
+        const params = new URLSearchParams({
+          entityId,
+          page: String(page),
+          pageSize: '50',
+          sortField: 'occurredAt',
+          sortDir: 'desc',
+        })
+        if (dealId) params.set('dealId', dealId)
+        return readApiResultOrThrow<{ items?: ActivitySummary[]; totalPages?: number }>(
+          `/api/customers/activities?${params.toString()}`,
+        ).catch(() => ({ items: [], totalPages: 1 }))
+      }
+
+      // Browse supplements server search with local author, deal and type matches.
       const lowercaseSearchTerm = serverSearchTerm.toLowerCase()
-      const [browsedPages, searchedPages] = await Promise.all([
-        fetchCanonicalPages(),
-        serverSearchTerm ? fetchCanonicalPages(serverSearchTerm) : Promise.resolve(null),
+      const [browse, search, legacyPayloads] = await Promise.all([
+        fetchCanonicalPages(previous?.browse),
+        serverSearchTerm ? fetchCanonicalPages(previous?.search, serverSearchTerm) : null,
+        Promise.all(legacyPages.map(fetchLegacyPage)),
       ])
       if (isStale()) return
-      const canonicalItems = searchedPages
-        ? dedupeActivitiesById([
-            ...searchedPages.items,
-            ...browsedPages.items.filter((item) => matchesLoadedActivity(item, lowercaseSearchTerm)),
-          ])
-        : browsedPages.items
-      const canonicalHasMore = browsedPages.hasMore || Boolean(searchedPages?.hasMore)
-
-      if (useCanonicalInteractions || !canViewLegacyActivities) {
-        setActivities(sortHistoryActivities(canonicalItems, sortMode))
-        setHasMore(canonicalHasMore)
-        return
+      const legacyItems = previous ? [...previous.legacy] : []
+      let legacyTotalPages = previous?.legacyTotalPages ?? 1
+      for (const payload of legacyPayloads) {
+        if (Array.isArray(payload?.items)) legacyItems.push(...payload.items.map(normalizeLegacyActivity))
+        if (typeof payload?.totalPages === 'number') legacyTotalPages = payload.totalPages
       }
-
-      // In legacy mode, also fetch legacy activities and merge with canonical.
-      // Legacy fallback uses known page numbers, so request every page up front
-      // and resolve them together instead of awaiting each one sequentially.
-      const legacyPageNumbers = Array.from({ length: loadedPages }, (_, index) => index + 1)
-      const legacyPayloads = await Promise.all(
-        legacyPageNumbers.map((legacyPage) => {
-          const legacyParams = new URLSearchParams({
-            entityId,
-            page: String(legacyPage),
-            pageSize: '50',
-            sortField: 'occurredAt',
-            sortDir: 'desc',
-          })
-          if (dealId) legacyParams.set('dealId', dealId)
-          return readApiResultOrThrow<{ items?: ActivitySummary[]; totalPages?: number }>(
-            `/api/customers/activities?${legacyParams.toString()}`,
-          ).catch(() => ({ items: [] as ActivitySummary[], totalPages: 1 }))
-        }),
-      )
-      if (isStale()) return
-      // Merge in page order so timeline ordering stays stable regardless of
-      // which request settles first.
-      const legacyItems: InteractionSummary[] = []
-      let legacyTotalPages = 1
-      for (const legacyPayload of legacyPayloads) {
-        legacyItems.push(...(Array.isArray(legacyPayload?.items) ? legacyPayload.items.map(normalizeLegacyActivity) : []))
-        legacyTotalPages = typeof legacyPayload?.totalPages === 'number' ? legacyPayload.totalPages : legacyTotalPages
-      }
+      pagesRef.current = { scope, key, depth, browse, search, legacy: legacyItems, legacyTotalPages }
+      const canonicalItems = search
+        ? [...search.items, ...browse.items.filter((item) => matchesLoadedActivity(item, lowercaseSearchTerm))]
+        : browse.items
       const legacyFiltered = legacyItems.filter((entry) => {
         if (filterTypes.length > 0 && !filterTypes.includes(entry.interactionType)) return false
         const dateOnly = toDateOnly(entry.occurredAt ?? entry.scheduledAt)
@@ -361,17 +377,15 @@ export function ActivitiesSection({
         return true
       })
 
-      // Merge and deduplicate by id, sort newest first
-      const seen = new Set<string>()
-      const merged: InteractionSummary[] = []
-      for (const item of [...canonicalItems, ...legacyFiltered]) {
-        if (!seen.has(item.id)) {
-          seen.add(item.id)
-          merged.push(item)
-        }
-      }
-      setActivities(sortHistoryActivities(merged, sortMode))
-      setHasMore(canonicalHasMore || legacyTotalPages > loadedPages)
+      const merged = dedupeActivitiesById([...canonicalItems, ...legacyFiltered])
+      if (!previous) authorNamesRef.current.clear()
+      const named = merged.map((item) => {
+        const name = item.authorUserId && !item.authorName && authorNamesRef.current.get(item.authorUserId)
+        return name ? { ...item, authorName: name } : item
+      })
+      setLoadedRefreshKey(refreshKey)
+      setActivities(sortHistoryActivities(named, sortMode))
+      setHasMore(Boolean(browse.cursor || search?.cursor) || legacyTotalPages > depth)
     } catch (error) {
       if (isStale()) return
       logger.error('customers.activities.history failed', { err: error })
@@ -382,11 +396,16 @@ export function ActivitiesSection({
     } finally {
       if (!isStale()) setLoading(false)
     }
-  }, [canViewLegacyActivities, dealId, entityId, excludeInteractionType, filterDateFrom, filterDateTo, filterTypes, includeLinked, loadedPages, useCanonicalInteractions, refreshKey, serverHistoryControls, serverSearchTerm, sortMode])
+  }, [canListAuthUsers, canViewInteractions, canViewLegacyActivities, dealId, entityId, excludeInteractionType, filterDateFrom, filterDateTo, filterTypes, includeLinked, refreshKey, scopeVersion, useCanonicalInteractions, serverHistoryControls, serverSearchTerm, sortMode])
 
-  React.useEffect(() => {
-    setLoadedPages(1)
-  }, [dealId, entityId, filterDateFrom, filterDateTo, filterTypes, useCanonicalInteractions])
+  const refreshAfterActivityChange = React.useCallback(async () => {
+    // Hosts that supply a key advance it when refreshing sibling panels.
+    if (refreshKey === undefined || !onDataRefresh) {
+      await loadActivities()
+      setCountsRefreshKey((current) => current + 1)
+    }
+    await onDataRefresh?.()
+  }, [loadActivities, onDataRefresh, refreshKey])
 
   const handleMarkDone = React.useCallback(async (activityId: string, updatedAt?: string | null) => {
     try {
@@ -398,37 +417,27 @@ export function ActivitiesSection({
             body: JSON.stringify({ id: activityId, occurredAt: new Date().toISOString() }),
           }),
         )
-      if (runGuardedMutation) {
-        await runGuardedMutation(operation, {
-          id: activityId,
-          status: 'done',
-          operation: 'completeActivity',
-        })
-      } else {
-        await operation()
-      }
+      await runGuardedActivityWrite(
+        runGuardedMutation,
+        operation,
+        { id: activityId, status: 'done', operation: 'completeActivity' },
+        refreshAfterActivityChange,
+        'ActivitiesSection',
+      )
       flash(t('customers.activities.actions.markDoneSuccess', 'Activity marked done'), 'success')
-      await loadActivities()
     } catch (err) {
       if (!surfaceRecordConflict(err, t)) {
         logger.warn('Mark done failed', { component: 'ActivitiesSection', activityId, err })
         flash(t('customers.activities.actions.markDoneError', 'Could not mark activity as done'), 'error')
         return
       }
-      await loadActivities()
     }
     try {
-      await Promise.resolve(onDataRefresh?.())
+      await refreshAfterActivityChange()
     } catch (err) {
       logger.warn('Parent refresh after mark done failed', { component: 'ActivitiesSection', activityId, err })
     }
-  }, [loadActivities, onDataRefresh, runGuardedMutation, t])
-
-  const refreshAfterActivityChange = React.useCallback(async () => {
-    await loadActivities()
-    setCountsRefreshKey((current) => current + 1)
-    await Promise.resolve(onDataRefresh?.())
-  }, [loadActivities, onDataRefresh])
+  }, [refreshAfterActivityChange, runGuardedMutation, t])
 
   const { deleteActivity, canDeleteActivity, ConfirmDialogElement } = useActivityDelete({
     runMutation: runGuardedMutation,
@@ -438,20 +447,17 @@ export function ActivitiesSection({
 
   useInteractionUndoRefresh(refreshAfterActivityChange, 'ActivitiesSection')
 
-  const resolvedUserIdsRef = React.useRef(new Set<string>())
-
-  // Resolve missing author names from user IDs
   React.useEffect(() => {
     loadActivities()
-      .then(() => { resolvedUserIdsRef.current = new Set() })
       .catch((err) => logger.warn('loadActivities failed', { component: 'ActivitiesSection', err }))
-  }, [loadActivities])
+    return () => { loadSequenceRef.current += 1 }
+  }, [loadActivities, refreshKey])
 
   React.useEffect(() => {
     if (!canListAuthUsers) return
     const unresolvedIds = new Set<string>()
     for (const a of activities) {
-      if (a.authorUserId && !a.authorName && !resolvedUserIdsRef.current.has(a.authorUserId)) {
+      if (a.authorUserId && !a.authorName && !authorNamesRef.current.has(a.authorUserId)) {
         unresolvedIds.add(a.authorUserId)
       }
     }
@@ -464,7 +470,7 @@ export function ActivitiesSection({
         // Only ids the server actually answered for are remembered. Marking an id whose request
         // failed — or one the server silently dropped past its `?ids=` cap — would leave that
         // author blank for the life of the component, even though the next attempt would work.
-        for (const uid of resolvedIds) resolvedUserIdsRef.current.add(uid)
+        for (const uid of resolvedIds) authorNamesRef.current.set(uid, nameMap.get(uid) ?? null)
         if (nameMap.size > 0) {
           setActivities((prev) =>
             prev.map((a) => {
@@ -516,6 +522,7 @@ export function ActivitiesSection({
 
       <ActivityTimelineFilters
         entityId={entityId}
+        canViewInteractions={canViewInteractions}
         activeTypes={filterTypes}
         dateFrom={filterDateFrom}
         dateTo={filterDateTo}
@@ -532,7 +539,6 @@ export function ActivitiesSection({
             value={sortMode}
             onValueChange={(value) => {
               setSortMode(value as HistorySortMode)
-              setLoadedPages(1)
             }}
           >
             <SelectTrigger
@@ -549,7 +555,7 @@ export function ActivitiesSection({
             </SelectContent>
           </Select>
         ) : undefined}
-        refreshKey={refreshKey + countsRefreshKey}
+        refreshKey={(refreshKey ?? 0) + countsRefreshKey}
       />
 
       {loading && totalCount === 0 ? (
@@ -569,10 +575,11 @@ export function ActivitiesSection({
         <>
           <ActivityTimeline
             activities={visibleActivities}
-            onEdit={onEditActivity}
-            onMarkDone={readOnly ? undefined : handleMarkDone}
+            onEdit={loadedRefreshKey === refreshKey ? onEditActivity : undefined}
+            onMarkDone={readOnly || !canMarkDone ? undefined : handleMarkDone}
             onDelete={readOnly ? undefined : deleteActivity}
             canDelete={canDeleteActivity}
+            runMutation={runGuardedMutation}
           />
           {totalCount > 0 || hasMore ? (
             <div className="flex items-center justify-between gap-3 border-t border-border/60 pt-3">
@@ -585,7 +592,7 @@ export function ActivitiesSection({
                   : allActivitiesLabel}
               </span>
               {hasMore ? (
-                <Button type="button" variant="link" size="sm" onClick={() => setLoadedPages((value) => value + 1)}>
+                <Button type="button" variant="link" size="sm" disabled={loading} onClick={() => { void loadActivities(true) }}>
                   {t('customers.activities.loadMore', 'Load more')}
                 </Button>
               ) : null}
