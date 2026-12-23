@@ -2309,7 +2309,6 @@
   "customers.errors.todo_list_failed": "Kundentasks konnten nicht geladen werden",
   "customers.errors.todo_scope_forbidden": "Dieser Kunde ist in dieser Organisation nicht verfügbar",
   "customers.errors.todo_unlink_failed": "To-do-Verknüpfung konnte nicht gelöst werden",
-  "customers.errors.tooLong": "Dieser Wert ist zu lang",
   "customers.errors.unassign_failed": "Tag konnte nicht entfernt werden",
   "customers.errors.unauthorized": "Nicht autorisiert",
   "customers.errors.validationFailed": "Validierung fehlgeschlagen",

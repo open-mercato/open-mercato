@@ -2309,7 +2309,6 @@
   "customers.errors.todo_list_failed": "No se pudieron cargar las tareas de clientes",
   "customers.errors.todo_scope_forbidden": "El cliente no está disponible en esta organización",
   "customers.errors.todo_unlink_failed": "No se pudo desvincular la tarea",
-  "customers.errors.tooLong": "Este valor es demasiado largo",
   "customers.errors.unassign_failed": "No se pudo quitar la etiqueta",
   "customers.errors.unauthorized": "No autorizado",
   "customers.errors.validationFailed": "La validación falló",

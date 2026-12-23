@@ -2309,7 +2309,6 @@
   "customers.errors.todo_list_failed": "Nie udało się wczytać zadań klientów",
   "customers.errors.todo_scope_forbidden": "Klient jest niedostępny w tej organizacji",
   "customers.errors.todo_unlink_failed": "Nie udało się odpiąć zadania",
-  "customers.errors.tooLong": "Ta wartość jest za długa",
   "customers.errors.unassign_failed": "Nie udało się odpiąć tagu",
   "customers.errors.unauthorized": "Brak autoryzacji",
   "customers.errors.validationFailed": "Walidacja nie powiodła się",

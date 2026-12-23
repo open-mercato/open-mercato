@@ -2309,7 +2309,6 @@
   "customers.errors.todo_list_failed": "Failed to load customer tasks",
   "customers.errors.todo_scope_forbidden": "Customer is not accessible in this organization",
   "customers.errors.todo_unlink_failed": "Failed to unlink todo",
-  "customers.errors.tooLong": "This value is too long",
   "customers.errors.unassign_failed": "Failed to unassign tag",
   "customers.errors.unauthorized": "Unauthorized",
   "customers.errors.validationFailed": "Validation failed",

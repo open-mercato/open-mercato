@@ -2309,7 +2309,6 @@
   "customers.errors.todo_list_failed": "고객 작업을 불러오지 못했습니다",
   "customers.errors.todo_scope_forbidden": "이 조직에서는 고객에 접근할 수 없습니다",
   "customers.errors.todo_unlink_failed": "할 일 연결을 해제하지 못했습니다",
-  "customers.errors.tooLong": "값이 너무 깁니다",
   "customers.errors.unassign_failed": "태그 할당을 해제하지 못했습니다",
   "customers.errors.unauthorized": "권한이 없습니다",
   "customers.errors.validationFailed": "유효성 검사에 실패했습니다",

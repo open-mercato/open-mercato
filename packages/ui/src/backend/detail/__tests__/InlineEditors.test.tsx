@@ -5,6 +5,7 @@
 import * as React from 'react'
 import { DetailReadOnly } from '../DetailReadOnly'
 import { act, fireEvent, screen, within } from '@testing-library/react'
+import { z } from 'zod'
 import { raiseCrudError } from '../../utils/serverErrors'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import {
@@ -361,6 +362,79 @@ describe('InlineTextEditor server validation errors are localized (#5925)', () =
     await submit()
 
     expect(screen.getByText('Enter a valid email address')).toBeInTheDocument()
+  })
+})
+
+describe('inline editors localize default Zod errors (#7552)', () => {
+  const dict = {
+    'ui.forms.errors.tooBig': 'Wartość przekracza maksimum {{maximum}}.',
+    'ui.forms.errors.tooSmall': 'Wartość jest poniżej minimum {{minimum}}.',
+    'ui.forms.errors.invalidType': 'Nieprawidłowy typ wartości.',
+  }
+
+  async function rejectWithServerIssues(schema: z.ZodType, input: unknown): Promise<unknown> {
+    const parsed = schema.safeParse(input)
+    const body = { error: 'Invalid input', details: parsed.error?.issues }
+    const response = { status: 400, text: async () => JSON.stringify(body) } as Response
+    return raiseCrudError(response).catch((err: unknown) => err)
+  }
+
+  async function openAndSave() {
+    act(() => {
+      fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
+    })
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /Save|⌘/ }))
+    })
+  }
+
+  const editors = [
+    {
+      name: 'InlineTextEditor',
+      render: (onSave: jest.Mock) => <InlineTextEditor label="Name" value="Ada" emptyLabel="No name" onSave={onSave} />,
+    },
+    {
+      name: 'InlineMultilineEditor',
+      render: (onSave: jest.Mock) => <InlineMultilineEditor label="Name" value="Ada" emptyLabel="No name" onSave={onSave} />,
+    },
+  ]
+
+  it.each(editors)('$name shows the translated limit for a too long value', async ({ render }) => {
+    const err = await rejectWithServerIssues(z.object({ displayName: z.string().max(200) }), { displayName: 'a'.repeat(201) })
+    renderWithProviders(render(jest.fn().mockRejectedValue(err)), { dict })
+    await openAndSave()
+
+    expect(screen.getByText('Wartość przekracza maksimum 200.')).toBeInTheDocument()
+    expect(screen.queryByText(/Too big/)).not.toBeInTheDocument()
+  })
+
+  it('shows the translated minimum for a too short value', async () => {
+    const err = await rejectWithServerIssues(z.object({ firstName: z.string().min(1) }), { firstName: '' })
+    renderWithProviders(editors[0].render(jest.fn().mockRejectedValue(err)), { dict })
+    await openAndSave()
+
+    expect(screen.getByText('Wartość jest poniżej minimum 1.')).toBeInTheDocument()
+  })
+
+  it('shows the translated type message for a value of the wrong type', async () => {
+    const err = await rejectWithServerIssues(z.object({ displayName: z.string() }), { displayName: 5 })
+    renderWithProviders(editors[0].render(jest.fn().mockRejectedValue(err)), { dict })
+    await openAndSave()
+
+    expect(screen.getByText('Nieprawidłowy typ wartości.')).toBeInTheDocument()
+  })
+
+  it('keeps the validator message key over the generic limit message', async () => {
+    const err = await rejectWithServerIssues(
+      z.object({ taxId: z.string().max(64, 'customers.companies.form.taxId.tooLong') }),
+      { taxId: '1'.repeat(65) },
+    )
+    renderWithProviders(editors[0].render(jest.fn().mockRejectedValue(err)), {
+      dict: { ...dict, 'customers.companies.form.taxId.tooLong': 'NIP jest za długi' },
+    })
+    await openAndSave()
+
+    expect(screen.getByText('NIP jest za długi')).toBeInTheDocument()
   })
 })
 

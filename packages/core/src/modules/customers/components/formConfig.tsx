@@ -87,7 +87,6 @@ import {
   CUSTOMER_EMAIL_INVALID_MESSAGE_KEY,
   CUSTOMER_PHONE_INVALID_MESSAGE_KEY,
   CUSTOMER_URL_INVALID_MESSAGE_KEY,
-  CUSTOMER_VALUE_TOO_LONG_MESSAGE_KEY,
 } from '../data/validators'
 
 export const metadata = {
@@ -912,7 +911,7 @@ export const createPersonFormSchema = () =>
       primaryPhone: z
         .string()
         .trim()
-        .max(50, CUSTOMER_VALUE_TOO_LONG_MESSAGE_KEY)
+        .max(50)
         .refine((value) => isValidPhoneNumber(value), { message: CUSTOMER_PHONE_INVALID_MESSAGE_KEY })
         .optional()
         .or(z.literal(''))
@@ -1354,7 +1353,7 @@ export const createCompanyFormSchema = (options?: Pick<CustomerFormFieldOptions,
       primaryPhone: z
         .string()
         .trim()
-        .max(50, CUSTOMER_VALUE_TOO_LONG_MESSAGE_KEY)
+        .max(50)
         .refine((value) => isValidPhoneNumber(value), { message: CUSTOMER_PHONE_INVALID_MESSAGE_KEY })
         .optional()
         .or(z.literal(''))
@@ -1816,7 +1815,7 @@ const clearableDomainField = () =>
   z
     .string()
     .trim()
-    .max(200, CUSTOMER_VALUE_TOO_LONG_MESSAGE_KEY)
+    .max(200)
     .optional()
     .or(z.literal(''))
     .transform((val) => (val === '' ? null : val))
@@ -1836,7 +1835,7 @@ const clearablePhoneField = () =>
   z
     .string()
     .trim()
-    .max(50, CUSTOMER_VALUE_TOO_LONG_MESSAGE_KEY)
+    .max(50)
     .refine((value) => value === '' || isValidPhoneNumber(value), { message: CUSTOMER_PHONE_INVALID_MESSAGE_KEY })
     .optional()
     .or(z.literal(''))
