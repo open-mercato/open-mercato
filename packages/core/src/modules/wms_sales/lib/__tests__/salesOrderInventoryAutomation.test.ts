@@ -305,13 +305,12 @@ describe('reserveInventoryForConfirmedOrder', () => {
         organizationId: 'org-1',
       },
       {
-        resolve: (name: string) => {
-          if (name === 'em') return em
-          if (name === 'commandBus') return { execute }
-          if (name === 'queryEngine') return queryEngine
-          if (name === 'featureTogglesService') return featureTogglesService
-          throw new Error(`Unexpected resolve: ${name}`)
-        },
+        ...eventContext({
+          em: () => em,
+          commandBus: () => ({ execute }),
+          queryEngine: () => queryEngine,
+          featureTogglesService: () => featureTogglesService,
+        }),
       },
     )
 
