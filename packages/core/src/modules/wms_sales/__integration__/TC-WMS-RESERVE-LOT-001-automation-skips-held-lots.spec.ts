@@ -24,7 +24,7 @@ import {
   fetchReservations,
   postAction,
   toNumber,
-} from './helpers/wmsFixtures'
+} from '../../wms/__integration__/helpers/wmsFixtures'
 
 export const integrationMeta = {
   dependsOnModules: ['wms', 'catalog', 'sales', 'wms_sales', 'feature_toggles'],

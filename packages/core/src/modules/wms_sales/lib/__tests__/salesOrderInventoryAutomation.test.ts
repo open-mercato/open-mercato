@@ -261,7 +261,7 @@ describe('reserveInventoryForConfirmedOrder', () => {
     const queryEngine = {
       query: jest
         .fn()
-        .mockResolvedValueOnce({ items: [{ id: 'order-1', order_number: 'SO-LOT' }] })
+        .mockResolvedValueOnce({ items: [{ id: 'order-1', order_number: 'SO-LOT', status: 'confirmed' }] })
         .mockResolvedValueOnce({
           items: [
             {
@@ -275,7 +275,7 @@ describe('reserveInventoryForConfirmedOrder', () => {
         }),
     }
 
-    const em = { fork: () => ({}) }
+    const em = { fork: () => forkWithLockTransaction() }
     const featureTogglesService = {
       getBoolConfig: jest.fn().mockResolvedValue({ ok: true, value: true }),
       invalidateIsEnabledCacheByKey: jest.fn().mockResolvedValue(undefined),
@@ -316,6 +316,7 @@ describe('reserveInventoryForConfirmedOrder', () => {
           }),
         ],
       }),
+      { tenantId: 'tenant-1', organizationId: 'org-1' },
     )
     const balanceCall = findWithDecryptionMock.mock.calls.find((call) => call[1] === InventoryBalance)
     expect(balanceCall?.[3]).toEqual(expect.objectContaining({ populate: expect.arrayContaining(['lot']) }))
