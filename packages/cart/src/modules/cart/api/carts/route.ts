@@ -9,6 +9,7 @@ import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+import { resolveFeatureScopedOrganizationIds } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { E } from '#generated/entities.ids.generated'
 import { Cart, CartLine } from '../../data/entities'
 import { cartAdminListQuerySchema, type CartAdminListQuery } from '../../data/validators'
@@ -94,6 +95,8 @@ export function toCartAdminListRow(item: unknown): ListRow {
   }
 }
 
+const authorizedCartKinds = new WeakMap<CrudCtx, CartAdminListQuery['kind']>()
+
 async function assertProposalsViewGranted(ctx: CrudCtx): Promise<void> {
   const auth = ctx.auth
   const rbac = tryResolve<RbacService>(ctx.container, 'rbacService')
@@ -109,6 +112,21 @@ async function assertProposalsViewGranted(ctx: CrudCtx): Promise<void> {
   throw new CrudHttpError(403, {
     error: translate('cart.admin.errors.proposalsViewRequired', 'Viewing proposal carts requires the proposal view permission.'),
   })
+}
+
+async function narrowProposalOrganizations(ctx: CrudCtx): Promise<void> {
+  const auth = ctx.auth
+  if (ctx.selectedOrganizationId || auth?.orgId) return
+  ctx.organizationIds = auth?.sub && auth.tenantId
+    ? await resolveFeatureScopedOrganizationIds({
+        em: ctx.container.resolve<EntityManager>('em'),
+        rbac: ctx.container.resolve<RbacService>('rbacService'),
+        subject: auth.sub,
+        tenantId: auth.tenantId,
+        organizationIds: ctx.organizationIds,
+        requiredFeatures: [CART_PROPOSALS_VIEW_FEATURE],
+      }) ?? ctx.organizationIds
+    : []
 }
 
 function groupIdsByOrganization(items: ListRow[], readId: (row: ListRow) => string | null): Map<string, Set<string>> {
@@ -192,9 +210,10 @@ export const cartAdminListCrud = makeCrudRoute<never, never, CartAdminListQuery>
     },
     defaultSort: { field: 'lastActivityAt', dir: 'desc' },
     tiebreakSortField: 'id',
-    buildFilters: (query) => {
-      const filters: Record<string, unknown> = { kind: { $eq: query.kind } }
-      if (query.kind === 'proposal' && query.proposedToCartId) filters.proposed_to_cart_id = { $eq: query.proposedToCartId }
+    buildFilters: (query, ctx) => {
+      const kind = authorizedCartKinds.get(ctx) ?? 'basket'
+      const filters: Record<string, unknown> = { kind: { $eq: kind } }
+      if (kind === 'proposal' && query.proposedToCartId) filters.proposed_to_cart_id = { $eq: query.proposedToCartId }
       if (query.status) filters.status = { $eq: query.status }
       if (query.channel) filters.channel = { $eq: query.channel }
       if (query.storeId) filters.store_id = { $eq: query.storeId }
@@ -212,7 +231,11 @@ export const cartAdminListCrud = makeCrudRoute<never, never, CartAdminListQuery>
   },
   hooks: {
     beforeList: async (query, ctx) => {
-      if (query.kind === 'proposal') await assertProposalsViewGranted(ctx)
+      if (query.kind === 'proposal') {
+        await assertProposalsViewGranted(ctx)
+        await narrowProposalOrganizations(ctx)
+      }
+      authorizedCartKinds.set(ctx, query.kind)
     },
     afterList: async (res, ctx) => {
       const payload = res as { items?: ListRow[] }

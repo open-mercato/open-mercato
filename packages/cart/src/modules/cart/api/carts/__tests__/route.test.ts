@@ -14,7 +14,7 @@ import { CartLine } from '../../../data/entities'
 
 type CartAdminListOpts = {
   list: {
-    buildFilters: (query: Record<string, unknown>) => Record<string, unknown>
+    buildFilters: (query: Record<string, unknown>, ctx: unknown) => Record<string, unknown>
     transformItem: (item: unknown) => Record<string, unknown>
   }
   hooks: {
@@ -45,6 +45,12 @@ function makeCtx(options: { customerEntity?: boolean; granted?: boolean; tenantI
     },
     userHasAllFeatures,
   }
+}
+
+async function listFilters(query: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const { ctx } = makeCtx({ granted: true })
+  await opts.hooks.beforeList(query, ctx)
+  return opts.list.buildFilters(query, ctx)
 }
 
 async function capture(promise: Promise<unknown>): Promise<unknown> {
@@ -96,8 +102,8 @@ describe('cart admin list — query schema', () => {
 })
 
 describe('cart admin list — buildFilters', () => {
-  it('filters the kind and narrows by every supplied filter', () => {
-    const filters = opts.list.buildFilters(
+  it('filters the kind and narrows by every supplied filter', async () => {
+    const filters = await listFilters(
       cartAdminListQuerySchema.parse({
         status: 'active',
         channel: 'storefront',
@@ -119,15 +125,26 @@ describe('cart admin list — buildFilters', () => {
     })
   })
 
-  it('omits every optional filter when none is named', () => {
-    expect(opts.list.buildFilters(cartAdminListQuerySchema.parse({}))).toEqual({ kind: { $eq: 'basket' } })
+  it('omits every optional filter when none is named', async () => {
+    expect(await listFilters(cartAdminListQuerySchema.parse({}))).toEqual({ kind: { $eq: 'basket' } })
   })
 
-  it('filters proposals by their target basket', () => {
-    expect(opts.list.buildFilters(cartAdminListQuerySchema.parse({ kind: 'proposal', proposedToCartId: PROPOSED_TO }))).toEqual({
+  it('filters proposals by their target basket', async () => {
+    expect(await listFilters(cartAdminListQuerySchema.parse({ kind: 'proposal', proposedToCartId: PROPOSED_TO }))).toEqual({
       kind: { $eq: 'proposal' },
       proposed_to_cart_id: { $eq: PROPOSED_TO },
     })
+  })
+
+  it.each(['basket', 'proposal'])('keeps the authorized %s kind when a full export drops the query filters', async (kind) => {
+    const { ctx } = makeCtx({ granted: true })
+    await opts.hooks.beforeList(cartAdminListQuerySchema.parse({ kind }), ctx)
+
+    expect(opts.list.buildFilters({}, ctx)).toEqual({ kind: { $eq: kind } })
+  })
+
+  it('lists baskets only when no kind was authorized', () => {
+    expect(opts.list.buildFilters({ kind: 'proposal' }, makeCtx().ctx)).toEqual({ kind: { $eq: 'basket' } })
   })
 })
 
@@ -143,6 +160,33 @@ describe('cart admin list — kind=proposal needs cart.proposals.view (D-R5-CA4)
   it('lets a caller holding the feature through', async () => {
     const { ctx } = makeCtx({ granted: true })
     await expect(opts.hooks.beforeList(cartAdminListQuerySchema.parse({ kind: 'proposal' }), ctx)).resolves.toBeUndefined()
+  })
+
+  it('returns only organizations that grant the proposal view when all organizations are selected', async () => {
+    const resolveFeatureOrganizationAccess = jest.fn(async () => ({
+      unrestricted: false,
+      filterOrganizationIds: (candidates: Array<{ id: string }>) => (
+        candidates.filter(({ id }) => id === 'org-b').map(({ id }) => id)
+      ),
+    }))
+    const registry: Record<string, unknown> = {
+      em: { find: async () => [{ id: 'org-a', ancestorIds: [] }, { id: 'org-b', ancestorIds: [] }] },
+      rbacService: { userHasAllFeatures: async () => true, resolveFeatureOrganizationAccess },
+    }
+    const ctx = {
+      container: { resolve: (name: string) => registry[name] },
+      auth: { sub: 'user-1', tenantId: 'tenant-1', orgId: null },
+      selectedOrganizationId: null,
+      organizationIds: ['org-a', 'org-b'],
+      organizationScope: null,
+    }
+
+    await opts.hooks.beforeList(cartAdminListQuerySchema.parse({}), ctx)
+    expect(ctx.organizationIds).toEqual(['org-a', 'org-b'])
+
+    await opts.hooks.beforeList(cartAdminListQuerySchema.parse({ kind: 'proposal' }), ctx)
+    expect(ctx.organizationIds).toEqual(['org-b'])
+    expect(resolveFeatureOrganizationAccess).toHaveBeenCalledWith('user-1', ['cart.proposals.view'], { tenantId: 'tenant-1' })
   })
 
   it('does not check the feature for baskets', async () => {

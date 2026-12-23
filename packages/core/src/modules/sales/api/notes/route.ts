@@ -1,10 +1,11 @@
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { makeCrudRoute, type CrudCtx } from '@open-mercato/shared/lib/crud/factory'
-import { CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, forbidden, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+import { resolveFeatureScopedOrganizationIds } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { SalesNote, type SalesDocumentKind } from '../../data/entities'
 import { noteCreateSchema, noteUpdateSchema } from '../../data/validators'
 import { withScopedPayload } from '../utils'
@@ -32,6 +33,8 @@ const listSchema = z
 
 type NoteListQuery = z.infer<typeof listSchema>
 type NoteAction = 'view' | 'manage'
+
+const authorizedNoteContexts = new WeakMap<CrudCtx, { contextType: SalesDocumentKind | null }>()
 
 const noteFeatureByContext: Record<SalesDocumentKind, Record<NoteAction, string>> = {
   order: { view: 'sales.orders.view', manage: 'sales.orders.manage' },
@@ -85,6 +88,21 @@ async function ensureNotePermission(
   }
 }
 
+async function narrowNoteOrganizations(ctx: CrudCtx, contextType: SalesDocumentKind | null): Promise<void> {
+  const auth = ctx.auth
+  if (ctx.selectedOrganizationId || auth?.orgId) return
+  ctx.organizationIds = auth?.sub && auth.tenantId
+    ? await resolveFeatureScopedOrganizationIds({
+        em: ctx.container.resolve<EntityManager>('em'),
+        rbac: ctx.container.resolve<RbacService>('rbacService'),
+        subject: auth.sub,
+        tenantId: auth.tenantId,
+        organizationIds: ctx.organizationIds,
+        requiredFeatures: requiredNoteFeatures('view', contextType),
+      }) ?? ctx.organizationIds
+    : []
+}
+
 async function loadNoteForPermission(
   ctx: CrudCtx,
   id: string,
@@ -136,7 +154,10 @@ const crud = makeCrudRoute({
   hooks: {
     beforeList: async (query, ctx) => {
       const { translate } = await resolveTranslations()
-      await ensureNotePermission(ctx, 'view', resolveNoteListContextType(query as NoteListQuery), translate)
+      const contextType = resolveNoteListContextType(query as NoteListQuery)
+      await ensureNotePermission(ctx, 'view', contextType, translate)
+      await narrowNoteOrganizations(ctx, contextType)
+      authorizedNoteContexts.set(ctx, { contextType })
     },
   },
   list: {
@@ -161,10 +182,15 @@ const crud = makeCrudRoute({
       createdAt: 'created_at',
       updatedAt: 'updated_at',
     },
-    buildFilters: async (query: any) => {
+    buildFilters: async (query: any, ctx) => {
+      const authorized = authorizedNoteContexts.get(ctx)
+      if (!authorized) {
+        const { translate } = await resolveTranslations()
+        throw forbidden(translate('api.errors.forbidden', 'Forbidden'))
+      }
       const filters: Record<string, any> = {}
       if (query.contextId) filters.context_id = { $eq: query.contextId }
-      if (query.contextType) filters.context_type = { $eq: query.contextType }
+      if (authorized.contextType) filters.context_type = { $eq: authorized.contextType }
       if (query.orderId) filters.order_id = { $eq: query.orderId }
       if (query.quoteId) filters.quote_id = { $eq: query.quoteId }
       return filters
