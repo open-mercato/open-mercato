@@ -11,6 +11,7 @@ import { createScopedApiHelpers } from '@open-mercato/shared/lib/api/scoped'
 import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
+import { isFormCompilationError } from '../services/form-version-compiler'
 
 const logger = createLogger('forms').child({ component: 'api' })
 
@@ -77,6 +78,12 @@ export function handleRouteError(scope: string, error: unknown): NextResponse {
   // hand-roll this: `{ error, details: issues }` at 400.
   if (error instanceof z.ZodError) {
     return NextResponse.json({ error: 'forms.errors.invalid_payload', details: error.issues }, { status: 400 })
+  }
+  if (isFormCompilationError(error)) {
+    return NextResponse.json(
+      { error: 'forms.errors.schema_invalid', code: error.code, path: error.path, message: error.message },
+      { status: 422 },
+    )
   }
   logger.error('forms route failed', { scope, err: error })
   return NextResponse.json({ error: 'forms.errors.internal' }, { status: 500 })

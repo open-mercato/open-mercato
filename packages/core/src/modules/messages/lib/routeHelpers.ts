@@ -1,4 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import type { z } from 'zod'
+import { isSchedulingAvailableFor } from './scheduledSend'
 import { resolveRequestContext } from '@open-mercato/shared/lib/api/context'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -12,6 +14,7 @@ import {
   resolveActorFeatures,
   resolveMessageChannelThreadAccess,
 } from './channelThreadAccess'
+import { isTechnicalSenderMessage } from './technicalSender'
 
 export function hasOrganizationAccess(
   scopeOrganizationId: string | null,
@@ -151,17 +154,21 @@ export type MessageReadAccess = {
 export async function resolveMessageReadAccess(
   ctx: ChannelThreadCallerContext,
   scope: MessageScope,
-  message: Pick<Message, 'id' | 'senderUserId' | 'visibility' | 'threadId' | 'sourceEntityType'>,
+  message: Pick<Message, 'id' | 'senderUserId' | 'visibility' | 'threadId' | 'sourceEntityType'> & {
+    idempotencyKey?: string | null
+  },
   preloaded?: { recipient: MessageRecipient | null },
 ): Promise<MessageReadAccess> {
+  const em = ctx.container.resolve('em') as EntityManager
   const recipient = preloaded
     ? preloaded.recipient
-    : await (ctx.container.resolve('em') as EntityManager).findOne(MessageRecipient, {
+    : await em.findOne(MessageRecipient, {
         messageId: message.id,
         recipientUserId: scope.userId,
         deletedAt: null,
       })
   const isSender = message.senderUserId === scope.userId
+    && !(await isTechnicalSenderMessage(ctx.container, em, scope, message))
   const hasChannelThreadAccess = await hasChannelThreadReadAccess(ctx, scope, message)
   const isParticipant = isSender || Boolean(recipient)
   return {
@@ -260,4 +267,23 @@ export async function canUseMessageEmailFeature(
     })
     return false
   }
+}
+
+/** First message per top-level field of a zod error, e.g. `{ scheduledAt: 'messages.errors.scheduleInPast' }`. */
+export function buildValidationFieldErrors(error: z.ZodError): Record<string, string> {
+  const fieldErrors: Record<string, string> = {}
+  for (const issue of error.issues) {
+    const field = issue.path[0]
+    if (field === undefined || String(field) in fieldErrors) continue
+    fieldErrors[String(field)] = issue.message
+  }
+  return fieldErrors
+}
+
+/** Scheduling needs the scheduler module and an organization, whose release tick sends the message. */
+export async function refuseUnsupportedSchedule(container: unknown, organizationId: string | null | undefined): Promise<Response | null> {
+  if (isSchedulingAvailableFor(container, organizationId)) return null
+  const { translate } = await resolveTranslations()
+  const error = translate('messages.errors.schedulingUnavailable', 'Scheduled sending is not available.')
+  return Response.json({ error, fieldErrors: { scheduledAt: error } }, { status: 422 })
 }

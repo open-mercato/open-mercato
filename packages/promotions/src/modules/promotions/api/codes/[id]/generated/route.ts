@@ -9,9 +9,11 @@ import { isOrganizationReadAccessAllowed } from '@open-mercato/core/modules/dire
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CrudHttpError, isCrudHttpError, notFound, translateCrudErrorBody } from '@open-mercato/shared/lib/crud/errors'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
+import { buildIlikeTerm } from '@open-mercato/shared/lib/db/buildIlikeTerm'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { Code, GeneratedCode } from '../../../../data/entities'
+import { normalizeCodeString } from '../../../../lib/code-service'
 
 // Release 4 PLAN.md Step 6.4 / SPEC-055 §API Contracts `GET
 // /api/promotions/codes/[id]/generated`: "Paginated list of GeneratedCode records. Query:
@@ -31,6 +33,7 @@ const queryParamsSchema = z.object({
   page: z.coerce.number().min(1).default(1),
   pageSize: z.coerce.number().min(1).max(100).default(50),
   active: z.string().optional(),
+  search: z.string().optional(),
 })
 
 const generatedCodeItemSchema = z.object({
@@ -81,6 +84,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
       page: url.searchParams.get('page') ?? undefined,
       pageSize: url.searchParams.get('pageSize') ?? undefined,
       active: url.searchParams.get('active') ?? undefined,
+      search: url.searchParams.get('search') ?? undefined,
     })
 
     const where: Record<string, unknown> = {
@@ -90,6 +94,10 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     }
     const activeFilter = parseBooleanToken(query.active)
     if (activeFilter !== null) where.active = activeFilter
+    const normalizedSearch = normalizeCodeString(query.search ?? '')
+    if (normalizedSearch.length > 0) {
+      where.code = { $ilike: buildIlikeTerm(normalizedSearch) }
+    }
 
     const [rows, total] = await Promise.all([
       em.find(GeneratedCode, where, {
@@ -134,7 +142,8 @@ export const openApi: OpenApiRouteDoc = {
   summary: 'List the generated codes for a dynamic code pool',
   methods: {
     GET: {
-      summary: 'Paginated list of GeneratedCode rows for a code id',
+      summary: 'Paginated list of GeneratedCode rows for a code id (supports optional active and search filters)',
+      query: queryParamsSchema,
       responses: [
         { status: 200, description: 'Paginated generated-code list', schema: generatedCodeListResponseSchema },
         { status: 404, description: 'Promotion code not found (or not visible to the caller)' },

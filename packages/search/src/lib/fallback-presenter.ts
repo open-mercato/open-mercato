@@ -124,6 +124,5 @@ export function extractFallbackPresenter(
   return {
     title,
     subtitle: subtitleParts.length > 0 ? truncateSubtitle(subtitleParts.join(' · ')) : undefined,
-    badge: entityLabel,
   }
 }

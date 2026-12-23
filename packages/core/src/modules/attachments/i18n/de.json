@@ -230,7 +230,6 @@
   "attachments.partitions.table.title": "Titel",
   "attachments.partitions.table.visibility": "Sichtbarkeit",
   "attachments.partitions.title": "Anhang-Partitionen",
-  "attachments.search.badge.section": "Abschnitt",
   "attachments.search.fallback.title": "Dokumentabschnitt",
   "attachments.storage.nav.title": "Speicher",
   "attachments.storageProviders.auth.env": "Umgebungsvariablen",
@@ -317,5 +316,6 @@
   "attachments.structure.status.pending": "In Warteschlange",
   "attachments.structure.status.processing": "Wird verarbeitet",
   "attachments.structure.status.skipped": "Übersprungen",
-  "attachments.structure.summary": "{pages} Seiten — {sections} Abschnitte"
+  "attachments.structure.summary": "{pages} Seiten — {sections} Abschnitte",
+  "search.entityType.attachments.attachment_document_section": "Dokumentabschnitt"
 }
