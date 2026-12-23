@@ -30,7 +30,11 @@ import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createTranslator } from '@open-mercato/shared/lib/i18n/translate'
 import polish from '../../i18n/pl.json'
-import { sendAsUser } from '../send-as-user'
+import {
+  MAX_SEND_AS_USER_HTML_BODY_CHARS,
+  MAX_SEND_AS_USER_PLAIN_BODY_CHARS,
+  sendAsUser,
+} from '../send-as-user'
 import { COMMUNICATION_CHANNELS_QUEUES, getCommunicationChannelsQueue } from '../queue'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { composeMessageSchema } from '@open-mercato/core/modules/messages/data/validators'
@@ -532,6 +536,40 @@ describe('sendAsUser external email admission', () => {
     const result = await sendAsUser(container, actor, input)
     expect(result).toMatchObject({ ok: false, status: 429, error: 'Budget exhausted', headers: { 'retry-after': '60' } })
     expect(created).toHaveLength(0)
+    expect(enqueue).not.toHaveBeenCalled()
+  })
+
+  it('rejects an HTML body over the send-as-user cap before looking up channels or running htmlToText', async () => {
+    const { container, commandBus } = makeContainer()
+    const result = await sendAsUser(container, actor, {
+      ...input,
+      body: { html: '<'.repeat(MAX_SEND_AS_USER_HTML_BODY_CHARS + 1) },
+    })
+
+    expect(result).toMatchObject({
+      ok: false,
+      status: 422,
+      fieldErrors: { body: expect.any(String) },
+    })
+    expect(mockFindOne).not.toHaveBeenCalled()
+    expect(commandBus.execute).not.toHaveBeenCalled()
+    expect(enqueue).not.toHaveBeenCalled()
+  })
+
+  it('rejects a plain body over the send-as-user cap before looking up channels', async () => {
+    const { container, commandBus } = makeContainer()
+    const result = await sendAsUser(container, actor, {
+      ...input,
+      body: { plain: 'a'.repeat(MAX_SEND_AS_USER_PLAIN_BODY_CHARS + 1) },
+    })
+
+    expect(result).toMatchObject({
+      ok: false,
+      status: 422,
+      fieldErrors: { body: expect.any(String) },
+    })
+    expect(mockFindOne).not.toHaveBeenCalled()
+    expect(commandBus.execute).not.toHaveBeenCalled()
     expect(enqueue).not.toHaveBeenCalled()
   })
 })

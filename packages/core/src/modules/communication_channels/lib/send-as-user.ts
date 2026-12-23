@@ -49,6 +49,9 @@ const logger = createLogger('communication_channels')
 const OUTBOUND_REQUIRED_POLICY_IDS_METADATA_KEY = 'outboundRequiredPolicyIds'
 const OUTBOUND_POLICY_CONTEXT_METADATA_KEY = 'outboundPolicyContext'
 
+export const MAX_SEND_AS_USER_PLAIN_BODY_CHARS = 50_000
+export const MAX_SEND_AS_USER_HTML_BODY_CHARS = 100_000
+
 function omitHubOwnedMetadataKeys(metadata: Record<string, unknown> | undefined): Record<string, unknown> {
   const sanitized = omitOutboundAttachments(metadata)
   const {
@@ -165,6 +168,24 @@ export async function sendAsUser(
       status: 422,
       error: t('communication_channels.errors.sendBodyRequired', 'Either body.plain or body.html is required'),
     }
+  }
+  if (typeof input.body.plain === 'string' && input.body.plain.length > MAX_SEND_AS_USER_PLAIN_BODY_CHARS) {
+    const { t } = await resolveTranslations()
+    const error = t(
+      'communication_channels.errors.sendBodyTooLong',
+      'Message body exceeds the maximum length of {max} characters.',
+      { max: MAX_SEND_AS_USER_PLAIN_BODY_CHARS },
+    )
+    return { ok: false, status: 422, error, fieldErrors: { body: error } }
+  }
+  if (typeof input.body.html === 'string' && input.body.html.length > MAX_SEND_AS_USER_HTML_BODY_CHARS) {
+    const { t } = await resolveTranslations()
+    const error = t(
+      'communication_channels.errors.sendBodyTooLong',
+      'Message body exceeds the maximum length of {max} characters.',
+      { max: MAX_SEND_AS_USER_HTML_BODY_CHARS },
+    )
+    return { ok: false, status: 422, error, fieldErrors: { body: error } }
   }
   // Re-validate here (not only in the HTTP route's zod schema) because this
   // facade is also reachable via DI; `input.to[0]` below would otherwise become
