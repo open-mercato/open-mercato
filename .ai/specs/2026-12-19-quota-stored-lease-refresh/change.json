@@ -1,0 +1,81 @@
+{
+  "id": "2026-12-19-quota-stored-lease-refresh",
+  "title": "Quota recovery can claim a just-stored reservation and delete the uploaded object",
+  "track": "bug",
+  "ui": true,
+  "branch": "fix/quota-stored-lease-refresh",
+  "stages": {
+    "diagnose": {
+      "status": "done",
+      "at": "2026-12-19T00:24:49.538Z"
+    },
+    "implement": {
+      "status": "pending"
+    },
+    "verify": {
+      "status": "pending"
+    },
+    "ship": {
+      "status": "pending"
+    }
+  },
+  "repro": {
+    "command": "yarn workspace @open-mercato/core jest src/modules/attachments/lib/__tests__/quota-service.stored-lease.test.ts",
+    "red": {
+      "state": "e74d74bbfbb1",
+      "code": 1,
+      "at": "2026-12-19T00:24:32.700Z"
+    },
+    "green": {
+      "state": "808285bf75b8",
+      "at": "2026-12-19T00:25:28.819Z"
+    }
+  },
+  "gate": {
+    "state": "3b0c69a18975",
+    "at": "2026-12-19T00:28:36.824Z",
+    "results": [
+      {
+        "command": "yarn build:packages",
+        "code": 0,
+        "seconds": 13
+      },
+      {
+        "command": "yarn generate",
+        "code": 0,
+        "seconds": 14
+      },
+      {
+        "command": "yarn build:packages",
+        "code": 0,
+        "seconds": 1
+      },
+      {
+        "command": "yarn i18n:check-sync",
+        "code": 0,
+        "seconds": 1
+      },
+      {
+        "command": "yarn i18n:check-values --baseline",
+        "code": 0,
+        "seconds": 1
+      },
+      {
+        "command": "yarn i18n:check-usage",
+        "code": 0,
+        "seconds": 4
+      },
+      {
+        "command": "yarn typecheck",
+        "code": 0,
+        "seconds": 3
+      },
+      {
+        "command": "yarn test",
+        "code": 1,
+        "seconds": 119
+      }
+    ],
+    "complete": false
+  }
+}

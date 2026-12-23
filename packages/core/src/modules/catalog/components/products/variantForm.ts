@@ -5,6 +5,13 @@ import { resolveLocaleNumberSeparators } from '@open-mercato/shared/lib/number'
 import type { ProductMediaItem } from './ProductMediaManager'
 import { createLocalId, type PriceKindSummary } from './productForm'
 import { validateCatalogPriceAmountInput } from '../../lib/priceValidation'
+import {
+  CATALOG_SKU_FORMAT_ERROR_KEY,
+  CATALOG_SKU_FORMAT_FALLBACK,
+  CATALOG_SKU_MAX_LENGTH,
+  isCatalogSkuFormatValid,
+  isUnchangedCatalogSku,
+} from '../../data/types'
 
 const DEFAULT_VARIANT_PRICE_FRACTION_DIGITS = 2
 
@@ -110,6 +117,40 @@ function extractString(value: unknown): string {
 export function buildVariantMetadata(values: VariantFormValues): Record<string, unknown> {
   const metadata = typeof values.metadata === 'object' && values.metadata ? { ...values.metadata } : {}
   return metadata
+}
+
+export type VariantSkuValidationError = 'format' | 'maxLength'
+
+export function validateVariantSkuInput(rawSku: string | null | undefined): VariantSkuValidationError | null {
+  if (typeof rawSku !== 'string' || rawSku.length === 0) return null
+  if (!isCatalogSkuFormatValid(rawSku)) return 'format'
+  if (rawSku.trim().length > CATALOG_SKU_MAX_LENGTH) return 'maxLength'
+  return null
+}
+
+export function resolveVariantSkuErrorMessage(
+  error: VariantSkuValidationError,
+  t: (key: string, fallback?: string, params?: Record<string, string | number>) => string,
+): string {
+  if (error === 'format') {
+    return t(CATALOG_SKU_FORMAT_ERROR_KEY, CATALOG_SKU_FORMAT_FALLBACK)
+  }
+  return t(
+    'catalog.products.validation.skuMaxLength',
+    `SKU must be at most ${CATALOG_SKU_MAX_LENGTH} characters.`,
+    { max: CATALOG_SKU_MAX_LENGTH },
+  )
+}
+
+export function buildVariantSkuUpdateField(
+  currentSku: string | null | undefined,
+  initialSku: string | null | undefined,
+): { sku?: string } {
+  if (isUnchangedCatalogSku(currentSku, initialSku)) {
+    return {}
+  }
+  const trimmed = typeof currentSku === 'string' ? currentSku.trim() : ''
+  return trimmed.length ? { sku: trimmed } : {}
 }
 
 export function findInvalidVariantPriceKinds(
