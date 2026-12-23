@@ -18,6 +18,7 @@ import {
   seedConnectedChannel,
 } from '@open-mercato/core/helpers/integration/communicationChannelsFixtures'
 import { computeEmailHash } from '@open-mercato/core/modules/auth/lib/emailHash'
+import { lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
 
 export const integrationMeta = { dependsOnModules: ['messages'] }
 
@@ -53,6 +54,7 @@ test.describe('TC-CHANNEL-SYSTEM-EMAIL-13873: channel system address reservation
     let employeeRoleId: string | null = null
     let attackerUserId: string | null = null
     let victimUserId: string | null = null
+    let victimToken: string | null = null
     let victimChannelId: string | null = null
     let legacyHumanUserId: string | null = null
     const ingested: Array<{ channelId: string; messageId: string; conversationId: string; channelLinkId: string }> = []
@@ -91,7 +93,7 @@ test.describe('TC-CHANNEL-SYSTEM-EMAIL-13873: channel system address reservation
         name: 'QA 13873 Victim',
       })
       const attackerToken = await getAuthToken(request, attackerEmail, password)
-      const victimToken = await getAuthToken(request, victimEmail, password)
+      victimToken = await getAuthToken(request, victimEmail, password)
 
       // (1) Self-service profile update refuses reserved internal addresses.
       for (const reserved of [systemEmail, agentEmail, `system@internal.local`]) {
@@ -145,9 +147,16 @@ test.describe('TC-CHANNEL-SYSTEM-EMAIL-13873: channel system address reservation
         data: { body: 'Acknowledged', bodyFormat: 'text' },
       })
       expect(staffReplyRes.status(), 'normal staff reply must succeed').toBe(201)
-      const staffReplyBody = await readJsonSafe<{ id?: string; recipientUserIds?: string[] }>(staffReplyRes)
-      if (staffReplyBody?.id) composedIds.push(staffReplyBody.id)
-      expect(staffReplyBody?.recipientUserIds).toEqual([victimUserId])
+      const staffReplyBody = await readJsonSafe<{ id?: string }>(staffReplyRes)
+      expect(staffReplyBody?.id).toBeTruthy()
+      const staffReplyId = staffReplyBody?.id as string
+      composedIds.push(staffReplyId)
+      const staffReplyDetailRes = await apiRequest(request, 'GET', `/api/messages/${staffReplyId}?skipMarkRead=1`, {
+        token: attackerToken,
+      })
+      expect(staffReplyDetailRes.status()).toBe(200)
+      const staffReplyDetail = await readJsonSafe<{ recipients?: Array<{ userId: string }> }>(staffReplyDetailRes)
+      expect((staffReplyDetail?.recipients ?? []).map((recipient) => recipient.userId)).toEqual([victimUserId])
 
       const seedingAvailable = await isChannelSeedingAvailable(request, adminToken)
       test.skip(
@@ -165,8 +174,8 @@ test.describe('TC-CHANNEL-SYSTEM-EMAIL-13873: channel system address reservation
       // user occupying the convention address and verify ingest ignores it.
       const existingSystemUsers = await withClient(async (client) => {
         const res = await client.query<{ id: string; kind: string }>(
-          'select id, kind from users where tenant_id = $1 and email_hash = $2 and deleted_at is null',
-          [tenantId, computeEmailHash(systemEmail)],
+          'select id, kind from users where tenant_id = $1 and email_hash = any($2::text[]) and deleted_at is null',
+          [tenantId, lookupHashCandidates(systemEmail)],
         )
         return res.rows
       })
@@ -181,7 +190,7 @@ test.describe('TC-CHANNEL-SYSTEM-EMAIL-13873: channel system address reservation
         })
       }
 
-      const inbound = await ingestInboundChatMessage(request, adminToken, {
+      const inbound = await ingestInboundChatMessage(request, victimToken, {
         channelId: victimChannelId,
         senderIdentifier: `ext-customer-${stamp}`,
         senderDisplayName: 'Confidential Customer',
@@ -237,11 +246,17 @@ test.describe('TC-CHANNEL-SYSTEM-EMAIL-13873: channel system address reservation
         data: { body: `Victim confidential reply ${stamp}`, bodyFormat: 'text', replyAll: true },
       })
       expect(victimReplyRes.status(), 'victim reply to inbound channel message must succeed').toBe(201)
-      const victimReply = await readJsonSafe<{ id?: string; recipientUserIds?: string[] }>(victimReplyRes)
+      const victimReply = await readJsonSafe<{ id?: string }>(victimReplyRes)
       expect(victimReply?.id).toBeTruthy()
-      if (victimReply?.id) composedIds.push(victimReply.id)
-      expect(victimReply?.recipientUserIds ?? []).not.toContain(attackerUserId)
-      expect((await apiRequest(request, 'GET', `/api/messages/${victimReply?.id}?skipMarkRead=1`, { token: attackerToken })).status()).toBe(403)
+      const victimReplyId = victimReply?.id as string
+      composedIds.push(victimReplyId)
+      const victimReplyDetailRes = await apiRequest(request, 'GET', `/api/messages/${victimReplyId}?skipMarkRead=1`, {
+        token: victimToken,
+      })
+      expect(victimReplyDetailRes.status()).toBe(200)
+      const victimReplyDetail = await readJsonSafe<{ recipients?: Array<{ userId: string }> }>(victimReplyDetailRes)
+      expect((victimReplyDetail?.recipients ?? []).map((recipient) => recipient.userId)).not.toContain(attackerUserId)
+      expect((await apiRequest(request, 'GET', `/api/messages/${victimReplyId}?skipMarkRead=1`, { token: attackerToken })).status()).toBe(403)
     } finally {
       if (composedIds.length > 0) {
         await withClient(async (client) => {
@@ -260,9 +275,9 @@ test.describe('TC-CHANNEL-SYSTEM-EMAIL-13873: channel system address reservation
         }).catch(() => {})
       }
       for (const { channelId, ...message } of ingested) {
-        await purgeSeededInboundMessage(request, adminToken, channelId, message, { verify: true }).catch(() => {})
+        await purgeSeededInboundMessage(request, victimToken, channelId, message, { verify: true }).catch(() => {})
       }
-      await deleteChannelIfExists(request, adminToken, victimChannelId, { verify: true }).catch(() => {})
+      await deleteChannelIfExists(request, victimToken, victimChannelId, { verify: true }).catch(() => {})
       if (legacyHumanUserId) {
         await withClient(async (client) => {
           await client.query('delete from users where id = $1 and tenant_id = $2', [legacyHumanUserId, tenantId])
