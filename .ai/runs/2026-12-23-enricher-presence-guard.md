@@ -43,10 +43,10 @@ Implement the central opt-in `ResponseEnricher.presenceGuard` contract, per-tabl
 
 ### Phase 2: Global MikroORM Post-Commit Invalidation Subscriber & Non-Web Bootstrap (`packages/shared` + `packages/core`)
 
-- [ ] 2.1 Implement `enricher-presence-subscriber.ts` global MikroORM post-commit invalidation subscriber
-- [ ] 2.2 Register subscriber in `mikro.ts` and bind process-default cache resolver in `packages/core/src/bootstrap.ts`
-- [ ] 2.3 Load `enrichers.generated.ts` in `dynamicLoader.ts` for non-web bootstrap and add upgrade note
-- [ ] 2.4 Add subscriber, `dynamicLoader` non-web parity, and PostgreSQL integration tests
+- [x] 2.1 Implement `enricher-presence-subscriber.ts` global MikroORM post-commit invalidation subscriber — 41cbe57a938
+- [x] 2.2 Register subscriber in `mikro.ts` and bind process-default cache resolver in `packages/core/src/bootstrap.ts` — 41cbe57a938
+- [x] 2.3 Load `enrichers.generated.ts` in `dynamicLoader.ts` for non-web bootstrap and add upgrade note — 41cbe57a938
+- [x] 2.4 Add subscriber, `dynamicLoader` non-web parity, and PostgreSQL integration tests — 41cbe57a938
 
 ### Phase 3: QA Fixture Endpoint & Independent `TC-CRM-UMES-SIDEBAR-001` Isolation (`apps/mercato` + `packages/create-app` + `customers` E2E)
 
