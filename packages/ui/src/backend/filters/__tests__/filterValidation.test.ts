@@ -110,6 +110,27 @@ describe('validateTreeForApply', () => {
     if (!r.ok) expect(r.errors[0].messageKey).toBe('ui.advancedFilter.error.betweenReversed')
   })
 
+  it('preserves full calendar years 0001-0099 when validating date between ranges', () => {
+    const reversed = tree({ id: 'a', type: 'rule', field: 'created_at', operator: 'between', value: ['0050-10-13', '0050-10-11'] })
+    const reversedYear1 = tree({ id: 'b', type: 'rule', field: 'created_at', operator: 'between', value: ['0001-01-02', '0001-01-01'] })
+    const sameDay = tree({ id: 'c', type: 'rule', field: 'created_at', operator: 'between', value: ['0004-02-29', '0004-02-29'] })
+    const ascending = tree({ id: 'd', type: 'rule', field: 'created_at', operator: 'between', value: ['0001-01-01', '0099-12-31'] })
+
+    expect(validateTreeForApply(reversed, fields)).toEqual({
+      ok: false,
+      errors: [
+        {
+          ruleId: 'a',
+          messageKey: 'ui.advancedFilter.error.betweenReversed',
+          message: 'End date must be on or after start date',
+        },
+      ],
+    })
+    expect(validateTreeForApply(reversedYear1, fields).ok).toBe(false)
+    expect(validateTreeForApply(sameDay, fields)).toEqual({ ok: true })
+    expect(validateTreeForApply(ascending, fields)).toEqual({ ok: true })
+  })
+
   it('does not flag numeric between ranges as date errors', () => {
     const t = tree({ id: 'a', type: 'rule', field: 'amount', operator: 'between', value: ['100', '200'] })
     expect(validateTreeForApply(t, fields)).toEqual({ ok: true })

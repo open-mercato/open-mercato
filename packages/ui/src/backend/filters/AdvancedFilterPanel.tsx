@@ -156,6 +156,19 @@ function SaveFilterDialog({
     }
   }, [onSave, onOpenChange, saving, t, trimmed])
 
+  React.useEffect(() => {
+    if (!open) return
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+        event.preventDefault()
+        event.stopImmediatePropagation()
+        void submit()
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown, true)
+    return () => window.removeEventListener('keydown', handleKeyDown, true)
+  }, [open, submit])
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       {/* `elevated` lifts this dialog above the popover (z-popover=45) — at default
@@ -298,6 +311,10 @@ function FilterPanelContent({ storageKey: savedFilterStorageKey, ...props }: Adv
 
   const handlePresetApply = (tree: AdvancedFilterTree) => {
     props.onChange(tree)
+    if (!validateTreeForApply(tree, props.fields).ok) {
+      props.onFlush?.()
+      return
+    }
     props.onOpenChange(false)
   }
 
@@ -365,8 +382,12 @@ function FilterPanelContent({ storageKey: savedFilterStorageKey, ...props }: Adv
     const tree = deserializeTreeFromPersist(filter.tree)
     if (!tree) return
     props.onChange(tree)
+    if (!validateTreeForApply(tree, props.fields).ok) {
+      props.onFlush?.()
+      return
+    }
     props.onOpenChange(false)
-  }, [props.onChange, props.onOpenChange])
+  }, [props.fields, props.onChange, props.onFlush, props.onOpenChange])
 
   const handleDeleteSavedFilter = React.useCallback((filterId: string) => {
     persistSavedFilters(savedFilters.filter((item) => item.id !== filterId))

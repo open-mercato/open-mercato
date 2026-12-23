@@ -554,4 +554,105 @@ describe('AdvancedFilterPanel', () => {
     expect(screen.queryByTestId('filter-rule-error')).toBeNull()
     expect(screen.queryByTestId('filter-validation-banner')).toBeNull()
   })
+
+  it('keeps the panel open and shows validation feedback when applying a saved reversed date range', async () => {
+    const dateFields: FilterFieldDef[] = [{ key: 'created_at', label: 'Created', type: 'date', group: 'Dates' }]
+    window.localStorage.setItem(peopleKey, JSON.stringify({
+      v: 1,
+      filters: [
+        {
+          id: 'saved-reversed',
+          name: 'Legacy reversed dates',
+          tree: {
+            v: 2,
+            root: {
+              id: 'saved-root',
+              type: 'group',
+              combinator: 'and',
+              children: [
+                { id: 'saved-rule', type: 'rule', field: 'created_at', operator: 'between', value: ['2026-10-13', '2026-10-11'] },
+              ],
+            },
+          },
+          createdAt: '2026-05-10T00:00:00.000Z',
+          updatedAt: '2026-05-10T00:00:00.000Z',
+        },
+      ],
+    }))
+    const appliedTrees: unknown[] = []
+    const onOpenChange = jest.fn()
+
+    function SavedHarness() {
+      const initial = React.useMemo(() => createEmptyTree(), [])
+      const panelState = useAdvancedFilterTree({
+        initial,
+        fields: dateFields,
+        debounceMs: 1000,
+        onApply: (nextTree) => { appliedTrees.push(nextTree) },
+      })
+      return (
+        <AdvancedFilterPanel
+          fields={dateFields}
+          value={panelState.tree}
+          onChange={panelState.setTree}
+          onApply={panelState.flush}
+          onClear={panelState.clear}
+          onFlush={panelState.flush}
+          pendingErrors={panelState.pendingErrors}
+          userId="u1"
+          presets={[]}
+          open
+          onOpenChange={onOpenChange}
+          triggerRef={{ current: null }}
+          savedFilterStorageKey="customers.people.list"
+        />
+      )
+    }
+
+    render(<SavedHarness />)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Legacy reversed dates' }))
+
+    expect(onOpenChange).not.toHaveBeenCalledWith(false)
+    expect(appliedTrees).toHaveLength(0)
+    expect(screen.getByTestId('filter-rule-error')).toHaveTextContent('End date must be on or after start date')
+    expect(screen.getByTestId('filter-validation-banner')).toHaveTextContent(/1 filter is invalid/i)
+    expect(screen.getByTestId('advanced-filter-save-trigger')).toBeDisabled()
+  })
+
+  it('submits the Save filter dialog with Ctrl+Enter or Cmd+Enter without applying the builder underneath', async () => {
+    const onApply = jest.fn()
+
+    render(
+      <AdvancedFilterPanel
+        fields={fields}
+        value={{
+          root: {
+            id: 'r',
+            type: 'group',
+            combinator: 'and',
+            children: [{ id: 'a', type: 'rule', field: 'name', operator: 'contains', value: 'Alice' }],
+          },
+        }}
+        onChange={jest.fn()}
+        onApply={onApply}
+        onClear={jest.fn()}
+        pendingErrors={[]}
+        userId="u1"
+        presets={[]}
+        open
+        onOpenChange={jest.fn()}
+        savedFilterStorageKey="customers.people.list"
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save filter' }))
+    const input = screen.getByLabelText('Filter name')
+    fireEvent.change(input, { target: { value: 'Shortcut saved' } })
+    fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true })
+
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Save filter' })).toBeNull())
+    expect(await screen.findByRole('button', { name: 'Shortcut saved' })).toBeInTheDocument()
+    expect(onApply).not.toHaveBeenCalled()
+  })
 })
