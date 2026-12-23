@@ -21,8 +21,8 @@
 | 2 | 2.4 | Translate the twelve Release-4 cart strings | inline | done | 782c8a2187 |
 | 3 | 3.1 | Playwright TC-CART-ADM-07 for the admin pages | inline | done | 0980c45ff2 |
 | 3 | 3.2 | Upgrade note and cart AGENTS.md updates | inline | done | 798f5b15ec |
-| 4 | 4.1-qa-fix | Forward the approval filters' "No" choice and keep list dates on one line (found in the live QA run) | inline | done | 0d3bf68bea |
-| 4 | 4.2-review-fix | Review fixes: re-price warnings shown, cart change resets the detail, customer-id filter validated, 4xx not reported, view-only check waits for chrome, QA email residue reverted | inline | done | 2e4b348433 |
+| 4 | 4.1-qa-fix | Forward the approval filters' "No" choice and keep list dates on one line (found in the live QA run) | inline | done | 1f051afce4 |
+| 4 | 4.2-review-fix | Review fixes: re-price warnings shown, cart change resets the detail, customer-id filter validated, 4xx not reported, view-only check waits for chrome, QA email residue reverted | inline | done | b7ff4ab1e5 |
 
 ## Goal
 

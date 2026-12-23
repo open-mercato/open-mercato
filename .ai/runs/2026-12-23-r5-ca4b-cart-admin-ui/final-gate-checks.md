@@ -30,3 +30,13 @@
 - **Polish host locale** (decimal comma / Polish CLI text): `core` warranty_claims `quantity.test.ts` and staff `TimeEntryDialog.test.tsx`, `customer-groups` `CustomerGroupTermsSection.test.tsx`, `cli` `mercato.test.ts` (2 tests). All pass when re-run with `LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8` (core 138/138, customer-groups 38/38, cli 199/199).
 - **CPU-timing caps under parallel load**: `cli` module-facts.bc-guard (136.9 s vs 90 s cap), `web-research` entities AC-1 (1017 ms vs 1000 ms), `promotions` evaluate P95 benchmark.
 - **bwrap sandbox** tests in `create-mercato-app`.
+
+## After the gate
+
+- `4.1-qa-fix` (`1f051afce4`) and `4.2-review-fix` (`b7ff4ab1e5`) touch only the two cart pages, their tests, the helper, cart locales and this spec. They were re-checked with cart `typecheck`, the cart page/helper Jest suites (62 passed), the pre-commit i18n hooks (sync, values, template sync) and a re-run of TC-CART-ADM-07.
+
+## Integration and UI
+
+- `TC-CART-ADM-07` passes on `b7ff4ab1e5` against an ephemeral app (`yarn test:integration:ephemeral:start`, attached run with `OM_INTEGRATION_SPECS` set to the spec path).
+- 20 QA screenshots were captured from a throwaway Playwright script (not committed). They are not attached to the PR, because the upload to an evidence branch was denied by the run's permission settings.
+- Design-system pass: no hardcoded status colours, arbitrary values or `dark:` overrides in the new files; every button is `Button type="button"`; `lint:ds` is clean for `packages/cart`.
