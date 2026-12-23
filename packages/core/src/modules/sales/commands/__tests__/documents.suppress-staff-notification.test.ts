@@ -272,3 +272,86 @@ describe('sales.orders.create — suppressStaffNotification', () => {
     expect(mockCreateForFeature).not.toHaveBeenCalled()
   })
 })
+
+describe('sales.orders.create redo — restores the undone order, not a new one (#13308)', () => {
+  const LOGGED_LINE_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+  const loggedLine = { ...line, id: LOGGED_LINE_ID, lineNumber: 1, kind: 'product' }
+
+  beforeAll(async () => {
+    await import('../documents')
+  })
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    mockedFind.mockResolvedValue(null)
+    emitSalesEventMock.mockResolvedValue(undefined)
+  })
+
+  async function redo(statusEntryId: string) {
+    const { ctx, createdOrder } = buildHarness()
+    const input = buildInput({ statusEntryId })
+    const result = await createHandler().redo!({
+      input: input as never,
+      ctx,
+      logEntry: {
+        payload: {
+          undo: {
+            after: { order: { id: RECORDED_ID, tenantId: TEST_TENANT_ID, organizationId: TEST_ORG_ID, orderNumber: 'DOC-1', currencyCode: 'USD' }, lines: [loggedLine] },
+            lineIds: [LOGGED_LINE_ID],
+          },
+        },
+      } as never,
+    })
+    return { result, order: createdOrder() }
+  }
+
+  it.each([
+    ['confirmed', CONFIRMED_ENTRY_ID, ['sales.order.revived', 'sales.order.confirmed']],
+    ['draft', DRAFT_ENTRY_ID, ['sales.order.revived']],
+    ['canceled', CANCELED_ENTRY_ID, ['sales.order.cancelled']],
+  ])('a %s order emits what the undo of a delete emits', async (status, statusEntryId, expected) => {
+    const { result } = await redo(statusEntryId)
+
+    expect(result).toMatchObject({ orderId: RECORDED_ID })
+    expect(emitSalesEventMock.mock.calls.map(([eventId]) => eventId)).toEqual(expected)
+    expect(emitSalesEventMock).toHaveBeenCalledWith(
+      expected[0],
+      expect.objectContaining({ orderId: RECORDED_ID, previousStatus: null, status }),
+      expect.objectContaining({ persistent: true, tenantId: TEST_TENANT_ID, organizationId: TEST_ORG_ID }),
+    )
+  })
+
+  it('sends no staff notification and no sales.order.created CRUD event, but re-indexes the order', async () => {
+    const { emitCrudSideEffects } = jest.requireMock('@open-mercato/shared/lib/commands/helpers') as {
+      emitCrudSideEffects: jest.Mock
+    }
+
+    await redo(CONFIRMED_ENTRY_ID)
+
+    expect(mockCreateForFeature).not.toHaveBeenCalled()
+    const orderSideEffect = emitCrudSideEffects.mock.calls
+      .map(([args]) => args as Record<string, unknown>)
+      .find((args) => (args.indexer as { entityType?: string } | undefined)?.entityType === 'sales.sales_order')
+    expect(orderSideEffect).toMatchObject({ action: 'created', identifiers: expect.objectContaining({ id: RECORDED_ID }) })
+    expect(orderSideEffect?.events).toBeUndefined()
+  })
+
+  it('keeps the deferred staff notification of a suppressed draft for its first confirmation', async () => {
+    const { ctx, createdOrder } = buildHarness()
+    await createHandler().redo!({
+      input: buildInput({ statusEntryId: DRAFT_ENTRY_ID, suppressStaffNotification: true }) as never,
+      ctx,
+      logEntry: {
+        payload: {
+          undo: {
+            after: { order: { id: RECORDED_ID, tenantId: TEST_TENANT_ID, organizationId: TEST_ORG_ID, orderNumber: 'DOC-1', currencyCode: 'USD' }, lines: [loggedLine] },
+            lineIds: [LOGGED_LINE_ID],
+          },
+        },
+      } as never,
+    })
+
+    expect(createdOrder()?.staffNotificationDeferred).toBe(true)
+    expect(mockCreateForFeature).not.toHaveBeenCalled()
+  })
+})

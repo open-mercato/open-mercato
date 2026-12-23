@@ -1,5 +1,10 @@
 import {
+  ASSISTED_SELLING_MESSAGE_MAX_LENGTH,
+  assistedSellingMessagePostRequestSchema,
   assistedSellingReleaseModeSchema,
+  assistedSellingThreadAssignRequestSchema,
+  assistedSellingThreadJoinRequestSchema,
+  assistedSellingThreadLeaveRequestSchema,
   assistedSellingThreadListQuerySchema,
   assistedSellingThreadOpenRequestSchema,
   assistedSellingStoreSettingsSaveSchema,
@@ -151,5 +156,45 @@ describe('assistedSellingThreadListQuerySchema', () => {
     expect(assistedSellingThreadListQuerySchema.safeParse({ status: 'archived' }).success).toBe(false)
     expect(assistedSellingThreadListQuerySchema.safeParse({ assignedActorId: 'someone' }).success).toBe(false)
     expect(assistedSellingThreadListQuerySchema.safeParse({ storeId: 'store-1' }).success).toBe(false)
+  })
+})
+
+describe('assisted_selling staff thread action schemas (§6.1)', () => {
+  test('join and leave accept only an empty body', () => {
+    for (const schema of [assistedSellingThreadJoinRequestSchema, assistedSellingThreadLeaveRequestSchema]) {
+      expect(schema.safeParse({}).success).toBe(true)
+      expect(schema.safeParse({ actorId: TENANT_ID }).success).toBe(false)
+    }
+  })
+
+  test('assign takes an optional uuid actorId and an optional version, nothing else', () => {
+    expect(assistedSellingThreadAssignRequestSchema.safeParse({}).success).toBe(true)
+    expect(assistedSellingThreadAssignRequestSchema.parse({ actorId: ORG_ID, updatedAt: '2026-12-22T10:00:00.000Z' })).toEqual({
+      actorId: ORG_ID,
+      updatedAt: '2026-12-22T10:00:00.000Z',
+    })
+    expect(assistedSellingThreadAssignRequestSchema.safeParse({ actorId: 'someone' }).success).toBe(false)
+    expect(assistedSellingThreadAssignRequestSchema.safeParse({ updatedAt: '   ' }).success).toBe(false)
+    expect(assistedSellingThreadAssignRequestSchema.safeParse({ tenantId: TENANT_ID }).success).toBe(false)
+  })
+})
+
+describe('assisted_selling staff message schema (§6.1, S24)', () => {
+  test('trims the body and accepts text up to the shared limit', () => {
+    expect(ASSISTED_SELLING_MESSAGE_MAX_LENGTH).toBe(2000)
+    expect(assistedSellingMessagePostRequestSchema.parse({ body: '  Hello  ' })).toEqual({ body: 'Hello' })
+    expect(assistedSellingMessagePostRequestSchema.safeParse({ body: 'x'.repeat(2000), bodyFormat: 'text' }).success).toBe(true)
+  })
+
+  test('refuses an empty body, markdown and unknown fields', () => {
+    expect(assistedSellingMessagePostRequestSchema.safeParse({ body: '   ' }).success).toBe(false)
+    expect(assistedSellingMessagePostRequestSchema.safeParse({ body: 'Hi', bodyFormat: 'markdown' }).success).toBe(false)
+    expect(assistedSellingMessagePostRequestSchema.safeParse({ body: 'Hi', participantId: ORG_ID }).success).toBe(false)
+  })
+
+  test('a 2001-character body fails with a too_big issue naming the limit', () => {
+    const result = assistedSellingMessagePostRequestSchema.safeParse({ body: 'x'.repeat(2001) })
+    expect(result.success).toBe(false)
+    expect(result.error?.issues[0]).toMatchObject({ code: 'too_big', maximum: 2000, path: ['body'] })
   })
 })

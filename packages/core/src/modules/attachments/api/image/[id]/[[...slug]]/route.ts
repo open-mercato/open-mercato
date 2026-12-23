@@ -128,8 +128,12 @@ async function readAttachmentImage(
   const scopedAuth = auth ? { ...auth, orgId: requestScope.organizationId } : auth
   const findFilter: Record<string, unknown> = { id }
   if (scopedAuth && !isSuperAdminAuth(scopedAuth)) {
-    if (scopedAuth.tenantId) findFilter.tenantId = scopedAuth.tenantId
-    if (scopedAuth.orgId) findFilter.organizationId = scopedAuth.orgId
+    const scopedBranch: Record<string, unknown> = {}
+    if (scopedAuth.tenantId) scopedBranch.tenantId = scopedAuth.tenantId
+    if (scopedAuth.orgId) scopedBranch.organizationId = scopedAuth.orgId
+    if (Object.keys(scopedBranch).length > 0) {
+      findFilter.$or = [scopedBranch, { tenantId: null, organizationId: null }]
+    }
   }
   const attachment = await em.findOne(Attachment, findFilter)
   if (!attachment) {

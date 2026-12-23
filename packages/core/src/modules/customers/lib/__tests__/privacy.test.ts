@@ -1,6 +1,7 @@
 import * as findMod from '@open-mercato/shared/lib/encryption/find'
 import { encryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
-import { CustomerEntity, CustomerPersonProfile } from '../../data/entities'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { CustomerEmailThreadSummary, CustomerEntity, CustomerPersonProfile } from '../../data/entities'
 import { createCustomersPrivacyHandler, customerPersonProfilePrivacyLink } from '../privacy'
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
@@ -56,6 +57,8 @@ describe('customersPrivacyHandler', () => {
       primaryEmailHash: 'v2:secret-email-hash',
       primaryPhone: '+48600123456',
       primaryPhoneDigitsHash: 'v2:secret-phone-hash',
+      relationshipHealth: 'monitor',
+      relationshipHealthHash: 'v2:secret-health-hash',
       isActive: true,
       createdAt: new Date('2026-12-01T10:00:00.000Z'),
       updatedAt: new Date('2026-12-01T10:00:00.000Z'),
@@ -112,9 +115,214 @@ describe('customersPrivacyHandler', () => {
     const serialized = JSON.stringify(exported)
     expect(serialized).not.toContain('v2:secret-email-hash')
     expect(serialized).not.toContain('v2:secret-phone-hash')
-    expect(exported.sections.find((s) => s.key === 'person')?.records[0]).toMatchObject({
+    expect(serialized).not.toContain('v2:secret-health-hash')
+    expect(exported.sections.find((section) => section.key === 'person')?.records[0]).toMatchObject({
       displayName: 'Jane Doe',
       primaryEmail: 'jane@example.com',
+      relationshipHealth: 'monitor',
+    })
+  })
+
+  describe('email thread summaries of the subject', () => {
+    const otherPersonId = '00000000-0000-4000-8000-000000000021'
+    const otherOrgId = '00000000-0000-4000-8000-000000000003'
+    const summaryRows = [
+      {
+        id: 'summary-1',
+        tenantId,
+        organizationId: orgId,
+        entityId: personId,
+        threadKey: 'thread-1',
+        messageSetDigest: 'a'.repeat(64),
+        locale: 'pl',
+        summary: 'Jane asks for a revised offer by Friday.',
+        sentiment: 'positive',
+        messageCount: 4,
+        createdAt: new Date('2026-12-10T09:00:00.000Z'),
+        updatedAt: new Date('2026-12-10T09:00:00.000Z'),
+      },
+      {
+        id: 'summary-2',
+        tenantId,
+        organizationId: orgId,
+        entityId: personId,
+        threadKey: 'thread-1',
+        messageSetDigest: 'b'.repeat(64),
+        locale: 'en',
+        summary: 'Jane complains about the delayed delivery.',
+        sentiment: 'negative',
+        messageCount: 6,
+        createdAt: new Date('2026-12-11T09:00:00.000Z'),
+        updatedAt: new Date('2026-12-11T09:00:00.000Z'),
+      },
+      {
+        id: 'summary-other-person',
+        tenantId,
+        organizationId: orgId,
+        entityId: otherPersonId,
+        threadKey: 'thread-9',
+        messageSetDigest: 'c'.repeat(64),
+        locale: 'en',
+        summary: 'A thread of another person that happens to quote Jane.',
+        sentiment: 'neutral',
+        messageCount: 2,
+        createdAt: new Date('2026-12-12T09:00:00.000Z'),
+        updatedAt: new Date('2026-12-12T09:00:00.000Z'),
+      },
+      {
+        id: 'summary-other-organization',
+        tenantId,
+        organizationId: otherOrgId,
+        entityId: personId,
+        threadKey: 'thread-1',
+        messageSetDigest: 'd'.repeat(64),
+        locale: 'en',
+        summary: 'The same person id in another organization.',
+        sentiment: 'neutral',
+        messageCount: 1,
+        createdAt: new Date('2026-12-13T09:00:00.000Z'),
+        updatedAt: new Date('2026-12-13T09:00:00.000Z'),
+      },
+    ]
+
+    function matchingSummaries(where: unknown) {
+      const filter = (where ?? {}) as Record<string, unknown>
+      return summaryRows.filter((row) =>
+        row.entityId === filter.entityId
+        && row.tenantId === filter.tenantId
+        && (filter.organizationId === undefined || row.organizationId === filter.organizationId),
+      )
+    }
+
+    function buildSummaryHarness() {
+      findOneWithDecryptionMock.mockResolvedValue({
+        id: personId,
+        tenantId,
+        organizationId: orgId,
+        kind: 'person',
+        displayName: 'Jane Doe',
+        isActive: true,
+        createdAt: new Date('2026-12-01T10:00:00.000Z'),
+        updatedAt: new Date('2026-12-01T10:00:00.000Z'),
+        deletedAt: null,
+      })
+      findWithDecryptionMock.mockImplementation(async (_em: unknown, entity: unknown, where: unknown) =>
+        entity === CustomerEmailThreadSummary ? matchingSummaries(where) : [],
+      )
+      const count = jest.fn(async (entity: unknown, where: unknown) =>
+        entity === CustomerEmailThreadSummary ? matchingSummaries(where).length : 0,
+      )
+      const em = { getKysely: () => createInteractionKysely([], []), count } as unknown as EntityManager
+      const request = {
+        scope: { tenantId, organizationId: orgId },
+        subject: { kind: 'customers:person', id: personId },
+        lookup: {},
+      }
+      return { handler: createCustomersPrivacyHandler(em, null), count, request }
+    }
+
+    it('exports the decrypted summaries of the person and nobody else', async () => {
+      const { handler, request } = buildSummaryHarness()
+
+      const exported = await handler.exportSubject(request)
+
+      const section = exported.sections.find((entry) => entry.key === 'email_thread_summaries')
+      expect(section?.records).toEqual([
+        {
+          id: 'summary-1',
+          entityId: personId,
+          locale: 'pl',
+          summary: 'Jane asks for a revised offer by Friday.',
+          sentiment: 'positive',
+          messageCount: 4,
+          createdAt: '2026-12-10T09:00:00.000Z',
+        },
+        {
+          id: 'summary-2',
+          entityId: personId,
+          locale: 'en',
+          summary: 'Jane complains about the delayed delivery.',
+          sentiment: 'negative',
+          messageCount: 6,
+          createdAt: '2026-12-11T09:00:00.000Z',
+        },
+      ])
+      const serialized = JSON.stringify(exported)
+      expect(serialized).not.toContain('summary-other-person')
+      expect(serialized).not.toContain('A thread of another person')
+      expect(serialized).not.toContain('summary-other-organization')
+    })
+
+    it('reads the summaries through the decrypting finder, filtered by the person and the request scope', async () => {
+      const { handler, request } = buildSummaryHarness()
+
+      await handler.exportSubject(request)
+
+      const summaryReads = findWithDecryptionMock.mock.calls.filter((call) => call[1] === CustomerEmailThreadSummary)
+      expect(summaryReads).toHaveLength(1)
+      expect(summaryReads[0][2]).toEqual({ entityId: personId, tenantId, organizationId: orgId })
+      expect(summaryReads[0][4]).toEqual({ tenantId, organizationId: orgId })
+    })
+
+    it('never exports the message set digest or the thread key', async () => {
+      const { handler, request } = buildSummaryHarness()
+
+      const exported = await handler.exportSubject(request)
+
+      const section = exported.sections.find((entry) => entry.key === 'email_thread_summaries')
+      for (const record of section?.records ?? []) {
+        expect(Object.keys(record).sort()).toEqual([
+          'createdAt',
+          'entityId',
+          'id',
+          'locale',
+          'messageCount',
+          'sentiment',
+          'summary',
+        ])
+      }
+      const serialized = JSON.stringify(exported)
+      expect(serialized).not.toContain('messageSetDigest')
+      expect(serialized).not.toContain('message_set_digest')
+      expect(serialized).not.toContain('a'.repeat(64))
+      expect(serialized).not.toContain('b'.repeat(64))
+    })
+
+    it('counts exactly the rows it exports', async () => {
+      const { handler, count, request } = buildSummaryHarness()
+
+      const counted = await handler.countSubject!(request)
+      const exported = await handler.exportSubject(request)
+
+      const exportedRecords = exported.sections.find((entry) => entry.key === 'email_thread_summaries')?.records ?? []
+      expect(counted.sections).toContainEqual({ key: 'email_thread_summaries', records: 2 })
+      expect(exportedRecords).toHaveLength(2)
+      expect(count).toHaveBeenCalledWith(CustomerEmailThreadSummary, {
+        entityId: personId,
+        tenantId,
+        organizationId: orgId,
+      })
+    })
+
+    it('omits the section from the count and the export when the person has no summary', async () => {
+      const { handler, request } = buildSummaryHarness()
+      const withoutSummaries = { ...request, subject: { kind: 'customers:person', id: '00000000-0000-4000-8000-000000000022' } }
+      findOneWithDecryptionMock.mockResolvedValue({
+        id: withoutSummaries.subject.id,
+        tenantId,
+        organizationId: orgId,
+        kind: 'person',
+        displayName: 'No Summaries',
+        createdAt: new Date('2026-12-01T10:00:00.000Z'),
+        updatedAt: new Date('2026-12-01T10:00:00.000Z'),
+        deletedAt: null,
+      })
+
+      const counted = await handler.countSubject!(withoutSummaries)
+      const exported = await handler.exportSubject(withoutSummaries)
+
+      expect(counted.sections.map((entry) => entry.key)).not.toContain('email_thread_summaries')
+      expect(exported.sections.map((entry) => entry.key)).not.toContain('email_thread_summaries')
     })
   })
 

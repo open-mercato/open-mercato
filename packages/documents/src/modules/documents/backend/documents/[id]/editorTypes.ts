@@ -3,14 +3,18 @@ import type { HocuspocusProvider } from '@hocuspocus/provider'
 import type * as Y from 'yjs'
 import { cn } from '@open-mercato/shared/lib/utils'
 import type { CommentAnchor } from './CommentAnchorNavigation'
+import type { DocumentContent } from '../documentUi'
 
 export type CollabTokenUser = { id: string; name: string; color: string }
 export type CollabResources = { ydoc: Y.Doc; provider: HocuspocusProvider; user: CollabTokenUser }
 export type PresenceUser = { key: string; name: string; color: string }
 export type ConnectionStatus = 'connecting' | 'connected' | 'reconnecting' | 'offline'
+export type FallbackReason = 'disabled' | 'misconfigured' | 'unreachable' | 'unsynchronized' | 'denied'
 export type EditorSelectionRange = { from: number; to: number }
 export type EditorWordCount = { words: number; characters: number }
 export type EditorMode = 'edit' | 'preview'
+
+export type EditorSaveState = { readOnly: boolean; hasPendingInsertions: () => boolean }
 
 export type DocumentEditorIslandProps = {
   documentId: string
@@ -18,18 +22,22 @@ export type DocumentEditorIslandProps = {
   initialContentHtml: string
   contentUpdatedAt?: string | null
   documentUpdatedAt?: string | null
+  archiving?: boolean
   readOnly: boolean
   onEditorReady?: (editor: Editor | null) => void
-  onSaveReady?: (save: (() => Promise<boolean>) | null) => void
+  onSaveReady?: (save: (() => Promise<boolean>) | null, state?: EditorSaveState) => void
   onComment?: (anchor: CommentAnchor) => void
   onContentConflict?: () => void
+  onContentRefresh?: (content: DocumentContent) => void
   onTitleChange?: (title: string, updatedAt: string | null) => void
 }
 
+export type CollaborationDraftScope = { documentId: string; userId: string; generation: number }
+export type CollaborationRetryScope = { userId?: string; readOnly: boolean }
 export type CollabState =
   | { mode: 'connecting' }
-  | { mode: 'fallback'; readOnly: boolean }
-  | { mode: 'collab'; resources: CollabResources; connectionStatus: ConnectionStatus; presenceUsers: PresenceUser[]; serverReadOnly: boolean }
+  | ({ mode: 'fallback'; reason: FallbackReason; draftScope?: CollaborationDraftScope; canRetry: boolean } & CollaborationRetryScope)
+  | { mode: 'collab'; draftScope: CollaborationDraftScope; resources: CollabResources; connectionStatus: ConnectionStatus; presenceUsers: PresenceUser[]; serverReadOnly: boolean }
 
 export function resolveEditorMode(readOnly: boolean, serverReadOnly: boolean, requested: EditorMode): EditorMode {
   return readOnly || serverReadOnly ? 'preview' : requested

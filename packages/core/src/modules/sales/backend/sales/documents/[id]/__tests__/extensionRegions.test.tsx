@@ -37,6 +37,7 @@ jest.mock('next/navigation', () => ({
 }))
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
   useT: () => mockTranslate,
+  useOptionalT: () => mockTranslate,
   useLocale: () => 'en',
 }))
 jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({

@@ -37,13 +37,23 @@ const mockRbac = {
   loadAcl: jest.fn(async () => ({ isSuperAdmin: false, organizations: ['org'] })),
   getEffectiveFeatures: jest.fn(async () => ['attachments.view']),
 }
+function matchesAttachmentWhere(where: Record<string, unknown>, record: Record<string, unknown>): boolean {
+  for (const [key, value] of Object.entries(where)) {
+    if (key === '$or') {
+      if (!Array.isArray(value) || !value.some((branch) => matchesAttachmentWhere(branch as Record<string, unknown>, record))) {
+        return false
+      }
+      continue
+    }
+    if (record[key] !== value) return false
+  }
+  return true
+}
+
 const mockEm = {
   findOne: jest.fn(async (_entity: unknown, where: Record<string, unknown>) => {
     if (where.code === mockPartition.code) return mockPartition
-    if (where.id !== mockAttachment.id) return null
-    if (where.tenantId && where.tenantId !== mockAttachment.tenantId) return null
-    if (where.organizationId && where.organizationId !== mockAttachment.organizationId) return null
-    return mockAttachment
+    return matchesAttachmentWhere(where, mockAttachment) ? mockAttachment : null
   }),
 }
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
@@ -122,6 +132,33 @@ describe.each(paths)('private attachment %s bytes (#8760)', (path) => {
     expect(response.status).toBe(200)
     expect(response.headers.get('cache-control')).toMatch(/^public,/)
     expect(mockRbac.loadAcl).not.toHaveBeenCalled()
+  })
+
+  it('allows authenticated non-superadmin reads of global public bytes without attachments.view', async () => {
+    mockPartition.isPublic = true
+    mockAttachment.tenantId = null
+    mockAttachment.organizationId = null
+    mockRbac.getEffectiveFeatures.mockResolvedValue([])
+    const response = await readBytes(path)
+    expect(response.status).toBe(200)
+    expect(response.headers.get('cache-control')).toMatch(/^public,/)
+    expect(await response.text()).toBe(path === 'image' ? 'cached image bytes' : 'original image bytes')
+    expect(mockRbac.loadAcl).not.toHaveBeenCalled()
+    expect(mockRbac.getEffectiveFeatures).not.toHaveBeenCalled()
+  })
+
+  it('denies global private bytes to non-superadmin (global_private_attachment) before bytes or cache lookup', async () => {
+    mockPartition.isPublic = false
+    mockAttachment.tenantId = null
+    mockAttachment.organizationId = null
+    mockRbac.loadAcl.mockResolvedValue({ isSuperAdmin: false, organizations: ['org'] })
+    mockRbac.getEffectiveFeatures.mockResolvedValue(['*'])
+    const response = await readBytes(path)
+    expect(response.status).toBe(403)
+    expect(response.headers.get('cache-control')).toBe('private, no-store')
+    expect(mockResolveDriver).not.toHaveBeenCalled()
+    expect(mockRead).not.toHaveBeenCalled()
+    expect(mockReadThumbnail).not.toHaveBeenCalled()
   })
 })
 

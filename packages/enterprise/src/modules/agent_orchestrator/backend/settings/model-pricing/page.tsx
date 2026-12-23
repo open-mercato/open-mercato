@@ -41,6 +41,7 @@ const WATCHED_URL = '/api/agent_orchestrator/pricing/watched'
 
 type SyncQueued = { queued: boolean; skipped: boolean }
 type Scope = 'tracked' | 'used' | 'available' | 'all'
+type CatalogLoadOptions = { refresh?: boolean; retiredModelKey?: string }
 
 export default function ModelPricingPage() {
   const t = useT()
@@ -78,29 +79,38 @@ export default function ModelPricingPage() {
     return () => clearTimeout(timer)
   }, [query])
 
-  const load = React.useCallback(async (refresh = false) => {
+  const catalogSequence = React.useRef(0)
+  const load = React.useCallback(async ({ refresh, retiredModelKey }: CatalogLoadOptions = {}) => {
+    const sequence = ++catalogSequence.current
     setLoading(true)
     const params = new URLSearchParams({ scope, page: String(page), pageSize: String(pageSize) })
     if (debouncedQuery) params.set('q', debouncedQuery)
     if (provider !== 'all') params.set('provider', provider)
     if (refresh) params.set('refresh', 'true')
-    const call = await apiCall<CatalogResponse>(`${CATALOG_URL}?${params.toString()}`)
-    if (call.ok && call.result) {
-      setData(call.result)
+    const call = await apiCall<CatalogResponse>(`${CATALOG_URL}?${params.toString()}`).catch(() => null)
+    if (sequence !== catalogSequence.current) return
+    const refreshed = call?.ok ? call.result : null
+    if (refreshed) {
+      setData(refreshed)
+      setSelected((current) => current ? refreshed.items?.find((entry) => entry.key === current.key) ?? null : null)
       setError(null)
     } else {
       setError(t('agent_orchestrator.pricing.loadError'))
+      if (retiredModelKey) setSelected((current) => current?.key === retiredModelKey ? null : current)
     }
     setLoading(false)
   }, [t, scope, page, pageSize, debouncedQuery, provider])
 
+  const currentLoad = React.useRef<typeof load | null>(null)
+  React.useLayoutEffect(() => {
+    currentLoad.current = load
+    return () => {
+      currentLoad.current = null
+      catalogSequence.current += 1
+    }
+  }, [load])
   React.useEffect(() => { void load() }, [load])
   React.useEffect(() => { void loadDiscrepancyCount() }, [loadDiscrepancyCount])
-  React.useEffect(() => {
-    const refreshed = data?.items
-    if (!refreshed) return
-    setSelected((current) => (current ? refreshed.find((entry) => entry.key === current.key) ?? current : current))
-  }, [data])
 
   const syncNow = React.useCallback(async () => {
     setSyncing(true)
@@ -143,7 +153,7 @@ export default function ModelPricingPage() {
           context: { contextId: 'agent_orchestrator.pricing.catalog', retryLastMutation },
           mutationPayload: { provider: item.provider, model: item.model, watched: watch },
         })
-        if (scope === 'tracked') void load()
+        if (scope === 'tracked') void currentLoad.current?.()
       } catch {
         setData((current) =>
           current
@@ -153,7 +163,7 @@ export default function ModelPricingPage() {
         flash(t('agent_orchestrator.pricing.watch.error', 'Could not update the watched models.'), 'error')
       }
     },
-    [runMutation, retryLastMutation, scope, load, t],
+    [runMutation, retryLastMutation, scope, t],
   )
 
   const items = data?.items ?? []
@@ -283,7 +293,7 @@ export default function ModelPricingPage() {
         description={t('agent_orchestrator.pricing.description')}
         actions={
           <div className="flex items-center gap-2">
-            <Button variant="outline" onClick={() => void load(true)} disabled={loading}>
+            <Button variant="outline" onClick={() => void load({ refresh: true })} disabled={loading}>
               <RotateCw className="size-4" />
               {t('agent_orchestrator.pricing.refresh')}
             </Button>
@@ -426,7 +436,7 @@ export default function ModelPricingPage() {
         canManage={canManageOverrides}
         onOpenChange={(open) => { if (!open) setSelected(null) }}
         onAddVersion={(value) => openOverride(value)}
-        onChanged={() => void load()}
+        onChanged={() => selected ? currentLoad.current?.({ retiredModelKey: selected.key }) : undefined}
       />
       <PriceDiscrepanciesDrawer
         open={discrepanciesOpen}
@@ -440,7 +450,7 @@ export default function ModelPricingPage() {
         onOpenChange={setOverrideOpen}
         onSaved={() => {
           setSelected(null)
-          void load()
+          void currentLoad.current?.()
         }}
       />
     </Page>

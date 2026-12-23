@@ -22,6 +22,7 @@ import { createTranslatorWithFallback } from '@open-mercato/shared/lib/i18n/tran
 import { E } from '#generated/entities.ids.generated'
 
 import { ActivitiesSection } from '../../../../components/detail/ActivitiesSection'
+import { useInteractionUndoRefresh } from '../../../../components/detail/hooks/useInteractionUndoRefresh'
 import { ChangelogTab } from '../../../../components/detail/ChangelogTab'
 import { DealClosureActionBar } from '../../../../components/detail/DealClosureActionBar'
 import { DealDetailHeader } from '../../../../components/detail/DealDetailHeader'
@@ -89,7 +90,9 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
     { id: 'custom', icon: Hash, label: t('customers.people.detail.deals.form.customFields', 'Custom fields') },
   ], [t])
 
-  const { data, setData, isLoading, error, isNotFound, loadData } = useDealData(id)
+  const {
+    data, setData, isLoading, error, isNotFound, loadData, refreshLastContactedAt, lastContactedUnavailable,
+  } = useDealData(id)
   const recordAccess = useRecordAccess(data?.deal)
   const canEditDeal = canManageDeal && recordAccess.canEdit
   const [isDirty, setIsDirty] = React.useState(false)
@@ -157,7 +160,7 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
     handleActivityCreated,
     handleMarkDone,
     handleCancelActivity,
-  } = useDealActivities({ dealId: id, runMutationWithContext })
+  } = useDealActivities({ dealId: id, runMutationWithContext, onMutationSuccess: refreshLastContactedAt })
 
   React.useEffect(() => {
     void loadData({ cache: true })
@@ -194,6 +197,8 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
     () => activityEntities.find((entry) => entry.id === selectedActivityEntityId) ?? null,
     [activityEntities, selectedActivityEntityId],
   )
+  const isActivityHistoryMounted = activeTab === 'activities' && canViewActivities && selectedActivityEntity !== null
+  useInteractionUndoRefresh(isActivityHistoryMounted ? undefined : handleActivityCreated, 'customers.deals.detail')
 
   const dealOptions = React.useMemo(
     () => data ? [{ id: data.deal.id, label: data.deal.title || t('customers.deals.detail.untitled', 'Untitled deal') }] : [],
@@ -427,6 +432,7 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
 
   const amountLabel = formatCurrency(data.deal.valueAmount, data.deal.valueCurrency)
   const dealName = data.deal.title || t('customers.deals.detail.untitled', 'Untitled deal')
+  const { lastContactedAt: _lastContactedAt, ...dealFormValues } = data.deal
 
   const zone1Content = (
     <div ref={formWrapperRef}>
@@ -449,7 +455,7 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
         collapsibleGroups={{ pageType: 'deal-detail-v3', chevronPosition: 'right' }}
         sortableGroups={{ pageType: 'deal-detail-v3' }}
         initialValues={{
-          ...data.deal,
+          ...dealFormValues,
           valueAmount:
             typeof data.deal.valueAmount === 'string' && data.deal.valueAmount.trim().length
               ? Number(data.deal.valueAmount)
@@ -533,7 +539,7 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
                   entityType={selectedActivityEntity.kind}
                   entityId={selectedActivityEntity.id}
                   dealId={data.deal.id}
-                  onActivityCreated={() => { void handleActivityCreated() }}
+                  onActivityCreated={handleActivityCreated}
                   runGuardedMutation={runMutationWithContext}
                   refreshKey={activityRefreshKey}
                   onSelectedDayChange={setSelectedActivityDay}
@@ -572,7 +578,7 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
                     actionLabel: t('customers.deals.detail.activitiesEmptyAction', 'Log activity'),
                   }}
                   runGuardedMutation={runMutationWithContext}
-                  onDataRefresh={() => { void handleActivityCreated() }}
+                  onDataRefresh={handleActivityCreated}
                   refreshKey={activityRefreshKey}
                   onEditActivity={canManageActivities ? handleEditActivity : undefined}
                   readOnly={!canManageActivities}
@@ -606,6 +612,7 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
         if (activeTab === 'companies') {
           return (
             <DealLinkedEntitiesTab
+              entityKind="company"
               entityLabel={t('customers.deals.detail.tabs.companySingular', 'Company')}
               entityLabelPlural={t('customers.deals.detail.tabs.companies', 'Companies')}
               manageLabel={t('customers.deals.detail.companiesEditorTitle', 'Manage linked companies')}
@@ -685,6 +692,8 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
               owner={data.owner}
               createdByUserId={data.deal.createdByUserId}
               createdByName={data.deal.createdByName}
+              lastContactedUnavailable={lastContactedUnavailable}
+              onRetry={refreshLastContactedAt}
               people={data.people}
               companies={data.companies}
               pipelineName={currentPipelineName}
@@ -776,10 +785,11 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
             onClose={closeSchedule}
             entityId={selectedActivityEntity.id}
             dealId={data.deal.id}
+            organizationId={data.deal.organizationId ?? null}
             entityType={selectedActivityEntity.kind}
             entityName={selectedActivityEntity.label}
             companyName={selectedActivityEntity.kind === 'company' ? selectedActivityEntity.label : data.companies[0]?.label ?? null}
-            onActivityCreated={() => { void handleActivityCreated() }}
+            onActivityCreated={handleActivityCreated}
             editData={scheduleEditData}
           />
         ) : null}
