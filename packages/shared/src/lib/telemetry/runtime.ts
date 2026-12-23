@@ -50,6 +50,49 @@ export type TelemetryJobEvent = {
 
 export type TelemetryJobObserver = (event: TelemetryJobEvent) => void
 
+export type TelemetryRateLimitOutcome =
+  | 'limited_429'
+  | 'fail_closed_503'
+  | 'fail_open_degraded'
+
+export type TelemetryRateLimitSource =
+  | 'store'
+  | 'admission'
+  | 'api_key_verify'
+  | 'http_fallback'
+
+export type TelemetryRateLimitClientKindHint =
+  | 'ip'
+  | 'user'
+  | 'api_key'
+  | 'tenant'
+  | 'fallback'
+  | 'unknown'
+
+export type TelemetryRateLimitEvent = {
+  readonly outcome: TelemetryRateLimitOutcome
+  readonly source: TelemetryRateLimitSource
+  /** Policy identifier: `config.keyPrefix` (store), `decision.policyId` (admission), or `'api_key_verification'` / `'custom_429'`. */
+  readonly policyKey: string
+  /** Strategy or provider ID (e.g. `'memory'`, `'redis'`, `'provider:open-mercato/aws-elasticache'`, `'open-mercato/vercel-firewall'`). */
+  readonly providerId?: string
+  /** Canonical matched route pattern (e.g. `'/auth/login'`, `'/customers/people'`), never raw URL with entity IDs. */
+  readonly route: string
+  readonly method: string
+  readonly moduleId?: string
+  /** Observability-only tenant & org UUIDs (never authorization; never emitted to OTel metric labels). */
+  readonly tenantId?: string | null
+  readonly organizationId?: string | null
+  /** Hint of client subject kind when known at emitter (`'ip' | 'user' | 'api_key' | 'tenant' | 'fallback' | 'unknown'`). */
+  readonly clientKindHint?: TelemetryRateLimitClientKindHint
+  /** In-process-only raw limiter/subject key for normalization, fast keyed HLL hashing, and flush-time keyed HMAC hashing of surviving offenders; NEVER logged, persisted, or exported to OTel. */
+  readonly clientKey?: string | null
+  readonly retryAfterSec?: number
+  readonly reason?: string
+}
+
+export type TelemetryRateLimitObserver = (event: TelemetryRateLimitEvent) => void
+
 export type WorkerTelemetryStarter = (ctx: { role: 'worker' }) => Promise<void> | void
 
 /** The subset of the telemetry package's `Span` that bridge consumers need. */
@@ -132,6 +175,7 @@ type TelemetryRuntimeStore = {
   metricObserver?: TelemetryMetricObserver
   httpObserver?: TelemetryHttpObserver
   jobObserver?: TelemetryJobObserver
+  rateLimitObserver?: TelemetryRateLimitObserver
   workerStarters?: Map<string, WorkerTelemetryStarter>
   workerStartedPromises?: Map<string, Promise<void>>
   warningLoggedAt?: Map<string, number>
@@ -430,6 +474,79 @@ export function recordTelemetryJobExecution(event: TelemetryJobEvent): boolean {
   return true
 }
 
+export function registerTelemetryRateLimitObserver(observer: TelemetryRateLimitObserver): () => void {
+  const current = store()
+  if (current.rateLimitObserver && current.rateLimitObserver !== observer) {
+    logThrottledObserverWarning(
+      'rateLimitObserver:overwrite',
+      'Replacing existing telemetry rate-limit observer registration',
+    )
+  }
+  current.rateLimitObserver = observer
+  return () => {
+    const target = store()
+    if (target.rateLimitObserver === observer) target.rateLimitObserver = undefined
+  }
+}
+
+export function hasTelemetryRateLimitObserver(): boolean {
+  return Boolean(store().rateLimitObserver)
+}
+
+export function recordTelemetryRateLimitEvent(event: TelemetryRateLimitEvent): boolean {
+  const current = store()
+  const observer = current.rateLimitObserver
+  const hasMetricConsumer = Boolean(
+    current.active?.recordMetric || current.active?.recordHistogram || current.metricObserver,
+  )
+  if (!hasMetricConsumer && !observer) return false
+
+  let recordedMetric = false
+  if (hasMetricConsumer) {
+    try {
+      recordedMetric = recordTelemetryMetric({
+        kind: 'counter',
+        name: 'om.ratelimit.overruns',
+        unit: '{overrun}',
+        value: 1,
+        labels: {
+          outcome: event.outcome,
+          source: event.source,
+        },
+      })
+    } catch (err) {
+      logThrottledObserverWarning(
+        `rateLimitMetric:error:${event.source}`,
+        'Telemetry rate-limit metric emission failed',
+        { outcome: event.outcome, source: event.source, err },
+      )
+    }
+  }
+
+  if (observer) {
+    try {
+      const result: unknown = observer(event)
+      if (isThenable(result)) {
+        result.then(undefined, (err: unknown) => {
+          logThrottledObserverWarning(
+            `rateLimitObserver:error:${event.source}`,
+            'Telemetry rate-limit observer rejected',
+            { outcome: event.outcome, source: event.source, err },
+          )
+        })
+      }
+    } catch (err) {
+      logThrottledObserverWarning(
+        `rateLimitObserver:error:${event.source}`,
+        'Telemetry rate-limit observer threw',
+        { outcome: event.outcome, source: event.source, err },
+      )
+    }
+  }
+
+  return recordedMetric || Boolean(observer)
+}
+
 export function registerWorkerTelemetryStarter(
   id: string,
   starter: WorkerTelemetryStarter,
@@ -497,6 +614,7 @@ export function resetTelemetryObserversForTests(): void {
   current.metricObserver = undefined
   current.httpObserver = undefined
   current.jobObserver = undefined
+  current.rateLimitObserver = undefined
   current.workerStarters?.clear()
   current.workerStartedPromises?.clear()
   current.warningLoggedAt?.clear()
