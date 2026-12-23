@@ -72,7 +72,7 @@ Prevent `search_tokens` (and `entity_indexes.doc.search_text`) from indexing unw
 
 ### Phase 3: Module search configurations & docs
 
-- [ ] 3.1 Configure `sales/search.ts` and `phone_calls/search.ts` policies and update `packages/search/AGENTS.md`
+- [x] 3.1 Configure `sales/search.ts` and `phone_calls/search.ts` policies and update `packages/search/AGENTS.md` — 365113adc80
 
 ### Phase 4: Contract tests & repo-wide CI audit guard
 
