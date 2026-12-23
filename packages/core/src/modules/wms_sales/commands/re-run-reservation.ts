@@ -10,7 +10,7 @@ import {
   resolveAssignmentFeatureScope,
   type ReRunReservationInput,
 } from '@open-mercato/core/modules/wms/commands/sales-order-assignment'
-import { isSalesOrderCancelled, reserveInventoryForConfirmedOrder } from '../lib/salesOrderInventoryAutomation'
+import { reRunReservationForOrder } from '../lib/salesOrderInventoryAutomation'
 
 const reRunReservationHandler: CommandHandler<ReRunReservationInput, { ok: boolean }> = {
   id: 'wms.sales-order.re-run-reservation',
@@ -29,7 +29,8 @@ const reRunReservationHandler: CommandHandler<ReRunReservationInput, { ok: boole
       tenantId: input.tenantId,
       organizationId: input.organizationId,
     }
-    if (await isSalesOrderCancelled(lifecyclePayload, eventCtx)) {
+    const { cancelled } = await reRunReservationForOrder(lifecyclePayload, eventCtx)
+    if (cancelled) {
       const { translate } = await resolveTranslations()
       throw conflict(
         translate(
@@ -38,7 +39,6 @@ const reRunReservationHandler: CommandHandler<ReRunReservationInput, { ok: boole
         ),
       )
     }
-    await reserveInventoryForConfirmedOrder(lifecyclePayload, eventCtx)
     await invalidateWmsInventoryEnricherCache(ctx.container, input.tenantId, 'all')
     return { ok: true }
   },

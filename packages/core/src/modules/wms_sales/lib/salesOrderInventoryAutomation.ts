@@ -258,7 +258,7 @@ function buildWarehouseAvailability(
 
 const ORDER_HOLD_LIFECYCLE_LOCK_PREFIX = 'wms_sales_order_hold_lifecycle:'
 
-type OrderHoldAutomation = 'sales.order.confirmed' | 'sales.order.revived'
+type OrderHoldAutomation = 'sales.order.confirmed' | 'sales.order.revived' | 'wms.sales-order.re-run-reservation'
 
 type OrderHoldReleaseReason = 'sales.order.cancelled' | 'sales.order.deleted'
 
@@ -721,6 +721,38 @@ export async function reholdInventoryForRevivedOrder(
     await reserveMissingOrderHolds(ctx, scope, { ...order, id: order.id }, {
       automation: 'sales.order.revived',
     })
+  })
+}
+
+/**
+ * `wms.sales-order.re-run-reservation`: staff top up an order's `order` holds to its line
+ * demand. Uses the revive eligibility rule (RL-24): any live order not closed for holds, in any
+ * status, without the revive's "released by the lifecycle" precondition. Runs under the order
+ * hold lifecycle lock and reads the order there. Reports a cancelled order so the command can
+ * refuse it.
+ */
+export async function reRunReservationForOrder(
+  payload: SalesOrderLifecyclePayload,
+  ctx: EventContext,
+): Promise<{ cancelled: boolean }> {
+  if (!payload.orderId || !payload.tenantId || !payload.organizationId) return { cancelled: false }
+  const orderId = payload.orderId
+  const scope: Scope = {
+    tenantId: payload.tenantId,
+    organizationId: payload.organizationId,
+  }
+  return withOrderHoldLifecycleLock(ctx, orderId, async () => {
+    const order = await loadOrderViaQueryEngine(ctx, orderId, scope)
+    if (!order || typeof order.id !== 'string') return { cancelled: false }
+    if (isCancelledOrderStatus(order.status) || isCancelledOrderStatus(order.fulfillment_status)) {
+      return { cancelled: true }
+    }
+    if (isOrderClosedForHolds(order)) return { cancelled: false }
+    if (!(await isInventoryAutomationEnabled(ctx, scope.tenantId))) return { cancelled: false }
+    await reserveMissingOrderHolds(ctx, scope, { ...order, id: order.id }, {
+      automation: 'wms.sales-order.re-run-reservation',
+    })
+    return { cancelled: false }
   })
 }
 

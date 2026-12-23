@@ -19,6 +19,7 @@ jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   getTelemetryRuntime: () => ({ reportError: mockReportError }),
 }))
 
+import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { InventoryBalance, InventoryReservation } from '@open-mercato/core/modules/wms/data/entities'
@@ -31,6 +32,7 @@ import {
   releaseInventoryForCancelledOrder,
   releaseInventoryForDeletedOrder,
   reholdInventoryForRevivedOrder,
+  reRunReservationForOrder,
   reserveInventoryForConfirmedOrder,
 } from '../salesOrderInventoryAutomation'
 import handleSalesOrderRevived, {
@@ -1427,6 +1429,117 @@ describe('reholdInventoryForRevivedOrder', () => {
       id: 'wms:sales-order-revived-rehold',
     })
     expect(world.activeQuantity()).toBe(3)
+  })
+
+  describe('reRunReservationForOrder (#12932)', () => {
+    beforeAll(async () => {
+      await import('../../commands/re-run-reservation')
+    })
+
+    it('tops a revived on_hold order up to its demand through the re-run command, under the order lock', async () => {
+      const tenantId = '33333333-3333-4333-8333-333333333333'
+      const organizationId = '22222222-2222-4222-8222-222222222222'
+      const journal: OrderHoldLockJournal = []
+      const world = buildWorld({
+        orderStatus: 'on_hold',
+        reservations: [
+          { ...releasedRow('reservation-old', 3, 'sales.order.cancelled'), organizationId },
+          { ...activeRow('reservation-kept', 1), organizationId },
+        ],
+        journal,
+      })
+      const deleteByTags = jest.fn(async () => 1)
+      const commandCtx = {
+        container: {
+          resolve: (name: string) => (name === 'cache' ? { deleteByTags } : world.ctx.resolve(name)),
+        },
+        auth: null,
+        organizationScope: null,
+        selectedOrganizationId: organizationId,
+        organizationIds: [organizationId],
+      }
+      const handler = commandRegistry.get('wms.sales-order.re-run-reservation')
+
+      await expect(
+        handler!.execute!(
+          { salesOrderId: '11111111-1111-4111-8111-111111111111', tenantId, organizationId },
+          commandCtx as never,
+        ),
+      ).resolves.toEqual({ ok: true })
+
+      expect(world.execute).toHaveBeenCalledTimes(1)
+      expect(world.execute).toHaveBeenCalledWith(
+        'wms.inventory.reserve',
+        expect.objectContaining({
+          input: expect.objectContaining({
+            quantity: 2,
+            requiredQuantity: 3,
+            metadata: expect.objectContaining({ automation: 'wms.sales-order.re-run-reservation' }),
+          }),
+        }),
+      )
+      expect(world.activeQuantity()).toBe(3)
+      expect(journal).toEqual([
+        'begin',
+        'lock:wms_sales_order_hold_lifecycle:11111111-1111-4111-8111-111111111111',
+        'wms.inventory.reserve:2',
+        'commit',
+      ])
+      expect(deleteByTags).toHaveBeenCalled()
+    })
+
+    it.each([
+      ['draft', null],
+      ['in_fulfillment', null],
+      ['confirmed', 'partially_fulfilled'],
+    ])('holds a %s order (fulfillment %p) that never held stock', async (orderStatus, fulfillmentStatus) => {
+      const world = buildWorld({ orderStatus, fulfillmentStatus })
+
+      await expect(reRunReservationForOrder(payload, world.ctx)).resolves.toEqual({ cancelled: false })
+
+      expect(world.activeQuantity()).toBe(3)
+    })
+
+    it.each([
+      ['canceled', null],
+      ['confirmed', 'cancelled'],
+      ['confirmed', 'canceled'],
+    ])('reports a %s order (fulfillment %p) as cancelled and holds nothing', async (orderStatus, fulfillmentStatus) => {
+      const journal: OrderHoldLockJournal = []
+      const world = buildWorld({ orderStatus, fulfillmentStatus, journal })
+
+      await expect(reRunReservationForOrder(payload, world.ctx)).resolves.toEqual({ cancelled: true })
+
+      expect(world.execute).not.toHaveBeenCalled()
+      expect(findWithDecryptionMock).not.toHaveBeenCalled()
+      expect(journal).toEqual(['begin', 'lock:wms_sales_order_hold_lifecycle:order-1', 'commit'])
+    })
+
+    it.each([
+      ['fulfilled', { orderStatus: 'confirmed', fulfillmentStatus: 'fulfilled' }],
+      ['missing', { orderExists: false }],
+    ])('holds nothing for an order that is %s', async (_label, state) => {
+      const world = buildWorld(state)
+
+      await expect(reRunReservationForOrder(payload, world.ctx)).resolves.toEqual({ cancelled: false })
+
+      expect(world.execute).not.toHaveBeenCalled()
+      expect(findWithDecryptionMock).not.toHaveBeenCalled()
+    })
+
+    it('holds nothing when the sales order inventory toggle is off', async () => {
+      const world = buildWorld({ orderStatus: 'on_hold' })
+      const ctx = {
+        resolve: (name: string) =>
+          name === 'featureTogglesService'
+            ? { getBoolConfig: jest.fn().mockResolvedValue({ ok: true, value: false }) }
+            : world.ctx.resolve(name),
+      }
+
+      await expect(reRunReservationForOrder(payload, ctx)).resolves.toEqual({ cancelled: false })
+
+      expect(world.execute).not.toHaveBeenCalled()
+    })
   })
 })
 
