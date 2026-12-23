@@ -332,6 +332,7 @@ const getMethodDoc: OpenApiMethodDoc = {
     schema: z.object({ ok: z.literal(true), items: z.array(userSchema), total: z.number(), totalPages: z.number(), page: z.number() }),
   }],
   errors: [
+    { status: 400, description: 'The selected organization does not exist or is not accessible', schema: errorSchema },
     { status: 401, description: 'Not authenticated', schema: errorSchema },
     { status: 403, description: 'Insufficient permissions', schema: errorSchema },
   ],
