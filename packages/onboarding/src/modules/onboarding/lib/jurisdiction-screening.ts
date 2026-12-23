@@ -233,12 +233,30 @@ export function evaluateJurisdictionScreening(
   }
 }
 
+export const JURISDICTION_NOTICE_DICTIONARY_FAILED_CODE = 'onboarding.jurisdiction_notice_dictionary_failed'
+
 async function resolveEnglishNotice(key: string, fallback: string): Promise<string> {
   try {
     const enDict = await loadDictionary('en')
     const translate = createFallbackTranslator(enDict)
     return translate(key, fallback)
-  } catch {
+  } catch (err) {
+    try {
+      logger.error('Failed to load English jurisdiction screening notice', {
+        key,
+        err,
+      })
+    } catch {
+      // Logging failures must never prevent telemetry reporting or alter the deny decision.
+    }
+    try {
+      getTelemetryRuntime()?.reportError(err, {
+        module: 'onboarding',
+        code: JURISDICTION_NOTICE_DICTIONARY_FAILED_CODE,
+      })
+    } catch {
+      // Telemetry failures must never alter the deny decision or English fallback.
+    }
     return fallback
   }
 }
@@ -263,8 +281,8 @@ export async function screenOnboardingJurisdiction(params: {
       ? evaluation.customMessage ?? (await resolveEnglishNotice(DEFAULT_JURISDICTION_BLOCKED_KEY, DEFAULT_JURISDICTION_BLOCKED_MESSAGE))
       : await resolveEnglishNotice(DEFAULT_JURISDICTION_UNAVAILABLE_KEY, DEFAULT_JURISDICTION_UNAVAILABLE_MESSAGE)
 
-  try {
-    if (evaluation.reason === 'rule_matched') {
+  if (evaluation.reason === 'rule_matched') {
+    try {
       logger.warn('Onboarding signup blocked by jurisdiction screening', {
         timestamp,
         phase: params.phase,
@@ -272,7 +290,11 @@ export async function screenOnboardingJurisdiction(params: {
         ruleId: evaluation.ruleId,
         matchedDomain: evaluation.matchedDomain,
       })
-    } else {
+    } catch {
+      // Reporting failures must never authorize provisioning.
+    }
+  } else {
+    try {
       logger.error('Onboarding signup blocked by jurisdiction screening failure', {
         timestamp,
         phase: params.phase,
@@ -281,13 +303,17 @@ export async function screenOnboardingJurisdiction(params: {
         matchedDomain: null,
         code: evaluation.internalCode,
       })
+    } catch {
+      // Reporting failures must never authorize provisioning.
+    }
+    try {
       getTelemetryRuntime()?.reportError(new Error(evaluation.internalCode), {
         module: 'onboarding',
         code: evaluation.internalCode,
       })
+    } catch {
+      // Reporting failures must never authorize provisioning.
     }
-  } catch {
-    // Reporting failures must never authorize provisioning.
   }
 
   try {
@@ -310,6 +336,10 @@ export async function screenOnboardingJurisdiction(params: {
         ruleId: evaluation.ruleId,
         err,
       })
+    } catch {
+      // Reporting failures must never authorize provisioning.
+    }
+    try {
       getTelemetryRuntime()?.reportError(err, {
         module: 'onboarding',
         code: 'onboarding.jurisdiction_blocked_event_failed',

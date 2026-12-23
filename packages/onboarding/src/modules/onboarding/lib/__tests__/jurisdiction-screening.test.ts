@@ -35,6 +35,7 @@ import {
   DEFAULT_JURISDICTION_BLOCKED_MESSAGE,
   DEFAULT_JURISDICTION_UNAVAILABLE_KEY,
   DEFAULT_JURISDICTION_UNAVAILABLE_MESSAGE,
+  JURISDICTION_NOTICE_DICTIONARY_FAILED_CODE,
   evaluateJurisdictionScreening,
   extractNormalizedEmailDomain,
   parseJurisdictionRules,
@@ -285,12 +286,20 @@ describe('jurisdiction screening rules and evaluation', () => {
     expect(serializedEvent).not.toContain('Operator custom legal copy')
   })
 
-  it('still blocks provisioning when logging, dictionary loading, or event emission throws', async () => {
-    mockLoadDictionary.mockRejectedValue(new Error('i18n unavailable'))
+  it('reports dictionary fallback errors and still blocks provisioning when logging, dictionary, telemetry, or event emission throws', async () => {
+    const dictionaryError = new Error('i18n unavailable')
+    const eventError = new Error('event bus down')
+    mockLoadDictionary.mockRejectedValue(dictionaryError)
     mockLoggerWarn.mockImplementation(() => {
       throw new Error('logger sink failed')
     })
-    mockEmitOnboardingEvent.mockRejectedValue(new Error('event bus down'))
+    mockLoggerError.mockImplementation(() => {
+      throw new Error('error logger sink failed')
+    })
+    mockEmitOnboardingEvent.mockRejectedValue(eventError)
+    mockReportError.mockImplementation(() => {
+      throw new Error('telemetry sink failed')
+    })
 
     const rawConfig = JSON.stringify([
       { id: 'rule-fail-closed', kind: 'tld', value: 'blocked' },
@@ -312,6 +321,14 @@ describe('jurisdiction screening rules and evaluation', () => {
       },
       reason: 'rule_matched',
       ruleId: 'rule-fail-closed',
+    })
+    expect(mockReportError).toHaveBeenCalledWith(dictionaryError, {
+      module: 'onboarding',
+      code: JURISDICTION_NOTICE_DICTIONARY_FAILED_CODE,
+    })
+    expect(mockReportError).toHaveBeenCalledWith(eventError, {
+      module: 'onboarding',
+      code: 'onboarding.jurisdiction_blocked_event_failed',
     })
   })
 
