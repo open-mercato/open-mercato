@@ -1,4 +1,4 @@
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { createRequestContainer, type AppContainer } from '@open-mercato/shared/lib/di/container'
 import { isScimTokenError, ScimTokenService } from '../../services/scimTokenService'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { RATE_LIMIT_UNAVAILABLE_KEY, RATE_LIMIT_UNAVAILABLE_FALLBACK } from '@open-mercato/shared/lib/ratelimit/helpers'
@@ -15,11 +15,14 @@ export interface ScimScope {
   actorUserId?: string | null
 }
 
-export async function resolveScimContext(req: Request): Promise<
+export async function resolveScimContext(
+  req: Request,
+  options?: { container?: AppContainer },
+): Promise<
   | { ok: true; scope: ScimScope }
   | { ok: false; response: Response }
 > {
-  const rateLimitError = await checkScimRateLimit(req)
+  const rateLimitError = await checkScimRateLimit(req, options)
   if (rateLimitError) return { ok: false, response: rateLimitError }
 
   const authHeader = req.headers.get('authorization')
@@ -41,7 +44,7 @@ export async function resolveScimContext(req: Request): Promise<
     }
   }
 
-  const container = await createRequestContainer()
+  const container = options?.container ?? await createRequestContainer()
   const scimTokenService = container.resolve<ScimTokenService>('scimTokenService')
   let verified: Awaited<ReturnType<ScimTokenService['verifyToken']>>
   try {

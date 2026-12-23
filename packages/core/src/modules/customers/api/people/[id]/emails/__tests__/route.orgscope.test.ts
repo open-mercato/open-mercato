@@ -28,6 +28,7 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { POST } from '../route'
+import { CRM_OUTREACH_POLICY_ID } from '../../../../../lib/outreachSuppression'
 
 const PERSON_ID = '44444444-4444-4444-8444-444444444444'
 const CHANNEL_ID = 'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa'
@@ -66,8 +67,12 @@ describe('POST person emails — organization scoping', () => {
     )
     expect(mockSendAsUser).toHaveBeenCalledWith(
       expect.anything(),
-      expect.objectContaining({ organizationId: 'org-9' }),
-      expect.anything(),
+      expect.objectContaining({ userId: 'user-1', tenantId: 'tenant-1', organizationId: 'org-9' }),
+      expect.objectContaining({
+        channelMetadata: { crmPersonId: PERSON_ID, crmVisibility: 'private' },
+        requiredPolicyIds: [CRM_OUTREACH_POLICY_ID],
+        policyContext: { version: 1, channel: 'email', personId: PERSON_ID },
+      }),
     )
   })
 

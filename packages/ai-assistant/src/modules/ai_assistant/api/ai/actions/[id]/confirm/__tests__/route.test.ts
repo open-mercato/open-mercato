@@ -1,3 +1,7 @@
+import { reportAiAssistantError } from '../../../../../../lib/report-ai-assistant-error'
+
+jest.mock('../../../../../../lib/report-ai-assistant-error')
+
 import { z } from 'zod'
 
 const authMock = jest.fn()
@@ -841,11 +845,19 @@ describe('POST /api/ai/actions/:id/confirm route (Step 5.8)', () => {
   })
 
   it('500 confirm_internal_error when the repo throws unexpectedly', async () => {
-    repoGetByIdMock.mockRejectedValueOnce(new Error('db down'))
+    const failure = new Error('Mock repository failure')
+    repoGetByIdMock.mockRejectedValueOnce(failure)
 
-    const response = await POST(buildRequest() as any, buildContext(PENDING_ACTION_ID))
+    const response = await POST(
+      buildRequest() as Parameters<typeof POST>[0],
+      buildContext(PENDING_ACTION_ID),
+    )
+
     expect(response.status).toBe(500)
-    const body = await response.json()
-    expect(body.code).toBe('confirm_internal_error')
+    expect(await response.json()).toEqual({
+      error: 'Failed to confirm pending action.',
+      code: 'confirm_internal_error',
+    })
+    expect(reportAiAssistantError).toHaveBeenCalledWith(failure, 'ai_assistant.pending_action_confirm_failed')
   })
 })

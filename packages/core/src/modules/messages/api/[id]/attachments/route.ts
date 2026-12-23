@@ -1,4 +1,4 @@
-import type { EntityManager } from '@mikro-orm/core'
+import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandBus } from '@open-mercato/shared/lib/commands/command-bus'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi/types'
 import { parseUnlinkAttachmentIds } from '../../../commands/attachments'
@@ -9,6 +9,7 @@ import { isAttachmentsModuleAvailable } from '../../../lib/optionalModules'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { attachOperationMetadataHeader } from '../../../lib/operationMetadata'
 import { hasChannelThreadReadAccess, resolveMessageContext } from '../../../lib/routeHelpers'
+import { isTechnicalSenderMessage } from '../../../lib/technicalSender'
 import { resolveUserFeatures, runMessageMutationGuardAfterSuccess, runMessageMutationGuards } from '../../guards'
 import {
   attachmentIdsPayloadSchema as attachmentIdsOpenApiSchema,
@@ -68,7 +69,9 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
   // inbound channel message must also see what it carries. Only an explicitly
   // public message is opened this way, so another operator's internal note on
   // the same thread stays participant-only.
-  const isParticipant = message.senderUserId === scope.userId || Boolean(recipient)
+  const isAuthor = message.senderUserId === scope.userId
+    && !(await isTechnicalSenderMessage(ctx.container, em, scope, message))
+  const isParticipant = isAuthor || Boolean(recipient)
   if (!isParticipant) {
     const mayReadViaChannel = message.visibility === 'public'
       && await hasChannelThreadReadAccess(ctx, scope, message)
@@ -108,7 +111,10 @@ export async function POST(req: Request, { params }: { params: { id: string } })
     return Response.json({ error: 'Access denied' }, { status: 403 })
   }
 
-  if (message.senderUserId !== scope.userId) {
+  if (
+    message.senderUserId !== scope.userId
+    || await isTechnicalSenderMessage(ctx.container, em, scope, message)
+  ) {
     return Response.json({ error: 'Access denied' }, { status: 403 })
   }
 
@@ -195,7 +201,10 @@ export async function DELETE(req: Request, { params }: { params: { id: string } 
     return Response.json({ error: 'Access denied' }, { status: 403 })
   }
 
-  if (message.senderUserId !== scope.userId) {
+  if (
+    message.senderUserId !== scope.userId
+    || await isTechnicalSenderMessage(ctx.container, em, scope, message)
+  ) {
     return Response.json({ error: 'Access denied' }, { status: 403 })
   }
 

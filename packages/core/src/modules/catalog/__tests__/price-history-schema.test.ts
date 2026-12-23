@@ -38,15 +38,58 @@ function historyEntityBlock(): string {
   return source.slice(decoratorStart, match!.index + match![0].length) + (nextIdx >= 0 ? rest.slice(0, nextIdx) : rest)
 }
 
+function readPartialIndexMigration(): string {
+  const matches = readdirSync(migrationsDir)
+    .filter((file) => file.endsWith('.ts'))
+    .map((file) => readFileSync(join(migrationsDir, file), 'utf8'))
+    .filter(
+      (source) =>
+        !source.includes(`create table "${tableName}"`) &&
+        source.includes('catalog_price_history_product_channel_idx') &&
+        source.includes('catalog_price_history_variant_channel_idx') &&
+        source.includes('catalog_price_history_offer_idx'),
+    )
+  expect(matches).toHaveLength(1)
+  return matches[0]
+}
+
 function readSnapshotTable(): {
   columns: Record<string, unknown>
-  indexes: Array<{ keyName: string; expression?: string }>
+  indexes: Array<{ keyName: string; columnNames: string[]; composite: boolean; expression?: string }>
 } | undefined {
   const snapshot = JSON.parse(readFileSync(join(migrationsDir, '.snapshot-open-mercato.json'), 'utf8')) as {
-    tables: Array<{ name: string; columns: Record<string, unknown>; indexes: Array<{ keyName: string; expression?: string }> }>
+    tables: Array<{
+      name: string
+      columns: Record<string, unknown>
+      indexes: Array<{ keyName: string; columnNames: string[]; composite: boolean; expression?: string }>
+    }>
   }
   return snapshot.tables.find((table) => table.name === tableName)
 }
+
+const partialLookbackIndexes: Array<{ name: string; columns: string; predicate: string; expression: string }> = [
+  {
+    name: 'catalog_price_history_product_channel_idx',
+    columns: '("tenant_id", "organization_id", "product_id", "channel_id", "price_kind_id", "currency_code", "recorded_at" desc)',
+    predicate: 'where "channel_id" is not null',
+    expression:
+      'create index "catalog_price_history_product_channel_idx" on "catalog_price_history_entries" ("tenant_id", "organization_id", "product_id", "channel_id", "price_kind_id", "currency_code", "recorded_at" desc) where "channel_id" is not null',
+  },
+  {
+    name: 'catalog_price_history_variant_channel_idx',
+    columns: '("tenant_id", "organization_id", "variant_id", "channel_id", "price_kind_id", "currency_code", "recorded_at" desc)',
+    predicate: 'where "channel_id" is not null',
+    expression:
+      'create index "catalog_price_history_variant_channel_idx" on "catalog_price_history_entries" ("tenant_id", "organization_id", "variant_id", "channel_id", "price_kind_id", "currency_code", "recorded_at" desc) where "channel_id" is not null',
+  },
+  {
+    name: 'catalog_price_history_offer_idx',
+    columns: '("tenant_id", "organization_id", "offer_id", "price_kind_id", "currency_code", "recorded_at" desc)',
+    predicate: 'where "offer_id" is not null',
+    expression:
+      'create index "catalog_price_history_offer_idx" on "catalog_price_history_entries" ("tenant_id", "organization_id", "offer_id", "price_kind_id", "currency_code", "recorded_at" desc) where "offer_id" is not null',
+  },
+]
 
 const lookbackIndexes: Array<{ name: string; columns: string }> = [
   {
@@ -126,6 +169,30 @@ describe('catalog price history schema (omnibus)', () => {
     })
   })
 
+  describe('partial index migration', () => {
+    it('drops and recreates the nullable offer and channel indexes as partial indexes on up', () => {
+      const up = normalizeSql(migrationSection(readPartialIndexMigration(), 'up'))
+      for (const index of partialLookbackIndexes) {
+        const dropAt = up.indexOf(`drop index if exists "${index.name}"`)
+        const createAt = up.indexOf(index.expression)
+        expect(dropAt).toBeGreaterThanOrEqual(0)
+        expect(createAt).toBeGreaterThan(dropAt)
+      }
+    })
+
+    it('drops and recreates the non-partial indexes with trailing recorded_at desc on down', () => {
+      const down = normalizeSql(migrationSection(readPartialIndexMigration(), 'down'))
+      for (const index of partialLookbackIndexes) {
+        const dropAt = down.indexOf(`drop index if exists "${index.name}"`)
+        const createSql = `create index "${index.name}" on "${tableName}" ${index.columns};`
+        const createAt = down.indexOf(createSql)
+        expect(dropAt).toBeGreaterThanOrEqual(0)
+        expect(createAt).toBeGreaterThan(dropAt)
+        expect(down).not.toContain(`${index.columns} ${index.predicate}`)
+      }
+    })
+  })
+
   describe('entity', () => {
     it('is append-only with no created_at, updated_at or deleted_at columns', () => {
       const block = historyEntityBlock()
@@ -145,18 +212,34 @@ describe('catalog price history schema (omnibus)', () => {
       }
     })
 
+    it('declares explicit partial expressions for the nullable offer and channel indexes', () => {
+      const block = historyEntityBlock()
+      for (const index of partialLookbackIndexes) {
+        expect(block).toContain(index.expression)
+      }
+    })
+
     it('declares the partial idempotency index the duplicate-capture handling relies on', () => {
       expect(historyEntityBlock()).toContain("name: 'catalog_price_history_idempotency_uq'")
     })
   })
 
   describe('snapshot', () => {
-    it('records the table and lookback indexes but not the manual DDL', () => {
+    it('records the table and lookback indexes with partial expressions for nullable offer/channel indexes', () => {
       const table = readSnapshotTable()
       expect(table).toBeDefined()
       const indexNames = table!.indexes.map((index) => index.keyName)
       for (const index of lookbackIndexes) {
         expect(indexNames).toContain(index.name)
+      }
+      for (const expected of partialLookbackIndexes) {
+        const entry = table!.indexes.find((index) => index.keyName === expected.name)
+        expect(entry).toMatchObject({
+          keyName: expected.name,
+          columnNames: [],
+          composite: false,
+          expression: expected.expression,
+        })
       }
       const idempotency = table!.indexes.find((index) => index.keyName === 'catalog_price_history_idempotency_uq')
       expect(idempotency?.expression).toBe(

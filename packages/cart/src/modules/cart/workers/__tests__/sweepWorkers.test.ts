@@ -54,7 +54,7 @@ describe.each(workers)('%s worker', (_label, handle, sweep) => {
     expect(emArg).toBe(forked)
     expect(scopeArg).toEqual({ tenantId: TENANT })
     expect(nowArg).toBeInstanceOf(Date)
-    expect(optionsArg).toEqual({ codeService })
+    expect(optionsArg).toEqual(expect.objectContaining({ codeService }))
   })
 
   it('fails the tick before any cart transitions when promotionCodeService cannot be resolved', async () => {
