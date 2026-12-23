@@ -41,6 +41,17 @@ describe('buildServerProcessEnvironment', () => {
     })
     expect(result.NODE_OPTIONS).toBe('--max-old-space-size=3072 -r newrelic --require=newrelic')
   })
+
+  it('accepts the deprecated optional warn parameter as a no-op for backward compatibility', () => {
+    const warn = jest.fn()
+    const result = buildServerProcessEnvironment(
+      { NEW_RELIC_LICENSE_KEY: 'test-license-key', NODE_ENV: 'development' },
+      warn,
+    )
+    expect(result.NODE_ENV).toBe('production')
+    expect(result.NODE_OPTIONS).toBeUndefined()
+    expect(warn).not.toHaveBeenCalled()
+  })
 })
 
 it.each(['.env.production', '.env.production.local'])('prevents Next from restoring the dev key escape from %s', fileName => {

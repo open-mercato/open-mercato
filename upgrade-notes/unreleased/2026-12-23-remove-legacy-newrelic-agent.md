@@ -12,7 +12,7 @@ Following the deprecation notice shipped in `0.11.0` (#12171, `earliest-removal=
 - Removed the root `newrelic.js` config file and its Docker image copies (`Dockerfile`, `docker/preview/Dockerfile`).
 - Removed `applyLegacyNewRelicAgentPreload` (along with `LEGACY_NEW_RELIC_AGENT_DEPRECATION_WARNING` and `resetLegacyNewRelicWarningForTests`) from `packages/cli/src/lib/server-process-environment.ts`. Setting `NEW_RELIC_LICENSE_KEY` no longer automatically injects `-r newrelic` into `NODE_OPTIONS` during `mercato server start` / `mercato server dev`.
 - Removed the bundled `newrelic` dependency from the monorepo root `package.json`, `apps/mercato/package.json`, and `packages/create-app/template/package.json.template` (along with orphaned `@newrelic/*` and `@datadog/pprof` `dependenciesMeta` entries), and removed the legacy `NEW_RELIC_*` environment passthroughs from `.env.example` and fullapp Docker Compose files.
-- `buildServerProcessEnvironment` now preserves operator-configured `NODE_OPTIONS` untouched (it no longer strips manual `-r newrelic` / `--require=newrelic` entries).
+- `buildServerProcessEnvironment` now preserves operator-configured `NODE_OPTIONS` untouched (it no longer strips manual `-r newrelic` / `--require=newrelic` entries). Its optional second `warn` parameter is retained as a `@deprecated` no-op in `0.12.0` (`earliest-removal=0.13.0`) so existing two-argument TypeScript callers keep compiling; update call sites to `buildServerProcessEnvironment(environment)`.
 
 `TELEMETRY_BACKEND=newrelic` in `@open-mercato/telemetry` is **not affected** — it exports traces, metrics, and logs over standard OTLP without requiring the `newrelic` package.
 

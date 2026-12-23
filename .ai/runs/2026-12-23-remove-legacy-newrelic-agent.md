@@ -60,3 +60,4 @@ PR: #14127
 - [x] 2.1 Clean up Dockerfile and fullapp Compose legacy New Relic references — `e1ea091ad1b`
 - [x] 2.2 Remove legacy New Relic APM env block from .env.example and sync create-app template — `6443b7abcf9`
 - [x] 2.3 Update docs, telemetry spec, and add removal upgrade-note fragment — `4ebc71f09d3`
+- [x] Review fix: merge `main` (incl. #14124 CI mock fixes) and keep optional `warn` parameter on `buildServerProcessEnvironment` as a `@deprecated` no-op (`earliest-removal=0.13.0`) with test and upgrade-note/spec documentation
