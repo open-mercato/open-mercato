@@ -64,7 +64,7 @@ Prevent `search_tokens` (and `entity_indexes.doc.search_text`) from indexing unw
 
 ### Phase 1: Shared policy contract & helpers
 
-- [ ] 1.1 Add `tokenExcluded` and `jsonTokenPaths` to `SearchFieldPolicy`, `fieldPolicy.ts`, and unit tests
+- [x] 1.1 Add `tokenExcluded` and `jsonTokenPaths` to `SearchFieldPolicy`, `fieldPolicy.ts`, and unit tests — f180f53a687
 
 ### Phase 2: Query index tokenizer & aggregate guards
 
