@@ -5,6 +5,7 @@ import type {
   SearchStrategyId,
   SearchOptions,
   SearchResult,
+  SearchResultPresenter,
   IndexableRecord,
 } from '../types'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
@@ -33,6 +34,17 @@ export type VectorStrategyConfig = {
   /** Default limit for search results */
   defaultLimit?: number
   encryptionService?: TenantDataEncryptionService | null
+}
+
+function projectPresenter(
+  presenter: SearchResultPresenter | null | undefined,
+): SearchResultPresenter | undefined {
+  if (!presenter) return undefined
+  return {
+    title: presenter.title,
+    ...(presenter.subtitle != null ? { subtitle: presenter.subtitle } : {}),
+    ...(presenter.icon != null ? { icon: presenter.icon } : {}),
+  }
 }
 
 function normalizeOrganizationIds(options: SearchOptions): string[] | null {
@@ -184,12 +196,12 @@ export class VectorSearchStrategy implements SearchStrategy {
         payload: hit.payload ?? null,
       }, this.encryptionService)
       const presenter = isEncryptedReadEnabled(this.encryptionService)
-        ? {
+        ? projectPresenter({
           title: fields.resultTitle,
           subtitle: fields.resultSubtitle ?? undefined,
           icon: fields.resultIcon ?? undefined,
-        }
-        : hit.presenter ?? undefined
+        })
+        : projectPresenter(hit.presenter)
       return {
         entityId: hit.entityId,
         recordId: hit.recordId,
