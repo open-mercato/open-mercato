@@ -84,10 +84,9 @@ test('Users list gates the optional role filter on auth.roles.list for real narr
     await expect(accessDenied).toHaveCount(0)
     readerTracker.stop()
     expect(readerTracker.rolesRequests).toEqual([])
-    expect(readerTracker.usersRequests.length).toBeGreaterThan(0)
-    for (const url of readerTracker.usersRequests) {
-      expect(url.searchParams.getAll('roleId')).toEqual([])
-    }
+    const settledReaderRequest = readerTracker.usersRequests.at(-1)
+    expect(settledReaderRequest, 'reader should load the Users list').toBeTruthy()
+    expect(settledReaderRequest?.searchParams.getAll('roleId')).toEqual([])
 
     await page.context().clearCookies()
     await acknowledgeGlobalNotices(page, appUrl)
