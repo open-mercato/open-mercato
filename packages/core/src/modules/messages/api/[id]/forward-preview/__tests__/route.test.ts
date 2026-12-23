@@ -217,5 +217,29 @@ describe('messages /api/messages/[id]/forward-preview', () => {
       expect(response.status).toBe(403)
       expect(hasChannelThreadReadAccessMock).not.toHaveBeenCalled()
     })
+
+    it('returns 403 for a named recipient on an unsent draft (#13912)', async () => {
+      findOneWithDecryptionMock.mockResolvedValueOnce({
+        id: 'message-1',
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        senderUserId: 'user-2',
+        isDraft: true,
+        visibility: 'public',
+        sourceEntityType: 'communication_channels.external_conversation',
+      })
+      em.findOne.mockResolvedValueOnce({
+        id: 'recipient-1',
+        messageId: 'message-1',
+        recipientUserId: 'user-1',
+      })
+      hasChannelThreadReadAccessMock.mockResolvedValue(true)
+
+      const response = await GET(new Request('http://localhost'), { params: { id: 'message-1' } })
+
+      expect(response.status).toBe(403)
+      expect(buildForwardPreviewMock).not.toHaveBeenCalled()
+      expect(hasChannelThreadReadAccessMock).not.toHaveBeenCalled()
+    })
   })
 })

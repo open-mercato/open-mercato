@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { validateCron } from '../lib/cronParser'
+import { MAX_CRON_EXPRESSION_LENGTH, validateCron } from '../lib/cronParser'
 import { validateInterval } from '../lib/intervalParser'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
@@ -48,7 +48,13 @@ const scheduleBaseSchema = z.object({
   tenantId: z.uuid().optional().nullable(),
   
   scheduleType: z.enum(['cron', 'interval']),
-  scheduleValue: z.string().min(1, 'Schedule value is required'),
+  scheduleValue: z
+    .string()
+    .min(1, 'Schedule value is required')
+    .max(
+      MAX_CRON_EXPRESSION_LENGTH,
+      `Schedule value must be at most ${MAX_CRON_EXPRESSION_LENGTH} characters`
+    ),
   timezone: z.string().default('UTC'),
   
   targetType: z.enum(['queue', 'command']),
@@ -172,7 +178,14 @@ export const scheduleUpdateSchema = z.object({
   description: z.string().max(500).optional().nullable(),
   
   scheduleType: z.enum(['cron', 'interval']).optional(),
-  scheduleValue: z.string().min(1).optional(),
+  scheduleValue: z
+    .string()
+    .min(1)
+    .max(
+      MAX_CRON_EXPRESSION_LENGTH,
+      `Schedule value must be at most ${MAX_CRON_EXPRESSION_LENGTH} characters`
+    )
+    .optional(),
   timezone: z.string().optional(),
   
   targetType: z.enum(['queue', 'command']).optional(),

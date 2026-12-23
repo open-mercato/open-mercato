@@ -99,6 +99,10 @@ async function capabilitiesForMessage(
       return { canRead: true, canManage: true }
     }
 
+    if (message.isDraft) {
+      return denied
+    }
+
     const recipient = await findOneWithDecryption(
       em,
       MessageRecipient,

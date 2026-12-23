@@ -134,6 +134,7 @@ export function channelInboxWideningClause(
   folder: 'eligible' | 'all' | 'inbox' | 'archived' | 'unread' = 'all',
 ): Expression<SqlBool> {
   return eb.and([
+    eb('m.is_draft', '=', false),
     eb('m.visibility', '=', 'public'),
     eb('m.source_entity_type', '=', EXTERNAL_CONVERSATION_SOURCE_ENTITY_TYPE),
     eb.not(
@@ -160,9 +161,10 @@ export function channelInboxWideningClause(
  * Apply the shared message participant-scope predicate to a query already built
  * from `messages as m`. A message is visible to `userId` when they are the
  * genuine author (excluding technical senders on inbound channel messages), a
- * non-deleted recipient, or — when `channelInboxPredicate` is given — the
- * message is a channel-inbox message they may work (see
- * {@link channelInboxWideningClause}). It is the single source of truth — the
+ * non-deleted recipient of a non-draft message, or — when `channelInboxPredicate`
+ * is given — a non-draft channel-inbox message they may work (see
+ * {@link channelInboxWideningClause}). Drafts (including scheduled drafts) are
+ * visible to their author only (#13912). It is the single source of truth — the
  * recipient-visibility boundary cannot drift between the list route and the
  * enricher.
  *
@@ -190,7 +192,10 @@ export function applyMessageParticipantScope<O>(
     .where((eb) => {
       const branches: Expression<SqlBool>[] = [
         buildAuthorSenderClause(eb, userId, inboundMessagePredicate),
-        eb('r.message_id', 'is not', null),
+        eb.and([
+          eb('r.message_id', 'is not', null),
+          eb('m.is_draft', '=', false),
+        ]),
       ]
       if (channelInboxPredicate) {
         branches.push(channelInboxWideningClause(eb, userId, channelInboxPredicate))
