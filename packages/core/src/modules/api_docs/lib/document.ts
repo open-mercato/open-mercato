@@ -281,7 +281,9 @@ function fingerprintModules(modules: Module[]): string {
     hash.update(`a:${apis.length}\0`)
     for (const api of apis) {
       if ('handlers' in api) {
-        const methods = Object.keys(api.handlers ?? {}).sort().join(',')
+        const methods = Object.keys(api.handlers ?? {})
+          .sort((left, right) => (left < right ? -1 : left > right ? 1 : 0))
+          .join(',')
         const meta = api.metadata ? JSON.stringify(api.metadata) : ''
         hash.update(`r:${api.path}:${methods}:${api.docs ? '1' : '0'}:${meta}\0`)
       } else {
