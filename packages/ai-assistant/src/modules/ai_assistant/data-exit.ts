@@ -190,6 +190,18 @@ export const dataExit: DataExitModuleDeclaration = {
           'input_moderation',
         ],
       },
+      'ai_assistant:ai_mcp_tool_policy': {
+        allowFields: [
+          'id',
+          'organization_id',
+          'tool_name',
+          'mutation_mode',
+          'updated_by_user_id',
+          'created_at',
+          'updated_at',
+          'deleted_at',
+        ],
+      },
       'ai_assistant:ai_tenant_model_allowlist': {
         allowFields: [
           'id',
