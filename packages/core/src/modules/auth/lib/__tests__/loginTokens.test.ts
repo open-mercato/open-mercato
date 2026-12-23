@@ -6,6 +6,8 @@ import {
   LOGIN_TOKEN_SESSION_MAX_SECONDS,
   buildLoginTokenExchangePath,
   consumeLoginToken,
+  peekLoginToken,
+  buildLoginTokenSwitchAccountPath,
   isLoginTokenFeatureEnabled,
   isWellFormedLoginToken,
   issueLoginToken,
@@ -107,6 +109,30 @@ describe('issueLoginToken', () => {
       redirectPath: null,
       issuedBy: null,
     })).rejects.toThrow('[internal]')
+  })
+})
+
+describe('peekLoginToken', () => {
+  test('reads only unused, unexpired tokens and never writes', async () => {
+    const record = { id: 'token-1' }
+    const em = { findOne: jest.fn(async () => record), nativeUpdate: jest.fn() } as unknown as EntityManager
+    const now = new Date('2026-12-21T10:00:00.000Z')
+    await expect(peekLoginToken(em, VALID_TOKEN, now)).resolves.toBe(record)
+    expect(em.findOne).toHaveBeenCalledWith(expect.anything(), { token: hashAuthToken(VALID_TOKEN), usedAt: null, expiresAt: { $gt: now } })
+    expect(em.nativeUpdate).not.toHaveBeenCalled()
+    await expect(peekLoginToken(em, 'nope', now)).resolves.toBeNull()
+  })
+})
+
+describe('buildLoginTokenSwitchAccountPath', () => {
+  test('keeps the token in the fragment, out of the query string', () => {
+    const url = new URL(buildLoginTokenSwitchAccountPath(VALID_TOKEN, { redirect: '/backend/x', confirm: true }), 'http://localhost')
+    expect(url.pathname).toBe('/login/switch-account')
+    expect(url.search).toBe('')
+    const fragment = new URLSearchParams(url.hash.slice(1))
+    expect(fragment.get('token')).toBe(VALID_TOKEN)
+    expect(fragment.get('redirect')).toBe('/backend/x')
+    expect(fragment.get('confirm')).toBe('1')
   })
 })
 

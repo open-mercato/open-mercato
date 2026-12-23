@@ -2,7 +2,7 @@
 import { POST as issue } from '@open-mercato/core/modules/auth/api/login-tokens/route'
 import { GET as exchangeGet, POST as exchangePost } from '@open-mercato/core/modules/auth/api/login-tokens/exchange/route'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { consumeLoginToken, issueLoginToken } from '@open-mercato/core/modules/auth/lib/loginTokens'
+import { consumeLoginToken, issueLoginToken, peekLoginToken } from '@open-mercato/core/modules/auth/lib/loginTokens'
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
 const OTHER_TENANT_ID = '22222222-2222-4222-8222-222222222222'
@@ -61,12 +61,13 @@ jest.mock('@open-mercato/core/modules/auth/events', () => ({
 }))
 jest.mock('@open-mercato/core/modules/auth/lib/loginTokens', () => {
   const actual = jest.requireActual('@open-mercato/core/modules/auth/lib/loginTokens')
-  return { ...actual, issueLoginToken: jest.fn(), consumeLoginToken: jest.fn() }
+  return { ...actual, issueLoginToken: jest.fn(), consumeLoginToken: jest.fn(), peekLoginToken: jest.fn() }
 })
 
 const getAuthMock = getAuthFromRequest as jest.MockedFunction<typeof getAuthFromRequest>
 const issueMock = issueLoginToken as jest.MockedFunction<typeof issueLoginToken>
 const consumeMock = consumeLoginToken as jest.MockedFunction<typeof consumeLoginToken>
+const peekMock = peekLoginToken as jest.MockedFunction<typeof peekLoginToken>
 
 const ORIGINAL_ENV = { ...process.env }
 
@@ -208,6 +209,8 @@ describe('login token exchange', () => {
     mockFindOne.mockResolvedValue(targetUser)
     rbacMock.loadAcl.mockResolvedValue({ isSuperAdmin: false })
     consumeMock.mockResolvedValue({ ...sessionRecord } as never)
+    peekMock.mockResolvedValue({ ...sessionRecord } as never)
+    getAuthMock.mockResolvedValue(null)
     authServiceMock.createSession.mockResolvedValue({ session: { id: 'session-1' }, token: 'refresh-token' })
   })
 
@@ -287,5 +290,78 @@ describe('login token exchange', () => {
     }))
     expect(res.status).toBe(303)
     expect(consumeMock).toHaveBeenCalledWith(expect.anything(), RAW_TOKEN, expect.any(Date))
+  })
+
+  function formPost(fields: Record<string, string>, headers: Record<string, string> = {}) {
+    return new Request('http://localhost/api/auth/login-tokens/exchange', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded', ...headers },
+      body: new URLSearchParams(fields).toString(),
+    })
+  }
+
+  function switchFragment(res: Response): URLSearchParams {
+    const location = new URL(res.headers.get('location') ?? '', 'http://localhost')
+    expect(location.pathname).toBe('/login/switch-account')
+    expect(location.search).toBe('')
+    return new URLSearchParams(location.hash.slice(1))
+  }
+
+  test('asks for confirmation instead of replacing a different user session', async () => {
+    getAuthMock.mockResolvedValue({ sub: 'someone-else', tenantId: TENANT_ID, orgId: ORG_ID } as never)
+    const res = await exchangeGet(exchangeUrl(`?token=${RAW_TOKEN}`))
+    expect(res.status).toBe(303)
+    const fragment = switchFragment(res)
+    expect(fragment.get('token')).toBe(RAW_TOKEN)
+    expect(fragment.get('confirm')).toBe('1')
+    expect(consumeMock).not.toHaveBeenCalled()
+    expect(res.headers.get('set-cookie')).toBeNull()
+  })
+
+  test('signs in directly when the current session already belongs to the token user', async () => {
+    getAuthMock.mockResolvedValue({ sub: USER_ID, tenantId: TENANT_ID, orgId: ORG_ID } as never)
+    const res = await exchangeGet(exchangeUrl(`?token=${RAW_TOKEN}`))
+    expect(consumeMock).toHaveBeenCalled()
+    expect(res.headers.get('set-cookie') ?? '').toContain('auth_token=jwt-token')
+  })
+
+  test('rejects an unusable token before asking to switch', async () => {
+    getAuthMock.mockResolvedValue({ sub: 'someone-else', tenantId: TENANT_ID, orgId: ORG_ID } as never)
+    peekMock.mockResolvedValue(null)
+    const res = await exchangeGet(exchangeUrl(`?token=${RAW_TOKEN}`))
+    expect(new URL(res.headers.get('location') ?? '', 'http://localhost').pathname).toBe('/login')
+    expect(consumeMock).not.toHaveBeenCalled()
+  })
+
+  test('switches accounts after a same-origin confirmation post', async () => {
+    getAuthMock.mockResolvedValue({ sub: 'someone-else', tenantId: TENANT_ID, orgId: ORG_ID } as never)
+    const res = await exchangePost(formPost(
+      { token: RAW_TOKEN, confirmSwitch: '1' },
+      { origin: 'http://localhost', 'sec-fetch-site': 'same-origin' },
+    ))
+    expect(consumeMock).toHaveBeenCalled()
+    expect(res.headers.get('set-cookie') ?? '').toContain('auth_token=jwt-token')
+  })
+
+  test('ignores confirmSwitch on a GET', async () => {
+    getAuthMock.mockResolvedValue({ sub: 'someone-else', tenantId: TENANT_ID, orgId: ORG_ID } as never)
+    const res = await exchangeGet(exchangeUrl(`?token=${RAW_TOKEN}&confirmSwitch=1`))
+    expect(switchFragment(res).get('confirm')).toBe('1')
+    expect(consumeMock).not.toHaveBeenCalled()
+  })
+
+  test('relays a cross-site post through the switch page without consuming the token', async () => {
+    const res = await exchangePost(formPost(
+      { token: RAW_TOKEN, confirmSwitch: '1', redirect: '/backend/calendar' },
+      { origin: 'https://shell.example', 'sec-fetch-site': 'cross-site' },
+    ))
+    expect(res.status).toBe(303)
+    const fragment = switchFragment(res)
+    expect(fragment.get('token')).toBe(RAW_TOKEN)
+    expect(fragment.get('redirect')).toBe('/backend/calendar')
+    expect(fragment.get('confirm')).toBeNull()
+    expect(consumeMock).not.toHaveBeenCalled()
+    expect(getAuthMock).not.toHaveBeenCalled()
+    expect(res.headers.get('set-cookie')).toBeNull()
   })
 })

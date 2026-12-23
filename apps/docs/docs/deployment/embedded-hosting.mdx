@@ -60,6 +60,7 @@ Rules:
 - **Who can issue:** an API key whose role grants `auth.login_tokens.issue` by name, or a super administrator. Wildcards such as `auth.*` or `*` on the key's role do not count: add the feature to the role explicitly. Interactive sessions of other users are refused, even when a wildcard matches the feature.
 - **Scope:** a non-super-admin key can only target users in its own tenant and organization scope. Super-administrator targets are always refused.
 - **Lifetime:** a token is single use. It lives for 60 seconds by default (`OM_LOGIN_TOKEN_TTL_SECONDS`), capped by `OM_LOGIN_TOKEN_MAX_TTL_SECONDS`, which is at most 600. `sessionTtlSeconds` bounds the resulting session.
+- **Existing sessions:** if the browser is already signed in as a different user, the exchange does not switch accounts silently. It opens `/login/switch-account`, which asks the person to confirm, and the token is used only after they do. A form POST from another site is first relayed through that page (it needs JavaScript), because the browser does not send the session cookie with a cross-site POST. Visitors without a session are signed in straight away.
 - **Storage:** the database stores only an HMAC hash of the token. Both routes are rate-limited and send `Cache-Control: no-store`. A failed exchange redirects to `/login` without saying why.
 
 ## Embedded layout

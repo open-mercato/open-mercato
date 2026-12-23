@@ -135,8 +135,10 @@ Shell server ──mercato directory purge-tenant / POST /app/api/directory/tena
 - 429 rate limited
 
 ### Exchange login token
-- `GET /api/auth/login-tokens/exchange?token=…[&redirect=…]` and `POST` (form `token`, `redirect`)
+- `GET /api/auth/login-tokens/exchange?token=…[&redirect=…]` and `POST` (form `token`, `redirect`, `confirmSwitch`)
 - 303 to the redirect with session cookies, `Referrer-Policy: no-referrer` and `Cache-Control: no-store`
+- 303 to `/login/switch-account#token=…&confirm=1` without consuming the token when the browser already holds a session for a different user; only a same-origin `POST` with `confirmSwitch=1` (sent by that page) replaces it
+- 303 to `/login/switch-account#token=…` for a cross-site `POST`: `SameSite=Lax` session cookies are not sent on it, so the page re-posts the token from the app origin where the session check can run (needs JavaScript; a manual Continue button is the fallback)
 - 303 to `/login` on any failure
 - 404 when the flag is off
 
@@ -155,7 +157,7 @@ Shell server ──mercato directory purge-tenant / POST /app/api/directory/tena
 - Logs and events: never include the token. The audit log records the issuer, target user and tenant.
 - Exchange responses: no-store and no-referrer.
 - Redirects: sanitized to same-origin relative paths at issuance and exchange; off-origin overrides are ignored.
-- Accepted risk — login CSRF: an attacker with a valid token could sign a victim into the attacker's chosen account. The short TTL, single use and the server-only issuance bound this risk.
+- Login CSRF: an attacker holding a valid token could otherwise sign a victim's browser into the attacker's chosen account. A browser that is already signed in as someone else is never switched silently: the exchange shows `/login/switch-account` and only a same-origin confirmation replaces the session. Cross-site posts are relayed through that page so the existing session is visible. The token stays in the URL fragment on that page and is removed from the address bar on load. Residual risk: a browser with no session can still be signed in by a link; the short TTL, single use and server-only issuance bound it.
 - Embedded mode cannot elevate or reduce permissions. It is httpOnly, `SameSite=Lax` and secure in production.
 - Purge safety:
   - parameterized values; identifier allowlist regex; every predicate anchored on the tenant id
@@ -199,6 +201,7 @@ Shell server ──mercato directory purge-tenant / POST /app/api/directory/tena
 |------|------|
 | `POST /api/auth/login-tokens` disabled (404), admin interactive caller (403), super-admin target (403), super admin issues (201) | `packages/core/src/modules/auth/__integration__/TC-AUTH-LOGIN-TOKEN-001.spec.ts` |
 | `GET /api/auth/login-tokens/exchange` signs in, lands on `/backend`, embedded layout on, replay → `/login` | same |
+| Exchange in a browser signed in as another user → `/login/switch-account`, session kept until confirmed, confirmation signs the token user in | same |
 | `/backend?embed=1` / `?embed=0` layout toggle, persistence across navigation | `packages/core/src/modules/auth/__integration__/TC-AUTH-EMBEDDED-001.spec.ts` |
 | `POST /api/directory/tenants/purge` disabled (404), dry run, unconfirmed and mismatched (422), purge, not found after purge (404), admin (403) | `packages/core/src/modules/directory/__integration__/TC-DIR-TENANT-PURGE-001.spec.ts` |
 | Purge SQL against real Postgres: dry run, mismatch, isolation, atomic abort on cross-tenant FK, last tenant, not found | `packages/core/src/modules/directory/lib/__tests__/tenantHardPurge.integration.test.ts` (`OM_PG_INTEGRATION=1`) |
@@ -247,3 +250,4 @@ Unit coverage:
 
 ## Changelog
 - 2026-12-21: Initial spec and implementation of Phases 1–4.
+- 2026-12-23: API keys need `auth.login_tokens.issue` granted by name (wildcards no longer count). The exchange no longer silently replaces a different user's session: it asks for confirmation on `/login/switch-account`, and cross-site posts are relayed through that page.

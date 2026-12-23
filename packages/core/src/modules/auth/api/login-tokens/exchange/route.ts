@@ -4,6 +4,8 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { signJwt } from '@open-mercato/shared/lib/auth/jwt'
+import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { isCrossSiteBrowserRequest } from '@open-mercato/shared/lib/url'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { readEndpointRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
@@ -18,9 +20,11 @@ import { sanitizeRedirectPath } from '@open-mercato/core/modules/auth/lib/safeRe
 import { isAuthSessionRejectedError } from '@open-mercato/core/modules/auth/lib/sessionEligibility'
 import {
   LOGIN_TOKEN_DEFAULT_REDIRECT,
+  buildLoginTokenSwitchAccountPath,
   consumeLoginToken,
   isLoginTokenFeatureEnabled,
   isWellFormedLoginToken,
+  peekLoginToken,
   resolveExchangedSessionExpiresAt,
 } from '@open-mercato/core/modules/auth/lib/loginTokens'
 import { emitAuthEvent } from '@open-mercato/core/modules/auth/events'
@@ -51,7 +55,31 @@ function resolveRedirectTarget(req: Request, queryRedirect: string | null, store
   return sanitizeRedirectPath(queryRedirect, base, stored)
 }
 
-async function exchange(req: Request, rawToken: string | null, queryRedirect: string | null): Promise<NextResponse> {
+type ExchangeOptions = {
+  method: 'GET' | 'POST'
+  confirmSwitch: boolean
+}
+
+function switchAccountRedirect(req: Request, rawToken: string, queryRedirect: string | null, confirm: boolean): NextResponse {
+  return hardenRedirect(buildSafeRedirectResponse(req, buildLoginTokenSwitchAccountPath(rawToken, { redirect: queryRedirect, confirm }), 303))
+}
+
+async function resolveCurrentSessionUserId(req: Request): Promise<string | null> {
+  try {
+    const current = await getAuthFromRequest(req)
+    if (!current || current.isApiKey || !current.sub) return null
+    return String(current.sub)
+  } catch {
+    return null
+  }
+}
+
+async function exchange(
+  req: Request,
+  rawToken: string | null,
+  queryRedirect: string | null,
+  options: ExchangeOptions,
+): Promise<NextResponse> {
   if (!isLoginTokenFeatureEnabled()) return new NextResponse(null, { status: 404 })
 
   const { error: rateLimitError } = await checkAuthRateLimit({ req, ipConfig: exchangeRateLimitConfig })
@@ -59,9 +87,30 @@ async function exchange(req: Request, rawToken: string | null, queryRedirect: st
 
   if (!isWellFormedLoginToken(rawToken)) return failRedirect(req)
 
+  const crossSite = isCrossSiteBrowserRequest(req)
+  // A cross-site POST carries no SameSite=Lax session cookies, so an existing
+  // session is invisible here. Bounce through the same-origin switch page, which
+  // re-posts the token from this origin where the session check can run.
+  if (options.method === 'POST' && crossSite) return switchAccountRedirect(req, rawToken, queryRedirect, false)
+
   const container = await createRequestContainer()
   const em = container.resolve('em') as EntityManager
   const now = new Date()
+
+  const currentUserId = await resolveCurrentSessionUserId(req)
+  if (currentUserId) {
+    const pending = await peekLoginToken(em, rawToken, now)
+    if (!pending) {
+      logger.warn('Login token exchange rejected', { reason: 'invalid_or_used' })
+      return failRedirect(req)
+    }
+    const switchConfirmed = options.method === 'POST' && options.confirmSwitch && !crossSite
+    if (String(pending.user.id) !== currentUserId && !switchConfirmed) {
+      logger.info('Login token exchange needs account switch confirmation', { loginTokenId: String(pending.id) })
+      return switchAccountRedirect(req, rawToken, queryRedirect, true)
+    }
+  }
+
   const record = await consumeLoginToken(em, rawToken, now)
   if (!record) {
     logger.warn('Login token exchange rejected', { reason: 'invalid_or_used' })
@@ -143,14 +192,17 @@ async function exchange(req: Request, rawToken: string | null, queryRedirect: st
 
 export async function GET(req: Request) {
   const url = new URL(req.url)
-  return exchange(req, url.searchParams.get('token'), url.searchParams.get('redirect'))
+  return exchange(req, url.searchParams.get('token'), url.searchParams.get('redirect'), { method: 'GET', confirmSwitch: false })
 }
 
 export async function POST(req: Request) {
   const contentType = (req.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase()
   if (contentType !== 'application/x-www-form-urlencoded') return failRedirect(req)
   const params = new URLSearchParams(await req.text())
-  return exchange(req, params.get('token'), params.get('redirect'))
+  return exchange(req, params.get('token'), params.get('redirect'), {
+    method: 'POST',
+    confirmSwitch: params.get('confirmSwitch') === '1',
+  })
 }
 
 export const openApi: OpenApiRouteDoc = {
@@ -160,7 +212,7 @@ export const openApi: OpenApiRouteDoc = {
     GET: {
       summary: 'Exchange a login token (query string)',
       description:
-        'Atomically consumes a single-use login token, issues the regular staff session cookies and redirects (303) to a sanitized same-origin path (`redirect` query parameter, else the path stored at issuance, else `/backend`). Invalid, expired or already-used tokens redirect to `/login` without detail. Requires `OM_LOGIN_TOKENS_ENABLED=true`.',
+        'Atomically consumes a single-use login token, issues the regular staff session cookies and redirects (303) to a sanitized same-origin path (`redirect` query parameter, else the path stored at issuance, else `/backend`). Invalid, expired or already-used tokens redirect to `/login` without detail. When the browser already holds a session for a different user, the token is not consumed and the browser is redirected to `/login/switch-account` to confirm the switch. Requires `OM_LOGIN_TOKENS_ENABLED=true`.',
       responses: [
         { status: 303, description: 'Redirect into the app, or to /login when the token is rejected', mediaType: 'text/html' },
       ],
@@ -168,7 +220,7 @@ export const openApi: OpenApiRouteDoc = {
     },
     POST: {
       summary: 'Exchange a login token (form post)',
-      description: 'Same as GET but reads `token` and `redirect` from an `application/x-www-form-urlencoded` body so the token never appears in a URL.',
+      description: 'Same as GET but reads `token`, `redirect` and `confirmSwitch` from an `application/x-www-form-urlencoded` body so the token never appears in a URL. A cross-site post is redirected to `/login/switch-account` (token in the URL fragment), which re-posts it from the app origin so an existing session can be detected. `confirmSwitch=1` replaces a different user\'s session and is honoured only on same-origin posts.',
       responses: [
         { status: 303, description: 'Redirect into the app, or to /login when the token is rejected', mediaType: 'text/html' },
       ],

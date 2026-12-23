@@ -10,6 +10,7 @@ export const LOGIN_TOKEN_SESSION_MAX_SECONDS = 60 * 60 * 8
 export const LOGIN_TOKEN_SESSION_MIN_SECONDS = 60
 export const LOGIN_TOKEN_EXCHANGE_PATH = '/api/auth/login-tokens/exchange'
 export const LOGIN_TOKEN_DEFAULT_REDIRECT = '/backend'
+export const LOGIN_TOKEN_SWITCH_ACCOUNT_PATH = '/login/switch-account'
 const LOGIN_TOKEN_STALE_ROW_GRACE_MS = 60 * 60 * 1000
 const RAW_LOGIN_TOKEN_PATTERN = /^[0-9a-f]{64}$/
 
@@ -64,6 +65,20 @@ export function buildLoginTokenExchangePath(rawToken: string): string {
   return `${LOGIN_TOKEN_EXCHANGE_PATH}?token=${encodeURIComponent(rawToken)}`
 }
 
+/**
+ * Builds the account-switch page URL. The token travels in the fragment so it never
+ * reaches server logs, proxies or a Referer header on the way to the page.
+ */
+export function buildLoginTokenSwitchAccountPath(
+  rawToken: string,
+  options: { redirect?: string | null; confirm?: boolean } = {},
+): string {
+  const fragment = new URLSearchParams({ token: rawToken })
+  if (options.redirect) fragment.set('redirect', options.redirect)
+  if (options.confirm) fragment.set('confirm', '1')
+  return `${LOGIN_TOKEN_SWITCH_ACCOUNT_PATH}#${fragment.toString()}`
+}
+
 export type IssueLoginTokenInput = {
   user: User
   ttlSeconds: number
@@ -103,6 +118,16 @@ export async function issueLoginToken(em: EntityManager, input: IssueLoginTokenI
     expiresAt: { $lt: new Date(now.getTime() - LOGIN_TOKEN_STALE_ROW_GRACE_MS) },
   })
   return { token: rawToken, record }
+}
+
+/** Reads a usable (unused, unexpired) token without consuming it. */
+export async function peekLoginToken(
+  em: EntityManager,
+  rawToken: string,
+  now: Date = new Date(),
+): Promise<LoginToken | null> {
+  if (!isWellFormedLoginToken(rawToken)) return null
+  return em.findOne(LoginToken, { token: hashAuthToken(rawToken), usedAt: null, expiresAt: { $gt: now } })
 }
 
 /**

@@ -18,6 +18,8 @@ import {
  * 3. A token works exactly once; a replay is sent back to the login page.
  * 4. An interactive non-super-admin caller (admin with the auth.* wildcard) is refused.
  * 5. A super-admin target is refused.
+ * 6. A browser already signed in as another user is not switched silently: the exchange
+ *    lands on /login/switch-account and only an explicit confirmation signs the token user in.
  */
 const unavailableReason = isolatedAppInstanceUnavailableReason()
 
@@ -112,6 +114,45 @@ test.describe('TC-AUTH-LOGIN-TOKEN-001: one-time staff login tokens', () => {
         const replay = await request.get(`${baseUrl()}${body.exchangePath}`, { maxRedirects: 0 })
         expect(replay.status()).toBe(303)
         expect(new URL(replay.headers()['location'] ?? '', baseUrl()).pathname).toBe('/login')
+      } finally {
+        await deleteUserIfExists(request, adminToken, userId)
+      }
+    })
+
+    test('a browser signed in as someone else must confirm the account switch', async ({ browser, request }) => {
+      test.setTimeout(120_000)
+      const adminToken = await getAuthToken(request, 'admin')
+      const superadminToken = await getAuthToken(request, 'superadmin')
+      const { organizationId } = getTokenContext(adminToken)
+      const stamp = Date.now()
+      let userId: string | null = null
+      try {
+        userId = await createUserFixture(request, adminToken, {
+          email: `qa-login-token-switch-${stamp}@example.com`,
+          password: `Secret-${stamp}-Aa1!`,
+          organizationId,
+          roles: ['employee'],
+        })
+        const issued = await issueToken(request, baseUrl(), superadminToken, { userId, redirect: '/backend', ttlSeconds: 120 })
+        expect(issued.status()).toBe(201)
+        const body = (await issued.json()) as IssueResponse
+
+        const context = await browser.newContext({ baseURL: baseUrl() })
+        try {
+          await context.addCookies([{ name: 'auth_token', value: adminToken, url: baseUrl(), httpOnly: true, sameSite: 'Lax' }])
+          const page = await context.newPage()
+          await page.goto(body.exchangePath)
+          await page.waitForURL(/\/login\/switch-account(?:#.*)?$/, { timeout: 30_000 })
+          const authCookieBefore = (await context.cookies()).find((cookie) => cookie.name === 'auth_token')
+          expect(authCookieBefore?.value).toBe(adminToken)
+
+          await page.getByRole('button', { name: 'Continue as the other user' }).click()
+          await page.waitForURL(/\/backend(?:[/?#].*)?$/, { timeout: 30_000 })
+          const authCookieAfter = (await context.cookies()).find((cookie) => cookie.name === 'auth_token')
+          expect(authCookieAfter && readJwtSubject(authCookieAfter.value)).toBe(userId)
+        } finally {
+          await context.close()
+        }
       } finally {
         await deleteUserIfExists(request, adminToken, userId)
       }
