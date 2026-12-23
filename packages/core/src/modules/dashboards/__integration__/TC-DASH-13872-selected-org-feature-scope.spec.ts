@@ -16,6 +16,10 @@ import {
   setRoleAclFeatures,
 } from '@open-mercato/core/helpers/integration/authFixtures'
 
+export const integrationMeta = {
+  dependsOnModules: ['customers'],
+}
+
 test.describe('TC-DASH-13872: Dashboard widget explicit organizationId feature-scope check (#13872)', () => {
   test('denies ?organizationId=orgA on customer dashboard widgets when widget features are only granted in org B', async ({ request }) => {
     const adminToken = await getAuthToken(request, 'superadmin')

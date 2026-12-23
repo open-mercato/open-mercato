@@ -3,6 +3,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer, type AppContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { isAllOrganizationsSelection } from '@open-mercato/core/modules/directory/constants'
 import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -215,7 +216,11 @@ export async function resolveDictionaryRouteContext(
   const requestedSelectedId = typeof options?.selectedId === 'string' && options.selectedId.trim().length > 0
     ? options.selectedId.trim()
     : null
-  if (requestedSelectedId && (scope?.selectionRejected || scope?.selectedId !== requestedSelectedId)) {
+  if (
+    requestedSelectedId
+    && !isAllOrganizationsSelection(requestedSelectedId)
+    && (scope?.selectionRejected || scope?.selectedId !== requestedSelectedId)
+  ) {
     throw new CrudHttpError(403, { error: translate('api.errors.forbidden', 'Forbidden') })
   }
   const em = (container.resolve('em') as EntityManager)

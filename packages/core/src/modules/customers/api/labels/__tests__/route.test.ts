@@ -42,6 +42,7 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
 
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
   getSelectedOrganizationFromRequest: jest.fn(() => null),
+  isSelectionRejectedByFeatureScope: jest.fn(() => false),
   resolveOrganizationScopeForRequest: jest.fn(async ({ selectedId }: { selectedId?: string }) => ({
     tenantId,
     selectedId: selectedId ?? selectedOrganizationId,
@@ -72,10 +73,14 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 }))
 
 import { registerMutationGuards } from '@open-mercato/shared/lib/crud/mutation-guard-store'
-import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import {
+  isSelectionRejectedByFeatureScope,
+  resolveOrganizationScopeForRequest,
+} from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { GET, POST, metadata } from '../route'
 
 const resolveScope = jest.mocked(resolveOrganizationScopeForRequest)
+const isFeatureRejected = jest.mocked(isSelectionRejectedByFeatureScope)
 const rejectedSelectionScope = {
   tenantId,
   selectedId: selectedOrganizationId,
@@ -359,12 +364,32 @@ describe('customer labels route', () => {
       allowedIds: [selectedOrganizationId],
       selectionRejected: true,
     })
+    isFeatureRejected.mockReturnValueOnce(true)
     const postRes = await POST(new Request('http://localhost/api/customers/labels', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ label: 'Cross org label', organizationId }),
     }))
     expect(postRes.status).toBe(403)
+    expect(commandBusExecuteMock).not.toHaveBeenCalled()
+  })
+
+  it('preserves 422 organization_selection_invalid for unavailable body organizationId selections (#12791)', async () => {
+    resolveScope.mockResolvedValueOnce({
+      tenantId,
+      selectedId: selectedOrganizationId,
+      filterIds: [selectedOrganizationId],
+      allowedIds: [selectedOrganizationId],
+      selectionRejected: true,
+    })
+    isFeatureRejected.mockReturnValueOnce(false)
+    const postRes = await POST(new Request('http://localhost/api/customers/labels', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ label: 'Unavailable org label', organizationId }),
+    }))
+    expect(postRes.status).toBe(422)
+    expect(await postRes.json()).toMatchObject({ code: 'organization_selection_invalid' })
     expect(commandBusExecuteMock).not.toHaveBeenCalled()
   })
 })

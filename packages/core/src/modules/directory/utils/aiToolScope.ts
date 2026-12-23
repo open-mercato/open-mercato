@@ -67,12 +67,12 @@ export async function resolveAiToolScope(ctx: AiToolScopeContext): Promise<AiToo
         requiredFeatures,
       })
     : null
+  if (scope.selectedId && featureOrganizationIds && !featureOrganizationIds.includes(scope.selectedId)) {
+    return denyScope
+  }
   const allowedIds = featureOrganizationIds ?? organizationIds
   if (allowedIds?.length === 0) return denyScope
-  const effectiveOrganizationId = scope.selectedId
-    && (!featureOrganizationIds || featureOrganizationIds.includes(scope.selectedId))
-    ? scope.selectedId
-    : null
+  const effectiveOrganizationId = scope.selectedId ?? null
 
   return {
     tenantId,

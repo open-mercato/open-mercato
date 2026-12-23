@@ -203,7 +203,7 @@ export async function GET(req: Request) {
     // boolean back over the stored option (#5791). Consult the declared kind instead.
     const needsFieldKinds = isCustomEntity || qpEntries.some(([key]) => key.startsWith('cf_'))
     const fieldKinds = needsFieldKinds
-      ? await loadCustomFieldKinds(em, { entityId, organizationId: resolveSingleOrganizationIdOrDeny(scope, auth) ?? null, tenantId: auth.tenantId ?? null })
+      ? await loadCustomFieldKinds(em, { entityId, organizationId: resolvedOrgId ?? null, tenantId: auth.tenantId ?? null })
       : new Map<string, string>()
     const isBooleanField = (key: string) => fieldKinds.get(key) === 'boolean'
     const parseBooleanField = (key: string, value: unknown) => {
@@ -427,6 +427,7 @@ export async function POST(req: Request) {
     const em = resolve('em') as any
     const rbac = resolve('rbacService') as RbacService
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+    if (scope.selectionRejected) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
     const targetOrgId = resolveSingleOrganizationIdOrDeny(scope, auth)
     if (!targetOrgId) return NextResponse.json({ error: 'Organization context is required' }, { status: 400 })
     const { kind: entityKind, restricted: isRestricted } = await classifyRecordsEntity(em, entityId, { tenantId: auth.tenantId ?? null, organizationId: targetOrgId })
@@ -526,6 +527,7 @@ export async function PUT(req: Request) {
     const em = resolve('em') as any
     const rbac = resolve('rbacService') as RbacService
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+    if (scope.selectionRejected) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
     const targetOrgId = resolveSingleOrganizationIdOrDeny(scope, auth)
     if (!targetOrgId) return NextResponse.json({ error: 'Organization context is required' }, { status: 400 })
     const { kind: entityKind, restricted: isRestricted } = await classifyRecordsEntity(em, entityId, { tenantId: auth.tenantId ?? null, organizationId: targetOrgId })
@@ -652,6 +654,7 @@ export async function DELETE(req: Request) {
     const em = resolve('em') as any
     const rbac = resolve('rbacService') as RbacService
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+    if (scope.selectionRejected) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
     const targetOrgId = resolveSingleOrganizationIdOrDeny(scope, auth)
     if (!targetOrgId) return NextResponse.json({ error: 'Organization context is required' }, { status: 400 })
     const { kind: entityKind, restricted: isRestricted } = await classifyRecordsEntity(em, entityId, { tenantId: auth.tenantId ?? null, organizationId: targetOrgId })

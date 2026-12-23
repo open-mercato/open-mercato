@@ -8,6 +8,7 @@ import { Organization } from '@open-mercato/core/modules/directory/data/entities
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { ALL_ORGANIZATIONS_COOKIE_VALUE } from '@open-mercato/core/modules/directory/constants'
 import {
+  isSelectionRejectedByFeatureScope,
   resolveFeatureCheckContext,
   resolveOrganizationScope,
   resolveOrganizationScopeForRequest,
@@ -1589,9 +1590,19 @@ describe('resolveFeatureCheckContext with a selected organization (#13872)', () 
         selectedId: ORG_A_ID,
       })
       expect(explicitOrgAScope.selectionRejected).toBe(true)
+      expect(isSelectionRejectedByFeatureScope(explicitOrgAScope)).toBe(true)
       expect(explicitOrgAScope.selectedId).toBeNull()
       expect(explicitOrgAScope.filterIds).toEqual([])
       expect(explicitOrgAScope.allowedIds).toEqual([ORG_B_ID])
+
+      const unavailableOrgScope = await resolveOrganizationScopeForRequest({
+        container,
+        auth,
+        request,
+        selectedId: '99999999-9999-4999-8999-999999999999',
+      })
+      expect(unavailableOrgScope.selectionRejected).toBe(true)
+      expect(isSelectionRejectedByFeatureScope(unavailableOrgScope)).toBe(false)
 
       await expect(rbac.userHasAllFeatures('user-split-selected', ['auth.users.edit'], {
         tenantId: 'tenant-1',

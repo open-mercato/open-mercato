@@ -182,6 +182,11 @@ const orgScopeRequestMemo = getGlobalRequestWeakMap<Map<string, Promise<Organiza
   ORG_SCOPE_REQUEST_MEMO_SYMBOL,
 )
 const aclErrorScopes = new WeakSet<OrganizationScope>()
+const featureRejectedScopes = new WeakSet<OrganizationScope>()
+
+export function isSelectionRejectedByFeatureScope(scope: OrganizationScope | null | undefined): boolean {
+  return Boolean(scope && featureRejectedScopes.has(scope))
+}
 
 type BoundFeatureScope = {
   userId: string
@@ -524,21 +529,29 @@ function narrowScopeToBoundFeatureScope(
       ? normalizedRequestedSelection
       : null
   const nextSelectedId = scope.selectedId && allowedSet.has(scope.selectedId) ? scope.selectedId : null
-  const selectionRejected = scope.selectionRejected === true
-    || (explicitConcreteSelection !== null && nextSelectedId !== explicitConcreteSelection)
+  const rejectedByBaseScope = scope.selectionRejected === true
+    || (explicitConcreteSelection !== null && scope.selectedId !== explicitConcreteSelection)
+  const rejectedByFeatureScope = !rejectedByBaseScope
+    && explicitConcreteSelection !== null
+    && nextSelectedId !== explicitConcreteSelection
+  const selectionRejected = rejectedByBaseScope || rejectedByFeatureScope
   const nextFilterIds = selectionRejected && explicitConcreteSelection !== null
     ? []
     : Array.isArray(scope.filterIds)
       ? scope.filterIds.filter((id) => allowedSet.has(id))
       : [...nextAllowedIds]
 
-  return {
+  const nextScope: OrganizationScope = {
     ...scope,
     selectedId: nextSelectedId,
     filterIds: nextFilterIds,
     allowedIds: nextAllowedIds,
     ...(selectionRejected ? { selectionRejected: true } : {}),
   }
+  if (rejectedByFeatureScope) {
+    featureRejectedScopes.add(nextScope)
+  }
+  return nextScope
 }
 
 export async function resolveOrganizationScopeForRequest({
@@ -949,6 +962,7 @@ export async function resolveFeatureCheckContext({
         const nextAllowedIds = intersectAllowedOrganizationIds(scope.allowedIds, approvedOrganizationIds)
         const approvedSet = new Set(nextAllowedIds)
         const selectedRejectedByFeature = scope.selectedId !== null && !approvedSet.has(scope.selectedId)
+        const rejectedOnlyByFeature = !scope.selectionRejected && selectedRejectedByFeature
         const nextSelectedId = scope.selectedId && approvedSet.has(scope.selectedId) ? scope.selectedId : null
         const nextFilterIds = selectedRejectedByFeature
           ? []
@@ -962,6 +976,9 @@ export async function resolveFeatureCheckContext({
           allowedIds: nextAllowedIds,
           tenantId: scope.tenantId,
           ...(selectedRejectedByFeature ? { selectionRejected: true } : {}),
+        }
+        if (rejectedOnlyByFeature) {
+          featureRejectedScopes.add(scope)
         }
         if (!organizationId) organizationId = resolveFeatureCheckOrganizationId(scope, auth)
       }

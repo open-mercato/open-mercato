@@ -4,7 +4,11 @@ import { CustomerLabel, CustomerLabelAssignment } from '../../data/entities'
 import { labelCreateCommandSchema, labelCreateSchema, type LabelCreateCommandInput } from '../../data/validators'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { getSelectedOrganizationFromRequest, resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import {
+  getSelectedOrganizationFromRequest,
+  isSelectionRejectedByFeatureScope,
+  resolveOrganizationScopeForRequest,
+} from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { resolveWriteOrganizationIdOrDeny } from '@open-mercato/shared/lib/auth/organizationScope'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -227,22 +231,8 @@ export async function POST(req: Request) {
       request: req,
       selectedId: body.organizationId ?? undefined,
     })
-    if (body.organizationId) {
-      if (scope.selectionRejected || scope.selectedId !== body.organizationId) {
-        throw new CrudHttpError(403, { error: translate('api.errors.forbidden', 'Forbidden') })
-      }
-      if (auth.sub) {
-        const rbac = resolveOptionalRbacService(container)
-        if (rbac && typeof rbac.userHasAllFeatures === 'function') {
-          const allowed = await rbac.userHasAllFeatures(auth.sub, ['customers.people.manage'], {
-            tenantId: scope.tenantId ?? auth.tenantId,
-            organizationId: body.organizationId,
-          })
-          if (!allowed) {
-            throw new CrudHttpError(403, { error: translate('api.errors.forbidden', 'Forbidden') })
-          }
-        }
-      }
+    if (body.organizationId && isSelectionRejectedByFeatureScope(scope)) {
+      throw new CrudHttpError(403, { error: translate('api.errors.forbidden', 'Forbidden') })
     }
     const organizationId = resolveWriteOrganizationIdOrDeny(scope, auth, {
       requestedOrganizationId: body.organizationId ?? getSelectedOrganizationFromRequest(req),
@@ -250,6 +240,18 @@ export async function POST(req: Request) {
     })
     if (!organizationId) {
       throw new CrudHttpError(400, { error: translate('customers.errors.organization_required', 'Organization context is required') })
+    }
+    if (body.organizationId && auth.sub) {
+      const rbac = resolveOptionalRbacService(container)
+      if (rbac && typeof rbac.userHasAllFeatures === 'function') {
+        const allowed = await rbac.userHasAllFeatures(auth.sub, ['customers.people.manage'], {
+          tenantId: scope.tenantId ?? auth.tenantId,
+          organizationId,
+        })
+        if (!allowed) {
+          throw new CrudHttpError(403, { error: translate('api.errors.forbidden', 'Forbidden') })
+        }
+      }
     }
     function resolveSlug(label: string, requestedSlug?: string | null) {
       const slug = requestedSlug || slugifyLabel(label)

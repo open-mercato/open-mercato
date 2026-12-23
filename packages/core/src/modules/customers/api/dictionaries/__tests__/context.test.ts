@@ -69,4 +69,19 @@ describe('resolveDictionaryRouteContext all-organizations flag', () => {
       ),
     ).rejects.toMatchObject({ status: 403 })
   })
+
+  it('allows explicit __all__ selectedId without raising 403 (#13872)', async () => {
+    scope.mockResolvedValueOnce({
+      tenantId: 'tenant-1',
+      selectedId: null,
+      filterIds: ['org-b'],
+      allowedIds: ['org-b'],
+    })
+    const context = await resolveDictionaryRouteContext(
+      new Request('http://localhost/api/customers/dictionaries/statuses'),
+      { selectedId: '__all__' },
+    )
+    expect(context.allOrganizationsSelected).toBe(true)
+    expect(context.readableOrganizationIds).toEqual(['org-b'])
+  })
 })
