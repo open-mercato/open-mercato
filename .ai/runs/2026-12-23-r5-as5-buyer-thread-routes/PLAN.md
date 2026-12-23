@@ -20,8 +20,8 @@
 | 2 | 2.2 | Buyer rate limits: two buckets, fail closed, unknown client IP flagged once | inline | done | c0efc0d494 |
 | 2 | 2.3 | Buyer identity: token header, host scope, identified binding, error mapper | inline | done | bc522266e9 |
 | 2 | 2.4 | Buyer open and post commands with row lock and race handling | inline | done | 050053c001 |
-| 2 | 2.5 | GET and POST /storefront/thread | inline | done | pending |
-| 2 | 2.6 | POST /storefront/thread/messages | inline | todo | — |
+| 2 | 2.5 | GET and POST /storefront/thread | inline | done | 6e85c142ef |
+| 2 | 2.6 | POST /storefront/thread/messages | inline | done | pending |
 | 2 | 2.7 | GET /storefront/thread/events with opaque cursor, weak ETag and skew window | inline | todo | — |
 | 2 | 2.8 | Cross-tenant token suite across the four routes | inline | todo | — |
 | 3 | 3.1 | Playwright TC-ASSIST-008 buyer thread routes | inline | todo | — |

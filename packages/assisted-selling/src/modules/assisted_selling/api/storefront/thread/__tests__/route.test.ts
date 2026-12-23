@@ -120,6 +120,25 @@ describe('GET /api/assisted_selling/storefront/thread', () => {
     expect((userRead.where.id as { $in: string[] }).$in.sort()).toEqual([FORMER_REP_ID, REP_ID].sort())
   })
 
+  it('shows a staff-opened thread with the rep and the opening message, and labels a customer (S6)', async () => {
+    seedThread({ buyerCartId: IDENTIFIED_CART_ID, customerUserId: CUSTOMER_USER_ID })
+    seedParticipant('b0000000-0000-4000-8000-000000000011', { actorType: 'rep', actorId: REP_ID })
+    seedParticipant('b0000000-0000-4000-8000-000000000012', { actorId: CUSTOMER_USER_ID, joinedAt: new Date('2026-12-01T10:06:00.000Z') })
+    seedUser(REP_ID)
+    seedMessage(messageId(9), { participantId: 'b0000000-0000-4000-8000-000000000011', body: 'Hello, I prepared an offer for you.' })
+
+    const response = await GET(buyerRequest('/thread', { token: IDENTIFIED_TOKEN, headers: { cookie: `customer_auth_token=${CUSTOMER_USER_ID}` } }))
+
+    expect(response.status).toBe(200)
+    const body = await response.json()
+    expect(body.participants.map((participant: Record<string, unknown>) => [participant.actorType, participant.displayLabel])).toEqual([
+      ['rep', 'Team member'],
+      ['buyer', 'Customer'],
+    ])
+    expect(body.messages).toEqual([expect.objectContaining({ participantId: 'b0000000-0000-4000-8000-000000000011', body: 'Hello, I prepared an offer for you.' })])
+    expect(JSON.stringify(body)).not.toContain(CUSTOMER_USER_ID)
+  })
+
   it('returns the newest 100 messages oldest first and flags the truncation (D-AS5-1)', async () => {
     seedThread()
     for (let index = 0; index < 101; index += 1) {
