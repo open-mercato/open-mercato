@@ -384,6 +384,7 @@
   "checkout.payPage.errors.loadTitle": "Zahlungslink konnte nicht geladen werden",
   "checkout.payPage.errors.logoNotFound": "Logo nicht gefunden.",
   "checkout.payPage.errors.password": "Das Passwort konnte nicht verifiziert werden. Bitte versuche es erneut.",
+  "checkout.payPage.errors.payloadTooLarge": "Deine Eingaben sind zu groß zum Senden. Kürze den Text in den Formularfeldern und versuche es erneut.",
   "checkout.payPage.errors.sessionStart": "Die Zahlungssitzung konnte nicht gestartet werden. Bitte versuche es erneut.",
   "checkout.payPage.errors.submit": "Die Zahlung konnte nicht gestartet werden. Bitte versuche es erneut.",
   "checkout.payPage.errors.tooManyRequests": "Zu viele Anfragen an die Zahlungsseite. Bitte versuchen Sie es später erneut.",
