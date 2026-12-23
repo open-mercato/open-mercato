@@ -566,5 +566,19 @@ describePg('actual inbox routes with PostgreSQL and warm legacy caches', () => {
 
     const enrichedAfterSend = await enricher.enrichMany([{ id: draftId }], { container, em, userId, tenantId, organizationId })
     expect(enrichedAfterSend[0]?._reactions).toHaveLength(1)
+
+    // Also verify a public external-conversation draft stays hidden from both participant and channel-thread enricher fallbacks
+    const channelDraftId = randomUUID()
+    await client.query(
+      `insert into messages (id, tenant_id, organization_id, sender_user_id, thread_id, is_draft, status, visibility, source_entity_type, sent_at)
+       values ($1,$2,$3,$4,$5,true,'draft','public','communication_channels.external_conversation',null)`,
+      [channelDraftId, tenantId, organizationId, senderId, threadId],
+    )
+    const liveEnricherEm = orm.em.fork()
+    const channelDraftEnriched = await enricher.enrichMany(
+      [{ id: channelDraftId }],
+      { container, em: { getKysely: () => db, find: liveEnricherEm.find.bind(liveEnricherEm) }, userId, tenantId, organizationId },
+    )
+    expect(channelDraftEnriched[0]?._reactions).toEqual([])
   })
 })

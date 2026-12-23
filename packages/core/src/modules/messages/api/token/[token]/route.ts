@@ -148,7 +148,7 @@ export async function GET(req: Request, { params }: { params: { token: string } 
   const message = await findOneWithDecryption(
     em,
     Message,
-    { id: commandResult.messageId, tenantId: access.message.tenantId, deletedAt: null },
+    { id: commandResult.messageId, tenantId: access.message.tenantId, deletedAt: null, isDraft: false },
     undefined,
     tenantScope,
   )
