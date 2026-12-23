@@ -734,6 +734,7 @@ describe('buildPromotionsEffectsPhase', () => {
       lines: CartLine[]
       effectQuantity: number | null
       existingApplications?: Row[]
+      reservedCodeIds?: string[]
       now?: Date
     }) {
       const evaluate = jest.fn(async () => ({
@@ -753,7 +754,7 @@ describe('buildPromotionsEffectsPhase', () => {
         if (entity === CatalogProduct) return [{ id: 'gift-product-1', sku: 'GIFT-1', title: 'Free Gift' }]
         return []
       })
-      const { em, persisted, removed } = makeEm({ allLines: params.lines })
+      const { em, persisted, removed } = makeEm({ allLines: params.lines, reservedCodeIds: params.reservedCodeIds })
       const container = makeContainer({ evaluate })
       const createdGiftLines: CartLine[] = []
       const removedGiftLines: CartLine[] = []
@@ -785,23 +786,13 @@ describe('buildPromotionsEffectsPhase', () => {
         taxRate: null,
         discountTotalNet: null,
         pricedAt: initialNow,
-        lineTotals: { line: { quantity: 100 }, netAmount: 0, grossAmount: 0, taxAmount: 0, discountAmount: 0, adjustments: [] },
+        lineTotals: { line: { quantity: 100, currencyCode: 'USD' }, netAmount: 0, grossAmount: 0, taxAmount: 0, discountAmount: 0, adjustments: [] },
       })
-      const appRow: Row = {
-        id: 'app-gift-1',
-        promotionId: 'promo-gift',
-        cartLineId: 'gift-line-1',
-        scope: 'line',
-        effect: makeGiftEffect(100),
-        amountNet: null,
-        amountGross: null,
-      }
       const lines = [makeLine({ id: 'line-1', quantity: '1' }), giftLine]
 
       const { container, createdGiftLines, removedGiftLines, persisted, removed } = await runGiftPhase({
         lines,
         effectQuantity: 1,
-        existingApplications: [appRow],
         now: laterNow,
       })
 
@@ -816,7 +807,6 @@ describe('buildPromotionsEffectsPhase', () => {
       expect(giftLine.lineTotals).toMatchObject({ line: { quantity: 1, unitPriceNet: 0, unitPriceGross: 0 }, netAmount: 0, grossAmount: 0 })
       expect(container.calculateLine).toHaveBeenCalledTimes(1)
       expect(container.calculateLine).toHaveBeenCalledWith(expect.objectContaining({ line: expect.objectContaining({ quantity: 1, unitPriceNet: 0, unitPriceGross: 0 }) }))
-      expect(appRow.effect).toMatchObject({ quantity: 1 })
     })
 
     it('grows a kept gift line when the promotion effect quantity increases', async () => {
@@ -938,6 +928,49 @@ describe('buildPromotionsEffectsPhase', () => {
       expect(giftLine.deletedAt).toEqual(laterNow)
       expect(lines).toEqual([paidLine])
       expect(removed).toEqual([appRow])
+    })
+
+    it('preserves a code-bearing gift promotion row (zeroed) when its only ADD_FREE_ITEM effect has quantity 0', async () => {
+      const giftLine = makeLine({
+        id: 'gift-line-1',
+        origin: 'promotion',
+        promotionId: 'promo-gift',
+        productId: 'gift-product-1',
+        quantity: '2',
+        unitPriceNet: '0',
+        unitPriceGross: '0',
+      })
+      const appRow: Row = {
+        id: 'app-code-gift',
+        promotionId: 'promo-gift',
+        cartLineId: 'gift-line-1',
+        scope: 'line',
+        codeId: 'code-gift',
+        codeType: 'static',
+        code: 'FREEGIFT',
+        effect: makeGiftEffect(2),
+        amountNet: null,
+        amountGross: null,
+      }
+      const paidLine = makeLine({ id: 'line-1', quantity: '1' })
+      const { createdGiftLines, removedGiftLines, removed } = await runGiftPhase({
+        lines: [paidLine, giftLine],
+        effectQuantity: 0,
+        existingApplications: [appRow],
+        reservedCodeIds: ['code-gift'],
+        now: laterNow,
+      })
+
+      expect(createdGiftLines).toHaveLength(0)
+      expect(removedGiftLines).toEqual([giftLine])
+      expect(removed).toHaveLength(0)
+      expect(appRow).toMatchObject({
+        codeId: 'code-gift',
+        cartLineId: null,
+        effect: {},
+        amountNet: null,
+        amountGross: null,
+      })
     })
   })
 

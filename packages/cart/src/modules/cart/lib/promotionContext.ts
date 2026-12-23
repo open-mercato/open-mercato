@@ -616,6 +616,7 @@ export function buildPromotionsEffectsPhase(params: BuildPromotionsEffectsPhaseP
         keepApplicationKeys.add(`${promotionId}:${entry.cartLineId ?? ''}`)
       }
     }
+    const zeroedCodePromotions = new Set<string>()
     for (const existingApplication of existingApplications) {
       const codeId = existingApplication.codeId ?? null
 
@@ -636,8 +637,12 @@ export function buildPromotionsEffectsPhase(params: BuildPromotionsEffectsPhaseP
         continue
       }
 
-      if (!appliedPromotionIds.has(existingApplication.promotionId) && codeId != null) {
-        // THE KEY DESIGN DECISION above: keep the entered-code row, zero its effect.
+      // Check `applicationsByPromotion` rather than `appliedPromotionIds` alone so a
+      // code-bearing promotion whose only effect was filtered out (e.g. ADD_FREE_ITEM with
+      // quantity <= 0, or a dropped/unavailable effect) keeps one zeroed entered-code row
+      // instead of silently losing the buyer's code on the next re-price.
+      if (!applicationsByPromotion.has(existingApplication.promotionId) && codeId != null && !zeroedCodePromotions.has(existingApplication.promotionId)) {
+        zeroedCodePromotions.add(existingApplication.promotionId)
         existingApplication.effect = {} as Record<string, unknown>
         existingApplication.amountNet = null
         existingApplication.amountGross = null
