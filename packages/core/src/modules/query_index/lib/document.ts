@@ -4,6 +4,12 @@ import {
   resolveSearchConfig,
   type SearchConfig,
 } from '@open-mercato/shared/lib/search/config'
+import {
+  extractSearchTokenTexts,
+  isTokenExcludedSearchField,
+  resolveEntitySearchFieldPolicy,
+  resolveJsonTokenPathsForField,
+} from '@open-mercato/shared/lib/search/fieldPolicy'
 import { looksLikeEncryptedPayload } from '@open-mercato/shared/lib/encryption/aes'
 import { isIndexDocEnrichedKey } from './doc-enrichers'
 import { isAddressCustomFieldHost, isAddressValuesIndexField } from '@open-mercato/core/modules/entities/lib/addressCustomFieldPolicy'
@@ -188,23 +194,16 @@ function collectAggregateSearchValues(
 
   if (isSearchFieldBlocklisted(field, entityType, config)) return []
   if (isIndexDocEnrichedKey(entityType, field)) return []
+  const policy = entityType ? resolveEntitySearchFieldPolicy(entityType, config) : undefined
+  if (isTokenExcludedSearchField(policy, field)) return []
 
   const isIndexable = (entry: string) =>
     entry.length > 0 && !(guardCiphertext && looksLikeEncryptedPayload(entry))
 
-  if (typeof value === 'string') {
-    const trimmed = value.trim()
-    return isIndexable(trimmed) ? [trimmed] : []
-  }
-
-  if (Array.isArray(value)) {
-    return value
-      .filter((entry): entry is string => typeof entry === 'string')
-      .map((entry) => entry.trim())
-      .filter(isIndexable)
-  }
-
-  return []
+  const jsonPaths = resolveJsonTokenPathsForField(policy, field)
+  const extracted = extractSearchTokenTexts(value, jsonPaths)
+  if (!extracted.length) return []
+  return extracted.map((entry) => entry.trim()).filter(isIndexable)
 }
 
 /**

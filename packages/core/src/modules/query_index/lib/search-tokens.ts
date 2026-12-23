@@ -9,10 +9,13 @@ import {
 } from '@open-mercato/shared/lib/search/config'
 import {
   DEFAULT_SEARCH_NON_SEARCHABLE_METADATA_FIELDS,
+  extractSearchTokenTexts,
   isHashOnlySearchField,
   isLongTextSearchField,
+  isTokenExcludedSearchField,
   normalizeSearchPolicyFieldName,
   resolveEntitySearchFieldPolicy,
+  resolveJsonTokenPathsForField,
   type ResolvedEntitySearchFieldPolicy,
 } from '@open-mercato/shared/lib/search/fieldPolicy'
 import {
@@ -496,7 +499,7 @@ function shouldIndexField(
   entityType: string | null,
   fieldContext?: FieldPolicyCheckContext,
 ): boolean {
-  if (typeof value !== 'string' && !Array.isArray(value)) return false
+  if (value === null || value === undefined) return false
   const lower = field.toLowerCase()
   if (lower === AGGREGATE_SEARCH_FIELD) return false
   if (isExcludedIdentifier(lower, entityType)) return false
@@ -508,6 +511,7 @@ function shouldIndexField(
   if (fieldContext?.parentCopiedFields?.has(lower)) return false
   const policy = fieldContext?.policy ?? (entityType ? resolveEntitySearchFieldPolicy(entityType, config) : undefined)
   if (policy) {
+    if (isTokenExcludedSearchField(policy, field)) return false
     const isEnumOrMeta = policy.enumFields.has(lower) || policy.nonSearchableMetadataFields.has(lower)
     if (isEnumOrMeta) {
       const encryptedFields = fieldContext?.encryptedFields
@@ -522,7 +526,11 @@ function shouldIndexField(
       }
     }
   }
-  return collectTextValues(value).some((text) => text.length > 0)
+  const jsonPaths = resolveJsonTokenPathsForField(policy, field)
+  if (typeof value !== 'string' && !Array.isArray(value)) {
+    if (typeof value !== 'object' || !jsonPaths?.length) return false
+  }
+  return extractSearchTokenTexts(value, jsonPaths).some((text) => text.length > 0)
 }
 
 export function collectNormalizedSearchTokens(params: BuildTokenOptions): NormalizedSearchToken[] {
@@ -560,7 +568,8 @@ export function collectNormalizedSearchTokens(params: BuildTokenOptions): Normal
       : 'plaintext'
     const isLongText = isLongTextSearchField(policy, field) || Boolean(params.multilineCustomFields?.has(lowerField))
     const enablePartials = !hasIdentifierSuffix(lowerField) && (isLongText ? longTextPartials : config.enablePartials)
-    const values = collectTextValues(rawValue)
+    const jsonPaths = resolveJsonTokenPathsForField(policy, field)
+    const values = extractSearchTokenTexts(rawValue, jsonPaths)
     const seen = new Set<string>()
     let fieldTokenCount = 0
     for (const text of values) {
