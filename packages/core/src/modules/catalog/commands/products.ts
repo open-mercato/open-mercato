@@ -22,6 +22,7 @@ import type { EntityManager, FilterQuery } from "@mikro-orm/postgresql";
 import { LockMode, UniqueConstraintViolationException } from "@mikro-orm/core";
 import { resolveTranslations } from "@open-mercato/shared/lib/i18n/server";
 import { CrudHttpError } from "@open-mercato/shared/lib/crud/errors";
+import { invalidateCrudCache } from "@open-mercato/shared/lib/crud/cache";
 import {
   enforceCommandOptimisticLockWithGuards,
   enforceRecordGoneIsConflict,
@@ -1840,8 +1841,9 @@ async function emitProductVariantCleanupSideEffects(opts: {
   ctx: CommandRuntimeContext;
   cleanupEntries: VariantCleanupSnapshot[];
   translationsHandled: boolean;
+  cacheReason?: string;
 }): Promise<void> {
-  const { dataEngine, ctx, cleanupEntries } = opts;
+  const { dataEngine, ctx, cleanupEntries, cacheReason } = opts;
   for (const cleanup of cleanupEntries) {
     if (!cleanup.custom) continue;
     const resetValues = buildCustomFieldResetMap(cleanup.custom, undefined);
@@ -1864,6 +1866,19 @@ async function emitProductVariantCleanupSideEffects(opts: {
       action: "deleted",
       translationsHandled: opts.translationsHandled,
     });
+    if (cacheReason) {
+      await invalidateCrudCache(
+        ctx.container,
+        "catalog.variant",
+        {
+          id: cleanup.id,
+          organizationId: cleanup.organizationId,
+          tenantId: cleanup.tenantId,
+        },
+        cleanup.tenantId,
+        cacheReason,
+      );
+    }
   }
 }
 
@@ -2422,6 +2437,7 @@ const createProductCommand: CommandHandler<
     let lockedRecord: CatalogProduct = record;
     let cleanupEntries: VariantCleanupSnapshot[] = [];
     let deletedPrices: PriceHistoryPriceInput[] = [];
+    let removedTemplateId: string | null = null;
     await withAtomicFlush(
       em,
       [
@@ -2466,6 +2482,7 @@ const createProductCommand: CommandHandler<
             lockedRecord,
           );
           if (templateToRemove) {
+            removedTemplateId = templateToRemove.id;
             lockedRecord.optionSchemaTemplate = null;
             em.remove(templateToRemove);
           }
@@ -2498,7 +2515,21 @@ const createProductCommand: CommandHandler<
         dataEngine,
         ctx,
         cleanupEntries,
+        cacheReason: "command:catalog.products.create:undo",
       });
+    }
+    if (removedTemplateId) {
+      await invalidateCrudCache(
+        ctx.container,
+        "catalog.optionschema",
+        {
+          id: removedTemplateId,
+          organizationId: lockedRecord.organizationId,
+          tenantId: lockedRecord.tenantId,
+        },
+        lockedRecord.tenantId,
+        "command:catalog.products.create:undo",
+      );
     }
     const resetValues = buildCustomFieldResetMap(
       undefined,

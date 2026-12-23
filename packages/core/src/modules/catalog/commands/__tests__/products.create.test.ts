@@ -7,9 +7,15 @@ import { productCreateSchema, productUpdateSchema } from '../../data/validators'
 
 const registerCommand = jest.fn()
 const loadCustomFieldSnapshot = jest.fn().mockResolvedValue({})
+const invalidateCrudCache = jest.fn().mockResolvedValue(undefined)
 
 jest.mock('@open-mercato/shared/lib/commands', () => ({
   registerCommand,
+}))
+
+jest.mock('@open-mercato/shared/lib/crud/cache', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/crud/cache'),
+  invalidateCrudCache: (...args: unknown[]) => invalidateCrudCache(...args),
 }))
 
 jest.mock('@open-mercato/shared/lib/commands/customFieldSnapshots', () => {
@@ -147,6 +153,20 @@ describe('catalog.products.create', () => {
     expect(removedInOrder).toEqual([variant, product])
     expect(em.nativeDelete.mock.invocationCallOrder[0]).toBeLessThan(em.remove.mock.invocationCallOrder[0])
     expect(em.commit).toHaveBeenCalledTimes(1)
+    expect(invalidateCrudCache).toHaveBeenCalledWith(
+      container,
+      'catalog.price',
+      { id: price.id, organizationId: scope.organizationId, tenantId: scope.tenantId },
+      scope.tenantId,
+      'command:catalog.products.create:undo',
+    )
+    expect(invalidateCrudCache).toHaveBeenCalledWith(
+      container,
+      'catalog.variant',
+      { id: variant.id, organizationId: scope.organizationId, tenantId: scope.tenantId },
+      scope.tenantId,
+      'command:catalog.products.create:undo',
+    )
   })
 
   it('accepts listing dates and instants and rejects values that JavaScript would coerce into dates', () => {
