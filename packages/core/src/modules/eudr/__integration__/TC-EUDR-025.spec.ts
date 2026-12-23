@@ -48,6 +48,7 @@ test('TC-EUDR-025 mitigation row edits preserve untouched values and refuse stal
     await row.click()
     const dialog = page.getByRole('dialog', { name: 'Edit mitigation action', exact: true })
     await expect(dialog.getByRole('textbox', { name: 'Title *', exact: true })).toHaveValue(title)
+    await expect(dialog.getByRole('textbox', { name: 'Notes', exact: true })).toHaveValue('Original notes')
     await dialog.getByRole('textbox', { name: 'Notes', exact: true }).fill('Edited notes')
     await dialog.getByRole('textbox', { name: 'Notes', exact: true }).press('Control+Enter')
     await expect(dialog).toBeHidden()
@@ -64,6 +65,15 @@ test('TC-EUDR-025 mitigation row edits preserve untouched values and refuse stal
 
     await page.reload()
     await row.click()
+    await expect(dialog.getByRole('textbox', { name: 'Notes', exact: true })).toHaveValue('Edited notes')
+    await dialog.getByRole('textbox', { name: 'Notes', exact: true }).fill('')
+    await dialog.getByRole('textbox', { name: 'Notes', exact: true }).press('Control+Enter')
+    await expect(dialog).toBeHidden()
+    const emptied = await readAction(actionId)
+    expect(emptied).toEqual({ ...cleared, notes: null, updatedAt: expect.any(String) })
+
+    await page.reload()
+    await row.click()
     await dialog.getByRole('textbox', { name: 'Notes', exact: true }).fill('Stale draft notes')
     secondActor = await createMinimalRoleUser(request, { label: 'eudr-mitigation-editor', features: ['eudr.*'] })
     secondContext = await browser.newContext({ baseURL: process.env.BASE_URL })
@@ -76,7 +86,7 @@ test('TC-EUDR-025 mitigation row edits preserve untouched values and refuse stal
     await secondDialog.getByRole('textbox', { name: 'Notes', exact: true }).press('Control+Enter')
     await expect(secondDialog).toBeHidden()
     const concurrent = await readAction(actionId)
-    expect(concurrent).toEqual({ ...cleared, notes: 'Other actor notes', updatedAt: expect.any(String) })
+    expect(concurrent).toEqual({ ...emptied, notes: 'Other actor notes', updatedAt: expect.any(String) })
     const refused = page.waitForResponse((response) =>
       new URL(response.url()).pathname === '/api/eudr/mitigation-actions' && response.request().method() === 'PUT',
     )
