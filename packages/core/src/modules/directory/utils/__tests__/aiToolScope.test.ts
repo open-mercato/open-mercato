@@ -77,3 +77,15 @@ it('resolves API key grants as the key principal', async () => {
   await resolveAiToolScope({ ...ctx, apiKeyId: 'key-1' })
   expect(rbac.loadAcl).toHaveBeenCalledWith('api_key:key-1', { tenantId: TENANT, organizationId: null })
 })
+
+it('denies a selected organization when the required tool feature is only granted in another organization (#13872)', async () => {
+  const { ctx, rbac } = makeContext([ORG_A, ORG_B], ORG_A)
+  rbac.resolveFeatureOrganizationAccess.mockResolvedValue({
+    unrestricted: false,
+    filterOrganizationIds: (candidates: Array<{ id: string }>) =>
+      candidates.filter((c) => c.id === ORG_B).map((c) => c.id),
+  })
+  const scope = await resolveAiToolScope({ ...ctx, tool: { requiredFeatures: ['catalog.products.view'] } })
+  expect(scope.denyAll).toBe(true)
+  expect(scope.organizationIds).toEqual([])
+})

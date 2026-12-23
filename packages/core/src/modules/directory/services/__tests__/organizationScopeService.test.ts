@@ -133,4 +133,31 @@ describe('DefaultOrganizationScopeService.authorizeFeatureRead', () => {
     expect(scope.filterIds).toEqual([ORG_A])
     expect(scope.allowedIds).toEqual([ORG_A])
   })
+
+  it('narrows resolve() and resolveFresh() when requiredFeatures is provided (#13872)', async () => {
+    const { service } = makeService({
+      grantsByOrganization: { [ORG_B]: ['example.records.manage'] },
+      allowedOrganizations: [ORG_A, ORG_B],
+    })
+    const auth = { sub: 'user-1', tenantId: 'tenant-1', orgId: ORG_B, isSuperAdmin: false }
+
+    const resolvedB = await service.resolve({
+      auth,
+      selectedId: ORG_B,
+      requiredFeatures: ['example.records.manage'],
+    })
+    expect(resolvedB.selectedId).toBe(ORG_B)
+    expect(resolvedB.allowedIds).toEqual([ORG_B])
+    expect(resolvedB.filterIds).toEqual([ORG_B])
+
+    const resolvedA = await service.resolveFresh({
+      auth,
+      selectedId: ORG_A,
+      requiredFeatures: ['example.records.manage'],
+    })
+    expect(resolvedA.scope.selectedId).toBeNull()
+    expect(resolvedA.scope.selectionRejected).toBe(true)
+    expect(resolvedA.scope.filterIds).toEqual([])
+    expect(resolvedA.scope.allowedIds).toEqual([ORG_B])
+  })
 })

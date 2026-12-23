@@ -41,4 +41,32 @@ describe('resolveDictionaryRouteContext all-organizations flag', () => {
     expect(context.allOrganizationsSelected).toBe(expected)
     expect(context.organizationId).toBe(resolved.selectedId ?? 'home-org')
   })
+
+  it('does not include sibling allowedIds or home auth.orgId in readableOrganizationIds when another org is selected (#13872)', async () => {
+    scope.mockResolvedValueOnce({
+      tenantId: 'tenant-1',
+      selectedId: 'org-b',
+      filterIds: ['org-b'],
+      allowedIds: ['home-org', 'org-b'],
+    })
+    const context = await resolveDictionaryRouteContext(new Request('http://localhost/api/customers/dictionaries/statuses'))
+    expect(context.organizationId).toBe('org-b')
+    expect(context.readableOrganizationIds).toEqual(['org-b'])
+  })
+
+  it('rejects an explicit selectedId override when scope rejects or mismatches it (#13872)', async () => {
+    scope.mockResolvedValueOnce({
+      tenantId: 'tenant-1',
+      selectedId: null,
+      filterIds: [],
+      allowedIds: ['org-b'],
+      selectionRejected: true,
+    })
+    await expect(
+      resolveDictionaryRouteContext(
+        new Request('http://localhost/api/customers/dictionaries/statuses?organizationId=org-a'),
+        { selectedId: 'org-a' },
+      ),
+    ).rejects.toMatchObject({ status: 403 })
+  })
 })

@@ -6,7 +6,10 @@ import type { QueryEngine, QueryOptions, Where, Sort } from '@open-mercato/share
 import { queryExportContinuation } from '@open-mercato/shared/lib/query/export-continuation'
 import { normalizeExportFormat, serializeExport, defaultExportFilename, ensureColumns } from '@open-mercato/shared/lib/crud/exporters'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
-import { resolveOrganizationScope, resolveOrganizationScopeForRequest, getSelectedOrganizationFromRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import {
+  resolveFeatureScopedOrganizationIds,
+  resolveOrganizationScopeForRequest,
+} from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { SYSTEM_ENTITY_RECORDS_BLOCKED_CODE } from '@open-mercato/shared/lib/data/engine'
 import { parseBooleanToken, parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
@@ -17,7 +20,8 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { assertEntityAclForRequest } from '../lib/entityAcl'
+import { assertEntityAclForRequest, resolveEntityAclRequirement } from '../lib/entityAcl'
+import { deriveCustomEntityRecordFeature } from '../lib/recordFeatures'
 import { classifyRecordsEntity } from '../lib/entityClassification'
 import { loadCustomFieldKinds } from '../lib/scoped-field-defs'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -146,14 +150,48 @@ export async function GET(req: Request) {
     const rbac = resolve('rbacService') as RbacService
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
     let organizationIds: string[] | null = scope.filterIds
+    const resolvedOrgId = resolveSingleOrganizationIdOrDeny(scope, auth)
     // Module-declared custom entities (ce.ts) carry frozen system-style ids and are never
     // registered in `custom_entities`, so classification checks the declared registry plus
     // active registrations. System (table-backed) ids are rejected above; for the allowed
     // set `isCustomEntity` drives mapRow's cf_ stripping so the edit form reads back values.
-    const { kind: entityKind, restricted: isRestricted } = await classifyRecordsEntity(em, entityId, { tenantId: auth.tenantId ?? null, organizationId: resolveSingleOrganizationIdOrDeny(scope, auth) ?? null })
+    const { kind: entityKind, restricted: isRestricted } = await classifyRecordsEntity(em, entityId, { tenantId: auth.tenantId ?? null, organizationId: resolvedOrgId ?? null })
     if (entityKind === 'system') return systemEntityRecordsRejection(entityId)
     const isCustomEntity = entityKind === 'custom'
-    await assertEntityAclForRequest({ auth, entityId, action: 'view', isCustomEntity, isRestricted, rbac })
+    await assertEntityAclForRequest({
+      auth: { ...auth, orgId: resolvedOrgId ?? auth.orgId ?? null },
+      entityId,
+      action: 'view',
+      isCustomEntity,
+      isRestricted,
+      rbac,
+    })
+    if (
+      scope.selectedId === null
+      && scope.tenantId
+      && typeof rbac.resolveFeatureOrganizationAccess === 'function'
+      && auth.sub
+      && !(Array.isArray(organizationIds) && organizationIds.length === 0)
+    ) {
+      const entityViewFeatures = isCustomEntity
+        ? isRestricted ? [deriveCustomEntityRecordFeature(entityId, 'view')] : []
+        : resolveEntityAclRequirement(entityId)?.view ?? []
+      if (entityViewFeatures.length > 0) {
+        const approvedIds = await resolveFeatureScopedOrganizationIds({
+          em,
+          rbac,
+          subject: auth.sub,
+          tenantId: scope.tenantId,
+          organizationIds: organizationIds ?? null,
+          requiredFeatures: entityViewFeatures,
+        })
+        if (approvedIds) {
+          organizationIds = Array.isArray(organizationIds)
+            ? organizationIds.filter((id) => approvedIds.includes(id))
+            : approvedIds
+        }
+      }
+    }
     if (organizationIds && organizationIds.length === 0) {
       return NextResponse.json({ items: [], total: 0, page, pageSize, totalPages: 0 })
     }
@@ -383,17 +421,25 @@ export async function POST(req: Request) {
   let { recordId, values } = parsed.data as { recordId?: string; values: Record<string, any> }
 
   try {
-    const { resolve } = await createRequestContainer()
+    const container = await createRequestContainer()
+    const { resolve } = container
     const de = resolve('dataEngine') as any
     const em = resolve('em') as any
     const rbac = resolve('rbacService') as RbacService
-    const scope = await resolveOrganizationScope({ em, rbac, auth, selectedId: getSelectedOrganizationFromRequest(req) })
+    const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
     const targetOrgId = resolveSingleOrganizationIdOrDeny(scope, auth)
     if (!targetOrgId) return NextResponse.json({ error: 'Organization context is required' }, { status: 400 })
-    const { kind: entityKind, restricted: isRestricted } = await classifyRecordsEntity(em, entityId, { tenantId: auth.tenantId ?? null, organizationId: resolveSingleOrganizationIdOrDeny(scope, auth) ?? null })
+    const { kind: entityKind, restricted: isRestricted } = await classifyRecordsEntity(em, entityId, { tenantId: auth.tenantId ?? null, organizationId: targetOrgId })
     if (entityKind === 'system') return systemEntityRecordsRejection(entityId)
     const isCustomEntity = entityKind === 'custom'
-    await assertEntityAclForRequest({ auth, entityId, action: 'manage', isCustomEntity, isRestricted, rbac })
+    await assertEntityAclForRequest({
+      auth: { ...auth, orgId: targetOrgId },
+      entityId,
+      action: 'manage',
+      isCustomEntity,
+      isRestricted,
+      rbac,
+    })
     // Strip reserved record/system columns the edit form echoes back from the loaded record
     // (`id`, plus `updated_at`/`updatedAt` used for optimistic locking). They are not custom
     // fields; without this they validate as cf_id / cf_updated_at / cf_updatedAt and are
@@ -479,13 +525,20 @@ export async function PUT(req: Request) {
     const de = resolve('dataEngine') as any
     const em = resolve('em') as any
     const rbac = resolve('rbacService') as RbacService
-    const scope = await resolveOrganizationScope({ em, rbac, auth, selectedId: getSelectedOrganizationFromRequest(req) })
+    const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
     const targetOrgId = resolveSingleOrganizationIdOrDeny(scope, auth)
     if (!targetOrgId) return NextResponse.json({ error: 'Organization context is required' }, { status: 400 })
-    const { kind: entityKind, restricted: isRestricted } = await classifyRecordsEntity(em, entityId, { tenantId: auth.tenantId ?? null, organizationId: resolveSingleOrganizationIdOrDeny(scope, auth) ?? null })
+    const { kind: entityKind, restricted: isRestricted } = await classifyRecordsEntity(em, entityId, { tenantId: auth.tenantId ?? null, organizationId: targetOrgId })
     if (entityKind === 'system') return systemEntityRecordsRejection(entityId)
     const isCustomEntity = entityKind === 'custom'
-    await assertEntityAclForRequest({ auth, entityId, action: 'manage', isCustomEntity, isRestricted, rbac })
+    await assertEntityAclForRequest({
+      auth: { ...auth, orgId: targetOrgId },
+      entityId,
+      action: 'manage',
+      isCustomEntity,
+      isRestricted,
+      rbac,
+    })
     // Strip reserved record/system columns the edit form echoes back from the loaded record
     // (`id`, plus `updated_at`/`updatedAt` used for optimistic locking). They are not custom
     // fields; without this they validate as cf_id / cf_updated_at / cf_updatedAt and are
@@ -598,13 +651,20 @@ export async function DELETE(req: Request) {
     const de = resolve('dataEngine') as any
     const em = resolve('em') as any
     const rbac = resolve('rbacService') as RbacService
-    const scope = await resolveOrganizationScope({ em, rbac, auth, selectedId: getSelectedOrganizationFromRequest(req) })
+    const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
     const targetOrgId = resolveSingleOrganizationIdOrDeny(scope, auth)
     if (!targetOrgId) return NextResponse.json({ error: 'Organization context is required' }, { status: 400 })
-    const { kind: entityKind, restricted: isRestricted } = await classifyRecordsEntity(em, entityId, { tenantId: auth.tenantId ?? null, organizationId: resolveSingleOrganizationIdOrDeny(scope, auth) ?? null })
+    const { kind: entityKind, restricted: isRestricted } = await classifyRecordsEntity(em, entityId, { tenantId: auth.tenantId ?? null, organizationId: targetOrgId })
     if (entityKind === 'system') return systemEntityRecordsRejection(entityId)
     const isCustomEntity = entityKind === 'custom'
-    await assertEntityAclForRequest({ auth, entityId, action: 'manage', isCustomEntity, isRestricted, rbac })
+    await assertEntityAclForRequest({
+      auth: { ...auth, orgId: targetOrgId },
+      entityId,
+      action: 'manage',
+      isCustomEntity,
+      isRestricted,
+      rbac,
+    })
 
     try {
       const currentUpdatedAt = await readCustomEntityRecordUpdatedAt(em, {

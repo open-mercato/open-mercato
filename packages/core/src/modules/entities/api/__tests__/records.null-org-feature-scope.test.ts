@@ -142,4 +142,57 @@ describe('GET /api/entities/records for a tenant-level API key without an organi
     expect(opts.organizationIds).toBeUndefined()
     expect((opts.filters as Record<string, unknown>).organization_id).toBeUndefined()
   })
+
+  it('denies POST/PUT/DELETE when selected org lacks entities.records.manage despite a broad visibility role (#13872)', async () => {
+    const dataEngine = {
+      createCustomEntityRecord: jest.fn(async () => ({ id: '123e4567-e89b-12d3-a456-426614174000' })),
+      updateCustomEntityRecord: jest.fn(async () => undefined),
+      deleteCustomEntityRecord: jest.fn(async () => undefined),
+    }
+    const origResolve = container.resolve
+    ;(container as { resolve: (token: string) => unknown }).resolve = (token: string) => (
+      token === 'dataEngine' ? dataEngine : origResolve(token)
+    )
+    try {
+      const { POST, PUT, DELETE } = await import('@open-mercato/core/modules/entities/api/records')
+      ;(getAuthFromRequest as jest.Mock).mockResolvedValue(apiKeyAuth)
+
+      const makeReq = (method: 'POST' | 'PUT' | 'DELETE') => new Request(
+        method === 'DELETE'
+          ? `http://localhost/api/entities/records?entityId=${ENTITY_ID}&recordId=123e4567-e89b-12d3-a456-426614174000`
+          : 'http://localhost/api/entities/records',
+        {
+          method,
+          headers: {
+            cookie: `om_selected_org=${ORG_B}`,
+            ...(method === 'DELETE' ? {} : { 'content-type': 'application/json' }),
+          },
+          ...(method === 'DELETE' ? {} : {
+            body: JSON.stringify(
+              method === 'POST'
+                ? { entityId: ENTITY_ID, values: {} }
+                : { entityId: ENTITY_ID, recordId: '123e4567-e89b-12d3-a456-426614174000', values: {} },
+            ),
+          }),
+        },
+      )
+
+      for (const [method, handler] of [['POST', POST], ['PUT', PUT], ['DELETE', DELETE]] as const) {
+        const req = makeReq(method)
+        await resolveFeatureCheckContext({
+          container: container as never,
+          auth: apiKeyAuth as never,
+          request: req,
+          requiredFeatures: ['entities.records.manage'],
+        })
+        const res = await handler(req)
+        expect(res.status).toBe(403)
+      }
+      expect(dataEngine.createCustomEntityRecord).not.toHaveBeenCalled()
+      expect(dataEngine.updateCustomEntityRecord).not.toHaveBeenCalled()
+      expect(dataEngine.deleteCustomEntityRecord).not.toHaveBeenCalled()
+    } finally {
+      ;(container as { resolve: (token: string) => unknown }).resolve = origResolve
+    }
+  })
 })

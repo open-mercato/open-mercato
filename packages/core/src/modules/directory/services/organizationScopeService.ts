@@ -9,9 +9,11 @@ import { checkFeatureSetsWithLegacy } from '@open-mercato/shared/security/featur
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import {
   resolveFeatureCheckContext,
+  resolveFeatureScopedOrganizationIds,
   resolveOrganizationScope,
   resolveOrganizationScopeForRequest,
 } from '../utils/organizationScope'
+import { isAllOrganizationsSelection } from '../constants'
 
 type OrganizationScopeRbac = {
   invalidateUserCache(userId: string): Promise<void>
@@ -19,6 +21,7 @@ type OrganizationScopeRbac = {
     userId: string,
     scope: { tenantId: string | null; organizationId: string | null },
   ): Promise<{ isSuperAdmin: boolean; features: string[]; organizations: string[] | null }>
+  resolveFeatureOrganizationAccess?: RbacService['resolveFeatureOrganizationAccess']
 }
 
 export class DefaultOrganizationScopeService implements OrganizationScopeService {
@@ -28,11 +31,61 @@ export class DefaultOrganizationScopeService implements OrganizationScopeService
     private readonly container: AwilixContainer,
   ) {}
 
-  resolve(input: {
+  private async narrowResolvedScopeByFeatures(
+    scope: Awaited<ReturnType<typeof resolveOrganizationScope>>,
+    input: {
+      auth: AuthContext | null | undefined
+      selectedId?: string | null
+      requiredFeatures?: readonly string[]
+    },
+  ) {
+    if (
+      !input.auth?.sub
+      || !scope.tenantId
+      || !Array.isArray(input.requiredFeatures)
+      || input.requiredFeatures.length === 0
+      || typeof this.rbac.resolveFeatureOrganizationAccess !== 'function'
+      || (Array.isArray(scope.allowedIds) && scope.allowedIds.length === 0)
+    ) {
+      return scope
+    }
+    const approvedIds = await resolveFeatureScopedOrganizationIds({
+      em: this.em,
+      rbac: { resolveFeatureOrganizationAccess: this.rbac.resolveFeatureOrganizationAccess.bind(this.rbac) },
+      subject: input.auth.sub,
+      tenantId: scope.tenantId,
+      organizationIds: scope.allowedIds ?? null,
+      requiredFeatures: input.requiredFeatures,
+    })
+    if (!approvedIds) return scope
+    const allowedSet = new Set(approvedIds)
+    const nextAllowedIds = Array.isArray(scope.allowedIds)
+      ? scope.allowedIds.filter((id) => allowedSet.has(id))
+      : approvedIds
+    const finalAllowedSet = new Set(nextAllowedIds)
+    const nextSelectedId = scope.selectedId && finalAllowedSet.has(scope.selectedId) ? scope.selectedId : null
+    const nextFilterIds = Array.isArray(scope.filterIds)
+      ? scope.filterIds.filter((id) => finalAllowedSet.has(id))
+      : [...nextAllowedIds]
+    const rawRequested = typeof input.selectedId === 'string' ? input.selectedId.trim() : null
+    const explicitConcrete = rawRequested && !isAllOrganizationsSelection(rawRequested) ? rawRequested : null
+    const selectionRejected = scope.selectionRejected === true
+      || (explicitConcrete !== null && nextSelectedId !== explicitConcrete)
+    return {
+      ...scope,
+      selectedId: nextSelectedId,
+      filterIds: nextFilterIds,
+      allowedIds: nextAllowedIds,
+      ...(selectionRejected ? { selectionRejected: true } : {}),
+    }
+  }
+
+  async resolve(input: {
     auth: AuthContext | null | undefined
     selectedId?: string | null
     tenantId?: string | null
     freshAcl?: boolean
+    requiredFeatures?: readonly string[]
   }) {
     const auth = input.auth
     if (input.freshAcl && auth?.sub) {
@@ -40,21 +93,24 @@ export class DefaultOrganizationScopeService implements OrganizationScopeService
         auth,
         selectedId: input.selectedId,
         tenantId: input.tenantId,
+        requiredFeatures: input.requiredFeatures,
       }).then((result) => result.scope)
     }
-    return resolveOrganizationScope({
+    const scope = await resolveOrganizationScope({
       em: this.em,
       rbac: this.rbac as Parameters<typeof resolveOrganizationScope>[0]['rbac'],
       auth: input.auth,
       selectedId: input.selectedId,
       tenantId: input.tenantId,
     })
+    return this.narrowResolvedScopeByFeatures(scope, input)
   }
 
   async resolveFresh(input: {
     auth: NonNullable<AuthContext>
     selectedId?: string | null
     tenantId?: string | null
+    requiredFeatures?: readonly string[]
   }) {
     await this.rbac.invalidateUserCache(input.auth.sub)
     const acl = await this.rbac.loadAcl(input.auth.sub, {
@@ -64,13 +120,14 @@ export class DefaultOrganizationScopeService implements OrganizationScopeService
     const freshRbac: Parameters<typeof resolveOrganizationScope>[0]['rbac'] = {
       loadAcl: async () => acl,
     }
-    const scope = await resolveOrganizationScope({
+    const baseScope = await resolveOrganizationScope({
       em: this.em,
       rbac: freshRbac,
       auth: input.auth,
       selectedId: input.selectedId,
       tenantId: input.tenantId,
     })
+    const scope = await this.narrowResolvedScopeByFeatures(baseScope, input)
     return { scope, acl }
   }
 

@@ -1428,7 +1428,7 @@ describe('request-bound feature scope with explicit tenant overrides', () => {
     })
   })
 
-  it('bypasses the bound scope when an explicit organization is requested', async () => {
+  it('enforces the bound feature scope when an explicit organization is requested', async () => {
     const { container } = createFeatureNarrowingContainer({ approvedOrganizationIds: [ORG_A_ID] })
     const auth = createAuth({ sub: 'user-1' })
     const request = createAllOrganizationsRequest()
@@ -1440,14 +1440,34 @@ describe('request-bound feature scope with explicit tenant overrides', () => {
       requiredFeatures: ['auth.users.edit'],
     })
 
-    const explicitScope = await resolveOrganizationScopeForRequest({
+    const disallowedScope = await resolveOrganizationScopeForRequest({
       container,
       auth,
       request,
       selectedId: ORG_B_ID,
     })
-    expect(explicitScope.selectedId).toBe(ORG_B_ID)
-    expect(explicitScope.filterIds).toEqual([ORG_B_ID, 'org-b-child'])
+    expect(disallowedScope.selectedId).toBeNull()
+    expect(disallowedScope.selectionRejected).toBe(true)
+    expect(disallowedScope.filterIds).toEqual([])
+    expect(disallowedScope.allowedIds).toEqual([ORG_A_ID])
+
+    const multiOrg = createFeatureNarrowingContainer({ approvedOrganizationIds: [ORG_A_ID, ORG_B_ID, 'org-b-child'] })
+    const multiRequest = createAllOrganizationsRequest()
+    await resolveFeatureCheckContext({
+      container: multiOrg.container,
+      auth,
+      request: multiRequest,
+      requiredFeatures: ['auth.users.edit'],
+    })
+    const allowedScope = await resolveOrganizationScopeForRequest({
+      container: multiOrg.container,
+      auth,
+      request: multiRequest,
+      selectedId: ORG_B_ID,
+    })
+    expect(allowedScope.selectedId).toBe(ORG_B_ID)
+    expect(allowedScope.selectionRejected).toBeUndefined()
+    expect(allowedScope.filterIds).toEqual([ORG_B_ID])
   })
 
   it('propagates registered dependency initialization errors on a real Awilix container while falling back when unregistered', async () => {
@@ -1467,5 +1487,230 @@ describe('request-bound feature scope with explicit tenant overrides', () => {
     }))
     await expect(resolveOrganizationScopeForRequest({ container: failingContainer, auth }))
       .rejects.toThrow('[internal] RBAC init failure')
+  })
+})
+
+describe('resolveFeatureCheckContext with a selected organization (#13872)', () => {
+  const ORG_C_ID = '00000000-0000-4000-8000-000000000004'
+  const organizations = [
+    { id: ORG_A_ID, descendantIds: [] as string[], ancestorIds: [] as string[] },
+    { id: ORG_B_ID, descendantIds: [] as string[], ancestorIds: [] as string[] },
+    { id: ORG_C_ID, descendantIds: [] as string[], ancestorIds: [] as string[] },
+  ]
+
+  function createSplitRoleContainer(options: {
+    broadOrganizations: string[] | null
+    featureOrganizations: string[]
+    feature?: string
+  }) {
+    const feature = options.feature ?? 'auth.users.edit'
+    const user = { id: 'user-split-selected', tenantId: 'tenant-1', organizationId: ORG_B_ID }
+    const employeeRole = { id: 'role-employee' }
+    const featureRole = { id: 'role-feature' }
+    const roleAcls = [
+      {
+        role: employeeRole,
+        isSuperAdmin: false,
+        featuresJson: ['dashboards.view'],
+        organizationsJson: options.broadOrganizations,
+      },
+      {
+        role: featureRole,
+        isSuperAdmin: false,
+        featuresJson: [feature],
+        organizationsJson: options.featureOrganizations,
+      },
+    ]
+    const em: Record<string, unknown> = {
+      fork: () => em,
+      findOne: jest.fn(async (entity: unknown) => (entity === User ? user : null)),
+      find: jest.fn(async (entity: unknown, where: { id?: { $in?: string[] } } | undefined) => {
+        if (entity === UserRole) return [{ role: employeeRole }, { role: featureRole }]
+        if (entity === RoleAcl) return roleAcls
+        if (entity === Organization) {
+          const requestedIds = where?.id?.$in
+          return requestedIds
+            ? organizations.filter((organization) => requestedIds.includes(organization.id))
+            : organizations
+        }
+        return []
+      }),
+    }
+    const rbac = new RbacService(em as unknown as EntityManager)
+    const container = {
+      resolve: (name: string) => {
+        if (name === 'em') return em
+        if (name === 'rbacService') return rbac
+        throw new Error(`Unexpected dependency: ${name}`)
+      },
+    } as unknown as AwilixContainer
+    return { container, rbac }
+  }
+
+  function createSelectedOrgRequest(orgId: string) {
+    return {
+      headers: {
+        get: (name: string) => (name === 'cookie' ? `om_selected_org=${orgId}` : null),
+      },
+    }
+  }
+
+  it.each([null, [ORG_A_ID, ORG_B_ID]])(
+    'narrows allowedIds to org B when org B is selected and broad role has organizations=%p',
+    async (broadOrganizations) => {
+      const { container, rbac } = createSplitRoleContainer({
+        broadOrganizations,
+        featureOrganizations: [ORG_B_ID],
+      })
+      const auth = createAuth({ sub: 'user-split-selected', orgId: ORG_B_ID })
+      const request = createSelectedOrgRequest(ORG_B_ID)
+
+      const featureContext = await resolveFeatureCheckContext({
+        container,
+        auth,
+        request,
+        requiredFeatures: ['auth.users.edit'],
+      })
+
+      expect(featureContext.organizationId).toBe(ORG_B_ID)
+      expect(featureContext.scope.selectedId).toBe(ORG_B_ID)
+      expect(featureContext.scope.filterIds).toEqual([ORG_B_ID])
+      expect(featureContext.scope.allowedIds).toEqual([ORG_B_ID])
+      expect(featureContext.allowedOrganizationIds).toEqual([ORG_B_ID])
+
+      const handlerScope = await resolveOrganizationScopeForRequest({ container, auth, request })
+      expect(handlerScope.allowedIds).toEqual([ORG_B_ID])
+      expect(handlerScope.filterIds).toEqual([ORG_B_ID])
+
+      const explicitOrgAScope = await resolveOrganizationScopeForRequest({
+        container,
+        auth,
+        request,
+        selectedId: ORG_A_ID,
+      })
+      expect(explicitOrgAScope.selectionRejected).toBe(true)
+      expect(explicitOrgAScope.selectedId).toBeNull()
+      expect(explicitOrgAScope.filterIds).toEqual([])
+      expect(explicitOrgAScope.allowedIds).toEqual([ORG_B_ID])
+
+      await expect(rbac.userHasAllFeatures('user-split-selected', ['auth.users.edit'], {
+        tenantId: 'tenant-1',
+        organizationId: ORG_B_ID,
+      })).resolves.toBe(true)
+      await expect(rbac.userHasAllFeatures('user-split-selected', ['auth.users.edit'], {
+        tenantId: 'tenant-1',
+        organizationId: ORG_A_ID,
+      })).resolves.toBe(false)
+    },
+  )
+
+  it('keeps other approved organizations in allowedIds while filtering to the selected organization', async () => {
+    const { container } = createSplitRoleContainer({
+      broadOrganizations: null,
+      featureOrganizations: [ORG_B_ID, ORG_C_ID],
+      feature: 'directory.organizations.manage',
+    })
+    const auth = createAuth({ sub: 'user-split-selected', orgId: ORG_B_ID })
+    const request = createSelectedOrgRequest(ORG_B_ID)
+
+    const featureContext = await resolveFeatureCheckContext({
+      container,
+      auth,
+      request,
+      requiredFeatures: ['directory.organizations.manage'],
+    })
+
+    expect(featureContext.organizationId).toBe(ORG_B_ID)
+    expect(featureContext.scope.selectedId).toBe(ORG_B_ID)
+    expect(featureContext.scope.filterIds).toEqual([ORG_B_ID])
+    expect(featureContext.scope.allowedIds).toEqual([ORG_B_ID, ORG_C_ID])
+  })
+
+  it('clears selectedId and empties filterIds while keeping pre-narrowing organizationId when selected org lacks the feature', async () => {
+    const { container, rbac } = createSplitRoleContainer({
+      broadOrganizations: null,
+      featureOrganizations: [ORG_B_ID],
+    })
+    const auth = createAuth({ sub: 'user-split-selected', orgId: ORG_B_ID })
+    const request = createSelectedOrgRequest(ORG_A_ID)
+
+    const featureContext = await resolveFeatureCheckContext({
+      container,
+      auth,
+      request,
+      requiredFeatures: ['auth.users.edit'],
+    })
+
+    expect(featureContext.organizationId).toBe(ORG_A_ID)
+    expect(featureContext.scope.selectedId).toBeNull()
+    expect(featureContext.scope.selectionRejected).toBe(true)
+    expect(featureContext.scope.filterIds).toEqual([])
+    expect(featureContext.scope.allowedIds).toEqual([ORG_B_ID])
+    await expect(rbac.userHasAllFeatures('user-split-selected', ['auth.users.edit'], {
+      tenantId: 'tenant-1',
+      organizationId: featureContext.organizationId,
+    })).resolves.toBe(false)
+  })
+
+  it('empties filterIds and marks selectionRejected when a selected parent org lacks the feature granted only on its child', async () => {
+    const hierarchicalOrgs = [
+      { id: ORG_A_ID, descendantIds: [ORG_B_ID], ancestorIds: [] as string[] },
+      { id: ORG_B_ID, descendantIds: [] as string[], ancestorIds: [ORG_A_ID] },
+    ]
+    const user = { id: 'user-parent-child', tenantId: 'tenant-1', organizationId: ORG_B_ID }
+    const employeeRole = { id: 'role-employee' }
+    const featureRole = { id: 'role-feature' }
+    const roleAcls = [
+      { role: employeeRole, isSuperAdmin: false, featuresJson: ['dashboards.view'], organizationsJson: null },
+      { role: featureRole, isSuperAdmin: false, featuresJson: ['auth.users.edit'], organizationsJson: [ORG_B_ID] },
+    ]
+    const em: Record<string, unknown> = {
+      fork: () => em,
+      findOne: jest.fn(async (entity: unknown) => (entity === User ? user : null)),
+      find: jest.fn(async (entity: unknown, where: { id?: { $in?: string[] } } | undefined) => {
+        if (entity === UserRole) return [{ role: employeeRole }, { role: featureRole }]
+        if (entity === RoleAcl) return roleAcls
+        if (entity === Organization) {
+          const requestedIds = where?.id?.$in
+          return requestedIds
+            ? hierarchicalOrgs.filter((organization) => requestedIds.includes(organization.id))
+            : hierarchicalOrgs
+        }
+        return []
+      }),
+    }
+    const rbac = new RbacService(em as unknown as EntityManager)
+    const container = {
+      resolve: (name: string) => {
+        if (name === 'em') return em
+        if (name === 'rbacService') return rbac
+        throw new Error(`Unexpected dependency: ${name}`)
+      },
+    } as unknown as AwilixContainer
+    const auth = createAuth({ sub: 'user-parent-child', orgId: ORG_B_ID })
+    const request = createSelectedOrgRequest(ORG_A_ID)
+
+    const featureContext = await resolveFeatureCheckContext({
+      container,
+      auth,
+      request,
+      requiredFeatures: ['auth.users.edit'],
+    })
+    expect(featureContext.organizationId).toBe(ORG_A_ID)
+    expect(featureContext.scope.selectedId).toBeNull()
+    expect(featureContext.scope.selectionRejected).toBe(true)
+    expect(featureContext.scope.filterIds).toEqual([])
+    expect(featureContext.scope.allowedIds).toEqual([ORG_B_ID])
+
+    // Explicit tenantId: null must still respect the bound feature scope.
+    const sameTenantNullOverride = await resolveOrganizationScopeForRequest({
+      container,
+      auth,
+      request,
+      tenantId: null,
+    })
+    expect(sameTenantNullOverride.allowedIds).toEqual([ORG_B_ID])
+    expect(sameTenantNullOverride.filterIds).toEqual([])
+    expect(sameTenantNullOverride.selectionRejected).toBe(true)
   })
 })

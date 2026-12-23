@@ -212,6 +212,12 @@ export async function resolveDictionaryRouteContext(
     request: req,
     selectedId: options?.selectedId,
   })
+  const requestedSelectedId = typeof options?.selectedId === 'string' && options.selectedId.trim().length > 0
+    ? options.selectedId.trim()
+    : null
+  if (requestedSelectedId && (scope?.selectionRejected || scope?.selectedId !== requestedSelectedId)) {
+    throw new CrudHttpError(403, { error: translate('api.errors.forbidden', 'Forbidden') })
+  }
   const em = (container.resolve('em') as EntityManager)
   const tenantId = scope?.tenantId ?? auth.tenantId
   const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth) ?? null
@@ -228,13 +234,13 @@ export async function resolveDictionaryRouteContext(
     if (normalized) candidateIds.add(normalized)
   }
 
-  pushCandidate(organizationId)
-  pushCandidate(auth.orgId ?? null)
-  if (Array.isArray(scope?.filterIds)) {
+  const selectedOrganizationId = normalizeId(scope?.selectedId)
+  if (selectedOrganizationId) {
+    pushCandidate(selectedOrganizationId)
+  } else if (Array.isArray(scope?.filterIds)) {
     for (const id of scope.filterIds) pushCandidate(id)
-  }
-  if (Array.isArray(scope?.allowedIds)) {
-    for (const id of scope.allowedIds) pushCandidate(id)
+  } else if (organizationId) {
+    pushCandidate(organizationId)
   }
 
   let cache: CacheStrategy | undefined

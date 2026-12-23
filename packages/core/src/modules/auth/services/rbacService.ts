@@ -1432,6 +1432,48 @@ export class RbacService {
     )
   }
 
+  async resolveFeatureOrganizationAccessWithEntityManager(
+    em: EntityManager,
+    userId: string,
+    required: readonly string[],
+    input: { tenantId: string | null },
+  ): Promise<FeatureOrganizationAccess> {
+    return runWithSealedReadsKept(
+      () => this.resolveFeatureOrganizationAccessWithEmAndSealedReads(em, userId, required, input),
+      { driverOutage: true },
+    )
+  }
+
+  private async resolveFeatureOrganizationAccessWithEmAndSealedReads(
+    em: EntityManager,
+    userId: string,
+    required: readonly string[],
+    input: { tenantId: string | null },
+  ): Promise<FeatureOrganizationAccess> {
+    const allowAll = (organizations: readonly FeatureOrganizationCandidate[]) =>
+      normalizeFeatureOrganizationCandidates(organizations).map((organization) => organization.id)
+    const denyAll = () => []
+    if (!required.length) return { unrestricted: true, filterOrganizationIds: allowAll }
+    if (!input.tenantId) return { unrestricted: false, filterOrganizationIds: denyAll }
+    if (!userId.startsWith('api_key:')) {
+      const user = await findOneWithDecryption(
+        em, User, { id: userId }, {}, { tenantId: null, organizationId: null },
+      )
+      const globalSuperAdmin = !!user && await this.isGlobalSuperAdmin(em, userId, user.tenantId ?? null, false)
+      if (
+        globalSuperAdmin
+        && authorizeFeatures(required, { grantedFeatures: ['*'], unrestricted: true })
+      ) {
+        return { unrestricted: true, filterOrganizationIds: allowAll }
+      }
+    }
+
+    const grants = await this.queryFeatureOrganizationGrantsWithEntityManager(em, userId, input.tenantId)
+    return this.evaluateFeatureOrganizationGrants(grants, required, input, (ownerId) =>
+      this.resolveFeatureOrganizationAccessWithEmAndSealedReads(em, ownerId, required, input),
+    )
+  }
+
   private async resolveFeatureOrganizationAccessWithSealedReads(
     userId: string,
     required: readonly string[],
@@ -1460,12 +1502,26 @@ export class RbacService {
     }
 
     const grants = await this.loadFeatureOrganizationGrants(userId, input.tenantId)
+    return this.evaluateFeatureOrganizationGrants(grants, required, input, (ownerId) =>
+      this.resolveFeatureOrganizationAccess(ownerId, required, input),
+    )
+  }
+
+  private async evaluateFeatureOrganizationGrants(
+    grants: FeatureOrganizationGrants,
+    required: readonly string[],
+    _input: { tenantId: string | null },
+    resolveOwnerAccess: (ownerId: string) => Promise<FeatureOrganizationAccess>,
+  ): Promise<FeatureOrganizationAccess> {
+    const allowAll = (organizations: readonly FeatureOrganizationCandidate[]) =>
+      normalizeFeatureOrganizationCandidates(organizations).map((organization) => organization.id)
+    const denyAll = () => []
     if (grants.kind === 'none') return { unrestricted: false, filterOrganizationIds: denyAll }
 
     if (grants.kind === 'api_key') {
       const keyOrganizationId = grants.organizationId
       const ownerAccess = grants.ownerId
-        ? await this.resolveFeatureOrganizationAccess(grants.ownerId, required, input)
+        ? await resolveOwnerAccess(grants.ownerId)
         : { unrestricted: true, filterOrganizationIds: allowAll }
       const unrestricted = keyOrganizationId === null
         && ownerAccess.unrestricted
@@ -1559,7 +1615,15 @@ export class RbacService {
     tenantId: string,
     knownApiKey?: ApiKey | null,
   ): Promise<FeatureOrganizationGrants> {
-    const em = this.em.fork()
+    return this.queryFeatureOrganizationGrantsWithEntityManager(this.em.fork(), userId, tenantId, knownApiKey)
+  }
+
+  private async queryFeatureOrganizationGrantsWithEntityManager(
+    em: EntityManager,
+    userId: string,
+    tenantId: string,
+    knownApiKey?: ApiKey | null,
+  ): Promise<FeatureOrganizationGrants> {
     if (userId.startsWith('api_key:')) {
       const apiKeyId = userId.slice('api_key:'.length)
       const key = knownApiKey === undefined

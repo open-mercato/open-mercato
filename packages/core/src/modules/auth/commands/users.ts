@@ -9,7 +9,7 @@ import {
   buildChanges,
   requireId,
 } from '@open-mercato/shared/lib/commands/helpers'
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, forbidden } from '@open-mercato/shared/lib/crud/errors'
 import type { CrudEventsConfig, CrudIndexerConfig } from '@open-mercato/shared/lib/crud/types'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
@@ -27,7 +27,10 @@ import {
   SidebarVariant,
 } from '@open-mercato/core/modules/auth/data/entities'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
-import { resolveOrganizationScope } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import {
+  resolveFeatureScopedOrganizationIds,
+  resolveOrganizationScope,
+} from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { E } from '#generated/entities.ids.generated'
 import { z } from 'zod'
 import {
@@ -164,6 +167,7 @@ async function assertCommandActorCanAssignUserDestination(
   ctx: CommandRuntimeContext,
   em: EntityManager,
   destination: { destinationTenantId: string | null; destinationOrganizationId: string; roles: Role[] },
+  requiredFeature: 'auth.users.create' | 'auth.users.edit' = 'auth.users.create',
 ): Promise<void> {
   const rbacService = ctx.container.resolve('rbacService') as RbacService
   const actorIsSuperAdmin = ctx.systemActor === true || ctx.auth?.isSuperAdmin === true
@@ -177,6 +181,31 @@ async function assertCommandActorCanAssignUserDestination(
           tenantId: destination.destinationTenantId,
         })
       : null
+  let allowedOrganizationIds = organizationScope?.allowedIds
+  if (
+    !actorIsSuperAdmin
+    && ctx.auth?.sub
+    && destination.destinationTenantId
+    && typeof rbacService.resolveFeatureOrganizationAccess === 'function'
+    && !(Array.isArray(allowedOrganizationIds) && allowedOrganizationIds.length === 0)
+  ) {
+    const approvedIds = await resolveFeatureScopedOrganizationIds({
+      em,
+      rbac: rbacService,
+      subject: ctx.auth.sub,
+      tenantId: destination.destinationTenantId,
+      organizationIds: allowedOrganizationIds ?? null,
+      requiredFeatures: [requiredFeature],
+    })
+    if (approvedIds) {
+      if (Array.isArray(allowedOrganizationIds)) {
+        const approvedSet = new Set(approvedIds)
+        allowedOrganizationIds = allowedOrganizationIds.filter((id) => approvedSet.has(id))
+      } else {
+        allowedOrganizationIds = approvedIds
+      }
+    }
+  }
   await assertActorCanAssignUserDestination({
     em,
     rbacService,
@@ -184,11 +213,68 @@ async function assertCommandActorCanAssignUserDestination(
     actorIsSuperAdmin,
     tenantId: ctx.auth?.tenantId ?? null,
     organizationId: ctx.auth?.orgId ?? null,
-    allowedOrganizationIds: organizationScope?.allowedIds,
+    allowedOrganizationIds,
     destinationTenantId: destination.destinationTenantId,
     destinationOrganizationId: destination.destinationOrganizationId,
     roles: destination.roles,
   })
+}
+
+async function assertCommandActorCanAccessCurrentUserScope(
+  ctx: CommandRuntimeContext,
+  em: EntityManager,
+  where: FilterQuery<User>,
+  requiredFeature: 'auth.users.edit' | 'auth.users.delete',
+): Promise<void> {
+  if (!ctx.auth?.sub || ctx.systemActor === true || ctx.auth.isSuperAdmin === true) return
+  const target = await findOneWithDecryption(
+    em, User, where, { refresh: true }, { tenantId: null, organizationId: null },
+  )
+  if (!target) {
+    const { translate } = await resolveTranslations()
+    throw new CrudHttpError(404, { error: translate('auth.users.errors.notFound', 'User not found') })
+  }
+  if (ctx.auth.sub === String(target.id)) return
+
+  const targetTenantId = normalizeTenantId(target.tenantId) ?? null
+  const targetOrganizationId = target.organizationId ? String(target.organizationId) : null
+  const rbacService = ctx.container.resolve<Partial<RbacService>>('rbacService')
+
+  if (
+    ctx.organizationScope
+    && ctx.organizationScope.tenantId === targetTenantId
+    && Array.isArray(ctx.organizationScope.allowedIds)
+    && (!targetOrganizationId || !ctx.organizationScope.allowedIds.includes(targetOrganizationId))
+  ) {
+    const acl = typeof rbacService.loadAclWithEntityManager === 'function'
+      ? await rbacService.loadAclWithEntityManager(em, ctx.auth.sub, {
+          tenantId: ctx.auth.tenantId ?? null,
+          organizationId: ctx.auth.orgId ?? null,
+        })
+      : typeof rbacService.loadAcl === 'function'
+        ? await rbacService.loadAcl(ctx.auth.sub, {
+            tenantId: ctx.auth.tenantId ?? null,
+            organizationId: ctx.auth.orgId ?? null,
+          })
+        : null
+    if (!acl?.isSuperAdmin) {
+      const { translate } = await resolveTranslations()
+      throw forbidden(translate('auth.users.errors.targetAccessDenied', 'Not authorized to access this user.'))
+    }
+  }
+
+  if (typeof rbacService.userHasAllFeaturesWithEntityManager === 'function') {
+    const allowed = await rbacService.userHasAllFeaturesWithEntityManager(
+      em,
+      ctx.auth.sub,
+      [requiredFeature],
+      { tenantId: targetTenantId, organizationId: targetOrganizationId },
+    )
+    if (!allowed) {
+      const { translate } = await resolveTranslations()
+      throw forbidden(translate('auth.users.errors.targetAccessDenied', 'Not authorized to access this user.'))
+    }
+  }
 }
 
 const passwordSchema = buildPasswordSchema()
@@ -340,7 +426,7 @@ const createUserCommand: CommandHandler<Record<string, unknown>, CreateUserResul
         destinationTenantId: tenantId,
         roleTokens: parsed.roles ?? [],
       }),
-    })
+    }, 'auth.users.create')
 
     const emailHash = computeEmailHash(parsed.email)
     // Email is unique per-tenant, not globally (see Migration20260610120000:
@@ -768,7 +854,7 @@ const updateUserCommand: CommandHandler<Record<string, unknown>, User> = {
           destinationTenantId: tenantId,
           destinationOrganizationId: parsed.organizationId,
           roles: destinationRoles,
-        })
+        }, 'auth.users.edit')
       }
     }
 
@@ -823,6 +909,7 @@ const updateUserCommand: CommandHandler<Record<string, unknown>, User> = {
             ...protectedRoleIds,
           ],
         })
+        await assertCommandActorCanAccessCurrentUserScope(ctx, em, updateWhere as FilterQuery<User>, 'auth.users.edit')
         if (
           parsed.email !== undefined
           || parsed.password !== undefined
@@ -1224,6 +1311,7 @@ const deleteUserCommand: CommandHandler<{ body?: Record<string, unknown>; query?
           userIds: [id],
           roleIds: protectedRoleIds,
         })
+        await assertCommandActorCanAccessCurrentUserScope(ctx, em, deleteWhere as FilterQuery<User>, 'auth.users.delete')
         await assertCommandActorCanManageCurrentUser(ctx, em, deleteWhere as FilterQuery<User>)
         await enforceProtectedRoleFloor(
           em,

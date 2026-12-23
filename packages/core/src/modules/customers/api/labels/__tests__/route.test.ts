@@ -339,4 +339,32 @@ describe('customer labels route', () => {
 
     expect(response.status).toBe(500)
   })
+
+  it('rejects explicit organizationId query or body overrides outside the resolved feature scope with 403 (#13872)', async () => {
+    resolveScope.mockResolvedValueOnce({
+      tenantId,
+      selectedId: null,
+      filterIds: [],
+      allowedIds: [selectedOrganizationId],
+      selectionRejected: true,
+    })
+    const getRes = await GET(new Request(`http://localhost/api/customers/labels?organizationId=${organizationId}`))
+    expect(getRes.status).toBe(403)
+    expect(em.find).not.toHaveBeenCalled()
+
+    resolveScope.mockResolvedValueOnce({
+      tenantId,
+      selectedId: null,
+      filterIds: [],
+      allowedIds: [selectedOrganizationId],
+      selectionRejected: true,
+    })
+    const postRes = await POST(new Request('http://localhost/api/customers/labels', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ label: 'Cross org label', organizationId }),
+    }))
+    expect(postRes.status).toBe(403)
+    expect(commandBusExecuteMock).not.toHaveBeenCalled()
+  })
 })
