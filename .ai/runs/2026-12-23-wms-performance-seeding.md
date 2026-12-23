@@ -58,28 +58,31 @@ Implement `mercato wms seed-perf` in `packages/core/src/modules/wms/` stacked on
 
 ## Progress
 
+PR: #14229
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Options, profile, pure generator & dry-run
 
-- [ ] 1.1 Create types, options, and frozen perf-v1 profile
-- [ ] 1.2 Create deterministic WMS generator with full ledger/reservation invariants
-- [ ] 1.3 Create manifest/catalog builders and register seed-perf in wms/cli.ts
-- [ ] 1.4 Add Phase 1 unit tests (options, generator, catalog)
+- [x] 1.1 Create types, options, and frozen perf-v1 profile — c71889b3452
+- [x] 1.2 Create deterministic WMS generator with full ledger/reservation invariants — c71889b3452
+- [x] 1.3 Create manifest/catalog builders and register seed-perf in wms/cli.ts — 5803eaacb51
+- [x] 1.4 Add Phase 1 unit tests (options, generator, catalog) — c71889b3452
 
 ### Phase 2: Live DB run, guards, encryption, checkpoint & verify
 
-- [ ] 2.1 Create setup, insert, encryption, and state modules
-- [ ] 2.2 Create bidirectional SQL reconciliation and encryption verification module
-- [ ] 2.3 Create run orchestrator with advisory locking, batch checkpoints, and dry-run
-- [ ] 2.4 Add Phase 2 unit tests (setup, state, encryption, verify, run)
+- [x] 2.1 Create setup, insert, encryption, and state modules — 5803eaacb51
+- [x] 2.2 Create bidirectional SQL reconciliation and encryption verification module — 5803eaacb51
+- [x] 2.3 Create run orchestrator with advisory locking, batch checkpoints, and dry-run — 5803eaacb51
+- [x] 2.4 Add Phase 2 unit tests (setup, state, encryption, verify, run) — 5803eaacb51
 
 ### Phase 3: Linked mode (`--link-existing`)
 
-- [ ] 3.1 Create links.ts and wire --link-existing end to end
-- [ ] 3.2 Add linked-mode unit tests
+- [x] 3.1 Create links.ts and wire --link-existing end to end — 5803eaacb51
+- [x] 3.2 Add linked-mode unit tests — 5803eaacb51
 
 ### Phase 4: Integration suite, scale/memory check & validation
 
-- [ ] 4.1 Add TC-WMS-SEED-PERF-001.spec.ts and verify bounded L-tier memory
-- [ ] 4.2 Run validation suite and code review pass
+- [x] 4.1 Add TC-WMS-SEED-PERF-001.spec.ts and verify bounded L-tier memory — 86522f589d2
+- [x] 4.2 Run validation suite and code review pass — 3a35809abde
+- [x] Post-review fix: two-pass linked variant selection, single-variant pool guard, soft-deleted/multi-code collision check, max-per-warehouse reconciler threshold, encryptionService forwarding & fail-closed verify, coprime strides, anchor-day clamp, and secondary-collision integration coverage — 3a35809abde
