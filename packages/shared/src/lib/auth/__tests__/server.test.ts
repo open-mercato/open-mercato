@@ -3,6 +3,7 @@ import { registerDatabaseRuntimeAdapter, type DatabaseExecutionContext } from '.
 
 const cookieStore = { get: jest.fn() }
 const cookiesMock = jest.fn(async () => cookieStore)
+const headersMock = jest.fn(async () => new Headers())
 const verifyJwt = jest.fn()
 const createRequestContainer = jest.fn()
 const resolveCanonicalStaffAuthContext = jest.fn()
@@ -10,6 +11,7 @@ const findApiKeyBySecret = jest.fn()
 
 jest.mock('next/headers', () => ({
   cookies: () => cookiesMock(),
+  headers: () => headersMock(),
 }))
 
 jest.mock('@open-mercato/shared/lib/auth/jwt', () => ({
@@ -631,5 +633,83 @@ describe('cookie auth container injection', () => {
     resolveCanonicalStaffAuthContext.mockRejectedValueOnce(new Error('db pool exhausted'))
     await expect(resolveAuthFromCookiesDetailed(injectedContainer)).resolves.toEqual({ auth: null, status: 'error' })
     expect(createRequestContainer).not.toHaveBeenCalled()
+  })
+
+  it('rejects duplicate auth_token cookies in Cookie headers and cookie stores', async () => {
+    const { resolveAuthFromRequestDetailed, resolveAuthFromCookiesDetailed } = await import('@open-mercato/shared/lib/auth/server')
+
+    const dupRequest = new Request('https://app.example.test/api/test', {
+      headers: { cookie: 'auth_token=attacker-jwt; auth_token=victim-jwt' },
+    })
+    await expect(resolveAuthFromRequestDetailed(dupRequest)).resolves.toEqual({ auth: null, status: 'invalid' })
+    expect(verifyJwt).not.toHaveBeenCalled()
+
+    const originalGetAll = (cookieStore as { getAll?: jest.Mock }).getAll
+    ;(cookieStore as { getAll?: jest.Mock }).getAll = jest.fn((name?: string) =>
+      name === 'auth_token'
+        ? [
+            { name: 'auth_token', value: 'attacker-jwt' },
+            { name: 'auth_token', value: 'victim-jwt' },
+          ]
+        : [],
+    )
+    try {
+      await expect(resolveAuthFromCookiesDetailed(injectedContainer)).resolves.toEqual({ auth: null, status: 'invalid' })
+      expect(verifyJwt).not.toHaveBeenCalled()
+    } finally {
+      if (originalGetAll) {
+        ;(cookieStore as { getAll?: jest.Mock }).getAll = originalGetAll
+      } else {
+        delete (cookieStore as { getAll?: jest.Mock }).getAll
+      }
+    }
+  })
+
+  it('reads __Host-auth_token and ignores unprefixed auth_token when OM_SESSION_COOKIE_PREFIX=__Host-', async () => {
+    const { resolveAuthFromRequestDetailed } = await import('@open-mercato/shared/lib/auth/server')
+    const prev = process.env.OM_SESSION_COOKIE_PREFIX
+    process.env.OM_SESSION_COOKIE_PREFIX = '__Host-'
+    const baseAuth = {
+      sub: '11111111-1111-4111-8111-111111111111',
+      tenantId: '22222222-2222-4222-8222-222222222222',
+      orgId: '33333333-3333-4333-8333-333333333333',
+      roles: ['admin'],
+    }
+    try {
+      const plainOnlyReq = new Request('https://app.example.test/api/test', {
+        headers: { cookie: 'auth_token=tossed-jwt' },
+      })
+      await expect(resolveAuthFromRequestDetailed(plainOnlyReq)).resolves.toEqual({ auth: null, status: 'missing' })
+
+      verifyJwt.mockReturnValueOnce(baseAuth)
+      resolveCanonicalStaffAuthContext.mockResolvedValueOnce(baseAuth)
+      const prefixedReq = new Request('https://app.example.test/api/test', {
+        headers: { cookie: 'auth_token=tossed-jwt; __Host-auth_token=legit-jwt' },
+      })
+      await expect(resolveAuthFromRequestDetailed(prefixedReq)).resolves.toEqual({
+        auth: baseAuth,
+        status: 'authenticated',
+      })
+      expect(verifyJwt).toHaveBeenCalledWith('legit-jwt')
+    } finally {
+      if (prev === undefined) delete process.env.OM_SESSION_COOKIE_PREFIX
+      else process.env.OM_SESSION_COOKIE_PREFIX = prev
+    }
+  })
+})
+
+
+describe('raw duplicate cookies before Next cookie parsing', () => {
+  it('rejects duplicate staff cookies even when the real Next parser deduplicates them', async () => {
+    const { RequestCookies } = await import('next/dist/compiled/@edge-runtime/cookies')
+    const { resolveAuthFromCookiesDetailed } = await import('../server')
+    const rawHeaders = new Headers({ cookie: 'auth_token=first; auth_token=last' })
+    const parsedCookies = new RequestCookies(rawHeaders)
+    expect(parsedCookies.getAll('auth_token')).toHaveLength(1)
+    cookiesMock.mockResolvedValueOnce(parsedCookies as unknown as typeof cookieStore)
+    headersMock.mockResolvedValueOnce(rawHeaders)
+    verifyJwt.mockClear()
+    await expect(resolveAuthFromCookiesDetailed()).resolves.toEqual({ auth: null, status: 'invalid' })
+    expect(verifyJwt).not.toHaveBeenCalled()
   })
 })
