@@ -1314,6 +1314,20 @@ describe('reholdInventoryForRevivedOrder', () => {
     },
   )
 
+  it('holds nothing for a revived order whose status is fulfilled even with an empty fulfillment_status', async () => {
+    const world = buildWorld({
+      orderStatus: 'fulfilled',
+      fulfillmentStatus: null,
+      reservations: [releasedRow('reservation-old', 1, 'sales.order.cancelled')],
+    })
+
+    await reholdInventoryForRevivedOrder(payload, world.ctx)
+
+    expect(world.execute).not.toHaveBeenCalled()
+    expect(findWithDecryptionMock).not.toHaveBeenCalled()
+    expect(world.activeQuantity()).toBe(0)
+  })
+
   it('holds again for a revived order whose fulfillment is still open', async () => {
     const world = buildWorld({
       orderStatus: 'confirmed',
@@ -1517,6 +1531,19 @@ describe('reholdInventoryForRevivedOrder', () => {
       await expect(reRunReservationForOrder(payload, world.ctx)).resolves.toEqual({ cancelled: false })
 
       expect(world.activeQuantity()).toBe(3)
+    })
+
+    it('does not top up an order revived to status fulfilled with an empty fulfillment_status, even with a stale lifecycle-released row', async () => {
+      const world = buildWorld({
+        orderStatus: 'fulfilled',
+        fulfillmentStatus: null,
+        reservations: [releasedRow('reservation-old', 1, 'sales.order.cancelled'), activeRow('reservation-kept', 1)],
+      })
+
+      await expect(reRunReservationForOrder(payload, world.ctx)).resolves.toEqual({ cancelled: false })
+
+      expect(world.execute).not.toHaveBeenCalled()
+      expect(world.activeQuantity()).toBe(1)
     })
 
     it.each([

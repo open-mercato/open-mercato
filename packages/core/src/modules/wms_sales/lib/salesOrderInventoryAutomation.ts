@@ -684,7 +684,10 @@ const LIFECYCLE_RELEASE_REASONS: ReadonlySet<string> = new Set<OrderHoldReleaseR
 
 function isOrderClosedForHolds(order: SalesOrderRow): boolean {
   if (isCancelledOrderStatus(order.status) || isCancelledOrderStatus(order.fulfillment_status)) return true
-  return (order.fulfillment_status ?? '').trim().toLowerCase() === 'fulfilled'
+  return (
+    (order.status ?? '').trim().toLowerCase() === 'fulfilled' ||
+    (order.fulfillment_status ?? '').trim().toLowerCase() === 'fulfilled'
+  )
 }
 
 function wasReleasedByOrderLifecycle(reservation: WarehouseInventoryReservation): boolean {
