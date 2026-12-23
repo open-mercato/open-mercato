@@ -72,6 +72,11 @@ export function DealPeopleSection({
   )
   const translate: Translator = translator ?? fallbackTranslator
   const [createDialogOpen, setCreateDialogOpen] = React.useState(false)
+  React.useEffect(() => {
+    if (!canCreatePerson && createDialogOpen) {
+      setCreateDialogOpen(false)
+    }
+  }, [canCreatePerson, createDialogOpen])
   const [refreshKey, setRefreshKey] = React.useState(0)
 
   const loadPage = React.useCallback(

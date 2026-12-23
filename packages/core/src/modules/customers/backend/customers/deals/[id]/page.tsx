@@ -533,14 +533,20 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
                   <div className="mt-1 text-sm text-muted-foreground">
                     {t('customers.deals.detail.activities.linkEntityDescription', 'Activities on a deal still need a customer record for timeline ownership.')}
                   </div>
-                  <div className="mt-4 flex gap-2">
-                    <Button type="button" variant="outline" size="sm" onClick={() => handleTabChange('people')}>
-                      {t('customers.deals.detail.tabs.people', 'People')}
-                    </Button>
-                    <Button type="button" variant="outline" size="sm" onClick={() => handleTabChange('companies')}>
-                      {t('customers.deals.detail.tabs.companies', 'Companies')}
-                    </Button>
-                  </div>
+                  {(canViewPeople || canViewCompanies) ? (
+                    <div className="mt-4 flex gap-2">
+                      {canViewPeople ? (
+                        <Button type="button" variant="outline" size="sm" onClick={() => handleTabChange('people')}>
+                          {t('customers.deals.detail.tabs.people', 'People')}
+                        </Button>
+                      ) : null}
+                      {canViewCompanies ? (
+                        <Button type="button" variant="outline" size="sm" onClick={() => handleTabChange('companies')}>
+                          {t('customers.deals.detail.tabs.companies', 'Companies')}
+                        </Button>
+                      ) : null}
+                    </div>
+                  ) : null}
                 </div>
               ) : selectedActivityEntity ? (
                 <InlineActivityComposer

@@ -418,7 +418,13 @@ export function EntityTagsDialog({
   const t = useT()
   const { payload: chrome, isReady: isChromeReady = true } = useBackendChrome()
   const canViewLabels = isChromeReady && (!chrome || hasFeature(chrome.grantedFeatures, 'customers.people.view'))
-  const canManageLabels = isChromeReady && (!chrome || hasFeature(chrome.grantedFeatures, 'customers.people.manage'))
+  const canCreateLabels = isChromeReady && (!chrome || hasFeature(chrome.grantedFeatures, 'customers.people.manage'))
+  const canAssignLabels = isChromeReady && (
+    !chrome || hasFeature(
+      chrome.grantedFeatures,
+      entityType === 'company' ? 'customers.companies.manage' : 'customers.people.manage',
+    )
+  )
   const effectiveHealth = resolveEffectiveRelationshipHealth({
     native: entityData.relationshipHealth,
     legacy: entityType === 'company' ? readLegacyRelationshipHealth(entityData.customFields) : null,
@@ -922,7 +928,7 @@ export function EntityTagsDialog({
 
   const toggleValue = React.useCallback(
     (kind: string, value: string, selectionMode: 'single' | 'multi') => {
-      if (kind === 'labels' && !canManageLabels) return
+      if (kind === 'labels' && !canAssignLabels) return
       setSelectedValues((previous) => {
         const next = new Set(previous[kind] ?? [])
         if (next.has(value)) {
@@ -936,12 +942,12 @@ export function EntityTagsDialog({
         return { ...previous, [kind]: next }
       })
     },
-    [canManageLabels],
+    [canAssignLabels],
   )
 
   const handleCreateEntry = React.useCallback(async () => {
     if (!activeCategory || !activeCategory.supportsCreate) return
-    if (activeCategory.source === 'labels' && !canManageLabels) return
+    if (activeCategory.source === 'labels' && !canCreateLabels) return
     const draftValue = newEntryInputByKind[activeCategory.kind] ?? ''
     const trimmed = draftValue.trim()
     if (!trimmed || creatingKind || creationInFlightRef.current) {
@@ -1047,7 +1053,7 @@ export function EntityTagsDialog({
       creationInFlightRef.current = null
       setCreatingKind(null)
     }
-  }, [activeCategory, canManageLabels, creatingKind, entityOrganizationId, newEntryInputByKind, runGuardedMutation, t, updateCategoryEntries])
+  }, [activeCategory, canCreateLabels, creatingKind, entityOrganizationId, newEntryInputByKind, runGuardedMutation, t, updateCategoryEntries])
 
   const handleSave = React.useCallback(async () => {
     if (saving) return
@@ -1131,7 +1137,7 @@ export function EntityTagsDialog({
         )
       }
 
-      if (canManageLabels) {
+      if (canAssignLabels) {
         const currentLabels = selectedValues.labels ?? new Set<string>()
         const originalLabels = originalValues.labels ?? new Set<string>()
         const addedLabels = Array.from(currentLabels).filter((labelId) => !originalLabels.has(labelId))
@@ -1187,7 +1193,7 @@ export function EntityTagsDialog({
       setSaving(false)
     }
   }, [
-    canManageLabels,
+    canAssignLabels,
     categories,
     entityData.customFields,
     entityData.updatedAt,
@@ -1354,7 +1360,7 @@ export function EntityTagsDialog({
                                 color={entry.color}
                                 active={activeSelection.has(entry.value)}
                                 showColorDot={activeCategory.hasColorDots}
-                                disabled={activeCategory.source === 'labels' && !canManageLabels}
+                                disabled={activeCategory.source === 'labels' && !canAssignLabels}
                                 onClick={() =>
                                   toggleValue(
                                     activeCategory.kind,
@@ -1408,7 +1414,7 @@ export function EntityTagsDialog({
                         />
                       )}
 
-                      {activeCategory.supportsCreate && (activeCategory.source !== 'labels' || canManageLabels) ? (
+                      {activeCategory.supportsCreate && (activeCategory.source !== 'labels' || canCreateLabels) ? (
                         <div>
                           {newEntryInputByKind[activeCategory.kind] !== null ? (
                             <div className="inline-flex items-center rounded-full border border-dashed border-status-success-border bg-status-success-bg/70 px-2.5 py-1">

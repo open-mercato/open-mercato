@@ -78,7 +78,7 @@ test('company v2 detail page enforces read-only UI with zero 403s for view-only 
     await expect(page.getByRole('heading', { name: companyName, exact: true })).toBeVisible()
     await expect(page.getByRole('tab', { name: 'Hierarchy' })).toBeVisible()
     await expect(page.getByRole('tab', { name: 'Addresses' })).toBeVisible()
-    await expect(page.getByRole('tab', { name: /^(People|Deals|Changelog|Files)$/ })).toHaveCount(0)
+    await expect(page.getByRole('tab', { name: /^(People|Deals|Changelog|Files)(?:\s|$)/ })).toHaveCount(0)
 
     await expect(page.getByRole('button', { name: 'Save', exact: true })).toHaveCount(0)
     await expect(page.getByRole('button', { name: 'Delete company', exact: true })).toHaveCount(0)
@@ -148,7 +148,7 @@ test('person v2 detail page enforces read-only UI with zero 403s for view-only u
 
     await expect(page.getByRole('heading', { name: personName, exact: true })).toBeVisible()
     await expect(page.getByRole('tab', { name: 'Emails' })).toHaveAttribute('aria-selected', 'true')
-    await expect(page.getByRole('tab', { name: /^(Activities|Deals|Companies|Tasks|Files|Addresses|Change log)$/ })).toHaveCount(0)
+    await expect(page.getByRole('tab', { name: /^(Activities|Deals|Companies|Tasks|Files|Addresses|Change log)(?:\s|$)/ })).toHaveCount(0)
 
     await expect(page.getByRole('button', { name: 'Save', exact: true })).toHaveCount(0)
     await expect(page.getByRole('button', { name: 'Delete', exact: true })).toHaveCount(0)
@@ -220,7 +220,7 @@ test('deal detail page enforces read-only UI with zero 403s for view-only users'
 
     await expect(page.getByRole('heading', { name: dealTitle, exact: true })).toBeVisible()
     await expect(page.getByRole('tab', { name: 'Activities' })).toHaveAttribute('aria-selected', 'true')
-    await expect(page.getByRole('tab', { name: /^(Companies|Notes|Files|Changelog)$/ })).toHaveCount(0)
+    await expect(page.getByRole('tab', { name: /^(Companies|Notes|Files|Changelog)(?:\s|$)/ })).toHaveCount(0)
 
     await expect(page.getByRole('button', { name: 'Save', exact: true })).toHaveCount(0)
     await expect(page.getByRole('button', { name: 'Delete', exact: true })).toHaveCount(0)
