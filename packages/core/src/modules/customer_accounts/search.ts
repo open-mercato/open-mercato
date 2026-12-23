@@ -81,7 +81,7 @@ export const searchConfig: SearchModuleConfig = {
           badge: t('customer_accounts.search.badge.customerUser', 'Customer User'),
         }
       },
-      resolveUrl: async (ctx) => `/backend/customer-accounts/users/${encodeURIComponent(String(ctx.record.id))}`,
+      resolveUrl: async (ctx) => `/backend/customer_accounts/users/${encodeURIComponent(String(ctx.record.id))}`,
       fieldPolicy: {
         searchable: ['display_name'],
         hashOnly: ['email'],
@@ -119,7 +119,7 @@ export const searchConfig: SearchModuleConfig = {
           badge: t('customer_accounts.search.badge.customerRole', 'Customer Role'),
         }
       },
-      resolveUrl: async (ctx) => `/backend/customer-accounts/roles/${encodeURIComponent(String(ctx.record.id))}/edit`,
+      resolveUrl: async (ctx) => `/backend/customer_accounts/roles/${encodeURIComponent(String(ctx.record.id))}`,
       fieldPolicy: {
         searchable: ['name', 'description'],
       },
