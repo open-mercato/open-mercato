@@ -521,7 +521,10 @@ describe('outbound dispatch through a real producer', () => {
       customerUserService: { softDelete: jest.fn() },
       customerSessionService: { revokeAllUserSessions: jest.fn() },
     }
-    ;(createRequestContainer as jest.Mock).mockResolvedValue({ resolve: (name: keyof typeof services) => services[name] })
+    ;(createRequestContainer as jest.Mock).mockResolvedValue({
+      hasRegistration: (name: string) => Object.prototype.hasOwnProperty.call(services, name),
+      resolve: (name: keyof typeof services) => services[name],
+    })
     setUpIsolatedSubscriptions(scope)
 
     const response = await remove(new Request('https://merchant.example', { method: 'DELETE' }), { params: { id: user.id } })
@@ -609,7 +612,10 @@ describe('outbound dispatch through a real producer', () => {
         },
       },
     }
-    ;(createRequestContainer as jest.Mock).mockResolvedValue({ resolve: (name: keyof typeof services) => services[name] })
+    ;(createRequestContainer as jest.Mock).mockResolvedValue({
+      hasRegistration: (name: string) => Object.prototype.hasOwnProperty.call(services, name),
+      resolve: (name: keyof typeof services) => services[name],
+    })
 
     const previousOrigin = process.env.APP_URL
     process.env.APP_URL = 'https://merchant.example'
