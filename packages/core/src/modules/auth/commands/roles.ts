@@ -43,6 +43,10 @@ import {
   requireTransactionalReplayEntityManager,
 } from '@open-mercato/core/modules/auth/lib/commandReplay'
 import { lockRoleWriterAuthorizationState } from '@open-mercato/core/modules/auth/lib/authorizationStateLocks'
+import {
+  isReservedExecutionPrincipalRoleName,
+  isReservedRoleName,
+} from '@open-mercato/core/modules/auth/lib/reservedRoles'
 
 type SerializedRole = {
   name: string
@@ -103,16 +107,14 @@ function assertRoleTenantInScope(actorTenantScope: string | null, targetTenantId
   }
 }
 
-const RESERVED_ROLE_NAMES = new Set(['superadmin', 'admin'])
-
-function isReservedRoleName(name: string | undefined | null): boolean {
-  if (typeof name !== 'string') return false
-  const normalized = name.trim().toLowerCase()
-  return normalized.length > 0 && RESERVED_ROLE_NAMES.has(normalized)
-}
-
 function assertRoleNameAllowed(name: string | undefined | null) {
   if (isReservedRoleName(name)) {
+    throw new CrudHttpError(400, { error: 'Role name is reserved' })
+  }
+}
+
+function assertReplayRoleNameAllowed(name: string | undefined | null) {
+  if (isReservedExecutionPrincipalRoleName(name)) {
     throw new CrudHttpError(400, { error: 'Role name is reserved' })
   }
 }
@@ -315,6 +317,7 @@ const createRoleCommand: CommandHandler<Record<string, unknown>, Role> = {
         ctx,
         logEntry,
       })
+      assertReplayRoleNameAllowed(after.name)
       role = await findOneWithDecryption(em, Role, { id: after.id }, {}, { tenantId: null, organizationId: null })
       if (role) {
         role.deletedAt = null
@@ -558,6 +561,7 @@ const updateRoleCommand: CommandHandler<Record<string, unknown>, Role> = {
       if (liveRole) {
         const revertsName = 'name' in replayInput && liveRole.name !== before.name
         const revertsTenant = 'tenantId' in replayInput && String(liveRole.tenantId) !== before.tenantId
+        if (revertsName) assertReplayRoleNameAllowed(before.name)
         if (revertsName || revertsTenant) {
           const assignments = await em.count(UserRole, { role: liveRole, deletedAt: null })
           if (assignments > 0) {
@@ -719,6 +723,7 @@ const deleteRoleCommand: CommandHandler<{ body?: Record<string, unknown>; query?
         ctx,
         logEntry,
       })
+      assertReplayRoleNameAllowed(before.name)
       role = await findOneWithDecryption(em, Role, { id: before.id }, {}, { tenantId: null, organizationId: null })
       if (role) {
         role.deletedAt = null
