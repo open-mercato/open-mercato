@@ -299,6 +299,33 @@ describe('deliverOutboundMessageCommand — link integrity + reauth', () => {
     }
   })
 
+  it('records a permanent provider_is_tenant_scoped failure for a legacy personal channel on a tenant-scoped adapter', async () => {
+    const { ctx, em, channel, adapter } = makeCtx({})
+    channel.providerKey = 'ses'
+    channel.userId = 'u-1'
+    ;(adapter as Record<string, unknown>).channelScope = 'tenant'
+    const link = { id: 'link-1', deliveryStatus: 'pending', channelMetadata: { to: ['qa@example.test'] } }
+    primeFinds(channel, link)
+    jest.mocked(refreshCredentialsIfNeeded).mockClear()
+
+    const result = await deliverOutboundMessageCommand.execute(
+      { messageId: MSG, scope: { tenantId: TENANT, organizationId: ORG } },
+      ctx,
+    )
+
+    expect(result).toMatchObject({
+      status: 'failed',
+      channelLinkId: 'link-1',
+      error: 'provider_is_tenant_scoped',
+      transient: false,
+      requiresReauth: false,
+    })
+    expect(em.flush).toHaveBeenCalledTimes(1)
+    expect(refreshCredentialsIfNeeded).not.toHaveBeenCalled()
+    expect(adapter.convertOutbound).not.toHaveBeenCalled()
+    expect(adapter.sendMessage).not.toHaveBeenCalled()
+  })
+
   it('persists a non-null external_message_id on the outbound link (H1)', async () => {
     const link: Record<string, any> = { id: 'link-1', deliveryStatus: 'pending', channelPayload: null, channelMetadata: null }
     const { ctx, channel, created } = makeCtx({ sendResult: { status: 'sent', externalMessageId: 'ext-1' } })

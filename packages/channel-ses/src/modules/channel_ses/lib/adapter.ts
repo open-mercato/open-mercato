@@ -11,6 +11,8 @@ import type {
   NormalizedInboundMessage,
   SendMessageInput,
   SendMessageResult,
+  ValidateCredentialsInput,
+  ValidateCredentialsResult,
   VerifyWebhookInput,
 } from '@open-mercato/core/modules/communication_channels/lib/adapter'
 import {
@@ -20,7 +22,12 @@ import {
   toAddressList,
 } from '@open-mercato/core/modules/communication_channels/lib/email-mime'
 import { sesCapabilities } from '../capabilities'
-import { sesCredentialsSchema } from './credentials'
+import {
+  SES_SERVER_IDENTITY_DISABLED_MESSAGE,
+  isSesServerIdentityAllowed,
+  sesCredentialsSchema,
+} from './credentials'
+import { validateSesCredentials } from './validate-credentials'
 
 type SesAttachment = {
   filename: string
@@ -74,10 +81,31 @@ function attachmentsFromMeta(value: unknown): SesAttachment[] | undefined {
 class SesChannelAdapter implements ChannelAdapter {
   readonly providerKey = 'ses'
   readonly channelType = 'email'
+  readonly channelScope = 'tenant' as const
   readonly capabilities = sesCapabilities
 
+  async validateCredentials(input: ValidateCredentialsInput): Promise<ValidateCredentialsResult> {
+    return validateSesCredentials(input.credentials)
+  }
+
   async sendMessage(input: SendMessageInput): Promise<SendMessageResult> {
-    const credentials = sesCredentialsSchema.parse(input.credentials)
+    if (!isSesServerIdentityAllowed()) {
+      return {
+        externalMessageId: '',
+        status: 'failed',
+        error: `[internal] ${SES_SERVER_IDENTITY_DISABLED_MESSAGE}`,
+      }
+    }
+
+    const parsedCredentials = sesCredentialsSchema.safeParse(input.credentials ?? {})
+    if (!parsedCredentials.success) {
+      return {
+        externalMessageId: '',
+        status: 'failed',
+        error: `[internal] Amazon SES credentials invalid: ${parsedCredentials.error.issues[0]?.message ?? 'unknown validation error'}`,
+      }
+    }
+    const credentials = parsedCredentials.data
     const meta = (input.metadata ?? {}) as Record<string, unknown>
     const to = toAddressList(meta.to).map(sanitizeHeaderValue)
     if (to.length === 0) {

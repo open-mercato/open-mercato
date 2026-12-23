@@ -4,7 +4,16 @@ import { z } from 'zod'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
+import {
+  RATE_LIMIT_UNAVAILABLE_FALLBACK,
+  RATE_LIMIT_UNAVAILABLE_KEY,
+} from '@open-mercato/shared/lib/ratelimit/messages'
+import {
+  EXTERNAL_EMAIL_BUDGET_SERVICE,
+  type ExternalEmailBudgetService,
+} from '@open-mercato/core/helpers/email/externalEmailBudget'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CommunicationChannel } from '../../../../../data/entities'
@@ -64,6 +73,8 @@ const bodySchema = z.object({
   subject: z.string().min(1).max(500).optional(),
   body: z.string().max(50_000).optional(),
 })
+
+const budgetSubjectSchema = z.string().uuid()
 
 type RouteContext = {
   params: Promise<{ id: string }> | { id: string }
@@ -229,9 +240,44 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
     )
   }
 
+  if (adapter.channelScope === 'tenant' && channel.userId) {
+    return NextResponse.json(
+      {
+        error: 'This provider is tenant-scoped and cannot be used through a personal channel.',
+        code: 'provider_is_tenant_scoped',
+      },
+      { status: 403 },
+    )
+  }
+
   const recipientCheck = validateOutboundRecipient(body.to, adapter.capabilities)
   if (!recipientCheck.ok) {
     return NextResponse.json({ error: recipientCheck.error }, { status: 422 })
+  }
+
+  const isEmailChannel =
+    (channel.channelType === 'email' || adapter.channelType === 'email') &&
+    adapter.capabilities?.recipientFormat !== 'provider-native'
+  if (isEmailChannel) {
+    const budget = tryResolve<ExternalEmailBudgetService>(container, EXTERNAL_EMAIL_BUDGET_SERVICE)
+    const rawBudgetSubject = auth.isApiKey
+      ? (auth.userId ?? auth.keyId ?? auth.sub)
+      : auth.sub
+    const budgetSubject = budgetSubjectSchema.safeParse(rawBudgetSubject)
+    if (!budget || !budgetSubject.success || typeof body.to !== 'string') {
+      const { t } = await resolveTranslations()
+      return NextResponse.json(
+        { error: t(RATE_LIMIT_UNAVAILABLE_KEY, RATE_LIMIT_UNAVAILABLE_FALLBACK) },
+        { status: 503 },
+      )
+    }
+    const budgetResponse = await budget.reserve(
+      { tenantId: auth.tenantId as string, userId: budgetSubject.data },
+      body.to,
+    )
+    if (budgetResponse) {
+      return budgetResponse
+    }
   }
 
   // Resolve credentials + optionally refresh.
@@ -327,6 +373,7 @@ export const openApi = {
         { status: 404, description: 'Channel or adapter not found' },
         { status: 409, description: 'Channel not connected' },
         { status: 422, description: 'Invalid request body' },
+        { status: 429, description: 'External email rate or daily recipient limit reached' },
         { status: 502, description: 'Provider error' },
         { status: 503, description: 'Email delivery is disabled' },
       ],

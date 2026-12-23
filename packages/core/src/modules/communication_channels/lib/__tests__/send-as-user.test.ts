@@ -343,6 +343,30 @@ describe('sendAsUser: authorizing a different mailbox owner', () => {
     expect(enqueue).not.toHaveBeenCalled()
   })
 
+  it('refuses a legacy personal channel belonging to a tenant-scoped provider with 403', async () => {
+    const { container, commandBus } = makeContainer()
+    const baseResolve = container.resolve.bind(container)
+    container.resolve = ((name: string) => {
+      if (name === 'channelAdapterRegistry') {
+        return { get: () => ({ providerKey: 'ses', channelType: 'email', channelScope: 'tenant', capabilities: {} }) }
+      }
+      return baseResolve(name)
+    }) as typeof container.resolve
+    primeStore({
+      channels: [{ ...channel, providerKey: 'ses', userId: USER }],
+      conversations: [],
+      mappings: [],
+      links: [],
+    })
+
+    await expect(sendAsUser(container, actor, input)).resolves.toMatchObject({
+      ok: false,
+      status: 403,
+    })
+    expect(commandBus.execute).not.toHaveBeenCalled()
+    expect(enqueue).not.toHaveBeenCalled()
+  })
+
   it('keeps the active and connected checks for an authorized non-owner', async () => {
     const { container, commandBus } = makeContainer()
     primeStore({ channels: [{ ...channel, isActive: false }], conversations: [], mappings: [], links: [] })

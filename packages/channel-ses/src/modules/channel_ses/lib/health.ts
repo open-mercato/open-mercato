@@ -1,7 +1,11 @@
 import { GetAccountCommand, SESv2Client } from '@aws-sdk/client-sesv2'
 import type { IntegrationScope } from '@open-mercato/shared/modules/integrations/types'
 import { withTimeout } from '@open-mercato/shared/lib/http/fetchWithTimeout'
-import { sesCredentialsSchema } from './credentials'
+import {
+  SES_SERVER_IDENTITY_DISABLED_MESSAGE,
+  isSesServerIdentityAllowed,
+  sesCredentialsSchema,
+} from './credentials'
 
 type HealthCheckResult = {
   status: 'healthy' | 'unhealthy'
@@ -14,6 +18,14 @@ export const channelSesHealthCheck = {
     credentials: Record<string, unknown> | null,
     _scope: IntegrationScope,
   ): Promise<HealthCheckResult> {
+    if (!isSesServerIdentityAllowed()) {
+      return {
+        status: 'unhealthy',
+        message: SES_SERVER_IDENTITY_DISABLED_MESSAGE,
+        details: { reason: 'server_identity_disabled' },
+      }
+    }
+
     const parsed = sesCredentialsSchema.safeParse(credentials ?? {})
     if (!parsed.success) {
       return {

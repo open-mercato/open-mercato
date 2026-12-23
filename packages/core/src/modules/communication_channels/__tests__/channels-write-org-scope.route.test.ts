@@ -137,6 +137,7 @@ const mockContainer = {
     if (token === 'commandBus') return { execute: mockCommandExecute }
     if (token === 'channelAdapterRegistry') return { get: (key: string) => mockAdapters[key] }
     if (token === 'cache') return { has: async () => false, set: async () => {} }
+    if (token === 'externalEmailBudget') return { reserve: jest.fn(async () => null) }
     throw new Error(`[internal] unexpected DI token ${token}`)
   }),
 }
