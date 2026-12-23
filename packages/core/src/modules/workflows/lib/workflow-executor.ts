@@ -57,6 +57,7 @@ import { resolveRunOutcome } from './run-outcome'
 import { collectRunOutcomeEvidence } from './run-outcome-evidence'
 import { findWorkflowDefinition, findDefinitionForInstance } from './find-definition'
 import { resolveWorkflowDefinitionExecutionUserId } from './definition-grant'
+import { reportErrorSafely } from './report-error-safely'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { emitInstanceLifecycleEvent, emitInstanceParkTransition } from './instance-lifecycle-events'
 import { DRY_RUN_EVENT_TYPES } from './dry-run'
@@ -1943,7 +1944,8 @@ async function enqueueSubWorkflowParentResume(
   try {
     // Verify that the claimed parent step actually launched this child instance
     // (defense in depth against forged or stale parent linkage labels).
-    const startedEvent = await em.findOne(
+    const startedEvent = await findOneWithDecryption(
+      em as PostgreSqlEntityManager,
       WorkflowEvent,
       {
         workflowInstanceId: parentInstanceId,
@@ -1953,6 +1955,7 @@ async function enqueueSubWorkflowParentResume(
         organizationId: instance.organizationId,
       },
       { orderBy: { occurredAt: 'DESC', id: 'DESC' } },
+      { tenantId: instance.tenantId, organizationId: instance.organizationId },
     )
     const expectedChildInstanceId =
       typeof startedEvent?.eventData?.childInstanceId === 'string'
@@ -1994,6 +1997,10 @@ async function enqueueSubWorkflowParentResume(
       childInstanceId: instance.id,
       parentInstanceId,
       error: error instanceof Error ? error.message : String(error),
+    })
+    reportErrorSafely(error, {
+      module: 'workflows',
+      code: 'workflows.sub_workflow_parent_resume_enqueue_failed',
     })
   }
 }

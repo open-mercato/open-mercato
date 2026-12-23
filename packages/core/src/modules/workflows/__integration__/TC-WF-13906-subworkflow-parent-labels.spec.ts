@@ -394,8 +394,9 @@ test.describe('TC-WF-13906: forged sub-workflow parent labels cannot resume or f
         )
         expect(signalAttempt.status()).toBe(403)
 
-        // Allow any async queue delay to settle and verify parent P, real child, and real task are untouched
-        await new Promise((resolve) => setTimeout(resolve, 1_000))
+        // Allow any async queue delay (INVOKE_AGENT_ENQUEUE_DELAY_MS = 1000ms) to settle
+        // with regression headroom before confirming parent P, real child, and task are untouched
+        await new Promise((resolve) => setTimeout(resolve, 2_500))
 
         const parentStillPaused = await getWorkflowInstanceSnapshot(request, adminToken, parentId)
         expect(parentStillPaused?.status).toBe('PAUSED')

@@ -67,4 +67,18 @@ describe('sub-workflow-labels (#13906)', () => {
     expect(isSubWorkflowUuid('not-a-uuid')).toBe(false)
     expect(isSubWorkflowUuid(null)).toBe(false)
   })
+
+  test('handles malformed non-object/array JSONB labels and inherited prototype properties safely', () => {
+    expect(stripReservedSubWorkflowLabels(['parentInstanceId'] as unknown as Record<string, string>)).toBeUndefined()
+    expect(readSubWorkflowParentLinkage(['a', 'b'] as unknown as Record<string, string>)).toBeNull()
+    expect(hasAnySubWorkflowParentLabel('parentInstanceId' as unknown as Record<string, string>)).toBe(false)
+
+    const inherited = Object.create({
+      parentInstanceId: VALID_UUID_A,
+      parentStepId: 'approval',
+      parentStepInstanceId: VALID_UUID_B,
+    }) as Record<string, string>
+    expect(readSubWorkflowParentLinkage(inherited)).toBeNull()
+    expect(hasAnySubWorkflowParentLabel(inherited)).toBe(false)
+  })
 })

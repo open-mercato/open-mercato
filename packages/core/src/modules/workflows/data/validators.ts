@@ -11,8 +11,6 @@ import {
   RESERVED_SUB_WORKFLOW_PARENT_LABELS,
   stripReservedSubWorkflowLabels,
 } from '../lib/sub-workflow-labels'
-
-export { RESERVED_SUB_WORKFLOW_PARENT_LABELS, stripReservedSubWorkflowLabels }
 import {
   WORKFLOW_START_FIXTURES_MAX_CHARS,
   WORKFLOW_START_FIXTURES_MAX_COUNT,
@@ -1412,6 +1410,8 @@ export type TestWorkflowStepApiInput = z.infer<typeof testWorkflowStepInputSchem
 // ============================================================================
 // WorkflowInstance Schemas
 // ============================================================================
+
+export { RESERVED_SUB_WORKFLOW_PARENT_LABELS, stripReservedSubWorkflowLabels }
 
 // Reserved parent linkage keys (`RESERVED_SUB_WORKFLOW_PARENT_LABELS`) are
 // engine-owned: internal sub-workflow launches populate them on child rows,

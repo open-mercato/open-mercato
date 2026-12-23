@@ -27,6 +27,7 @@ import { WORKFLOW_ERROR_CONTEXT_KEY, buildErrorContextEntry } from './error-rout
 import { EntityManager, LockMode } from '@mikro-orm/core'
 import type { EntityManager as PostgreSqlEntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { WorkflowInstance, StepInstance, WorkflowEvent } from '../data/entities'
 import type { StepInstanceStatus } from '../data/entities'
 import type { WorkflowIoContract } from '../data/validators'
@@ -867,15 +868,21 @@ export async function resumeParentAfterSubWorkflow(
 
   // Verify that the waiting parent step is an active SUB_WORKFLOW step instance
   // matching `parentStepInstanceId` and that it actually launched `childInstanceId`.
-  const activeStep = await em.findOne(StepInstance, {
-    id: parentStepInstanceId,
-    workflowInstanceId: parentInstanceId,
-    stepId: parentStepId,
-    stepType: 'SUB_WORKFLOW',
-    status: 'ACTIVE',
-    tenantId,
-    organizationId,
-  })
+  const activeStep = await findOneWithDecryption(
+    em as PostgreSqlEntityManager,
+    StepInstance,
+    {
+      id: parentStepInstanceId,
+      workflowInstanceId: parentInstanceId,
+      stepId: parentStepId,
+      stepType: 'SUB_WORKFLOW',
+      status: 'ACTIVE',
+      tenantId,
+      organizationId,
+    },
+    undefined,
+    { tenantId, organizationId },
+  )
   if (!activeStep) {
     logger.warn(
       'resume_subworkflow_parent skipped — no matching active SUB_WORKFLOW step instance',
@@ -884,7 +891,8 @@ export async function resumeParentAfterSubWorkflow(
     return
   }
 
-  const startedEvent = await em.findOne(
+  const startedEvent = await findOneWithDecryption(
+    em as PostgreSqlEntityManager,
     WorkflowEvent,
     {
       workflowInstanceId: parentInstanceId,
@@ -894,6 +902,7 @@ export async function resumeParentAfterSubWorkflow(
       organizationId,
     },
     { orderBy: { occurredAt: 'DESC', id: 'DESC' } },
+    { tenantId, organizationId },
   )
   const expectedChildInstanceId =
     typeof startedEvent?.eventData?.childInstanceId === 'string'

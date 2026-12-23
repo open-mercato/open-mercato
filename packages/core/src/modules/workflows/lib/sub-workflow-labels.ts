@@ -28,6 +28,16 @@ export interface SubWorkflowParentLinkage {
   parentStepInstanceId: string
 }
 
+function isPlainRecord(value: unknown): value is Record<string, string> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+}
+
+function readOwnString(record: Record<string, string>, key: string): string | undefined {
+  if (!Object.prototype.hasOwnProperty.call(record, key)) return undefined
+  const value = record[key]
+  return typeof value === 'string' ? value : undefined
+}
+
 export function isSubWorkflowUuid(value: unknown): value is string {
   return typeof value === 'string' && UUID_PATTERN.test(value)
 }
@@ -39,7 +49,7 @@ export function isSubWorkflowUuid(value: unknown): value is string {
 export function stripReservedSubWorkflowLabels(
   labels: Record<string, string> | null | undefined,
 ): Record<string, string> | undefined {
-  if (!labels) return undefined
+  if (!isPlainRecord(labels)) return undefined
   const entries = Object.entries(labels).filter(
     ([key]) => !RESERVED_SUB_WORKFLOW_PARENT_LABEL_SET.has(key),
   )
@@ -54,10 +64,10 @@ export function stripReservedSubWorkflowLabels(
 export function readSubWorkflowParentLinkage(
   labels: Record<string, string> | null | undefined,
 ): SubWorkflowParentLinkage | null {
-  if (!labels) return null
-  const parentInstanceId = labels.parentInstanceId
-  const parentStepId = labels.parentStepId
-  const parentStepInstanceId = labels.parentStepInstanceId
+  if (!isPlainRecord(labels)) return null
+  const parentInstanceId = readOwnString(labels, 'parentInstanceId')
+  const parentStepId = readOwnString(labels, 'parentStepId')
+  const parentStepInstanceId = readOwnString(labels, 'parentStepInstanceId')
   if (
     !isSubWorkflowUuid(parentInstanceId) ||
     typeof parentStepId !== 'string' ||
@@ -76,6 +86,6 @@ export function readSubWorkflowParentLinkage(
 export function hasAnySubWorkflowParentLabel(
   labels: Record<string, string> | null | undefined,
 ): boolean {
-  if (!labels) return false
+  if (!isPlainRecord(labels)) return false
   return RESERVED_SUB_WORKFLOW_PARENT_LABELS.some((key) => Object.prototype.hasOwnProperty.call(labels, key))
 }
