@@ -319,15 +319,13 @@ describe('hot-path indexes (#2966)', () => {
     const orderNumberIndexName = 'sales_orders_order_number_trgm_idx'
     const expectedChannelExpression =
       'create index "sales_orders_channel_scope_idx" on "sales_orders" ("organization_id", "tenant_id", "channel_id") where "channel_id" is not null and "deleted_at" is null'
-    const expectedOrderNumberExpression =
-      'create index "sales_orders_order_number_trgm_idx" on "sales_orders" using gin ("order_number" gin_trgm_ops) where "deleted_at" is null'
 
-    it('declares both partial indexes on SalesOrder', () => {
+    it('declares the partial channel_id index on SalesOrder and keeps the pg_trgm index migration-only', () => {
       const source = readEntities('sales')
       expect(source).toContain(`name: '${channelIndexName}'`)
       expect(source).toContain(expectedChannelExpression)
-      expect(source).toContain(`name: '${orderNumberIndexName}'`)
-      expect(source).toContain(expectedOrderNumberExpression)
+      expect(source).not.toContain(`name: '${orderNumberIndexName}'`)
+      expect(source).not.toContain('using gin ("order_number" gin_trgm_ops)')
     })
 
     it('creates both partial indexes concurrently in a sales migration', () => {
@@ -342,10 +340,10 @@ describe('hot-path indexes (#2966)', () => {
       expect(sql).toContain(`export const SALES_ORDERS_ORDER_NUMBER_TRGM_INDEX = '${orderNumberIndexName}'`)
     })
 
-    it('records both partial indexes in the sales schema snapshot', () => {
-      expect(readSnapshotIndexNames('sales', 'sales_orders')).toEqual(
-        expect.arrayContaining([channelIndexName, orderNumberIndexName]),
-      )
+    it('records the partial channel_id index in the sales schema snapshot while keeping the pg_trgm index migration-only', () => {
+      const snapshotIndexes = readSnapshotIndexNames('sales', 'sales_orders')
+      expect(snapshotIndexes).toContain(channelIndexName)
+      expect(snapshotIndexes).not.toContain(orderNumberIndexName)
     })
   })
 })
