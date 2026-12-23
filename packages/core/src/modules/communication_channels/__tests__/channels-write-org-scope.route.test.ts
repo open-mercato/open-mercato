@@ -225,6 +225,7 @@ jest.mock('../lib/inbound-sources-route', () => ({
 }))
 
 jest.mock('../lib/send-as-user', () => ({
+  ...jest.requireActual('../lib/send-as-user'),
   sendAsUser: (...args: unknown[]) => mockSendAsUser(...args),
 }))
 

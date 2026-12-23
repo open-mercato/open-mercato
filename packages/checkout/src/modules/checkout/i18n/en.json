@@ -452,6 +452,7 @@
   "checkout.sessions.errors.delivery_unavailable": "No delivery option is available for this address. Check the shipping address or contact the store.",
   "checkout.sessions.errors.invalid_request": "The request is invalid.",
   "checkout.sessions.errors.not_found": "Checkout session not found.",
+  "checkout.sessions.errors.payment_method_unavailable": "This payment method is not available for this checkout. Choose another one.",
   "checkout.sessions.errors.rate_limited": "Too many checkout requests. Please try again later.",
   "checkout.sessions.errors.sales_channel_unresolved": "No sales channel is configured for this cart.",
   "checkout.sessions.errors.session_not_open": "This checkout session can no longer be changed.",
