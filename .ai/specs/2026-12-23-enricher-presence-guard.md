@@ -11,14 +11,14 @@
 - Adopt `presenceGuard` across the four hot enrichers from #14074 (`wms.sales-order-inventory`, `integrations.external-id-mapping`, `shipping_carriers.sales-shipment-carrier`, `sales.catalog-image:*`), consolidate the existing manual guard in `wms` (#13709), and migrate the out-of-band Playwright fixture (`externalIdsFixture.ts`) onto an `OM_INTEGRATION_TEST`-gated endpoint in `apps/mercato/src/modules/example`.
 
 **Scope:**
-- `packages/shared`: additive `EnricherPresenceGuard` type on `ResponseEnricher`, `watchedTables` registry tracking in `enricher-registry`, central presence-guard evaluation in `enricher-runner`, and global MikroORM `EventSubscriber` (`enricher-presence-subscriber`).
-- `packages/core` + `packages/shared/lib/di`: wire the presence subscriber in bootstrap/container initialization; adopt `presenceGuard` in `wms_sales`, `integrations`, `shipping_carriers`, `sales`, and `wms`; add missing `(organization_id, tenant_id)` indexes on `sync_external_id_mappings` and `catalog_product_variants`.
-- `apps/mercato/src/modules/example` (+ `packages/create-app/template` parity) & Playwright tests: add `OM_INTEGRATION_TEST`-gated `/api/example/qa-external-id-mappings` endpoint, migrate `externalIdsFixture.ts` (`TC-CRM-UMES-SIDEBAR-001`), extend `TC-SHIP-019`, and add end-to-end presence freshness coverage.
-- **Out of Scope (deferred):** per-tenant module enable/disable UI or feature-flag product architecture; production CRUD API for `SyncExternalIdMapping`; changing API response shapes of existing enrichers; forcing non-DB/computed enrichers to opt in.
+- `packages/shared`: additive `EnricherPresenceGuard` type on `ResponseEnricher`, `watchedTables` registry tracking in `enricher-registry`, central presence-guard evaluation with single-flight coalescing and in-process invalidation generations in `enricher-presence` + `enricher-runner`, global MikroORM `EventSubscriber` (`enricher-presence-subscriber`) registered in `mikro.ts`, and loading `enrichers.generated.ts` in `loadBootstrapDataWithActiveEsbuild` (`dynamicLoader.ts`) so worker, scheduler, and CLI processes populate `watchedTables`.
+- `packages/core`: bind the process-default cache resolver in `bootstrap.ts`; adopt `presenceGuard` in `wms_sales`, `integrations`, `shipping_carriers`, `sales` (adding the missing `tenant_id` filter in `fetchMediaIds`), and `wms`; add the missing `(organization_id, tenant_id)` index on `sync_external_id_mappings` via a retry-safe concurrent migration.
+- `apps/mercato/src/modules/example` (+ `packages/create-app/template` parity) & Playwright tests: add `OM_INTEGRATION_TEST`-gated `/api/example/qa-external-id-mappings` endpoint, migrate `externalIdsFixture.ts` (`TC-CRM-UMES-SIDEBAR-001`) ahead of enricher adoption, extend `TC-SHIP-019`, and add isolated-org end-to-end presence freshness coverage.
+- **Out of Scope (deferred):** per-tenant module enable/disable UI or feature-flag product architecture; production CRUD API for `SyncExternalIdMapping`; forcing non-DB/computed enrichers to opt in; changing response shapes of enrichers other than the explicit `wms.sales-order-inventory` empty-WMS alignment (`stockSummary: []`).
 
 **Concerns:**
-- Touches shared public contract surfaces (`ResponseEnricher`, `enricher-registry`, ORM bootstrap lifecycle) governed by `BACKWARD_COMPATIBILITY.md`; every change is strictly additive-only.
-- Rare `UnitOfWork`-bypassing writes (audited across the repo: zero raw SQL writes and zero `em.upsert`/`em.insert`/`em.nativeInsert`/`em.nativeUpdate` on the 10 watched tables; only one `em.nativeDelete(SyncExternalIdMapping, ...)` in `sync_akeneo`) do not fire `afterFlush`; because deletes can only cause a temporary redundant read (never hide new rows), the 30 s TTL is the deliberate safety net with no manual invalidation boilerplate required.
+- Touches shared public contract surfaces (`ResponseEnricher`, `enricher-registry`, ORM bootstrap lifecycle, and `wms.sales-order-inventory` empty-WMS response) governed by `BACKWARD_COMPATIBILITY.md`; TypeScript/registry additions are strictly additive-only, and the intentional `wms.sales-order-inventory` empty-WMS `stockSummary: []` alignment + `hasAnyWmsInventoryData` deprecation are documented in `upgrade-notes/unreleased/`.
+- Audited all non-`UnitOfWork` write paths (`nativeInsert`/`nativeUpdate`/`nativeDelete`/`upsert`/`insert`/raw SQL) across `packages/` and `apps/` for the 10 watched tables: zero non-UoW inserts, restores, or scope transfers exist. Only three non-UoW statements touch watched tables — two update non-presence columns (`wms/commands/configuration.ts:625` `nativeUpdate(Warehouse, ..., { isPrimary: false })`, `sync_akeneo/lib/catalog-importer.ts:2978-2983` raw SQL `update catalog_product_variants` for media columns) and one deletes rows (`sync_akeneo/lib/delete-imported-products.ts:182-187` `nativeDelete(SyncExternalIdMapping)`). Because none can hide newly inserted rows, the 30 s TTL safety net suffices without manual module invalidation boilerplate.
 
 ---
 
@@ -41,8 +41,8 @@ This specification defines a single framework-level mechanism that eliminates wa
 3. **Heterogeneous empty behavior:** Existing enrichers do not share one uniform empty response:
    - `shipping_carriers.sales-shipment-carrier` and `sales.catalog-image:*` return records unmodified when empty.
    - `integrations.external-id-mapping` returns `{ ...record, _integrations: {} }` when empty, even though its error/timeout `fallback` is `{}`.
-   - `wms.sales-order-inventory` checks a per-tenant integration toggle (`isSalesOrderInventoryEnabled`) first — returning unmodified records when disabled, and `{ ...record, ...EMPTY_ENRICHMENT }` when enabled and empty.
-4. **Out-of-band integration test fixture:** `TC-CRM-UMES-SIDEBAR-001` writes `SyncExternalIdMapping` rows via `externalIdsFixture.ts`, which opens a standalone `MikroORM.init` directly against Postgres outside the running app process. With presence caching enabled on `integrations.external-id-mapping`, any prior read caches `false` in the app's process-local memory cache and causes the test to fail for 30 s.
+   - `wms.sales-order-inventory` checks a per-tenant integration toggle (`isSalesOrderInventoryEnabled`) first — returning unmodified records when disabled. Today, when enabled on an empty WMS scope, it still queries `sales_order_line` and synthesizes zero-stock rows (`{ catalogVariantId, available: '0', reserved: '0' }`) in `stockSummary`; adopting `presenceGuard` with `emptyValue: EMPTY_ENRICHMENT` (`stockSummary: []`) eliminates all 6/6 queries and aligns it with `wms.catalog-product-inventory` (#13709).
+4. **Out-of-band integration test fixture:** `TC-CRM-UMES-SIDEBAR-001` writes `SyncExternalIdMapping` rows via `externalIdsFixture.ts`, which opens a standalone `MikroORM.init` directly against Postgres outside the running app process. With presence caching enabled on `integrations.external-id-mapping`, any prior read caches `false` in the app's process-local memory cache and causes the test to fail for 30 s. (Other specs — `TC-SX-009.spec.ts`, `TC-SS-001.spec.ts`, `TC-EXAMPLE-FORM-009-erp.spec.ts` — also insert into `sync_external_id_mappings` directly via SQL, but none assert `_integrations` enrichment.)
 
 ---
 
@@ -51,30 +51,35 @@ This specification defines a single framework-level mechanism that eliminates wa
 Introduce a three-part central mechanism:
 
 1. **Declarative opt-in on `ResponseEnricher`:** Add an optional `presenceGuard` descriptor (`{ tables, emptyValue?, when?, ttlMs? }`). Enrichers omitting `presenceGuard` behave identically to today.
-2. **Central per-table presence evaluation in `enricher-runner`:** On enricher registration, `enricher-registry` validates all declared table names and maintains a process-wide `watchedTables: ReadonlySet<string>` on `globalThis`. Before invoking `enrichOne`/`enrichMany` (and before read-through delta caching), `enricher-runner` evaluates `when` (if present), checks per-table cached presence keys `umes:presence:<table>:<tenantId>:<organizationId>` under `runWithCacheTenant(tenantId, ...)`, executes a single batched primary-DB `SELECT EXISTS(...)` query for any cache-missed tables, and short-circuits when all declared tables are empty.
-3. **Global post-commit MikroORM invalidation subscriber:** Register one idempotent MikroORM `EventSubscriber` on the ORM `EventManager`. On `afterFlush`, non-watched tables exit in O(1) via `watchedTables.has(tableName)`. For watched tables, inserts, deletes, and updates touching lifecycle/scope columns (`deleted_at`, `organization_id`, `tenant_id`) schedule a deduplicated post-commit `cache.delete(...)` via `deferAfterTransactionCommit`.
+2. **Central per-table presence evaluation in `enricher-runner`:** On enricher registration (in both the web runtime and non-web worker/scheduler/CLI processes via `loadBootstrapDataWithActiveEsbuild`), `enricher-registry` validates all declared table names and maintains a process-wide `watchedTables: ReadonlySet<string>` on `globalThis`. Before invoking `enrichOne`/`enrichMany` (and before read-through delta caching), `enricher-runner` evaluates `when` (if present), checks per-table cached presence keys `umes:presence:<table>:<tenantId>:<organizationId>` under `runWithCacheTenant(tenantId, ...)`, executes a single batched primary-DB `SELECT EXISTS(...)` query for any cache-missed tables (guarded by in-process invalidation generations), and short-circuits when all declared tables are empty.
+3. **Global post-commit MikroORM invalidation subscriber:** Register one singleton MikroORM `EventSubscriber` (`enricherPresenceSubscriber`) in the ORM configuration (`packages/shared/src/lib/db/mikro.ts` `subscribers`, alongside `transactionCommitSubscriber`) so every `EntityManager` — including `fork({ freshEventManager: true })` instances in workers, schedulers, and workflows — inherits it automatically. On `afterFlush`, non-watched tables exit in O(1) via `watchedTables.has(tableName)`. For watched tables, inserts, deletes, and updates touching lifecycle/scope columns (`deleted_at`, `organization_id`, `tenant_id`) schedule a deduplicated post-commit generation bump, in-flight probe eviction, and `cache.delete(...)` via `deferAfterTransactionCommit`.
 
 ### Design Decisions
 
 | Decision | Rationale |
 |----------|-----------|
 | Structured `presenceGuard: { tables, emptyValue?, when?, ttlMs? }` | Cleanly separates normal empty-scope payloads (`{ _integrations: {} }`) from error/timeout `fallback` (`{}`), supports conditional enrichers (`wms.sales-order-inventory`'s toggle) in one declarative surface, and stays 1-line simple (`presenceGuard: { tables: ['carrier_shipments'] }`) for standard enrichers. |
+| Load `enrichers.generated.ts` in `loadBootstrapDataWithActiveEsbuild` (`dynamicLoader.ts`) | Ensures worker, scheduler, and CLI processes populate `watchedTables` via the existing `factory.ts:98` `registerResponseEnrichers` path (matching `command-interceptors.generated.ts` and `interceptors.generated.ts`) without adding a new generated-file contract under `BACKWARD_COMPATIBILITY.md` category 14. Measured on `apps/mercato`: +15.4 KB bundle (+0.07%), +35.7 ms median import inside `Promise.all` (~0.9% of 4 s boot), +0.17 MB RSS. |
+| Short-circuit `wms.sales-order-inventory` to `EMPTY_ENRICHMENT` (`stockSummary: []`) on empty WMS | Eliminates all 6/6 SQL queries on empty WMS scopes (instead of leaving 1 `sales_order_line` query), aligns with `wms.catalog-product-inventory` (#13709 / PR #13716), and avoids misleading `available: '0'` rows when WMS has no data. Both UI widgets (`order-items-stock-column` and `sales-order-stock-context`) already handle `stockSummary: []` (`—` / empty notice) and avoid redundant per-variant label lookups. Declared explicitly as an intentional empty-WMS API change with an `upgrade-notes/unreleased/` fragment. |
 | Per-table cache keys (`umes:presence:<table>:<tenant>:<org>`) | Allows multi-table enrichers across modules (`wms` and `wms_sales` sharing `wms_inventory_balances`) to share cached flags, keeps invalidation strictly per physical table, and avoids a reverse `table -> enrichers` invalidation map. |
 | Batched SQL probe for cache-missed tables only | On a warm populated org, hitting any single cached `true` table short-circuits with 0 DB queries; on a cold empty org, all missed tables for an enricher are probed in 1 SQL round trip (`SELECT EXISTS(...) AS t_0, EXISTS(...) AS t_1`) rather than N sequential queries. |
-| Always `cache.delete` (never `cache.set(..., true)`) on post-commit invalidation | Eliminates races with concurrent deletes and handles inserts of already-soft-deleted rows or insert+delete pairs within one transaction; the next read re-establishes ground truth once from primary DB. |
+| Always `cache.delete` (never `cache.set(..., true)`) + in-process invalidation generations | Eliminates races with concurrent deletes and handles inserts of already-soft-deleted rows or insert+delete pairs within one transaction; per-key in-process generation counters + in-flight probe eviction guarantee in-process read-after-write freshness at 0 extra cache I/O, while sequential cross-process writes invalidate immediately via Redis and simultaneous cross-process cold-probe collisions remain bounded by the 30 s TTL. |
 | Filter `UPDATE` change sets to lifecycle/scope columns (`deleted_at`, `organization_id`, `tenant_id`) | Prevents high-frequency updates on populated tables (e.g. `wms_inventory_balances.quantity_on_hand`, shipment status updates) from thrashing presence cache keys while still catching 100% of soft-deletes, restores, and scope transfers. |
-| 30 s TTL safety net for non-`UnitOfWork` SQL (no manual module helpers) | Audited across all 10 watched tables: 0 raw SQL inserts/updates/deletes, 0 `em.upsert`/`em.insert`/`em.nativeInsert`/`em.nativeUpdate` calls, and only 1 `em.nativeDelete` (`sync_akeneo` bulk reset, which only deletes rows and can never hide new data). Relying on the 30 s TTL avoids creating a manual invalidation API that authors can forget to call. |
+| 30 s TTL safety net for non-`UnitOfWork` SQL (no manual module helpers) | Audited across all 10 watched tables in `packages/` and `apps/`: zero non-UoW inserts, restores, or scope transfers; two non-presence column updates (`wms/commands/configuration.ts:625`, `sync_akeneo/lib/catalog-importer.ts:2978-2983`); one `em.nativeDelete` (`sync_akeneo/lib/delete-imported-products.ts:182-187`, delete-only, never hides new data). Relying on the 30 s TTL avoids a manual invalidation API authors can forget to call. |
 | Per-record `emptyValue` cloning + in-flight probe coalescing | Cloning `emptyValue` (`structuredClone` or factory) prevents nested-object aliasing/mutation across records or tenants; single-flight in-flight coalescing per `(table, tenantId, organizationId)` prevents 200-VU stampedes on 30 s TTL expiry. |
-| `OM_INTEGRATION_TEST`-gated fixture endpoint in `apps/mercato/src/modules/example` | Keeps test-only code completely out of `@open-mercato/core`, matches sibling `example/api/qa-events` and `command-recovery-fixture` conventions, returns `404` when `OM_INTEGRATION_TEST` is off, and exercises the real app ORM → `EventSubscriber` → cache invalidation path in `TC-CRM-UMES-SIDEBAR-001`. |
-| Consolidate `wms` (#13709) in the same spec (Phase 5) | Removes ~70 lines of duplicated manual existence-caching boilerplate in `wms/data/enrichers.ts` so the codebase has one canonical mechanism. |
+| `OM_INTEGRATION_TEST`-gated fixture endpoint in `apps/mercato/src/modules/example` | Keeps test-only code completely out of `@open-mercato/core`, matches sibling `example/api/qa-events` and `command-recovery-fixture` conventions, uses `beforeAuth` to return `404` for all callers when `OM_INTEGRATION_TEST` is off, and exercises the real app ORM → `EventSubscriber` → cache invalidation path in `TC-CRM-UMES-SIDEBAR-001`. |
+| Consolidate `wms` (#13709) in the same spec (Phase 5) | Removes ~70 lines of duplicated manual existence-caching boilerplate in `wms/data/enrichers.ts` so the codebase has one canonical mechanism. `WMS_INVENTORY_CACHE_TAG` stays intact for read-through delta caches while presence invalidation runs automatically across all processes via the ORM subscriber. |
 
 ### Alternatives Considered
 
 | Alternative | Why Rejected |
 |-------------|--------------|
 | Flat `presenceTables: string[]` reusing `enricher.fallback` | Conflates timeout/error fallback with normal empty state (breaks `integrations.external-id-mapping` where `fallback` is `{}` but empty output is `{ _integrations: {} }`) and cannot express `wms_sales`'s integration toggle. |
+| Generate a static `enricher-presence-tables.generated.ts` manifest for non-web processes | Saves only ~35 ms / 0.17 MB once at worker startup while adding a new CLI generator, `create-app` template mirror, and `BACKWARD_COMPATIBILITY.md` category 14 generated-file contract. |
+| Preserve synthetic zero-stock `stockSummary` rows in `wms.sales-order-inventory` on empty WMS | Leaves 1 `sales_order_line` DB query + `em.fork()` on every `/api/sales/orders` request, misrepresents missing WMS data as `0` stock, triggers unnecessary client-side variant label fetches, and diverges from `wms.catalog-product-inventory` (#13709). |
+| Shared Redis invalidation epoch/marker per cold probe | Adds an extra cache round trip to every cold probe and requires atomic `INCR`/CAS semantics not exposed by `@open-mercato/cache` (`get/set/delete/deleteByTags` only) solely to narrow an ultra-rare same-millisecond cross-process collision on an org's very first row. |
 | Per-enricher cache keys with reverse `table -> enricherIds` invalidation | Prevents sharing cached presence of `wms_inventory_balances` between `wms` and `wms_sales` and complicates invalidation bookkeeping. |
-| Exported manual `invalidateEnricherPresence(...)` wired across modules | Introduces a second invalidation discipline developers must remember; unnecessary when zero production raw-SQL inserts exist on watched tables and 30 s TTL bounds rare bulk deletes. |
+| Exported manual `invalidateEnricherPresence(...)` wired across modules | Introduces a second invalidation discipline developers must remember; unnecessary when zero production non-UoW inserts exist on watched tables and 30 s TTL bounds rare bulk deletes. |
 | Disabling presence cache globally under `OM_INTEGRATION_TEST=true` | Would prevent the general E2E suite from exercising presence-guard invalidation and could mask regressions like #14077 until production. |
 | Adding a production CRUD API for `SyncExternalIdMapping` solely for tests | Introduces an unrequested product API subject to `BACKWARD_COMPATIBILITY.md` maintenance obligations. |
 
@@ -115,7 +120,7 @@ sequenceDiagram
             Runner->>Runner: present = true (0 DB queries)
         else some tables missed
             Runner->>PrimaryDB: SELECT EXISTS(...) AS t_0, ... (missed tables only)
-            Runner->>Cache: set(key, bool, ttl=30s, tags) for each probed table
+            Runner->>Cache: set(key, bool, ttl=30s, tags) if generation unchanged
         end
         alt all tables === false
             Runner-->>Client: merge emptyValue (if any), skip enrichOne/enrichMany
@@ -131,6 +136,7 @@ sequenceDiagram
     else watched table + (CREATE | DELETE | lifecycle/scope UPDATE)
         UoW->>AfterCommit: deferAfterTransactionCommit(em, invalidateScopes)
         Note right of AfterCommit: dropped automatically on rollback
+        AfterCommit->>Runner: bump generation + evict in-flight probe
         AfterCommit->>Cache: runWithCacheTenant(tenantId, () => cache.delete(key))
     end
 ```
@@ -155,7 +161,10 @@ Central module in `packages/shared` (zero domain dependencies; imports `runWithC
   `['umes:presence', `umes:presence:${tableName}`, `tenant:${tenantId}`, `organization:${organizationId}`]`
 - **Default TTL:** `DEFAULT_PRESENCE_TTL_MS = 30_000` (overridable per enricher via positive finite `presenceGuard.ttlMs`).
 - **Probe timeout budget:** `presenceGuard` evaluation (cache read + DB `EXISTS` probe) is bounded by `Math.min(enricher.timeout ?? DEFAULT_TIMEOUT, 500)` ms (with timer cleanup in `finally`). On probe timeout, log a throttled warning + `reportTelemetryError` (`umes.presence_probe_timeout`) and **fail open** (`shouldRun: true`) so a degraded Redis/DB pool cannot stall a request past the enricher's budget.
-- **Single-flight stampede coalescing:** Maintain a process-local `Map<string, Promise<boolean>>` keyed by `${tableName}\0${tenantId}\0${organizationId}` (cleaned up in `finally`) so when a 30 s TTL expires under 100–200 VU saturation, concurrent misses share one in-flight primary-DB `SELECT EXISTS` probe instead of issuing 200 duplicate queries.
+- **Single-flight stampede coalescing & in-process invalidation generations:** Maintain two process-local maps keyed by `${tableName}\0${tenantId}\0${organizationId}` (stored on `globalThis` alongside `watchedTables` so HMR chunks share state):
+  - `inFlightProbes: Map<string, Promise<boolean>>` (cleaned up in `finally` only if the map still holds the same promise) so when a 30 s TTL expires under 100–200 VU saturation, concurrent misses share one in-flight primary-DB `SELECT EXISTS` probe instead of issuing 200 duplicate queries.
+  - `invalidationGenerations: Map<string, number>` (bounded LRU/size cap, e.g. evicting oldest entries above 10,000 keys so memory cannot grow unbounded). Export internal helper `invalidateEnricherPresenceInProcess(tableName, tenantId, organizationId)` that increments the key's generation counter AND deletes any entry from `inFlightProbes` immediately before `cache.delete`.
+  - **Read-after-write guarantee:** Each cold probe snapshots `startGen` for every uncoalesced table BEFORE issuing `SELECT EXISTS`. Before calling `cache.set(key, flag, ...)`, it verifies `getGeneration(key) === startGen`; if an invalidation occurred while the probe was in flight, it skips `cache.set` so a stale `false` cannot overwrite post-commit state, and any post-commit read starts a fresh probe instead of joining the evicted in-flight promise. This guarantees in-process read-after-write freshness at 0 extra cache I/O. Sequential cross-process writes (e.g. a worker writing after the web process cached `false`) invalidate immediately via Redis `cache.delete`; only a simultaneous cross-process collision during a cold probe window (5–500 ms) remains bounded by the 30 s TTL safety net.
 - **Evaluation algorithm (`evaluateEnricherPresence(enricher, context, cache)`):**
   1. **Empty `tables` / empty scope fail-open:** if `!tables.length` or `!context.tenantId || !context.organizationId` (empty string sentinel), return `{ shouldRun: true, reason: 'fail_open_scope' }` without querying or caching.
   2. **Missing EM/connection or missing cache fail-open:** if `cache` is null or `em.getConnection?.().execute` is unavailable, return `{ shouldRun: true, reason: 'fail_open_unavailable' }`.
@@ -163,8 +172,8 @@ Central module in `packages/shared` (zero domain dependencies; imports `runWithC
      - If ANY `cache.get` throws → log throttled `logger.warn` + `reportTelemetryError(err, { module: 'umes', code: 'umes.presence_cache_read_failed' })` and **fail open** (`shouldRun: true`).
      - If ANY table has cached `true` → return `{ shouldRun: true, reason: 'hit_present' }` immediately (0 DB queries).
      - If ALL tables have cached `false` → return `{ shouldRun: false, reason: 'hit_empty' }` immediately (0 DB queries).
-  4. **Batched DB probe for cache-missed tables only (with single-flight coalescing):**
-     - Reuse any active in-flight promise for `(table, tenantId, organizationId)`; batch remaining uncoalesced missed tables into one parameterized SQL statement on the **primary** connection (`em.getConnection().execute(sql, params)`) so read-after-write immediately following invalidation never observes read-replica lag:
+  4. **Batched DB probe for cache-missed tables only (with single-flight coalescing & generation snapshot):**
+     - Reuse any active in-flight promise for `(table, tenantId, organizationId)`; snapshot `startGen` for each remaining uncoalesced table and batch them into one parameterized SQL statement on the **primary** connection (`em.getConnection().execute(sql, params)`) so read-after-write immediately following invalidation never observes read-replica lag:
        ```sql
        select
          exists (
@@ -180,16 +189,17 @@ Central module in `packages/shared` (zero domain dependencies; imports `runWithC
        ```
      - Parse each `t_i` column defensively (`boolean`, `number`, `'t'/'f'/'true'/'false'/'1'/'0'`); unparseable or missing value defaults to `true` (fail-open).
      - If the SQL query throws (e.g. timeout, connection error, `42P01` undefined table during migration lag, or `42703` missing `deleted_at`) → log throttled `logger.warn` + `reportTelemetryError(err, { module: 'umes', code: 'umes.presence_query_failed' })` and **fail open** (`shouldRun: true`) without caching the error.
-  5. **Cache write pass:** Inside `runWithCacheTenant(tenantId, ...)`, write each probed table's boolean result (`cache.set(key, flag, { ttl, tags })`). Cache write failures are logged (throttled) and reported (`umes.presence_cache_write_failed`) without failing the read.
+  5. **Cache write pass (generation-guarded):** Inside `runWithCacheTenant(tenantId, ...)`, for each probed table whose current generation still equals `startGen`, write `cache.set(key, flag, { ttl, tags })`. Skip `cache.set` for any table whose generation advanced during the probe. Cache write failures are logged (throttled) and reported (`umes.presence_cache_write_failed`) without failing the read.
   6. Return `{ shouldRun: anyPresent, reason: anyPresent ? 'miss_present' : 'miss_empty' }`.
 
 #### 3. Integration into `enricher-runner.ts`
 In both `applyResponseEnrichers` (list) and `applyResponseEnricherToRecord` (detail):
-- In `applyResponseEnrichers`, short-circuit immediately when `items.length === 0` before running `when`, presence probes, or enricher execution (returning `{ items, _meta: { enrichedBy: [] } }` without unnecessary DB/cache work).
+- In `applyResponseEnrichers`, scope the `currentItems.length === 0` fast-path **strictly inside the enricher loop to enrichers declaring `presenceGuard`**: when `currentItems.length === 0 && enricher.presenceGuard`, skip `when`, presence probes, and `enrichMany`, push `enricher.id` to `enrichedBy` (matching existing `enrichMany([], ctx)` return behavior), and `continue`. Enrichers omitting `presenceGuard` execute identically to today (preserving 100% `_meta.enrichedBy` and behavior parity).
 - Evaluate `presenceGuard` **before** `read-through` delta cache lookup and **before** `runObservedEnricher`:
   1. If `enricher.presenceGuard.when` is provided, evaluate it inside the enricher's error/timeout guard:
-     - If `when(enricherContext)` resolves to `false`: skip the enricher completely (leave `currentItems` / `currentRecord` untouched, do **not** apply `emptyValue`, do **not** add to `enrichedBy` — matching `wms.sales-order-inventory` when its toggle is off).
+     - If `when(enricherContext)` resolves to `false`: skip the enricher without applying `emptyValue` or probing presence, leave `currentItems` / `currentRecord` untouched, record `om.enricher.presence_guard` (`result: 'when_disabled'`), and **push `enricher.id` to `enrichedBy`** (matching current `enricher-runner.ts:569,670` behavior where a disabled `wms.sales-order-inventory` returns unmodified records and its ID is still recorded in `enrichedBy`).
      - If `when(enricherContext)` throws: handled identically to an enricher failure (rethrow if `critical`, otherwise log + `reportTelemetryError` + apply `fallback` if any).
+     - **Cost note for `wms.sales-order-inventory`:** Because `when` (`isSalesOrderInventoryEnabled`) runs before `read-through` (preventing disabled tenants from receiving `emptyValue` on empty WMS scopes), every non-empty `/api/sales/orders` request performs 1 feature-toggle cache `get` (60 s TTL, `0` DB queries on cache hit; `2` DB queries on miss or when `OM_FEATURE_TOGGLES_CACHE_DISABLED=true`), including on populated read-through hits where previously a hit skipped the toggle check.
   2. Call `evaluateEnricherPresence(enricher, enricherContext, cache)` (bounded by the probe timeout budget).
   3. If `!presence.shouldRun`:
      - If `presenceGuard.emptyValue !== undefined`: produce a fresh clone per record (`typeof emptyValue === 'function' ? emptyValue() : structuredClone(emptyValue)`) and merge `{ ...item, ...freshEmptyValue }` onto each record so nested objects (e.g. `_integrations: {}`, `EMPTY_ENRICHMENT`) are never aliased across records, requests, or tenants.
@@ -197,15 +207,19 @@ In both `applyResponseEnrichers` (list) and `applyResponseEnricherToRecord` (det
      - Push `enricher.id` to `enrichedBy`, record `om.enricher.presence_guard` counter, and `continue` to the next enricher (zero `em.fork()`, zero decryption, zero `read-through` cache key serialization).
   4. `resolveListCacheEnricherPlan` compatibility: `presenceGuard` cannot be combined with `cacheableOnListHit: true` (enforced at registration); for cross-module enrichers (`cacheableOnListHit: false`), `presenceGuard` accelerates every list-cache-hit re-run from multi-query DB work down to a single cached boolean check.
 
-#### 4. Global MikroORM Write-Invalidation Subscriber (`packages/shared/src/lib/crud/enricher-presence-subscriber.ts`)
-- Follows the exact lifecycle and HMR-safety patterns of `registerTenantEncryptionSubscriber` (`packages/shared/src/lib/encryption/subscriber.ts`) and `transactionCommitSubscriber` (`packages/shared/src/lib/db/afterCommit.ts`).
-- `registerEnricherPresenceSubscriber(em, cacheResolver)`:
-  - Guards against duplicate registration per `EventManager` using a `WeakSet<object>` stored under `Symbol.for('@open-mercato/shared/crud/enricherPresenceSubscriberManagers')` on `globalThis`.
-  - Stores a process-default cache resolver on `globalThis` (updated during `bootstrap()` / `bootstrapProcessRoot()`), and at invalidation time resolves `cache` in priority order:
-    1. Explicit `cache` passed to `registerEnricherPresenceSubscriber` (supports isolated unit / pg-integration tests),
-    2. Current request-scope container's `cache` via `getRequestScopeContainer()` (supports `OM_CACHE_SINGLETON=off` and per-request DI overrides),
-    3. Process-singleton cache registered by `bootstrap()` / `bootstrapProcessRoot()` (supports detached flushes).
+#### 4. Global MikroORM Write-Invalidation Subscriber (`packages/shared/src/lib/crud/enricher-presence-subscriber.ts`) & Non-Web Bootstrap
+- Follows the exact lifecycle and HMR-safety patterns of `transactionCommitSubscriber` (`packages/shared/src/lib/db/afterCommit.ts`) and `registerTenantEncryptionSubscriber` (`packages/shared/src/lib/encryption/subscriber.ts`).
+- Export a singleton `enricherPresenceSubscriber: EventSubscriber` registered directly in ORM configuration (`packages/shared/src/lib/db/mikro.ts:496` `subscribers: [transactionCommitSubscriber, enricherPresenceSubscriber]`), plus `registerEnricherPresenceSubscriber(em, cacheResolver)` (with a `globalThis` `WeakSet` idempotency guard) for isolated unit/pg-integration tests that create standalone MikroORM instances outside `getOrm()`.
+  - **Why ORM-config registration matters:** In MikroORM 7.1.14, `em.fork({ freshEventManager: true })` (used by `packages/shared/src/lib/di/container.ts:469,645`, `packages/scheduler/src/modules/scheduler/lib/databaseContext.ts:23`, and `packages/core/src/modules/workflows/lib/activity-executor.ts:2023`) builds its `EventManager` from `config.get('subscribers')` only and drops runtime-attached subscribers. Registering in `mikro.ts` guarantees every `EntityManager` fork across web, workers, schedulers, and workflows automatically inherits `enricherPresenceSubscriber`.
+- Cache resolution priority at invalidation time (process-default resolver stored on `globalThis`, bound by `setEnricherPresenceDefaultCache` in `packages/core/src/bootstrap.ts` `bootstrap()` and `bootstrapProcessRoot()`):
+  1. Explicit `cache` passed to `registerEnricherPresenceSubscriber` (unit / pg-integration tests),
+  2. Current request-scope container's `cache` via `getRequestScopeContainer()` (supports `OM_CACHE_SINGLETON=off` and per-request DI overrides),
+  3. Process-singleton cache bound by `bootstrap()` / `bootstrapProcessRoot()` (detached flushes, scheduler/worker jobs).
+- **Non-web bootstrap (`packages/shared/src/lib/bootstrap/dynamicLoader.ts`):**
+  - Add `'enrichers.generated'` to `BOOTSTRAP_GENERATED_ENTRIES` and load `enrichers.generated.ts` via `loadOptionalGeneratedModule` inside `loadBootstrapDataWithActiveEsbuild` (with `onLoadFailure` reporting `shared.response_enrichers_load_failed` and rethrowing, matching `interceptors.generated.ts`), returning `enricherEntries`.
+  - `packages/shared/src/lib/bootstrap/factory.ts:98` already passes `data.enricherEntries` to `registerResponseEnrichers(...)`, so worker, scheduler, and CLI processes populate `watchedTables` identically to the web app.
 - `afterFlush(args: FlushEventArgs)`:
+  - **Whole-body error boundary:** Wrap the **entire** `afterFlush` body (including `deferAfterTransactionCommit`, which can throw on untracked savepoints at `packages/shared/src/lib/db/afterCommit.ts:78-80`) in `try/catch`; on any unexpected error, emit throttled `logger.warn` + `reportTelemetryError(err, { module: 'umes', code: 'umes.presence_cache_invalidate_failed' })` and never reject a database flush or commit.
   1. Read `watchedTables = getEnricherWatchedTables()`. If `watchedTables.size === 0`, return immediately.
   2. Iterate `args.uow.getChangeSets()`. For each `changeSet`:
      - `const tableName = changeSet.meta?.tableName`
@@ -217,7 +231,8 @@ In both `applyResponseEnrichers` (list) and `applyResponseEnricherToRecord` (det
      - Add `${tableName}\0${tenantId}\0${organizationId}` into a local `Set<string>` (deduplicates bulk flushes of N rows into 1 invalidation per unique `(table, tenant, org)`).
   3. If the deduplicated set is empty, return.
   4. Schedule post-commit invalidation via `await deferAfterTransactionCommit(args.em, async () => { ... })`:
-     - Inside the post-commit callback, resolve `cache`; if unavailable (e.g., detached flush under `OM_CACHE_SINGLETON=off`), emit a throttled `logger.warn` (`'Presence cache unavailable during post-commit invalidation'`) + increment `om.enricher.presence_guard` with `result: 'invalidate_unavailable'` and return without throwing.
+     - For each `(tableName, tenantId, organizationId)` tuple, first call `invalidateEnricherPresenceInProcess(tableName, tenantId, organizationId)` (bumps generation counter and evicts any in-flight probe so in-process reads immediately re-probe).
+     - Resolve `cache`; if unavailable (e.g., detached flush under `OM_CACHE_SINGLETON=off`), emit a throttled `logger.warn` (`'Presence cache unavailable during post-commit invalidation'`) + increment `om.enricher.presence_guard` with `{ 'enricher.id': '__subscriber__', result: 'invalidate_unavailable' }` and return without throwing.
      - For each `(tableName, tenantId, organizationId)` tuple, run:
        ```ts
        await runWithCacheTenant(tenantId, () =>
@@ -225,16 +240,13 @@ In both `applyResponseEnrichers` (list) and `applyResponseEnricherToRecord` (det
        )
        ```
      - Wrap each deletion in `try/catch`: on failure, log throttled `logger.warn` + `reportTelemetryError(err, { module: 'umes', code: 'umes.presence_cache_invalidate_failed' })`. Never reject a committed write (the 30 s TTL bounds staleness).
-- **Registration points:**
-  - `packages/core/src/bootstrap.ts` → both `bootstrap(container)` (register on `em` + bind default cache resolver) and `bootstrapProcessRoot(root)` (bind default cache resolver).
-  - `packages/shared/src/lib/di/container.ts` → `attachRequestPresenceSubscriber(container)` right beside `attachRequestEncryptionSubscriber(container)` so every request-scoped EM (including worker jobs and `bootstrapProcessRoot` paths) has the subscriber attached once per `EventManager`.
 
 #### 5. Observability & Structured Logging
 - **Logger:** `createLogger('shared').child({ component: 'umes.presence' })` — throttled warnings (`30_000` ms per failure code/table) to prevent log floods during cache or DB incidents. Never log PII, payloads, or secrets.
 - **Telemetry metrics (via `recordTelemetryMetric`):**
   - Counter `om.enricher.presence_guard` (`unit: '{check}'`) with strictly closed, low-cardinality labels:
-    - `enricher.id` (registered enricher ID)
-    - `result`: `'hit_empty' | 'hit_present' | 'miss_empty' | 'miss_present' | 'when_disabled' | 'fail_open'`
+    - `enricher.id` (registered enricher ID, or closed sentinel `'__subscriber__'` for subscriber-level invalidation events)
+    - `result`: `'hit_empty' | 'hit_present' | 'miss_empty' | 'miss_present' | 'when_disabled' | 'fail_open' | 'invalidate_unavailable'`
     - Never include `tenantId` or `organizationId` in metric labels (per `packages/shared/AGENTS.md`).
 - **Telemetry error codes (via `reportTelemetryError` with `module: 'umes'`):**
   - `umes.presence_cache_read_failed`
@@ -242,6 +254,7 @@ In both `applyResponseEnrichers` (list) and `applyResponseEnricherToRecord` (det
   - `umes.presence_query_failed`
   - `umes.presence_probe_timeout`
   - `umes.presence_cache_invalidate_failed`
+  - Plus bootstrap load failure code `shared.response_enrichers_load_failed` (module `'shared'`) if `enrichers.generated.ts` fails to compile/import in non-web bootstrap.
 
 ### Commands & Events
 - **No new commands or domain events** are required for the presence guard itself (it is a read-side performance guard coupled to the ORM persistence lifecycle, not a domain mutation).
@@ -263,12 +276,12 @@ No new entities or tables are introduced. All 10 watched tables across the 5 tar
 | `wms_product_inventory_profiles` | `wms` | `wms.catalog-product-inventory`, `wms.catalog-variant-inventory` | `wms_inventory_profiles_org_tenant_idx` | None |
 | `carrier_shipments` | `shipping_carriers` | `shipping_carriers.sales-shipment-carrier` | `(organizationId, tenantId, unifiedStatus)` | None |
 | `catalog_products` | `catalog` | `sales.catalog-image:*` | `catalog_products_org_tenant_idx` | None |
-| `catalog_product_variants` | `catalog` | `sales.catalog-image:*` | Leading column is `product_id` (not `organization_id`) | **Add index** `catalog_product_variants_org_tenant_idx` on `(organization_id, tenant_id)` |
+| `catalog_product_variants` | `catalog` | `sales.catalog-image:*` | `catalog_product_variants_sku_unique` on `(organization_id, tenant_id, sku)` (`entities.ts:835`) | None (leading `(organization_id, tenant_id)` already indexed) |
 | `sync_external_id_mappings` | `integrations` | `integrations.external-id-mapping` | Leading columns are `internal_entity_type` / `integration_id` | **Add index** `sync_external_id_mappings_org_tenant_idx` on `(organization_id, tenant_id)` |
 
-**Why the two additive indexes matter:** Under multi-tenant noisy-neighbor load (Tenant A has 500k mappings/variants; Tenant B has 0), `SELECT EXISTS(SELECT 1 FROM <table> WHERE organization_id = ? AND tenant_id = ? AND deleted_at IS NULL LIMIT 1)` would fall back to a sequential scan without a leading `(organization_id, tenant_id)` index. With the index, every cold presence probe is a sub-millisecond index lookup returning at most 1 row (`LIMIT 1`). Generate migrations via `yarn db:generate` (normal additive `CREATE INDEX` migrations committed with snapshots).
+**Why the additive index matters:** Under multi-tenant noisy-neighbor load (Tenant A has 500k mappings; Tenant B has 0), `SELECT EXISTS(SELECT 1 FROM "sync_external_id_mappings" WHERE organization_id = ? AND tenant_id = ? AND deleted_at IS NULL LIMIT 1)` would fall back to a sequential scan without a leading `(organization_id, tenant_id)` index. With the index, every cold presence probe is a sub-millisecond index lookup returning at most 1 row (`LIMIT 1`). Ship as a retry-safe, non-transactional concurrent index migration (`isTransactional(): boolean { return false }`) executing `DROP INDEX CONCURRENTLY IF EXISTS "sync_external_id_mappings_org_tenant_idx"` followed by `CREATE INDEX CONCURRENTLY "sync_external_id_mappings_org_tenant_idx" ON "sync_external_id_mappings" ("organization_id", "tenant_id")` (per `.ai/lessons/concurrent-index-migrations-must-recover-from-invalid-build-stubs.md`) alongside the entity `@Index` declaration and MikroORM snapshot.
 
-**Semantic parity verified:** All 5 adopting enricher modules (`wms_sales`, `integrations`, `shipping_carriers`, `sales`, `wms`) already filter strictly by `organization_id = context.organizationId AND tenant_id = context.tenantId AND deleted_at IS NULL` (verified in source — none read soft-deleted rows or `organization_id IS NULL` rows). Future adopters declaring `presenceGuard` MUST only name tables with `(organization_id, tenant_id, deleted_at)` columns; a unit/boot metadata check test verifies every watched table against MikroORM entity metadata so a missing column cannot cause silent per-request `42703` fail-open regressions.
+**Semantic parity & tenant-filter fix:** Four of the five adopting enricher modules (`wms_sales`, `integrations`, `shipping_carriers`, `wms`) already filter strictly by `organization_id = context.organizationId AND tenant_id = context.tenantId AND deleted_at IS NULL`. In `packages/core/src/modules/sales/data/enrichers.ts`, `fetchMediaIds` currently filters only by `organization_id` and `deleted_at IS NULL` (omitting `tenant_id`). As part of Phase 4 adoption, add `.where('tenant_id', '=', tenantId)` (and guard empty `tenantId`/`organizationId` sentinels) in `fetchMediaIds` per root `AGENTS.md`, bringing all 5 adopting modules into strict `(organization_id, tenant_id, deleted_at IS NULL)` parity. Future adopters declaring `presenceGuard` MUST only name tables with `(organization_id, tenant_id, deleted_at)` columns; a unit/boot metadata check test verifies every watched table against MikroORM entity metadata so a missing column cannot cause silent per-request `42703` fail-open regressions.
 
 **Sensitive data / Encryption:** Presence flags store only a non-sensitive boolean (`true`/`false`) keyed by opaque table name and scope UUIDs — zero PII, credentials, or domain payloads. Because all cache reads/writes run under `runWithCacheTenant(tenantId, ...)`, they automatically obey `CACHE_PERSISTENCE_ENCRYPTION_MODE` when cache sealing is enabled.
 
@@ -332,9 +345,9 @@ export interface ResponseEnricher<TRecord = any, TEnriched = any> {
 
 ### 2. Test-Only Integration Fixture Endpoint (`apps/mercato/src/modules/example/api/qa-external-id-mappings/route.ts`)
 
-Mirrors `apps/mercato/src/modules/example/api/qa-events/route.ts` and `command-recovery-fixture/route.ts` (and mirrored into `packages/create-app/template/src/modules/example/api/qa-external-id-mappings/route.ts` via `yarn template:sync:fix`).
+Follows the `apps/mercato/src/modules/example/api/*` QA fixture convention (and mirrored into `packages/create-app/template/src/modules/example/api/qa-external-id-mappings/route.ts` via `yarn template:sync:fix`).
 
-- **Gate:** Enabled **only** when `parseBooleanWithDefault(process.env.OM_INTEGRATION_TEST, false) === true`. Returns `404 { error: 'Not found' }` for all callers when disabled.
+- **Pre-Auth Gate (`beforeAuth`):** Export `beforeAuth` (`ApiRouteBeforeAuth`, executed by `packages/core/src/api/dispatcher.ts:749-759` before authentication) checking `parseBooleanWithDefault(process.env.OM_INTEGRATION_TEST, false) === true`. Returns `404 { error: 'Not found' }` for **all callers** (authenticated and unauthenticated alike) when disabled.
 - **Metadata & Auth:**
   ```ts
   export const metadata = {
@@ -343,7 +356,12 @@ Mirrors `apps/mercato/src/modules/example/api/qa-events/route.ts` and `command-r
     DELETE: { requireAuth: true, requireFeatures: ['integrations.manage'] },
   }
   ```
-- **Scope Enforcement & Decoupling:** Always resolves `(tenantId, organizationId)` from `resolveOrganizationScopeForRequest(container, auth, req)` (returns `400` if organization scope is missing; never trusts arbitrary tenant/org IDs from body). Resolves `SyncExternalIdMapping` via `tryResolve(container, 'SyncExternalIdMapping')` (already registered in `packages/core/src/modules/integrations/di.ts`, returning `503` if `integrations` is disabled) so `example` has zero direct ORM entity imports across modules and stays clean under `module-decoupling.test.ts` and `create-app` standalone builds.
+- **Request-Path Cost & Decoupling (per `.ai/lessons/request-path-work-runs-per-call.md`):**
+  - **Auth source:** Consume the dispatcher-provided `ctx.auth` (`HandlerContext`, `dispatcher.ts:110-113,961`) directly — do **not** call `getAuthFromRequest(req)` a second time (unlike legacy `qa-events`).
+  - **Container creation:** Create exactly **1** `createRequestContainer()` per handler invocation (disposed in `finally`).
+  - **Scope resolution:** Call `resolveOrganizationScopeForRequest({ container, auth: ctx.auth, request: req })` (single object argument; reuses the dispatcher's bound feature scope when available, incurring 0 extra DB queries; returns `400` if organization scope is missing; never trusts arbitrary tenant/org IDs from body).
+  - **Entity decoupling:** Resolve `SyncExternalIdMapping` via `tryResolve(container, 'SyncExternalIdMapping')` (already registered in `packages/core/src/modules/integrations/di.ts`, returning `503` if `integrations` is disabled) so `example` has zero direct ORM entity imports across modules and stays clean under `module-decoupling.test.ts` and `create-app` standalone builds.
+  - **Expected SQL statements per handler (excluding dispatcher auth/RBAC):** `POST`: 1 `INSERT` (batched single flush); `PATCH`: 1 scoped `SELECT` + 1 `UPDATE`; `DELETE`: 1 scoped `SELECT` + 1 `DELETE` (no loops, no N+1).
 - **Mutation Guards:** Every handler runs `runRouteMutationGuards(...)` before writing to `em` and awaits `result.runAfterSuccess(...)` after commit (per `packages/core/AGENTS.md`).
 - **OpenAPI:** Exports `openApi: OpenApiRouteDoc` with `exampleTag`.
 - **Operations (Zod-validated):**
@@ -375,8 +393,8 @@ N/A — No frontend pages, components, layouts, providers, or styles are modifie
 
 | Setting | Default | Purpose |
 |---|---|---|
-| `presenceGuard.ttlMs` (per enricher) | `30_000` ms | TTL safety net for cached per-table presence booleans; covers rare `UnitOfWork`-bypassing writes (e.g. `em.nativeDelete`) and cross-process convergence when `CACHE_STRATEGY=memory`. |
-| `OM_INTEGRATION_TEST` (existing env var) | `false` | Gates `/api/example/qa-external-id-mappings`; returns `404` whenever unset or false. No new environment variables are introduced. |
+| `presenceGuard.ttlMs` (per enricher) | `30_000` ms | TTL safety net for cached per-table presence booleans; covers rare `UnitOfWork`-bypassing deletes (`em.nativeDelete`), simultaneous cross-process cold-probe collisions, and separate-process convergence (workers/CLI vs web) when `CACHE_STRATEGY=memory` (even on a single host). |
+| `OM_INTEGRATION_TEST` (existing env var) | `false` | Gates `/api/example/qa-external-id-mappings` via `beforeAuth`; returns `404` for all callers whenever unset or false. No new environment variables are introduced. |
 
 ---
 
@@ -384,89 +402,117 @@ N/A — No frontend pages, components, layouts, providers, or styles are modifie
 
 Reviewed against [`BACKWARD_COMPATIBILITY.md`](../../BACKWARD_COMPATIBILITY.md):
 
-1. **`ResponseEnricher` (`packages/shared/src/lib/crud/response-enricher.ts`):** Strictly **additive-only** — adds optional `presenceGuard?: EnricherPresenceGuard` and exports `EnricherPresenceGuard`. Every existing enricher continues compiling and executing unchanged.
+1. **`ResponseEnricher` (`packages/shared/src/lib/crud/response-enricher.ts`):** Strictly **additive-only** — adds optional `presenceGuard?: EnricherPresenceGuard` and exports `EnricherPresenceGuard`. Every existing enricher continues compiling and executing unchanged (including `_meta.enrichedBy` on empty lists and disabled `when` predicates).
 2. **`enricher-registry.ts` (`packages/shared/src/lib/crud/enricher-registry.ts`):** Existing exports (`registerResponseEnrichers`, `getResponseEnrichers`, `getEnrichersForEntity`) keep their exact signatures and return types. Adds additive exports `getEnricherWatchedTables` and `isEnricherWatchedTable`.
-3. **ORM / Bootstrap lifecycle (`packages/core/src/bootstrap.ts`, `packages/shared/src/lib/di/container.ts`):** Additive subscriber registration (`registerEnricherPresenceSubscriber`) with `WeakSet` idempotency guard; no changes to existing DI token names or signatures.
+3. **ORM / Bootstrap lifecycle (`packages/shared/src/lib/db/mikro.ts`, `packages/shared/src/lib/bootstrap/dynamicLoader.ts`, `packages/core/src/bootstrap.ts`):** Additive `enricherPresenceSubscriber` in `mikro.ts` `subscribers`, additive `enricherEntries` loading in `loadBootstrapDataWithActiveEsbuild` (using existing `enrichers.generated.ts` — no new generated-file contract under category 14), and additive default cache binding in `bootstrap.ts`; no changes to existing DI token names or signatures.
 4. **`hasAnyWmsInventoryData` (`packages/core/src/modules/wms/lib/inventoryRead.ts`):** Retained as an exported function in Phase 5 rather than removed in one release; annotated with `@deprecated Use ResponseEnricher.presenceGuard instead. earliest-removal=0.14.0` and documented in an `upgrade-notes/unreleased/` fragment per the Deprecation Protocol.
-5. **Database migrations:** Two additive `CREATE INDEX` migrations (`sync_external_id_mappings_org_tenant_idx` and `catalog_product_variants_org_tenant_idx`). Zero schema-breaking changes, zero data backfill required, fully backward-compatible for rolling deploys.
-6. **API response shapes:** Preserved byte-for-byte for all 5 adopting enricher modules (`wms_sales`, `integrations`, `shipping_carriers`, `sales`, `wms`).
+5. **Database migrations:** One retry-safe, non-transactional concurrent index migration for `sync_external_id_mappings_org_tenant_idx` (`DROP INDEX CONCURRENTLY IF EXISTS` + `CREATE INDEX CONCURRENTLY`). Zero schema-breaking changes, zero write-blocking `SHARE` locks, zero data backfill required. (`catalog_product_variants` already has `catalog_product_variants_sku_unique` leading with `(organization_id, tenant_id)`.)
+6. **API response shapes & intentional `wms.sales-order-inventory` empty-WMS alignment:**
+   - **Preserved byte-for-byte:** `integrations.external-id-mapping`, `shipping_carriers.sales-shipment-carrier`, `sales.catalog-image:*`, `wms.catalog-product-inventory`, `wms.catalog-variant-inventory`, and all non-opted-in enrichers (including `_meta.enrichedBy`).
+   - **Intentional empty-WMS change (`wms.sales-order-inventory`, Phase 4):** When all 5 WMS tables are empty for `(tenantId, organizationId)`, `_wms.stockSummary` now returns `[]` (`EMPTY_ENRICHMENT`) instead of synthesizing `{ catalogVariantId, available: '0', reserved: '0' }` rows per order-line variant. This matches `wms.catalog-product-inventory` (#13709 / PR #13716) and both existing UI widgets (`order-items-stock-column` renders `—`; `sales-order-stock-context` shows its empty-stock notice without issuing N variant-label API calls). Documented in an `upgrade-notes/unreleased/` fragment for consumers inspecting `_wms.stockSummary` on WMS-empty organizations.
 
 ---
 
 ## Implementation Plan
 
 ### Phase 1: Core Presence Guard Contract, Registry & Runner (`packages/shared`)
-1. Add `EnricherPresenceGuard` interface and optional `presenceGuard?: EnricherPresenceGuard` field to `ResponseEnricher` in `packages/shared/src/lib/crud/response-enricher.ts`.
-2. Update `packages/shared/src/lib/crud/enricher-registry.ts` to validate declared `presenceGuard.tables` against `/^[a-z][a-z0-9_]{0,62}$/`, rebuild the `globalThis`-backed `watchedTables` `ReadonlySet<string>` inside `registerResponseEnrichers`, and export `getEnricherWatchedTables` / `isEnricherWatchedTable`.
-3. Create `packages/shared/src/lib/crud/enricher-presence.ts` implementing `buildEnricherPresenceCacheKey`, `buildEnricherPresenceCacheTags`, `evaluateEnricherPresence` (per-table cache lookup under `runWithCacheTenant`, batched primary-DB `SELECT EXISTS(...)` for missed tables, defensive boolean parsing, fail-open error handling, throttled structured logging, and `om.enricher.presence_guard` counter + error telemetry).
-4. Wire `presenceGuard` evaluation (including `when`, `emptyValue`, and `enrichedBy` accounting) into `applyResponseEnrichers` and `applyResponseEnricherToRecord` in `packages/shared/src/lib/crud/enricher-runner.ts`.
-5. Add unit tests (`packages/shared/src/lib/crud/__tests__/enricher-presence.test.ts` and runner tests) covering empty short-circuit (with and without `emptyValue`), populated pass-through, multi-table OR semantics, partial cache hit + single batched miss query, `when` predicate (`false` skips without `emptyValue`), TTL expiry, invalid table-name rejection, empty scope fail-open, and cache/DB error fail-open.
+- **Depends on:** None.
+1. Add `EnricherPresenceGuard` and optional `presenceGuard` on `ResponseEnricher` (`packages/shared/src/lib/crud/response-enricher.ts`).
+2. Update `packages/shared/src/lib/crud/enricher-registry.ts` with table/option validation (`tables.length > 0`, `VALID_SQL_TABLE_NAME`, disallow `cacheableOnListHit: true`), `globalThis` `watchedTables`, and `getEnricherWatchedTables` / `isEnricherWatchedTable`.
+3. Create `packages/shared/src/lib/crud/enricher-presence.ts` implementing the cache key/tag helpers, `evaluateEnricherPresence`, single-flight coalescing, bounded in-process invalidation generations (`invalidateEnricherPresenceInProcess`), probe timeout budget, fail-open handling, and telemetry defined in Architecture §2 & §5.
+4. Wire `presenceGuard` (scoped `items.length === 0` fast-path for guarded enrichers only, `when` predicate preserving `enrichedBy`, cloned `emptyValue`) into `applyResponseEnrichers` and `applyResponseEnricherToRecord` in `packages/shared/src/lib/crud/enricher-runner.ts`.
+5. Add unit tests (`packages/shared/src/lib/crud/__tests__/enricher-presence.test.ts` and runner tests) covering empty short-circuit (with/without `emptyValue`), populated pass-through, multi-table OR semantics, partial hit + single batched miss query, single-flight coalescing, in-process generation guard against stale `false` writes, `when` predicate (`false` keeps `enrichedBy` without `emptyValue`; throw follows error path), `items.length === 0` parity for opted-in vs non-opted-in enrichers, TTL expiry, invalid declarations, empty scope fail-open, and cache/DB/timeout fail-open.
+- **Exit gate:** `yarn test packages/shared/src/lib/crud/__tests__/enricher-presence*.test.ts` and existing `enricher-runner` tests pass; `packages/shared` typecheck passes.
 
-### Phase 2: Global MikroORM Post-Commit Invalidation Subscriber (`packages/shared` + `packages/core`)
-1. Create `packages/shared/src/lib/crud/enricher-presence-subscriber.ts` implementing `registerEnricherPresenceSubscriber` and `setEnricherPresenceDefaultCache` using `afterFlush`, O(1) `watchedTables.has(tableName)`, lifecycle/scope column filtering on `UPDATE`, scope extraction (including `originalEntity` on scope moves), per-flush deduplication, and `deferAfterTransactionCommit` + `runWithCacheTenant` post-commit `cache.delete`.
-2. Wire `registerEnricherPresenceSubscriber` and `setEnricherPresenceDefaultCache` in `packages/core/src/bootstrap.ts` (`bootstrap` and `bootstrapProcessRoot`) and `packages/shared/src/lib/di/container.ts` (alongside `attachRequestEncryptionSubscriber`).
-3. Add unit tests (`packages/shared/src/lib/crud/__tests__/enricher-presence-subscriber.test.ts`) verifying O(1) skip for non-watched tables, post-commit invalidation on `CREATE`/`DELETE`/soft-delete `UPDATE`/restore `UPDATE`/org-move `UPDATE`, skip on non-lifecycle `UPDATE`, bulk flush deduplication, rollback safety (no invalidation when transaction rolls back), idempotent registration, and fail-open behavior when `cache.delete` throws.
+### Phase 2: Global MikroORM Post-Commit Invalidation Subscriber & Non-Web Bootstrap (`packages/shared` + `packages/core`)
+- **Depends on:** Phase 1.
+1. Create `packages/shared/src/lib/crud/enricher-presence-subscriber.ts` exporting singleton `enricherPresenceSubscriber`, `registerEnricherPresenceSubscriber`, and `setEnricherPresenceDefaultCache` implementing the whole-body `try/catch` `afterFlush` hook, lifecycle/scope filtering, `originalEntity` scope-move handling, deduplication, `deferAfterTransactionCommit`, `invalidateEnricherPresenceInProcess`, and `runWithCacheTenant` `cache.delete` (Architecture §4).
+2. Register `enricherPresenceSubscriber` in `packages/shared/src/lib/db/mikro.ts` (`subscribers: [transactionCommitSubscriber, enricherPresenceSubscriber]`) and bind `setEnricherPresenceDefaultCache` in `packages/core/src/bootstrap.ts` (`bootstrap` and `bootstrapProcessRoot`).
+3. Update `packages/shared/src/lib/bootstrap/dynamicLoader.ts` to include `'enrichers.generated'` in `BOOTSTRAP_GENERATED_ENTRIES` and load `enrichers.generated.ts` in `loadBootstrapDataWithActiveEsbuild` (reporting `shared.response_enrichers_load_failed` on load error), returning `enricherEntries`.
+4. Add unit tests (`packages/shared/src/lib/crud/__tests__/enricher-presence-subscriber.test.ts` and `dynamicLoader` test) + a PostgreSQL integration test (commit, rollback, savepoint rollback, `fork({ freshEventManager: true })`) + a separate-process worker/CLI test (bootstrapped via `bootstrapFromAppRoot` writing the first row against shared Redis while a reader process observes immediate invalidation).
+- **Exit gate:** `enricher-presence-subscriber`, `dynamicLoader`, Postgres commit/rollback/`freshEventManager`, and separate-process Redis invalidation tests all pass.
 
-### Phase 3: Supporting Indexes & Hot Enricher Adoption (#14074)
-1. Add `@Index({ name: 'sync_external_id_mappings_org_tenant_idx', properties: ['organizationId', 'tenantId'] })` to `SyncExternalIdMapping` (`packages/core/src/modules/integrations/data/entities.ts`) and `@Index({ name: 'catalog_product_variants_org_tenant_idx', properties: ['organizationId', 'tenantId'] })` to `CatalogProductVariant` (`packages/core/src/modules/catalog/data/entities.ts`), and generate migrations via `yarn db:generate`.
-2. Adopt `presenceGuard` in the four #14074 enricher files:
-   - `packages/core/src/modules/wms_sales/data/enrichers.ts` (`wms.sales-order-inventory`): `tables: ['wms_inventory_reservations', 'wms_inventory_balances', 'wms_warehouses', 'wms_sales_order_warehouse_assignments', 'wms_asns']`, `emptyValue: EMPTY_ENRICHMENT`, `when: isSalesOrderInventoryEnabled`, `ttlMs: WMS_ENRICHER_CACHE_TTL_MS`.
-   - `packages/core/src/modules/integrations/data/enrichers.ts` (`integrations.external-id-mapping`): `tables: ['sync_external_id_mappings']`, `emptyValue: { _integrations: {} }`.
-   - `packages/core/src/modules/shipping_carriers/data/enrichers.ts` (`shipping_carriers.sales-shipment-carrier`): `tables: ['carrier_shipments']`.
-   - `packages/core/src/modules/sales/data/enrichers.ts` (`sales.catalog-image:sales:sales_quote_line` & `sales.catalog-image:sales:sales_order_line`): `tables: ['catalog_products', 'catalog_product_variants']`.
-3. Add/update unit tests for all four enrichers verifying `presenceGuard` metadata, empty short-circuit output parity, and non-empty pass-through.
-
-### Phase 4: Integration Fixture Migration & E2E Freshness Coverage
-1. Create `apps/mercato/src/modules/example/api/qa-external-id-mappings/route.ts` (gated by `OM_INTEGRATION_TEST=true`, `integrations.manage`, Zod validation, `runRouteMutationGuards`, `openApi`), plus unit tests in `apps/mercato/src/modules/example/api/qa-external-id-mappings/__tests__/route.test.ts` (including 404 when flag is off, auth/feature checks, tenant/org scoping).
+### Phase 3: QA Fixture Endpoint & `externalIdsFixture.ts` Migration (`apps/mercato` + `packages/create-app` + `customers` E2E helper)
+- **Depends on:** Phase 2 (lands before `integrations.external-id-mapping` adopts `presenceGuard` so `TC-CRM-UMES-SIDEBAR-001` never breaks between phases).
+1. Create `apps/mercato/src/modules/example/api/qa-external-id-mappings/route.ts` per API Contracts §2 (`beforeAuth` flag gate, `ctx.auth`, 1 `createRequestContainer()`, `resolveOrganizationScopeForRequest({ container, auth: ctx.auth, request: req })`, DI `SyncExternalIdMapping`, `runRouteMutationGuards`, Zod, `openApi`) plus unit tests in `apps/mercato/src/modules/example/api/qa-external-id-mappings/__tests__/route.test.ts` (404 when flag off for unauthenticated & authenticated callers, auth/feature checks, org scoping, Zod validation).
 2. Mirror into `packages/create-app/template` via `yarn template:sync:fix` and run `yarn generate`.
 3. Migrate `packages/core/src/modules/customers/__integration__/helpers/externalIdsFixture.ts` to call `/api/example/qa-external-id-mappings` (using the admin token from `TC-CRM-UMES-SIDEBAR-001.spec.ts`) and add `'example'` to `integrationMeta.dependsOnModules` in `TC-CRM-UMES-SIDEBAR-001.spec.ts`.
-4. Extend `packages/core/src/modules/shipping_carriers/__integration__/TC-SHIP-019.spec.ts` with a pre-read of `GET /api/sales/shipments` before `createShipment()` to prove empty-read → write → immediate re-read freshness (`_carrier` visible without waiting 30 s).
-5. Add self-contained Playwright integration tests verifying empty-read → write → immediate re-read freshness across `integrations`, `wms_sales`, and `sales` catalog-image enrichers (creating and cleaning up their own fixtures).
+- **Exit gate:** `qa-external-id-mappings` unit tests, `yarn template:sync`, `module-decoupling.test.ts`, and `TC-CRM-UMES-SIDEBAR-001.spec.ts` pass.
+
+### Phase 4: Supporting Index, Hot Enricher Adoption (#14074) & E2E Freshness Coverage (`packages/core`)
+- **Depends on:** Phase 2, Phase 3.
+1. Add `@Index({ name: 'sync_external_id_mappings_org_tenant_idx', properties: ['organizationId', 'tenantId'] })` to `SyncExternalIdMapping` (`packages/core/src/modules/integrations/data/entities.ts`), generate snapshot via `yarn db:generate`, and author the migration as non-transactional retry-safe `DROP INDEX CONCURRENTLY IF EXISTS` + `CREATE INDEX CONCURRENTLY` (Data Models).
+2. Adopt `presenceGuard` in the four #14074 enricher files:
+   - `packages/core/src/modules/wms_sales/data/enrichers.ts` (`wms.sales-order-inventory`): `tables: ['wms_inventory_reservations', 'wms_inventory_balances', 'wms_warehouses', 'wms_sales_order_warehouse_assignments', 'wms_asns']`, `emptyValue: EMPTY_ENRICHMENT`, `when: isSalesOrderInventoryEnabled`, `ttlMs: WMS_ENRICHER_CACHE_TTL_MS`. Add an `upgrade-notes/unreleased/` fragment documenting the intentional empty-WMS `stockSummary: []` alignment.
+   - `packages/core/src/modules/integrations/data/enrichers.ts` (`integrations.external-id-mapping`): `tables: ['sync_external_id_mappings']`, `emptyValue: { _integrations: {} }`.
+   - `packages/core/src/modules/shipping_carriers/data/enrichers.ts` (`shipping_carriers.sales-shipment-carrier`): `tables: ['carrier_shipments']`.
+   - `packages/core/src/modules/sales/data/enrichers.ts` (`sales.catalog-image:sales:sales_quote_line` & `sales.catalog-image:sales:sales_order_line`): `tables: ['catalog_products', 'catalog_product_variants']`, and add `.where('tenant_id', '=', tenantId)` + empty-sentinel guard to `fetchMediaIds`.
+3. Add/update unit tests for all four enrichers verifying `presenceGuard` metadata, 0 enricher SQL queries on warm empty scope, 1 batched probe on cold empty scope, `wms.sales-order-inventory` returning `EMPTY_ENRICHMENT` (`stockSummary: []`) on an order **with variant lines** when WMS tables are empty, `sales.catalog-image` tenant isolation, and a metadata test asserting every watched table has `(organization_id, tenant_id, deleted_at)`.
+4. Extend `packages/core/src/modules/shipping_carriers/__integration__/TC-SHIP-019.spec.ts` and add self-contained Playwright freshness tests for `integrations`, `wms_sales`, and `sales` using **isolated fresh organizations** with a pre-created host record before the empty pre-read (Testing Strategy).
+- **Exit gate:** All 4 enricher unit test suites, watched-table metadata test, `TC-CRM-UMES-SIDEBAR-001.spec.ts`, `TC-SHIP-019.spec.ts`, and the new `wms_sales` / `sales` / `integrations` E2E freshness tests pass.
 
 ### Phase 5: Consolidate `wms` (#13709)
-1. Adopt `presenceGuard: { tables: ['wms_product_inventory_profiles', 'wms_inventory_balances'], emptyValue: EMPTY_CATALOG_ENRICHMENT, ttlMs: WMS_ENRICHER_CACHE_TTL_MS }` on `wms.catalog-product-inventory` and `wms.catalog-variant-inventory` in `packages/core/src/modules/wms/data/enrichers.ts`, and remove the duplicated private `hasCachedWmsInventoryData` / `buildInventoryExistenceCacheKey` / `resolveCache` boilerplate.
+- **Depends on:** Phase 2, Phase 4.
+1. Adopt `presenceGuard: { tables: ['wms_product_inventory_profiles', 'wms_inventory_balances'], emptyValue: EMPTY_CATALOG_ENRICHMENT, ttlMs: WMS_ENRICHER_CACHE_TTL_MS }` on `wms.catalog-product-inventory` and `wms.catalog-variant-inventory` in `packages/core/src/modules/wms/data/enrichers.ts`, and remove the duplicated private `hasCachedWmsInventoryData` / `buildInventoryExistenceCacheKey` / `resolveCache` boilerplate. (`WMS_INVENTORY_CACHE_TAG` stays intact on `cache.tags` for read-through delta caches; presence keys invalidate automatically across web and worker processes via Phase 2.)
 2. Mark `hasAnyWmsInventoryData` in `packages/core/src/modules/wms/lib/inventoryRead.ts` as `@deprecated` (`earliest-removal=0.14.0`) and add an `upgrade-notes/unreleased/` fragment.
-3. Update `packages/core/src/modules/wms/data/__tests__/enrichers.cache-behavior.test.ts` to test via the central `enricher-runner` presence guard while preserving the existing `hasAnyWmsInventoryData` compatibility unit tests.
+3. Update `packages/core/src/modules/wms/data/__tests__/enrichers.cache-behavior.test.ts` to verify via the central `enricher-runner` presence guard (including ORM-subscriber invalidation) while preserving `hasAnyWmsInventoryData` compatibility tests.
+- **Exit gate:** `packages/core/src/modules/wms/data/__tests__/enrichers*.test.ts` pass, full validation gate (`yarn generate`, `yarn build:packages`, `yarn typecheck`, `yarn lint`, `yarn test`) passes, and the #14074 load check confirms `0` `umes.enricher_timeout` errors.
 
 ### File Manifest
 
 | File | Action | Purpose |
 |---|---|---|
 | `packages/shared/src/lib/crud/response-enricher.ts` | Modify | Add `EnricherPresenceGuard` type and optional `presenceGuard` property |
-| `packages/shared/src/lib/crud/enricher-registry.ts` | Modify | Validate declared tables and maintain `watchedTables` on `globalThis` |
-| `packages/shared/src/lib/crud/enricher-presence.ts` | Create | Per-table cached `SELECT EXISTS` evaluator, fail-open handling, telemetry |
-| `packages/shared/src/lib/crud/enricher-presence-subscriber.ts` | Create | Global MikroORM `EventSubscriber` with post-commit invalidation |
-| `packages/shared/src/lib/crud/enricher-runner.ts` | Modify | Integrate `presenceGuard` (`when`, presence check, `emptyValue`) |
-| `packages/shared/src/lib/di/container.ts` | Modify | Attach presence subscriber on request container EM |
-| `packages/core/src/bootstrap.ts` | Modify | Register presence subscriber & process-default cache in `bootstrap` / `bootstrapProcessRoot` |
+| `packages/shared/src/lib/crud/enricher-registry.ts` | Modify | Validate declared tables/options and maintain `watchedTables` on `globalThis` |
+| `packages/shared/src/lib/crud/enricher-presence.ts` | Create | Per-table cached `SELECT EXISTS` evaluator, single-flight coalescing, in-process generations, telemetry |
+| `packages/shared/src/lib/crud/enricher-presence-subscriber.ts` | Create | Global MikroORM `EventSubscriber` with whole-body error boundary and post-commit invalidation |
+| `packages/shared/src/lib/crud/enricher-runner.ts` | Modify | Integrate `presenceGuard` (scoped empty-list fast path, `when`, presence check, cloned `emptyValue`) |
+| `packages/shared/src/lib/db/mikro.ts` | Modify | Register `enricherPresenceSubscriber` in ORM `subscribers` alongside `transactionCommitSubscriber` |
+| `packages/shared/src/lib/bootstrap/dynamicLoader.ts` | Modify | Load `enrichers.generated.ts` in `loadBootstrapDataWithActiveEsbuild` so non-web processes populate `watchedTables` |
+| `packages/core/src/bootstrap.ts` | Modify | Bind process-default cache resolver via `setEnricherPresenceDefaultCache` in `bootstrap` / `bootstrapProcessRoot` |
 | `packages/core/src/modules/integrations/data/entities.ts` | Modify | Add `sync_external_id_mappings_org_tenant_idx` |
-| `packages/core/src/modules/catalog/data/entities.ts` | Modify | Add `catalog_product_variants_org_tenant_idx` |
-| `packages/core/src/modules/{integrations,catalog}/migrations/*` | Create | Generated migrations + snapshots (`yarn db:generate`) |
+| `packages/core/src/modules/integrations/migrations/*` | Create | Retry-safe non-transactional concurrent index migration + snapshot |
 | `packages/core/src/modules/wms_sales/data/enrichers.ts` | Modify | Declare `presenceGuard` on `wms.sales-order-inventory` |
 | `packages/core/src/modules/integrations/data/enrichers.ts` | Modify | Declare `presenceGuard` on `integrations.external-id-mapping` |
 | `packages/core/src/modules/shipping_carriers/data/enrichers.ts` | Modify | Declare `presenceGuard` on `shipping_carriers.sales-shipment-carrier` |
-| `packages/core/src/modules/sales/data/enrichers.ts` | Modify | Declare `presenceGuard` on `sales.catalog-image:*` |
+| `packages/core/src/modules/sales/data/enrichers.ts` | Modify | Declare `presenceGuard` on `sales.catalog-image:*` and add `tenant_id` filter to `fetchMediaIds` |
 | `packages/core/src/modules/wms/data/enrichers.ts` | Modify | Migrate `wms.catalog-{product,variant}-inventory` onto `presenceGuard` |
 | `packages/core/src/modules/wms/lib/inventoryRead.ts` | Modify | Deprecate `hasAnyWmsInventoryData` (`earliest-removal=0.14.0`) |
-| `apps/mercato/src/modules/example/api/qa-external-id-mappings/route.ts` | Create | `OM_INTEGRATION_TEST`-gated fixture endpoint for `SyncExternalIdMapping` |
+| `apps/mercato/src/modules/example/api/qa-external-id-mappings/route.ts` | Create | `OM_INTEGRATION_TEST`-gated (`beforeAuth`) fixture endpoint for `SyncExternalIdMapping` |
 | `packages/create-app/template/src/modules/example/api/qa-external-id-mappings/route.ts` | Create | Template parity mirror (`yarn template:sync:fix`) |
 | `packages/core/src/modules/customers/__integration__/helpers/externalIdsFixture.ts` | Modify | Switch from direct Postgres ORM to `/api/example/qa-external-id-mappings` |
 | `packages/core/src/modules/customers/__integration__/TC-CRM-UMES-SIDEBAR-001.spec.ts` | Modify | Pass auth token to fixture and add `'example'` to `dependsOnModules` |
-| `packages/core/src/modules/shipping_carriers/__integration__/TC-SHIP-019.spec.ts` | Modify | Add pre-read before `createShipment()` to verify immediate post-write freshness |
-| `packages/shared/src/lib/crud/__tests__/enricher-presence*.test.ts` | Create | Unit tests for evaluator, runner integration, and MikroORM subscriber |
-| `packages/core/src/modules/{wms,wms_sales,integrations,shipping_carriers,sales}/data/__tests__/*` | Modify/Create | Unit tests for adopted enrichers |
-| `upgrade-notes/unreleased/*` | Create | Deprecation notice for `hasAnyWmsInventoryData` |
+| `packages/core/src/modules/shipping_carriers/__integration__/TC-SHIP-019.spec.ts` | Modify | Add isolated-org pre-read after creating host shipment to verify immediate post-write freshness |
+| `packages/shared/src/lib/crud/__tests__/enricher-presence*.test.ts` | Create | Unit & integration tests for evaluator, runner integration, subscriber, and separate-process worker invalidation |
+| `packages/core/src/modules/{wms,wms_sales,integrations,shipping_carriers,sales}/data/__tests__/*` | Modify/Create | Unit tests for adopted enrichers + watched-table schema metadata verification |
+| `upgrade-notes/unreleased/*` | Create | Upgrade notes for `wms.sales-order-inventory` empty-WMS `stockSummary: []` alignment (Phase 4) and `hasAnyWmsInventoryData` deprecation (Phase 5) |
+
+### Acceptance Criteria & Traceability
+
+| ID | Requirement | Phase | Verification Oracle / Test |
+|---|---|---|---|
+| AC-1 | Warm empty-scope read executes `0` enricher SQL statements (and `0` `em.fork()`); cold empty-scope read executes `1` batched `SELECT EXISTS(...)` statement per enricher | 1, 4, 5 | Unit tests asserting `execute` call count (`1` cold, `0` warm) across all 5 adopting enrichers |
+| AC-2 | #14074 empty-scope saturation eliminated under 100–200 VU sales load | 4, 5 | Release load check repeating the #14074 100–200 VU empty-scope scenario: `0` `umes.enricher_timeout` errors (down from 834–882) and `0` slow-threshold warnings on guarded enrichers |
+| AC-3 | Immediate in-process read-after-write freshness on `CREATE`, `DELETE`, soft-delete, restore, org/tenant move — including concurrent cold-probe collision | 1, 2, 4 | Subscriber unit tests, Postgres commit/rollback/`freshEventManager` test, generation-guard concurrency test, and isolated-org Playwright E2E tests |
+| AC-4 | Immediate cross-process freshness when worker/scheduler/CLI writes the first row under Redis | 2 | `dynamicLoader` test (`enricherEntries` loaded) + separate-process worker/CLI → web Redis invalidation test |
+| AC-5 | Strict fail-open resilience: cache/DB/timeout errors and `afterFlush` / `deferAfterTransactionCommit` errors never break reads or committed writes | 1, 2 | Unit tests injecting throws/timeouts on `cache.get`, `cache.set`, `cache.delete`, `execute`, and `deferAfterTransactionCommit` |
+| AC-6 | Tenant isolation & BC parity: `sales.catalog-image` filters by `tenant_id`; non-opted-in enrichers and `_meta.enrichedBy` unchanged; `wms.sales-order-inventory` empty-WMS `stockSummary: []` documented | 1, 4 | Runner BC unit tests (`items.length === 0`, `when: false`), `sales.catalog-image` cross-tenant unit test, `wms_sales` order-with-lines empty-WMS test + upgrade note |
+| AC-7 | `TC-CRM-UMES-SIDEBAR-001` passes continuously without out-of-band SQL; QA route returns `404` pre-auth when `OM_INTEGRATION_TEST` is off | 3, 4 | `qa-external-id-mappings` unit tests (`beforeAuth` 404, single container, `ctx.auth`) + `TC-CRM-UMES-SIDEBAR-001.spec.ts` |
+| AC-8 | `wms` (#13709) consolidated onto `presenceGuard` without losing cross-process invalidation or `hasAnyWmsInventoryData` BC | 5 | `packages/core/src/modules/wms/data/__tests__/enrichers.cache-behavior.test.ts` + deprecation upgrade note |
 
 ### Testing Strategy
 - **Unit tests (`packages/shared` & `packages/core`):**
-  - Presence evaluator: cache hit (`true`/`false`), partial miss batched SQL, empty scope fail-open, cache read/write failure fail-open, SQL error (`42P01` / timeout) fail-open, TTL expiry, invalid SQL identifier rejection, `when` returning `false` vs throwing.
-  - MikroORM subscriber: O(1) ignore for unwatched tables, `CREATE` / `DELETE` / soft-delete `UPDATE` / restore `UPDATE` / org-transfer `UPDATE` invalidation, ignore non-lifecycle `UPDATE`, bulk flush deduplication, transaction rollback & savepoint rollback safety, fail-open on `cache.delete` error.
-  - QA fixture route (`apps/mercato/src/modules/example/api/qa-external-id-mappings/__tests__/route.test.ts`): returns `404` when `OM_INTEGRATION_TEST` is off, enforces `integrations.manage` and organization scope, validates payloads with Zod.
-- **PostgreSQL integration tests:** real MikroORM transaction commit + rollback + savepoint rollback against Postgres verifying `afterFlush` + `deferAfterTransactionCommit` invalidates presence cache only on commit.
-- **Playwright E2E tests (self-contained fixtures + cleanup):**
-  - `TC-CRM-UMES-SIDEBAR-001.spec.ts`: passes with `integrations.external-id-mapping` presence guard enabled (verifying create → immediate read → update → delete → immediate empty read).
-  - `TC-SHIP-019.spec.ts`: pre-reads `/api/sales/shipments` on an empty scope (primes `false`), creates carrier shipment via `POST /api/shipping-carriers/shipments`, and immediately re-reads `/api/sales/shipments` asserting `_carrier` is present.
-  - New self-contained E2E coverage for `wms_sales` (empty order list read → create warehouse/balance/reservation → immediate re-read shows `_wms`) and `sales` catalog-image enricher (empty line read → create catalog product/media → immediate re-read reflects updated thumbnail).
+  - Presence evaluator & runner: cache hit (`true`/`false`), partial miss batched SQL (`1` query cold, `0` warm), single-flight coalescing, in-process generation guard preventing stale `false` cache write, empty scope fail-open, cache read/write failure fail-open, SQL error (`42P01` / timeout) fail-open, TTL expiry, invalid SQL identifier / `cacheableOnListHit` rejection, `when` returning `false` (preserves `enrichedBy`, skips `emptyValue`) vs throwing, `items.length === 0` parity for opted-in vs non-opted-in enrichers.
+  - MikroORM subscriber & non-web loader: O(1) ignore for unwatched tables, `CREATE` / `DELETE` / soft-delete `UPDATE` / restore `UPDATE` / org-transfer `UPDATE` invalidation, ignore non-lifecycle `UPDATE`, bulk flush deduplication, transaction & savepoint rollback safety, whole-body `afterFlush` error boundary, `fork({ freshEventManager: true })` inheritance, and `loadBootstrapDataWithActiveEsbuild` loading `enrichers.generated.ts`.
+  - Adopters: `wms.sales-order-inventory` with an order containing variant lines on empty WMS tables asserting `EMPTY_ENRICHMENT` (`stockSummary: []`) and `0` DB queries on warm cache; `sales.catalog-image` cross-tenant isolation test; metadata test asserting every watched table has `(organization_id, tenant_id, deleted_at)`.
+  - QA fixture route (`apps/mercato/src/modules/example/api/qa-external-id-mappings/__tests__/route.test.ts`): `beforeAuth` returns `404` when `OM_INTEGRATION_TEST` is off (for both unauthenticated and authenticated callers), enforces `integrations.manage` and organization scope, uses `ctx.auth` with 1 request container, validates payloads with Zod.
+- **PostgreSQL & separate-process integration tests:**
+  - Real MikroORM commit + rollback + savepoint rollback + `fork({ freshEventManager: true })` against Postgres verifying post-commit invalidation.
+  - Separate-process worker/CLI test: prime cached `false` in a reader process (Redis), spawn a child process bootstrapped via `bootstrapFromAppRoot` that inserts the first row into a watched table (`sync_external_id_mappings` or `wms_inventory_balances`), and verify the reader process immediately observes the populated scope without waiting for the 30 s TTL.
+- **Playwright E2E tests (isolated-org fixtures + cleanup):**
+  - **Freshness test protocol (prevents vacuous passes):** Every freshness test (`TC-SHIP-019` and new `integrations` / `wms_sales` / `sales` specs) MUST (1) create a fresh isolated organization (guaranteeing 0 pre-existing rows in the watched tables), (2) create the host record first (sales shipment / sales order / sales quote line) so `items.length >= 1` and the presence probe actually executes and caches `false`, (3) pre-read the list/detail API asserting empty enrichment, (4) write the first watched-table row via the app API, (5) immediately re-read asserting the enriched payload appears without waiting 30 s, and (6) clean up all fixtures in `finally`.
+  - `TC-CRM-UMES-SIDEBAR-001.spec.ts`: runs via `/api/example/qa-external-id-mappings` verifying create → immediate read → update → delete → immediate empty read. (Other specs inserting directly into `sync_external_id_mappings` — `TC-SX-009.spec.ts`, `TC-SS-001.spec.ts`, `TC-EXAMPLE-FORM-009-erp.spec.ts` — do not assert `_integrations` and require no migration unless `_integrations` assertions are added later.)
+- **Release performance check:** Repeat the #14074 100–200 VU empty-scope sales load scenario and record `umes.enricher_timeout` counts and slow-threshold warnings before vs after.
 
 ---
 
@@ -474,48 +520,48 @@ Reviewed against [`BACKWARD_COMPATIBILITY.md`](../../BACKWARD_COMPATIBILITY.md):
 
 ### Data Integrity Failures
 - **Rolled-back transaction:** Because invalidation runs strictly via `deferAfterTransactionCommit(args.em, ...)`, a rolled-back transaction or savepoint drops its pending callback and never mutates cache state.
-- **Concurrent write + cache fill race:** A concurrent read probing `EXISTS` (`false`) while another request commits an insert could briefly write a stale `false` after `cache.delete` ran. Bounded strictly by the 30 s TTL safety net and low probability (sub-millisecond window on first-ever write in an org).
-- **Non-`UnitOfWork` writes & reference deletes:** `em.nativeDelete` / `em.nativeInsert` / `em.nativeUpdate` / `em.upsert` / `em.insert` and raw SQL bypass `afterFlush`. Verified across the entire repo: zero raw SQL writes and zero `upsert`/`insert`/`nativeInsert`/`nativeUpdate` calls touch any of the 10 watched tables, and the lone `em.nativeDelete` (`sync_akeneo`) deletes rows only (worst case: 30 s of normal enricher execution, never hidden data). Similarly, `em.remove(em.getReference(Entity, id))` yields a delete change set without `tenantId`/`organizationId`; skipping invalidation on that delete is safe and bounded by the 30 s TTL.
+- **Concurrent write + cache fill race:** Within a single process, per-key invalidation generations + in-flight probe eviction eliminate the race completely (a cold probe started before commit skips `cache.set` and post-commit reads never join the pre-commit promise). Across separate processes, sequential writes invalidate immediately via Redis; only a simultaneous cross-process collision during a cold probe window (5–500 ms probe budget) on a scope's very first row can briefly cache `false`, bounded by the 30 s TTL safety net (or immediate on the next write).
+- **Non-`UnitOfWork` writes & reference deletes:** `em.nativeDelete` / `em.nativeInsert` / `em.nativeUpdate` / `em.upsert` / `em.insert` and raw SQL bypass `afterFlush`. Verified across `packages/` and `apps/` for all 10 watched tables: zero non-UoW inserts, restores, or scope transfers; two non-presence column updates (`packages/core/src/modules/wms/commands/configuration.ts:625` `nativeUpdate(Warehouse, ..., { isPrimary: false })`, `packages/sync-akeneo/src/modules/sync_akeneo/lib/catalog-importer.ts:2978-2983` raw SQL media update on `catalog_product_variants`); and one delete (`packages/sync-akeneo/src/modules/sync_akeneo/lib/delete-imported-products.ts:182-187` `nativeDelete(SyncExternalIdMapping)`, delete-only — worst case 30 s of normal enricher execution, never hidden data). Similarly, `em.remove(em.getReference(Entity, id))` yields a delete change set without `tenantId`/`organizationId`; skipping invalidation on that delete is safe and bounded by the 30 s TTL.
 
 ### Cascading Failures & Side Effects
-- **Cache outage or serialization failure:** Both read (`evaluateEnricherPresence`) and invalidation (`afterFlush` post-commit) fail open — reads fall through to normal enricher execution and committed writes never fail due to a cache error.
+- **Cache outage, serialization failure, or `afterFlush` error:** Both read (`evaluateEnricherPresence`) and the entire `afterFlush` subscriber body (including `deferAfterTransactionCommit` and `cache.delete`) are wrapped in fail-open error boundaries — reads fall through to normal enricher execution and committed writes never fail due to a subscriber or cache error.
 - **DB probe failure / missing table during rolling migration:** Caught and failed open (`shouldRun: true`) with throttled warning + telemetry error so enrichers degrade to their pre-guard behavior.
 - **Circular dependencies:** Zero circularity — `enricher-presence.ts` and `enricher-presence-subscriber.ts` live in `@open-mercato/shared` (depending only on `@open-mercato/cache` and `@mikro-orm/core`), never importing from `@open-mercato/core`.
 
 ### Tenant & Data Isolation Risks
-- **Isolation boundary:** Every cache key encodes both `tenantId` and `organizationId` (`umes:presence:<table>:<tenantId>:<organizationId>`), every cache call runs inside `runWithCacheTenant(tenantId, ...)`, and every SQL `EXISTS` query binds `organization_id = ? AND tenant_id = ? AND deleted_at IS NULL`.
+- **Isolation boundary:** Every cache key encodes both `tenantId` and `organizationId` (`umes:presence:<table>:<tenantId>:<organizationId>`), every cache call runs inside `runWithCacheTenant(tenantId, ...)`, and every SQL `EXISTS` query binds `organization_id = ? AND tenant_id = ? AND deleted_at IS NULL`. Phase 4 also closes the missing `tenant_id` predicate in `sales/data/enrichers.ts` (`fetchMediaIds`).
 - **Empty sentinel guard:** `context.tenantId === ''` or `context.organizationId === ''` immediately fails open without reading or writing any cache key, preventing cross-tenant/global key collisions.
-- **Noisy neighbor:** Tenant A's high-frequency writes only invalidate `(table, tenantA, orgA)` and never evict Tenant B's cached `false`. Adding `(organization_id, tenant_id)` indexes on `sync_external_id_mappings` and `catalog_product_variants` keeps Tenant B's cold probe O(log N) even if Tenant A holds millions of rows.
+- **Noisy neighbor:** Tenant A's high-frequency writes only invalidate `(table, tenantA, orgA)` and never evict Tenant B's cached `false`. Adding `sync_external_id_mappings_org_tenant_idx` (joining the existing leading `(organization_id, tenant_id)` indexes on the other 9 tables, including `catalog_product_variants_sku_unique`) keeps Tenant B's cold probe O(log N) even if Tenant A holds millions of rows.
 
 ### Migration & Deployment Risks
-- **Zero-downtime deploy & index lock impact:** Strictly additive TypeScript contracts and two additive `CREATE INDEX` migrations (`sync_external_id_mappings_org_tenant_idx`, `catalog_product_variants_org_tenant_idx`). Old and new app instances can share the same Redis cache and DB safely during rolling deployment. Note that standard MikroORM `CREATE INDEX` takes a `SHARE` lock (briefly blocking writes on those two tables during migration); for large existing production installations with 500k+ rows in `sync_external_id_mappings` or `catalog_product_variants`, operators may pre-create the same named indexes with `CREATE INDEX CONCURRENTLY IF NOT EXISTS` before running migrations.
-- **Multi-instance convergence:** Under `CACHE_STRATEGY=redis`, `cache.delete` propagates across all app replicas immediately. Under `CACHE_STRATEGY=memory` (single-instance dev/test or misconfigured multi-instance), staleness is bounded by the 30 s TTL.
+- **Zero-downtime deploy & retry-safe concurrent index:** Strictly additive TypeScript contracts and one non-transactional concurrent index migration (`DROP INDEX CONCURRENTLY IF EXISTS` + `CREATE INDEX CONCURRENTLY`) on `sync_external_id_mappings` — zero write-blocking `SHARE` locks and safe to retry after an interrupted build. Old and new app instances can share the same Redis cache and DB safely during rolling deployment.
+- **Multi-process & multi-instance convergence:** Under `CACHE_STRATEGY=redis`, `cache.delete` propagates immediately across all web replicas AND separate worker/scheduler/CLI processes. Under `CACHE_STRATEGY=memory`, separate processes (workers/CLI vs web, even on a single host) do not share in-process memory, so cross-process staleness is bounded by the 30 s TTL.
 
 ### Operational Risks
-- **Observability:** `om.enricher.presence_guard` counter (`result` enum) plus four `umes.presence_*_failed` error codes and throttled `logger.warn` entries give immediate visibility into hit rates, fail-open spikes, and cache/DB issues without high-cardinality labels.
+- **Observability:** `om.enricher.presence_guard` counter (`result` enum including `invalidate_unavailable`) plus five `umes.presence_*` error codes (and `shared.response_enrichers_load_failed` on bootstrap load error) and throttled `logger.warn` entries give immediate visibility into hit rates, fail-open spikes, and cache/DB issues without high-cardinality labels.
 - **Blast radius:** Failure of the presence guard degrades cleanly to pre-change behavior (enrichers run directly); it cannot corrupt domain records or break API responses.
 
 ### Risk Register
 
-#### Stale-`false` window from concurrent read/write race
-- **Scenario**: Request A runs a cold `SELECT EXISTS` seeing `false` just before Request B commits the first row and runs `cache.delete`; Request A then writes `false` to cache.
-- **Severity**: Medium
-- **Affected area**: First-ever write into an empty `(tenantId, organizationId)` scope for an opted-in enricher.
-- **Mitigation**: Keep the cold-probe-to-`cache.set` window minimal, run probes on the primary connection (avoiding replica lag), and cap TTL at 30 s.
-- **Residual risk**: Sub-millisecond race window on the first row in an org; self-heals within 30 s (or immediately on a second write). Acceptable given fail-safe TTL bound.
+#### Stale-`false` window from concurrent cross-process cold-probe race
+- **Scenario**: Process A runs a cold `SELECT EXISTS` seeing `false` (5–500 ms probe budget) in the exact same milliseconds that Process B commits the scope's very first row and runs `cache.delete`; Process A then writes `false` to Redis. (In-process races are closed by invalidation generations + in-flight probe eviction.)
+- **Severity**: Low (Medium without generation guard; reduced to Low once in-process races are eliminated)
+- **Affected area**: Simultaneous cross-process first-ever write into an empty `(tenantId, organizationId)` scope.
+- **Mitigation**: In-process generation counters + in-flight probe eviction close 100% of single-process races; probes run on the primary connection (avoiding replica lag); TTL is capped at 30 s.
+- **Residual risk**: Simultaneous cross-process cold-probe collision on the first row in an org self-heals within 30 s (or immediately on a second write).
 
 #### Missing `(organization_id, tenant_id)` index causing sequential scan on noisy-neighbor table
-- **Scenario**: Tenant A has 500k rows in `sync_external_id_mappings` or `catalog_product_variants`; Tenant B has 0 rows and runs a cold presence probe every 30 s.
+- **Scenario**: Tenant A has 500k rows in `sync_external_id_mappings`; Tenant B has 0 rows and runs a cold presence probe every 30 s.
 - **Severity**: High
-- **Affected area**: `integrations.external-id-mapping` and `sales.catalog-image:*` cold reads under multi-tenant load.
-- **Mitigation**: Ship additive composite `(organization_id, tenant_id)` indexes on `sync_external_id_mappings` and `catalog_product_variants` in Phase 3 alongside enricher adoption.
+- **Affected area**: `integrations.external-id-mapping` cold reads under multi-tenant load.
+- **Mitigation**: Ship retry-safe concurrent composite index `sync_external_id_mappings_org_tenant_idx` on `(organization_id, tenant_id)` in Phase 4 alongside enricher adoption.
 - **Residual risk**: Negligible once indexed; index size overhead is minimal.
 
 #### Test-only QA endpoint exposed in production
 - **Scenario**: `/api/example/qa-external-id-mappings` is accidentally reachable in a production deployment.
 - **Severity**: High
 - **Affected area**: `sync_external_id_mappings` table integrity in `apps/mercato` / standalone apps.
-- **Mitigation**: Hard-gated by `parseBooleanWithDefault(process.env.OM_INTEGRATION_TEST, false)` returning `404` before any logic, PLUS `requireAuth: true`, `requireFeatures: ['integrations.manage']`, `resolveOrganizationScopeForRequest`, and `runRouteMutationGuards`. Isolated inside `apps/mercato/src/modules/example` (never in `@open-mercato/core`).
+- **Mitigation**: Hard-gated in `beforeAuth` by `parseBooleanWithDefault(process.env.OM_INTEGRATION_TEST, false)` returning `404` before auth or any logic, PLUS `requireAuth: true`, `requireFeatures: ['integrations.manage']`, `resolveOrganizationScopeForRequest`, and `runRouteMutationGuards`. Isolated inside `apps/mercato/src/modules/example` (never in `@open-mercato/core`).
 - **Residual risk**: Only reachable if an operator explicitly sets `OM_INTEGRATION_TEST=true` in production AND a caller has `integrations.manage`; matches existing `qa-events` and `command-recovery-fixture` security posture.
 
 #### High-frequency `UPDATE` traffic invalidating populated presence keys
@@ -543,31 +589,34 @@ Reviewed against [`BACKWARD_COMPATIBILITY.md`](../../BACKWARD_COMPATIBILITY.md):
 - `packages/cache/AGENTS.md`
 - `packages/create-app/AGENTS.md`
 - `BACKWARD_COMPATIBILITY.md`
+- `.ai/lessons/request-path-work-runs-per-call.md`
+- `.ai/lessons/concurrent-index-migrations-must-recover-from-invalid-build-stubs.md`
 
 ### Compliance Matrix
 
 | Rule Source | Rule | Status | Notes |
-|-------------|------|--------|-------|
+|---|---|---|---|
 | root `AGENTS.md` | No direct ORM relationships between modules | Compliant | No ORM relations added; `example` QA fixture resolves `SyncExternalIdMapping` via DI (`tryResolve`), never cross-module ORM imports |
-| root `AGENTS.md` | Filter by `organization_id` (and `tenant_id`) | Compliant | Every `SELECT EXISTS` probe binds `organization_id = ? AND tenant_id = ? AND deleted_at IS NULL`; empty string sentinels fail open without caching |
-| root `AGENTS.md` | Follow `BACKWARD_COMPATIBILITY.md` before touching any contract surface | Compliant | `ResponseEnricher.presenceGuard` and registry exports are strictly additive-only; `hasAnyWmsInventoryData` is deprecated with `earliest-removal=0.14.0` + `upgrade-notes/unreleased/` fragment |
-| root `AGENTS.md` | Structured logging (`createLogger`) and `reportError` on caught errors | Compliant | Uses `createLogger('shared').child({ component: 'umes.presence' })` + `reportTelemetryError` (`umes.presence_*_failed`) on every catch |
-| root `AGENTS.md` | Self-contained integration tests shipped with the feature | Compliant | Phase 4 updates `TC-CRM-UMES-SIDEBAR-001`, extends `TC-SHIP-019`, and adds self-contained E2E coverage for `wms_sales` and `sales` with full fixture cleanup |
+| root `AGENTS.md` | Filter by `organization_id` (and `tenant_id`) | Compliant | Every `SELECT EXISTS` probe binds `organization_id = ? AND tenant_id = ? AND deleted_at IS NULL`; Phase 4 adds the missing `tenant_id` filter to `sales/data/enrichers.ts` (`fetchMediaIds`) |
+| root `AGENTS.md` | Follow `BACKWARD_COMPATIBILITY.md` before touching any contract surface | Compliant | `ResponseEnricher.presenceGuard` and registry exports are strictly additive-only; `_meta.enrichedBy` parity preserved; intentional `wms.sales-order-inventory` empty-WMS `stockSummary: []` alignment and `hasAnyWmsInventoryData` deprecation (`earliest-removal=0.14.0`) documented in `upgrade-notes/unreleased/` |
+| root `AGENTS.md` | Structured logging (`createLogger`) and `reportError` on caught errors | Compliant | Uses `createLogger('shared').child({ component: 'umes.presence' })` + `reportTelemetryError` (`umes.presence_*` / `shared.response_enrichers_load_failed`) on every catch |
+| root `AGENTS.md` | Self-contained integration tests shipped with the feature | Compliant | Phase 3 migrates `TC-CRM-UMES-SIDEBAR-001` before adoption; Phase 4 extends `TC-SHIP-019` and adds isolated-org E2E freshness tests for `integrations`, `wms_sales`, and `sales` with full fixture cleanup |
 | root `AGENTS.md` (UI/DS/i18n/Money/Encryption) | DS tokens, shared UI primitives, i18n, `Money` value objects, `encryption.ts` maps | N/A | Backend infrastructure + boolean presence cache only; zero UI files, zero user-facing strings, zero monetary fields, zero new PII/encrypted columns |
 | `packages/shared/AGENTS.md` | Zero domain imports from `@open-mercato/core`; precise types (no `any`); low-cardinality telemetry labels (never `tenantId`) | Compliant | `enricher-presence*.ts` live in `packages/shared`, depend only on `@open-mercato/cache` and `@mikro-orm/core`, export strict `EnricherPresenceGuard`, and emit only closed `result` + `enricher.id` labels |
-| `packages/core/AGENTS.md` | Every API route file MUST export `openApi`; custom write routes MUST wire `runRouteMutationGuards`; declarative `metadata` with `requireAuth`/`requireFeatures` | Compliant | `apps/mercato/src/modules/example/api/qa-external-id-mappings/route.ts` exports `openApi`, declares `metadata` (`requireAuth: true`, `requireFeatures: ['integrations.manage']`), validates with Zod, and wires `runRouteMutationGuards` |
-| `packages/cache/AGENTS.md` | Resolve cache via DI (`container.resolve('cache')`), scope via `runWithCacheTenant`, attach tenant/org tags, post-commit invalidation outside `withAtomicFlush` | Compliant | All cache reads/writes/deletes resolve DI `cache`, run inside `runWithCacheTenant(tenantId, ...)`, attach `tenant:` / `organization:` / `umes:presence` tags, and invalidate strictly post-commit via `deferAfterTransactionCommit` |
-| `packages/create-app/AGENTS.md` | Mirror template equivalents (`yarn template:sync:fix`) | Compliant | Phase 4 mirrors `apps/mercato/src/modules/example/api/qa-external-id-mappings/route.ts` into `packages/create-app/template` |
+| `packages/core/AGENTS.md` + `.ai/lessons/request-path-work-runs-per-call.md` | `openApi`, `runRouteMutationGuards`, declarative `metadata`, single auth & container per request, explicit statement count | Compliant | `qa-external-id-mappings/route.ts` uses `beforeAuth` (404 when disabled), dispatcher `ctx.auth`, 1 `createRequestContainer()`, object-arg `resolveOrganizationScopeForRequest`, `runRouteMutationGuards`, `openApi`, and 1–2 SQL statements per method |
+| `packages/cache/AGENTS.md` | Resolve cache via DI, scope via `runWithCacheTenant`, attach tenant/org tags, post-commit invalidation outside `withAtomicFlush` | Compliant | All cache reads/writes/deletes resolve DI `cache`, run inside `runWithCacheTenant(tenantId, ...)`, attach `tenant:` / `organization:` / `umes:presence` tags, and invalidate strictly post-commit via `deferAfterTransactionCommit` |
+| `packages/create-app/AGENTS.md` | Mirror template equivalents (`yarn template:sync:fix`) | Compliant | Phase 3 mirrors `apps/mercato/src/modules/example/api/qa-external-id-mappings/route.ts` into `packages/create-app/template` |
+| `.ai/lessons/concurrent-index-migrations-must-recover-from-invalid-build-stubs.md` | Retry-safe concurrent index migrations | Compliant | `sync_external_id_mappings_org_tenant_idx` uses non-transactional `DROP INDEX CONCURRENTLY IF EXISTS` + `CREATE INDEX CONCURRENTLY` |
 
 ### Internal Consistency Check
 
 | Check | Status | Notes |
-|-------|--------|-------|
-| Data models match API contracts | Pass | All 10 watched tables verified to have `(organization_id, tenant_id, deleted_at)`; missing leading indexes added in Phase 3 |
-| API contracts match UI/UX section | Pass | No UI changes; response shapes of all 5 adopting enrichers preserved byte-for-byte |
-| Risks cover all write operations | Pass | Covers `CREATE`, `DELETE`, lifecycle/scope `UPDATE`, rollback/savepoint safety, `nativeDelete` / `getReference` delete edge cases, concurrent race, and QA endpoint exposure |
+|---|---|---|
+| Data models match API contracts | Pass | All 10 watched tables verified to have `(organization_id, tenant_id, deleted_at)`; `sales.catalog-image` gains `tenant_id` filter; `sync_external_id_mappings_org_tenant_idx` added in Phase 4 (`catalog_product_variants` already indexed) |
+| API contracts match UI/UX section | Pass | No UI code changes required; the other 4 adopting modules preserve responses byte-for-byte; `wms.sales-order-inventory` empty-WMS `stockSummary: []` alignment matches existing widget empty states and is documented in `upgrade-notes/unreleased/` |
+| Risks cover all write operations | Pass | Covers `CREATE`, `DELETE`, lifecycle/scope `UPDATE`, `freshEventManager: true` forks, non-web worker/scheduler/CLI processes, rollback/savepoint safety, whole-body `afterFlush` error boundary, audited non-UoW writes, in-process vs cross-process races, and `beforeAuth` QA endpoint gating |
 | Commands defined for all mutations | Pass | Presence guard performs zero domain mutations; QA fixture endpoint is `OM_INTEGRATION_TEST`-gated non-undoable test driver matching `qa-events` / `test-oauth-grants` |
-| Cache strategy covers all read APIs | Pass | Per-table key format, tags, 30 s TTL, single-flight coalescing, probe timeout budget, primary-DB read-after-write, and fail-open paths fully specified |
+| Cache strategy covers all read APIs | Pass | Per-table key format, tags, 30 s TTL, single-flight coalescing, in-process invalidation generations, `when` toggle cost, probe timeout budget, primary-DB read-after-write, and fail-open paths fully specified |
 
 ### Non-Compliant Items
 
@@ -580,14 +629,10 @@ None.
 ## Changelog
 
 ### 2026-12-23
-- Initial specification incorporating decisions on `presenceGuard` contract (`{ tables, emptyValue?, when?, ttlMs? }`), per-table cache keys with 30 s TTL safety net, `apps/mercato/src/modules/example` QA fixture endpoint, and `wms` (#13709) consolidation.
-
-### Review — 2026-12-23
-- **Reviewer**: Agent (full Spec Checklist audit + fresh-context `research` subagent for §1 scope cohesion)
-- **Scope Cohesion (§1)**: `COHESIVE` — single platform capability (centralized empty-scope presence guard + automatic ORM invalidation + immediate adopters/fixture migration).
-- **Security**: Passed — strict SQL table identifier allowlist + parameterized scope bindings; per-record `emptyValue` cloning prevents cross-request/tenant object mutation; QA fixture endpoint hard-gated by `OM_INTEGRATION_TEST=true`, `integrations.manage`, `resolveOrganizationScopeForRequest`, and `runRouteMutationGuards`.
-- **Performance**: Passed — added leading `(organization_id, tenant_id)` indexes on `sync_external_id_mappings` and `catalog_product_variants`, single-flight in-flight probe coalescing against 200-VU TTL-expiry stampedes, probe timeout cap (`<= 500 ms` fail-open), `items.length === 0` fast-path, and `UPDATE` lifecycle/scope column filtering.
-- **Cache**: Passed — per-table keys under `runWithCacheTenant`, post-commit `deferAfterTransactionCommit` `cache.delete`, explicit ban on `presenceGuard` + `cacheableOnListHit: true`, and throttled telemetry when cache is unavailable on invalidation.
-- **Commands**: Passed — zero new domain mutations; QA fixture uses DI-resolved `SyncExternalIdMapping` (decoupled).
-- **Risks**: Passed — audited all `upsert`/`insert`/`native*`/raw SQL writes across the 10 watched tables and documented `getReference` delete + `CREATE INDEX` lock considerations.
-- **Verdict**: Approved
+- Initial specification for central `ResponseEnricher.presenceGuard`, per-table cached `SELECT EXISTS` evaluation, automatic post-commit MikroORM invalidation, `example` QA fixture endpoint, and `wms` (#13709) consolidation.
+- **Audit Round 1 revisions (owner decisions `1A, 2B, 3A` + verified codebase corrections):**
+  - **C1 (1A):** Load `enrichers.generated.ts` in `loadBootstrapDataWithActiveEsbuild` (`dynamicLoader.ts`) so worker, scheduler, and CLI processes populate `watchedTables`; clarified single-host `CACHE_STRATEGY=memory` cross-process behavior and added a separate-process Redis invalidation test.
+  - **C2 (2B):** Declared intentional `wms.sales-order-inventory` empty-WMS alignment (`stockSummary: []` via `EMPTY_ENRICHMENT`, matching #13709) with `upgrade-notes/unreleased/` entry and order-with-lines unit test.
+  - **C3:** Added missing `tenant_id` filter to `sales/data/enrichers.ts` (`fetchMediaIds`); corrected non-UoW write audit to list all 3 sites; preserved `_meta.enrichedBy` parity on `when: false` and scoped `items.length === 0` shortcut to guarded enrichers only; dropped redundant `catalog_product_variants_org_tenant_idx` (already covered by `catalog_product_variants_sku_unique`).
+  - **C4 & C5:** Moved QA fixture endpoint + `externalIdsFixture.ts` migration into Phase 3 ahead of Phase 4 adoption; added `Depends on` and `Exit gate` to every phase plus an Acceptance Criteria & Traceability matrix with SQL-count and #14074 load oracles.
+  - **I1 (3A), I2, I3, I4, QA route & N1–N4:** Added bounded in-process invalidation generations + in-flight probe eviction; moved subscriber registration to ORM config (`mikro.ts`) with whole-body `afterFlush` error boundary; specified isolated-org + pre-created host record protocol for E2E freshness tests; documented `when` toggle cost; updated QA route to use `beforeAuth`, `ctx.auth`, 1 container, object-arg `resolveOrganizationScopeForRequest`, and explicit SQL counts; fixed telemetry label/error counts (`invalidate_unavailable`, 5 error codes); switched index migration to retry-safe non-transactional `DROP/CREATE INDEX CONCURRENTLY`; noted other out-of-band SQL test specs.
