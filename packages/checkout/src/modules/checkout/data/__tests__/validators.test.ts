@@ -15,6 +15,7 @@ import {
   publicSubmitSchema,
   updateLinkSchema,
   updateTemplateSchema,
+  withSimpleCheckoutPricingDefault,
 } from '../validators'
 
 const TEMPLATE_ID = '020b29c5-db01-4ee3-8080-1d9b185c5e29'
@@ -426,7 +427,9 @@ describe('checkout link settings', () => {
   })
 
   test('a simple checkout link skips pricing consistency and defaults pricingMode to fixed', () => {
-    const link = createLinkSchema.parse({ name: 'Cart link', checkoutType: 'simple_checkout', gatewayProviderKey: 'mock' })
+    const link = createLinkSchema.parse(
+      withSimpleCheckoutPricingDefault({ name: 'Cart link', checkoutType: 'simple_checkout', gatewayProviderKey: 'mock' }),
+    )
     expect(link.pricingMode).toBe('fixed')
     expect(link.fixedPriceAmount).toBeUndefined()
 
@@ -439,7 +442,8 @@ describe('checkout link settings', () => {
     expect(template.pricingMode).toBe('custom_amount')
 
     expect(updateLinkSchema.safeParse({ id: TEMPLATE_ID, checkoutType: 'simple_checkout', pricingMode: 'price_list' }).success).toBe(true)
-    expect(createLinkSchema.safeParse({ name: 'Cart link', checkoutType: 'simple_checkout' }).success).toBe(false)
+    expect(createLinkSchema.safeParse(withSimpleCheckoutPricingDefault({ name: 'Cart link', checkoutType: 'simple_checkout' })).success).toBe(false)
+    expect(withSimpleCheckoutPricingDefault({ checkoutType: 'pay_link' })).toEqual({ checkoutType: 'pay_link' })
   })
 
   test('a pay link keeps pricing consistency', () => {

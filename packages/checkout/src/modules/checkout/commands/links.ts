@@ -16,7 +16,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { PaymentGatewayService } from '@open-mercato/core/modules/payment_gateways/lib/gateway-service'
 import { CheckoutLink, CheckoutLinkTemplate, CheckoutTransaction } from '../data/entities'
-import { createLinkSchema, updateLinkSchema } from '../data/validators'
+import { createLinkSchema, withSimpleCheckoutPricingDefault, updateLinkSchema } from '../data/validators'
 import { CHECKOUT_ENTITY_IDS } from '../lib/constants'
 import {
   ensureGatewayProviderConfigured,
@@ -77,7 +77,7 @@ async function resolveRestoredLinkSlug(
 const createLinkCommand: CommandHandler<Record<string, unknown>, { id: string; slug: string; roundedAmounts?: CheckoutRoundedAmount[] }> = {
   id: 'checkout.link.create',
   async execute(rawInput, ctx) {
-    const { parsed, customFields } = parseCheckoutInput(rawInput, createLinkSchema.parse)
+    const { parsed, customFields } = parseCheckoutInput(withSimpleCheckoutPricingDefault(rawInput), createLinkSchema.parse)
     const scope = resolveCommandScope(ctx)
     const em = ctx.container.resolve('em') as EntityManager
     const dataEngine = ctx.container.resolve('dataEngine') as DataEngine

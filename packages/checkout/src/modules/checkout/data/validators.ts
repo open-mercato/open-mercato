@@ -236,7 +236,7 @@ export function assertExactCustomAmountRange(value: ExactCustomAmountRangeInput)
   }])
 }
 
-function defaultSimpleCheckoutPricingMode(value: unknown): unknown {
+export function withSimpleCheckoutPricingDefault(value: unknown): unknown {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return value
   const source = value as Record<string, unknown>
   if (source.checkoutType !== 'simple_checkout' || source.pricingMode != null) return value
@@ -254,10 +254,7 @@ function refineCreatedContent(value: z.infer<typeof checkoutContentSchema>, ctx:
   }
 }
 
-export const createTemplateSchema = z.preprocess(
-  defaultSimpleCheckoutPricingMode,
-  checkoutContentSchema.superRefine(refineCreatedContent),
-)
+export const createTemplateSchema = checkoutContentSchema.superRefine(refineCreatedContent)
 
 function applyPartialPricingConsistency(value: Record<string, unknown>, ctx: z.RefinementCtx) {
   if (!value.pricingMode || value.checkoutType === 'simple_checkout') return
@@ -285,13 +282,10 @@ export const updateTemplateSchema = checkoutContentUpdateSchema.extend({
   }
 })
 
-export const createLinkSchema = z.preprocess(
-  defaultSimpleCheckoutPricingMode,
-  checkoutContentSchema.extend({
-    templateId: z.string().uuid('checkout.validation.common.invalidUuid').optional().nullable(),
-    slug: optionalTrimmedString,
-  }).superRefine(refineCreatedContent),
-)
+export const createLinkSchema = createTemplateSchema.safeExtend({
+  templateId: z.string().uuid('checkout.validation.common.invalidUuid').optional().nullable(),
+  slug: optionalTrimmedString,
+})
 
 export const CHECKOUT_LINK_CART_TEMPLATE_LINES_MAX = 100
 export const CHECKOUT_LINK_CART_TEMPLATE_QUANTITY_MAX = 10000

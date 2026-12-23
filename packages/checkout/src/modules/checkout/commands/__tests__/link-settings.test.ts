@@ -219,6 +219,19 @@ describe('link settings write path', () => {
     expect(link.gatewayProviderKey).toBe('mock')
   })
 
+  it('answers 422 when a template update sets a flat rate the stored gateway does not support', async () => {
+    registerPaymentGatewayDescriptor({ providerKey: 'eur_only', label: 'EUR only', sessionConfig: { supportedCurrencies: ['EUR'] } })
+    const template = storedLink({ id: TEMPLATE_ID, gatewayProviderKey: 'eur_only' })
+    delete template.slug
+    mockFindOneWithDecryption.mockResolvedValue(template)
+    const { ctx } = makeContext(template)
+    await expect(execute('checkout.template.update', {
+      id: TEMPLATE_ID,
+      flatRateShipping: { amount: '5', currencyCode: 'USD' },
+    }, ctx)).rejects.toMatchObject({ status: 422 })
+    expect(template.flatRateShipping).toMatchObject({ amount: '9.9', currencyCode: 'USD' })
+  })
+
   it('updates, clears and keeps the link settings on update', async () => {
     const link = storedLink()
     mockFindOneWithDecryption.mockResolvedValue(link)
