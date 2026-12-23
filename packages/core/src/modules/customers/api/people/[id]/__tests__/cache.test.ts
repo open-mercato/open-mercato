@@ -240,6 +240,7 @@ describe('GET /api/customers/people/[id] — caching (issue #3663)', () => {
       `crud:customers.person.company.link:tenant:${TENANT_ID}:org:${ORG_ID}:collection`,
       `crud:customers.interaction:tenant:${TENANT_ID}:org:${ORG_ID}:collection`,
       `crud:customers.activity:tenant:${TENANT_ID}:org:${ORG_ID}:collection`,
+      `crud:customers.deal:tenant:${TENANT_ID}:org:${ORG_ID}:collection`,
     ])
   })
 

@@ -50,6 +50,7 @@ function makeEm(deal: CustomerDeal | null) {
       ctor === CustomerDeal && deal && where.id === deal.id ? deal : null,
     ),
     find: jest.fn(async () => []),
+    count: jest.fn(async () => 0),
     nativeDelete: jest.fn(async () => 0),
     create: jest.fn((_ctor: unknown, payload: Record<string, unknown>) => ({ ...payload })),
     persist: jest.fn(),
