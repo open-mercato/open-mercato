@@ -61,7 +61,7 @@ describe('GET /api/workflows/instances/[id]/steps', () => {
     expect(metadata.requireFeatures).toEqual(['workflows.instances.view'])
   })
 
-  test('returns the step executions in entry order', async () => {
+  test('returns the step executions in entry order and omits deprecated executionTimeMs', async () => {
     const steps = [
       {
         id: 'step-instance-1',
@@ -72,6 +72,8 @@ describe('GET /api/workflows/instances/[id]/steps', () => {
         status: 'COMPLETED',
         inputData: { orderId: 'o-1' },
         outputData: { ok: true },
+        enteredAt: '2026-07-29T10:00:00.000Z',
+        exitedAt: '2026-07-29T10:00:01.000Z',
         executionTimeMs: 42,
         retryCount: 0,
       },
@@ -85,7 +87,23 @@ describe('GET /api/workflows/instances/[id]/steps', () => {
     const body = await response.json()
 
     expect(response.status).toBe(200)
-    expect(body.data).toEqual(steps.map((step) => ({ ...step, deferredAgent: null })))
+    expect(body.data).toEqual([
+      {
+        id: 'step-instance-1',
+        workflowInstanceId: testInstanceId,
+        stepId: 'validate',
+        stepName: 'Validate',
+        stepType: 'AUTOMATED',
+        status: 'COMPLETED',
+        inputData: { orderId: 'o-1' },
+        outputData: { ok: true },
+        enteredAt: '2026-07-29T10:00:00.000Z',
+        exitedAt: '2026-07-29T10:00:01.000Z',
+        retryCount: 0,
+        deferredAgent: null,
+      },
+    ])
+    expect(body.data[0]).not.toHaveProperty('executionTimeMs')
     expect(body.pagination).toEqual({
       total: 1,
       limit: STEP_INSTANCE_PAGE_SIZE_MAX,

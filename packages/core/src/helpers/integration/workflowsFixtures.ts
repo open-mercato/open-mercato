@@ -1057,7 +1057,6 @@ export type StepInstanceSnapshot = {
   errorData?: Record<string, unknown> | null;
   enteredAt?: string | null;
   exitedAt?: string | null;
-  executionTimeMs?: number | null;
   retryCount?: number;
 };
 

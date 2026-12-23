@@ -747,7 +747,6 @@ export const workflowStepInstanceRowSchema = z.object({
   errorData: z.unknown().nullable().optional(),
   enteredAt: z.string().nullable().optional(),
   exitedAt: z.string().nullable().optional(),
-  executionTimeMs: z.number().int().nullable().optional(),
   retryCount: z.number().int().nonnegative(),
   deferredAgent: z
     .object({

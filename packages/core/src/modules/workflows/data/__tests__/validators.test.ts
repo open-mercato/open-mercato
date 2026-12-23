@@ -1514,7 +1514,6 @@ describe('Workflows Validators', () => {
       errorData: null,
       enteredAt: new Date('2025-01-01T10:00:00Z'),
       exitedAt: null,
-      executionTimeMs: null,
       retryCount: 0,
       tenantId: '123e4567-e89b-12d3-a456-426614174000',
       organizationId: '123e4567-e89b-12d3-a456-426614174001',

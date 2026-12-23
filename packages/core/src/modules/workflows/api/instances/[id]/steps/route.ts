@@ -5,9 +5,9 @@
  * - GET /api/workflows/instances/[id]/steps - Per-step execution record
  *
  * `StepInstance` has always recorded `inputData`, `outputData`, `errorData`,
- * `executionTimeMs` and `retryCount`, but until this route no API or page read
- * any of it. The per-step I/O inspector and the run Gantt both need it, so the
- * read surface comes first.
+ * `enteredAt`, `exitedAt` and `retryCount`, but until this route no API or page
+ * read any of it. The per-step I/O inspector and the run Gantt both need it, so
+ * the read surface comes first.
  */
 
 import { NextRequest, NextResponse } from 'next/server'
@@ -109,12 +109,16 @@ export async function GET(request: NextRequest, context: RouteContext) {
 
     // A step waiting for an external agent carries a server-only envelope (the
     // run's principal and subject) on `outputData`; only its state and run id
-    // leave the server.
-    const data = steps.map((step: StepInstance) => ({
-      ...step,
-      outputData: stripDeferredEnvelope(step.outputData),
-      deferredAgent: summarizeDeferredEnvelope(step.outputData),
-    }))
+    // leave the server. Also omit the deprecated `executionTimeMs` property if
+    // ever present on a hydrated row.
+    const data = steps.map((step: StepInstance) => {
+      const { executionTimeMs: _deprecatedExecutionTimeMs, ...rest } = step
+      return {
+        ...rest,
+        outputData: stripDeferredEnvelope(step.outputData),
+        deferredAgent: summarizeDeferredEnvelope(step.outputData),
+      }
+    })
 
     return NextResponse.json({
       data,
@@ -136,7 +140,7 @@ export const openApi = {
     GET: {
       summary: 'Get workflow instance step executions',
       description:
-        'List the step executions recorded for a workflow instance, including per-step input, output, error payload, duration and attempt count.',
+        'List the step executions recorded for a workflow instance, including per-step input, output, error payload, timestamps and attempt count.',
       tags: ['Workflows'],
       params: z.object({
         id: z.string().uuid(),

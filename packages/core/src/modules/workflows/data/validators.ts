@@ -1471,7 +1471,6 @@ export const createStepInstanceSchema = z.object({
   errorData: z.any().optional().nullable(),
   enteredAt: dateOrNull.optional(),
   exitedAt: dateOrNull.optional(),
-  executionTimeMs: z.number().int().min(0).optional().nullable(),
   retryCount: z.number().int().min(0).default(0),
   tenantId: uuid,
   organizationId: uuid,
