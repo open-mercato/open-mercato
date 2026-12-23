@@ -354,6 +354,7 @@ export default function EditCustomerGroupPage({ params }: { params?: { id?: stri
           }
           optimisticLockUpdatedAt={initialValues?.updatedAt}
           readOnly={!canManageGroup}
+          readOnlyDisplay={!canManageGroup ? 'readable' : undefined}
           readOnlyOverlay={(
             <div className="rounded-xl border border-border/70 bg-background/95 px-4 py-3 text-sm text-muted-foreground shadow-sm">
               {t(

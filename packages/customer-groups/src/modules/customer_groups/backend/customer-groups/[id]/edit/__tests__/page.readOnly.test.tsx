@@ -112,6 +112,7 @@ describe('customer group edit page — access', () => {
     render(<EditCustomerGroupPage params={{ id: GROUP_ID }} />)
     await waitFor(() => expect(crudFormPropsCapture.current?.isLoading).toBe(false))
     expect(crudFormPropsCapture.current?.readOnly).toBe(true)
+    expect(crudFormPropsCapture.current?.readOnlyDisplay).toBe('readable')
     expect(termsPropsCapture.current?.canManage).toBe(false)
     render(<>{crudFormPropsCapture.current?.readOnlyOverlay as React.ReactNode}</>)
     expect(
@@ -124,6 +125,7 @@ describe('customer group edit page — access', () => {
     render(<EditCustomerGroupPage params={{ id: GROUP_ID }} />)
     await waitFor(() => expect(crudFormPropsCapture.current?.isLoading).toBe(false))
     expect(crudFormPropsCapture.current?.readOnly).toBe(false)
+    expect(crudFormPropsCapture.current?.readOnlyDisplay).toBeUndefined()
     expect(termsPropsCapture.current?.canManage).toBe(true)
   })
 })
