@@ -66,7 +66,6 @@ export async function GET(
         const { providerId } = resolveSchedulerTriggerSelection()
         usesPostgresOccurrences = providerId === 'open-mercato/postgres'
           || providerId === '@open-mercato/scheduler-provider-postgres'
-          || providerId === '@open-mercato/scheduler-trigger-postgres'
       } catch {
         usesPostgresOccurrences = false
       }

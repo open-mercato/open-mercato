@@ -6471,7 +6471,7 @@
         "empty": []
       },
       "customers": {
-        "count": 767,
+        "count": 765,
         "identical": [
           "customers.activities.calendar.eventsSummary",
           "customers.activities.calendar.hoursMinutesShort",
@@ -7084,7 +7084,6 @@
           "customers.schedule.visibility",
           "customers.schedule.visibility.public",
           "customers.schedule.visibility.team",
-          "customers.search.badge.person",
           "customers.search.fallback.person",
           "customers.tags.manage.addValue",
           "customers.tags.manage.badge.required",
@@ -7230,7 +7229,6 @@
           "customers.schedule.to",
           "customers.schedule.types.call",
           "customers.schedule.types.task",
-          "customers.search.badge.deal",
           "customers.search.fallback.deal",
           "customers.tags.manage.badge.system",
           "customers.tags.manage.columns.icon",

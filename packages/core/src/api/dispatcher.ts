@@ -25,6 +25,11 @@ import {
   recordTelemetryHttpDuration,
   reportTelemetryError,
 } from '@open-mercato/shared/lib/telemetry/runtime'
+import {
+  buildClearSessionCookieOptions,
+  getStaffAuthCookieName,
+  getStaffSessionCookieName,
+} from '@open-mercato/shared/lib/auth/cookies'
 import { attachTrustedAuthContext, resolveAuthFromRequestDetailed, shareDispatcherAuthResolution } from '@open-mercato/shared/lib/auth/server'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -137,8 +142,9 @@ function clearStaffAuthCookies(response: Response): Response {
         statusText: response.statusText,
         headers: response.headers,
       })
-  nextResponse.cookies.set('auth_token', '', { path: '/', maxAge: 0 })
-  nextResponse.cookies.set('session_token', '', { path: '/', maxAge: 0 })
+  const clearOptions = buildClearSessionCookieOptions()
+  nextResponse.cookies.set(getStaffAuthCookieName(), '', clearOptions)
+  nextResponse.cookies.set(getStaffSessionCookieName(), '', clearOptions)
   return nextResponse
 }
 

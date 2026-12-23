@@ -119,8 +119,6 @@
     "packages/scheduler-provider-bullmq": "Pre-existing gap on main when this check was brought up to date (#5866); write the package sheet the next time this package is worked on.",
     "packages/scheduler-provider-local": "Pre-existing gap on main when this check was brought up to date (#5866); write the package sheet the next time this package is worked on.",
     "packages/scheduler-provider-postgres": "Pre-existing gap on main when this check was brought up to date (#5866); write the package sheet the next time this package is worked on.",
-    "packages/scheduler-trigger-bullmq": "Pre-existing gap on main when this check was brought up to date (#5866); write the package sheet the next time this package is worked on.",
-    "packages/scheduler-trigger-postgres": "Pre-existing gap on main when this check was brought up to date (#5866); write the package sheet the next time this package is worked on.",
     "packages/search-token-provider-postgres": "Pre-existing gap on main when this check was brought up to date (#5866); write the package sheet the next time this package is worked on.",
     "packages/shared/src/modules/analytics": "Pre-existing gap on main when this check was brought up to date (#5866); write the sheet the next time this module is worked on.",
     "packages/shared/src/modules/dashboard": "Framework subsystem under packages/shared rather than a tenant-facing module; packages/shared/AGENTS.md is its guidance.",

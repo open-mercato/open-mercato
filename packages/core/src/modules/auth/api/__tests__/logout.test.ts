@@ -477,6 +477,44 @@ describe('POST /api/auth/logout — auth.logout event', () => {
     expect(res.headers.get('location')).toBe('http://localhost/login')
     expect(res.headers.get('set-cookie') ?? '').toContain('auth_token=;')
   })
+
+  it('reads and clears __Host- session cookies with Secure when OM_SESSION_COOKIE_PREFIX=__Host-', async () => {
+    const prev = process.env.OM_SESSION_COOKIE_PREFIX
+    process.env.OM_SESSION_COOKIE_PREFIX = '__Host-'
+    try {
+      const res = await POST(new Request('https://app.example.test/api/auth/logout', {
+        method: 'POST',
+        headers: {
+          cookie: `__Host-auth_token=${encodeURIComponent(buildAuthToken())}; __Host-session_token=prefixed-refresh`,
+        },
+      }))
+
+      expect(res.status).toBe(303)
+      expect(deleteSessionById).toHaveBeenCalledWith(sessionId)
+      expect(deleteSessionByToken).toHaveBeenCalledWith('prefixed-refresh')
+      const setCookies = res.headers.getSetCookie()
+      const authClear = setCookies.find((entry) => entry.startsWith('__Host-auth_token=;'))
+      const sessionClear = setCookies.find((entry) => entry.startsWith('__Host-session_token=;'))
+      expect(authClear).toContain('Secure')
+      expect(authClear).toContain('Path=/')
+      expect(sessionClear).toContain('Secure')
+      expect(sessionClear).toContain('Path=/')
+    } finally {
+      if (prev === undefined) delete process.env.OM_SESSION_COOKIE_PREFIX
+      else process.env.OM_SESSION_COOKIE_PREFIX = prev
+    }
+  })
+
+  it('clears cookies without revoking an ambiguous token when duplicate session cookies are present', async () => {
+    const res = await POST(new Request('http://localhost/api/auth/logout', {
+      method: 'POST',
+      headers: { cookie: 'auth_token=a; auth_token=b' },
+    }))
+
+    expect(res.status).toBe(303)
+    expect(deleteSessionById).not.toHaveBeenCalled()
+    expect(res.headers.get('set-cookie') ?? '').toContain('auth_token=;')
+  })
 })
 
 describe('logout route — CSRF hardening (POST-only)', () => {

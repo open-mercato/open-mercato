@@ -1229,6 +1229,22 @@ Phases 1 and 2 unblock the rest of the ecommerce suite. Phase 3 is required by c
 
 ---
 
+### Follow-up #6728 — customer-group write audit
+
+The existing group, membership, terms, and reorder endpoints use the command bus
+for writes. Each successful mutation records an undoable action. Preserve route
+ACLs, tenant and customer-organization boundaries, optimistic locks, request and
+response shapes, and lifecycle events. Undo restores the recorded changes in a
+transaction and refreshes the affected caches and indexes. A conflicting later
+write or an out-of-scope record prevents replay. The organization-restricted
+membership list uses the existing bounded customer join.
+
+#### Follow-up implementation progress
+
+- [x] 1.1 Route group and membership CRUD writes through commands and cover execute and undo.
+- [x] 1.2 Route terms saves through a command and make reorder undoable.
+- [ ] 1.3 Verify the existing bounded membership list and cover API writes and undo from the action log.
+
 ## 15) Open Questions
 
 1. **Rule-driven membership** — `source: 'rule'` is in the model but no rule engine is specified. Automatic assignment ("all customers with >100k lifetime revenue join Wholesale") is a natural fit for `business_rules`. *Deferred; the enum value reserves the space.*
@@ -1421,6 +1437,12 @@ The buyer's own story for a refused on-account order is checkout's **US-B3**. Si
 - Money (RL-13): the subscriber validates the payload with zod (`moneySnapshotSchema`, uuid ids, `sourceType` enum) and renders the snapshot amounts; two body keys, `creditLimitExceeded.body` (refusal) and `creditLimitExceeded.auditBody` (audit finding). The audit restores sum and balances with the credit service's `restoreExposure` and compares with `moneyEquals` / `compareMoney`.
 - Audit (§11 amended): one statement per page of 200 accounts reads the sum and the balances at the latest `created_at`; drifting when none equals the sum (same-millisecond ties). Read-only; never emits `credit.limit_exceeded`. Error reporting: `customer_groups.credit_exposure_drift`, `.credit_exposure_audit_account_failed` (run continues), `.credit_exposure_audit_failed` (rethrown), `.credit_limit_notification_failed` (subscriber rethrows), `.credit_event_scope_mismatch`, `.schedules.register_failed`.
 - Tests: unit suites for the lookups, the notification helper, the subscriber, the worker, the schedules and the upgrade action; a PostgreSQL audit suite (zero drift on a ledger written by reserve, release, settle and adjust; a tie at the latest `created_at`; an altered balance; organization isolation); Playwright TC-CGRP-040. A refused checkout reservation cannot be triggered over HTTP until CH6a.
+
+### 2026-12-18 (Customer-group write audit, #6728)
+
+- Group and membership mutations, terms saves, and group reordering record the operation in the action log. The response includes the standard operation header. Replaying a write requires the current manage feature and tenant and customer-organization scope.
+- Undo restores the previous default, the group-delete cascade, and exact original priorities. Cache and query-index refreshes follow a successful commit.
+- Integration coverage. `TC-CGRP-041` exercises the write endpoints, reads the corresponding entries through the action-log API, and uses the same undo endpoint as the admin action-log UI. `TC-CGRP-027` covers the organization-restricted list without a customer filter.
 
 ### 2026-12-18 (Release 5 re-landing step SA3 implemented, #13164)
 
