@@ -547,6 +547,15 @@ interface CustomerPurchaseApprovalService {
 
   getApproval(input: { scope: CommerceScope; approvalId: string }): Promise<ApprovalView | null>
 
+  // Optional, read-only (rev for cart CA7, RL-65): the buyer checks of requestApproval that end in
+  // invalid_buyer, answered as { eligible: false, reason: 'company_required' } instead of thrown.
+  // requestApproval runs the same checks, so the two never drift. No write, no event.
+  checkRequestEligibility?(input: {
+    scope: CommerceScope
+    buyer: { customerIds: string[] }
+    requestedBy: { actorType: 'customer_user'; actorId: string }
+  }): Promise<{ eligible: true } | { eligible: false; reason: 'company_required' }>
+
   // The pending request for the subject, or null.
   getActiveApprovalForSubject(input: {
     scope: CommerceScope
@@ -1375,6 +1384,10 @@ The buyer's own story for a refused on-account order is checkout's **US-B3**. Si
 ---
 
 ## 18) Changelog
+
+### 2026-12-22 (cart re-landing step CA7, RL-65)
+
+- §6: optional read-only `checkRequestEligibility` on `CustomerPurchaseApprovalService`. It runs the buyer checks of `requestApproval` that end in `invalid_buyer` and answers `{ eligible: false, reason: 'company_required' }` instead of throwing; `requestApproval` uses it. The cart reads it to tell a storefront before the click that a person buyer cannot request approval (cart §10.1 `approvalRequest`). Additive on a STABLE service type.
 
 ### 2026-12-21 (Credit panel extensions, #8421)
 
