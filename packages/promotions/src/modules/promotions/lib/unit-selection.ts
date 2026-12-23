@@ -287,18 +287,18 @@ function buildUnitGroups(qualifyingItems: EnrichedEvaluateItem[], allItems: Enri
   return groups
 }
 
-function compareUnitGroups(a: UnitLineGroup, b: UnitLineGroup, selector: QuantityCapSelector | null): number {
+function compareUnitGroups(left: UnitLineGroup, right: UnitLineGroup, selector: QuantityCapSelector | null): number {
   if (selector === 'cheapest' || selector === 'nth') {
-    const priceDiff = compareDecimals(parseDecimal(a.item.unitPriceNet) ?? 0, parseDecimal(b.item.unitPriceNet) ?? 0)
+    const priceDiff = compareDecimals(parseDecimal(left.item.unitPriceNet) ?? 0, parseDecimal(right.item.unitPriceNet) ?? 0)
     if (priceDiff !== 0) return priceDiff
   } else if (selector === 'most_expensive') {
-    const priceDiff = compareDecimals(parseDecimal(b.item.unitPriceNet) ?? 0, parseDecimal(a.item.unitPriceNet) ?? 0)
+    const priceDiff = compareDecimals(parseDecimal(right.item.unitPriceNet) ?? 0, parseDecimal(left.item.unitPriceNet) ?? 0)
     if (priceDiff !== 0) return priceDiff
   } else {
-    if (a.sourceIndex !== b.sourceIndex) return a.sourceIndex - b.sourceIndex
+    if (left.sourceIndex !== right.sourceIndex) return left.sourceIndex - right.sourceIndex
   }
-  if (a.item.lineId !== b.item.lineId) return a.item.lineId < b.item.lineId ? -1 : 1
-  return a.sourceIndex - b.sourceIndex
+  if (left.item.lineId !== right.item.lineId) return left.item.lineId < right.item.lineId ? -1 : 1
+  return left.sourceIndex - right.sourceIndex
 }
 
 function selectUnitsForUnitTarget(
@@ -307,7 +307,7 @@ function selectUnitsForUnitTarget(
   cap: QuantityCapConfig,
 ): UnitSelection {
   const groups = buildUnitGroups(qualifyingItems, allItems)
-  const ordered = [...groups].sort((a, b) => compareUnitGroups(a, b, cap.selector))
+  const ordered = [...groups].sort((left, right) => compareUnitGroups(left, right, cap.selector))
 
   if (cap.selector === 'nth') {
     const position = cap.nthPosition ?? 0
