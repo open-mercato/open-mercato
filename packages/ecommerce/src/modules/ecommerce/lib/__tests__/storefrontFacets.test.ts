@@ -1,7 +1,9 @@
+import { CATALOG_PRODUCT_FILTER_JOINS } from '@open-mercato/core/modules/catalog/lib/productFilters'
 import type { TranslationMap } from '../storefrontCatalogSupport'
 import {
   countStorefrontFacets,
   labelStorefrontCountFacets,
+  queryStorefrontProductUniverse,
   storefrontAvailabilityFacet,
   storefrontCountFacetCacheParts,
   storefrontFacetTranslationRequests,
@@ -285,5 +287,23 @@ describe('storefront facet helpers', () => {
     const index = storefrontFacetVariantIndex(source())
     expect(index.get('p3')).toEqual(['v31', 'v32'])
     expect(index.get('p1')).toEqual([])
+  })
+
+  it('wires CATALOG_PRODUCT_FILTER_JOINS when querying the storefront product universe', async () => {
+    const query = jest.fn().mockResolvedValue({ items: [{ id: 'p1', product_type: 'simple', option_schema_id: null }], total: 1 })
+    const runtime = {
+      queryEngine: { query },
+      scope: { tenantId: 'tenant-1', organizationId: 'org-1', withDeleted: false, filters: {} },
+    } as unknown as Parameters<typeof queryStorefrontProductUniverse>[0]
+
+    const result = await queryStorefrontProductUniverse(runtime, { 'product_tag.tag_id': { $in: ['t-sale'] } }, 50)
+    expect(result).toEqual([{ id: 'p1', product_type: 'simple', option_schema_id: null }])
+    expect(query).toHaveBeenCalledWith(
+      'catalog:catalog_product',
+      expect.objectContaining({
+        joins: CATALOG_PRODUCT_FILTER_JOINS,
+        filters: { 'product_tag.tag_id': { $in: ['t-sale'] } },
+      }),
+    )
   })
 })

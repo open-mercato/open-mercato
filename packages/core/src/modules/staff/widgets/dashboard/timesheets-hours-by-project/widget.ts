@@ -6,6 +6,14 @@ const HoursByProjectWidget = lazyDashboardWidget(() => import('./widget.client')
 const widget: DashboardWidgetModule<HoursByProjectSettings> = {
   metadata: {
     id: 'staff.timesheets.hoursByProject',
+    visualization: 'bar',
+    intent: {
+      answers: ['Where did the team spend its hours?'],
+      whenToUse: 'Agency, services and project goals.',
+      whenNotToUse: 'Commerce goals.',
+      maxPerView: 1,
+      placement: 'middle',
+    },
     title: 'Hours by Project',
     description: 'Tracked hours grouped by project for a selected period',
     features: ['dashboards.view', 'analytics.view', 'staff.timesheets.view'],

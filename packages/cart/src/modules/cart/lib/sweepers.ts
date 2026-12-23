@@ -173,7 +173,12 @@ function buildAbandonedPayload(cart: Cart, lineCount: number | null): Record<str
   }
 }
 
-type CartLifecycleEventId = 'cart.cart.abandoned' | 'cart.cart.expired' | 'cart.cart.purged' | 'cart.lock.timed_out'
+type CartLifecycleEventId =
+  | 'cart.cart.abandoned'
+  | 'cart.cart.expired'
+  | 'cart.cart.purged'
+  | 'cart.lock.timed_out'
+  | 'cart.proposal.expired'
 
 // Best-effort, same reasoning as every other background sweep in this codebase (e.g.
 // warranty_claims' `logClaimSweepError`): the DB transition already committed by the time this
@@ -193,7 +198,7 @@ async function emitCartLifecycleEvent(
     })
   } catch (error) {
     logger.warn(`${workerLabel} failed to emit ${eventId}`, {
-      cartId: payload.cartId,
+      cartId: payload.cartId ?? payload.proposalCartId,
       error: error instanceof Error ? error.message : error,
     })
   }
@@ -351,6 +356,131 @@ export async function sweepExpiredCarts(
   return { transitioned }
 }
 
+type ProposalAuthorSummary = { actorType: string | null; actorId: string | null; lineCount: number }
+
+/**
+ * The author and live customer-line count of every proposal on a page, in one query (§11): the author is the
+ * lowest-numbered live customer line's. Best effort, because the page already transitioned: a failed read is
+ * logged and reported and answers `null`, so the page's events still fire with null author fields.
+ */
+async function summarizeProposalAuthors(
+  em: EntityManager,
+  scope: CartSweepScope,
+  cartIds: string[],
+): Promise<Map<string, ProposalAuthorSummary> | null> {
+  const summaries = new Map<string, ProposalAuthorSummary & { lineNumber: number }>()
+  if (cartIds.length === 0) return summaries
+  try {
+    const lines = (await findWithDecryption(
+      em,
+      CartLine,
+      { cartId: { $in: cartIds }, tenantId: scope.tenantId, origin: 'customer' as const, deletedAt: null },
+      { fields: ['id', 'cartId', 'lineNumber', 'addedByActorType', 'addedByActorId'] },
+      { tenantId: scope.tenantId },
+    )) as CartLine[]
+    for (const line of lines) {
+      const current = summaries.get(line.cartId)
+      if (!current) {
+        summaries.set(line.cartId, {
+          actorType: line.addedByActorType ?? null,
+          actorId: line.addedByActorId ?? null,
+          lineCount: 1,
+          lineNumber: line.lineNumber,
+        })
+        continue
+      }
+      current.lineCount += 1
+      if (line.lineNumber < current.lineNumber) {
+        current.lineNumber = line.lineNumber
+        current.actorType = line.addedByActorType ?? null
+        current.actorId = line.addedByActorId ?? null
+      }
+    }
+    return summaries
+  } catch (error) {
+    logger.warn('cart:expire-proposals failed to read the customer lines of a swept page', {
+      cartIds,
+      error: error instanceof Error ? error.message : error,
+    })
+    reportTelemetryError(error, { module: 'cart', code: 'cart.proposal_author_read_failed' })
+    return null
+  }
+}
+
+function buildProposalExpiredPayload(cart: Cart, summaries: Map<string, ProposalAuthorSummary> | null): Record<string, unknown> {
+  const summary = summaries ? summaries.get(cart.id) ?? { actorType: null, actorId: null, lineCount: 0 } : null
+  return {
+    proposalCartId: cart.id,
+    targetCartId: cart.proposedToCartId ?? null,
+    tenantId: cart.tenantId,
+    organizationId: cart.organizationId,
+    authoredByActorType: summary?.actorType ?? null,
+    authoredByActorId: summary?.actorId ?? null,
+    lineCount: summary ? summary.lineCount : null,
+  }
+}
+
+/**
+ * §12 `expire-carts`, proposal branch (hourly): `kind = 'proposal' AND status = 'active' AND expiresAt < now()`
+ * → `status = 'expired'`, `resolvedAt = now()`. The row stays readable until the purge (§7a.6).
+ *
+ * Per transitioned proposal, after the transition: its code reservations are released by `cartId` when
+ * `options.codeService` is set, then `cart.proposal.expired` carries the §11 payload (author and line count from
+ * the live customer lines, read once per page).
+ */
+export async function sweepExpiredProposals(
+  em: EntityManager,
+  scope: CartSweepScope,
+  now: Date = new Date(),
+  options: CartSweepOptions = {},
+): Promise<CartSweepResult> {
+  const codeService = options.codeService ?? null
+  let transitioned = 0
+
+  for (let page = 0; page < MAX_PAGES_PER_TICK; page += 1) {
+    const candidates = await findWithDecryption(
+      em,
+      Cart,
+      { tenantId: scope.tenantId, kind: 'proposal' as const, status: 'active' as const, expiresAt: { $lt: now } },
+      { limit: SWEEP_PAGE_SIZE, orderBy: { id: 'ASC' } },
+      { tenantId: scope.tenantId },
+    )
+    if (!candidates.length) break
+
+    const ids = candidates.map((cart) => cart.id)
+    const affected = await em.nativeUpdate(
+      Cart,
+      { id: { $in: ids }, tenantId: scope.tenantId, kind: 'proposal', status: 'active' },
+      { status: 'expired', resolvedAt: now, updatedAt: now },
+    )
+    if (affected === 0) break
+
+    const transitionedCarts = await findWithDecryption(
+      em,
+      Cart,
+      { id: { $in: ids }, tenantId: scope.tenantId, kind: 'proposal', status: 'expired', resolvedAt: now },
+      {},
+      { tenantId: scope.tenantId },
+    )
+    const transitionedIds = transitionedCarts.map((cart) => cart.id)
+    const authorSummaries = await summarizeProposalAuthors(em, scope, transitionedIds)
+    const codeIdsByCartId = await loadPageCodeIds(em, codeService, scope, transitionedIds, 'cart:expire-proposals')
+    for (const cart of transitionedCarts) {
+      if (codeService) await releaseCodeIds(em, codeService, cart, codeIdsByCartId.get(cart.id) ?? [], 'cart:expire-proposals')
+      await emitCartLifecycleEvent(
+        'cart.proposal.expired',
+        buildProposalExpiredPayload(cart, authorSummaries),
+        { tenantId: cart.tenantId, organizationId: cart.organizationId },
+        'cart:expire-proposals',
+      )
+    }
+    transitioned += affected
+    if (candidates.length < SWEEP_PAGE_SIZE) break
+  }
+
+  return { transitioned }
+}
+
 /**
  * §12 `release-stale-locks` (every 5 min): `status = 'locked' AND lockExpiresAt < now()` →
  * `status = 'active'`, clearing every lock column. No `kind` filter: a proposal is never
@@ -479,13 +609,14 @@ function purgePageWhere(base: FilterQuery<Cart>, cursor: PurgeCursor): FilterQue
 }
 
 /**
- * §12 `purge-expired-carts` (daily): `kind = 'basket' AND resolvedAt IS NOT NULL AND
- * resolvedAt < now() - 90 days`, excluding any cart `CartMergeLog` still names as its
- * `sourceCartId`/`targetCartId`/`proposalCartId` → hard-delete the `Cart` row.
+ * §12 `purge-expired-carts` (daily): any kind, `resolvedAt IS NOT NULL AND resolvedAt < now() - 90 days`,
+ * excluding any cart `CartMergeLog` still names as its `sourceCartId`/`targetCartId`/`proposalCartId`, and
+ * any cart another cart's `proposedToCartId` still references → hard-delete the `Cart` row.
  * `CartLine`/`CartPromotionApplication`/`CartIdempotencyKey` cascade automatically
  * (`deleteRule: 'cascade'` on `cart_id`); `CartMergeLog`'s own cart FKs are
  * `deleteRule: 'restrict'`, which is exactly why a still-referenced cart is filtered out up
- * front rather than left to a failing `DELETE`.
+ * front rather than left to a failing `DELETE`. `carts.proposed_to_cart_id` is `restrict` too: a basket
+ * that a proposal still points at is skipped and purges on a later tick, once that proposal is gone.
  *
  * A two-step fetch-then-filter against `CartMergeLog` rather than a single `NOT EXISTS` query —
  * `CartMergeLog` won't even have rows until Phase 7/merge ships, so this is not worth fighting
@@ -499,7 +630,6 @@ export async function purgeExpiredCarts(
   const cutoff = new Date(now.getTime() - PURGE_RETENTION_DAYS * DAY_MS)
   const base: FilterQuery<Cart> = {
     tenantId: scope.tenantId,
-    kind: 'basket' as const,
     resolvedAt: { $ne: null, $lt: cutoff },
   }
 
@@ -535,6 +665,16 @@ export async function purgeExpiredCarts(
       excludedIds.add(ref.targetCartId)
       if (ref.proposalCartId) excludedIds.add(ref.proposalCartId)
     }
+    const proposalRefs = (await findWithDecryption(
+      em,
+      Cart,
+      { tenantId: scope.tenantId, proposedToCartId: { $in: candidateIds } },
+      { fields: ['id', 'proposedToCartId'] },
+      { tenantId: scope.tenantId },
+    )) as Cart[]
+    for (const ref of proposalRefs) {
+      if (ref.proposedToCartId) excludedIds.add(ref.proposedToCartId)
+    }
 
     const purgeable = candidates.filter((cart) => !excludedIds.has(cart.id))
     if (purgeable.length) {
@@ -549,7 +689,13 @@ export async function purgeExpiredCarts(
         if (affected === 0) continue
         await emitCartLifecycleEvent(
           'cart.cart.purged',
-          { cartId: cart.id, kind: cart.kind, proposedToCartId: cart.proposedToCartId ?? null },
+          {
+            cartId: cart.id,
+            tenantId: cart.tenantId,
+            organizationId: cart.organizationId,
+            kind: cart.kind,
+            proposedToCartId: cart.proposedToCartId ?? null,
+          },
           { tenantId: cart.tenantId, organizationId: cart.organizationId },
           'cart:purge-expired',
         )

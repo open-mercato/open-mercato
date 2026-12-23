@@ -101,6 +101,7 @@ import { pathToFileURL } from 'node:url'
 
 let activeBootstrapLoads = 0
 const sharedBootstrapBuilds = new Map<string, Promise<Set<string> | null>>()
+const apiRoutesBuilds = new Map<string, Promise<Record<string, unknown>>>()
 let esbuildRuntime: typeof import('esbuild') | null = null
 let esbuildStopPromise: Promise<void> | null = null
 
@@ -122,7 +123,10 @@ async function withEsbuildLifecycle<T>(load: () => Promise<T>): Promise<T> {
     return await load()
   } finally {
     activeBootstrapLoads -= 1
-    if (activeBootstrapLoads === 0) sharedBootstrapBuilds.clear()
+    if (activeBootstrapLoads === 0) {
+      sharedBootstrapBuilds.clear()
+      apiRoutesBuilds.clear()
+    }
     if (activeBootstrapLoads === 0 && esbuildRuntime) {
       // esbuild keeps a helper process alive after build(). Bootstrap compilation
       // is a bounded phase, so release it once every concurrent loader is done.
@@ -271,6 +275,24 @@ export function createCliBundlePlugins(
   }
 
   return [createClientOnlyStubPlugin(), aliasPlugin, externalNonJsonPlugin]
+}
+
+const CLI_BUNDLE_EMPTY_ASSET_EXTENSIONS = [
+  '.svg', '.png', '.jpg', '.jpeg', '.gif', '.webp', '.avif', '.ico', '.bmp',
+  '.woff', '.woff2', '.ttf', '.otf', '.eot',
+  '.css', '.scss', '.sass', '.less',
+] as const
+
+/**
+ * esbuild loaders for every CLI/worker/scheduler bundle of app sources. Next.js
+ * accepts image, font and stylesheet imports in module components, so the same
+ * files must bundle here too (#12430). These processes never render those
+ * components, so each asset becomes an empty module; that also keeps esbuild
+ * from writing a stray `.css` file next to the compiled registry.
+ */
+export const CLI_BUNDLE_LOADERS: Record<string, 'json' | 'empty'> = {
+  '.json': 'json',
+  ...Object.fromEntries(CLI_BUNDLE_EMPTY_ASSET_EXTENSIONS.map((extension) => [extension, 'empty' as const])),
 }
 
 const DYNAMIC_LOADER_CACHE_VERSION = 6
@@ -618,8 +640,7 @@ async function compileAppSourceFileWithActiveEsbuild(
     plugins: createCliBundlePlugins(appRoot, {
       onLegacySubpathRewrite: (manifestPath) => rewrittenPackageManifests.add(manifestPath),
     }),
-    // Allow JSON imports
-    loader: { '.json': 'json' },
+    loader: CLI_BUNDLE_LOADERS,
   })
   const metadata: DynamicLoaderCacheMetadata = {
     version: DYNAMIC_LOADER_CACHE_VERSION,
@@ -794,7 +815,7 @@ async function buildSharedBootstrapEntries(
       plugins: createCliBundlePlugins(appDir, {
         onLegacySubpathRewrite: (manifestPath) => rewrittenPackageManifests.add(manifestPath),
       }),
-      loader: { '.json': 'json' },
+      loader: CLI_BUNDLE_LOADERS,
     })
 
     const chunkPaths = Object.keys(result.metafile.outputs)
@@ -907,6 +928,120 @@ function appValueRegistrar(key: string, value: unknown): BootstrapData['diRegist
   return defineProcessDiRegistrar((container) => {
     container.register({ [key]: asValue(value) })
   })
+}
+
+const API_ROUTES_WORKER_DIR = 'api-routes-worker'
+
+/**
+ * Compile and import `api-routes.generated.ts` into its own code-split bundle so
+ * standalone workers (e.g. events worker running CALL_OPEN_MERCATO rules) have the
+ * full API route manifest without eagerly evaluating app-local route modules
+ * (`next/server`, `@open-mercato/ui`, etc.) at process boot, and without letting a
+ * broken app-local route break the shared bootstrap chunk graph.
+ *
+ * Intentionally keeps `splitting: true` even when `OM_DYNAMIC_LOADER_SHARED_CHUNKS=0`
+ * so app-local route modules remain lazy until a route's `load()` is invoked.
+ */
+async function loadApiRoutesManifestWithActiveEsbuild(
+  appDir: string,
+  generatedDir: string,
+): Promise<Record<string, unknown>> {
+  const key = path.resolve(appDir)
+  let pending = apiRoutesBuilds.get(key)
+  if (!pending) {
+    pending = buildAndImportApiRoutesManifest(appDir, generatedDir)
+    apiRoutesBuilds.set(key, pending)
+  }
+  return pending
+}
+
+async function buildAndImportApiRoutesManifest(
+  appDir: string,
+  generatedDir: string,
+): Promise<Record<string, unknown>> {
+  const tsPath = path.join(generatedDir, 'api-routes.generated.ts')
+  if (!fs.existsSync(tsPath)) {
+    logger.debug('Optional generated registry not present, using empty fallback', {
+      file: path.basename(tsPath),
+    })
+    return { apiRoutes: [] }
+  }
+
+  const appTsconfig = path.join(appDir, 'tsconfig.json')
+  const outdir = path.join(generatedDir, API_ROUTES_WORKER_DIR)
+  const outFile = path.join(outdir, 'api-routes.generated.mjs')
+  const metadataPath = cacheMetadataPath(outFile)
+
+  try {
+    if (!fs.existsSync(appTsconfig)) {
+      throw new Error(`App TypeScript config not found: ${appTsconfig}`)
+    }
+    // `ensureMikroOrmV7GeneratedCacheCompatibility` already ran once in
+    // `loadBootstrapDataWithActiveEsbuild` before this runs in `Promise.all`;
+    // re-running it here would scan and potentially delete sibling `.mjs` files concurrently.
+    const tsconfigPaths = collectTsconfigPaths(appTsconfig)
+    const inputHash = cacheInputHash(tsPath, appDir, tsconfigPaths)
+    const isCached = cacheIsValid(appDir, outFile, metadataPath, inputHash)
+    let outputHash: string
+    if (isCached) {
+      const cachedMetadata = readCacheMetadata(metadataPath)
+      touchChunks(outdir, cachedMetadata?.chunks ?? [])
+      outputHash = cachedMetadata?.outputHash ?? contentHash(fs.readFileSync(outFile))
+    } else {
+      fs.mkdirSync(outdir, { recursive: true })
+      const esbuild = await getEsbuildRuntime()
+      const rewrittenPackageManifests = new Set<string>()
+      const result = await esbuild.build({
+        entryPoints: [{ in: tsPath, out: 'api-routes.generated' }],
+        outdir,
+        outExtension: { '.js': '.mjs' },
+        chunkNames: `${SHARED_CHUNK_DIR}/[name]-[hash]`,
+        absWorkingDir: appDir,
+        bundle: true,
+        splitting: true,
+        metafile: true,
+        format: 'esm',
+        logLevel: 'silent',
+        platform: 'node',
+        target: 'node18',
+        tsconfig: appTsconfig,
+        plugins: createCliBundlePlugins(appDir, {
+          onLegacySubpathRewrite: (manifestPath) => rewrittenPackageManifests.add(manifestPath),
+        }),
+        loader: CLI_BUNDLE_LOADERS,
+      })
+      const entryOutput = path.resolve(outFile)
+      const chunkPaths = Object.keys(result.metafile.outputs)
+        .map((outputPath) => path.resolve(appDir, outputPath))
+        .filter((outputPath) => outputPath !== entryOutput)
+      outputHash = contentHash(fs.readFileSync(outFile))
+      const metadata: DynamicLoaderCacheMetadata = {
+        version: DYNAMIC_LOADER_CACHE_VERSION,
+        inputHash,
+        outputHash,
+        dependencies: {
+          ...collectDependencyHashes(appDir, result.metafile.inputs),
+          ...hashFilesRelativeTo(appDir, tsconfigPaths),
+          ...hashFilesRelativeTo(appDir, [...rewrittenPackageManifests]),
+          ...hashFilesRelativeTo(appDir, chunkPaths),
+        },
+        buildId: crypto.randomUUID(),
+        chunks: chunkPaths.map((chunkPath) => path.relative(outdir, chunkPath)),
+      }
+      fs.writeFileSync(metadataPath, JSON.stringify(metadata))
+      pruneStaleChunks(outdir, new Set(chunkPaths))
+    }
+
+    return await import(`${pathToFileURL(outFile).href}?cache=${outputHash}`)
+  } catch (error) {
+    logger.error('Failed to load generated registry', {
+      file: path.basename(tsPath),
+      filePath: tsPath,
+      err: error,
+    })
+    reportTelemetryError(error, { module: 'shared', code: 'shared.api_routes_load_failed' })
+    return { apiRoutes: [] }
+  }
 }
 
 /**
@@ -1535,6 +1670,22 @@ export async function prepareRateLimitAdmissionProviderFromAppRoot(
 }
 
 /**
+ * True when the current CLI invocation is `entities check-kms-readiness`, which inspects KMS
+ * readiness through its own strict read-only Vault reader and must not crash during bootstrap if
+ * `OM_KMS_DRIVER` is already set or unreachable.
+ */
+export function isKmsReadinessCheckCliInvocation(argv: ReadonlyArray<string> = process.argv): boolean {
+  const positional: string[] = []
+  for (const arg of argv.slice(2)) {
+    if (arg === '--') break
+    if (arg.startsWith('-')) continue
+    positional.push(arg)
+    if (positional.length === 2) break
+  }
+  return positional[0] === 'entities' && positional[1] === 'check-kms-readiness'
+}
+
+/**
  * Early KMS provider phase for processes that consume tenant keys without the full app bootstrap
  * (the encryption preflight child process, key-consuming maintenance commands). Loads the app
  * registrations when `OM_KMS_DRIVER` is set, runs any registered database binding check, then
@@ -1642,6 +1793,7 @@ async function loadBootstrapDataWithActiveEsbuild(appRoot?: string): Promise<Boo
     workflowsModule,
     eventsModule,
     crudFormSectionModule,
+    apiRoutesModule,
   ] = await Promise.all([
     compileAndImport(path.join(generatedDir, 'modules.cli.generated.ts'), { bootstrapEntry: true }),
     compileAndImport(path.join(generatedDir, 'di.generated.ts'), { bootstrapEntry: true }),
@@ -1666,6 +1818,11 @@ async function loadBootstrapDataWithActiveEsbuild(appRoot?: string): Promise<Boo
     loadOptionalGeneratedModule(path.join(generatedDir, 'crud-form-section-facts.generated.ts'), {
       crudFormSectionServerModules: [],
     }),
+    // Standalone workers (e.g. events worker running CALL_OPEN_MERCATO rules) never
+    // execute the Next.js API catch-all dispatcher, so they need the API route manifest
+    // registered during bootstrap. Compile it in its own code-split bundle so app-local
+    // routes stay lazy and cannot break the shared bootstrap chunk graph.
+    loadApiRoutesManifestWithActiveEsbuild(resolved.appDir, generatedDir),
   ])
   const entitiesModule = crudFormSectionModule.crudFormSectionOrmEntities
     ? null
@@ -1678,6 +1835,7 @@ async function loadBootstrapDataWithActiveEsbuild(appRoot?: string): Promise<Boo
 
   return {
     modules: modulesModule.modules as BootstrapData['modules'],
+    apiRoutes: (Array.isArray(apiRoutesModule.apiRoutes) ? apiRoutesModule.apiRoutes : []) as BootstrapData['apiRoutes'],
     entities: entities as BootstrapData['entities'],
     ...(Array.isArray(entityOwnershipEntries) ? { entityOwnershipEntries } : {}),
     diRegistrars: [
@@ -1750,7 +1908,12 @@ export async function bootstrapFromAppRoot(appRoot?: string): Promise<BootstrapD
       await prepareRateLimitProviderSelection({ skipStartupHealthcheck: true })
     }
     await prepareRateLimitAdmissionProviderFromAppRoot(resolved.appDir, { generatedDir: resolved.generatedDir })
-    await prepareKmsDriverFromAppRoot(resolved.appDir)
+    // Register the KMS driver manifest loader lazily even when OM_KMS_DRIVER is unset so read-only
+    // diagnostics like `entities check-kms-readiness` can resolve registered driver settings.
+    setKmsDriverManifestLoader(() => readNodeKmsManifest(resolved.appDir, { generatedDir: resolved.generatedDir }))
+    if (!isKmsReadinessCheckCliInvocation()) {
+      await prepareKmsDriverFromAppRoot(resolved.appDir)
+    }
     await prepareOcrProviderFromAppRoot(resolved.appDir)
     await prepareSearchTokenProviderFromAppRoot(resolved.appDir, {
       generatedDir: resolved.generatedDir,

@@ -95,6 +95,7 @@
   "attachments.library.title": "Załączniki",
   "attachments.library.upload.assignments.add": "Dodaj przypisanie",
   "attachments.library.upload.assignments.description": "Opcjonalnie powiąż ten plik z istniejącymi rekordami teraz lub dodaj je później.",
+  "attachments.library.upload.assignments.empty": "Brak przypisań.",
   "attachments.library.upload.assignments.href": "Link",
   "attachments.library.upload.assignments.id": "ID rekordu",
   "attachments.library.upload.assignments.label": "Etykieta",

@@ -16,6 +16,7 @@ import {
   normalizeCompanyRelationshipToken,
 } from '../lib/companyRelationshipTypeConstants'
 import { DEAL_TYPE_MAX_LENGTH } from '../lib/dealTypeConstants'
+import { RELATIONSHIP_HEALTH_MAX_LENGTH } from '../lib/relationshipHealthConstants'
 import { COMPANY_IDENTIFIER_TYPE_PATTERN, isCompanyIdentifierCountry } from '../lib/companyIdentifierTypes'
 
 const uuid = () => z.string().uuid()
@@ -124,6 +125,7 @@ const baseEntitySchema = {
   source: z.string().trim().max(150).optional(),
   temperature: z.string().trim().max(100).optional(),
   renewalQuarter: z.string().trim().max(100).optional(),
+  relationshipHealth: clearableStringSchema(RELATIONSHIP_HEALTH_MAX_LENGTH),
   isActive: z.boolean().optional(),
   nextInteraction: nextInteractionSchema.nullable().optional(),
   tags: z.array(uuid()).optional(),
@@ -422,6 +424,17 @@ export const addressUpdateSchema = z
   })
   .merge(addressCreateSchema.partial())
 
+export const ADDRESS_OWNER_CHANGED_ERROR_CODE = 'customers.address_owner_changed'
+
+/**
+ * Command-only input: `expectedEntityId` makes the update fail with a 409 carrying
+ * `ADDRESS_OWNER_CHANGED_ERROR_CODE` when the address no longer belongs to that customer
+ * at the moment it is written. The HTTP route parses `addressUpdateSchema`, which drops it.
+ */
+export const addressUpdateCommandSchema = addressUpdateSchema.extend({
+  expectedEntityId: uuid().optional(),
+})
+
 export const tagCreateSchema = scopedSchema.extend({
   slug: z
     .string()
@@ -451,6 +464,7 @@ const KNOWN_DICTIONARY_KINDS = [
   'industry',
   'temperature',
   'renewal_quarter',
+  'relationship_health',
   'person_company_role',
   COMPANY_RELATIONSHIP_TYPE_KIND,
 ] as const
@@ -617,7 +631,7 @@ const interactionLinkedEntitySchema = z.object({
   // equipment) from the optional resources module (#3552).
   // 'person' links an interaction to a `customer_entities` row with kind='person',
   // a first-class CRM record like a company (#5934).
-  type: z.enum(['company', 'deal', 'offer', 'resource', 'person']),
+  type: z.enum(['company', 'deal', 'offer', 'resource', 'person', 'sales:order']),
   label: z.string().trim().max(500),
 })
 
@@ -883,6 +897,7 @@ export type CommentCreateInput = z.infer<typeof commentCreateSchema>
 export type CommentUpdateInput = z.infer<typeof commentUpdateSchema>
 export type AddressCreateInput = z.infer<typeof addressCreateSchema>
 export type AddressUpdateInput = z.infer<typeof addressUpdateSchema>
+export type AddressUpdateCommandInput = z.infer<typeof addressUpdateCommandSchema>
 export type TagCreateInput = z.infer<typeof tagCreateSchema>
 export type TagUpdateInput = z.infer<typeof tagUpdateSchema>
 export type TagAssignmentInput = z.infer<typeof tagAssignmentSchema>
@@ -1126,3 +1141,25 @@ export const dealTimelineSavedViewSchema = z.object({
 })
 
 export type DealTimelineSavedViewPayload = z.infer<typeof dealTimelineSavedViewSchema>
+
+export const emailThreadSummarySentimentSchema = z.enum(['positive', 'neutral', 'negative'])
+
+export const emailThreadSummaryOutputSchema = z.object({
+  summary: z.string().trim().min(1).max(2000),
+  sentiment: emailThreadSummarySentimentSchema,
+})
+
+export const emailThreadSummaryCreateCommandSchema = scopedSchema.extend({
+  entityId: uuid(),
+  threadKey: z.string().min(1).max(200),
+  messageSetDigest: z.string().regex(/^[0-9a-f]{64}$/),
+  locale: z.string().min(2).max(16),
+  summary: emailThreadSummaryOutputSchema.shape.summary,
+  sentiment: emailThreadSummarySentimentSchema,
+  messageCount: z.number().int().min(1).max(12),
+  expectedEpoch: z.number().int().min(0),
+})
+
+export type EmailThreadSummarySentiment = z.infer<typeof emailThreadSummarySentimentSchema>
+export type EmailThreadSummaryOutput = z.infer<typeof emailThreadSummaryOutputSchema>
+export type EmailThreadSummaryCreateCommandInput = z.infer<typeof emailThreadSummaryCreateCommandSchema>
