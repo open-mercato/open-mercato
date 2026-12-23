@@ -56,6 +56,8 @@ import { toExactAmount } from '@open-mercato/core/modules/sales/components/docum
 import { SalesShipmentsSection } from '@open-mercato/core/modules/sales/components/documents/ShipmentsSection'
 import { SalesReturnsSection } from '@open-mercato/core/modules/sales/components/documents/ReturnsSection'
 import { DocumentTotals, type DocumentTotalItem } from '@open-mercato/core/modules/sales/components/documents/DocumentTotals'
+import { resolveDocumentSummarySubtotals } from '@open-mercato/core/modules/sales/lib/frontend/documentSummaryTotals'
+import type { MoneyInput } from '@open-mercato/shared/lib/money'
 import { SalesDocumentExtensionSpot, type SalesDocumentExtensionContext } from '@open-mercato/core/modules/sales/components/documents/SalesDocumentExtensionSpot'
 import { salesDocumentMutationVersion } from '@open-mercato/core/modules/sales/components/documents/optimisticLock'
 import { E } from '#generated/entities.ids.generated'
@@ -926,6 +928,8 @@ type DocumentRecord = {
   subtotalNetAmountExact?: string | null
   subtotalGrossAmount?: number | null
   subtotalGrossAmountExact?: string | null
+  lineSubtotalNet?: MoneyInput | null
+  lineSubtotalGross?: MoneyInput | null
   discountTotalAmount?: number | null
   discountTotalAmountExact?: string | null
   taxTotalAmount?: number | null
@@ -2953,16 +2957,17 @@ function ScopedSalesDocumentDetail({
 
   const totalsItems = React.useMemo(() => {
     if (!record) return []
+    const summarySubtotals = resolveDocumentSummarySubtotals({ record })
     const items: DocumentTotalItem[] = [
       {
         key: 'subtotalNetAmount',
         label: t('sales.documents.detail.totals.subtotalNet', 'Subtotal (net)'),
-        amount: record.subtotalNetAmountExact ?? record.subtotalNetAmount,
+        amount: summarySubtotals.subtotalNet,
       },
       {
         key: 'subtotalGrossAmount',
         label: t('sales.documents.detail.totals.subtotalGross', 'Subtotal (gross)'),
-        amount: record.subtotalGrossAmountExact ?? record.subtotalGrossAmount,
+        amount: summarySubtotals.subtotalGross,
       },
       {
         key: 'discountTotalAmount',
