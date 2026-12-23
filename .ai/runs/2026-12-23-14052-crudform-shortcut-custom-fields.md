@@ -48,5 +48,5 @@ Ctrl/Cmd+Enter submits a `CrudForm` whenever its Save button can, also while cus
 
 ### Phase 3: Verify
 
-- [ ] 3.1 Run the full validation gate
+- [x] 3.1 Run the full validation gate — 615af96bd6
 - [ ] 3.2 Review the updated head
