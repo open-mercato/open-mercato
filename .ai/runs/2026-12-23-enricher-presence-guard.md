@@ -36,10 +36,10 @@ Implement the central opt-in `ResponseEnricher.presenceGuard` contract, per-tabl
 
 ### Phase 1: Core Presence Guard Contract, Registry & Runner (`packages/shared`)
 
-- [ ] 1.1 Add `EnricherPresenceGuard` contract and registry validation/watchedTables tracking
-- [ ] 1.2 Implement `enricher-presence.ts` evaluator with coalescing, monotonic generations, timeout, and telemetry
-- [ ] 1.3 Wire `presenceGuard` into `enricher-runner.ts` (`applyResponseEnrichers` and `applyResponseEnricherToRecord`)
-- [ ] 1.4 Add Phase 1 unit tests for registry, presence evaluator, and runner
+- [x] 1.1 Add `EnricherPresenceGuard` contract and registry validation/watchedTables tracking — f68b0ef76f9
+- [x] 1.2 Implement `enricher-presence.ts` evaluator with coalescing, monotonic generations, timeout, and telemetry — f68b0ef76f9
+- [x] 1.3 Wire `presenceGuard` into `enricher-runner.ts` (`applyResponseEnrichers` and `applyResponseEnricherToRecord`) — f68b0ef76f9
+- [x] 1.4 Add Phase 1 unit tests for registry, presence evaluator, and runner — f68b0ef76f9
 
 ### Phase 2: Global MikroORM Post-Commit Invalidation Subscriber & Non-Web Bootstrap (`packages/shared` + `packages/core`)
 
