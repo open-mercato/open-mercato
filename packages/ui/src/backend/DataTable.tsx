@@ -4,7 +4,7 @@ import { useRouter } from 'next/navigation'
 import { flexRender, type RowData, type SortingState, type ColumnVisibilityState as VisibilityState, type RowSelectionState, type ExpandedState, type OnChangeFn } from '@tanstack/react-table'
 import { useLegacyTable, getCoreRowModel, getSortedRowModel, getExpandedRowModel, type LegacyColumnDef as ColumnDef, type LegacyColumn as TableColumn } from '@tanstack/react-table/legacy'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { RefreshCw, Loader2, SlidersHorizontal, MoreHorizontal, Circle, Filter, Columns3, ChevronUp, ChevronDown, ChevronRight, ChevronsUpDown, Check, Inbox, Save } from 'lucide-react'
+import { RefreshCw, Loader2, SlidersHorizontal, Circle, Filter, Columns3, ChevronUp, ChevronDown, ChevronRight, ChevronsUpDown, Check, Inbox, Save } from 'lucide-react'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../primitives/table'
 import { Button } from '../primitives/button'
 import { IconButton } from '../primitives/icon-button'
@@ -442,10 +442,10 @@ export type DataTableExportConfig = {
 export type DataTablePerspectiveConfig = {
   tableId: string
   /**
-   * Where to render the "Views" perspective switcher. Defaults to 'left'
-   * (inside the filter toolbar). When 'right', the switcher moves to the
-   * right-hand actions area and the redundant standalone "Customize columns"
-   * (•••) button is suppressed — the "Views" control already opens that panel.
+   * Where to render the single "Views" perspective switcher. Defaults to 'left'
+   * (inside the filter toolbar when using the default toolbar, or in the
+   * right-hand actions area when a custom `toolbar` prop replaces it). When
+   * 'right', the switcher renders in the right-hand actions area.
    */
   align?: 'left' | 'right'
   initialState?: {
@@ -4434,7 +4434,8 @@ function DataTableImpl<T extends RowData>({
   const hasRefreshButton = Boolean(refreshButtonConfig)
   const hasToolbar = builtToolbar != null
   const hasToolbarInjection = Boolean(toolbarInjectionSpotId)
-  const shouldRenderActionsWrapper = hasActions || hasRefreshButton || shouldReserveActionsSpace || hasExport || hasToolbarInjection
+  const shouldRenderRightPerspectiveControl = canUsePerspectives && (perspectiveAlign === 'right' || Boolean(toolbar))
+  const shouldRenderActionsWrapper = hasActions || hasRefreshButton || shouldReserveActionsSpace || hasExport || hasToolbarInjection || shouldRenderRightPerspectiveControl
   const renderToolbarInline = (embedded || !hasTitle) && hasToolbar
   const shouldRenderToolbarBelow = hasToolbar && !renderToolbarInline
   const shouldRenderHeader = hasTitle || renderToolbarInline || shouldRenderActionsWrapper || shouldRenderToolbarBelow
@@ -4635,30 +4636,16 @@ function DataTableImpl<T extends RowData>({
                       <span className="sr-only">{refreshButtonConfig.label}</span>
                     </Button>
                   ) : null}
-                  {canUsePerspectives ? (
-                    perspectiveAlign === 'right' ? (
-                      <ViewSwitcherDropdown
-                        activePerspectiveId={activePerspectiveId}
-                        perspectives={perspectiveData?.perspectives ?? []}
-                        rolePerspectives={perspectiveData?.rolePerspectives ?? []}
-                        onClear={() => applyPerspectiveSettings({}, null)}
-                        onActivate={handlePerspectiveActivate}
-                        onOpenSidebar={() => setPerspectiveOpen(true)}
-                        t={t}
-                      />
-                    ) : (
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon"
-                        onClick={() => setPerspectiveOpen(true)}
-                        aria-label={t('ui.dataTable.customizeColumns.ariaLabel', 'Customize columns')}
-                        title={t('ui.dataTable.customizeColumns.title', 'Customize columns')}
-                      >
-                        <MoreHorizontal className="h-4 w-4" />
-                        <span className="sr-only">{t('ui.dataTable.customizeColumns.srOnly', 'Customize columns')}</span>
-                      </Button>
-                    )
+                  {shouldRenderRightPerspectiveControl ? (
+                    <ViewSwitcherDropdown
+                      activePerspectiveId={activePerspectiveId}
+                      perspectives={perspectiveData?.perspectives ?? []}
+                      rolePerspectives={perspectiveData?.rolePerspectives ?? []}
+                      onClear={() => applyPerspectiveSettings({}, null)}
+                      onActivate={handlePerspectiveActivate}
+                      onOpenSidebar={() => setPerspectiveOpen(true)}
+                      t={t}
+                    />
                   ) : null}
                   {exportConfig && hasExport ? <ExportMenu config={exportConfig} sections={resolvedExportSections} /> : null}
                   {toolbarInjectionSpotId ? (

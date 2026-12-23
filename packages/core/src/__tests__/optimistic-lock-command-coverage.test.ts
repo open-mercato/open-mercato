@@ -26,7 +26,7 @@ import { assertGuardAllowlist } from '../../../../scripts/lib/guard-allowlist.cj
 // "enabled" site was migrated to `enforceCommandOptimisticLockWithGuards` and
 // therefore no longer appears here. The entries below are intentional OSS-only /
 // exempt sites (the OSS `updated_at` floor still runs via the synchronous helper).
-const COMMAND_GUARD_CEILING = 35
+const COMMAND_GUARD_CEILING = 36
 const COMMAND_GUARD_ALLOWLIST: Record<string, { reason: string; issue?: string }> = {
   // OSS-only / exempt — record_locks intentionally not engaged; the OSS floor
   // (synchronous `enforceCommandOptimisticLock`) still guards concurrent edits.
@@ -172,6 +172,10 @@ const COMMAND_GUARD_ALLOWLIST: Record<string, { reason: string; issue?: string }
   },
   'packages/cart/src/modules/cart/api/current/promotions/[id]/route.ts': {
     reason: 'OSS-only — cart.promotions.remove locks the CART aggregate, addressed by a single buyer token, not a staff collaborative-edit surface. Enterprise record_locks migration deferred.',
+    issue: '#12237',
+  },
+  'packages/cart/src/modules/cart/api/current/request-approval/route.ts': {
+    reason: 'OSS-only — cart.approval.request locks the CART aggregate, addressed by a single buyer token, not a staff collaborative-edit surface. Enterprise record_locks migration deferred.',
     issue: '#12237',
   },
   'packages/cart/src/modules/cart/api/current/merge/route.ts': {
