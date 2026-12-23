@@ -362,6 +362,7 @@ describe('sendAsUser: authorizing a different mailbox owner', () => {
     await expect(sendAsUser(container, actor, input)).resolves.toMatchObject({
       ok: false,
       status: 403,
+      code: 'provider_is_tenant_scoped',
     })
     expect(commandBus.execute).not.toHaveBeenCalled()
     expect(enqueue).not.toHaveBeenCalled()

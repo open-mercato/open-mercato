@@ -79,4 +79,13 @@ describe('SesChannelAdapter.validateCredentials', () => {
       connectedBy: 'admin-1',
     })).resolves.toEqual({ ok: true })
   })
+
+  it('treats blank configurationSetName form input as omitted', async () => {
+    process.env[SES_SERVER_IDENTITY_ENV_VAR] = 'true'
+
+    await expect(validate({
+      ...validCredentials,
+      configurationSetName: '   ',
+    })).resolves.toEqual({ ok: true })
+  })
 })

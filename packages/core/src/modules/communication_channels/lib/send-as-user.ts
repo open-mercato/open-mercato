@@ -293,8 +293,11 @@ export async function sendAsUser(
 
   const resolved = await resolveSendableChannel(container, em, actor, input.userChannelId, options, Boolean(draft))
   if (!resolved.ok) {
-    const { code: _code, ...failure } = resolved
-    return failure
+    if (resolved.code === 'channel_unavailable') {
+      const { code: _code, ...failure } = resolved
+      return failure
+    }
+    return resolved
   }
   const { channel } = resolved
 

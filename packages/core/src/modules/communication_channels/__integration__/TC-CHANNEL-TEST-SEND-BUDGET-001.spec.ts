@@ -125,6 +125,7 @@ test.describe('TC-CHANNEL-TEST-SEND-BUDGET-001: test-send external email budget'
         await withClient(async (client) => {
           await client.query('delete from message_external_email_windows where tenant_id = $1', [tenantId])
           await client.query('delete from message_external_recipient_days where tenant_id = $1', [tenantId])
+          await client.query('delete from integration_credentials where tenant_id = $1', [tenantId])
           await client.query(
             `delete from module_configs where id = $1 and tenant_id = $2 and module_id = 'messages' and name = $3`,
             [stamp, tenantId, DAILY_LIMIT_CONFIG],
