@@ -1,6 +1,7 @@
 import { promises as fs } from 'fs'
 import { join, resolve, sep } from 'path'
 import { tmpdir } from 'os'
+import { deflateSync } from 'node:zlib'
 import JSZip from 'jszip'
 import { buildWorkbook } from '../../__integration__/helpers/xlsxWorkbook'
 
@@ -59,7 +60,7 @@ async function writeTempWorkbook(name: string, rows: string[][]): Promise<string
   return filePath
 }
 
-const extractionSources = ['../textExtraction.ts', '../spreadsheetText.ts']
+const extractionSources = ['../textExtraction.ts', '../spreadsheetText.ts', '../pdfExpansionBudget.ts']
 
 // ────────────────────────────────────────────────────────────────────────────
 // REGRESSION GUARD — source must not reference child_process or markitdown
@@ -469,6 +470,20 @@ describe('extractAttachmentContent', () => {
     const filePath = await writeTempFile('truncated.docx', await docxArchive())
     const { extractAttachmentContent } = await import('../textExtraction')
     await expect(extractAttachmentContent({ filePath })).resolves.toBe('docu')
+  })
+
+  it('rejects a highly compressed PDF stream bomb before invoking pdfjs-dist', async () => {
+    const inflated = Buffer.alloc(16 * 1024 * 1024, 0x20)
+    const compressed = deflateSync(inflated, { level: 9 })
+    const pdfBomb = Buffer.concat([
+      Buffer.from(`%PDF-1.4\n1 0 obj\n<< /Length ${compressed.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'),
+      compressed,
+      Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1'),
+    ])
+    const filePath = await writeTempFile('bomb.pdf', pdfBomb)
+    const { extractAttachmentContent } = await import('../textExtraction')
+    await expect(extractAttachmentContent({ filePath, mimeType: 'application/pdf' })).resolves.toBeNull()
+    expect(getPdfMock().getDocument).not.toHaveBeenCalled()
   })
 
   it('returns null when PDF pdfjs extraction fails — does not propagate', async () => {

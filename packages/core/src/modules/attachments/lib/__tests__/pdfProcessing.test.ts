@@ -1,4 +1,6 @@
 /** @jest-environment node */
+import { deflateSync } from 'node:zlib'
+import { PdfExpansionBudgetExceededError } from '../pdfExpansionBudget'
 
 const mockReadFile = jest.fn()
 const mockGetDocument = jest.fn()
@@ -12,7 +14,7 @@ jest.mock('fs/promises', () => ({
 
 jest.mock('pdfjs-dist/legacy/build/pdf.mjs', () => ({
   getDocument: (...args: unknown[]) => mockGetDocument(...args),
-}), { virtual: true })
+}))
 
 type FakePageSpec = { text: string } | { items: string[] }
 
@@ -151,5 +153,19 @@ describe('preparePdfPagesForOcr page selection', () => {
     expect(fake.fullTextLayerReads).toEqual([])
     expect(fake.streamedTextLayerReads).toEqual([])
     expect(result.pages).toEqual([{ pageNumber: 1, extractedText: null, imageBuffer: Buffer.from('png') }])
+  })
+
+  it('rejects a compressed PDF bomb before invoking pdfjs-dist', async () => {
+    const compressed = deflateSync(Buffer.alloc(2 * 1024 * 1024, 0x20), { level: 9 })
+    const bomb = Buffer.concat([
+      Buffer.from(`%PDF-1.4\n1 0 obj\n<< /Length ${compressed.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'),
+      compressed,
+      Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1'),
+    ])
+    mockReadFile.mockResolvedValueOnce(bomb)
+
+    const { preparePdfPagesForOcr } = await import('../pdfProcessing')
+    await expect(preparePdfPagesForOcr('/tmp/bomb.pdf')).rejects.toBeInstanceOf(PdfExpansionBudgetExceededError)
+    expect(mockGetDocument).not.toHaveBeenCalled()
   })
 })

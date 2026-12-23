@@ -1,14 +1,13 @@
 import fs from 'fs/promises'
-import path from 'path'
-import { createRequire } from 'module'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { resolveMaxOcrPages, resolvePdfPageIterationLimit } from './ocrLimits'
-import { resolveTextExtractionMaxChars } from './textExtraction'
+import { resolveTextExtractionMaxBytes, resolveTextExtractionMaxChars } from './textExtraction'
+import { openPdfDocument } from './pdfJsLoader'
+import {
+  PdfExpansionBudgetExceededError,
+  type PdfExpansionBudgetOptions,
+} from './pdfExpansionBudget'
 
-const moduleRequire = createRequire(path.join(process.cwd(), 'package.json'))
-const pdfJsPackageRoot = path.dirname(moduleRequire.resolve('pdfjs-dist/package.json'))
-const cMapUrl = `${path.join(pdfJsPackageRoot, 'cmaps')}${path.sep}`
-const standardFontDataUrl = `${path.join(pdfJsPackageRoot, 'standard_fonts')}${path.sep}`
 const logger = createLogger('attachments').child({ component: 'pdf-processing' })
 
 const MIN_RENDER_SCALE = 2
@@ -61,6 +60,8 @@ export type PdfOcrPreparationResult = {
 export type PreparePdfPagesForOcrOptions = {
   pageNumbers?: readonly number[]
   alwaysRender?: boolean
+  maxBytes?: number
+  expansionBudget?: PdfExpansionBudgetOptions
 }
 
 function resolveSelectedPageNumbers(
@@ -150,14 +151,32 @@ export async function preparePdfPagesForOcr(
   filePath: string,
   options: PreparePdfPagesForOcrOptions = {},
 ): Promise<PdfOcrPreparationResult> {
-  const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs')
+  const maxBytes = options.maxBytes ?? resolveTextExtractionMaxBytes()
+  if (typeof fs.stat === 'function') {
+    const stats = await fs.stat(filePath)
+    if (stats.size > maxBytes) {
+      logger.warn('PDF OCR preparation skipped: file exceeds size budget', { filePath, size: stats.size, maxBytes })
+      throw new PdfExpansionBudgetExceededError('input_too_large', maxBytes, stats.size)
+    }
+  }
   const data = new Uint8Array(await fs.readFile(filePath))
-  const loadingTask = getDocument({
-    data,
-    cMapUrl,
-    cMapPacked: true,
-    standardFontDataUrl,
-  })
+  let loadingTask: Awaited<ReturnType<typeof openPdfDocument>>
+  try {
+    loadingTask = await openPdfDocument(data, {
+      maxExpandedBytes: maxBytes,
+      expansionBudget: options.expansionBudget,
+    })
+  } catch (error) {
+    if (error instanceof PdfExpansionBudgetExceededError) {
+      logger.warn('PDF OCR preparation skipped: expanded size or compression ratio exceeds budget', {
+        filePath,
+        maxBytes: error.maxBytes,
+        reason: error.reason,
+        expandedBytes: error.expandedBytes,
+      })
+    }
+    throw error
+  }
 
   const pdfDocument = (await loadingTask.promise) as unknown as PdfDocumentProxyLike
 

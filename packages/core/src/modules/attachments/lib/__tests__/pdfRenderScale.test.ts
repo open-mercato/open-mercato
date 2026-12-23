@@ -12,7 +12,7 @@ jest.mock('fs/promises', () => ({
 
 jest.mock('pdfjs-dist/legacy/build/pdf.mjs', () => ({
   getDocument: (...args: unknown[]) => mockGetDocument(...args),
-}), { virtual: true })
+}))
 
 const MAX_RENDER_PIXELS = 8_000_000
 

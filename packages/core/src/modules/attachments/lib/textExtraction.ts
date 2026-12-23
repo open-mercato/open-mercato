@@ -5,6 +5,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { resolveMaxOcrPages, resolvePdfPageIterationLimit } from './ocrLimits'
 import { extractSpreadsheetText } from './spreadsheetText'
 import { openPdfDocument } from './pdfJsLoader'
+import { PdfExpansionBudgetExceededError } from './pdfExpansionBudget'
 import { fitsDocxExpansionBudget } from './docxExpansionBudget'
 
 const logger = createLogger('attachments').child({ component: 'text-extraction' })
@@ -110,7 +111,7 @@ async function extractPdfText(filePath: string): Promise<string | null> {
       return null
     }
     const data = new Uint8Array(await fs.readFile(filePath))
-    const loadingTask = await openPdfDocument(data)
+    const loadingTask = await openPdfDocument(data, { maxExpandedBytes: maxBytes })
     const textParts: string[] = []
     let remaining = resolveTextExtractionMaxChars()
     try {
@@ -172,7 +173,15 @@ async function extractPdfText(filePath: string): Promise<string | null> {
       await loadingTask.destroy()
     }
     return textParts.join('') || null
-  } catch {
+  } catch (error) {
+    if (error instanceof PdfExpansionBudgetExceededError) {
+      logger.warn('PDF text extraction skipped: expanded size or compression ratio exceeds budget', {
+        filePath,
+        maxBytes: error.maxBytes,
+        reason: error.reason,
+        expandedBytes: error.expandedBytes,
+      })
+    }
     return null
   }
 }
