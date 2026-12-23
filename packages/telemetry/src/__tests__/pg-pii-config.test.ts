@@ -11,4 +11,8 @@ describe('pg instrumentation PII config', () => {
   it('never enables enhancedDatabaseReporting (no SQL parameter values in spans)', () => {
     expect(PG_INSTRUMENTATION_OPTIONS.enhancedDatabaseReporting).toBe(false)
   })
+
+  it('drops pool connect spans; om.db.pool.wait_time covers pool waits', () => {
+    expect(PG_INSTRUMENTATION_OPTIONS.ignoreConnectSpans).toBe(true)
+  })
 })

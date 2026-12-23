@@ -94,8 +94,9 @@ import {
   resolveFieldIssueTranslation,
   type CrudServerFieldIssues,
 } from './utils/serverErrors'
-import { getCurrentOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/organizationEvents'
-import { withScopedApiRequestHeaders } from './utils/apiCall'
+import { getCurrentOrganizationScopeVersion, registerOrganizationSwitchGuard } from '@open-mercato/shared/lib/frontend/organizationEvents'
+import { withApiResponseObserver, withScopedApiRequestHeaders } from './utils/apiCall'
+import { OPTIMISTIC_LOCK_RESPONSE_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { bindCrudFormMutation, createCrudFormSubmitMutations } from './utils/crudFormBoundMutation'
 import {
   useCrudFormSectionMutation, type CrudFormBoundMutation, type RunCrudFormSectionMutation,
@@ -106,6 +107,7 @@ import { createErrorRevealAttempt, useRevealError } from './utils/useRevealError
 import type { CustomFieldDefLike } from '@open-mercato/shared/modules/entities/validation'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '../primitives/dialog'
 import { FieldDefinitionsManager, type FieldDefinitionsManagerHandle } from './custom-fields/FieldDefinitionsManager'
+import { registerPopStateGuard } from './unsavedNavigationGuard'
 import { useConfirmDialog } from './confirm-dialog'
 import { useInjectionSpotEvents, InjectionSpot, useInjectionWidgets } from './injection/InjectionSpot'
 import { dispatchBackendMutationError } from './injection/mutationEvents'
@@ -239,6 +241,28 @@ function resolveInternalNavigationTarget(target: string | URL | null | undefined
   }
 }
 
+type NavigationApiLike = EventTarget & { currentEntry?: { index?: number } | null }
+
+function readNavigationApi(): NavigationApiLike | null {
+  if (typeof window === 'undefined') return null
+  const candidate = (window as Window & { navigation?: unknown }).navigation
+  if (!candidate || typeof (candidate as EventTarget).addEventListener !== 'function') return null
+  return candidate as NavigationApiLike
+}
+
+function readTraverseDelta(event: Event, navigationApi: NavigationApiLike | null): number | null {
+  const { navigationType, destination } = event as Event & {
+    navigationType?: string
+    destination?: { index?: number; sameDocument?: boolean }
+  }
+  if (navigationType !== 'traverse' || !destination || destination.sameDocument === false) return null
+  const sourceIndex = navigationApi?.currentEntry?.index
+  const destinationIndex = destination.index
+  if (typeof sourceIndex !== 'number' || typeof destinationIndex !== 'number') return null
+  if (sourceIndex < 0 || destinationIndex < 0) return null
+  return destinationIndex - sourceIndex
+}
+
 function buildResolvedEntityIdsKey(entityId?: string, entityIds?: string[]): string {
   const dedup = new Set<string>()
   const list: string[] = []
@@ -337,6 +361,7 @@ export type CrudBuiltinField = CrudFieldBase & {
   displayFormat?: string
   closeOnSelect?: boolean
   locale?: Locale
+  parseValue?: (raw: string, locale?: string) => number | string | undefined
 }
 
 export type CrudCustomFieldRenderProps = {
@@ -373,6 +398,7 @@ export type CrudFormSubmitResult = {
 }
 
 export type CrudFormSubmitContext<TSectionPayload extends Record<string, unknown> = Record<string, unknown>> = {
+  injectedFields?: Readonly<Record<string, unknown>>
   sectionPayload?: Readonly<Partial<TSectionPayload>>
   mutation?: CrudFormBoundMutation
   mutationFor?: (updatedAt: string | null | undefined) => CrudFormBoundMutation
@@ -411,6 +437,8 @@ export type CrudFormProps<
   onDelete?: (context?: CrudFormDeleteContext) => Promise<void> | void
   /** Pass request-local write clients to ordinary submit and delete callbacks. */
   requestLocalMutations?: boolean
+  /** Expose visible widget-only fields separately from the native submit payload. */
+  includeInjectedFieldsInSubmitContext?: boolean
   // When true, shows Delete button whenever onDelete is provided, even without an id
   deleteVisible?: boolean
   /**
@@ -599,6 +627,8 @@ export type CrudFormGroup = {
   component?: (ctx: CrudFormGroupComponentProps) => React.ReactNode
   // When kind === 'customFields', the group renders form-editable custom fields
   kind?: 'customFields'
+  // Keys omitted from the legacy custom-fields group; a section policy's ownership decides instead
+  hiddenCustomFieldKeys?: readonly string[]
   // When true, render component output inline without wrapping group chrome
   bare?: boolean
 }
@@ -878,6 +908,7 @@ function CrudFormImpl<
   onSubmitSuccess,
   onDelete,
   requestLocalMutations = false,
+  includeInjectedFieldsInSubmitContext = false,
   deleteVisible,
   optimisticLockUpdatedAt,
   disableOptimisticLock = false,
@@ -997,6 +1028,25 @@ function CrudFormImpl<
   // the next render; a ref flips on the first call and rejects duplicates.
   const submittingRef = React.useRef(false)
   const deletingRef = React.useRef(false)
+  const isMountedRef = React.useRef(true)
+  const draftRevisionRef = React.useRef(0)
+  const formGenerationRef = React.useRef(0)
+  const fieldRevisionByIdRef = React.useRef<Map<string, number>>(new Map())
+  const validationRunByFieldRef = React.useRef<Map<string, number>>(new Map())
+  const pendingFollowUpRef = React.useRef<{
+    coreSubmitValues: TValues
+    submitResult: CrudFormSubmitResult | void
+    draftRevision: number
+    formGeneration: number
+    hasNewerEdits: boolean
+    pendingPostSave: boolean
+    pendingRedirect: boolean
+  } | null>(null)
+  const [followUpFailure, setFollowUpFailure] = React.useState<{
+    message: string
+    detail: string
+  } | null>(null)
+  const [identityResetVersion, setIdentityResetVersion] = React.useState(0)
   const [formError, setFormError] = React.useState<string | {
     fieldSummary: string
     inlineFieldsAtSubmit: ReadonlySet<string>
@@ -1038,7 +1088,18 @@ function CrudFormImpl<
     surface: acceptedSectionPolicy.surface, descriptors: acceptedSectionPolicy.descriptors,
     definitions: loadedCfDefinitions, entityIds: resolvedEntityIds, definitionSets: sectionCustomFieldDefinitionSets,
   }), [acceptedSectionPolicy, loadedCfDefinitions, resolvedEntityIds, sectionCustomFieldDefinitionSets])
-  const cfDefinitions = sectionCustomFields?.definitions ?? loadedCfDefinitions
+  const filterFormDefinitions = React.useCallback((definitions: CustomFieldDefDto[]) => {
+    const hidden = groups?.flatMap((group) => group.kind === 'customFields' ? group.hiddenCustomFieldKeys ?? [] : [])
+    return hidden?.length ? definitions.filter((definition) => !hidden.includes(definition.key)) : definitions
+  }, [groups])
+  const cfDefinitions = React.useMemo(
+    () => sectionCustomFields?.definitions ?? filterFormDefinitions(loadedCfDefinitions),
+    [sectionCustomFields, filterFormDefinitions, loadedCfDefinitions],
+  )
+  const bareCustomFieldIds = React.useMemo(
+    () => customEntity ? new Set(cfDefinitions.map((definition) => definition.key)) : null,
+    [customEntity, cfDefinitions],
+  )
   const sectionDefinitionsKey = sectionCustomFields?.needsDefinitions && resolvedEntityIds.length
     ? JSON.stringify([resolvedEntityIdsKey, customFieldDefsVersion, customEntity]) : undefined
   const sectionDefinitionsPending = Boolean(sectionDefinitionsKey && sectionDefinitionsSettled?.key !== sectionDefinitionsKey)
@@ -1095,7 +1156,11 @@ function CrudFormImpl<
   // `updatedAt` in `initialValues`. Even a "duplicate"-style create that carries
   // one is harmless — the server ignores the header on inserts (no candidate id).
   // `disableOptimisticLock` always wins; an explicit prop (incl. `null`) wins next.
-  const resolvedOptimisticLockUpdatedAt = React.useMemo<string | null | undefined>(() => {
+  const [acknowledgedOptimisticLock, setAcknowledgedOptimisticLock] = React.useState<{
+    base: string | null | undefined
+    updatedAt: string
+  } | null>(null)
+  const propOptimisticLockUpdatedAt = React.useMemo<string | null | undefined>(() => {
     if (disableOptimisticLock) return null
     if (optimisticLockUpdatedAt !== undefined) return optimisticLockUpdatedAt
     const source = initialValues as Record<string, unknown> | undefined
@@ -1105,13 +1170,32 @@ function CrudFormImpl<
     if (typeof snake === 'string' && snake.length > 0) return snake
     return null
   }, [disableOptimisticLock, optimisticLockUpdatedAt, initialValues])
+  const resolvedOptimisticLockUpdatedAt = React.useMemo<string | null | undefined>(() => {
+    if (disableOptimisticLock) return null
+    if (acknowledgedOptimisticLock && acknowledgedOptimisticLock.base === propOptimisticLockUpdatedAt) {
+      return acknowledgedOptimisticLock.updatedAt
+    }
+    return propOptimisticLockUpdatedAt
+  }, [acknowledgedOptimisticLock, disableOptimisticLock, propOptimisticLockUpdatedAt])
   const { sectionMutationClient, canSubmit, canDelete: sectionCanDelete, runSectionMutation } = useCrudFormSectionMutation(
     acceptedSectionPolicy, operation === 'create' && acceptedSectionPolicy
       ? (disableOptimisticLock ? undefined : optimisticLockUpdatedAt) : resolvedOptimisticLockUpdatedAt, formId, formReadOnly,
   )
 
   const setInjectedFormValue = React.useCallback((id: string, value: unknown) => {
-    const nextValues = { ...valuesRef.current, [id]: value } as CrudFormValues<TValues>
+    const current = valuesRef.current
+    if (!Object.is(current[id], value)) {
+      draftRevisionRef.current += 1
+      fieldRevisionByIdRef.current.set(id, (fieldRevisionByIdRef.current.get(id) ?? 0) + 1)
+      pendingFollowUpRef.current = null
+      setFollowUpFailure(null)
+      submitNavigationBypassRef.current = false
+      if (typeof window !== 'undefined' && submitNavigationBypassTimeoutRef.current !== null) {
+        window.clearTimeout(submitNavigationBypassTimeoutRef.current)
+        submitNavigationBypassTimeoutRef.current = null
+      }
+    }
+    const nextValues = { ...current, [id]: value } as CrudFormValues<TValues>
     valuesRef.current = nextValues
     setValues(nextValues)
   }, [])
@@ -1176,6 +1260,7 @@ function CrudFormImpl<
     setHasUnsavedChangesState(next)
   }, [])
   const popStateRollbackRef = React.useRef(false)
+  const historyLeaveConfirmedRef = React.useRef(false)
   const shouldBypassUnsavedChangesGuardRef = React.useRef(shouldBypassUnsavedChangesGuard)
   React.useEffect(() => {
     shouldBypassUnsavedChangesGuardRef.current = shouldBypassUnsavedChangesGuard
@@ -1235,7 +1320,9 @@ function CrudFormImpl<
   }, [])
 
   React.useEffect(() => {
+    isMountedRef.current = true
     return () => {
+      isMountedRef.current = false
       clearSubmitNavigationBypass()
     }
   }, [clearSubmitNavigationBypass])
@@ -1272,6 +1359,19 @@ function CrudFormImpl<
   }, [allowNextNavigation, confirm, t])
 
   React.useEffect(() => {
+    return registerOrganizationSwitchGuard(async () => {
+      if (!isDirtyRef.current || submitNavigationBypassRef.current) return true
+      return confirm({
+        title: t('ui.forms.unsavedChangesTitle', 'Discard unsaved changes?'),
+        description: t('ui.forms.organizationSwitch.unsavedChangesDescription', 'Your edits will be lost if you switch the organization now.'),
+        confirmText: t('ui.forms.organizationSwitch.discardAndSwitch', 'Discard and switch'),
+        cancelText: t('ui.forms.unsavedChangesKeep', 'Keep editing'),
+        variant: 'destructive',
+      })
+    }, { priority: 10 })
+  }, [confirm, t])
+
+  React.useEffect(() => {
     // Navigation protection runs when the form is tracking dirty state.
     // Embedded hosts must opt in via `trackDirtyWhenEmbedded` so parent pages that manage
     // their own protection (or have none by design) keep their pre-existing behavior.
@@ -1293,6 +1393,12 @@ function CrudFormImpl<
       if (anchor.target === '_blank' || event.metaKey || event.ctrlKey || event.shiftKey) return
       const target = resolveInternalNavigationTarget(href)
       if (!target) return
+      if (anchor.hasAttribute('data-crud-form-cancel')) {
+        if (event.altKey) return
+        clearDirtyState()
+        allowNextNavigation()
+        return
+      }
       if (shouldBypassUnsavedChangesGuardRef.current?.(target)) return
       const baselineSnapshot = dirtyBaselineSnapshotRef.current
       if (baselineSnapshot && createDirtySnapshot(valuesRef.current as Record<string, unknown>) === baselineSnapshot) {
@@ -1343,31 +1449,56 @@ function CrudFormImpl<
         return undefined
       }) as History['pushState']
 
-    const popStateHandler = () => {
+    historyLeaveConfirmedRef.current = false
+    popStateRollbackRef.current = false
+
+    // The Navigation API reports the real traversal distance before `popstate`
+    // fires, so Forward and multi-entry jumps can be reversed and replayed
+    // exactly. Without it, assume a single Back step.
+    const navigationApi = readNavigationApi()
+    let pendingTraverseDelta: number | null = null
+    const navigateHandler = (event: Event) => {
+      pendingTraverseDelta = readTraverseDelta(event, navigationApi)
+    }
+    navigationApi?.addEventListener('navigate', navigateHandler)
+
+    // Registered through the shared early-installed popstate dispatcher so it runs
+    // ahead of Next.js AppRouter's `popstate` listener in real Chromium (where
+    // AT_TARGET listeners on `window` execute in registration order).
+    const popStateHandler = (_event: PopStateEvent): boolean => {
+      const traverseDelta = pendingTraverseDelta ?? -1
+      pendingTraverseDelta = null
       if (popStateRollbackRef.current) {
         popStateRollbackRef.current = false
-        return
+        return true
       }
-      if (!isDirtyRef.current || navigationPromptBypassRef.current || submitNavigationBypassRef.current) return
+      if (historyLeaveConfirmedRef.current) {
+        historyLeaveConfirmedRef.current = false
+        return false
+      }
+      if (!isDirtyRef.current || navigationPromptBypassRef.current || submitNavigationBypassRef.current) return false
+      if (traverseDelta === 0) return false
       popStateRollbackRef.current = true
-      window.history.go(1)
-      if (navigationConfirmPendingRef.current) return
+      window.history.go(-traverseDelta)
+      if (navigationConfirmPendingRef.current) return true
       void confirmUnsavedChanges().then((confirmed) => {
         if (!confirmed) return
         clearDirtyState()
-        allowNextNavigation()
-        window.history.back()
+        historyLeaveConfirmedRef.current = true
+        window.history.go(traverseDelta)
       })
+      return true
     }
 
     window.history.pushState = createHistoryInterceptor(originalPushState)
     window.history.replaceState = createHistoryInterceptor(originalReplaceState)
-    window.addEventListener('popstate', popStateHandler)
+    const unregisterPopStateGuard = registerPopStateGuard(popStateHandler)
 
     return () => {
       window.removeEventListener('beforeunload', beforeUnloadHandler)
       document.removeEventListener('click', clickHandler, true)
-      window.removeEventListener('popstate', popStateHandler)
+      unregisterPopStateGuard()
+      navigationApi?.removeEventListener('navigate', navigateHandler)
       window.history.pushState = originalPushState
       window.history.replaceState = originalReplaceState
     }
@@ -1417,7 +1548,7 @@ function CrudFormImpl<
     resourceId: typeof injectionContext.resourceId
     scopeVersion: number
     generation: number
-    draft: string
+    draftRevision: number
   } | null>(null)
   React.useEffect(() => {
     const intent = deferredSubmit.current
@@ -1427,7 +1558,7 @@ function CrudFormImpl<
       && intent.resourceId === injectionContext.resourceId
       && intent.scopeVersion === getCurrentOrganizationScopeVersion()
       && intent.generation === fieldChangeFormGenerationRef.current
-      && intent.draft === createDirtySnapshot(valuesRef.current)
+      && intent.draftRevision === draftRevisionRef.current
     if (!canSubmit || formReadOnly || !isCurrentDraft) {
       deferredSubmit.current = null
       return
@@ -1652,10 +1783,10 @@ function CrudFormImpl<
   // One step down the DS scale each, never an arbitrary value. `default` returns
   // the exact strings that were inline before this prop existed.
   const isCompactDensity = density === 'compact'
-  const densityStackLg = isCompactDensity ? 'space-y-3' : 'space-y-4'
+  const densityStackLg = 'space-y-field-stack'
   const densityStackMd = isCompactDensity ? 'space-y-2' : 'space-y-3'
-  const densityCardPadding = isCompactDensity ? 'p-3' : 'p-4'
-  const densityGroupCardPadding = isCompactDensity ? 'px-3 py-2' : 'px-4 py-3'
+  const densityCardPadding = 'p-panel'
+  const densityGroupCardPadding = isCompactDensity ? 'px-panel py-2' : 'px-panel py-3'
 
   const buildCustomFieldsManageHref = React.useCallback(
     (targetEntityId: string | null) => {
@@ -2419,6 +2550,16 @@ function CrudFormImpl<
     if (hiddenGroupFieldIds.has(fieldId)) return
     if (!everEditedFieldIdsRef.current.has(fieldId)) return
 
+    const validationRunId = (validationRunByFieldRef.current.get(fieldId) ?? 0) + 1
+    validationRunByFieldRef.current.set(fieldId, validationRunId)
+    const validationFieldRevision = fieldRevisionByIdRef.current.get(fieldId) ?? 0
+    const validationFormGeneration = formGenerationRef.current
+    const isValidationCurrent = () =>
+      isMountedRef.current &&
+      formGenerationRef.current === validationFormGeneration &&
+      validationRunByFieldRef.current.get(fieldId) === validationRunId &&
+      (fieldRevisionByIdRef.current.get(fieldId) ?? 0) === validationFieldRevision
+
     const nextValues = sourceValues ?? valuesRef.current
     const nextFieldErrors: Record<string, string> = {}
     const requiredMessage = t('ui.forms.errors.required')
@@ -2505,6 +2646,7 @@ function CrudFormImpl<
       }
     }
 
+    if (!isValidationCurrent()) return
     setErrors((prev) => {
       const next = Object.fromEntries(
         Object.entries(prev).filter(([existingFieldId]) => !(
@@ -2564,7 +2706,13 @@ function CrudFormImpl<
             <widget.module.Widget
               context={injectionContext}
               data={values as unknown as CrudFormValues<TValues>}
-              onDataChange={(next) => setValues(next as CrudFormValues<TValues>)}
+              onDataChange={(next) => {
+                draftRevisionRef.current += 1
+                pendingFollowUpRef.current = null
+                setFollowUpFailure(null)
+                clearSubmitNavigationBypass()
+                setValues(next as CrudFormValues<TValues>)
+              }}
               disabled={pending}
             />
           ),
@@ -2573,7 +2721,7 @@ function CrudFormImpl<
       })
     pairs.sort((a, b) => b.priority - a.priority)
     return pairs.map((p) => p.group)
-  }, [injectionWidgets, injectionContext, pending, setValues, values])
+  }, [clearSubmitNavigationBypass, injectionWidgets, injectionContext, pending, setValues, values])
   
   const shouldAutoGroup = (!groupsWithInjectedFields || groupsWithInjectedFields.length === 0) && injectionGroupCards.length > 0
   const declaredGroupsForLayout = React.useMemo(() => {
@@ -2734,12 +2882,73 @@ function CrudFormImpl<
     return null
   }, [allFields, hiddenGroupFieldIds, resolveGroupFields, resolvedGroupsForLayout, useGroupedLayout])
 
+  const isFormSubmitDisabled = React.useCallback((form: HTMLFormElement | null): boolean => {
+    if (!form) return false
+    const controls = new Set<HTMLButtonElement | HTMLInputElement>()
+    form.querySelectorAll<HTMLButtonElement | HTMLInputElement>('button[type="submit"], input[type="submit"]').forEach((el) => {
+      if (el.form === form || !el.getAttribute('form')) controls.add(el)
+    })
+    if (form.id && typeof document !== 'undefined') {
+      const cssApi = typeof globalThis !== 'undefined'
+        ? (globalThis as { CSS?: { escape?: (value: string) => string } }).CSS
+        : undefined
+      const escapedId = typeof cssApi?.escape === 'function'
+        ? cssApi.escape(form.id)
+        : form.id.replace(/["\\]/g, '\\$&')
+      document.querySelectorAll<HTMLElement>(`[form="${escapedId}"]`).forEach((el) => {
+        if (
+          (el instanceof HTMLButtonElement && el.type === 'submit')
+          || (el instanceof HTMLInputElement && el.type === 'submit')
+        ) {
+          controls.add(el)
+        }
+      })
+    }
+    if (controls.size === 0) return false
+    return Array.from(controls).every((el) => (
+      Boolean(el.disabled)
+      || el.getAttribute('aria-disabled') === 'true'
+    ))
+  }, [])
+
   const requestSubmit = React.useCallback(() => {
-    if (formReadOnly || !canSubmit) return
+    if (formReadOnly || !canSubmit || isLoading || isLoadingCustomFields) return
     if (typeof document === 'undefined') return
     const form = document.getElementById(formId) as HTMLFormElement | null
-    form?.requestSubmit()
-  }, [formId, formReadOnly, canSubmit])
+    if (!form || isFormSubmitDisabled(form)) return
+    form.requestSubmit()
+  }, [formId, formReadOnly, canSubmit, isLoading, isLoadingCustomFields, isFormSubmitDisabled])
+
+  const handleFormKeyDown = React.useCallback((event: React.KeyboardEvent<HTMLFormElement>) => {
+    if (event.defaultPrevented || event.repeat) return
+    if (!(event.metaKey || event.ctrlKey) || event.key !== 'Enter') return
+    if (event.nativeEvent.isComposing) return
+    if (formReadOnly || !canSubmit || pending || isLoading || isLoadingCustomFields) return
+    if (!(event.target instanceof Node) || !event.currentTarget.contains(event.target)) return
+    if (isFormSubmitDisabled(event.currentTarget)) return
+    if (event.target instanceof Element) {
+      if (event.target.closest('a[href]')) return
+      const button = event.target.closest('button')
+      if (button && !button.hasAttribute('data-crud-focus-target') && button.type !== 'submit') return
+    }
+    event.preventDefault()
+    event.stopPropagation()
+    requestSubmit()
+  }, [canSubmit, formReadOnly, isFormSubmitDisabled, isLoading, isLoadingCustomFields, pending, requestSubmit])
+
+  const handleFormKeyDownCapture = React.useCallback((event: React.KeyboardEvent<HTMLFormElement>) => {
+    if (event.defaultPrevented || event.repeat) return
+    if (!(event.metaKey || event.ctrlKey) || event.key !== 'Enter') return
+    if (event.nativeEvent.isComposing) return
+    if (formReadOnly || !canSubmit || pending || isLoading || isLoadingCustomFields) return
+    if (isFormSubmitDisabled(event.currentTarget)) return
+    const target = event.target instanceof Element ? event.target.closest('[data-slot="select-trigger"]') : null
+    if (!target || !event.currentTarget.contains(target)) return
+    if (target.getAttribute('aria-expanded') !== 'false') return
+    event.preventDefault()
+    event.stopPropagation()
+    requestSubmit()
+  }, [canSubmit, formReadOnly, isFormSubmitDisabled, isLoading, isLoadingCustomFields, pending, requestSubmit])
 
   const lastFocusedFieldRef = React.useRef<string | null>(null)
   const lastFocusedElementRef = React.useRef<EventTarget | null>(null)
@@ -2816,6 +3025,11 @@ function CrudFormImpl<
     if (fieldsReadOnly) return
     const currentValues = valuesRef.current
     if (!Object.is(currentValues[id], nextValue)) {
+      draftRevisionRef.current += 1
+      fieldRevisionByIdRef.current.set(id, (fieldRevisionByIdRef.current.get(id) ?? 0) + 1)
+      pendingFollowUpRef.current = null
+      setFollowUpFailure(null)
+      clearSubmitNavigationBypass()
       pendingDirtyBaselineCommitRef.current = null
       const baselineSource = dirtyBaselineValuesRef.current ?? (currentValues as Record<string, unknown>)
       updateEditedFieldMarker(id, nextValue, baselineSource)
@@ -2837,6 +3051,8 @@ function CrudFormImpl<
         })
         setFieldChangeDispatchVersion((version) => version + 1)
       }
+      const nextValues = { ...currentValues, [id]: nextValue } as CrudFormValues<TValues>
+      valuesRef.current = nextValues
       setValues((prev) => Object.is(prev[id], nextValue)
         ? prev
         : ({ ...prev, [id]: nextValue } as CrudFormValues<TValues>))
@@ -2875,7 +3091,7 @@ function CrudFormImpl<
         return prev
       })
     }
-  }, [embedded, extendedInjectionEventsEnabled, fieldsReadOnly, t, trackDirtyWhenEmbedded, translateValidationMessage, updateEditedFieldMarker])
+  }, [clearSubmitNavigationBypass, embedded, extendedInjectionEventsEnabled, fieldsReadOnly, t, trackDirtyWhenEmbedded, translateValidationMessage, updateEditedFieldMarker])
 
   React.useEffect(() => {
     if (!extendedInjectionEventsEnabled) {
@@ -3033,9 +3249,21 @@ function CrudFormImpl<
     dirtyBaselineSnapshotRef.current = createDirtySnapshot(pendingBaseline.baselineValues)
     dirtyBaselineValuesRef.current = { ...pendingBaseline.baselineValues }
   }, [values])
+  const incomingFormIdentity = React.useMemo<string | undefined>(() => {
+    if (explicitResourceId) return explicitResourceId
+    const rawId = (initialValues as Record<string, unknown> | undefined)?.id
+    if (typeof rawId === 'string' && rawId.trim().length > 0) return rawId.trim()
+    if (typeof rawId === 'number') return String(rawId)
+    const vhId = versionHistory?.resourceId
+    if (vhId !== undefined && vhId !== null && String(vhId).trim().length > 0) return String(vhId).trim()
+    return undefined
+  }, [explicitResourceId, initialValues, versionHistory?.resourceId])
+  const activeFormIdentityRef = React.useRef<string | undefined>(incomingFormIdentity)
+
   React.useLayoutEffect(() => {
     if (!initialValues) return
     const snapshot = JSON.stringify({
+      identity: incomingFormIdentity ?? null,
       initialValues,
       injectedFieldIds: injectedFieldDefinitions.map((definition) => definition.id),
       injectionWidgetIds: injectionWidgets.map((widget) => `${widget.moduleId}:${widget.widgetId}:${widget.key}`),
@@ -3045,42 +3273,87 @@ function CrudFormImpl<
     })
     if (appliedInitialValuesSnapshotRef.current === snapshot) return
     appliedInitialValuesSnapshotRef.current = snapshot
+    const previousIdentity = activeFormIdentityRef.current
+    const isIdentitySwitch = previousIdentity !== undefined && incomingFormIdentity !== previousIdentity
+    activeFormIdentityRef.current = incomingFormIdentity
     const initialRecord = initialValues as Record<string, unknown>
     const currentValues = valuesRef.current
     const priorBaseline = dirtyBaselineSnapshotRef.current
     const editedFieldIds = userEditedFieldIdsRef.current
-    const hadUnsavedEdits =
+    const hadUnsavedEdits = !isIdentitySwitch && (
       editedFieldIds.size > 0 ||
       priorBaseline !== undefined &&
       createDirtySnapshot(currentValues as Record<string, unknown>) !== priorBaseline
-    const mergedValues = { ...currentValues } as CrudFormValues<TValues>
+    )
+    const mergedValues = (isIdentitySwitch
+      ? { ...initialRecord }
+      : { ...currentValues }) as CrudFormValues<TValues>
     const mergedRecord = mergedValues as Record<string, unknown>
-    for (const [key, value] of Object.entries(initialValues as Record<string, unknown>)) {
-      if (editedFieldIds.has(key)) continue
-      mergedRecord[key] = value
+    if (isIdentitySwitch) {
+      userEditedFieldIdsRef.current.clear()
+      everEditedFieldIdsRef.current.clear()
+      fieldRevisionByIdRef.current.clear()
+      validationRunByFieldRef.current.clear()
+      draftRevisionRef.current += 1
+      formGenerationRef.current += 1
+      pendingFollowUpRef.current = null
+      setFollowUpFailure(null)
+      setAcknowledgedOptimisticLock(null)
+      clearSubmitNavigationBypass()
+      setErrors({})
+      setFormError(null)
+      setActiveRejection(false)
+      isDirtyRef.current = false
+      setHasUnsavedChanges(false)
+      setIdentityResetVersion((version) => version + 1)
+    } else {
+      for (const [key, value] of Object.entries(initialRecord)) {
+        if (editedFieldIds.has(key)) continue
+        mergedRecord[key] = value
+      }
+      // Drop untouched keys that existed in the prior baseline/initialValues
+      // when they are newly absent from the refreshed record.
+      const baselineRecord = dirtyBaselineValuesRef.current
+      if (baselineRecord) {
+        for (const key of Object.keys(baselineRecord)) {
+          if (editedFieldIds.has(key)) continue
+          if (Object.prototype.hasOwnProperty.call(initialRecord, key)) continue
+          if (dotPathBaseFieldIds.has(key)) continue
+          if (key.startsWith('cf_') || key.startsWith('cf:')) continue
+          delete mergedRecord[key]
+        }
+      }
     }
     for (const definition of injectedFieldDefinitions) {
-      if (editedFieldIds.has(definition.id)) continue
+      if (!isIdentitySwitch && editedFieldIds.has(definition.id)) continue
       const extracted = readByDotPath(initialRecord, definition.id)
       if (extracted !== undefined) {
         mergedRecord[definition.id] = extracted
+      } else if (isIdentitySwitch) {
+        delete mergedRecord[definition.id]
       }
     }
     for (const definition of cfDefinitions) {
       const targetId = customEntity ? definition.key : `cf_${definition.key}`
-      if (!targetId || mergedValues[targetId] !== undefined) continue
+      if (!targetId) continue
+      if (!isIdentitySwitch && editedFieldIds.has(targetId)) continue
       const extracted = readInitialCustomFieldValue(initialRecord, definition.key)
       if (extracted !== undefined) {
         mergedRecord[targetId] = extracted
+      } else if (isIdentitySwitch) {
+        delete mergedRecord[targetId]
       }
     }
     for (const fieldId of dotPathBaseFieldIds) {
-      if (mergedValues[fieldId] !== undefined) continue
+      if (!isIdentitySwitch && editedFieldIds.has(fieldId)) continue
       const extracted = readByDotPath(initialRecord, fieldId)
       if (extracted !== undefined) {
         mergedRecord[fieldId] = extracted
+      } else {
+        delete mergedRecord[fieldId]
       }
     }
+    const previousBaseline = dirtyBaselineValuesRef.current
     if (!hadUnsavedEdits) {
       // Do not absorb an in-progress edit into the pristine baseline. This effect
       // re-runs whenever the snapshot changes — which includes custom-field
@@ -3092,14 +3365,33 @@ function CrudFormImpl<
       // only when there are no pending edits; while dirty, keep the load-time
       // baseline so the edit stays dirty until save/discard. Root cause of the flaky
       // optimistic-lock stale-edit conflicts (#2055 / TC-LOCK-OSS-015 / TC-LOCK-OSS-029).
+      const nextBaselineSnapshot = createDirtySnapshot(mergedValues as Record<string, unknown>)
+      if (isIdentitySwitch) {
+        dirtyBaselineSnapshotRef.current = nextBaselineSnapshot
+        dirtyBaselineValuesRef.current = { ...mergedRecord }
+      }
       pendingDirtyBaselineCommitRef.current = {
         guardSnapshot: snapshot,
-        valuesSnapshot: createDirtySnapshot(mergedValues as Record<string, unknown>),
-        baselineValues: { ...mergedValues },
+        valuesSnapshot: nextBaselineSnapshot,
+        baselineValues: { ...mergedRecord },
+      }
+    } else if (previousBaseline) {
+      const baselineValues = { ...previousBaseline }
+      for (const definition of cfDefinitions) {
+        const targetId = customEntity ? definition.key : `cf_${definition.key}`
+        if (!editedFieldIds.has(targetId) && readInitialCustomFieldValue(initialRecord, definition.key) !== undefined) {
+          baselineValues[targetId] = mergedRecord[targetId]
+        }
+      }
+      pendingDirtyBaselineCommitRef.current = {
+        guardSnapshot: snapshot,
+        valuesSnapshot: createDirtySnapshot(mergedRecord),
+        baselineValues,
       }
     } else {
       pendingDirtyBaselineCommitRef.current = null
     }
+    valuesRef.current = mergedValues
     setValues(mergedValues)
     if (!extendedInjectionEventsEnabled || hadUnsavedEdits) return
     const transformSourceSnapshot = createDirtySnapshot(mergedValues as Record<string, unknown>)
@@ -3134,13 +3426,16 @@ function CrudFormImpl<
     void run()
   }, [
     cfDefinitions,
+    clearSubmitNavigationBypass,
     customEntity,
     dotPathBaseFieldIds,
     extendedInjectionEventsEnabled,
+    incomingFormIdentity,
     initialValues,
     injectedFieldDefinitions,
     injectionParticipants,
     injectionWidgets,
+    setHasUnsavedChanges,
     triggerInjectionEvent,
   ])
 
@@ -3212,6 +3507,101 @@ function CrudFormImpl<
     void fieldsetManagerRef.current.submit()
   }, [])
 
+  const runPostSaveFollowUps = React.useCallback(async (context: {
+    coreSubmitValues: TValues
+    submitResult: CrudFormSubmitResult | void
+    draftRevision: number
+    formGeneration: number
+    hasNewerEdits: boolean
+    pendingPostSave: boolean
+    pendingRedirect: boolean
+  }): Promise<boolean> => {
+    if (!isMountedRef.current || formGenerationRef.current !== context.formGeneration) {
+      return false
+    }
+    if (context.pendingPostSave) {
+      if (onSubmitSuccess) {
+        try {
+          await onSubmitSuccess(context.coreSubmitValues, context.submitResult)
+          context.pendingPostSave = false
+        } catch (err) {
+          logger.error('Error in onSubmitSuccess', { err })
+          reportTelemetryError(err, { module: 'ui', code: 'ui.form_submit_success_failed' })
+          const detail = err instanceof Error && err.message.trim()
+            ? err.message.trim()
+            : t('ui.forms.errors.unexpected', 'Unexpected error')
+          const message = t(
+            'ui.forms.flash.followUpFailed',
+            'Changes were saved, but a follow-up step failed: {error}',
+            { error: detail },
+          )
+          pendingFollowUpRef.current = context
+          setFollowUpFailure({ message, detail })
+          flash(message, 'warning')
+          return false
+        }
+      } else {
+        context.pendingPostSave = false
+      }
+    }
+
+    if (
+      context.pendingRedirect &&
+      !context.hasNewerEdits &&
+      draftRevisionRef.current === context.draftRevision &&
+      !isDirtyRef.current
+    ) {
+      try {
+        const successRedirectTarget = typeof successRedirect === 'function'
+          ? successRedirect(context.coreSubmitValues, context.submitResult)
+          : successRedirect
+        if (successRedirectTarget) {
+          const started = await navigateWithGuard(successRedirectTarget)
+          context.pendingRedirect = false
+          pendingFollowUpRef.current = null
+          setFollowUpFailure(null)
+          return started
+        }
+        context.pendingRedirect = false
+      } catch (err) {
+        logger.error('Error in successRedirect', { err })
+        reportTelemetryError(err, { module: 'ui', code: 'ui.form_submit_redirect_failed' })
+        const detail = err instanceof Error && err.message.trim()
+          ? err.message.trim()
+          : t('ui.forms.errors.unexpected', 'Unexpected error')
+        const message = t(
+          'ui.forms.flash.followUpFailed',
+          'Changes were saved, but a follow-up step failed: {error}',
+          { error: detail },
+        )
+        pendingFollowUpRef.current = context
+        setFollowUpFailure({ message, detail })
+        flash(message, 'warning')
+        return false
+      }
+    }
+
+    pendingFollowUpRef.current = null
+    setFollowUpFailure(null)
+    return false
+  }, [navigateWithGuard, onSubmitSuccess, successRedirect, t])
+
+  const retryPendingFollowUp = React.useCallback(async () => {
+    const context = pendingFollowUpRef.current
+    if (!context || submittingRef.current) return
+    submittingRef.current = true
+    setPending(true)
+    let redirectStarted = false
+    try {
+      redirectStarted = await runPostSaveFollowUps(context)
+    } finally {
+      if (!redirectStarted) {
+        setPending(false)
+        submittingRef.current = false
+      }
+    }
+  }, [runPostSaveFollowUps])
+
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     if (e.target !== e.currentTarget) return
     e.preventDefault()
@@ -3224,8 +3614,17 @@ function CrudFormImpl<
         resourceId: injectionContext.resourceId,
         scopeVersion: getCurrentOrganizationScopeVersion(),
         generation: fieldChangeFormGenerationRef.current,
-        draft: createDirtySnapshot(valuesRef.current),
+        draftRevision: draftRevisionRef.current,
       }
+      return
+    }
+    const existingFollowUp = pendingFollowUpRef.current
+    if (
+      existingFollowUp &&
+      existingFollowUp.draftRevision === draftRevisionRef.current &&
+      existingFollowUp.formGeneration === formGenerationRef.current
+    ) {
+      await retryPendingFollowUp()
       return
     }
     submittingRef.current = true
@@ -3235,6 +3634,8 @@ function CrudFormImpl<
     let redirectNavigationStarted = false
     try {
     setFormError(null)
+    setFollowUpFailure(null)
+    pendingFollowUpRef.current = null
     setErrors({})
 
     const requiredMessage = t('ui.forms.errors.required')
@@ -3251,6 +3652,37 @@ function CrudFormImpl<
       }
     } catch {
       // ignore focus cleanup errors
+    }
+
+    const submittedDraftRevision = draftRevisionRef.current
+    const submittedFormGeneration = formGenerationRef.current
+    const submittedFieldRevisions = new Map(fieldRevisionByIdRef.current)
+    const submittedValuesForBaseline = { ...(valuesRef.current as Record<string, unknown>) }
+    const setSaveLifecycleFormValue = (id: string, value: unknown) => {
+      if (!isMountedRef.current || formGenerationRef.current !== submittedFormGeneration) return
+      submittedValuesForBaseline[id] = value
+      const current = valuesRef.current
+      if (Object.is(current[id], value)) return
+      const nextValues = { ...current, [id]: value } as CrudFormValues<TValues>
+      valuesRef.current = nextValues
+      setValues(nextValues)
+    }
+    const filterCurrentFieldErrors = (candidateErrors: Record<string, string>): Record<string, string> => {
+      if (!isMountedRef.current || formGenerationRef.current !== submittedFormGeneration) return {}
+      const changedFieldIds: string[] = []
+      for (const [key, rev] of fieldRevisionByIdRef.current.entries()) {
+        if (rev !== (submittedFieldRevisions.get(key) ?? 0)) {
+          changedFieldIds.push(key)
+        }
+      }
+      if (!changedFieldIds.length) return candidateErrors
+      return Object.fromEntries(
+        Object.entries(candidateErrors).filter(([errorFieldId]) => !changedFieldIds.some((changedId) => (
+          errorFieldId === changedId ||
+          errorFieldId.startsWith(`${changedId}.`) ||
+          changedId.startsWith(`${errorFieldId}.`)
+        ))),
+      )
     }
 
     const readSectionValues = async () => {
@@ -3299,7 +3731,8 @@ function CrudFormImpl<
       if (process.env.NODE_ENV !== 'production') {
         logger.debug('Required field errors prevented submit', { requiredErrors })
       }
-      const transformedErrors = await transformValidationErrors(requiredErrors)
+      const transformedErrors = filterCurrentFieldErrors(await transformValidationErrors(requiredErrors))
+      if (!isMountedRef.current || formGenerationRef.current !== submittedFormGeneration) return
       setErrors(transformedErrors)
       if (!Object.keys(transformedErrors).length) setFormError(highlightedMessage)
       flash(highlightedMessage, 'error')
@@ -3312,9 +3745,9 @@ function CrudFormImpl<
     if (resolvedEntityIds.length) {
       try {
         const needsCreateDefaults = !acceptedSectionPolicy && !isLoading && !initialValuesHasId && !cfDefaultsAppliedRef.current
-        submitDefinitions = acceptedSectionPolicy || cfDefinitions.length
+        submitDefinitions = acceptedSectionPolicy || loadedCfDefinitions.length
           ? cfDefinitions
-          : await import('./utils/customFieldDefs').then((mod) => mod.fetchCustomFieldDefs(resolvedEntityIds))
+          : filterFormDefinitions(await import('./utils/customFieldDefs').then((mod) => mod.fetchCustomFieldDefs(resolvedEntityIds)))
         const { validateValuesAgainstDefs } = await import('@open-mercato/shared/modules/entities/validation')
         const currentValues = valuesRef.current
         const initialized = needsCreateDefaults
@@ -3344,16 +3777,20 @@ function CrudFormImpl<
             const mapped: Record<string, string> = {}
             for (const [ek, ev] of Object.entries(result.fieldErrors)) mapped[ek.replace(/^cf_/, '')] = String(ev)
             const transformedErrors = await transformValidationErrors(mapped)
-            setErrors((prev) => ({ ...prev, ...translateValidationErrors(transformedErrors) }))
-            if (!Object.keys(transformedErrors).length) setFormError(highlightedMessage)
+            if (!isMountedRef.current || formGenerationRef.current !== submittedFormGeneration) return
+            const currentErrors = filterCurrentFieldErrors(translateValidationErrors(transformedErrors))
+            setErrors((prev) => ({ ...prev, ...currentErrors }))
+            if (!Object.keys(currentErrors).length) setFormError(highlightedMessage)
           } else {
             const transformedErrors = await transformValidationErrors(
               Object.fromEntries(
                 Object.entries(result.fieldErrors).map(([key, value]) => [key, String(value)]),
               ),
             )
-            setErrors((prev) => ({ ...prev, ...translateValidationErrors(transformedErrors) }))
-            if (!Object.keys(transformedErrors).length) setFormError(highlightedMessage)
+            if (!isMountedRef.current || formGenerationRef.current !== submittedFormGeneration) return
+            const currentErrors = filterCurrentFieldErrors(translateValidationErrors(transformedErrors))
+            setErrors((prev) => ({ ...prev, ...currentErrors }))
+            if (!Object.keys(currentErrors).length) setFormError(highlightedMessage)
           }
           flash(highlightedMessage, 'error')
           return
@@ -3398,8 +3835,12 @@ function CrudFormImpl<
           logger.debug('Schema validation failed', { issues: res.error.issues })
         }
         const transformedErrors = await transformValidationErrors(fieldErrors)
-        setErrors(translateValidationErrors(transformedErrors, collectSchemaFieldIssues(res.error.issues)))
-        if (!Object.keys(transformedErrors).length) {
+        if (!isMountedRef.current || formGenerationRef.current !== submittedFormGeneration) return
+        const currentErrors = filterCurrentFieldErrors(
+          translateValidationErrors(transformedErrors, collectSchemaFieldIssues(res.error.issues)),
+        )
+        setErrors(currentErrors)
+        if (!Object.keys(currentErrors).length) {
           setFormError(translateValidationMessage(res.error.issues[0]?.message ?? highlightedMessage))
         }
         flash(highlightedMessage, 'error')
@@ -3487,7 +3928,8 @@ function CrudFormImpl<
           let firstFieldError: string | undefined
           if (result.fieldErrors && Object.keys(result.fieldErrors).length) {
             const transformedErrors = await transformValidationErrors(result.fieldErrors)
-            const translatedErrors = translateValidationErrors(transformedErrors)
+            if (!isMountedRef.current || formGenerationRef.current !== submittedFormGeneration) return
+            const translatedErrors = filterCurrentFieldErrors(translateValidationErrors(transformedErrors))
             setErrors(translatedErrors)
             firstFieldError = Object.values(translatedErrors).find((message) => message.length > 0)
           }
@@ -3515,7 +3957,7 @@ function CrudFormImpl<
     setPending(true)
 
     const nativeSubmitter = 'nativeEvent' in e ? (e.nativeEvent as SubmitEvent).submitter : null
-    const submitContext: CrudFormSubmitContext<TSectionPayload> | undefined =
+    let submitContext: CrudFormSubmitContext<TSectionPayload> | undefined =
       nativeSubmitter instanceof HTMLElement
         ? {
             submitter: {
@@ -3535,10 +3977,20 @@ function CrudFormImpl<
           }
         : undefined
     
+    if (includeInjectedFieldsInSubmitContext && !acceptedSectionPolicy) {
+      const entries = Object.entries(submitValues).filter(([id, value]) =>
+        injectedOnlyFieldIdSet.has(id) && !hiddenInjectedFieldIds.has(id) && value !== undefined,
+      )
+      if (entries.length) submitContext = { ...submitContext, injectedFields: Object.fromEntries(entries) }
+    }
+
     // Trigger onSave event for injection widgets
     if (resolvedInjectionSpotId) {
       try {
-        await triggerInjectionEvent('onSave', submitValues, injectionContext)
+        await triggerInjectionEvent('onSave', submitValues, {
+          ...injectionContext,
+          setFormValue: setSaveLifecycleFormValue,
+        })
       } catch (err) {
         logger.error('Error in onSave', { err })
         const message = err instanceof Error && err.message
@@ -3558,23 +4010,50 @@ function CrudFormImpl<
         ...(injectionRequestHeaders ?? {}),
         ...optimisticLockHeader,
       }
-      const submitResult = sectionMutationClient
-        ? await onSubmit?.(coreSubmitValues, {
-            ...submitContext, sectionPayload,
-            mutation: sectionMutationClient.parent(operation, injectionRequestHeaders),
-          })
-        : requestLocalMutations
-        ? await onSubmit?.(coreSubmitValues, {
-            ...submitContext,
-            ...createCrudFormSubmitMutations(injectionRequestHeaders, resolvedOptimisticLockUpdatedAt),
-          })
-        : Object.keys(mergedSubmitHeaders).length > 0
-        ? await withScopedApiRequestHeaders(mergedSubmitHeaders, async () => onSubmit?.(coreSubmitValues, submitContext))
-        : await onSubmit?.(coreSubmitValues, submitContext)
+      let observedUpdatedAt: string | null = null
+      const observeResponse = (obs: { ok: boolean; response: Response; result: unknown }) => {
+        if (!obs.ok) return
+        const fromHeader = obs.response?.headers?.get?.(OPTIMISTIC_LOCK_RESPONSE_HEADER_NAME)?.trim()
+        if (fromHeader) {
+          observedUpdatedAt = fromHeader
+          return
+        }
+        if (obs.result && typeof obs.result === 'object') {
+          const rec = obs.result as Record<string, unknown>
+          const candidate = rec.updatedAt ?? rec.updated_at
+          if (typeof candidate === 'string' && candidate.trim().length > 0) {
+            observedUpdatedAt = candidate.trim()
+          }
+        }
+      }
+      const invokeOnSubmit = async () => (
+        sectionMutationClient
+          ? await onSubmit?.(coreSubmitValues, {
+              ...submitContext, sectionPayload,
+              mutation: sectionMutationClient.parent(operation, injectionRequestHeaders),
+            })
+          : requestLocalMutations
+          ? await onSubmit?.(coreSubmitValues, {
+              ...submitContext,
+              ...createCrudFormSubmitMutations(injectionRequestHeaders, resolvedOptimisticLockUpdatedAt),
+            })
+          : Object.keys(mergedSubmitHeaders).length > 0
+          ? await withScopedApiRequestHeaders(mergedSubmitHeaders, async () => onSubmit?.(coreSubmitValues, submitContext))
+          : await onSubmit?.(coreSubmitValues, submitContext)
+      )
+      const submitResult = typeof withApiResponseObserver === 'function'
+        ? await withApiResponseObserver(observeResponse, invokeOnSubmit)
+        : await invokeOnSubmit()
+      if (observedUpdatedAt && !disableOptimisticLock) {
+        setAcknowledgedOptimisticLock({
+          base: propOptimisticLockUpdatedAt,
+          updatedAt: observedUpdatedAt,
+        })
+      }
       const createdResourceId = operation === 'create' && submitResult?.resourceId?.trim()
       const afterSaveContext = createdResourceId
-        ? { ...injectionContext, recordId: createdResourceId, resourceId: createdResourceId }
-        : injectionContext
+        ? { ...injectionContext, setFormValue: setSaveLifecycleFormValue, recordId: createdResourceId, resourceId: createdResourceId }
+        : { ...injectionContext, setFormValue: setSaveLifecycleFormValue }
       
       // Trigger onAfterSave event for injection widgets
       if (resolvedInjectionSpotId) {
@@ -3586,19 +4065,44 @@ function CrudFormImpl<
       }
 
       saved = true
-      markFormAsClean(valuesRef.current as Record<string, unknown>)
-      keepSubmitNavigationBypassAlive()
-      try {
-        await onSubmitSuccess?.(coreSubmitValues, submitResult)
-      } catch (err) {
-        logger.error('Error in onSubmitSuccess', { err })
-        reportTelemetryError(err, { module: 'ui', code: 'ui.form_submit_success_failed' })
+      if (!isMountedRef.current || formGenerationRef.current !== submittedFormGeneration) {
+        return
       }
-      const successRedirectTarget = typeof successRedirect === 'function'
-        ? successRedirect(coreSubmitValues, submitResult)
-        : successRedirect
-      if (successRedirectTarget) redirectNavigationStarted = await navigateWithGuard(successRedirectTarget)
+      const hasNewerEdits = draftRevisionRef.current !== submittedDraftRevision
+      if (!hasNewerEdits) {
+        markFormAsClean(submittedValuesForBaseline)
+        keepSubmitNavigationBypassAlive()
+      } else {
+        pendingDirtyBaselineCommitRef.current = null
+        dirtyBaselineSnapshotRef.current = createDirtySnapshot(submittedValuesForBaseline)
+        dirtyBaselineValuesRef.current = { ...submittedValuesForBaseline }
+        const liveValues = valuesRef.current as Record<string, unknown>
+        const remainingEdited = new Set<string>()
+        const allKeys = new Set([...Object.keys(submittedValuesForBaseline), ...Object.keys(liveValues)])
+        for (const key of allKeys) {
+          if (createDirtyValueSnapshot(submittedValuesForBaseline[key]) !== createDirtyValueSnapshot(liveValues[key])) {
+            remainingEdited.add(key)
+          }
+        }
+        userEditedFieldIdsRef.current = remainingEdited
+        const stillDirty = createDirtySnapshot(liveValues) !== dirtyBaselineSnapshotRef.current
+        isDirtyRef.current = stillDirty
+        setHasUnsavedChanges(stillDirty)
+        clearSubmitNavigationBypass()
+      }
+      redirectNavigationStarted = await runPostSaveFollowUps({
+        coreSubmitValues,
+        submitResult,
+        draftRevision: submittedDraftRevision,
+        formGeneration: submittedFormGeneration,
+        hasNewerEdits,
+        pendingPostSave: Boolean(onSubmitSuccess),
+        pendingRedirect: Boolean(successRedirect),
+      })
     } catch (err: unknown) {
+      if (!isMountedRef.current || formGenerationRef.current !== submittedFormGeneration) {
+        return
+      }
       rejectionCause = err
       clearSubmitNavigationBypass()
       try {
@@ -3623,9 +4127,11 @@ function CrudFormImpl<
       const combinedFieldErrors = serverFieldErrors ?? {}
       const hasFieldErrors = Object.keys(combinedFieldErrors).length > 0
       let hasDisplayableFieldErrors = false
+      let appliedFieldErrorCount = 0
       if (hasFieldErrors) {
         const transformedErrors = await transformValidationErrors({ ...combinedFieldErrors })
-        const translatedErrors = translateValidationErrors(transformedErrors, serverFieldIssues)
+        const translatedErrors = filterCurrentFieldErrors(translateValidationErrors(transformedErrors, serverFieldIssues))
+        appliedFieldErrorCount = Object.keys(translatedErrors).length
         hasDisplayableFieldErrors = Object.values(translatedErrors).some(Boolean)
         setErrors(translatedErrors)
         if (process.env.NODE_ENV !== 'production') {
@@ -3678,7 +4184,7 @@ function CrudFormImpl<
         // RecordConflictBanner (unified across all forms). Keep the inline
         // form error too, but suppress the redundant transient toast.
         try { surfaceRecordConflict(err, t) } catch {}
-      } else if (!hasFieldErrors) {
+      } else if (!hasFieldErrors || appliedFieldErrorCount === 0) {
         flash(displayMessage, 'error')
       }
       setFormError(summarizeFieldErrors
@@ -3808,10 +4314,10 @@ function CrudFormImpl<
     (field) => field.layout === 'half' || field.layout === 'third'
   )
   const grid = twoColumn
-    ? 'grid grid-cols-1 lg:grid-cols-[7fr_3fr] gap-4'
+    ? 'grid grid-cols-1 lg:grid-cols-[7fr_3fr] gap-gutter'
     : usesResponsiveLayout
-      ? 'grid grid-cols-1 gap-4 md:grid-cols-6'
-      : 'grid grid-cols-1 gap-4'
+      ? 'grid grid-cols-1 gap-x-gutter gap-y-field-stack md:grid-cols-6'
+      : 'grid grid-cols-1 gap-y-field-stack'
 
   // Helper to render a list of field configs
   const resolveLayoutClass = (layout?: CrudFieldBase['layout']) => {
@@ -3833,7 +4339,7 @@ function CrudFormImpl<
     const usesResponsive = visibleFieldList.some(
       (field) => field.layout === 'half' || field.layout === 'third'
     )
-    const gridClass = usesResponsive ? 'grid grid-cols-1 gap-4 md:grid-cols-6' : 'grid grid-cols-1 gap-4'
+    const gridClass = usesResponsive ? 'grid grid-cols-1 gap-x-gutter gap-y-field-stack md:grid-cols-6' : 'grid grid-cols-1 gap-y-field-stack'
     return (
       <FieldGrid className={cn(gridClass, fieldsReadOnly && 'min-w-0')} disabled={fieldsReadOnly || undefined}>
         {visibleFieldList.map((f) => {
@@ -3858,6 +4364,7 @@ function CrudFormImpl<
               markRequired={widgetRequiredFieldIds.has(f.id)}
               formId={formId}
               accessLevel={recordAccess?.fields?.[f.id]}
+              bareCustomField={bareCustomFieldIds?.has(f.id) ?? false}
             />
           )
         })}
@@ -3946,7 +4453,7 @@ function CrudFormImpl<
           const manageDisabled = !manageHref
           nodes.push(
             <div key={sectionKey} className={`rounded-lg border bg-card ${densityCardPadding} ${densityStackLg}`}>
-              <div className="flex items-start justify-between gap-3">
+              <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="flex items-start gap-2">
                   {FieldsetIcon ? (
                     <FieldsetIcon className="size-5 text-muted-foreground" />
@@ -4035,9 +4542,27 @@ function CrudFormImpl<
   } else {
     rejectionMessage = formError || (rejectedSubmit ? Object.values(errors)[0] : undefined)
   }
-  const rejectionBanner = rejectionMessage ? (
-    <div ref={rejectionRef} tabIndex={-1} className="scroll-mt-24" data-crud-form-error>
-      <ErrorMessage label={rejectionMessage} />
+  const rejectionBanner = (rejectionMessage || followUpFailure) ? (
+    <div ref={rejectionRef} tabIndex={-1} className="scroll-mt-24 space-y-2" data-crud-form-error>
+      {rejectionMessage ? <ErrorMessage label={rejectionMessage} /> : null}
+      {followUpFailure ? (
+        <div
+          role="alert"
+          data-crud-form-followup-error=""
+          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-status-warning-border bg-status-warning-bg px-3 py-2 text-sm text-status-warning-fg"
+        >
+          <span>{followUpFailure.message}</span>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={pending}
+            onClick={() => { void retryPendingFollowUp() }}
+          >
+            {t('ui.forms.actions.retry', 'Retry')}
+          </Button>
+        </div>
+      ) : null}
     </div>
   ) : null
   const fieldsetManagerDialog = hideCustomFieldManagement ? null : (
@@ -4278,7 +4803,10 @@ function CrudFormImpl<
           )
         } else {
           nodes.push(
-            <div key={g.id} className={`rounded-lg border bg-card ${densityGroupCardPadding} ${densityStackMd}`}>
+            <div
+              key={g.id}
+              className={`rounded-lg border bg-card ${groupErrorCount > 0 ? 'border-status-error-border' : ''} ${densityGroupCardPadding} ${densityStackMd}`}
+            >
               {g.title ? (
                 <div className="text-sm font-medium">{t(g.title, g.title)}</div>
               ) : null}
@@ -4308,7 +4836,7 @@ function CrudFormImpl<
     const hasSecondaryColumn = col2Content.length > 0
 
     return (
-      <div className="space-y-4" ref={rootRef} data-component-handle={resolvedReplacementHandle}
+      <div className="space-y-4" ref={rootRef} data-density={density} data-component-handle={resolvedReplacementHandle}
         onFocusCapture={(event) => { lastFocusedElementRef.current = event.target }}>
         {!embedded ? (
           <FormHeader
@@ -4339,9 +4867,12 @@ function CrudFormImpl<
         >
           {wrapFormBody(
             <form
+              key={identityResetVersion}
               id={formId}
               aria-busy={recordGuardsLoading || undefined}
               onSubmit={handleSubmit}
+              onKeyDownCapture={handleFormKeyDownCapture}
+              onKeyDown={handleFormKeyDown}
               className={`${densityStackLg} ${dialogFormPadding}`}
             >
             {resolvedInjectionSpotId ? (
@@ -4349,15 +4880,21 @@ function CrudFormImpl<
                 spotId={resolvedInjectionSpotId}
                 context={injectionContext}
                 data={values}
-                onDataChange={(newData) => setValues(newData as CrudFormValues<TValues>)}
+                onDataChange={(newData) => {
+                  draftRevisionRef.current += 1
+                  pendingFollowUpRef.current = null
+                  setFollowUpFailure(null)
+                  clearSubmitNavigationBypass()
+                  setValues(newData as CrudFormValues<TValues>)
+                }}
                 disabled={pending || formReadOnly}
                 widgetsOverride={stackedInjectionWidgets}
               />
             ) : null}
             <div
               className={hasSecondaryColumn
-                ? 'grid grid-cols-1 lg:grid-cols-[7fr_3fr] gap-4'
-                : 'grid grid-cols-1 gap-4'}
+                ? 'grid grid-cols-1 lg:grid-cols-[7fr_3fr] gap-gutter'
+                : 'grid grid-cols-1 gap-gutter'}
             >
               {sortableGroupsEnabled ? (
                 <DndContext sensors={sortableSensors} collisionDetection={closestCenter} onDragEnd={handleGroupDragEnd}>
@@ -4397,7 +4934,7 @@ function CrudFormImpl<
 
   // Default single-card layout (compatible with previous API)
   return (
-    <div className="space-y-4" ref={rootRef} data-component-handle={resolvedReplacementHandle}
+    <div className="space-y-4" ref={rootRef} data-density={density} data-component-handle={resolvedReplacementHandle}
       onFocusCapture={(event) => { lastFocusedElementRef.current = event.target }}>
       {!embedded ? (
         <FormHeader
@@ -4429,9 +4966,12 @@ function CrudFormImpl<
         {wrapFormBody(
           <div>
           <form
+            key={identityResetVersion}
             id={formId}
             aria-busy={recordGuardsLoading || undefined}
             onSubmit={handleSubmit}
+            onKeyDownCapture={handleFormKeyDownCapture}
+            onKeyDown={handleFormKeyDown}
             className={`${embedded ? densityStackLg : `rounded-lg border bg-card ${densityCardPadding} ${densityStackLg}`} ${dialogFormPadding}`}
           >
             {resolvedInjectionSpotId ? (
@@ -4439,7 +4979,13 @@ function CrudFormImpl<
                 spotId={resolvedInjectionSpotId}
                 context={injectionContext}
                 data={values}
-                onDataChange={(newData) => setValues(newData as CrudFormValues<TValues>)}
+                onDataChange={(newData) => {
+                  draftRevisionRef.current += 1
+                  pendingFollowUpRef.current = null
+                  setFollowUpFailure(null)
+                  clearSubmitNavigationBypass()
+                  setValues(newData as CrudFormValues<TValues>)
+                }}
                 disabled={pending || formReadOnly}
                 widgetsOverride={stackedInjectionWidgets}
               />
@@ -4468,6 +5014,7 @@ function CrudFormImpl<
                     markRequired={widgetRequiredFieldIds.has(f.id)}
                     formId={formId}
                     accessLevel={recordAccess?.fields?.[f.id]}
+                    bareCustomField={bareCustomFieldIds?.has(f.id) ?? false}
                   />
                 )
               })}
@@ -4695,6 +5242,7 @@ function NumberInput({
   autoFocus,
   onSubmit,
   exact = false,
+  parseValue,
   disabled,
   readOnly,
   bubbleModifiedEnter,
@@ -4706,6 +5254,7 @@ function NumberInput({
   autoFocus?: boolean
   onSubmit?: () => void
   exact?: boolean
+  parseValue?: (raw: string, locale?: string) => number | string | undefined
   disabled?: boolean
   readOnly?: boolean
   bubbleModifiedEnter?: boolean
@@ -4724,9 +5273,10 @@ function NumberInput({
   const parse = React.useCallback(
     (raw: string): number | string | undefined => {
       if (raw === '') return undefined
+      if (parseValue) return parseValue(raw, locale)
       return (exact ? parseLocaleDecimal(raw, locale) : parseLocaleNumber(raw, locale)) ?? raw
     },
-    [exact, locale],
+    [exact, locale, parseValue],
   )
   const commitIfChanged = React.useCallback(() => {
     if (local === serializedValue) return
@@ -4760,7 +5310,12 @@ function NumberInput({
       e.preventDefault()
       // Binary floating point puts 8.2 - 1 at 7.199999999999999; the native spinner
       // re-serialized against the step rather than committing that to form state.
-      const base = (exact ? parseLocaleDecimal(local, locale) : parseLocaleNumber(local, locale)) ?? 0
+      const parsedBase = parse(local)
+      const base = exact
+        ? (isDecimalInput(parsedBase) ? parsedBase : 0)
+        : (typeof parsedBase === 'number' && Number.isFinite(parsedBase)
+            ? parsedBase
+            : (parseLocaleNumber(local, locale) ?? 0))
       const step = e.key === 'ArrowUp' ? 1 : -1
       const stepped = exact
         ? decimalToString(addDecimals(base, step))
@@ -5011,6 +5566,7 @@ type FieldControlProps = {
   formId: string
   accessLevel?: FieldAccessLevel
   embeddedField?: boolean
+  bareCustomField?: boolean
 }
 
 const ignoreEmbeddedFieldEvent = () => {}
@@ -5229,11 +5785,18 @@ const FieldControl = React.memo(function FieldControlImpl({
   formId,
   accessLevel,
   embeddedField,
+  bareCustomField = false,
 }: FieldControlProps) {
   const { t, label, options } = useCrudFieldPresentation(field, presentedOptions)
   const fieldSetValue = React.useCallback(
     (nextValue: unknown) => setValue(field.id, nextValue),
     [setValue, field.id]
+  )
+  const isCustomFieldId = bareCustomField || field.id.startsWith('cf_') || field.id.startsWith('cf:')
+  const numberFieldSetValue = React.useCallback(
+    (nextValue: number | string | undefined) =>
+      setValue(field.id, nextValue === undefined && isCustomFieldId ? null : nextValue),
+    [setValue, field.id, isCustomFieldId],
   )
   const setFormValue = React.useCallback(
     (targetId: string, nextValue: unknown) => setValue(targetId, nextValue),
@@ -5272,7 +5835,7 @@ const FieldControl = React.memo(function FieldControlImpl({
   }, [field, hasLoader, loadFieldOptions, t])
 
   const placeholder = builtin?.placeholder
-  const rootClassName = wrapperClassName ? `min-w-0 space-y-1 ${wrapperClassName}` : 'min-w-0 space-y-1'
+  const rootClassName = wrapperClassName ? `min-w-0 space-y-field-label ${wrapperClassName}` : 'min-w-0 space-y-field-label'
   const validateOnWrapperBlur = supportsWrapperBlurValidation(field)
   const singleSelectValue = Array.isArray(value)
     ? String(value[0] ?? '')
@@ -5472,10 +6035,11 @@ const FieldControl = React.memo(function FieldControlImpl({
           id={controlId}
           value={typeof value === 'number' || typeof value === 'string' ? value : null}
           placeholder={placeholder}
-          onChange={fieldSetValue}
+          onChange={numberFieldSetValue}
           autoFocus={autoFocusField}
           onSubmit={onSubmitRequest}
           exact={field.type === 'decimal'}
+          parseValue={builtin?.parseValue}
           disabled={disabled}
           readOnly={readOnly}
           bubbleModifiedEnter={embeddedField}

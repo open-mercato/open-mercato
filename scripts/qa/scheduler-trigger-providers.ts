@@ -14,7 +14,7 @@ const requireFromRoot = createRequire(path.join(root, 'package.json'))
 const redisImage = 'redis:7.4.2-alpine'
 const browserSpec = 'packages/scheduler/src/modules/scheduler/__integration__/TC-SCHED-TRIGGER-STATUS.spec.ts'
 
-type Provider = 'default' | 'bullmq' | 'postgres'
+type Provider = 'default' | 'local' | 'bullmq' | 'postgres'
 
 const options = parseArgs({
   options: {
@@ -28,9 +28,9 @@ const options = parseArgs({
 })
 
 function selectProviders(value: string): Provider[] {
-  if (value === 'default' || value === 'bullmq' || value === 'postgres') return [value]
-  if (value === 'all') return ['default', 'bullmq', 'postgres']
-  throw new Error('[internal] --provider must be default, bullmq, postgres, or all')
+  if (value === 'default' || value === 'local' || value === 'bullmq' || value === 'postgres') return [value]
+  if (value === 'all') return ['default', 'local', 'bullmq', 'postgres']
+  throw new Error('[internal] --provider must be default, local, bullmq, postgres, or all')
 }
 
 function waitForSuccess(child: ChildProcess, label: string): Promise<void> {
@@ -108,11 +108,23 @@ async function runUnitQualification(provider: Provider): Promise<void> {
     return
   }
 
+  if (provider === 'local') {
+    await waitForSuccess(
+      spawn('yarn', ['workspace', '@open-mercato/scheduler-provider-local', 'test'], {
+        cwd: root,
+        env: baseEnv,
+        stdio: 'inherit',
+      }),
+      'local trigger provider tests',
+    )
+    return
+  }
+
   if (provider === 'bullmq') {
     const redis = await startDisposableRedis()
     try {
       await waitForSuccess(
-        spawn('yarn', ['workspace', '@open-mercato/scheduler-trigger-bullmq', 'test'], {
+        spawn('yarn', ['workspace', '@open-mercato/scheduler-provider-bullmq', 'test'], {
           cwd: root,
           env: { ...baseEnv, QUEUE_TEST_REDIS_URL: redis.url },
           stdio: 'inherit',
@@ -127,7 +139,7 @@ async function runUnitQualification(provider: Provider): Promise<void> {
 
   // PostgreSQL active-clock qualification: unit + real PostgreSQL two-controller concurrency/crash/replay suite
   await waitForSuccess(
-    spawn('yarn', ['workspace', '@open-mercato/scheduler-trigger-postgres', 'test'], {
+    spawn('yarn', ['workspace', '@open-mercato/scheduler-provider-postgres', 'test'], {
       cwd: root,
       env: baseEnv,
       stdio: 'inherit',
@@ -163,12 +175,14 @@ async function runBrowserQa(provider: Provider, redisUrl: string, outputDir: str
   await mkdir(screenshotDir, { recursive: true })
 
   const envOverrides: Record<string, string> = {
-    QUEUE_STRATEGY: provider === 'default' ? '' : 'async',
+    QUEUE_STRATEGY: provider === 'default' || provider === 'local' ? 'local' : 'async',
     OM_SCHEDULER_TRIGGER_PROVIDER: provider === 'default'
       ? ''
-      : provider === 'bullmq'
-        ? 'open-mercato/bullmq'
-        : 'open-mercato/postgres',
+      : provider === 'local'
+        ? 'open-mercato/local'
+        : provider === 'bullmq'
+          ? 'open-mercato/bullmq'
+          : 'open-mercato/postgres',
     QUEUE_REDIS_URL: redisUrl,
     REDIS_URL: redisUrl,
     AUTO_SPAWN_WORKERS: 'false',
@@ -248,7 +262,7 @@ async function main(): Promise<void> {
       'Usage: yarn tsx scripts/qa/scheduler-trigger-providers.ts [options]',
       '',
       'Options:',
-      '  --provider default|bullmq|postgres|all   Profile(s) to verify (default: all)',
+      '  --provider default|local|bullmq|postgres|all   Profile(s) to verify (default: all)',
       '  --unit-only                              Run unit & real-Postgres two-controller tests only',
       '  --browser-only                           Run ephemeral browser QA & screenshots only',
       '  --artifacts <dir>                        Artifact output directory',
@@ -262,7 +276,7 @@ async function main(): Promise<void> {
   await mkdir(artifactsRoot, { recursive: true })
 
   let redis: { url: string; container: StartedTestContainer } | null = null
-  const needsRedis = !options.values['unit-only'] && providers.some((p) => p !== 'default')
+  const needsRedis = !options.values['unit-only'] && providers.some((p) => p !== 'default' && p !== 'local')
 
   try {
     if (needsRedis) {

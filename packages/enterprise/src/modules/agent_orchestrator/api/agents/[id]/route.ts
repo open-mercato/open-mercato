@@ -58,7 +58,9 @@ const agentDetailSchema = z.object({
   // null semantics (undeclared type, un-narrowed catalogue).
   agentType: agentTypeSchema.nullable(),
   allowedActions: z.array(z.string()).nullable(),
-  runtime: z.enum(['in-process', 'native', 'opencode', 'external']),
+  runtime: z.enum(['native', 'opencode', 'external']),
+  /** Registered runner key for `runtime: 'external'` agents; null otherwise. */
+  externalRunner: z.string().nullable(),
   // Where the agent is authored (`file` = an agents/<id>/ directory), independent
   // of the runtime it executes on — file agents run natively by default.
   source: z.enum(['code', 'file']),
@@ -178,6 +180,7 @@ export async function GET(req: Request, ctx: RouteContext) {
     agentType: entry.agentType ?? null,
     allowedActions: entry.allowedActions ? [...entry.allowedActions] : null,
     runtime: entry.runtime,
+    externalRunner: entry.externalRunner ?? null,
     source: resolveAgentDefinitionSource(entry),
     tools: entry.tools,
     skills: entry.skills,

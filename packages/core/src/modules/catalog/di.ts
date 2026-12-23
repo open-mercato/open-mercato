@@ -1,3 +1,4 @@
+import { createActorPrivacyHandler } from './lib/actorPrivacy'
 import { catalogAttachmentAssignmentLinks } from './lib/attachment-assignment-links'
 import { defineProcessDiRegistrar, registerProcessActivation, asScopedService } from '@open-mercato/shared/lib/di/process-registrar'
 import { asFunction, asValue } from 'awilix'
@@ -11,6 +12,7 @@ import { DefaultCatalogPricingService, type CatalogPricingService } from './serv
 import { DefaultCatalogOmnibusService } from './services/catalogOmnibusService'
 import { DefaultCatalogBuyerPricingService } from './services/catalogBuyerPricingService'
 import { DefaultCatalogScopedProductService } from './services/catalogScopedProductService'
+import { DefaultCatalogPriceRowService } from './services/catalogPriceRowService'
 import { CatalogProduct, CatalogProductPrice, CatalogProductVariant } from './data/entities'
 import { catalogProductScopeKeysEnricher } from './lib/productScopeKeys'
 import { createCatalogCategorizationService } from './lib/aiCategorization/categorizationService'
@@ -46,6 +48,9 @@ function registerWithActivation(container: AppContainer, activate: (callback: ()
     registerIndexDocEnricher(catalogProductScopeKeysEnricher)
   }, () => validateIndexDocEnricher(catalogProductScopeKeysEnricher))
   container.register({
+    catalogActorPrivacyHandler: asScopedService((scope) =>
+      createActorPrivacyHandler(scope.resolve<EntityManager>('em')),
+    ),
     catalogAnalyticsFixtures: asValue(catalogAnalyticsFixtures),
     catalogPricingService: asFunction(({ eventBus }: AppCradle) => {
       return new DefaultCatalogPricingService(eventBus ?? null)
@@ -87,6 +92,9 @@ function registerWithActivation(container: AppContainer, activate: (callback: ()
       .proxy(),
     'attachmentAssignmentLinks.catalog': asValue(catalogAttachmentAssignmentLinks),
     catalogReferenceReader: asValue(catalogReferenceReader),
+    catalogPriceRowService: asFunction(() => new DefaultCatalogPriceRowService())
+      .singleton()
+      .proxy(),
     CatalogProduct: asValue(CatalogProduct),
     CatalogProductPrice: asValue(CatalogProductPrice),
     CatalogProductVariant: asValue(CatalogProductVariant),

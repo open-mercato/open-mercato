@@ -1086,17 +1086,17 @@ stores posting amounts as `numeric(19,4)`; aggregate sums can exceed that
 column's integer width. SQL aggregation, signs, reconciliation, service
 operations and comparisons must preserve exact decimal values at scale four;
 never pass them through JavaScript `Number`, floating-point SQL, or a
-rounding currency formatter. Serialize `balance`, `openingBalance`,
-`periodDebit`, `periodCredit`, `ytdDebit`, `ytdCredit`, `closingBalance`
-and any future non-null `balanceInAccountCurrency` as canonical base-10 JSON
-strings with exactly four fractional digits, no exponent, leading plus or
-leading integer zeroes, and `0.0000` rather than negative zero. Dates, counts
-and `zeroSumCheck` keep their existing types. OpenAPI, validators and client
-types must declare these decimal strings; the UI must preserve all four
-digits and localize separators by string/decimal-safe formatting, never
-through binary floating point. No display rounding or implicit currency
-conversion is performed in this phase. Numeric examples in this document
-represent exact decimal arithmetic; wire assertions use the string form.
+rounding currency formatter. Represent report figures in the domain as
+`Money` from `@open-mercato/shared/lib/money`. Use `serializeMoney` and
+retain the four-place ledger scale in each `MoneyInput` response value,
+for example `{ "amount": "123.4500", "currencyCode": "PLN" }`. This applies
+to `balance`, `openingBalance`, `periodDebit`, `periodCredit`, `ytdDebit`,
+`ytdCredit`, `closingBalance` and totals. The `amount` string has no exponent,
+leading plus or redundant leading integer zeroes. Zero is `0.0000`.
+Dates, counts and `zeroSumCheck` keep their existing types. OpenAPI, validators
+and client types must declare the object shape. The UI preserves all four
+digits and localizes separators without binary floating point or conversion.
+These computed reports add no persisted `MoneyColumns` or event snapshots.
 
 Both proposed success responses carry one top-level `currencyId` (UUID)
 for their base amounts. It identifies the organization's base currency for
@@ -1111,11 +1111,11 @@ be attested, accounting-policy coverage is invalid and both routes return
 their existing `422 accounting_policy_unavailable` without figures.
 
 This follows OQ-3 in the [pinned core specification](https://github.com/open-mercato/open-mercato/blob/7c86ce9e42ad833296e9a7352fd977523f7c7cd8/.ai/specs/2026-08-18-general-ledger-core-engine.md).
-Phase 1 uses decimal strings with currency identity alongside them. The
+The report currency code comes from the same scoped, active base currency
+as `currencyId`. Missing or inactive currency configuration returns
+`422 accounting_policy_unavailable`. The
 [ledger Money migration](https://github.com/open-mercato/open-mercato/issues/10431)
-tracks journal-line API/event representations. If Money is introduced for
-these report aggregates, add it alongside the decimal strings and currency
-ID so existing consumers can continue reading them.
+tracks existing journal-line API and event representations separately.
 
 Before activation, certify a finite aggregate and response-size capacity
 large enough for supported postings and the resource budgets; enforce it
@@ -2325,6 +2325,8 @@ accounting sign-off on statutory completeness before production remain
 outstanding. Phase 2 has separate implementation and review gates.
 
 ## Changelog
+
+- 2026-12-16 — Specified currency-aware Money values for both new report APIs, retaining four-place amounts and the top-level currency ID.
 
 ### 2026-09-09
 

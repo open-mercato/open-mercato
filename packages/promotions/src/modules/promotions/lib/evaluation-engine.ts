@@ -37,6 +37,8 @@ export function evaluatePromotions(
       appliedTags,
       excludeFlags: promotion.excludeFlags,
       currencyFractionDigits: input.currencyFractionDigits,
+      deliveryMethodCode: input.deliveryMethodCode,
+      deliveryCost: input.deliveryCost,
     }
 
     const matched = evaluateGroup(promotion.rootGroup, context)

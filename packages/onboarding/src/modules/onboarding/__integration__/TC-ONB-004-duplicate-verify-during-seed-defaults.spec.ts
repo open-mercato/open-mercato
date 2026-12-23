@@ -1,8 +1,9 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { expect, test, type APIRequestContext } from '@playwright/test';
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures';
-import { lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes';
+import { readOnboardingRequestId, waitForOnboardingVerificationLink } from '@open-mercato/core/helpers/integration/onboardingEmailFixture';
 import { purgeOnboardingFixture } from './helpers/workspaceFixture';
+import { pollOnboardingStatus } from './helpers/statusPolling';
 
 export const integrationMeta = {
   dependsOnModules: ['onboarding', 'currencies'],
@@ -24,10 +25,6 @@ const PREPARATION_DEADLINE_MS = 180_000;
 const MID_FLIGHT_CHECK_BUDGET_MS = 15_000;
 const BACKGROUND_SETTLE_DEADLINE_MS = 240_000;
 
-function hashToken(token: string): string {
-  return createHash('sha256').update(token).digest('hex');
-}
-
 async function submitOnboarding(request: APIRequestContext, email: string, organizationName: string): Promise<void> {
   const response = await request.post(`${BASE_URL}/api/onboarding/onboarding`, {
     data: {
@@ -43,22 +40,6 @@ async function submitOnboarding(request: APIRequestContext, email: string, organ
     },
   });
   expect(response.status(), 'onboarding start should succeed').toBe(200);
-}
-
-async function replaceVerificationToken(email: string, token: string): Promise<string> {
-  return withClient(async (client) => {
-    const result = await client.query<{ id: string }>(
-      `update onboarding_requests
-         set token_hash = $2,
-             expires_at = now() + interval '24 hours',
-             updated_at = now()
-       where email_hash = any($1::text[])
-       returning id`,
-      [lookupHashCandidates(email), hashToken(token)],
-    );
-    expect(result.rowCount, 'onboarding request should exist').toBe(1);
-    return result.rows[0].id;
-  });
 }
 
 async function readRequestState(requestId: string): Promise<RequestState> {
@@ -138,13 +119,7 @@ async function waitForPreparationComplete(request: APIRequestContext, requestId:
 
 async function warmUpRoutes(request: APIRequestContext): Promise<void> {
   await request.get(`${BASE_URL}/api/onboarding/onboarding/verify?token=${'0'.repeat(64)}`, { maxRedirects: 0 });
-  await pollOnboardingStatus(request, randomUUID());
-}
-
-function pollOnboardingStatus(request: APIRequestContext, tenantId: string) {
-  return request.get(`${BASE_URL}/api/onboarding/onboarding/status?tenantId=${encodeURIComponent(tenantId)}`, {
-    headers: { Cookie: `om_login_tenant=${encodeURIComponent(tenantId)}` },
-  });
+  await request.get(`${BASE_URL}/api/onboarding/onboarding/status?tenantId=${randomUUID()}`);
 }
 
 test.describe('TC-ONB-004: duplicate verify while seedDefaults is still running', () => {
@@ -152,13 +127,13 @@ test.describe('TC-ONB-004: duplicate verify while seedDefaults is still running'
     test.setTimeout(PREPARATION_DEADLINE_MS + BACKGROUND_SETTLE_DEADLINE_MS + 120_000);
     const unique = randomUUID().slice(0, 8);
     const email = `qa-onboarding-duplicate-verify-${unique}@example.test`;
-    const token = `integration-duplicate-verify-${randomUUID().replace(/-/g, '')}`;
-    const verifyUrl = `${BASE_URL}/api/onboarding/onboarding/verify?token=${encodeURIComponent(token)}`;
 
     let tenantId: string | null = null;
     try {
       await submitOnboarding(request, email, `QA Duplicate Verify ${unique}`);
-      const requestId = await replaceVerificationToken(email, token);
+      const requestId = await readOnboardingRequestId(email);
+      const verificationLink = await waitForOnboardingVerificationLink(email);
+      const verifyUrl = new URL(verificationLink.pathname + verificationLink.search, BASE_URL).toString();
       await warmUpRoutes(request);
 
       const lock = await holdCurrenciesWriteLock();

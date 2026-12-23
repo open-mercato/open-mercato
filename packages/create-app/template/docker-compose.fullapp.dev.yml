@@ -91,7 +91,9 @@ services:
       # https://docs.openmercato.com/framework/events/queue-workers#enterprise-queue-drivers
       <<: [*kms-driver-environment, *audit-logs-environment]
       TENANT_DATA_ENCRYPTION: ${TENANT_DATA_ENCRYPTION:-true}
+      CACHE_PERSISTENCE_ENCRYPTION_MODE: ${CACHE_PERSISTENCE_ENCRYPTION_MODE:-write}
       TENANT_DATA_ENCRYPTION_DEBUG: ${TENANT_DATA_ENCRYPTION_DEBUG:-false}
+      OM_ALLOW_PUBLISHED_DEV_KEY: "1"
       TENANT_DATA_ENCRYPTION_FALLBACK_KEY: ${TENANT_DATA_ENCRYPTION_FALLBACK_KEY:-dev-tenant-encryption-fallback-key-32chars}
       NODE_ENV: development
       NODE_OPTIONS: ${NODE_OPTIONS:---max-old-space-size=3072}
@@ -102,6 +104,11 @@ services:
       APP_URL: ${APP_URL:-http://localhost:3000}
       # Additional trusted app/dev origins for the Open Mercato origin allowlist (resolveAllowedDevOrigins)
       APP_ALLOWED_ORIGINS: ${APP_ALLOWED_ORIGINS:-}
+      # The Compose profile runs a separate service. Keep host-only auto-start off.
+      DOCUMENTS_COLLAB_DEV_AUTO: "false"
+      DOCUMENTS_COLLAB_MODE: ${DOCUMENTS_COLLAB_MODE:-}
+      DOCUMENTS_COLLAB_URL: ${DOCUMENTS_COLLAB_URL:-}
+      DOCUMENTS_COLLAB_PORT: ${DOCUMENTS_COLLAB_PORT:-4101}
       NEXT_PUBLIC_DOCUMENTS_COLLAB_URL: ${NEXT_PUBLIC_DOCUMENTS_COLLAB_URL:-}
       DOCUMENTS_COLLAB_JWT_SECRET_V2: ${DOCUMENTS_COLLAB_JWT_SECRET_V2:-dev-only-documents-collab-v2-secret}
       CACHE_REDIS_URL: redis://redis:6379
@@ -129,7 +136,9 @@ services:
       OM_ENCRYPTION_UNAVAILABLE_POLICY: ${OM_ENCRYPTION_UNAVAILABLE_POLICY:-}
       ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@example.com}
       OM_INIT_SUPERADMIN_EMAIL: ${OM_INIT_SUPERADMIN_EMAIL:-}
-      OM_INIT_SUPERADMIN_PASSWORD: ${OM_INIT_SUPERADMIN_PASSWORD:-password}
+      OM_INIT_SUPERADMIN_PASSWORD: ${OM_INIT_SUPERADMIN_PASSWORD:-}
+      OM_INIT_DEV_FALLBACK_EMAIL: ${OM_INIT_DEV_FALLBACK_EMAIL:-}
+      OM_INIT_DEV_FALLBACK_PASSWORD: ${OM_INIT_DEV_FALLBACK_PASSWORD:-password}
       OM_INIT_ADMIN_EMAIL: ${OM_INIT_ADMIN_EMAIL:-}
       OM_INIT_ADMIN_PASSWORD: ${OM_INIT_ADMIN_PASSWORD:-}
       OM_INIT_EMPLOYEE_EMAIL: ${OM_INIT_EMPLOYEE_EMAIL:-}
@@ -165,6 +174,11 @@ services:
       - app_node_modules:/app/node_modules
     ports:
       - "${INFRA_BIND_HOST:-127.0.0.1}:${DOCUMENTS_COLLAB_PORT:-4101}:${DOCUMENTS_COLLAB_PORT:-4101}"
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"require('http').get('http://127.0.0.1:'+(process.env.DOCUMENTS_COLLAB_PORT||4101)+'/healthz',res=>process.exit(res.statusCode===200?0:1)).on('error',()=>process.exit(1))\""]
+      interval: 30s
+      timeout: 5s
+      retries: 3
     environment:
       NODE_ENV: development
       DATABASE_URL: postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-open-mercato}
@@ -185,7 +199,9 @@ services:
       # can decrypt the same data as the app.
       <<: *kms-driver-environment
       TENANT_DATA_ENCRYPTION: ${TENANT_DATA_ENCRYPTION:-true}
+      CACHE_PERSISTENCE_ENCRYPTION_MODE: ${CACHE_PERSISTENCE_ENCRYPTION_MODE:-write}
       TENANT_DATA_ENCRYPTION_DEBUG: ${TENANT_DATA_ENCRYPTION_DEBUG:-false}
+      OM_ALLOW_PUBLISHED_DEV_KEY: "1"
       TENANT_DATA_ENCRYPTION_FALLBACK_KEY: ${TENANT_DATA_ENCRYPTION_FALLBACK_KEY:-dev-tenant-encryption-fallback-key-32chars}
       TENANT_DATA_ENCRYPTION_KEY: ${TENANT_DATA_ENCRYPTION_KEY:-}
       OM_ENCRYPTION_UNAVAILABLE_POLICY: ${OM_ENCRYPTION_UNAVAILABLE_POLICY:-}
@@ -326,11 +342,14 @@ services:
       # Session-token (tier 2) decryption requires the app's encryption config.
       <<: [*kms-driver-environment, *audit-logs-environment]
       TENANT_DATA_ENCRYPTION: ${TENANT_DATA_ENCRYPTION:-true}
+      CACHE_PERSISTENCE_ENCRYPTION_MODE: ${CACHE_PERSISTENCE_ENCRYPTION_MODE:-write}
       TENANT_DATA_ENCRYPTION_DEBUG: ${TENANT_DATA_ENCRYPTION_DEBUG:-false}
+      OM_ALLOW_PUBLISHED_DEV_KEY: "1"
       TENANT_DATA_ENCRYPTION_FALLBACK_KEY: ${TENANT_DATA_ENCRYPTION_FALLBACK_KEY:-dev-tenant-encryption-fallback-key-32chars}
       TENANT_DATA_ENCRYPTION_KEY: ${TENANT_DATA_ENCRYPTION_KEY:-}
       OM_ENCRYPTION_UNAVAILABLE_POLICY: ${OM_ENCRYPTION_UNAVAILABLE_POLICY:-}
       OM_INIT_SUPERADMIN_EMAIL: ${OM_INIT_SUPERADMIN_EMAIL:-}
+      OM_INIT_DEV_FALLBACK_EMAIL: ${OM_INIT_DEV_FALLBACK_EMAIL:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       GOOGLE_GENERATIVE_AI_API_KEY: ${GOOGLE_GENERATIVE_AI_API_KEY:-}

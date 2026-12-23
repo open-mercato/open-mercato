@@ -3,11 +3,11 @@ import { getAuthToken, apiRequest } from '@open-mercato/core/helpers/integration
 import { createPromotionFixture, deletePromotionIfExists, promotionTreePath, uniqueStamp } from './helpers';
 
 /**
- * Rule-type allow-list rejection: a request naming one of the six hidden
- * Release-4 rule types (`producer`, `exclude_pharmaceutical`,
- * `consent_flag`, `delivery_method`, `payment_method`, `shipping_address`)
- * is rejected 422 at the write path — `ruleInputSchema` only accepts the
- * eight shipped types, so an unmatched `ruleType` discriminator fails the
+ * Rule-type allow-list rejection: a request naming one of the hidden rule
+ * types (`producer`, `exclude_pharmaceutical`, `consent_flag`,
+ * `payment_method`, `shipping_address`, …) is rejected 422 at the write
+ * path — `ruleInputSchema` only accepts the nine shipped types (`delivery_method`
+ * among them since Release 5), so an unmatched `ruleType` discriminator fails the
  * tree PUT's own schema parse before any command runs, regardless of
  * whether the admin UI ever offers the hidden type.
  * Source: .ai/specs/SPEC-055-2026-02-23-promotions-module.md §Implementation

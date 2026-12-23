@@ -52,23 +52,11 @@ export type AgentResultKind = 'proposal' | 'research' | 'artifact'
  * Where an agent runs. `'native'` agents execute via the Vercel AI SDK object mode
  * inside this process on the `NativeAgentRunner` (lightweight-agent-runtime spec
  * Phase 1) — every `defineAgent` agent and, since Phase 3, file-defined
- * `agents/<id>/` agents by default. `'in-process'` is the accepted legacy alias
- * for the same runner — the union stays ADDITIVE-ONLY per
- * BACKWARD_COMPATIBILITY.md, so entries registered with `'in-process'` dispatch
- * identically. `'opencode'` runs on the OpenCode container: file agents that need
+ * `agents/<id>/` agents by default. `'opencode'` runs on the OpenCode container: file agents that need
  * its sandbox (file plane, artifact outcomes) or the `OM_AGENT_FILE_AGENT_RUNTIME`
  * bridge (deprecated — see the spec's Phase 3/6).
  */
-export type AgentRuntime = 'in-process' | 'native' | 'opencode' | 'external'
-
-/**
- * Runtime labels that execute on the native (in-process) runner. Persisted
- * `agent_runs.runtime` values from before the `'native'` flip carry
- * `'in-process'`; new runs stamp `'native'`. Filters, rollups, and dashboards
- * MUST treat the two labels as ONE cohort (Migration & BC section of the
- * lightweight-agent-runtime spec).
- */
-export const NATIVE_RUNTIME_VALUES = ['native', 'in-process'] as const
+export type AgentRuntime = 'native' | 'opencode' | 'external'
 
 /**
  * Tool id of the built-in delegation tool (declared in agent_orchestrator's
@@ -130,14 +118,19 @@ export interface DefineAgentInput {
    * Omitted keeps the permissive default.
    */
   allowRuntimeOverride?: boolean
-  /** @deprecated Use `allowRuntimeOverride`. Forwarded as-is; the canonical flag wins when both are set. */
-  allowRuntimeModelOverride?: boolean
   /**
-   * Runtime the agent executes on. `defineAgent` only ever produces agents for
-   * the native in-process runner (registered as `'native'`), so this is
-   * reserved for future use and kept additive.
+   * Runtime the agent executes on. Omitted (or `'native'` / `'in-process'`) runs
+   * on the native in-process runner. `'external'` hands the run to the hosted
+   * runtime registered under `externalRunner` (see `lib/runtime/runnerRegistry.ts`).
+   * `'opencode'` is reserved for file agents and is refused here.
    */
   runtime?: AgentRuntime
+  /**
+   * Key of the registered `AgentRuntimeRunner` (e.g. `'elevenlabs'`). Required
+   * with `runtime: 'external'`, refused otherwise. An agent whose runner is not
+   * registered fails at invocation with `external_runner_unavailable`.
+   */
+  externalRunner?: string
   /** Zod from data/validators.ts; IS the output.schema (single source). */
   result: { kind: AgentResultKind; schema: ZodTypeAny }
   /**
@@ -212,6 +205,12 @@ export interface DefineAgentInput {
    * Additive/BC-safe: omitted means only the built-in rubrics resolve.
    */
   evalRubrics?: Record<string, JudgeRubricInput>
+  /**
+   * Whether the native runtime may perform at most one tool-free repair turn
+   * when structured-output generation or schema validation fails. Defaults to
+   * `true` when omitted; set `false` to opt out for this agent.
+   */
+  outputRepair?: boolean
 }
 
 /**
@@ -272,8 +271,10 @@ export interface AgentRegistryEntry {
   modelSettings?: AiAgentCallSettings
   /** Object-safe loop subset (see DefineAgentInput). */
   loop?: { maxSteps?: number }
-  /** Runtime the agent executes on. Always set (`'native'` for `defineAgent` agents; `'in-process'` accepted as a legacy alias). */
+  /** Runtime the agent executes on. Always set (`'native'` for `defineAgent` agents). */
   runtime: AgentRuntime
+  /** Registered runner key for `runtime: 'external'` agents; undefined otherwise. */
+  externalRunner?: string
   /** Optional Playground "Insert sample" input (see DefineAgentInput). */
   sampleInput?: unknown
   /**
@@ -317,6 +318,12 @@ export interface AgentRegistryEntry {
    */
   sourceFiles?: FileAgentFile[]
   /**
+   * Whether the native runtime may perform at most one tool-free repair turn
+   * when structured-output generation or schema validation fails. Defaults to
+   * `true` when omitted; `false` disables repair for this agent.
+   */
+  outputRepair?: boolean
+  /**
    * ai-assistant definition hash of the underlying `defineAiAgent` definition.
    * Native (`defineAgent`) agents only; one input of their AO definition hash.
    */
@@ -336,6 +343,27 @@ export function parseAgentModelSettings(
     throw new Error(`[internal] agent "${agentId}" declares invalid modelSettings: ${issues.join('; ')}`)
   }
   return Object.keys(parsed.data).length ? parsed.data : undefined
+}
+
+const EXTERNAL_RUNNER_KEY_PATTERN = /^[a-z][a-z0-9_-]{0,49}$/
+
+function resolveDefinedAgentRuntime(
+  input: Pick<DefineAgentInput, 'id' | 'runtime' | 'externalRunner'>,
+): { runtime: AgentRuntime; externalRunner?: string } {
+  if (input.runtime === 'external') {
+    const key = input.externalRunner?.trim()
+    if (!key || !EXTERNAL_RUNNER_KEY_PATTERN.test(key)) {
+      throw new Error(`[internal] agent "${input.id}" declares runtime 'external' without a valid externalRunner key`)
+    }
+    return { runtime: 'external', externalRunner: key }
+  }
+  if (input.externalRunner !== undefined) {
+    throw new Error(`[internal] agent "${input.id}" declares externalRunner without runtime 'external'`)
+  }
+  if (input.runtime === 'opencode') {
+    throw new Error(`[internal] agent "${input.id}" cannot declare runtime 'opencode'; use a file agent`)
+  }
+  return { runtime: 'native' }
 }
 
 export function defineAgent(input: DefineAgentInput): AiAgentDefinition {
@@ -368,6 +396,7 @@ export function defineAgent(input: DefineAgentInput): AiAgentDefinition {
   const untrustedInputs = parseAgentUntrustedInputs(input.id, input.untrustedInputs)
   const modelSettings = parseAgentModelSettings(input.id, input.modelSettings)
   const evalRubrics = parseAgentEvalRubrics(input.id, input.evalRubrics)
+  const runtimeSelection = resolveDefinedAgentRuntime(input)
 
   registry.set(input.id, {
     id: input.id,
@@ -389,7 +418,8 @@ export function defineAgent(input: DefineAgentInput): AiAgentDefinition {
     defaultModel: input.defaultModel,
     ...(modelSettings ? { modelSettings } : {}),
     loop: input.loop,
-    runtime: 'native',
+    runtime: runtimeSelection.runtime,
+    ...(runtimeSelection.externalRunner ? { externalRunner: runtimeSelection.externalRunner } : {}),
     sampleInput: input.sampleInput,
     facts: input.facts,
     requiredFeatures,
@@ -397,6 +427,7 @@ export function defineAgent(input: DefineAgentInput): AiAgentDefinition {
     integrity,
     untrustedInputs,
     ...(evalRubrics ? { evalRubrics } : {}),
+    ...(input.outputRepair !== undefined ? { outputRepair: input.outputRepair } : {}),
   })
   registerAgentRubrics(input.id, evalRubrics)
   const skillSections = resolvedSkills.map(
@@ -432,9 +463,6 @@ export function defineAgent(input: DefineAgentInput): AiAgentDefinition {
     ...(modelSettings ? { modelSettings } : {}),
     loop: input.loop,
     ...(input.allowRuntimeOverride !== undefined ? { allowRuntimeOverride: input.allowRuntimeOverride } : {}),
-    ...(input.allowRuntimeModelOverride !== undefined
-      ? { allowRuntimeModelOverride: input.allowRuntimeModelOverride }
-      : {}),
     output: { schemaName: input.id.replace(/\W+/g, '_'), schema: input.result.schema },
     ...(requiredFeatures ? { requiredFeatures } : {}),
   })

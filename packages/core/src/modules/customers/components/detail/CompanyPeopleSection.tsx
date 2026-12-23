@@ -186,7 +186,7 @@ export function CompanyPeopleSection({
   )
   const translate: Translator = translator ?? fallbackTranslator
   const { payload: chrome } = useBackendChrome()
-  const canEndEmployment = hasFeature(chrome?.grantedFeatures ?? [], 'customers.people.manage')
+  const canManagePeople = hasFeature(chrome?.grantedFeatures ?? [], 'customers.people.manage')
   const canViewEmploymentHistory = hasFeature(chrome?.grantedFeatures ?? [], 'customers.people.view')
   const [people, setPeople] = React.useState<CompanyPersonSummary[]>(initialPeople)
   const [createDialogOpen, setCreateDialogOpen] = React.useState(false)
@@ -411,6 +411,17 @@ export function CompanyPeopleSection({
         ),
         confirmButtonLabel: translate('customers.linking.person.confirmButton', 'Link person'),
         showLinkSettings: true,
+        linkSettingsLabels: {
+          roleLabel: translate('customers.linking.person.settings.roleLabel', 'Role at company'),
+          primaryLabel: translate(
+            'customers.linking.person.settings.primaryLabel',
+            'Set as PRIMARY contact',
+          ),
+          primaryHint: translate(
+            'customers.linking.person.settings.primaryHint',
+            'Will appear at the top of company contacts',
+          ),
+        },
         roleOptions: [
           {
             id: 'decision_maker',
@@ -505,13 +516,13 @@ export function CompanyPeopleSection({
 
   const additionalRowActions = React.useCallback((person: LinkedPersonSummary): RowActionItem[] => {
     const { id, displayName, updatedAt } = person
-    if (!canEndEmployment || !updatedAt) return []
+    if (!canManagePeople || !updatedAt) return []
     return [{
       id: 'end-employment',
       label: translate('customers.companies.detail.employment.end', 'End employment'),
       onSelect: () => setEndTarget({ id, displayName, updatedAt }),
     }]
-  }, [canEndEmployment, translate])
+  }, [canManagePeople, translate])
 
   const handleEmploymentEnded = (personId: string) => {
     setEndTarget((current) => current?.id === personId ? null : current)
@@ -527,6 +538,7 @@ export function CompanyPeopleSection({
         fallbackPeople={people}
         loadPage={loadPage}
         onUnlink={handleRemove}
+        readOnly={!canManagePeople}
         additionalRowActions={additionalRowActions}
         linkedPeopleTotal={activePeopleCount}
         linkAdapter={personLinkAdapter}
@@ -578,7 +590,7 @@ export function CompanyPeopleSection({
         <FormerEmployeesSection key={companyId} companyId={companyId} refreshKey={historyRefreshKey} translate={translate} />
       ) : null}
 
-      {canEndEmployment && endTarget ? (
+      {canManagePeople && endTarget ? (
         <EndEmploymentDialog
           companyId={companyId}
           personId={endTarget.id}
@@ -590,7 +602,7 @@ export function CompanyPeopleSection({
       ) : null}
 
       <CreatePersonDialog
-        open={createDialogOpen}
+        open={canManagePeople && createDialogOpen}
         onClose={() => setCreateDialogOpen(false)}
         companyId={companyId}
         companyName={companyName ?? companyId}

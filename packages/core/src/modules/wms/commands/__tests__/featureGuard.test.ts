@@ -34,7 +34,14 @@ function createCtx(options: {
   auth?: Record<string, unknown> | null
   rbac?: { userHasAllFeatures: RbacCheck } | null
 }) {
-  const em = { fork: () => em, findOne: jest.fn(async () => null), flush: jest.fn(async () => undefined) }
+  const em = {
+    fork: () => em,
+    findOne: jest.fn(async () => null),
+    flush: jest.fn(async () => undefined),
+    begin: jest.fn(async () => undefined),
+    commit: jest.fn(async () => undefined),
+    rollback: jest.fn(async () => undefined),
+  }
   const resolve = jest.fn((name: string) => {
     if (name === 'em') return em
     if (name === 'dataEngine') return {}
@@ -154,6 +161,25 @@ describe('wms command in-command feature guard (#7673)', () => {
     expect(userHasAllFeatures).toHaveBeenCalledWith(USER, ['wms.import'], expect.anything())
   })
 
+  it.each(['wms.putaway-tasks.start', 'wms.putaway-tasks.complete'] as const)(
+    '%s accepts either wms.manage_putaway or wms.adjust_inventory and denies neither before touching em',
+    async (commandId) => {
+      for (const granted of [['wms.manage_putaway'], ['wms.adjust_inventory']]) {
+        const userHasAllFeatures = grantOnly(granted)
+        const { ctx } = createCtx({ rbac: { userHasAllFeatures } })
+        await expect(commandRegistry.get(commandId)!.execute({}, ctx as never)).rejects.not.toMatchObject({ status: 403 })
+      }
+
+      const denyAll = grantOnly(['wms.view'])
+      const { ctx, resolve } = createCtx({ rbac: { userHasAllFeatures: denyAll } })
+      await expect(commandRegistry.get(commandId)!.execute({}, ctx as never)).rejects.toMatchObject({ status: 403 })
+      expect(denyAll).toHaveBeenCalledWith(USER, ['wms.manage_putaway'], { tenantId: TENANT, organizationId: ORG })
+      expect(denyAll).toHaveBeenCalledWith(USER, ['wms.adjust_inventory'], { tenantId: TENANT, organizationId: ORG })
+      expect(resolve).not.toHaveBeenCalledWith('em')
+      expect(findOneWithDecryptionMock).not.toHaveBeenCalled()
+    },
+  )
+
   it.each([
     ['wms.warehouses.delete', 'wms.manage_warehouses'],
     ['wms.zones.delete', 'wms.manage_zones'],
@@ -171,7 +197,9 @@ describe('wms command in-command feature guard (#7673)', () => {
     ['wms.inventory.cycleCount', 'wms.cycle_count'],
     ['wms.putaway-tasks.delete', 'wms.manage_putaway'],
     ['wms.putaway-tasks.assign', 'wms.manage_putaway'],
-    ['wms.putaway-tasks.complete', 'wms.adjust_inventory'],
+    ['wms.putaway-tasks.cancel', 'wms.manage_putaway'],
+    ['wms.putaway-tasks.start', 'wms.manage_putaway'],
+    ['wms.putaway-tasks.complete', 'wms.manage_putaway'],
     ['wms.sales-order.assign-warehouse', 'wms.manage_reservations'],
     ['wms.sales-order.unassign-warehouse', 'wms.manage_reservations'],
     ['wms.sales-order.re-run-reservation', 'wms.manage_reservations'],

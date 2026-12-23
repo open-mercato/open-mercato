@@ -25,9 +25,11 @@ import {
 } from './coverage'
 import { prepareJob, updateJobProgress, finalizeJob, type JobScope } from './jobs'
 import { purgeOrphans, retireScopedCatalogueRows } from './stale'
+import { customerProfileParentActive, isCustomerProfileEntityType } from './document'
 import type { VectorIndexService } from '@open-mercato/search/vector'
 import { isSearchDebugEnabled, resolveCiphertextGuard } from './search-tokens'
 import { isTenantGlobalEntityType } from './tenant-global'
+import { skipExcludedQueryIndexEntity } from './entity-exclusions'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
@@ -71,6 +73,7 @@ export type ReindexRefusalReason =
    * definition `loadQueryIndexRowScope()` uses - so the declaration cannot be honoured.
    */
   | 'declared-global-but-org-scoped'
+  | 'configured-entity-exclusion'
 
 export type ReindexJobResult = {
   processed: number
@@ -279,6 +282,10 @@ export async function reindexEntity(
     : null
   const resetCoverage = options?.resetCoverage ?? (!usingPartitions || partitionIndex === 0)
 
+  if (skipExcludedQueryIndexEntity(entityType)) {
+    return { processed: 0, total: 0, tenantScopes: [], scopes: [], refused: 'configured-entity-exclusion' }
+  }
+
   const db = (em as any).getKysely() as Kysely<any>
   // Resolve the source table strictly via registered MikroORM metadata. We must
   // never fall back to a pluralized guess derived from the caller-supplied id
@@ -313,6 +320,13 @@ export async function reindexEntity(
       tenantId,
     })
     return { processed: 0, total: 0, tenantScopes: [], scopes: [], refused: 'column-probe-failed' }
+  }
+  if (!columns.has('id')) {
+    logger.debug('Skipping query index reindex for table without single `id` column', {
+      entityType,
+      table,
+    })
+    return { processed: 0, total: 0, tenantScopes: [], scopes: [] }
   }
   const hasOrgCol = columns.has('organization_id')
   const hasTenantCol = columns.has('tenant_id')
@@ -467,6 +481,7 @@ export async function reindexEntity(
   const applyBaseWhere = <QB extends { where: (...args: any[]) => QB }>(q: QB): QB => {
     let chain = q
     if (hasDeletedCol) chain = chain.where('b.deleted_at' as any, 'is', null as any)
+    if (isCustomerProfileEntityType(entityType)) chain = chain.where(customerProfileParentActive('b'))
     if (tenantId !== undefined && hasTenantCol) {
       chain = tenantId === null
         ? chain.where('b.tenant_id' as any, 'is', null as any)

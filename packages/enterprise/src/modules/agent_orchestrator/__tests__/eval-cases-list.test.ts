@@ -14,11 +14,12 @@ describe('GET /api/agent_orchestrator/eval-cases — gate', () => {
 })
 
 describe('eval-cases list — metadata-only projection', () => {
-  it('selects exactly the eight metadata columns', () => {
+  it('selects exactly the nine metadata columns', () => {
     expect([...EVAL_CASE_LIST_FIELDS].sort()).toEqual(
       [
         'agent_definition_id',
         'created_at',
+        'external_key',
         'id',
         'name',
         'source_id',

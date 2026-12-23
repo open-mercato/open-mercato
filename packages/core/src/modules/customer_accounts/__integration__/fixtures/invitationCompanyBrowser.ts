@@ -87,6 +87,10 @@ export async function submitInvitation(page: Page, locale: 'en' | 'pl' = 'en', k
   return responsePromise
 }
 
+export async function waitForPortalDashboard(page: Page) {
+  await page.waitForURL(/\/portal\/dashboard(?:[?#]|$)/, { waitUntil: 'domcontentloaded', timeout: 15_000 })
+}
+
 export async function expectGenericRefusal(page: Page, locale: 'en' | 'pl' = 'en') {
   await expect(page.getByText(locale === 'pl' ? 'Nieprawidłowe lub wygasłe zaproszenie.' : 'Invalid or expired invitation.', { exact: true })).toBeVisible()
   await expect(page.getByLabel(locale === 'pl' ? 'Hasło' : 'Password', { exact: true })).toBeEnabled()

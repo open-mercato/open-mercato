@@ -6,8 +6,8 @@ import { recordIndexerLog } from '@open-mercato/shared/lib/indexers/status-log'
 import type { Queue } from '@open-mercato/queue'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { ProgressService } from '@open-mercato/core/modules/progress/lib/progressService'
-import { clearReindexLock } from '../../../lib/reindex-lock'
-import { cancelReindexProgress } from '../../../lib/reindex-progress'
+import { clearReindexLock, getActiveFulltextReindexLock, isManagedFulltextReindex, withFulltextReindexTransaction } from '../../../lib/reindex-lock'
+import { cancelReindexProgress, findActiveReindexProgressJob } from '../../../lib/reindex-progress'
 import { FULLTEXT_REINDEX_FEATURES, resolveReindexOrganizationScope } from '../../../lib/reindex-scope'
 import { tryResolve } from '../../../lib/tryResolve'
 import { reindexCancelOpenApi } from '../../openapi'
@@ -39,31 +39,47 @@ export async function POST(req: Request) {
 
     const progressService = tryResolve<ProgressService>(container, 'progressService')
     const queue = tryResolve<Queue>(container, 'fulltextIndexQueue')
-    let jobsRemoved = 0
-    if (queue) {
-      if (typeof queue.removeQueuedJobsByScope !== 'function') {
-        return NextResponse.json({
-          error: t('search.api.errors.scopedQueueCancelUnavailable', 'Scoped queue cancellation is not available.'),
-        }, { status: 503 })
-      }
-      try {
-        const result = await queue.removeQueuedJobsByScope({
-          tenantId,
-          organizationId,
-          jobTypes: ['batch-index'],
-        })
-        jobsRemoved = result.removed
-      } catch {
-        return NextResponse.json({
-          error: t('search.api.errors.scopedQueueCancelFailed', 'Failed to cancel queued reindex jobs.'),
-        }, { status: 503 })
-      }
+    if (queue && typeof queue.removeQueuedJobsByScope !== 'function') {
+      return NextResponse.json({
+        error: t('search.api.errors.scopedQueueCancelUnavailable', 'Scoped queue cancellation is not available.'),
+      }, { status: 503 })
     }
 
-    await clearReindexLock(em.getKysely(), tenantId, 'fulltext', organizationId)
-    await cancelReindexProgress({
-      em, progressService, type: 'fulltext', tenantId, organizationId, userId: auth.sub,
+    const expectedGeneration = await getActiveFulltextReindexLock(em.getKysely(), tenantId, organizationId)
+    const jobsRemoved = await withFulltextReindexTransaction(em, tenantId, async (transaction) => {
+      const db = transaction.getKysely()
+      const generation = await getActiveFulltextReindexLock(db, tenantId, organizationId, { forUpdate: true })
+      if (generation !== expectedGeneration) return 0
+      const managedGeneration = generation && isManagedFulltextReindex(generation) ? generation : undefined
+      const progressJob = progressService
+        ? await findActiveReindexProgressJob(transaction, 'fulltext', tenantId, organizationId, managedGeneration)
+        : null
+
+      let removed = 0
+      if (queue?.removeQueuedJobsByScope) {
+        try {
+          const result = await queue.removeQueuedJobsByScope({ tenantId, organizationId, jobTypes: ['batch-index'] })
+          removed = result.removed
+        } catch {
+          return null
+        }
+      }
+
+      await cancelReindexProgress({
+        em: transaction, progressService, type: 'fulltext', tenantId, organizationId, userId: auth.sub,
+        progressJobId: progressJob?.id ?? null,
+      })
+      if (generation !== null) {
+        await clearReindexLock(db, tenantId, 'fulltext', organizationId, generation)
+      }
+      return removed
     })
+
+    if (jobsRemoved === null) {
+      return NextResponse.json({
+        error: t('search.api.errors.scopedQueueCancelFailed', 'Failed to cancel queued reindex jobs.'),
+      }, { status: 503 })
+    }
 
     await recordIndexerLog(
       { em },

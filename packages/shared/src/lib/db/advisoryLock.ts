@@ -53,6 +53,7 @@ const BACKOFF_ATTEMPT_CAP = 5
 const BACKOFF_OPTIONS = { baseDelayMs: 50, maxJitterMs: 25 }
 const KEY_NAMESPACE_PATTERN = /^[a-z][a-z0-9_]*$/
 const ADVISORY_LOCK_SQL = 'select pg_try_advisory_xact_lock(hashtextextended(?, 0)) as locked'
+const BLOCKING_ADVISORY_LOCK_SQL = 'select pg_advisory_xact_lock(hashtextextended(?, 0))'
 
 /**
  * `disableContextResolution` keeps the fork off an outer transaction resolved from the
@@ -170,6 +171,11 @@ function parseKeyNamespace(key: unknown): string {
   throw new TypeError('[internal] Advisory lock key must be "<namespace>:<parts>" with a namespace matching ^[a-z][a-z0-9_]*$')
 }
 
+function assertInTransaction(txEm: EntityManager): void {
+  if (txEm.isInTransaction()) return
+  throw new Error('[internal] Advisory transaction lock requires an EntityManager inside a transaction')
+}
+
 function resolveWaitDeadlineMs(value: number | undefined): number {
   if (value === undefined) return DEFAULT_WAIT_DEADLINE_MS
   if (Number.isFinite(value) && value >= 0) return value
@@ -268,4 +274,32 @@ export async function withAdvisoryXactLock<T>(
     }
     if (Date.now() >= deadlineAt) throw new AdvisoryLockUnavailableError('deadline', key)
   }
+}
+
+/**
+ * Takes `pg_advisory_xact_lock(hashtextextended(key, 0))` inside the caller's transaction and blocks
+ * until it is held; PostgreSQL releases it when that transaction commits or rolls back.
+ * - Same key format and hash as `withAdvisoryXactLock`, so both lock the same key space.
+ * - `txEm` MUST already be in a transaction (`em.transactional`, a command handler, `withAtomicFlush`, or
+ *   the `txEm` given to `withAdvisoryXactLock`'s `fn`); otherwise it throws before any query, because a
+ *   statement-scoped lock protects nothing.
+ * - The wait has no deadline of its own; it is bounded only by the session's `lock_timeout` or
+ *   `statement_timeout`. Database errors propagate unchanged.
+ */
+export async function acquireAdvisoryXactLock(txEm: EntityManager, key: string): Promise<void> {
+  parseKeyNamespace(key)
+  assertInTransaction(txEm)
+  await txEm.execute(BLOCKING_ADVISORY_LOCK_SQL, [key])
+}
+
+/**
+ * Non-blocking variant of `acquireAdvisoryXactLock`: takes `pg_try_advisory_xact_lock(hashtextextended(key, 0))`
+ * inside the caller's transaction and returns `true` when held, `false` when another transaction holds it.
+ * Same key validation and transaction requirement; database errors propagate unchanged.
+ */
+export async function tryAcquireAdvisoryXactLock(txEm: EntityManager, key: string): Promise<boolean> {
+  parseKeyNamespace(key)
+  assertInTransaction(txEm)
+  const rows = await txEm.execute<Array<{ locked: boolean }>>(ADVISORY_LOCK_SQL, [key])
+  return rows[0]?.locked === true
 }

@@ -101,14 +101,13 @@ test('TC-PRIVACY-004: erasure approval requires both approval and mode permissio
     })
     expect(list.status()).toBe(200)
     const { dataExitCapabilities } = await list.json() as { dataExitCapabilities: { actions: { anonymize: boolean } } }
-    if (!dataExitCapabilities.actions.anonymize) {
-      const unavailable = await apiRequest(request, 'POST', approvePath, {
-        token: superToken,
-        data: { runId: linkedRunId, approvalProof },
-      })
-      expect(unavailable.status()).toBe(503)
-      expect(await unavailable.json()).toMatchObject({ code: 'erasure_runner_unavailable' })
-    }
+    expect(dataExitCapabilities.actions.anonymize).toBe(true)
+    const missingRun = await apiRequest(request, 'POST', approvePath, {
+      token: superToken,
+      data: { runId: linkedRunId, approvalProof },
+    })
+    expect(missingRun.status()).toBe(404)
+    expect(await missingRun.json()).toMatchObject({ code: 'not_found' })
 
     const persisted = await withClient(async (client) => {
       const row = await client.query(

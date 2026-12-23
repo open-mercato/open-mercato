@@ -13,14 +13,34 @@ import { reportAiAssistantError } from './report-ai-assistant-error'
 const logger = createLogger('ai_assistant').child({ component: 'http-api-key-auth' })
 const englishMessages = createRequire(import.meta.url)('../i18n/en.json') as typeof import('../i18n/en.json')
 
-export async function authenticateHttpApiKey(resolveEntityManager: () => EntityManager, secret: string, response: ServerResponse, acceptLanguage?: string) {
+export type HttpApiKeyRejectReason = 'invalid_or_expired' | 'tenant_inactive' | 'throttled'
+
+export type AuthenticateHttpApiKeyOptions = {
+  onReject?: (reason: HttpApiKeyRejectReason) => void
+}
+
+export async function authenticateHttpApiKey(
+  resolveEntityManager: () => EntityManager,
+  secret: string,
+  response: ServerResponse,
+  acceptLanguage?: string,
+  options?: AuthenticateHttpApiKeyOptions,
+) {
+  let rejectReason: HttpApiKeyRejectReason | null = null
   try {
     const em = resolveEntityManager()
-    let record = await findApiKeyBySecret(em, secret)
-    if (record && !await isStaffTenantActive(em, record.tenantId)) record = null
-    if (record) return record
-    response.writeHead(401, { 'Content-Type': 'application/json' })
-    response.end(JSON.stringify({ error: 'Invalid or expired API key' }))
+    const record = await findApiKeyBySecret(em, secret)
+    if (!record) {
+      response.writeHead(401, { 'Content-Type': 'application/json' })
+      response.end(JSON.stringify({ error: 'Invalid or expired API key' }))
+      rejectReason = 'invalid_or_expired'
+    } else if (!await isStaffTenantActive(em, record.tenantId)) {
+      response.writeHead(401, { 'Content-Type': 'application/json' })
+      response.end(JSON.stringify({ error: 'Invalid or expired API key' }))
+      rejectReason = 'tenant_inactive'
+    } else {
+      return record
+    }
   } catch (error) {
     if (error instanceof ApiKeyVerificationRateLimitError) {
       const locale = resolveForcedLocale(process.env) ?? resolveLocaleFromAcceptLanguage(acceptLanguage) ?? defaultLocale
@@ -33,6 +53,7 @@ export async function authenticateHttpApiKey(resolveEntityManager: () => EntityM
       response.end(JSON.stringify({
         error: messages['ai_assistant.errors.apiKeyVerificationThrottled'] ?? englishMessages['ai_assistant.errors.apiKeyVerificationThrottled'],
       }))
+      rejectReason = 'throttled'
     } else {
       logger.error('MCP transport authentication lookup failed', { err: error })
       reportAiAssistantError(error, 'ai_assistant.mcp_transport_auth_lookup_failed')
@@ -43,6 +64,9 @@ export async function authenticateHttpApiKey(resolveEntityManager: () => EntityM
         id: null,
       }))
     }
+  }
+  if (rejectReason) {
+    options?.onReject?.(rejectReason)
   }
   return null
 }

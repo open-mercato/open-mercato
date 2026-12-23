@@ -7,10 +7,12 @@ import { statusVariant } from './format'
 
 const STATUS_FALLBACKS: Record<string, string> = {
   scheduled: 'Scheduled',
+  pending_approval: 'Pending approval',
   queued: 'Queued',
   running: 'Running',
   completed: 'Completed',
   incomplete: 'Incomplete',
+  refused: 'Refused',
   failed: 'Failed',
   cancelled: 'Cancelled',
   expired: 'Expired',

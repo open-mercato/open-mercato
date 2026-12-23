@@ -1,0 +1,64 @@
+<!--meta
+{
+  "id": "s21", "order": 21, "label": "21 Blokada zamknięcia",
+  "title": "Blokada zamknięcia",
+  "task": "Kontrola obrotów i sald wykryła różnicę; zamknięcie sierpnia jest zablokowane, dopóki księgowa nie wyjaśni i nie poprawi zapisu.",
+  "nav": "close", "crumb": "Blokada zamknięcia", "url": "/backend/finance/periods/2026-08",
+  "refs": ["SPEC-024 §Period Close", "Figma 14:35373"],
+  "notes": [
+    "Wariant ekranu 05: trzecia kontrola (obroty i salda) zwróciła różnicę 8 400,00 PLN, więc akceptacja kontrolera jest niedostępna, a nagłówek pokazuje stan \"Zablokowane\".",
+    "\"Sprawdź różnicę\" i \"Otwórz raport różnic\" prowadzą do tego samego dialogu (21a) z listą zapisów, które nie bilansują się po stronie Ma.",
+    "Po poprawieniu zapisu kontrola uruchamia się ponownie i ekran wraca do stanu 05."
+  ],
+  "height": 964
+}
+meta-->
+<div class="s05-close fin-stack">
+  <div class="fin-head">
+    <div class="fin-head-text"><div><h1>Blokada zamknięcia</h1><p>Sierpień 2026, wykryto różnicę sald</p></div></div>
+    <div class="fin-head-actions">
+      <span class="fin-pill err"><i class="dot"></i>Zablokowane</span>
+      <button class="btn btn-outline" type="button">Eksportuj raport</button>
+      <button class="btn btn-primary" type="button" data-goto="s21-roznica">Otwórz raport różnic</button>
+    </div>
+  </div>
+
+  <section class="fin-card s05-progress">
+    <div class="fin-between">
+      <h2>3 z 5 kontroli zakończonych</h2>
+      <div class="fin-section-actions">
+        <button class="btn btn-outline btn-wide" type="button">Sierpień 2026</button>
+        <a class="btn btn-outline btn-wide" href="#s11" data-goto="s11">Raport okresu</a>
+      </div>
+    </div>
+    <div class="fin-steps"><i class="done"></i><i class="done"></i><i class="done"></i><i></i><i></i></div>
+    <p class="accent">Do rozwiązania: różnica sald 8 400,00 PLN</p>
+  </section>
+
+  <div class="fin-grid-main-aside">
+    <section class="fin-section">
+      <h2 class="fin-section-title"><svg><use href="#ic-chart-no-axes-combined"/></svg>Kontrole okresu</h2>
+      <div class="fin-checklist">
+        <div><span class="ico"><svg><use href="#ic-landmark"/></svg></span><div class="tx"><b>Rachunki bankowe</b><small>4 rachunki uzgodnione</small></div><a class="btn btn-outline btn-wide" href="#s04" data-goto="s04">Zobacz</a></div>
+        <div><span class="ico"><svg><use href="#ic-file-text"/></svg></span><div class="tx"><b>Faktury i rozrachunki</b><small>Brak dokumentów bez dekretacji</small></div><a class="btn btn-outline btn-wide" href="#s03" data-goto="s03">Zobacz</a></div>
+        <div><span class="ico"><svg><use href="#ic-arrow-left-right"/></svg></span><div class="tx"><b>Zapisy cykliczne</b><small>12 zapisów zaksięgowanych</small></div><a class="btn btn-outline btn-wide" href="#s02" data-goto="s02">Zobacz</a></div>
+        <div><span class="ico"><svg><use href="#ic-chart-no-axes-combined"/></svg></span><div class="tx"><b>Obroty i salda</b><small class="accent">Różnica: 8 400,00 PLN</small></div><button class="btn btn-outline btn-wide" type="button" data-goto="s21-roznica">Sprawdź różnicę</button></div>
+        <div><span class="ico"><svg><use href="#ic-history"/></svg></span><div class="tx"><b>Akceptacja kontrolera</b><small>Dostępna po usunięciu różnicy</small></div><a class="btn btn-outline btn-wide" href="#s17" data-goto="s17">Otwórz obieg</a></div>
+      </div>
+    </section>
+
+    <aside class="fin-section s05-result">
+      <h2 class="fin-section-title"><svg><use href="#ic-chart-no-axes-combined"/></svg>Różnica do wyjaśnienia</h2>
+      <div>
+        <div class="big num">8 400,00 PLN</div>
+        <p class="muted">Sprawdź zapisy przed zamknięciem</p>
+      </div>
+      <div class="s05-bars">
+        <div class="s05-row"><div class="fin-between"><small>Przychody</small><b class="num">2 481 900,00 PLN</b></div><div class="fin-bar"><i style="width:100%"></i></div></div>
+        <div class="s05-row"><div class="fin-between"><small>Koszty</small><b class="num">1 992 440,00 PLN</b></div><div class="fin-bar"><i class="soft" style="width:80%"></i></div></div>
+      </div>
+      <p class="s05-note">Zamknięcie zablokowane do usunięcia różnicy</p>
+      <button class="btn btn-outline s05-cta" type="button" data-goto="s21-roznica">Otwórz raport różnic</button>
+    </aside>
+  </div>
+</div>

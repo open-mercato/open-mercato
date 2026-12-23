@@ -8,10 +8,23 @@ const apiCallOrThrowMock = jest.fn()
 const runMutationMock = jest.fn()
 const routerPushMock = jest.fn()
 const translate = (key: string) => key
+const mockSaveContent = jest.fn()
+const mockPendingInsertions = jest.fn()
+let mockReadOnly = false
+let mockPrepareExport: () => Promise<boolean | 'stored'>
 
 jest.mock('next/dynamic', () => ({
   __esModule: true,
-  default: () => function MockDocumentEditorIsland() { return null },
+  default: () => function MockDocumentEditorIsland({ onSaveReady, archiving }: {
+    onSaveReady: (save: (() => Promise<boolean>) | null, state?: { readOnly: boolean; hasPendingInsertions: () => boolean }) => void
+    archiving: boolean
+  }) {
+    React.useEffect(() => {
+      onSaveReady(mockSaveContent, { readOnly: mockReadOnly, hasPendingInsertions: mockPendingInsertions })
+      return () => onSaveReady(null)
+    }, [onSaveReady])
+    return archiving ? <span>Saving before archive</span> : null
+  },
 }))
 jest.mock('next/link', () => ({
   __esModule: true,
@@ -37,11 +50,16 @@ jest.mock('@open-mercato/ui/backend/confirm-dialog', () => ({
   useConfirmDialog: () => ({ confirm: jest.fn(async () => false), ConfirmDialogElement: null }),
 }))
 jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({ flash: jest.fn() }))
-jest.mock('@open-mercato/shared/lib/i18n/context', () => ({ useT: () => translate }))
+jest.mock('@open-mercato/shared/lib/i18n/context', () => ({ useLocale: () => 'en', useT: () => translate }))
 jest.mock('@open-mercato/ui/primitives/link-button', () => ({ LinkButton: () => null }))
 
 jest.mock('../backend/documents/[id]/CommentsRail', () => ({ CommentsRail: () => null }))
-jest.mock('../backend/documents/[id]/ExportMenu', () => ({ ExportMenu: () => null }))
+jest.mock('../backend/documents/[id]/ExportMenu', () => ({
+  ExportMenu: ({ onBeforeExport }: { onBeforeExport: typeof mockPrepareExport }) => {
+    mockPrepareExport = onBeforeExport
+    return null
+  },
+}))
 jest.mock('../backend/documents/[id]/RelatedRecordsPanel', () => ({ RelatedRecordsPanel: () => null }))
 jest.mock('../backend/documents/[id]/DocumentNavigator', () => ({ DocumentNavigator: () => null }))
 jest.mock('../backend/documents/[id]/VersionHistoryPanel', () => ({ VersionHistoryPanel: () => null }))
@@ -77,6 +95,7 @@ function deferred<T>() {
 describe('document duplicate single-flight', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    mockReadOnly = false
     runMutationMock.mockImplementation(async ({ operation }: { operation: () => Promise<unknown> }) => operation())
   })
 
@@ -101,6 +120,51 @@ describe('document duplicate single-flight', () => {
         }
         throw new Error(`Unexpected API call: ${path}`)
       })
+    })
+
+    it('keeps archive from interrupting an upload or a record link request', async () => {
+      mockPendingInsertions.mockReturnValueOnce(true)
+      render(<DocumentPageClient documentId={DOCUMENT_ID} />)
+      const archive = await screen.findByRole('button', { name: 'documents.actions.archive' })
+      await act(async () => { archive.click() })
+      expect(mockSaveContent).not.toHaveBeenCalled()
+      expect(apiCallOrThrowMock).not.toHaveBeenCalled()
+      expect(archive.hasAttribute('disabled')).toBe(false)
+    })
+
+    it('exports from storage when live access is read-only despite editable page metadata', async () => {
+      mockReadOnly = true
+      render(<DocumentPageClient documentId={DOCUMENT_ID} />)
+      await screen.findByRole('button', { name: 'documents.actions.archive' })
+      await expect(mockPrepareExport()).resolves.toBe('stored')
+      expect(mockSaveContent).not.toHaveBeenCalled()
+    })
+
+    it('locks editing and waits for the last save before archiving exactly once', async () => {
+      const pending = deferred<boolean>()
+      mockSaveContent.mockReturnValueOnce(pending.promise)
+      apiCallOrThrowMock.mockResolvedValueOnce({ ok: true })
+      render(<DocumentPageClient documentId={DOCUMENT_ID} />)
+      const archive = await screen.findByRole('button', { name: 'documents.actions.archive' })
+      act(() => { archive.click(); archive.click() })
+      expect(mockSaveContent).toHaveBeenCalledTimes(1)
+      expect(screen.getByText('Saving before archive')).toBeTruthy()
+      expect(apiCallOrThrowMock).not.toHaveBeenCalled()
+
+      await act(async () => { pending.resolve(true) })
+      expect(apiCallOrThrowMock).toHaveBeenCalledTimes(1)
+      expect(apiCallOrThrowMock).toHaveBeenCalledWith(`/api/documents/${DOCUMENT_ID}/archive`, { method: 'POST' })
+    })
+
+    it('keeps the active editor mounted and releases the archive lock after a failed save', async () => {
+      mockSaveContent.mockResolvedValueOnce(false)
+      render(<DocumentPageClient documentId={DOCUMENT_ID} />)
+      const archive = await screen.findByRole('button', { name: 'documents.actions.archive' })
+      await act(async () => { archive.click() })
+      expect(apiCallOrThrowMock).not.toHaveBeenCalled()
+      expect(screen.queryByText('Saving before archive')).toBeNull()
+      expect(archive.isConnected).toBe(true)
+      expect(archive.hasAttribute('disabled')).toBe(false)
     })
 
     it('issues one duplicate request when the action is activated repeatedly', async () => {

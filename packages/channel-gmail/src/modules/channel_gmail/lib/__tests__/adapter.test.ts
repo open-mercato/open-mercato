@@ -472,6 +472,7 @@ describe('GmailChannelAdapter.sendMessage', () => {
     const result = await getGmailChannelAdapter().sendMessage(sendInput)
     expect(result.status).toBe('sent')
     expect(result.externalMessageId).toMatch(/^<[^@]+@gmail\.com>$/)
+    expect(result.metadata).toMatchObject({ gmailMessageId: 'gm-out-1', providerMessageId: 'gm-out-1' })
     expect(result.metadata).not.toHaveProperty('messageId')
   })
 
@@ -545,7 +546,11 @@ describe('GmailChannelAdapter.sendMessage', () => {
 
       expect(result.status).toBe('sent')
       expect(result.externalMessageId).toMatch(/^<[^@]+@gmail\.com>$/)
-      expect(result.metadata).toMatchObject({ gmailMessageId: 'gm-out-1', gmailThreadId: 'gm-thread-out' })
+      expect(result.metadata).toMatchObject({
+        gmailMessageId: 'gm-out-1',
+        providerMessageId: 'gm-out-1',
+        gmailThreadId: 'gm-thread-out',
+      })
       expect(result.metadata).not.toHaveProperty('messageId')
       expect(reportError).toHaveBeenCalledTimes(1)
       expect(reportError.mock.calls[0][1]).toMatchObject({
@@ -1073,6 +1078,37 @@ describe('GmailChannelAdapter.fetchHistory', () => {
     expect(page.messages).toHaveLength(2)
     const decoded = JSON.parse(Buffer.from(page.nextCursor!, 'base64').toString('utf-8'))
     expect(decoded.historyId).toBe('999')
+  })
+
+  it.each(['history', 'list'] as const)('skips drafts and advances the %s cursor', async (source) => {
+    const inbox = { id: 'inbox-message', threadId: 'thread', labelIds: ['DRAFT'] }
+    const draft = { id: 'draft-message', threadId: 'thread' }
+    setGmailApiClient({
+      ...emptyApi(),
+      listHistory: async () => {
+        if (source === 'list') throw new GmailApiError('history expired', 404, 'history expired')
+        return {
+          history: [{ id: '200', messagesAdded: [{ message: draft }, { message: inbox }] }],
+          historyId: '201',
+        }
+      },
+      listMessages: async () => ({ messages: [draft, inbox] }),
+      getMessageRaw: async (_auth, id) => ({
+        ...buildRawResponse(id, 'thread'),
+        labelIds: id === draft.id ? ['DRAFT'] : ['INBOX'],
+      }),
+      getProfile: async () => ({ emailAddress: 'alice@gmail.com', historyId: '201' }),
+    })
+
+    const page = await getGmailChannelAdapter().fetchHistory!({
+      conversationId: 'inbox',
+      credentials: userCredentials,
+      scope: { tenantId: 't', organizationId: 'o' },
+      ...({ channelState: { historyId: '100' } } as unknown as Record<string, unknown>),
+    } as Parameters<NonNullable<ReturnType<typeof getGmailChannelAdapter>['fetchHistory']>>[0])
+
+    expect(page.messages).toMatchObject([{ channelMetadata: { gmailMessageId: inbox.id } }])
+    expect(JSON.parse(Buffer.from(page.nextCursor!, 'base64').toString('utf-8')).historyId).toBe('201')
   })
 
   it('L3: a transient getMessageRaw failure does not advance the cursor past unprocessed messages', async () => {

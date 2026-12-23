@@ -6,6 +6,8 @@ import { useQuery } from '@tanstack/react-query'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Alert, AlertDescription, AlertTitle } from '@open-mercato/ui/primitives/alert'
+import { Checkbox } from '@open-mercato/ui/primitives/checkbox'
+import { Input } from '@open-mercato/ui/primitives/input'
 import { Textarea } from '@open-mercato/ui/primitives/textarea'
 import { Label } from '@open-mercato/ui/primitives/label'
 import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
@@ -40,8 +42,15 @@ import {
 import { RequesterLabel } from '../../../../../components/pending-actions/RequesterLabel'
 import { useRequesterLabels } from '../../../../../components/pending-actions/useRequesterLabels'
 import { refreshPendingActionsNavBadge } from '../../../../../components/pending-actions/pendingActionsNavBadge'
+import {
+  NO_RESOLVER_SIDE_EFFECTS_MESSAGE,
+  type AiPendingActionReconciliationOutcome,
+} from '../../../../../lib/pending-action-types'
 
 export const REJECT_REASON_MAX_LENGTH = 500
+export const RECONCILE_REASON_MAX_LENGTH = 500
+export const RECONCILE_RECORD_ID_MAX_LENGTH = 256
+const EXECUTING_POLL_INTERVAL_MS = 5_000
 
 type ApiErrorBody = { error?: unknown; code?: unknown }
 
@@ -73,7 +82,7 @@ function readErrorCode(body: unknown): string | null {
   return typeof code === 'string' && code.length > 0 ? code : null
 }
 
-function actionEndpoint(id: string, suffix?: 'confirm' | 'cancel'): string {
+function actionEndpoint(id: string, suffix?: 'confirm' | 'cancel' | 'reconcile'): string {
   const base = `${PENDING_ACTIONS_API_PATH}/${encodeURIComponent(id)}`
   return suffix ? `${base}/${suffix}` : base
 }
@@ -91,7 +100,7 @@ async function loadPendingAction(id: string): Promise<DetailLoadResult> {
 
 async function postDecision<TResult>(
   id: string,
-  suffix: 'confirm' | 'cancel',
+  suffix: 'confirm' | 'cancel' | 'reconcile',
   body: Record<string, unknown>,
 ): Promise<TResult> {
   const call = await apiCall<TResult>(actionEndpoint(id, suffix), {
@@ -201,6 +210,192 @@ export function RejectPendingActionDialog({ open, submitting, onOpenChange, onSu
   )
 }
 
+type ReconcileDialogProps = {
+  open: boolean
+  submitting: boolean
+  onOpenChange: (open: boolean) => void
+  onSubmit: (payload: {
+    outcome: AiPendingActionReconciliationOutcome
+    auditVerified: true
+    reason: string
+    recordId: string
+  }) => void
+}
+
+export function ReconcilePendingActionDialog({
+  open,
+  submitting,
+  onOpenChange,
+  onSubmit,
+}: ReconcileDialogProps) {
+  const t = useT()
+  const [outcome, setOutcome] = React.useState<AiPendingActionReconciliationOutcome>('not_applied')
+  const [auditVerified, setAuditVerified] = React.useState(false)
+  const [reason, setReason] = React.useState('')
+  const [recordId, setRecordId] = React.useState('')
+
+  React.useEffect(() => {
+    if (!open) {
+      setOutcome('not_applied')
+      setAuditVerified(false)
+      setReason('')
+      setRecordId('')
+    }
+  }, [open])
+
+  const submit = React.useCallback(() => {
+    if (submitting || !auditVerified) return
+    onSubmit({
+      outcome,
+      auditVerified: true,
+      reason: reason.trim(),
+      recordId: outcome === 'applied' ? recordId.trim() : '',
+    })
+  }, [auditVerified, onSubmit, outcome, reason, recordId, submitting])
+
+  const handleKeyDown = React.useCallback(
+    (event: React.KeyboardEvent<HTMLDivElement>) => {
+      if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+        event.preventDefault()
+        submit()
+        return
+      }
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        onOpenChange(false)
+      }
+    },
+    [onOpenChange, submit],
+  )
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent onKeyDown={handleKeyDown} data-pending-action-reconcile-dialog>
+        <DialogHeader>
+          <DialogTitle>
+            {t('ai_assistant.pendingActions.reconcileDialog.title', 'Reconcile executing AI action')}
+          </DialogTitle>
+          <DialogDescription>
+            {t(
+              'ai_assistant.pendingActions.reconcileDialog.description',
+              'Record the outcome verified in the target system audit records. This action will never be replayed automatically.',
+            )}
+          </DialogDescription>
+        </DialogHeader>
+        <div className="flex flex-col gap-4">
+          <fieldset className="flex flex-col gap-2">
+            <legend className="text-xs font-medium text-muted-foreground">
+              {t('ai_assistant.pendingActions.reconcileDialog.outcomeLabel', 'Verified outcome')}
+            </legend>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                variant={outcome === 'not_applied' ? 'default' : 'outline'}
+                size="sm"
+                aria-pressed={outcome === 'not_applied'}
+                onClick={() => setOutcome('not_applied')}
+                data-pending-action-reconcile-outcome-not-applied
+              >
+                {t('ai_assistant.pendingActions.reconcileDialog.outcomeNotApplied', 'Confirmed not applied')}
+              </Button>
+              <Button
+                type="button"
+                variant={outcome === 'applied' ? 'default' : 'outline'}
+                size="sm"
+                aria-pressed={outcome === 'applied'}
+                onClick={() => setOutcome('applied')}
+                data-pending-action-reconcile-outcome-applied
+              >
+                {t('ai_assistant.pendingActions.reconcileDialog.outcomeApplied', 'Confirmed applied')}
+              </Button>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              {outcome === 'not_applied'
+                ? t(
+                    'ai_assistant.pendingActions.reconcileDialog.outcomeNotAppliedHelp',
+                    'Marks this action as failed so a fresh proposal can be requested safely.',
+                  )
+                : t(
+                    'ai_assistant.pendingActions.reconcileDialog.outcomeAppliedHelp',
+                    'Marks this action as approved and completed so it cannot run again.',
+                  )}
+            </p>
+          </fieldset>
+
+          {outcome === 'applied' ? (
+            <div className="flex flex-col gap-2">
+              <Label htmlFor="pending-action-reconcile-record-id">
+                {t('ai_assistant.pendingActions.reconcileDialog.recordIdLabel', 'Affected record ID (optional)')}
+              </Label>
+              <Input
+                id="pending-action-reconcile-record-id"
+                value={recordId}
+                maxLength={RECONCILE_RECORD_ID_MAX_LENGTH}
+                onChange={(event) => setRecordId(event.target.value)}
+                placeholder={t(
+                  'ai_assistant.pendingActions.reconcileDialog.recordIdPlaceholder',
+                  'ID found in audit records',
+                )}
+              />
+            </div>
+          ) : null}
+
+          <div className="flex flex-col gap-2">
+            <Label htmlFor="pending-action-reconcile-reason">
+              {t('ai_assistant.pendingActions.reconcileDialog.reasonLabel', 'Audit note (optional)')}
+            </Label>
+            <Textarea
+              id="pending-action-reconcile-reason"
+              value={reason}
+              maxLength={RECONCILE_REASON_MAX_LENGTH}
+              onChange={(event) => setReason(event.target.value)}
+              placeholder={t(
+                'ai_assistant.pendingActions.reconcileDialog.reasonPlaceholder',
+                'Reference the audit entry or finding',
+              )}
+            />
+            <p className="text-xs text-muted-foreground">
+              {t('ai_assistant.pendingActions.rejectDialog.reasonCounter', '{count} / {max}', {
+                count: String(reason.length),
+                max: String(RECONCILE_REASON_MAX_LENGTH),
+              })}
+            </p>
+          </div>
+
+          <div className="flex items-start gap-2">
+            <Checkbox
+              id="pending-action-reconcile-verified"
+              checked={auditVerified}
+              onCheckedChange={(checked) => setAuditVerified(checked === true)}
+              data-pending-action-reconcile-verified
+            />
+            <Label htmlFor="pending-action-reconcile-verified" className="text-sm font-normal leading-snug">
+              {t(
+                'ai_assistant.pendingActions.reconcileDialog.auditVerifiedLabel',
+                'I verified the target system audit records before recording this outcome.',
+              )}
+            </Label>
+          </div>
+        </div>
+        <DialogFooter>
+          <Button type="button" variant="outline" onClick={() => onOpenChange(false)} disabled={submitting}>
+            {t('ai_assistant.pendingActions.rejectDialog.cancel', 'Cancel')}
+          </Button>
+          <Button
+            type="button"
+            variant={outcome === 'not_applied' ? 'destructive' : 'default'}
+            onClick={submit}
+            disabled={submitting || !auditVerified}
+            data-pending-action-reconcile-submit
+          >
+            {t('ai_assistant.pendingActions.reconcileDialog.submit', 'Record reconciliation')}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
 type MutationContext = {
   formId: string
   resourceKind: string
@@ -212,15 +407,52 @@ type MutationContext = {
 export function PendingActionDetailPageClient({ id }: { id: string }) {
   const t = useT()
   const [rejectOpen, setRejectOpen] = React.useState(false)
-  const [submitting, setSubmitting] = React.useState<'confirm' | 'cancel' | null>(null)
+  const [reconcileOpen, setReconcileOpen] = React.useState(false)
+  const [submitting, setSubmitting] = React.useState<'confirm' | 'cancel' | 'reconcile' | null>(null)
 
   const query = useQuery<DetailLoadResult>({
     queryKey: ['ai_assistant', 'pending_actions', 'detail', id],
     queryFn: () => loadPendingAction(id),
     retry: false,
+    refetchInterval: (currentQuery) => {
+      const data = currentQuery.state.data
+      if (data?.kind !== 'found') return false
+      if (data.action.status !== 'executing') return false
+      const reconciliation = data.action.reconciliation
+      if (reconciliation?.eligible) return false
+      if (reconciliation && !reconciliation.stale && reconciliation.retryAfterSeconds > 0) {
+        return Math.min(EXECUTING_POLL_INTERVAL_MS, Math.max(1_000, reconciliation.retryAfterSeconds * 1000))
+      }
+      return EXECUTING_POLL_INTERVAL_MS
+    },
   })
 
   const action = query.data?.kind === 'found' ? query.data.action : null
+  const executingReconciliation = action?.status === 'executing' ? action.reconciliation ?? null : null
+  const [nowMs, setNowMs] = React.useState(() => Date.now())
+
+  React.useEffect(() => {
+    if (!executingReconciliation || executingReconciliation.stale || executingReconciliation.retryAfterSeconds <= 0) {
+      return
+    }
+    setNowMs(Date.now())
+    const timer = window.setInterval(() => {
+      setNowMs(Date.now())
+    }, 1_000)
+    return () => {
+      window.clearInterval(timer)
+    }
+  }, [executingReconciliation, query.dataUpdatedAt])
+
+  const remainingRetrySeconds = React.useMemo(() => {
+    if (!executingReconciliation || executingReconciliation.stale || executingReconciliation.retryAfterSeconds <= 0) {
+      return 0
+    }
+    const baseMs = query.dataUpdatedAt > 0 ? query.dataUpdatedAt : nowMs
+    const elapsedSeconds = Math.max(0, Math.floor((nowMs - baseMs) / 1_000))
+    return Math.max(0, executingReconciliation.retryAfterSeconds - elapsedSeconds)
+  }, [executingReconciliation, nowMs, query.dataUpdatedAt])
+
   const requesterIds = React.useMemo(() => [action?.requester.userId ?? null], [action])
   const requesterLabels = useRequesterLabels(requesterIds)
 
@@ -291,6 +523,42 @@ export function PendingActionDetailPageClient({ id }: { id: string }) {
     [afterDecision, id, injectionContext, runMutation, submitting, t],
   )
 
+  const handleReconcile = React.useCallback(
+    async (payload: {
+      outcome: AiPendingActionReconciliationOutcome
+      auditVerified: true
+      reason: string
+      recordId: string
+    }) => {
+      if (submitting) return
+      setSubmitting('reconcile')
+      try {
+        await runMutation({
+          operation: () =>
+            postDecision(id, 'reconcile', {
+              outcome: payload.outcome,
+              auditVerified: payload.auditVerified,
+              ...(payload.reason ? { reason: payload.reason } : {}),
+              ...(payload.outcome === 'applied' && payload.recordId ? { recordId: payload.recordId } : {}),
+            }),
+          context: injectionContext,
+          mutationPayload: { decision: 'reconcile', outcome: payload.outcome },
+        })
+        setReconcileOpen(false)
+        flash(
+          t('ai_assistant.pendingActions.flash.reconciled', 'AI action reconciliation recorded.'),
+          'success',
+        )
+      } catch (error) {
+        flash(pendingActionErrorMessage(t, errorCodeOf(error)), 'error')
+      } finally {
+        setSubmitting(null)
+        await afterDecision()
+      }
+    },
+    [afterDecision, id, injectionContext, runMutation, submitting, t],
+  )
+
   if (query.isLoading) {
     return <LoadingMessage label={t('ai_assistant.pendingActions.detail.loading', 'Loading AI action…')} />
   }
@@ -323,12 +591,18 @@ export function PendingActionDetailPageClient({ id }: { id: string }) {
   }
 
   const isPending = action.status === 'pending'
+  const isExecuting = action.status === 'executing'
   const isCancelled = action.status === 'cancelled'
+  const reconciliationState = isExecuting ? action.reconciliation ?? null : null
+  const reconciliationRecord = action.executionResult?.reconciliation ?? null
   const rejectionReason = isCancelled ? action.executionResult?.error?.message?.trim() : null
-  const executionError = isCancelled ? null : action.executionResult?.error ?? null
+  const executionError = isCancelled || reconciliationRecord ? null : action.executionResult?.error ?? null
   const executedRecordId = action.executionResult?.recordId ?? null
   const fieldDiff = action.fieldDiff as unknown as AiPendingActionCardFieldDiff[]
   const records = action.records as unknown as AiPendingActionCardRecordDiff[] | null
+  const parameterNames = action.providedParameterNames
+  const hasLegacyNoPreviewMessage = action.sideEffectsSummary === NO_RESOLVER_SIDE_EFFECTS_MESSAGE
+  const showPreviewFallback = parameterNames !== undefined || hasLegacyNoPreviewMessage
 
   return (
     <div className="flex flex-col gap-6" data-pending-action-detail>
@@ -343,7 +617,7 @@ export function PendingActionDetailPageClient({ id }: { id: string }) {
               {pendingActionStatusLabel(t, action.status)}
             </StatusBadge>
           </div>
-          {action.sideEffectsSummary ? (
+          {action.sideEffectsSummary && !hasLegacyNoPreviewMessage ? (
             <p className="text-sm text-muted-foreground">{action.sideEffectsSummary}</p>
           ) : null}
         </div>
@@ -368,7 +642,73 @@ export function PendingActionDetailPageClient({ id }: { id: string }) {
             </Button>
           </div>
         ) : null}
+        {reconciliationState?.canReconcile && reconciliationState.eligible ? (
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setReconcileOpen(true)}
+              disabled={submitting !== null}
+              data-pending-action-reconcile
+            >
+              {t('ai_assistant.pendingActions.actions.reconcile', 'Reconcile')}
+            </Button>
+          </div>
+        ) : null}
       </div>
+
+      {isExecuting ? (
+        <Alert
+          status={reconciliationState?.eligible ? 'warning' : 'information'}
+          data-pending-action-executing-alert
+        >
+          <AlertTitle>
+            {reconciliationState?.eligible
+              ? t(
+                  'ai_assistant.pendingActions.detail.executingStaleTitle',
+                  'Execution requires audit reconciliation',
+                )
+              : t('ai_assistant.pendingActions.detail.executingTitle', 'Execution in progress')}
+          </AlertTitle>
+          <AlertDescription className="flex flex-col gap-1">
+            <span>
+              {reconciliationState?.eligible
+                ? t(
+                    'ai_assistant.pendingActions.detail.executingStaleDescription',
+                    'This action has exceeded the execution safety window without a recorded result. Elapsed time never replays it automatically; verify target-system audit records before recording an outcome.',
+                  )
+                : reconciliationState?.stale && reconciliationState.executionActive
+                  ? t(
+                      'ai_assistant.pendingActions.detail.executingStillActiveDescription',
+                      'This action is still actively running on a worker. Manual reconciliation stays locked until execution finishes.',
+                    )
+                  : t(
+                      'ai_assistant.pendingActions.detail.executingDescription',
+                      'This action cannot be confirmed, cancelled, or replayed automatically while execution is unresolved.',
+                    )}
+            </span>
+            {reconciliationState && !reconciliationState.stale && remainingRetrySeconds > 0 ? (
+              <span>
+                {t(
+                  'ai_assistant.pendingActions.detail.executingRetryAfter',
+                  'Manual reconciliation unlocks in {seconds}s if no result arrives.',
+                  { seconds: String(remainingRetrySeconds) },
+                )}
+              </span>
+            ) : null}
+            <span className="font-mono text-xs">
+              {t('ai_assistant.pendingActions.detail.auditActionId', 'Pending action ID: {id}', { id: action.id })}
+            </span>
+            {reconciliationState?.correlationId ? (
+              <span className="font-mono text-xs">
+                {t('ai_assistant.pendingActions.detail.auditCorrelationId', 'Correlation ID: {id}', {
+                  id: reconciliationState.correlationId,
+                })}
+              </span>
+            ) : null}
+          </AlertDescription>
+        </Alert>
+      ) : null}
 
       <dl className="grid grid-cols-1 gap-4 rounded-md border border-border p-4 sm:grid-cols-2 lg:grid-cols-3">
         <DetailRow label={t('ai_assistant.pendingActions.columns.tool', 'Tool')}>
@@ -410,7 +750,20 @@ export function PendingActionDetailPageClient({ id }: { id: string }) {
           {t('ai_assistant.pendingActions.detail.changes', 'Proposed changes')}
         </h3>
         <div className="rounded-md border border-border p-4">
-          <FieldDiffCard fieldDiff={fieldDiff} records={records} />
+          {showPreviewFallback ? (
+            <div className="flex flex-col gap-2 text-sm text-muted-foreground">
+              <p>{t('ai_assistant.pendingActions.detail.previewUnavailable')}</p>
+              {parameterNames && parameterNames.length > 0 ? (
+                <dl>
+                  <DetailRow label={t('ai_assistant.pendingActions.detail.providedParameters')}>
+                    <span className="break-all font-mono text-xs">{parameterNames.join(', ')}</span>
+                  </DetailRow>
+                </dl>
+              ) : null}
+            </div>
+          ) : (
+            <FieldDiffCard fieldDiff={fieldDiff} records={records} />
+          )}
         </div>
       </section>
 
@@ -428,7 +781,33 @@ export function PendingActionDetailPageClient({ id }: { id: string }) {
         </Alert>
       ) : null}
 
-      {!isCancelled && !executionError && executedRecordId ? (
+      {reconciliationRecord ? (
+        <Alert
+          status={reconciliationRecord.outcome === 'applied' ? 'success' : 'information'}
+          data-pending-action-reconciled
+        >
+          <AlertTitle>
+            {reconciliationRecord.outcome === 'applied'
+              ? t('ai_assistant.pendingActions.detail.reconciledApplied', 'Reconciled as applied')
+              : t('ai_assistant.pendingActions.detail.reconciledNotApplied', 'Reconciled as not applied')}
+          </AlertTitle>
+          <AlertDescription className="flex flex-col gap-1">
+            <span>
+              {t('ai_assistant.pendingActions.detail.reconciledAt', 'Verified on {date}', {
+                date: formatDateTime(reconciliationRecord.reconciledAt),
+              })}
+            </span>
+            {executedRecordId ? (
+              <span>
+                {t('ai_assistant.pendingActions.detail.executedRecord', 'Record {id}', { id: executedRecordId })}
+              </span>
+            ) : null}
+            {reconciliationRecord.reason ? <span>{reconciliationRecord.reason}</span> : null}
+          </AlertDescription>
+        </Alert>
+      ) : null}
+
+      {!isCancelled && !reconciliationRecord && !executionError && executedRecordId ? (
         <Alert status="success" data-pending-action-execution-result>
           <AlertTitle>{t('ai_assistant.pendingActions.detail.executed', 'Action applied')}</AlertTitle>
           <AlertDescription>
@@ -442,6 +821,12 @@ export function PendingActionDetailPageClient({ id }: { id: string }) {
         submitting={submitting === 'cancel'}
         onOpenChange={setRejectOpen}
         onSubmit={(reason) => void handleReject(reason)}
+      />
+      <ReconcilePendingActionDialog
+        open={reconcileOpen}
+        submitting={submitting === 'reconcile'}
+        onOpenChange={setReconcileOpen}
+        onSubmit={(payload) => void handleReconcile(payload)}
       />
     </div>
   )

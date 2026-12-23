@@ -19,6 +19,14 @@ const paramsSchema = z.object({
 const okResponseSchema = z.object({
   ok: z.literal(true),
 })
+const updateResponseSchema = okResponseSchema.extend({ updatedAt: z.iso.datetime() })
+const conflictSchema = z.object({
+  error: z.literal('record_modified'),
+  code: z.literal('optimistic_lock_conflict'),
+  currentUpdatedAt: z.iso.datetime(),
+  expectedUpdatedAt: z.iso.datetime(),
+})
+const versionConflict = { status: 409, description: 'Sudo config was modified', schema: conflictSchema }
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['security.sudo.view'] },
@@ -100,12 +108,13 @@ export const openApi = buildSecurityOpenApi({
         schema: sudoConfigUpdateSchema,
       },
       responses: [
-        { status: 200, description: 'Sudo config updated', schema: okResponseSchema },
+        { status: 200, description: 'Sudo config updated', schema: updateResponseSchema },
       ],
       errors: [
         { status: 400, description: 'Invalid payload', schema: securityErrorSchema },
         { status: 401, description: 'Unauthorized', schema: securityErrorSchema },
         { status: 403, description: 'Sudo required', schema: securityErrorSchema },
+        versionConflict,
       ],
     },
     DELETE: {
@@ -117,6 +126,7 @@ export const openApi = buildSecurityOpenApi({
         { status: 400, description: 'Invalid route parameters', schema: securityErrorSchema },
         { status: 401, description: 'Unauthorized', schema: securityErrorSchema },
         { status: 403, description: 'Sudo required', schema: securityErrorSchema },
+        versionConflict,
       ],
     },
   },

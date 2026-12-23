@@ -4,8 +4,9 @@ import type { AwilixContainer } from 'awilix'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { buildScopedWhere } from '@open-mercato/shared/lib/api/crud'
 import { getAuthFromCookies, getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
-import type { QueryEngine, Where, Sort, Page, QueryCustomFieldSource, QueryJoinEdge } from '@open-mercato/shared/lib/query/types'
-import { SortDir } from '@open-mercato/shared/lib/query/types'
+import { SELECTED_ORGANIZATION_COOKIE, parseSelectedOrganizationCookie } from '@open-mercato/shared/lib/scope/cookies'
+import type { QueryEngine, Where, Sort, Page, QueryCustomFieldSource, QueryJoinEdge, EncryptedSortRowCapWarning } from '@open-mercato/shared/lib/query/types'
+import { SortDir, readPreferredIdOrder } from '@open-mercato/shared/lib/query/types'
 import { buildAccessSubject } from '@open-mercato/shared/lib/access/subject'
 import { getRouteFeatureContext } from '@open-mercato/shared/lib/access/routeContext'
 import { createKyselyIdQueryRunner, getRecordAccess, type RecordAccessEntityManager } from '@open-mercato/shared/lib/access/facade'
@@ -18,7 +19,10 @@ import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { resolveOrganizationScopeForRequest, type OrganizationScope } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { isRecord } from '../utils'
 import { readJsonSafe } from '../http/readJsonSafe'
-import { resolveActiveOrganizationId } from '@open-mercato/shared/lib/auth/organizationScope'
+import {
+  ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE,
+  resolveActiveOrganizationId,
+} from '@open-mercato/shared/lib/auth/organizationScope'
 import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
@@ -32,6 +36,8 @@ import {
 } from './mutation-guard-registry'
 import { recordCrudConflict } from './conflict-metrics'
 import { getAllMutationGuardInstances } from './mutation-guard-store'
+import { getAllOptimisticLockReaders } from './optimistic-lock-store'
+import { OPTIMISTIC_LOCK_HEADER_NAME, OPTIMISTIC_LOCK_RESPONSE_HEADER_NAME } from './optimistic-lock-headers'
 import { getAllSyncSubscribers } from './sync-subscriber-store'
 import { getApiInterceptorsForRoute } from './interceptor-registry'
 import { collectSyncSubscribers, runSyncBeforeEvent, runSyncAfterEvent } from './sync-event-runner'
@@ -56,7 +62,8 @@ import {
   type CustomFieldDefinitionIndex,
   type ResolvedCustomFieldDefinitions,
 } from './custom-field-definition-index'
-import { serializeExport, normalizeExportFormat, defaultExportFilename, ensureColumns, type CrudExportFormat, type PreparedExport } from './exporters'
+import { serializeExport, normalizeExportFormat, defaultExportFilename, ensureColumns, disambiguateExportColumns, type CrudExportFormat, type PreparedExport } from './exporters'
+import { hasCrudExportFilters, logDataExport } from './export-audit'
 import { CrudHttpError, isCrudHttpError, translateCrudErrorBody } from './errors'
 import { tryResolve } from '../di/tryResolve'
 import { isTenantDataEncryptionEnabled } from '../encryption/toggles'
@@ -93,7 +100,7 @@ import type { EnricherContext } from './response-enricher'
 import type { ApiInterceptorMethod, InterceptorRequest, InterceptorResponse } from './api-interceptor'
 import { runApiInterceptorsAfter, runApiInterceptorsBefore } from './interceptor-runner'
 import { resolveApiInterceptorRoutePath } from '../modules/api-route-identity'
-import { mergeIdFilter, parseIdsParam, isIdsParamProvided } from './ids'
+import { mergeIdFilter, parseIdsParam, isIdsParamProvided, isUuid } from './ids'
 import { buildQueryParams } from './query-params'
 import { isAddressCustomFieldHost } from '../../modules/entities/address-field-hosts'
 import { buildAdvancedFilterFieldResolver, hasDisallowedAdvancedFilterField, isAdvancedFilterFieldParameter, mergeAdvancedFilters, readCustomFilterField, resolveLegacyCustomFieldFilter, type CrudListFieldPolicy } from './advanced-filter-integration'
@@ -117,7 +124,8 @@ import {
   parsePendingOperationCapacity,
   type BoundedPendingOperationTracker,
 } from '../telemetry/pending'
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash } from 'node:crypto'
+import { buildTransientDbErrorResponse, resolveRequestId } from './route-error-response'
 import { NotFoundError as MikroOrmNotFoundError, ValidationError as MikroOrmValidationError } from '@mikro-orm/core'
 
 /**
@@ -219,7 +227,8 @@ function translateFiltersForOrm(
 
 export type CrudHooks<TCreate, TUpdate, TList> = {
   beforeList?: (q: TList, ctx: CrudCtx) => Promise<void> | void
-  afterList?: (res: any, ctx: CrudCtx & { query: TList }) => Promise<void> | void
+  afterList?: (res: any, ctx: CrudCtx & { query: TList; exportFormat?: CrudExportFormat }) => Promise<void> | void
+  aroundCreate?: (request: Request, ctx: CrudCtx, next: () => Promise<Response>) => Promise<Response>
   beforeCreate?: (input: TCreate, ctx: CrudCtx) => Promise<TCreate | void> | TCreate | void
   afterCreate?: (entity: any, ctx: CrudCtx & { input: TCreate }) => Promise<void> | void
   beforeUpdate?: (input: TUpdate, ctx: CrudCtx) => Promise<TUpdate | void> | TUpdate | void
@@ -320,7 +329,11 @@ export type ListConfig<TList> = {
    */
   tiebreakSortField?: string
   buildFilters?: (query: TList, ctx: CrudCtx) => Where<any> | Promise<Where<any>>
-  transformItem?: (item: any) => any
+  /**
+   * Synchronous per-row projection for Query Engine reads. The factory supplies
+   * `{ ...ctx, query }`. Use `cacheScope` for dependencies outside the default list cache key.
+   */
+  transformItem?: (item: any, ctx?: CrudCtx & { query: TList }) => any
   allowCsv?: boolean
   /** Permit an explicit `withDeleted` query flag. Defaults to false. */
   allowWithDeleted?: boolean
@@ -365,6 +378,8 @@ export type ListConfig<TList> = {
   decryptEncryptedFields?: boolean
   /** When true, skip server-side CRUD GET cache for this list (avoids stale empty payloads after mutations). */
   disableListCache?: boolean
+  /** Request the bounded total in the page statement when supported. */
+  inlineListCount?: boolean
   /** When true for a validated query, serve the response without reading or storing the CRUD cache. */
   disableListCacheForQuery?: (query: TList, ctx: CrudCtx) => boolean
   /**
@@ -453,7 +468,7 @@ function buildExportFromColumns(items: any[], columnsConfig: CrudExportColumnCon
     return row
   })
   return {
-    columns: columns.map(({ field, header }) => ({ field, header })),
+    columns: disambiguateExportColumns(columns.map(({ field, header }) => ({ field, header }))),
     rows,
   }
 }
@@ -466,10 +481,10 @@ function buildExportFromCsv(
 ): PreparedExport {
   const used = new Set<string>()
   const resolvedHeaders = typeof csv.headers === 'function' ? csv.headers(query as any, ctx) : csv.headers
-  const columns = resolvedHeaders.map((header, idx) => ({
+  const columns = disambiguateExportColumns(resolvedHeaders.map((header, idx) => ({
     field: sanitizeFieldName(header || `column_${idx + 1}`, used, idx),
     header: header || `Column ${idx + 1}`,
-  }))
+  })))
   const rows = items.map((item) => {
     const values = csv.row(item, ctx) || []
     const row: Record<string, unknown> = {}
@@ -558,8 +573,7 @@ function normalizeFullRecordForExport(input: any): any {
   }
   const custom = extractAllCustomFieldEntries(input)
   for (const [rawKey, value] of Object.entries(custom)) {
-    const sanitizedKey = rawKey.replace(/^cf_/, '')
-    record[sanitizedKey] = value
+    record[rawKey] = value
   }
   return record
 }
@@ -706,13 +720,10 @@ function json(data: any, init?: ResponseInit) {
   })
 }
 
-// Name of the selected-organization cookie (mirrors the directory module's
-// OrganizationSwitcher, which writes `om_selected_org=...; path=/; samesite=lax`).
-// Kept as a local literal so shared has no import dependency on a domain package.
-const SELECTED_ORG_COOKIE = 'om_selected_org'
 // Set-Cookie value that expires the stale selection so the next request falls
-// back to the caller's home org. Attributes mirror how the switcher sets it.
-const CLEAR_SELECTED_ORG_COOKIE = `${SELECTED_ORG_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax`
+// back to the caller's home org. Attributes mirror how the directory module's
+// OrganizationSwitcher sets it (`om_selected_org=...; path=/; samesite=lax`).
+const CLEAR_SELECTED_ORG_COOKIE = `${SELECTED_ORGANIZATION_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax`
 
 function attachOperationHeader(res: Response, logEntry: unknown) {
   if (!res || !(res instanceof Response)) return res
@@ -744,18 +755,50 @@ function attachOperationHeader(res: Response, logEntry: unknown) {
   return res
 }
 
-// An inbound `x-request-id` is caller-controlled, so it is only reused when it still
-// looks like an id. `Headers.get()` yields '' for an empty or whitespace-only header —
-// which `??` would not replace — and an unbounded value carrying spaces or `=` would
-// forge fields in the unquoted `key=value` log line this id exists to be read from.
-const INBOUND_REQUEST_ID_PATTERN = /^[A-Za-z0-9._-]{1,128}$/
-
-function resolveRequestId(request?: Request): string {
-  const inbound = request?.headers.get('x-request-id')?.trim()
-  if (inbound && INBOUND_REQUEST_ID_PATTERN.test(inbound)) return inbound
-  return randomUUID()
+async function attachOptimisticLockResponseHeader(
+  response: Response,
+  input: {
+    request: Request
+    container: AwilixContainer
+    tenantId: string | null | undefined
+    organizationId: string | null
+    resourceKind: string
+    resourceId: string | null | undefined
+    entity?: unknown
+  },
+): Promise<void> {
+  if (!input.request.headers.get(OPTIMISTIC_LOCK_HEADER_NAME)) return
+  if (!input.tenantId || !input.resourceId) return
+  try {
+    let nextUpdatedAt: string | null = null
+    if (input.entity && typeof input.entity === 'object') {
+      const candidate = (input.entity as Record<string, unknown>).updatedAt ?? (input.entity as Record<string, unknown>).updated_at
+      if (candidate instanceof Date && !Number.isNaN(candidate.getTime())) {
+        nextUpdatedAt = candidate.toISOString()
+      } else if (typeof candidate === 'string' && candidate.trim().length > 0) {
+        nextUpdatedAt = candidate.trim()
+      }
+    }
+    if (!nextUpdatedAt) {
+      const reader = getAllOptimisticLockReaders()[input.resourceKind]
+      if (reader) {
+        const em = input.container.resolve('em') as EntityManager
+        const freshEm = typeof em?.fork === 'function' ? em.fork() : em
+        nextUpdatedAt = await reader(freshEm, {
+          resourceKind: input.resourceKind,
+          resourceId: input.resourceId,
+          tenantId: input.tenantId,
+          organizationId: input.organizationId,
+        })
+      }
+    }
+    if (nextUpdatedAt) {
+      response.headers.set(OPTIMISTIC_LOCK_RESPONSE_HEADER_NAME, nextUpdatedAt)
+    }
+  } catch {
+    // Non-fatal: never break a committed PUT response if reading the post-commit timestamp fails
+  }
 }
-
 /**
  * Stable, UPPER_SNAKE classification codes for the generic 500/503 fallback
  * bodies below. See `apps/docs/docs/framework/runtime/request-lifecycle.mdx`
@@ -832,10 +875,7 @@ async function handleError(err: unknown, request?: Request, resourceKind?: strin
       message: err instanceof Error ? err.message : undefined,
       requestId,
     })
-    return json(
-      { error: translate('api.errors.databaseUnavailable', 'Service temporarily unavailable'), code: 'DATABASE_UNAVAILABLE', requestId },
-      { status: 503, headers: { 'Retry-After': '2', 'x-request-id': requestId } },
-    )
+    return buildTransientDbErrorResponse(requestId, translate)
   }
 
   if (isForeignKeyViolation(err)) {
@@ -1015,8 +1055,14 @@ function cleanInterceptorObject(
   return Object.fromEntries(Object.entries(value).filter(([, current]) => current !== undefined))
 }
 
-function isUuid(v: any): v is string {
-  return typeof v === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(v)
+function cloneInterceptorQuery(value: Record<string, unknown>): Record<string, unknown> {
+  try {
+    return structuredClone(value)
+  } catch {
+    // Values that cannot be cloned stay shared; the pre-run snapshot still
+    // detects an in-place rewrite of them.
+    return value
+  }
 }
 
 type AccessLogServiceLike = {
@@ -2126,11 +2172,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
     const scope = ctx.organizationScope
     if (!ormCfg.orgField || !rawAuth || !scope) return ctx
     if (scope.selectedId || scope.filterIds !== null || scope.allowedIds !== null || scope.selectionRejected) return ctx
-    const cookiePrefix = `${SELECTED_ORG_COOKIE}=`
-    const selectedCookie = request.headers.get('cookie')?.split(';')
-      .map((entry) => entry.trim())
-      .find((entry) => entry.startsWith(cookiePrefix))
-    if (selectedCookie?.slice(cookiePrefix.length)) return ctx
+    if (parseSelectedOrganizationCookie(request.headers.get('cookie'))) return ctx
     const actorTenantId = rawAuth.actorTenantId === undefined ? rawAuth.tenantId : rawAuth.actorTenantId
     if (typeof actorTenantId !== 'string' || !actorTenantId || actorTenantId !== scope.tenantId) return ctx
     const homeOrganizationId = resolveActiveOrganizationId(rawAuth)
@@ -2198,19 +2240,39 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
   async function resolveCrudContext(request: Request) {
     const container = await createRequestContainer()
     const rawAuth = await ensureAuth(request)
-    let scope: OrganizationScope | null = null
-    if (rawAuth) {
-      try {
-        scope = await resolveOrganizationScopeForRequest({ container, auth: rawAuth, request })
-      } catch {
-        scope = null
-      }
-    }
+    const scope = rawAuth
+      ? await resolveOrganizationScopeForRequest({ container, auth: rawAuth, request })
+      : null
     return { rawAuth, ctx: buildCrudContext(container, rawAuth, scope, request) }
   }
 
   async function withCtx(request: Request): Promise<CrudCtx> {
     return (await resolveCrudContext(request)).ctx
+  }
+
+  async function rejectEmptyWriteScope(ctx: CrudCtx, action: 'create' | 'update' | 'delete'): Promise<Response | null> {
+    if (!ormCfg.orgField || ctx.organizationIds?.length !== 0) return null
+    logForbidden({
+      resourceKind,
+      action,
+      reason: 'organization_scope_empty',
+      userId: ctx.auth?.sub ?? null,
+      tenantId: ctx.auth?.tenantId ?? null,
+      organizationIds: ctx.organizationIds,
+    })
+    const { translate } = await resolveTranslations()
+    return json(
+      { error: translate('api.errors.forbidden', 'Forbidden'), code: 'organization_scope_empty' },
+      { status: 403 },
+    )
+  }
+
+  async function organizationRequired(): Promise<Response> {
+    const { translate } = await resolveTranslations()
+    return json(
+      { error: translate('api.errors.organizationRequired', 'Organization context is required'), code: ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE },
+      { status: 400 },
+    )
   }
 
   // The caller explicitly selected an organization (selected-org cookie) that no
@@ -2221,7 +2283,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
   // org-scoped record operation so the client re-selects. Recovery surfaces
   // (org switcher, nav, profile) are custom routes, not this factory, so they
   // keep working. Returns a 422 Response when rejected, otherwise null.
-  function rejectInvalidOrgSelection(ctx: CrudCtx, action: 'list' | 'create' | 'update' | 'delete'): Response | null {
+  async function rejectInvalidOrgSelection(ctx: CrudCtx, action: 'list' | 'create' | 'update' | 'delete'): Promise<Response | null> {
     if (!ormCfg.orgField) return null
     if (!(ctx.organizationScope as OrganizationScope | null | undefined)?.selectionRejected) return null
     logForbidden({
@@ -2240,9 +2302,10 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
     const headers: Record<string, string> = action === 'list'
       ? { 'set-cookie': CLEAR_SELECTED_ORG_COOKIE }
       : {}
+    const { translate } = await resolveTranslations()
     return json(
       {
-        error: 'Your selected organization is no longer available. Please re-select an organization and try again.',
+        error: translate('api.errors.organizationSelectionInvalid', 'Your selected organization is no longer available. Please re-select an organization and try again.'),
         code: 'organization_selection_invalid',
       },
       { status: 422, headers },
@@ -2282,7 +2345,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         finishProfile({ reason: 'unauthorized' })
         return json({ error: 'Unauthorized' }, { status: 401 })
       }
-      const listSelectionRejected = rejectInvalidOrgSelection(ctx, 'list')
+      const listSelectionRejected = await rejectInvalidOrgSelection(ctx, 'list')
       if (listSelectionRejected) {
         finishProfile({ reason: 'organization_selection_invalid' })
         return listSelectionRejected
@@ -2316,12 +2379,17 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         return json({ items: [], total: 0, page, pageSize, totalPages: 0 })
       }
 
-      const beforeInterceptors = await applyInterceptorsBefore({
+      // Interceptors receive shallow copies, so one that edits a nested value in
+      // place (an array from a repeated parameter) would also change `validated`.
+      // Hand them an isolated copy and detect rewrites against a snapshot taken
+      // before they run.
+      const queryBeforeInterceptors = JSON.stringify(cleanInterceptorObject(validated as Record<string, unknown>))
+      const beforeInterceptors = await runOnPrimary(() => applyInterceptorsBefore({
         ctx,
         request,
         method: 'GET',
-        query: (validated as Record<string, unknown>),
-      })
+        query: cloneInterceptorQuery(validated as Record<string, unknown>),
+      }))
       if (beforeInterceptors.errorResponse) {
         finishProfile({ result: 'interceptor_before_blocked' })
         return beforeInterceptors.errorResponse
@@ -2330,8 +2398,12 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       const interceptorMetadata = beforeInterceptors.metadataByInterceptor
       const contributedAccessTerms = beforeInterceptors.accessTerms?.length ? beforeInterceptors.accessTerms : undefined
       const interceptorRewroteQuery = interceptorRequest.query !== undefined
-        && JSON.stringify(interceptorRequest.query) !== JSON.stringify(cleanInterceptorObject(validated as Record<string, unknown>))
-      if (interceptorRequest.query) {
+        && JSON.stringify(interceptorRequest.query) !== queryBeforeInterceptors
+      // `interceptorRequest.query` carries the already-parsed query even when no
+      // interceptor ran. Parsing that output again fails for schemas whose
+      // transforms change the value type (e.g. 'true' -> true), so re-validate
+      // only a query an interceptor actually rewrote.
+      if (interceptorRewroteQuery && interceptorRequest.query) {
         validated = opts.list.schema.parse(interceptorRequest.query)
       }
       const queryParams = {
@@ -2344,7 +2416,11 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       const parsedIds = parseIdsParam(queryParams.ids)
       const idsParamProvided = isIdsParamProvided(queryParams.ids)
 
-      await opts.hooks?.beforeList?.(validated as any, ctx)
+      if (opts.hooks?.beforeList) {
+        await runOnPrimary(async () => {
+          await opts.hooks!.beforeList!(validated as any, ctx)
+        })
+      }
       profiler.mark('before_list_hook')
 
       const availableFormats = resolveAvailableExportFormats(opts.list)
@@ -2356,8 +2432,23 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       const exportScopeParam = (queryParams as any).exportScope ?? (queryParams as any).export_scope
       const exportScope = typeof exportScopeParam === 'string' ? exportScopeParam.toLowerCase() : null
       const exportFullRequested = exportRequested && (exportScope === 'full' || parseBooleanToken((queryParams as any).full) === true)
+      const exportResourceKind = opts.list.entityId
+        ? String(opts.list.entityId)
+        : opts.indexer?.entityType
+          ? String(opts.indexer.entityType)
+          : resourceKind
+      const exportFiltered = hasCrudExportFilters({
+        rawQueryParams,
+        exportFullRequested,
+        interceptorRewroteQuery,
+        interceptorQuery: interceptorRequest.query ?? null,
+        idsParamProvided,
+      })
       profiler.mark('export_configured', { exportRequested, exportFullRequested })
-      const listRowAccess = withContributedAccessTerms(await resolveListRowAccess(request, ctx), contributedAccessTerms)
+      const listRowAccess = withContributedAccessTerms(
+        await runOnPrimary(() => resolveListRowAccess(request, ctx)),
+        contributedAccessTerms,
+      )
       const listFieldHook = getRecordAccess(ctx.container).fieldHook
       const projectFieldAccess = buildFieldProjector(listFieldHook, listRowAccess)
       const projectItems = async <TItem,>(items: TItem[]): Promise<TItem[]> => (
@@ -2676,7 +2767,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         }
         await projectPayloadItems(payload as { items?: unknown })
         logCacheOutcome('hit', items.length)
-        const response = respondWithPayload(payload)
+        const response = respondWithPayload(payload, cacheAfterInterceptors.headers)
         finishProfile({ result: 'cache_hit', cacheStatus })
         return response
       }
@@ -2769,7 +2860,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
           await maybeStoreCrudCache(emptyPayload)
           await projectPayloadItems(emptyPayload)
           logCacheOutcome(cacheStatus, emptyPayload.items.length)
-          const response = respondWithPayload(emptyPayload)
+          const response = respondWithPayload(emptyPayload, emptyAfterInterceptors.headers)
           finishProfile({ result: 'empty_scope', cacheStatus, itemCount: 0, total: 0 })
           return response
         }
@@ -2788,15 +2879,20 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
           if (cfOrgField) addScopeColumn(cfOrgField.column, cfOrgField.property)
           if (cfTenantField) addScopeColumn(cfTenantField.column, cfTenantField.property)
         }
+        const preferredIdOrder = !hasExplicitSort && !exportFullRequested
+          ? readPreferredIdOrder(baseFilters)
+          : undefined
         const queryOpts: any = {
           fields: scopeOnlyColumns.length ? [...(resolvedListFields ?? []), ...scopeOnlyColumns] : resolvedListFields,
           includeCustomFields,
           sort,
+          ...(preferredIdOrder ? { preferredIdOrder } : {}),
           page,
           filters: mergedFilters,
           withDeleted,
           ...(registeredCustomFields ? { authorizedCustomFields: registeredCustomFields } : {}),
         }
+        if (opts.list.inlineListCount) queryOpts.inlineListCount = true
         if (opts.list.customFieldSources) {
           queryOpts.customFieldSources = opts.list.customFieldSources
         }
@@ -2824,41 +2920,101 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         profiler.mark('query_options_ready')
         const queryProfiler = profiler.child('query_engine', { entity: queryEntity })
         const res = await qe.query(opts.list.entityId as any, { ...queryOpts, profiler: queryProfiler })
-        let rawItems = res.items || []
-        const recordOrganizations = enricherRecordScope?.capture(rawItems)
-        const cfRecordScopes = listCustomFieldDecorator
-          ? captureCustomFieldRecordScopes(rawItems, cfOrgField, cfTenantField)
-          : undefined
-        rawItems = stripScopeOnlyColumns(rawItems, scopeOnlyColumns)
-        let transformedItems = rawItems.map(i => (opts.list!.transformItem ? opts.list!.transformItem(i) : i))
-        profiler.mark('transform_complete', { itemCount: transformedItems.length })
-        transformedItems = await decorateItemsWithCustomFields(
-          transformedItems,
-          ctx,
-          res.customFieldDefinitions,
-          cfRecordScopes,
-        )
-        if (recordOrganizations) enricherRecordScope?.associate(transformedItems, recordOrganizations)
-        profiler.mark('custom_fields_complete', { itemCount: transformedItems.length })
 
-        if (opts.list?.entityId && request) {
+        const transformCtx = { ...ctx, query: validated as TList }
+        const resolveExportTranslationOverlay = () => {
+          if (!opts.list?.entityId || !request) return null
           try {
             const { overlay, resolveLocale } = getTranslationOverlayPlugin()
-            if (overlay && resolveLocale) {
-              const locale = resolveLocale(request)
-              if (locale) {
-                transformedItems = await overlay(transformedItems, {
-                  entityType: String(opts.list.entityId),
-                  locale,
-                  tenantId: ctx.auth?.tenantId ?? null,
-                  organizationId: ctx.selectedOrganizationId ?? null,
-                  container: ctx.container,
-                })
-              }
-            }
+            if (!overlay || !resolveLocale) return null
+            const locale = resolveLocale(request)
+            if (!locale) return null
+            return { overlay, locale }
           } catch (err) {
-            logger.warn('Translation overlay failed', { err })
+            logger.warn('Translation overlay locale resolution failed', { err })
+            return null
           }
+        }
+        const resolvedTranslationOverlay = resolveExportTranslationOverlay()
+
+        const transformListBatch = async (
+          batchRawItems: any[],
+          batchCustomFieldDefinitions: ResolvedCustomFieldDefinitions | undefined,
+          options: { associateEnrichers: boolean; applyTranslationOverlay: boolean },
+        ): Promise<any[]> => {
+          const batchRecordOrganizations = options.associateEnrichers
+            ? enricherRecordScope?.capture(batchRawItems)
+            : undefined
+          const batchCfRecordScopes = listCustomFieldDecorator
+            ? captureCustomFieldRecordScopes(batchRawItems, cfOrgField, cfTenantField)
+            : undefined
+          const stripped = stripScopeOnlyColumns(batchRawItems, scopeOnlyColumns)
+          let transformed = stripped.map(i => (opts.list!.transformItem ? opts.list!.transformItem(i, transformCtx) : i))
+          transformed = await decorateItemsWithCustomFields(
+            transformed,
+            ctx,
+            batchCustomFieldDefinitions,
+            batchCfRecordScopes,
+          )
+          if (batchRecordOrganizations) enricherRecordScope?.associate(transformed, batchRecordOrganizations)
+          if (options.applyTranslationOverlay && resolvedTranslationOverlay && transformed.length > 0) {
+            try {
+              transformed = await resolvedTranslationOverlay.overlay(transformed, {
+                entityType: String(opts.list!.entityId),
+                locale: resolvedTranslationOverlay.locale,
+                tenantId: ctx.auth?.tenantId ?? null,
+                organizationId: ctx.selectedOrganizationId ?? null,
+                container: ctx.container,
+              })
+            } catch (err) {
+              logger.warn('Translation overlay failed', { err })
+            }
+          }
+          return transformed
+        }
+
+        const buildSortCapExportErrorResponse = (warning: EncryptedSortRowCapWarning): Response => {
+          finishProfile({
+            result: 'export_sort_cap_exceeded',
+            cacheStatus,
+            itemCount: 0,
+            total: warning.totalMatched,
+          })
+          return new Response(
+            JSON.stringify({
+              error:
+                'Export cannot be completed with the requested sort because the encrypted in-memory sort row cap was exceeded. Retry with a supported non-encrypted sort (such as id) or use a background export.',
+              code: 'EXPORT_SORT_ROW_CAP_EXCEEDED',
+              entity: warning.entity,
+              sortFields: warning.sortFields,
+              maxRows: warning.maxRows,
+              totalMatched: warning.totalMatched,
+              retry: {
+                suggestedSortField: 'id',
+                suggestedSortDir: 'asc',
+                backgroundExportSupported: true,
+              },
+            }),
+            {
+              status: 422,
+              headers: { 'content-type': 'application/json; charset=utf-8' },
+            },
+          )
+        }
+
+        if (exportRequested && requestedExport && res.meta?.encryptedSortRowCapWarning) {
+          return buildSortCapExportErrorResponse(res.meta.encryptedSortRowCapWarning)
+        }
+
+        const rawItems = res.items || []
+        const strippedFirstBatch = stripScopeOnlyColumns(rawItems, scopeOnlyColumns)
+        const transformedItems = await transformListBatch(rawItems, res.customFieldDefinitions, {
+          associateEnrichers: true,
+          applyTranslationOverlay: !exportFullRequested,
+        })
+        profiler.mark('transform_complete', { itemCount: transformedItems.length })
+        profiler.mark('custom_fields_complete', { itemCount: transformedItems.length })
+        if (opts.list?.entityId && request) {
           profiler.mark('translation_overlays_complete', { itemCount: transformedItems.length })
         }
 
@@ -2878,7 +3034,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         if (exportRequested && requestedExport) {
           const total = typeof res.total === 'number' ? res.total : rawItems.length
           const initialExportItems = exportFullRequested
-            ? (await projectItems(rawItems)).map(normalizeFullRecordForExport)
+            ? (await projectItems(strippedFirstBatch)).map(normalizeFullRecordForExport)
             : transformedItems
           const exportItems = [...initialExportItems]
           const exportPageSizeNumber = typeof page.pageSize === 'number' ? page.pageSize : exportPageSize
@@ -2897,21 +3053,18 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
                 page: { page: nextPage, pageSize: exportPageSizeNumber },
                 profiler: profiler.child('query_engine', { entity: queryEntity, page: nextPage, mode: 'export' }),
               })
-              let nextItemsRaw = nextRes.items || []
+              if (nextRes.meta?.encryptedSortRowCapWarning) {
+                return buildSortCapExportErrorResponse(nextRes.meta.encryptedSortRowCapWarning)
+              }
+              const nextItemsRaw = nextRes.items || []
               if (!nextItemsRaw.length) break
-              const nextCfRecordScopes = listCustomFieldDecorator
-                ? captureCustomFieldRecordScopes(nextItemsRaw, cfOrgField, cfTenantField)
-                : undefined
-              nextItemsRaw = stripScopeOnlyColumns(nextItemsRaw, scopeOnlyColumns)
-              let nextTransformed = nextItemsRaw.map(i => (opts.list!.transformItem ? opts.list!.transformItem(i) : i))
-              nextTransformed = await decorateItemsWithCustomFields(
-                nextTransformed,
-                ctx,
-                nextRes.customFieldDefinitions,
-                nextCfRecordScopes,
-              )
+              const nextStripped = stripScopeOnlyColumns(nextItemsRaw, scopeOnlyColumns)
+              const nextTransformed = await transformListBatch(nextItemsRaw, nextRes.customFieldDefinitions, {
+                associateEnrichers: false,
+                applyTranslationOverlay: !exportFullRequested,
+              })
               const nextExportItems = exportFullRequested
-                ? (await projectItems(nextItemsRaw)).map(normalizeFullRecordForExport)
+                ? (await projectItems(nextStripped)).map(normalizeFullRecordForExport)
                 : nextTransformed
               exportItems.push(...nextExportItems)
               if (nextItemsRaw.length < exportPageSizeNumber) break
@@ -2925,7 +3078,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
           // Serialize only after `afterList` has run: the hook is the documented place to
           // patch values the base query cannot compute, and an export built before it runs
           // ships a different shape than the JSON list response for the same request (#5969).
-          await opts.hooks?.afterList?.(exportPayload, { ...ctx, query: validated as any })
+          await opts.hooks?.afterList?.(exportPayload, { ...ctx, query: validated as any, exportFormat: requestedExport })
           profiler.mark('after_list_hook')
           const hookExportItems = Array.isArray(exportPayload.items) ? exportPayload.items : exportItems
           // Re-normalize after the hook: `afterList` can add keys the full-export contract
@@ -2940,6 +3093,17 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
           const fallbackBase = `${opts.events?.entity || resourceKind || 'list'}${exportFullRequested ? '_full' : ''}`
           const filename = finalizeExportFilename(opts.list, requestedExport, fallbackBase)
           const serialized = serializeExport(prepared, requestedExport)
+          await logDataExport({
+            container: ctx.container,
+            auth: ctx.auth,
+            tenantId: ctx.auth.tenantId ?? null,
+            organizationId: ctx.selectedOrganizationId ?? ctx.auth.orgId ?? null,
+            resourceKind: exportResourceKind,
+            format: requestedExport,
+            scope: exportFullRequested ? 'full' : 'page',
+            rowCount: prepared.rows.length,
+            filtered: exportFiltered,
+          })
           const response = new Response(serialized.body, {
             headers: {
               'content-type': serialized.contentType,
@@ -3001,7 +3165,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         await projectPayloadItems(payload)
         profiler.mark('cache_store_attempt', { cacheEnabled })
         logCacheOutcome(cacheStatus, payload.items.length)
-        const response = respondWithPayload(payload)
+        const response = respondWithPayload(payload, afterInterceptors.headers)
         finishProfile({
           result: 'ok',
           cacheStatus,
@@ -3060,7 +3224,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         await maybeStoreCrudCache(emptyPayload)
         await projectPayloadItems(emptyPayload)
         logCacheOutcome(cacheStatus, emptyPayload.items.length)
-        const response = respondWithPayload(emptyPayload)
+        const response = respondWithPayload(emptyPayload, fallbackEmptyAfterInterceptors.headers)
         finishProfile({
           result: 'empty_scope',
           cacheStatus,
@@ -3159,7 +3323,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         const exportItems = exportFullRequested ? (await projectItems(list as Record<string, unknown>[])).map(normalizeFullRecordForExport) : list
         const exportPayload = { items: exportItems, total: exportItems.length, page: 1, pageSize: exportItems.length, totalPages: 1 }
         // Same ordering contract as the query-engine export path above (#5969).
-        await opts.hooks?.afterList?.(exportPayload, { ...ctx, query: validated as any })
+        await opts.hooks?.afterList?.(exportPayload, { ...ctx, query: validated as any, exportFormat: requestedExport })
         profiler.mark('after_list_hook')
         const hookExportItems = Array.isArray(exportPayload.items) ? exportPayload.items : exportItems
         // Re-normalize after the hook: same full-export contract as the query-engine path
@@ -3173,6 +3337,17 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         const fallbackBase = `${opts.events?.entity || resourceKind || 'list'}${exportFullRequested ? '_full' : ''}`
         const filename = finalizeExportFilename(opts.list, requestedExport, fallbackBase)
         const serialized = serializeExport(prepared, requestedExport)
+        await logDataExport({
+          container: ctx.container,
+          auth: ctx.auth,
+          tenantId: ctx.auth.tenantId ?? null,
+          organizationId: ctx.selectedOrganizationId ?? ctx.auth.orgId ?? null,
+          resourceKind: exportResourceKind,
+          format: requestedExport,
+          scope: exportFullRequested ? 'full' : 'page',
+          rowCount: prepared.rows.length,
+          filtered: exportFiltered,
+        })
         const response = new Response(serialized.body, {
           headers: {
             'content-type': serialized.contentType,
@@ -3217,7 +3392,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       await projectPayloadItems(payload)
       profiler.mark('cache_store_attempt', { cacheEnabled })
       logCacheOutcome(cacheStatus, payload.items.length)
-      const response = respondWithPayload(payload)
+      const response = respondWithPayload(payload, fallbackAfterInterceptors.headers)
       finishProfile({
         result: 'ok',
         cacheStatus,
@@ -3237,20 +3412,20 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       const useCommand = !!opts.actions?.create
       if (!opts.create && !useCommand) return json({ error: 'Not implemented' }, { status: 501 })
       const { rawAuth, ctx: requestCtx } = await resolveCrudContext(request)
-      if (!requestCtx.auth) return json({ error: 'Unauthorized' }, { status: 401 })
-      const createSelectionRejected = rejectInvalidOrgSelection(requestCtx, 'create')
+      if (!rawAuth || !requestCtx.auth) return json({ error: 'Unauthorized' }, { status: 401 })
+      const createSelectionRejected = await rejectInvalidOrgSelection(requestCtx, 'create')
       if (createSelectionRejected) return createSelectionRejected
-      if (ormCfg.orgField && requestCtx.organizationIds && requestCtx.organizationIds.length === 0) {
-        logForbidden({
-          resourceKind,
-          action: 'create',
-          reason: 'organization_scope_empty',
-          userId: requestCtx.auth?.sub ?? null,
-          tenantId: requestCtx.auth?.tenantId ?? null,
-          organizationIds: requestCtx.organizationIds,
-        })
-        return json({ error: 'Forbidden' }, { status: 403 })
-      }
+      const emptyScope = await rejectEmptyWriteScope(requestCtx, 'create')
+      if (emptyScope) return emptyScope
+      const next = () => executeCreate(request, rawAuth, requestCtx, useCommand)
+      return opts.hooks?.aroundCreate ? await opts.hooks.aroundCreate(request, requestCtx, next) : next()
+    } catch (error) {
+      return await handleError(error, request, metricResourceKind)
+    }
+  }
+
+  async function executeCreate(request: Request, rawAuth: AuthContext, requestCtx: CrudCtx, useCommand: boolean) {
+    try {
       const body = await stripUnchangedFieldsForWrite(
         request,
         requestCtx,
@@ -3351,6 +3526,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
 
         const payload = action.response ? action.response({ result, logEntry, ctx, input }) : result
         let resolvedPayload = withCommandResponseReport(await Promise.resolve(payload), input)
+        let afterInterceptorHeaders: Record<string, string> | undefined
         if (interceptorRequestPayload && resolvedPayload && typeof resolvedPayload === 'object' && !Array.isArray(resolvedPayload)) {
           const afterInterceptors = await applyInterceptorsAfter({
             ctx: requestCtx,
@@ -3364,10 +3540,13 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
           if (afterInterceptors && !afterInterceptors.ok) {
             return json(afterInterceptors.body, { status: afterInterceptors.statusCode, headers: afterInterceptors.headers })
           }
-          if (afterInterceptors?.ok) resolvedPayload = afterInterceptors.body
+          if (afterInterceptors?.ok) {
+            resolvedPayload = afterInterceptors.body
+            afterInterceptorHeaders = afterInterceptors.headers
+          }
         }
         const status = action.status ?? 201
-        const response = json(resolvedPayload, { status })
+        const response = json(resolvedPayload, { status, headers: afterInterceptorHeaders })
         attachOperationHeader(response, logEntry)
         const commandResultId = pickFirstIdentifier(
           (result as Record<string, unknown> | null | undefined)?.id,
@@ -3477,7 +3656,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       // Inject org/tenant
       const targetOrgId = ctx.selectedOrganizationId ?? ctx.auth.orgId ?? null
       if (ormCfg.orgField) {
-        if (!targetOrgId) return json({ error: 'Organization context is required' }, { status: 400 })
+        if (!targetOrgId) return await organizationRequired()
         entityData[ormCfg.orgField] = targetOrgId
       }
       if (ormCfg.tenantField) {
@@ -3551,6 +3730,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       if (createIgnoredFields.length > 0 && payload && typeof payload === 'object' && !Array.isArray(payload)) {
         payload = { ...(payload as Record<string, unknown>), ignoredFields: createIgnoredFields }
       }
+      let afterInterceptorHeaders: Record<string, string> | undefined
       if (interceptorRequestPayload && payload && typeof payload === 'object' && !Array.isArray(payload)) {
         const afterInterceptors = await applyInterceptorsAfter({
           ctx: requestCtx,
@@ -3564,14 +3744,19 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         if (afterInterceptors && !afterInterceptors.ok) {
           return json(afterInterceptors.body, { status: afterInterceptors.statusCode, headers: afterInterceptors.headers })
         }
-        if (afterInterceptors?.ok) payload = afterInterceptors.body
+        if (afterInterceptors?.ok) {
+          payload = afterInterceptors.body
+          afterInterceptorHeaders = afterInterceptors.headers
+        }
       }
       payload = await enrichSingleRecord(payload, ctx)
-      return json(payload, { status: 201 })
+      return json(payload, { status: 201, headers: afterInterceptorHeaders })
     } catch (e) {
       return await handleError(e, request, metricResourceKind)
     }
   }
+
+  type AuthenticatedUpdateContext = CrudCtx & { auth: NonNullable<CrudCtx['auth']> }
 
   async function PUT(request: Request) {
     try {
@@ -3579,19 +3764,10 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       if (!opts.update && !useCommand) return json({ error: 'Not implemented' }, { status: 501 })
       const ctx = await withCtx(request)
       if (!ctx.auth) return json({ error: 'Unauthorized' }, { status: 401 })
-      const updateSelectionRejected = rejectInvalidOrgSelection(ctx, 'update')
+      const updateSelectionRejected = await rejectInvalidOrgSelection(ctx, 'update')
       if (updateSelectionRejected) return updateSelectionRejected
-      if (ormCfg.orgField && ctx.organizationIds && ctx.organizationIds.length === 0) {
-        logForbidden({
-          resourceKind,
-          action: 'update',
-          reason: 'organization_scope_empty',
-          userId: ctx.auth?.sub ?? null,
-          tenantId: ctx.auth?.tenantId ?? null,
-          organizationIds: ctx.organizationIds,
-        })
-        return json({ error: 'Forbidden' }, { status: 403 })
-      }
+      const emptyScope = await rejectEmptyWriteScope(ctx, 'update')
+      if (emptyScope) return emptyScope
       const body = await stripUnchangedFieldsForWrite(
         request,
         ctx,
@@ -3599,360 +3775,397 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         dropUnchangedMaskedFields(ctx, await request.json().catch(() => ({}))),
       )
       const scopeOrganizationId = ctx.selectedOrganizationId ?? ctx.auth.orgId ?? null
-      let interceptorRequestPayload: InterceptorRequest | null = null
-      let interceptorMetadata: Record<string, Record<string, unknown> | undefined> = {}
-
-      if (useCommand) {
-        const commandBus = (ctx.container.resolve('commandBus') as CommandBus)
-        const action = opts.actions!.update!
-        const parsed = action.schema ? action.schema.parse(body) : body
-        const beforeInterceptors = await applyInterceptorsBefore({
-          ctx,
-          request,
-          method: 'PUT',
-          body: parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : undefined,
-        })
-        if (beforeInterceptors.errorResponse) return beforeInterceptors.errorResponse
-        interceptorRequestPayload = beforeInterceptors.requestPayload
-        interceptorMetadata = beforeInterceptors.metadataByInterceptor
-        const interceptedBody = interceptorRequestPayload.body ?? {}
-        const reparsed = action.schema ? action.schema.parse(interceptedBody) : interceptedBody
-        let input = action.mapInput ? await action.mapInput({ parsed: reparsed, raw: interceptedBody, ctx }) : reparsed
-        const userMetadata = action.metadata ? await action.metadata({ input, parsed: reparsed, raw: interceptedBody, ctx }) : null
-        const candidateId = normalizeIdentifierValue((input as Record<string, unknown> | null | undefined)?.id)
-
-        // Sync before-event (*.updating) — command path
-        const updateLifecycleCmd = deriveLifecycleEventIds(opts.events as CrudEventsConfig | undefined, 'updated')
-        let cmdUpdatePreviousData: Record<string, unknown> | undefined
-        if (updateLifecycleCmd.beforeEventId && ctx.auth.tenantId) {
-          const syncSubs = collectSyncSubscribers(getAllSyncSubscribers(), updateLifecycleCmd.beforeEventId)
-          if (syncSubs.length) {
-            const em = ctx.container.resolve('em') as EntityManager
-            if (candidateId) {
-              const prevEntity = await em.findOne(ormCfg.entity as any, { [ormCfg.idField!]: candidateId } as any)
-              if (prevEntity) cmdUpdatePreviousData = snapshotEntity(prevEntity)
-            }
-            const syncPayload = buildSyncPayload(
-              { eventId: updateLifecycleCmd.beforeEventId, entity: updateLifecycleCmd.entity!, operation: 'update', timing: 'before', resourceId: candidateId ?? null, userId: ctx.auth.sub, organizationId: scopeOrganizationId, tenantId: ctx.auth.tenantId!, em, request },
-              { payload: input && typeof input === 'object' ? (input as Record<string, unknown>) : undefined, previousData: cmdUpdatePreviousData },
-            )
-            const syncResult = await runSyncBeforeEvent(syncSubs, syncPayload, ctx.container)
-            if (!syncResult.ok) {
-              return json(syncResult.errorBody ?? { error: 'Operation blocked' }, { status: syncResult.errorStatus ?? 422 })
-            }
-            if (syncResult.modifiedPayload && typeof input === 'object' && input) {
-              input = { ...input as Record<string, unknown>, ...syncResult.modifiedPayload }
-            }
-          }
-        }
-
-        const updateUserFeatures = await resolveUserFeatures(ctx)
-        const { allGuards: updateAllGuards } = collectAndRunGuards(ctx.container, ctx.organizationScope)
-        let cmdUpdateGuardAfterCallbacks: Array<{ guard: MutationGuard; metadata: Record<string, unknown> | null }> = []
-        // Commands whose mapInput wraps the payload (e.g. `{ body }`) intentionally
-        // null candidateId and OPT OUT of row-level guards, leaving the command-level
-        // optimistic-lock check as the sole guard — a documented contract, see
-        // apps/docs/docs/framework/data-integrity/concurrency-locking.mdx.
-        if (updateAllGuards.length && ctx.auth.tenantId && candidateId) {
-          const guardResult = await runMutationGuards(updateAllGuards, {
-            tenantId: ctx.auth.tenantId,
-            organizationId: scopeOrganizationId,
-            userId: ctx.auth.sub,
-            resourceKind,
-            resourceId: candidateId,
-            operation: 'update',
-            requestMethod: request.method,
-            requestHeaders: request.headers,
-            mutationPayload: input && typeof input === 'object'
-              ? (input as Record<string, unknown>)
-              : null,
-          }, { userFeatures: updateUserFeatures ?? [] })
-          if (!guardResult.ok) {
-            return json(guardResult.errorBody ?? { error: 'Operation blocked by guard' }, { status: guardResult.errorStatus ?? 422 })
-          }
-          if (guardResult.modifiedPayload && typeof input === 'object' && input) {
-            input = { ...input as Record<string, unknown>, ...guardResult.modifiedPayload }
-          }
-          cmdUpdateGuardAfterCallbacks = guardResult.afterSuccessCallbacks
-        }
-        const baseMetadata: CommandLogMetadata = {
-          tenantId: ctx.auth?.tenantId ?? null,
-          organizationId: ctx.selectedOrganizationId ?? ctx.auth.orgId ?? null,
-          resourceKind,
-          context: { cacheAliases: resourceTargets },
-        }
-        if (candidateId) baseMetadata.resourceId = candidateId
-        const metadataToSend = mergeCommandMetadata(baseMetadata, userMetadata)
-        const { result, logEntry } = await withRouteIndexerDeclaration(ctx, 'updated', action.commandId, () =>
-          commandBus.execute(action.commandId, { input, ctx, metadata: metadataToSend }),
-        )
-        const payload = action.response ? action.response({ result, logEntry, ctx, input }) : result
-        let resolvedPayload = withCommandResponseReport(await Promise.resolve(payload), input)
-        if (interceptorRequestPayload && resolvedPayload && typeof resolvedPayload === 'object' && !Array.isArray(resolvedPayload)) {
-          const afterInterceptors = await applyInterceptorsAfter({
-            ctx,
-            request,
-            method: 'PUT',
-            requestPayload: interceptorRequestPayload,
-            metadataByInterceptor: interceptorMetadata,
-            statusCode: action.status ?? 200,
-            body: resolvedPayload as Record<string, unknown>,
-          })
-          if (afterInterceptors && !afterInterceptors.ok) {
-            return json(afterInterceptors.body, { status: afterInterceptors.statusCode, headers: afterInterceptors.headers })
-          }
-          if (afterInterceptors?.ok) resolvedPayload = afterInterceptors.body
-        }
-        const status = action.status ?? 200
-        const response = json(resolvedPayload, { status })
-        attachOperationHeader(response, logEntry)
-        if (cmdUpdateGuardAfterCallbacks.length && ctx.auth.tenantId && candidateId) {
-          await runGuardAfterSuccessCallbacks(cmdUpdateGuardAfterCallbacks, {
-            tenantId: ctx.auth.tenantId,
-            organizationId: scopeOrganizationId,
-            userId: ctx.auth.sub,
-            resourceKind,
-            resourceId: candidateId,
-            operation: 'update',
-            requestMethod: request.method,
-            requestHeaders: request.headers,
-          })
-        }
-
-        // Sync after-event (*.updated) — command path
-        if (updateLifecycleCmd.afterEventId && ctx.auth.tenantId) {
-          const syncAfterSubs = collectSyncSubscribers(getAllSyncSubscribers(), updateLifecycleCmd.afterEventId)
-          if (syncAfterSubs.length) {
-            const em = ctx.container.resolve('em') as EntityManager
-            const syncPayload = buildSyncPayload(
-              { eventId: updateLifecycleCmd.afterEventId, entity: updateLifecycleCmd.entity!, operation: 'update', timing: 'after', resourceId: candidateId ?? null, userId: ctx.auth.sub, organizationId: scopeOrganizationId, tenantId: ctx.auth.tenantId!, em, request },
-              { payload: input && typeof input === 'object' ? (input as Record<string, unknown>) : undefined, previousData: cmdUpdatePreviousData },
-            )
-            await runSyncAfterEvent(syncAfterSubs, syncPayload, ctx.container)
-          }
-        }
-
-        // Note: side effects are already flushed by CommandBus.execute() via
-        // flushCrudSideEffects(). Re-marking the result here would emit a duplicate domain
-        // event, so the route does not. The route's `indexer:` declaration still reaches
-        // that flush: withRouteIndexerDeclaration() hands it to the data engine as the
-        // default for marks the handler makes without one (#5741).
-        return response
-      }
-
-      const updateConfig = opts.update
-      if (!updateConfig) throw new Error('Update configuration missing')
-
-      // Inspect before Zod strips: a key that is neither writable nor rejected
-      // would otherwise vanish behind a 200.
-      const { translate } = await resolveTranslations()
-      const writeGuard = { ...opts.writeGuard, translate: opts.writeGuard?.translate ?? translate }
-      const updateGuard = guardWriteBody(updateConfig.schema, body, writeGuard)
-      const updateIgnoredFields = updateGuard.ignoredFields
-      let input = updateConfig.schema.parse(updateGuard.body)
-      const beforeInterceptors = await applyInterceptorsBefore({
-        ctx,
-        request,
-        method: 'PUT',
-        body: input && typeof input === 'object' ? (input as Record<string, unknown>) : undefined,
-      })
-      if (beforeInterceptors.errorResponse) return beforeInterceptors.errorResponse
-      interceptorRequestPayload = beforeInterceptors.requestPayload
-      interceptorMetadata = beforeInterceptors.metadataByInterceptor
-      if (interceptorRequestPayload.body) {
-        // Guard the rewritten body too, but keep the ORIGINAL report: this body has
-        // already been through `schema.parse`, so Zod has stripped the caller's
-        // unknown keys and re-deriving the list here would always come back empty.
-        // What we report is what the caller sent, not what interceptors left.
-        const rewritten = guardWriteBody(updateConfig.schema, interceptorRequestPayload.body, writeGuard)
-        input = updateConfig.schema.parse(rewritten.body)
-      }
-
-      // Sync before-event (*.updating)
-      const updateLifecycle = deriveLifecycleEventIds(opts.events as CrudEventsConfig | undefined, 'updated')
-      let updatePreviousData: Record<string, unknown> | undefined
-      if (updateLifecycle.beforeEventId && ctx.auth.tenantId) {
-        const syncSubs = collectSyncSubscribers(getAllSyncSubscribers(), updateLifecycle.beforeEventId)
-        if (syncSubs.length) {
-          const em = ctx.container.resolve('em') as EntityManager
-          const updateCandidateId = (input as Record<string, unknown>)?.id as string ?? null
-          if (updateCandidateId) {
-            const prevEntity = await em.findOne(ormCfg.entity as any, { [ormCfg.idField!]: updateCandidateId } as any)
-            if (prevEntity) updatePreviousData = snapshotEntity(prevEntity)
-          }
-          const syncPayload = buildSyncPayload(
-            { eventId: updateLifecycle.beforeEventId, entity: updateLifecycle.entity!, operation: 'update', timing: 'before', resourceId: updateCandidateId, userId: ctx.auth.sub, organizationId: scopeOrganizationId, tenantId: ctx.auth.tenantId!, em, request },
-            { payload: input && typeof input === 'object' ? (input as Record<string, unknown>) : undefined, previousData: updatePreviousData },
-          )
-          const syncResult = await runSyncBeforeEvent(syncSubs, syncPayload, ctx.container)
-          if (!syncResult.ok) {
-            return json(syncResult.errorBody ?? { error: 'Operation blocked' }, { status: syncResult.errorStatus ?? 422 })
-          }
-          if (syncResult.modifiedPayload && typeof input === 'object' && input) {
-            input = updateConfig.schema.parse({ ...input as Record<string, unknown>, ...syncResult.modifiedPayload })
-          }
-        }
-      }
-
-      const modified = await opts.hooks?.beforeUpdate?.(input as any, ctx)
-      if (modified) input = modified
-
-      const id = updateConfig.getId ? updateConfig.getId(input as any) : (input as any).id
-      if (!isUuid(id)) return json({ error: 'Invalid id' }, { status: 400 })
-
-      // Mutation guard registry (multi-guard)
-      const updateUserFeatures = await resolveUserFeatures(ctx)
-      const { allGuards: updateAllGuards } = collectAndRunGuards(ctx.container, ctx.organizationScope)
-      let updateGuardAfterCallbacks: Array<{ guard: MutationGuard; metadata: Record<string, unknown> | null }> = []
-      if (updateAllGuards.length && ctx.auth.tenantId) {
-        const guardResult = await runMutationGuards(updateAllGuards, {
-          tenantId: ctx.auth.tenantId,
-          organizationId: scopeOrganizationId,
-          userId: ctx.auth.sub,
-          resourceKind,
-          resourceId: id,
-          operation: 'update',
-          requestMethod: request.method,
-          requestHeaders: request.headers,
-          mutationPayload: input && typeof input === 'object' ? (input as Record<string, unknown>) : null,
-        }, { userFeatures: updateUserFeatures ?? [] })
-        if (!guardResult.ok) {
-          return json(guardResult.errorBody ?? { error: 'Operation blocked by guard' }, { status: guardResult.errorStatus ?? 422 })
-        }
-        if (guardResult.modifiedPayload && typeof input === 'object' && input) {
-          input = updateConfig.schema.parse({ ...input as Record<string, unknown>, ...guardResult.modifiedPayload })
-        }
-        updateGuardAfterCallbacks = guardResult.afterSuccessCallbacks
-      }
-
-      const targetOrgId = ctx.selectedOrganizationId ?? ctx.auth.orgId ?? null
-      if (ormCfg.orgField && !targetOrgId) return json({ error: 'Organization context is required' }, { status: 400 })
-
-      const de = (ctx.container.resolve('dataEngine') as DataEngine)
-      const where: any = buildScopedWhere(
-        { [ormCfg.idField!]: id },
-        {
-          organizationId: ormCfg.orgField ? targetOrgId : undefined,
-          organizationIds: ormCfg.orgField ? ctx.organizationIds ?? undefined : undefined,
-          tenantId: ormCfg.tenantField ? ctx.auth.tenantId : undefined,
-          orgField: ormCfg.orgField,
-          tenantField: ormCfg.tenantField,
-          softDeleteField: ormCfg.softDeleteField,
-        }
-      )
-      const em = (ctx.container.resolve('em') as EntityManager)
-      const writeTenantId = ctx.auth.tenantId!
-      const entity = await em.transactional(async () => {
-        const updated = await de.updateOrmEntity({
-          entity: ormCfg.entity,
-          where,
-          apply: (e: any) => updateConfig.applyToEntity(e, input as any, ctx),
-        })
-        if (!updated) return null
-
-        // Custom fields
-        if (updateConfig.customFields && (updateConfig.customFields as any).enabled) {
-          const cfc = updateConfig.customFields as Exclude<CustomFieldsConfig, false>
-          const values = cfc.map
-            ? cfc.map(body)
-            : (cfc.pickPrefixed ? extractCustomFieldValuesFromPayload(body as Record<string, unknown>) : {})
-          if (values && Object.keys(values).length > 0) {
-            const de = (ctx.container.resolve('dataEngine') as DataEngine)
-            await de.setCustomFields({
-              entityId: cfc.entityId as any,
-              recordId: String((updated as any)[ormCfg.idField!]),
-              organizationId: targetOrgId,
-              tenantId: writeTenantId,
-              values,
-              notify: false,
-            })
-          }
-        }
-
-        return updated
-      })
-      if (!entity) return json({ error: 'Not found' }, { status: 404 })
-
-      await opts.hooks?.afterUpdate?.(entity, { ...ctx, input: input as any })
-
-      // Guard afterSuccess callbacks (multi)
-      if (updateGuardAfterCallbacks.length && ctx.auth.tenantId) {
-        await runGuardAfterSuccessCallbacks(updateGuardAfterCallbacks, {
-          tenantId: ctx.auth.tenantId, organizationId: scopeOrganizationId, userId: ctx.auth.sub,
-          resourceKind, resourceId: id, operation: 'update',
-          requestMethod: request.method, requestHeaders: request.headers,
-        })
-      }
-
-      // Sync after-event (*.updated)
-      if (updateLifecycle.afterEventId && ctx.auth.tenantId) {
-        const syncAfterSubs = collectSyncSubscribers(getAllSyncSubscribers(), updateLifecycle.afterEventId)
-        if (syncAfterSubs.length) {
-          const em = ctx.container.resolve('em') as EntityManager
-          const syncPayload = buildSyncPayload(
-            { eventId: updateLifecycle.afterEventId, entity: updateLifecycle.entity!, operation: 'update', timing: 'after', resourceId: id, userId: ctx.auth.sub, organizationId: scopeOrganizationId, tenantId: ctx.auth.tenantId!, em, request },
-            { payload: input && typeof input === 'object' ? (input as Record<string, unknown>) : undefined, previousData: updatePreviousData, entityData: snapshotEntity(entity) },
-          )
-          await runSyncAfterEvent(syncAfterSubs, syncPayload, ctx.container)
-        }
-      }
-
-      const identifiers = identifierResolver(entity, 'updated')
-      de.markOrmEntityChange({
-        action: 'updated',
-        entity,
-        identifiers,
-        events: opts.events as CrudEventsConfig | undefined,
-        indexer: opts.indexer as CrudIndexerConfig | undefined,
-      })
-      await de.flushOrmEntityChanges()
-      await invalidateCrudCache(ctx.container, resourceKind, identifiers, ctx.auth.tenantId ?? null, 'updated', resourceTargets)
-      let payload = updateConfig.response ? updateConfig.response(entity) : { success: true }
-      // Name what the request asked for and this endpoint did not write, so the
-      // caller can assert on the response instead of re-reading the record.
-      if (updateIgnoredFields.length > 0 && payload && typeof payload === 'object' && !Array.isArray(payload)) {
-        payload = { ...(payload as Record<string, unknown>), ignoredFields: updateIgnoredFields }
-      }
-      if (interceptorRequestPayload && payload && typeof payload === 'object' && !Array.isArray(payload)) {
-        const afterInterceptors = await applyInterceptorsAfter({
-          ctx,
-          request,
-          method: 'PUT',
-          requestPayload: interceptorRequestPayload,
-          metadataByInterceptor: interceptorMetadata,
-          statusCode: 200,
-          body: payload as Record<string, unknown>,
-        })
-        if (afterInterceptors && !afterInterceptors.ok) {
-          return json(afterInterceptors.body, { status: afterInterceptors.statusCode, headers: afterInterceptors.headers })
-        }
-        if (afterInterceptors?.ok) {
-          return json(afterInterceptors.body, { status: 200, headers: afterInterceptors.headers })
-        }
-      }
-      return json(payload)
+      const updateContext = ctx as AuthenticatedUpdateContext
+      return useCommand
+        ? await executeCommandUpdate(request, updateContext, body, scopeOrganizationId)
+        : await executeOrmUpdate(request, updateContext, body, scopeOrganizationId)
     } catch (e) {
       return await handleError(e, request, metricResourceKind)
     }
+  }
+
+  async function executeCommandUpdate(
+    request: Request,
+    ctx: AuthenticatedUpdateContext,
+    body: Record<string, unknown>,
+    scopeOrganizationId: string | null,
+  ) {
+    const commandBus = (ctx.container.resolve('commandBus') as CommandBus)
+    const action = opts.actions!.update!
+    const parsed = action.schema ? action.schema.parse(body) : body
+    const beforeInterceptors = await applyInterceptorsBefore({
+      ctx,
+      request,
+      method: 'PUT',
+      body: parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : undefined,
+    })
+    if (beforeInterceptors.errorResponse) return beforeInterceptors.errorResponse
+    const interceptorRequestPayload = beforeInterceptors.requestPayload
+    const interceptorMetadata = beforeInterceptors.metadataByInterceptor
+    const interceptedBody = interceptorRequestPayload.body ?? {}
+    const reparsed = action.schema ? action.schema.parse(interceptedBody) : interceptedBody
+    let input = action.mapInput ? await action.mapInput({ parsed: reparsed, raw: interceptedBody, ctx }) : reparsed
+    const userMetadata = action.metadata ? await action.metadata({ input, parsed: reparsed, raw: interceptedBody, ctx }) : null
+    const candidateId = normalizeIdentifierValue((input as Record<string, unknown> | null | undefined)?.id)
+
+    // Sync before-event (*.updating) — command path
+    const updateLifecycleCmd = deriveLifecycleEventIds(opts.events as CrudEventsConfig | undefined, 'updated')
+    let cmdUpdatePreviousData: Record<string, unknown> | undefined
+    if (updateLifecycleCmd.beforeEventId && ctx.auth.tenantId) {
+      const syncSubs = collectSyncSubscribers(getAllSyncSubscribers(), updateLifecycleCmd.beforeEventId)
+      if (syncSubs.length) {
+        const em = ctx.container.resolve('em') as EntityManager
+        if (candidateId) {
+          const prevEntity = await em.findOne(ormCfg.entity as any, { [ormCfg.idField!]: candidateId } as any)
+          if (prevEntity) cmdUpdatePreviousData = snapshotEntity(prevEntity)
+        }
+        const syncPayload = buildSyncPayload(
+          { eventId: updateLifecycleCmd.beforeEventId, entity: updateLifecycleCmd.entity!, operation: 'update', timing: 'before', resourceId: candidateId ?? null, userId: ctx.auth.sub, organizationId: scopeOrganizationId, tenantId: ctx.auth.tenantId!, em, request },
+          { payload: input && typeof input === 'object' ? (input as Record<string, unknown>) : undefined, previousData: cmdUpdatePreviousData },
+        )
+        const syncResult = await runSyncBeforeEvent(syncSubs, syncPayload, ctx.container)
+        if (!syncResult.ok) {
+          return json(syncResult.errorBody ?? { error: 'Operation blocked' }, { status: syncResult.errorStatus ?? 422 })
+        }
+        if (syncResult.modifiedPayload && typeof input === 'object' && input) {
+          input = { ...input as Record<string, unknown>, ...syncResult.modifiedPayload }
+        }
+      }
+    }
+
+    const updateUserFeatures = await resolveUserFeatures(ctx)
+    const { allGuards: updateAllGuards } = collectAndRunGuards(ctx.container, ctx.organizationScope)
+    let cmdUpdateGuardAfterCallbacks: Array<{ guard: MutationGuard; metadata: Record<string, unknown> | null }> = []
+    // Commands whose mapInput wraps the payload (e.g. `{ body }`) intentionally
+    // null candidateId and OPT OUT of row-level guards, leaving the command-level
+    // optimistic-lock check as the sole guard — a documented contract, see
+    // apps/docs/docs/framework/data-integrity/concurrency-locking.mdx.
+    if (updateAllGuards.length && ctx.auth.tenantId && candidateId) {
+      const guardResult = await runMutationGuards(updateAllGuards, {
+        tenantId: ctx.auth.tenantId,
+        organizationId: scopeOrganizationId,
+        userId: ctx.auth.sub,
+        resourceKind,
+        resourceId: candidateId,
+        operation: 'update',
+        requestMethod: request.method,
+        requestHeaders: request.headers,
+        mutationPayload: input && typeof input === 'object'
+          ? (input as Record<string, unknown>)
+          : null,
+      }, { userFeatures: updateUserFeatures ?? [] })
+      if (!guardResult.ok) {
+        return json(guardResult.errorBody ?? { error: 'Operation blocked by guard' }, { status: guardResult.errorStatus ?? 422 })
+      }
+      if (guardResult.modifiedPayload && typeof input === 'object' && input) {
+        input = { ...input as Record<string, unknown>, ...guardResult.modifiedPayload }
+      }
+      cmdUpdateGuardAfterCallbacks = guardResult.afterSuccessCallbacks
+    }
+    const baseMetadata: CommandLogMetadata = {
+      tenantId: ctx.auth?.tenantId ?? null,
+      organizationId: ctx.selectedOrganizationId ?? ctx.auth.orgId ?? null,
+      resourceKind,
+      context: { cacheAliases: resourceTargets },
+    }
+    if (candidateId) baseMetadata.resourceId = candidateId
+    const metadataToSend = mergeCommandMetadata(baseMetadata, userMetadata)
+    const { result, logEntry } = await withRouteIndexerDeclaration(ctx, 'updated', action.commandId, () =>
+      commandBus.execute(action.commandId, { input, ctx, metadata: metadataToSend }),
+    )
+    const payload = action.response ? action.response({ result, logEntry, ctx, input }) : result
+    let resolvedPayload = withCommandResponseReport(await Promise.resolve(payload), input)
+    let afterInterceptorHeaders: Record<string, string> | undefined
+    if (interceptorRequestPayload && resolvedPayload && typeof resolvedPayload === 'object' && !Array.isArray(resolvedPayload)) {
+      const afterInterceptors = await applyInterceptorsAfter({
+        ctx,
+        request,
+        method: 'PUT',
+        requestPayload: interceptorRequestPayload,
+        metadataByInterceptor: interceptorMetadata,
+        statusCode: action.status ?? 200,
+        body: resolvedPayload as Record<string, unknown>,
+      })
+      if (afterInterceptors && !afterInterceptors.ok) {
+        return json(afterInterceptors.body, { status: afterInterceptors.statusCode, headers: afterInterceptors.headers })
+      }
+      if (afterInterceptors?.ok) {
+        resolvedPayload = afterInterceptors.body
+        afterInterceptorHeaders = afterInterceptors.headers
+      }
+    }
+    const status = action.status ?? 200
+    const response = json(resolvedPayload, { status, headers: afterInterceptorHeaders })
+    attachOperationHeader(response, logEntry)
+    await attachOptimisticLockResponseHeader(response, {
+      request,
+      container: ctx.container,
+      tenantId: ctx.auth.tenantId,
+      organizationId: scopeOrganizationId,
+      resourceKind,
+      resourceId: candidateId,
+    })
+    if (cmdUpdateGuardAfterCallbacks.length && ctx.auth.tenantId && candidateId) {
+      await runGuardAfterSuccessCallbacks(cmdUpdateGuardAfterCallbacks, {
+        tenantId: ctx.auth.tenantId,
+        organizationId: scopeOrganizationId,
+        userId: ctx.auth.sub,
+        resourceKind,
+        resourceId: candidateId,
+        operation: 'update',
+        requestMethod: request.method,
+        requestHeaders: request.headers,
+      })
+    }
+
+    // Sync after-event (*.updated) — command path
+    if (updateLifecycleCmd.afterEventId && ctx.auth.tenantId) {
+      const syncAfterSubs = collectSyncSubscribers(getAllSyncSubscribers(), updateLifecycleCmd.afterEventId)
+      if (syncAfterSubs.length) {
+        const em = ctx.container.resolve('em') as EntityManager
+        const syncPayload = buildSyncPayload(
+          { eventId: updateLifecycleCmd.afterEventId, entity: updateLifecycleCmd.entity!, operation: 'update', timing: 'after', resourceId: candidateId ?? null, userId: ctx.auth.sub, organizationId: scopeOrganizationId, tenantId: ctx.auth.tenantId!, em, request },
+          { payload: input && typeof input === 'object' ? (input as Record<string, unknown>) : undefined, previousData: cmdUpdatePreviousData },
+        )
+        await runSyncAfterEvent(syncAfterSubs, syncPayload, ctx.container)
+      }
+    }
+
+    // Note: side effects are already flushed by CommandBus.execute() via
+    // flushCrudSideEffects(). Re-marking the result here would emit a duplicate domain
+    // event, so the route does not. The route's `indexer:` declaration still reaches
+    // that flush: withRouteIndexerDeclaration() hands it to the data engine as the
+    // default for marks the handler makes without one (#5741).
+    return response
+  }
+
+  async function executeOrmUpdate(
+    request: Request,
+    ctx: AuthenticatedUpdateContext,
+    body: Record<string, unknown>,
+    scopeOrganizationId: string | null,
+  ) {
+    const updateConfig = opts.update
+    if (!updateConfig) throw new Error('Update configuration missing')
+
+    // Inspect before Zod strips: a key that is neither writable nor rejected
+    // would otherwise vanish behind a 200.
+    const { translate } = await resolveTranslations()
+    const writeGuard = { ...opts.writeGuard, translate: opts.writeGuard?.translate ?? translate }
+    const updateGuard = guardWriteBody(updateConfig.schema, body, writeGuard)
+    const updateIgnoredFields = updateGuard.ignoredFields
+    let input = updateConfig.schema.parse(updateGuard.body)
+    const beforeInterceptors = await applyInterceptorsBefore({
+      ctx,
+      request,
+      method: 'PUT',
+      body: input && typeof input === 'object' ? (input as Record<string, unknown>) : undefined,
+    })
+    if (beforeInterceptors.errorResponse) return beforeInterceptors.errorResponse
+    const interceptorRequestPayload = beforeInterceptors.requestPayload
+    const interceptorMetadata = beforeInterceptors.metadataByInterceptor
+    if (interceptorRequestPayload.body) {
+      // Guard the rewritten body too, but keep the ORIGINAL report: this body has
+      // already been through `schema.parse`, so Zod has stripped the caller's
+      // unknown keys and re-deriving the list here would always come back empty.
+      // What we report is what the caller sent, not what interceptors left.
+      const rewritten = guardWriteBody(updateConfig.schema, interceptorRequestPayload.body, writeGuard)
+      input = updateConfig.schema.parse(rewritten.body)
+    }
+
+    // Sync before-event (*.updating)
+    const updateLifecycle = deriveLifecycleEventIds(opts.events as CrudEventsConfig | undefined, 'updated')
+    let updatePreviousData: Record<string, unknown> | undefined
+    if (updateLifecycle.beforeEventId && ctx.auth.tenantId) {
+      const syncSubs = collectSyncSubscribers(getAllSyncSubscribers(), updateLifecycle.beforeEventId)
+      if (syncSubs.length) {
+        const em = ctx.container.resolve('em') as EntityManager
+        const updateCandidateId = (input as Record<string, unknown>)?.id as string ?? null
+        if (updateCandidateId) {
+          const prevEntity = await em.findOne(ormCfg.entity as any, { [ormCfg.idField!]: updateCandidateId } as any)
+          if (prevEntity) updatePreviousData = snapshotEntity(prevEntity)
+        }
+        const syncPayload = buildSyncPayload(
+          { eventId: updateLifecycle.beforeEventId, entity: updateLifecycle.entity!, operation: 'update', timing: 'before', resourceId: updateCandidateId, userId: ctx.auth.sub, organizationId: scopeOrganizationId, tenantId: ctx.auth.tenantId!, em, request },
+          { payload: input && typeof input === 'object' ? (input as Record<string, unknown>) : undefined, previousData: updatePreviousData },
+        )
+        const syncResult = await runSyncBeforeEvent(syncSubs, syncPayload, ctx.container)
+        if (!syncResult.ok) {
+          return json(syncResult.errorBody ?? { error: 'Operation blocked' }, { status: syncResult.errorStatus ?? 422 })
+        }
+        if (syncResult.modifiedPayload && typeof input === 'object' && input) {
+          input = updateConfig.schema.parse({ ...input as Record<string, unknown>, ...syncResult.modifiedPayload })
+        }
+      }
+    }
+
+    const modified = await opts.hooks?.beforeUpdate?.(input as any, ctx)
+    if (modified) input = modified
+
+    const id = updateConfig.getId ? updateConfig.getId(input as any) : (input as any).id
+    if (!isUuid(id)) return json({ error: 'Invalid id' }, { status: 400 })
+
+    // Mutation guard registry (multi-guard)
+    const updateUserFeatures = await resolveUserFeatures(ctx)
+    const { allGuards: updateAllGuards } = collectAndRunGuards(ctx.container, ctx.organizationScope)
+    let updateGuardAfterCallbacks: Array<{ guard: MutationGuard; metadata: Record<string, unknown> | null }> = []
+    if (updateAllGuards.length && ctx.auth.tenantId) {
+      const guardResult = await runMutationGuards(updateAllGuards, {
+        tenantId: ctx.auth.tenantId,
+        organizationId: scopeOrganizationId,
+        userId: ctx.auth.sub,
+        resourceKind,
+        resourceId: id,
+        operation: 'update',
+        requestMethod: request.method,
+        requestHeaders: request.headers,
+        mutationPayload: input && typeof input === 'object' ? (input as Record<string, unknown>) : null,
+      }, { userFeatures: updateUserFeatures ?? [] })
+      if (!guardResult.ok) {
+        return json(guardResult.errorBody ?? { error: 'Operation blocked by guard' }, { status: guardResult.errorStatus ?? 422 })
+      }
+      if (guardResult.modifiedPayload && typeof input === 'object' && input) {
+        input = updateConfig.schema.parse({ ...input as Record<string, unknown>, ...guardResult.modifiedPayload })
+      }
+      updateGuardAfterCallbacks = guardResult.afterSuccessCallbacks
+    }
+
+    const targetOrgId = ctx.selectedOrganizationId ?? ctx.auth.orgId ?? null
+    if (ormCfg.orgField && !targetOrgId) return await organizationRequired()
+
+    const de = (ctx.container.resolve('dataEngine') as DataEngine)
+    const where: any = buildScopedWhere(
+      { [ormCfg.idField!]: id },
+      {
+        organizationId: ormCfg.orgField ? targetOrgId : undefined,
+        organizationIds: ormCfg.orgField ? ctx.organizationIds ?? undefined : undefined,
+        tenantId: ormCfg.tenantField ? ctx.auth.tenantId : undefined,
+        orgField: ormCfg.orgField,
+        tenantField: ormCfg.tenantField,
+        softDeleteField: ormCfg.softDeleteField,
+      }
+    )
+    const em = (ctx.container.resolve('em') as EntityManager)
+    const writeTenantId = ctx.auth.tenantId!
+    const entity = await em.transactional(async () => {
+      const updated = await de.updateOrmEntity({
+        entity: ormCfg.entity,
+        where,
+        apply: (e: any) => updateConfig.applyToEntity(e, input as any, ctx),
+      })
+      if (!updated) return null
+
+      // Custom fields
+      if (updateConfig.customFields && (updateConfig.customFields as any).enabled) {
+        const cfc = updateConfig.customFields as Exclude<CustomFieldsConfig, false>
+        const values = cfc.map
+          ? cfc.map(body)
+          : (cfc.pickPrefixed ? extractCustomFieldValuesFromPayload(body as Record<string, unknown>) : {})
+        if (values && Object.keys(values).length > 0) {
+          const de = (ctx.container.resolve('dataEngine') as DataEngine)
+          await de.setCustomFields({
+            entityId: cfc.entityId as any,
+            recordId: String((updated as any)[ormCfg.idField!]),
+            organizationId: targetOrgId,
+            tenantId: writeTenantId,
+            values,
+            notify: false,
+          })
+        }
+      }
+
+      return updated
+    })
+    if (!entity) return json({ error: 'Not found' }, { status: 404 })
+
+    await opts.hooks?.afterUpdate?.(entity, { ...ctx, input: input as any })
+
+    // Guard afterSuccess callbacks (multi)
+    if (updateGuardAfterCallbacks.length && ctx.auth.tenantId) {
+      await runGuardAfterSuccessCallbacks(updateGuardAfterCallbacks, {
+        tenantId: ctx.auth.tenantId, organizationId: scopeOrganizationId, userId: ctx.auth.sub,
+        resourceKind, resourceId: id, operation: 'update',
+        requestMethod: request.method, requestHeaders: request.headers,
+      })
+    }
+
+    // Sync after-event (*.updated)
+    if (updateLifecycle.afterEventId && ctx.auth.tenantId) {
+      const syncAfterSubs = collectSyncSubscribers(getAllSyncSubscribers(), updateLifecycle.afterEventId)
+      if (syncAfterSubs.length) {
+        const em = ctx.container.resolve('em') as EntityManager
+        const syncPayload = buildSyncPayload(
+          { eventId: updateLifecycle.afterEventId, entity: updateLifecycle.entity!, operation: 'update', timing: 'after', resourceId: id, userId: ctx.auth.sub, organizationId: scopeOrganizationId, tenantId: ctx.auth.tenantId!, em, request },
+          { payload: input && typeof input === 'object' ? (input as Record<string, unknown>) : undefined, previousData: updatePreviousData, entityData: snapshotEntity(entity) },
+        )
+        await runSyncAfterEvent(syncAfterSubs, syncPayload, ctx.container)
+      }
+    }
+
+    const identifiers = identifierResolver(entity, 'updated')
+    de.markOrmEntityChange({
+      action: 'updated',
+      entity,
+      identifiers,
+      events: opts.events as CrudEventsConfig | undefined,
+      indexer: opts.indexer as CrudIndexerConfig | undefined,
+    })
+    await de.flushOrmEntityChanges()
+    await invalidateCrudCache(ctx.container, resourceKind, identifiers, ctx.auth.tenantId ?? null, 'updated', resourceTargets)
+    let payload = updateConfig.response ? updateConfig.response(entity) : { success: true }
+    // Name what the request asked for and this endpoint did not write, so the
+    // caller can assert on the response instead of re-reading the record.
+    if (updateIgnoredFields.length > 0 && payload && typeof payload === 'object' && !Array.isArray(payload)) {
+      payload = { ...(payload as Record<string, unknown>), ignoredFields: updateIgnoredFields }
+    }
+    if (interceptorRequestPayload && payload && typeof payload === 'object' && !Array.isArray(payload)) {
+      const afterInterceptors = await applyInterceptorsAfter({
+        ctx,
+        request,
+        method: 'PUT',
+        requestPayload: interceptorRequestPayload,
+        metadataByInterceptor: interceptorMetadata,
+        statusCode: 200,
+        body: payload as Record<string, unknown>,
+      })
+      if (afterInterceptors && !afterInterceptors.ok) {
+        return json(afterInterceptors.body, { status: afterInterceptors.statusCode, headers: afterInterceptors.headers })
+      }
+      if (afterInterceptors?.ok) {
+        const response = json(afterInterceptors.body, { status: 200, headers: afterInterceptors.headers })
+        await attachOptimisticLockResponseHeader(response, {
+          request,
+          container: ctx.container,
+          tenantId: ctx.auth.tenantId,
+          organizationId: scopeOrganizationId,
+          resourceKind,
+          resourceId: id,
+          entity,
+        })
+        return response
+      }
+    }
+    const response = json(payload)
+    await attachOptimisticLockResponseHeader(response, {
+      request,
+      container: ctx.container,
+      tenantId: ctx.auth.tenantId,
+      organizationId: scopeOrganizationId,
+      resourceKind,
+      resourceId: id,
+      entity,
+    })
+    return response
   }
 
   async function DELETE(request: Request) {
     try {
       const ctx = await withCtx(request)
       if (!ctx.auth) return json({ error: 'Unauthorized' }, { status: 401 })
-      const deleteSelectionRejected = rejectInvalidOrgSelection(ctx, 'delete')
+      const deleteSelectionRejected = await rejectInvalidOrgSelection(ctx, 'delete')
       if (deleteSelectionRejected) return deleteSelectionRejected
-      if (ormCfg.orgField && ctx.organizationIds && ctx.organizationIds.length === 0) {
-        logForbidden({
-          resourceKind,
-          action: 'delete',
-          reason: 'organization_scope_empty',
-          userId: ctx.auth?.sub ?? null,
-          tenantId: ctx.auth?.tenantId ?? null,
-          organizationIds: ctx.organizationIds,
-        })
-        return json({ error: 'Forbidden' }, { status: 403 })
-      }
+      const emptyScope = await rejectEmptyWriteScope(ctx, 'delete')
+      if (emptyScope) return emptyScope
       const useCommand = !!opts.actions?.delete
       const url = new URL(request.url)
       const scopeOrganizationId = ctx.selectedOrganizationId ?? ctx.auth.orgId ?? null
@@ -4041,6 +4254,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         )
         const payload = action.response ? action.response({ result, logEntry, ctx, input }) : result
         let resolvedPayload = withCommandResponseReport(await Promise.resolve(payload), input)
+        let afterInterceptorHeaders: Record<string, string> | undefined
         if (interceptorRequestPayload && resolvedPayload && typeof resolvedPayload === 'object' && !Array.isArray(resolvedPayload)) {
           const afterInterceptors = await applyInterceptorsAfter({
             ctx,
@@ -4054,10 +4268,13 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
           if (afterInterceptors && !afterInterceptors.ok) {
             return json(afterInterceptors.body, { status: afterInterceptors.statusCode, headers: afterInterceptors.headers })
           }
-          if (afterInterceptors?.ok) resolvedPayload = afterInterceptors.body
+          if (afterInterceptors?.ok) {
+            resolvedPayload = afterInterceptors.body
+            afterInterceptorHeaders = afterInterceptors.headers
+          }
         }
         const status = action.status ?? 200
-        const response = json(resolvedPayload, { status })
+        const response = json(resolvedPayload, { status, headers: afterInterceptorHeaders })
         attachOperationHeader(response, logEntry)
         if (cmdDeleteGuardAfterCallbacks.length && ctx.auth.tenantId && candidateId) {
           await runGuardAfterSuccessCallbacks(cmdDeleteGuardAfterCallbacks, {
@@ -4148,7 +4365,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       }
 
       const targetOrgId = ctx.selectedOrganizationId ?? ctx.auth.orgId ?? null
-      if (ormCfg.orgField && !targetOrgId) return json({ error: 'Organization context is required' }, { status: 400 })
+      if (ormCfg.orgField && !targetOrgId) return await organizationRequired()
 
       const de = (ctx.container.resolve('dataEngine') as DataEngine)
       const where: any = buildScopedWhere(
@@ -4245,7 +4462,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
     }
     rememberCrudRouteSectionSource(route, {
       metadata, orm: ormCfg, actions, resourceKind,
-      hasWriteHooks: Boolean(opts.hooks?.beforeCreate || opts.hooks?.afterCreate || opts.hooks?.beforeUpdate
+      hasWriteHooks: Boolean(opts.hooks?.aroundCreate || opts.hooks?.beforeCreate || opts.hooks?.afterCreate || opts.hooks?.beforeUpdate
         || opts.hooks?.afterUpdate || opts.hooks?.beforeDelete || opts.hooks?.afterDelete),
       hasCustomIdentifiers: Boolean(opts.resolveIdentifiers),
       requestContext: withCtx,

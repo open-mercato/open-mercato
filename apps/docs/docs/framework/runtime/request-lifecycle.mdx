@@ -48,7 +48,7 @@ A bus resolved from a caller stays bound to that caller. For code using module-l
 
 ## Correlating an Unexpected 500
 
-When an unexpected exception escapes a [CRUD factory](../api/crud-factory) handler, the client still receives a generic `500` that leaks no internal detail — but it now carries a `requestId` so a support ticket has something citable, and a stable `code` so a caller can bucket the failure without server log access:
+When an unexpected exception escapes a [CRUD factory](../api/crud-factory) handler, the client still receives a generic `500` that leaks no internal detail — except that a foreign-key violation is answered earlier with its own `409 FOREIGN_KEY_VIOLATION` (and a unique-constraint violation with `409 UNIQUE_VIOLATION`), as the table below shows. Every other unexpected failure stays a generic `500`, but it carries a `requestId` so a support ticket has something citable, and a stable `code` so a caller can bucket the failure without server log access:
 
 ```json
 {

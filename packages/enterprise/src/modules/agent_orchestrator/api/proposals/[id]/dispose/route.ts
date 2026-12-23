@@ -6,6 +6,7 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveRequestOrganizationId } from '../../../../lib/requestOrganization'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { disposeProposalSchema } from '../../../../data/validators'
 import type {
@@ -22,7 +23,8 @@ const errorSchema = z.object({ error: z.string() })
 const disposeResultSchema = z.object({
   proposalId: z.string().uuid(),
   disposition: z.enum(['auto_approved', 'approved', 'edited', 'rejected']),
-  dispositionBy: z.string().nullable(),
+  dispositionByUserId: z.string().uuid().nullable(),
+  dispositionRule: z.string().nullable(),
   selectedOptionId: z.string().nullable().optional(),
   updatedAt: z.string(),
 })
@@ -100,6 +102,10 @@ export async function POST(req: Request, ctx: RouteContext) {
       // Pass the structured body through unchanged — for a 409 this is the
       // OptimisticLockConflictBody the client's surfaceRecordConflict reads.
       return NextResponse.json(err.body, { status: err.status })
+    }
+    const interceptorRejection = getCommandInterceptorHttpRejection(err)
+    if (interceptorRejection) {
+      return NextResponse.json(interceptorRejection.body, { status: interceptorRejection.status })
     }
     throw err
   }

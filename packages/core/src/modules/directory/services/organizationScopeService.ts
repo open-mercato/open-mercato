@@ -5,7 +5,13 @@ import type {
   OrganizationScopeRequest,
 } from '@open-mercato/shared/lib/auth/principal-service'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
-import { resolveOrganizationScope, resolveOrganizationScopeForRequest } from '../utils/organizationScope'
+import { checkFeatureSetsWithLegacy } from '@open-mercato/shared/security/featurePolicy'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+import {
+  resolveFeatureCheckContext,
+  resolveOrganizationScope,
+  resolveOrganizationScopeForRequest,
+} from '../utils/organizationScope'
 
 type OrganizationScopeRbac = {
   invalidateUserCache(userId: string): Promise<void>
@@ -81,5 +87,34 @@ export class DefaultOrganizationScopeService implements OrganizationScopeService
       selectedId: input.selectedId,
       tenantId: input.tenantId,
     })
+  }
+
+  async authorizeFeatureRead(input: {
+    auth: NonNullable<AuthContext>
+    request: Request
+    requiredFeatures: string[]
+    legacyFeatureSets?: string[][]
+  }): Promise<boolean> {
+    const { scope, organizationId, allowedOrganizationIds, outsideScope } = await resolveFeatureCheckContext({
+      container: this.container,
+      ...input,
+    })
+    if (outsideScope) return false
+    if (allowedOrganizationIds?.length === 0 || scope.filterIds?.length === 0) return false
+
+    const rbac = this.container.resolve<Pick<RbacService, 'userHasAllFeatures'>>('rbacService')
+    const effectiveOrganizationId = scope.selectedId
+      ?? (organizationId && (!Array.isArray(allowedOrganizationIds) || allowedOrganizationIds.includes(organizationId))
+        ? organizationId
+        : allowedOrganizationIds?.[0] ?? organizationId)
+    const featureScope = {
+      tenantId: scope.tenantId ?? input.auth.tenantId ?? null,
+      organizationId: effectiveOrganizationId,
+    }
+    return checkFeatureSetsWithLegacy(
+      input.requiredFeatures,
+      input.legacyFeatureSets,
+      (features) => rbac.userHasAllFeatures(input.auth.sub, features, featureScope),
+    )
   }
 }

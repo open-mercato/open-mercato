@@ -100,7 +100,7 @@ Definition → startWorkflow() → Instance → executeWorkflow() loop
 | `UPDATE_ENTITY` | Mutate an entity via the command bus. `CommandBus.execute` does not declare a signal; a write that has already begun cannot be cancelled on timeout. |
 | `EMIT_EVENT` | Emit a domain event to the event bus. `eventBus.emitEvent` does not declare a signal; an emit that has already begun cannot be cancelled on timeout. |
 | `EXECUTE_FUNCTION` | Run a registered custom function. Functions receive `(args, context, signal?: AbortSignal)` — the third arg is additive; existing two-arg functions are unaffected. |
-| `WAIT` | Delay execution for a configured duration. A sync WAIT over `MAX_INLINE_WAIT_MS` (60 s) that ENDS its transition is queued like an async one (`executeActivities` `queueLongInlineWaits`, opted into by the transition handler only — the AUTOMATED-step caller does not park on a queued result). An in-process WAIT never hands `setTimeout` more than `MAX_TIMER_DELAY_MS` (2^31−1 ms): Node would fire it after 1 ms. |
+| `WAIT` | Delay execution for a configured duration. A sync WAIT ending its transition is queued like an async one (`executeActivities` `queueLongInlineWaits`, opted into by the transition handler only — the AUTOMATED-step caller does not park on a queued result) once it exceeds `resolveInlineWaitQueueThresholdMs(DB_IDLE_IN_TRANSACTION_TIMEOUT_MS)` (`min(MAX_INLINE_WAIT_MS, safeIdleTxLimit)`, i.e. 60 s under the 120 s default and 22.5 s under CI's 30 s). An unqueueable in-process WAIT refuses immediately via `ActivityRefusalError` past `resolveSafeInlineWaitLimitMs(DB_IDLE_IN_TRANSACTION_TIMEOUT_MS)` or `MAX_TIMER_DELAY_MS` (2^31−1 ms), including cumulative waits within one `executeActivities` batch. |
 | `SET_VARIABLE` | Write values into workflow context at dot paths (assignments land at top-level context, not namespaced under the activity) |
 
 ## Context Backbone (contextSchema · ledger · picker · samples · test step)
@@ -224,6 +224,8 @@ as it always did (guarded by a regression test in `lib/__tests__/error-routing.t
 - **`workflows.task.detail:context`** (`lib/work-inbox/navigation.ts`) is the task-detail injection
   spot — FROZEN once mounted. It exists because this page can only walk a `formSchema` generically;
   the module that owns a proposal renders it in its own vocabulary (the §7.6 draft card).
+- **`workflows.instance.step:deferred-agent`** (`lib/deferred-agent-spot.ts`): spot beside a step waiting
+  for an external agent runtime; the runtime's owner injects its live status there.
 
 - **Work Inbox sources page through `bounded` (#8165).** Implement `prepare` (key relation: entity,
   the source's scoped `where`, `id`/`priority`/`dueAt`/`createdAt` properties) and `hydrate(ids)`
@@ -619,7 +621,10 @@ as it always did (guarded by a regression test in `lib/__tests__/error-routing.t
   advance produces, and refreshes on `om:bridge:reconnected`. The broadcast payload is instance
   identity and state only — the bridge forwards it to every backoffice connection in the tenant +
   organization WITHOUT evaluating ACL features, which is why the task events stay off it.
-  `workflows.instance.paused`/`resumed` are declared but have never had an emit site.
+  Call `emitInstanceParkTransition` with the writing entity manager and previous status so park
+  events publish after commit. Use `resumeObservedInstanceWait` for scoped instance resumes and
+  perform related writes in its transaction. Condition waits and signals publish from their own
+  winning claims. A lost resume surfaces as a no-op or a translated `WORKFLOW_NOT_PAUSED` conflict.
 - **The failure queue is a UNION**, not a filter: attention-parked plus FAILED. The list route ANDs
   its `attention` and `status` filters and cannot express it, hence
   `GET api/instances/failure-queue`. Error grouping (`lib/failure-grouping.ts`, PURE) normalizes
@@ -1025,6 +1030,7 @@ Treat a regression here as a broken feature, not a nit.
 | `conditionHandler` | Evaluate and wake WAIT_FOR_CONDITION waiters (`evaluateWaitCondition` from the queue backstop, `wakeConditionWaiters` from a context write) |
 | `eventLogger` | Log workflow events for audit trail |
 | `taskCompletionGuards` | Register / evaluate host vetoes on user-task completion (`lib/task-completion-guards.ts`) |
+| `workflowDeferredAgentCompletion` | `{ complete }` — apply a deferred (`pending`) INVOKE_AGENT outcome from an external runtime; claim is atomic, outcome runs the worker's shared tail (`lib/invoke-agent-deferred-completion.ts`). The `output_data.deferredInvokeAgent` envelope is server-only — never return it from an API |
 
 ## Adding a New Activity Type
 

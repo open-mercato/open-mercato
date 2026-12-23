@@ -47,6 +47,7 @@ test.describe('TC-SEC-PORTAL-003: portal TOTP challenge completes sign-in once',
           pending.pendingCookieHeader,
         )
         expect(challengeResponse.status(), 'GET challenge').toBe(200)
+        expect(challengeResponse.headers()['cache-control']).toBe('private, no-store')
         const challenge = await readJsonSafe<{
           challengeId?: string
           availableMethods?: Array<{ type?: string }>

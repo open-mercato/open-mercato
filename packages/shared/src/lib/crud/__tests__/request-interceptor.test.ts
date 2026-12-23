@@ -198,4 +198,52 @@ describe('request-scoped API admission', () => {
     const result = await runApiInterceptorsAfter({ ...args, response: { statusCode: 200, body: {}, headers: {} }, scope: 'request' })
     expect(result).toMatchObject({ ok: false, statusCode: 500 })
   })
+
+  test('applies headers returned by request-scoped after hooks while preserving existing response headers', async () => {
+    register([admission({ before: undefined, after: async () => ({ headers: { 'x-request-hook': 'applied' } }) })])
+    const originalHeaders = new Headers({ 'content-type': 'application/json', 'x-existing': 'kept' })
+    originalHeaders.append('set-cookie', 'auth_token=a; Path=/')
+    originalHeaders.append('set-cookie', 'session_token=b; Path=/')
+    const original = new Response(JSON.stringify({ ok: true }), {
+      status: 200,
+      headers: originalHeaders,
+    })
+    const { runRequestScopeAfterInterceptors } = await import('../request-after-interceptors')
+    const rewritten = await runRequestScopeAfterInterceptors({
+      response: original,
+      routePath: args.routePath,
+      method: args.method,
+      request: args.request,
+      context: args.context,
+    })
+    expect(rewritten.status).toBe(200)
+    expect(rewritten.headers.get('x-existing')).toBe('kept')
+    expect(rewritten.headers.get('x-request-hook')).toBe('applied')
+    expect(rewritten.headers.getSetCookie()).toEqual(['auth_token=a; Path=/', 'session_token=b; Path=/'])
+  })
+
+  test('appends an interceptor set-cookie header without erasing route-issued cookies', async () => {
+    register([admission({ before: undefined, after: async () => ({ headers: { 'set-cookie': 'om_flag=1; Path=/' } }) })])
+    const originalHeaders = new Headers({ 'content-type': 'application/json' })
+    originalHeaders.append('set-cookie', 'auth_token=a; Path=/')
+    originalHeaders.append('set-cookie', 'session_token=b; Path=/')
+    const original = new Response(JSON.stringify({ ok: true }), {
+      status: 200,
+      headers: originalHeaders,
+    })
+    const { runRequestScopeAfterInterceptors } = await import('../request-after-interceptors')
+    const rewritten = await runRequestScopeAfterInterceptors({
+      response: original,
+      routePath: args.routePath,
+      method: args.method,
+      request: args.request,
+      context: args.context,
+    })
+    expect(rewritten.status).toBe(200)
+    expect(rewritten.headers.getSetCookie()).toEqual([
+      'auth_token=a; Path=/',
+      'session_token=b; Path=/',
+      'om_flag=1; Path=/',
+    ])
+  })
 })

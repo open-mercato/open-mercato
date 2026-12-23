@@ -5,7 +5,9 @@ import { extensionPoints } from '@open-mercato/checkout/modules/checkout/extensi
 import Link from 'next/link'
 import { Plus } from 'lucide-react'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+import { formatDisplayDate } from '@open-mercato/ui/primitives/date-format'
 import type { FilterDef, FilterValues } from '@open-mercato/ui/backend/FilterBar'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
@@ -51,14 +53,14 @@ type ListResponse = {
   totalIsCapped?: boolean
 }
 
-function formatDate(value: string | null | undefined): string {
+function formatDate(value: string | null | undefined, locale: string): string {
   if (!value) return '—'
-  const parsed = new Date(value)
-  return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleDateString()
+  return formatDisplayDate(value, locale) ?? value
 }
 
 export default function CheckoutPayLinksPage() {
   const t = useT()
+  const locale = useLocale()
   const [rows, setRows] = React.useState<LinkRow[]>([])
   const [page, setPage] = React.useState(1)
   const [search, setSearch] = useUrlSearchState()
@@ -67,6 +69,8 @@ export default function CheckoutPayLinksPage() {
   const [totalPages, setTotalPages] = React.useState(1)
   const [totalIsCapped, setTotalIsCapped] = React.useState(false)
   const [loading, setLoading] = React.useState(true)
+  const [loadError, setLoadError] = React.useState<string | null>(null)
+  const scopeVersion = useOrganizationScopeVersion()
   const { runMutation } = useGuardedMutation<{
     entityType: string
     entityId?: string
@@ -99,6 +103,7 @@ export default function CheckoutPayLinksPage() {
 
   const loadRows = React.useCallback(async () => {
     setLoading(true)
+    setLoadError(null)
     const params = new URLSearchParams({
       page: String(page),
       pageSize: '25',
@@ -106,17 +111,29 @@ export default function CheckoutPayLinksPage() {
     })
     if (typeof filters.status === 'string' && filters.status) params.set('status', filters.status)
     if (typeof filters.pricingMode === 'string' && filters.pricingMode) params.set('pricingMode', filters.pricingMode)
-    const result = await readApiResultOrThrow<ListResponse>(`/api/checkout/links?${params.toString()}`)
-    setRows(result.items ?? [])
-    setTotal(result.total ?? 0)
-    setTotalPages(result.totalPages ?? 1)
-    setTotalIsCapped(result?.totalIsCapped === true)
-    setLoading(false)
-  }, [filters.pricingMode, filters.status, page, search])
+    try {
+      const result = await readApiResultOrThrow<ListResponse>(`/api/checkout/links?${params.toString()}`)
+      setRows(result.items ?? [])
+      setTotal(result.total ?? 0)
+      setTotalPages(result.totalPages ?? 1)
+      setTotalIsCapped(result?.totalIsCapped === true)
+    } catch (error) {
+      setRows([])
+      setTotal(0)
+      setTotalPages(1)
+      setTotalIsCapped(false)
+      const { message } = normalizeCrudServerError(error)
+      const resolvedMessage = message || t('checkout.admin.payLinks.flash.loadError')
+      setLoadError(resolvedMessage)
+      flash(resolvedMessage, 'error')
+    } finally {
+      setLoading(false)
+    }
+  }, [filters.pricingMode, filters.status, page, search, t])
 
   React.useEffect(() => {
     void loadRows()
-  }, [loadRows])
+  }, [loadRows, scopeVersion])
 
   const runRowMutation = React.useCallback(async ({
     row,
@@ -143,10 +160,11 @@ export default function CheckoutPayLinksPage() {
       flash(successMessage, 'success')
       void loadRows()
     } catch (error) {
-      const { message } = normalizeCrudServerError(error)
-      flash(message || fallbackErrorMessage, 'error')
+      const { message, fieldErrors } = normalizeCrudServerError(error)
+      const fieldMessage = Object.values(fieldErrors ?? {})[0]
+      flash(fieldMessage ? t(fieldMessage, fallbackErrorMessage) : message || fallbackErrorMessage, 'error')
     }
-  }, [loadRows, runMutation])
+  }, [loadRows, runMutation, t])
 
   const columns = React.useMemo<ColumnDef<LinkRow>[]>(() => [
     { accessorKey: 'name', header: t('checkout.admin.payLinks.columns.name') },
@@ -192,9 +210,9 @@ export default function CheckoutPayLinksPage() {
     {
       accessorKey: 'createdAt',
       header: t('checkout.admin.payLinks.columns.created'),
-      cell: ({ row }) => formatDate(row.original.createdAt),
+      cell: ({ row }) => formatDate(row.original.createdAt, locale),
     },
-  ], [t])
+  ], [locale, t])
 
   return (
     <Page>
@@ -213,6 +231,7 @@ export default function CheckoutPayLinksPage() {
           onFiltersClear={() => { setFilters({}); setPage(1) }}
           pagination={{ page, pageSize: 25, total, totalPages, totalIsCapped, onPageChange: setPage }}
           isLoading={loading}
+          error={loadError}
           perspective={{ tableId: extensionPoints.hosts.linksTable.tableId }}
           actions={(
             <Button asChild>

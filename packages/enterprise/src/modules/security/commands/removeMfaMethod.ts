@@ -1,4 +1,5 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { requireMfaCommandSudo } from '../lib/mfa-sudo'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -82,6 +83,10 @@ registerCommand({
     const parsed = removeMfaMethodSchema.safeParse(rawInput)
     if (!parsed.success) {
       throw new CrudHttpError(400, { error: 'Invalid payload', issues: parsed.error.issues })
+    }
+
+    if (!isCustomerPrincipal(principal)) {
+      await requireMfaCommandSudo(ctx)
     }
 
     const mfaService = ctx.container.resolve<MfaService>('mfaService')

@@ -41,7 +41,9 @@ const agentItemSchema = z.object({
   // the agent declared no narrowing (it may propose anything in the catalogue);
   // an empty array means nothing survived the intersection.
   allowedActions: z.array(z.string()).nullable(),
-  runtime: z.enum(['in-process', 'native', 'opencode', 'external']),
+  runtime: z.enum(['native', 'opencode', 'external']),
+  /** Registered runner key for `runtime: 'external'` agents; null otherwise. */
+  externalRunner: z.string().nullable(),
   // Where the agent is authored (`file` = an agents/<id>/ directory), independent
   // of the runtime it executes on — file agents run natively by default.
   source: z.enum(['code', 'file']),
@@ -152,6 +154,7 @@ export async function GET(req: Request) {
       agentType: entry.agentType ?? null,
       allowedActions: entry.allowedActions ? [...entry.allowedActions] : null,
       runtime: entry.runtime,
+      externalRunner: entry.externalRunner ?? null,
       source: resolveAgentDefinitionSource(entry),
       tools: entry.tools,
       skills: entry.skills,

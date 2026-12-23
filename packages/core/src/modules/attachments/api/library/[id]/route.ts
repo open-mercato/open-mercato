@@ -25,7 +25,7 @@ import {
   readAttachmentMetadata,
 } from '../../../lib/metadata'
 import type { StorageDriverFactory } from '../../../lib/drivers'
-import { lockAttachmentStorageReferences, resolveAttachmentStorageRelease } from '../../../lib/storageReferences'
+import { lockAttachmentStorageForRemoval } from '../../../lib/storageReferences'
 import { enqueuePurgedSectionSearchDelete, purgeDocumentStructure } from '../../../lib/documentStructure/purge'
 import { splitCustomFieldPayload, loadCustomFieldValues } from '@open-mercato/shared/lib/crud/custom-fields'
 import { emitCrudSideEffects, setCustomFieldsIfAny } from '@open-mercato/shared/lib/commands/helpers'
@@ -293,17 +293,25 @@ async function deleteAttachment(req: NextRequest, ctx: RouteContext) {
     })
     if (!preflightRecord) return throwAttachmentAccessError(404)
     await assertAttachmentOwnerAccess({ em, context: createAttachmentAccessContext(container), auth: scopedAuth, attachment: preflightRecord, action: 'delete' })
-    await storageDriverFactory.resolveForPartition(preflightRecord.partitionCode, {
-      tenantId: preflightRecord.tenantId ?? auth.tenantId, organizationId: preflightRecord.organizationId ?? organizationId,
-    })
+    const preflightScope = {
+      tenantId: preflightRecord.tenantId ?? auth.tenantId,
+      organizationId: preflightRecord.organizationId ?? organizationId,
+    }
+    if (typeof storageDriverFactory.resolveForAttachmentRecord === 'function') {
+      await storageDriverFactory.resolveForAttachmentRecord(
+        { partitionCode: preflightRecord.partitionCode, storageDriver: preflightRecord.storageDriver },
+        preflightScope,
+      )
+    } else {
+      await storageDriverFactory.resolveForPartition(preflightRecord.partitionCode, preflightScope)
+    }
   }
   const outcome = await em.transactional(async (tx) => {
     const candidate = await findOneWithDecryption(tx, Attachment, deleteFilter, undefined, {
       tenantId: auth.tenantId, organizationId,
     })
     if (!candidate) return throwAttachmentAccessError(404)
-    const referenceIds = await lockAttachmentStorageReferences(tx, candidate)
-    const removal = resolveAttachmentStorageRelease(referenceIds, candidate.id)
+    const removal = await lockAttachmentStorageForRemoval(tx, candidate)
     if (!removal.removed) return throwAttachmentAccessError(404)
     const record = await findOneWithDecryption(tx, Attachment, deleteFilter, {
       lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true,
@@ -311,9 +319,16 @@ async function deleteAttachment(req: NextRequest, ctx: RouteContext) {
     if (!record) return throwAttachmentAccessError(404)
     const guard = await prepareAttachmentMutation({ container, req, auth, organizationId, recordId: record.id, operation: 'delete' })
     await assertAttachmentOwnerAccess({ em: tx, context: createAttachmentAccessContext(container), auth: scopedAuth, attachment: record, action: 'delete' })
-    const driver = await storageDriverFactory.resolveForPartition(record.partitionCode, {
-      tenantId: record.tenantId ?? auth.tenantId!, organizationId: record.organizationId ?? organizationId,
-    })
+    const recordScope = {
+      tenantId: record.tenantId ?? auth.tenantId!,
+      organizationId: record.organizationId ?? organizationId,
+    }
+    const driver = typeof storageDriverFactory.resolveForAttachmentRecord === 'function'
+      ? await storageDriverFactory.resolveForAttachmentRecord(
+          { partitionCode: record.partitionCode, storageDriver: record.storageDriver },
+          recordScope,
+        )
+      : await storageDriverFactory.resolveForPartition(record.partitionCode, recordScope)
     const purgeScope = { tenantId: record.tenantId ?? null, organizationId: record.organizationId ?? null }
     const purge = await purgeDocumentStructure(tx, { attachmentId: record.id, ...purgeScope }, { flush: false })
     tx.remove(record)

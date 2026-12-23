@@ -1,0 +1,19 @@
+<!--meta
+{
+  "id": "s06-dodaj", "order": 6.1, "label": "06a Plan kont — dodaj konto",
+  "task": "Księgowa dodaje nowe konto do planu: numer, nazwę, typ i stronę salda.",
+  "base": "s06", "overlay": "modal", "refs": ["Figma 14:41453"],
+  "notes": ["Numer konta jest walidowany pod kątem unikalności w planie; strona salda podpowiada się z typu konta (Koszty → Winien)."]
+}
+meta-->
+<div class="fin-modal w-600 s-registry">
+  <div class="fin-modal-head"><div><b>Dodaj konto</b></div>
+    <button class="fin-modal-close" type="button" aria-label="Zamknij" data-goto="s06"><svg><use href="#ic-x"/></svg></button></div>
+  <div class="fin-modal-body">
+    <div class="fin-field"><label>Numer konta <span class="req">*</span></label><div class="fin-input">401-20</div></div>
+    <div class="fin-field"><label>Nazwa <span class="req">*</span></label><div class="fin-input">Usługi doradcze</div></div>
+    <div class="fin-field"><label>Typ konta <span class="req">*</span></label><button class="fin-select" type="button"><span>Koszty</span><svg><use href="#ic-chevron-down"/></svg></button></div>
+    <div class="fin-field"><label>Strona salda</label><button class="fin-select" type="button"><span>Winien</span><svg><use href="#ic-chevron-down"/></svg></button></div>
+  </div>
+  <div class="fin-modal-foot"><button class="btn btn-outline" type="button" data-goto="s06">Anuluj</button><button class="btn btn-primary" type="button" data-goto="s06">Dodaj</button></div>
+</div>

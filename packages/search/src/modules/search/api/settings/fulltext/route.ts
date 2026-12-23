@@ -1,3 +1,7 @@
+import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { describeActiveFulltextProvider, type ActiveFulltextProvider } from '../../../../../fulltext/provider'
+import { resolveFulltextEncryptionPolicy } from '../../../../../lib/fulltext-encryption'
+import { tryResolve } from '../../../lib/tryResolve'
 import { NextResponse } from 'next/server'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -20,7 +24,7 @@ type OptionalEnvVarStatus = {
 }
 
 type FulltextConfigResponse = {
-  driver: 'meilisearch' | null
+  driver: string | null
   configured: boolean
   envVars: {
     MEILISEARCH_HOST: EnvVarStatus
@@ -45,15 +49,22 @@ export async function GET(req: Request) {
 
   const hostSet = Boolean(process.env.MEILISEARCH_HOST?.trim())
   const apiKeySet = Boolean(process.env.MEILISEARCH_API_KEY?.trim())
-  const configured = hostSet && apiKeySet
+  const container = await createRequestContainer()
+  let description: Awaited<ReturnType<typeof describeActiveFulltextProvider>> | null = null
+  try {
+    const active = tryResolve<ActiveFulltextProvider>(container, 'activeFulltextProvider')
+    if (active) description = await describeActiveFulltextProvider(active)
+  } finally {
+    await container.dispose()
+  }
+  const configured = Boolean(description) || hostSet
 
   const indexPrefix = process.env.MEILISEARCH_INDEX_PREFIX?.trim()
-  const excludeEncrypted = ['1', 'true', 'yes', 'on'].includes(
-    (process.env.SEARCH_EXCLUDE_ENCRYPTED_FIELDS ?? '').toLowerCase()
-  )
 
   const response: FulltextConfigResponse = {
-    driver: configured ? 'meilisearch' : null,
+    driver: description && description.activeDriver.id !== 'open-mercato/meilisearch'
+      ? description.activeDriver.id
+      : configured ? 'meilisearch' : null,
     configured,
     envVars: {
       MEILISEARCH_HOST: {
@@ -73,15 +84,20 @@ export async function GET(req: Request) {
         hint: t('search.settings.fulltext.hints.indexPrefix', 'Prefix for index names to namespace indexes per tenant'),
       },
       SEARCH_EXCLUDE_ENCRYPTED_FIELDS: {
-        set: Boolean(process.env.SEARCH_EXCLUDE_ENCRYPTED_FIELDS),
-        value: excludeEncrypted,
-        default: false,
+        ...resolveFulltextEncryptionPolicy(),
         hint: t('search.settings.fulltext.hints.excludeEncrypted', 'Exclude encrypted fields from full-text indexing for security'),
       },
     },
   }
 
-  return NextResponse.json(response)
+  return NextResponse.json({
+    ...response,
+    ...(description ?? {
+      activeDriver: null,
+      selection: { source: hostSet ? 'legacy' : 'none' },
+      drivers: [],
+    }),
+  })
 }
 
 export const openApi = fulltextSettingsOpenApi

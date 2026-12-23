@@ -114,12 +114,20 @@ export type QueryExtensionsConfig = {
 export type QueryOptions = {
   fields?: FieldSelector[] // base fields and/or 'cf:<key>' for custom fields
   includeExtensions?: boolean | string[] // include all registered extensions or only specific ones by entity id
+  /** Request the bounded total in the page statement when supported. */
+  inlineListCount?: boolean
   includeCustomFields?: boolean | string[] // include all CFs or specific keys
   /** Restrict custom selectors to active keys by entity and disable legacy unprefixed document reads. */
   authorizedCustomFields?: Readonly<Record<string, readonly string[]>>
   // Accept classic array syntax or Mongo-style object syntax
   filters?: Filter[] | Where
   sort?: Sort[]
+  /**
+   * Optional ordered list of candidate record IDs used for pre-slice relevance
+   * ranking when no explicit sort is requested. Ties or rows outside the list
+   * fall back to `id ASC`.
+   */
+  preferredIdOrder?: string[]
   page?: Page
   organizationId?: string // enforce multi-tenant scope
   tenantId?: string // enforce tenant scope
@@ -224,6 +232,25 @@ export type QueryResultMeta = {
   partialIndexWarning?: PartialIndexWarning
   encryptedSortRowCapWarning?: EncryptedSortRowCapWarning
   listCountCapWarning?: ListCountCapWarning
+}
+
+export const PREFERRED_ID_ORDER_SYMBOL = Symbol.for('open-mercato.query.preferredIdOrder')
+
+export function attachPreferredIdOrder<T extends Record<string, unknown>>(filters: T, ids: string[]): T {
+  if (ids.length > 0) {
+    Object.defineProperty(filters, PREFERRED_ID_ORDER_SYMBOL, {
+      value: ids,
+      enumerable: false,
+      configurable: true,
+    })
+  }
+  return filters
+}
+
+export function readPreferredIdOrder(filters: unknown): string[] | undefined {
+  if (!filters || typeof filters !== 'object') return undefined
+  const value = (filters as Record<PropertyKey, unknown>)[PREFERRED_ID_ORDER_SYMBOL]
+  return Array.isArray(value) && value.length > 0 ? (value as string[]) : undefined
 }
 
 export type QueryResult<T = any> = {

@@ -12,6 +12,7 @@
  * `verifyResumeToken` is exported here to keep both sides honest.
  */
 
+import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-response'
 import { NextResponse, type NextRequest } from 'next/server'
 import { createHmac, timingSafeEqual } from 'node:crypto'
 import { z } from 'zod'
@@ -78,6 +79,9 @@ export async function GET(
   }
   const params = await Promise.resolve(context.params)
   const submissionId = String(params.id)
+  if (!z.string().uuid().safeParse(submissionId).success) {
+    return NextResponse.json({ error: 'NOT_FOUND' }, { status: 404 })
+  }
 
   const container = await createRequestContainer()
   const em = container.resolve('em') as EntityManager
@@ -106,8 +110,12 @@ export async function GET(
   try {
     token = buildResumeToken({ submissionId, userId: auth.sub, expiresAtSeconds: exp })
   } catch (error) {
-    const message = error instanceof Error ? error.message : 'Unknown error'
-    return NextResponse.json({ error: 'INTERNAL_ERROR', message }, { status: 500 })
+    return toRouteErrorResponse(error, {
+      request: req,
+      module: 'forms',
+      code: 'forms.resume_token_failed',
+      body: (message) => ({ error: 'INTERNAL_ERROR', message }),
+    })
   }
   return NextResponse.json({ token, expiresAt: new Date(exp * 1000).toISOString() })
 }

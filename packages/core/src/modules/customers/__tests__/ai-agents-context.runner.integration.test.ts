@@ -31,10 +31,14 @@ jest.mock('@open-mercato/shared/lib/crud/custom-fields', () => ({
 
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   getTelemetryRuntime: () => ({ reportError: jest.fn() }),
+  reportTelemetryError: jest.fn(),
 }))
 
+import { asValue, createContainer } from 'awilix'
+import { register as registerDirectory } from '@open-mercato/core/modules/directory/di'
 import { registerApiRouteManifests, type ApiRouteManifestEntry } from '@open-mercato/shared/modules/registry'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { hydrateCustomersAccountContext } from '../ai-agents-context'
 
 const PERSON_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
@@ -87,8 +91,16 @@ function stubRoute(path: string, feature: string): ApiRouteManifestEntry {
 
 function containerWithAcl(acl: { isSuperAdmin: boolean; features: string[] }) {
   const loadAcl = jest.fn(async () => ({ ...acl, organizations: ['org-1'] }))
-  const services: Record<string, unknown> = { rbacService: { loadAcl } }
-  return { loadAcl, container: { resolve: (name: string) => services[name] ?? null } }
+  const container = createContainer().register({
+    em: asValue({ find: async () => [{ id: 'org-1', descendantIds: [] }] }),
+    rbacService: asValue({
+      loadAcl,
+      userHasAllFeatures: async (_userId: string, features: string[]) =>
+        authorizeFeatures(features, { grantedFeatures: acl.features, isSuperAdmin: acl.isSuperAdmin }),
+    }),
+  })
+  registerDirectory(container)
+  return { loadAcl, container }
 }
 
 const CALLER_ACL = {

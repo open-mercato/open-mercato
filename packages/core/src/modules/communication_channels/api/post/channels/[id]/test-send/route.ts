@@ -1,3 +1,4 @@
+import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-response'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -11,8 +12,14 @@ import { getChannelAdapter } from '../../../../../lib/adapter-registry-singleton
 import {
   ChannelAccessDeniedError,
   assertCanManageChannel,
-  channelOrgScopeWhere,
+  channelOrgScopeWhereFromFilter,
 } from '../../../../../lib/access-control'
+import {
+  channelNotFoundResponse,
+  isOutOfScopeOrglessPersonalChannel,
+  resolveChannelRequestOrgScope,
+  withScopedAuthOrg,
+} from '../../../../../lib/request-org-scope'
 import { refreshCredentialsIfNeeded } from '../../../../../lib/credential-refresh'
 import {
   MAX_OUTBOUND_RECIPIENT_LENGTH,
@@ -20,6 +27,7 @@ import {
 } from '../../../../../lib/outbound-recipient'
 import { validateRouteMutationGuard } from '../../../../../lib/route-mutation-guard'
 import { resolveChannelCredentials } from '../../../../../lib/channel-credentials'
+import { isChannelEmailDeliveryDisabled } from '../../../../../lib/email-delivery-policy'
 
 type RbacServiceLike = {
   loadAcl: (
@@ -103,8 +111,13 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
   }
 
   const container = await createRequestContainer()
+  const orgScope = await resolveChannelRequestOrgScope({ container, auth, request: req })
+  if (!orgScope.ok) return orgScope.response
+  if (orgScope.isEmpty) {
+    return channelNotFoundResponse()
+  }
+  const { orgFilter, organizationId } = orgScope
   const em = (container.resolve('em') as EntityManager).fork()
-  const organizationId = (auth as { orgId?: string | null }).orgId ?? null
   const dscope = { tenantId: auth.tenantId as string, organizationId }
   const channel = await findOneWithDecryption(
     em,
@@ -112,15 +125,16 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
     {
       id,
       tenantId: auth.tenantId as string,
-      ...channelOrgScopeWhere(organizationId),
+      ...channelOrgScopeWhereFromFilter(orgFilter),
       deletedAt: null,
     },
     undefined,
     dscope,
   )
-  if (!channel) {
-    return NextResponse.json({ error: 'Channel not found' }, { status: 404 })
+  if (!channel || isOutOfScopeOrglessPersonalChannel(channel, orgScope)) {
+    return channelNotFoundResponse()
   }
+  const channelOrgId = (channel as { organizationId?: string | null }).organizationId ?? null
   // Resolve credentials at the channel's OWN org, not the caller's selected org.
   // Tenant-wide channels store `organization_id = NULL` and their credentials
   // live at `organization_id = tenantId` (see connect-credential-channel.ts), so
@@ -137,7 +151,7 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
     const rbac = container.resolve('rbacService') as RbacServiceLike
     const acl = await rbac.loadAcl(auth.sub as string, {
       tenantId: auth.tenantId as string,
-      organizationId,
+      organizationId: channelOrgId ?? organizationId,
     })
     userFeatures = acl?.isSuperAdmin ? ['*'] : Array.isArray(acl?.features) ? acl.features : []
   } catch {
@@ -152,7 +166,7 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
     )
   } catch (err) {
     if (err instanceof ChannelAccessDeniedError) {
-      return NextResponse.json({ error: 'Channel not found' }, { status: 404 })
+      return channelNotFoundResponse()
     }
     const status = (err as { statusCode?: number }).statusCode ?? 403
     return NextResponse.json(
@@ -189,7 +203,7 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
   const guard = await validateRouteMutationGuard({
     container,
     req,
-    auth,
+    auth: withScopedAuthOrg(auth, channelOrgId ?? organizationId),
     input: {
       resourceKind: 'communication_channels.channel',
       resourceId: channel.id,
@@ -198,6 +212,14 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
     },
   })
   if ('response' in guard) return guard.response
+
+  if (isChannelEmailDeliveryDisabled(channel)) {
+    const { t } = await resolveTranslations()
+    return NextResponse.json(
+      { error: t('communication_channels.errors.emailDeliveryDisabled', 'Email delivery is disabled') },
+      { status: 503 },
+    )
+  }
 
   const adapter = getChannelAdapter(channel.providerKey)
   if (!adapter) {
@@ -281,8 +303,13 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
       providerError: result.error ?? null,
     })
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'send failed'
-    return NextResponse.json({ status: 'failed', error: message }, { status: 502 })
+    return toRouteErrorResponse(err, {
+      request: req,
+      module: 'communication_channels',
+      code: 'communication_channels.test_send_failed',
+      status: 502,
+      body: (message) => ({ status: 'failed', error: message }),
+    })
   }
 }
 
@@ -294,13 +321,14 @@ export const openApi = {
       tags: ['CommunicationChannels'],
       responses: [
         { status: 200, description: 'Test send result' },
-        { status: 400, description: 'Invalid channel id' },
+        { status: 400, description: 'Invalid channel id or organization scope' },
         { status: 401, description: 'Unauthorized' },
         { status: 403, description: 'Not allowed to manage this channel' },
         { status: 404, description: 'Channel or adapter not found' },
         { status: 409, description: 'Channel not connected' },
         { status: 422, description: 'Invalid request body' },
         { status: 502, description: 'Provider error' },
+        { status: 503, description: 'Email delivery is disabled' },
       ],
     },
   },

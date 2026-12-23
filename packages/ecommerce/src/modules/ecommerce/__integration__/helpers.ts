@@ -122,6 +122,7 @@ export async function createDomainMappingFixture(
   token: string,
   input: { hostname: string; organizationId: string; status?: DomainMappingStatus },
 ): Promise<string> {
+  await releaseStaleTestDomainMappings(request, token, input.organizationId);
   const response = await apiRequest(request, 'POST', DOMAIN_MAPPINGS_PATH, {
     token,
     data: { hostname: input.hostname, organizationId: input.organizationId },
@@ -129,8 +130,46 @@ export async function createDomainMappingFixture(
   expect(response.status(), `domain mapping fixture create should be 201 (${await response.text()})`).toBe(201);
   const body = await readJsonSafe<{ domainMapping?: { id?: string } }>(response);
   const id = expectId(body?.domainMapping?.id, 'domain mapping fixture should return an id');
+  ownedDomainMappingIds.add(id);
   await setDomainMappingStatus(id, input.status ?? 'active');
   return id;
+}
+
+const TEST_DOMAIN_SUFFIX = '.ecom-it.example';
+const ownedDomainMappingIds = new Set<string>();
+
+type OrganizationDomainMappingRow = { id: string; hostname: string; status: string; created_at: Date | string };
+
+function reportDomainMappingFixture(message: string): void {
+  process.stderr.write(`[ecom-domain-fixture] ${message}\n`);
+}
+
+async function listOrganizationDomainMappings(organizationId: string): Promise<OrganizationDomainMappingRow[]> {
+  return withClient(async (client) => {
+    const result = await client.query<OrganizationDomainMappingRow>(
+      'select id, hostname, status, created_at from domain_mappings where organization_id = $1 order by created_at asc',
+      [organizationId],
+    );
+    return result.rows;
+  });
+}
+
+async function releaseStaleTestDomainMappings(
+  request: APIRequestContext,
+  token: string,
+  organizationId: string,
+): Promise<void> {
+  const existing = await listOrganizationDomainMappings(organizationId);
+  if (existing.length === 0) return;
+  const described = existing
+    .map((row) => `${row.hostname} (${row.status}, created ${new Date(row.created_at).toISOString()}, id ${row.id})`)
+    .join('; ');
+  reportDomainMappingFixture(`organization ${organizationId} already has ${existing.length} domain mapping(s): ${described}`);
+  const stale = existing.filter((row) => row.hostname.endsWith(TEST_DOMAIN_SUFFIX) && !ownedDomainMappingIds.has(row.id));
+  for (const row of stale) {
+    reportDomainMappingFixture(`releasing stale test domain mapping ${row.hostname} (id ${row.id})`);
+    await deleteDomainMappingIfExists(request, token, row.id);
+  }
 }
 
 export async function deleteDomainMappingIfExists(
@@ -139,9 +178,16 @@ export async function deleteDomainMappingIfExists(
   id: string | null,
 ): Promise<void> {
   if (!token || !id) return;
-  await apiRequest(request, 'DELETE', `${DOMAIN_MAPPINGS_PATH}?id=${encodeURIComponent(id)}`, { token }).catch(
-    () => undefined,
-  );
+  try {
+    const response = await apiRequest(request, 'DELETE', `${DOMAIN_MAPPINGS_PATH}?id=${encodeURIComponent(id)}`, { token });
+    if (response.ok() || response.status() === 404) {
+      ownedDomainMappingIds.delete(id);
+      return;
+    }
+    reportDomainMappingFixture(`DELETE domain mapping ${id} failed: ${response.status()} ${await response.text()}`);
+  } catch (error) {
+    reportDomainMappingFixture(`DELETE domain mapping ${id} threw: ${error instanceof Error ? error.message : String(error)}`);
+  }
 }
 
 export type StoreFixtureInput = {
