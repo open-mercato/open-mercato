@@ -18,6 +18,7 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 
 import '@open-mercato/core/modules/auth/commands/roles'
 import '@open-mercato/core/modules/auth/commands/users'
+import { assertActorCanGrantRoles } from '@open-mercato/core/modules/auth/lib/grantChecks'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { Role, User } from '../../data/entities'
@@ -277,5 +278,34 @@ describe('human assignment of reserved execution-principal roles in auth.users.u
       body: { error: 'Execution principal roles cannot be assigned to human users' },
     })
     expect(em.persist).not.toHaveBeenCalled()
+  })
+})
+
+describe('assertActorCanGrantRoles — reserved execution-principal roles (#13927)', () => {
+  it.each([
+    ['principal:workflow:def-1', false],
+    ['PRINCIPAL:workflow:def-1', true],
+    [`agent:support@${orgId}`, false],
+    ['AGENT:legacy', true],
+  ])('refuses granting %j (isSuperAdmin=%s) with HTTP 403', async (roleName, isSuperAdmin) => {
+    const rbacService = {
+      loadAcl: jest.fn(async () => ({ isSuperAdmin, features: ['*'], organizations: null })),
+      loadAclWithEntityManager: jest.fn(async () => ({ isSuperAdmin, features: ['*'], organizations: null })),
+    }
+    const em = { findOne: jest.fn(async () => null) }
+
+    await expect(
+      assertActorCanGrantRoles({
+        em: em as never,
+        rbacService: rbacService as never,
+        actorUserId: 'actor-1',
+        tenantId,
+        organizationId: orgId,
+        roles: [{ id: roleId, name: roleName, tenantId } as Role],
+      }),
+    ).rejects.toMatchObject<Partial<CrudHttpError>>({
+      status: 403,
+      body: { error: 'Execution principal roles cannot be granted directly.' },
+    })
   })
 })

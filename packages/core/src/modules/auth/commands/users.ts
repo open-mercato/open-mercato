@@ -1859,7 +1859,13 @@ async function syncUserRoles(
   if (!isTechnicalUser) {
     for (const role of resolvedRoles) {
       if (!currentRoleIds.has(String(role.id)) && isReservedExecutionPrincipalRoleName(role.name)) {
-        throw new CrudHttpError(400, { error: 'Execution principal roles cannot be assigned to human users' })
+        const { translate } = await resolveTranslations()
+        throw new CrudHttpError(400, {
+          error: translate(
+            'auth.users.errors.executionPrincipalRoleForbidden',
+            'Execution principal roles cannot be assigned to human users',
+          ),
+        })
       }
     }
   }

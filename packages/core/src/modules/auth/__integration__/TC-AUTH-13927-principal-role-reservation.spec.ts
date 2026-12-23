@@ -167,7 +167,7 @@ test.describe('TC-AUTH-13927: execution-principal role prefix reservation', () =
       expect(
         assignPrincipalToHuman.status(),
         'Assigning a principal:* role to a human user must be refused',
-      ).toBe(400)
+      ).toBe(403)
     } finally {
       // Remove the extra custom role from the user before deleting the custom role.
       await apiRequest(request, 'PUT', '/api/auth/users', {
