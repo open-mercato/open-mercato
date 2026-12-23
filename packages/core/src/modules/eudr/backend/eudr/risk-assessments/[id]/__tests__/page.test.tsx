@@ -4,6 +4,11 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { updateCrud } from '@open-mercato/ui/backend/utils/crud'
 import EditEudrRiskAssessmentPage from '../page'
 
+let mockGrantedFeatures: string[] = []
+jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
+  useBackendChrome: () => ({ isReady: true, payload: { grantedFeatures: mockGrantedFeatures } }),
+}))
+
 jest.mock('next/navigation', () => ({ useRouter: () => ({ push: jest.fn() }) }))
 jest.mock('@open-mercato/shared/lib/i18n/context', () => {
   const translate = (key: string) => key
@@ -50,7 +55,14 @@ jest.mock('@open-mercato/ui/backend/CrudForm', () => ({
   ),
 }))
 
+it('keeps the statement title readable without linking to a restricted page', async () => {
+  mockGrantedFeatures = ['eudr.risk.manage', 'eudr.statements.view']
+  render(<EditEudrRiskAssessmentPage params={{ id: 'assessment' }} />)
+  expect((await screen.findByText('Cocoa')).closest('a')).toBeNull()
+})
+
 it('renders the statement and assessment time as read-only metadata and omits them from note edits', async () => {
+  mockGrantedFeatures = ['eudr.*']
   const { container } = render(<EditEudrRiskAssessmentPage params={{ id: 'assessment' }} />)
   expect(await screen.findByRole('link', { name: 'Cocoa' })).toHaveAttribute('href', '/backend/eudr/statements/statement')
   expect(container.querySelector('time')).toHaveAttribute('datetime', '2026-12-20T14:00:35.000Z')

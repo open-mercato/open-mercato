@@ -15,6 +15,7 @@ import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
 import { formatDisplayDateTime, toUtcDateInputValue } from '@open-mercato/ui/primitives/date-format'
 import { translateEudrCrudError } from '../../../../components/formConfig'
+import { useEudrPermissions } from '../../../../components/useEudrPermissions'
 import {
   RiskConclusionCriteriaWarning,
   RiskCriteriaField,
@@ -107,6 +108,7 @@ export default function EditEudrRiskAssessmentPage({ params }: { params?: { id?:
   const translate = useT()
   const locale = useLocale()
   const router = useRouter()
+  const { canManageStatements } = useEudrPermissions()
   const riskAssessmentId = React.useMemo(() => getRouteId(params), [params])
   const [record, setRecord] = React.useState<RiskAssessmentRecord | null>(null)
   const [loading, setLoading] = React.useState(true)
@@ -161,12 +163,12 @@ export default function EditEudrRiskAssessmentPage({ params }: { params?: { id?:
       label: translate('eudr.riskAssessments.form.statement'),
       type: 'custom',
       readOnly: true,
-      component: ({ id }) => record?.statementTitle ? (
+      component: ({ id }) => record?.statementTitle && canManageStatements ? (
         <Link id={id} href={`/backend/eudr/statements/${record.statementId}`} className="text-sm font-medium underline underline-offset-4">
           {record.statementTitle}
         </Link>
       ) : (
-        <span id={id} className="text-sm text-muted-foreground">{translate('eudr.common.recordUnavailable')}</span>
+        <span id={id} className="text-sm text-muted-foreground">{record?.statementTitle || translate('eudr.common.recordUnavailable')}</span>
       ),
     },
     {
@@ -216,7 +218,7 @@ export default function EditEudrRiskAssessmentPage({ params }: { params?: { id?:
       label: translate('eudr.riskAssessments.form.notes'),
       type: 'textarea',
     },
-  ], [locale, record, translate])
+  ], [canManageStatements, locale, record, translate])
 
   const groups = React.useMemo<CrudFormGroup[]>(() => [
     {

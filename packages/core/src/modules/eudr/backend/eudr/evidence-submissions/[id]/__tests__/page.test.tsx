@@ -8,6 +8,11 @@ import { updateCrud } from '@open-mercato/ui/backend/utils/crud'
 import EditEudrEvidenceSubmissionPage from '../page'
 
 const apiCallMock = jest.fn()
+let mockGrantedFeatures: string[] = []
+
+jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
+  useBackendChrome: () => ({ isReady: true, payload: { grantedFeatures: mockGrantedFeatures } }),
+}))
 
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ push: jest.fn() }),
@@ -116,6 +121,7 @@ function submissionRecord(updatedAt: string) {
 
 describe('EditEudrEvidenceSubmissionPage optimistic-lock snapshot', () => {
   beforeEach(() => {
+    mockGrantedFeatures = ['eudr.*']
     apiCallMock.mockReset()
     crudFormPropsCapture.current = null
   })
@@ -138,6 +144,21 @@ describe('EditEudrEvidenceSubmissionPage optimistic-lock snapshot', () => {
     expect(upload).toHaveProperty('disabled', readOnly)
     expect(crudFormPropsCapture.current?.readOnly).toBe(readOnly)
     expect(crudFormPropsCapture.current?.deleteVisible).toBe(!readOnly)
+    if (status === 'available' || status === 'submitted') {
+      expect(screen.getByRole('link', { name: /eudr.statements.list.actions.view/ })).toHaveAttribute('href', '/backend/eudr/statements/stmt-1')
+    }
+  })
+
+  it('shows the filed status without a statement link for a submission manager with statement view only', async () => {
+    mockGrantedFeatures = ['eudr.submissions.manage', 'eudr.statements.view']
+    apiCallMock
+      .mockResolvedValueOnce({ ok: true, result: { items: [{ ...submissionRecord(STALE_UPDATED_AT), statementId: 'stmt-1' }] } })
+      .mockResolvedValueOnce({ ok: true, result: { items: [{ id: 'stmt-1', status: 'available', commodity: 'cocoa' }] } })
+
+    renderWithProviders(<EditEudrEvidenceSubmissionPage params={{ id: 'sub-1' }} />)
+    expect((await screen.findByText('eudr.statementStatus.available')).closest('a')).toBeNull()
+    expect(screen.queryByRole('link', { name: /eudr.statements.list.actions.view/ })).not.toBeInTheDocument()
+    expect(crudFormPropsCapture.current?.readOnly).toBe(true)
   })
 
   it('refreshes the lock snapshot after an attachment upload without remounting the form', async () => {

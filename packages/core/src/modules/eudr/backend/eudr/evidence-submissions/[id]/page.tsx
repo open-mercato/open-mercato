@@ -29,6 +29,7 @@ import {
   type CompanySnapshot,
   translateEudrCrudError,
 } from '../../../../components/formConfig'
+import { useEudrPermissions } from '../../../../components/useEudrPermissions'
 import type { EudrCommodity, EudrSubmissionStatus, EudrStatementStatus } from '../../../../data/validators'
 
 type EvidenceSubmissionRecord = {
@@ -167,6 +168,7 @@ export default function EditEudrEvidenceSubmissionPage({ params }: { params?: { 
   const translate = useT()
   const locale = useLocale()
   const router = useRouter()
+  const { canManageStatements } = useEudrPermissions()
   const submissionId = React.useMemo(() => getRouteId(params), [params])
   const [record, setRecord] = React.useState<EvidenceSubmissionRecord | null>(null)
   const [lockUpdatedAt, setLockUpdatedAt] = React.useState<string | null>(null)
@@ -506,10 +508,12 @@ export default function EditEudrEvidenceSubmissionPage({ params }: { params?: { 
           <Alert status="information" style="lighter">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
               {translate(statementStatus ? 'eudr.evidenceSubmissions.form.filed' : 'eudr.evidenceSubmissions.form.unavailableStatement')}
-              {statementStatus && record?.statementId ? (
+              {statementStatus && record?.statementId && canManageStatements ? (
                 <Link className="font-medium underline underline-offset-4" href={`/backend/eudr/statements/${record.statementId}`}>
                   {translate('eudr.statements.list.actions.view')} · {translate(`eudr.statementStatus.${statementStatus}`)}
                 </Link>
+              ) : statementStatus ? (
+                <span className="font-medium">{translate(`eudr.statementStatus.${statementStatus}`)}</span>
               ) : null}
             </div>
           </Alert>
