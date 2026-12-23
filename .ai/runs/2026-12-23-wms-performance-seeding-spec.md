@@ -43,8 +43,8 @@ Author a concise, implementation-ready specification at `.ai/specs/2026-12-23-wm
 
 ### Phase 1: Author and audit specification
 
-- [ ] 1.1 Write `.ai/specs/2026-12-23-wms-performance-seeding.md`
-- [ ] 1.2 Cross-check spec against WMS schema, invariants, and spec/QA guidelines
+- [x] 1.1 Write `.ai/specs/2026-12-23-wms-performance-seeding.md` — 7aba4ba6350
+- [x] 1.2 Cross-check spec against WMS schema, invariants, and spec/QA guidelines — 7aba4ba6350
 
 ### Phase 2: Docs-only validation and PR finalization
 
