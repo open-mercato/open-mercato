@@ -57,6 +57,8 @@ Create a domain-free, deterministic performance-seeding infrastructure kit in `p
 
 ## Progress
 
+PR: #14210
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Core types, PRNG, and CLI options
@@ -79,4 +81,5 @@ Create a domain-free, deterministic performance-seeding infrastructure kit in `p
 
 ### Phase 4: Validation
 
-- [ ] 4.1 Run scoped validation checks for @open-mercato/shared
+- [x] 4.1 Run scoped validation checks for @open-mercato/shared — 03dfc7d4474
+- [x] Post-review fix: harden weighted selection, JSON parse error context, and lock timeout restoration — 03dfc7d4474
