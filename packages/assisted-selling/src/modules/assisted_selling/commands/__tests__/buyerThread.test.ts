@@ -259,6 +259,31 @@ describe('assisted_selling.message.postAsBuyer', () => {
     expect(mockEmit).not.toHaveBeenCalled()
   })
 
+  it('answers 404 and writes nothing when the thread was re-pointed to another basket before the lock', async () => {
+    const store = createActionStore({ threads: [staffThread()] })
+    store.beforeNextLock(() => {
+      store.rows(AssistedSellingThread)[0].buyerCartId = 'c1111111-1111-4111-8111-111111111111'
+    })
+
+    const error = await rejection(postMessageAsBuyerCommand.execute(postInput, buyerCtx(store.em)))
+
+    expect(error).toMatchObject({ status: 404, body: { code: 'thread_not_found' } })
+    expect(store.rows(AssistedSellingMessage)).toHaveLength(0)
+    expect(store.rows(AssistedSellingParticipant)).toHaveLength(0)
+    expect(mockEmit).not.toHaveBeenCalled()
+  })
+
+  it('moves updatedAt forward even when the clock is behind the stored value, so the events cursor changes', async () => {
+    const ahead = new Date(Date.now() + 60_000)
+    const store = createActionStore({ threads: [staffThread({ updatedAt: ahead })] })
+
+    await postMessageAsBuyerCommand.execute(postInput, buyerCtx(store.em))
+
+    const [row] = store.rows(AssistedSellingThread)
+    expect((row.updatedAt as Date).getTime()).toBe(ahead.getTime() + 1)
+    expect(row.lastActivityAt).toEqual(row.updatedAt)
+  })
+
   it('retries once after losing the guest participant race and posts as the winner', async () => {
     const store = createActionStore({ threads: [staffThread()] })
     store.failNextFlush(participantUniqueViolation())

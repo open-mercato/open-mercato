@@ -132,14 +132,14 @@ async function requireOpenBuyerThread(em: EntityManager, input: AssistedSellingM
 
 /**
  * One locked write (§6.1 row-lock rule): the buyer participant is read only after the thread
- * row lock, so the post serializes with erasure and the idle sweeper. A thread closed or erased
- * in between answers `404` and writes nothing. No mode check: a buyer posts under `off` (§8.4).
+ * row lock, so the post serializes with erasure and the idle sweeper. A thread closed, erased or
+ * re-pointed to another basket in between answers `404` and writes nothing. No mode check: a buyer
+ * posts under `off` (§8.4). `updatedAt` always moves forward, so the `/thread/events` cursor changes.
  */
 async function postAsBuyerOnce(
   em: EntityManager,
   thread: AssistedSellingThread,
-  customerUserId: string | null,
-  body: string,
+  input: AssistedSellingMessagePostAsBuyerInput,
 ): Promise<BuyerPostOutcome> {
   let outcome: BuyerPostOutcome | null = null
   await withAtomicFlush(
@@ -147,20 +147,20 @@ async function postAsBuyerOnce(
     [
       async () => {
         const locked = await lockThreadForWrite(em, thread)
-        if (locked.status !== 'open') throw threadNotFound()
+        if (locked.status !== 'open' || locked.buyerCartId !== input.buyerCartId) throw threadNotFound()
         const { participant, isNew } = await resolveOrBuildBuyerParticipant(
           em,
           { tenantId: locked.tenantId, organizationId: locked.organizationId, threadId: locked.id },
-          customerUserId,
+          input.customerUserId,
         )
-        const now = new Date()
+        const now = new Date(Math.max(Date.now(), locked.updatedAt.getTime() + 1))
         const message = em.create(AssistedSellingMessage, {
           id: randomUUID(),
           tenantId: locked.tenantId,
           organizationId: locked.organizationId,
           threadId: locked.id,
           participantId: participant.id,
-          body,
+          body: input.body,
           bodyFormat: 'text' as const,
           sentAt: now,
           createdAt: now,
@@ -189,12 +189,12 @@ const postMessageAsBuyerCommand: CommandHandler<AssistedSellingMessagePostAsBuye
 
     let outcome: BuyerPostOutcome
     try {
-      outcome = await postAsBuyerOnce(em, thread, input.customerUserId, input.body)
+      outcome = await postAsBuyerOnce(em, thread, input)
     } catch (error) {
       if (!isUniqueViolation(error, PARTICIPANT_UNIQUE_INDEX)) throw error
       const retryEm = ctx.container.resolve<EntityManager>('em').fork()
       const current = await requireOpenBuyerThread(retryEm, input)
-      outcome = await postAsBuyerOnce(retryEm, current, input.customerUserId, input.body)
+      outcome = await postAsBuyerOnce(retryEm, current, input)
     }
 
     const scope: BuyerScope = { tenantId: outcome.thread.tenantId, organizationId: outcome.thread.organizationId }
