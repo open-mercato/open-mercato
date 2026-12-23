@@ -1,6 +1,6 @@
 # Lessons
 
-This catalog indexes 219 focused lessons. Route the task first, then read only records whose modules, areas, or topics match the work.
+This catalog indexes 220 focused lessons. Route the task first, then read only records whose modules, areas, or topics match the work.
 
 ## How to use this catalog
 
@@ -18,6 +18,8 @@ This catalog indexes 219 focused lessons. Route the task first, then read only r
 
 ## Catalog
 
+- [Exclude deleted rows from aggregate eligibility decisions](lessons/exclude-deleted-rows-from-aggregate-eligibility.md) — area:module-data,testing; module:sales; topic:soft-delete,aggregate-validation,workflow-guards,testing
+
 - [Latest-per-parent lookups use a lateral top-1 probe](lessons/latest-per-parent-lookups-use-a-lateral-top-1-probe.md) — area:module-data,architecture; module:customers,core; topic:performance,postgres-jit,query-plans,partial-indexes,read-models
 - [Client in-flight read caches key by organization scope and sign-in](lessons/client-in-flight-read-caches-key-by-organization-scope.md) — area:backend-ui,architecture; module:customers,ui,shared; topic:caching,organization-scope,tenant-isolation,react-hooks,authentication
 
@@ -26,6 +28,7 @@ This catalog indexes 219 focused lessons. Route the task first, then read only r
 - [Measure selection and surface contrast in component previews](lessons/measure-selection-and-surface-contrast-in-component-previews.md) — area:testing; module:design_system; topic:contrast,component-previews,theme-isolation
 
 - [Inspect all test reporters before classifying a truncated run](lessons/inspect-all-test-reporters-before-classifying-truncation.md) — area:testing,debugging; module:create_app; topic:validation-evidence,test-reporters,timeouts,test-prerequisites
+>>>>>>> origin/main
 
 - [Preserve peer resolution when copying test dependencies](lessons/preserve-peer-resolution-when-copying-test-dependencies.md) — area:testing,debugging; module:platform; topic:package-runtime,worktrees,peer-dependencies,lockfile
 
