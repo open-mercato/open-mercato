@@ -6,6 +6,7 @@ import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/d
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { enqueueBulkJob } from '../../../lib/enqueueBulkJob'
+import { withRowCustomFields } from '../../../lib/bulkCreateCustomFields'
 import {
   CATALOG_BULK_PROGRESS_UNAVAILABLE_STATUS,
   resolveCatalogProgressService,
@@ -52,7 +53,8 @@ export async function POST(req: Request) {
     }), { status: 401 })
   }
 
-  const parsed = categoriesBulkCreateSchema.safeParse(await readJsonSafe(req))
+  const body = await readJsonSafe(req)
+  const parsed = categoriesBulkCreateSchema.safeParse(body)
   if (!parsed.success) {
     return NextResponse.json(responseSchema.parse({
       ok: false,
@@ -65,7 +67,7 @@ export async function POST(req: Request) {
     }), { status: 400 })
   }
 
-  const items = parsed.data.items
+  const items = withRowCustomFields(parsed.data.items, body)
   const container = await createRequestContainer()
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
   if (scope.selectionRejected) {
