@@ -337,6 +337,21 @@ export const checkoutLinkCartTemplateLinesSchema = z
     })
   })
 
+export const cartTemplateLineCreateSchema = checkoutLinkCartTemplateLineSchema.safeExtend({
+  linkId: z.string().uuid('checkout.validation.common.invalidUuid'),
+})
+
+export const cartTemplateLineUpdateSchema = checkoutLinkCartTemplateLineSchema.safeExtend({
+  id: z.string().uuid('checkout.validation.common.invalidUuid'),
+})
+
+export const cartTemplateLinesReorderSchema = z.object({
+  linkId: z.string().uuid('checkout.validation.common.invalidUuid'),
+  orderedIds: z
+    .array(z.string().uuid('checkout.validation.common.invalidUuid'))
+    .max(CHECKOUT_LINK_CART_TEMPLATE_LINES_MAX, { message: 'checkout.validation.cartTemplateLines.tooMany' }),
+})
+
 export const updateLinkSchema = checkoutContentUpdateSchema.safeExtend({
   id: z.string().uuid('checkout.validation.common.invalidUuid'),
   templateId: z.string().uuid('checkout.validation.common.invalidUuid').optional().nullable(),
@@ -527,6 +542,9 @@ export type UpdateTemplateInput = z.infer<typeof updateTemplateSchema>
 export type CreateLinkInput = z.infer<typeof createLinkSchema>
 export type UpdateLinkInput = z.infer<typeof updateLinkSchema>
 export type CheckoutLinkCartTemplateLineInput = z.infer<typeof checkoutLinkCartTemplateLineSchema>
+export type CartTemplateLineCreateInput = z.infer<typeof cartTemplateLineCreateSchema>
+export type CartTemplateLineUpdateInput = z.infer<typeof cartTemplateLineUpdateSchema>
+export type CartTemplateLinesReorderInput = z.infer<typeof cartTemplateLinesReorderSchema>
 export type CreateTransactionInput = z.infer<typeof transactionCreateSchema>
 export type UpdateTransactionStatusInput = z.infer<typeof transactionUpdateStatusSchema>
 export type PublicSubmitInput = z.infer<typeof publicSubmitSchema>

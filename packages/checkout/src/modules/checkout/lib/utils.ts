@@ -203,10 +203,22 @@ export async function resolveFlatRateShipping(
   scope: CheckoutScope,
   input: MoneyInput | null | undefined,
 ): Promise<MoneyColumns | null | undefined> {
+  return resolveMoneyColumnsInput(container, scope, input, {
+    field: 'flatRateShipping',
+    message: 'checkout.validation.flatRateShipping.invalid',
+  })
+}
+
+export async function resolveMoneyColumnsInput(
+  container: MoneyContainer,
+  scope: CheckoutScope,
+  input: MoneyInput | null | undefined,
+  fieldError: { field: string; message: string },
+): Promise<MoneyColumns | null | undefined> {
   if (input === undefined || input === null) return input
   const invalid = () => new CrudHttpError(400, {
     error: 'Validation failed',
-    fieldErrors: { flatRateShipping: 'checkout.validation.flatRateShipping.invalid' },
+    fieldErrors: { [fieldError.field]: fieldError.message },
   })
   let money
   try {
