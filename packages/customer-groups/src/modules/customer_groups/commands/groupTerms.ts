@@ -4,7 +4,7 @@ import { registerCommand, type CommandHandler, type CommandRuntimeContext } from
 import { ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { badRequest, conflict, CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
-import { enforceCommandOptimisticLock } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { decimalToString, parseDecimal, withExactAmounts } from '@open-mercato/shared/lib/decimal'
 import type { AssortmentScope } from '@open-mercato/shared/lib/catalog-visibility'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -167,7 +167,7 @@ export const upsertCustomerGroupTerms: CommandHandler<TermsWriteInput, TermsWrit
     }
     let terms: CustomerGroupTerms
     if (existing) {
-      enforceCommandOptimisticLock({ resourceKind: TERMS_RESOURCE_KIND, resourceId: existing.id, current: existing.updatedAt, request: ctx.request })
+      await enforceCommandOptimisticLockWithGuards(ctx.container, { resourceKind: TERMS_RESOURCE_KIND, resourceId: existing.id, current: existing.updatedAt, request: ctx.request })
       const parsed = withExactAmounts(customerGroupTermsUpdateSchema.parse({ ...scoped, id: existing.id }), input.payload, TERMS_MONEY_FIELDS)
       await assertPriceKindAllowed(parsed.priceKindId)
       applyTermsUpdate(existing, parsed)
@@ -213,7 +213,7 @@ export const upsertCustomerGroupTerms: CommandHandler<TermsWriteInput, TermsWrit
     assertReplayVersion(terms.updatedAt, version)
     if (undo.before) {
       const { tenantId: previousTenant, groupId: previousGroup, organizationId, ...fields } = undo.before.fields
-      if (previousTenant !== tenantId || previousGroup !== groupId || organizationId !== terms.organizationId) {
+      if (previousTenant !== tenantId || previousGroup !== groupId || organizationId !== (terms.organizationId ?? null)) {
         throw new Error('[internal] Unexpected customer group terms undo scope')
       }
       em.assign(terms, fields)

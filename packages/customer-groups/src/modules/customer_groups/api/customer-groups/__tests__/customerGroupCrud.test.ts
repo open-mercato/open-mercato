@@ -173,6 +173,18 @@ describe('customer group command routing', () => {
     await expect(deleteCustomerGroup.execute({ id: GROUP_ID }, { ...ctx, organizationIds: [OTHER_ID] })).rejects.toMatchObject({ status: 409 })
     expect(em.flush).not.toHaveBeenCalled()
   })
+
+  it('rejects undoing a delete when the restored group parent was deleted in the meantime', async () => {
+    const parent = makeGroup({ id: PARENT_ID, code: 'parent', priority: 10 })
+    const child = makeGroup({ id: GROUP_ID, code: 'child', priority: 20, parentId: PARENT_ID })
+    const { ctx } = makeContext([parent, child])
+    const input = { id: GROUP_ID }
+    const result = await deleteCustomerGroup.execute(input, ctx)
+    const log = await deleteCustomerGroup.buildLog!({ input, ctx, result, snapshots: {} })
+    parent.deletedAt = new Date()
+    await expect(deleteCustomerGroup.undo!({ input, ctx, logEntry: { commandPayload: log?.payload } }))
+      .rejects.toMatchObject({ status: 400 })
+  })
 })
 
 const DEFAULT_UNIQUE_VIOLATION = Object.assign(new Error('duplicate key'), { code: '23505', constraint: 'customer_groups_tenant_default_unique' })

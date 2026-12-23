@@ -447,7 +447,7 @@ function groupCommand(operation: Operation): Omit<CommandHandler<Record<string, 
         const fields = undo.before.fields
         await assertCustomerGroupWriteAllowed(em, {
           tenantId, groupId: id, code: fields.code, priority: fields.priority,
-          parentId: fields.parentId !== group.parentId ? fields.parentId : undefined,
+          parentId: operation === 'delete' || fields.parentId !== group.parentId ? fields.parentId : undefined,
         }, translate)
         em.assign(group, { ...fields, deletedAt: null })
       } else {

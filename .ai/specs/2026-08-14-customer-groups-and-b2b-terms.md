@@ -1411,7 +1411,7 @@ The buyer's own story for a refused on-account order is checkout's **US-B3**. Si
 
 - Group and membership mutations, terms saves, and group reordering record the operation in the action log. The response includes the standard operation header. Replaying a write requires the current manage feature and tenant and customer-organization scope.
 - Undo restores the previous default, the group-delete cascade, and exact original priorities. Cache and query-index refreshes follow a successful commit.
-- Integration coverage. `TC-CGRP-037` exercises the write endpoints, reads the corresponding entries through the action-log API, and uses the same undo endpoint as the admin action-log UI. `TC-CGRP-027` covers the organization-restricted list without a customer filter.
+- Integration coverage. `TC-CGRP-041` exercises the write endpoints, reads the corresponding entries through the action-log API, and uses the same undo endpoint as the admin action-log UI. `TC-CGRP-027` covers the organization-restricted list without a customer filter.
 
 ### 2026-12-18 (Release 5 re-landing step SA3 implemented, #13164)
 
