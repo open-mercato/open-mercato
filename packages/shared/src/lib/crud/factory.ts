@@ -126,7 +126,13 @@ import {
 } from '../telemetry/pending'
 import { createHash } from 'node:crypto'
 import { buildTransientDbErrorResponse, resolveRequestId } from './route-error-response'
-import { NotFoundError as MikroOrmNotFoundError, ValidationError as MikroOrmValidationError } from '@mikro-orm/core'
+import {
+  NotFoundError as MikroOrmNotFoundError,
+  Reference as MikroOrmReference,
+  Utils as MikroOrmUtils,
+  ValidationError as MikroOrmValidationError,
+  wrap as mikroOrmWrap,
+} from '@mikro-orm/core'
 
 /**
  * The write-guard config as the CREATE path should see it.
@@ -1299,6 +1305,81 @@ type CrudCacheStoredValue = {
   payload: any
   generatedAt: number
   enricherOrganizations?: Array<string | null>
+}
+
+function isMikroOrmEntity(value: unknown): boolean {
+  return Boolean(value && typeof value === 'object' && MikroOrmUtils.isEntity(value))
+}
+
+function isMikroOrmCollection(value: unknown): value is { isInitialized: () => boolean; getItems: (check?: boolean) => unknown[] } {
+  return Boolean(value && typeof value === 'object' && MikroOrmUtils.isCollection(value))
+}
+
+function serializeFallbackOrmValue(value: unknown, seen: WeakSet<object>): unknown {
+  if (!value || typeof value !== 'object') return value
+  if (value instanceof Date || value instanceof RegExp) return value
+  if (isMikroOrmEntity(value)) {
+    return mikroOrmWrap(value as object).toObject()
+  }
+  if (isMikroOrmCollection(value)) {
+    if (!value.isInitialized()) return undefined
+    if (seen.has(value)) return undefined
+    seen.add(value)
+    return value.getItems(false).map((entry) => serializeFallbackOrmValue(entry, seen))
+  }
+  if (MikroOrmReference.isReference(value)) {
+    const ref = value as { isInitialized?: () => boolean; unwrap?: () => unknown; toJSON?: () => unknown }
+    if (typeof ref.isInitialized === 'function' && ref.isInitialized() && typeof ref.unwrap === 'function') {
+      const unwrapped = ref.unwrap()
+      if (unwrapped && typeof unwrapped === 'object' && seen.has(unwrapped)) return undefined
+      return serializeFallbackOrmValue(unwrapped, seen)
+    }
+    return typeof ref.toJSON === 'function' ? ref.toJSON() : value
+  }
+  if (Array.isArray(value)) {
+    if (seen.has(value)) return []
+    seen.add(value)
+    return value.map((entry: unknown) => serializeFallbackOrmValue(entry, seen))
+  }
+  if (seen.has(value)) return undefined
+  const entries = Object.entries(value as Record<string, unknown>)
+  let needsNormalization = false
+  for (const [, propValue] of entries) {
+    if (
+      propValue &&
+      typeof propValue === 'object' &&
+      !(propValue instanceof Date) &&
+      !(propValue instanceof RegExp) &&
+      (seen.has(propValue) ||
+        isMikroOrmEntity(propValue) ||
+        isMikroOrmCollection(propValue) ||
+        MikroOrmReference.isReference(propValue))
+    ) {
+      needsNormalization = true
+      break
+    }
+  }
+  if (!needsNormalization) return value
+  seen.add(value)
+  const plain: Record<string, unknown> = {}
+  for (const [key, propValue] of entries) {
+    if (isMikroOrmCollection(propValue) && !propValue.isInitialized()) {
+      continue
+    }
+    const serialized = serializeFallbackOrmValue(propValue, seen)
+    if (serialized !== undefined || propValue === undefined) {
+      plain[key] = serialized
+    }
+  }
+  return plain
+}
+
+function serializeFallbackOrmItem(item: unknown): unknown {
+  if (!item || typeof item !== 'object') return item
+  if (isMikroOrmEntity(item)) {
+    return mikroOrmWrap(item as object).toObject()
+  }
+  return serializeFallbackOrmValue(item, new WeakSet<object>())
 }
 
 function safeClone<T>(value: T): T {
@@ -3272,6 +3353,9 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       let list = fallbackAccess.denied ? [] : await repo.find(where)
       if (fallbackAccess.idQueryDecision && listRowAccess) {
         list = await filterFallbackListByAccessTerms(list, listRowAccess.entityId, fallbackAccess.idQueryDecision, tryResolve<EntityManager>(ctx.container, 'em'))
+      }
+      if (Array.isArray(list)) {
+        list = list.map((item) => serializeFallbackOrmItem(item))
       }
       const recordOrganizations = enricherRecordScope?.capture(list)
       const fallbackCfRecordScopes = listCustomFieldDecorator

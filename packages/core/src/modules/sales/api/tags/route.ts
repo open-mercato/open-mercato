@@ -4,6 +4,7 @@ import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { SalesDocumentTag } from '../../data/entities'
 import { salesTagCreateSchema, salesTagUpdateSchema } from '../../data/validators'
+import { E } from '#generated/entities.ids.generated'
 import { buildFieldSearchFilter, withScopedPayload } from '../utils'
 import { createPagedListResponseSchema, createSalesCrudOpenApi, defaultOkResponseSchema } from '../openapi'
 import { slugifyTagLabel } from '@open-mercato/shared/lib/utils'
@@ -40,6 +41,7 @@ const crud = makeCrudRoute({
   },
   list: {
     schema: listSchema,
+    entityId: E.sales.sales_document_tag,
     fields: ['id', 'slug', 'label', 'color', 'description', 'organization_id', 'tenant_id'],
     buildFilters: async (query: any) => {
       const filters: Record<string, any> = {}
