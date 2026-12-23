@@ -1,19 +1,17 @@
 'use client'
 
 import * as React from 'react'
-import { Badge } from '@open-mercato/ui/primitives/badge'
+import { cn } from '@open-mercato/shared/lib/utils'
 
 type MfaConfiguredBadgeProps = {
   label: React.ReactNode
+  configured?: boolean
 }
 
-export default function MfaConfiguredBadge({ label }: MfaConfiguredBadgeProps) {
+export default function MfaConfiguredBadge({ label, configured = true }: MfaConfiguredBadgeProps) {
   return (
-    <Badge
-      variant="outline"
-      className="border-emerald-200 bg-emerald-50 text-emerald-900 dark:border-emerald-500/50 dark:bg-emerald-500/15 dark:text-emerald-50"
-    >
+    <span className={cn('text-sm leading-5', configured ? 'text-status-success-text' : 'text-muted-foreground')}>
       {label}
-    </Badge>
+    </span>
   )
 }

@@ -4,6 +4,7 @@ import { SudoProvider } from '../../../../../components/SudoProvider'
 import * as React from 'react'
 import { useRouter } from 'next/navigation.js'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { ApplyBreadcrumb } from '@open-mercato/ui/backend/AppShell'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { ErrorMessage, LoadingMessage } from '@open-mercato/ui/backend/detail'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
@@ -13,6 +14,12 @@ import type { MfaMethod } from '../../../../../types'
 import { FormHeader } from '@open-mercato/ui/backend/forms/FormHeader.tsx'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { useProviderDetailsComponent } from '../../../../../components/mfa-ui-registry'
+
+const providerTitleKeys: Record<string, string> = {
+  totp: 'security.profile.mfa.providers.totp.title',
+  passkey: 'security.profile.mfa.providers.passkey.title',
+  otp_email: 'security.profile.mfa.providers.otpEmail.title',
+}
 
 type MfaProviderMethodsPageProps = {
   params?: {
@@ -107,23 +114,40 @@ function MfaProviderMethodsPageContent({ params }: MfaProviderMethodsPageProps) 
     )
   }
 
+  const titleKey = providerTitleKeys[providerType]
+  const title = titleKey ? t(titleKey, provider.label) : provider.label
+
   return (
     <Page>
+      <ApplyBreadcrumb
+        title={title}
+        breadcrumb={[
+          { label: 'Profile', labelKey: 'auth.profile.title' },
+          { label: 'Security & MFA', labelKey: 'security.profile.pageTitle' },
+          {
+            label: 'Multi-factor authentication',
+            labelKey: 'security.profile.mfa.title',
+            href: '/backend/profile/security/mfa',
+          },
+          { label: title },
+        ]}
+      />
       <FormHeader
         mode="detail"
         backHref="/backend/profile/security/mfa"
         backLabel={t('security.profile.mfa.backToList', 'Back to MFA settings')}
-        title={providerType === 'totp' ? t('security.profile.mfa.providers.totp.title', provider.label) : provider.label}
-        subtitle={t('security.profile.mfa.methods.description', 'Manage your MFA methods for this provider.')}
+        title={title}
       />
       <PageBody>
-        <ProviderDetailsComponent
-          provider={provider}
-          methods={providerMethods}
-          saving={saving}
-          onRemoveMethod={handleDelete}
-          onMethodsChanged={reload}
-        />
+        <div className="max-w-2xl">
+          <ProviderDetailsComponent
+            provider={provider}
+            methods={providerMethods}
+            saving={saving}
+            onRemoveMethod={handleDelete}
+            onMethodsChanged={reload}
+          />
+        </div>
         {ConfirmDialogElement}
       </PageBody>
     </Page>

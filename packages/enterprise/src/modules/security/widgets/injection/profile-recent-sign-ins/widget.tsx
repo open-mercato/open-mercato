@@ -2,18 +2,65 @@
 
 import { useEffect, useState } from 'react'
 import Link from 'next/link.js'
-import type { InjectionWidgetModule } from '@open-mercato/shared/modules/widgets/injection'
+import type { InjectionWidgetComponentProps, InjectionWidgetModule } from '@open-mercato/shared/modules/widgets/injection'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
-import { ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
-import { Card, CardContent, CardHeader, CardTitle } from '@open-mercato/ui/primitives/card'
-import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
-import { SignInDevice, SignInNewDeviceBadge, SignInReason, SignInResultBadge, SignInTime, type ProfileSignIn } from '../../../components/SignInDisplay'
+import { Section } from '@open-mercato/ui/blocks/section'
+import { Timeline } from '@open-mercato/ui/blocks/timeline'
+import { ActivityFeedStatusChip } from '@open-mercato/ui/primitives/activity-feed'
+import { LinkButton } from '@open-mercato/ui/primitives/link-button'
+import { Info } from 'lucide-react'
+import {
+  SignInReason,
+  resolveSignInDeviceIconName,
+  resolveSignInDeviceLabel,
+  type ProfileSignIn,
+} from '../../../components/SignInDisplay'
 
 type RecentSignInsState = { items: ProfileSignIn[] } | 'hidden' | 'error' | null
 
-function ProfileRecentSignIns() {
+function resolveOpenPasswordChange(context: unknown): (() => void) | null {
+  if (typeof context !== 'object' || context === null) return null
+  const candidate = (context as { openPasswordChange?: unknown }).openPasswordChange
+  return typeof candidate === 'function' ? (candidate as () => void) : null
+}
+
+const statusChipClass = 'font-normal shadow-none'
+
+function SignInDetails({ item }: { item: ProfileSignIn }) {
+  const t = useT()
+  const failed = item.result === 'failure'
+  const hasFacts = Boolean(item.ipAddress) || (failed && Boolean(item.reason))
+  const hasStatus = failed || item.isNewDevice
+  return (
+    <div className="flex flex-col gap-2">
+      {failed ? null : <span className="sr-only">{t('security.signIns.result.success')}</span>}
+      {hasFacts ? (
+        <p className="flex flex-wrap gap-x-3 leading-5 text-muted-foreground">
+          {item.ipAddress ? <span>{item.ipAddress}</span> : null}
+          {failed && item.reason ? <span><SignInReason reason={item.reason} /></span> : null}
+        </p>
+      ) : null}
+      {hasStatus ? (
+        <div className="flex flex-wrap gap-2">
+          {failed ? (
+            <ActivityFeedStatusChip status="error" className={statusChipClass}>
+              {t('security.signIns.result.failure')}
+            </ActivityFeedStatusChip>
+          ) : null}
+          {item.isNewDevice ? (
+            <ActivityFeedStatusChip status="info" icon={<Info aria-hidden="true" className="size-4" />} className={statusChipClass}>
+              {t('security.signIns.newDevice')}
+            </ActivityFeedStatusChip>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
+function ProfileRecentSignIns({ context }: Partial<InjectionWidgetComponentProps>) {
   const t = useT()
   const [state, setState] = useState<RecentSignInsState>(null)
 
@@ -38,45 +85,50 @@ function ProfileRecentSignIns() {
   }, [])
 
   if (!state || state === 'hidden') return null
+  const items = state === 'error' ? [] : state.items
+  const openPasswordChange = resolveOpenPasswordChange(context)
+  const itemsById = new Map(items.map((item) => [item.id, item]))
+  const hasItems = items.length > 0
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle><h2>{t('security.signIns.profile.title')}</h2></CardTitle>
-      </CardHeader>
-      <CardContent className="space-y-4">
-        {state === 'error' && <ErrorMessage label={t('security.signIns.errors.profile')} />}
-        {typeof state === 'object' && state.items.length === 0 && <EmptyState title={t('security.signIns.profile.empty')} />}
-        {typeof state === 'object' && state.items.length > 0 && (
-          <ul className="divide-y divide-border">
-            {state.items.map((item) => (
-              <li key={item.id} className="flex flex-wrap items-center justify-between gap-3 py-3 text-sm">
-                <div className="space-y-1">
-                  <div className="flex flex-wrap items-center gap-2 font-medium">
-                    <SignInDevice item={item} icon />
-                    {item.isNewDevice ? <SignInNewDeviceBadge /> : null}
-                  </div>
-                  <div className="flex flex-wrap gap-x-3 text-sm text-muted-foreground">
-                    {item.ipAddress && <span>{item.ipAddress}</span>}
-                    <SignInTime value={item.occurredAt} />
-                    {item.result === 'failure' && item.reason && <SignInReason reason={item.reason} />}
-                  </div>
-                </div>
-                <SignInResultBadge result={item.result} />
-              </li>
-            ))}
-          </ul>
-        )}
-        <div className="flex flex-wrap gap-x-3 gap-y-1 text-sm text-muted-foreground">
-          <span>{t('security.signIns.profile.unrecognised')}</span>
-          <a className="font-medium text-foreground underline underline-offset-4" href="#security-password-change-form">
-            {t('security.signIns.profile.changePassword')}
-          </a>
-          <Link className="font-medium text-foreground underline underline-offset-4" href="/backend/profile/security/mfa">
-            {t('security.signIns.profile.reviewMfa')}
-          </Link>
-        </div>
-      </CardContent>
-    </Card>
+    <Section
+      title={t('security.signIns.profile.title')}
+      icon="clock"
+      status={state === 'error' ? 'error' : 'ready'}
+      errorMessage={t('security.signIns.errors.profile')}
+      footerNote={hasItems ? t('security.signIns.profile.unrecognised') : undefined}
+      footer={hasItems ? (
+        <>
+          {openPasswordChange ? (
+            <LinkButton variant="black" underline="always" className="font-normal" onClick={openPasswordChange}>
+              {t('security.signIns.profile.changePassword')}
+            </LinkButton>
+          ) : null}
+          <LinkButton asChild variant="black" underline="always" className="font-normal">
+            <Link href="/backend/profile/security/mfa">{t('security.signIns.profile.reviewMfa')}</Link>
+          </LinkButton>
+        </>
+      ) : undefined}
+    >
+      {hasItems ? (
+        <Timeline
+          order="desc"
+          groupBy="none"
+          items={items.map((item) => ({
+            id: item.id,
+            occurredAt: item.occurredAt,
+            kind: 'sign-in',
+            icon: resolveSignInDeviceIconName(item.deviceType),
+            title: resolveSignInDeviceLabel(item, t),
+          }))}
+          renderItemBody={(entry) => {
+            const item = itemsById.get(entry.id)
+            return item ? <SignInDetails item={item} /> : null
+          }}
+        />
+      ) : (
+        <p className="pl-6 text-sm leading-5 text-muted-foreground">{t('security.signIns.profile.empty')}</p>
+      )}
+    </Section>
   )
 }
 

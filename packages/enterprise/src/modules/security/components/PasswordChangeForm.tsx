@@ -21,8 +21,14 @@ type ChangePasswordResponse = {
   ok: boolean
 }
 
-const formId = 'security-password-change-form'
+export const passwordChangeFormId = 'security-password-change-form'
+const formId = passwordChangeFormId
 const requirementsId = `${formId}-requirements`
+
+export type PasswordChangeFormProps = {
+  onSuccess?: () => void
+  onSavingChange?: (saving: boolean) => void
+}
 
 type PasswordInputFieldProps = CrudCustomFieldRenderProps & {
   label: string
@@ -45,11 +51,11 @@ function PasswordInputField({
   return (
     <PasswordInput
       id={`${formId}-input-${id}`}
-      className="max-w-xl"
       aria-label={label}
       aria-required="true"
       aria-describedby={describedBy}
       autoComplete={autoComplete}
+      showLockIcon={false}
       value={typeof value === 'string' ? value : ''}
       onChange={(event) => {
         const nextValue = event.target.value
@@ -62,9 +68,8 @@ function PasswordInputField({
   )
 }
 
-export default function PasswordChangeForm() {
+export default function PasswordChangeForm({ onSuccess, onSavingChange }: PasswordChangeFormProps) {
   const t = useT()
-  const [formKey, setFormKey] = React.useState(0)
   const [newPasswordValue, setNewPasswordValue] = React.useState('')
 
   const passwordPolicy = React.useMemo(() => getPasswordPolicy(), [])
@@ -144,12 +149,14 @@ export default function PasswordChangeForm() {
         type: 'custom',
         component: () => (
           <div id={requirementsId}>
+            <p className="sr-only">
+              {t('security.profile.password.form.requirementsTitle', 'Password requirements')}
+            </p>
             <PasswordStrengthStatus
               hasInput={hasNewPasswordInput}
               passwordPolicy={passwordPolicy}
               passwordRequirements={passwordRequirements}
               passwordValidation={passwordValidation}
-              framed={false}
             />
           </div>
         ),
@@ -157,7 +164,7 @@ export default function PasswordChangeForm() {
     ]
   }, [hasNewPasswordInput, passwordPolicy, passwordRequirements, passwordValidation, t])
 
-  const handleSubmit = React.useCallback(
+  const changePassword = React.useCallback(
     async (values: PasswordChangeValues) => {
       if (!values.currentPassword.trim() || !values.newPassword.trim()) {
         throw createCrudFormError(
@@ -177,19 +184,26 @@ export default function PasswordChangeForm() {
         },
         { errorMessage: t('security.profile.password.form.errors.save', 'Failed to update password.') },
       )
-
-      setFormKey((previous) => previous + 1)
-      setNewPasswordValue('')
-      flash(t('security.profile.password.form.success', 'Password updated.'), 'success')
     },
     [t],
   )
 
+  const handleSubmit = React.useCallback(
+    async (values: PasswordChangeValues) => {
+      onSavingChange?.(true)
+      try {
+        await changePassword(values)
+      } finally {
+        onSavingChange?.(false)
+      }
+      flash(t('security.profile.password.form.success', 'Password updated.'), 'success')
+      onSuccess?.()
+    },
+    [changePassword, onSavingChange, onSuccess, t],
+  )
+
   return (
     <CrudForm<PasswordChangeValues>
-      title={t('security.profile.password.form.title', 'Change password')}
-      titleHeadingLevel={1}
-      key={formKey}
       formId={formId}
       schema={schema}
       fields={fields}
@@ -198,9 +212,11 @@ export default function PasswordChangeForm() {
         newPassword: '',
         confirmPassword: '',
       }}
-      hideFooterActions
+      submitLabel={t('security.profile.password.form.submit', 'Update password')}
       onSubmit={handleSubmit}
-      embedded={false}
+      embedded
+      hideFooterActions
+      density="compact"
     />
   )
 }

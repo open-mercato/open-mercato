@@ -1,32 +1,41 @@
 'use client'
 
 import * as React from 'react'
-import { AlertTriangle, ClipboardCopy, Download, Loader2, Printer } from 'lucide-react'
+import { ClipboardCopy, Download, Loader2, Printer } from 'lucide-react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
+import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
+import { Section } from '@open-mercato/ui/blocks/section'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { useMfaStatus } from './hooks/useMfaStatus'
-
-function splitIntoColumns(codes: string[]): [string[], string[]] {
-  const middle = Math.ceil(codes.length / 2)
-  return [codes.slice(0, middle), codes.slice(middle)]
-}
 
 export default function RecoveryCodesProviderDetails() {
   const t = useT()
   const { saving, recoveryCodes, regenerateRecoveryCodes } = useMfaStatus()
+  const { confirm, ConfirmDialogElement } = useConfirmDialog()
 
-  const [leftCodes, rightCodes] = React.useMemo(() => splitIntoColumns(recoveryCodes), [recoveryCodes])
   const joinedCodes = React.useMemo(() => recoveryCodes.join('\n'), [recoveryCodes])
+  const generateTitle = t('security.profile.mfa.recovery.generateTitle', 'Generate new codes')
 
   const handleGenerate = React.useCallback(async () => {
+    const accepted = await confirm({
+      title: t('security.profile.mfa.recovery.generateConfirmTitle', 'Generate new recovery codes?'),
+      text: t(
+        'security.profile.mfa.recovery.generateDescription',
+        "When you generate new recovery codes, your old codes won't work anymore.",
+      ),
+      variant: 'warning',
+      confirmText: t('security.profile.mfa.recovery.generate', 'Generate'),
+      cancelText: t('ui.actions.cancel', 'Cancel'),
+    })
+    if (!accepted) return
     try {
       await regenerateRecoveryCodes()
       flash(t('security.profile.mfa.recovery.regenerated', 'Recovery codes regenerated.'), 'success')
     } catch (error) {
       flash(error instanceof Error ? error.message : t('security.api.errors.mfaRequestFailed'), 'error')
     }
-  }, [regenerateRecoveryCodes, t])
+  }, [confirm, regenerateRecoveryCodes, t])
 
   const handleCopy = React.useCallback(async () => {
     if (!joinedCodes) return
@@ -60,67 +69,54 @@ export default function RecoveryCodesProviderDetails() {
     printWindow.close()
   }, [joinedCodes])
 
+  const hasCodes = recoveryCodes.length > 0
+
   return (
-    <section className="space-y-4 rounded-lg border border-slate-800 bg-slate-950 p-6 text-slate-100">
-      <section className="space-y-0 overflow-hidden rounded-lg border border-slate-800">
-
-        <div className="space-y-4 bg-slate-950 p-4">
-          {recoveryCodes.length > 0 ? (
-            <>
-              <div className="grid gap-4 md:grid-cols-2">
-                <ul className="space-y-2 pl-7">
-                  {leftCodes.map((code) => (
-                    <li key={`left:${code}`} className="font-mono text-sm text-slate-100">{code}</li>
-                  ))}
-                </ul>
-                <ul className="space-y-2 pl-7">
-                  {rightCodes.map((code) => (
-                    <li key={`right:${code}`} className="font-mono text-sm text-slate-100">{code}</li>
-                  ))}
-                </ul>
-              </div>
-
-              <div className="flex flex-wrap gap-3">
-                <Button type="button" variant="outline" className="h-10 border-slate-700 bg-slate-800" onClick={handleDownload}>
-                  <Download className="mr-2 size-4" aria-hidden />
-                  {t('security.profile.mfa.recovery.downloadAction', 'Download')}
-                </Button>
-                <Button type="button" variant="outline" className="h-10 border-slate-700 bg-slate-800" onClick={handlePrint}>
-                  <Printer className="mr-2 size-4" aria-hidden />
-                  {t('security.profile.mfa.recovery.print', 'Print')}
-                </Button>
-                <Button type="button" variant="outline" className="h-10 border-slate-700 bg-slate-800" onClick={handleCopy}>
-                  <ClipboardCopy className="mr-2 size-4" aria-hidden />
-                  {t('security.profile.mfa.recovery.copyAction', 'Copy')}
-                </Button>
-              </div>
-            </>
-          ) : (
-            <p className="text-sm text-slate-300">
-              {t(
-                'security.profile.mfa.recovery.emptyState',
-                'Generate a new set of recovery codes to view and save them.',
-              )}
-            </p>
-          )}
-        </div>
-      </section>
-
-      <section className="space-y-2 border-t border-slate-800 pt-4">
-        <h3 className="text-base font-semibold">
-          {t('security.profile.mfa.recovery.generateTitle', 'Generate new recovery codes')}
-        </h3>
-        <p className="max-w-3xl text-sm text-slate-300">
-          {t(
-            'security.profile.mfa.recovery.generateDescription',
-            "When you generate new recovery codes, your old codes won't work anymore.",
-          )}
-        </p>
-        <Button type="button" className="mt-3 h-10" onClick={() => void handleGenerate()} disabled={saving}>
-          {saving ? <Loader2 className="mr-2 size-4 animate-spin" /> : null}
-          {t('security.profile.mfa.recovery.regenerate', 'Generate new recovery codes')}
-        </Button>
-      </section>
-    </section>
+    <>
+      <Section
+        title={hasCodes ? t('security.profile.mfa.recovery.newCodesTitle', 'New codes') : generateTitle}
+        icon={hasCodes ? 'key-round' : 'refresh-cw'}
+        headerTrailing={(
+          <Button
+            type="button"
+            variant={hasCodes ? 'outline' : 'default'}
+            size="sm"
+            className="font-normal"
+            aria-label={generateTitle}
+            disabled={saving}
+            onClick={() => void handleGenerate()}
+          >
+            {saving ? <Loader2 className="size-4 animate-spin" aria-hidden="true" /> : null}
+            {t('security.profile.mfa.recovery.generate', 'Generate')}
+          </Button>
+        )}
+        footerNote={hasCodes ? t('security.profile.mfa.recovery.shownOnce', 'These codes are shown only once.') : undefined}
+        footer={hasCodes ? (
+          <>
+            <Button type="button" variant="outline" size="sm" className="font-normal" onClick={handleDownload}>
+              <Download className="size-4" aria-hidden="true" />
+              {t('security.profile.mfa.recovery.downloadAction', 'Download')}
+            </Button>
+            <Button type="button" variant="outline" size="sm" className="font-normal" onClick={handlePrint}>
+              <Printer className="size-4" aria-hidden="true" />
+              {t('security.profile.mfa.recovery.print', 'Print')}
+            </Button>
+            <Button type="button" variant="outline" size="sm" className="font-normal" onClick={() => void handleCopy()}>
+              <ClipboardCopy className="size-4" aria-hidden="true" />
+              {t('security.profile.mfa.recovery.copyAction', 'Copy')}
+            </Button>
+          </>
+        ) : undefined}
+      >
+        {hasCodes ? (
+          <ul className="grid grid-cols-2 gap-x-6 gap-y-2 pl-6">
+            {recoveryCodes.map((code) => (
+              <li key={code} className="font-mono text-sm leading-5 text-foreground">{code}</li>
+            ))}
+          </ul>
+        ) : null}
+      </Section>
+      {ConfirmDialogElement}
+    </>
   )
 }

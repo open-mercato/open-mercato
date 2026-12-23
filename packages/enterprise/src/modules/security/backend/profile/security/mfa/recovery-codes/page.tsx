@@ -16,13 +16,11 @@ function RecoveryCodesPageContent() {
         backHref="/backend/profile/security/mfa"
         backLabel={t('security.profile.mfa.backToList', 'Back to MFA settings')}
         title={t('security.profile.mfa.recovery.title', 'Recovery codes')}
-        subtitle={t(
-          'security.profile.mfa.recovery.pageDescription',
-          'Recovery codes can be used to access your account in the event you lose access to your device and cannot receive two-factor authentication codes.',
-        )}
       />
       <PageBody>
-        <RecoveryCodesProviderDetails />
+        <div className="max-w-2xl">
+          <RecoveryCodesProviderDetails />
+        </div>
       </PageBody>
     </Page>
   )
