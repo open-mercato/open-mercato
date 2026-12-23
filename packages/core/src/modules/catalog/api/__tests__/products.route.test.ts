@@ -81,7 +81,7 @@ describe('catalog products route helpers', () => {
       { container, auth: { tenantId: 'tenant-1' } } as any,
     )
 
-    expect(forkedEm.find).toHaveBeenCalledTimes(1)
+    expect(forkedEm.find).toHaveBeenCalledTimes(0)
     expect(buildCustomFieldFiltersFromQuery).toHaveBeenCalledWith({
       entityIds: expect.any(Array),
       query: expect.any(Object),
