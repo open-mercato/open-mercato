@@ -581,6 +581,20 @@ function resolveNotificationChangeRow(
   return null
 }
 
+function formatProjectedNotificationValue(value: unknown): string | null {
+  if (value === null) return '-'
+  if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+    return String(value)
+  }
+  if (value instanceof Date) {
+    return Number.isFinite(value.getTime()) ? value.toISOString() : '-'
+  }
+  if (typeof value === 'object') {
+    return '-'
+  }
+  return null
+}
+
 export function projectRecordLockNotificationChanges(
   em: EntityManager,
   input: Omit<ReadTarget, 'userId'>,
@@ -693,9 +707,9 @@ async function projectNotificationChanges(
           ? (metadata.properties as Record<string, { hidden?: boolean }>)
           : relatedContexts.get(row.source)?.properties
         if (!sourceRow || properties?.[row.key]?.hidden || !Object.hasOwn(sourceRow, row.key)) return []
-        const value = sourceRow[row.key]
-        if (value !== null && !['string', 'number', 'boolean'].includes(typeof value)) return []
-        return [{ field: row.field, current: value === null ? '-' : String(value), incoming: '-' }]
+        const formatted = formatProjectedNotificationValue(sourceRow[row.key])
+        if (formatted === null) return []
+        return [{ field: row.field, current: formatted, incoming: '-' }]
       })
       result.set(userId, {
         changedFields: rows.map((row) => row.field).join(', ') || '-',

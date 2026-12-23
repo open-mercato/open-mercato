@@ -344,7 +344,7 @@ describe('batched conversation visibility', () => {
       ].filter((line) => line.includes('email conversation share grants truncated'))
       expect(loggedLines).toHaveLength(1)
       expect(loggedLines[0]).toContain('affectedViewers=2')
-      expect(loggedLines[0]).toContain('dropped=1')
+      expect(loggedLines[0]).toContain('maxDropped=1')
     } finally {
       stdoutSpy.mockRestore()
       stderrSpy.mockRestore()

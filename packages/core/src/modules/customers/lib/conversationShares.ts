@@ -162,7 +162,7 @@ export async function loadConversationVisibilityForViewers(
       if (affectedViewers > 0) {
         logger.warn('[internal] email conversation share grants truncated for read predicate', {
           tenantId: scope.tenantId, organizationId: scope.organizationId,
-          limit: SHARE_ARM_MAX, affectedViewers, dropped: maxDropped,
+          limit: SHARE_ARM_MAX, affectedViewers, maxDropped,
         })
       }
     }

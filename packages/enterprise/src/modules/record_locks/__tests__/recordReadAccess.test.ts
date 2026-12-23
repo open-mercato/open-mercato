@@ -923,3 +923,89 @@ test.each(['staff.timesheets.time_entry', 'staff.timesheets.time.entry'])(
     await expect(canReadRecordLockTarget(em, rbac, { ...target, resourceKind })).resolves.toBe(false)
   },
 )
+
+test('retains Date and object fields under an active field hook without serializing nested object internals', async () => {
+  const { em, findMetadata } = fixture(['*'])
+  const expectedCloseAt = new Date('2026-12-31T15:30:00.000Z')
+  findMetadata.mockImplementation((name: string) => (
+    name === 'CustomerDeal'
+      ? { class: name, properties: { deletedAt: {}, hiddenMeta: { hidden: true } } }
+      : undefined
+  ))
+  jest.mocked(findOneWithDecryption).mockResolvedValue({
+    id: resourceId,
+    title: 'Enterprise Renewal',
+    expectedCloseAt,
+    metadata: { internalSecret: 'do-not-serialize' },
+    hiddenMeta: { hiddenSecret: 'nope' },
+  } as never)
+  const otherUserId = '40000000-0000-4000-8000-000000000002'
+  const access = () => createRecordAccess({
+    fieldHook: {
+      governs: (entityId) => entityId === 'customers:customer_deal',
+      validateQuery: async () => {},
+      projectRows: async (_entityId, subject, rows) => {
+        if (subject.kind !== 'principal' || subject.userId !== userId) return rows
+        return rows.map((row) => {
+          const next = { ...row }
+          delete (next as Record<string, unknown>).metadata
+          return next
+        })
+      },
+    },
+  })
+
+  const changes = {
+    changedFields: 'Title, Expected Close At, Metadata, Hidden Meta',
+    changedRowsJson: JSON.stringify([
+      { field: 'Title', fieldKey: 'deal.title', current: '', incoming: '' },
+      { field: 'Expected Close At', fieldKey: 'deal.expectedCloseAt', current: '', incoming: '' },
+      { field: 'Metadata', fieldKey: 'deal.metadata', current: '', incoming: '' },
+      { field: 'Hidden Meta', fieldKey: 'deal.hiddenMeta', current: '', incoming: '' },
+    ]),
+  }
+
+  const result = await projectRecordLockNotificationChanges(
+    em,
+    { ...target, resourceKind: 'customers.deal' },
+    [userId, otherUserId],
+    changes,
+    access,
+  )
+
+  expect(result.get(otherUserId)).toEqual({
+    changedFields: 'Title, Expected Close At, Metadata',
+    changedRowsJson: JSON.stringify([
+      { field: 'Title', current: 'Enterprise Renewal', incoming: '-' },
+      { field: 'Expected Close At', current: '2026-12-31T15:30:00.000Z', incoming: '-' },
+      { field: 'Metadata', current: '-', incoming: '-' },
+    ]),
+  })
+  expect(result.get(otherUserId)!.changedRowsJson).not.toContain('do-not-serialize')
+  expect(result.get(userId)).toEqual({
+    changedFields: 'Title, Expected Close At',
+    changedRowsJson: JSON.stringify([
+      { field: 'Title', current: 'Enterprise Renewal', incoming: '-' },
+      { field: 'Expected Close At', current: '2026-12-31T15:30:00.000Z', incoming: '-' },
+    ]),
+  })
+
+  const dateOnlyResult = await projectRecordLockNotificationChanges(
+    em,
+    { ...target, resourceKind: 'customers.deal' },
+    [userId],
+    {
+      changedFields: 'Expected Close At',
+      changedRowsJson: JSON.stringify([
+        { field: 'Expected Close At', fieldKey: 'deal.expectedCloseAt', current: '', incoming: '' },
+      ]),
+    },
+    access,
+  )
+  expect(dateOnlyResult.get(userId)).toEqual({
+    changedFields: 'Expected Close At',
+    changedRowsJson: JSON.stringify([
+      { field: 'Expected Close At', current: '2026-12-31T15:30:00.000Z', incoming: '-' },
+    ]),
+  })
+})
