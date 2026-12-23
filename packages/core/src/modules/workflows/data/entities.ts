@@ -746,13 +746,15 @@ export class StepInstance {
   exitedAt?: Date | null
 
   /**
-   * @deprecated Written on the COMPLETED path only and `null` for any step that
-   * lasted 2^31 ms (~24.86 days) or longer, which a Postgres `integer` cannot
-   * hold. Derive the duration from `exitedAt - enteredAt` instead; the column
-   * is scheduled for removal no earlier than 0.11.0 (see UPGRADE_NOTES.md).
-   * earliest-removal=0.11.0
+   * @deprecated All application reads, writes, API, OpenAPI, UI, validator,
+   * and data-exit usages were removed in 0.12.0; only the physical
+   * `DROP COLUMN step_instances.execution_time_ms` remains. Mapped as
+   * `lazy: true` so default queries no longer select `execution_time_ms`,
+   * keeping 0.12.0 → 0.13.0 rolling upgrades zero-downtime. Derive step
+   * duration from `exitedAt - enteredAt` or read `STEP_EXITED`
+   * `eventData.executionTimeMs`. earliest-removal=0.13.0
    */
-  @Property({ name: 'execution_time_ms', type: 'integer', nullable: true })
+  @Property({ name: 'execution_time_ms', type: 'integer', nullable: true, lazy: true })
   executionTimeMs?: number | null
 
   @Property({ name: 'retry_count', type: 'integer', default: 0 })
