@@ -871,6 +871,7 @@ describe('DealDetailPage', () => {
 
   it('refreshes the deal after a people change so its lock token stays current', async () => {
     activeTabParam = 'people'
+    grantedFeatures = [...grantedFeatures, 'customers.people.view']
 
     renderWithProviders(<DealDetailPage params={{ id: 'deal-123' }} />)
 
