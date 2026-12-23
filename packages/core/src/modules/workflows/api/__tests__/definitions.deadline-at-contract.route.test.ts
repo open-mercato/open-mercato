@@ -100,7 +100,8 @@ describe('definition routes: an absolute deadline keeps the published response c
       count: jest.fn(async () => rows.length),
     }
     const commandBus = new CommandBus()
-    const container: { resolve: jest.Mock } = {
+    const container: { resolve: jest.Mock; hasRegistration: (name: string) => boolean } = {
+      hasRegistration: (name: string) => ['em', 'commandBus', 'dataEngine', 'eventBus', 'actionLogService', 'rbacService'].includes(name),
       resolve: jest.fn((name: string) => {
         if (name === 'em') return em
         if (name === 'commandBus') return commandBus

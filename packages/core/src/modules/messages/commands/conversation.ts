@@ -37,11 +37,13 @@ async function resolveConversationScope(
   if (!anchorMessage) throw new Error('Message not found')
   assertOrganizationAccess(input as MessageScopeInput, anchorMessage)
 
-  const anchorRecipient = await em.findOne(MessageRecipient, {
-    messageId: input.anchorMessageId,
-    recipientUserId: input.userId,
-    deletedAt: null,
-  })
+  const anchorRecipient = anchorMessage.isDraft
+    ? null
+    : await em.findOne(MessageRecipient, {
+        messageId: input.anchorMessageId,
+        recipientUserId: input.userId,
+        deletedAt: null,
+      })
 
   const anchorIsAuthor = anchorMessage.senderUserId === input.userId
     && !(await isTechnicalSenderMessage(container, em, input, anchorMessage))
@@ -118,10 +120,12 @@ async function resolveConversationScope(
   }
 
   const scopedMessages = Array.from(messagesById.values())
-  const messageIds = scopedMessages.map((message) => message.id)
-  const recipientRows = messageIds.length > 0
+  const recipientCandidateIds = scopedMessages
+    .filter((message) => !message.isDraft)
+    .map((message) => message.id)
+  const recipientRows = recipientCandidateIds.length > 0
     ? await em.find(MessageRecipient, {
-      messageId: { $in: messageIds },
+      messageId: { $in: recipientCandidateIds },
       recipientUserId: input.userId,
       deletedAt: null,
     })
@@ -344,11 +348,13 @@ const deleteConversationForActorCommand: CommandHandler<unknown, { ok: true; aff
     const deletedTargets: DeletedTarget[] = []
     await em.transactional(async (trx) => {
       for (const messageId of messageIdsToDelete) {
-        const recipient = await trx.findOne(MessageRecipient, {
-          messageId,
-          recipientUserId: input.userId,
-          deletedAt: null,
-        })
+        const recipient = scope.recipientMessageIds.has(messageId)
+          ? await trx.findOne(MessageRecipient, {
+              messageId,
+              recipientUserId: input.userId,
+              deletedAt: null,
+            })
+          : null
         if (recipient) {
           recipient.status = 'deleted'
           recipient.deletedAt = deletedNow

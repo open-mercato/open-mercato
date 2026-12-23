@@ -59,24 +59,30 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
     return Response.json({ error: 'Access denied' }, { status: 403 })
   }
 
-  const recipient = await em.findOne(MessageRecipient, {
-    messageId: params.id,
-    recipientUserId: scope.userId,
-    deletedAt: null,
-  })
-
-  // Same widening as the detail read (#6354): an operator who may open an
-  // inbound channel message must also see what it carries. Only an explicitly
-  // public message is opened this way, so another operator's internal note on
-  // the same thread stays participant-only.
   const isAuthor = message.senderUserId === scope.userId
     && !(await isTechnicalSenderMessage(ctx.container, em, scope, message))
-  const isParticipant = isAuthor || Boolean(recipient)
-  if (!isParticipant) {
-    const mayReadViaChannel = message.visibility === 'public'
-      && await hasChannelThreadReadAccess(ctx, scope, message)
-    if (!mayReadViaChannel) {
+  if (message.isDraft) {
+    if (!isAuthor) {
       return Response.json({ error: 'Access denied' }, { status: 403 })
+    }
+  } else {
+    const recipient = await em.findOne(MessageRecipient, {
+      messageId: params.id,
+      recipientUserId: scope.userId,
+      deletedAt: null,
+    })
+
+    // Same widening as the detail read (#6354): an operator who may open an
+    // inbound channel message must also see what it carries. Only an explicitly
+    // public message is opened this way, so another operator's internal note on
+    // the same thread stays participant-only.
+    const isParticipant = isAuthor || Boolean(recipient)
+    if (!isParticipant) {
+      const mayReadViaChannel = message.visibility === 'public'
+        && await hasChannelThreadReadAccess(ctx, scope, message)
+      if (!mayReadViaChannel) {
+        return Response.json({ error: 'Access denied' }, { status: 403 })
+      }
     }
   }
 

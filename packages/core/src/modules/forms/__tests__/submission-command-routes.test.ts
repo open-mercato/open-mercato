@@ -64,17 +64,20 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({ translate: (key: string) => key }),
 }))
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
-  createRequestContainer: async () => ({
-    resolve: (name: string) => {
-      if (name === 'commandBus') return mockBus
-      if (name === 'commandOperationStore') return mockStore
-      if (name === 'actionLogService') return { log: mockLog }
-      if (name === 'formsSubmissionService') return mockService
-      if (name === 'formsDistributionService') return mockDistribution
-      if (name === 'em') return { findOne: async () => ({ distributionId: actorId }) }
-      return undefined
-    },
-  }),
+  createRequestContainer: async () => {
+    const services = new Map<string, () => unknown>([
+      ['commandBus', () => mockBus],
+      ['commandOperationStore', () => mockStore],
+      ['actionLogService', () => ({ log: mockLog })],
+      ['formsSubmissionService', () => mockService],
+      ['formsDistributionService', () => mockDistribution],
+      ['em', () => ({ findOne: async () => ({ distributionId: actorId }) })],
+    ])
+    return {
+      hasRegistration: (name: string) => services.has(name),
+      resolve: (name: string) => services.get(name)?.(),
+    }
+  },
 }))
 
 function request(method: string, body?: unknown) {

@@ -107,7 +107,7 @@ import { runBulkDelete, groupBulkDeleteFailures } from '@open-mercato/ui/backend
 import {
   fetchAssignableStaffMembers,
   type AssignableStaffMember,
-} from '../../../../components/detail/assignableStaff'
+} from '@open-mercato/core/modules/customers/lib/assignableStaff'
 
 type PipelineRecord = { id: string; name: string; isDefault: boolean; stageProbabilitiesEnabled?: boolean }
 

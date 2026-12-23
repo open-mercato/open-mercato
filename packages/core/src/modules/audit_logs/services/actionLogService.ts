@@ -255,6 +255,13 @@ function readAuditHistoryRecord(value: unknown): Record<string, unknown> | null 
 }
 
 export class ActionLogService {
+  readonly recoveryTransactionVersion = '1' as const
+
+  async findForRecovery(id: string, scope: { tenantId: string; organizationId: string | null }, em: EntityManager): Promise<ActionLog | null> {
+    if (!em.isInTransaction()) throw new Error('[internal] Recovery source read requires an owned transaction')
+    return findOneWithDecryption(em, ActionLog, { id, ...scope, strippedAt: null, deletedAt: null }, undefined, { ...scope, encryptionService: this.tenantEncryptionService ?? null })
+  }
+
   constructor(
     private readonly em: EntityManager,
     private readonly tenantEncryptionService?: TenantDataEncryptionService,

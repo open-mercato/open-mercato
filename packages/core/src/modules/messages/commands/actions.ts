@@ -89,6 +89,7 @@ async function requireActionTarget(em: EntityManager, input: RecordTerminalActio
   )
   if (!message) throw new Error('Message not found')
   assertOrganizationAccess(input as MessageScopeInput, message)
+  if (message.isDraft) throw new Error('Access denied')
 
   const recipient = await em.findOne(MessageRecipient, {
     messageId: input.messageId,
@@ -113,6 +114,7 @@ async function requireActionMessage(em: EntityManager, input: ExecuteActionInput
   )
   if (!message) throw new Error('Message not found')
   assertOrganizationAccess(input as MessageScopeInput, message)
+  if (message.isDraft) throw new Error('Access denied')
   const recipient = await em.findOne(MessageRecipient, {
     messageId: input.messageId,
     recipientUserId: input.userId,

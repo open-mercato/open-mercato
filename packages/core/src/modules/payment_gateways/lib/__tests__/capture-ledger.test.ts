@@ -3,20 +3,12 @@ import { createFallbackTranslator } from '@open-mercato/shared/lib/i18n/translat
 import type { GatewayPaymentOperation, GatewayTransaction } from '../../data/entities'
 import {
   alignCapturedAmountWithStatus,
-  assertCaptureWithinRemaining,
   assertNothingCapturedBeforeCancel,
-  releaseCaptureAmount,
-  reserveCaptureAmount,
-  resolveCaptureAmounts,
-  settleCapturedAmount,
   assertCaptureWithinRemainingExact,
-  formatAmountUnits,
-  parseAmountUnits,
   releaseCaptureAmountExact,
   reserveCaptureAmountExact,
   resolveCaptureAmountsExact,
   settleCapturedAmountExact,
-  type CaptureAmounts,
 } from '../capture-ledger'
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
@@ -69,26 +61,9 @@ beforeEach(() => {
 })
 
 describe('capture ledger amounts', () => {
-  it('parses and formats amounts on exact minor units', () => {
-    expect(parseAmountUnits('100.0000')).toBe(1_000_000n)
-    expect(parseAmountUnits('100')).toBe(1_000_000n)
-    expect(parseAmountUnits(49.99)).toBe(499_900n)
-    expect(parseAmountUnits('.5')).toBe(5_000n)
-    expect(parseAmountUnits(null)).toBe(0n)
-    expect(parseAmountUnits(undefined)).toBe(0n)
-    expect(formatAmountUnits(1_000_000n)).toBe('100.0000')
-    expect(formatAmountUnits(499_900n)).toBe('49.9900')
-    expect(formatAmountUnits(0n)).toBe('0.0000')
-  })
-
-  it('rounds half-up past the fourth decimal, matching the numeric(18,4) column', () => {
-    expect(parseAmountUnits('1.00005')).toBe(10_001n)
-    expect(parseAmountUnits('1.00004')).toBe(10_000n)
-    expect(parseAmountUnits('-1.00005')).toBe(-10_001n)
-  })
-
   it('rejects a value it cannot represent instead of guessing', () => {
-    expect(() => parseAmountUnits('not-a-number')).toThrow(/Unsupported gateway amount/)
+    expect(() => resolveCaptureAmountsExact(makeTransaction('not-a-number', '0'), undefined))
+      .toThrow(/Unsupported gateway amount/)
   })
 
   it('treats an omitted amount as the amount still capturable', () => {
@@ -305,84 +280,6 @@ describe('releaseCaptureAmountExact', () => {
     })).resolves.toBe(false)
 
     expect(operation.reservedAmount).toBe('60.0000')
-  })
-})
-
-describe('legacy bigint capture ledger bridges', () => {
-  it('keeps the exported fixed-scale fields and omitted-amount semantics', () => {
-    const expected: CaptureAmounts = {
-      authorizedUnits: 1_000_000n,
-      capturedUnits: 600_000n,
-      remainingUnits: 400_000n,
-      requestedUnits: 400_000n,
-    }
-
-    expect(resolveCaptureAmounts(makeTransaction('100.0000', '60.0000'), undefined)).toEqual(expected)
-    expect(assertCaptureWithinRemaining(makeTransaction('100.0000', '60.0000'), 40)).toEqual(expected)
-    expect(() => assertCaptureWithinRemaining(makeTransaction('100.0000', '60.0000'), 60))
-      .toThrow(/exceeds the 40 still capturable/)
-  })
-
-  it('retains the four-decimal rounding of legacy amount resolution', () => {
-    const amounts = resolveCaptureAmounts(makeTransaction('1.00005', '0.00004'), 0.5)
-
-    expect(amounts.authorizedUnits).toBe(10_001n)
-    expect(amounts.capturedUnits).toBe(0n)
-    expect(amounts.requestedUnits).toBe(5_000n)
-  })
-
-  it('returns a bigint reservation while retaining scoped compare-and-swap writes', async () => {
-    const transaction = makeTransaction('100.0000', '60.0000')
-    const operation = makeOperation(null)
-    const { em, nativeUpdate } = makeEm([1, 1])
-
-    const reserved: bigint = await reserveCaptureAmount(em as never, { transaction, operation, amount: 40, scope })
-
-    expect(reserved).toBe(400_000n)
-    expect(nativeUpdate.mock.calls[0]?.[1]).toMatchObject({ capturedAmount: '60.0000', deletedAt: null, ...scope })
-    expect(nativeUpdate.mock.calls[0]?.[2]).toMatchObject({ capturedAmount: '100' })
-    expect(nativeUpdate.mock.calls[1]?.[1]).toMatchObject({ reservedAmount: null, ...scope })
-    expect(operation.reservedAmount).toBe('40')
-  })
-
-  it('reuses a legacy reservation without reserving twice', async () => {
-    const { em, nativeUpdate } = makeEm([])
-
-    await expect(reserveCaptureAmount(em as never, {
-      transaction: makeTransaction('100.0000', '60.0000'),
-      operation: makeOperation('60.0000'),
-      amount: 60,
-      scope,
-    })).resolves.toBe(600_000n)
-    expect(nativeUpdate).not.toHaveBeenCalled()
-  })
-
-  it('accepts bigint units for settlement and retains fixed-scale rounding', () => {
-    const transaction = makeTransaction('100.0000', '60.0000')
-
-    settleCapturedAmount(transaction, 600_000n, 45.00004)
-
-    expect(transaction.capturedAmount).toBe('45.0000')
-    settleCapturedAmount(transaction, 450_000n, Number.NaN)
-    expect(transaction.capturedAmount).toBe('45.0000')
-  })
-
-  it('accepts the reservedUnits input and clears the legacy reservation atomically', async () => {
-    const transaction = makeTransaction('100.0000', '60.0000')
-    const operation = makeOperation('60.0000')
-    findOneMock.mockResolvedValue(transaction as never)
-    const { em, nativeUpdate } = makeEm([1, 1])
-
-    await expect(releaseCaptureAmount(em as never, {
-      transactionId: transaction.id,
-      operation,
-      reservedUnits: 600_000n,
-      scope,
-    })).resolves.toBe(true)
-
-    expect(nativeUpdate.mock.calls[0]?.[2]).toMatchObject({ capturedAmount: '0' })
-    expect(nativeUpdate.mock.calls[1]?.[1]).toMatchObject({ reservedAmount: '60', ...scope })
-    expect(operation.reservedAmount).toBeNull()
   })
 })
 

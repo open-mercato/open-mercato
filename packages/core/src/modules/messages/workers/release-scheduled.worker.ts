@@ -1,5 +1,5 @@
 import type { JobContext, QueuedJob, WorkerMeta } from '@open-mercato/queue'
-import type { CommandBus } from '@open-mercato/shared/lib/commands/command-bus'
+import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { MESSAGES_SCHEDULED_RELEASE_QUEUE_NAME, RELEASE_SCHEDULED_COMMAND_ID } from '../lib/scheduledSend'
 
@@ -17,7 +17,10 @@ type ReleaseScheduledPayload = {
   organizationId?: string | null
 }
 
-type ContainerLike = { resolve: <T = unknown>(name: string) => T }
+type ContainerLike = {
+  resolve: <T = unknown>(name: string) => T
+  container?: CommandRuntimeContext['container']
+}
 
 type ReleaseScheduledResult = { released: string[]; reverted: string[]; returnedToDraft: string[] }
 
@@ -33,13 +36,13 @@ export default async function handle(
     return
   }
   const commandBus = ctx.resolve<CommandBus>('commandBus')
-  const containerProxy = { resolve: ctx.resolve.bind(ctx) }
+  const container = ctx.container ?? ({ resolve: ctx.resolve.bind(ctx) } as unknown as CommandRuntimeContext['container'])
   const { result } = await commandBus.execute<{ tenantId: string; organizationId: string | null }, ReleaseScheduledResult>(
     RELEASE_SCHEDULED_COMMAND_ID,
     {
       input: { tenantId, organizationId },
       ctx: {
-        container: containerProxy as never,
+        container,
         auth: null,
         tenantId,
         organizationScope: null,
