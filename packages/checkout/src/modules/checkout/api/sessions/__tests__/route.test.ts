@@ -33,10 +33,11 @@ jest.mock('../../../lib/sessionDeliveryOptions', () => ({
 
 type Row = Record<string, unknown>
 let sessions: Row[] = []
+let links: Row[] = []
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: async (_em: unknown, _entity: unknown, where: Row) =>
-    sessions.find((row) => Object.entries(where).every(([key, value]) => (key === 'deletedAt' ? row.deletedAt == null : row[key] === value))) ?? null,
+    ('slug' in where ? links : sessions).find((row) => Object.entries(where).every(([key, value]) => (key === 'deletedAt' ? row.deletedAt == null : row[key] === value))) ?? null,
 }))
 
 import { DefaultSalesCalculationService } from '@open-mercato/core/modules/sales/services/salesCalculationService'
@@ -156,6 +157,7 @@ beforeEach(() => {
   jest.clearAllMocks()
   mockGetCurrency.mockResolvedValue({ code: 'EUR', decimalPlaces: 2, symbol: null })
   sessions = [sessionRow()]
+  links = []
   consume = jest.fn(async () => allowed)
   limiterRegistered = true
   trustProxyDepth = 1
@@ -300,6 +302,85 @@ describe('POST /api/checkout/sessions', () => {
 
     storeContextService = { resolve: jest.fn(async () => ({ tenantId: TENANT_ID, organizationId: ORG_ID })) }
     expect((await create()).status).toBe(201)
+  })
+})
+
+describe('POST /api/checkout/sessions with a link', () => {
+  const LINK_ID = '66666666-6666-4666-8666-666666666666'
+  const createFromLink = (body: unknown = { source: 'link', slug: 'spring-bundle' }, headers: Record<string, string> = {}) =>
+    createSession(request('', { method: 'POST', headers, body }))
+
+  beforeEach(() => {
+    links = [{ id: LINK_ID, slug: 'spring-bundle', tenantId: TENANT_ID, organizationId: ORG_ID, deletedAt: null }]
+  })
+
+  it('opens the link in its own scope, runs the guards with it and ignores X-Cart-Token', async () => {
+    const response = await createFromLink(undefined, { 'X-Cart-Token': 'cart-token' })
+
+    expect(response.status).toBe(201)
+    expect((await response.json()).token).toBe('plaintext-token')
+    expect(cartService?.resolveCheckoutCartByToken).not.toHaveBeenCalled()
+    expect(mockRunRouteMutationGuards).toHaveBeenCalledWith(expect.objectContaining({
+      auth: { userId: 'anonymous', tenantId: TENANT_ID, organizationId: ORG_ID, userFeatures: [] },
+      input: expect.objectContaining({ resourceKind: 'checkout.session', resourceId: null, operation: 'create' }),
+    }))
+    expect(execute).toHaveBeenCalledWith('checkout.session.create', expect.objectContaining({
+      input: { source: 'link', linkId: LINK_ID, tenantId: TENANT_ID, organizationId: ORG_ID, request: expect.any(Request) },
+      ctx: expect.objectContaining({ selectedOrganizationId: ORG_ID, tenantId: TENANT_ID, auth: null }),
+    }))
+    expect(runAfterSuccess).toHaveBeenCalledWith(SESSION_ID)
+  })
+
+  it('answers the uniform 404 for an unknown slug', async () => {
+    const response = await createFromLink({ source: 'link', slug: 'unknown' })
+    expect(response.status).toBe(404)
+    expect(await response.json()).toEqual(NOT_FOUND)
+    expect(execute).not.toHaveBeenCalled()
+  })
+
+  it('answers 400 invalid_request for a link body outside the strict union', async () => {
+    for (const body of [{ source: 'link' }, { source: 'link', slug: 'x'.repeat(201) }, { source: 'link', slug: 'spring-bundle', lines: [] }]) {
+      const response = await createFromLink(body)
+      expect(response.status).toBe(400)
+      expect((await response.json()).error).toBe('invalid_request')
+    }
+    expect(execute).not.toHaveBeenCalled()
+  })
+
+  it('answers the uniform 404 for a link of another tenant behind this storefront host, before the guards', async () => {
+    storeContextService = { resolve: jest.fn(async () => ({ tenantId: 'other-tenant', organizationId: ORG_ID })) }
+    const response = await createFromLink()
+    expect(response.status).toBe(404)
+    expect(await response.json()).toEqual(NOT_FOUND)
+    expect(mockRunRouteMutationGuards).not.toHaveBeenCalled()
+    expect(execute).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['link_password_required', 403],
+    ['link_unavailable', 422],
+    ['link_usage_limit_reached', 409],
+    ['sales_channel_unresolved', 422],
+  ])('maps the command refusal %s to its §9.2 body', async (code, status) => {
+    execute.mockRejectedValueOnce(new CrudHttpError(status, { error: '[internal] x', code }))
+    const response = await createFromLink()
+    expect(response.status).toBe(status)
+    expect(await response.json()).toEqual({ error: code, message: `t(checkout.sessions.errors.${code})` })
+  })
+
+  it('keys the create limit per IP when one is known, and by the slug hash when none is', async () => {
+    await createFromLink()
+    expect(consume.mock.calls[0][0]).toBe('checkout-session-create:203.0.113.10')
+
+    trustProxyDepth = 0
+    links.push({ id: 'link-2', slug: 'autumn-bundle', tenantId: TENANT_ID, organizationId: ORG_ID, deletedAt: null })
+    await createFromLink()
+    await createFromLink({ source: 'link', slug: 'autumn-bundle' })
+    const keys = consume.mock.calls.slice(1).map(([key]) => key as string)
+    expect(keys[0]).toMatch(/^checkout-session-create:link:[0-9a-f]{64}$/)
+    expect(keys[1]).toMatch(/^checkout-session-create:link:[0-9a-f]{64}$/)
+    expect(keys[0]).not.toBe(keys[1])
+    expect(keys.join(' ')).not.toContain('bundle')
   })
 })
 
