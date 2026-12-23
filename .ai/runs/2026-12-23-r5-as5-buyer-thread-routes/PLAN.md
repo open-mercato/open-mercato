@@ -27,7 +27,7 @@
 | 3 | 3.1 | Playwright TC-ASSIST-008 buyer thread routes | inline | done | feba88dc64 |
 | 3 | 3.2 | Playwright TC-ASSIST-009 buyer thread races | inline | done | d6486bd47e |
 | 3 | 3.3 | Upgrade note fragment assisted-selling-buyer-thread-routes | inline | done | 5621ef717e |
-| 3 | 3.4-gate-fix | Name the tenant in the buyer command contexts (auth-null-command-context guard) | inline | done | pending |
+| 3 | 3.4-gate-fix | Name the tenant in the buyer command contexts (auth-null-command-context guard) | inline | done | 51fbce5946 |
 
 ## Goal
 

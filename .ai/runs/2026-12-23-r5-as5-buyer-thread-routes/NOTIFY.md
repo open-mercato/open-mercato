@@ -14,3 +14,8 @@
 ## 2026-12-23T15:58:35Z — checkpoint 2
 - Steps 2.6–2.8 verified (Phase 2 close): assisted-selling 563/563, typecheck, generate without drift, core guard suites 520/520. UI pass skipped: no UI.
 - Decision: an invalid `since` is a zod validation error (400 invalidInput with issues, §6.10 "a `since` this route did not issue"); it is checked after the binding and before the thread read.
+
+## 2026-12-23T18:38:15Z — final gate
+- Validation commands: build:packages, generate, i18n x3, typecheck, build:app (16 GB heap) pass. `yarn test`: one real failure fixed (3.4-gate-fix, auth-null command context without tenantId); remaining failures pre-existing (module-facts bc-guard CPU 102 s vs 90 s, Polish-locale cli/core tests, create-app bwrap sandbox).
+- Card extras pass: module-coupling, money check, db:generate (assisted_selling no changes; unrelated output deleted).
+- Playwright on an ephemeral stack: TC-ASSIST-002/006/008/009 6 passed, 1 skipped (rate-limit mode). UI/DS pass skipped: no UI.
