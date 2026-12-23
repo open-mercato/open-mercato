@@ -122,6 +122,8 @@ test('TC-CART-ADM-07: admin cart list, detail, Re-price conflict bar and the vie
       await applySelectFilter(page, 'Status', 'Abandoned')
       await expect(rows).toHaveCount(1, { timeout: 15_000 })
       await expect(rows.first()).toContainText('Abandoned')
+      await applySelectFilter(page, 'Status', 'Expired')
+      await expect(page.getByText('No carts match these filters.')).toBeVisible({ timeout: 15_000 })
 
       await page.goto(LIST_PATH)
       await expect(rows).toHaveCount(3, { timeout: 30_000 })
@@ -133,10 +135,24 @@ test('TC-CART-ADM-07: admin cart list, detail, Re-price conflict bar and the vie
       await expect(rows).toHaveCount(3, { timeout: 30_000 })
       await rows.filter({ hasText: 'Active' }).filter({ hasText: 'Storefront' }).first().click()
       await expect(page).toHaveURL(new RegExp(`/backend/cart/carts/${basket.cartId}$`), { timeout: 15_000 })
-      await expect(page.getByTestId('cart-admin-line')).toHaveCount(1, { timeout: 15_000 })
-      await expect(page.getByTestId('cart-admin-line').first()).toContainText(`QA Cart Product adm07 ${stamp}`)
+      await expect(page.getByTestId('cart-admin-lines').locator('tbody tr')).toHaveCount(1, { timeout: 15_000 })
+      await expect(page.getByTestId('cart-admin-lines').locator('tbody tr').first()).toContainText(`QA Cart Product adm07 ${stamp}`)
       await expect(page.getByText('Storefront', { exact: true })).toBeVisible()
       await expect(page.getByText('storefront', { exact: true })).toHaveCount(0)
+      await page.screenshot({ path: test.info().outputPath('cart-detail-desktop.png'), fullPage: true })
+    })
+
+    await test.step('a failed detail request shows an error instead of leaving the loading state', async () => {
+      const detailUrl = `**/api/cart/carts/${basket.cartId}`
+      await page.route(detailUrl, (route) => route.abort('failed'))
+      try {
+        await page.goto(`${LIST_PATH}/${basket.cartId}`)
+        await expect(page.getByText('Failed to load the cart.')).toBeVisible({ timeout: 15_000 })
+        await expect(page.getByText('Loading cart...')).toHaveCount(0)
+        await page.screenshot({ path: test.info().outputPath('cart-detail-error.png'), fullPage: true })
+      } finally {
+        await page.unroute(detailUrl)
+      }
     })
 
     await test.step('Re-price on a stale version shows the conflict bar and no success; after a refresh it succeeds', async () => {
@@ -156,6 +172,11 @@ test('TC-CART-ADM-07: admin cart list, detail, Re-price conflict bar and the vie
       await expect(reprice).toBeEnabled({ timeout: 30_000 })
       await reprice.click()
       await expect(page.getByText('Cart re-priced.')).toBeVisible({ timeout: 15_000 })
+      await page.setViewportSize({ width: 390, height: 844 })
+      await expect(page.getByTestId('cart-admin-lines').locator('tbody tr')).toHaveCount(1)
+      await expect(reprice).toBeVisible()
+      await page.screenshot({ path: test.info().outputPath('cart-detail-mobile.png'), fullPage: true })
+      await page.setViewportSize({ width: 1280, height: 900 })
     })
 
     await test.step('a cart.carts.view-only role sees the detail without the Re-price action', async () => {
@@ -169,7 +190,7 @@ test('TC-CART-ADM-07: admin cart list, detail, Re-price conflict bar and the vie
       )
       await page.goto(`${LIST_PATH}/${basket.cartId}`)
       await chromeLoaded
-      await expect(page.getByTestId('cart-admin-line').first()).toBeVisible({ timeout: 30_000 })
+      await expect(page.getByTestId('cart-admin-lines').locator('tbody tr').first()).toBeVisible({ timeout: 30_000 })
       await expect(page.getByRole('button', { name: 'Re-price' })).toHaveCount(0)
     })
   } finally {

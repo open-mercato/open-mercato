@@ -2,6 +2,8 @@
 
 import * as React from 'react'
 import Link from 'next/link'
+import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
+import { DataTable } from '@open-mercato/ui/backend/DataTable'
 import { Page, PageBody, PageHeader } from '@open-mercato/ui/backend/Page'
 import { SectionHeader } from '@open-mercato/ui/backend/SectionHeader'
 import { ErrorMessage, LoadingMessage, RecordNotFoundState, TabEmptyState } from '@open-mercato/ui/backend/detail'
@@ -9,7 +11,6 @@ import { Alert, AlertDescription, AlertTitle } from '@open-mercato/ui/primitives
 import { Button } from '@open-mercato/ui/primitives/button'
 import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
 import { Tag } from '@open-mercato/ui/primitives/tag'
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@open-mercato/ui/primitives/table'
 import { apiCall, apiCallOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
@@ -36,7 +37,7 @@ import {
   pickExactAmount,
   resolveCartCustomerLabel,
   translateCartEnum,
-} from '../../../../components/adminCartDisplay'
+} from '@open-mercato/cart/modules/cart/components/adminCartDisplay'
 
 const MANAGE_FEATURE = 'cart.carts.manage'
 const PROPOSALS_VIEW_FEATURE = 'cart.proposals.view'
@@ -140,6 +141,9 @@ export default function CartAdminDetailPage({ params }: { params?: { id?: string
   const t = useT()
   const locale = useLocale()
   const cartId = params?.id ?? ''
+  const activeCartId = React.useRef<string | null>(cartId)
+  activeCartId.current = cartId
+  React.useEffect(() => () => { activeCartId.current = null }, [])
   const { payload: backendChromePayload, isReady: backendChromeReady } = useBackendChrome()
   const canManage = backendChromeReady && hasFeature(backendChromePayload?.grantedFeatures, MANAGE_FEATURE)
   const canViewProposals = backendChromeReady && hasFeature(backendChromePayload?.grantedFeatures, PROPOSALS_VIEW_FEATURE)
@@ -162,18 +166,24 @@ export default function CartAdminDetailPage({ params }: { params?: { id?: string
         setState({ kind: 'notFound' })
         return
       }
-      const call = await apiCall<CartAdminDetailResponse>(`/api/cart/carts/${encodeURIComponent(cartId)}`)
-      if (cancelled) return
-      if (call.status === 404) {
-        setState({ kind: 'notFound' })
-        return
+      try {
+        const call = await apiCall<CartAdminDetailResponse>(`/api/cart/carts/${encodeURIComponent(cartId)}`)
+        if (cancelled) return
+        if (call.status === 404) {
+          setState({ kind: 'notFound' })
+          return
+        }
+        if (!call.ok || !call.result?.cart) {
+          const serverMessage = call.status === 403 ? readServerError(call.result) : null
+          setState({ kind: 'error', message: serverMessage ?? t('cart.admin.detail.errors.load', 'Failed to load the cart.') })
+          return
+        }
+        setState({ kind: 'ready', data: call.result })
+      } catch (error) {
+        if (cancelled) return
+        const forbiddenMessage = error instanceof Error && 'status' in error && error.status === 403 ? error.message : null
+        setState({ kind: 'error', message: forbiddenMessage ?? t('cart.admin.detail.errors.load', 'Failed to load the cart.') })
       }
-      if (!call.ok || !call.result?.cart) {
-        const serverMessage = call.status === 403 ? readServerError(call.result) : null
-        setState({ kind: 'error', message: serverMessage ?? t('cart.admin.detail.errors.load', 'Failed to load the cart.') })
-        return
-      }
-      setState({ kind: 'ready', data: call.result })
     }
     void load()
     return () => {
@@ -197,14 +207,18 @@ export default function CartAdminDetailPage({ params }: { params?: { id?: string
     if (!readyCart || isRepricing) return
     setIsRepricing(true)
     try {
-      const call = await runMutation({
-        operation: () =>
-          withScopedApiRequestHeaders(buildOptimisticLockHeader(readyCart.updatedAt), () =>
+      let returnedWarnings: WarningRow[] = []
+      await runMutation({
+        operation: async () => {
+          const call = await withScopedApiRequestHeaders(buildOptimisticLockHeader(readyCart.updatedAt), () =>
             apiCallOrThrow<CartRepriceResponse>(`/api/cart/carts/${encodeURIComponent(readyCart.id)}/reprice`, {
               method: 'POST',
               body: '{}',
             }),
-          ),
+          )
+          returnedWarnings = Array.isArray(call.result?.warnings) ? call.result.warnings : []
+          return call
+        },
         context: {
           formId: REPRICE_CONTEXT_ID,
           resourceKind: 'cart.cart',
@@ -212,23 +226,93 @@ export default function CartAdminDetailPage({ params }: { params?: { id?: string
           retryLastMutation,
         },
         mutationPayload: {},
+        isCurrent: () => activeCartId.current === readyCart.id,
+        onSuccess: () => {
+          setRepriceWarnings(returnedWarnings)
+          flash(
+            returnedWarnings.length > 0
+              ? t('cart.admin.detail.flash.repricedWithWarnings', 'Cart re-priced. Check the warnings.')
+              : t('cart.admin.detail.flash.repriced', 'Cart re-priced.'),
+            returnedWarnings.length > 0 ? 'warning' : 'success',
+          )
+          reload()
+        },
       })
-      const returnedWarnings = Array.isArray(call.result?.warnings) ? call.result.warnings : []
-      setRepriceWarnings(returnedWarnings)
-      flash(
-        returnedWarnings.length > 0
-          ? t('cart.admin.detail.flash.repricedWithWarnings', 'Cart re-priced. Check the warnings.')
-          : t('cart.admin.detail.flash.repriced', 'Cart re-priced.'),
-        returnedWarnings.length > 0 ? 'warning' : 'success',
-      )
-      reload()
     } catch (error) {
+      if (activeCartId.current !== readyCart.id) return
       if (surfaceRecordConflict(error, t, { onRefresh: reload })) return
       flash(readServerError(error) ?? t('cart.admin.detail.errors.reprice', 'Failed to re-price the cart.'), 'error')
     } finally {
       setIsRepricing(false)
     }
   }, [isRepricing, readyCart, reload, retryLastMutation, runMutation, t])
+
+
+  const lineColumns = React.useMemo<ColumnDef<CartLineRow>[]>(() => [
+    {
+      accessorKey: 'name',
+      header: t('cart.admin.detail.lines.product', 'Product'),
+      cell: ({ row }) => (
+        <div>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-foreground">{row.original.name}</span>
+            {row.original.unitPriceOverride ? (
+              <Tag variant="info">{t('cart.admin.detail.priceOverride', 'Price set by staff')}</Tag>
+            ) : null}
+          </div>
+          {row.original.sku ? <span className="text-xs text-muted-foreground">{row.original.sku}</span> : null}
+        </div>
+      ),
+    },
+    {
+      accessorKey: 'quantity',
+      header: () => <span className="block text-right">{t('cart.admin.detail.lines.quantity', 'Quantity')}</span>,
+      cell: ({ row }) => <span className="block text-right tabular-nums">{formatCartQuantity(row.original.quantity, locale)}</span>,
+    },
+    {
+      id: 'total',
+      header: () => <span className="block text-right">{t('cart.admin.detail.lines.total', 'Line total')}</span>,
+      cell: ({ row }) => (
+        <span className="block text-right tabular-nums">
+          {formatCurrency(
+            pickExactAmount(row.original.lineTotals?.grossAmountExact, row.original.lineTotals?.grossAmount),
+            readyCart?.currencyCode,
+            locale,
+          ) ?? '—'}
+        </span>
+      ),
+    },
+  ], [locale, readyCart?.currencyCode, t])
+
+  const mergeColumns = React.useMemo<ColumnDef<MergeLogRow>[]>(() => [
+    {
+      accessorKey: 'strategy',
+      header: t('cart.admin.detail.mergeLog.strategy', 'Strategy'),
+      cell: ({ row }) => translateCartEnum(CART_MERGE_STRATEGY_LABELS, row.original.strategy, t),
+    },
+    {
+      accessorKey: 'mergedByActorType',
+      header: t('cart.admin.detail.mergeLog.actor', 'Merged by'),
+      cell: ({ row }) => translateCartEnum(CART_MERGE_ACTOR_LABELS, row.original.mergedByActorType, t),
+    },
+    {
+      accessorKey: 'createdAt',
+      header: t('cart.admin.detail.mergeLog.date', 'Date'),
+      cell: ({ row }) => <span className="text-muted-foreground">{formatDisplayDateTime(row.original.createdAt, locale) ?? row.original.createdAt}</span>,
+    },
+    {
+      accessorKey: 'proposalCartId',
+      header: t('cart.admin.detail.mergeLog.proposal', 'Proposal'),
+      cell: ({ row }) => row.original.proposalCartId && canViewProposals ? (
+        <Link
+          href={`/backend/cart/carts/${encodeURIComponent(row.original.proposalCartId)}`}
+          className="text-primary underline-offset-4 hover:underline"
+        >
+          {t('cart.admin.detail.mergeLog.openProposal', 'Open proposal')}
+        </Link>
+      ) : <span className="text-muted-foreground">—</span>,
+    },
+  ], [canViewProposals, locale, t])
 
   if (state.kind === 'loading') {
     return (
@@ -355,39 +439,8 @@ export default function CartAdminDetailPage({ params }: { params?: { id?: string
           {cart.lines.length === 0 ? (
             <TabEmptyState title={t('cart.admin.detail.noLines', 'This cart has no lines.')} />
           ) : (
-            <div className="overflow-x-auto rounded-md border border-border">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>{t('cart.admin.detail.lines.product', 'Product')}</TableHead>
-                    <TableHead className="text-right">{t('cart.admin.detail.lines.quantity', 'Quantity')}</TableHead>
-                    <TableHead className="text-right">{t('cart.admin.detail.lines.total', 'Line total')}</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {cart.lines.map((line) => (
-                    <TableRow key={line.id} data-testid="cart-admin-line">
-                      <TableCell>
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-foreground">{line.name}</span>
-                          {line.unitPriceOverride ? (
-                            <Tag variant="info">{t('cart.admin.detail.priceOverride', 'Price set by staff')}</Tag>
-                          ) : null}
-                        </div>
-                        {line.sku ? <span className="text-xs text-muted-foreground">{line.sku}</span> : null}
-                      </TableCell>
-                      <TableCell className="text-right tabular-nums">{formatCartQuantity(line.quantity, locale)}</TableCell>
-                      <TableCell className="text-right tabular-nums">
-                        {formatCurrency(
-                          pickExactAmount(line.lineTotals?.grossAmountExact, line.lineTotals?.grossAmount),
-                          cart.currencyCode,
-                          locale,
-                        ) ?? '—'}
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
+            <div data-testid="cart-admin-lines">
+              <DataTable<CartLineRow> data={cart.lines} columns={lineColumns} embedded sortable={false} disableRowClick />
             </div>
           )}
         </section>
@@ -434,40 +487,8 @@ export default function CartAdminDetailPage({ params }: { params?: { id?: string
           {mergeLogEntries.length === 0 ? (
             <TabEmptyState title={t('cart.admin.detail.noMergeLog', 'This cart was never merged.')} />
           ) : (
-            <div className="overflow-x-auto rounded-md border border-border">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>{t('cart.admin.detail.mergeLog.strategy', 'Strategy')}</TableHead>
-                    <TableHead>{t('cart.admin.detail.mergeLog.actor', 'Merged by')}</TableHead>
-                    <TableHead>{t('cart.admin.detail.mergeLog.date', 'Date')}</TableHead>
-                    <TableHead>{t('cart.admin.detail.mergeLog.proposal', 'Proposal')}</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {mergeLogEntries.map((entry) => (
-                    <TableRow key={entry.id} data-testid="cart-admin-merge-entry">
-                      <TableCell>{translateCartEnum(CART_MERGE_STRATEGY_LABELS, entry.strategy, t)}</TableCell>
-                      <TableCell>{translateCartEnum(CART_MERGE_ACTOR_LABELS, entry.mergedByActorType, t)}</TableCell>
-                      <TableCell className="text-muted-foreground">
-                        {formatDisplayDateTime(entry.createdAt, locale) ?? entry.createdAt}
-                      </TableCell>
-                      <TableCell>
-                        {entry.proposalCartId && canViewProposals ? (
-                          <Link
-                            href={`/backend/cart/carts/${encodeURIComponent(entry.proposalCartId)}`}
-                            className="text-primary underline-offset-4 hover:underline"
-                          >
-                            {t('cart.admin.detail.mergeLog.openProposal', 'Open proposal')}
-                          </Link>
-                        ) : (
-                          <span className="text-muted-foreground">—</span>
-                        )}
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
+            <div data-testid="cart-admin-merge-log">
+              <DataTable<MergeLogRow> data={mergeLogEntries} columns={mergeColumns} embedded sortable={false} disableRowClick />
             </div>
           )}
         </section>

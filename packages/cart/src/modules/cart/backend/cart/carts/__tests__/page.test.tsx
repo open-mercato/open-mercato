@@ -47,6 +47,7 @@ jest.mock('@open-mercato/ui/backend/Page', () => ({
 }))
 
 jest.mock('@open-mercato/ui/backend/DataTable', () => ({
+  ...jest.requireActual('@open-mercato/ui/backend/DataTable'),
   DataTable: (props: CapturedTableProps) => {
     tableProps.current = props
     return (
@@ -154,6 +155,12 @@ describe('CartAdminListPage', () => {
     await renderPage()
     expect(tableProps.current?.entityId).toBe('cart:cart')
     expect(tableProps.current?.extensionTableId).toBe('cart.carts')
+  })
+
+  it('preserves namespace enrichments for injected columns and actions', async () => {
+    mockList([cartRow({ _partner: { priority: 'urgent' } })])
+    await renderPage()
+    await waitFor(() => expect(tableProps.current?.data[0]?._partner).toEqual({ priority: 'urgent' }))
   })
 
   it('shows "required", never "decided", for a basket with requiresApproval and no approvalId (#8415)', async () => {

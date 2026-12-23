@@ -15,7 +15,23 @@ const apiCallMock = jest.fn()
 const apiCallOrThrowMock = jest.fn()
 const flashMock = jest.fn()
 const surfaceRecordConflictMock = jest.fn((_error: unknown, _t: unknown, _options?: unknown) => false)
-const runMutationMock = jest.fn(async ({ operation }: { operation: () => Promise<unknown> }) => operation())
+type MutationInput = { operation: () => Promise<unknown>; onSuccess?: () => void; isCurrent?: () => boolean }
+const runMutationMock = jest.fn(async ({ operation, onSuccess, isCurrent }: MutationInput) => {
+  if (isCurrent?.() === false) throw new DOMException('[internal] Stale mutation', 'AbortError')
+  const result = await operation()
+  if (isCurrent?.() !== false) onSuccess?.()
+  return result
+})
+
+jest.mock('@open-mercato/ui/backend/DataTable', () => ({
+  DataTable: ({ data, columns }: { data: Array<Record<string, unknown>>; columns: Array<{ id?: string; accessorKey?: string; cell?: (context: { row: { original: Record<string, unknown> } }) => React.ReactNode }> }) => (
+    <table><tbody>{data.map((row) => (
+      <tr key={String(row.id)}>{columns.map((column) => (
+        <td key={column.id ?? column.accessorKey}>{column.cell?.({ row: { original: row } })}</td>
+      ))}</tr>
+    ))}</tbody></table>
+  ),
+}))
 
 jest.mock('next/link', () => ({ children, href, className }: { children: React.ReactNode; href: string; className?: string }) => (
   <a href={href} className={className}>
@@ -229,6 +245,54 @@ describe('CartAdminDetailPage', () => {
     })
   })
 
+  it('refreshes the version and warnings after a guarded mutation retry succeeds', async () => {
+    grantedFeatures = ['cart.carts.manage']
+    mockDetail(makeDetail())
+    apiCallOrThrowMock.mockRejectedValueOnce(new Error('blocked'))
+    await renderReady()
+    fireEvent.click(screen.getByRole('button', { name: 'Re-price' }))
+    await waitFor(() => expect(runMutationMock).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(flashMock).toHaveBeenCalledWith('Failed to re-price the cart.', 'error'))
+    const request = runMutationMock.mock.calls[0][0]
+    apiCallOrThrowMock.mockResolvedValue({ ok: true, status: 200, result: { warnings: [{ code: 'warning', message: 'Retry warning' }] } })
+    apiCallMock.mockClear()
+    await React.act(async () => { await runMutationMock(request) })
+    await waitFor(() => expect(apiCallMock).toHaveBeenCalledTimes(1))
+    expect(flashMock).toHaveBeenCalledWith('Cart re-priced. Check the warnings.', 'warning')
+    expect(screen.getByTestId('cart-admin-warnings')).toHaveTextContent('Retry warning')
+  })
+
+  it('refuses a guarded retry after navigation to a different cart', async () => {
+    grantedFeatures = ['cart.carts.manage']
+    mockDetail(makeDetail())
+    apiCallOrThrowMock.mockRejectedValueOnce(new Error('blocked'))
+    const { rerender } = render(<CartAdminDetailPage params={{ id: CART_ID }} />)
+    await screen.findByRole('button', { name: 'Re-price' })
+    fireEvent.click(screen.getByRole('button', { name: 'Re-price' }))
+    await waitFor(() => expect(flashMock).toHaveBeenCalledWith('Failed to re-price the cart.', 'error'))
+    const request = runMutationMock.mock.calls[0][0]
+    mockDetail(makeDetail({ id: TARGET_ID }))
+    rerender(<CartAdminDetailPage params={{ id: TARGET_ID }} />)
+    await waitFor(() => expect(screen.queryByTestId('loading')).not.toBeInTheDocument())
+    apiCallOrThrowMock.mockClear()
+    await expect(runMutationMock(request)).rejects.toMatchObject({ name: 'AbortError' })
+    expect(apiCallOrThrowMock).not.toHaveBeenCalled()
+  })
+
+  it('renders the translated forbidden error when apiCall rejects with ForbiddenError', async () => {
+    apiCallMock.mockRejectedValue(Object.assign(new Error('Keine Berechtigung für Vorschläge.'), { name: 'ForbiddenError', status: 403 }))
+    render(<CartAdminDetailPage params={{ id: CART_ID }} />)
+    expect(await screen.findByTestId('error-message')).toHaveTextContent('Keine Berechtigung für Vorschläge.')
+    expect(screen.queryByTestId('loading')).not.toBeInTheDocument()
+  })
+
+  it('leaves loading and renders an error when the detail request rejects', async () => {
+    apiCallMock.mockRejectedValue(new TypeError('Failed to fetch'))
+    render(<CartAdminDetailPage params={{ id: CART_ID }} />)
+    expect(await screen.findByTestId('error-message')).toHaveTextContent('Failed to load the cart.')
+    expect(screen.queryByTestId('loading')).not.toBeInTheDocument()
+  })
+
   it('renders localized channel, merge strategy, merge actor and approval status (#8420)', async () => {
     mockDetail(
       makeDetail(
@@ -244,7 +308,7 @@ describe('CartAdminDetailPage', () => {
     await renderReady()
     expect(screen.getByText('Pay link')).toBeInTheDocument()
     expect(screen.queryByText('pay_link')).not.toBeInTheDocument()
-    const entry = screen.getByTestId('cart-admin-merge-entry')
+    const entry = screen.getByRole('row', { name: /Customer cart kept/ })
     expect(entry).toHaveTextContent('Customer cart kept')
     expect(entry).toHaveTextContent('AI agent')
     expect(entry).not.toHaveTextContent('keep_target')
@@ -308,7 +372,7 @@ describe('CartAdminDetailPage', () => {
       }),
     )
     await renderReady()
-    const [first, second] = screen.getAllByTestId('cart-admin-line')
+    const [first, second] = screen.getByTestId('cart-admin-lines').querySelectorAll('tbody tr')
     expect(first).toHaveTextContent('999,999,999,999.9999')
     expect(first).toHaveTextContent('$9,007,199,254,740,993.25')
     expect(first).toHaveTextContent('Price set by staff')

@@ -4,7 +4,7 @@ import * as React from 'react'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import type { SortingState } from '@tanstack/react-table'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
-import { DataTable } from '@open-mercato/ui/backend/DataTable'
+import { DataTable, withDataTableNamespaces } from '@open-mercato/ui/backend/DataTable'
 import type { FilterDef, FilterValues } from '@open-mercato/ui/backend/FilterBar'
 import { ListEmptyState } from '@open-mercato/ui/backend/filters/ListEmptyState'
 import { RowActions } from '@open-mercato/ui/backend/RowActions'
@@ -34,7 +34,7 @@ import {
   translateCartEnum,
   type CartApprovalBadgeState,
   type CartTranslate,
-} from '../../../components/adminCartDisplay'
+} from '@open-mercato/cart/modules/cart/components/adminCartDisplay'
 
 const logger = createLogger('cart').child({ component: 'admin-cart-list' })
 
@@ -79,7 +79,7 @@ function readAmount(item: Record<string, unknown>, field: string): string | null
 }
 
 function mapApiCart(item: Record<string, unknown>): CartAdminRow {
-  return {
+  return withDataTableNamespaces({
     id: readString(item, 'id') ?? '',
     kind: readString(item, 'kind') ?? 'basket',
     status: readString(item, 'status') ?? '',
@@ -95,7 +95,7 @@ function mapApiCart(item: Record<string, unknown>): CartAdminRow {
     lineCount: typeof item.lineCount === 'number' ? item.lineCount : 0,
     lastActivityAt: readString(item, 'lastActivityAt'),
     expiresAt: readString(item, 'expiresAt'),
-  }
+  }, item)
 }
 
 type ListBadge = { variant: StatusBadgeVariant; label: string }
