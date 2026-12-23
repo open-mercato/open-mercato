@@ -110,10 +110,16 @@ export default function ProfileTimeZonePage() {
   ], [locale, pickerId, settings, t, timezoneOptions])
 
   const handleSubmit = React.useCallback(async (values: TimeZoneFormValues) => {
-    const draft = draftTimezone.current?.value.trim().toLowerCase()
-    const choice = draft
-      ? timezoneOptions.find((option) => option.label.toLowerCase() === draft)?.value
-      : (draft ?? values.timezone)
+    const rawDraft = draftTimezone.current?.value.trim()
+    const normalizedDraft = rawDraft?.toLowerCase().replace(/_/g, ' ').replace(/\s+/g, ' ').trim()
+    const choice = rawDraft
+      ? (
+        timezoneOptions.find((option) => option.label.toLowerCase() === rawDraft.toLowerCase())?.value
+        ?? (normalizedDraft
+          ? timezoneOptions.find((option) => option.label.toLowerCase().replace(/_/g, ' ').replace(/\s+/g, ' ').trim() === normalizedDraft)?.value
+          : undefined)
+      )
+      : (rawDraft ?? values.timezone)
     if (choice === undefined) {
       const message = t('auth.profile.errors.timeZone', 'Choose a time zone from the list.')
       throw createCrudFormError(message, { timezone: message })

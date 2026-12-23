@@ -140,6 +140,11 @@ export type ReleaseInTransactionOptions = {
    * `['checkout']`: those rows belong to `availability`'s hold lifecycle, whose own paths pass no options.
    */
   rejectSourceTypes?: InventoryReservationSourceType[]
+  /**
+   * Optional command-layer authorization check run against the loaded reservation row before
+   * mutating it, so descendant-scope lookups still verify RBAC in the reservation's own org.
+   */
+  authorizeReservation?: (reservation: InventoryReservation) => Promise<void>
 }
 
 export type ReserveInTransactionOptions = {
@@ -727,6 +732,22 @@ async function lockCandidateBalances(
   return reservable
 }
 
+/**
+ * Takes the `FOR KEY SHARE` lock every stock write takes on a catalog variant, for each line variant
+ * in id order, after the balance locks (where `reserveInTransaction` takes it too). Returns the
+ * variants that are still live; a missing or soft-deleted variant is a shortfall line (§4.1).
+ */
+async function lockLiveLineVariants(em: EntityManager, scope: Scope, variantIds: string[]): Promise<Set<string>> {
+  const variantClause = buildSqlInClause('id', [...variantIds].sort(compareIds))
+  const rows = await em.execute<Array<{ id: string }>>(
+    `select id from catalog_product_variants
+     where ${variantClause.sql} and organization_id = ? and tenant_id = ? and deleted_at is null
+     order by id for key share`,
+    [...variantClause.params, scope.organizationId, scope.tenantId],
+  )
+  return new Set(rows.map((row) => row.id))
+}
+
 type SafetyStockProfileRow = {
   catalog_product_id: string
   catalog_variant_id: string | null
@@ -1122,6 +1143,9 @@ export class WmsReservationService {
     const scope = resolveAuthorizedScope(ctx, input)
     return runInTransaction(trx, async (innerTrx) => {
       const reservation = await requireReservation(innerTrx, ctx, input.reservationId, scope, true)
+      if (options?.authorizeReservation) {
+        await options.authorizeReservation(reservation)
+      }
       if (options?.rejectSourceTypes?.includes(reservation.sourceType)) {
         throw new CrudHttpError(400, { error: 'checkout_reservation_is_system_only' })
       }
@@ -1247,7 +1271,8 @@ export class WmsReservationService {
    * locked rows, and either refuses the call (`ok: false`, nothing written) or allocates each line
    * across warehouses, primary first, through `reserveInTransaction` on the same transaction.
    * `exact` lines take a product pool first; `up_to_sellable` lines take what they leave (§4.1).
-   * Each line's `reservationIds` are ordered by warehouse id.
+   * Each line's `reservationIds` are ordered by warehouse id. A line whose catalog variant is missing
+   * or soft-deleted is a shortfall line with `sellable: 0` in either mode, never a raw 409.
    * Side effects are returned, never emitted: the caller runs `emitSideEffects` after its commit.
    */
   async reserveLinesForCheckout(
@@ -1271,6 +1296,7 @@ export class WmsReservationService {
         warehouseIds,
       )
       const lockedBalances = await lockCandidateBalances(innerTrx, ctx, scope, lockVariantIds, activeWarehouseIds)
+      const liveLineVariantIds = await lockLiveLineVariants(innerTrx, scope, lineVariantIds)
       const variantProfileRows = await loadVariantSafetyStockRows(innerTrx, scope, lockVariantIds)
       const sellable = computeSellableQuantities(
         { balances: aggregateAvailableByVariant(lockedBalances, now), profiles: [...variantProfileRows, ...poolRows] },
@@ -1285,6 +1311,10 @@ export class WmsReservationService {
         ...lines.filter((line) => line.mode === 'up_to_sellable'),
       ]
       for (const line of budgetOrder) {
+        if (!liveLineVariantIds.has(line.catalogVariantId)) {
+          shortfalls.push({ key: line.key, requested: line.quantity, sellable: 0 })
+          continue
+        }
         const variantSellable = sellable.perVariant.get(line.catalogVariantId) ?? 0
         const productBudget = remainingProductBudget.get(line.catalogProductId)
         const sellableForLine = roundQuantity(

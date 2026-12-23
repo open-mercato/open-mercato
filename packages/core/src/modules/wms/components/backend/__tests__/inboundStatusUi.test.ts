@@ -1,6 +1,7 @@
 import {
   asnStatusVariant,
   canShowPutawayCompleteAction,
+  canShowPutawayStartAction,
   formatAgingLabel,
   lineHasDiscrepancy,
   mapPutawayQueueSortDir,
@@ -60,42 +61,51 @@ describe('inboundStatusUi', () => {
     expect(mapPutawayQueueSortDir('createdAt', false)).toBe('asc')
   })
 
-  it('gates putaway Complete on adjust_inventory floor + manage or assignee', () => {
-    expect(
-      canShowPutawayCompleteAction({
-        canManagePutaway: true,
-        canAdjustInventory: true,
-        isAssignee: false,
-      }),
-    ).toBe(true)
-    expect(
-      canShowPutawayCompleteAction({
-        canManagePutaway: false,
-        canAdjustInventory: true,
-        isAssignee: true,
-      }),
-    ).toBe(true)
-    expect(
-      canShowPutawayCompleteAction({
-        canManagePutaway: true,
-        canAdjustInventory: false,
-        isAssignee: false,
-      }),
-    ).toBe(false)
-    expect(
-      canShowPutawayCompleteAction({
-        canManagePutaway: false,
-        canAdjustInventory: true,
-        isAssignee: false,
-      }),
-    ).toBe(false)
-    expect(
-      canShowPutawayCompleteAction({
-        canManagePutaway: false,
-        canAdjustInventory: false,
-        isAssignee: true,
-      }),
-    ).toBe(false)
+  it('gates putaway Start and Complete on manage_putaway (any task) or adjust_inventory (own task)', () => {
+    for (const check of [canShowPutawayStartAction, canShowPutawayCompleteAction]) {
+      expect(
+        check({
+          canManagePutaway: true,
+          canAdjustInventory: true,
+          isAssignee: false,
+        }),
+      ).toBe(true)
+      expect(
+        check({
+          canManagePutaway: true,
+          canAdjustInventory: false,
+          isAssignee: false,
+        }),
+      ).toBe(true)
+      expect(
+        check({
+          canManagePutaway: true,
+          canAdjustInventory: false,
+          isAssignee: true,
+        }),
+      ).toBe(true)
+      expect(
+        check({
+          canManagePutaway: false,
+          canAdjustInventory: true,
+          isAssignee: true,
+        }),
+      ).toBe(true)
+      expect(
+        check({
+          canManagePutaway: false,
+          canAdjustInventory: true,
+          isAssignee: false,
+        }),
+      ).toBe(false)
+      expect(
+        check({
+          canManagePutaway: false,
+          canAdjustInventory: false,
+          isAssignee: true,
+        }),
+      ).toBe(false)
+    }
   })
 
   describe('resolveAsnCompleteGate', () => {

@@ -126,7 +126,12 @@ import {
 } from '../telemetry/pending'
 import { createHash } from 'node:crypto'
 import { buildTransientDbErrorResponse, resolveRequestId } from './route-error-response'
-import { NotFoundError as MikroOrmNotFoundError, ValidationError as MikroOrmValidationError } from '@mikro-orm/core'
+import {
+  NotFoundError as MikroOrmNotFoundError,
+  Utils as MikroOrmUtils,
+  ValidationError as MikroOrmValidationError,
+  wrap as mikroOrmWrap,
+} from '@mikro-orm/core'
 
 /**
  * The write-guard config as the CREATE path should see it.
@@ -329,7 +334,11 @@ export type ListConfig<TList> = {
    */
   tiebreakSortField?: string
   buildFilters?: (query: TList, ctx: CrudCtx) => Where<any> | Promise<Where<any>>
-  transformItem?: (item: any) => any
+  /**
+   * Synchronous per-row projection for Query Engine reads. The factory supplies
+   * `{ ...ctx, query }`. Use `cacheScope` for dependencies outside the default list cache key.
+   */
+  transformItem?: (item: any, ctx?: CrudCtx & { query: TList }) => any
   allowCsv?: boolean
   /** Permit an explicit `withDeleted` query flag. Defaults to false. */
   allowWithDeleted?: boolean
@@ -1295,6 +1304,46 @@ type CrudCacheStoredValue = {
   payload: any
   generatedAt: number
   enricherOrganizations?: Array<string | null>
+}
+
+function isMikroOrmEntity(value: unknown): boolean {
+  return Boolean(value && typeof value === 'object' && MikroOrmUtils.isEntity(value))
+}
+
+function isMikroOrmCollection(value: unknown): value is { isInitialized: () => boolean; getItems: (check?: boolean) => unknown[] } {
+  return Boolean(value && typeof value === 'object' && MikroOrmUtils.isCollection(value))
+}
+
+function serializeFallbackOrmValue(value: unknown, seen: WeakSet<object>): unknown {
+  if (!value || typeof value !== 'object') return value
+  if (isMikroOrmEntity(value)) {
+    return mikroOrmWrap(value as object).toObject()
+  }
+  if (isMikroOrmCollection(value)) {
+    if (!value.isInitialized()) return undefined
+    return value.getItems(false).map((entry) => serializeFallbackOrmValue(entry, seen))
+  }
+  if (seen.has(value)) return undefined
+  const entries = Object.entries(value as Record<string, unknown>)
+  const needsNormalization = entries.some(([, propValue]) => (
+    propValue !== null &&
+    typeof propValue === 'object' &&
+    (seen.has(propValue) || isMikroOrmEntity(propValue) || isMikroOrmCollection(propValue))
+  ))
+  if (!needsNormalization) return value
+  seen.add(value)
+  const plain: Record<string, unknown> = {}
+  for (const [key, propValue] of entries) {
+    const serialized = serializeFallbackOrmValue(propValue, seen)
+    if (serialized !== undefined) {
+      plain[key] = serialized
+    }
+  }
+  return plain
+}
+
+function serializeFallbackOrmItem(item: unknown): unknown {
+  return serializeFallbackOrmValue(item, new WeakSet<object>())
 }
 
 function safeClone<T>(value: T): T {
@@ -2917,6 +2966,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         const queryProfiler = profiler.child('query_engine', { entity: queryEntity })
         const res = await qe.query(opts.list.entityId as any, { ...queryOpts, profiler: queryProfiler })
 
+        const transformCtx = { ...ctx, query: validated as TList }
         const resolveExportTranslationOverlay = () => {
           if (!opts.list?.entityId || !request) return null
           try {
@@ -2944,7 +2994,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
             ? captureCustomFieldRecordScopes(batchRawItems, cfOrgField, cfTenantField)
             : undefined
           const stripped = stripScopeOnlyColumns(batchRawItems, scopeOnlyColumns)
-          let transformed = stripped.map(i => (opts.list!.transformItem ? opts.list!.transformItem(i) : i))
+          let transformed = stripped.map(i => (opts.list!.transformItem ? opts.list!.transformItem(i, transformCtx) : i))
           transformed = await decorateItemsWithCustomFields(
             transformed,
             ctx,
@@ -3267,6 +3317,9 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       let list = fallbackAccess.denied ? [] : await repo.find(where)
       if (fallbackAccess.idQueryDecision && listRowAccess) {
         list = await filterFallbackListByAccessTerms(list, listRowAccess.entityId, fallbackAccess.idQueryDecision, tryResolve<EntityManager>(ctx.container, 'em'))
+      }
+      if (Array.isArray(list)) {
+        list = list.map((item) => serializeFallbackOrmItem(item))
       }
       const recordOrganizations = enricherRecordScope?.capture(list)
       const fallbackCfRecordScopes = listCustomFieldDecorator
@@ -3751,6 +3804,8 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
     }
   }
 
+  type AuthenticatedUpdateContext = CrudCtx & { auth: NonNullable<CrudCtx['auth']> }
+
   async function PUT(request: Request) {
     try {
       const useCommand = !!opts.actions?.update
@@ -3768,373 +3823,387 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         dropUnchangedMaskedFields(ctx, await request.json().catch(() => ({}))),
       )
       const scopeOrganizationId = ctx.selectedOrganizationId ?? ctx.auth.orgId ?? null
-      let interceptorRequestPayload: InterceptorRequest | null = null
-      let interceptorMetadata: Record<string, Record<string, unknown> | undefined> = {}
+      const updateContext = ctx as AuthenticatedUpdateContext
+      return useCommand
+        ? await executeCommandUpdate(request, updateContext, body, scopeOrganizationId)
+        : await executeOrmUpdate(request, updateContext, body, scopeOrganizationId)
+    } catch (e) {
+      return await handleError(e, request, metricResourceKind)
+    }
+  }
 
-      if (useCommand) {
-        const commandBus = (ctx.container.resolve('commandBus') as CommandBus)
-        const action = opts.actions!.update!
-        const parsed = action.schema ? action.schema.parse(body) : body
-        const beforeInterceptors = await applyInterceptorsBefore({
-          ctx,
-          request,
-          method: 'PUT',
-          body: parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : undefined,
-        })
-        if (beforeInterceptors.errorResponse) return beforeInterceptors.errorResponse
-        interceptorRequestPayload = beforeInterceptors.requestPayload
-        interceptorMetadata = beforeInterceptors.metadataByInterceptor
-        const interceptedBody = interceptorRequestPayload.body ?? {}
-        const reparsed = action.schema ? action.schema.parse(interceptedBody) : interceptedBody
-        let input = action.mapInput ? await action.mapInput({ parsed: reparsed, raw: interceptedBody, ctx }) : reparsed
-        const userMetadata = action.metadata ? await action.metadata({ input, parsed: reparsed, raw: interceptedBody, ctx }) : null
-        const candidateId = normalizeIdentifierValue((input as Record<string, unknown> | null | undefined)?.id)
+  async function executeCommandUpdate(
+    request: Request,
+    ctx: AuthenticatedUpdateContext,
+    body: Record<string, unknown>,
+    scopeOrganizationId: string | null,
+  ) {
+    const commandBus = (ctx.container.resolve('commandBus') as CommandBus)
+    const action = opts.actions!.update!
+    const parsed = action.schema ? action.schema.parse(body) : body
+    const beforeInterceptors = await applyInterceptorsBefore({
+      ctx,
+      request,
+      method: 'PUT',
+      body: parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : undefined,
+    })
+    if (beforeInterceptors.errorResponse) return beforeInterceptors.errorResponse
+    const interceptorRequestPayload = beforeInterceptors.requestPayload
+    const interceptorMetadata = beforeInterceptors.metadataByInterceptor
+    const interceptedBody = interceptorRequestPayload.body ?? {}
+    const reparsed = action.schema ? action.schema.parse(interceptedBody) : interceptedBody
+    let input = action.mapInput ? await action.mapInput({ parsed: reparsed, raw: interceptedBody, ctx }) : reparsed
+    const userMetadata = action.metadata ? await action.metadata({ input, parsed: reparsed, raw: interceptedBody, ctx }) : null
+    const candidateId = normalizeIdentifierValue((input as Record<string, unknown> | null | undefined)?.id)
 
-        // Sync before-event (*.updating) — command path
-        const updateLifecycleCmd = deriveLifecycleEventIds(opts.events as CrudEventsConfig | undefined, 'updated')
-        let cmdUpdatePreviousData: Record<string, unknown> | undefined
-        if (updateLifecycleCmd.beforeEventId && ctx.auth.tenantId) {
-          const syncSubs = collectSyncSubscribers(getAllSyncSubscribers(), updateLifecycleCmd.beforeEventId)
-          if (syncSubs.length) {
-            const em = ctx.container.resolve('em') as EntityManager
-            if (candidateId) {
-              const prevEntity = await em.findOne(ormCfg.entity as any, { [ormCfg.idField!]: candidateId } as any)
-              if (prevEntity) cmdUpdatePreviousData = snapshotEntity(prevEntity)
-            }
-            const syncPayload = buildSyncPayload(
-              { eventId: updateLifecycleCmd.beforeEventId, entity: updateLifecycleCmd.entity!, operation: 'update', timing: 'before', resourceId: candidateId ?? null, userId: ctx.auth.sub, organizationId: scopeOrganizationId, tenantId: ctx.auth.tenantId!, em, request },
-              { payload: input && typeof input === 'object' ? (input as Record<string, unknown>) : undefined, previousData: cmdUpdatePreviousData },
-            )
-            const syncResult = await runSyncBeforeEvent(syncSubs, syncPayload, ctx.container)
-            if (!syncResult.ok) {
-              return json(syncResult.errorBody ?? { error: 'Operation blocked' }, { status: syncResult.errorStatus ?? 422 })
-            }
-            if (syncResult.modifiedPayload && typeof input === 'object' && input) {
-              input = { ...input as Record<string, unknown>, ...syncResult.modifiedPayload }
-            }
-          }
+    // Sync before-event (*.updating) — command path
+    const updateLifecycleCmd = deriveLifecycleEventIds(opts.events as CrudEventsConfig | undefined, 'updated')
+    let cmdUpdatePreviousData: Record<string, unknown> | undefined
+    if (updateLifecycleCmd.beforeEventId && ctx.auth.tenantId) {
+      const syncSubs = collectSyncSubscribers(getAllSyncSubscribers(), updateLifecycleCmd.beforeEventId)
+      if (syncSubs.length) {
+        const em = ctx.container.resolve('em') as EntityManager
+        if (candidateId) {
+          const prevEntity = await em.findOne(ormCfg.entity as any, { [ormCfg.idField!]: candidateId } as any)
+          if (prevEntity) cmdUpdatePreviousData = snapshotEntity(prevEntity)
         }
-
-        const updateUserFeatures = await resolveUserFeatures(ctx)
-        const { allGuards: updateAllGuards } = collectAndRunGuards(ctx.container, ctx.organizationScope)
-        let cmdUpdateGuardAfterCallbacks: Array<{ guard: MutationGuard; metadata: Record<string, unknown> | null }> = []
-        // Commands whose mapInput wraps the payload (e.g. `{ body }`) intentionally
-        // null candidateId and OPT OUT of row-level guards, leaving the command-level
-        // optimistic-lock check as the sole guard — a documented contract, see
-        // apps/docs/docs/framework/data-integrity/concurrency-locking.mdx.
-        if (updateAllGuards.length && ctx.auth.tenantId && candidateId) {
-          const guardResult = await runMutationGuards(updateAllGuards, {
-            tenantId: ctx.auth.tenantId,
-            organizationId: scopeOrganizationId,
-            userId: ctx.auth.sub,
-            resourceKind,
-            resourceId: candidateId,
-            operation: 'update',
-            requestMethod: request.method,
-            requestHeaders: request.headers,
-            mutationPayload: input && typeof input === 'object'
-              ? (input as Record<string, unknown>)
-              : null,
-          }, { userFeatures: updateUserFeatures ?? [] })
-          if (!guardResult.ok) {
-            return json(guardResult.errorBody ?? { error: 'Operation blocked by guard' }, { status: guardResult.errorStatus ?? 422 })
-          }
-          if (guardResult.modifiedPayload && typeof input === 'object' && input) {
-            input = { ...input as Record<string, unknown>, ...guardResult.modifiedPayload }
-          }
-          cmdUpdateGuardAfterCallbacks = guardResult.afterSuccessCallbacks
-        }
-        const baseMetadata: CommandLogMetadata = {
-          tenantId: ctx.auth?.tenantId ?? null,
-          organizationId: ctx.selectedOrganizationId ?? ctx.auth.orgId ?? null,
-          resourceKind,
-          context: { cacheAliases: resourceTargets },
-        }
-        if (candidateId) baseMetadata.resourceId = candidateId
-        const metadataToSend = mergeCommandMetadata(baseMetadata, userMetadata)
-        const { result, logEntry } = await withRouteIndexerDeclaration(ctx, 'updated', action.commandId, () =>
-          commandBus.execute(action.commandId, { input, ctx, metadata: metadataToSend }),
+        const syncPayload = buildSyncPayload(
+          { eventId: updateLifecycleCmd.beforeEventId, entity: updateLifecycleCmd.entity!, operation: 'update', timing: 'before', resourceId: candidateId ?? null, userId: ctx.auth.sub, organizationId: scopeOrganizationId, tenantId: ctx.auth.tenantId!, em, request },
+          { payload: input && typeof input === 'object' ? (input as Record<string, unknown>) : undefined, previousData: cmdUpdatePreviousData },
         )
-        const payload = action.response ? action.response({ result, logEntry, ctx, input }) : result
-        let resolvedPayload = withCommandResponseReport(await Promise.resolve(payload), input)
-        let afterInterceptorHeaders: Record<string, string> | undefined
-        if (interceptorRequestPayload && resolvedPayload && typeof resolvedPayload === 'object' && !Array.isArray(resolvedPayload)) {
-          const afterInterceptors = await applyInterceptorsAfter({
-            ctx,
-            request,
-            method: 'PUT',
-            requestPayload: interceptorRequestPayload,
-            metadataByInterceptor: interceptorMetadata,
-            statusCode: action.status ?? 200,
-            body: resolvedPayload as Record<string, unknown>,
-          })
-          if (afterInterceptors && !afterInterceptors.ok) {
-            return json(afterInterceptors.body, { status: afterInterceptors.statusCode, headers: afterInterceptors.headers })
-          }
-          if (afterInterceptors?.ok) {
-            resolvedPayload = afterInterceptors.body
-            afterInterceptorHeaders = afterInterceptors.headers
-          }
+        const syncResult = await runSyncBeforeEvent(syncSubs, syncPayload, ctx.container)
+        if (!syncResult.ok) {
+          return json(syncResult.errorBody ?? { error: 'Operation blocked' }, { status: syncResult.errorStatus ?? 422 })
         }
-        const status = action.status ?? 200
-        const response = json(resolvedPayload, { status, headers: afterInterceptorHeaders })
-        attachOperationHeader(response, logEntry)
+        if (syncResult.modifiedPayload && typeof input === 'object' && input) {
+          input = { ...input as Record<string, unknown>, ...syncResult.modifiedPayload }
+        }
+      }
+    }
+
+    const updateUserFeatures = await resolveUserFeatures(ctx)
+    const { allGuards: updateAllGuards } = collectAndRunGuards(ctx.container, ctx.organizationScope)
+    let cmdUpdateGuardAfterCallbacks: Array<{ guard: MutationGuard; metadata: Record<string, unknown> | null }> = []
+    // Commands whose mapInput wraps the payload (e.g. `{ body }`) intentionally
+    // null candidateId and OPT OUT of row-level guards, leaving the command-level
+    // optimistic-lock check as the sole guard — a documented contract, see
+    // apps/docs/docs/framework/data-integrity/concurrency-locking.mdx.
+    if (updateAllGuards.length && ctx.auth.tenantId && candidateId) {
+      const guardResult = await runMutationGuards(updateAllGuards, {
+        tenantId: ctx.auth.tenantId,
+        organizationId: scopeOrganizationId,
+        userId: ctx.auth.sub,
+        resourceKind,
+        resourceId: candidateId,
+        operation: 'update',
+        requestMethod: request.method,
+        requestHeaders: request.headers,
+        mutationPayload: input && typeof input === 'object'
+          ? (input as Record<string, unknown>)
+          : null,
+      }, { userFeatures: updateUserFeatures ?? [] })
+      if (!guardResult.ok) {
+        return json(guardResult.errorBody ?? { error: 'Operation blocked by guard' }, { status: guardResult.errorStatus ?? 422 })
+      }
+      if (guardResult.modifiedPayload && typeof input === 'object' && input) {
+        input = { ...input as Record<string, unknown>, ...guardResult.modifiedPayload }
+      }
+      cmdUpdateGuardAfterCallbacks = guardResult.afterSuccessCallbacks
+    }
+    const baseMetadata: CommandLogMetadata = {
+      tenantId: ctx.auth?.tenantId ?? null,
+      organizationId: ctx.selectedOrganizationId ?? ctx.auth.orgId ?? null,
+      resourceKind,
+      context: { cacheAliases: resourceTargets },
+    }
+    if (candidateId) baseMetadata.resourceId = candidateId
+    const metadataToSend = mergeCommandMetadata(baseMetadata, userMetadata)
+    const { result, logEntry } = await withRouteIndexerDeclaration(ctx, 'updated', action.commandId, () =>
+      commandBus.execute(action.commandId, { input, ctx, metadata: metadataToSend }),
+    )
+    const payload = action.response ? action.response({ result, logEntry, ctx, input }) : result
+    let resolvedPayload = withCommandResponseReport(await Promise.resolve(payload), input)
+    let afterInterceptorHeaders: Record<string, string> | undefined
+    if (interceptorRequestPayload && resolvedPayload && typeof resolvedPayload === 'object' && !Array.isArray(resolvedPayload)) {
+      const afterInterceptors = await applyInterceptorsAfter({
+        ctx,
+        request,
+        method: 'PUT',
+        requestPayload: interceptorRequestPayload,
+        metadataByInterceptor: interceptorMetadata,
+        statusCode: action.status ?? 200,
+        body: resolvedPayload as Record<string, unknown>,
+      })
+      if (afterInterceptors && !afterInterceptors.ok) {
+        return json(afterInterceptors.body, { status: afterInterceptors.statusCode, headers: afterInterceptors.headers })
+      }
+      if (afterInterceptors?.ok) {
+        resolvedPayload = afterInterceptors.body
+        afterInterceptorHeaders = afterInterceptors.headers
+      }
+    }
+    const status = action.status ?? 200
+    const response = json(resolvedPayload, { status, headers: afterInterceptorHeaders })
+    attachOperationHeader(response, logEntry)
+    await attachOptimisticLockResponseHeader(response, {
+      request,
+      container: ctx.container,
+      tenantId: ctx.auth.tenantId,
+      organizationId: scopeOrganizationId,
+      resourceKind,
+      resourceId: candidateId,
+    })
+    if (cmdUpdateGuardAfterCallbacks.length && ctx.auth.tenantId && candidateId) {
+      await runGuardAfterSuccessCallbacks(cmdUpdateGuardAfterCallbacks, {
+        tenantId: ctx.auth.tenantId,
+        organizationId: scopeOrganizationId,
+        userId: ctx.auth.sub,
+        resourceKind,
+        resourceId: candidateId,
+        operation: 'update',
+        requestMethod: request.method,
+        requestHeaders: request.headers,
+      })
+    }
+
+    // Sync after-event (*.updated) — command path
+    if (updateLifecycleCmd.afterEventId && ctx.auth.tenantId) {
+      const syncAfterSubs = collectSyncSubscribers(getAllSyncSubscribers(), updateLifecycleCmd.afterEventId)
+      if (syncAfterSubs.length) {
+        const em = ctx.container.resolve('em') as EntityManager
+        const syncPayload = buildSyncPayload(
+          { eventId: updateLifecycleCmd.afterEventId, entity: updateLifecycleCmd.entity!, operation: 'update', timing: 'after', resourceId: candidateId ?? null, userId: ctx.auth.sub, organizationId: scopeOrganizationId, tenantId: ctx.auth.tenantId!, em, request },
+          { payload: input && typeof input === 'object' ? (input as Record<string, unknown>) : undefined, previousData: cmdUpdatePreviousData },
+        )
+        await runSyncAfterEvent(syncAfterSubs, syncPayload, ctx.container)
+      }
+    }
+
+    // Note: side effects are already flushed by CommandBus.execute() via
+    // flushCrudSideEffects(). Re-marking the result here would emit a duplicate domain
+    // event, so the route does not. The route's `indexer:` declaration still reaches
+    // that flush: withRouteIndexerDeclaration() hands it to the data engine as the
+    // default for marks the handler makes without one (#5741).
+    return response
+  }
+
+  async function executeOrmUpdate(
+    request: Request,
+    ctx: AuthenticatedUpdateContext,
+    body: Record<string, unknown>,
+    scopeOrganizationId: string | null,
+  ) {
+    const updateConfig = opts.update
+    if (!updateConfig) throw new Error('Update configuration missing')
+
+    // Inspect before Zod strips: a key that is neither writable nor rejected
+    // would otherwise vanish behind a 200.
+    const { translate } = await resolveTranslations()
+    const writeGuard = { ...opts.writeGuard, translate: opts.writeGuard?.translate ?? translate }
+    const updateGuard = guardWriteBody(updateConfig.schema, body, writeGuard)
+    const updateIgnoredFields = updateGuard.ignoredFields
+    let input = updateConfig.schema.parse(updateGuard.body)
+    const beforeInterceptors = await applyInterceptorsBefore({
+      ctx,
+      request,
+      method: 'PUT',
+      body: input && typeof input === 'object' ? (input as Record<string, unknown>) : undefined,
+    })
+    if (beforeInterceptors.errorResponse) return beforeInterceptors.errorResponse
+    const interceptorRequestPayload = beforeInterceptors.requestPayload
+    const interceptorMetadata = beforeInterceptors.metadataByInterceptor
+    if (interceptorRequestPayload.body) {
+      // Guard the rewritten body too, but keep the ORIGINAL report: this body has
+      // already been through `schema.parse`, so Zod has stripped the caller's
+      // unknown keys and re-deriving the list here would always come back empty.
+      // What we report is what the caller sent, not what interceptors left.
+      const rewritten = guardWriteBody(updateConfig.schema, interceptorRequestPayload.body, writeGuard)
+      input = updateConfig.schema.parse(rewritten.body)
+    }
+
+    // Sync before-event (*.updating)
+    const updateLifecycle = deriveLifecycleEventIds(opts.events as CrudEventsConfig | undefined, 'updated')
+    let updatePreviousData: Record<string, unknown> | undefined
+    if (updateLifecycle.beforeEventId && ctx.auth.tenantId) {
+      const syncSubs = collectSyncSubscribers(getAllSyncSubscribers(), updateLifecycle.beforeEventId)
+      if (syncSubs.length) {
+        const em = ctx.container.resolve('em') as EntityManager
+        const updateCandidateId = (input as Record<string, unknown>)?.id as string ?? null
+        if (updateCandidateId) {
+          const prevEntity = await em.findOne(ormCfg.entity as any, { [ormCfg.idField!]: updateCandidateId } as any)
+          if (prevEntity) updatePreviousData = snapshotEntity(prevEntity)
+        }
+        const syncPayload = buildSyncPayload(
+          { eventId: updateLifecycle.beforeEventId, entity: updateLifecycle.entity!, operation: 'update', timing: 'before', resourceId: updateCandidateId, userId: ctx.auth.sub, organizationId: scopeOrganizationId, tenantId: ctx.auth.tenantId!, em, request },
+          { payload: input && typeof input === 'object' ? (input as Record<string, unknown>) : undefined, previousData: updatePreviousData },
+        )
+        const syncResult = await runSyncBeforeEvent(syncSubs, syncPayload, ctx.container)
+        if (!syncResult.ok) {
+          return json(syncResult.errorBody ?? { error: 'Operation blocked' }, { status: syncResult.errorStatus ?? 422 })
+        }
+        if (syncResult.modifiedPayload && typeof input === 'object' && input) {
+          input = updateConfig.schema.parse({ ...input as Record<string, unknown>, ...syncResult.modifiedPayload })
+        }
+      }
+    }
+
+    const modified = await opts.hooks?.beforeUpdate?.(input as any, ctx)
+    if (modified) input = modified
+
+    const id = updateConfig.getId ? updateConfig.getId(input as any) : (input as any).id
+    if (!isUuid(id)) return json({ error: 'Invalid id' }, { status: 400 })
+
+    // Mutation guard registry (multi-guard)
+    const updateUserFeatures = await resolveUserFeatures(ctx)
+    const { allGuards: updateAllGuards } = collectAndRunGuards(ctx.container, ctx.organizationScope)
+    let updateGuardAfterCallbacks: Array<{ guard: MutationGuard; metadata: Record<string, unknown> | null }> = []
+    if (updateAllGuards.length && ctx.auth.tenantId) {
+      const guardResult = await runMutationGuards(updateAllGuards, {
+        tenantId: ctx.auth.tenantId,
+        organizationId: scopeOrganizationId,
+        userId: ctx.auth.sub,
+        resourceKind,
+        resourceId: id,
+        operation: 'update',
+        requestMethod: request.method,
+        requestHeaders: request.headers,
+        mutationPayload: input && typeof input === 'object' ? (input as Record<string, unknown>) : null,
+      }, { userFeatures: updateUserFeatures ?? [] })
+      if (!guardResult.ok) {
+        return json(guardResult.errorBody ?? { error: 'Operation blocked by guard' }, { status: guardResult.errorStatus ?? 422 })
+      }
+      if (guardResult.modifiedPayload && typeof input === 'object' && input) {
+        input = updateConfig.schema.parse({ ...input as Record<string, unknown>, ...guardResult.modifiedPayload })
+      }
+      updateGuardAfterCallbacks = guardResult.afterSuccessCallbacks
+    }
+
+    const targetOrgId = ctx.selectedOrganizationId ?? ctx.auth.orgId ?? null
+    if (ormCfg.orgField && !targetOrgId) return await organizationRequired()
+
+    const de = (ctx.container.resolve('dataEngine') as DataEngine)
+    const where: any = buildScopedWhere(
+      { [ormCfg.idField!]: id },
+      {
+        organizationId: ormCfg.orgField ? targetOrgId : undefined,
+        organizationIds: ormCfg.orgField ? ctx.organizationIds ?? undefined : undefined,
+        tenantId: ormCfg.tenantField ? ctx.auth.tenantId : undefined,
+        orgField: ormCfg.orgField,
+        tenantField: ormCfg.tenantField,
+        softDeleteField: ormCfg.softDeleteField,
+      }
+    )
+    const em = (ctx.container.resolve('em') as EntityManager)
+    const writeTenantId = ctx.auth.tenantId!
+    const entity = await em.transactional(async () => {
+      const updated = await de.updateOrmEntity({
+        entity: ormCfg.entity,
+        where,
+        apply: (e: any) => updateConfig.applyToEntity(e, input as any, ctx),
+      })
+      if (!updated) return null
+
+      // Custom fields
+      if (updateConfig.customFields && (updateConfig.customFields as any).enabled) {
+        const cfc = updateConfig.customFields as Exclude<CustomFieldsConfig, false>
+        const values = cfc.map
+          ? cfc.map(body)
+          : (cfc.pickPrefixed ? extractCustomFieldValuesFromPayload(body as Record<string, unknown>) : {})
+        if (values && Object.keys(values).length > 0) {
+          const de = (ctx.container.resolve('dataEngine') as DataEngine)
+          await de.setCustomFields({
+            entityId: cfc.entityId as any,
+            recordId: String((updated as any)[ormCfg.idField!]),
+            organizationId: targetOrgId,
+            tenantId: writeTenantId,
+            values,
+            notify: false,
+          })
+        }
+      }
+
+      return updated
+    })
+    if (!entity) return json({ error: 'Not found' }, { status: 404 })
+
+    await opts.hooks?.afterUpdate?.(entity, { ...ctx, input: input as any })
+
+    // Guard afterSuccess callbacks (multi)
+    if (updateGuardAfterCallbacks.length && ctx.auth.tenantId) {
+      await runGuardAfterSuccessCallbacks(updateGuardAfterCallbacks, {
+        tenantId: ctx.auth.tenantId, organizationId: scopeOrganizationId, userId: ctx.auth.sub,
+        resourceKind, resourceId: id, operation: 'update',
+        requestMethod: request.method, requestHeaders: request.headers,
+      })
+    }
+
+    // Sync after-event (*.updated)
+    if (updateLifecycle.afterEventId && ctx.auth.tenantId) {
+      const syncAfterSubs = collectSyncSubscribers(getAllSyncSubscribers(), updateLifecycle.afterEventId)
+      if (syncAfterSubs.length) {
+        const em = ctx.container.resolve('em') as EntityManager
+        const syncPayload = buildSyncPayload(
+          { eventId: updateLifecycle.afterEventId, entity: updateLifecycle.entity!, operation: 'update', timing: 'after', resourceId: id, userId: ctx.auth.sub, organizationId: scopeOrganizationId, tenantId: ctx.auth.tenantId!, em, request },
+          { payload: input && typeof input === 'object' ? (input as Record<string, unknown>) : undefined, previousData: updatePreviousData, entityData: snapshotEntity(entity) },
+        )
+        await runSyncAfterEvent(syncAfterSubs, syncPayload, ctx.container)
+      }
+    }
+
+    const identifiers = identifierResolver(entity, 'updated')
+    de.markOrmEntityChange({
+      action: 'updated',
+      entity,
+      identifiers,
+      events: opts.events as CrudEventsConfig | undefined,
+      indexer: opts.indexer as CrudIndexerConfig | undefined,
+    })
+    await de.flushOrmEntityChanges()
+    await invalidateCrudCache(ctx.container, resourceKind, identifiers, ctx.auth.tenantId ?? null, 'updated', resourceTargets)
+    let payload = updateConfig.response ? updateConfig.response(entity) : { success: true }
+    // Name what the request asked for and this endpoint did not write, so the
+    // caller can assert on the response instead of re-reading the record.
+    if (updateIgnoredFields.length > 0 && payload && typeof payload === 'object' && !Array.isArray(payload)) {
+      payload = { ...(payload as Record<string, unknown>), ignoredFields: updateIgnoredFields }
+    }
+    if (interceptorRequestPayload && payload && typeof payload === 'object' && !Array.isArray(payload)) {
+      const afterInterceptors = await applyInterceptorsAfter({
+        ctx,
+        request,
+        method: 'PUT',
+        requestPayload: interceptorRequestPayload,
+        metadataByInterceptor: interceptorMetadata,
+        statusCode: 200,
+        body: payload as Record<string, unknown>,
+      })
+      if (afterInterceptors && !afterInterceptors.ok) {
+        return json(afterInterceptors.body, { status: afterInterceptors.statusCode, headers: afterInterceptors.headers })
+      }
+      if (afterInterceptors?.ok) {
+        const response = json(afterInterceptors.body, { status: 200, headers: afterInterceptors.headers })
         await attachOptimisticLockResponseHeader(response, {
           request,
           container: ctx.container,
           tenantId: ctx.auth.tenantId,
           organizationId: scopeOrganizationId,
           resourceKind,
-          resourceId: candidateId,
+          resourceId: id,
+          entity,
         })
-        if (cmdUpdateGuardAfterCallbacks.length && ctx.auth.tenantId && candidateId) {
-          await runGuardAfterSuccessCallbacks(cmdUpdateGuardAfterCallbacks, {
-            tenantId: ctx.auth.tenantId,
-            organizationId: scopeOrganizationId,
-            userId: ctx.auth.sub,
-            resourceKind,
-            resourceId: candidateId,
-            operation: 'update',
-            requestMethod: request.method,
-            requestHeaders: request.headers,
-          })
-        }
-
-        // Sync after-event (*.updated) — command path
-        if (updateLifecycleCmd.afterEventId && ctx.auth.tenantId) {
-          const syncAfterSubs = collectSyncSubscribers(getAllSyncSubscribers(), updateLifecycleCmd.afterEventId)
-          if (syncAfterSubs.length) {
-            const em = ctx.container.resolve('em') as EntityManager
-            const syncPayload = buildSyncPayload(
-              { eventId: updateLifecycleCmd.afterEventId, entity: updateLifecycleCmd.entity!, operation: 'update', timing: 'after', resourceId: candidateId ?? null, userId: ctx.auth.sub, organizationId: scopeOrganizationId, tenantId: ctx.auth.tenantId!, em, request },
-              { payload: input && typeof input === 'object' ? (input as Record<string, unknown>) : undefined, previousData: cmdUpdatePreviousData },
-            )
-            await runSyncAfterEvent(syncAfterSubs, syncPayload, ctx.container)
-          }
-        }
-
-        // Note: side effects are already flushed by CommandBus.execute() via
-        // flushCrudSideEffects(). Re-marking the result here would emit a duplicate domain
-        // event, so the route does not. The route's `indexer:` declaration still reaches
-        // that flush: withRouteIndexerDeclaration() hands it to the data engine as the
-        // default for marks the handler makes without one (#5741).
         return response
       }
-
-      const updateConfig = opts.update
-      if (!updateConfig) throw new Error('Update configuration missing')
-
-      // Inspect before Zod strips: a key that is neither writable nor rejected
-      // would otherwise vanish behind a 200.
-      const { translate } = await resolveTranslations()
-      const writeGuard = { ...opts.writeGuard, translate: opts.writeGuard?.translate ?? translate }
-      const updateGuard = guardWriteBody(updateConfig.schema, body, writeGuard)
-      const updateIgnoredFields = updateGuard.ignoredFields
-      let input = updateConfig.schema.parse(updateGuard.body)
-      const beforeInterceptors = await applyInterceptorsBefore({
-        ctx,
-        request,
-        method: 'PUT',
-        body: input && typeof input === 'object' ? (input as Record<string, unknown>) : undefined,
-      })
-      if (beforeInterceptors.errorResponse) return beforeInterceptors.errorResponse
-      interceptorRequestPayload = beforeInterceptors.requestPayload
-      interceptorMetadata = beforeInterceptors.metadataByInterceptor
-      if (interceptorRequestPayload.body) {
-        // Guard the rewritten body too, but keep the ORIGINAL report: this body has
-        // already been through `schema.parse`, so Zod has stripped the caller's
-        // unknown keys and re-deriving the list here would always come back empty.
-        // What we report is what the caller sent, not what interceptors left.
-        const rewritten = guardWriteBody(updateConfig.schema, interceptorRequestPayload.body, writeGuard)
-        input = updateConfig.schema.parse(rewritten.body)
-      }
-
-      // Sync before-event (*.updating)
-      const updateLifecycle = deriveLifecycleEventIds(opts.events as CrudEventsConfig | undefined, 'updated')
-      let updatePreviousData: Record<string, unknown> | undefined
-      if (updateLifecycle.beforeEventId && ctx.auth.tenantId) {
-        const syncSubs = collectSyncSubscribers(getAllSyncSubscribers(), updateLifecycle.beforeEventId)
-        if (syncSubs.length) {
-          const em = ctx.container.resolve('em') as EntityManager
-          const updateCandidateId = (input as Record<string, unknown>)?.id as string ?? null
-          if (updateCandidateId) {
-            const prevEntity = await em.findOne(ormCfg.entity as any, { [ormCfg.idField!]: updateCandidateId } as any)
-            if (prevEntity) updatePreviousData = snapshotEntity(prevEntity)
-          }
-          const syncPayload = buildSyncPayload(
-            { eventId: updateLifecycle.beforeEventId, entity: updateLifecycle.entity!, operation: 'update', timing: 'before', resourceId: updateCandidateId, userId: ctx.auth.sub, organizationId: scopeOrganizationId, tenantId: ctx.auth.tenantId!, em, request },
-            { payload: input && typeof input === 'object' ? (input as Record<string, unknown>) : undefined, previousData: updatePreviousData },
-          )
-          const syncResult = await runSyncBeforeEvent(syncSubs, syncPayload, ctx.container)
-          if (!syncResult.ok) {
-            return json(syncResult.errorBody ?? { error: 'Operation blocked' }, { status: syncResult.errorStatus ?? 422 })
-          }
-          if (syncResult.modifiedPayload && typeof input === 'object' && input) {
-            input = updateConfig.schema.parse({ ...input as Record<string, unknown>, ...syncResult.modifiedPayload })
-          }
-        }
-      }
-
-      const modified = await opts.hooks?.beforeUpdate?.(input as any, ctx)
-      if (modified) input = modified
-
-      const id = updateConfig.getId ? updateConfig.getId(input as any) : (input as any).id
-      if (!isUuid(id)) return json({ error: 'Invalid id' }, { status: 400 })
-
-      // Mutation guard registry (multi-guard)
-      const updateUserFeatures = await resolveUserFeatures(ctx)
-      const { allGuards: updateAllGuards } = collectAndRunGuards(ctx.container, ctx.organizationScope)
-      let updateGuardAfterCallbacks: Array<{ guard: MutationGuard; metadata: Record<string, unknown> | null }> = []
-      if (updateAllGuards.length && ctx.auth.tenantId) {
-        const guardResult = await runMutationGuards(updateAllGuards, {
-          tenantId: ctx.auth.tenantId,
-          organizationId: scopeOrganizationId,
-          userId: ctx.auth.sub,
-          resourceKind,
-          resourceId: id,
-          operation: 'update',
-          requestMethod: request.method,
-          requestHeaders: request.headers,
-          mutationPayload: input && typeof input === 'object' ? (input as Record<string, unknown>) : null,
-        }, { userFeatures: updateUserFeatures ?? [] })
-        if (!guardResult.ok) {
-          return json(guardResult.errorBody ?? { error: 'Operation blocked by guard' }, { status: guardResult.errorStatus ?? 422 })
-        }
-        if (guardResult.modifiedPayload && typeof input === 'object' && input) {
-          input = updateConfig.schema.parse({ ...input as Record<string, unknown>, ...guardResult.modifiedPayload })
-        }
-        updateGuardAfterCallbacks = guardResult.afterSuccessCallbacks
-      }
-
-      const targetOrgId = ctx.selectedOrganizationId ?? ctx.auth.orgId ?? null
-      if (ormCfg.orgField && !targetOrgId) return await organizationRequired()
-
-      const de = (ctx.container.resolve('dataEngine') as DataEngine)
-      const where: any = buildScopedWhere(
-        { [ormCfg.idField!]: id },
-        {
-          organizationId: ormCfg.orgField ? targetOrgId : undefined,
-          organizationIds: ormCfg.orgField ? ctx.organizationIds ?? undefined : undefined,
-          tenantId: ormCfg.tenantField ? ctx.auth.tenantId : undefined,
-          orgField: ormCfg.orgField,
-          tenantField: ormCfg.tenantField,
-          softDeleteField: ormCfg.softDeleteField,
-        }
-      )
-      const em = (ctx.container.resolve('em') as EntityManager)
-      const writeTenantId = ctx.auth.tenantId!
-      const entity = await em.transactional(async () => {
-        const updated = await de.updateOrmEntity({
-          entity: ormCfg.entity,
-          where,
-          apply: (e: any) => updateConfig.applyToEntity(e, input as any, ctx),
-        })
-        if (!updated) return null
-
-        // Custom fields
-        if (updateConfig.customFields && (updateConfig.customFields as any).enabled) {
-          const cfc = updateConfig.customFields as Exclude<CustomFieldsConfig, false>
-          const values = cfc.map
-            ? cfc.map(body)
-            : (cfc.pickPrefixed ? extractCustomFieldValuesFromPayload(body as Record<string, unknown>) : {})
-          if (values && Object.keys(values).length > 0) {
-            const de = (ctx.container.resolve('dataEngine') as DataEngine)
-            await de.setCustomFields({
-              entityId: cfc.entityId as any,
-              recordId: String((updated as any)[ormCfg.idField!]),
-              organizationId: targetOrgId,
-              tenantId: writeTenantId,
-              values,
-              notify: false,
-            })
-          }
-        }
-
-        return updated
-      })
-      if (!entity) return json({ error: 'Not found' }, { status: 404 })
-
-      await opts.hooks?.afterUpdate?.(entity, { ...ctx, input: input as any })
-
-      // Guard afterSuccess callbacks (multi)
-      if (updateGuardAfterCallbacks.length && ctx.auth.tenantId) {
-        await runGuardAfterSuccessCallbacks(updateGuardAfterCallbacks, {
-          tenantId: ctx.auth.tenantId, organizationId: scopeOrganizationId, userId: ctx.auth.sub,
-          resourceKind, resourceId: id, operation: 'update',
-          requestMethod: request.method, requestHeaders: request.headers,
-        })
-      }
-
-      // Sync after-event (*.updated)
-      if (updateLifecycle.afterEventId && ctx.auth.tenantId) {
-        const syncAfterSubs = collectSyncSubscribers(getAllSyncSubscribers(), updateLifecycle.afterEventId)
-        if (syncAfterSubs.length) {
-          const em = ctx.container.resolve('em') as EntityManager
-          const syncPayload = buildSyncPayload(
-            { eventId: updateLifecycle.afterEventId, entity: updateLifecycle.entity!, operation: 'update', timing: 'after', resourceId: id, userId: ctx.auth.sub, organizationId: scopeOrganizationId, tenantId: ctx.auth.tenantId!, em, request },
-            { payload: input && typeof input === 'object' ? (input as Record<string, unknown>) : undefined, previousData: updatePreviousData, entityData: snapshotEntity(entity) },
-          )
-          await runSyncAfterEvent(syncAfterSubs, syncPayload, ctx.container)
-        }
-      }
-
-      const identifiers = identifierResolver(entity, 'updated')
-      de.markOrmEntityChange({
-        action: 'updated',
-        entity,
-        identifiers,
-        events: opts.events as CrudEventsConfig | undefined,
-        indexer: opts.indexer as CrudIndexerConfig | undefined,
-      })
-      await de.flushOrmEntityChanges()
-      await invalidateCrudCache(ctx.container, resourceKind, identifiers, ctx.auth.tenantId ?? null, 'updated', resourceTargets)
-      let payload = updateConfig.response ? updateConfig.response(entity) : { success: true }
-      // Name what the request asked for and this endpoint did not write, so the
-      // caller can assert on the response instead of re-reading the record.
-      if (updateIgnoredFields.length > 0 && payload && typeof payload === 'object' && !Array.isArray(payload)) {
-        payload = { ...(payload as Record<string, unknown>), ignoredFields: updateIgnoredFields }
-      }
-      if (interceptorRequestPayload && payload && typeof payload === 'object' && !Array.isArray(payload)) {
-        const afterInterceptors = await applyInterceptorsAfter({
-          ctx,
-          request,
-          method: 'PUT',
-          requestPayload: interceptorRequestPayload,
-          metadataByInterceptor: interceptorMetadata,
-          statusCode: 200,
-          body: payload as Record<string, unknown>,
-        })
-        if (afterInterceptors && !afterInterceptors.ok) {
-          return json(afterInterceptors.body, { status: afterInterceptors.statusCode, headers: afterInterceptors.headers })
-        }
-        if (afterInterceptors?.ok) {
-          const response = json(afterInterceptors.body, { status: 200, headers: afterInterceptors.headers })
-          await attachOptimisticLockResponseHeader(response, {
-            request,
-            container: ctx.container,
-            tenantId: ctx.auth.tenantId,
-            organizationId: scopeOrganizationId,
-            resourceKind,
-            resourceId: id,
-            entity,
-          })
-          return response
-        }
-      }
-      const response = json(payload)
-      await attachOptimisticLockResponseHeader(response, {
-        request,
-        container: ctx.container,
-        tenantId: ctx.auth.tenantId,
-        organizationId: scopeOrganizationId,
-        resourceKind,
-        resourceId: id,
-        entity,
-      })
-      return response
-    } catch (e) {
-      return await handleError(e, request, metricResourceKind)
     }
+    const response = json(payload)
+    await attachOptimisticLockResponseHeader(response, {
+      request,
+      container: ctx.container,
+      tenantId: ctx.auth.tenantId,
+      organizationId: scopeOrganizationId,
+      resourceKind,
+      resourceId: id,
+      entity,
+    })
+    return response
   }
 
   async function DELETE(request: Request) {

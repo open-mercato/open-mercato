@@ -95,6 +95,7 @@
   "attachments.library.title": "Anhänge",
   "attachments.library.upload.assignments.add": "Zuordnung hinzufügen",
   "attachments.library.upload.assignments.description": "Verknüpfen Sie diese Datei optional jetzt mit vorhandenen Datensätzen oder später.",
+  "attachments.library.upload.assignments.empty": "Noch keine Zuordnungen.",
   "attachments.library.upload.assignments.href": "Link",
   "attachments.library.upload.assignments.id": "Datensatz-ID",
   "attachments.library.upload.assignments.label": "Bezeichnung",
@@ -229,7 +230,6 @@
   "attachments.partitions.table.title": "Titel",
   "attachments.partitions.table.visibility": "Sichtbarkeit",
   "attachments.partitions.title": "Anhang-Partitionen",
-  "attachments.search.badge.section": "Abschnitt",
   "attachments.search.fallback.title": "Dokumentabschnitt",
   "attachments.storage.nav.title": "Speicher",
   "attachments.storageProviders.auth.env": "Umgebungsvariablen",
@@ -316,5 +316,6 @@
   "attachments.structure.status.pending": "In Warteschlange",
   "attachments.structure.status.processing": "Wird verarbeitet",
   "attachments.structure.status.skipped": "Übersprungen",
-  "attachments.structure.summary": "{pages} Seiten — {sections} Abschnitte"
+  "attachments.structure.summary": "{pages} Seiten — {sections} Abschnitte",
+  "search.entityType.attachments.attachment_document_section": "Dokumentabschnitt"
 }

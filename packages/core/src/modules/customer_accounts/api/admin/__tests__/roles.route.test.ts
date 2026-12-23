@@ -17,13 +17,14 @@ const mockEm = {
   flush: jest.fn(),
 }
 
+const mockServiceFactories = new Map<string, () => unknown>([
+  ['commandBus', () => new CommandBus()],
+  ['rbacService', () => mockRbac],
+  ['em', () => mockEm],
+])
 const mockContainer = {
-  resolve: jest.fn((token: string) => {
-    if (token === 'commandBus') return new CommandBus()
-    if (token === 'rbacService') return mockRbac
-    if (token === 'em') return mockEm
-    return null
-  }),
+  hasRegistration: (token: string) => mockServiceFactories.has(token),
+  resolve: jest.fn((token: string) => mockServiceFactories.get(token)?.() ?? null),
 }
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({

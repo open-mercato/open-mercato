@@ -46,6 +46,22 @@ class ProjectAccessDeniedError extends Error {
 
 type ProjectRecord = Record<string, unknown>
 
+function hasAnyKey(record: ProjectRecord, ...keys: string[]): boolean {
+  return keys.some((key) => Object.prototype.hasOwnProperty.call(record, key))
+}
+
+type ProjectBillingVisibility = {
+  rate: boolean
+  budget: boolean
+}
+
+function readBillingVisibility(record: ProjectRecord): ProjectBillingVisibility {
+  return {
+    rate: hasAnyKey(record, 'hourlyRate', 'hourly_rate'),
+    budget: hasAnyKey(record, 'budgetKind', 'budget_kind', 'budgetValue', 'budget_value'),
+  }
+}
+
 function readString(record: ProjectRecord, ...keys: string[]): string | null {
   for (const key of keys) {
     const value = record[key]
@@ -111,6 +127,7 @@ export default function TimeTrackingProjectEditPage({ params }: { params?: { id?
   const { scopeKey: projectAccessScopeKey, resolvedScope, resolveScope } = useProjectAccessScope(projectId)
 
   const [initialValues, setInitialValues] = React.useState<ProjectFormValues | null>(null)
+  const [billingVisibility, setBillingVisibility] = React.useState<ProjectBillingVisibility>({ rate: false, budget: false })
   const [loading, setLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
   const [isNotFound, setIsNotFound] = React.useState(false)
@@ -142,7 +159,12 @@ export default function TimeTrackingProjectEditPage({ params }: { params?: { id?
   const handleCurrencyChanged = React.useCallback(() => {
     if (!projectId) return
     void fetchProject()
-      .then(({ record }) => { if (record) setInitialValues(toValues(record)) })
+      .then(({ record }) => {
+        if (record) {
+          setBillingVisibility(readBillingVisibility(record))
+          setInitialValues(toValues(record))
+        }
+      })
       .catch(() => {
         // Best effort: the optimistic-lock conflict bar remains the backstop.
       })
@@ -150,10 +172,19 @@ export default function TimeTrackingProjectEditPage({ params }: { params?: { id?
 
   const formSchema = React.useMemo(() => createProjectFormSchema(), [])
   const fields = React.useMemo(
-    () => createProjectFormFields(t, { onCurrencyChanged: handleCurrencyChanged }),
-    [t, handleCurrencyChanged],
+    () => createProjectFormFields(t, {
+      onCurrencyChanged: handleCurrencyChanged,
+      hideMoneyFields: !billingVisibility.rate,
+    }),
+    [t, handleCurrencyChanged, billingVisibility.rate],
   )
-  const groups = React.useMemo(() => createProjectFormGroups(t), [t])
+  const groups = React.useMemo(
+    () => createProjectFormGroups(t, {
+      hideRateFields: !billingVisibility.rate,
+      hideBudgetFields: !billingVisibility.budget,
+    }),
+    [t, billingVisibility.rate, billingVisibility.budget],
+  )
 
   // The organization switcher settles the scope just after mount, bumping the
   // scope version from 0 and reloading the project. A screen resolved before
@@ -176,11 +207,18 @@ export default function TimeTrackingProjectEditPage({ params }: { params?: { id?
       && replaced.scopeKey === projectAccessScopeKey
     async function load() {
       if (!keepScreen) setLoading(true)
-      const settle = (outcome: { values?: ProjectFormValues; accessDenied?: boolean; isNotFound?: boolean; error?: string }) => {
+      const settle = (outcome: {
+        values?: ProjectFormValues
+        billingVisibility?: ProjectBillingVisibility
+        accessDenied?: boolean
+        isNotFound?: boolean
+        error?: string
+      }) => {
         if (cancelled) return
         setAccessDeniedScopeKey(outcome.accessDenied === true ? projectAccessScopeKey : null)
         setIsNotFound(outcome.isNotFound === true)
         setError(outcome.error ?? null)
+        if (outcome.billingVisibility) setBillingVisibility(outcome.billingVisibility)
         if (outcome.values) setInitialValues(outcome.values)
         setLoadedScopeKey(projectAccessScopeKey)
         setLoading(false)
@@ -192,7 +230,10 @@ export default function TimeTrackingProjectEditPage({ params }: { params?: { id?
           settle({ isNotFound: true })
           return
         }
-        settle({ values: toValues(record) })
+        settle({
+          values: toValues(record),
+          billingVisibility: readBillingVisibility(record),
+        })
       } catch (err) {
         if (err instanceof ProjectAccessDeniedError) {
           if (!cancelled) resolveScope(err.resolvedScope)
@@ -280,7 +321,13 @@ export default function TimeTrackingProjectEditPage({ params }: { params?: { id?
               )
             }
 
-            const payload = buildProjectPayload({ ...values, id: projectId })
+            const payload = buildProjectPayload(
+              { ...values, id: projectId },
+              {
+                includeHourlyRate: billingVisibility.rate,
+                includeBudget: billingVisibility.budget,
+              },
+            )
 
             await updateCrud('staff/timesheets/time-projects', payload, {
               errorMessage: t('staff.timesheets.projects.errors.save', 'Failed to save project.'),

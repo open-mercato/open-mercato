@@ -1340,6 +1340,7 @@
   "agent_orchestrator.playground.result.toolsHeading": "Herramientas usadas",
   "agent_orchestrator.playground.result.trace": "Herramientas y pasos",
   "agent_orchestrator.playground.result.viewTrace": "Ver el rastro →",
+  "agent_orchestrator.playground.result.waitingExternal": "El agente se ejecuta en un entorno externo. La ejecución espera a que termine; abre la traza para seguirla.",
   "agent_orchestrator.playground.resultTitle": "Resultado",
   "agent_orchestrator.playground.run": "Ejecutar",
   "agent_orchestrator.playground.runHint": "Cmd/Ctrl + Enter ejecuta el agente",
@@ -1784,6 +1785,7 @@
   "agent_orchestrator.runStatus.error": "Fallida",
   "agent_orchestrator.runStatus.ok": "Completada",
   "agent_orchestrator.runStatus.running": "En ejecución",
+  "agent_orchestrator.runStatus.waiting_external": "Esperando al entorno externo",
   "agent_orchestrator.runs.error": "No se pudo cargar la ejecución.",
   "agent_orchestrator.runs.title": "Ejecuciones",
   "agent_orchestrator.settings.autoApproval.description": "Lo que un agente puede hacer en este inquilino sin que una persona lo apruebe antes.",
@@ -2528,8 +2530,11 @@
   "agent_orchestrator.webSearch.activity.stage.merging": "Combinando resultados",
   "agent_orchestrator.webSearch.activity.stage.reading": "Leyendo páginas",
   "agent_orchestrator.webSearch.activity.title": "Búsqueda web",
+  "agent_orchestrator.webSearch.errors.adapterRegistryUnavailable": "El registro de adaptadores de búsqueda web no está disponible o está incompleto, por lo que no se puede actualizar de forma segura la configuración guardada de los adaptadores.",
   "agent_orchestrator.webSearch.errors.credentialUndoUnavailable": "Este cambio reemplazó una clave de adaptador y no se puede deshacer. Guarda de nuevo la configuración anterior.",
   "agent_orchestrator.webSearch.errors.reenterCredentials": "Vuelve a introducir las credenciales al cambiar la URL de un adaptador.",
+  "agent_orchestrator.webSearch.errors.unknownAdapterOptions": "No se pueden configurar opciones para el adaptador desconocido \"{adapter}\".",
+  "agent_orchestrator.webSearch.errors.unsupportedAdapterOption": "Opción \"{option}\" no compatible con el adaptador \"{adapter}\".",
   "agent_orchestrator.workInbox.disposition.title": "Propuesta del agente para revisar: {agent}",
   "notifications.categories.agent_orchestrator": "Agentes de IA"
 }

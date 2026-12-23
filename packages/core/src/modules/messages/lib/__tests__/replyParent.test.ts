@@ -135,6 +135,51 @@ describe('resolveMessageReadAccess', () => {
     )
     expect(access.canRead).toBe(false)
   })
+
+  it('denies a named recipient on an unsent draft (#13912)', async () => {
+    const { ctx, em } = makeCtx({ recipient: { id: 'r1', status: 'unread' } })
+    const access = await resolveMessageReadAccess(ctx, scope, message({ isDraft: true }) as never)
+    expect(access).toEqual({
+      recipient: null,
+      isSender: false,
+      hasChannelThreadAccess: false,
+      canRead: false,
+    })
+    expect(em.findOne).not.toHaveBeenCalled()
+  })
+
+  it('denies channel-thread fallback on a public draft (#13912)', async () => {
+    resolveMessageChannelThreadAccessMock.mockResolvedValue({ messageThreadId: THREAD, canAccess: true })
+    const { ctx } = makeCtx()
+    const access = await resolveMessageReadAccess(
+      ctx,
+      scope,
+      message({ isDraft: true, visibility: 'public', sourceEntityType: EXTERNAL_CONVERSATION_SOURCE_ENTITY_TYPE }) as never,
+    )
+    expect(access).toEqual({
+      recipient: null,
+      isSender: false,
+      hasChannelThreadAccess: false,
+      canRead: false,
+    })
+    expect(resolveMessageChannelThreadAccessMock).not.toHaveBeenCalled()
+  })
+
+  it('lets the author read their own draft without treating them as a recipient (#13912)', async () => {
+    const { ctx, em } = makeCtx({ recipient: { id: 'r1', status: 'unread' } })
+    const access = await resolveMessageReadAccess(
+      ctx,
+      scope,
+      message({ senderUserId: CALLER, isDraft: true }) as never,
+    )
+    expect(access).toEqual({
+      recipient: null,
+      isSender: true,
+      hasChannelThreadAccess: false,
+      canRead: true,
+    })
+    expect(em.findOne).not.toHaveBeenCalled()
+  })
 })
 
 describe('resolveReplyParentMessage', () => {
@@ -182,5 +227,13 @@ describe('resolveReplyParentMessage', () => {
     const { ctx } = makeCtx({ recipient: { id: 'r1' } })
 
     expect(await resolveReplyParentMessage(ctx, scope, PARENT)).toEqual({ status: 'readable', message: parent })
+  })
+
+  it('answers forbidden when a named recipient tries to thread onto an unsent draft (#13912)', async () => {
+    const parent = message({ isDraft: true })
+    findOne.mockResolvedValue(parent)
+    const { ctx } = makeCtx({ recipient: { id: 'r1' } })
+
+    expect(await resolveReplyParentMessage(ctx, scope, PARENT)).toEqual({ status: 'forbidden' })
   })
 })
