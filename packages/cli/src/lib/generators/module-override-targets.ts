@@ -683,6 +683,7 @@ const cliAdapter: InternalAdapter = {
 const SUPPORTED_SETUP_HOOKS = new Set([
   'seedDefaults',
   'seedExamples',
+  'applyIntegrationPresets',
   'onTenantCreated',
   'onOrganizationCreated',
 ])

@@ -25,6 +25,7 @@
   "integrations.detail.credentials.unreadable.sealedWhileDisabled": "Zapisane dane uwierzytelniające zaszyfrowano, a szyfrowanie jest teraz wyłączone. Poproś operatora systemu o jego włączenie. Ponowne wprowadzenie zapisze dane bez szyfrowania.",
   "integrations.detail.credentials.unreadable.undecryptable": "Zapisanych danych uwierzytelniających nie można otworzyć żadnym dostępnym kluczem szyfrowania. Wprowadź ponownie wszystkie dane tajne i zapisz cały zestaw.",
   "integrations.detail.credentials.validation.boolean": "Wybierz prawidłową wartość.",
+  "integrations.detail.credentials.validation.email": "Pole „{field}” musi zawierać prawidłowy adres e-mail.",
   "integrations.detail.credentials.validation.option": "Wybierz jedną z dostępnych opcji.",
   "integrations.detail.credentials.validation.required": "Pole „{field}” jest wymagane.",
   "integrations.detail.credentials.validation.text": "Wprowadź prawidłową wartość.",

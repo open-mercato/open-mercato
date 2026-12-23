@@ -54,6 +54,7 @@ describe('module contract override helpers', () => {
           defaultRoleFeatures: { admin: ['example.view'] },
           seedDefaults: false,
           seedExamples: false,
+          applyIntegrationPresets: false,
           onTenantCreated: false,
           onOrganizationCreated: false,
         },
@@ -88,6 +89,7 @@ describe('module contract override helpers', () => {
         onOrganizationCreated: jest.fn(),
         seedDefaults: jest.fn(),
         seedExamples: jest.fn(),
+        applyIntegrationPresets: jest.fn(),
         defaultRoleFeatures: { admin: ['example.manage'] },
       },
       features: [
@@ -114,6 +116,7 @@ describe('module contract override helpers', () => {
     expect(overridden.setup?.defaultRoleFeatures).toEqual({ admin: ['example.view'] })
     expect(overridden.setup?.seedDefaults).toBeUndefined()
     expect(overridden.setup?.seedExamples).toBeUndefined()
+    expect(overridden.setup?.applyIntegrationPresets).toBeUndefined()
     expect(overridden.setup?.onTenantCreated).toBeUndefined()
     expect(overridden.setup?.onOrganizationCreated).toBeUndefined()
   })
