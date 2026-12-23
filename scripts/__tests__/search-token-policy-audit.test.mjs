@@ -230,13 +230,24 @@ function resolveArrayValue(bodyAfterColon, bindings) {
   return []
 }
 
+function resolveEntityIdFromMatch(match, bindings) {
+  if (match[2]) return match[2]
+  if (match[3]) {
+    const ref = match[3]
+    const eMatch = ref.match(/^E\.([a-z0-9_]+)\.([a-z0-9_]+)$/i)
+    if (eMatch) return `${eMatch[1]}:${eMatch[2]}`
+    return bindings.stringConsts.get(ref) ?? null
+  }
+  return null
+}
+
 function parseEncryptionSource(source, relFile) {
   const clean = stripComments(source)
   const bindings = collectTopLevelBindings(clean)
   const entries = []
 
-  for (const match of clean.matchAll(/\bentityId\s*:\s*(?:(['"`])([^'"`]+)\1|([A-Za-z_$][\w$]*))/g)) {
-    const entityId = match[2] ?? bindings.stringConsts.get(match[3])
+  for (const match of clean.matchAll(/\bentityId\s*:\s*(?:(['"`])([^'"`]+)\1|([A-Za-z_$][\w$.]*))/g)) {
+    const entityId = resolveEntityIdFromMatch(match, bindings)
     if (!entityId || !entityId.includes(':')) continue
 
     // Find enclosing object literal
@@ -279,8 +290,8 @@ function parseSearchSource(source, relFile) {
   const bindings = collectTopLevelBindings(clean)
   const entities = new Map()
 
-  for (const match of clean.matchAll(/\bentityId\s*:\s*(?:(['"`])([^'"`]+)\1|([A-Za-z_$][\w$]*))/g)) {
-    const entityId = match[2] ?? bindings.stringConsts.get(match[3])
+  for (const match of clean.matchAll(/\bentityId\s*:\s*(?:(['"`])([^'"`]+)\1|([A-Za-z_$][\w$.]*))/g)) {
+    const entityId = resolveEntityIdFromMatch(match, bindings)
     if (!entityId || !entityId.includes(':')) continue
 
     let openBrace = match.index
@@ -452,6 +463,7 @@ test('search-token policy audit discovers real module encryption.ts and search.t
   assert.ok(searchByEntity.has('sales:sales_order'), 'expected sales:sales_order in search.ts audit')
   assert.ok(searchByEntity.has('sales:sales_quote'), 'expected sales:sales_quote in search.ts audit')
   assert.ok(searchByEntity.has('phone_calls:phone_call'), 'expected phone_calls:phone_call in search.ts audit')
+  assert.ok(searchByEntity.has('warranty_claims:warranty_claim'), 'expected E.warranty_claims.warranty_claim resolution')
 })
 
 test('every encrypted structured JSON field on a search.ts entity has an explicit tokenExcluded or jsonTokenPaths decision', () => {
