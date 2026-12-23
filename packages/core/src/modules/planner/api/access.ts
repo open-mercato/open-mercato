@@ -61,7 +61,8 @@ export async function resolveAvailabilityWriteAccess(
       unregistered: true,
     }
   }
-  return resolver.resolveAvailabilityWriteAccess(ctx)
+  const resolvedCtx = ctx.organizationId ? { ...ctx, selectedOrganizationId: ctx.organizationId } : ctx
+  return resolver.resolveAvailabilityWriteAccess(resolvedCtx)
 }
 
 export async function assertAvailabilityWriteAccess(

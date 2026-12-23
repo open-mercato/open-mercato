@@ -16,19 +16,52 @@ let hasEmployeeRole = true
 let hasPlannerRoleInB = true
 let memberRecords: Array<{ id: string; userId: string; tenantId: string; organizationId: string; deletedAt: null }> = []
 
-const commandBusExecuteMock = jest.fn(async () => ({ result: { ruleId: '55555555-5555-4555-8555-555555555555' }, logEntry: null }))
+const commandBusExecuteMock = jest.fn(async () => ({
+  result: { ruleId: '55555555-5555-4555-8555-555555555555', ruleSetId: '66666666-6666-4666-8666-666666666666' },
+  logEntry: null,
+}))
+let ruleRecords: Array<{
+  id: string
+  tenantId: string
+  organizationId: string
+  subjectType: string
+  subjectId: string
+  kind: string
+  deletedAt: null
+}> = []
+
 const findOneWithDecryptionMock = jest.fn(async (
   _em: unknown,
   _entity: unknown,
   where: Record<string, unknown>,
 ) => {
+  if (where.id) {
+    return ruleRecords.find((record) =>
+      record.id === where.id
+      && (!where.tenantId || record.tenantId === where.tenantId)
+      && (!where.organizationId || record.organizationId === where.organizationId),
+    ) ?? null
+  }
   return memberRecords.find((record) =>
     record.userId === where.userId
     && (!where.tenantId || record.tenantId === where.tenantId)
     && (!where.organizationId || record.organizationId === where.organizationId),
   ) ?? null
 })
-const findWithDecryptionMock = jest.fn(async () => [])
+const findWithDecryptionMock = jest.fn(async (
+  _em: unknown,
+  _entity: unknown,
+  where: Record<string, unknown>,
+) => {
+  if (where.userId) {
+    return memberRecords.filter((record) =>
+      record.userId === where.userId
+      && (!where.tenantId || record.tenantId === where.tenantId)
+      && (!where.organizationId || record.organizationId === where.organizationId),
+    )
+  }
+  return []
+})
 
 const userHasAllFeaturesMock = jest.fn(async (
   _userId: string,
@@ -107,13 +140,14 @@ jest.mock('@open-mercato/shared/lib/crud/route-mutation-guard', () => ({
 
 import { POST as postWeekly } from '../availability-weekly'
 import { POST as postDateSpecific } from '../availability-date-specific'
-import { POST as postRule } from '../availability'
+import { POST as postRule, PUT as putRule, DELETE as deleteRule } from '../availability'
+import { POST as postRuleSet } from '../availability-rule-sets'
 
-function makeRequest(path: string, body: unknown): Request {
+function makeRequest(path: string, body: unknown, method = 'POST'): Request {
   return new Request(`http://localhost/api/planner/${path}`, {
-    method: 'POST',
+    method,
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(body),
+    ...(method === 'DELETE' ? {} : { body: JSON.stringify(body) }),
   })
 }
 
@@ -125,6 +159,7 @@ describe('planner availability routes — target organization permission check (
     hasEmployeeRole = true
     hasPlannerRoleInB = true
     memberRecords = []
+    ruleRecords = []
   })
 
   it('denies POST /api/planner/availability-weekly for org A when planner.manage_availability is only held in selected org B', async () => {
@@ -291,12 +326,79 @@ describe('planner availability routes — target organization permission check (
       windows: [{ weekday: 1, start: '09:00', end: '17:00' }],
     }))
     expect(ownOrgASelf.status).toBe(200)
-    expect(findOneWithDecryptionMock).toHaveBeenCalledWith(
+    expect(findWithDecryptionMock).toHaveBeenCalledWith(
       expect.anything(),
       expect.anything(),
       expect.objectContaining({ userId: actorId, tenantId, organizationId: orgA, deletedAt: null }),
-      undefined,
+      expect.objectContaining({ orderBy: { organizationId: 'asc', createdAt: 'asc', id: 'asc' } }),
       { tenantId, organizationId: orgA },
     )
+  })
+
+  it('denies POST /api/planner/availability-rule-sets for org A when planner.manage_availability is only held in selected org B', async () => {
+    const denied = await postRuleSet(makeRequest('availability-rule-sets', {
+      tenantId,
+      organizationId: orgA,
+      name: 'Cross-org rule set',
+      timezone: 'Europe/Warsaw',
+    }))
+    expect(denied.status).toBe(403)
+    expect(commandBusExecuteMock).not.toHaveBeenCalled()
+    expect(userHasAllFeaturesMock).toHaveBeenCalledWith(
+      actorId,
+      ['planner.manage_availability'],
+      { tenantId, organizationId: orgA },
+    )
+
+    const allowed = await postRuleSet(makeRequest('availability-rule-sets', {
+      tenantId,
+      organizationId: orgB,
+      name: 'Permitted org B rule set',
+      timezone: 'Europe/Warsaw',
+    }))
+    expect(allowed.status).toBe(201)
+    expect(commandBusExecuteMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('checks PUT and DELETE /api/planner/availability against the loaded rule organization', async () => {
+    const ruleId = '77777777-7777-4777-8777-777777777777'
+    ruleRecords = [
+      {
+        id: ruleId,
+        tenantId,
+        organizationId: orgA,
+        subjectType: 'member',
+        subjectId: colleagueMemberA,
+        kind: 'availability',
+        deletedAt: null,
+      },
+    ]
+    selectedOrgId = orgA
+
+    const putDenied = await putRule(makeRequest('availability', {
+      id: ruleId,
+      note: 'Updated note',
+    }, 'PUT'))
+    expect(putDenied.status).toBe(403)
+
+    const deleteDenied = await deleteRule(makeRequest(`availability?id=${ruleId}`, undefined, 'DELETE'))
+    expect(deleteDenied.status).toBe(403)
+    expect(commandBusExecuteMock).not.toHaveBeenCalled()
+  })
+
+  it('fails closed on StaffTeamMember lookup when organizationId is null', async () => {
+    memberRecords = [
+      { id: selfMemberA, userId: actorId, tenantId, organizationId: orgA, deletedAt: null },
+    ]
+    const access = await staffResolveAvailabilityWriteAccess({
+      container: container as never,
+      auth: { sub: actorId, tenantId, orgId: null } as never,
+      selectedOrganizationId: null,
+      organizationId: null,
+    })
+    expect(access.canManageAll).toBe(false)
+    expect(access.canManageSelf).toBe(true)
+    expect(access.memberId).toBeNull()
+    expect(findWithDecryptionMock).not.toHaveBeenCalled()
   })
 })

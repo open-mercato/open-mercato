@@ -58,6 +58,8 @@ type RegisteredCommand = {
 describe('staff time-entry commands — target organization permission check (#13928)', () => {
   let createCmd: RegisteredCommand
   let startTimerCmd: RegisteredCommand
+  let updateCmd: RegisteredCommand
+  let deleteCmd: RegisteredCommand
   let resolveTimeEntryWriteAccess: typeof import('../timesheets-entries').resolveTimeEntryWriteAccess
   let persistedEntries: Array<Record<string, unknown>>
   let userHasAllFeaturesMock: jest.Mock
@@ -79,6 +81,8 @@ describe('staff time-entry commands — target organization permission check (#1
     resolveTimeEntryWriteAccess = mod.resolveTimeEntryWriteAccess
     createCmd = commandRegistry.get('staff.timesheets.time_entries.create') as RegisteredCommand
     startTimerCmd = commandRegistry.get('staff.timesheets.time_entries.start_timer') as RegisteredCommand
+    updateCmd = commandRegistry.get('staff.timesheets.time_entries.update') as RegisteredCommand
+    deleteCmd = commandRegistry.get('staff.timesheets.time_entries.delete') as RegisteredCommand
   })
 
   function buildCtx(options: {
@@ -283,5 +287,52 @@ describe('staff time-entry commands — target organization permission check (#1
       ),
     ).rejects.toMatchObject({ status: 403 })
     expect(persistedEntries).toHaveLength(0)
+  })
+
+  it('denies updateTimeEntryCommand and deleteTimeEntryCommand for org A entries when manage_all/manage_own are only held in org B', async () => {
+    const entryId = '88888888-8888-4888-8888-888888888888'
+    const storedEntry = {
+      id: entryId,
+      tenantId: TENANT_ID,
+      organizationId: ORG_A,
+      staffMemberId: SELF_A,
+      date: new Date('2026-06-15T00:00:00.000Z'),
+      durationMinutes: 60,
+      roundedMinutes: 60,
+      startedAt: null,
+      endedAt: null,
+      notes: 'Note',
+      timeProjectId: null,
+      taskId: null,
+      lockedReportId: null,
+      lockedAt: null,
+      deletedAt: null,
+    }
+    mockGetOwnStaffMemberIds.mockResolvedValue([SELF_A])
+    const { em, ctx } = buildCtx({ selectedOrgId: ORG_B, manageAllOrgs: [ORG_B], manageOwnOrgs: [ORG_B] })
+    // Simulate all-orgs/direct command invocation that resolves an org A entry
+    ctx.selectedOrganizationId = null as unknown as string
+    ctx.auth.orgId = ORG_B
+    ctx.organizationScope.selectedId = null as unknown as string
+    em.findOne.mockResolvedValue(storedEntry as never)
+
+    await expect(
+      updateCmd.execute({ id: entryId, notes: 'Tampered' }, ctx),
+    ).rejects.toMatchObject({ status: 403 })
+
+    await expect(
+      deleteCmd.execute({ id: entryId }, ctx),
+    ).rejects.toMatchObject({ status: 403 })
+
+    expect(userHasAllFeaturesMock).toHaveBeenCalledWith(
+      USER_ID,
+      ['staff.timesheets.manage_all'],
+      { tenantId: TENANT_ID, organizationId: ORG_A },
+    )
+    expect(userHasAllFeaturesMock).toHaveBeenCalledWith(
+      USER_ID,
+      ['staff.timesheets.manage_own'],
+      { tenantId: TENANT_ID, organizationId: ORG_A },
+    )
   })
 })

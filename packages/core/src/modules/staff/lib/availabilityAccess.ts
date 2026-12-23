@@ -2,8 +2,7 @@ import type { AwilixContainer } from 'awilix'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { StaffTeamMember } from '../data/entities'
+import { getStaffMemberByUserId } from './staffMemberResolver'
 
 export type AvailabilityAccessContext = {
   container: AwilixContainer
@@ -73,16 +72,9 @@ export async function resolveAvailabilityWriteAccess(
     }
   }
   const em = ctx.container.resolve('em') as EntityManager
-  const memberWhere: Record<string, unknown> = { userId: auth.sub, deletedAt: null }
-  if (tenantId) memberWhere.tenantId = tenantId
-  if (organizationId) memberWhere.organizationId = organizationId
-  const member = await findOneWithDecryption(
-    em,
-    StaffTeamMember,
-    memberWhere,
-    undefined,
-    { tenantId, organizationId },
-  )
+  const member = tenantId && organizationId
+    ? await getStaffMemberByUserId(em, auth.sub, tenantId, organizationId)
+    : null
   return {
     canManageAll: false,
     canManageSelf,

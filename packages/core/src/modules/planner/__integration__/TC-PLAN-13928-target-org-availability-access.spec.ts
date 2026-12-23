@@ -20,6 +20,7 @@ export const integrationMeta = {
 const AVAILABILITY_WEEKLY_PATH = '/api/planner/availability-weekly';
 const AVAILABILITY_RULE_PATH = '/api/planner/availability';
 const AVAILABILITY_DATE_SPECIFIC_PATH = '/api/planner/availability-date-specific';
+const AVAILABILITY_RULE_SETS_PATH = '/api/planner/availability-rule-sets';
 const TIME_ENTRIES_PATH = '/api/staff/timesheets/time-entries';
 const TEAM_MEMBERS_PATH = '/api/staff/team-members';
 
@@ -76,6 +77,7 @@ test.describe('TC-PLAN-13928: target-organization permission checks for availabi
     let memberA: string | null = null;
     let memberB: string | null = null;
     let createdOrgBRuleId: string | null = null;
+    let createdOrgBRuleSetId: string | null = null;
     let createdOrgBTimeEntryId: string | null = null;
 
     await withCredentialIsolatedRequest(async (adminReq) => {
@@ -209,6 +211,13 @@ test.describe('TC-PLAN-13928: target-organization permission checks for availabi
           windows: [{ start: '03:00', end: '04:00' }],
         });
 
+        const ruleSetPayloadFor = (targetOrg: string) => ({
+          organizationId: targetOrg,
+          tenantId,
+          name: `QA RuleSet 13928 ${stamp}`,
+          timezone: 'Europe/Warsaw',
+        });
+
         const timeEntryPayloadFor = (targetOrg: string, staffMemberId: string) => ({
           organizationId: targetOrg,
           tenantId,
@@ -240,6 +249,13 @@ test.describe('TC-PLAN-13928: target-organization permission checks for availabi
             data: dateSpecificPayloadFor(orgA!, memberA!),
           });
           expect(dateSpecificAttack.status(), 'POST /api/planner/availability-date-specific for org A with org B selected must return 403').toBe(403);
+
+          const ruleSetAttack = await apiRequestWithSelectedOrg(actorReq, 'POST', AVAILABILITY_RULE_SETS_PATH, {
+            token: dualToken,
+            selectedOrgId: orgB!,
+            data: ruleSetPayloadFor(orgA!),
+          });
+          expect(ruleSetAttack.status(), 'POST /api/planner/availability-rule-sets for org A with org B selected must return 403').toBe(403);
 
           const timeEntryAttack = await apiRequestWithSelectedOrg(actorReq, 'POST', TIME_ENTRIES_PATH, {
             token: dualToken,
@@ -321,6 +337,14 @@ test.describe('TC-PLAN-13928: target-organization permission checks for availabi
           });
           expect(dateSpecificOk.status(), 'Date-specific availability in permitted org B should return 200').toBe(200);
 
+          const ruleSetOk = await apiRequestWithSelectedOrg(actorReq, 'POST', AVAILABILITY_RULE_SETS_PATH, {
+            token: dualToken,
+            selectedOrgId: orgB!,
+            data: ruleSetPayloadFor(orgB!),
+          });
+          expect(ruleSetOk.status(), 'Availability rule set in permitted org B should return 201').toBe(201);
+          createdOrgBRuleSetId = (await readJsonSafe<{ id?: string }>(ruleSetOk))?.id ?? null;
+
           const timeEntryOk = await apiRequestWithSelectedOrg(actorReq, 'POST', TIME_ENTRIES_PATH, {
             token: dualToken,
             selectedOrgId: orgB!,
@@ -344,6 +368,14 @@ test.describe('TC-PLAN-13928: target-organization permission checks for availabi
               adminReq,
               'DELETE',
               `${AVAILABILITY_RULE_PATH}?id=${encodeURIComponent(createdOrgBRuleId)}`,
+              { token: superadminToken, selectedOrgId: orgB },
+            ).catch(() => undefined);
+          }
+          if (orgB && createdOrgBRuleSetId) {
+            await apiRequestWithSelectedOrg(
+              adminReq,
+              'DELETE',
+              `${AVAILABILITY_RULE_SETS_PATH}?id=${encodeURIComponent(createdOrgBRuleSetId)}`,
               { token: superadminToken, selectedOrgId: orgB },
             ).catch(() => undefined);
           }

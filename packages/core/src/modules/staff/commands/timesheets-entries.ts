@@ -85,6 +85,7 @@ import { getOwnStaffMemberIds } from '../lib/staffMemberResolver'
 import { restoreSegmentsForEntry, softDeleteSegmentsForEntry } from '../lib/timesheets/timeEntrySegmentCascade'
 import { lockStaffMemberTimers } from '../lib/timesheets/staffTimerLock'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { resolveExactDecimal, withExactAmounts } from '@open-mercato/shared/lib/decimal'
 
 const logger = createLogger('staff')
@@ -106,10 +107,10 @@ type RbacServiceLike = {
 }
 
 /**
- * Returns true when the caller holds `staff.timesheets.manage_all`, honoring
- * wildcard ACL grants (`staff.*`, `*`) and the super-admin flag via the cached
- * rbacService. Returns false when no auth context (e.g. system/CLI ctx) so
- * write paths that lack a caller identity are NOT silently elevated.
+ * Returns true when the caller holds `feature` in the given target scope (or the
+ * context's selected/auth organization when omitted), honoring wildcard ACL
+ * grants (`staff.*`, `*`) and the super-admin flag via the cached rbacService.
+ * Fails closed when no auth context exists or RBAC cannot be consulted.
  */
 async function callerHasFeature(
   ctx: {
@@ -133,11 +134,16 @@ async function callerHasFeature(
         organizationId: scope?.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
       },
     )
-  } catch {
+  } catch (err) {
+    logger.warn('staff timesheet feature check failed; denying', { err, userId, feature })
+    getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.feature_access_check_failed' })
     return false
   }
 }
 
+/**
+ * Returns true when the caller holds `staff.timesheets.manage_all` in the target scope.
+ */
 async function callerHasManageAll(
   ctx: {
     auth?: { sub?: string | null; tenantId?: string | null; orgId?: string | null } | null
@@ -2070,10 +2076,22 @@ const updateTimeEntryCommand: CommandHandler<StaffTimeEntryUpdateInput, { timeEn
     assertTimeEntryUnlocked(entry, (await resolveTranslations()).translate)
 
     // Ownership enforcement: callers without `staff.timesheets.manage_all`
-    // can only update entries they own.
-    const hasManageAll = await callerHasManageAll(ctx, { tenantId: entry.tenantId, organizationId: entry.organizationId })
+    // can only update entries they own (and must hold `staff.timesheets.manage_own`
+    // in the entry's organization when it differs from the selected organization).
+    const entryScope = { tenantId: entry.tenantId, organizationId: entry.organizationId }
+    const hasManageAll = await callerHasManageAll(ctx, entryScope)
     if (!hasManageAll) {
-      const callerStaffMemberIds = await resolveCallerStaffMemberIds(em, ctx, { tenantId: entry.tenantId, organizationId: entry.organizationId })
+      const selectedOrgId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
+      if (selectedOrgId !== entry.organizationId) {
+        const hasManageOwn = await callerHasFeature(ctx, 'staff.timesheets.manage_own', entryScope)
+        if (!hasManageOwn) {
+          const { translate } = await resolveTranslations()
+          throw new CrudHttpError(403, {
+            error: translate('staff.errors.forbidden', 'Forbidden'),
+          })
+        }
+      }
+      const callerStaffMemberIds = await resolveCallerStaffMemberIds(em, ctx, entryScope)
       if (!callerStaffMemberIds.includes(entry.staffMemberId)) {
         const { translate } = await resolveTranslations()
         throw new CrudHttpError(403, {
@@ -2355,10 +2373,22 @@ const deleteTimeEntryCommand: CommandHandler<{ id?: string }, { timeEntryId: str
     assertTimeEntryUnlocked(entry, (await resolveTranslations()).translate)
 
     // Ownership enforcement: callers without `staff.timesheets.manage_all`
-    // can only delete entries they own.
-    const hasManageAll = await callerHasManageAll(ctx, { tenantId: entry.tenantId, organizationId: entry.organizationId })
+    // can only delete entries they own (and must hold `staff.timesheets.manage_own`
+    // in the entry's organization when it differs from the selected organization).
+    const entryScope = { tenantId: entry.tenantId, organizationId: entry.organizationId }
+    const hasManageAll = await callerHasManageAll(ctx, entryScope)
     if (!hasManageAll) {
-      const callerStaffMemberIds = await resolveCallerStaffMemberIds(em, ctx, { tenantId: entry.tenantId, organizationId: entry.organizationId })
+      const selectedOrgId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
+      if (selectedOrgId !== entry.organizationId) {
+        const hasManageOwn = await callerHasFeature(ctx, 'staff.timesheets.manage_own', entryScope)
+        if (!hasManageOwn) {
+          const { translate } = await resolveTranslations()
+          throw new CrudHttpError(403, {
+            error: translate('staff.errors.forbidden', 'Forbidden'),
+          })
+        }
+      }
+      const callerStaffMemberIds = await resolveCallerStaffMemberIds(em, ctx, entryScope)
       if (!callerStaffMemberIds.includes(entry.staffMemberId)) {
         const { translate } = await resolveTranslations()
         throw new CrudHttpError(403, {

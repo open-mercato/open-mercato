@@ -231,4 +231,32 @@ describe('planner availability access — delegates to staff resolver when regis
     expect(allowed.canManageAll).toBe(true)
     expect(allowed.organizationId).toBe('org-b')
   })
+
+  it('normalizes selectedOrganizationId when resolveAvailabilityWriteAccess receives ctx.organizationId directly', async () => {
+    const resolver = {
+      resolveAvailabilityWriteAccess: jest.fn(async (ctx: AvailabilityAccessContext) => ({
+        canManageAll: false,
+        canManageSelf: false,
+        canManageUnavailability: false,
+        memberId: null,
+        tenantId: 'tenant-1',
+        organizationId: ctx.selectedOrganizationId ?? null,
+      })),
+    }
+    const container = buildContainer({ registered: true, resolver })
+    const access = await resolveAvailabilityWriteAccess(
+      ctxWithContainer(container, {
+        selectedOrganizationId: 'org-b',
+        organizationId: 'org-a',
+      }),
+    )
+
+    expect(resolver.resolveAvailabilityWriteAccess).toHaveBeenCalledWith(
+      expect.objectContaining({
+        organizationId: 'org-a',
+        selectedOrganizationId: 'org-a',
+      }),
+    )
+    expect(access.organizationId).toBe('org-a')
+  })
 })

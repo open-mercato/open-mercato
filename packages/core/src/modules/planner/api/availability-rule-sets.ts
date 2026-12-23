@@ -3,6 +3,8 @@ import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveCrudRecordId, parseScopedCommandInput } from '@open-mercato/shared/lib/api/scoped'
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { PlannerAvailabilityRuleSet } from '../data/entities'
 import { plannerAvailabilityRuleSetCreateSchema, plannerAvailabilityRuleSetUpdateSchema } from '../data/validators'
 import { E } from '#generated/entities.ids.generated'
@@ -90,7 +92,21 @@ const crud = makeCrudRoute({
       schema: rawBodySchema,
       mapInput: async ({ raw, ctx }) => {
         const { translate } = await resolveTranslations()
-        return parseScopedCommandInput(plannerAvailabilityRuleSetCreateSchema, raw ?? {}, ctx, translate)
+        const input = parseScopedCommandInput(plannerAvailabilityRuleSetCreateSchema, raw ?? {}, ctx, translate)
+        const selectedOrganizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
+        if (input.organizationId !== selectedOrganizationId) {
+          const userId = ctx.auth?.sub ?? null
+          const rbac = ctx.container.resolve('rbacService') as RbacService | undefined
+          const allowed = Boolean(userId && rbac?.userHasAllFeatures) && await rbac!.userHasAllFeatures(
+            userId!,
+            ['planner.manage_availability'],
+            { tenantId: input.tenantId, organizationId: input.organizationId },
+          )
+          if (!allowed) {
+            throw new CrudHttpError(403, { error: translate('planner.availability.errors.unauthorized', 'Unauthorized') })
+          }
+        }
+        return input
       },
       response: ({ result }) => ({ id: result?.ruleSetId ?? null }),
       status: 201,
