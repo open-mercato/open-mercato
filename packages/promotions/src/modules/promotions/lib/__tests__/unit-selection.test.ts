@@ -482,4 +482,101 @@ describe('fractional quantities never discount more than line quantity (#13922)'
       totalQuantity: 0,
     })
   })
+
+  it('applies_to: line with nth skips zero/invalid lines before indexing (M1)', () => {
+    const lineNth = benefit('product_discount', 'line', {
+      productId: null,
+      limitToCategoryId: null,
+      selector: 'nth',
+      maxQuantity: null,
+      maxLines: null,
+      quantityStep: null,
+      nthPosition: 1,
+    })
+    const items = [
+      item({ lineId: 'line-zero', productId: 'p1', quantity: '0', unitPriceNet: '1.00' }),
+      item({ lineId: 'line-real', productId: 'p1', quantity: '2', unitPriceNet: '10.00' }),
+    ]
+    expect(selectUnits(lineNth, context({ items })).lines).toEqual([
+      expect.objectContaining({ lineId: 'line-real', lineQuantity: 2, appliedQuantity: 2 }),
+    ])
+  })
+
+  it('applies_to: line uses exact decimal budget math so 0.3 + 0.6 + 0.1 fits maxQuantity 1 (M2)', () => {
+    const lineBenefit = benefit('product_discount', 'line', {
+      productId: null,
+      limitToCategoryId: null,
+      selector: 'cart_order',
+      maxQuantity: 1,
+      maxLines: null,
+      quantityStep: null,
+      nthPosition: null,
+    })
+    const items = [
+      item({ lineId: 'line-a', productId: 'p1', quantity: '0.3' }),
+      item({ lineId: 'line-b', productId: 'p1', quantity: '0.6' }),
+      item({ lineId: 'line-c', productId: 'p1', quantity: '0.1' }),
+    ]
+    const result = selectUnits(lineBenefit, context({ items }))
+    expect(result.lines.map((l) => l.lineId)).toEqual(['line-a', 'line-b', 'line-c'])
+    expect(result.totalQuantity).toBe(1)
+  })
+
+  it('handles huge quantities in O(lines) without hanging or OOM and guards non-positive quantityStep (H1, L4)', () => {
+    const huge = item({ lineId: 'line-huge', productId: 'p1', quantity: '1000000000000000' })
+    const capped = selectUnits(unitBenefit('product_discount', { maxQuantity: 2 }), context({ items: [huge] }))
+    expect(capped.totalQuantity).toBe(2)
+    expect(capped.lines[0].appliedQuantity).toBe(2)
+
+    const nth = selectUnits(unitBenefit('product_discount', { selector: 'nth', nthPosition: 1 }), context({ items: [huge] }))
+    expect(nth.totalQuantity).toBe(1)
+    expect(nth.lines[0].appliedQuantity).toBe(1)
+
+    const zeroStep = selectUnits(unitBenefit('product_discount', { quantityStep: 0 }), context({ items: [item({ quantity: '2' })] }))
+    expect(zeroStep).toEqual({ lines: [], totalQuantity: 0 })
+  })
+
+  it('ignores non-finite/malformed quantities, sub-unit lines do not consume maxLines, and multi-line fractional caps work', () => {
+    const malformed = [
+      item({ lineId: 'nan', productId: 'p1', quantity: 'NaN' }),
+      item({ lineId: 'inf', productId: 'p1', quantity: 'Infinity' }),
+      item({ lineId: 'abc', productId: 'p1', quantity: 'abc' }),
+    ]
+    expect(selectUnits(unitBenefit('product_discount'), context({ items: malformed }))).toEqual({
+      lines: [],
+      totalQuantity: 0,
+    })
+
+    const cheapestMaxLines = unitBenefit('product_discount', { selector: 'cheapest', maxLines: 1 })
+    const mixed = [
+      item({ lineId: 'line-sub', productId: 'p1', quantity: '0.5', unitPriceNet: '1.00' }),
+      item({ lineId: 'line-full', productId: 'p1', quantity: '1.5', unitPriceNet: '10.00' }),
+    ]
+    expect(selectUnits(cheapestMaxLines, context({ items: mixed })).lines).toEqual([
+      expect.objectContaining({ lineId: 'line-full', lineQuantity: 1.5, appliedQuantity: 1 }),
+    ])
+
+    const multiFractional = [
+      item({ lineId: 'line-a', productId: 'p1', quantity: '1.5' }),
+      item({ lineId: 'line-b', productId: 'p1', quantity: '1.5' }),
+    ]
+    const result = selectUnits(unitBenefit('product_discount', { maxQuantity: 3 }), context({ items: multiFractional }))
+    expect(result.lines.map((l) => [l.lineId, l.appliedQuantity])).toEqual([
+      ['line-a', 1],
+      ['line-b', 1],
+    ])
+    expect(result.totalQuantity).toBe(2)
+  })
+
+  it('does not merge duplicate lineId items into appliedQuantity > lineQuantity (L3)', () => {
+    const duplicate = [
+      item({ lineId: 'dup', productId: 'p1', quantity: '1.5', unitPriceNet: '10.00' }),
+      item({ lineId: 'dup', productId: 'p1', quantity: '1.5', unitPriceNet: '10.00' }),
+    ]
+    const result = selectUnits(unitBenefit('product_discount'), context({ items: duplicate }))
+    expect(result.lines).toHaveLength(2)
+    for (const line of result.lines) {
+      expect(line.appliedQuantity).toBeLessThanOrEqual(line.lineQuantity)
+    }
+  })
 })

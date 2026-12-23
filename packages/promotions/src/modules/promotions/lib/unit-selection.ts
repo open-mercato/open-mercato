@@ -1,9 +1,15 @@
 import {
   compareDecimals,
   decimalToString,
+  divideDecimals,
+  minDecimal,
+  multiplyDecimals,
   parseDecimal,
   roundDecimal,
   subtractDecimals,
+  sumDecimals,
+  toDecimal,
+  type DecimalValue,
 } from '@open-mercato/shared/lib/decimal'
 import type { EnrichedEvaluateItem, EvaluationContext, NormalizedBenefit, UnitSelection } from './types'
 
@@ -101,6 +107,8 @@ function selectQualifyingItems(
 type LineCandidate = {
   item: EnrichedEvaluateItem
   sourceIndex: number
+  quantity: DecimalValue
+  lineQuantity: number
 }
 
 function buildIndexByItem(allItems: EnrichedEvaluateItem[]): Map<EnrichedEvaluateItem, number> {
@@ -127,15 +135,14 @@ function compareLineCandidates(a: LineCandidate, b: LineCandidate, selector: Qua
   return 0
 }
 
-function floorNonNegativeQuantity(rawQuantity: string): number {
+function floorNonNegativeQuantity(rawQuantity: string): DecimalValue {
   const parsed = parseDecimal(rawQuantity)
-  if (parsed === null || parsed.lte(0)) return 0
+  if (parsed === null || parsed.lte(0)) return toDecimal(0)
   // `roundDecimal` uses ROUND_HALF_UP (half away from zero). If rounding moved upward,
   // subtracting 1 gives the exact integer floor without float coercion, so values like
   // '0.99999999999999999' floor to 0 rather than 1 and '1.0001' floors to 1.
   const rounded = roundDecimal(parsed, 0)
-  const floored = rounded.gt(parsed) ? subtractDecimals(rounded, 1) : rounded
-  return Number(decimalToString(floored))
+  return rounded.gt(parsed) ? subtractDecimals(rounded, 1) : rounded
 }
 
 function selectUnitsForLineTarget(
@@ -144,31 +151,36 @@ function selectUnitsForLineTarget(
   cap: QuantityCapConfig,
 ): UnitSelection {
   const indexByItem = buildIndexByItem(allItems)
-  const candidates: LineCandidate[] = qualifyingItems.map((item) => ({
-    item,
-    sourceIndex: indexByItem.get(item) ?? 0,
-  }))
+  const candidates: LineCandidate[] = []
+  for (const item of qualifyingItems) {
+    const quantity = parseDecimal(item.quantity)
+    if (quantity === null || quantity.lte(0)) continue
+    candidates.push({
+      item,
+      sourceIndex: indexByItem.get(item) ?? 0,
+      quantity,
+      lineQuantity: Number(decimalToString(quantity)),
+    })
+  }
   const ordered = [...candidates].sort((a, b) => compareLineCandidates(a, b, cap.selector))
 
   if (cap.selector === 'nth') {
     const position = cap.nthPosition ?? 0
     const picked = position >= 1 ? ordered[position - 1] : undefined
     if (!picked) return { lines: [], totalQuantity: 0 }
-    const quantity = Number(picked.item.quantity)
-    if (!Number.isFinite(quantity) || quantity <= 0) return { lines: [], totalQuantity: 0 }
     return {
       lines: [
         {
           lineId: picked.item.lineId,
           productId: picked.item.productId,
           variantId: picked.item.variantId,
-          lineQuantity: quantity,
-          appliedQuantity: quantity,
+          lineQuantity: picked.lineQuantity,
+          appliedQuantity: picked.lineQuantity,
           unitPriceNet: picked.item.unitPriceNet,
           unitPriceGross: picked.item.unitPriceGross,
         },
       ],
-      totalQuantity: quantity,
+      totalQuantity: picked.lineQuantity,
     }
   }
 
@@ -176,52 +188,62 @@ function selectUnitsForLineTarget(
   // when covering it in full would not exceed the remaining `maxQuantity`/`maxLines`
   // budget; otherwise skip it and keep checking the REMAINING lines (never stop at the
   // first line that does not fit — the Benefit table's own worked example requires this).
-  let remainingQuantityBudget = cap.maxQuantity ?? Infinity
+  let remainingQuantityBudget: DecimalValue | null = cap.maxQuantity === null ? null : toDecimal(cap.maxQuantity)
   let remainingLineBudget = cap.maxLines ?? Infinity
+  const appliedQuantities: DecimalValue[] = []
   const lines: UnitSelection['lines'] = []
 
   for (const candidate of ordered) {
-    const quantity = Number(candidate.item.quantity)
-    if (!Number.isFinite(quantity) || quantity <= 0) continue
-    if (quantity <= remainingQuantityBudget && remainingLineBudget >= 1) {
+    const fitsQuantity = remainingQuantityBudget === null || candidate.quantity.lte(remainingQuantityBudget)
+    if (fitsQuantity && remainingLineBudget >= 1) {
       lines.push({
         lineId: candidate.item.lineId,
         productId: candidate.item.productId,
         variantId: candidate.item.variantId,
-        lineQuantity: quantity,
-        appliedQuantity: quantity,
+        lineQuantity: candidate.lineQuantity,
+        appliedQuantity: candidate.lineQuantity,
         unitPriceNet: candidate.item.unitPriceNet,
         unitPriceGross: candidate.item.unitPriceGross,
       })
-      remainingQuantityBudget -= quantity
+      appliedQuantities.push(candidate.quantity)
+      if (remainingQuantityBudget !== null) {
+        remainingQuantityBudget = subtractDecimals(remainingQuantityBudget, candidate.quantity)
+      }
       remainingLineBudget -= 1
     }
   }
 
-  const totalQuantity = lines.reduce((sum, line) => sum + line.appliedQuantity, 0)
+  const totalQuantity = appliedQuantities.length === 0 ? 0 : Number(decimalToString(sumDecimals(appliedQuantities)))
   return { lines, totalQuantity }
 }
 
-type UnitCandidate = {
+type UnitLineGroup = {
   item: EnrichedEvaluateItem
   sourceIndex: number
-  unitIndex: number
+  lineQuantity: number
+  unitCount: DecimalValue
 }
 
-function buildUnitCandidates(qualifyingItems: EnrichedEvaluateItem[], allItems: EnrichedEvaluateItem[]): UnitCandidate[] {
+// Keep one entry per qualifying line carrying its floored whole-unit count instead of
+// materializing one candidate object per unit: O(lines) time and memory even for huge
+// quantities, and duplicate `lineId` entries can never merge into `appliedQuantity > lineQuantity`.
+function buildUnitGroups(qualifyingItems: EnrichedEvaluateItem[], allItems: EnrichedEvaluateItem[]): UnitLineGroup[] {
   const indexByItem = buildIndexByItem(allItems)
-  const candidates: UnitCandidate[] = []
+  const groups: UnitLineGroup[] = []
   for (const item of qualifyingItems) {
-    const wholeUnits = floorNonNegativeQuantity(item.quantity)
-    const sourceIndex = indexByItem.get(item) ?? 0
-    for (let unitIndex = 0; unitIndex < wholeUnits; unitIndex += 1) {
-      candidates.push({ item, sourceIndex, unitIndex })
-    }
+    const unitCount = floorNonNegativeQuantity(item.quantity)
+    if (unitCount.lte(0)) continue
+    groups.push({
+      item,
+      sourceIndex: indexByItem.get(item) ?? 0,
+      lineQuantity: Number(item.quantity),
+      unitCount,
+    })
   }
-  return candidates
+  return groups
 }
 
-function compareUnitCandidates(a: UnitCandidate, b: UnitCandidate, selector: QuantityCapSelector | null): number {
+function compareUnitGroups(a: UnitLineGroup, b: UnitLineGroup, selector: QuantityCapSelector | null): number {
   if (selector === 'cheapest' || selector === 'nth') {
     const priceDiff = compareDecimals(parseDecimal(a.item.unitPriceNet) ?? 0, parseDecimal(b.item.unitPriceNet) ?? 0)
     if (priceDiff !== 0) return priceDiff
@@ -232,42 +254,7 @@ function compareUnitCandidates(a: UnitCandidate, b: UnitCandidate, selector: Qua
     if (a.sourceIndex !== b.sourceIndex) return a.sourceIndex - b.sourceIndex
   }
   if (a.item.lineId !== b.item.lineId) return a.item.lineId < b.item.lineId ? -1 : 1
-  return a.unitIndex - b.unitIndex
-}
-
-type UnitLineGroup = {
-  lineId: string
-  productId: string
-  variantId: string | null
-  lineQuantity: number
-  unitPriceNet: string
-  unitPriceGross: string
-  unitCount: number
-}
-
-// Every unit of one qualifying line shares that line's price, so any of the comparators
-// above always keeps one line's units contiguous in the ordered sequence (same price ⇒
-// equal primary key, and the `lineId` tie-break keeps a tied line's own units together
-// too). Grouping consecutive same-`lineId` candidates is therefore safe and lossless.
-function groupOrderedUnitCandidates(ordered: UnitCandidate[]): UnitLineGroup[] {
-  const groups: UnitLineGroup[] = []
-  for (const candidate of ordered) {
-    const last = groups[groups.length - 1]
-    if (last && last.lineId === candidate.item.lineId) {
-      last.unitCount += 1
-      continue
-    }
-    groups.push({
-      lineId: candidate.item.lineId,
-      productId: candidate.item.productId,
-      variantId: candidate.item.variantId,
-      lineQuantity: Number(candidate.item.quantity),
-      unitPriceNet: candidate.item.unitPriceNet,
-      unitPriceGross: candidate.item.unitPriceGross,
-      unitCount: 1,
-    })
-  }
-  return groups
+  return 0
 }
 
 function selectUnitsForUnitTarget(
@@ -275,30 +262,33 @@ function selectUnitsForUnitTarget(
   allItems: EnrichedEvaluateItem[],
   cap: QuantityCapConfig,
 ): UnitSelection {
-  const candidates = buildUnitCandidates(qualifyingItems, allItems)
-  const ordered = [...candidates].sort((a, b) => compareUnitCandidates(a, b, cap.selector))
+  const groups = buildUnitGroups(qualifyingItems, allItems)
+  const ordered = [...groups].sort((a, b) => compareUnitGroups(a, b, cap.selector))
 
   if (cap.selector === 'nth') {
     const position = cap.nthPosition ?? 0
-    const picked = position >= 1 ? ordered[position - 1] : undefined
-    if (!picked) return { lines: [], totalQuantity: 0 }
-    const lineQuantity = Number(picked.item.quantity)
-    const appliedQuantity = Math.min(1, floorNonNegativeQuantity(picked.item.quantity))
-    if (appliedQuantity <= 0) return { lines: [], totalQuantity: 0 }
-    return {
-      lines: [
-        {
-          lineId: picked.item.lineId,
-          productId: picked.item.productId,
-          variantId: picked.item.variantId,
-          lineQuantity,
-          appliedQuantity,
-          unitPriceNet: picked.item.unitPriceNet,
-          unitPriceGross: picked.item.unitPriceGross,
-        },
-      ],
-      totalQuantity: appliedQuantity,
+    if (!Number.isFinite(position) || position < 1) return { lines: [], totalQuantity: 0 }
+    let remaining = toDecimal(position - 1)
+    for (const group of ordered) {
+      if (remaining.lt(group.unitCount)) {
+        return {
+          lines: [
+            {
+              lineId: group.item.lineId,
+              productId: group.item.productId,
+              variantId: group.item.variantId,
+              lineQuantity: group.lineQuantity,
+              appliedQuantity: 1,
+              unitPriceNet: group.item.unitPriceNet,
+              unitPriceGross: group.item.unitPriceGross,
+            },
+          ],
+          totalQuantity: 1,
+        }
+      }
+      remaining = subtractDecimals(remaining, group.unitCount)
     }
+    return { lines: [], totalQuantity: 0 }
   }
 
   // Under `applies_to: 'unit'`, units are consumed in whole blocks of `quantityStep`
@@ -307,37 +297,45 @@ function selectUnitsForUnitTarget(
   // budget remains; an already-touched line keeps receiving blocks until its own run (or
   // the quantity budget) runs out.
   const step = cap.quantityStep ?? 1
-  let remainingQuantityBudget = cap.maxQuantity ?? Infinity
+  if (!Number.isFinite(step) || step <= 0) return { lines: [], totalQuantity: 0 }
+  const stepDecimal = toDecimal(step)
+  let remainingQuantityBudget: DecimalValue | null = cap.maxQuantity === null ? null : toDecimal(cap.maxQuantity)
   const maxLinesBudget = cap.maxLines ?? Infinity
   let touchedLinesCount = 0
+  const appliedQuantities: DecimalValue[] = []
   const lines: UnitSelection['lines'] = []
 
-  for (const group of groupOrderedUnitCandidates(ordered)) {
+  for (const group of ordered) {
     if (touchedLinesCount >= maxLinesBudget) continue
 
-    let appliedInLine = 0
-    let consumed = 0
-    while (consumed + step <= group.unitCount && step <= remainingQuantityBudget) {
-      appliedInLine += step
-      remainingQuantityBudget -= step
-      consumed += step
-    }
+    const available =
+      remainingQuantityBudget === null ? group.unitCount : minDecimal(group.unitCount, remainingQuantityBudget)
+    const rawBlocks = divideDecimals(available, stepDecimal)
+    const roundedBlocks = roundDecimal(rawBlocks, 0)
+    const blocks = multiplyDecimals(roundedBlocks, stepDecimal).lte(available)
+      ? roundedBlocks
+      : subtractDecimals(roundedBlocks, 1)
+    const appliedDecimal = blocks.lte(0) ? toDecimal(0) : multiplyDecimals(blocks, stepDecimal)
 
-    if (appliedInLine > 0) {
+    if (appliedDecimal.gt(0)) {
       lines.push({
-        lineId: group.lineId,
-        productId: group.productId,
-        variantId: group.variantId,
+        lineId: group.item.lineId,
+        productId: group.item.productId,
+        variantId: group.item.variantId,
         lineQuantity: group.lineQuantity,
-        appliedQuantity: appliedInLine,
-        unitPriceNet: group.unitPriceNet,
-        unitPriceGross: group.unitPriceGross,
+        appliedQuantity: Number(decimalToString(appliedDecimal)),
+        unitPriceNet: group.item.unitPriceNet,
+        unitPriceGross: group.item.unitPriceGross,
       })
+      appliedQuantities.push(appliedDecimal)
+      if (remainingQuantityBudget !== null) {
+        remainingQuantityBudget = subtractDecimals(remainingQuantityBudget, appliedDecimal)
+      }
       touchedLinesCount += 1
     }
   }
 
-  const totalQuantity = lines.reduce((sum, line) => sum + line.appliedQuantity, 0)
+  const totalQuantity = appliedQuantities.length === 0 ? 0 : Number(decimalToString(sumDecimals(appliedQuantities)))
   return { lines, totalQuantity }
 }
 

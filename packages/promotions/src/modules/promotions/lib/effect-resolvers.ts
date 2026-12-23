@@ -2,6 +2,7 @@ import {
   absDecimal,
   compareDecimals,
   decimalsEqual,
+  decimalToString,
   divideDecimals,
   isZeroDecimal,
   minDecimal,
@@ -11,6 +12,7 @@ import {
   parseDecimal,
   resolveIsoCurrencyDecimalPlaces,
   roundDecimal,
+  subtractDecimals,
   sumDecimals,
   toDecimal,
   type DecimalInput,
@@ -284,16 +286,18 @@ function resolveFreeProduct(benefit: NormalizedBenefit, context: EvaluationConte
   return [effect]
 }
 
-function computeTriggerQuantityAvailable(config: Record<string, unknown>, context: EvaluationContext): number {
+function computeTriggerQuantityAvailable(config: Record<string, unknown>, context: EvaluationContext): DecimalValue {
   const triggerProductId = readNullableString(config.triggerProductId)
   const triggerCategoryId = readNullableString(config.triggerCategoryId)
-  let total = 0
+  const quantities: DecimalValue[] = []
   for (const item of context.items) {
     if (triggerProductId !== null && item.productId !== triggerProductId) continue
     if (triggerCategoryId !== null && !item.categoryIds.includes(triggerCategoryId)) continue
-    total += Number(item.quantity)
+    const parsed = parseDecimal(item.quantity)
+    if (parsed === null || parsed.lte(0)) continue
+    quantities.push(parsed)
   }
-  return total
+  return sumDecimals(quantities)
 }
 
 // `buy_x_get_y` is the one benefit type that can emit either `ADD_FREE_ITEM` or
@@ -309,15 +313,23 @@ function computeTriggerQuantityAvailable(config: Record<string, unknown>, contex
 function resolveBuyXGetY(benefit: NormalizedBenefit, context: EvaluationContext, promotionId: string): ResolvedEffect[] {
   const config = benefit.config
   const triggerQuantity = readNumber(config.triggerQuantity, 0)
-  if (triggerQuantity <= 0) return []
+  if (!Number.isFinite(triggerQuantity) || triggerQuantity <= 0) return []
 
   const rewardQuantity = readNumber(config.rewardQuantity, 0)
+  if (!Number.isFinite(rewardQuantity) || rewardQuantity <= 0) return []
   const maxApplications = readNullableNumber(config.maxApplications)
   const triggerQuantityAvailable = computeTriggerQuantityAvailable(config, context)
 
-  let applications = Math.floor(triggerQuantityAvailable / triggerQuantity)
-  if (maxApplications !== null) applications = Math.min(applications, maxApplications)
-  if (applications <= 0) return []
+  const rawApplications = divideDecimals(triggerQuantityAvailable, triggerQuantity)
+  const roundedApplications = roundDecimal(rawApplications, 0)
+  const flooredApplications = multiplyDecimals(roundedApplications, triggerQuantity).lte(triggerQuantityAvailable)
+    ? roundedApplications
+    : subtractDecimals(roundedApplications, 1)
+  let applications = Number(decimalToString(flooredApplications))
+  if (maxApplications !== null && Number.isFinite(maxApplications)) {
+    applications = Math.min(applications, maxApplications)
+  }
+  if (!Number.isFinite(applications) || applications <= 0) return []
 
   const totalRewardQuantity = applications * rewardQuantity
   const discountType = readDiscountType(config.discountType)
