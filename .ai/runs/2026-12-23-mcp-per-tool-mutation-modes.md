@@ -56,9 +56,9 @@ Implement tenant/organization-scoped per-tool MCP mutation modes (`deny | approv
 
 ### Phase 3: Dedicated MCP Tools UI & Settings Integration
 
-- [ ] 3.1 Characterize existing McpExposureSection behavior
-- [ ] 3.2 Build /backend/config/ai-assistant/mcp-tools page and interactive policy client
-- [ ] 3.3 Simplify McpExposureSection on AI Settings, add i18n across locales, and update tests
+- [x] 3.1 Characterize existing McpExposureSection behavior — verified existing McpExposureSection.test.tsx (4/4)
+- [x] 3.2 Build /backend/config/ai-assistant/mcp-tools page and interactive policy client — 5e1d2a8f3ee
+- [x] 3.3 Simplify McpExposureSection on AI Settings, add i18n across locales, and update tests — 3ff6c0f106d
 
 ### Phase 4: Enterprise Consumers (external-runtime + ElevenLabs)
 
