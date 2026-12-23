@@ -7,11 +7,10 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { CustomerUser, CustomerUserRole, CustomerRole } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
-import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { adminCreateUserSchema } from '@open-mercato/core/modules/customer_accounts/data/validators'
 import { findAndCountWithDecryption, findWithDecryption, findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { resolveAdminTargetOrganization } from '@open-mercato/core/modules/customer_accounts/lib/adminOrganizationScope'
+import { resolveAdminTargetOrganization, resolveAdminUserListScope } from '@open-mercato/core/modules/customer_accounts/lib/adminOrganizationScope'
 import { lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
 import { E } from '#generated/entities.ids.generated'
 import { resolveSearchTokenKeyDepsFromContainer } from '@open-mercato/shared/lib/search/tokenKey'
@@ -32,11 +31,9 @@ export async function GET(req: Request) {
   }
 
   const container = await createRequestContainer()
-  const rbacService = container.resolve('rbacService') as RbacService
-  const hasAccess = await rbacService.userHasAllFeatures(auth.sub, ['customer_accounts.view'], { tenantId: auth.tenantId, organizationId: auth.orgId })
-  if (!hasAccess) {
-    return NextResponse.json({ ok: false, error: 'Insufficient permissions' }, { status: 403 })
-  }
+  const listScope = await resolveAdminUserListScope({ container, auth, request: req, feature: 'customer_accounts.view' })
+  if (!listScope.ok) return listScope.response
+  const { organizationIds } = listScope
 
   const em = container.resolve('em') as EntityManager
 
@@ -49,13 +46,12 @@ export async function GET(req: Request) {
   const roleId = url.searchParams.get('roleId')
   const search = url.searchParams.get('search')
 
-  const organizationScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
   const where: Record<string, unknown> = {
     tenantId: auth.tenantId,
     deletedAt: null,
   }
-  if (Array.isArray(organizationScope.filterIds)) {
-    if (organizationScope.filterIds.length === 0) {
+  if (organizationIds) {
+    if (organizationIds.length === 0) {
       return NextResponse.json({
         ok: true,
         items: [],
@@ -64,7 +60,7 @@ export async function GET(req: Request) {
         page,
       })
     }
-    where.organizationId = { $in: organizationScope.filterIds }
+    where.organizationId = { $in: organizationIds }
   }
 
   if (status === 'active') {
@@ -98,7 +94,7 @@ export async function GET(req: Request) {
       query: trimmedSearch,
       scope: {
         tenantId: auth.tenantId,
-        organizationIds: Array.isArray(organizationScope.filterIds) ? organizationScope.filterIds : undefined,
+        organizationIds: organizationIds ?? undefined,
       },
       keyDeps: resolveSearchTokenKeyDepsFromContainer(container),
     })

@@ -95,8 +95,10 @@ jest.mock('@open-mercato/core/modules/customer_accounts/events', () => ({
 
 const mockResolveOrganizationScope = jest.fn()
 const mockResolveAuthorizedOrganizationId = jest.fn()
+const mockResolveFeatureScopedOrganizationIds = jest.fn(async (_args: { organizationIds: string[] | null }): Promise<string[] | null> => null)
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
   resolveOrganizationScopeForRequest: jest.fn((args: unknown) => mockResolveOrganizationScope(args)),
+  resolveFeatureScopedOrganizationIds: (args: { organizationIds: string[] | null }) => mockResolveFeatureScopedOrganizationIds(args),
   resolveAuthorizedOrganizationIdForRequest: jest.fn((args: unknown) => mockResolveAuthorizedOrganizationId(args)),
 }))
 
@@ -391,6 +393,62 @@ describe('admin /api/customer_accounts/admin/users — GET organization switcher
     const whereArg = mockEmFindAndCount.mock.calls[0][1] as Record<string, unknown>
     expect(whereArg).toMatchObject({ tenantId, deletedAt: null })
     expect(whereArg).not.toHaveProperty('organizationId')
+  })
+
+  describe('when customer_accounts.view is granted only in the home organization', () => {
+    beforeEach(() => {
+      mockRbac.userHasAllFeatures.mockImplementation(async (_userId: string, _features: string[], scope: { organizationId: string }) => (
+        scope.organizationId === orgId
+      ))
+      mockResolveFeatureScopedOrganizationIds.mockImplementation(async ({ organizationIds }) => (
+        (organizationIds ?? [orgId, selectedOrgId]).filter((id) => id === orgId)
+      ))
+    })
+
+    afterEach(() => {
+      mockResolveFeatureScopedOrganizationIds.mockImplementation(async () => null)
+    })
+
+    function selectOrganization(selectedId: string | null, filterIds: string[] | null) {
+      mockResolveOrganizationScope.mockResolvedValue({ selectedId, filterIds, allowedIds: null, tenantId })
+    }
+
+    it('answers 403 for another selected organization', async () => {
+      selectOrganization(selectedOrgId, [selectedOrgId, childOrgId])
+      const res = await GET(buildRequest())
+      expect(res.status).toBe(403)
+      expect(mockEmFindAndCount).not.toHaveBeenCalled()
+    })
+
+    it('lists the home organization without child organizations it has no permission in', async () => {
+      selectOrganization(orgId, [orgId, childOrgId])
+      const res = await GET(buildRequest())
+      expect(res.status).toBe(200)
+      expect(mockEmFindAndCount.mock.calls[0][1]).toMatchObject({ organizationId: { $in: [orgId] } })
+    })
+
+    it('narrows "All organizations" to the home organization', async () => {
+      selectOrganization(null, null)
+      const res = await GET(buildRequest())
+      expect(res.status).toBe(200)
+      expect(mockEmFindAndCount.mock.calls[0][1]).toMatchObject({ organizationId: { $in: [orgId] } })
+    })
+
+    it('answers 403 when no organization in the selection grants the permission', async () => {
+      selectOrganization(null, [selectedOrgId])
+      const res = await GET(buildRequest())
+      expect(res.status).toBe(403)
+      expect(mockEmFindAndCount).not.toHaveBeenCalled()
+    })
+  })
+
+  it('refuses an unknown organization selection instead of listing every organization', async () => {
+    mockResolveOrganizationScope.mockResolvedValue({
+      selectedId: null, filterIds: null, allowedIds: null, tenantId, selectionRejected: true,
+    })
+    const res = await GET(buildRequest())
+    expect(res.status).toBe(400)
+    expect(mockEmFindAndCount).not.toHaveBeenCalled()
   })
 
   it('returns an empty page without querying users when the caller can access no organization', async () => {

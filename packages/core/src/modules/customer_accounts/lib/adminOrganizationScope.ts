@@ -11,6 +11,7 @@ import {
 } from '@open-mercato/shared/lib/auth/organizationScope'
 import {
   resolveAuthorizedOrganizationIdForRequest,
+  resolveFeatureScopedOrganizationIds,
   resolveOrganizationScopeForRequest,
 } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import type { FilterQuery } from '@mikro-orm/core'
@@ -157,6 +158,49 @@ export async function resolveAdminRoleScope({
     return insufficientRolePermissions()
   }
   return { ok: true, scope }
+}
+
+/**
+ * Organizations whose portal users the admin list may return for the current selection.
+ *
+ * The feature is checked in the selected organization, or in each accessible one under
+ * "All organizations". `organizationIds` is `null` when the whole tenant is allowed.
+ */
+export async function resolveAdminUserListScope({
+  container,
+  auth,
+  request,
+  feature,
+}: {
+  container: AwilixContainer
+  auth: NonNullable<AuthContext>
+  request: Request
+  feature: 'customer_accounts.view'
+}): Promise<{ ok: true; tenantId: string; organizationIds: string[] | null } | ScopeFailure> {
+  const tenantId = auth.tenantId
+  if (!tenantId) return insufficientRolePermissions()
+
+  const rbac = container.resolve<RbacService>('rbacService')
+  const scope = await resolveOrganizationScopeForRequest({ container, auth, request, tenantId })
+  if (scope.tenantId !== tenantId || scope.selectionRejected) return organizationNotFound()
+
+  const noOrganizations = isExplicitlyEmptyOrganizationScope(scope)
+  if (scope.selectedId || noOrganizations) {
+    const organizationId = scope.selectedId ?? auth.orgId
+    if (!await rbac.userHasAllFeatures(auth.sub, [feature], { tenantId, organizationId })) return insufficientRolePermissions()
+  }
+  if (noOrganizations) return { ok: true, tenantId, organizationIds: [] }
+
+  const approvedOrganizationIds = await resolveFeatureScopedOrganizationIds({
+    em: container.resolve<EntityManager>('em'),
+    rbac,
+    subject: auth.sub,
+    tenantId,
+    organizationIds: scope.filterIds,
+    requiredFeatures: [feature],
+  })
+  if (approvedOrganizationIds?.length === 0) return insufficientRolePermissions()
+  return { ok: true, tenantId, organizationIds: approvedOrganizationIds ?? scope.filterIds }
 }
 
 export type AdminScopedCustomerUserLookup =
