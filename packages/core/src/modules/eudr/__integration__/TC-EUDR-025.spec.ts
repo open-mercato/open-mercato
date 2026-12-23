@@ -4,50 +4,92 @@ import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration
 import { login } from '@open-mercato/core/helpers/integration/auth'
 import { createCompanyFixture, deleteEntityIfExists } from '@open-mercato/core/helpers/integration/crmFixtures'
 import { expectId, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { createMultiOrgAdmin } from '@open-mercato/core/helpers/integration/scopedActorFixtures'
 import { EUDR_RISK_CRITERIA_KEYS } from '../lib/reference-data'
 
 export const integrationMeta = { dependsOnModules: ['eudr', 'customers'] }
 
-test('TC-EUDR-025 searches displayed names and guards unsaved draft edits', async ({ page, request }) => {
-  const token = await getAuthToken(request, 'admin')
+test('TC-EUDR-025 searches displayed names within the selected organization', async ({ request }) => {
+  const actor = await createMultiOrgAdmin(request, {
+    label: 'eudr-list-search',
+    features: [
+      'eudr.statements.view', 'eudr.statements.manage', 'eudr.plots.view', 'eudr.plots.manage',
+      'eudr.submissions.view', 'eudr.submissions.manage', 'eudr.risk.view', 'eudr.risk.manage',
+    ],
+  })
   const stamp = randomUUID()
   const supplierName = `Supplier ${stamp}`
   const title = `TC-EUDR-025 ${stamp}`
-  const supplierEntityId = await createCompanyFixture(request, token, supplierName)
-  const supplier = { supplierEntityId, supplierSnapshot: { displayName: supplierName } }
-  const created: Array<{ path: string; id: string }> = []
+  const created: Array<{ path: string; headers: Record<string, string> }> = []
 
-  async function create(resource: string, data: Record<string, unknown>) {
-    const path = '/api/eudr/' + resource
-    const response = await apiRequest(request, 'POST', path, { token, data })
-    expect(response.status(), path).toBe(201)
-    const id = expectId((await readJsonSafe<{ id?: string }>(response))?.id, path)
-    created.unshift({ path, id })
-    return id
-  }
+  async function seed(headers: Record<string, string>) {
+    async function create(resource: string, data: Record<string, unknown>) {
+      const path = '/api/eudr/' + resource
+      const response = await apiRequest(request, 'POST', path, { token: actor.token, headers, data })
+      expect(response.status(), path).toBe(201)
+      const id = expectId((await readJsonSafe<{ id?: string }>(response))?.id, path)
+      created.unshift({ path: path + '?id=' + id, headers })
+      return id
+    }
 
-  try {
+    const supplier = { supplierEntityId: randomUUID(), supplierSnapshot: { displayName: supplierName } }
     const statementId = await create('statements', { title, commodity: 'cocoa', quantityKg: 25 })
-    const plotId = await create('plots', {
-      ...supplier, name: 'Ghana plot', originCountry: 'GH', areaHa: 2,
+    const plot = {
+      ...supplier, originCountry: 'GH', areaHa: 2,
       geometry: { type: 'Point', coordinates: [-1.611222, 6.711223] },
-    })
+    }
+    const firstPlotId = await create('plots', { ...plot, name: 'Ghana plot A' })
+    const secondPlotId = await create('plots', { ...plot, name: 'Ghana plot B' })
     const evidenceId = await create('evidence-submissions', {
       ...supplier, statementId, commodity: 'cocoa', batchNumber: 'COCOA-BATCH',
     })
     const criteria = Object.fromEntries(EUDR_RISK_CRITERIA_KEYS.map(key => [key, { answer: 'no_concern' }]))
     const riskId = await create('risk-assessments', { statementId, criteria, conclusion: 'negligible' })
-    for (const [resource, search, id] of [
-      ['plots', supplierName, plotId],
-      ['evidence-submissions', supplierName, evidenceId],
-      ['risk-assessments', title, riskId],
-    ]) {
-      const response = await apiRequest(request, 'GET', `/api/eudr/${resource}?search=${encodeURIComponent(search)}`, { token })
+    return { firstPlotId, secondPlotId, evidenceId, riskId }
+  }
+
+  try {
+    await seed({ Cookie: `om_selected_org=${actor.homeOrgId}` })
+    const selected = await seed(actor.selectedOrgHeaders)
+    for (const [resource, search, page, id, total] of [
+      ['plots', supplierName, 1, selected.firstPlotId, 2],
+      ['plots', supplierName, 2, selected.secondPlotId, 2],
+      ['evidence-submissions', supplierName, 1, selected.evidenceId, 1],
+      ['risk-assessments', title, 1, selected.riskId, 1],
+    ] as const) {
+      const params = new URLSearchParams({ search, page: String(page), pageSize: '1' })
+      if (resource === 'plots') {
+        params.set('sortField', 'name')
+        params.set('sortDir', 'asc')
+      }
+      const response = await apiRequest(request, 'GET', `/api/eudr/${resource}?${params}`, {
+        token: actor.token, headers: actor.selectedOrgHeaders,
+      })
       expect(response.status(), resource).toBe(200)
-      const body = await readJsonSafe<{ items: Array<{ id: string }> }>(response)
+      const body = await readJsonSafe<{ items: Array<{ id: string }>; total: number }>(response)
+      expect(body?.total, resource).toBe(total)
       expect(body?.items.map(item => item.id), resource).toEqual([id])
     }
+  } finally {
+    try {
+      for (const { path, headers } of created) {
+        await apiRequest(request, 'DELETE', path, { token: actor.token, headers })
+      }
+    } finally {
+      await actor.cleanup()
+    }
+  }
+})
 
+test('TC-EUDR-025 guards unsaved draft edits', async ({ page, request }) => {
+  const token = await getAuthToken(request, 'admin')
+  const path = '/api/eudr/statements'
+  const response = await apiRequest(request, 'POST', path, {
+    token, data: { title: `TC-EUDR-025 ${randomUUID()}`, commodity: 'cocoa', quantityKg: 25 },
+  })
+  expect(response.status()).toBe(201)
+  const statementId = expectId((await readJsonSafe<{ id?: string }>(response))?.id, path)
+  try {
     await login(page, 'admin')
     await page.goto('/backend/eudr/statements/' + statementId)
     const archive = page.getByRole('button', { name: 'Archive', exact: true })
@@ -66,10 +108,7 @@ test('TC-EUDR-025 searches displayed names and guards unsaved draft edits', asyn
     const draft = await readJsonSafe<{ items: Array<{ quantityKg: string | number }> }>(saved)
     expect(Number(draft?.items[0]?.quantityKg)).toBe(25)
   } finally {
-    for (const { path, id } of created) {
-      await apiRequest(request, 'DELETE', path + '?id=' + id, { token })
-    }
-    await deleteEntityIfExists(request, token, '/api/customers/companies', supplierEntityId)
+    await deleteEntityIfExists(request, token, path, statementId)
   }
 })
 

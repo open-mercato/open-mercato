@@ -9,7 +9,7 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { E } from '#generated/entities.ids.generated'
 import { EudrDueDiligenceStatement, EudrRiskAssessment } from '../../data/entities'
-import { matchLabelIds } from '../../lib/list-search'
+import { labelIdFilter } from '../../lib/list-search'
 import { resolveDetailReadScope } from '../../lib/detail-read-scope'
 import {
   EUDR_RISK_CONCLUSIONS,
@@ -79,7 +79,7 @@ function resolveDeleteInput(parsed: unknown, ctx: { request?: Request }, transla
   return { id }
 }
 
-async function buildFilters(query: RiskAssessmentListQuery, ctx: CrudCtx): Promise<Record<string, unknown>> {
+function buildFilters(query: RiskAssessmentListQuery, ctx: CrudCtx): Record<string, unknown> {
   const filters: Record<string, unknown> = {}
   if (query.id) filters.id = { $eq: query.id }
   if (query.statementId) filters.statement_id = { $eq: query.statementId }
@@ -89,10 +89,9 @@ async function buildFilters(query: RiskAssessmentListQuery, ctx: CrudCtx): Promi
   const search = typeof query.search === 'string' ? query.search.trim() : ''
   if (search) {
     const searchPattern = buildIlikeTerm(search)
-    const statementIds = await matchLabelIds(ctx, 'eudr_due_diligence_statements', searchPattern)
     filters.$or = [
       { assessed_by_name: { $ilike: searchPattern } },
-      ...(statementIds.length ? [{ statement_id: { $in: statementIds } }] : []),
+      { statement_id: labelIdFilter(ctx, 'eudr_due_diligence_statements', searchPattern) },
     ]
   }
   return filters

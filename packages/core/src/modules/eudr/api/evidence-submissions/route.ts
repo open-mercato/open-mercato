@@ -9,7 +9,7 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { E } from '#generated/entities.ids.generated'
 import { EudrEvidenceSubmission } from '../../data/entities'
-import { matchLabelIds } from '../../lib/list-search'
+import { labelIdFilter } from '../../lib/list-search'
 import { resolveDetailReadScope } from '../../lib/detail-read-scope'
 import { computeHarvestCutoffWarning } from '../../lib/completeness'
 import {
@@ -116,7 +116,7 @@ function resolveDeleteInput(parsed: unknown, ctx: { request?: Request }, transla
   return { id }
 }
 
-async function buildFilters(query: EvidenceSubmissionListQuery, ctx: CrudCtx): Promise<Record<string, unknown>> {
+function buildFilters(query: EvidenceSubmissionListQuery, ctx: CrudCtx): Record<string, unknown> {
   const filters: Record<string, unknown> = {}
   if (query.id) filters.id = { $eq: query.id }
   if (query.commodity) filters.commodity = { $eq: query.commodity }
@@ -126,9 +126,8 @@ async function buildFilters(query: EvidenceSubmissionListQuery, ctx: CrudCtx): P
   const search = typeof query.search === 'string' ? query.search.trim() : ''
   if (search) {
     const searchPattern = buildIlikeTerm(search)
-    const supplierMatches = await matchLabelIds(ctx, 'eudr_evidence_submissions', searchPattern)
     filters.$or = [
-      ...(supplierMatches.length ? [{ id: { $in: supplierMatches } }] : []),
+      { id: labelIdFilter(ctx, 'eudr_evidence_submissions', searchPattern) },
       { commodity: { $ilike: searchPattern } },
       { status: { $ilike: searchPattern } },
       { origin_country: { $ilike: searchPattern } },
