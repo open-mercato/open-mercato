@@ -238,7 +238,6 @@
   "messages.replyBody": "답장",
   "messages.saveDraft": "임시 저장",
   "messages.savingDraft": "임시 저장 중...",
-  "messages.search.badge.message": "메시지",
   "messages.search.fallback.title": "메시지",
   "messages.searchPlaceholder": "메시지 검색",
   "messages.send": "보내기",
