@@ -274,6 +274,41 @@ describe('SCIM admission through the API dispatcher', () => {
     expect(handler).not.toHaveBeenCalled()
   })
 
+  it('returns SCIM-formatted 503 when SCIM authenticator is unavailable or returns malformed output', async () => {
+    const handler = jest.fn(() => new Response(null, { status: 204 }))
+    const route = { metadata: { GET: { requireAuth: 'scim' } }, GET: handler }
+
+    scimRouteAuthenticator = undefined
+    const unavailable = await dispatch(operations[0], 0, route)
+    expect(unavailable.status).toBe(503)
+    expect(unavailable.headers.get('content-type')).toBe('application/scim+json')
+    await expect(unavailable.json()).resolves.toMatchObject({
+      schemas: ['urn:ietf:params:scim:api:messages:2.0:Error'],
+      status: '503',
+    })
+
+    scimRouteAuthenticator = async () => ({ ok: true, scope: null as never })
+    const missingScope = await dispatch(operations[0], 1, route)
+    expect(missingScope.status).toBe(503)
+    expect(missingScope.headers.get('content-type')).toBe('application/scim+json')
+    await expect(missingScope.json()).resolves.toMatchObject({
+      schemas: ['urn:ietf:params:scim:api:messages:2.0:Error'],
+      status: '503',
+    })
+
+    scimRouteAuthenticator = async () => ({ ok: false, response: new Response('ok', { status: 200 }) })
+    const nonErrorDenial = await dispatch(operations[0], 2, route)
+    expect(nonErrorDenial.status).toBe(503)
+    expect(nonErrorDenial.headers.get('content-type')).toBe('application/scim+json')
+    await expect(nonErrorDenial.json()).resolves.toMatchObject({
+      schemas: ['urn:ietf:params:scim:api:messages:2.0:Error'],
+      status: '503',
+    })
+
+    expect(handler).not.toHaveBeenCalled()
+    expect(find).not.toHaveBeenCalled()
+  })
+
   it.each([
     { requireAuth: 'scim' },
     { requireAuth: 'customer', requireFeatures: ['staff.view'] },
@@ -281,7 +316,15 @@ describe('SCIM admission through the API dispatcher', () => {
   ])('fails closed for unavailable or invalid auth configuration %j', async (metadata) => {
     scimRouteAuthenticator = undefined
     const handler = jest.fn(() => new Response(null, { status: 204 }))
-    expect((await dispatch(operations[0], 0, { metadata, GET: handler })).status).toBe(503)
+    const response = await dispatch(operations[0], 0, { metadata, GET: handler })
+    expect(response.status).toBe(503)
+    if (metadata.requireAuth === 'scim') {
+      expect(response.headers.get('content-type')).toBe('application/scim+json')
+      await expect(response.json()).resolves.toMatchObject({
+        schemas: ['urn:ietf:params:scim:api:messages:2.0:Error'],
+        status: '503',
+      })
+    }
     expect(handler).not.toHaveBeenCalled()
     expect(find).not.toHaveBeenCalled()
   })

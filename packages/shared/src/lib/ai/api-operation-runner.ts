@@ -328,7 +328,10 @@ export function createAiApiOperationRunner(
 
       const authMode = readApiAuthMode(readApiMethodMetadata(mod.metadata, method)?.requireAuth)
       if (isAlternativeApiAuth(authMode) || authMode === 'invalid') {
-        return failure(403, 'Route authentication is unavailable to staff tools') as AiApiOperationResponse<T>
+        return failure(
+          403,
+          `[internal] Route ${method} ${path} uses authentication mode "${String(authMode)}" unavailable to staff AI tools`,
+        ) as AiApiOperationResponse<T>
       }
       const methodMetadata = extractMethodMetadata(mod.metadata, method)
       const routeFeatures = methodMetadata?.requireFeatures ?? []

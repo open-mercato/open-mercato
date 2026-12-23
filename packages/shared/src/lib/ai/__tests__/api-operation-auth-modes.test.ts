@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { createAiApiOperationRunner } from '../api-operation-runner'
 
 describe('staff API operation runner authentication boundaries', () => {
-  it.each(['customer', 'scim', 'custom'])('rejects %s routes before invoking the handler', async (requireAuth) => {
+  it.each(['customer', 'scim', 'custom', 'invalid'])('rejects %s routes before invoking the handler', async (requireAuth) => {
     const handler = jest.fn(() => new Response(null, { status: 204 }))
     const path = '/example/account'
     const runner = createAiApiOperationRunner({
@@ -28,7 +28,11 @@ describe('staff API operation runner authentication boundaries', () => {
         load: async () => ({ GET: handler, openApi: {}, metadata: { GET: { requireAuth } } }),
       }],
     })
-    await expect(runner.run({ method: 'GET', path })).resolves.toMatchObject({ success: false, statusCode: 403 })
+    await expect(runner.run({ method: 'GET', path })).resolves.toMatchObject({
+      success: false,
+      statusCode: 403,
+      error: expect.stringContaining('[internal]'),
+    })
     expect(handler).not.toHaveBeenCalled()
   })
 })

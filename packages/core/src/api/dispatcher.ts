@@ -764,7 +764,7 @@ async function routeAdmittedRequest(
   }
   if (authMode === 'invalid' || (alternativeAuth && rawMetadata && hasStaffApiAuthGuards(rawMetadata))) {
     logger.error('Invalid API authentication metadata', { path: match.route.path, method })
-    return denyAlternativeAuth(unavailable())
+    return denyAlternativeAuth(authMode === 'scim' ? scimUnavailable() : unavailable())
   }
   if (typeof loadedRouteModule.beforeAuth === 'function') {
     const beforeAuth = loadedRouteModule.beforeAuth as ApiRouteBeforeAuth
@@ -772,7 +772,7 @@ async function routeAdmittedRequest(
     if (response) {
       if (requiresAlternativeVerification && response.status < 400) {
         logger.error('API admission returned a successful response before authentication', { path: match.route.path, method })
-        return denyAlternativeAuth(unavailable())
+        return denyAlternativeAuth(authMode === 'scim' ? scimUnavailable() : unavailable())
       }
       await emitLifecycleEvent(
         response.status === 429 ? applicationLifecycleEvents.requestRateLimited : applicationLifecycleEvents.requestCompleted,
@@ -802,12 +802,12 @@ async function routeAdmittedRequest(
       } else {
         const container = await createRequestContainer()
         const resolveScim = container.resolve<ScimRouteAuthenticator>('scimRouteAuthenticator', { allowUnregistered: true })
-        if (typeof resolveScim !== 'function') return denyAlternativeAuth(unavailable())
+        if (typeof resolveScim !== 'function') return denyAlternativeAuth(scimUnavailable())
         const resolution = await resolveScim(req)
         if (resolution.ok === false && resolution.response.status >= 400) {
           return denyAlternativeAuth(resolution.response)
         }
-        if (resolution.ok !== true || !resolution.scope) return denyAlternativeAuth(unavailable())
+        if (resolution.ok !== true || !resolution.scope) return denyAlternativeAuth(scimUnavailable())
         if (typeof resolution.scope.tenantId !== 'string' || resolution.scope.tenantId.trim().length === 0) {
           logger.error('Verified SCIM auth scope missing tenantId', { path: match.route.path, method })
           return denyAlternativeAuth(scimUnavailable())

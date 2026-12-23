@@ -968,9 +968,14 @@ function ensureTypedSecurityScheme(doc: OpenApiDocument, scheme: 'customerBearer
   }
 }
 
-function buildSecurity(metadata: any, methodDoc?: OpenApiMethodDoc, defaults?: string[], doc?: OpenApiDocument) {
+function readMetadataRequireAuth(metadata: unknown): unknown {
+  if (!metadata || typeof metadata !== 'object' || !('requireAuth' in metadata)) return undefined
+  return (metadata as { requireAuth?: unknown }).requireAuth
+}
+
+function buildSecurity(metadata?: unknown, methodDoc?: OpenApiMethodDoc, defaults?: string[], doc?: OpenApiDocument) {
   const securitySchemes = new Set<string>()
-  const authMode = readApiAuthMode(metadata?.requireAuth)
+  const authMode = readApiAuthMode(readMetadataRequireAuth(metadata))
   if (Array.isArray(methodDoc?.security)) methodDoc.security.forEach((s) => securitySchemes.add(s))
   if (authMode === 'customer') {
     if (doc) {
@@ -992,8 +997,8 @@ function buildSecurity(metadata: any, methodDoc?: OpenApiMethodDoc, defaults?: s
   return Array.from(securitySchemes.values()).map((scheme) => ({ [scheme]: [] }))
 }
 
-function resolveExampleBearerHeader(metadata: any): string | null {
-  const authMode = readApiAuthMode(metadata?.requireAuth)
+function resolveExampleBearerHeader(metadata?: unknown): string | null {
+  const authMode = readApiAuthMode(readMetadataRequireAuth(metadata))
   if (authMode === true) return 'Bearer <token>'
   if (authMode === 'customer') return 'Bearer <customer_token>'
   if (authMode === 'scim') return 'Bearer <scim_token>'
