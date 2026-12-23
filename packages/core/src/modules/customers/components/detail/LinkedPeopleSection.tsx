@@ -15,6 +15,7 @@ import {
   writeVersionedIdSet,
 } from '@open-mercato/shared/lib/browser/versionedPreference'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useEffectiveDetailReadOnly } from '@open-mercato/ui/backend/detail/DetailReadOnly'
 import { createTranslatorWithFallback } from '@open-mercato/shared/lib/i18n/translate'
 import type { TabEmptyStateConfig, Translator } from './types'
 import {
@@ -262,13 +263,14 @@ export function LinkedPeopleSection<
   showLinkedDate = true,
   refreshKey = 0,
   disabled = false,
-  readOnly = false,
+  readOnly: readOnlyProp = false,
   translator,
   runGuardedMutation,
   onLoadingChange,
   header,
   renderFooter,
 }: LinkedPeopleSectionProps<TDetails, TLinkSettings>) {
+  const readOnly = useEffectiveDetailReadOnly(readOnlyProp)
   const tHook = useT()
   const fallbackTranslator = React.useMemo<Translator>(
     () => createTranslatorWithFallback(tHook),

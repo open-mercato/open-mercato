@@ -6,6 +6,7 @@ import { useOrganizationScopeDetail } from '@open-mercato/shared/lib/frontend/us
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { ErrorMessage, LoadingMessage } from '@open-mercato/ui/backend/detail'
+import { useEffectiveDetailReadOnly } from '@open-mercato/ui/backend/detail/DetailReadOnly'
 import { readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { Button } from '@open-mercato/ui/primitives/button'
 import {
@@ -57,6 +58,7 @@ async function searchCompanies(query: string, organizationId: string, companyId:
 }
 
 export function ParentCompanySelectField({ companyId, organizationId, value, displayName, onChange, disabled, invalid }: Props) {
+  const effectiveDisabled = useEffectiveDetailReadOnly(disabled)
   const t = useT()
   const scope = useOrganizationScopeDetail()
   const targetOrganizationId = companyId ? organizationId : organizationId ?? scope.organizationId
@@ -151,8 +153,8 @@ export function ParentCompanySelectField({ companyId, organizationId, value, dis
           </DropdownList>
         </DropdownContent>
       </Dropdown>
-      {value && (
-        <IconButton type="button" variant="ghost" size="sm" disabled={disabled}
+      {value && !effectiveDisabled && (
+        <IconButton type="button" variant="ghost" size="sm"
           aria-label={t('customers.companies.form.parentCompany.clear')} onClick={() => onChange(null, '')}>
           <X className="size-4" aria-hidden />
         </IconButton>

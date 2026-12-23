@@ -3,6 +3,9 @@
 import * as React from 'react'
 import { Users } from 'lucide-react'
 import { readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
+import { useEffectiveDetailReadOnly } from '@open-mercato/ui/backend/detail/DetailReadOnly'
+import { hasFeature } from '@open-mercato/shared/security/features'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { createTranslatorWithFallback } from '@open-mercato/shared/lib/i18n/translate'
 import type { TabEmptyStateConfig, Translator } from './types'
@@ -31,6 +34,7 @@ export type DealPeopleSectionProps = {
   addActionLabel: string
   disabled?: boolean
   readOnly?: boolean
+  canCreatePerson?: boolean
   emptyLabel: string
   emptyState: TabEmptyStateConfig
   translator?: Translator
@@ -46,13 +50,23 @@ export function DealPeopleSection({
   fallbackPeople,
   addActionLabel,
   disabled = false,
-  readOnly = false,
+  readOnly: readOnlyProp = false,
+  canCreatePerson: canCreatePersonProp,
   emptyLabel,
   emptyState,
   translator,
   runGuardedMutation,
   onLoadingChange,
 }: DealPeopleSectionProps) {
+  const effectiveReadOnly = useEffectiveDetailReadOnly(readOnlyProp)
+  const { payload: chrome, isReady: isChromeReady = true } = useBackendChrome()
+  const canCreatePerson = !effectiveReadOnly && (
+    canCreatePersonProp !== undefined
+      ? canCreatePersonProp
+      : chrome
+        ? isChromeReady && hasFeature(chrome.grantedFeatures, 'customers.people.manage')
+        : true
+  )
   const tHook = useT()
   const fallbackTranslator = React.useMemo<Translator>(
     () => createTranslatorWithFallback(tHook),
@@ -163,35 +177,39 @@ export function DealPeopleSection({
         confirmButtonLabel: translate('customers.linking.person.confirmButton', 'Link person'),
         defaultAvatarIcon: <Users className="size-4" />,
         excludeLinkedDealId: dealId,
-        addNew: {
-          title: translate('customers.linking.person.addNew', 'Add new contact'),
-          subtitle: translate(
-            'customers.deals.detail.people.addNewSubtitle',
-            'The new contact is linked to this deal automatically',
-          ),
-          // Hand the new person back through `onCreated` rather than saving here. That is the
-          // dialog's own flow: it merges the option into the draft, focuses it and closes just
-          // the nested form, so anything the user had already ticked survives and the whole
-          // selection is written once, on confirm. Saving and force-closing from here would
-          // discard those ticks silently.
-          render: ({ onCreated, onCancel }) => (
-            <CreatePersonDialog
-              open
-              onClose={onCancel}
-              runGuardedMutation={runGuardedMutation}
-              onPersonCreated={(created) => {
-                const createdId = created?.id?.trim()
-                if (!createdId) {
-                  onCancel()
-                  return
-                }
-                onCreated({ id: createdId, label: created?.displayName || createdId })
-              }}
-            />
-          ),
-        },
+        ...(canCreatePerson
+          ? {
+              addNew: {
+                title: translate('customers.linking.person.addNew', 'Add new contact'),
+                subtitle: translate(
+                  'customers.deals.detail.people.addNewSubtitle',
+                  'The new contact is linked to this deal automatically',
+                ),
+                // Hand the new person back through `onCreated` rather than saving here. That is the
+                // dialog's own flow: it merges the option into the draft, focuses it and closes just
+                // the nested form, so anything the user had already ticked survives and the whole
+                // selection is written once, on confirm. Saving and force-closing from here would
+                // discard those ticks silently.
+                render: ({ onCreated, onCancel }) => (
+                  <CreatePersonDialog
+                    open
+                    onClose={onCancel}
+                    runGuardedMutation={runGuardedMutation}
+                    onPersonCreated={(created) => {
+                      const createdId = created?.id?.trim()
+                      if (!createdId) {
+                        onCancel()
+                        return
+                      }
+                      onCreated({ id: createdId, label: created?.displayName || createdId })
+                    }}
+                  />
+                ),
+              },
+            }
+          : {}),
       }),
-    [dealId, dealName, runGuardedMutation, translate],
+    [canCreatePerson, dealId, dealName, runGuardedMutation, translate],
   )
 
   return (
@@ -205,8 +223,8 @@ export function DealPeopleSection({
         linkedIds={selectedIds}
         onLinkConfirm={handleLinkConfirm}
         refreshKey={refreshKey}
-        addActionLabel={addActionLabel}
-        onAddPerson={() => setCreateDialogOpen(true)}
+        addActionLabel={canCreatePerson ? addActionLabel : undefined}
+        onAddPerson={canCreatePerson ? () => setCreateDialogOpen(true) : undefined}
         sectionTitle={translate('customers.deals.detail.people.sectionTitle', 'People')}
         searchPlaceholder={translate(
           'customers.deals.detail.people.searchPlaceholder',
@@ -219,21 +237,23 @@ export function DealPeopleSection({
         emptyLabel={emptyLabel}
         emptyState={emptyState}
         disabled={disabled}
-        readOnly={readOnly}
+        readOnly={effectiveReadOnly}
         translator={translate}
         runGuardedMutation={runGuardedMutation}
         onLoadingChange={onLoadingChange}
       />
 
-      <CreatePersonDialog
-        open={createDialogOpen}
-        onClose={() => setCreateDialogOpen(false)}
-        runGuardedMutation={runGuardedMutation}
-        onPersonCreated={(created) => {
-          setCreateDialogOpen(false)
-          void handlePersonCreated(created)
-        }}
-      />
+      {canCreatePerson ? (
+        <CreatePersonDialog
+          open={createDialogOpen}
+          onClose={() => setCreateDialogOpen(false)}
+          runGuardedMutation={runGuardedMutation}
+          onPersonCreated={(created) => {
+            setCreateDialogOpen(false)
+            void handlePersonCreated(created)
+          }}
+        />
+      ) : null}
     </>
   )
 }

@@ -64,22 +64,25 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
   const id = params?.id ?? ''
   const t = useT()
   const { vocabulary } = useDealStatusVocabulary()
-  const { payload, isReady: isChromeReady } = useBackendChrome()
-  const canViewActivities = hasFeature(payload?.grantedFeatures, 'customers.interactions.view')
-  const canManageActivities = hasFeature(payload?.grantedFeatures, 'customers.interactions.manage')
-  const canViewNotes = hasFeature(payload?.grantedFeatures, 'customers.activities.view')
-  const canManageNotes = hasFeature(payload?.grantedFeatures, 'customers.activities.manage')
-  const canViewFiles = hasFeature(payload?.grantedFeatures, 'attachments.view')
-  const canManageFiles = hasFeature(payload?.grantedFeatures, 'attachments.manage')
-  const canViewChangelog = hasFeature(payload?.grantedFeatures, 'audit_logs.view_self')
+  const { payload, isReady: isChromeReady = true } = useBackendChrome()
+  const canViewActivities = isChromeReady && hasFeature(payload?.grantedFeatures, 'customers.interactions.view')
+  const canManageActivities = isChromeReady && hasFeature(payload?.grantedFeatures, 'customers.interactions.manage')
+  const canViewNotes = isChromeReady && hasFeature(payload?.grantedFeatures, 'customers.activities.view')
+  const canManageNotes = isChromeReady && hasFeature(payload?.grantedFeatures, 'customers.activities.manage')
+  const canViewFiles = isChromeReady && hasFeature(payload?.grantedFeatures, 'attachments.view')
+  const canManageFiles = isChromeReady && hasFeature(payload?.grantedFeatures, 'attachments.manage')
+  const canViewChangelog = isChromeReady && hasFeature(payload?.grantedFeatures, 'audit_logs.view_self')
+  const canSendMessage = isChromeReady && hasFeature(payload?.grantedFeatures, 'messages.compose')
+  const canViewCompanies = isChromeReady && hasFeature(payload?.grantedFeatures, 'customers.companies.view')
+  const canCreatePerson = isChromeReady && hasFeature(payload?.grantedFeatures, 'customers.people.manage')
   const hiddenTabIds = isChromeReady ? [
     ...(!canViewActivities ? ['activities'] : []),
     ...(!canViewNotes ? ['notes'] : []),
     ...(!canViewFiles ? ['files'] : []),
     ...(!canViewChangelog ? ['changelog'] : []),
   ] : undefined
-  const canManageDeal = hasFeature(payload?.grantedFeatures, 'customers.deals.manage')
-  const canViewPipeline = hasAllFeatures(payload?.grantedFeatures, pipelineMetadata.requireFeatures)
+  const canManageDeal = isChromeReady && hasFeature(payload?.grantedFeatures, 'customers.deals.manage')
+  const canViewPipeline = isChromeReady && hasAllFeatures(payload?.grantedFeatures, pipelineMetadata.requireFeatures)
   const router = useRouter()
   const searchParams = useSearchParams()
   const pathname = usePathname()
@@ -489,12 +492,14 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
               <label htmlFor="deal-activity-entity" className="text-sm font-semibold text-foreground">
                 {t('customers.deals.detail.activities.selectEntityLabel', 'Choose customer record')}
               </label>
-              <div className="mt-1 text-sm text-muted-foreground">
-                {t(
-                  'customers.deals.detail.activities.selectEntityDescription',
-                  'Pick the person or company that should own new deal activities and follow-ups.',
-                )}
-              </div>
+              {canManageActivities ? (
+                <div className="mt-1 text-sm text-muted-foreground">
+                  {t(
+                    'customers.deals.detail.activities.selectEntityDescription',
+                    'Pick the person or company that should own new deal activities and follow-ups.',
+                  )}
+                </div>
+              ) : null}
               <select
                 id="deal-activity-entity"
                 aria-label={t('customers.deals.detail.activities.selectEntityLabel', 'Choose customer record')}
@@ -539,6 +544,7 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
                   entityType={selectedActivityEntity.kind}
                   entityId={selectedActivityEntity.id}
                   dealId={data.deal.id}
+                  useCanonicalInteractions={!canViewNotes}
                   onActivityCreated={handleActivityCreated}
                   runGuardedMutation={runMutationWithContext}
                   refreshKey={activityRefreshKey}
@@ -581,6 +587,7 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
                   onDataRefresh={handleActivityCreated}
                   refreshKey={activityRefreshKey}
                   onEditActivity={canManageActivities ? handleEditActivity : undefined}
+                  canViewLegacyActivities={canViewNotes}
                   readOnly={!canManageActivities}
                 />
               ) : null}
@@ -598,6 +605,7 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
               addActionLabel={t('customers.deals.detail.peopleAdd', 'Add person')}
               disabled={peopleSaving || isSaving}
               readOnly={!canEditDeal}
+              canCreatePerson={canCreatePerson}
               emptyLabel={t('customers.deals.detail.peopleEmpty', 'No people linked to this deal yet.')}
               emptyState={{
                 title: t('customers.deals.detail.peopleEmptyTitle', 'Link the people involved'),
@@ -621,6 +629,8 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
               linkedCount={data.counts.companies}
               selectedIds={companiesEditorIds}
               disabled={!canEditDeal || companiesSaving || isSaving}
+              readOnly={!canEditDeal || !canViewCompanies}
+              canViewItems={canViewCompanies}
               savePending={companiesSaving}
               hrefBuilder={(companyId) => `/backend/customers/companies-v2/${encodeURIComponent(companyId)}`}
               onSaveSelection={(next) => handleCompaniesAssociationsChange(next)}
@@ -722,6 +732,9 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
                 )
               ) : undefined}
               canManage={canEditDeal}
+              canSendMessage={canSendMessage}
+              canViewHistory={canViewChangelog}
+              canViewCompanies={canViewCompanies}
               onSave={handleHeaderSave}
               onDelete={handleDelete}
               isDirty={isDirty}
@@ -746,13 +759,14 @@ export default function DealDetailPage({ params }: { params?: { id?: string } })
             <ReadOnlyDealDetails
               deal={data.deal}
               customFields={data.customFields}
-              canViewDictionaries={hasFeature(payload?.grantedFeatures, 'dictionaries.view')}
+              canViewDictionaries={isChromeReady && hasFeature(payload?.grantedFeatures, 'dictionaries.view')}
             />
           ) : null}
 
           <CustomerDetailSidebar spotId={extensionPoints.hosts.dealSidebar.spotId} context={injectionContext} data={data} onDataChange={setData} disabled={isSaving}>
           <DealDetailTabs
             isLoadingInjectedTabs={injectedTabsLoading}
+            isAccessReady={isChromeReady}
             activeTab={activeTab}
             hiddenTabIds={hiddenTabIds}
             onTabChange={handleTabChange}

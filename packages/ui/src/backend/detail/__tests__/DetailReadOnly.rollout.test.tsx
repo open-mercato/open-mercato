@@ -221,7 +221,7 @@ describe('Shared detail sections — DetailReadOnly rollout', () => {
       expect(onActionChange).toHaveBeenLastCalledWith(null)
     })
     expect(screen.queryByRole('button', { name: 'Edit activity' })).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Delete activity' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull()
     expect(screen.getByRole('link', { name: 'Acme Expansion' })).toBeInTheDocument()
 
     fireEvent.click(screen.getByText('Discovery call'))
@@ -242,7 +242,7 @@ describe('Shared detail sections — DetailReadOnly rollout', () => {
     )
 
     expect(await screen.findByRole('button', { name: 'Edit activity' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Delete activity' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Delete' })).toBeInTheDocument()
     await waitFor(() => {
       expect(onActionChange).toHaveBeenLastCalledWith(expect.objectContaining({ onClick: expect.any(Function) }))
     })

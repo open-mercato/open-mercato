@@ -3,12 +3,14 @@
  */
 
 import * as React from 'react'
-import { screen } from '@testing-library/react'
+import { screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
+import { DetailReadOnly } from '@open-mercato/ui/backend/detail/DetailReadOnly'
 import { DealLinkedEntitiesTab } from '../DealLinkedEntitiesTab'
 import { CompanyDetailHeader } from '../CompanyDetailHeader'
 import { DealDetailHeader } from '../DealDetailHeader'
 import { CompanyKpiBar } from '../CompanyKpiBar'
+import { PersonEmailShareControl } from '../PersonEmailShareControl'
 
 const useDealStatusVocabularyMock = jest.fn(() => ({
   vocabulary: { open: ['open'], won: ['won'], lost: ['lost'] },
@@ -16,8 +18,15 @@ const useDealStatusVocabularyMock = jest.fn(() => ({
   isError: false,
 }))
 
+const apiCallMock = jest.fn()
+
 jest.mock('../../hooks/useDealStatusVocabulary', () => ({
   useDealStatusVocabulary: (opts?: { enabled?: boolean }) => useDealStatusVocabularyMock(opts),
+}))
+
+jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
+  ...jest.requireActual('@open-mercato/ui/backend/utils/apiCall'),
+  apiCall: (...args: unknown[]) => apiCallMock(...args),
 }))
 
 jest.mock('@open-mercato/ui/backend/messages', () => ({
@@ -50,66 +59,77 @@ jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({
   flash: jest.fn(),
 }))
 
+jest.mock('@open-mercato/ui/backend/confirm-dialog', () => ({
+  useConfirmDialog: () => ({ confirm: jest.fn(async () => true), ConfirmDialogElement: null }),
+}))
+
+jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
+  useGuardedMutation: () => ({
+    runMutation: async <T,>({ operation }: { operation: () => Promise<T> }) => operation(),
+    retryLastMutation: async () => true,
+  }),
+}))
+
 jest.mock('@open-mercato/core/modules/customers/components/detail/hooks/useCustomerDictionary', () => ({
   useCustomerDictionary: () => ({ data: { map: {} } }),
   invalidateCustomerDictionary: jest.fn(),
 }))
 
-describe('CRM detail read-only — Phase 2 characterization', () => {
+describe('CRM detail read-only — Phase 2 enforcement', () => {
   beforeEach(() => {
     jest.clearAllMocks()
   })
 
-  it('characterizes current unguarded DealLinkedEntitiesTab disabled rendering', () => {
+  it('hides Manage links and uses plural heading on DealLinkedEntitiesTab when readOnly or inside DetailReadOnly', () => {
     renderWithProviders(
-      <DealLinkedEntitiesTab
-        entityKind="company"
-        entityLabel="Company"
-        entityLabelPlural="Companies"
-        manageLabel="Manage linked companies"
-        searchPlaceholder="Search companies"
-        linkedItems={[{ id: 'comp-1', label: 'Acme Corp', subtitle: 'acme@example.com' }]}
-        linkedCount={1}
-        selectedIds={['comp-1']}
-        disabled
-        hrefBuilder={(id) => `/backend/customers/companies-v2/${id}`}
-        onSaveSelection={jest.fn(async () => {})}
-        searchEntities={jest.fn(async () => [])}
-        fetchEntitiesByIds={jest.fn(async () => [])}
-      />,
+      <DetailReadOnly readOnly>
+        <DealLinkedEntitiesTab
+          entityKind="company"
+          entityLabel="Company"
+          entityLabelPlural="Companies"
+          manageLabel="Manage linked companies"
+          searchPlaceholder="Search companies"
+          linkedItems={[{ id: 'comp-1', label: 'Acme Corp', subtitle: 'acme@example.com' }]}
+          linkedCount={1}
+          selectedIds={['comp-1']}
+          canViewItems={false}
+          hrefBuilder={(id) => `/backend/customers/companies-v2/${id}`}
+          onSaveSelection={jest.fn(async () => {})}
+          searchEntities={jest.fn(async () => ({ items: [], totalPages: 1 }))}
+          fetchEntitiesByIds={jest.fn(async () => [])}
+          icon={<span />}
+        />
+      </DetailReadOnly>,
       { dict: {} },
     )
 
-    expect(screen.getByText('Manage linked companies')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /Manage links/i })).toBeDisabled()
+    expect(screen.getByText('Companies')).toBeInTheDocument()
+    expect(screen.queryByText('Manage linked companies')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Manage links/i })).not.toBeInTheDocument()
+    expect(screen.getByText('Acme Corp')).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: /Acme Corp/i })).not.toBeInTheDocument()
   })
 
-  it('characterizes current CompanyKpiBar unconditional vocabulary fetch when canViewDeals is false', () => {
-    renderWithProviders(
+  it('skips deal vocabulary fetch and hides activity/deal tiles on CompanyKpiBar when ungranted', () => {
+    const { container } = renderWithProviders(
       <CompanyKpiBar
         canViewDeals={false}
+        canViewActivities={false}
         data={{
           company: { id: 'comp-1', displayName: 'Acme Corp' },
           profile: null,
           deals: [],
           interactions: [],
-          kpis: {
-            activeDealsCount: 0,
-            activeDealsValue: 0,
-            activityCount: 0,
-            completedDealsCount: 0,
-            ltvValue: null,
-            clientTenureYears: null,
-          },
         } as never}
       />,
       { dict: {} },
     )
 
-    expect(useDealStatusVocabularyMock).toHaveBeenCalledWith(undefined)
+    expect(useDealStatusVocabularyMock).toHaveBeenCalledWith({ enabled: false })
+    expect(container.firstChild).toBeNull()
   })
 
-  it('characterizes current CompanyDetailHeader disabled Delete/Save and unguarded message/history buttons', () => {
+  it('hides Delete, Save, Send message, and Version history on CompanyDetailHeader when ungranted', () => {
     renderWithProviders(
       <CompanyDetailHeader
         data={{
@@ -119,36 +139,84 @@ describe('CRM detail read-only — Phase 2 characterization', () => {
           deals: [],
           interactions: [],
         } as never}
+        onTagsChange={jest.fn()}
+        tagsSectionControllerRef={{ current: null }}
         onSave={jest.fn()}
         onDelete={jest.fn(async () => {})}
+        isDirty={false}
+        isSaving={false}
         canManageCompany
         canEdit={false}
         canManageTags={false}
+        canSendMessage={false}
+        canViewHistory={false}
       />,
       { dict: {} },
     )
 
-    expect(screen.getByRole('button', { name: 'Send message' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Version history' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Delete company' })).toBeDisabled()
-    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
+    expect(screen.queryByRole('button', { name: 'Send message' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Version history' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Delete company' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument()
   })
 
-  it('characterizes current DealDetailHeader unguarded message/history buttons', () => {
+  it('hides Send message, Version history, and company link on DealDetailHeader when ungranted', () => {
     renderWithProviders(
       <DealDetailHeader
         vocabulary={{ open: ['open'], won: ['won'], lost: ['lost'] } as never}
-        deal={{ id: 'deal-1', title: 'Big Deal', status: 'open', organizationId: 'org-1' } as never}
+        deal={{
+          id: 'deal-1',
+          title: 'Big Deal',
+          status: 'open',
+          pipelineStage: null,
+          valueAmount: null,
+          valueCurrency: null,
+          expectedCloseAt: null,
+          createdAt: '2026-01-01T00:00:00.000Z',
+          closureOutcome: null,
+          organizationId: 'org-1',
+        }}
         people={[]}
-        companies={[{ id: 'comp-1', label: 'Acme Corp', isPrimary: true }]}
+        companies={[{ id: 'comp-1', label: 'Acme Corp', subtitle: null, kind: 'company' }]}
         canManage={false}
+        canSendMessage={false}
+        canViewHistory={false}
+        canViewCompanies={false}
+        isDirty={false}
+        isSaving={false}
         onSave={jest.fn()}
         onDelete={jest.fn(async () => {})}
       />,
       { dict: {} },
     )
 
-    expect(screen.getByRole('button', { name: 'Send message' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Version history' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Send message' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Version history' })).not.toBeInTheDocument()
+    expect(screen.getByText('Acme Corp')).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'Acme Corp' })).not.toBeInTheDocument()
+  })
+
+  it('keeps teammate share badge while hiding owner share Switch on PersonEmailShareControl when ungranted', async () => {
+    apiCallMock.mockResolvedValue({
+      ok: true,
+      result: {
+        sharedByMe: false,
+        canShare: true,
+        updatedAt: null,
+        sharedBy: [{ userId: 'u-2', userName: 'Alice Teammate', sharedAt: '2026-01-01T00:00:00.000Z' }],
+      },
+    })
+
+    renderWithProviders(
+      <DetailReadOnly readOnly>
+        <PersonEmailShareControl personId="person-1" canShareConversation={false} />
+      </DetailReadOnly>,
+      { dict: {} },
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText(/Alice Teammate/i)).toBeInTheDocument()
+    })
+    expect(screen.queryByRole('switch')).not.toBeInTheDocument()
   })
 })

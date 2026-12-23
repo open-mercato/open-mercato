@@ -6,6 +6,8 @@ import { Check, Plus, Search, SearchX, SlidersHorizontal, Tag, X } from 'lucide-
 import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
 import { VisuallyHidden } from '@radix-ui/react-visually-hidden'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { hasFeature } from '@open-mercato/shared/security/features'
+import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { cn, slugifyTagLabel } from '@open-mercato/shared/lib/utils'
 import { hasMoreFromPage } from '@open-mercato/shared/lib/pagination/load-more'
 import { apiCall, apiCallOrThrow, readApiResultOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
@@ -346,12 +348,14 @@ function TagChip({
   color,
   active,
   showColorDot,
+  disabled = false,
   onClick,
 }: {
   label: string
   color?: string | null
   active: boolean
   showColorDot: boolean
+  disabled?: boolean
   onClick: () => void
 }) {
   const activeColorStyle: React.CSSProperties | undefined =
@@ -363,6 +367,7 @@ function TagChip({
       type="button"
       variant="ghost"
       size="sm"
+      disabled={disabled}
       aria-pressed={active}
       onClick={onClick}
       className={cn(
@@ -382,7 +387,7 @@ function TagChip({
         />
       ) : null}
       <span className="text-xs">{label}</span>
-      {active ? <X className="size-2.5 shrink-0" /> : null}
+      {active && !disabled ? <X className="size-2.5 shrink-0" /> : null}
     </Button>
   )
 }
@@ -411,6 +416,13 @@ export function EntityTagsDialog({
   onSaved,
 }: EntityTagsDialogProps) {
   const t = useT()
+  const { payload: chrome, isReady: isChromeReady = true } = useBackendChrome()
+  const canViewLabels = chrome
+    ? isChromeReady && hasFeature(chrome.grantedFeatures, 'customers.people.view')
+    : true
+  const canManageLabels = chrome
+    ? isChromeReady && hasFeature(chrome.grantedFeatures, 'customers.people.manage')
+    : true
   const effectiveHealth = resolveEffectiveRelationshipHealth({
     native: entityData.relationshipHealth,
     legacy: entityType === 'company' ? readLegacyRelationshipHealth(entityData.customFields) : null,
@@ -516,6 +528,9 @@ export function EntityTagsDialog({
         assignedLabelIds: string[]
         selectedLabelEntries: CategoryOption[]
       }> => {
+        if (!canViewLabels) {
+          return { assignedLabelIds: [], selectedLabelEntries: [] }
+        }
         try {
           const labelsQuery = new URLSearchParams()
           labelsQuery.set('entityId', entityId)
@@ -577,7 +592,9 @@ export function EntityTagsDialog({
 
       const kindSettings = await loadKindSettings()
       const settingsMap = new Map(kindSettings.map((setting) => [setting.kind, setting]))
-      const categoryDefs = buildApplicableCategories(entityType, kindSettings)
+      const categoryDefs = buildApplicableCategories(entityType, kindSettings).filter(
+        (category) => category.source !== 'labels' || canViewLabels,
+      )
       const selectionData = { ...entityData, relationshipHealth: effectiveHealth.value }
 
       const loadDictionaryCategory = async (categoryDef: CategoryDef): Promise<CategorySection> => {
@@ -746,7 +763,7 @@ export function EntityTagsDialog({
     } finally {
       setLoading(false)
     }
-  }, [effectiveHealth.value, entityData, entityId, entityOrganizationId, entityType, t])
+  }, [canViewLabels, effectiveHealth.value, entityData, entityId, entityOrganizationId, entityType, t])
 
   React.useEffect(() => {
     if (!open) return
@@ -909,6 +926,7 @@ export function EntityTagsDialog({
 
   const toggleValue = React.useCallback(
     (kind: string, value: string, selectionMode: 'single' | 'multi') => {
+      if (kind === 'labels' && !canManageLabels) return
       setSelectedValues((previous) => {
         const next = new Set(previous[kind] ?? [])
         if (next.has(value)) {
@@ -922,11 +940,12 @@ export function EntityTagsDialog({
         return { ...previous, [kind]: next }
       })
     },
-    [],
+    [canManageLabels],
   )
 
   const handleCreateEntry = React.useCallback(async () => {
     if (!activeCategory || !activeCategory.supportsCreate) return
+    if (activeCategory.source === 'labels' && !canManageLabels) return
     const draftValue = newEntryInputByKind[activeCategory.kind] ?? ''
     const trimmed = draftValue.trim()
     if (!trimmed || creatingKind || creationInFlightRef.current) {
@@ -1032,7 +1051,7 @@ export function EntityTagsDialog({
       creationInFlightRef.current = null
       setCreatingKind(null)
     }
-  }, [activeCategory, creatingKind, entityOrganizationId, newEntryInputByKind, runGuardedMutation, t, updateCategoryEntries])
+  }, [activeCategory, canManageLabels, creatingKind, entityOrganizationId, newEntryInputByKind, runGuardedMutation, t, updateCategoryEntries])
 
   const handleSave = React.useCallback(async () => {
     if (saving) return
@@ -1116,41 +1135,43 @@ export function EntityTagsDialog({
         )
       }
 
-      const currentLabels = selectedValues.labels ?? new Set<string>()
-      const originalLabels = originalValues.labels ?? new Set<string>()
-      const addedLabels = Array.from(currentLabels).filter((labelId) => !originalLabels.has(labelId))
-      const removedLabels = Array.from(originalLabels).filter((labelId) => !currentLabels.has(labelId))
+      if (canManageLabels) {
+        const currentLabels = selectedValues.labels ?? new Set<string>()
+        const originalLabels = originalValues.labels ?? new Set<string>()
+        const addedLabels = Array.from(currentLabels).filter((labelId) => !originalLabels.has(labelId))
+        const removedLabels = Array.from(originalLabels).filter((labelId) => !currentLabels.has(labelId))
 
-      for (const labelId of addedLabels) {
-        const payload = entityOrganizationId
-          ? { labelId, entityId, organizationId: entityOrganizationId }
-          : { labelId, entityId }
-        await runGuardedMutation(
-          () =>
-            apiCallOrThrow('/api/customers/labels/assign', {
-              // optimistic-lock-exempt: label assignment add/remove
-              method: 'POST',
-              headers: { 'content-type': 'application/json' },
-              body: JSON.stringify(payload),
-            }),
-          { operation: 'assignLabel', labelId },
-        )
-      }
+        for (const labelId of addedLabels) {
+          const payload = entityOrganizationId
+            ? { labelId, entityId, organizationId: entityOrganizationId }
+            : { labelId, entityId }
+          await runGuardedMutation(
+            () =>
+              apiCallOrThrow('/api/customers/labels/assign', {
+                // optimistic-lock-exempt: label assignment add/remove
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify(payload),
+              }),
+            { operation: 'assignLabel', labelId },
+          )
+        }
 
-      for (const labelId of removedLabels) {
-        const payload = entityOrganizationId
-          ? { labelId, entityId, organizationId: entityOrganizationId }
-          : { labelId, entityId }
-        await runGuardedMutation(
-          () =>
-            apiCallOrThrow('/api/customers/labels/unassign', {
-              // optimistic-lock-exempt: label assignment add/remove
-              method: 'POST',
-              headers: { 'content-type': 'application/json' },
-              body: JSON.stringify(payload),
-            }),
-          { operation: 'unassignLabel', labelId },
-        )
+        for (const labelId of removedLabels) {
+          const payload = entityOrganizationId
+            ? { labelId, entityId, organizationId: entityOrganizationId }
+            : { labelId, entityId }
+          await runGuardedMutation(
+            () =>
+              apiCallOrThrow('/api/customers/labels/unassign', {
+                // optimistic-lock-exempt: label assignment add/remove
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify(payload),
+              }),
+            { operation: 'unassignLabel', labelId },
+          )
+        }
       }
 
       flash(t('customers.personTags.saveSuccess', 'Tags updated.'), 'success')
@@ -1170,6 +1191,7 @@ export function EntityTagsDialog({
       setSaving(false)
     }
   }, [
+    canManageLabels,
     categories,
     entityData.customFields,
     entityData.updatedAt,
@@ -1336,6 +1358,7 @@ export function EntityTagsDialog({
                                 color={entry.color}
                                 active={activeSelection.has(entry.value)}
                                 showColorDot={activeCategory.hasColorDots}
+                                disabled={activeCategory.source === 'labels' && !canManageLabels}
                                 onClick={() =>
                                   toggleValue(
                                     activeCategory.kind,
@@ -1389,7 +1412,7 @@ export function EntityTagsDialog({
                         />
                       )}
 
-                      {activeCategory.supportsCreate ? (
+                      {activeCategory.supportsCreate && (activeCategory.source !== 'labels' || canManageLabels) ? (
                         <div>
                           {newEntryInputByKind[activeCategory.kind] !== null ? (
                             <div className="inline-flex items-center rounded-full border border-dashed border-status-success-border bg-status-success-bg/70 px-2.5 py-1">

@@ -73,14 +73,16 @@ function computeDealTrend(deals: DealSummary[], vocabulary: DealStatusVocabulary
 type CompanyKpiBarProps = {
   data: CompanyOverview
   canViewDeals?: boolean
+  canViewActivities?: boolean
 }
 
-export function CompanyKpiBar({ data, canViewDeals = true }: CompanyKpiBarProps) {
+export function CompanyKpiBar({ data, canViewDeals = true, canViewActivities = true }: CompanyKpiBarProps) {
   const t = useT()
   const locale = useLocale()
-  const { vocabulary, isLoading: vocabularyLoading, isError: vocabularyError } = useDealStatusVocabulary()
-
   const needsVocabulary = data.kpis === undefined
+  const { vocabulary, isLoading: vocabularyLoading, isError: vocabularyError } = useDealStatusVocabulary({
+    enabled: canViewDeals && needsVocabulary,
+  })
   const fallbackLoading = needsVocabulary && vocabularyLoading
   const fallbackError = needsVocabulary && vocabularyError
 
@@ -157,6 +159,7 @@ export function CompanyKpiBar({ data, canViewDeals = true }: CompanyKpiBarProps)
     },
     {
       id: 'activities',
+      requiresActivitiesAccess: true,
       title: t('customers.companies.dashboard.kpi.activities', 'ACTIVITIES'),
       value: data.kpis?.activityCount ?? data.interactions.length,
       trend: activityTrend,
@@ -174,6 +177,7 @@ export function CompanyKpiBar({ data, canViewDeals = true }: CompanyKpiBarProps)
     },
     {
       id: 'clientSince',
+      requiresActivitiesAccess: true,
       title: t('customers.companies.dashboard.kpi.clientSince', 'CLIENT SINCE'),
       value: clientTenureYears,
       formatValue: clientTenureYears !== null
@@ -191,9 +195,13 @@ export function CompanyKpiBar({ data, canViewDeals = true }: CompanyKpiBarProps)
     },
   ], [t, locale, activeDealsValue, dealTrend, dealCurrency, ltvCurrency, activeDealsCount, activityTrend, ltvValue, clientTenureYears, data.deals, data.interactions.length, data.kpis, canViewDeals, vocabulary, fallbackError, fallbackLoading])
 
-  const availableTiles = kpiTiles.filter((tile) => canViewDeals || !tile.requiresDealsAccess)
+  const availableTiles = kpiTiles.filter(
+    (tile) => (canViewDeals || !tile.requiresDealsAccess) && (canViewActivities || !tile.requiresActivitiesAccess),
+  )
   const visibleTiles = availableTiles.filter((tile) => !hiddenTiles.has(tile.id))
   const hiddenTileCount = availableTiles.length - visibleTiles.length
+
+  if (availableTiles.length === 0) return null
 
   return (
     <div className="space-y-2">

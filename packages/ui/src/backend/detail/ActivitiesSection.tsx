@@ -1210,7 +1210,7 @@ function ActivitiesSectionImpl<C = unknown>({
                               type="button"
                               variant="ghost"
                               size="icon"
-                              aria-label={t('edit', 'Edit activity')}
+                              aria-label={t('editTitle', 'Edit activity')}
                               onClick={(event) => {
                                 event.stopPropagation()
                                 openEditDialog(activity)
@@ -1229,7 +1229,7 @@ function ActivitiesSectionImpl<C = unknown>({
                               type="button"
                               variant="ghost"
                               size="icon"
-                              aria-label={t('delete', 'Delete activity')}
+                              aria-label={baseTranslator('common.delete', 'Delete')}
                               onClick={(event) => {
                                 event.stopPropagation()
                                 handleDelete(activity).catch(() => {})

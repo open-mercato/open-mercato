@@ -67,6 +67,9 @@ type DealDetailHeaderProps = {
   /** @deprecated See `stageOptions`. */
   isStageSaving?: boolean
   canManage?: boolean
+  canSendMessage?: boolean
+  canViewHistory?: boolean
+  canViewCompanies?: boolean
   onSave: () => void
   onDelete: () => Promise<void> | void
   isDirty: boolean
@@ -148,6 +151,9 @@ export function DealDetailHeader({
   onStageChange,
   isStageSaving = false,
   canManage = true,
+  canSendMessage = true,
+  canViewHistory = true,
+  canViewCompanies = true,
   onSave,
   onDelete,
   isDirty,
@@ -208,9 +214,13 @@ export function DealDetailHeader({
             ) : null}
             {primaryCompany ? (
               <HeaderFact label={t('customers.deals.detail.facts.company', 'Company')}>
-                <Link href={`/backend/customers/companies-v2/${primaryCompany.id}`} className="hover:underline">
-                  {companyLabel}
-                </Link>
+                {canViewCompanies ? (
+                  <Link href={`/backend/customers/companies-v2/${primaryCompany.id}`} className="hover:underline">
+                    {companyLabel}
+                  </Link>
+                ) : (
+                  <span>{companyLabel}</span>
+                )}
               </HeaderFact>
             ) : null}
             {owner ? (
@@ -269,28 +279,32 @@ export function DealDetailHeader({
           {extraActions}
           {actions}
           {legacyStageMenu}
-          <SendObjectMessageDialog
-            object={{
-              entityModule: 'customers',
-              entityType: 'deal',
-              entityId: deal.id,
-              previewData: {
-                title: deal.title || t('customers.deals.detail.untitled', 'Untitled deal'),
-                subtitle: messageSubtitle,
-              },
-            }}
-            viewHref={`/backend/customers/deals/${deal.id}`}
-            buttonVariant="outline"
-            buttonSize="icon"
-            buttonClassName={HEADER_ICON_BUTTON_CLASS}
-            buttonLabel={t('customers.deals.detail.actions.sendMessage', 'Send message')}
-          />
-          <ObjectHistoryButton
-            resourceKind="customers.deal"
-            resourceId={deal.id}
-            organizationId={deal.organizationId ?? undefined}
-            includeRelated
-          />
+          {canSendMessage ? (
+            <SendObjectMessageDialog
+              object={{
+                entityModule: 'customers',
+                entityType: 'deal',
+                entityId: deal.id,
+                previewData: {
+                  title: deal.title || t('customers.deals.detail.untitled', 'Untitled deal'),
+                  subtitle: messageSubtitle,
+                },
+              }}
+              viewHref={`/backend/customers/deals/${deal.id}`}
+              buttonVariant="outline"
+              buttonSize="icon"
+              buttonClassName={HEADER_ICON_BUTTON_CLASS}
+              buttonLabel={t('customers.deals.detail.actions.sendMessage', 'Send message')}
+            />
+          ) : null}
+          {canViewHistory ? (
+            <ObjectHistoryButton
+              resourceKind="customers.deal"
+              resourceId={deal.id}
+              organizationId={deal.organizationId ?? undefined}
+              includeRelated
+            />
+          ) : null}
           {canManage ? (
             <>
               <IconButton

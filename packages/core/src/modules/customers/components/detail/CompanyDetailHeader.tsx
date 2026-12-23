@@ -34,6 +34,9 @@ type CompanyDetailHeaderProps = {
   onDelete: () => Promise<void>
   canManageCompany?: boolean
   canManageTags?: boolean
+  canManageSettings?: boolean
+  canSendMessage?: boolean
+  canViewHistory?: boolean
   isDirty: boolean
   isSaving: boolean
   canEdit?: boolean
@@ -71,6 +74,9 @@ export function CompanyDetailHeader({
   canEdit = true,
   canManageCompany = true,
   canManageTags = canManageCompany && canEdit,
+  canManageSettings = true,
+  canSendMessage = true,
+  canViewHistory = true,
   actions,
   createdByUserId,
   createdByName,
@@ -235,35 +241,38 @@ export function CompanyDetailHeader({
         <div className="flex w-full shrink-0 flex-col items-start gap-3 sm:w-auto sm:items-end">
           <div className="flex w-full flex-wrap items-center justify-start gap-2 sm:w-auto sm:justify-end">
             {actions}
-            <SendObjectMessageDialog
-              object={{
-                entityModule: 'customers',
-                entityType: 'company',
-                entityId: company.id,
-                previewData: {
-                  title: displayName,
-                  subtitle: company.primaryEmail ?? profile?.websiteUrl ?? undefined,
-                },
-              }}
-              viewHref={`/backend/customers/companies-v2/${company.id}`}
-              buttonVariant="outline"
-              buttonSize="icon"
-              buttonClassName={HEADER_ICON_BUTTON_CLASS}
-              buttonLabel={t('customers.companies.detail.actions.sendMessage', 'Send message')}
-            />
-            <ObjectHistoryButton
-              resourceKind="customers.company"
-              resourceId={company.id}
-              organizationId={company.organizationId ?? undefined}
-            />
-            {canManageCompany ? (
+            {canSendMessage ? (
+              <SendObjectMessageDialog
+                object={{
+                  entityModule: 'customers',
+                  entityType: 'company',
+                  entityId: company.id,
+                  previewData: {
+                    title: displayName,
+                    subtitle: company.primaryEmail ?? profile?.websiteUrl ?? undefined,
+                  },
+                }}
+                viewHref={`/backend/customers/companies-v2/${company.id}`}
+                buttonVariant="outline"
+                buttonSize="icon"
+                buttonClassName={HEADER_ICON_BUTTON_CLASS}
+                buttonLabel={t('customers.companies.detail.actions.sendMessage', 'Send message')}
+              />
+            ) : null}
+            {canViewHistory ? (
+              <ObjectHistoryButton
+                resourceKind="customers.company"
+                resourceId={company.id}
+                organizationId={company.organizationId ?? undefined}
+              />
+            ) : null}
+            {canManageCompany && canEdit ? (
               <>
                 <IconButton
                   variant="outline"
                   size="sm"
                   type="button"
                   aria-label={t('customers.companies.detail.actions.delete', 'Delete company')}
-                  disabled={!canEdit}
                   onClick={() => {
                     void onDelete()
                   }}
@@ -274,7 +283,7 @@ export function CompanyDetailHeader({
                   type="button"
                   size="sm"
                   onClick={onSave}
-                  disabled={!canEdit || !isDirty || isSaving}
+                  disabled={!isDirty || isSaving}
                 >
                   {t('customers.companies.detail.actions.save', 'Save')}
                 </Button>
@@ -284,22 +293,25 @@ export function CompanyDetailHeader({
         </div>
       </div>
 
-      <CompanyTagsDialog
-        open={canManageTags && manageTagsOpen}
-        onClose={() => setManageTagsOpen(false)}
-        entityId={company.id}
-        companyOrganizationId={company.organizationId ?? null}
-        companyData={tagDialogData}
-        onSaved={() => {
-          void invalidateCustomerDictionary(queryClient, 'statuses')
-          void invalidateCustomerDictionary(queryClient, 'lifecycle-stages')
-          void invalidateCustomerDictionary(queryClient, 'sources')
-          void invalidateCustomerDictionary(queryClient, 'temperature')
-          void invalidateCustomerDictionary(queryClient, 'renewal-quarters')
-          void invalidateCustomerDictionary(queryClient, RELATIONSHIP_HEALTH_ROUTE_KIND)
-          onDataReload?.()
-        }}
-      />
+      {canManageTags ? (
+        <CompanyTagsDialog
+          open={manageTagsOpen}
+          canManageSettings={canManageSettings}
+          onClose={() => setManageTagsOpen(false)}
+          entityId={company.id}
+          companyOrganizationId={company.organizationId ?? null}
+          companyData={tagDialogData}
+          onSaved={() => {
+            void invalidateCustomerDictionary(queryClient, 'statuses')
+            void invalidateCustomerDictionary(queryClient, 'lifecycle-stages')
+            void invalidateCustomerDictionary(queryClient, 'sources')
+            void invalidateCustomerDictionary(queryClient, 'temperature')
+            void invalidateCustomerDictionary(queryClient, 'renewal-quarters')
+            void invalidateCustomerDictionary(queryClient, RELATIONSHIP_HEALTH_ROUTE_KIND)
+            onDataReload?.()
+          }}
+        />
+      ) : null}
     </div>
   )
 }

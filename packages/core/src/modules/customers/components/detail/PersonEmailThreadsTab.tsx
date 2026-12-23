@@ -31,6 +31,7 @@ type PersonEmailThreadsTabProps = {
   defaultRecipient?: string | null
   canCompose?: boolean
   canConnectMailbox?: boolean
+  canShareConversation?: boolean
 }
 
 const EMPTY_THREADS: EmailThread[] = []
@@ -109,6 +110,7 @@ function PersonEmailThreads({
   defaultRecipient,
   canCompose = true,
   canConnectMailbox = true,
+  canShareConversation,
 }: PersonEmailThreadsTabProps & { scopeVersion: number }) {
   const t = useT()
   const channelsEnabled = useModuleEnabled('communication_channels')
@@ -454,6 +456,7 @@ function PersonEmailThreads({
         <PersonEmailShareControl
           personId={personId}
           reloadToken={threadsRevision}
+          canShareConversation={canShareConversation}
           onChanged={() => { void loadThreads() }}
         />
       ) : null}
