@@ -38,6 +38,7 @@ import { recordBasketMutationActivity } from '../lib/cartActivity'
 import { resolveCustomerSessionUserId } from '../lib/customerSession'
 import { assertCartCurrencyUnchanged, resolveCartCurrencyDecimalPlaces } from '../lib/exactPricing'
 import { releaseCartCodeReservations } from '../lib/sweepers'
+import { withdrawAndClearCartApproval } from '../lib/approvalLifecycle'
 import type { CartCodeServiceLike } from '../lib/sweepers'
 import { emitCartEvent } from '../events'
 import { loadCartRepriceLines, prepareCartReprice } from './cart'
@@ -715,6 +716,7 @@ const mergeCartCommand: CommandHandler<CartMergeInput, CartMergeResult> = {
     if (!locked.decision || !locked.reprice) throw new Error('[internal] cart.merge finished without a merge decision')
     const { strategy, survivorCart, absorbedCart, outcome, newLines, mergeLog } = locked.decision
     await releaseAbsorbedCartCodes(ctx, em, absorbedCart)
+    await withdrawAndClearCartApproval(ctx.container, em, absorbedCart, 'cart_merged')
 
     const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
     // The SURVIVOR cart's own `cart.cart.updated` + indexing fires from the re-price's side

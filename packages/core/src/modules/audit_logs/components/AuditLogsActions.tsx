@@ -15,7 +15,7 @@ import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 import { ActionLogDetailsDialog } from './ActionLogDetailsDialog'
 import { Undo2, RotateCcw } from 'lucide-react'
-import { markRedoConsumed, markUndoSuccess } from '@open-mercato/ui/backend/operations/store'
+import { getOperationStorageKey, markRedoConsumed, markUndoSuccess, markUndoRefused, useOperationStorageKey, useRefusedUndoTokens } from '@open-mercato/ui/backend/operations/store'
 import { useAuditPermissions, canUndoEntry, canRedoEntry } from '@open-mercato/ui/backend/version-history'
 import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -86,12 +86,13 @@ export function AuditLogsActions({
 }) {
   const t = useT()
   const locale = useLocale()
+  const operationStorageKey = useOperationStorageKey()
+  const refusedUndoTokens = useRefusedUndoTokens()
   const permissions = useAuditPermissions(true)
   const [undoingToken, setUndoingToken] = React.useState<string | null>(null)
   const [redoingId, setRedoingId] = React.useState<string | null>(null)
   const [selected, setSelected] = React.useState<ActionLogItem | null>(null)
   const actionItems = Array.isArray(items) ? items : []
-  const latestUndoable = React.useMemo(() => actionItems.find((item) => !!item.undoToken && !item.strippedAt && item.executionState === 'done'), [actionItems])
   const noneLabel = t('audit_logs.common.none')
   const describeAction = React.useCallback((item: ActionLogItem) => ({
     action: formatActionLabel(item, t),
@@ -128,11 +129,21 @@ export function AuditLogsActions({
     return latestPerResource.fallback === item.id
   }, [latestPerResource])
 
+  const canUndoItem = React.useCallback((item: ActionLogItem) => Boolean(
+    item.undoToken && !item.strippedAt && item.executionState === 'done'
+    && (!item.tenantId || operationStorageKey)
+    && !refusedUndoTokens.includes(item.undoToken) && isLatestUndoableForItem(item)
+    && canUndoEntry(permissions, item.actorUserId),
+  ), [isLatestUndoableForItem, operationStorageKey, permissions, refusedUndoTokens])
+  const latestUndoable = actionItems.find(canUndoItem)
+
   const isRedoCandidate = React.useCallback((item: ActionLogItem) => item.executionState === 'undone' && latestUndoneId === item.id, [latestUndoneId])
 
   const handleUndo = React.useCallback(async (item: ActionLogItem) => {
     const token = item.undoToken
     if (!token) return
+    const operationOwner = getOperationStorageKey()
+    if (item.tenantId && !operationOwner) return
     setUndoingToken(token)
     try {
       await apiCallOrThrow('/api/audit_logs/audit-logs/actions/undo', {
@@ -144,6 +155,10 @@ export function AuditLogsActions({
       await onRefresh()
       flash(t('audit_logs.actions.undo_success', describeAction(item)), 'success')
     } catch (err) {
+      if (err instanceof Error && 'status' in err && err.status === 409
+        && 'code' in err && err.code === 'eudr.errors.undoConflict') {
+        markUndoRefused(token, operationOwner)
+      }
       logger.error('Undo action failed', { err })
       onUndoError?.(resolveServerReason(err))
     } finally {
@@ -240,9 +255,8 @@ export function AuditLogsActions({
         </span>
       )
     }
-    const itemCanUndo = canUndoEntry(permissions, item.actorUserId)
     const itemCanRedo = canRedoEntry(permissions, item.actorUserId)
-    const canUndo = itemCanUndo && Boolean(item.undoToken) && item.executionState === 'done' && isLatestUndoableForItem(item)
+    const canUndo = canUndoItem(item)
     const showRedo = itemCanRedo && item.executionState === 'undone'
     const canRedo = showRedo && isRedoCandidate(item)
     if (!canUndo && !showRedo) return null
@@ -285,9 +299,9 @@ export function AuditLogsActions({
         ) : null}
       </AuditLogRowActions>
     )
-  }, [t, handleUndo, handleRedo, isLatestUndoableForItem, isRedoCandidate, undoingToken, redoingId, permissions, describeAction])
+  }, [t, handleUndo, handleRedo, canUndoItem, isRedoCandidate, undoingToken, redoingId, permissions, describeAction])
 
-  const undoButton = latestUndoable?.undoToken && canUndoEntry(permissions, latestUndoable.actorUserId) ? (
+  const undoButton = latestUndoable ? (
     <Button
       type="button"
       variant="secondary"

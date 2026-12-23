@@ -2,6 +2,7 @@ import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { registerCommand, type CommandHandler } from '@open-mercato/shared/lib/commands'
+import type { SoftResolver } from '@open-mercato/shared/lib/di/tryResolve'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -15,6 +16,7 @@ import {
 } from '../lib/attachments'
 import { resolveAttachmentLinkAccess } from '../lib/attachmentLinkAccess'
 import { MESSAGE_ATTACHMENT_ENTITY_ID } from '../lib/constants'
+import { isTechnicalSenderMessage } from '../lib/technicalSender'
 import { getAttachmentIdsForMessage, type MessageScopeInput } from './shared'
 
 const attachmentMutationScopeSchema = z.object({
@@ -38,6 +40,7 @@ type LinkDraftAttachmentsInput = z.infer<typeof linkDraftAttachmentsSchema>
 type UnlinkDraftAttachmentsInput = z.infer<typeof unlinkDraftAttachmentsSchema>
 
 async function requireEditableDraftMessage(
+  container: SoftResolver,
   em: EntityManager,
   { tenantId, organizationId, userId }: MessageScopeInput,
   messageId: string,
@@ -54,7 +57,10 @@ async function requireEditableDraftMessage(
     const { t } = await resolveTranslations()
     throw new CrudHttpError(404, { error: t('api.errors.notFound', 'Not found') })
   }
-  if (message.senderUserId !== userId) {
+  if (
+    message.senderUserId !== userId
+    || await isTechnicalSenderMessage(container, em, { tenantId, organizationId }, message)
+  ) {
     const { t } = await resolveTranslations()
     throw new CrudHttpError(403, { error: t('messages.errors.accessDenied', 'Access denied') })
   }
@@ -70,7 +76,7 @@ const linkDraftAttachmentsCommand: CommandHandler<unknown, { ok: true }> = {
   async prepare(rawInput, ctx) {
     const input = linkDraftAttachmentsSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const message = await requireEditableDraftMessage(em, input, input.messageId)
+    const message = await requireEditableDraftMessage(ctx.container, em, input, input.messageId)
     return {
       before: {
         attachmentIds: await getAttachmentIdsForMessage(em, message.id, {
@@ -84,7 +90,7 @@ const linkDraftAttachmentsCommand: CommandHandler<unknown, { ok: true }> = {
     const input = linkDraftAttachmentsSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     await em.transactional(async (tx) => {
-      await requireEditableDraftMessage(tx, input, input.messageId, true)
+      await requireEditableDraftMessage(ctx.container, tx, input, input.messageId, true)
       await linkAttachmentsToMessage(
         tx,
         input.messageId,
@@ -163,7 +169,7 @@ const unlinkDraftAttachmentsCommand: CommandHandler<unknown, { ok: true }> = {
   async prepare(rawInput, ctx) {
     const input = unlinkDraftAttachmentsSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const message = await requireEditableDraftMessage(em, input, input.messageId)
+    const message = await requireEditableDraftMessage(ctx.container, em, input, input.messageId)
     return {
       before: {
         attachmentIds: await getAttachmentIdsForMessage(em, message.id, {
@@ -177,7 +183,7 @@ const unlinkDraftAttachmentsCommand: CommandHandler<unknown, { ok: true }> = {
     const input = unlinkDraftAttachmentsSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const deleted = await em.transactional(async (tx) => {
-      await requireEditableDraftMessage(tx, input, input.messageId, true)
+      await requireEditableDraftMessage(ctx.container, tx, input, input.messageId, true)
       return deleteMessageAttachmentRows(tx, {
         messageId: input.messageId,
         tenantId: input.tenantId,

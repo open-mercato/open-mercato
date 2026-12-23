@@ -12,6 +12,7 @@ import {
   type MessagesParticipantScopeDatabase,
 } from '../../messages/lib/participantScope'
 import { resolveChannelInboxPredicate } from '../../messages/lib/channelThreadWidening'
+import { resolveInboundMessageSqlPredicate } from '../../messages/lib/technicalSender'
 import { assertCanAccessChannel, channelOrgScopeWhere } from '../lib/access-control'
 import { sanitizeChannelHtml } from '../lib/sanitize-channel-html'
 import {
@@ -118,7 +119,8 @@ function normalizeOrganizationId(organizationId: string | null | undefined): str
  * Return the subset of `messageIds` the authenticated user may see channel data
  * for: messages they sent or are a non-deleted recipient of, plus the channel-inbox
  * messages the list route widens to (#6106), scoped to the caller's
- * tenant/organization. Channel metadata uses this set and reactions also
+ * tenant/organization, mapped to whether the user authored the message. Channel
+ * metadata uses this map (redacting BCC for non-authors) and reactions also
  * check the direct thread rule for remaining messages. Fails closed without
  * an authenticated user (#3872, #3834).
  */
@@ -126,18 +128,26 @@ async function loadParticipantMessageIds(
   em: EntityManager,
   messageIds: string[],
   ctx: EnricherContext,
-): Promise<Set<string>> {
+): Promise<Map<string, boolean>> {
   const userId = typeof ctx.userId === 'string' && ctx.userId.length > 0 ? ctx.userId : null
-  if (!userId || messageIds.length === 0) return new Set()
+  if (!userId || messageIds.length === 0) return new Map()
   const organizationId = normalizeOrganizationId(ctx.organizationId)
 
   const channelInboxPredicate = isInboxContainer(ctx.container)
     ? await resolveChannelInboxPredicate(ctx.container, { userId, tenantId: ctx.tenantId, organizationId })
     : null
+  const inboundMessagePredicate = isInboxContainer(ctx.container)
+    ? resolveInboundMessageSqlPredicate(ctx.container, { tenantId: ctx.tenantId, organizationId })
+    : null
 
   const db = em.getKysely<MessagesParticipantScopeDatabase>()
-  let participantQuery = applyMessageParticipantScope(db.selectFrom('messages as m'), userId, channelInboxPredicate)
-    .select('m.id')
+  let participantQuery = applyMessageParticipantScope(
+    db.selectFrom('messages as m'),
+    userId,
+    channelInboxPredicate,
+    inboundMessagePredicate,
+  )
+    .select(['m.id', 'm.sender_user_id'])
     .distinct()
     .where('m.id', 'in', messageIds)
     .where('m.tenant_id', '=', ctx.tenantId)
@@ -148,7 +158,13 @@ async function loadParticipantMessageIds(
     : participantQuery.where('m.organization_id', 'is', null)
 
   const participantRows = await participantQuery.execute()
-  return new Set(participantRows.map((row) => row.id))
+  return new Map(participantRows.map((row) => [row.id, row.sender_user_id === userId]))
+}
+
+/** BCC addressees are visible to the author only; older links still carry them in metadata. */
+export function redactBcc(metadata: Record<string, unknown> | null): Record<string, unknown> | null {
+  if (!metadata) return null
+  return Object.fromEntries(Object.entries(metadata).filter(([key]) => key !== 'bcc'))
 }
 
 function isInboxContainer(container: unknown): container is Parameters<typeof resolveChannelInboxPredicate>[0] {
@@ -224,6 +240,7 @@ async function loadChannelReadableMessageIds(
       tenantId,
       organizationId,
       deletedAt: null,
+      isDraft: false,
       visibility: 'public',
       sourceEntityType: EXTERNAL_CONVERSATION_SOURCE_ENTITY_TYPE,
     },
@@ -348,7 +365,7 @@ const messageChannelEnricher: ResponseEnricher<
         _channelContact: null,
       }))
     }
-    const participantMessageIds = Array.from(participantMessageIdSet)
+    const participantMessageIds = Array.from(participantMessageIdSet.keys())
 
     // 1) MessageChannelLink — one bounded `$in` query for the whole page, shared by
     // all three enrichments (channel metadata, channel payload, conversation
@@ -447,7 +464,9 @@ const messageChannelEnricher: ResponseEnricher<
         channelContentType: link.channelContentType ?? null,
         channelPayload: link.channelPayload ?? null,
         interactiveState: link.interactiveState ?? null,
-        channelMetadata: link.channelMetadata ?? null,
+        channelMetadata: participantMessageIdSet.get(r.id)
+          ? link.channelMetadata ?? null
+          : redactBcc(link.channelMetadata ?? null),
         sanitizedHtml: sanitizeEmailPayloadHtml(link.channelContentType, link.channelPayload),
       }
 
@@ -495,7 +514,8 @@ const messageReactionsEnricher: ResponseEnricher<
     if (records.length === 0) return records
     const messageIds = records.map((r) => r.id)
     const em = ctxEm(ctx)
-    const readableMessageIdSet = await loadParticipantMessageIds(em, messageIds, ctx)
+    const participantMessageIdMap = await loadParticipantMessageIds(em, messageIds, ctx)
+    const readableMessageIdSet = new Set<string>(participantMessageIdMap.keys())
     const remainingIds = messageIds.filter((id) => !readableMessageIdSet.has(id))
     if (remainingIds.length > 0) {
       const channelReadableIds = await loadChannelReadableMessageIds(em, remainingIds, ctx)

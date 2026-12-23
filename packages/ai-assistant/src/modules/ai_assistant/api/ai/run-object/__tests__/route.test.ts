@@ -479,7 +479,7 @@ describe('POST /api/ai_assistant/ai/run-object', () => {
     })
   })
 
-  it('keeps an unclassified runtime failure a 500', async () => {
+  it('returns a generic 500 and reports an unexpected runtime failure', async () => {
     seedAgentRegistryForTests([
       makeAgent({
         id: 'catalog.extract',
@@ -488,18 +488,22 @@ describe('POST /api/ai_assistant/ai/run-object', () => {
         output: { schemaName: 'Extract', schema: z.object({ title: z.string() }) },
       }),
     ])
-    runAiAgentObjectMock.mockRejectedValueOnce(new Error('boom'))
+    const failure = new Error('Mock runtime failure')
+    runAiAgentObjectMock.mockRejectedValueOnce(failure)
 
     const response = await POST(
       buildRequest({
         agent: 'catalog.extract',
         messages: [{ role: 'user', content: 'hi' }],
-      }) as any,
+      }) as Parameters<typeof POST>[0],
     )
 
     expect(response.status).toBe(500)
-    expect((await response.json()).code).toBe('internal_error')
-    expect(reportAiAssistantErrorMock).not.toHaveBeenCalled()
+    expect(await response.json()).toEqual({
+      error: 'Agent object dispatch failed.',
+      code: 'internal_error',
+    })
+    expect(reportAiAssistantErrorMock).toHaveBeenCalledWith(failure, 'ai_assistant.run_object_dispatch_failed')
   })
 
   describe('structured-output failures', () => {
