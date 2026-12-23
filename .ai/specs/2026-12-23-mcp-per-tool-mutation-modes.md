@@ -1,0 +1,555 @@
+# Per-Tool MCP Mutation Modes & Policies UI
+
+Extends: .ai/specs/2026-10-21-mcp-tool-exposure-parity-and-audit.md
+Extends: .ai/specs/2026-12-11-ai-tools-external-runtime-channel.md
+
+> **Status:** Draft · **Date:** 2026-12-23 · **Primary package:** `@open-mercato/ai-assistant` (`ai_assistant`) · **Optional enterprise consumers (additive):** `@open-mercato/enterprise` (`agent_orchestrator`), `@open-mercato/enterprise-elevenlabs` (`elevenlabs`)
+
+---
+
+## 📝 TLDR
+
+Today a single process-wide environment variable (`OM_MCP_MUTATION_MODE` = `deny | approval | direct`) governs every write tool across all MCP servers and the `external-runtime` channel, forcing operators to either block all unattended writes or unlock every destructive tool (including Code Mode `execute`) globally. This specification proposes **per-tool mutation-mode overrides** persisted per tenant/organization in PostgreSQL, while keeping `OM_MCP_MUTATION_MODE` as a read-only deployment default and adding an optional hard ceiling (`OM_MCP_MAX_MUTATION_MODE` / CLI `--mutation-mode`). Operators manage per-tool modes on a new **MCP Tools** settings page (`/backend/config/ai-assistant/mcp-tools`) gated by a dedicated permission (`ai_assistant.mcp_policies.manage`), and the same per-tool mode governs both MCP servers and `external-runtime` callers (such as ElevenLabs voice agents via `agent_orchestrator`).
+
+---
+
+## 📝 Problem Statement
+
+Verified against the current codebase on `2026-12-23`:
+
+1. **All-or-nothing blast radius across ~20 heterogeneous write tools.** `resolveMcpExposureConfig` (`packages/ai-assistant/src/modules/ai_assistant/lib/mcp-exposure.ts`) resolves one scalar `mutationMode` for every `isMutation: true` tool. Low-risk/idempotent tools (`staff.start_timer`, `customers.manage_deal_comment`, `privacy.record_request`, `waitlist_example.book_offered_slot`) cannot be set to `direct` without simultaneously granting unapproved `direct` execution to bulk/destructive tools (`catalog.bulk_update_products`, `workflows.update_definition`) and arbitrary JavaScript REST access via Code Mode `execute`.
+2. **Cross-channel conflict between MCP and external runtimes (`agent_orchestrator` / ElevenLabs).** `externalToolGateway.ts` (`packages/enterprise/src/modules/agent_orchestrator/lib/runtime/externalToolGateway.ts:686-701`) reads `resolveMcpExposureConfig(env)` and refuses all writes unless `OM_MCP_MUTATION_MODE=direct` is set globally (`resolveExternalRuntimeWriteGate` in `tool-executor.ts:207-224`). Consequently, allowing a voice agent to call a single opt-in booking tool currently requires disabling approval globally for every MCP write tool in the deployment.
+3. **Env drift between MCP sidecar and app process.** `pending-action-recheck.ts:719` checks `resolveMcpExposureConfig(process.env, {})` in the Next.js app process, which can drift from a standalone `mcp:serve-http` or `mcp:serve` process started with CLI flags.
+4. **Buried, read-only UI with flat noise.** `McpExposureSection` (`packages/ai-assistant/src/modules/ai_assistant/components/McpExposureSection.tsx`) sits collapsed (`defaultCollapsed`) at the bottom of the 900-line `/backend/config/ai-assistant/settings` page, displays one global `Mutation mode` line, and renders a flat, unsearchable list of 100+ tools where read-only tools drown out the ~20 write tools.
+5. **No separation between AI model/prompt configuration and unattended-write authority.** Today `ai_assistant.settings.manage` gates model/prompt settings, leaving no way to let an AI admin tune prompts/models while restricting who may enable `direct` writes over MCP.
+
+---
+
+## 📝 Prior spec drift
+
+| Prior spec | What prior spec states | What current code does | Code reference |
+|---|---|---|---|
+| `2026-10-21-mcp-tool-exposure-parity-and-audit.md` (§1, Q1, §3) | Unset `OM_MCP_MUTATION_MODE` defaults to `direct` (updated in Changelog 2026-12-10 to `approval` in `NODE_ENV=production` only). | `DEFAULT_MCP_EXPOSURE_CONFIG.mutationMode` is unconditionally `'approval'` across all environments; `explicitDirectMode` is `true` only when `direct` is explicitly configured via CLI or env. | `packages/ai-assistant/src/modules/ai_assistant/lib/mcp-exposure.ts:39-44, 142-151` |
+| `2026-10-21-mcp-tool-exposure-parity-and-audit.md` (§Future Work) | Lists `ai_mcp_tool_policies` table + settings UI as deferred Future Work. | Not implemented; no policy table or per-tool override resolver exists. | `packages/ai-assistant/src/modules/ai_assistant/data/entities.ts` |
+| `2026-12-11-ai-tools-external-runtime-channel.md` (§Executor Step 7) | External-runtime writes require global `OM_MCP_MUTATION_MODE=direct` (`explicitDirectMode: true`). | Confirmed in `resolveExternalRuntimeWriteGate` and `areExternalWritesEnabled` (`elevenlabs/lib/tool-candidates.ts:35-38`). | `packages/ai-assistant/src/modules/ai_assistant/lib/tool-executor.ts:219-223`, `packages/enterprise-elevenlabs/src/modules/elevenlabs/lib/tool-candidates.ts:35-38` |
+
+---
+
+## 📝 Proposed Solution
+
+### Locked Product & UX Decisions (Confirmed 2026-12-23)
+
+1. **ENV vs UI/DB model:** `OM_MCP_MUTATION_MODE` remains the **read-only deployment default** (fallback `approval`). The UI and DB store **only per-tool overrides** (`deny | approval | direct`) per `(tenant_id, organization_id)`. An optional server ceiling — `OM_MCP_MAX_MUTATION_MODE` env var or `--max-mutation-mode` CLI flag, plus a CLI `--mutation-mode deny` hard lock on dedicated read-only sidecars — caps effective modes fail-closed so DB overrides can never exceed the server's ceiling.
+2. **Dedicated permission:** Add `ai_assistant.mcp_policies.manage` (depending on `ai_assistant.view`), separate from `ai_assistant.settings.manage`. Users with `ai_assistant.view` (including `ai_assistant.settings.manage` holders without `mcp_policies.manage`) see the screen in **read-only** mode and cannot switch tools to `direct` or persist changes.
+3. **Dedicated Settings page:** New page `/backend/config/ai-assistant/mcp-tools` (*MCP Tools* / *Narzędzia MCP*) under Settings (`pageContext: 'settings'`, `pageGroupKey: 'settings.sections.moduleConfigs'`). `/backend/config/ai-assistant/settings` keeps `Connections` and `Developer Tools`, replacing the collapsed `McpExposureSection` + redundant `MCP Tools` accordion with a compact summary card linking to `/backend/config/ai-assistant/mcp-tools`.
+4. **Toolbar `SegmentedControl` without duplicating tabs:** One toolbar row combining `SearchInput` + native DS `SegmentedControl` (`Write | Read-only | All` with live search match counts in each segment), paired with a top KPI posture strip, compact ENV baseline bar, module grouping with per-module bulk actions, compact `SegmentedControl` (`size="sm"`) per write tool (`Deny | Approval | Direct`) + `Default`/`Custom` tag + reset button (`↺`), confirmation dialog when enabling `Direct` on `isDestructive` or `explicitDirectOnly` tools, and a sticky save bar with diff preview.
+5. **Unified per-tool enforcement across MCP and `external-runtime`:** One resolver `resolveToolMutationMode(tool, policy)` governs all MCP servers (`mcp:serve-http`, `mcp:serve`, `mcp:dev`), `pending-action-recheck`, `agent_orchestrator/lib/runtime/externalToolGateway.ts`, and `enterprise-elevenlabs` (`tool-candidates.ts` + `ToolSelector.tsx`). Setting a single `external.allowMutation: true` tool to `direct` activates writes for that tool on `external-runtime` without unlocking any other mutation tool.
+
+### Market Reference & Alternatives Considered
+
+- **Market reference:** GitHub's MCP server offers `--read-only` and `--toolsets` (deployment-level only); AWS Bedrock AgentCore Gateway and WorkOS/Cloudflare MCP gateways separate read/write tool policies per tool/grant with a server-side ceiling so an admin UI cannot escalate a read-only gateway. **Adopted:** per-tool write policy + server ceiling + risk-proportional confirmation for destructive tools. **Skipped:** per-API-key override matrices in v1 (API key RBAC already gates *which* tools a key can call; per-key mutation modes are deferred to Future Work to keep the policy model comprehensible).
+- **Rejected alternative — Env always as hard ceiling (`OM_MCP_MUTATION_MODE` as ceiling):** Would force operators to set `OM_MCP_MUTATION_MODE=direct` globally just to enable `direct` on one safe tool, recreating the exact blast-radius problem we are solving. Separating the default (`OM_MCP_MUTATION_MODE`) from an optional ceiling (`OM_MCP_MAX_MUTATION_MODE`) gives safe-by-default ergonomics and strict-ceiling lockdown when needed.
+- **Rejected alternative — Disjoint 2-way `Write | Read-only` with no `All` view:** Rejected during UX review because operators auditing or searching a module want the ability to inspect all tools together.
+
+---
+
+## 📝 Delta
+
+### Capability: mcp-tool-write-policies
+
+#### ADDED Requirement: Per-tool MCP mutation mode overrides
+The system SHALL store optional per-tool mutation mode overrides (`deny | approval | direct`) scoped to `(tenant_id, organization_id)` and resolve each mutation tool's effective mode independently from the deployment default (`OM_MCP_MUTATION_MODE`).
+
+##### Scenario: Single tool set to direct while deployment default remains approval
+- WHEN `OM_MCP_MUTATION_MODE` is `approval` (or unset) and tenant A stores override `staff.start_timer = direct`
+- THEN `staff.start_timer` executes directly over MCP without creating an `AiPendingAction`, while `catalog.update_product` (no override) continues to queue a pending action for approval and tenant B remains unaffected.
+
+##### Scenario: Newly installed module tool inherits deployment default
+- WHEN a new module registers a mutation tool with no override row in `ai_mcp_tool_policies`
+- THEN its effective mode resolves to the deployment default (`OM_MCP_MUTATION_MODE`, fallback `approval`) without manual configuration.
+
+##### Scenario: Tool code-level approval refusal is preserved
+- WHEN a tool declares `mcp.approvalMode = 'refuse'` (such as Code Mode `execute`)
+- THEN `PUT /api/ai_assistant/mcp-policies` rejects setting that tool to `approval` with `400 approval_not_supported`, and when the deployment default is `approval` with no override, the tool resolves to `deny` (hidden from `tools/list` and refused at call time).
+
+##### Scenario: Organization scope inherits tenant-wide override
+- WHEN tenant A has a tenant-wide override (`organization_id = null`) setting `staff.start_timer = direct` and org 1 has no org-scoped override for that tool
+- THEN org 1 resolves `staff.start_timer` to `direct` (`mutationModeSource: 'tenant_override'`), and an org-scoped override in org 1 (`deny`) takes precedence over the tenant-wide row without affecting org 2.
+
+##### Scenario: Destructive confirmation gate and safe bulk action
+- WHEN an administrator transitions an `isDestructive` or `explicitDirectOnly` tool from non-`direct` to `direct`
+- THEN `PUT /api/ai_assistant/mcp-policies` requires the tool name in `confirmDestructiveDirect` (failing with `400 destructive_confirmation_required` otherwise), whereas saving unrelated tools while an existing destructive `direct` override remains unchanged does not re-require confirmation; module bulk action `Safe → Direct` skips `isDestructive` tools.
+
+#### ADDED Requirement: Optional server-side mutation ceiling
+The system SHALL enforce `OM_MCP_MAX_MUTATION_MODE` (and CLI `--max-mutation-mode` or `--mutation-mode deny`) as a fail-closed upper bound (`deny < approval < direct`) that tenant DB overrides cannot exceed.
+
+##### Scenario: Ceiling caps stored direct override without deleting it
+- WHEN a tenant has `staff.start_timer = direct` stored in PostgreSQL and the MCP server runs with `OM_MCP_MAX_MUTATION_MODE=approval`
+- THEN `resolveToolMutationMode` resolves `staff.start_timer` to `approval` (queuing writes instead of running directly), `GET /api/ai_assistant/mcp-policies` reports both the stored override (`direct`) and the capped effective mode (`approval`), and the UI disables selecting `direct` with a ceiling notice.
+
+##### Scenario: Invalid ceiling refuses server startup and fails closed
+- WHEN `OM_MCP_MAX_MUTATION_MODE` or `--max-mutation-mode` contains an unrecognized value
+- THEN MCP server startup (`assertValidMcpExposureConfig`) throws and refuses to start, and non-server readers (API/UI/recheck) fail closed with `envCeiling: 'deny'` and `envCeilingInvalid: true` so the UI surfaces an explicit configuration-error alert rather than silently masquerading as a normal ceiling.
+
+##### Scenario: Policy database unavailable during MCP call fails closed
+- WHEN PostgreSQL is unreachable while loading tenant overrides during `tools/list` or `tools/call`
+- THEN mutation tools fail closed to `deny` (hidden/refused) and a structured error + `reportError` telemetry event is emitted, while read-only tools continue to function.
+
+#### ADDED Requirement: Dedicated permission and audited undoable policy writes
+The system SHALL gate per-tool MCP mutation-policy edits behind `ai_assistant.mcp_policies.manage` (depending on `ai_assistant.view`), enforce optimistic locking via `If-Unmodified-Since`, and persist writes through a Command Bus command supporting audit logs and undo.
+
+##### Scenario: AI settings admin without mcp_policies.manage gets read-only access
+- WHEN a user holds `ai_assistant.settings.manage` and `ai_assistant.view` but NOT `ai_assistant.mcp_policies.manage`
+- THEN `GET /api/ai_assistant/mcp-policies` returns `200` with `canManage: false`, the MCP Tools page renders read-only controls with a notice, and `PUT`/`DELETE /api/ai_assistant/mcp-policies` returns `403`.
+
+##### Scenario: Concurrent policy edits return 409 conflict
+- WHEN two authorized administrators load `/backend/config/ai-assistant/mcp-tools`, admin 1 saves an override, and admin 2 submits with the stale `If-Unmodified-Since` timestamp
+- THEN the server returns `409` (`conflict`) without overwriting admin 1's changes, and the UI surfaces a conflict prompt via `surfaceRecordConflict`.
+
+##### Scenario: Policy save is audited and undoable
+- WHEN an administrator saves per-tool overrides via `PUT /api/ai_assistant/mcp-policies`
+- THEN an `action_logs` entry is recorded for command `ai_assistant.mcp_tool_policy.save` containing before/after snapshots, and executing Undo restores the exact previous override set and invalidates the policy cache.
+
+#### MODIFIED Requirement: MCP server exposure and tool execution mutation gate
+The system SHALL evaluate MCP tool visibility (`tools/list`), call-time gating (`executeTool`), and pending-action confirmation re-checks (`checkRawToolExposure`) using the tool's resolved effective mutation mode for the authenticated `(tenantId, organizationId)` scope rather than a single process-wide scalar mode.
+
+##### Scenario: Per-tool deny hides only that tool in tools/list and refuses calls
+- WHEN tenant A sets `catalog.bulk_update_products = deny` while `OM_MCP_MUTATION_MODE=approval`
+- THEN `tools/list` on `mcp:serve-http`, `mcp:serve`, and `mcp:dev` omits `catalog.bulk_update_products` for tenant A, keeps other mutation tools visible, and a direct `tools/call` for `catalog.bulk_update_products` fails with `NOT_FOUND` (audited as `denied`).
+
+##### Scenario: Pending-action confirm honors live DB policy
+- WHEN a pending action for `catalog.update_product` was queued under `approval` and an admin subsequently sets `catalog.update_product = deny` before confirmation
+- THEN `POST /api/ai_assistant/ai/actions/:id/confirm` re-reads the live DB policy (bypassing cache) and refuses confirmation with `403 tool_not_exposed`.
+
+##### Scenario: Agent-as-tool inner mutation tools respect per-tool deny
+- WHEN an agent tool (`agentRef`) runs on `mcp` or `tools-api` and one of its `allowedTools` has an effective per-tool mode of `deny`
+- THEN `resolveAiAgentTools` strips that inner mutation tool, while non-denied mutation tools continue to queue via `prepareMutation` (never running unattended `direct` from an agent tool).
+
+##### Scenario: Exposure view endpoint reflects per-tool overrides additively
+- WHEN a caller requests `GET /api/ai_assistant/tools?view=mcp`
+- THEN the response preserves all existing fields (`mutationMode`, `allowlist`, `denylist`, `agentToolsEnabled`, `tools[]`), reflects per-tool overrides in each tool's `exposed` and `hiddenReason`, and includes additive `envCeiling`, `effectiveMutationMode`, `mutationModeSource`, `isDestructive`, and `externalWriteEligible`.
+
+Frozen by: `packages/ai-assistant/src/modules/ai_assistant/lib/__tests__/mcp-exposure.test.ts` and `packages/ai-assistant/src/modules/ai_assistant/lib/__tests__/pending-action-recheck.test.ts`
+
+#### MODIFIED Requirement: External runtime write gate and ElevenLabs tool availability
+The system SHALL permit writes on the `external-runtime` channel for a tool with `external.expose === true`, `external.allowMutation === true`, and non-destructive input whenever that tool's resolved effective mutation mode is explicitly `direct` (either via a per-tool DB override or explicit `OM_MCP_MUTATION_MODE=direct`), without requiring global `direct` mode.
+
+##### Scenario: Voice booking tool runs directly while other MCP writes stay on approval
+- WHEN `OM_MCP_MUTATION_MODE=approval` and tenant A sets `waitlist_example.book_offered_slot = direct`
+- THEN `externalToolGateway` allows `waitlist_example.book_offered_slot` to execute on `external-runtime` (`explicitDirectMode: true` for that tool), `GET /api/elevenlabs/tool-candidates` reports `writeActive: true` for that tool and `writeActive: false` for other mutation tools, and `ToolSelector` renders per-tool write status with a link to `/backend/config/ai-assistant/mcp-tools`.
+
+Frozen by: `packages/ai-assistant/src/modules/ai_assistant/lib/__tests__/tool-executor.external-runtime.test.ts` and `packages/enterprise-elevenlabs/src/modules/elevenlabs/__tests__/tool-route.test.ts`
+
+#### MODIFIED Requirement: AI Assistant Settings MCP exposure UI
+The system SHALL move the full MCP tool exposure & write-policy interface to `/backend/config/ai-assistant/mcp-tools` and display a compact read-only summary card with a link on `/backend/config/ai-assistant/settings`.
+
+##### Scenario: Operator navigates from AI Settings to MCP Tools
+- WHEN an operator opens `/backend/config/ai-assistant/settings`
+- THEN `Connections` and `Developer Tools` remain intact, and the MCP exposure section shows counts (`Direct`, `Approval`, `Deny`, `Read-only`), the ENV default, and a button linking to `/backend/config/ai-assistant/mcp-tools`.
+
+Frozen by: `packages/ai-assistant/src/modules/ai_assistant/components/__tests__/McpExposureSection.test.tsx`
+
+---
+
+## 📝 Architecture
+
+### High-Level Flow
+
+```mermaid
+flowchart TD
+  UI["NEW: /backend/config/ai-assistant/mcp-tools (Next.js)"]
+  EL["UPDATED: ElevenLabs ToolSelector (enterprise-elevenlabs)"]
+  API["NEW: GET/PUT/DELETE /api/ai_assistant/mcp-policies"]
+  CMD["NEW: Command ai_assistant.mcp_tool_policy.save + action_logs"]
+  DB[("NEW: ai_mcp_tool_policies (PostgreSQL)")]
+  CACHE[("EXISTING: DI cache (tenant-scoped, 30s TTL)")]
+  RES["NEW: resolveToolMutationMode + loadTenantMcpPolicySet"]
+  MCP["UPDATED: mcp:serve-http / mcp:serve / mcp:dev"]
+  EXEC["UPDATED: executeTool + pending-action-recheck"]
+  GW["UPDATED: externalToolGateway (agent_orchestrator)"]
+
+  UI --> API
+  EL -->|"GET /api/elevenlabs/tool-candidates"| RES
+  API -->|"runMutationGuards + commandBus"| CMD
+  CMD --> DB
+  CMD -->|"deleteByTags(tenant)"| CACHE
+  MCP --> RES
+  EXEC --> RES
+  GW --> RES
+  RES --> CACHE
+  CACHE -.->|"miss / bypassCache"| DB
+```
+
+**Takeaway:** A single resolver in `@open-mercato/ai-assistant` (`lib/mcp-tool-policies.ts` + `lib/mcp-exposure.ts`) becomes the authoritative source of per-tool mutation modes across the Next.js app, all three MCP server processes, pending-action re-checks, and the optional enterprise `externalToolGateway` / ElevenLabs surfaces.
+
+### Resolution Precedence (`resolveToolMutationMode`)
+
+For any tool `tool` and resolved `McpEffectivePolicyContext` (`envConfig`, `orgOverrides`, `tenantOverrides`):
+
+1. **Non-mutation tool (`tool.isMutation !== true`):** returns `null` (no write mode applies).
+2. **Determine candidate mode & provenance:**
+   - If `orgOverrides[tool.name]` exists → `candidate = orgOverrides[tool.name]`, `source = 'tool_override'`, `explicitDirect = (candidate === 'direct')`.
+   - Else if `tenantOverrides[tool.name]` exists → `candidate = tenantOverrides[tool.name]`, `source = 'tenant_override'`, `explicitDirect = (candidate === 'direct')`.
+   - Else → `candidate = envConfig.mutationMode` (from `--mutation-mode` / `OM_MCP_MUTATION_MODE`, fallback `'approval'`), `source = envConfig.mutationModeSource` (`'cli' | 'env' | 'default'`), `explicitDirect = envConfig.explicitDirectMode === true`.
+3. **Apply server ceiling (`envConfig.maxMutationMode`):**
+   - Restrictiveness rank: `deny = 0`, `approval = 1`, `direct = 2`.
+   - Ceiling takes the **strictest** (`min` rank) of: explicit `--max-mutation-mode` CLI flag, `OM_MCP_MAX_MUTATION_MODE` env var, and an implicit `'deny'` ceiling whenever CLI `--mutation-mode deny` is passed (so `--mutation-mode deny --max-mutation-mode direct` still enforces `'deny'` on a dedicated read-only sidecar). An invalid ceiling fails server startup and resolves non-server readers fail-closed to `'deny'` with `envCeilingInvalid: true`.
+   - If `rank(candidate) > rank(ceiling)`: `effective = ceiling`, `cappedByCeiling = true`, `explicitDirect = false`.
+4. **Apply tool-level hard invariants:**
+   - If `effective === 'approval'` and `tool.mcp?.approvalMode === 'refuse'` (Code Mode `execute`): downgrade to `'deny'` (hidden from `tools/list`, refused at call time).
+   - If `tool.mcp?.explicitDirectOnly === true` and (`effective !== 'direct'` or `!explicitDirect`): hidden from `tools/list` (`hiddenReason = 'mutation_mode'`) and refused at call time.
+
+### Cross-Module Coupling & Optional Enterprise Consumers
+
+- **`@open-mercato/ai-assistant` (OSS) owns everything core:** entity, migration, repository, command, resolver, API routes, ACL feature, and `/backend/config/ai-assistant/mcp-tools` UI. It never imports `@open-mercato/enterprise` or `@open-mercato/enterprise-elevenlabs`.
+- **`@open-mercato/enterprise` (`agent_orchestrator/lib/runtime/externalToolGateway.ts`)** calls the new exported async helper `resolveExternalRuntimeToolMutationMode(container, tool, { tenantId, organizationId, env })` from `@open-mercato/ai-assistant`. When enterprise is disabled, OSS works standalone.
+- **`@open-mercato/enterprise-elevenlabs` (`lib/tool-candidates.ts`, `api/tool-candidates/route.ts`, `components/ToolSelector.tsx`)** calls the exported helper to compute per-tool `writeActive` and links directly to `/backend/config/ai-assistant/mcp-tools?q=<toolName>`.
+- **Agent-as-tool (`agentRef`) behavior:** Agent tools keep their existing wrapper contract (`isMutation: false` on the wrapper; never exposed on `external-runtime` per `2026-12-11` spec). Inside `resolveAiAgentTools` (`lib/agent-tools.ts`, which already receives `input.container` and `input.authContext` tenant/org scope), when an agent runs over `mcp` or `tools-api`, each inner mutation tool in `agent.allowedTools` is checked against its resolved per-tool mode: if `deny`, the inner tool is stripped; if `approval` or `direct`, the agent still queues writes through `prepareMutation` (an agent-as-tool never executes unattended `direct` writes over MCP, preserving the existing safety invariant from `2026-10-21` §3.1).
+- **`POST /api/ai_assistant/tools/execute`:** Unchanged — continues to refuse every raw `isMutation: true` tool with `403 DIRECT_MUTATION_DENIED` regardless of per-tool overrides; only agent tools called via `/tools/execute` consult the `agentRef` inner-tool rule above.
+
+### Caching & Cross-Process Consistency
+
+- Policy reads go through DI `container.resolve('cache')` (`@open-mercato/cache`) when registered, falling back to direct PostgreSQL reads when unregistered (e.g. unit tests or cacheless CLI).
+- **Cache key:** `ai_assistant:mcp_tool_policies:${tenantId}:${organizationId ?? 'null'}`.
+- **Policy-namespaced tags (no cross-module eviction):**
+  - Every cached entry (both `null` and org-scoped merged entries) is tagged with `ai_assistant:mcp_tool_policies:tenant:${tenantId}`.
+  - Org-scoped entries additionally carry `ai_assistant:mcp_tool_policies:org:${tenantId}:${organizationId}`.
+- **TTL:** `30_000` ms (30 seconds).
+- **Invalidation:**
+  - Saving or undoing a **tenant-wide** (`organizationId === null`) change calls `cache.deleteByTags(['ai_assistant:mcp_tool_policies:tenant:' + tenantId])`, atomically evicting the tenant-wide entry AND all org-scoped merged entries for that tenant without touching any unrelated module cache.
+  - Saving or undoing an **org-scoped** change calls `cache.deleteByTags(['ai_assistant:mcp_tool_policies:org:' + tenantId + ':' + organizationId])`.
+  - Both emit `ai_assistant.mcp_tool_policy.updated`. Under Redis cache (production / Docker full-app), separate MCP server processes (`mcp:serve-http`, `mcp:serve`) see changes immediately; under local in-memory cache, changes propagate within ≤30s.
+- **Security-critical bypass:** `pending-action-recheck.ts` (`checkRawToolExposure`) and `PUT`/`DELETE /api/ai_assistant/mcp-policies` ALWAYS pass `{ bypassCache: true }` so confirm re-checks and optimistic-lock writes never read stale state.
+- **Null-org fallback:** Like `ai_agent_mutation_policy_overrides`, org-scoped reads load both `(tenant_id, organization_id)` and `(tenant_id, null)` in one query (`organization_id = ? OR organization_id IS NULL`) and layer org overrides on top of tenant-wide overrides before falling back to ENV default.
+
+---
+
+## 📝 Data Model
+
+### Entity: `AiMcpToolPolicy` (`ai_mcp_tool_policies`)
+
+Normalized per-tool override rows in `packages/ai-assistant/src/modules/ai_assistant/data/entities.ts` (zero JSONB blobs; bounded cardinality — at most one active row per registered mutation tool per scope):
+
+| Column | Type | Nullable | Notes |
+|---|---|---|---|
+| `id` | `uuid` PK | no | `defaultRaw: 'gen_random_uuid()'` |
+| `tenant_id` | `uuid` | no | Mandatory tenant isolation |
+| `organization_id` | `uuid` | yes | `null` = tenant-wide override; non-null = org-scoped override |
+| `tool_name` | `text` | no | Exact registered `AiToolDefinition.name` (e.g. `staff.start_timer`) |
+| `mutation_mode` | `text` | no | Check constraint / Zod enum: `'deny' \| 'approval' \| 'direct'` |
+| `updated_by_user_id` | `uuid` | yes | Staff audit reference (last editor) |
+| `created_at` | `timestamptz` | no | Default `now()` |
+| `updated_at` | `timestamptz` | no | Updated on every write and soft-delete (optimistic lock anchor) |
+| `deleted_at` | `timestamptz` | yes | Soft-delete tombstone when reset to default (so `MAX(updated_at)` advances for 409 detection) |
+
+### Indexes & Constraints
+
+- **Partial unique index (org-scoped active):** `ai_mcp_tool_policies_tenant_org_tool_uq` on `("tenant_id", "organization_id", "tool_name") WHERE "organization_id" IS NOT NULL AND "deleted_at" IS NULL`
+- **Partial unique index (tenant-wide active):** `ai_mcp_tool_policies_tenant_tool_null_org_uq` on `("tenant_id", "tool_name") WHERE "organization_id" IS NULL AND "deleted_at" IS NULL`
+- **Scope lookup index:** `ai_mcp_tool_policies_tenant_org_active_idx` on `("tenant_id", "organization_id", "deleted_at")` — serves the single-query scope load (point/range scan over ≤50 rows; zero N+1).
+- **Version watermark index:** `ai_mcp_tool_policies_tenant_org_updated_idx` on `("tenant_id", "organization_id", "updated_at" DESC)` — serves `MAX(updated_at)` for optimistic locking in O(1).
+
+### Optimistic Locking, Tombstone Hygiene & Undo Atomicity
+
+- **Scope watermark (`updatedAt`):** Computed as `MAX(updated_at)` across all rows (active and soft-deleted tombstones) visible to the scope — i.e., `(tenant_id, organization_id)` plus `(tenant_id, null)` when editing an org scope — so a concurrent tenant-wide edit that alters an org's inherited baseline also surfaces as `409`. Returns `null` when no row has ever existed for that scope.
+- **Header & precision contract:** Uses the platform's canonical `buildUpsertOptimisticLockHeader(updatedAt)` and `packages/shared/src/lib/crud/optimistic-lock.ts` comparator (exact ISO-8601 millisecond comparison via the platform header; when `updatedAt === null`, the upsert sentinel enforces first-write exclusivity so two admins saving simultaneously against an unconfigured scope cannot silently overwrite each other; missing lock header on `PUT`/`DELETE` is rejected per platform optimistic-lock defaults).
+- **Atomic transaction & tombstone reuse:** `PUT`, `DELETE`, and Command Bus `undo` run inside a PostgreSQL transaction acquiring `pg_advisory_xact_lock(hashtext('ai_mcp_tool_policies:' || tenantId))` (tenant-scoped lock so tenant-wide and org-scoped mutations serialize cleanly), verify the lock watermark, and reuse any existing soft-deleted row for `(tenant_id, organization_id, tool_name)` (`deleted_at = null, mutation_mode = next, updated_at = now`) instead of accumulating duplicate tombstones on repeated toggle/reset cycles.
+- **Undo contract:** `ai_assistant.mcp_tool_policy.save` stores `{ scope, beforeOverrides, afterOverrides, expectedAfterUpdatedAt }` in `action_logs`. `undo` runs inside the same advisory-locked transaction, verifies no newer write superseded the entry (failing closed with `409` if superseded), restores `beforeOverrides` with a fresh `updated_at = now` (so stale open browser tabs receive `409`), invalidates the policy-scoped cache tag, and emits `ai_assistant.mcp_tool_policy.updated`.
+
+### Data Model Graph
+
+```mermaid
+erDiagram
+  ai_mcp_tool_policies {
+    uuid id PK
+    uuid tenant_id
+    uuid organization_id "nullable"
+    text tool_name
+    text mutation_mode "deny|approval|direct"
+    uuid updated_by_user_id "nullable"
+    timestamptz created_at
+    timestamptz updated_at
+    timestamptz deleted_at "nullable"
+  }
+```
+
+### Privacy, Encryption & Data Exit
+
+- **Encryption:** No PII, customer data, credentials, or free-text notes about people are stored — only tool identifiers and enum modes. No `encryption.ts` field entry required; repository reads still respect tenant/org scope strictly.
+- **`privacy.ts`:** Add `ai_mcp_tool_policies` to `exemptTables` with reason: *"Tenant/organization MCP tool write-mode configuration; updated_by_user_id is a staff audit reference."*
+- **`data-exit.ts`:** Register `ai_mcp_tool_policies` as a standard scoped config table (matching `ai_agent_mutation_policy_overrides`, preserving strict org isolation when `includeTenantSharedRowsInOrgScope` is unset).
+- **Migration:** Stacked MikroORM migration generated via `yarn db:generate` plus updated `packages/ai-assistant/src/modules/ai_assistant/migrations/.snapshot-open-mercato.json`.
+
+---
+
+## 📝 API Contracts
+
+### 1. `GET /api/ai_assistant/mcp-policies`
+
+- **Auth & ACL:** `metadata = { GET: { requireAuth: true, requireFeatures: ['ai_assistant.view'] } }`
+- **Behavior:** Loads all module tools (`loadAllModuleTools()`), determines `canManage` via `rbacService.userHasAllFeatures(auth.sub, ['ai_assistant.mcp_policies.manage'], scope)` (also requiring tenant-wide authority when `organizationId === null`). When `canManage === true`, returns all registered tools so policy administrators have complete visibility without missing overrides; when `canManage === false` (read-only viewer), filters `tools[]` by the caller's tool `requiredFeatures` (`hasRequiredFeatures`). Reads `(tenantId, organizationId)` + `(tenantId, null)` overrides and computes effective modes, exposure reasons, and KPI counts.
+- **KPI count rule:** `counts.direct`, `counts.directDestructive`, `counts.approval`, and `counts.deny` count **mutation tools only** (`isMutation === true`); a mutation tool hidden by `OM_MCP_TOOL_ALLOWLIST`, `OM_MCP_TOOL_DENYLIST`, or `mcp.expose === false` is excluded from `counts.direct`/`counts.approval` and counted under `counts.hiddenByExposure` so the `Direct` counter never over-reports an unreachable tool.
+- **Response `200`:**
+  ```ts
+  {
+    envDefault: 'deny' | 'approval' | 'direct'
+    envDefaultSource: 'cli' | 'env' | 'default'
+    envCeiling: 'deny' | 'approval' | 'direct' | null
+    envCeilingSource: 'cli' | 'env' | null
+    envCeilingInvalid: boolean
+    allowlist: string[] | null
+    denylist: string[]
+    agentToolsEnabled: boolean
+    canManage: boolean
+    updatedAt: string | null
+    counts: {
+      direct: number
+      directDestructive: number
+      approval: number
+      deny: number
+      hiddenByExposure: number
+      readOnly: number
+    }
+    tools: Array<{
+      name: string
+      displayName: string
+      description: string
+      module: string
+      isMutation: boolean
+      isDestructive: boolean
+      approvalRefused: boolean
+      explicitDirectOnly: boolean
+      externalWriteEligible: boolean
+      requiredFeatures: string[]
+      agentRef: { agentId: string; engine: string } | null
+      exposed: boolean
+      hiddenReason: McpHiddenReason | null
+      effectiveMutationMode: 'deny' | 'approval' | 'direct' | null
+      storedOverride: 'deny' | 'approval' | 'direct' | null
+      mutationModeSource: 'tool_override' | 'tenant_override' | 'cli' | 'env' | 'default' | null
+      cappedByCeiling: boolean
+      allowedMutationModes: Array<'deny' | 'approval' | 'direct'>
+    }>
+  }
+  ```
+- **Errors:** `401`, `403`, `500`.
+
+### 2. `PUT /api/ai_assistant/mcp-policies`
+
+- **Auth & ACL:** `metadata = { PUT: { requireAuth: true, requireFeatures: ['ai_assistant.mcp_policies.manage'] } }`. When `organizationId === null`, additionally verifies tenant-wide write authority (`403 tenant_wide_authority_required` if restricted to specific orgs).
+- **Headers:** Optimistic-lock header via `buildUpsertOptimisticLockHeader(updatedAt)`.
+- **Request body (Zod validated — patch/merge semantics only, so unseen tools are never silently wiped):**
+  ```ts
+  z.object({
+    overrides: z.record(
+      z.string().min(1).max(160),
+      z.enum(['deny', 'approval', 'direct']).nullable(),
+    ),
+    confirmDestructiveDirect: z.array(z.string().min(1).max(160)).optional(),
+  })
+  ```
+  - Only keys present in `overrides` are modified: a mode string upserts that tool's override; `null` soft-deletes (resets) that tool's override back to inherited/ENV default; omitted tools remain untouched.
+  - Validation rules (fail-closed `400`):
+    - Reject unknown tool names (`unknown_tool`).
+    - Reject non-mutation tools (`not_a_mutation_tool`).
+    - Reject `approval` for tools with `mcp.approvalMode === 'refuse'` (`approval_not_supported`).
+    - Reject transitioning an `isDestructive` or `explicitDirectOnly` tool **into** `direct` (when its current stored override is not already `'direct'`) unless the tool name is listed in `confirmDestructiveDirect` (`destructive_confirmation_required`). Re-saving unrelated tools while a destructive tool is already `direct` does not fail.
+    - Reject requested modes exceeding `envCeiling` (`exceeds_env_ceiling`) — existing stored overrides higher than a newly lowered ceiling remain preserved untouched unless explicitly edited.
+- **Execution path:** Runs `runMutationGuards` (`operation: 'update'`), executes Command Bus command `ai_assistant.mcp_tool_policy.save` (which writes transactionally under tenant advisory lock, verifies optimistic lock, skips no-op `action_logs` if zero net changes, writes `action_logs` with undo payload on change, invalidates policy-scoped DI cache tags, and emits `ai_assistant.mcp_tool_policy.updated`).
+- **Response `200`:** Updated `GET` snapshot + `{ ok: true, actionLogId: string | null }`.
+- **Errors:** `400`, `401`, `403`, `409` (`conflict` on stale optimistic lock), `500`.
+
+### 3. `DELETE /api/ai_assistant/mcp-policies`
+
+- **Auth & ACL:** `metadata = { DELETE: { requireAuth: true, requireFeatures: ['ai_assistant.mcp_policies.manage'] } }` (same tenant-wide write authority guard when `organizationId === null`).
+- **Behavior:** Soft-deletes all active override rows for `(tenantId, organizationId)` via `ai_assistant.mcp_tool_policy.save` (with explicit `resetAll: true`, optimistic-locked, undoable; returns `cleared: 0, actionLogId: null` idempotently when already empty).
+- **Response `200`:** `{ ok: true, cleared: number, updatedAt: string | null, actionLogId: string | null }`.
+
+### 4. Additive updates to existing endpoints
+
+- **`GET /api/ai_assistant/tools?view=mcp`:** Keeps all existing response fields (`mutationMode`, `allowlist`, `denylist`, `agentToolsEnabled`, `tools[]`). Applies the caller's tenant/org per-tool overrides when computing `exposed` and `hiddenReason`, and adds optional `envCeiling` at top level plus `effectiveMutationMode`, `mutationModeSource`, `isDestructive`, `externalWriteEligible` per tool.
+- **`GET /api/elevenlabs/tool-candidates`:** Keeps top-level `writesEnabled` (true if any eligible tool has `writeActive: true`) and adds per-item `writeActive: boolean` and `effectiveMutationMode: 'deny' | 'approval' | 'direct' | null`.
+
+### 5. New ACL Feature & Event
+
+- **`packages/ai-assistant/src/modules/ai_assistant/acl.ts`:**
+  ```ts
+  {
+    id: 'ai_assistant.mcp_policies.manage',
+    title: 'Manage MCP Tool Write Policies',
+    module: 'ai_assistant',
+    dependsOn: ['ai_assistant.view'],
+  }
+  ```
+  Mirrored in `setup.ts` (`defaultRoleFeatures.admin`) and `packages/core/src/modules/auth/i18n/{en,pl,de,es,ko}.json` (`auth.acl.features.ai_assistant.mcp_policies.manage`).
+- **`packages/ai-assistant/src/modules/ai_assistant/events.ts`:** Add `ai_assistant.mcp_tool_policy.updated` (singular entity, past tense).
+
+---
+
+## 📝 UI/UX
+
+Proposed prototype: `.ai/prototypes/mcp-tool-write-modes-segmented/index.html` (Verification: `passed` in headless Playwright across light/dark themes; context: `.ai/prototypes/mcp-tool-write-modes-segmented/README.md`; extended modal/ceiling/entry-point states in `.ai/prototypes/mcp-tool-write-modes/index.html`).
+
+### Screen & Interaction Design (`/backend/config/ai-assistant/mcp-tools`)
+
+1. **Page shell:** `<Page>` / `<PageHeader>` / `<PageBody>` (`pageContext: 'settings'`, `pageGroupKey: 'settings.sections.moduleConfigs'`, `pageOrder: 431`, `requireFeatures: ['ai_assistant.view']`). Header action: *Reset overrides* (`Button variant="outline" size="sm"`, shown only when `canManage` and overrides > 0, confirmed via `useConfirmDialog`).
+2. **KPI Posture Strip (4 interactive cards):** `Direct` (highlights `status-error` when any `isDestructive` tool is `direct`, `status-warning` otherwise), `Approval` (`status-info`), `Deny` (`status-neutral`), `Read-only`. Clicking any card toggles filtering directly to that bucket.
+3. **ENV Baseline & Ceiling Banner:**
+   - Always shows the read-only ENV default (`OM_MCP_MUTATION_MODE`) and compact `Allowlist` / `Denylist` summary.
+   - When `envCeiling` is active, renders an `<Alert status="information">` explaining the cap and naming any stored overrides currently clamped.
+   - When `!canManage`, renders an `<Alert status="information">` explaining that viewing is allowed while changing modes requires `ai_assistant.mcp_policies.manage`, and disables all write controls.
+4. **Unified Toolbar (zero duplicating tabs):**
+   - Row 1: `SearchInput` + native `@open-mercato/ui/primitives/segmented-control` (`size="default"`) with **`Write (N) | Read-only (M) | All (N+M)`** (default: `Write`). All three segment counters update live on search; when the active segment has 0 matches while another has matches, `<EmptyState>` offers a 1-click button to switch segments.
+   - Row 2: filter chips (`Custom only`, `Destructive`, `External runtime`) + `Clear filters` + custom override count.
+5. **Module-Grouped Tool List:**
+   - Grouped alphabetically by `tool.module`; group header shows module name, count, and (when `canManage` and group has writable tools) a compact per-module bulk selector (`All → Deny`, `All → Approval`, `Safe (non-destructive) → Direct`, `Reset to default`). Bulk `Direct` never silently flips `isDestructive` tools.
+   - Each mutation tool row shows: `tool.name` (opens detail `<Sheet>`/`Drawer` with ACL features, MCP vs `external-runtime` behavior, `approvalMode`), `tool.description`, semantic `<StatusBadge>` / `<Badge>` indicators (`Destructive`, `External runtime`, `Approval unavailable`), `Default`/`Custom` indicator + icon-only reset `<IconButton aria-label=...>` (`↺`), and `@open-mercato/ui/primitives/segmented-control` (`size="sm"`) with `Deny | Approval | Direct` (disabling `Approval` when `approvalRefused`, disabling `Direct` when blocked by `envCeiling`).
+   - Each read-only / agent tool row (in `Read-only` or `All` view) shows no write switcher — only `Read-only` (or `Agent`) badge and `Exposed` / `Hidden: <reason>` `<StatusBadge>`.
+6. **Proportional Risk Confirmation:** Switching a `isDestructive` or `explicitDirectOnly` tool to `Direct` opens a confirmation dialog (`Escape` cancels, `Cmd/Ctrl+Enter` submits once the explicit acknowledgment checkbox is checked) and adds the tool to `confirmDestructiveDirect` in the `PUT` payload.
+7. **Sticky Save Bar:** Appears when draft differs from saved state, showing change count, concise diff pills (`staff.start_timer: Approval → Direct`), `Discard`, and `Save changes` (sending only changed keys as a merge patch, wrapped in `useGuardedMutation`, optimistic-lock header via `withScopedApiRequestHeaders(buildUpsertOptimisticLockHeader(updatedAt), ...)`, 409 handled via `surfaceRecordConflict`, success via `flash(..., 'success')`).
+8. **Entry Points (Updated):**
+   - `McpExposureSection.tsx` on `/backend/config/ai-assistant/settings`: shrinks to a clean summary card showing the 4 posture counts, ENV default, and a `<Link>` button *Manage MCP tools →* to `/backend/config/ai-assistant/mcp-tools` (removing the duplicate flat `MCP Tools` accordion below it on the same page).
+   - `packages/enterprise-elevenlabs/src/modules/elevenlabs/components/ToolSelector.tsx`: uses per-tool `tool.writeActive` instead of global `candidates.writesEnabled`, showing `Direct · writes active` (`warning` badge) or `Writes blocked (Approval/Deny)` (`neutral` badge) with a link to `/backend/config/ai-assistant/mcp-tools?q=<tool.name>`.
+9. **i18n & DS rules:** All copy via `useT()` / `resolveTranslations()` across `en`, `pl`, `de`, `es`, `ko`. Semantic status tokens only (no hardcoded Tailwind color shades, no `dark:` overrides, `lucide-react` icons in page body, inline SVG only in `page.meta.ts`).
+
+### Frontend Architecture Contract
+
+- **Server/Client boundary:**
+  - `packages/ai-assistant/src/modules/ai_assistant/backend/config/ai-assistant/mcp-tools/page.tsx`: **Server Component** (zero `"use client"`), renders `<Page>` shell and mounts `<McpToolsPolicyPageClient />`.
+  - `packages/ai-assistant/src/modules/ai_assistant/backend/config/ai-assistant/mcp-tools/McpToolsPolicyPageClient.tsx`: **`"use client"`** (justified: interactive segmented filters, draft override state, destructive confirmation dialog, sticky diff bar, TanStack Query + `useGuardedMutation`).
+  - `McpExposureSection.tsx`: existing **`"use client"`** component (simplified — smaller client bundle than today).
+- **Client blob & bundle guardrail:** Zero new npm dependencies; reuses `@open-mercato/ui` primitives (`SegmentedControl`, `StatusBadge`, `Alert`, `EmptyState`, `LoadingMessage`, `ErrorMessage`, `Dialog`, `Button`, `Select`, `useConfirmDialog`). Payload from `GET /api/ai_assistant/mcp-policies` is bounded to registered tool metadata (~100 items, <40 KB JSON, no input JSON schemas included).
+- **Provider/bootstrap scope:** Consumes existing `QueryClientProvider` and `I18nProvider` from the backend shell; adds no new global providers.
+- **Hydration & interactivity verification:** Playwright integration spec verifies zero hydration warnings, keyboard traversal across `SegmentedControl` (`ArrowLeft`/`ArrowRight`), `Escape` closing the risk modal and detail drawer, and optimistic-lock 409 recovery.
+
+---
+
+## 📝 Edge Cases & Failure Scenarios
+
+| Scenario | Expected behavior |
+|---|---|
+| Tool removed or disabled via `aiToolOverrides` after an override row was saved | Orphaned override rows are silently ignored during exposure resolution and omitted from `GET /api/ai_assistant/mcp-policies`; `DELETE` (`resetAll`) cleans them up without error. |
+| Tenant has `organizationId = null` (tenant-wide) vs specific `organizationId` | Org-scoped override takes precedence over tenant-wide override for the same tool; resetting an org-scoped override falls back to tenant-wide override (shown with `Tenant override` source badge) or ENV default. |
+| `mcp:serve-http` receives request with `x-om-session-token` from a different org than the transport key | Policy lookup uses the resolved effective principal's `(tenantId, organizationId)` — never the transport key's scope when a session token is present. |
+| PostgreSQL temporarily unreachable during `tools/list` or `tools/call` on MCP server | Fail-closed: log structured error + `reportError`, do NOT fall back to `direct`; treat unresolved DB policy as `deny` for mutation tools (read-only tools continue working). |
+| Redis cache unavailable | Soft-fallback to direct PostgreSQL query via `em`; log warning once. |
+| `OM_MCP_MAX_MUTATION_MODE=deny` with stored `direct` overrides | All mutation tools resolve to `deny` and are hidden from `tools/list`; stored DB rows remain intact so relaxing the ceiling later restores configuration without data loss. |
+| Code Mode `execute` under `OM_MCP_MUTATION_MODE=approval` with no override | Resolves to `deny` (`approvalMode: 'refuse'`). Can only be enabled by explicitly overriding `execute = direct` (requires destructive confirmation dialog AND no ceiling below `direct`). |
+| Admin clicks `Save` with 0 net changes | Save button is hidden when dirty diff is empty; direct API `PUT` with identical state succeeds idempotently without writing a noisy empty `action_logs` entry. |
+
+---
+
+## 📝 Migration & Backward Compatibility
+
+Per `BACKWARD_COMPATIBILITY.md`:
+
+- **Database schema:** Additive-only new table `ai_mcp_tool_policies` via stacked MikroORM migration + snapshot update. Rollback = revert code (table is ignored by older builds) or run migration `down()`.
+- **Environment variables & CLI flags:** `OM_MCP_MUTATION_MODE` and `--mutation-mode` keep exact existing behavior when no DB overrides exist. `OM_MCP_MAX_MUTATION_MODE` and `--max-mutation-mode` are purely additive. (Per-tool env/CLI map syntax such as `OM_MCP_TOOL_MUTATION_MODES` is explicitly deferred to Future Work.)
+- **Public TypeScript surfaces (`@open-mercato/ai-assistant`, `@open-mercato/shared`):**
+  - `McpExposureConfig` gains optional `maxMutationMode?: McpMutationMode | null`, `mutationModeSource?: 'cli' | 'env' | 'default'`, `maxMutationModeSource?: 'cli' | 'env' | null`, and `maxMutationModeInvalid?: boolean` — all existing fields (`allow`, `deny`, `mutationMode`, `includeAgentTools`, `explicitDirectMode`) stay intact.
+  - `resolveMcpExposureConfig`, `isToolExposed`, `filterToolsForCaller`, `executeTool`, `AiToolDefinition`, `McpToolContext` keep existing required signatures; new parameters/fields are optional.
+- **HTTP APIs:**
+  - `GET /api/ai_assistant/tools?view=mcp` preserves all existing fields; new fields are optional additions.
+  - `GET /api/elevenlabs/tool-candidates` preserves top-level `writesEnabled`; adds per-item `writeActive` and `effectiveMutationMode`.
+  - `/api/ai_assistant/mcp-policies` is a new additive route.
+- **ACL & Upgrade notes:** Add an `upgrade-notes/unreleased/` fragment documenting the new `ai_assistant.mcp_policies.manage` feature (run `yarn mercato auth sync-role-acls` for existing `admin` roles to gain edit access; existing deployments without DB overrides keep identical runtime behavior).
+
+---
+
+## 📝 Risks & Impact Review
+
+| Risk | Severity | Affected area | Mitigation | Residual risk |
+|---|---|---|---|---|
+| **Unintended `direct` escalation via UI** (compromised or careless AI settings account enables `direct` on `execute` or bulk write tool) | High | MCP servers, `external-runtime`, tenant data integrity | Dedicated `ai_assistant.mcp_policies.manage` permission (separate from `settings.manage`), destructive confirmation gate (`confirmDestructiveDirect`), optional hard server ceiling `OM_MCP_MAX_MUTATION_MODE`, full `action_logs` audit + undo, and API-key ACL still enforced per call. | Medium: an authorized `mcp_policies.manage` holder can deliberately enable `direct` unless `OM_MCP_MAX_MUTATION_MODE` is set. |
+| **Stale policy across separate MCP server processes** (admin changes tool from `direct` to `deny` while MCP HTTP sidecar has cached `direct`) | High | `mcp:serve-http`, `mcp:serve`, `mcp:dev` | DI Redis cache invalidated immediately via `deleteByTags` on `save`/`undo`; 30s bounded TTL fallback; `pending-action-recheck` always bypasses cache. | Low (≤30s window only in non-Redis local dev setups). |
+| **DB failure during MCP call accidentally fails open** | High | `mcp-exposure`, `tool-executor`, `externalToolGateway` | Fail-closed policy loader: any DB error while loading overrides forces mutation tools to `deny` and emits telemetry `reportError`. | Low. |
+| **Cross-tenant or cross-org override leakage** | High | `AiMcpToolPolicyRepository`, DI cache keys | Mandatory `tenant_id` filter on every query, partial unique indexes separating `organization_id IS NULL` vs non-null, tenant-prefixed cache keys, strict `data-exit.ts` org isolation, and dedicated isolation integration tests. | Low. |
+| **Concurrent admin edits clobbering overrides** | Medium | `PUT`/`DELETE /api/ai_assistant/mcp-policies` | Transaction-scoped advisory lock + `MAX(updated_at)` watermark (including soft-delete tombstones) checked against `If-Unmodified-Since` → `409 conflict`. | Low. |
+| **Agent-as-tool bypassing approval via per-tool `direct`** | Medium | `lib/agent-tools.ts` | Agent tools on `mcp`/`tools-api` still route writes through `prepareMutation` (only `deny` strips the inner tool); unattended `direct` applies only to direct raw MCP calls and `external-runtime` opt-in tools. | Low. |
+
+---
+
+## 📋 Phasing
+
+- **Phase 1 — Core Resolver, Schema, ACL & Command (OSS backend):** Pure per-tool resolver + ceiling logic, `ai_mcp_tool_policies` entity/migration/privacy/data-exit, `ai_assistant.mcp_policies.manage` ACL feature, DI-cached policy loader, and undoable `ai_assistant.mcp_tool_policy.save` command.
+- **Phase 2 — Runtime Enforcement & API Routes (OSS):** Wire all 3 MCP servers, `tool-executor`, `pending-action-recheck`, `agent-tools`, `GET/PUT/DELETE /api/ai_assistant/mcp-policies`, and additive `GET /api/ai_assistant/tools?view=mcp`.
+- **Phase 3 — Dedicated MCP Tools UI & Settings Integration (OSS):** Build `/backend/config/ai-assistant/mcp-tools` matching the verified prototype (`SegmentedControl` toolbar, KPI strip, destructive confirm modal, sticky save bar, read-only permission state), simplify `McpExposureSection` on AI Settings, add i18n keys across all locales.
+- **Phase 4 — Enterprise Consumers (`external-runtime` + ElevenLabs):** Wire `agent_orchestrator/lib/runtime/externalToolGateway.ts` and `enterprise-elevenlabs` (`tool-candidates.ts`, `ToolSelector.tsx`) to per-tool resolution.
+- **Phase 5 — Integration Coverage, Docs & Delta Archive:** Self-contained Playwright API + UI integration tests, docs/upgrade note updates, and archiving the Delta into `.ai/specs/capabilities/mcp-tool-write-policies.md`.
+
+---
+
+## 📋 Implementation Plan
+
+### Phase 1 — Core Resolver, Schema, ACL & Command
+1. **Characterize existing exposure & recheck behavior:** Add/verify characterization tests in `packages/ai-assistant/src/modules/ai_assistant/lib/__tests__/mcp-exposure.test.ts` and `pending-action-recheck.test.ts` pinning current scalar `mutationMode` behavior before changes.
+2. **Extend `mcp-exposure.ts` with per-tool resolution & ceiling:** Add `maxMutationMode`, `mutationModeSource`, `maxMutationModeSource`, `maxMutationModeInvalid` (`OM_MCP_MAX_MUTATION_MODE`, `--max-mutation-mode`, implicit `--mutation-mode deny` strictest ceiling), and pure `resolveToolMutationMode(tool, config, orgOverrides, tenantOverrides)` with full unit-test matrix (precedence, strictest-ceiling clamping, `approvalMode: 'refuse'`, `explicitDirectOnly`, invalid ceiling startup refusal & non-server fail-closed).
+3. **Add `AiMcpToolPolicy` entity, migration, privacy & data-exit:** Add entity to `packages/ai-assistant/src/modules/ai_assistant/data/entities.ts`, generate stacked migration + update `.snapshot-open-mercato.json`, update `privacy.ts` (`exemptTables`), `data-exit.ts`, and `data/__tests__/schema-unique-indexes.test.ts`.
+4. **Implement `AiMcpToolPolicyRepository` & DI-cached loader:** Add `packages/ai-assistant/src/modules/ai_assistant/data/repositories/AiMcpToolPolicyRepository.ts` and `lib/mcp-tool-policies.ts` (advisory-locked batch upsert/soft-delete with `MAX(updated_at)` optimistic lock, tenant+org fallback, DI cache 30s TTL + tag invalidation, fail-closed DB error handling) with unit tests.
+5. **Add ACL feature & Command Bus handler:** Add `ai_assistant.mcp_policies.manage` to `acl.ts`, `setup.ts`, and auth i18n files (`en/pl/de/es/ko`); add `ai_assistant.mcp_tool_policy.updated` to `events.ts`; register undoable command `ai_assistant.mcp_tool_policy.save` in `commands/mcp-tool-policies.ts` with unit tests covering execute, audit snapshot, and undo.
+
+### Phase 2 — Runtime Enforcement & API Routes
+6. **Add `/api/ai_assistant/mcp-policies` (`GET`/`PUT`/`DELETE`)**: Implement Zod schemas, `openApi` doc, `metadata`, `runMutationGuards`, destructive confirmation check, optimistic-lock `409` handling, and command dispatch; add route unit tests covering RBAC (`view` vs `settings.manage` vs `mcp_policies.manage`), validation, ceiling rejection, and `409`.
+7. **Wire MCP servers, `pending-action-recheck`, `agent-tools` & `GET /api/ai_assistant/tools?view=mcp`:**
+   - Update `http-server.ts`, `mcp-server.ts`, `mcp-dev-server.ts` to resolve tenant/org overrides per request/principal and pass each tool's resolved `mutationMode` + `explicitDirectMode` into `filterToolsForCaller` and `executeTool`.
+   - Update `pending-action-recheck.ts` (`checkRawToolExposure`) to read live DB policy (`bypassCache: true`).
+   - Update `agent-tools.ts` to enforce per-tool `deny` stripping on `mcp`/`tools-api` while keeping queued approval for allowed writes.
+   - Extend `api/tools/route.ts` (`?view=mcp`) additively; update `cli.ts` help/flags for `--max-mutation-mode`.
+   - Keep the zero-override scalar-default characterization tests from Step 1 passing intact alongside new per-tool scenario tests, and run `yarn workspace @open-mercato/ai-assistant test`.
+
+### Phase 3 — Dedicated MCP Tools UI & Settings Integration
+8. **Build `/backend/config/ai-assistant/mcp-tools`:** Add `page.meta.ts`, Server Component `page.tsx`, and `McpToolsPolicyPageClient.tsx` implementing KPI posture strip, ENV baseline/ceiling alert, `SearchInput` + `SegmentedControl` (`Write | Read-only | All`), module grouping + bulk actions, per-row `SegmentedControl` (`size="sm"`), tool detail drawer, destructive confirmation dialog (`Cmd/Ctrl+Enter`, `Escape`), sticky diff save bar (`useGuardedMutation`, `surfaceRecordConflict`), and read-only view when `!canManage`.
+9. **Update `McpExposureSection` & i18n:** Simplify `McpExposureSection.tsx` on `/backend/config/ai-assistant/settings` into the compact posture summary card with link to `/backend/config/ai-assistant/mcp-tools`, remove the duplicate flat `MCP Tools` accordion, add all i18n keys (`en/pl/de/es/ko`), and add component unit tests. Run `yarn generate` and `yarn i18n:check-sync`.
+
+### Phase 4 — Enterprise Consumers (`external-runtime` + ElevenLabs)
+10. **Characterize existing `external-runtime` gate & ElevenLabs tool candidates:** Verify/pin tests in `tool-executor.external-runtime.test.ts` and `packages/enterprise-elevenlabs/src/modules/elevenlabs/__tests__/tool-route.test.ts`.
+11. **Wire `externalToolGateway.ts` & ElevenLabs UI:** Update `packages/enterprise/src/modules/agent_orchestrator/lib/runtime/externalToolGateway.ts` to resolve per-tool effective mode (`resolveExternalRuntimeToolMutationMode`) for `(run.tenantId, run.organizationId)`; update `packages/enterprise-elevenlabs/src/modules/elevenlabs/lib/tool-candidates.ts`, `api/tool-candidates/route.ts`, and `components/ToolSelector.tsx` to display per-tool write status + deep link to `/backend/config/ai-assistant/mcp-tools?q=<toolName>`. Update characterization tests and run enterprise unit tests.
+
+### Phase 5 — Integration Tests, Docs & Delta Archive
+12. **Add self-contained Playwright integration tests:**
+    - `TC-AI-MCP-POLICY-020-per-tool-modes.spec.ts`: API + UI flow creating per-tool override (`direct` vs `deny`), verifying `403` for `settings.manage`-only user, `409` optimistic-lock conflict, destructive confirm dialog, MCP server enforcement (one tool `direct`, another `approval`, another `deny`), and audit log Undo restoring defaults (cleaning up fixtures in `finally`).
+    - Extend `TC-ELEVENLABS-004-server-tools.spec.ts` (or add sibling spec) verifying a single `external.allowMutation` tool runs under per-tool `direct` while `OM_MCP_MUTATION_MODE=approval`.
+13. **Update docs & upgrade notes:** Update `apps/docs/docs/framework/ai-assistant/mcp.mdx`, `apps/docs/docs/enterprise/elevenlabs-voice-agents.mdx`, `apps/mercato/.env.example` + `packages/create-app/template/.env.example` (`yarn template:sync:fix`), and add `upgrade-notes/unreleased/` fragment.
+14. **Archive the Delta:** Create `.ai/specs/capabilities/mcp-tool-write-policies.md` from `## 📝 Delta` on the implementation PR.
+
+---
+
+## ✅ Final Compliance Report
+
+### AGENTS.md Files Reviewed
+- `AGENTS.md` (root)
+- `packages/ai-assistant/AGENTS.md`
+- `packages/enterprise/src/modules/agent_orchestrator/AGENTS.md`
+- `packages/core/AGENTS.md` (Cross-Module Coupling, Access Control, Encryption, Privacy/Data Exit)
+- `.ai/specs/AGENTS.md`
+- `BACKWARD_COMPATIBILITY.md`
+
+### Compliance Matrix
+
+| Rule Source | Rule | Status | Notes |
+|---|---|---|---|
+| root `AGENTS.md` | Tenant + org scoping on every query | Compliant | Mandatory `tenant_id`, partial unique indexes for `organization_id`, strict `data-exit.ts` isolation |
+| root `AGENTS.md` | Optimistic locking default ON | Compliant | `MAX(updated_at)` watermark (including tombstones) + advisory lock + `If-Unmodified-Since` + `surfaceRecordConflict` |
+| root `AGENTS.md` | Update `privacy.ts` & `data-exit.ts` for new tables | Compliant | Both explicitly specified in Data Model |
+| root `AGENTS.md` | Canonical UI primitives & DS tokens | Compliant | `SegmentedControl`, `StatusBadge`, `Alert`, `EmptyState`, `useGuardedMutation`, `apiCall`, semantic tokens only |
+| root `AGENTS.md` | Mirror `.env.example` into `create-app` template | Compliant | Step 13 (`yarn template:sync:fix`) |
+| `packages/ai-assistant/AGENTS.md` | Fail-closed MCP & mutation guards | Compliant | DB failure → `deny`; ceiling fail-closed; `execute` refuses `approval`; `/tools/execute` remains read-only |
+| `packages/core/AGENTS.md` | Cross-module decoupling | Compliant | OSS `ai_assistant` owns policy engine; enterprise consumers call exported helper only |
+| `BACKWARD_COMPATIBILITY.md` | Additive-only on STABLE surfaces + Migration section | Compliant | All env/CLI/API/TS changes additive; upgrade-note fragment included |
+| `.ai/qa/AGENTS.md` | Self-contained integration tests in same change | Compliant | Phase 5 covers API + UI + MCP + ElevenLabs with clean fixture teardown |
+
+---
+
+## Changelog
+
+### 2026-12-23
+- Initial specification drafted from codebase investigation, 5 user-confirmed product/UX decisions, and verified interactive prototypes (`.ai/prototypes/mcp-tool-write-modes-segmented/` and `.ai/prototypes/mcp-tool-write-modes/`).
+
+### Review — 2026-12-23
+- **Reviewer:** Fresh-context independent subagent (`Spec Scope Reviewer`) + author remediation pass
+- **Scope Cohesion:** **PASS** — one cohesive capability (`mcp-tool-write-policies`) with optional additive enterprise wiring; trimmed unmotivated `OM_MCP_TOOL_MUTATION_MODES` env map to Future Work.
+- **Security:** Passed after remediation — fixed RBAC/replace wipe bug (switched `PUT` to merge-patch only, full tool visibility for `canManage: true`, tenant-wide authority guard on `PUT`/`DELETE`), enforced strictest ceiling (`min` rank for `--mutation-mode deny` vs `--max-mutation-mode`), scoped `confirmDestructiveDirect` to transitions into `direct`, added `envCeilingInvalid` visibility.
+- **Performance & Cache:** Passed after remediation — switched to policy-namespaced tags (`ai_assistant:mcp_tool_policies:tenant:<id>` / `:org:<id>:<orgId>`) so tenant-wide invalidation clears merged org caches without evicting unrelated module caches; single-query org+null-org load; tombstone revival prevents unbounded soft-delete row growth.
+- **Commands & Locking:** Passed after remediation — aligned optimistic locking to platform ISO millisecond header (`buildUpsertOptimisticLockHeader`) with tenant advisory lock, cross-scope `(org + null-org)` watermark, and superseded-write protection on `undo`.
+- **Delta & Consistency:** Passed after remediation — added missing Delta scenarios (null-org inheritance, DB-unavailable fail-closed, `agentRef` inner `deny`, additive `tools?view=mcp`, destructive confirm / safe bulk), aligned all error codes (`approval_not_supported`) and response enums, clarified KPI `hiddenByExposure` exclusion, and preserved zero-override characterization tests.
+- **Verdict:** Approved (ready for implementation or PR review).
