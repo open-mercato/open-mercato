@@ -416,6 +416,18 @@ describe('currencies base-currency invariant (exactly one live base per tenant/o
     expect(liveBases(rows)).toEqual(['USD'])
   })
 
+  it('refuses to undo a promotion when the previous base was deactivated, keeping the current base', async () => {
+    const rows = [makeCurrency(EUR_ID, 'EUR', true), makeCurrency(USD_ID, 'USD', false)]
+    const { ctx } = buildEnv(rows)
+    const { update } = loadCommands()
+
+    const promoteLog = await run(update, { id: USD_ID, isBase: true }, ctx)
+    await run(update, { id: EUR_ID, isActive: false }, ctx)
+
+    await expectStatus(undo(update, promoteLog, ctx), 409)
+    expect(liveBases(rows)).toEqual(['USD'])
+  })
+
   it('refuses to undo creating the first base currency of a scope', async () => {
     const rows: Row[] = [makeCurrency(USD_ID, 'USD', false)]
     const { ctx } = buildEnv(rows)

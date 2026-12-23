@@ -198,6 +198,7 @@ async function findFirstLivePredecessorId(
     organizationId: scope.organizationId,
     id: { $in: candidateIds },
     deletedAt: null,
+    isActive: true,
   })
   const liveIds = new Set(rows.map((row) => row.id))
   return candidateIds.find((id) => liveIds.has(id)) ?? null
