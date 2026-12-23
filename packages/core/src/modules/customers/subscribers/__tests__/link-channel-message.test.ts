@@ -10,7 +10,7 @@ import { metadata as receivedMetadata } from '../link-channel-message-received'
 import { metadata as sentMetadata } from '../link-channel-message-sent'
 import { findPeopleByAddresses } from '../../lib/findPeopleByAddresses'
 import { CRM_OUTREACH_POLICY_ID } from '../../lib/outreachSuppression'
-import { SEND_AS_USER_SOURCE_ENTITY_TYPE } from '@open-mercato/core/modules/messages/lib/messageSourceEntityTypes'
+import { SEND_AS_USER_SOURCE_ENTITY_TYPE } from '@open-mercato/shared/modules/messages/compose-payload'
 
 const mockFindPeople = findPeopleByAddresses as jest.MockedFunction<typeof findPeopleByAddresses>
 
@@ -653,6 +653,34 @@ describe('link-channel-message subscriber — outbound', () => {
       entity: { id: matched.id },
       visibility: 'private',
     }))
+  })
+
+  it('uses private visibility when an authorized compose omits crmVisibility on a personal channel', async () => {
+    const { crmVisibility: _omitted, ...metadataWithoutVisibility } = composeMetadata
+    const link = { ...composeLink, channelMetadata: metadataWithoutVisibility }
+    const em = makeEm({ findOneResults: [link, channel, message, { id: personId }] })
+    const userHasAllFeatures = jest.fn().mockResolvedValue(true)
+    mockFindPeople.mockResolvedValueOnce([])
+
+    await handler(payload, makeCtx(em, userHasAllFeatures))
+
+    expect(em.create).toHaveBeenCalledTimes(1)
+    expect(em.create).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      authorUserId: channel.userId,
+      entity: { id: personId },
+      visibility: 'private',
+    }))
+  })
+
+  it('creates no interaction when a crmPersonId hint is unauthorized and no address matches', async () => {
+    const em = makeEm({ findOneResults: [composeLink, channel, message, { id: personId }] })
+    const userHasAllFeatures = jest.fn().mockResolvedValue(false)
+    mockFindPeople.mockResolvedValueOnce([])
+
+    await handler(payload, makeCtx(em, userHasAllFeatures))
+
+    expect(em.create).not.toHaveBeenCalled()
+    expect(em.flush).not.toHaveBeenCalled()
   })
 
   it('uses shared visibility for ordinary matching on a tenant-scoped channel', async () => {
