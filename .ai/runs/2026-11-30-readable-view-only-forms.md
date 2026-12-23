@@ -32,4 +32,4 @@ Custom widgets and injected/group components must remain disabled/inert without 
 - [x] 1.1 Characterize current read-only presentation and blocked submission before changing source. — a4efaefb15
 - [x] 1.2 Add opt-in `readOnlyDisplay="readable"` with safe text/textarea presentation, isolated `inert` custom/injection boundaries, stale-callback guards, localized empty-value placeholder, and comprehensive shared-form unit/render tests.
 - [x] 1.3 Opt Customer Groups edit page into `readOnlyDisplay="readable"` when view-only, add self-contained Customer Groups viewer/manager API + browser + optimistic-lock integration coverage, and run validation + local browser QA with screenshots.
-- [ ] 1.4 Publish credited carry-forward replacement PR, verify CI, close #11241 as superseded, and queue for merge.
+- [x] 1.4 Publish credited carry-forward replacement PR, verify CI, close #11241 as superseded, and queue for merge.

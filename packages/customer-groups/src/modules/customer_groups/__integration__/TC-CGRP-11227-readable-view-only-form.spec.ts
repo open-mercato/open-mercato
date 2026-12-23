@@ -320,7 +320,7 @@ test.describe('TC-CGRP-11227: Readable view-only Customer Groups edit form', () 
       expect(staleBody).toMatchObject({
         error: OPTIMISTIC_LOCK_CONFLICT_ERROR,
         code: OPTIMISTIC_LOCK_CONFLICT_CODE,
-        expectedUpdatedAt: initialUpdatedAt,
+        expectedUpdatedAt: new Date(initialUpdatedAt).toISOString(),
       });
 
       // 5. Viewer reloads and sees the updated complete description, still without write access
