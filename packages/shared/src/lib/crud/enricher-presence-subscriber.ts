@@ -187,7 +187,7 @@ function addScopeIfValid(
 }
 
 function collectInvalidationScopes(
-  changeSets: readonly ChangeSet<any>[],
+  changeSets: readonly ChangeSet<object>[],
   watchedTables: ReadonlySet<string>,
 ): Set<string> {
   const scopes = new Set<string>()

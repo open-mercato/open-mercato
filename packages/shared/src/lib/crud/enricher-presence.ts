@@ -442,6 +442,10 @@ export async function evaluateEnricherPresence(
         )
       }
 
+      if (probedFlags?.some((flag) => flag === true)) {
+        return { shouldRun: true, reason: 'miss_present' }
+      }
+
       // Await any coalesced in-flight probes alongside our own batch results.
       let coalescedFlags: boolean[] = []
       if (coalescedEntries.length > 0 && !leaderFailed) {
@@ -453,13 +457,16 @@ export async function evaluateEnricherPresence(
             'Coalesced enricher presence probe failed; failing open',
             { enricherId: enricher.id, err },
           )
+          reportTelemetryError(err, {
+            module: 'umes',
+            code: 'umes.presence_query_failed',
+            attributes: { 'enricher.id': enricher.id },
+          })
           return { shouldRun: true, reason: 'fail_open_query_error' }
         }
       }
 
-      const anyPresent =
-        (probedFlags?.some((flag) => flag === true) ?? false) ||
-        coalescedFlags.some((flag) => flag === true)
+      const anyPresent = coalescedFlags.some((flag) => flag === true)
 
       return {
         shouldRun: anyPresent,
