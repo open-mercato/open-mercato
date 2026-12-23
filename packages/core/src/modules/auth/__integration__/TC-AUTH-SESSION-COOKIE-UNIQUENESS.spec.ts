@@ -25,12 +25,12 @@ test('TC-AUTH-SESSION-COOKIE-UNIQUENESS: real staff API and server page reject a
     const validCookie = `${cookieName}=${token}`
     const single = await client.get('/api/auth/profile', { headers: { cookie: validCookie } })
     expect(single.status()).toBe(200)
-    const page = await client.get('/backend/profile', { headers: { cookie: validCookie }, maxRedirects: 0 })
+    const page = await client.get('/backend/profile/time-zone', { headers: { cookie: validCookie }, maxRedirects: 0 })
     expect(page.status()).toBe(200)
     for (const duplicate of [`${cookieName}=invalid; ${validCookie}`, `${validCookie}; ${cookieName}=invalid`]) {
       const denied = await client.get('/api/auth/profile', { headers: { cookie: duplicate }, maxRedirects: 0 })
       expect(denied.status()).toBe(401)
-      const redirected = await client.get('/backend/profile', { headers: { cookie: duplicate }, maxRedirects: 0 })
+      const redirected = await client.get('/backend/profile/time-zone', { headers: { cookie: duplicate }, maxRedirects: 0 })
       expect([303, 307, 308]).toContain(redirected.status())
       const location = new URL(redirected.headers().location, process.env.BASE_URL || baseURL)
       expect(location.pathname).toMatch(/^\/(login|api\/auth\/session\/refresh)$/)

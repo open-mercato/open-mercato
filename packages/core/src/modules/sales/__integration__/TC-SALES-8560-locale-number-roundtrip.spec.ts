@@ -18,14 +18,26 @@ for (const locale of ['en', 'pl'] as const) {
     const localized = locale === 'pl' ? '7,5' : '7.5'
     const translations = messages[locale]
     let id: string | null = null
+    const waitForDefinitions = () => page.waitForResponse((response) => {
+      const url = new URL(response.url())
+      return url.pathname === '/api/entities/definitions'
+        && url.searchParams.getAll('entityId').includes('sales.sales_tax_rate')
+        && response.request().method() === 'GET'
+    })
 
     try {
       await login(page, 'admin')
       expect(baseURL).toBeTruthy()
       await page.context().addCookies([{ name: 'locale', value: locale, url: baseURL! }])
       await page.goto('/backend/config/sales')
+      const createDefinitions = waitForDefinitions()
       await page.getByRole('button', { name: translations['sales.config.taxRates.actions.add'], exact: true }).click()
       let dialog = page.getByRole('dialog', { name: translations['sales.config.taxRates.form.createTitle'], exact: true })
+      const createDefinitionsResponse = await createDefinitions
+      expect(createDefinitionsResponse.status()).toBe(200)
+      await createDefinitionsResponse.finished()
+      await expect(dialog).toBeVisible()
+      await expect(dialog.getByRole('status')).toHaveCount(0)
       await dialog.getByRole('textbox', { name: `${translations['sales.config.taxRates.form.name']} *`, exact: true }).fill(name)
       await dialog.getByRole('textbox', { name: `${translations['sales.config.taxRates.form.code']} *`, exact: true }).fill(code)
       const inputName = `${translations['sales.config.taxRates.form.rate']} *`
@@ -51,8 +63,14 @@ for (const locale of ['en', 'pl'] as const) {
       await page.reload()
       const row = page.getByRole('row').filter({ has: page.getByText(name, { exact: true }) })
       await row.getByRole('button').click()
+      const editDefinitions = waitForDefinitions()
       await page.getByRole('menuitem', { name: translations['sales.config.taxRates.actions.edit'], exact: true }).click()
       dialog = page.getByRole('dialog', { name: translations['sales.config.taxRates.form.editTitle'], exact: true })
+      const editDefinitionsResponse = await editDefinitions
+      expect(editDefinitionsResponse.status()).toBe(200)
+      await editDefinitionsResponse.finished()
+      await expect(dialog).toBeVisible()
+      await expect(dialog.getByRole('status')).toHaveCount(0)
       const rateInput = dialog.getByRole('textbox', { name: inputName, exact: true })
       await expect(rateInput).toHaveValue(localized)
       const updated = page.waitForResponse((response) => new URL(response.url()).pathname === collection && response.request().method() === 'PUT')
