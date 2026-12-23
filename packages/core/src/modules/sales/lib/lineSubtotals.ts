@@ -1,4 +1,5 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
   DEFAULT_AMOUNT_DECIMAL_PLACES,
   countDecimalPlaces,
@@ -88,16 +89,32 @@ export async function computeDocumentLineSubtotals(params: {
   const normalizedCode = typeof params.currencyCode === 'string' ? params.currencyCode.trim().toUpperCase() : ''
   if (!CURRENCY_CODE_PATTERN.test(normalizedCode)) return null
 
-  const where = {
-    ...(params.kind === 'order' ? { order: params.documentId } : { quote: params.documentId }),
-    tenantId: params.scope.tenantId,
-    organizationId: params.scope.organizationId,
-    deletedAt: null,
-  }
   const lines =
     params.kind === 'order'
-      ? await params.em.find(SalesOrderLine, where, { fields: ['id', 'totalNetAmount', 'totalGrossAmount'] })
-      : await params.em.find(SalesQuoteLine, where, { fields: ['id', 'totalNetAmount', 'totalGrossAmount'] })
+      ? await findWithDecryption(
+          params.em,
+          SalesOrderLine,
+          {
+            order: params.documentId,
+            tenantId: params.scope.tenantId,
+            organizationId: params.scope.organizationId,
+            deletedAt: null,
+          },
+          { fields: ['id', 'totalNetAmount', 'totalGrossAmount'] },
+          params.scope,
+        )
+      : await findWithDecryption(
+          params.em,
+          SalesQuoteLine,
+          {
+            quote: params.documentId,
+            tenantId: params.scope.tenantId,
+            organizationId: params.scope.organizationId,
+            deletedAt: null,
+          },
+          { fields: ['id', 'totalNetAmount', 'totalGrossAmount'] },
+          params.scope,
+        )
 
   const currency = await resolveLineSubtotalCurrency(
     params.container,

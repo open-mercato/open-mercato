@@ -1,6 +1,7 @@
 /** @jest-environment node */
 
 import type { EntityManager } from '@mikro-orm/postgresql'
+import * as encryptionFind from '@open-mercato/shared/lib/encryption/find'
 import { SalesOrderLine, SalesQuoteLine } from '../../data/entities'
 import { computeDocumentLineSubtotals } from '../lineSubtotals'
 
@@ -23,12 +24,18 @@ function createContainer(decimalPlaces: number | null, opts?: { active?: boolean
 }
 
 describe('computeDocumentLineSubtotals (#5494)', () => {
-  it('sums active order lines using Money without losing precision on clamped-discount orders', async () => {
+  afterEach(() => {
+    jest.restoreAllMocks()
+  })
+
+  it('sums active order lines via findWithDecryption using Money without losing precision on clamped-discount orders', async () => {
+    const findWithDecryptionSpy = jest.spyOn(encryptionFind, 'findWithDecryption')
     const find = jest.fn(async () => [
       { id: 'line-1', totalNetAmount: '60.0000', totalGrossAmount: '73.8000' },
       { id: 'line-2', totalNetAmount: '40.0000', totalGrossAmount: '49.2000' },
     ])
     const em = { find } as unknown as EntityManager
+    const scope = { tenantId: TENANT_ID, organizationId: ORG_ID }
 
     const result = await computeDocumentLineSubtotals({
       container: createContainer(2),
@@ -36,9 +43,16 @@ describe('computeDocumentLineSubtotals (#5494)', () => {
       kind: 'order',
       documentId: DOC_ID,
       currencyCode: 'usd',
-      scope: { tenantId: TENANT_ID, organizationId: ORG_ID },
+      scope,
     })
 
+    expect(findWithDecryptionSpy).toHaveBeenCalledWith(
+      em,
+      SalesOrderLine,
+      { order: DOC_ID, tenantId: TENANT_ID, organizationId: ORG_ID, deletedAt: null },
+      { fields: ['id', 'totalNetAmount', 'totalGrossAmount'] },
+      scope,
+    )
     expect(find).toHaveBeenCalledWith(
       SalesOrderLine,
       { order: DOC_ID, tenantId: TENANT_ID, organizationId: ORG_ID, deletedAt: null },
@@ -51,11 +65,13 @@ describe('computeDocumentLineSubtotals (#5494)', () => {
   })
 
   it('preserves high-precision currencies with more than 4 decimal places without rounding', async () => {
+    const findWithDecryptionSpy = jest.spyOn(encryptionFind, 'findWithDecryption')
     const find = jest.fn(async () => [
       { id: 'line-1', totalNetAmount: '0.00012345', totalGrossAmount: '0.00012345' },
       { id: 'line-2', totalNetAmount: '0.00024690', totalGrossAmount: '0.00024690' },
     ])
     const em = { find } as unknown as EntityManager
+    const scope = { tenantId: TENANT_ID, organizationId: ORG_ID }
 
     const result = await computeDocumentLineSubtotals({
       container: createContainer(8),
@@ -63,9 +79,16 @@ describe('computeDocumentLineSubtotals (#5494)', () => {
       kind: 'quote',
       documentId: DOC_ID,
       currencyCode: 'XQA',
-      scope: { tenantId: TENANT_ID, organizationId: ORG_ID },
+      scope,
     })
 
+    expect(findWithDecryptionSpy).toHaveBeenCalledWith(
+      em,
+      SalesQuoteLine,
+      { quote: DOC_ID, tenantId: TENANT_ID, organizationId: ORG_ID, deletedAt: null },
+      { fields: ['id', 'totalNetAmount', 'totalGrossAmount'] },
+      scope,
+    )
     expect(find).toHaveBeenCalledWith(
       SalesQuoteLine,
       { quote: DOC_ID, tenantId: TENANT_ID, organizationId: ORG_ID, deletedAt: null },
