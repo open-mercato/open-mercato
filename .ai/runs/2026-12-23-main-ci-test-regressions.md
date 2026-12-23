@@ -22,9 +22,11 @@
 
 ## Progress
 
+PR: #14124
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Fix stale unit-test mocks
 
-- [ ] 1.1 Mock `streamTextContent` in `pdfRenderScale.test.ts`
-- [ ] 1.2 Mock `instrumentation-hooks.generated` in `instrumentation-password-schedule.test.ts`
+- [x] 1.1 Mock `streamTextContent` in `pdfRenderScale.test.ts` — `4e22faa8e29`
+- [x] 1.2 Mock `instrumentation-hooks.generated` in `instrumentation-password-schedule.test.ts` — `3f47da1fd37`
