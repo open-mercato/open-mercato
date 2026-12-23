@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { type Kysely, sql } from 'kysely'
+import { type Kysely, type SqlBool, sql } from 'kysely'
 import { runWithCacheTenant } from '@open-mercato/cache'
 import type { CommandBus } from '@open-mercato/shared/lib/commands/command-bus'
 import {
@@ -29,11 +29,13 @@ import {
   EXTERNAL_CONVERSATION_SOURCE_ENTITY_TYPE,
   resolveMessageChannelThreadAccess,
 } from '../lib/channelThreadAccess'
+import { hasChannelInboxHub, resolveChannelInboxPredicate } from '../lib/channelThreadWidening'
+import { pruneIneligibleChannelInboxStates } from '../lib/channelInboxRecipient'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveMessageActionData } from '../lib/actions'
 import { MESSAGE_ATTACHMENT_ENTITY_ID } from '../lib/constants'
 import { isAttachmentsModuleAvailable } from '../lib/optionalModules'
-import { getMessageType } from '../lib/message-types-registry'
+import { getAllMessageTypes, getMessageType } from '../lib/message-types-registry'
 import { validateMessageObjectsForType } from '../lib/object-validation'
 import { attachOperationMetadataHeader } from '../lib/operationMetadata'
 import {
@@ -43,7 +45,7 @@ import {
   canUseMessageEmailFeature,
   resolveMessageContext,
 } from '../lib/routeHelpers'
-import { applyMessageParticipantScope } from '../lib/participantScope'
+import { applyMessageParticipantScope, channelInboxStateColumn, channelInboxWideningClause, type MessagesParticipantScopeDatabase } from '../lib/participantScope'
 import { resolveUserFeatures, runMessageMutationGuardAfterSuccess, runMessageMutationGuards } from './guards'
 import { resolveSearchTokenKeyDepsFromContainer } from '@open-mercato/shared/lib/search/tokenKey'
 import { findMessageIdsBySearchTokens } from '../lib/searchLookup'
@@ -65,8 +67,8 @@ const NO_MATCH_ID = '00000000-0000-0000-0000-000000000000'
 const MESSAGE_LIST_CACHE_TTL_MS = 30_000
 const MESSAGE_LIST_RESOURCE = 'messages.message'
 
-function getDb(em: EntityManager): Kysely<any> {
-  return em.getKysely<any>()
+function getDb(em: EntityManager): Kysely<MessagesParticipantScopeDatabase> {
+  return em.getKysely<MessagesParticipantScopeDatabase>()
 }
 
 type MessageListScopeRow = {
@@ -75,6 +77,18 @@ type MessageListScopeRow = {
   is_draft: boolean
   recipient_status: string | null
   read_at: string | null
+}
+
+/**
+ * List status of a row the caller has no recipient row for. Their own drafts and
+ * sent messages keep `draft` / `sent`. Anything else can only be a channel-inbox
+ * message (#6106) — the participant scope admits nothing else without a row — and
+ * is reported `unread`: until the operator opens or acts on it there is no row to
+ * carry a read state, and a new customer message must be flagged as new.
+ */
+function resolveListStatus(row: MessageListScopeRow, userId: string): string {
+  if (row.is_draft) return 'draft'
+  return row.sender_user_id === userId ? 'sent' : 'unread'
 }
 
 type AttachmentCountRow = {
@@ -122,12 +136,26 @@ function buildMessageListFilterSignature(input: ListMessagesInput): string {
 
 function buildMessageListCacheKey(scope: MessageListScope, input: ListMessagesInput): string {
   return [
-    'messages:list:v1',
+    input.folder === 'archived' ? 'messages:list:archived-participants:v1' : 'messages:list:v2',
     `tenant:${normalizeTagSegment(scope.tenantId)}`,
     `org:${normalizeTagSegment(scope.organizationId)}`,
     `user:${normalizeTagSegment(scope.userId)}`,
     `filters:${buildMessageListFilterSignature(input)}`,
   ].join('|')
+}
+
+async function hasChannelArchive(db: Kysely<MessagesParticipantScopeDatabase>, scope: MessageListScope) {
+  const match = await db.selectFrom('message_channel_inbox_states')
+    .select('recipient_user_id')
+    .where('tenant_id', '=', scope.tenantId)
+    .where('recipient_user_id', '=', scope.userId)
+    .where((eb) => scope.organizationId
+      ? eb('organization_id', '=', scope.organizationId)
+      : eb('organization_id', 'is', null))
+    .where('archived_at', 'is not', null)
+    .limit(1)
+    .executeTakeFirst()
+  return Boolean(match)
 }
 
 function isMessageListPayload(value: unknown): value is MessageListPayload {
@@ -163,7 +191,25 @@ export async function GET(req: Request) {
     throw err
   }
 
-  const cache = isCrudCacheEnabled() ? resolveCrudCache(ctx.container) : null
+  // Channel-inbox widening (#6106): inbound messages on unassigned conversations of
+  // channels the caller may work are listed without a recipient row. The predicate is
+  // SQL, resolved from the channels hub; null when the caller lacks `messages.view`
+  // or the hub is absent.
+  const cacheEnabled = isCrudCacheEnabled()
+  const channelArchive = input.folder === 'archived' && (
+    !cacheEnabled || await hasChannelArchive(getDb(ctx.container.resolve('em') as EntityManager), scope)
+  )
+  const isChannelInboxFolder = input.folder === 'inbox' || input.folder === 'all' || channelArchive
+  const channelInboxPredicate =
+    isChannelInboxFolder && scope.userId && scope.tenantId
+      ? await resolveChannelInboxPredicate(ctx.container, {
+          userId: scope.userId,
+          tenantId: scope.tenantId,
+          organizationId: scope.organizationId,
+        })
+      : null
+
+  const cache = cacheEnabled && !channelArchive && !channelInboxPredicate ? resolveCrudCache(ctx.container) : null
   const cacheKey = cache ? buildMessageListCacheKey(scope, input) : null
   if (cache && cacheKey) {
     try {
@@ -179,7 +225,10 @@ export async function GET(req: Request) {
   }
 
   const em = ctx.container.resolve('em') as EntityManager
-  const db = getDb(em) as any
+  const db = getDb(em)
+  if (isChannelInboxFolder && scope.userId && scope.tenantId && (channelInboxPredicate || hasChannelInboxHub(ctx.container))) {
+    await pruneIneligibleChannelInboxStates(em, scope, channelInboxPredicate)
+  }
   const attachmentsAvailable = await isAttachmentsModuleAvailable(em)
 
   const searchIds = input.search
@@ -192,56 +241,81 @@ export async function GET(req: Request) {
       })
     : undefined
 
+  const actionMessageTypes = input.hasActions !== undefined
+    ? getAllMessageTypes()
+        .filter((entry) => Boolean(entry.defaultActions?.length))
+        .map((entry) => entry.type)
+    : []
+
+  const recipientStatus = channelInboxPredicate
+    ? sql<string | null>`case when r.message_id is null and m.sender_user_id is distinct from ${scope.userId}
+        then coalesce(${channelInboxStateColumn(scope.userId, 'status')}, 'unread') else r.status end`
+    : sql<string | null>`r.status`
+  const readAt = channelInboxPredicate
+    ? sql<Date | null>`case when r.message_id is null and m.sender_user_id is distinct from ${scope.userId}
+        then ${channelInboxStateColumn(scope.userId, 'read_at')} else r.read_at end`
+    : sql<Date | null>`r.read_at`
+
   const buildBaseQuery = () => {
-    let q: any = db
+    let baseQuery = db
       .selectFrom('messages as m')
       .where('m.tenant_id', '=', scope.tenantId)
       .where('m.deleted_at', 'is', null)
 
     if (scope.organizationId) {
-      q = q.where('m.organization_id', '=', scope.organizationId)
+      baseQuery = baseQuery.where('m.organization_id', '=', scope.organizationId)
     } else {
-      q = q.where('m.organization_id', 'is', null)
+      baseQuery = baseQuery.where('m.organization_id', 'is', null)
     }
 
-    const joinRecipient = () => {
-      q = q.leftJoin('message_recipients as r', (jb: any) => jb
-        .onRef('m.id', '=', 'r.message_id')
-        .on('r.recipient_user_id', '=', scope.userId))
-    }
+    let q = input.folder === 'all'
+      ? applyMessageParticipantScope(baseQuery, scope.userId, channelInboxPredicate)
+      : baseQuery.leftJoin('message_recipients as r', (join) => join
+          .onRef('m.id', '=', 'r.message_id')
+          .on('r.recipient_user_id', '=', scope.userId))
 
     switch (input.folder) {
       case 'inbox':
-        joinRecipient()
+        // An inbound message on an unassigned conversation of a channel the caller may
+        // work is listed even with no recipient row. The widening clause requires that
+        // the caller has no row at all (deleted or archived included), so a row the
+        // caller archived or deleted cannot resurface through it (#6106).
         q = q
-          .where('r.message_id', 'is not', null)
-          .where('r.deleted_at', 'is', null)
-          .where('r.archived_at', 'is', null)
+          .where((eb) => eb.or([
+            eb.and([
+              eb('r.message_id', 'is not', null),
+              eb('r.deleted_at', 'is', null),
+              eb('r.archived_at', 'is', null),
+            ]),
+            ...(channelInboxPredicate
+              ? [channelInboxWideningClause(eb, scope.userId, channelInboxPredicate, 'inbox')]
+              : []),
+          ]))
           .where('m.is_draft', '=', false)
         break
       case 'archived':
-        joinRecipient()
-        q = q
-          .where('r.message_id', 'is not', null)
-          .where('r.deleted_at', 'is', null)
-          .where('r.archived_at', 'is not', null)
+        q = q.where((eb) => eb.or([
+          eb.and([
+            eb('r.message_id', 'is not', null),
+            eb('r.deleted_at', 'is', null),
+            eb('r.archived_at', 'is not', null),
+          ]),
+          ...(channelInboxPredicate
+            ? [eb.and([eb('m.is_draft', '=', false), channelInboxWideningClause(eb, scope.userId, channelInboxPredicate, 'archived')])]
+            : []),
+        ]))
         break
       case 'sent':
         q = q
           .where('m.sender_user_id', '=', scope.userId)
           .where('m.is_draft', '=', false)
-        joinRecipient()
         break
       case 'drafts':
         q = q
           .where('m.sender_user_id', '=', scope.userId)
           .where('m.is_draft', '=', true)
-        joinRecipient()
         break
       case 'all':
-        // Sender-OR-recipient participant scope shared with the
-        // communication_channels message enricher — see participantScope.ts (#4133).
-        q = applyMessageParticipantScope(q, scope.userId)
         break
       default: {
         const unsupportedFolder: never = input.folder
@@ -249,7 +323,7 @@ export async function GET(req: Request) {
       }
     }
 
-    if (input.status) q = q.where('r.status', '=', input.status)
+    if (input.status) q = q.where(recipientStatus, '=', input.status)
     if (input.type) q = q.where('m.type', '=', input.type)
     if (input.visibility) q = q.where('m.visibility', '=', input.visibility)
     if (input.sourceEntityType) q = q.where('m.source_entity_type', '=', input.sourceEntityType)
@@ -268,41 +342,64 @@ export async function GET(req: Request) {
     if (input.since) q = q.where('m.sent_at', '>', new Date(input.since))
 
     if (input.hasObjects !== undefined) {
-      const existsFn = (eb: any) => eb.exists(
-        eb.selectFrom('message_objects')
+      q = q.where((eb) => {
+        const exists = eb.exists(eb.selectFrom('message_objects')
           .select(sql<number>`1`.as('one'))
-          .whereRef('message_objects.message_id', '=', 'm.id')
-      )
-      const notExistsFn = (eb: any) => eb.not(eb.exists(
-        eb.selectFrom('message_objects')
-          .select(sql<number>`1`.as('one'))
-          .whereRef('message_objects.message_id', '=', 'm.id')
-      ))
-      q = input.hasObjects ? q.where(existsFn) : q.where(notExistsFn)
+          .whereRef('message_objects.message_id', '=', 'm.id'))
+        return input.hasObjects ? exists : eb.not(exists)
+      })
     }
 
     if (input.hasAttachments === true && !attachmentsAvailable) {
       q = q.where('m.id', '=', NO_MATCH_ID)
     } else if (input.hasAttachments !== undefined && attachmentsAvailable) {
-      const existsFn = (eb: any) => eb.exists(
-        eb.selectFrom('attachments')
+      q = q.where((eb) => {
+        const exists = eb.exists(eb.selectFrom('attachments')
           .select(sql<number>`1`.as('one'))
           .where('attachments.entity_id', '=', MESSAGE_ATTACHMENT_ENTITY_ID)
-          .where(sql<boolean>`attachments.record_id = m.id::text`)
-      )
-      const notExistsFn = (eb: any) => eb.not(eb.exists(
-        eb.selectFrom('attachments')
-          .select(sql<number>`1`.as('one'))
-          .where('attachments.entity_id', '=', MESSAGE_ATTACHMENT_ENTITY_ID)
-          .where(sql<boolean>`attachments.record_id = m.id::text`)
-      ))
-      q = input.hasAttachments ? q.where(existsFn) : q.where(notExistsFn)
+          .where(sql<boolean>`attachments.record_id = m.id::text`))
+        return input.hasAttachments ? exists : eb.not(exists)
+      })
     }
 
     if (input.hasActions !== undefined) {
-      q = input.hasActions
-        ? q.where('m.action_data', 'is not', null)
-        : q.where('m.action_data', 'is', null)
+      // Match the response `hasActions` computation (actionData.actions,
+      // message type defaultActions, and actionable attached objects) in SQL
+      // so pagination/counts stay DB-side without decrypting unbounded rows
+      // (#3278, #3386). When encryption is on, `action_data` is a JSONB string
+      // that SQL cannot inspect; non-empty strings stay treated as actionable
+      // to preserve existing behavior for encrypted payloads.
+      q = q.where((eb) => {
+        const hasActionData = sql<SqlBool>`coalesce(
+          case
+            when jsonb_typeof(m.action_data) = 'object' then
+              case
+                when jsonb_typeof(m.action_data -> 'actions') = 'array'
+                  then jsonb_array_length(m.action_data -> 'actions') > 0
+                else false
+              end
+            when jsonb_typeof(m.action_data) = 'string' then
+              btrim(m.action_data #>> '{}') not in ('', '{}', '[]', 'null')
+            else false
+          end,
+          false
+        )`
+        const hasActionableObject = eb.exists(
+          eb.selectFrom('message_objects')
+            .select(sql<number>`1`.as('one'))
+            .whereRef('message_objects.message_id', '=', 'm.id')
+            .where('message_objects.action_required', '=', true)
+            .where('message_objects.action_type', 'is not', null)
+            .where('message_objects.action_type', '<>', ''),
+        )
+        const conditions = [
+          hasActionData,
+          hasActionableObject,
+          ...(actionMessageTypes.length > 0 ? [eb('m.type', 'in', actionMessageTypes)] : []),
+        ]
+        const matches = eb.or(conditions)
+        return input.hasActions ? matches : eb.not(matches)
+      })
     }
 
     return q
@@ -327,8 +424,8 @@ export async function GET(req: Request) {
       'm.id',
       'm.sender_user_id',
       'm.is_draft',
-      'r.status as recipient_status',
-      'r.read_at',
+      recipientStatus.as('recipient_status'),
+      readAt.as('read_at'),
     ])
     .orderBy(sql`${sql.ref('m.sent_at')} desc nulls last`)
     .orderBy('m.id', 'desc')
@@ -365,7 +462,7 @@ export async function GET(req: Request) {
   }, {} as Record<string, MessageObject[]>)
 
   const attachmentCounts: AttachmentCountRow[] = attachmentsAvailable && messageIds.length > 0
-    ? await (getDb(em) as any)
+    ? await db
         .selectFrom('attachments')
         .select(['record_id', sql<string>`count(*)`.as('count')])
         .where('entity_id', '=', MESSAGE_ATTACHMENT_ENTITY_ID)
@@ -380,7 +477,7 @@ export async function GET(req: Request) {
   }, {})
 
   const recipientCounts: RecipientCountRow[] = messageIds.length > 0
-    ? await (getDb(em) as any)
+    ? await getDb(em)
         .selectFrom('message_recipients')
         .select(['message_id', sql<string>`count(*)`.as('count')])
         .where('message_id', 'in', messageIds)
@@ -437,7 +534,7 @@ export async function GET(req: Request) {
           bodyPreview,
           senderUserId: message.senderUserId,
           priority: message.priority,
-          status: row.recipient_status ?? (row.is_draft ? 'draft' : 'sent'),
+          status: row.recipient_status ?? resolveListStatus(row, scope.userId),
           isDraft: row.is_draft,
           hasObjects: (objectsByMessage[message.id] || []).length > 0,
           objectCount: (objectsByMessage[message.id] || []).length,

@@ -73,6 +73,20 @@ describe('inventoryIdempotency', () => {
     )
   })
 
+  it('gives each checkout hold its own key for an identical allocation of the same source', () => {
+    const checkout = { ...reservation, sourceType: 'checkout' as const }
+    const firstHold = 'dddddddd-dddd-4ddd-8ddd-ddddddddddd1'
+    const secondHold = 'dddddddd-dddd-4ddd-8ddd-ddddddddddd2'
+    const firstKey = buildReservationIdempotencyKey({ ...checkout, holdId: firstHold })
+
+    expect(firstKey).toBe(`${buildReservationIdempotencyKey(checkout)}|hold:${firstHold}`)
+    expect(buildReservationIdempotencyKey({ ...checkout, holdId: firstHold })).toBe(firstKey)
+    expect(buildReservationIdempotencyKey({ ...checkout, holdId: secondHold })).not.toBe(firstKey)
+    expect(buildReservationIdempotencyKey({ ...checkout, holdId: null })).toBe(buildReservationIdempotencyKey(checkout))
+    expect(buildReservationIdempotencyKey({ ...checkout, holdId: firstHold, lotId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' }))
+      .toBe(`${firstKey}|target:${JSON.stringify(['bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', ''])}`)
+  })
+
   it('differentiates reservation keys when the source already has a different number of reservations', () => {
     const base = {
       sourceType: 'order' as const,
@@ -98,6 +112,16 @@ describe('inventoryIdempotency', () => {
     expect(key).toBe(
       'reservation|manual|aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa|77777777-7777-4777-8777-777777777777|55555555-5555-4555-8555-555555555555|5',
     )
+  })
+
+  it('keeps checkout hold identity when a source also carries its prior reservation count', () => {
+    const checkout = { ...reservation, sourceType: 'checkout' as const, priorReservationCount: 1 }
+    const holdId = 'dddddddd-dddd-4ddd-8ddd-ddddddddddd1'
+    const key = buildReservationIdempotencyKey({ ...checkout, holdId })
+
+    expect(key).toBe(`${buildReservationIdempotencyKey(checkout)}|hold:${holdId}`)
+    expect(buildReservationIdempotencyKey({ ...checkout, holdId, priorReservationCount: 2 })).not.toBe(key)
+    expect(buildReservationIdempotencyKey({ ...checkout, holdId: 'dddddddd-dddd-4ddd-8ddd-ddddddddddd2' })).not.toBe(key)
   })
 
   it('keys a cycle count on the request, including the counted quantity, apart from legacy movement keys', () => {

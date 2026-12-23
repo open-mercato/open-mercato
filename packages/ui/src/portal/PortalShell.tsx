@@ -245,6 +245,10 @@ export function PortalShell({
   // Resolve values: context takes priority, props are fallback/override
   const orgSlug = portalCtx?.orgSlug ?? orgSlugProp
   const orgName = portalCtx?.tenant.organizationName ?? orgNameProp
+  const showPublicAuthLinks = !portalCtx || (
+    !portalCtx.tenant.loading && !portalCtx.tenant.error
+    && !!portalCtx.tenant.tenantId && !!portalCtx.tenant.organizationId
+  )
   const user = portalCtx?.auth.user ?? null
   // A context user wins over the prop. The layout that supplies `authenticated`
   // sits above the [...slug] segment, so a client-side navigation never re-runs
@@ -348,14 +352,16 @@ export function PortalShell({
               <PortalBrandLogo logo={resolvedLogo} darkLogo={resolvedDarkLogo} size={28} priority unoptimized={logoUnoptimized} />
               <span className="text-base font-semibold tracking-tight">{headerTitle}</span>
             </a>
-            <nav aria-label="Primary" className="flex items-center gap-1">
-              <Button asChild variant="ghost" size="sm" className="text-sm">
-                <Link href={loginHref}>{t('portal.nav.login', 'Log In')}</Link>
-              </Button>
-              <Button asChild size="sm" className="rounded-lg text-sm">
-                <Link href={signupHref}>{t('portal.nav.signup', 'Sign Up')}</Link>
-              </Button>
-            </nav>
+            {showPublicAuthLinks ? (
+              <nav aria-label="Primary" className="flex items-center gap-1">
+                <Button asChild variant="ghost" size="sm" className="text-sm">
+                  <Link href={loginHref}>{t('portal.nav.login', 'Log In')}</Link>
+                </Button>
+                <Button asChild size="sm" className="rounded-lg text-sm">
+                  <Link href={signupHref}>{t('portal.nav.signup', 'Sign Up')}</Link>
+                </Button>
+              </nav>
+            ) : null}
           </div>
         </header>
 

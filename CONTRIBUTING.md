@@ -308,6 +308,17 @@ All four act as the **Open Mercato Assistant** GitHub App, so the PRs, commits a
 - **A backport conflicts, or the fix belongs elsewhere on the line**: the backport PR is an ordinary branch. Reset it to the line and write the fix where the code lives there (force-push, same PR), or close it and open a hand-written PR against the line. If the bug does not exist on the line, do not label the PR at all.
 - **A hotfix cannot wait for `main`**: PR it directly against `release/vX.Y.x`, label it `backport main`, merge and release. Backport forward-ports it so later minors keep it.
 
+### Repairing a merged backport
+
+If a backport already merged and the release line still needs repair, give a release maintainer
+the upstream PR, the merged backport, and the failure on the line. The maintainer confirms the
+release route. Link that decision in the repair PR and include validation against the target
+release line. The Backport workflow owns the `backport` label.
+
+Record whether `main` needs a follow-up in the same PR. When `main` already contains the fix and
+the repair only adapts it to the release line, cite the upstream merge and keep the repair on
+that line. Use the urgent hotfix route above for a line-first fix that also needs to reach `main`.
+
 ### How Release picks the version and dist-tag
 
 | State of the line | Result |
@@ -333,7 +344,7 @@ Patches usually ship with the generated notes, so **every PR needs a category la
 
 ### Rules for contributors and agents
 
-- **Every PR targets `main`.** Never push to `release/v*`; open a PR against one only for the can't-wait hotfix.
+- **Target `main` by default.** Never push to `release/v*`. See [When something goes wrong](#when-something-goes-wrong) for backport repairs and urgent hotfixes on a release line.
 - **A fix users of a released line need** gets `backport release/vX.Y.x` (newest line: `git branch -r --list 'origin/release/v*'`). Default for high-priority bugs, security fixes and regressions that exist on that line; never for features or refactors.
 - **Label the issue at triage and the PR when opening it** — only the PR's label triggers Backport. Agents copy it from issue to PR; label normalization never strips `backport …`.
 - **Review backport PRs as real PRs**: CI green *and* the change still makes sense in the line's code — a clean cherry-pick into a different context is the dangerous case. `qa-approved` is not copied to a backport.

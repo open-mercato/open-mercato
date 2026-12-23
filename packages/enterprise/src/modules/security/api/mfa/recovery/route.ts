@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { buildSecurityOpenApi, securityErrorSchema } from '../../openapi'
 import { securityApiError } from '../../i18n'
-import { issueVerifiedMfaToken, mapMfaError, readJsonRecord, readString, resolveMfaRequestContext, setAuthCookie } from '../_shared'
+import { completeMfaDeviceRecognition, issueVerifiedMfaToken, mapMfaError, readJsonRecord, readString, resolveMfaRequestContext, setAuthCookie } from '../_shared'
 
 const requestSchema = z.object({
   code: z.string().min(1),
@@ -44,6 +44,7 @@ export async function POST(req: Request) {
     const token = issueVerifiedMfaToken(context.auth, methods.map((method) => method.type))
     const response = NextResponse.json({ ok: true, token, redirect: '/backend' })
     setAuthCookie(response, token)
+    await completeMfaDeviceRecognition(req, response, context)
     return response
   } catch (error) {
     return await mapMfaError(error)

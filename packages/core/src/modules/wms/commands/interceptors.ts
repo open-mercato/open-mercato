@@ -1,5 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandInterceptor, CommandInterceptorContext } from '@open-mercato/shared/lib/commands/command-interceptor'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { SortDir, type QueryEngine, type QueryOptions } from '@open-mercato/shared/lib/query/types'
@@ -95,14 +96,13 @@ async function resolveVariantIds(
   }
 }
 
-async function hasStockOrActiveReservation(
-  context: CommandInterceptorContext,
+async function catalogStockRefusal(
+  em: EntityManager,
+  target: 'variant' | 'product',
   scope: { tenantId: string; organizationId: string },
   variantIds: string[],
-): Promise<boolean> {
-  if (variantIds.length === 0) return false
-  // Fork for isolated read-only stock guard queries outside the catalog delete transaction.
-  const em = (context.container.resolve('em') as EntityManager).fork()
+) {
+  if (variantIds.length === 0) return null
   const catalogVariantId = { $in: variantIds }
   const balance = await findOneWithDecryption(
     em,
@@ -120,15 +120,35 @@ async function hasStockOrActiveReservation(
     undefined,
     scope,
   )
-  if (balance) return true
-  const reservation = await findOneWithDecryption(
+  const reservation = balance ? null : await findOneWithDecryption(
     em,
     InventoryReservation,
     { ...scope, catalogVariantId, status: 'active', deletedAt: null },
     undefined,
     scope,
   )
-  return reservation !== null
+  if (!balance && !reservation) return null
+  const translate = await resolveTranslator()
+  const message = target === 'variant'
+    ? translate(
+      'wms.validation.catalogVariant.deleteHasStock',
+      'This variant still has stock or open reservations in a warehouse. Release its reservations and allocations, then adjust its stock to zero before deleting it.',
+    )
+    : translate(
+      'wms.validation.catalogProduct.deleteHasStock',
+      'A variant of this product still has stock or open reservations in a warehouse. Release its reservations and allocations, then adjust its stock to zero before deleting the product.',
+    )
+  return { error: message, code: `${target}_has_stock` }
+}
+
+export async function assertNoStockForCatalogDeletion(
+  em: EntityManager,
+  target: 'variant' | 'product',
+  scope: { tenantId: string; organizationId: string },
+  variantIds: string[],
+): Promise<void> {
+  const body = await catalogStockRefusal(em, target, scope, variantIds)
+  if (body) throw new CrudHttpError(409, body)
 }
 
 function buildStockGuard(target: 'variant' | 'product'): CommandInterceptor {
@@ -142,18 +162,10 @@ function buildStockGuard(target: 'variant' | 'product'): CommandInterceptor {
       const resolved = await resolveVariantIds(context, target, recordId)
       if (!resolved) return
       const { tenantId, organizationId, variantIds } = resolved
-      if (!(await hasStockOrActiveReservation(context, { tenantId, organizationId }, variantIds))) return
-      const translate = await resolveTranslator()
-      const message = target === 'variant'
-        ? translate(
-          'wms.validation.catalogVariant.deleteHasStock',
-          'This variant still has stock or open reservations in a warehouse. Release its reservations and allocations, then adjust its stock to zero before deleting it.',
-        )
-        : translate(
-          'wms.validation.catalogProduct.deleteHasStock',
-          'A variant of this product still has stock or open reservations in a warehouse. Release its reservations and allocations, then adjust its stock to zero before deleting the product.',
-        )
-      return { ok: false, status: 409, message, body: { error: message, code: `${target}_has_stock` } }
+      // Fork for isolated read-only stock guard queries outside the catalog delete transaction.
+      const em = (context.container.resolve('em') as EntityManager).fork()
+      const body = await catalogStockRefusal(em, target, { tenantId, organizationId }, variantIds)
+      if (body) return { ok: false, status: 409, message: body.error, body }
     },
   }
 }

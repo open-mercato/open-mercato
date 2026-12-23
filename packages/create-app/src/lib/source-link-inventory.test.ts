@@ -268,6 +268,11 @@ test('the inventory covers exactly the checked topic registry, in both direction
     assert.equal(record.requirement, topic?.requirement)
   }
   assert.equal(inventory.derived.recordCount, inventory.records.length)
+  const privacyExample = recordFor(inventory, 'guides/privacy:.ai/guides/privacy-bookings-example.md')
+  assert.equal(privacyExample.requirement, 'source-required')
+  assert.equal(privacyExample.originAsset, '.ai/guides/privacy.md')
+  assert.equal(privacyExample.href, 'privacy-bookings-example.md')
+  assert.equal(privacyExample.resolvedPath, '.ai/guides/privacy-bookings-example.md')
   assert.equal(inventory.derived.sourceRequiredCount, 151)
   assert.equal(inventory.records.length, 177)
   assert.equal(inventory.derived.renderedLinkCount, 153)

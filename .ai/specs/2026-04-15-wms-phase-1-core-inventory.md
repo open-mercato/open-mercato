@@ -409,6 +409,7 @@ All validators live in `data/validators.ts`:
 - `reservationCreateSchema`: `quantity` must be positive, must not exceed `quantity_available` in target buckets
 - `lotCreateSchema`: `expires_at >= best_before_at >= manufactured_at` when dates are provided
 - `wms.lots.update`: when any date is patched, checks the stored dates merged with the patched ones in the same order as create (`inventoryLotDateOrderingSchema`)
+- `wms.inventoryProfiles.create` / `.update`: `catalogVariantId`, when set, must be a live variant of `catalogProductId` in the same tenant and organization (`422`, `catalogVariantId` field error); update re-checks only when the product or variant changes
 - `movementCreateSchema`: enforce valid `type` and `reference_type` combinations
 - `cycleCountCreateSchema`: `countedQuantity` and `reason` required; used by `POST /api/wms/inventory/cycle-count` / `cycleCountReconcile`
 
@@ -511,6 +512,7 @@ UI patterns:
 - Existing warehouse-assignment URLs and requests without `organizationId` continue to use the request organization. Explicit organization requests use the order organization for data and permissions. A scoped GET can return the optional `canManageAssignment` capability. Creating an assignment requires a live order that the `wms_sales` lookup can verify.
 - Targeted reservations can replay matching legacy reservations. During rollout or rollback, route targeted reservation writes through a consistent application version until outstanding requests with targeted keys complete. Older instances cannot replay those keys.
 - All foreign-module enrichments remain additive under `_wms`.
+- `GET /api/wms/inventory/reservations` adds optional `allocation_state` values `reserved` and `allocated`. Interpret this field for active reservations. Use the existing `status` field for released and fulfilled reservations and for API sorting. Legacy records without allocation metadata resolve to `reserved`. When the scoped lookup cannot resolve a record, the response omits the field and the UI withholds Allocate. The internal metadata stays outside the response and public filter policy. This change requires no data migration or client upgrade.
 - Event IDs introduced here become frozen contracts; naming must remain singular and stable.
 - `DELETE /api/wms/warehouses` and the undo of a warehouse create can return `409 warehouse_has_stock` (added 2026-11-28); warehouses already archived with stock are not repaired.
 - `DELETE /api/wms/locations` and the undo of a location create can return `409 location_has_children` or `409 location_moved`, and `PUT /api/wms/locations` can return `409 location_moved` (added 2026-12-12); existing orphaned child pointers are not repaired.
@@ -600,6 +602,7 @@ Apply requests with a repeated row number receive HTTP 400 before any adjustment
 | WMS-P1-INT-02 | API | Create inventory profile for a tracked variant | profile stores FEFO/lot/serial configuration and rejects invalid combinations |
 | WMS-P1-INT-03 | API | Reserve inventory successfully from available balance | reservation row created, balance buckets updated, `_wms.reservationSummary` eligible for enrichment |
 | WMS-P1-INT-04 | API | Release reservation | reservation status becomes `released`, reserved quantity returns to availability |
+| TC-WMS-019 | UI/API | Allocate a fixture from Reservations and confirm its state in Inventory | the row refreshes to Allocated and offers Release; the API retains `status: active`, exposes `allocation_state: allocated`, and omits internal metadata; reserved and allocated balances reconcile |
 | WMS-P1-INT-05 | API | Adjust and cycle-count inventory | movement rows appended, balances updated, no historical movement mutation |
 | WMS-P1-INT-06 | API | Reject reservation when stock is insufficient | route returns `409 insufficient_stock` and balances remain unchanged |
 | WMS-P1-INT-07 | API | Enrich opted-in sales order response with `_wms.*` payload | additive namespace only, no sales-owned field mutation |
@@ -711,6 +714,10 @@ None.
 
 ## Changelog
 
+### 2026-12-18
+
+- Show active allocated reservations as Allocated and refresh the WMS lists after allocation. Read the derived state through a scoped batch lookup and preserve the existing public filter and sort contracts. The Status column displays the derived label without offering a sort on the stored value.
+
 ### 2026-12-16
 - The cycle count wizard requires confirmation against the reviewed on-hand. `TC-WMS-INVENTORY-UI-001` covers the stale refusal, ledger and balance checks, explicit re-review, and idempotent retry.
 - Product-level inventory profiles require a non-deleted catalog product in the profile's tenant and organization when a reference is first assigned or restored. `TC-WMS-11605` covers creation and update under a selected organization other than the actor's home organization.
@@ -723,6 +730,7 @@ None.
 
 ### 2026-12-13
 - Inventory CSV imports reject repeated row numbers before writing stock and accept semicolon-delimited files with quoted values. Partial retries retain their batch identity across revalidation. Replay compares the submitted row, including its reconcile target, even when a command interceptor rewrites the adjustment. Coverage includes legacy movements, concurrent applies, the English partial-retry flow, and the Polish import dialog.
+- The inventory import dialog queues batches of 100 or more rows and displays their durable progress and final per-row results. `POST /api/wms/inventory/import/apply?async=1` returns `202` with `progressJobId` for staff in the selected organization. The synchronous `200` contract stays available and is used by installations without the optional Progress module. `GET /api/wms/inventory/import/apply?progressJobId=...` returns the requesting actor's status and results. Identical active jobs and recent successful jobs can be reused. Per-row movement identities protect stock when the original job falls out of the progress listing or a partial import is retried. An edited payload cannot replace a running job.
 
 ### 2026-12-12
 - Hardened WMS location integrity across configuration commands, CSV import preview, and inventory dialogs (#11902, #11903, #11985, #11989, #12066, #12067):
@@ -732,12 +740,18 @@ None.
   - Incoming destination location pickers (Receive, Move destination, putaway target, staging/dock) filter to active locations (`isActive=true`), while source/bidirectional pickers (Move source, Adjust, Cycle count) continue listing inactive locations marked with `(Inactive)` so stock can still be drained.
   - Coverage: `configuration.locationIntegrity.test.ts`, `inventoryImportService.test.ts`, `ImportInventoryDialog.skipDuplicates.test.tsx`, `inventoryMutationLoaders.test.ts`, `ReceiveInventoryDialog.test.tsx`, `MoveInventoryDialog.test.tsx`, `TC-WMS-LOCATION-INTEGRITY-001`, `TC-WMS-INACTIVE-LOCATION-UI-001`.
 
-### 2026-11-27
-- Lowering or deleting a line on a confirmed sales order left the reservation made at confirmation in place, so the excess stayed locked until the order was cancelled. WMS now subscribes to `sales.document.totals.calculated` (emitted after committed line, adjustment and totals-changing order writes): for a confirmed order it trims each reservation that holds more than its variant's lines need down to the required quantity, releasing only the excess from the reservation's own bucket(s) in one transaction so the still-needed stock stays reserved in the same warehouse/lot throughout. Variants with an allocated reservation are left as they are. Coverage: `salesOrderInventoryAutomation.test.ts`, `TC-WMS-017`.
+### 2026-11-29
+- An inventory profile's `catalogVariantId` must be a live variant of its `catalogProductId` in the same tenant and organization. `wms.inventoryProfiles.create` and `.update` now answer `422` with a `catalogVariantId` field error instead of saving a variant of another product. Update only re-checks when the product or variant changes, so existing mismatched profiles stay editable and are not repaired; undo restores the stored pair as before. Coverage: `configuration.inventoryProfileVariantScope.test.ts`, `TC-WMS-PROFILE-SCOPE-001`.
 
 ### 2026-11-28
 - Archiving a warehouse that still had stock left its balances live, so the stock kept counting as available while the warehouse disappeared from the configuration page and pickers. `wms.warehouses.delete` and the undo of `wms.warehouses.create` now refuse with `409 warehouse_has_stock` while any live balance in the warehouse has non-zero on-hand, reserved or allocated quantity. Warehouses already archived with stock are not repaired. Coverage: `configuration.warehouseDeleteStock.test.ts`, `TC-WMS-WAREHOUSE-DELETE-001`.
 - Adjust and cycle count did not apply the variant's `track_lot` / `track_serial`, so a call without a lot or serial created an untracked balance row next to the tracked rows, and a later positive adjustment or upward count could still top up that row. They now return `422 lot_required` / `serial_required` when they would create such a row or increase one that already exists; a corrective decrease or no-op count is still allowed. The CSV import preview reports these rows with the same codes. Coverage: `inventory-actions.trackingEnforcement.test.ts`, `inventoryImportService.test.ts`, `TC-WMS-TRACK-001`.
+
+### 2026-11-27
+- Lowering or deleting a line on a confirmed sales order left the reservation made at confirmation in place, so the excess stayed locked until the order was cancelled. WMS now subscribes to `sales.document.totals.calculated` (emitted after committed line, adjustment and totals-changing order writes): for a confirmed order it trims each reservation that holds more than its variant's lines need down to the required quantity, releasing only the excess from the reservation's own bucket(s) in one transaction so the still-needed stock stays reserved in the same warehouse/lot throughout. Variants with an allocated reservation are left as they are. Coverage: `salesOrderInventoryAutomation.test.ts`, `TC-WMS-017`.
+
+### 2026-11-26
+- Balance buckets emptied by a move, issue or putaway (on hand, reserved and allocated all 0) stayed in the inventory console balances table and the SKU stock distribution. `GET /api/wms/inventory/balances` now accepts an optional `hideEmpty=true` that drops those buckets; without it the list is unchanged. Both views send it by default and offer a Show empty toggle. Coverage: `balances.route.test.ts`, `TC-WMS-037`.
 
 ### 2026-11-22
 - A lot update that sent only one or two dates compared them with each other but not with the lot's stored dates, so `PUT /api/wms/lots` with just `expiresAt` could save an expiry earlier than the stored manufactured or best-before date. `wms.lots.update` now checks the stored dates merged with the patched ones before writing and answers with the same 400 validation error as create. Updates that don't touch a date are not re-checked, and existing lots are not repaired. Coverage: `configuration.lotDateOrdering.test.ts`, `TC-WMS-036`.

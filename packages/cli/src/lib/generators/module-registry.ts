@@ -1,6 +1,6 @@
 import { matchRoutePattern } from '@open-mercato/shared/modules/registry'
 import { readLegacyFeatureSets } from '@open-mercato/shared/security/featurePolicy'
-import { sourceHasDefaultExport, sourceExportedHttpMethods } from './source-exports'
+import { sourceHasDefaultExport, sourceHasNamedExport, sourceExportedHttpMethods } from './source-exports'
 import fs from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -1217,6 +1217,135 @@ function resolveImportedBindingValue(
   return value
 }
 
+function resolveObjectLiteralValue(
+  expr: ts.ObjectLiteralExpression,
+  context: ParsedModuleResolutionContext,
+  visited: Set<string>,
+  cache: Map<string, ParsedModuleResolutionContext | null>,
+): Record<string, unknown> {
+  const result: Record<string, unknown> = {}
+  for (const property of expr.properties) {
+    if (ts.isPropertyAssignment(property)) {
+      const key = ts.isIdentifier(property.name) ? property.name.text
+        : ts.isStringLiteral(property.name) ? property.name.text
+        : null
+      if (!key) continue
+      const value = resolveExpressionValue(property.initializer, context, visited, cache)
+      if (value !== undefined) result[key] = value
+    } else if (ts.isShorthandPropertyAssignment(property)) {
+      const key = property.name.text
+      const initializer = context.locals.get(key)
+      if (initializer && !visited.has(key)) {
+        const nextVisited = new Set(visited)
+        nextVisited.add(key)
+        const value = resolveExpressionValue(initializer, context, nextVisited, cache)
+        if (value !== undefined) result[key] = value
+      }
+    } else if (ts.isSpreadAssignment(property)) {
+      const spread = resolveExpressionValue(property.expression, context, visited, cache)
+      if (spread && typeof spread === 'object' && !Array.isArray(spread)) {
+        Object.assign(result, spread)
+      }
+    }
+  }
+  return result
+}
+
+function resolveArrayLiteralValue(
+  expr: ts.ArrayLiteralExpression,
+  context: ParsedModuleResolutionContext,
+  visited: Set<string>,
+  cache: Map<string, ParsedModuleResolutionContext | null>,
+): unknown[] {
+  const result: unknown[] = []
+  for (const element of expr.elements) {
+    if (ts.isSpreadElement(element)) {
+      const spread = resolveExpressionValue(element.expression, context, visited, cache)
+      if (Array.isArray(spread)) result.push(...spread)
+      continue
+    }
+    const value = resolveExpressionValue(element as ts.Expression, context, visited, cache)
+    if (value !== undefined) result.push(value)
+  }
+  return result
+}
+
+function resolveIdentifierValue(
+  expr: ts.Identifier,
+  context: ParsedModuleResolutionContext,
+  visited: Set<string>,
+  cache: Map<string, ParsedModuleResolutionContext | null>,
+): unknown {
+  if (visited.has(expr.text)) return undefined
+  const initializer = context.locals.get(expr.text)
+  if (initializer) {
+    const nextVisited = new Set(visited)
+    nextVisited.add(expr.text)
+    return resolveExpressionValue(initializer, context, nextVisited, cache)
+  }
+
+  const importBinding = context.imports.get(expr.text)
+  if (!importBinding) return undefined
+  return resolveImportedBindingValue(importBinding, [], visited, cache)
+}
+
+function resolvePropertyAccessValue(
+  expr: ts.PropertyAccessExpression,
+  context: ParsedModuleResolutionContext,
+  visited: Set<string>,
+  cache: Map<string, ParsedModuleResolutionContext | null>,
+): unknown {
+  const pathSegments: string[] = []
+  let cursor: ts.Expression = expr
+  while (ts.isPropertyAccessExpression(cursor)) {
+    if (!ts.isIdentifier(cursor.name)) return undefined
+    pathSegments.unshift(cursor.name.text)
+    cursor = cursor.expression
+  }
+  if (!ts.isIdentifier(cursor)) return undefined
+  const rootName = cursor.text
+  if (!visited.has(rootName)) {
+    const rootInit = context.locals.get(rootName)
+    if (rootInit) {
+      const unwrappedRoot = unwrapExpression(rootInit)
+      const nextVisited = new Set(visited)
+      nextVisited.add(rootName)
+      // Handle `const crud = makeCrudRoute({ metadata: routeMetadata, ... })`
+      if (ts.isCallExpression(unwrappedRoot) && unwrappedRoot.arguments.length > 0) {
+        const firstArg = unwrapExpression(unwrappedRoot.arguments[0])
+        if (ts.isObjectLiteralExpression(firstArg)) {
+          const argObject = resolveExpressionValue(firstArg, context, nextVisited, cache)
+          if (argObject && typeof argObject === 'object' && !Array.isArray(argObject)) {
+            let current: unknown = argObject
+            for (const segment of pathSegments) {
+              if (current && typeof current === 'object' && !Array.isArray(current) && segment in (current as Record<string, unknown>)) {
+                current = (current as Record<string, unknown>)[segment]
+              } else {
+                current = undefined
+                break
+              }
+            }
+            if (current !== undefined) return current
+          }
+        }
+      }
+      let value = resolveExpressionValue(rootInit, context, nextVisited, cache)
+      for (const segment of pathSegments) {
+        if (value && typeof value === 'object' && !Array.isArray(value) && segment in (value as Record<string, unknown>)) {
+          value = (value as Record<string, unknown>)[segment]
+        } else {
+          return undefined
+        }
+      }
+      return value
+    }
+  }
+
+  const importBinding = context.imports.get(rootName)
+  if (!importBinding) return undefined
+  return resolveImportedBindingValue(importBinding, pathSegments, visited, cache)
+}
+
 function resolveExpressionValue(
   expression: ts.Expression,
   context: ParsedModuleResolutionContext,
@@ -1234,114 +1363,13 @@ function resolveExpressionValue(
     return -Number(expr.operand.text)
   }
 
-  if (ts.isObjectLiteralExpression(expr)) {
-    const result: Record<string, unknown> = {}
-    for (const property of expr.properties) {
-      if (ts.isPropertyAssignment(property)) {
-        const key = ts.isIdentifier(property.name) ? property.name.text
-          : ts.isStringLiteral(property.name) ? property.name.text
-          : null
-        if (!key) continue
-        const value = resolveExpressionValue(property.initializer, context, visited, cache)
-        if (value !== undefined) result[key] = value
-      } else if (ts.isShorthandPropertyAssignment(property)) {
-        const key = property.name.text
-        const initializer = context.locals.get(key)
-        if (initializer && !visited.has(key)) {
-          const nextVisited = new Set(visited)
-          nextVisited.add(key)
-          const value = resolveExpressionValue(initializer, context, nextVisited, cache)
-          if (value !== undefined) result[key] = value
-        }
-      } else if (ts.isSpreadAssignment(property)) {
-        const spread = resolveExpressionValue(property.expression, context, visited, cache)
-        if (spread && typeof spread === 'object' && !Array.isArray(spread)) {
-          Object.assign(result, spread)
-        }
-      }
-    }
-    return result
-  }
+  if (ts.isObjectLiteralExpression(expr)) return resolveObjectLiteralValue(expr, context, visited, cache)
 
-  if (ts.isArrayLiteralExpression(expr)) {
-    const result: unknown[] = []
-    for (const element of expr.elements) {
-      if (ts.isSpreadElement(element)) {
-        const spread = resolveExpressionValue(element.expression, context, visited, cache)
-        if (Array.isArray(spread)) result.push(...spread)
-        continue
-      }
-      const value = resolveExpressionValue(element as ts.Expression, context, visited, cache)
-      if (value !== undefined) result.push(value)
-    }
-    return result
-  }
+  if (ts.isArrayLiteralExpression(expr)) return resolveArrayLiteralValue(expr, context, visited, cache)
 
-  if (ts.isIdentifier(expr)) {
-    if (visited.has(expr.text)) return undefined
-    const initializer = context.locals.get(expr.text)
-    if (initializer) {
-      const nextVisited = new Set(visited)
-      nextVisited.add(expr.text)
-      return resolveExpressionValue(initializer, context, nextVisited, cache)
-    }
+  if (ts.isIdentifier(expr)) return resolveIdentifierValue(expr, context, visited, cache)
 
-    const importBinding = context.imports.get(expr.text)
-    if (!importBinding) return undefined
-    return resolveImportedBindingValue(importBinding, [], visited, cache)
-  }
-
-  if (ts.isPropertyAccessExpression(expr)) {
-    const pathSegments: string[] = []
-    let cursor: ts.Expression = expr
-    while (ts.isPropertyAccessExpression(cursor)) {
-      if (!ts.isIdentifier(cursor.name)) return undefined
-      pathSegments.unshift(cursor.name.text)
-      cursor = cursor.expression
-    }
-    if (!ts.isIdentifier(cursor)) return undefined
-    const rootName = cursor.text
-    if (!visited.has(rootName)) {
-      const rootInit = context.locals.get(rootName)
-      if (rootInit) {
-        const unwrappedRoot = unwrapExpression(rootInit)
-        const nextVisited = new Set(visited)
-        nextVisited.add(rootName)
-        // Handle `const crud = makeCrudRoute({ metadata: routeMetadata, ... })`
-        if (ts.isCallExpression(unwrappedRoot) && unwrappedRoot.arguments.length > 0) {
-          const firstArg = unwrapExpression(unwrappedRoot.arguments[0])
-          if (ts.isObjectLiteralExpression(firstArg)) {
-            const argObject = resolveExpressionValue(firstArg, context, nextVisited, cache)
-            if (argObject && typeof argObject === 'object' && !Array.isArray(argObject)) {
-              let current: unknown = argObject
-              for (const segment of pathSegments) {
-                if (current && typeof current === 'object' && !Array.isArray(current) && segment in (current as Record<string, unknown>)) {
-                  current = (current as Record<string, unknown>)[segment]
-                } else {
-                  current = undefined
-                  break
-                }
-              }
-              if (current !== undefined) return current
-            }
-          }
-        }
-        let value = resolveExpressionValue(rootInit, context, nextVisited, cache)
-        for (const segment of pathSegments) {
-          if (value && typeof value === 'object' && !Array.isArray(value) && segment in (value as Record<string, unknown>)) {
-            value = (value as Record<string, unknown>)[segment]
-          } else {
-            return undefined
-          }
-        }
-        return value
-      }
-    }
-
-    const importBinding = context.imports.get(rootName)
-    if (!importBinding) return undefined
-    return resolveImportedBindingValue(importBinding, pathSegments, visited, cache)
-  }
+  if (ts.isPropertyAccessExpression(expr)) return resolvePropertyAccessValue(expr, context, visited, cache)
 
   return undefined
 }
@@ -1419,6 +1447,14 @@ function inferScriptKind(filePath: string): ts.ScriptKind {
 function hasDefaultExport(sourceFile: string): boolean {
   try {
     return sourceHasDefaultExport(sourceFile, fs.readFileSync(sourceFile, 'utf8'))
+  } catch {
+    return false
+  }
+}
+
+function sourceFileHasNamedExport(sourceFile: string, exportName: string): boolean {
+  try {
+    return sourceHasNamedExport(sourceFile, fs.readFileSync(sourceFile, 'utf8'), exportName)
   } catch {
     return false
   }
@@ -2146,6 +2182,37 @@ function buildManifestRouteLoader(importPath: string): WriterFunction {
   })
 }
 
+function buildManifestRouteMetadataLoader(importPath: string): WriterFunction {
+  return arrowFunction({
+    async: true,
+    body: block((writer) => {
+      writeStatements(writer, [
+        variableStatement({
+          name: 'mod',
+          initializer: awaitExpression(importExpression(sanitizeGeneratedModuleSpecifier(importPath))),
+        }),
+        returnStatement(
+          propertyAccess(asExpression(identifier('mod'), 'any'), 'generateMetadata'),
+        ),
+      ])
+    }),
+  })
+}
+
+function buildPageRouteManifestLoaders(options: {
+  type: 'frontend' | 'backend'
+  importPath: string
+  sourceFile: string
+}): GeneratedObjectEntry[] {
+  const entries: GeneratedObjectEntry[] = [
+    { name: 'load', value: buildManifestRouteLoader(options.importPath) },
+  ]
+  if (options.type === 'frontend' && sourceFileHasNamedExport(options.sourceFile, 'generateMetadata')) {
+    entries.push({ name: 'loadMetadata', value: buildManifestRouteMetadataLoader(options.importPath) })
+  }
+  return entries
+}
+
 function buildManifestApiLoader(importPath: string): WriterFunction {
   return arrowFunction({
     async: true,
@@ -2601,7 +2668,7 @@ async function processPageFiles(options: {
     ]
     const manifestEntry = objectLiteral([
       ...metadataEntries,
-      { name: 'load', value: buildManifestRouteLoader(importPath) },
+      ...buildPageRouteManifestLoaders({ type, importPath, sourceFile }),
     ])
     const shardImports = manifestImportStatement ? [manifestImportStatement] : []
     manifestRoutes.push(manifestEntry)
@@ -2700,7 +2767,7 @@ async function processPageFiles(options: {
     ]
     const manifestEntry = objectLiteral([
       ...metadataEntries,
-      { name: 'load', value: buildManifestRouteLoader(importPath) },
+      ...buildPageRouteManifestLoaders({ type, importPath, sourceFile }),
     ])
     const shardImports = manifestImportStatement ? [manifestImportStatement] : []
     manifestRoutes.push(manifestEntry)
@@ -4141,6 +4208,275 @@ function createRegistryOutputWriter(options: ModuleRegistryRenderOptions, result
   }
 }
 
+type RegistryModuleImportContext = {
+  discovered: ModuleRegistryDiscoveryEntry
+  importIdRef: { value: number }
+  imports: string[]
+  companionImports: string[]
+}
+
+function resolveRegistryModuleInfoImport(
+  { discovered, importIdRef, imports, companionImports }: RegistryModuleImportContext,
+  requiresByModule: Map<string, string[]>,
+  quiet: boolean,
+): string | null {
+  const resolved = discovered.resolve('index.ts')
+  if (!resolved) return null
+  const importName = `I${importIdRef.value++}_${toVar(discovered.modId)}`
+  const importPath = sanitizeGeneratedModuleSpecifier(resolved.importPath)
+  const statement = buildImportStatement(`* as ${importName}`, importPath)
+  imports.push(statement)
+  companionImports.push(statement)
+  collectDeclaredModuleRequires(discovered.modId, resolved.absolutePath, requiresByModule, quiet)
+  return importName
+}
+
+function resolveRegistryModulePolicyImports(
+  { discovered, importIdRef, imports, companionImports }: RegistryModuleImportContext,
+  quiet: boolean,
+) {
+  const { modId, roots, isAppModule } = discovered
+  const encryption = resolveConventionFile(discovered.resolve('encryption.ts'), 'ENCRYPTION', modId, importIdRef, imports, companionImports)
+  const dataExit = resolveConventionFile(discovered.resolve('data-exit.ts'), 'DATA_EXIT', modId, importIdRef, imports, companionImports)
+  if (!dataExit && isAppModule) warnIfAppModuleMissingDataExitDeclaration(modId, roots.appBase, quiet)
+  const privacy = resolveConventionFile(discovered.resolve('privacy.ts'), 'PRIVACY', modId, importIdRef, imports, companionImports)
+  if (!privacy && isAppModule) warnIfAppModuleMissingPrivacyDeclaration(modId, roots.appBase, quiet)
+  return {
+    encryptionImportName: encryption?.importName ?? null,
+    dataExitImportName: dataExit?.importName ?? null,
+    privacyImportName: privacy?.importName ?? null,
+  }
+}
+
+function resolveRegistryModuleIntegrationImport(
+  { discovered, importIdRef, imports, companionImports }: RegistryModuleImportContext,
+): string | null {
+  const resolved = discovered.resolve('integration.ts')
+  if (!resolved) return null
+  const importName = `INTEGRATION_${toVar(discovered.modId)}_${importIdRef.value++}`
+  const statement = buildImportStatement(`* as ${importName}`, resolved.importPath)
+  imports.push(statement)
+  companionImports.push(statement)
+  return importName
+}
+
+type RegistryModuleLifecycleImports = {
+  setupImportName: string | null
+  runtimeEntry: GeneratedObjectEntry | null
+  encryptionImportName: string | null
+  dataExitImportName: string | null
+  privacyImportName: string | null
+  upgradeActionsImportName: string | null
+  integrationImportName: string | null
+}
+
+function buildMainModuleLifecycleEntries({
+  setupImportName,
+  runtimeEntry,
+  encryptionImportName,
+  dataExitImportName,
+  privacyImportName,
+  upgradeActionsImportName,
+  integrationImportName,
+}: RegistryModuleLifecycleImports): GeneratedObjectEntry[] {
+  const integrationExports = integrationImportName
+    ? `(${integrationImportName} as unknown as { integrations?: import('@open-mercato/shared/modules/integrations/types').IntegrationDefinition[]; integration?: import('@open-mercato/shared/modules/integrations/types').IntegrationDefinition; bundles?: import('@open-mercato/shared/modules/integrations/types').IntegrationBundle[]; bundle?: import('@open-mercato/shared/modules/integrations/types').IntegrationBundle })`
+    : null
+
+  const setupAndBeyondEntries: GeneratedObjectEntry[] = []
+  if (setupImportName) {
+    setupAndBeyondEntries.push({ name: 'setup', value: buildLegacyModuleSetupValue(setupImportName) })
+  }
+  if (runtimeEntry) setupAndBeyondEntries.push(runtimeEntry)
+  if (encryptionImportName) {
+    setupAndBeyondEntries.push({
+      name: 'defaultEncryptionMaps',
+      value: buildLegacyModuleListValue({
+        importName: encryptionImportName,
+        members: ['default', 'defaultEncryptionMaps'],
+        castType: "import('@open-mercato/shared/modules/encryption').ModuleEncryptionMap[]",
+      }),
+    })
+  }
+  if (dataExitImportName) {
+    setupAndBeyondEntries.push({
+      name: 'dataExit',
+      value: logicalOr([
+        legacyNamespaceMemberFallback(dataExitImportName, ['default', 'dataExit']),
+        identifier('undefined'),
+      ]),
+    })
+  }
+  if (privacyImportName) {
+    setupAndBeyondEntries.push({
+      name: 'privacy',
+      value: logicalOr([
+        legacyNamespaceMemberFallback(privacyImportName, ['default', 'privacy']),
+        identifier('undefined'),
+      ]),
+    })
+  }
+  if (upgradeActionsImportName) {
+    setupAndBeyondEntries.push({ name: 'upgradeActions', value: buildUpgradeActionsValue(upgradeActionsImportName) })
+  }
+  if (integrationExports) {
+    setupAndBeyondEntries.push({
+      name: 'integrations',
+      value: buildLegacyIntegrationListValue(
+        integrationExports,
+        'integrations',
+        'integration',
+        "import('@open-mercato/shared/modules/integrations/types').IntegrationDefinition[]",
+      ),
+    })
+    setupAndBeyondEntries.push({
+      name: 'bundles',
+      value: buildLegacyIntegrationListValue(
+        integrationExports,
+        'bundles',
+        'bundle',
+        "import('@open-mercato/shared/modules/integrations/types').IntegrationBundle[]",
+      ),
+    })
+  }
+  return setupAndBeyondEntries
+}
+
+function buildAppModuleLifecycleEntries({
+  setupImportName,
+  runtimeEntry,
+  encryptionImportName,
+  dataExitImportName,
+  privacyImportName,
+  upgradeActionsImportName,
+  integrationImportName,
+}: RegistryModuleLifecycleImports): GeneratedObjectEntry[] {
+  const entries: GeneratedObjectEntry[] = []
+  if (setupImportName) {
+    entries.push({
+      name: 'setup',
+      value: namespaceFallback({
+        importName: setupImportName,
+        members: ['default', 'setup'],
+        fallback: identifier('undefined'),
+      }),
+    })
+  }
+  if (runtimeEntry) entries.push(runtimeEntry)
+  if (encryptionImportName) {
+    entries.push({
+      name: 'defaultEncryptionMaps',
+      value: namespaceFallback({
+        importName: encryptionImportName,
+        members: ['default', 'defaultEncryptionMaps'],
+        fallback: emptyArray(),
+        castType: "Module['defaultEncryptionMaps']",
+      }),
+    })
+  }
+  if (dataExitImportName) {
+    entries.push({
+      name: 'dataExit',
+      value: namespaceFallback({
+        importName: dataExitImportName,
+        members: ['default', 'dataExit'],
+        fallback: identifier('undefined'),
+        castType: "Module['dataExit']",
+      }),
+    })
+  }
+  if (privacyImportName) {
+    entries.push({
+      name: 'privacy',
+      value: namespaceFallback({
+        importName: privacyImportName,
+        members: ['default', 'privacy'],
+        fallback: identifier('undefined'),
+        castType: "Module['privacy']",
+      }),
+    })
+  }
+  if (upgradeActionsImportName) {
+    entries.push({ name: 'upgradeActions', value: buildUpgradeActionsValue(upgradeActionsImportName) })
+  }
+  if (integrationImportName) {
+    entries.push({
+      name: 'integrations',
+      value: buildModuleIntegrationListValue(
+        integrationImportName,
+        'integrations',
+        'integration',
+        "import('@open-mercato/shared/modules/integrations/types').IntegrationDefinition[]",
+      ),
+    })
+    entries.push({
+      name: 'bundles',
+      value: buildModuleIntegrationListValue(
+        integrationImportName,
+        'bundles',
+        'bundle',
+        "import('@open-mercato/shared/modules/integrations/types').IntegrationBundle[]",
+      ),
+    })
+  }
+  return entries
+}
+
+async function processRegistryAppModulePages(
+  { discovered, importIdRef, imports }: RegistryModuleImportContext,
+  seenBackendRoutePatterns: Map<string, BackendRoutePatternOwner>,
+  quiet: boolean,
+) {
+  const { modId, roots, imps, appImportBase, isAppModule } = discovered
+  const frontendRoutes: WriterFunction[] = []
+  const backendRoutes: WriterFunction[] = []
+  {
+    const feApp = path.join(roots.appBase, 'frontend')
+    const fePkg = path.join(roots.pkgBase, 'frontend')
+    const feFiles = discovered.frontendFiles
+    if (feFiles.length > 0) {
+      const feAst = await processPageFilesAst({
+        files: feFiles,
+        type: 'frontend',
+        modId,
+        appDir: feApp,
+        pkgDir: fePkg,
+        appImportBase,
+        pkgImportBase: imps.pkgBase,
+        imports,
+        importIdRef,
+        quiet,
+      })
+      frontendRoutes.push(...feAst.routes)
+    }
+  }
+
+  {
+    const beApp = path.join(roots.appBase, 'backend')
+    const bePkg = path.join(roots.pkgBase, 'backend')
+    const beFiles = discovered.backendFiles
+    if (beFiles.length > 0) {
+      const beAst = await processPageFilesAst({
+        files: beFiles,
+        type: 'backend',
+        modId,
+        appDir: beApp,
+        pkgDir: bePkg,
+        appImportBase,
+        pkgImportBase: imps.pkgBase,
+        imports,
+        importIdRef,
+        quiet,
+      })
+      backendRoutes.push(...beAst.routes)
+      for (const pattern of beAst.routePatterns) {
+        assertUniqueBackendRoutePattern(seenBackendRoutePatterns, modId, pattern, isAppModule)
+      }
+    }
+  }
+  return { frontendRoutes, backendRoutes }
+}
+
 async function generateModuleRegistryFromDiscovery(options: ModuleRegistryRenderOptions): Promise<GeneratorResult> {
   const { resolver, quiet = false } = options
   const { discovery } = options
@@ -4245,30 +4581,18 @@ async function generateModuleRegistryFromDiscovery(options: ModuleRegistryRender
     const translations: GeneratedObjectEntry[] = []
     const subscribers: WriterFunction[] = []
     const workers: WriterFunction[] = []
-    let infoImportName: string | null = null
     let extensionsImportName: string | null = null
     let fieldsImportName: string | null = null
     let featuresImportName: string | null = null
     let customEntitiesImportName: string | null = null
     let customFieldSetsExpr: string = '[]'
     const dashboardWidgets: string[] = []
-    let setupImportName: string | null = null
-    let encryptionImportName: string | null = null
-    let dataExitImportName: string | null = null
-    let privacyImportName: string | null = null
-    let integrationImportName: string | null = null
 
     // === Processing order MUST match original import ID sequence ===
 
     // 1. Module metadata: index.ts (overrideable)
-    const indexResolved = discovered.resolve('index.ts')
-    if (indexResolved) {
-      infoImportName = `I${importIdRef.value++}_${toVar(modId)}`
-      const importPath = sanitizeGeneratedModuleSpecifier(indexResolved.importPath)
-      imports.push(buildImportStatement(`* as ${infoImportName}`, importPath))
-      runtimeImports.push(buildImportStatement(`* as ${infoImportName}`, importPath))
-      collectDeclaredModuleRequires(modId, indexResolved.absolutePath, requiresByModule, quiet)
-    }
+    const moduleImports = { discovered, importIdRef, imports, companionImports: runtimeImports }
+    const infoImportName = resolveRegistryModuleInfoImport(moduleImports, requiresByModule, quiet)
 
     // 2. Pages: frontend
     {
@@ -4379,44 +4703,14 @@ async function generateModuleRegistryFromDiscovery(options: ModuleRegistryRender
       }
     }
 
-    // 11. Setup: setup.ts
-    {
-      const setup = resolveConventionFile(discovered.resolve('setup.ts'), 'SETUP', modId, importIdRef, imports, runtimeImports)
-      if (setup) setupImportName = setup.importName
-    }
-
-    // 11a. Encryption defaults: encryption.ts
-    {
-      const encryption = resolveConventionFile(discovered.resolve('encryption.ts'), 'ENCRYPTION', modId, importIdRef, imports, runtimeImports)
-      if (encryption) encryptionImportName = encryption.importName
-    }
-
-    {
-      const dataExit = resolveConventionFile(discovered.resolve('data-exit.ts'), 'DATA_EXIT', modId, importIdRef, imports, runtimeImports)
-      if (dataExit) dataExitImportName = dataExit.importName
-      else if (discovered.isAppModule) warnIfAppModuleMissingDataExitDeclaration(modId, roots.appBase, quiet)
-    }
-
-    {
-      const privacy = resolveConventionFile(discovered.resolve('privacy.ts'), 'PRIVACY', modId, importIdRef, imports, runtimeImports)
-      if (privacy) privacyImportName = privacy.importName
-      else if (discovered.isAppModule) warnIfAppModuleMissingPrivacyDeclaration(modId, roots.appBase, quiet)
-    }
+    const setupImportName = resolveConventionFile(discovered.resolve('setup.ts'), 'SETUP', modId, importIdRef, imports, runtimeImports)?.importName ?? null
+    const { encryptionImportName, dataExitImportName, privacyImportName } = resolveRegistryModulePolicyImports(moduleImports, quiet)
 
     const upgradeActionsImportName = discovery.hasUpgradeActionsModule
       ? resolveUpgradeActionsFile(discovered.resolve('upgrades.ts'), modId, [imports, runtimeImports])
       : null
 
-    // 11b. Integration manifest: integration.ts
-    {
-      const resolved = discovered.resolve('integration.ts')
-      if (resolved) {
-        const importName = `INTEGRATION_${toVar(modId)}_${importIdRef.value++}`
-        imports.push(buildImportStatement(`* as ${importName}`, resolved.importPath))
-        runtimeImports.push(buildImportStatement(`* as ${importName}`, resolved.importPath))
-        integrationImportName = importName
-      }
-    }
+    const integrationImportName = resolveRegistryModuleIntegrationImport(moduleImports)
 
     const runtimeEntry = resolveModuleRuntimeEntry(discovered, importIdRef, 'main', imports, runtimeImports)
 
@@ -4425,10 +4719,6 @@ async function generateModuleRegistryFromDiscovery(options: ModuleRegistryRender
       const fields = resolveConventionFile(discovered.resolve('data/fields.ts'), 'F', modId, importIdRef, imports, runtimeImports)
       if (fields) fieldsImportName = fields.importName
     }
-
-    const integrationExports = integrationImportName
-      ? `(${integrationImportName} as unknown as { integrations?: import('@open-mercato/shared/modules/integrations/types').IntegrationDefinition[]; integration?: import('@open-mercato/shared/modules/integrations/types').IntegrationDefinition; bundles?: import('@open-mercato/shared/modules/integrations/types').IntegrationBundle[]; bundle?: import('@open-mercato/shared/modules/integrations/types').IntegrationBundle })`
-      : null
 
     // 13. Pages: backend
     {
@@ -4604,62 +4894,15 @@ async function generateModuleRegistryFromDiscovery(options: ModuleRegistryRender
       })
     }
 
-    const setupAndBeyondEntries: GeneratedObjectEntry[] = []
-    if (setupImportName) {
-      setupAndBeyondEntries.push({ name: 'setup', value: buildLegacyModuleSetupValue(setupImportName) })
-    }
-    if (runtimeEntry) setupAndBeyondEntries.push(runtimeEntry)
-    if (encryptionImportName) {
-      setupAndBeyondEntries.push({
-        name: 'defaultEncryptionMaps',
-        value: buildLegacyModuleListValue({
-          importName: encryptionImportName,
-          members: ['default', 'defaultEncryptionMaps'],
-          castType: "import('@open-mercato/shared/modules/encryption').ModuleEncryptionMap[]",
-        }),
-      })
-    }
-    if (dataExitImportName) {
-      setupAndBeyondEntries.push({
-        name: 'dataExit',
-        value: logicalOr([
-          legacyNamespaceMemberFallback(dataExitImportName, ['default', 'dataExit']),
-          identifier('undefined'),
-        ]),
-      })
-    }
-    if (privacyImportName) {
-      setupAndBeyondEntries.push({
-        name: 'privacy',
-        value: logicalOr([
-          legacyNamespaceMemberFallback(privacyImportName, ['default', 'privacy']),
-          identifier('undefined'),
-        ]),
-      })
-    }
-    if (upgradeActionsImportName) {
-      setupAndBeyondEntries.push({ name: 'upgradeActions', value: buildUpgradeActionsValue(upgradeActionsImportName) })
-    }
-    if (integrationExports) {
-      setupAndBeyondEntries.push({
-        name: 'integrations',
-        value: buildLegacyIntegrationListValue(
-          integrationExports,
-          'integrations',
-          'integration',
-          "import('@open-mercato/shared/modules/integrations/types').IntegrationDefinition[]",
-        ),
-      })
-      setupAndBeyondEntries.push({
-        name: 'bundles',
-        value: buildLegacyIntegrationListValue(
-          integrationExports,
-          'bundles',
-          'bundle',
-          "import('@open-mercato/shared/modules/integrations/types').IntegrationBundle[]",
-        ),
-      })
-    }
+    const setupAndBeyondEntries = buildMainModuleLifecycleEntries({
+      setupImportName,
+      runtimeEntry,
+      encryptionImportName,
+      dataExitImportName,
+      privacyImportName,
+      upgradeActionsImportName,
+      integrationImportName,
+    })
 
     const eagerEntries: GeneratedObjectEntry[] = [...identityEntries]
     if (frontendRoutes.length > 0) {
@@ -4996,74 +5239,27 @@ async function generateModuleRegistryAppFromDiscovery(options: ModuleRegistryRen
     const { modId, roots, imps, appImportBase, isAppModule } = discovered
     commandLoaderEntries.push(...discovered.commandLoaderEntries)
 
-    const frontendRoutes: WriterFunction[] = []
-    const backendRoutes: WriterFunction[] = []
     const translations: GeneratedObjectEntry[] = []
     const localeTranslations = new Map<string, { imports: string[]; value: WriterFunction }>()
     const subscribers: WriterFunction[] = []
     const workers: WriterFunction[] = []
-    let infoImportName: string | null = null
     let extensionsImportName: string | null = null
     let fieldsImportName: string | null = null
     let featuresImportName: string | null = null
     let customEntitiesImportName: string | null = null
     let dashboardWidgetsValue: WriterFunction = emptyArray()
-    let setupImportName: string | null = null
-    let encryptionImportName: string | null = null
-    let dataExitImportName: string | null = null
-    let privacyImportName: string | null = null
-    let integrationImportName: string | null = null
 
-    const indexResolved = discovered.resolve('index.ts')
-    if (indexResolved) {
-      infoImportName = `I${importIdRef.value++}_${toVar(modId)}`
-      const importPath = sanitizeGeneratedModuleSpecifier(indexResolved.importPath)
-      imports.push(buildImportStatement(`* as ${infoImportName}`, importPath))
-      bootstrapImports.push(buildImportStatement(`* as ${infoImportName}`, importPath))
-      collectDeclaredModuleRequires(modId, indexResolved.absolutePath, requiresByModule, quiet)
-    }
-
-    {
-      const setup = resolveConventionFile(discovered.resolve('setup.ts'), 'SETUP', modId, importIdRef, imports)
-      if (setup) bootstrapImports.push(buildImportStatement(`* as ${setup.importName}`, setup.importPath))
-      if (setup) setupImportName = setup.importName
-    }
-
+    const moduleImports = { discovered, importIdRef, imports, companionImports: bootstrapImports }
+    const infoImportName = resolveRegistryModuleInfoImport(moduleImports, requiresByModule, quiet)
+    const setupImportName = resolveConventionFile(discovered.resolve('setup.ts'), 'SETUP', modId, importIdRef, imports, bootstrapImports)?.importName ?? null
     const runtimeEntry = resolveModuleRuntimeEntry(discovered, importIdRef, 'app', imports, bootstrapImports)
-
-    {
-      const encryption = resolveConventionFile(discovered.resolve('encryption.ts'), 'ENCRYPTION', modId, importIdRef, imports)
-      if (encryption) bootstrapImports.push(buildImportStatement(`* as ${encryption.importName}`, encryption.importPath))
-      if (encryption) encryptionImportName = encryption.importName
-    }
-
-    {
-      const dataExit = resolveConventionFile(discovered.resolve('data-exit.ts'), 'DATA_EXIT', modId, importIdRef, imports)
-      if (dataExit) bootstrapImports.push(buildImportStatement(`* as ${dataExit.importName}`, dataExit.importPath))
-      if (dataExit) dataExitImportName = dataExit.importName
-      else if (discovered.isAppModule) warnIfAppModuleMissingDataExitDeclaration(modId, roots.appBase, quiet)
-    }
-
-    {
-      const privacy = resolveConventionFile(discovered.resolve('privacy.ts'), 'PRIVACY', modId, importIdRef, imports)
-      if (privacy) bootstrapImports.push(buildImportStatement(`* as ${privacy.importName}`, privacy.importPath))
-      if (privacy) privacyImportName = privacy.importName
-      else if (discovered.isAppModule) warnIfAppModuleMissingPrivacyDeclaration(modId, roots.appBase, quiet)
-    }
+    const { encryptionImportName, dataExitImportName, privacyImportName } = resolveRegistryModulePolicyImports(moduleImports, quiet)
 
     const upgradeActionsImportName = discovery.hasUpgradeActionsModule
       ? resolveUpgradeActionsFile(discovered.resolve('upgrades.ts'), modId, [imports, bootstrapImports])
       : null
 
-    {
-      const resolved = discovered.resolve('integration.ts')
-      if (resolved) {
-        const importName = `INTEGRATION_${toVar(modId)}_${importIdRef.value++}`
-        imports.push(buildImportStatement(`* as ${importName}`, resolved.importPath))
-        bootstrapImports.push(buildImportStatement(`* as ${importName}`, resolved.importPath))
-        integrationImportName = importName
-      }
-    }
+    const integrationImportName = resolveRegistryModuleIntegrationImport(moduleImports)
 
     {
       const ext = resolveConventionFile(discovered.resolve('data/extensions.ts'), 'X', modId, importIdRef, imports, bootstrapImports)
@@ -5091,52 +5287,8 @@ async function generateModuleRegistryAppFromDiscovery(options: ModuleRegistryRen
       if (fields) fieldsImportName = fields.importName
     }
 
-    {
-      const feApp = path.join(roots.appBase, 'frontend')
-      const fePkg = path.join(roots.pkgBase, 'frontend')
-      const feFiles = discovered.frontendFiles
-      if (feFiles.length > 0) {
-        const feAst = await processPageFilesAst({
-          files: feFiles,
-          type: 'frontend',
-          modId,
-          appDir: feApp,
-          pkgDir: fePkg,
-          appImportBase,
-          pkgImportBase: imps.pkgBase,
-          imports,
-          importIdRef,
-          quiet,
-        })
-        frontendRoutes.push(...feAst.routes)
-        hasRouteComponents = true
-      }
-    }
-
-    {
-      const beApp = path.join(roots.appBase, 'backend')
-      const bePkg = path.join(roots.pkgBase, 'backend')
-      const beFiles = discovered.backendFiles
-      if (beFiles.length > 0) {
-        const beAst = await processPageFilesAst({
-          files: beFiles,
-          type: 'backend',
-          modId,
-          appDir: beApp,
-          pkgDir: bePkg,
-          appImportBase,
-          pkgImportBase: imps.pkgBase,
-          imports,
-          importIdRef,
-          quiet,
-        })
-        backendRoutes.push(...beAst.routes)
-        for (const pattern of beAst.routePatterns) {
-          assertUniqueBackendRoutePattern(seenBackendRoutePatterns, modId, pattern, isAppModule)
-        }
-        hasRouteComponents = true
-      }
-    }
+    const { frontendRoutes, backendRoutes } = await processRegistryAppModulePages(moduleImports, seenBackendRoutePatterns, quiet)
+    if (discovered.frontendFiles.length > 0 || discovered.backendFiles.length > 0) hasRouteComponents = true
 
     const translationImports: string[] = []
     translations.push(...processTranslationsAst({
@@ -5231,73 +5383,15 @@ async function generateModuleRegistryAppFromDiscovery(options: ModuleRegistryRen
       })
     }
     moduleEntries.push({ name: 'dashboardWidgets', value: dashboardWidgetsValue })
-    if (setupImportName) {
-      moduleEntries.push({
-        name: 'setup',
-        value: namespaceFallback({
-          importName: setupImportName,
-          members: ['default', 'setup'],
-          fallback: identifier('undefined'),
-        }),
-      })
-    }
-    if (runtimeEntry) moduleEntries.push(runtimeEntry)
-    if (encryptionImportName) {
-      moduleEntries.push({
-        name: 'defaultEncryptionMaps',
-        value: namespaceFallback({
-          importName: encryptionImportName,
-          members: ['default', 'defaultEncryptionMaps'],
-          fallback: emptyArray(),
-          castType: "Module['defaultEncryptionMaps']",
-        }),
-      })
-    }
-    if (dataExitImportName) {
-      moduleEntries.push({
-        name: 'dataExit',
-        value: namespaceFallback({
-          importName: dataExitImportName,
-          members: ['default', 'dataExit'],
-          fallback: identifier('undefined'),
-          castType: "Module['dataExit']",
-        }),
-      })
-    }
-    if (privacyImportName) {
-      moduleEntries.push({
-        name: 'privacy',
-        value: namespaceFallback({
-          importName: privacyImportName,
-          members: ['default', 'privacy'],
-          fallback: identifier('undefined'),
-          castType: "Module['privacy']",
-        }),
-      })
-    }
-    if (upgradeActionsImportName) {
-      moduleEntries.push({ name: 'upgradeActions', value: buildUpgradeActionsValue(upgradeActionsImportName) })
-    }
-    if (integrationImportName) {
-      moduleEntries.push({
-        name: 'integrations',
-        value: buildModuleIntegrationListValue(
-          integrationImportName,
-          'integrations',
-          'integration',
-          "import('@open-mercato/shared/modules/integrations/types').IntegrationDefinition[]",
-        ),
-      })
-      moduleEntries.push({
-        name: 'bundles',
-        value: buildModuleIntegrationListValue(
-          integrationImportName,
-          'bundles',
-          'bundle',
-          "import('@open-mercato/shared/modules/integrations/types').IntegrationBundle[]",
-        ),
-      })
-    }
+    moduleEntries.push(...buildAppModuleLifecycleEntries({
+      setupImportName,
+      runtimeEntry,
+      encryptionImportName,
+      dataExitImportName,
+      privacyImportName,
+      upgradeActionsImportName,
+      integrationImportName,
+    }))
 
     const routeAwareModuleEntries = [...moduleEntries]
     if (frontendRoutes.length > 0) {

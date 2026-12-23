@@ -1,10 +1,15 @@
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { emitWmsEvent } from '../events'
+import { evaluateLowStock, isBalanceLocationReservable, isLotEligible } from '../lib/inventoryPolicy'
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
 import type { CrudIndexerConfig, CrudEventsConfig } from '@open-mercato/shared/lib/crud/types'
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { E } from '#generated/entities.ids.generated'
 import {
   Asn,
@@ -21,6 +26,20 @@ import {
 export { ensureTenantScope }
 
 export type Scope = { tenantId: string; organizationId: string }
+
+export async function lockCatalogVariantForStockWrite(
+  em: EntityManager,
+  scope: Scope,
+  catalogVariantId: string,
+): Promise<boolean> {
+  const rows = await em.execute<Array<{ id: string }>>(
+    `select id from catalog_product_variants
+     where id = ? and organization_id = ? and tenant_id = ? and deleted_at is null
+     for key share`,
+    [catalogVariantId, scope.organizationId, scope.tenantId],
+  )
+  return rows.length > 0
+}
 
 export function resolveScope(
   ctx: CommandRuntimeContext,
@@ -94,6 +113,7 @@ export async function findExactBalanceForUpdate(
     InventoryBalance,
     {
       tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
       warehouse: input.warehouseId,
       location: input.locationId,
       catalogVariantId: input.catalogVariantId,
@@ -117,7 +137,7 @@ export async function requireWarehouse(
   const warehouse = await findOneWithDecryption(
     em,
     Warehouse,
-    { id: warehouseId, ...resolvedScope, deletedAt: null },
+    { id: warehouseId, tenantId: resolvedScope.tenantId, organizationId: resolvedScope.organizationId, deletedAt: null },
     { lockMode: LockMode.PESSIMISTIC_WRITE },
     resolvedScope,
   )
@@ -331,3 +351,97 @@ export const WMS_RECEIVING_LINE_RESOURCE = 'wms.receivingLine'
 export const WMS_PUTAWAY_TASK_RESOURCE = 'wms.putawayTask'
 
 export { ensureOrganizationScope }
+
+const lowStockLogger = createLogger('wms').child({ component: 'inventory-actions' })
+
+export async function loadScopedCatalogProductId(
+  em: EntityManager,
+  catalogVariantId: string,
+  scope: Scope,
+): Promise<string | null> {
+  const sql = `select product_id from catalog_product_variants
+     where id = ? and organization_id = ? and tenant_id = ? and deleted_at is null
+     limit 1`
+  const params = [catalogVariantId, scope.organizationId, scope.tenantId]
+  const rows = typeof em.execute === 'function'
+    ? await em.execute<Array<{ product_id: string }>>(sql, params)
+    : await em.getConnection().execute<Array<{ product_id: string }>>(sql, params)
+  return rows[0]?.product_id ?? null
+}
+
+async function listLowStockBalancesForVariant(
+  em: EntityManager,
+  ctx: CommandRuntimeContext,
+  catalogVariantId: string,
+  scope: Scope,
+) {
+  const balances = await findWithDecryption(
+    em,
+    InventoryBalance,
+    {
+      organizationId: scope.organizationId,
+      tenantId: scope.tenantId,
+      catalogVariantId,
+      deletedAt: null,
+    },
+    { populate: ['lot', 'location'] },
+    scope,
+  )
+  const now = new Date()
+  const reservable: InventoryBalance[] = []
+  for (const balance of balances) {
+    ensureTenantScope(ctx, balance.tenantId)
+    ensureOrganizationScope(ctx, balance.organizationId)
+    // Mirror the availability sales/reservations rely on — staging/dock
+    // locations and ineligible lots are not counted as available stock.
+    if (!isBalanceLocationReservable(balance)) continue
+    if (!isLotEligible(typeof balance.lot === 'string' ? null : balance.lot ?? null, now)) continue
+    reservable.push(balance)
+  }
+  return reservable
+}
+
+export async function emitLowStockEventIfNeeded(
+  em: EntityManager,
+  ctx: CommandRuntimeContext,
+  scope: Scope,
+  catalogVariantId: string,
+) {
+  const profile = await loadEffectiveProfileForVariant(em, ctx, catalogVariantId, scope)
+  if (!profile) return
+
+  const balances = await listLowStockBalancesForVariant(em, ctx, catalogVariantId, scope)
+  const availableQuantity = balances.reduce((total, balance) => total + getAvailableQuantity(balance), 0)
+  const lowStock = evaluateLowStock(profile, availableQuantity)
+  if (!lowStock) return
+
+  await emitWmsEvent('wms.inventory.low_stock', {
+    id: catalogVariantId,
+    catalogVariantId,
+    availableQuantity: lowStock.availableQuantity,
+    reorderPoint: lowStock.reorderPoint,
+    safetyStock: lowStock.safetyStock,
+    state: lowStock.state,
+    tenantId: scope.tenantId,
+    organizationId: scope.organizationId,
+  }, organizationEventScope(scope))
+}
+
+export async function emitLowStockEventSafely(
+  em: EntityManager,
+  ctx: CommandRuntimeContext,
+  scope: Scope,
+  catalogVariantId: string,
+): Promise<void> {
+  try {
+    await emitLowStockEventIfNeeded(em, ctx, scope, catalogVariantId)
+  } catch (err) {
+    lowStockLogger.warn('low-stock check failed', {
+      catalogVariantId,
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+      err,
+    })
+    getTelemetryRuntime()?.reportError(err, { module: 'wms', code: 'wms.low_stock_check_failed' })
+  }
+}

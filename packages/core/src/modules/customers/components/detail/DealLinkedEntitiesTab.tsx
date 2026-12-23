@@ -7,7 +7,12 @@ import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Input } from '@open-mercato/ui/primitives/input'
 import { Pagination } from '@open-mercato/ui/primitives/pagination'
-import { LinkEntityDialog, type LinkEntityAdapter, type LinkEntityOption } from '../linking/LinkEntityDialog'
+import {
+  LinkEntityDialog,
+  type LinkEntityAdapter,
+  type LinkEntityKind,
+  type LinkEntityOption,
+} from '../linking/LinkEntityDialog'
 
 type LinkedEntityOption = {
   id: string
@@ -16,6 +21,7 @@ type LinkedEntityOption = {
 }
 
 type DealLinkedEntitiesTabProps = {
+  entityKind?: LinkEntityKind
   entityLabel: string
   entityLabelPlural: string
   manageLabel: string
@@ -56,6 +62,7 @@ function applyFilter(items: LinkedEntityOption[], query: string): LinkedEntityOp
 }
 
 export function DealLinkedEntitiesTab({
+  entityKind,
   entityLabel,
   entityLabelPlural,
   manageLabel,
@@ -131,42 +138,61 @@ export function DealLinkedEntitiesTab({
   const visibleTotalPages = useRemoteLinkedList ? remoteLinkedTotalPages : totalPages
   const totalLinkedCount = linkedCount ?? linkedItems.length
 
-  const adapter = React.useMemo<LinkEntityAdapter>(
-    () => ({
-      kind: 'person',
-      dialogTitle: t(
-        'customers.deals.detail.linkedEntities.dialogTitleShort',
-        'Link {{entity}}',
-        { entity: entityLabel.toLowerCase() },
-      ),
-      dialogSubtitle: t(
-        'customers.deals.detail.linkedEntities.dialogSubtitle',
-        'Link an existing {{entity}} to this deal',
-        { entity: entityLabel.toLowerCase() },
-      ),
-      sectionLabel: t(
-        'customers.deals.detail.linkedEntities.sectionLabel',
-        'MATCHING {{entity}}',
-        { entity: entityLabelPlural.toUpperCase() },
-      ),
-      searchPlaceholder: t(
-        'customers.deals.detail.linkedEntities.searchAll',
-        'Search all {{entity}}…',
-        { entity: entityLabelPlural.toLowerCase() },
-      ),
-      searchEmptyHint: t(
-        'customers.deals.detail.linkedEntities.noResults',
-        'No matching records found.',
-      ),
-      selectedEmptyHint: t(
-        'customers.deals.detail.linkedEntities.noneSelected',
-        'No linked records selected.',
-      ),
-      confirmButtonLabel: t(
-        'customers.deals.detail.linkedEntities.confirmButton',
-        'Link {{entity}}',
-        { entity: entityLabel.toLowerCase() },
-      ),
+  const adapter = React.useMemo<LinkEntityAdapter>(() => {
+    const resolvedKind: LinkEntityKind = entityKind ?? 'person'
+    const isCompany = resolvedKind === 'company'
+    return {
+      kind: resolvedKind,
+      dialogTitle: isCompany
+        ? t('customers.linking.company.dialogTitle', 'Link companies')
+        : t(
+            'customers.deals.detail.linkedEntities.dialogTitleShort',
+            'Link {{entity}}',
+            { entity: entityLabel.toLowerCase() },
+          ),
+      dialogSubtitle: isCompany
+        ? t(
+            'customers.deals.detail.companies.dialogSubtitle',
+            'Link an existing company to this deal',
+          )
+        : t(
+            'customers.deals.detail.linkedEntities.dialogSubtitle',
+            'Link an existing {{entity}} to this deal',
+            { entity: entityLabel.toLowerCase() },
+          ),
+      sectionLabel: isCompany
+        ? t('customers.linking.company.sectionLabel', 'MATCHING COMPANIES')
+        : t(
+            'customers.deals.detail.linkedEntities.sectionLabel',
+            'MATCHING {{entity}}',
+            { entity: entityLabelPlural.toUpperCase() },
+          ),
+      searchPlaceholder: isCompany
+        ? t('customers.linking.company.searchPlaceholder', 'Search all companies…')
+        : t(
+            'customers.deals.detail.linkedEntities.searchAll',
+            'Search all {{entity}}…',
+            { entity: entityLabelPlural.toLowerCase() },
+          ),
+      searchEmptyHint: isCompany
+        ? t('customers.linking.company.searchEmpty', 'No matching companies found.')
+        : t(
+            'customers.deals.detail.linkedEntities.noResults',
+            'No matching records found.',
+          ),
+      selectedEmptyHint: isCompany
+        ? t('customers.linking.company.selectedEmpty', 'No companies selected.')
+        : t(
+            'customers.deals.detail.linkedEntities.noneSelected',
+            'No linked records selected.',
+          ),
+      confirmButtonLabel: isCompany
+        ? t('customers.linking.company.confirmButton', 'Link company')
+        : t(
+            'customers.deals.detail.linkedEntities.confirmButton',
+            'Link {{entity}}',
+            { entity: entityLabel.toLowerCase() },
+          ),
       defaultAvatarIcon: icon,
       searchPage: async (query, searchPageIndex) => {
         const result = await searchEntities(query, searchPageIndex)
@@ -187,9 +213,8 @@ export function DealLinkedEntitiesTab({
           subtitle: item.subtitle ?? null,
         }))
       },
-    }),
-    [entityLabel, entityLabelPlural, fetchEntitiesByIds, icon, searchEntities, t],
-  )
+    }
+  }, [entityKind, entityLabel, entityLabelPlural, fetchEntitiesByIds, icon, searchEntities, t])
 
   const handleDialogConfirm = React.useCallback(
     async ({

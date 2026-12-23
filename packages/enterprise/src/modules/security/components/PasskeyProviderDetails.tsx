@@ -7,7 +7,7 @@ import { Eye, EyeOff, Loader2, Shield, Trash2 } from 'lucide-react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { useDateFnsLocale } from '@open-mercato/ui/primitives/date-locale'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
-import { readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { useMfaMutation } from './hooks/useMfaMutation'
 import { Badge } from '@open-mercato/ui/primitives/badge'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
@@ -66,6 +66,7 @@ export default function PasskeyProviderDetails({
   const t = useT()
   const apiBase = useMfaApiBase()
   const dateLocale = useDateFnsLocale()
+  const mutateMfa = useMfaMutation()
   const [label, setLabel] = React.useState('')
   const [loading, setLoading] = React.useState(false)
 
@@ -80,7 +81,7 @@ export default function PasskeyProviderDetails({
 
     setLoading(true)
     try {
-      const optionsResult = await readApiResultOrThrow<RegisterOptionsResponse>(
+      const optionsResult = await mutateMfa<RegisterOptionsResponse>(
         buildMfaApiPath(apiBase, 'provider', 'passkey'),
         {
           method: 'POST',
@@ -95,7 +96,7 @@ export default function PasskeyProviderDetails({
         optionsJSON: (optionsResult.clientData ?? {}) as never,
       })
 
-      await readApiResultOrThrow<RegisterResponse>(
+      await mutateMfa<RegisterResponse>(
         buildMfaApiPath(apiBase, 'provider', 'passkey'),
         {
           method: 'PUT',
@@ -120,7 +121,7 @@ export default function PasskeyProviderDetails({
     } finally {
       setLoading(false)
     }
-  }, [apiBase, label, onMethodAdded, t])
+  }, [apiBase, label, mutateMfa, onMethodAdded, t])
 
   const configuredCount = methods.length
   const keysLabel = configuredCount === 1
@@ -194,7 +195,7 @@ export default function PasskeyProviderDetails({
         className="flex items-center gap-0 space-x-2"
         onSubmit={(event) => {
           event.preventDefault()
-          if (loading) return
+          if (loading || saving) return
           void handleAddPasskey()
         }}
       >

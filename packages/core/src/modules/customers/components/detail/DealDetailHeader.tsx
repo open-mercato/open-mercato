@@ -13,10 +13,12 @@ import { SendObjectMessageDialog } from '@open-mercato/ui/backend/messages'
 import { ObjectHistoryButton } from './ObjectHistoryButton'
 import { useCustomerDictionary } from './hooks/useCustomerDictionary'
 import { formatFallbackLabel } from './utils'
+import type { DealStatusVocabulary } from '../../lib/dealStatus'
 import { isTerminalPipelineOutcomeLabel } from './pipelineStageUtils'
 import { formatCalendarDay } from '../../lib/displayDate'
 import { StageSelectMenu, type StageSelectOption } from './StageSelectMenu'
 import { CreatedByFact } from './CreatedByFact'
+import { LastContactedFact } from './LastContactedFact'
 
 type DealAssociation = {
   id: string
@@ -26,6 +28,7 @@ type DealAssociation = {
 }
 
 type DealDetailHeaderProps = {
+  vocabulary?: DealStatusVocabulary
   deal: {
     id: string
     title: string
@@ -34,6 +37,7 @@ type DealDetailHeaderProps = {
     valueAmount: string | null
     valueCurrency: string | null
     expectedCloseAt: string | null
+    lastContactedAt?: string | null
     createdAt: string
     closureOutcome: 'won' | 'lost' | null
     organizationId: string | null
@@ -41,6 +45,8 @@ type DealDetailHeaderProps = {
   owner?: { id: string; name: string; email: string } | null
   createdByUserId?: string | null
   createdByName?: string | null
+  lastContactedUnavailable?: boolean
+  onRetry?: () => void
   people: DealAssociation[]
   companies: DealAssociation[]
   pipelineName?: string | null
@@ -125,10 +131,13 @@ function HeaderChip({
 }
 
 export function DealDetailHeader({
+  vocabulary,
   deal,
   owner,
   createdByUserId,
   createdByName,
+  lastContactedUnavailable,
+  onRetry,
   people,
   companies,
   pipelineName,
@@ -168,11 +177,11 @@ export function DealDetailHeader({
   }, [deal.closureOutcome, deal.expectedCloseAt])
   const primaryCompany = companies[0] ?? null
   const statusLabel = statusEntry?.label ?? (deal.status ? formatFallbackLabel(deal.status) : null)
-  const showStatusChip = statusLabel && (!deal.closureOutcome || !isTerminalPipelineOutcomeLabel(deal.status))
+  const showStatusChip = statusLabel && (!deal.closureOutcome || !isTerminalPipelineOutcomeLabel(deal.status, vocabulary))
   const pipelineBadgeLabel = pipelineName ?? null
   const legacyStageMenu = canManage && stageOptions.length > 0 && !deal.closureOutcome && typeof onStageChange === 'function' ? (
     <StageSelectMenu
-      stages={stageOptions}
+      stages={stageOptions.filter((stage) => !isTerminalPipelineOutcomeLabel(stage.label, vocabulary))}
       currentStageId={currentStageId}
       onStageChange={onStageChange}
       disabled={isDirty || isSaving}
@@ -217,6 +226,12 @@ export function DealDetailHeader({
               createdByName={createdByName}
               ownerUserId={owner?.id}
               ownerName={owner?.name}
+            />
+            <LastContactedFact
+              variant="header"
+              value={deal.lastContactedAt}
+              unavailable={lastContactedUnavailable}
+              onRetry={onRetry}
             />
             {expectedCloseLabel ? (
               <HeaderFact label={t('customers.deals.detail.facts.expectedClose', 'Expected close')}>

@@ -171,18 +171,38 @@ describe('strict client (explicit selection)', () => {
     expect(calls.filter((call) => call.init?.method === 'POST')).toHaveLength(0)
   })
 
-  it('creates with CAS 0 and adopts the stored winner after a conflict', async () => {
+  it.each([400, 403])('creates with CAS 0 and adopts the stored winner after HTTP %s', async (status) => {
+    const vault = new VaultKmsClient({ vaultAddr: VAULT_ADDR, vaultToken: VAULT_TOKEN })
     let reads = 0
     const calls = installFetch((call) => {
-      if (call.init?.method === 'POST') return json(400)
+      if (call.init?.method === 'POST') return json(status)
       reads += 1
       return reads === 1 ? json(404, { errors: [] }) : json(200, keyBody)
     })
-    const dek = await strictClient().createTenantDek('tenant-1')
+    const dek = await vault.createTenantDek('tenant-1')
     expect(dek).toMatchObject({ tenantId: 'tenant-1', key: KEY })
-    const write = calls.find((call) => call.init?.method === 'POST')
+    expect(vault.getCachedTenantDek('tenant-1')).toBe(dek)
+    expect(vault.isHealthy()).toBe(true)
+    expect(calls.map((call) => call.init?.method)).toEqual(['GET', 'POST', 'GET'])
+    expect(calls.map((call) => call.url)).toEqual(Array(3).fill(`${VAULT_ADDR}/v1/secret/data/tenant_key_tenant-1`))
+    expect(calls.map((call) => new Headers(call.init?.headers).get('X-Vault-Token'))).toEqual(Array(3).fill(VAULT_TOKEN))
+    const write = calls[1]
     expect(JSON.parse(String(write?.init?.body))).toMatchObject({ options: { cas: 0 } })
-    expect(write?.url).toBe(`${VAULT_ADDR}/v1/secret/data/tenant_key_tenant-1`)
+  })
+
+  it.each([false, true])('discards an invalid winner after a refused create (strict: %s)', async (strict) => {
+    const vault = new VaultKmsClient({ vaultAddr: VAULT_ADDR, vaultToken: VAULT_TOKEN, strict })
+    let reads = 0
+    const calls = installFetch((call) => {
+      if (call.init?.method === 'POST') return json(403)
+      return reads++ === 0 ? json(404, { errors: [] }) : json(200, { data: { data: { key: 'too-short' } } })
+    })
+    const create = vault.createTenantDek('tenant-1')
+    if (strict) await expect(create).rejects.toMatchObject({ code: 'not_provisioned' })
+    else await expect(create).resolves.toBeNull()
+    expect(vault.getCachedTenantDek('tenant-1')).toBeNull()
+    expect(vault.isHealthy()).toBe(false)
+    expect(calls.map((call) => call.init?.method)).toEqual(['GET', 'POST', 'GET'])
   })
 
   it('reconciles an uncertain write by re-reading and throws when the slot stays empty', async () => {

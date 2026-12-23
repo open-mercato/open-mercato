@@ -413,6 +413,25 @@ export const customerCreditLedgerListQuerySchema = z.object({
 
 export type CustomerCreditLedgerListQuery = z.infer<typeof customerCreditLedgerListQuerySchema>
 
+// `POST …/credit-accounts/:id/adjust` (spec §9). The amount is signed; the command checks
+// the account currency, its precision and zero, so the schema never does money arithmetic.
+const customerCreditAdjustBaseSchema = z.object({
+  amount: sharedMoneyInputSchema,
+  note: z.string().trim().min(1).max(2000),
+  idempotencyKey: z.string().trim().min(1).max(200).optional(),
+})
+
+export const customerCreditAdjustRequestSchema = customerCreditAdjustBaseSchema.strict()
+
+export type CustomerCreditAdjustRequest = z.infer<typeof customerCreditAdjustRequestSchema>
+
+export const customerCreditAdjustCommandSchema = customerCreditAdjustBaseSchema.extend({
+  creditAccountId: uuid(),
+  amount: z.unknown(),
+})
+
+export type CustomerCreditAdjustCommandInput = z.infer<typeof customerCreditAdjustCommandSchema>
+
 export const customerCreditAccountDeleteSchema = z.object({
   id: uuid(),
 })
