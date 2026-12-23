@@ -8,6 +8,7 @@ import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { formatDisplayDate } from '@open-mercato/ui/primitives/date-format'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Avatar } from '@open-mercato/ui/primitives/avatar'
+import { Badge } from '@open-mercato/ui/primitives/badge'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
 import { SendObjectMessageDialog } from '@open-mercato/ui/backend/messages'
 import { ObjectHistoryButton } from './ObjectHistoryButton'
@@ -19,6 +20,7 @@ import { formatCalendarDay } from '../../lib/displayDate'
 import { StageSelectMenu, type StageSelectOption } from './StageSelectMenu'
 import { CreatedByFact } from './CreatedByFact'
 import { LastContactedFact } from './LastContactedFact'
+import { dealValueSource, type DealLineParent } from '../dealLines/dealLineRows'
 
 type DealAssociation = {
   id: string
@@ -36,6 +38,8 @@ type DealDetailHeaderProps = {
     pipelineStage: string | null
     valueAmount: string | null
     valueCurrency: string | null
+    valueMode?: DealLineParent['valueMode']
+    calculatedValue?: DealLineParent['calculatedValue']
     expectedCloseAt: string | null
     lastContactedAt?: string | null
     createdAt: string
@@ -166,6 +170,8 @@ export function DealDetailHeader({
     () => formatCurrency(deal.valueAmount, deal.valueCurrency),
     [deal.valueAmount, deal.valueCurrency],
   )
+  const valueSource = dealValueSource(deal)
+  const usesLines = valueSource !== null || Boolean(deal.calculatedValue)
   const createdAtLabel = React.useMemo(() => formatDate(deal.createdAt, locale), [deal.createdAt, locale])
   const expectedCloseLabel = React.useMemo(() => formatCalendarDay(deal.expectedCloseAt, locale), [deal.expectedCloseAt, locale])
   const { data: statusDictionary } = useCustomerDictionary('deal-statuses', 0, deal.organizationId ?? null)
@@ -208,8 +214,15 @@ export function DealDetailHeader({
           </h1>
           <dl className="flex flex-wrap gap-x-10 gap-y-3 pt-1">
             {amountLabel ? (
-              <HeaderFact label={t('customers.deals.detail.facts.value', 'Value')}>
-                <span className="text-xl leading-tight tabular-nums">{amountLabel}</span>
+              <HeaderFact label={usesLines ? t('customers.deals.lineItems.netValue') : t('customers.deals.detail.facts.value', 'Value')}>
+                <span className="flex flex-wrap items-center gap-2">
+                  <span className="text-xl leading-tight tabular-nums">{amountLabel}</span>
+                  {valueSource ? (
+                    <Badge variant={valueSource === 'override' ? 'warning' : 'muted'}>
+                      {t(`customers.deals.lineItems.source.${valueSource}`)}
+                    </Badge>
+                  ) : null}
+                </span>
               </HeaderFact>
             ) : null}
             {primaryCompany ? (

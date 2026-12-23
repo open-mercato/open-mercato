@@ -179,9 +179,9 @@ jest.mock('../../../../../components/detail/DealDetailHeader', () => ({
 }))
 
 jest.mock('../../../../../components/detail/DealDetailTabs', () => ({
-  DEAL_DETAIL_TAB_IDS: ['activities', 'people', 'companies', 'notes', 'files', 'changelog'],
+  DEAL_DETAIL_TAB_IDS: ['activities', 'people', 'companies', 'lines', 'notes', 'files', 'changelog'],
   resolveLegacyTab: (tab?: string | null, knownTabIds?: Iterable<string>) => {
-    if (tab === 'activities' || tab === 'people' || tab === 'companies' || tab === 'notes' || tab === 'files' || tab === 'changelog') {
+    if (tab === 'activities' || tab === 'people' || tab === 'companies' || tab === 'lines' || tab === 'notes' || tab === 'files' || tab === 'changelog') {
       return tab
     }
     if (tab && knownTabIds && new Set(knownTabIds).has(tab)) return tab
@@ -213,6 +213,11 @@ jest.mock('../../../../../components/detail/DealDetailTabs', () => ({
       </div>
     )
   },
+}))
+
+jest.mock('../../../../../components/dealLines/DealLineItemsSection', () => ({
+  __esModule: true,
+  default: ({ canManage }: { canManage: boolean }) => <div data-testid="lines-section" data-can-manage={canManage} />,
 }))
 
 jest.mock('../../../../../components/detail/DealForm', () => ({
@@ -682,6 +687,29 @@ describe('DealDetailPage', () => {
     renderWithProviders(<DealDetailPage params={{ id: 'deal-123' }} />)
 
     expect(await screen.findByTestId('attachments-section')).toHaveAttribute('data-read-only', 'true')
+  })
+
+  it.each([
+    { name: 'editable to a manager', features: ['customers.deals.view', 'customers.deals.manage'], access: undefined, manage: 'true' },
+    { name: 'read-only to a viewer', features: ['customers.deals.view'], access: undefined, manage: 'false' },
+    { name: 'hidden when the deal value is masked', features: ['customers.deals.view'], access: 'masked', manage: null },
+    { name: 'hidden when the deal value is hidden', features: ['customers.deals.view'], access: 'hidden', manage: null },
+  ])('keeps deal lines $name', async ({ features, access, manage }) => {
+    activeTabParam = 'lines'
+    grantedFeatures = features
+    const payload = createDealPayload()
+    const readDefaultResponse = readApiResultOrThrowMock.getMockImplementation()
+    readApiResultOrThrowMock.mockImplementation(async (url: string) => url.startsWith('/api/customers/deals/deal-123')
+      ? { ...payload, deal: { ...payload.deal, ...(access ? { _access: { fields: { valueAmount: access } } } : {}) } }
+      : readDefaultResponse?.(url))
+
+    renderWithProviders(<DealDetailPage params={{ id: 'deal-123' }} />)
+
+    if (manage) expect(await screen.findByTestId('lines-section')).toHaveAttribute('data-can-manage', manage)
+    else {
+      expect(await screen.findByText('The renewal includes an expanded rollout.')).toBeVisible()
+      expect(screen.queryByTestId('lines-section')).not.toBeInTheDocument()
+    }
   })
 
   it('does not mount attachments from a direct tab URL without attachment view access', async () => {

@@ -135,6 +135,7 @@ export async function createTestSeedPlatformMessage(
     providerKey: string
     threadId?: string
     senderUserId: string
+    recipientUserId?: string | null
     subject?: string
     bodyText?: string
     channelId: string
@@ -163,7 +164,18 @@ export async function createTestSeedPlatformMessage(
       input.organizationId,
     ],
   )) as Array<{ id: string }>
-  return rows[0]?.id ?? null
+  const messageId = rows[0]?.id ?? null
+  if (messageId && input.recipientUserId) {
+    await em.getConnection().execute(
+      `INSERT INTO message_recipients
+         (message_id, recipient_user_id, recipient_type, status, created_at)
+       VALUES
+         (?, ?, 'to', 'unread', now())
+       ON CONFLICT (message_id, recipient_user_id) DO NOTHING`,
+      [messageId, input.recipientUserId],
+    )
+  }
+  return messageId
 }
 
 /**
@@ -182,15 +194,20 @@ export async function deleteTestSeedPlatformMessage(
   },
 ): Promise<void> {
   await em.getConnection().execute(
-    `DELETE FROM messages
-     WHERE id = ?
-       AND (
-         (source_entity_type = 'communication_channels.test_seed_inbound' AND source_entity_id = ?)
-         OR
-         (source_entity_type = 'communication_channels.external_conversation' AND source_entity_id = ?)
-       )
-       AND tenant_id = ?
-       AND organization_id IS NOT DISTINCT FROM ?`,
+    `WITH deleted_messages AS (
+       DELETE FROM messages
+       WHERE id = ?
+         AND (
+           (source_entity_type = 'communication_channels.test_seed_inbound' AND source_entity_id = ?)
+           OR
+           (source_entity_type = 'communication_channels.external_conversation' AND source_entity_id = ?)
+         )
+         AND tenant_id = ?
+         AND organization_id IS NOT DISTINCT FROM ?
+       RETURNING id
+     )
+     DELETE FROM message_recipients
+     WHERE message_id IN (SELECT id FROM deleted_messages)`,
     [
       input.messageId,
       input.channelId,

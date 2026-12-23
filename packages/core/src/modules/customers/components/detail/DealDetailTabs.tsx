@@ -1,19 +1,20 @@
 "use client"
 
 import * as React from 'react'
-import { Activity, Building2, History, NotebookPen, Paperclip, Users } from 'lucide-react'
+import { Activity, Building2, History, NotebookPen, Package, Paperclip, Users } from 'lucide-react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { registerComponent } from '@open-mercato/shared/modules/widgets/component-registry'
 import { useRegisteredComponent } from '@open-mercato/ui/backend/injection/useRegisteredComponent'
 import { resolveInjectedIcon } from '@open-mercato/ui/backend/injection/resolveInjectedIcon'
 import { DetailTabRail } from './DetailTabRail'
 
-export const DEAL_DETAIL_TAB_IDS = ['activities', 'people', 'companies', 'notes', 'files', 'changelog'] as const
+export const DEAL_DETAIL_TAB_IDS = ['activities', 'people', 'companies', 'lines', 'notes', 'files', 'changelog'] as const
 
 export type DealTabId =
   | 'activities'
   | 'people'
   | 'companies'
+  | 'lines'
   | 'notes'
   | 'files'
   | 'changelog'
@@ -41,7 +42,7 @@ export type DealDetailTabsProps = {
   children: React.ReactNode
 }
 
-const SUPPORTED_TAB_IDS = new Set<DealTabId>(['activities', 'people', 'companies', 'notes', 'files', 'changelog'])
+const SUPPORTED_TAB_IDS = new Set<DealTabId>(DEAL_DETAIL_TAB_IDS)
 
 export function resolveLegacyTab(tab: string | null | undefined, knownTabIds?: Iterable<string>): DealTabId {
   if (!tab) return 'activities'
@@ -86,6 +87,11 @@ function DefaultDealDetailTabs({
         label: t('customers.deals.detail.tabs.companies', 'Companies'),
         icon: <Building2 className="size-4" />,
         count: formatTabCount(companiesCount),
+      },
+      {
+        id: 'lines',
+        label: t('customers.deals.detail.tabs.lines'),
+        icon: <Package className="size-4" />,
       },
       {
         id: 'notes',

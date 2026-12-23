@@ -23,6 +23,7 @@ import { resolveRedoSnapshot } from '@open-mercato/shared/lib/commands/redo'
 import { SalesOrder, SalesOrderAdjustment, SalesOrderLine, SalesReturn, SalesReturnLine } from '../data/entities'
 import { mapOrderLineEntityToSnapshot } from '../lib/lineSnapshots'
 import { loadShippedQuantityByLine } from '../lib/shipments/snapshots'
+import { enforceSalesDocumentWorkflowPolicy } from '../lib/documentWorkflowPolicy'
 import { computeAvailableReturnQuantity } from '../lib/returnQuantity'
 import { assertOrderRecurrenceUnlocked } from '../lib/recurringOrderGuard'
 import {
@@ -706,6 +707,8 @@ const createReturnCommand: CommandHandler<ReturnCreateInput, { returnId: string 
       await enforceSalesDocumentOptimisticLock(ctx, order, SALES_RESOURCE_KIND_ORDER)
       await assertOrderRecurrenceUnlocked(tx, order, 'return')
 
+      const workflowPolicy = await enforceSalesDocumentWorkflowPolicy(ctx, order, 'return')
+
       const orderLines = await findWithDecryption(
         tx,
         SalesOrderLine,
@@ -715,10 +718,15 @@ const createReturnCommand: CommandHandler<ReturnCreateInput, { returnId: string 
       )
       const lineMap = new Map(orderLines.map((line) => [line.id, line]))
 
-      const shippedByLine = await loadShippedQuantityByLine(tx, order.id, {
-        tenantId: input.tenantId,
-        organizationId: input.organizationId,
-      })
+      const shippedByLine = await loadShippedQuantityByLine(
+        tx,
+        order.id,
+        {
+          tenantId: input.tenantId,
+          organizationId: input.organizationId,
+        },
+        workflowPolicy ? { allowedShipmentStatuses: workflowPolicy.returnableShipmentStatuses } : undefined,
+      )
 
       requested.forEach(({ orderLineId, quantity }) => {
         const line = lineMap.get(orderLineId)

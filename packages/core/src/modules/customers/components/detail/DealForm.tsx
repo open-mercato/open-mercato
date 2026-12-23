@@ -829,6 +829,7 @@ export function DealForm({
   const [pending, setPending] = React.useState(false)
   const initialOrganizationId = initialValues?.organizationId
   const dealOrganizationId = typeof initialOrganizationId === 'string' ? initialOrganizationId : null
+  const hasCalculatedValue = initialValues?.valueMode === 'line_items'
   const hasInitialDealType = Object.prototype.hasOwnProperty.call(initialValues ?? {}, 'dealType')
   const {
     data: currencyDictionaryData,
@@ -1060,6 +1061,7 @@ export function DealForm({
       type: 'decimal',
       layout: 'half',
       parseValue: parseDealAmount,
+      ...(hasCalculatedValue ? { readOnly: true, description: t('customers.deals.lineItems.source.calculated') } : {}),
     },
     {
       id: 'valueCurrency',
@@ -1166,7 +1168,7 @@ export function DealForm({
         />
       ),
     } as CrudField,
-  ], [canManageCustomerSettings, canManageDictionaries, currencyDictionaryLabels, dealOrganizationId, fetchCurrencyOptions, resolvedCurrencyError, pipelines, pipelineStages, dealId, initialPipelineId, dictionaryLabels.status, disabled, fetchCompaniesByIds, fetchPeopleByIds, hasInitialDealType, initialOwnerOption, mode, searchCompanies, searchPeople, t])
+  ], [canManageCustomerSettings, canManageDictionaries, currencyDictionaryLabels, dealOrganizationId, fetchCurrencyOptions, resolvedCurrencyError, pipelines, pipelineStages, dealId, initialPipelineId, dictionaryLabels.status, disabled, fetchCompaniesByIds, fetchPeopleByIds, hasCalculatedValue, hasInitialDealType, initialOwnerOption, mode, searchCompanies, searchPeople, t])
 
   const groups = React.useMemo<CrudFormGroup[]>(() => {
     const nextGroups: CrudFormGroup[] = [
@@ -1272,9 +1274,11 @@ export function DealForm({
           pipelineStage: parsed.data.pipelineStage || undefined,
           pipelineId: parsed.data.pipelineId || undefined,
           pipelineStageId: parsed.data.pipelineStageId || undefined,
-          valueAmount:
-            typeof parsed.data.valueAmount === 'string' ? decimalToNumber(parsed.data.valueAmount) : undefined,
-          valueAmountExact: parsed.data.valueAmount,
+          ...(hasCalculatedValue ? {} : {
+            valueAmount:
+              typeof parsed.data.valueAmount === 'string' ? decimalToNumber(parsed.data.valueAmount) : undefined,
+            valueAmountExact: parsed.data.valueAmount,
+          }),
           valueCurrency: parsed.data.valueCurrency || undefined,
           probability:
             typeof parsed.data.probability === 'number' ? parsed.data.probability : undefined,
@@ -1305,7 +1309,7 @@ export function DealForm({
         setPending(false)
       }
     },
-    [hasInitialDealType, isSubmitting, mode, onSubmit, pending, showAssociationsGroup, t],
+    [hasCalculatedValue, hasInitialDealType, isSubmitting, mode, onSubmit, pending, showAssociationsGroup, t],
   )
 
   return (
