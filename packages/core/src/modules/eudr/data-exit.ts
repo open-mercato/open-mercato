@@ -131,7 +131,8 @@ const EUDR_RISK_CRITERIA_ALLOWED_PATHS = [
  *   Supporting compliance evidence files referenced via `attachment_ids` (and
  *   linked `attachments:attachment` rows) are owned and enumerated by the
  *   `attachments` module's `attachments.files` external object source; annual
- *   CSV reports and statement export bundles are computed on the fly in HTTP
+ *   Exclude filed_packet (encrypted nested data), filed_risk and evidence_digest.
+ *   CSV reports and draft statement export bundles are computed on the fly in HTTP
  *   responses and never persisted.
  */
 export const dataExit: DataExitModuleDeclaration = {

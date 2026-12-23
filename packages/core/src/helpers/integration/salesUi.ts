@@ -1044,6 +1044,7 @@ export async function addCustomLine(page: Page, options: AddLineOptions): Promis
   const customLineButton = dialog.getByRole('button', { name: /Custom line/i });
   await expect(customLineButton).toBeVisible({ timeout: TEST_WAIT_TIMEOUT_MS });
   await customLineButton.click();
+  await expect(dialog.getByText(/^Loading items(?:…|\.\.\.)$/i)).toBeHidden({ timeout: TEST_WAIT_TIMEOUT_MS });
 
   const nameInput = dialog.getByLabel('Name', { exact: false });
   await waitForDialogFieldReady(dialog, nameInput);
