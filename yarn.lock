@@ -24354,16 +24354,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"cron-parser@npm:5.7.0":
-  version: 5.7.0
-  resolution: "cron-parser@npm:5.7.0"
-  dependencies:
-    luxon: "npm:^3.7.2"
-  checksum: 10/40a10ac050d72084e4d9478d0c322942369c01a4c6f0fd818f05d326f928357165d4a1099c752eedcba58e92ea9a3ef40b200e5a23bad678a879115fdc542919
-  languageName: node
-  linkType: hard
-
-"cron-parser@npm:^5.10.1":
+"cron-parser@npm:5.10.1, cron-parser@npm:^5.10.1":
   version: 5.10.1
   resolution: "cron-parser@npm:5.10.1"
   dependencies:
