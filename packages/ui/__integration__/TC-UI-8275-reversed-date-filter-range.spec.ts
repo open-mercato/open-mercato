@@ -35,6 +35,7 @@ const cases = [
 
 for (const scenario of cases) {
   test(`TC-UI-8275: ${scenario.locale} advanced date filter rejects reversed between range and applies once corrected`, async ({ page, request }) => {
+    test.slow()
     const token = await getAuthToken(request)
     const suffix = randomUUID().slice(0, 8)
     const displayName = `QA 8275 ${scenario.locale} ${suffix}`
@@ -65,10 +66,17 @@ for (const scenario of cases) {
     page.on('request', onRequest)
 
     try {
+      await page.setViewportSize({ width: 1440, height: 900 })
       await setAuthSessionCookies(page, token, { locale: scenario.locale })
       const query = new URLSearchParams({ search: displayName })
       await page.goto(`/backend/customers/people?${query.toString()}`, { waitUntil: 'domcontentloaded' })
       await expect(page.getByText(displayName, { exact: true }).first()).toBeVisible({ timeout: 15_000 })
+
+      const warningDismiss = page.locator('[data-slot="alert"][data-status="warning"] [data-slot="alert-dismiss"]').first()
+      if (await warningDismiss.isVisible({ timeout: 1_500 }).catch(() => false)) {
+        await warningDismiss.click()
+        await expect(warningDismiss).toBeHidden({ timeout: 5_000 })
+      }
 
       const dates = await page.evaluate(() => {
         const fmt = new Intl.DateTimeFormat('en-CA', { year: 'numeric', month: '2-digit', day: '2-digit' })
@@ -89,7 +97,10 @@ for (const scenario of cases) {
       const searchInput = page.getByPlaceholder(scenario.fieldSearchPlaceholder).first()
       await expect(searchInput).toBeVisible({ timeout: 5_000 })
       await searchInput.fill(scenario.fieldLabel)
-      await page.getByRole('option', { name: scenario.fieldLabel, exact: true }).first().click()
+      const fieldOption = page.getByRole('option', { name: scenario.fieldLabel, exact: true }).first()
+      await expect(fieldOption).toBeVisible({ timeout: 5_000 })
+      await expect(fieldOption).toHaveAttribute('aria-selected', 'true')
+      await searchInput.press('Enter')
 
       const operatorTrigger = panel.getByLabel(scenario.operatorAriaLabel, { exact: true }).first()
       await operatorTrigger.click()

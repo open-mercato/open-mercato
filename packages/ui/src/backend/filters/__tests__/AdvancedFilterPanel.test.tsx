@@ -451,6 +451,44 @@ describe('AdvancedFilterPanel', () => {
     expect(screen.getByTestId('advanced-filter-save-trigger')).toBeDisabled()
   })
 
+  it('shows plural attention banner when multiple errors include an invalid date range', () => {
+    const mixedFields: FilterFieldDef[] = [
+      { key: 'created_at', label: 'Created', type: 'date', group: 'Dates' },
+      { key: 'name', label: 'Name', type: 'text', group: 'CRM' },
+    ]
+    const tree = {
+      root: {
+        id: 'r',
+        type: 'group' as const,
+        combinator: 'and' as const,
+        children: [
+          { id: 'date-rule', type: 'rule' as const, field: 'created_at', operator: 'between' as const, value: ['2026-10-13', '2026-10-11'] },
+          { id: 'name-rule', type: 'rule' as const, field: 'name', operator: 'contains' as const, value: '' },
+        ],
+      },
+    }
+    render(
+      <AdvancedFilterPanel
+        fields={mixedFields}
+        value={tree}
+        onChange={() => {}}
+        onApply={() => {}}
+        onClear={() => {}}
+        pendingErrors={[
+          { ruleId: 'date-rule', messageKey: 'ui.advancedFilter.error.betweenReversed', message: 'End date must be on or after start date' },
+          { ruleId: 'name-rule', messageKey: 'ui.advancedFilter.error.missingValue', message: 'Pick a value to apply this filter' },
+        ]}
+        userId="u1"
+        presets={[]}
+        open
+        onOpenChange={() => {}}
+        triggerRef={{ current: null }}
+      />,
+    )
+
+    expect(screen.getByTestId('filter-validation-banner')).toHaveTextContent(/2 filters need attention/i)
+  })
+
   it('blocks applying a reversed date range through useAdvancedFilterTree and applies once corrected', () => {
     const dateFields: FilterFieldDef[] = [{ key: 'created_at', label: 'Created', type: 'date', group: 'Dates' }]
     const appliedTrees: unknown[] = []
