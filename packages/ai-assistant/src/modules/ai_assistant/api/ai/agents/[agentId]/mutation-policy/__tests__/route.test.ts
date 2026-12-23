@@ -1,3 +1,4 @@
+import { reportAiAssistantError } from '../../../../../../lib/report-ai-assistant-error'
 import type { AiAgentDefinition } from '../../../../../../lib/ai-agent-definition'
 import {
   resetAgentRegistryForTests,
@@ -10,6 +11,8 @@ const createRequestContainerMock = jest.fn()
 const repoGetMock = jest.fn()
 const repoSetMock = jest.fn()
 const repoClearMock = jest.fn()
+
+jest.mock('../../../../../../lib/report-ai-assistant-error')
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: (...args: unknown[]) => authMock(...args),
@@ -106,6 +109,32 @@ describe('mutation-policy route (Step 5.4)', () => {
 
   afterAll(() => {
     resetAgentRegistryForTests()
+  })
+
+  it.each([
+    ['GET', GET, repoGetMock, 'load'],
+    ['POST', POST, repoSetMock, 'save'],
+    ['DELETE', DELETE, repoClearMock, 'clear'],
+  ] as const)('returns a generic 500 for an unexpected %s failure', async (method, handler, repository, operation) => {
+    seedAgentRegistryForTests([makeAgent({
+      id: 'catalog.assistant',
+      moduleId: 'catalog',
+      mutationPolicy: 'confirm-required',
+    })])
+    const failure = new Error('Mock repository failure')
+    repository.mockRejectedValueOnce(failure)
+
+    const response = await handler(
+      buildRequest({ mutationPolicy: 'read-only' }, method) as Parameters<typeof handler>[0],
+      buildParams('catalog.assistant'),
+    )
+
+    expect(response.status).toBe(500)
+    expect(await response.json()).toEqual({
+      error: `Failed to ${operation} mutationPolicy override.`,
+      code: 'internal_error',
+    })
+    expect(reportAiAssistantError).toHaveBeenCalledWith(failure, `ai_assistant.mutation_policy_${operation}_failed`)
   })
 
   describe('GET', () => {

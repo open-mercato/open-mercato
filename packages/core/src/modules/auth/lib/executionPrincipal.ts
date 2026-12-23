@@ -153,7 +153,7 @@ export async function provisionExecutionPrincipal(
       })
       trx.persist(user)
       await trx.flush()
-    } else if (user.kind === 'human') {
+    } else if (user.kind !== 'service' && user.kind !== 'agent') {
       // Defensive: a row resolved by the deterministic principal email must never
       // be a human account. Never silently repurpose one.
       throw new Error('[internal] resolved a human User for an execution principal')
@@ -236,9 +236,10 @@ export async function resolveExecutionPrincipalUserId(
   const user = await findOneWithDecryption(
     em,
     User,
-    { emailHash: { $in: emailHashLookupValues(email) }, tenantId, deletedAt: null },
+    { emailHash: { $in: emailHashLookupValues(email) }, tenantId, kind: { $in: ['service', 'agent'] }, deletedAt: null },
     {},
     { tenantId, organizationId },
   )
-  return user?.id ?? null
+  if (!user || (user.kind !== 'service' && user.kind !== 'agent')) return null
+  return user.id
 }

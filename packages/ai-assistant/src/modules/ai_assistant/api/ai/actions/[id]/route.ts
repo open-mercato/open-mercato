@@ -13,6 +13,7 @@ import { evaluateExecutingReconciliation } from '../../../../lib/pending-action-
 import { AI_PENDING_ACTION_APPROVE_FEATURE } from '../../../../lib/pending-action-types'
 import { ensureModuleToolsLoaded } from '../../../../lib/tool-loader'
 import { toolRegistry } from '../../../../lib/tool-registry'
+import { reportAiAssistantError } from '../../../../lib/report-ai-assistant-error'
 
 const logger = createLogger('ai_assistant')
 
@@ -166,10 +167,7 @@ export async function GET(req: NextRequest, context: RouteContext): Promise<Resp
     return NextResponse.json(action)
   } catch (error) {
     logger.error('AI Pending Action GET — Failure', { err: error })
-    return jsonError(
-      500,
-      error instanceof Error ? error.message : 'Failed to load pending action.',
-      'internal_error',
-    )
+    reportAiAssistantError(error, 'ai_assistant.pending_action_load_failed')
+    return jsonError(500, 'Failed to load pending action.', 'internal_error')
   }
 }

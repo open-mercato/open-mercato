@@ -131,4 +131,35 @@ describe('instantiateAdapter', () => {
     const result = instantiateAdapter(bogus, { apiKey: 'k' })
     expect(result.error).toContain('does not implement SearchAdapter')
   })
+
+  it('passes non-empty host capabilities separately from tenant options', () => {
+    const createAdapter = jest.fn((_options: { apiKey: string }, _host?: Readonly<Record<string, unknown>>) =>
+      createFakeAdapter({ id: 'working' }),
+    )
+    const entry = {
+      packageName: 'pkg',
+      module: { ...workingModule, createAdapter } as unknown as AdapterModule<unknown>,
+    }
+
+    const host = { sidecar: { callTimeoutMs: 500 } }
+    const result = instantiateAdapter(entry, { apiKey: 'k', sidecar: { sidecarPath: '--eval=evil' } }, host)
+
+    expect(result.error).toBeUndefined()
+    expect(createAdapter).toHaveBeenCalledTimes(1)
+    expect(createAdapter).toHaveBeenCalledWith({ apiKey: 'k' }, host)
+  })
+
+  it('omits the second argument when host capabilities are absent or empty', () => {
+    const createAdapter = jest.fn((_options: { apiKey: string }) => createFakeAdapter({ id: 'working' }))
+    const entry = {
+      packageName: 'pkg',
+      module: { ...workingModule, createAdapter } as unknown as AdapterModule<unknown>,
+    }
+
+    instantiateAdapter(entry, { apiKey: 'k' })
+    expect(createAdapter).toHaveBeenLastCalledWith({ apiKey: 'k' })
+
+    instantiateAdapter(entry, { apiKey: 'k' }, {})
+    expect(createAdapter).toHaveBeenLastCalledWith({ apiKey: 'k' })
+  })
 })

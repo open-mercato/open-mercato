@@ -1,9 +1,16 @@
+import { randomUUID } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { z } from 'zod'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { CustomerEntity, CustomerInteraction } from '../data/entities'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+import { CustomerEmailConversationShare, CustomerEntity, CustomerInteraction } from '../data/entities'
 import { findPeopleByAddresses, normalizeAddresses } from './findPeopleByAddresses'
 import { emitCustomersEvent } from '../events'
 import { INTERACTION_STATUS_COMPLETED } from './interactionStatus'
+import { CRM_OUTREACH_POLICY_ID } from './outreachSuppression'
+import { NO_EMAIL_BROWSER_RECIPIENT } from './visibilityFilter'
 
 /**
  * Shared implementation for the link-channel-message subscribers.
@@ -50,6 +57,10 @@ type SubscriberContext = {
 // ── Constants ─────────────────────────────────────────────────────────────
 
 const POSTGRES_UNIQUE_VIOLATION = '23505'
+// Matches `SEND_AS_USER_SOURCE_ENTITY_TYPE` in `messages` without importing
+// from that optional module (`wms` enables `customers` without `messages`).
+// Pinned against the canonical export in `link-channel-message.test.ts`.
+const SEND_AS_USER_SOURCE_ENTITY_TYPE = 'communication_channels.send_as_user'
 
 // ── Main handler ──────────────────────────────────────────────────────────
 
@@ -65,7 +76,9 @@ export default async function handler(
   if (typeof payload.tenantId !== 'string' || !payload.tenantId) return
 
   const tenantId = payload.tenantId
-  const organizationId = payload.organizationId ?? null
+  const organizationId = typeof payload.organizationId === 'string' && payload.organizationId.trim().length > 0
+    ? payload.organizationId.trim()
+    : null
   // CustomerEntity and CustomerInteraction are organization-scoped. Without an
   // organization id, fail closed instead of linking tenant-wide by email/thread.
   if (!organizationId) return
@@ -103,6 +116,7 @@ export default async function handler(
   //
   // We look up the channel only when channelId is provided in the event payload.
   let channelUserId: string | null = null
+  let channelShared = false
   // Denormalized onto each interaction so a read path can ask "is this row's
   // channel shared?" without a three-join hop. NULL when the event carried no
   // channelId — every predicate treats that as not shared (fail closed).
@@ -115,11 +129,21 @@ export default async function handler(
       { id: payload.channelId, tenantId, organizationId } as any,
       undefined,
       dscope,
-    )) as { userId?: string | null } | null
+    )) as { userId?: string | null; visibility?: string | null; deletedAt?: Date | null } | null
     channelUserId = channel?.userId ?? null
+    channelShared = channel?.visibility === 'shared' && !channel.deletedAt
   }
 
-  const occurredAt = await resolveEmailOccurredAt(em, link, tenantId, organizationId, payload)
+  const message = typeof link.messageId === 'string'
+    ? await findOneWithDecryption(
+        em,
+        'Message' as never,
+        { id: link.messageId, ...dscope, deletedAt: null } as never,
+        undefined,
+        dscope,
+      ) as LinkedMessage | null
+    : null
+  const occurredAt = resolveEmailOccurredAt(message, payload)
 
   // ── (3) Collect recipient addresses ───────────────────────────────────
   //
@@ -159,34 +183,19 @@ export default async function handler(
 
   const normalized = normalizeAddresses(rawAddresses as string[])
 
-  // ── (4) Optional explicit crmPersonId hint ────────────────────────────
-  //
-  // The outbound compose route stores `crmPersonId` in channelMetadata so the
-  // subscriber can link to the intended Person even if their address isn't in
-  // the recipient list (e.g. typo in To: field).
-  const crmPersonIdHint =
-    typeof metaJson?.crmPersonId === 'string' ? (metaJson!.crmPersonId as string) : null
-
-  // Defense-in-depth: the crmPersonId hint is written by the compose route
-  // (which already verifies tenant ownership), but the subscriber MUST re-verify
-  // the hinted Person belongs to THIS tenant before linking. Otherwise a stale or
-  // forged hint could attach an interaction to a Person in another tenant.
-  let crmPersonId: string | null = null
-  if (crmPersonIdHint) {
-    const hintedPerson = await findOneWithDecryption(
-      em,
-      CustomerEntity,
-      { id: crmPersonIdHint, kind: 'person', tenantId, organizationId, deletedAt: null } as any,
-      undefined,
-      dscope,
-    )
-    if (hintedPerson) crmPersonId = crmPersonIdHint
-  }
+  const crmPersonId = await resolveAuthorizedComposePerson(em, ctx, {
+    scope: dscope,
+    link,
+    message,
+    metadata: metaJson,
+    channelId: resolvedChannelId,
+    channelUserId,
+  })
 
   // Early exit: no addresses AND no hint → nothing to link.
   if (normalized.length === 0 && !crmPersonId) {
     // Before giving up, try threading-inheritance (TC-CRM-EMAIL-005).
-    await handleThreadingInheritance(em, link, linkId, tenantId, organizationId, channelUserId, resolvedChannelId, metaJson, payloadJson, occurredAt)
+    await handleThreadingInheritance(em, link, linkId, tenantId, organizationId, channelUserId, resolvedChannelId, channelShared, metaJson, payloadJson, occurredAt)
     return
   }
 
@@ -197,18 +206,11 @@ export default async function handler(
 
   if (personIdSet.size === 0) {
     // Try threading-inheritance before giving up.
-    await handleThreadingInheritance(em, link, linkId, tenantId, organizationId, channelUserId, resolvedChannelId, metaJson, payloadJson, occurredAt)
+    await handleThreadingInheritance(em, link, linkId, tenantId, organizationId, channelUserId, resolvedChannelId, channelShared, metaJson, payloadJson, occurredAt)
     return
   }
 
-  // ── (6) Determine visibility ──────────────────────────────────────────
-  //
-  // Priority order:
-  //   1. Explicit `crmVisibility` in channelMetadata (set by compose route)
-  //   2. Channel owner: 'private' if user-scoped, 'shared' if tenant-scoped
-  const linkDirection =
-    link.direction === 'inbound' || link.direction === 'outbound' ? link.direction : null
-  const visibility: 'private' | 'shared' = resolveVisibility(metaJson, channelUserId, linkDirection)
+  const visibility = resolveVisibility(channelUserId, crmPersonId ? metaJson?.crmVisibility : undefined)
 
   // ── (7) Extract subject / body / timestamps ───────────────────────────
   const subject =
@@ -244,6 +246,7 @@ export default async function handler(
       visibility,
       channelProviderKey: providerKey,
       channelId: resolvedChannelId,
+      channelShared,
     },
   )
 }
@@ -267,9 +270,10 @@ async function handleThreadingInheritance(
   _link: Record<string, unknown>,
   linkId: string,
   tenantId: string,
-  organizationId: string | null,
+  organizationId: string,
   channelUserId: string | null,
   channelId: string | null,
+  channelShared: boolean,
   metaJson: Record<string, unknown> | null,
   payloadJson: Record<string, unknown> | null,
   occurredAt: Date | null,
@@ -292,7 +296,7 @@ async function handleThreadingInheritance(
   // "Send separately" links are skipped: each recipient's copy is private to its
   // Person, so a reply inherits it only through its own Message-ID (fallback below).
   const inboundMessageId = typeof _link.messageId === 'string' ? _link.messageId : null
-  if (inboundMessageId && organizationId) {
+  if (inboundMessageId) {
     const threadPersonRows = (await em.getConnection().execute(
       `SELECT DISTINCT ci.entity_id AS entity_id
        FROM messages inbound_m
@@ -354,14 +358,10 @@ async function handleThreadingInheritance(
         body: bodyText,
         authorUserId: channelUserId,
         occurredAt,
-        // Single source of truth for the ingestion default (see resolveVisibility).
-        // The threading-inheritance path deliberately passes no metadata and no
-        // direction: a reply is matched by parent-thread lookup and its metadata is
-        // provider-derived, so it must never be able to downgrade privacy via the
-        // `crmVisibility` override.
-        visibility: resolveVisibility(null, channelUserId, null),
+        visibility: resolveVisibility(channelUserId),
         channelProviderKey: providerKey,
         channelId,
+        channelShared,
       })
       return
     }
@@ -439,9 +439,7 @@ async function handleThreadingInheritance(
 
   if (inheritedPersonIdSet.size === 0) return
 
-  // Same single source of truth as the primary ingestion path; no metadata and no
-  // direction on the inheritance path (see the sibling call above).
-  const visibility: 'private' | 'shared' = resolveVisibility(null, channelUserId, null)
+  const visibility = resolveVisibility(channelUserId)
   const link = _link
   const inheritedMeta = (link.channelMetadata ?? null) as Record<string, unknown> | null
   const subject =
@@ -464,27 +462,65 @@ async function handleThreadingInheritance(
       visibility,
       channelProviderKey: providerKey,
       channelId,
+      channelShared,
     },
   )
 }
 
-async function resolveEmailOccurredAt(
-  em: EntityManager,
-  link: Record<string, unknown>,
-  tenantId: string,
-  organizationId: string | null,
-  payload: LinkChannelMessagePayload,
-): Promise<Date | null> {
-  const message = typeof link.messageId === 'string'
-    ? await findOneWithDecryption(
-        em,
-        'Message' as never,
-        { id: link.messageId, tenantId, organizationId, deletedAt: null } as never,
-        undefined,
-        { tenantId, organizationId },
-      ) as { sentAt?: Date | null } | null
-    : null
+type LinkedMessage = {
+  sentAt?: Date | null
+  senderUserId?: string
+  sourceEntityType?: string | null
+  sourceEntityId?: string | null
+}
 
+async function resolveAuthorizedComposePerson(
+  em: EntityManager,
+  ctx: SubscriberContext,
+  { scope, link, message, metadata, channelId, channelUserId }: {
+    scope: { tenantId: string; organizationId: string }
+    link: Record<string, unknown>
+    message: LinkedMessage | null
+    metadata: Record<string, unknown> | null
+    channelId: string | null
+    channelUserId: string | null
+  },
+): Promise<string | null> {
+  if (
+    link.direction !== 'outbound' ||
+    !channelId || !channelUserId ||
+    message?.senderUserId !== channelUserId ||
+    message.sourceEntityType !== SEND_AS_USER_SOURCE_ENTITY_TYPE ||
+    message.sourceEntityId !== channelId
+  ) return null
+
+  const personId = z.string().uuid().safeParse(metadata?.crmPersonId)
+  if (!personId.success) return null
+  const policyIds = metadata?.outboundRequiredPolicyIds
+  const policyContext = metadata?.outboundPolicyContext
+  if (
+    !Array.isArray(policyIds) || !policyIds.includes(CRM_OUTREACH_POLICY_ID) ||
+    !policyContext || typeof policyContext !== 'object' ||
+    !('personId' in policyContext) || policyContext.personId !== personId.data
+  ) return null
+
+  const rbac = tryResolve<Pick<RbacService, 'userHasAllFeatures'>>(ctx, 'rbacService')
+  if (!(await rbac?.userHasAllFeatures(channelUserId, ['customers.email.compose'], scope))) return null
+
+  const person = await findOneWithDecryption(
+    em,
+    CustomerEntity,
+    { id: personId.data, kind: 'person', ...scope, deletedAt: null },
+    undefined,
+    scope,
+  )
+  return person ? personId.data : null
+}
+
+function resolveEmailOccurredAt(
+  message: LinkedMessage | null,
+  payload: LinkChannelMessagePayload,
+): Date | null {
   if (message) return message.sentAt ?? null
   const carried = payload.providerTimestamp
   const providerTimestamp = carried instanceof Date
@@ -498,7 +534,7 @@ async function resolveEmailOccurredAt(
 interface InteractionData {
   linkId: string
   tenantId: string
-  organizationId: string | null
+  organizationId: string
   interactionType: string
   title: string | null
   body: string | null
@@ -512,6 +548,46 @@ interface InteractionData {
    * (the predicate then treats the row as not shared — fail closed).
    */
   channelId: string | null
+  channelShared: boolean
+}
+
+async function loadOwnSharedPersonIds(
+  em: EntityManager,
+  scope: { tenantId: string; organizationId: string },
+  ownerUserId: string,
+  personIds: readonly string[],
+): Promise<Set<string>> {
+  if (personIds.length === 0) return new Set()
+  try {
+    const rows = (await em.find(CustomerEmailConversationShare, {
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+      ownerUserId,
+      personEntity: { $in: [...personIds] },
+      deletedAt: null,
+    } as never)) as unknown as Array<{ personEntity?: string | { id?: string | null } | null }>
+    const sharedPersonIds = new Set<string>()
+    if (!Array.isArray(rows)) return sharedPersonIds
+    for (const row of rows) {
+      const personId = typeof row?.personEntity === 'string'
+        ? row.personEntity
+        : row?.personEntity?.id
+      if (typeof personId === 'string' && personId.length > 0) {
+        sharedPersonIds.add(personId)
+      }
+    }
+    return sharedPersonIds
+  } catch (error: unknown) {
+    try {
+      getTelemetryRuntime()?.reportError(error, {
+        module: 'customers',
+        code: 'customers.email_link_share_lookup_failed',
+      })
+    } catch {
+      /* telemetry failures must not abort email linking */
+    }
+    return new Set()
+  }
 }
 
 async function persistInteractions(
@@ -519,6 +595,7 @@ async function persistInteractions(
   personIdSet: Set<string>,
   data: InteractionData,
 ): Promise<void> {
+  const persisted: Array<{ personId: string; interactionId: string }> = []
   for (const personId of personIdSet) {
     // Fork per row so a unique-violation on one row doesn't poison the identity
     // map for subsequent rows. The parent em's connection pool is reused.
@@ -558,15 +635,33 @@ async function persistInteractions(
       // Duplicate (retried delivery) — already linked, skip the refresh signal.
       continue
     }
-    // Live-refresh signal for the CRM Person page (clientBroadcast → SSE). The
-    // interaction is already persisted, so a failed emit must not abort linking
-    // or fail this persistent (retried) subscriber.
+    persisted.push({ personId, interactionId: interaction.id })
+  }
+
+  if (persisted.length === 0) return
+
+  const authorUserId = typeof data.authorUserId === 'string' && data.authorUserId.trim().length > 0
+    ? data.authorUserId.trim()
+    : null
+  const sharedPersonIds = data.visibility === 'private' && !data.channelShared && authorUserId
+    ? await loadOwnSharedPersonIds(
+        em,
+        { tenantId: data.tenantId, organizationId: data.organizationId },
+        authorUserId,
+        persisted.map((entry) => entry.personId),
+      )
+    : new Set<string>()
+
+  for (const { personId, interactionId } of persisted) {
+    const shared = data.visibility === 'shared' || data.channelShared || sharedPersonIds.has(personId)
     try {
       await emitCustomersEvent('customers.email.linked', {
         personId,
-        interactionId: interaction.id,
+        interactionId,
         tenantId: data.tenantId,
         organizationId: data.organizationId,
+        refreshId: randomUUID(),
+        ...(!shared ? { recipientUserId: authorUserId ?? NO_EMAIL_BROWSER_RECIPIENT } : {}),
       })
     } catch {
       /* swallow — UI refresh signal is non-critical */
@@ -575,18 +670,10 @@ async function persistInteractions(
 }
 
 function resolveVisibility(
-  metaJson: Record<string, unknown> | null,
   channelUserId: string | null,
-  direction: 'inbound' | 'outbound' | null,
+  composeVisibility?: unknown,
 ): 'private' | 'shared' {
-  // The explicit `crmVisibility` override is written ONLY by the outbound compose
-  // route. Inbound `channelMetadata` is provider-derived (and therefore attacker-
-  // influenceable), so it MUST NOT be able to downgrade a user-owned channel's
-  // inbound mail from private → shared. Honor the override on outbound only.
-  if (direction === 'outbound') {
-    if (metaJson?.crmVisibility === 'shared') return 'shared'
-    if (metaJson?.crmVisibility === 'private') return 'private'
-  }
+  if (composeVisibility === 'shared' || composeVisibility === 'private') return composeVisibility
   // Tenant-scoped channels (no userId) → shared; user-scoped → private.
   return channelUserId ? 'private' : 'shared'
 }

@@ -137,6 +137,78 @@ describe('htmlToText', () => {
     // &amp;nbsp; -> &nbsp; (literal), the produced "&nbsp;" must not become a space.
     expect(htmlToText('<p>x&amp;nbsp;y</p>')).toBe('x&nbsp;y')
   })
+
+  it('preserves line breaks, paragraphs, stray <, and non-matching tag prefixes', () => {
+    expect(htmlToText('<p>Line 1<br>Line 2<br />Line 3</p><p>Next</p>')).toBe('Line 1\nLine 2\nLine 3\n\nNext')
+    expect(htmlToText('a < b')).toBe('a < b')
+    expect(htmlToText('<b>hi</b> a < b')).toBe('hi a < b')
+    expect(htmlToText('a<scripting>keep</scripting>b')).toBe('akeepb')
+    expect(htmlToText('a<script>x</scripting>alert(1)</script>b')).toBe('a b')
+  })
+
+  it('does not drift tag offsets when preceding Unicode expands under toLowerCase', () => {
+    // U+0130 ('İ') lowercases to two UTF-16 code units ('i\u0307') in JS.
+    expect(htmlToText('İ<script>alert(1)</script>ok')).toBe('İ ok')
+  })
+
+  it('converts 200,000 unmatched < characters in linear time without stalling', () => {
+    const payload = '<'.repeat(200_000)
+    const start = performance.now()
+    const result = htmlToText(payload)
+    const elapsedMs = performance.now() - start
+
+    expect(result).toBe(payload)
+    expect(elapsedMs).toBeLessThan(500)
+  })
+
+  it('handles nested angle brackets, hostile script tails, comments, and normal tag runs in linear time', () => {
+    const cases: Array<{ name: string; input: string; assert: (out: string) => void }> = [
+      {
+        name: 'nested <<<...>>>',
+        input: '<'.repeat(100_000) + '>'.repeat(100_000),
+        assert: (out) => {
+          expect(out).toBe('>'.repeat(99_999))
+          expect(out).not.toContain('<')
+        },
+      },
+      {
+        name: 'unterminated </script tails in stripTagBlocks',
+        input: `prefix<script>${'</script '.repeat(30_000)}`,
+        assert: (out) => expect(out).toBe('prefix'),
+      },
+      {
+        name: 'unterminated </style tails in stripTagBlocks',
+        input: `prefix<style>${'</style '.repeat(30_000)}`,
+        assert: (out) => expect(out).toBe('prefix'),
+      },
+      {
+        name: 'deeply split script reconstruction attempt',
+        input: `${'<scr'.repeat(20_000)}<script>alert(1)</script>${'ipt>'.repeat(20_000)}`,
+        assert: (out) => {
+          expect(out).not.toContain('<')
+          expect(out).not.toContain('alert(1)')
+        },
+      },
+      {
+        name: 'repeated unterminated HTML comments',
+        input: `ok${'<!--'.repeat(50_000)}`,
+        assert: (out) => expect(out).toBe('ok'),
+      },
+      {
+        name: 'control: 32 KB of <b> tags',
+        input: '<b>'.repeat(10_922),
+        assert: (out) => expect(out).toBe(''),
+      },
+    ]
+
+    for (const testCase of cases) {
+      const start = performance.now()
+      const output = htmlToText(testCase.input)
+      const elapsedMs = performance.now() - start
+      testCase.assert(output)
+      expect(elapsedMs).toBeLessThan(500)
+    }
+  })
 })
 
 describe('escapeQuotes', () => {

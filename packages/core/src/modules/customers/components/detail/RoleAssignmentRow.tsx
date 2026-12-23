@@ -45,6 +45,7 @@ interface RoleAssignmentRowProps {
   onUpdated: () => void
   /** Opens the shared assignment dialog in reassign mode; without it the row falls back to its inline lookup. */
   onChangeUser?: () => void
+  readOnly?: boolean
 }
 
 function formatAssignedAt(value: string | undefined, t: ReturnType<typeof useT>): string | null {
@@ -67,11 +68,12 @@ export function RoleAssignmentRow({
   onRemoved,
   onUpdated,
   onChangeUser,
+  readOnly = false,
 }: RoleAssignmentRowProps) {
   const t = useT()
   const activeOrgId = useCurrentOrganization()?.id ?? null
-  const { payload } = useBackendChrome()
-  const canManageRoles = hasFeature(payload?.grantedFeatures ?? [], 'customers.roles.manage')
+  const { payload, isReady: isChromeReady = true } = useBackendChrome()
+  const canManageRoles = !readOnly && isChromeReady && hasFeature(payload?.grantedFeatures ?? [], 'customers.roles.manage')
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const [removing, setRemoving] = React.useState(false)
   const [changingUser, setChangingUser] = React.useState(false)

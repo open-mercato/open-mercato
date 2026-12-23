@@ -407,10 +407,7 @@ export async function POST(req: NextRequest): Promise<Response> {
       )
     }
     logger.error('AI Run Object — Dispatch failure', { err: error })
-    return jsonError(
-      500,
-      error instanceof Error ? error.message : 'Agent object dispatch failed.',
-      'internal_error',
-    )
+    reportAiAssistantError(error, 'ai_assistant.run_object_dispatch_failed')
+    return jsonError(500, 'Agent object dispatch failed.', 'internal_error')
   }
 }

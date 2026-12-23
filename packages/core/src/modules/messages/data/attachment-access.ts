@@ -15,6 +15,7 @@ import {
 } from '../lib/channelThreadAccess'
 import { MESSAGE_ATTACHMENT_ENTITY_ID } from '../lib/constants'
 import { hasOrganizationAccess } from '../lib/routeHelpers'
+import { isTechnicalSenderMessage } from '../lib/technicalSender'
 import { Message, MessageRecipient } from './entities'
 
 const uuidSchema = z.string().uuid()
@@ -91,7 +92,10 @@ async function capabilitiesForMessage(
     if (!message || signal.aborted) return denied
     if (!hasOrganizationAccess(scope.organizationId, message.organizationId)) return denied
 
-    if (message.senderUserId === actorUserId) {
+    if (
+      message.senderUserId === actorUserId
+      && !(await isTechnicalSenderMessage(container, em, scope, message))
+    ) {
       return { canRead: true, canManage: true }
     }
 

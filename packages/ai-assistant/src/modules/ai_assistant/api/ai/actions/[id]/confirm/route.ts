@@ -26,6 +26,7 @@ import {
 import { AiAgentMutationPolicyOverrideRepository } from '../../../../../data/repositories/AiAgentMutationPolicyOverrideRepository'
 import type { AiAgentMutationPolicy } from '../../../../../lib/ai-agent-definition'
 import { isKnownMutationPolicy } from '../../../../../lib/agent-policy'
+import { reportAiAssistantError } from '../../../../../lib/report-ai-assistant-error'
 
 const logger = createLogger('ai_assistant')
 
@@ -241,10 +242,7 @@ export async function POST(req: NextRequest, context: RouteContext): Promise<Res
     })
   } catch (error) {
     logger.error('AI Pending Action CONFIRM — Failure', { err: error })
-    return jsonError(
-      500,
-      error instanceof Error ? error.message : 'Failed to confirm pending action.',
-      'confirm_internal_error',
-    )
+    reportAiAssistantError(error, 'ai_assistant.pending_action_confirm_failed')
+    return jsonError(500, 'Failed to confirm pending action.', 'confirm_internal_error')
   }
 }

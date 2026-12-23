@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { isDecimalInput } from '@open-mercato/shared/lib/decimal'
+import { isDecimalInput, parseDecimal } from '@open-mercato/shared/lib/decimal'
 
 const uuid = () => z.string().uuid()
 
@@ -1137,12 +1137,25 @@ export const codeRefSchema = z
   })
   .strict()
 
+// Matches cart's `CART_QUANTITY_STORAGE_MAX` (`numeric(16,4)`) so `/api/promotions/evaluate`
+// and `/api/promotions/free-products` enforce the same line quantity ceiling as cart lines
+// and stay within JS safe-integer range for `lineQuantity`/`appliedQuantity`.
+export const MAX_EVALUATE_ITEM_QUANTITY = '999999999999.9999'
+
+const evaluateItemQuantitySchema = decimalStringSchema.refine(
+  (value) => {
+    const parsed = parseDecimal(value)
+    return parsed !== null && parsed.lte(MAX_EVALUATE_ITEM_QUANTITY)
+  },
+  `Must not exceed ${MAX_EVALUATE_ITEM_QUANTITY}`,
+)
+
 export const evaluateItemSchema = z
   .object({
     lineId: z.string().trim().min(1),
     productId: uuid(),
     variantId: uuid().nullable(),
-    quantity: decimalStringSchema,
+    quantity: evaluateItemQuantitySchema,
     unitPriceNet: decimalStringSchema,
     unitPriceGross: decimalStringSchema,
     priceIsPromotional: z.boolean(),
