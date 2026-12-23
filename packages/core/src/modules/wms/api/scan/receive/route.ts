@@ -69,6 +69,7 @@ export async function POST(request: Request) {
       routePath: 'wms/scan/receive',
       inputSchema: asnReceiveLineSchema,
       commandId: 'wms.asns.receive-line',
+      requiredFeatureSets: [['wms.receive_inventory']],
       describeResource: (input) => ({
         resourceKind: 'wms.asn',
         resourceId: input.asnId,

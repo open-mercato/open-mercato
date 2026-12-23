@@ -13,6 +13,7 @@ export async function POST(request: Request) {
     routePath: 'wms/inventory/receive',
     inputSchema: inventoryReceiveSchema,
     commandId: 'wms.inventory.receive',
+    requiredFeatureSets: [['wms.receive_inventory']],
     describeResource: (input) => ({
       resourceKind: 'wms.inventory',
       resourceId: `${input.warehouseId}:${input.locationId}:${input.catalogVariantId}`,

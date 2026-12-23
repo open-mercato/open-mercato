@@ -51,6 +51,7 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 
 import { z } from 'zod'
 import { executeWmsCustomPostRoute } from '../helpers'
+import { POST as adjustPost } from '../adjust/route'
 
 const inputSchema = z.object({
   organizationId: z.string().uuid(),
@@ -276,5 +277,38 @@ describe('executeWmsCustomPostRoute organization scoping', () => {
     expect(getAuthFromRequestMock).not.toHaveBeenCalled()
     expect(resolveOrganizationScopeForRequestMock).not.toHaveBeenCalled()
     expect(userHasAllFeaturesMock).not.toHaveBeenCalled()
+  })
+
+  it('rejects POST /api/wms/inventory/adjust targeting an allowed org where caller lacks wms.adjust_inventory (#13929)', async () => {
+    userHasAllFeaturesMock.mockImplementation(
+      async (_sub: string, features: string[], scope: { organizationId: string | null }) =>
+        scope.organizationId === selectedOrganizationId && features.includes('wms.adjust_inventory'),
+    )
+
+    const response = await adjustPost(
+      new Request('http://localhost/api/wms/inventory/adjust', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          organizationId: allowedOrganizationId,
+          warehouseId,
+          locationId: '77777777-7777-4777-8777-777777777777',
+          catalogVariantId: '88888888-8888-4888-8888-888888888888',
+          delta: 1,
+          reason: 'damage',
+          referenceType: 'manual',
+          referenceId: '99999999-9999-4999-8999-999999999999',
+          performedBy: userId,
+        }),
+      }),
+    )
+
+    expect(response.status).toBe(403)
+    expect(userHasAllFeaturesMock).toHaveBeenCalledWith(userId, ['wms.adjust_inventory'], {
+      tenantId,
+      organizationId: allowedOrganizationId,
+    })
+    expect(runRouteMutationGuardsMock).not.toHaveBeenCalled()
+    expect(commandBusExecuteMock).not.toHaveBeenCalled()
   })
 })
