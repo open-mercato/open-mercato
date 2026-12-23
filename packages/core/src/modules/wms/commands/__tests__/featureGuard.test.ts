@@ -543,6 +543,7 @@ describe('wms command target-organization feature guard (#13929)', () => {
           receivedQty: 1,
           targetReceivedQty: 1,
           qcStatus: 'failed',
+          rejectionReason: 'damaged in transit',
           performedBy: USER,
         },
         receiveCtx as never,
