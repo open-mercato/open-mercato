@@ -5,7 +5,6 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { ComposeTransactionGuard } from '@open-mercato/shared/modules/messages/compose-payload'
 import { CommunicationChannel } from '@open-mercato/core/modules/communication_channels/data/entities'
 import { Message } from '@open-mercato/core/modules/messages/data/entities'
-import { resolveCommunicationChannelsSystemUserId } from '@open-mercato/core/modules/communication_channels/lib/system-user'
 import {
   CHANNEL_DISCORD_AUTO_REPLY_AGENT_ID,
   discordAutoReplyOutputSchema,
@@ -257,7 +256,7 @@ async function draftAndRoute(args: {
     organizationIds: scope.organizationId ? [scope.organizationId] : null,
     ...composeTransaction,
   }
-  const botUserId = await resolveCommunicationChannelsSystemUserId(em, scope.tenantId, null)
+  const botUserId = principal.userId
 
   if (!autoSend) {
     const reason = draft.requiresHuman

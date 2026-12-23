@@ -2530,8 +2530,11 @@
   "agent_orchestrator.webSearch.activity.stage.merging": "Combinando resultados",
   "agent_orchestrator.webSearch.activity.stage.reading": "Leyendo páginas",
   "agent_orchestrator.webSearch.activity.title": "Búsqueda web",
+  "agent_orchestrator.webSearch.errors.adapterRegistryUnavailable": "El registro de adaptadores de búsqueda web no está disponible o está incompleto, por lo que no se puede actualizar de forma segura la configuración guardada de los adaptadores.",
   "agent_orchestrator.webSearch.errors.credentialUndoUnavailable": "Este cambio reemplazó una clave de adaptador y no se puede deshacer. Guarda de nuevo la configuración anterior.",
   "agent_orchestrator.webSearch.errors.reenterCredentials": "Vuelve a introducir las credenciales al cambiar la URL de un adaptador.",
+  "agent_orchestrator.webSearch.errors.unknownAdapterOptions": "No se pueden configurar opciones para el adaptador desconocido \"{adapter}\".",
+  "agent_orchestrator.webSearch.errors.unsupportedAdapterOption": "Opción \"{option}\" no compatible con el adaptador \"{adapter}\".",
   "agent_orchestrator.workInbox.disposition.title": "Propuesta del agente para revisar: {agent}",
   "notifications.categories.agent_orchestrator": "Agentes de IA"
 }

@@ -44,6 +44,7 @@ import {
 } from '@open-mercato/shared/lib/commands/transaction-lifetime'
 import { normalizeTenantId } from '@open-mercato/core/modules/auth/lib/tenantAccess'
 import { computeEmailHash, emailHashLookupValues } from '@open-mercato/core/modules/auth/lib/emailHash'
+import { isReservedInternalEmail } from '@open-mercato/core/modules/auth/lib/reservedEmails'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { buildNotificationFromType } from '@open-mercato/core/modules/notifications/lib/notificationBuilder'
 import { resolveNotificationService } from '@open-mercato/core/modules/notifications/lib/notificationService'
@@ -342,6 +343,10 @@ const createUserCommand: CommandHandler<Record<string, unknown>, CreateUserResul
       }),
     })
 
+    if (isReservedInternalEmail(parsed.email, tenantId)) {
+      await throwReservedEmailError()
+    }
+
     const emailHash = computeEmailHash(parsed.email)
     // Email is unique per-tenant, not globally (see Migration20260610120000:
     // users_tenant_email_hash_uniq). Scope the duplicate check to the target tenant so the same
@@ -559,6 +564,9 @@ const createUserCommand: CommandHandler<Record<string, unknown>, CreateUserResul
   redo: async ({ input, logEntry, ctx }) => {
     const after = resolveRedoSnapshot<UserUndoSnapshot>(logEntry)
     if (!after) throw new CrudHttpError(400, { error: '[internal] redo snapshot unavailable for user create' })
+    if (isReservedInternalEmail(after.email, after.tenantId)) {
+      await throwReservedEmailError()
+    }
     const em = resolveCommandEm(ctx)
     const de = (ctx.container.resolve('dataEngine') as DataEngine)
     const emailHash = computeEmailHash(after.email)
@@ -775,6 +783,19 @@ const updateUserCommand: CommandHandler<Record<string, unknown>, User> = {
     const userTenantId = existing.tenantId ? String(existing.tenantId) : null
     const targetTenantId = tenantId !== undefined ? tenantId : userTenantId
     const isTenantChanging = targetTenantId !== userTenantId
+
+    if (parsed.email !== undefined && isReservedInternalEmail(parsed.email, targetTenantId)) {
+      await throwReservedEmailError()
+    }
+    if (
+      isTenantChanging
+      && parsed.email === undefined
+      && existing.kind !== 'service'
+      && existing.kind !== 'agent'
+      && isReservedInternalEmail(String(existing.email ?? ''), targetTenantId)
+    ) {
+      await throwReservedEmailError()
+    }
 
     // Hash password BEFORE transaction begins to avoid holding locks during CPU-heavy tasks
     let hashed: string | null = null
@@ -1063,6 +1084,9 @@ const updateUserCommand: CommandHandler<Record<string, unknown>, User> = {
     // or restoring `isConfirmed: false`. Undo is reachable from the audit-log UI, so the
     // guard has to run here too, inside a transaction so the row lock is valid.
     const restoredTenantId = before.tenantId ? String(before.tenantId) : null
+    if ('email' in replayInput && isReservedInternalEmail(before.email, restoredTenantId)) {
+      await throwReservedEmailError()
+    }
 
     let updated: User | null = null
     await withAtomicFlush(em, [
@@ -1085,6 +1109,16 @@ const updateUserCommand: CommandHandler<Record<string, unknown>, User> = {
           )
         }
         const currentTenantId = current?.tenantId ? String(current.tenantId) : null
+        const effectiveRestoredEmail = 'email' in replayInput ? before.email : String(current?.email ?? '')
+        const effectiveRestoredTenantId = 'organizationId' in replayInput ? restoredTenantId : currentTenantId
+        if (
+          current
+          && current.kind !== 'service'
+          && current.kind !== 'agent'
+          && isReservedInternalEmail(effectiveRestoredEmail, effectiveRestoredTenantId)
+        ) {
+          await throwReservedEmailError()
+        }
 
         await enforceProtectedRoleFloor(
           em,
@@ -1305,6 +1339,13 @@ const deleteUserCommand: CommandHandler<{ body?: Record<string, unknown>; query?
         })
         const emailHash = computeEmailHash(before.email)
         user = await findOneWithDecryption(em, User, { id: before.id }, {}, { tenantId: null, organizationId: null })
+        const restoredTenantId = before.tenantId ? String(before.tenantId) : null
+        if (
+          (!user || (user.kind !== 'service' && user.kind !== 'agent'))
+          && isReservedInternalEmail(before.email, restoredTenantId)
+        ) {
+          await throwReservedEmailError()
+        }
         if (user) {
           if (user.deletedAt) {
             user.deletedAt = null
@@ -2041,6 +2082,17 @@ async function throwDuplicateEmailError(): Promise<never> {
     error: message,
     fieldErrors: { email: message },
     details: [{ path: ['email'], message, code: 'duplicate', origin: 'validation' }],
+  })
+}
+
+async function throwReservedEmailError(): Promise<never> {
+  const { translate } = await resolveTranslations()
+  const message = translate('auth.users.errors.emailReserved', 'This email address is reserved for system use.')
+  throw new CrudHttpError(400, {
+    error: message,
+    fieldErrors: { email: message },
+    issues: [{ path: ['email'], message }],
+    details: [{ path: ['email'], message, code: 'reserved', origin: 'validation' }],
   })
 }
 

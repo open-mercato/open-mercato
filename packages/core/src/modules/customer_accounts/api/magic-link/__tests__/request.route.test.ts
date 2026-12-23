@@ -16,10 +16,6 @@ jest.mock('@open-mercato/core/modules/customer_accounts/lib/rateLimiter', () => 
   customerMagicLinkIpRateLimitConfig: {},
 }))
 
-jest.mock('@open-mercato/core/modules/customer_accounts/lib/rateLimitIdentifier', () => ({
-  readNormalizedEmailFromJsonRequest: jest.fn(async () => 'buyer@example.com'),
-}))
-
 jest.mock('@open-mercato/core/modules/customer_accounts/lib/resolveTenantContext', () => {
   class TenantResolutionError extends Error {}
   return {
