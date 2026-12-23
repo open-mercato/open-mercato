@@ -15,6 +15,39 @@ export type InboundSummary = {
   nextExpectedAt: string | null
 }
 
+export async function hasAnyWmsInventoryData(
+  em: EntityManager,
+  scope: Scope,
+): Promise<boolean> {
+  if (!scope.organizationId || !scope.tenantId) return true
+  const rows = await em.getConnection().execute<
+    Array<{ has_data: boolean | string | number | null }>
+  >(
+    `select (
+       exists (
+         select 1 from wms_product_inventory_profiles
+         where organization_id = ? and tenant_id = ? and deleted_at is null
+         limit 1
+       )
+       or exists (
+         select 1 from wms_inventory_balances
+         where organization_id = ? and tenant_id = ? and deleted_at is null
+         limit 1
+       )
+     ) as has_data`,
+    [scope.organizationId, scope.tenantId, scope.organizationId, scope.tenantId],
+  )
+  const raw = rows[0]?.has_data
+  if (typeof raw === 'boolean') return raw
+  if (typeof raw === 'number') return raw !== 0
+  if (typeof raw === 'string') {
+    const normalized = raw.trim().toLowerCase()
+    if (normalized === 'false' || normalized === 'f' || normalized === '0') return false
+    if (normalized === 'true' || normalized === 't' || normalized === '1') return true
+  }
+  return true
+}
+
 export async function loadInboundSummary(em: EntityManager, scope: Scope): Promise<InboundSummary> {
   // Aggregate only — never load all open ASN rows (backlog can blow the enricher timeout).
   const rows = await em.getConnection().execute<
