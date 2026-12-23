@@ -48,6 +48,8 @@ Remove all application reads, writes, API, OpenAPI, UI, validator, fixture, and 
 
 ## Progress
 
+PR: #14140
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Entity & Engine Changes
@@ -63,4 +65,5 @@ Remove all application reads, writes, API, OpenAPI, UI, validator, fixture, and 
 ### Phase 3: Validation & Review
 
 - [x] 3.1 Run deprecation check, upgrade-notes check, and validation gate — verified
-- [ ] 3.2 Finalize PR labels, run om-auto-review-pr, and mark ready
+- [x] Post-review test: verify MikroORM INSERT and UPDATE SQL omit `execution_time_ms` — 6e2ccf22cd1
+- [x] 3.2 Finalize PR labels, run om-auto-review-pr, and mark ready — complete
