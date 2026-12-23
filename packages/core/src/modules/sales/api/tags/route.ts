@@ -39,6 +39,7 @@ const crud = makeCrudRoute({
     tenantField: 'tenantId',
     softDeleteField: null,
   },
+  indexer: { entityType: E.sales.sales_document_tag },
   list: {
     schema: listSchema,
     entityId: E.sales.sales_document_tag,

@@ -1,5 +1,8 @@
 type CapturedCrudOptions = {
   orm: Record<string, unknown>
+  indexer?: {
+    entityType?: string
+  }
   list: {
     entityId?: string
     fields?: string[]
@@ -34,6 +37,9 @@ describe('sales tags route configuration', () => {
       orgField: 'organizationId',
       tenantField: 'tenantId',
       softDeleteField: null,
+    })
+    expect(capturedOptions?.indexer).toEqual({
+      entityType: E.sales.sales_document_tag,
     })
     expect(capturedOptions?.list).toMatchObject({
       entityId: E.sales.sales_document_tag,
