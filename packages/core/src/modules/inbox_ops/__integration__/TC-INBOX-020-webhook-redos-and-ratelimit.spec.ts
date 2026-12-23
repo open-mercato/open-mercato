@@ -37,6 +37,7 @@ test.describe('TC-INBOX-020: inbound webhook ReDoS and pre-parse admission rate-
     app = await startIsolatedAppInstance({
       env: {
         INBOX_OPS_WEBHOOK_SECRET: WEBHOOK_SECRET,
+        CACHE_STRATEGY: 'memory',
       },
     })
   })
@@ -200,6 +201,8 @@ test.describe('TC-INBOX-020: inbound webhook ReDoS and pre-parse admission rate-
     } finally {
       if (orgId) {
         await withClient(async (client) => {
+          await client.query('delete from inbox_discrepancies where tenant_id = $1 and organization_id = $2', [tenantId, orgId])
+          await client.query('delete from inbox_proposal_actions where tenant_id = $1 and organization_id = $2', [tenantId, orgId])
           await client.query('delete from inbox_proposals where tenant_id = $1 and organization_id = $2', [tenantId, orgId])
           await client.query('delete from inbox_emails where tenant_id = $1 and organization_id = $2', [tenantId, orgId])
           if (settingsId) {

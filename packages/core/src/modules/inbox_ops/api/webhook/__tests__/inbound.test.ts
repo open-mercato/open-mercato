@@ -742,6 +742,28 @@ describe('POST /api/inbox_ops/webhook/inbound', () => {
       expect(mockFindOneWithDecryption).not.toHaveBeenCalled()
     })
 
+    it('rejects requests with more than 1,000 recipient entries (including duplicates) before DB lookup', async () => {
+      const timestamp = String(Math.floor(Date.now() / 1000))
+      const bogusHexSignature = `sha256=${'0'.repeat(64)}`
+      const duplicateCommaPayload = JSON.stringify({ to: Array.from({ length: 1001 }, () => 'dup@example.com').join(',') })
+      const duplicateArrayPayload = JSON.stringify({ to: Array.from({ length: 1001 }, () => 'dup@example.com') })
+
+      for (const body of [duplicateCommaPayload, duplicateArrayPayload]) {
+        const response = await POST(new Request('http://localhost/api/inbox_ops/webhook/inbound', {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-webhook-signature': bogusHexSignature,
+            'x-webhook-timestamp': timestamp,
+          },
+          body,
+        }))
+        expect(response.status).toBe(400)
+        expect(await response.json()).toEqual({ error: 'Too many recipients' })
+      }
+      expect(mockFindOneWithDecryption).not.toHaveBeenCalled()
+    })
+
     it('rejects rate-limited custom webhook requests before JSON.parse and before recipient parsing', async () => {
       const { checkRateLimit } = jest.requireMock('@open-mercato/core/modules/inbox_ops/lib/rateLimiter') as {
         checkRateLimit: jest.Mock

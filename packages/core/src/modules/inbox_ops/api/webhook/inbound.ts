@@ -37,6 +37,7 @@ const MAX_PAYLOAD_SIZE = resolveWebhookBodyLimitBytes(
   2 * 1024 * 1024,
 )
 const REPLAY_WINDOW_MS = 5 * 60 * 1000 // 5 minutes
+const MAX_RECIPIENTS = 1000
 
 function isTimestampFresh(timestamp: string): boolean {
   if (!timestamp) return false
@@ -317,14 +318,16 @@ export async function POST(req: Request) {
     }
   }
 
-  const recipients = [...new Set(parseAddressListField(emailInput.to).map(({ email }) => email))]
-  if (recipients.length === 0) {
+  const parsedRecipients = parseAddressListField(emailInput.to, { maxItems: MAX_RECIPIENTS + 1 })
+  if (parsedRecipients.length === 0) {
     return NextResponse.json({ error: 'Missing recipient address' }, { status: 400 })
   }
 
-  if (recipients.length > 1000) {
+  if (parsedRecipients.length > MAX_RECIPIENTS) {
     return NextResponse.json({ error: 'Too many recipients' }, { status: 400 })
   }
+
+  const recipients = [...new Set(parsedRecipients.map(({ email }) => email))]
 
   const em = (container.resolve('em') as EntityManager).fork()
 

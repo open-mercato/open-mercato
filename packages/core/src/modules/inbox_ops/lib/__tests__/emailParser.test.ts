@@ -249,4 +249,14 @@ describe('parseInboundEmail', () => {
 
     expect(elapsedMs).toBeLessThan(100)
   })
+
+  it('caps parsed recipient count when maxItems is specified and ignores non-string from values', () => {
+    const manyCommaAddresses = Array.from({ length: 5_000 }, (_, idx) => `u${idx}@example.com`).join(',')
+    const manyArrayAddresses = Array.from({ length: 5_000 }, () => 'dup@example.com')
+
+    expect(parseAddressListField(manyCommaAddresses, { maxItems: 1001 })).toHaveLength(1001)
+    expect(parseAddressListField(manyArrayAddresses, { maxItems: 1001 })).toHaveLength(1001)
+    expect(parseAddressListField(manyCommaAddresses, { maxItems: 0 })).toEqual([])
+    expect(parseInboundEmail({ from: 12345 as unknown as string, text: 'hello' }).from).toEqual({ email: '' })
+  })
 })

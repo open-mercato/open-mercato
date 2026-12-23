@@ -122,7 +122,7 @@ function stripSurroundingQuotes(value: string): string {
 }
 
 function parseAddressField(value: string | undefined | null): { name?: string; email: string } {
-  if (!value || value.length > MAX_ADDRESS_FIELD_LENGTH) return { email: '' }
+  if (typeof value !== 'string' || !value || value.length > MAX_ADDRESS_FIELD_LENGTH) return { email: '' }
   const trimmed = value.trim()
   if (!trimmed) return { email: '' }
 
@@ -143,10 +143,17 @@ function parseAddressField(value: string | undefined | null): { name?: string; e
   return { email: trimmed.toLowerCase() }
 }
 
-export function parseAddressListField(value: string | string[] | undefined | null): { name?: string; email: string }[] {
+export function parseAddressListField(
+  value: string | string[] | undefined | null,
+  options?: { maxItems?: number },
+): { name?: string; email: string }[] {
   if (!value) return []
+  const maxItems = options?.maxItems
+  if (maxItems !== undefined && maxItems <= 0) return []
   const results: { name?: string; email: string }[] = []
+  const reachedLimit = () => maxItems !== undefined && results.length >= maxItems
   const pushSegment = (entry: string, start: number, end: number) => {
+    if (reachedLimit()) return
     if (end <= start) return
     if (end - start > MAX_ADDRESS_FIELD_LENGTH) return
     const parsed = parseAddressField(entry.slice(start, end))
@@ -154,6 +161,7 @@ export function parseAddressListField(value: string | string[] | undefined | nul
   }
 
   for (const entry of Array.isArray(value) ? value : [value]) {
+    if (reachedLimit()) break
     if (typeof entry !== 'string') continue
     if (!entry.includes(',')) {
       pushSegment(entry, 0, entry.length)
@@ -170,10 +178,13 @@ export function parseAddressListField(value: string | string[] | undefined | nul
       if (entry[index] === '"') quoted = !quoted
       if (entry[index] === ',' && !quoted) {
         pushSegment(entry, start, index)
+        if (reachedLimit()) break
         start = index + 1
       }
     }
-    pushSegment(entry, start, entry.length)
+    if (!reachedLimit()) {
+      pushSegment(entry, start, entry.length)
+    }
   }
   return results
 }
