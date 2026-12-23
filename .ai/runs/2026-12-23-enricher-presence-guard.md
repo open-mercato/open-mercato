@@ -56,10 +56,10 @@ Implement the central opt-in `ResponseEnricher.presenceGuard` contract, per-tabl
 
 ### Phase 4: Supporting Index, Hot Enricher Adoption (#14074) & E2E / Cross-Process Freshness Coverage (`packages/core`)
 
-- [ ] 4.1 Add `sync_external_id_mappings_org_tenant_idx` on `SyncExternalIdMapping` with retry-safe concurrent migration and snapshot
-- [ ] 4.2 Adopt `presenceGuard` in `wms_sales`, `integrations`, `shipping_carriers`, and `sales` (with `tenant_id` fix + upgrade note)
-- [ ] 4.3 Add/update unit tests for all 4 adopting enrichers and watched-table schema metadata test
-- [ ] 4.4 Add separate-process Redis invalidation test, `TC-INT-PRESENCE-001.spec.ts`, `TC-SHIP-019.spec.ts` extension, and `wms_sales` / `sales` E2E freshness specs
+- [x] 4.1 Add `sync_external_id_mappings_org_tenant_idx` on `SyncExternalIdMapping` with retry-safe concurrent migration and snapshot — c2582dce9a9
+- [x] 4.2 Adopt `presenceGuard` in `wms_sales`, `integrations`, `shipping_carriers`, and `sales` (with `tenant_id` fix + upgrade note) — c2582dce9a9
+- [x] 4.3 Add/update unit tests for all 4 adopting enrichers and watched-table schema metadata test — c2582dce9a9
+- [x] 4.4 Add separate-process Redis invalidation test, `TC-INT-PRESENCE-001.spec.ts`, `TC-SHIP-019.spec.ts` extension, and `wms_sales` / `sales` E2E freshness specs — c2582dce9a9
 
 ### Phase 5: Consolidate `wms` (#13709) & Update Documentation
 
