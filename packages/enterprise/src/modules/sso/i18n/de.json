@@ -176,6 +176,7 @@
   "sso.errors.domain.empty": "Die Domain darf nicht leer sein.",
   "sso.errors.domain.invalidFormat": "Ungültige Domain „{domain}“ — nur DNS-Hostnamen sind zulässig.",
   "sso.errors.domain.missingDot": "Die Domain „{domain}“ muss mindestens einen Punkt enthalten (z. B. example.com).",
+  "sso.errors.domain.reserved": "Die Domain „{domain}“ ist für die interne Systemverwendung reserviert.",
   "sso.errors.domain.tooLong": "Die Domain überschreitet die maximale Länge von 253 Zeichen.",
   "sso.errors.domainChallengeMissing": "Erstellen Sie einen Verifizierungseintrag für diese Domain, bevor Sie DNS prüfen.",
   "sso.errors.domainClaimNotFound": "Für diese Domain existiert kein verifizierter Anspruch.",

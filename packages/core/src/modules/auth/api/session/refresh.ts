@@ -1,3 +1,8 @@
+import {
+  PublicRequestBodyTooLargeError,
+  publicRequestBodyTooLargeOkErrorSchema,
+  readPublicRequestJson,
+} from '@open-mercato/shared/lib/http/publicRequestBody'
 import { NextResponse } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -165,12 +170,13 @@ export async function POST(req: Request) {
   let token: string | null = null
 
   try {
-    const body = await req.json()
+    const body = await readPublicRequestJson(req)
     const parsed = refreshSessionRequestSchema.safeParse(body)
     if (parsed.success) {
       token = parsed.data.refreshToken
     }
-  } catch {
+  } catch (error) {
+    if (error instanceof PublicRequestBodyTooLargeError) return NextResponse.json({ ok: false, error: 'payload_too_large' }, { status: 413 })
     // Invalid JSON
   }
 
@@ -275,6 +281,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 200, description: 'New access token issued', schema: refreshSuccessSchema },
       ],
       errors: [
+        { status: 413, description: 'Request body exceeds 1 MiB', schema: publicRequestBodyTooLargeOkErrorSchema },
         { status: 400, description: 'Missing refresh token', schema: refreshErrorSchema },
         { status: 401, description: 'Invalid or expired token', schema: refreshErrorSchema },
         { status: 403, description: 'Request was submitted cross-site', schema: refreshErrorSchema },

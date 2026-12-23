@@ -20,7 +20,8 @@ import {
 import type { SectionAction } from '@open-mercato/core/modules/customers/components/detail/types'
 import { formatAddressString, type AddressValue } from '@open-mercato/ui/backend/detail/addressFormat'
 import { ShipmentDialog } from './ShipmentDialog'
-import { handleSectionMutationError, readRowUpdatedAt } from './optimisticLock'
+import { handleSectionMutationError, readRowUpdatedAt, salesDocumentMutationVersion } from './optimisticLock'
+import { useSalesDocumentMutation } from './useSalesDocumentMutation'
 import { extractCustomFieldValues } from './customFieldHelpers'
 import { isActiveShipmentStatus } from '@open-mercato/core/modules/sales/lib/shipments/status'
 import type { OrderLine, ShipmentRow, ShipmentItem } from './shipmentTypes'
@@ -122,6 +123,7 @@ export function SalesShipmentsSection({
   onDocumentChanged,
 }: SalesShipmentsSectionProps) {
   const t = useT()
+  const runDocumentMutation = useSalesDocumentMutation('order', orderId)
   const locale = useLocale()
   const { organizationId, tenantId } = useOrganizationScopeDetail()
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
@@ -408,35 +410,51 @@ export function SalesShipmentsSection({
         variant: 'default',
       })
       if (!confirmed) return
+      let deletedOk = false
       try {
-        const result = await withScopedApiRequestHeaders(
-          // The server guards the PARENT order's aggregate version (Gap B), so
-          // send the order's `updated_at`, not the shipment row's.
-          buildOptimisticLockHeader(documentUpdatedAt ?? undefined),
-          () =>
-            deleteCrud('sales/shipments', {
-              body: {
-                id: shipment.id,
-                orderId,
-                organizationId: resolvedOrganizationId,
-                tenantId: resolvedTenantId,
-              },
-              errorMessage: t('sales.documents.shipments.errorDelete', 'Failed to delete shipment.'),
-            })
-        )
-        if (result.ok) {
-          await loadShipments()
-          emitSalesDocumentTotalsRefresh({ documentId: orderId, kind: 'order' })
+        const deletePayload = {
+          id: shipment.id,
+          orderId,
+          organizationId: resolvedOrganizationId,
+          tenantId: resolvedTenantId,
         }
+        await runDocumentMutation(
+          async () => {
+            const result = await withScopedApiRequestHeaders(
+              // The server guards the PARENT order's aggregate version (Gap B), so
+              // send the order's `updated_at`, not the shipment row's.
+              buildOptimisticLockHeader(salesDocumentMutationVersion({ kind: 'order', id: orderId, updatedAt: documentUpdatedAt }, t)),
+              () =>
+                deleteCrud('sales/shipments', {
+                  body: deletePayload,
+                  errorMessage: t('sales.documents.shipments.errorDelete', 'Failed to delete shipment.'),
+                })
+            )
+            deletedOk = Boolean(result.ok)
+            return result
+          },
+          deletePayload,
+          {
+            onSuccess: async () => {
+              if (!deletedOk) return
+              await loadShipments()
+              if (onDocumentChanged) await onDocumentChanged()
+              emitSalesDocumentTotalsRefresh({ documentId: orderId, kind: 'order' })
+            },
+          },
+        )
       } catch (err) {
-        if (handleSectionMutationError(err, t, () => void loadShipments())) {
+        if (handleSectionMutationError(err, t, () => {
+          void loadShipments()
+          void onDocumentChanged?.()
+        })) {
           return
         }
         logger.error('sales.shipments.delete', { err })
         flash(t('sales.documents.shipments.errorDelete', 'Failed to delete shipment.'), 'error')
       }
     },
-    [confirm, documentUpdatedAt, loadShipments, orderId, resolvedOrganizationId, resolvedTenantId, t]
+    [confirm, documentUpdatedAt, loadShipments, onDocumentChanged, orderId, resolvedOrganizationId, resolvedTenantId, runDocumentMutation, t]
   )
 
   const renderItemList = (items: ShipmentItem[]) => (
