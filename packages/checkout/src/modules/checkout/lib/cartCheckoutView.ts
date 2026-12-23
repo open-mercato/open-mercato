@@ -105,7 +105,7 @@ export type CheckoutBuyerAuth = {
   orgId: string
 }
 
-async function readCustomerAuth(request: Request | null | undefined): Promise<CheckoutBuyerAuth | null> {
+export async function readCustomerAuth(request: Request | null | undefined): Promise<CheckoutBuyerAuth | null> {
   if (!request) return null
   if (hasEnabledModulesRegistry() && !isModuleEnabled('customer_accounts')) return null
   const { getCustomerAuthFromRequest } = await import('@open-mercato/core/modules/customer_accounts/lib/customerAuth')

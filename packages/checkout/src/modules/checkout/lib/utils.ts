@@ -34,7 +34,7 @@ import {
   type UpdateLinkInput,
   type UpdateTemplateInput,
 } from '../data/validators'
-import { CHECKOUT_TERMINAL_STATUSES } from './constants'
+import { CHECKOUT_PASSWORD_COOKIE, CHECKOUT_TERMINAL_STATUSES } from './constants'
 export {
   getCheckoutCustomerFieldSemanticType,
   isValidCheckoutEmail,
@@ -406,6 +406,17 @@ export function signCheckoutAccessToken(
   }), 'utf-8').toString('base64url')
   const signature = createHmac('sha256', getCheckoutAccessTokenSecret()).update(payload).digest('base64url')
   return `${payload}.${signature}`
+}
+
+export function readCheckoutAccessCookie(request: Request): string | null {
+  const cookieHeader = request.headers.get('cookie') ?? ''
+  const match = cookieHeader.match(new RegExp(`(?:^|;\\s*)${CHECKOUT_PASSWORD_COOKIE}=([^;]+)`))
+  if (!match?.[1]) return null
+  try {
+    return decodeURIComponent(match[1])
+  } catch {
+    return match[1]
+  }
 }
 
 export function verifyCheckoutAccessToken(

@@ -23,7 +23,7 @@
 | 1 | 1.4-review-fix | Keep create schemas Zod objects; flat-rate currency check on template update | inline | done | 0fcc9962ed |
 | 1 | 1.5 | checkout.cartTemplate.* undoable commands | group:B | done | 104327f7d6 |
 | 2 | 2.1 | Link API carries cartTemplateLines (POST, PUT, GET) | group:B | done | 94e0af0cd4 |
-| 2 | 2.2 | lib/payLinkCartSeed.ts and the readCustomerAuth export | group:C | todo | — |
+| 2 | 2.2 | lib/payLinkCartSeed.ts and the readCustomerAuth export | group:C | done | 80cca0a595 |
 | 2 | 2.3 | Session create link branch, POST /sessions link route, error codes | group:C | todo | — |
 | 2 | 2.4 | Delivery: link flat rate and tax rate for link sessions | dispatch | todo | — |
 | 2 | 2.5 | Guards, generate, upgrade note, Phase A 404 for simple_checkout, TC-CHKT-060 | dispatch | todo | — |
