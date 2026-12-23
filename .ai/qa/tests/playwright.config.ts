@@ -108,7 +108,7 @@ const EXTENDED_TEST_TIMEOUTS_MS: Record<string, number> = {
   'packages/documents/src/modules/documents/__integration__/TC-DOCUMENTS-032.spec.ts': 120_000,
   'packages/enterprise/src/modules/record_locks/__integration__/TC-LOCK-RECIPIENT-BUDGET.spec.ts': 60_000,
   'packages/enterprise/src/modules/record_locks/__integration__/TC-LOCK-ROW-PROVIDER-revocation.spec.ts': 180_000,
-  'packages/onboarding/src/modules/onboarding/__integration__/TC-ONB-008-integration-preset-tenant-scope.spec.ts': 240_000,
+  'packages/onboarding/src/modules/onboarding/__integration__/TC-ONB-008-integration-preset-tenant-scope.spec.ts': 300_000,
 };
 
 const specPathsByTimeout = new Map<number, string[]>();

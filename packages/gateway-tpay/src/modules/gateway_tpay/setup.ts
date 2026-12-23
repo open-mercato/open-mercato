@@ -1,6 +1,6 @@
 import type { ModuleSetupConfig } from '@open-mercato/shared/modules/setup'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createCredentialsService } from '@open-mercato/core/modules/integrations/lib/credentials-service'
 import { createIntegrationLogService } from '@open-mercato/core/modules/integrations/lib/log-service'
 import { createIntegrationStateService } from '@open-mercato/core/modules/integrations/lib/state-service'
@@ -26,19 +26,19 @@ export const setup: ModuleSetupConfig = {
         scope,
       })
     } catch (error) {
-      getTelemetryRuntime()?.reportError(error, { module: 'gateway_tpay', code: 'gateway_tpay.preset_failed' })
+      reportTelemetryError(error, { module: 'gateway_tpay', code: 'gateway_tpay.preset_failed' })
       logger.warn('Failed to apply env preset during tenant setup', { err: error })
       return
     }
     if (result.status === 'configured') {
       try {
         if (result.enabled) {
-          await syncTpayReconciliationSchedule({ container, scope, enabled: true, onlyIfMissing: true })
+          await syncTpayReconciliationSchedule({ container, scope, enabled: true })
         } else {
           await syncTpayReconciliationSchedule({ container, scope, enabled: false, onlyIfExists: true })
         }
       } catch (error) {
-        getTelemetryRuntime()?.reportError(error, {
+        reportTelemetryError(error, {
           module: 'gateway_tpay',
           code: 'gateway_tpay.reconciliation_schedule_failed',
         })
@@ -54,7 +54,7 @@ export const setup: ModuleSetupConfig = {
       if (!enabled) return
       await syncTpayReconciliationSchedule({ container, scope, enabled: true, onlyIfMissing: true })
     } catch (error) {
-      getTelemetryRuntime()?.reportError(error, {
+      reportTelemetryError(error, {
         module: 'gateway_tpay',
         code: 'gateway_tpay.reconciliation_schedule_failed',
       })

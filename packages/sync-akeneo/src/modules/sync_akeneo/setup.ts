@@ -1,6 +1,6 @@
 import type { ModuleSetupConfig } from '@open-mercato/shared/modules/setup'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { CredentialsService } from '@open-mercato/core/modules/integrations/lib/credentials-service'
 import type { IntegrationLogService } from '@open-mercato/core/modules/integrations/lib/log-service'
 import type { IntegrationStateService } from '@open-mercato/core/modules/integrations/lib/state-service'
@@ -27,7 +27,7 @@ export const setup: ModuleSetupConfig = {
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown Akeneo preset error'
       logger.warn('Failed to apply env preset during tenant setup', { err: error })
-      getTelemetryRuntime()?.reportError(error, {
+      reportTelemetryError(error, {
         module: 'sync_akeneo',
         code: 'sync_akeneo.preset_failed',
         attributes: {

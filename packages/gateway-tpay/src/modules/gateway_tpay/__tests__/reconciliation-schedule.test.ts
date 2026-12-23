@@ -5,6 +5,7 @@ const mockIsEnabled = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   getTelemetryRuntime: () => ({ reportError: mockReportError }),
+  reportTelemetryError: (...args: unknown[]) => mockReportError(...args),
 }))
 jest.mock('@open-mercato/shared/lib/logger', () => ({
   createLogger: () => mockLogger,
@@ -260,6 +261,25 @@ describe('gateway_tpay setup seedDefaults', () => {
     expect(applyTpayEnvPreset).toHaveBeenCalledTimes(1)
     expect(exists).toHaveBeenCalledWith(tpayReconciliationScheduleId({ tenantId: TENANT, organizationId: ORG }))
     expect(register).not.toHaveBeenCalled()
+  })
+
+  it('re-enables an existing disabled reconciliation schedule when a Tpay env preset configures the integration enabled', async () => {
+    jest.mocked(applyTpayEnvPreset).mockResolvedValueOnce({
+      status: 'configured',
+      appliedApiVersion: '2024-01-01',
+      enabled: true,
+    })
+    const { register, container } = buildContainer(undefined, true, jest.fn().mockResolvedValue(true))
+    await setup.applyIntegrationPresets?.({
+      em: {} as never,
+      container: container as never,
+      tenantId: TENANT,
+      organizationId: ORG,
+      creationSource: 'seed-defaults',
+    })
+
+    expect(applyTpayEnvPreset).toHaveBeenCalledTimes(1)
+    expect(register).toHaveBeenCalledWith(expect.objectContaining({ isEnabled: true, organizationId: ORG }))
   })
 
   it('disables an existing reconciliation schedule when a Tpay env preset configures the integration disabled', async () => {

@@ -15,7 +15,9 @@ No database migration.
 - **Required action for custom integration providers:**
   - If your custom module reads deployment credentials from `process.env` inside `setup.ts`, move that preset call from `onTenantCreated` / `seedDefaults` into `applyIntegrationPresets` so the central runner enforces tenant eligibility.
 - **Required audit and remediation for operators who ran `SELF_SERVICE_ONBOARDING_ENABLED=true` with integration env presets:**
-  1. **List self-service tenants holding preset credentials and side-effect rows** (compare `ic.created_at` with `r.completed_at` and check `preset_log_count` so you do not remove credentials that a tenant's own admin entered later; note that `channel_smtp`, `channel_ses`, and `channel_resend` do not write `integration_logs` entries during preset application, so `preset_log_count = 0` is expected for those three — verify `credential_created_at` against `onboarding_completed_at` and inspect `communication_channels` too):
+  1. **List self-service tenants holding preset credentials and side-effect rows:**
+     - Compare **both** `credential_created_at` and `credential_updated_at` against `onboarding_completed_at`. `credentialsService.save()` updates an existing row in place without changing `created_at` or removing older `integration_logs`, so a row whose `credential_updated_at` is significantly later than `onboarding_completed_at` may now hold credentials entered by the tenant's own admin — **exclude** any such `(tenant_id, integration_id)` pair from Step 2.
+     - Note that `channel_smtp`, `channel_ses`, and `channel_resend` do not write `integration_logs` during preset application, and `tillio_environment` / `tillio_operators` log under `integration_id = 'tillio'`; `preset_log_count = 0` is expected for those IDs. Verify them by timestamps and by checking `communication_channels` / `tillio` logs.
 
      ```sql
      SELECT
@@ -58,67 +60,88 @@ No database migration.
 
      Also inspect tenant-scoped `communication_channels` (`user_id IS NULL AND deleted_at IS NULL AND provider_key IN ('smtp', 'ses', 'resend')`), `sync_mappings` (`integration_id = 'sync_akeneo'`), `scheduled_jobs` (`source_type = 'module' AND source_module = 'gateway_tpay' AND deleted_at IS NULL`), and — if the enterprise `elevenlabs` module is installed — `elevenlabs_webhook_route_keys` for any self-service `tenant_id` returned above.
 
-  2. **Disconnect and erase confirmed preset rows** (replace the `<affected_tenant_id>` list with only the confirmed self-service tenant IDs from step 1 — never include tenants whose admins entered their own credentials; omit the `elevenlabs_webhook_route_keys` statement if the enterprise `elevenlabs` module is not installed):
+  2. **Disconnect and erase only confirmed `(tenant_id, integration_id)` preset rows:**
+     - Populate the `confirmed_targets` temporary table with **only** the confirmed `(tenant_id, integration_id)` pairs from Step 1 (never list an integration that a self-service tenant's admin configured manually, and for Tillio include all three of `'tillio'`, `'tillio_environment'`, `'tillio_operators'` only when Tillio was env-preconfigured).
+     - Each provider-specific cleanup statement below joins against `confirmed_targets` so unrelated providers on the same tenant remain untouched. Omit the `elevenlabs_webhook_route_keys` statement if the enterprise `elevenlabs` module is not installed.
 
      ```sql
      BEGIN;
 
-     UPDATE integration_credentials
+     CREATE TEMP TABLE confirmed_targets (
+       tenant_id uuid NOT NULL,
+       integration_id text NOT NULL
+     ) ON COMMIT DROP;
+
+     -- Replace with ONLY the confirmed (tenant_id, integration_id) pairs from step 1:
+     INSERT INTO confirmed_targets (tenant_id, integration_id) VALUES
+       ('<affected_tenant_id>'::uuid, '<affected_integration_id>');
+
+     UPDATE integration_credentials ic
      SET credentials = '{}'::jsonb,
          deleted_at = NOW(),
          updated_at = NOW()
-     WHERE tenant_id IN ('<affected_tenant_id>')
-       AND user_id IS NULL
-       AND credential_key IS NULL
-       AND deleted_at IS NULL
-       AND integration_id IN (
-         'sync_shopify', 'sync_akeneo', 'tillio', 'tillio_environment', 'tillio_operators',
-         'carrier_inpost', 'gateway_stripe', 'gateway_autopay', 'gateway_tpay',
-         'storage_s3', 'channel_smtp', 'channel_ses', 'channel_resend',
-         'channel_discord', 'gus_regon', 'elevenlabs'
-       );
+     FROM confirmed_targets ct
+     WHERE ic.tenant_id = ct.tenant_id
+       AND ic.integration_id = ct.integration_id
+       AND ic.user_id IS NULL
+       AND ic.credential_key IS NULL
+       AND ic.deleted_at IS NULL;
 
-     UPDATE integration_states
+     UPDATE integration_states s
      SET is_enabled = false,
          updated_at = NOW()
-     WHERE tenant_id IN ('<affected_tenant_id>')
-       AND deleted_at IS NULL
-       AND integration_id IN (
-         'sync_shopify', 'sync_akeneo', 'tillio', 'tillio_environment', 'tillio_operators',
-         'carrier_inpost', 'gateway_stripe', 'gateway_autopay', 'gateway_tpay',
-         'storage_s3', 'channel_smtp', 'channel_ses', 'channel_resend',
-         'channel_discord', 'gus_regon', 'elevenlabs'
-       );
+     FROM confirmed_targets ct
+     WHERE s.tenant_id = ct.tenant_id
+       AND s.integration_id = ct.integration_id
+       AND s.deleted_at IS NULL;
 
-     -- Soft-delete (and bump lifecycle_generation) so system email resolution falls back cleanly
-     -- instead of matching a disconnected row and raising SYSTEM_EMAIL_CHANNEL_UNAVAILABLE.
-     UPDATE communication_channels
+     -- Soft-delete (and bump lifecycle_generation) ONLY for confirmed system-email presets so
+     -- system email resolution falls back cleanly instead of matching a disconnected row and
+     -- raising SYSTEM_EMAIL_CHANNEL_UNAVAILABLE.
+     UPDATE communication_channels cc
      SET is_active = false,
          status = 'disconnected',
          deleted_at = NOW(),
-         lifecycle_generation = lifecycle_generation + 1,
+         lifecycle_generation = cc.lifecycle_generation + 1,
          updated_at = NOW()
-     WHERE tenant_id IN ('<affected_tenant_id>')
-       AND user_id IS NULL
-       AND deleted_at IS NULL
-       AND provider_key IN ('smtp', 'ses', 'resend');
+     FROM confirmed_targets ct
+     WHERE cc.tenant_id = ct.tenant_id
+       AND cc.user_id IS NULL
+       AND cc.deleted_at IS NULL
+       AND (
+         (ct.integration_id = 'channel_smtp' AND cc.provider_key = 'smtp')
+         OR (ct.integration_id = 'channel_ses' AND cc.provider_key = 'ses')
+         OR (ct.integration_id = 'channel_resend' AND cc.provider_key = 'resend')
+       );
 
-     DELETE FROM sync_mappings
-     WHERE tenant_id IN ('<affected_tenant_id>')
-       AND integration_id = 'sync_akeneo';
+     -- Remove Akeneo preset mappings only for tenants confirmed for 'sync_akeneo':
+     DELETE FROM sync_mappings sm
+     USING confirmed_targets ct
+     WHERE sm.tenant_id = ct.tenant_id
+       AND ct.integration_id = 'sync_akeneo'
+       AND sm.integration_id = 'sync_akeneo';
 
-     UPDATE scheduled_jobs
+     -- Disable & soft-delete Tpay reconciliation schedule only for tenants confirmed for 'gateway_tpay':
+     UPDATE scheduled_jobs sj
      SET is_enabled = false,
          deleted_at = NOW(),
+         trigger_revision = sj.trigger_revision + 1,
          updated_at = NOW()
-     WHERE tenant_id IN ('<affected_tenant_id>')
-       AND source_type = 'module'
-       AND source_module = 'gateway_tpay'
-       AND deleted_at IS NULL;
+     FROM confirmed_targets ct
+     WHERE sj.tenant_id = ct.tenant_id
+       AND ct.integration_id = 'gateway_tpay'
+       AND sj.source_type = 'module'
+       AND sj.source_module = 'gateway_tpay'
+       AND sj.deleted_at IS NULL;
 
-     -- Run only if the enterprise `elevenlabs` module is installed (prevents stale route_key ownership):
-     DELETE FROM elevenlabs_webhook_route_keys
-     WHERE tenant_id IN ('<affected_tenant_id>');
+     -- Run ONLY if the enterprise `elevenlabs` module is installed and tenants are confirmed for 'elevenlabs'
+     -- (after deleting stale rows, rotate the operator ElevenLabs API key in Step 3 or rerun
+     -- `yarn mercato elevenlabs configure-from-env --tenant <operatorTenantId> --org <operatorOrgId> --force`
+     -- if a self-service tenant was the first registrant for the shared route key):
+     DELETE FROM elevenlabs_webhook_route_keys rk
+     USING confirmed_targets ct
+     WHERE rk.tenant_id = ct.tenant_id
+       AND ct.integration_id = 'elevenlabs';
 
      COMMIT;
      ```

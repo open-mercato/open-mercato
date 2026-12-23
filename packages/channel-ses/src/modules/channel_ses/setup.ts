@@ -1,6 +1,6 @@
 import type { ModuleSetupConfig } from '@open-mercato/shared/modules/setup'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   hasChannelAdapter,
   registerChannelAdapter,
@@ -39,7 +39,7 @@ export const setup: ModuleSetupConfig = {
         tenantId: ctx.tenantId,
         organizationId: ctx.organizationId,
       })
-      getTelemetryRuntime()?.reportError(error, {
+      reportTelemetryError(error, {
         module: 'channel_ses',
         code: 'channel_ses.preset_failed',
         attributes: {

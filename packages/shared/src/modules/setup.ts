@@ -145,7 +145,7 @@ export function shouldApplyIntegrationEnvPresets(
   const normalizedTenantId = typeof context.tenantId === 'string'
     ? context.tenantId.trim().toLowerCase()
     : ''
-  if (!normalizedTenantId) return false
+  if (!normalizedTenantId || normalizedTenantId === '*') return false
   if (context.creationSource === 'initialize') return true
   return parseIntegrationPresetTenantIds(env).has(normalizedTenantId)
 }

@@ -41,10 +41,11 @@ describe('parseIntegrationPresetTenantIds', () => {
 })
 
 describe('shouldApplyIntegrationEnvPresets', () => {
-  it('allows the tenant created by initialize even without OM_INTEGRATION_PRESET_TENANTS, but rejects blank tenant ids', () => {
+  it('allows the tenant created by initialize even without OM_INTEGRATION_PRESET_TENANTS, but rejects blank or wildcard tenant ids', () => {
     expect(shouldApplyIntegrationEnvPresets({ tenantId: TENANT_A, creationSource: 'initialize' }, {})).toBe(true)
     expect(shouldApplyIntegrationEnvPresets({ tenantId: '', creationSource: 'initialize' }, {})).toBe(false)
     expect(shouldApplyIntegrationEnvPresets({ tenantId: '   ', creationSource: 'initialize' }, {})).toBe(false)
+    expect(shouldApplyIntegrationEnvPresets({ tenantId: '*', creationSource: 'initialize' }, {})).toBe(false)
   })
 
   it('never allows self-service onboarding tenants, even when OM_INTEGRATION_PRESET_TENANTS is set', () => {
