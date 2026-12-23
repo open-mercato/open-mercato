@@ -115,7 +115,7 @@ function buildMailbox(faults: { refuseMessageOnce: string; failListAtOffsetOnce:
       reads.push(messageId)
       if (messageId === faults.refuseMessageOnce && !refused) {
         refused = true
-        throw new GmailApiError('Quota exceeded', 403, 'Quota exceeded', { quota: 'rate_limit', retryAfterMs: 0 })
+        throw new GmailApiError('Quota exceeded', 403, 'Quota exceeded', { quota: 'rate_limit', retryAt: new Date(0) })
       }
       return { id: messageId, threadId: `thread-${messageId}`, labelIds: ['INBOX'], raw: buildRawMime(messageId) }
     },

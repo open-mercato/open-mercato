@@ -410,6 +410,7 @@ class FetchGmailApiClient implements GmailApiClient {
           `Gmail API ${method} ${url.pathname} timed out`,
           599,
           'request timed out',
+          { transient: true },
         )
         if (attempt === maxRetries) throw timeoutError
         lastError = timeoutError
@@ -423,25 +424,23 @@ class FetchGmailApiClient implements GmailApiClient {
       }
       const detail = parseErrorMessage(text) ?? `${res.status} ${res.statusText}`
       const quota = classifyGmailQuota(res.status, text)
-      const retryAfterMs = parseRetryAfter(res.headers.get('retry-after'))
+      // A daily quota does not reset within any retry budget, so it is not
+      // transient; per-minute rate limits (429, or 403 with a rate/quota reason)
+      // and 5xx are.
+      const transient = quota === 'rate_limit' || (res.status >= 500 && res.status < 600)
+      const retryAt = transient || quota ? resolveRetryAt(res.headers.get('retry-after'), text) : undefined
       const apiError = new GmailApiError(
         `Gmail API ${method} ${url.pathname} failed: ${detail}`,
         res.status,
         detail,
-        { quota, retryAfterMs: retryAfterMs ?? undefined },
+        { transient, retryAt, quota },
       )
-      // A daily quota does not reset within any retry budget, so it is not
-      // retried; per-minute rate limits (429, or 403 with a rate/quota reason)
-      // and 5xx are.
-      const transient =
-        quota === 'rate_limit' ||
-        (res.status >= 500 && res.status < 600)
       if (!transient || attempt === maxRetries) {
         throw apiError
       }
       lastError = apiError
-      const waitMs =
-        retryAfterMs !== null ? Math.min(retryAfterMs, maxWaitMs) : computeBackoff(attempt, maxWaitMs)
+      const retryDelta = retryAt ? retryAt.getTime() - Date.now() : 0
+      const waitMs = retryDelta > 0 ? Math.min(retryDelta, maxWaitMs) : computeBackoff(attempt, maxWaitMs)
       await sleep(waitMs)
       attempt += 1
     }
@@ -477,18 +476,21 @@ export function classifyGmailQuota(status: number, body: string): GmailQuotaKind
   return undefined
 }
 
-function parseRetryAfter(value: string | null): number | null {
-  if (!value) return null
-  const asNumber = Number(value)
-  if (Number.isFinite(asNumber) && asNumber >= 0) {
-    return asNumber * 1000
+/**
+ * Absolute retry time from `Retry-After` (seconds or HTTP date) or, when the
+ * header is missing, from the Gmail error body ("Retry after 2026-11-20T10:00:00.000Z").
+ */
+export function resolveRetryAt(header: string | null, body: string): Date | undefined {
+  if (header) {
+    const seconds = Number(header)
+    if (Number.isFinite(seconds) && seconds >= 0) return new Date(Date.now() + seconds * 1000)
+    const asDate = Date.parse(header)
+    if (Number.isFinite(asDate)) return new Date(asDate)
   }
-  const asDate = Date.parse(value)
-  if (Number.isFinite(asDate)) {
-    const delta = asDate - Date.now()
-    if (delta > 0) return delta
-  }
-  return null
+  const match = /retry after\s+(\d{4}-\d{2}-\d{2}T[\d:.]+(?:Z|[+-]\d{2}:?\d{2}))/i.exec(body)
+  if (!match) return undefined
+  const parsed = Date.parse(match[1])
+  return Number.isFinite(parsed) ? new Date(parsed) : undefined
 }
 
 function computeBackoff(attempt: number, capMs: number = GMAIL_BACKOFF_CAP_MS): number {
@@ -504,22 +506,23 @@ function sleep(ms: number): Promise<void> {
 export class GmailApiError extends Error {
   readonly status: number
   readonly detail: string
+  readonly transient?: boolean
+  readonly retryAt?: Date
   /** Set when the response was a rate limit or quota refusal. */
   readonly quota?: GmailQuotaKind
-  /** The last `Retry-After` the server sent, in milliseconds. */
-  readonly retryAfterMs?: number
   constructor(
     message: string,
     status: number,
     detail: string,
-    extra: { quota?: GmailQuotaKind; retryAfterMs?: number } = {},
+    hints: { transient?: boolean; retryAt?: Date; quota?: GmailQuotaKind } = {},
   ) {
     super(message)
     this.name = 'GmailApiError'
     this.status = status
     this.detail = detail
-    if (extra.quota) this.quota = extra.quota
-    if (extra.retryAfterMs !== undefined) this.retryAfterMs = extra.retryAfterMs
+    this.transient = hints.transient
+    this.retryAt = hints.retryAt
+    if (hints.quota) this.quota = hints.quota
   }
 }
 

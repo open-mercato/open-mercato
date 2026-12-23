@@ -17,6 +17,14 @@ const mockGetClientIp = jest.fn()
 jest.mock('@open-mercato/shared/lib/ratelimit/helpers', () => ({
   checkRateLimit: (...args: unknown[]) => mockCheckRateLimit(...args),
   getClientIp: (...args: unknown[]) => mockGetClientIp(...args),
+  resolveRateLimiterService: (opts?: { rateLimiterService?: unknown }) => opts?.rateLimiterService ?? null,
+  shouldBypassRateLimitInTestMode: (req: Request, env: Record<string, string | undefined> = process.env, optInEnvVar = 'OM_TEST_IP_RATE_LIMIT_MODE') => {
+    if (env.NODE_ENV === 'production') return false
+    if (env.OM_INTEGRATION_TEST !== 'true' && env.OM_INTEGRATION_TEST !== '1') return false
+    if (env.OM_TEST_MODE !== '1') return false
+    if (env[optInEnvVar] !== 'opt-in') return false
+    return req.headers.get('x-om-test-rate-limit') !== 'on'
+  },
   rateLimitUnavailableResponse: (message = 'Service temporarily unavailable. Please try again later.') =>
     NextResponse.json({ error: message }, { status: 503 }),
   RATE_LIMIT_FALLBACK_KEY: 'global',

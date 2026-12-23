@@ -681,6 +681,27 @@ describe('GmailChannelAdapter.sendMessage', () => {
     expect(result.error).toBe('requires_reauth')
   })
 
+  it('surfaces the transient flag and retry time of a rate-limited send', async () => {
+    const retryAt = new Date('2026-11-20T10:00:00.000Z')
+    setGmailApiClient({
+      listHistory: async () => ({ historyId: '0' }),
+      listMessages: async () => ({}),
+      getMessageRaw: async () => ({ id: '', threadId: '', raw: '' }),
+      sendRawMessage: async () => {
+        throw new GmailApiError('Gmail API POST /send failed: rate limited', 429, 'rate limited', { transient: true, retryAt })
+      },
+      getProfile: async () => ({ emailAddress: '', historyId: '0' }),
+      trashMessage: async () => undefined,
+    })
+    const result = await getGmailChannelAdapter().sendMessage({
+      content: { text: 'hi', bodyFormat: 'text' },
+      credentials: userCredentials,
+      scope: { tenantId: 't', organizationId: 'o' },
+      metadata: { to: ['bob@example.com'] },
+    })
+    expect(result).toEqual(expect.objectContaining({ status: 'failed', transient: true, retryAt }))
+  })
+
   it('returns failed when no recipients', async () => {
     setGmailApiClient({
       listHistory: async () => ({ historyId: '0' }),
@@ -1751,7 +1772,7 @@ describe('GmailChannelAdapter.importHistory', () => {
   })
 
   describe('rate limits and quotas (#12271)', () => {
-    const rateLimited = () => new GmailApiError('rate limited', 429, 'rate limited', { quota: 'rate_limit', retryAfterMs: 30_000 })
+    const rateLimited = () => new GmailApiError('rate limited', 429, 'rate limited', { quota: 'rate_limit', retryAt: new Date(Date.now() + 30_000) })
     const quota403 = () => new GmailApiError('quota', 403, 'Quota exceeded', { quota: 'rate_limit' })
     const daily403 = () => new GmailApiError('daily', 403, 'Daily Limit Exceeded', { quota: 'daily_limit' })
 
@@ -1804,7 +1825,9 @@ describe('GmailChannelAdapter.importHistory', () => {
         }),
       )
       const adapter = getGmailChannelAdapter()
+      const now = jest.spyOn(Date, 'now').mockReturnValue(Date.UTC(2026, 10, 20, 10, 0, 0))
       const first = await adapter.importHistory({ credentials: userCredentials, scope, sinceDays: 30 })
+      now.mockRestore()
       expect(idsOf(first)).toEqual(['m1'])
       expect(first.hasMore).toBe(true)
       expect(first.throttled).toEqual({ kind: 'rate_limit', retryAfterMs: 30_000 })

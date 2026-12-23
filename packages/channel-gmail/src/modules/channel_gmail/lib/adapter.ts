@@ -301,6 +301,15 @@ class GmailChannelAdapter implements ChannelAdapter {
         throw error
       }
       const message = error instanceof Error ? error.message : 'Gmail send failed'
+      if (error instanceof GmailApiError) {
+        return {
+          externalMessageId: '',
+          status: 'failed',
+          error: message,
+          ...(error.transient !== undefined ? { transient: error.transient } : {}),
+          ...(error.retryAt ? { retryAt: error.retryAt } : {}),
+        }
+      }
       return { externalMessageId: '', status: 'failed', error: message }
     }
   }
@@ -1223,7 +1232,7 @@ function toImportThrottle(error: unknown): ImportHistoryThrottle | undefined {
   if (!(error instanceof GmailApiError)) return undefined
   const kind = error.quota ?? (error.status === 429 ? 'rate_limit' : undefined)
   if (!kind) return undefined
-  return error.retryAfterMs !== undefined ? { kind, retryAfterMs: error.retryAfterMs } : { kind }
+  return error.retryAt ? { kind, retryAfterMs: Math.max(0, error.retryAt.getTime() - Date.now()) } : { kind }
 }
 
 function collectMessageRefs(
