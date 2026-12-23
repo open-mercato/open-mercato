@@ -1,12 +1,22 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test } from '@playwright/test'
-import { apiRequest } from '@open-mercato/core/helpers/integration/api'
+import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import {
   isolatedAppInstanceUnavailableReason,
   startIsolatedAppInstance,
   type IsolatedAppInstance,
 } from '@open-mercato/core/helpers/integration/appInstance'
-import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import {
+  createOrganizationFixture,
+  createRoleFixture,
+  createUserFixture,
+  deleteOrganizationIfExists,
+  deleteRoleIfExists,
+  deleteUserIfExists,
+  setRoleAclFeatures,
+} from '@open-mercato/core/helpers/integration/authFixtures'
+import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
+import { deleteGeneralEntityIfExists, expectId, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { createMinimalRoleUser, type ScopedActor } from '@open-mercato/core/helpers/integration/scopedActorFixtures'
 
 /**
@@ -234,21 +244,53 @@ test.describe('TC-CHANNEL-SES-001: Amazon SES tenant scope and server identity g
       request,
     }) => {
       test.slow()
-      let tenantActor: ScopedActor | null = null
+      const stamp = randomUUID()
+      const ownerToken = await getAuthToken(request, 'superadmin')
+      let tenantId: string | null = null
+      let organizationId: string | null = null
+      let roleId: string | null = null
+      let userId: string | null = null
+      let actorToken: string | null = null
       let createdChannelId: string | null = null
+
       try {
-        tenantActor = await createMinimalRoleUser(request, {
-          label: 'ses-flag-on',
+        const tenantRes = await apiRequest(request, 'POST', '/api/directory/tenants', {
+          token: ownerToken,
+          data: { name: `QA SES flag-on ${stamp}` },
+        })
+        expect(tenantRes.status()).toBe(201)
+        tenantId = expectId((await readJsonSafe<{ id?: string }>(tenantRes))?.id, 'SES flag-on tenant')
+
+        organizationId = await createOrganizationFixture(request, ownerToken, {
+          name: `QA SES flag-on org ${stamp}`,
+          tenantId,
+        })
+
+        const roleName = `qa-ses-flag-on-${stamp}`
+        const email = `${roleName}@example.test`
+        const password = `SesFlag-${randomUUID()}!`
+        roleId = await createRoleFixture(request, ownerToken, { name: roleName, tenantId })
+        await setRoleAclFeatures(request, ownerToken, {
+          roleId,
           features: [
             'communication_channels.connect_tenant_channel',
             'communication_channels.admin',
+            'communication_channels.manage',
           ],
+          organizations: [organizationId],
         })
+        userId = await createUserFixture(request, ownerToken, {
+          email,
+          password,
+          organizationId,
+          roles: [roleName],
+        })
+        actorToken = await getAuthToken(request, email, password)
 
         const payload = makeValidSesPayload('flag-on')
         const response = await request.post(`${enabledInstance().baseUrl}${TENANT_CONNECT}`, {
           headers: {
-            Authorization: `Bearer ${tenantActor.token}`,
+            Authorization: `Bearer ${actorToken}`,
             'Content-Type': 'application/json',
           },
           data: {
@@ -264,16 +306,27 @@ test.describe('TC-CHANNEL-SES-001: Amazon SES tenant scope and server identity g
         createdChannelId = body?.channelId ?? null
         expect(body?.externalIdentifier).toBe(payload.fromAddress)
       } finally {
-        if (createdChannelId && tenantActor) {
+        if (createdChannelId && actorToken) {
           const del = await request.delete(
             `${enabledInstance().baseUrl}/api/communication_channels/admin/channels/${encodeURIComponent(createdChannelId)}`,
             {
-              headers: { Authorization: `Bearer ${tenantActor.token}` },
+              headers: { Authorization: `Bearer ${actorToken}` },
             },
           )
           expect(del.status(), 'cleanup of connected tenant SES channel').toBe(204)
         }
-        await tenantActor?.cleanup()
+        if (tenantId) {
+          await withClient(async (client) => {
+            await client.query('delete from integration_credentials where tenant_id = $1', [tenantId])
+            await client.query('delete from communication_channels where tenant_id = $1', [tenantId])
+          })
+        }
+        await deleteUserIfExists(request, ownerToken, userId)
+        await deleteRoleIfExists(request, ownerToken, roleId)
+        await deleteOrganizationIfExists(request, ownerToken, organizationId)
+        if (tenantId) {
+          await deleteGeneralEntityIfExists(request, ownerToken, '/api/directory/tenants', tenantId)
+        }
       }
     })
   })
