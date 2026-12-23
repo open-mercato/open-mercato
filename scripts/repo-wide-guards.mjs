@@ -453,6 +453,10 @@ export const REPO_WIDE_GUARDS = [
         scans: 'apps/mercato/src/modules.ts and packages/create-app/template/src/modules.ts — Enterprise privacy module flag gating and secrets denylist contract',
       },
       {
+        path: 'src/modules/data_exit/__tests__/gdpr-return.test.ts',
+        scans: 'packages/core/src/modules/audit_logs/migrations/.snapshot-open-mercato.json — recovery ledger tables keep empty GDPR return projection across physical snapshot columns',
+      },
+      {
         path: 'src/modules/privacy/__tests__/tenant-purge-inventory.test.ts',
         scans: 'packages/shared/src/lib/db/tableInventory.generated.ts — every database table in the shared inventory must be explicitly classified for whole-tenant purge (#11961)',
       },
