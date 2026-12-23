@@ -803,7 +803,7 @@ function fingerprintPdfValue(value: PdfValue, budget: { remaining: number }): st
       return `[${parts.length}:${parts.join(',')}]`
     }
     case 'dict': {
-      const keys = Array.from(value.entries.keys()).sort()
+      const keys = Array.from(value.entries.keys()).sort((left, right) => (left < right ? -1 : left > right ? 1 : 0))
       const parts: string[] = []
       for (let i = 0; i < keys.length; i += 1) {
         const k = keys[i]
