@@ -605,8 +605,10 @@ as it always did (guarded by a regression test in `lib/__tests__/error-routing.t
   `workflows.instances.view`, page size capped at 100) serves the per-step input/output/error/
   timestamps/attempts the §8.3 inspector and the Gantt need. Before it, `inputData`, `outputData`,
   and `retryCount` were written by the engine and read by nothing (the deprecated
-  `StepInstance.executionTimeMs` column is no longer written, selected, or exposed as of 0.12.0 and
-  remains `lazy: true` until `DROP COLUMN` in 0.13.0).
+  `StepInstance.executionTimeMs` column is no longer written or selected as of 0.12.0 and remains
+  `lazy: true` until `DROP COLUMN` in 0.13.0; `GET api/instances/[id]/steps` retains a deprecated
+  in-memory `executionTimeMs` compatibility bridge derived from `exitedAt - enteredAt` for
+  `COMPLETED` steps until 0.13.0).
 - **The run detail is Flow / Timeline / Context / Raw.** Selecting a node inspects it (spec §8.3)
   instead of navigating away; sub-workflow navigation moved INTO the inspector, which lists every
   child a step spawned. The failure banner stays ABOVE the tabs — it is the reason an operator

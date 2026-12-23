@@ -1057,6 +1057,8 @@ export type StepInstanceSnapshot = {
   errorData?: Record<string, unknown> | null;
   enteredAt?: string | null;
   exitedAt?: string | null;
+  /** @deprecated Compatibility bridge derived from `exitedAt - enteredAt` in 0.12.0. earliest-removal=0.13.0 */
+  executionTimeMs?: number | null;
   retryCount?: number;
 };
 

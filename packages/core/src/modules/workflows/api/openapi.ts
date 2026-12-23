@@ -747,6 +747,19 @@ export const workflowStepInstanceRowSchema = z.object({
   errorData: z.unknown().nullable().optional(),
   enteredAt: z.string().nullable().optional(),
   exitedAt: z.string().nullable().optional(),
+  /**
+   * @deprecated Compatibility bridge derived in-memory from `exitedAt - enteredAt`
+   * for `COMPLETED` steps (`null` otherwise). Derive duration from `enteredAt`
+   * and `exitedAt` instead. earliest-removal=0.13.0
+   */
+  executionTimeMs: z
+    .number()
+    .int()
+    .nullable()
+    .optional()
+    .describe(
+      'Deprecated (earliest-removal=0.13.0): compatibility bridge derived from exitedAt - enteredAt for COMPLETED steps; derive duration from enteredAt and exitedAt instead.'
+    ),
   retryCount: z.number().int().nonnegative(),
   deferredAgent: z
     .object({

@@ -746,13 +746,15 @@ export class StepInstance {
   exitedAt?: Date | null
 
   /**
-   * @deprecated All application reads, writes, API, OpenAPI, UI, validator,
-   * and data-exit usages were removed in 0.12.0; only the physical
-   * `DROP COLUMN step_instances.execution_time_ms` remains. Mapped as
-   * `lazy: true` so default queries no longer select `execution_time_ms`,
-   * keeping 0.12.0 → 0.13.0 rolling upgrades zero-downtime. Derive step
-   * duration from `exitedAt - enteredAt` or read `STEP_EXITED`
-   * `eventData.executionTimeMs`. earliest-removal=0.13.0
+   * @deprecated All database reads, writes, engine, UI, and data-exit usages
+   * were removed in 0.12.0; `GET /api/workflows/instances/[id]/steps` and
+   * `createStepInstanceSchema` retain a deprecated in-memory/input bridge
+   * until 0.13.0 without touching this column. Mapped as `lazy: true` so
+   * default queries no longer select `execution_time_ms`, keeping
+   * 0.12.0 → 0.13.0 rolling upgrades zero-downtime ahead of the physical
+   * `DROP COLUMN step_instances.execution_time_ms`. Derive step duration from
+   * `exitedAt - enteredAt` or read `STEP_EXITED` `eventData.executionTimeMs`.
+   * earliest-removal=0.13.0
    */
   @Property({ name: 'execution_time_ms', type: 'integer', nullable: true, lazy: true })
   executionTimeMs?: number | null

@@ -1471,6 +1471,11 @@ export const createStepInstanceSchema = z.object({
   errorData: z.any().optional().nullable(),
   enteredAt: dateOrNull.optional(),
   exitedAt: dateOrNull.optional(),
+  /**
+   * @deprecated Compatibility bridge retained in 0.12.0 while callers migrate
+   * off `executionTimeMs` to `enteredAt` / `exitedAt`. earliest-removal=0.13.0
+   */
+  executionTimeMs: z.number().int().min(0).optional().nullable(),
   retryCount: z.number().int().min(0).default(0),
   tenantId: uuid,
   organizationId: uuid,

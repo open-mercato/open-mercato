@@ -1541,6 +1541,11 @@ describe('Workflows Validators', () => {
       const result = createStepInstanceSchema.parse(minimal)
       expect(result.retryCount).toBe(0)
     })
+
+    test('should still accept deprecated executionTimeMs during the 0.12.0 bridge window', () => {
+      expect(createStepInstanceSchema.parse({ ...validStepInstance, executionTimeMs: 250 }).executionTimeMs).toBe(250)
+      expect(createStepInstanceSchema.parse({ ...validStepInstance, executionTimeMs: null }).executionTimeMs).toBeNull()
+    })
   })
 
   describe('createUserTaskSchema', () => {

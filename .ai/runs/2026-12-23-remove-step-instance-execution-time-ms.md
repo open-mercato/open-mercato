@@ -67,3 +67,4 @@ PR: #14140
 - [x] 3.1 Run deprecation check, upgrade-notes check, and validation gate — verified
 - [x] Post-review test: verify MikroORM INSERT and UPDATE SQL omit `execution_time_ms` — 6e2ccf22cd1
 - [x] 3.2 Finalize PR labels, run om-auto-review-pr, and mark ready — complete
+- [x] 3.3 Address PR #14140 review blocker: mark `executionTimeMs` deprecated (`earliest-removal=0.13.0`) on `GET /api/workflows/instances/[id]/steps`, `workflowStepInstanceRowSchema`, `createStepInstanceSchema`, and `StepInstanceSnapshot`, preserving an in-memory `exitedAt - enteredAt` response bridge in `0.12.0` without querying `step_instances.execution_time_ms`
