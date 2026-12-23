@@ -688,9 +688,6 @@ function resolvePersonPresenter(
     title: String(title),
     subtitle: subtitlePieces.length ? subtitlePieces.join(', ') : undefined,
     icon: 'user',
-    badge: pickValue(entity, 'display_name', 'displayName')
-      ? translate('customers.search.badge.person', 'Person')
-      : undefined,
   }
 }
 
@@ -742,9 +739,6 @@ function resolveCompanyPresenter(
     title: String(title),
     subtitle: subtitlePieces.length ? subtitlePieces.join(', ') : undefined,
     icon: 'building',
-    badge: pickValue(entity, 'display_name', 'displayName')
-      ? translate('customers.search.badge.company', 'Company')
-      : undefined,
   }
 }
 
@@ -1121,7 +1115,6 @@ export const searchConfig: SearchModuleConfig = {
             title: String(record.title ?? t('customers.search.fallback.deal', 'Deal')),
             subtitle: subtitleParts.join(', ') || undefined,
             icon: 'briefcase',
-            badge: t('customers.search.badge.deal', 'Deal'),
           },
           checksumSource: {
             title: record.title,
@@ -1149,7 +1142,6 @@ export const searchConfig: SearchModuleConfig = {
           title: title ?? t('customers.search.fallback.deal', 'Deal'),
           subtitle: subtitleParts.length ? subtitleParts.join(', ') : undefined,
           icon: 'briefcase',
-          badge: t('customers.search.badge.deal', 'Deal'),
         }
       },
 
@@ -1234,7 +1226,6 @@ export const searchConfig: SearchModuleConfig = {
               }),
           subtitle: (parent?.display_name as string | undefined) ?? snippet(ctx.record.body),
           icon: 'bolt',
-          badge: t('customers.search.badge.activity', 'Activity'),
         }
       },
 

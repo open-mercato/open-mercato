@@ -3,7 +3,6 @@ import type {
   SearchResultPresenter,
   SearchIndexSource,
 } from '@open-mercato/shared/modules/search'
-import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 
 function pickString(...candidates: Array<unknown>): string | null {
   for (const candidate of candidates) {
@@ -59,7 +58,6 @@ export const searchConfig: SearchModuleConfig = {
       strategies: ['fulltext', 'tokens'],
       priority: 6,
       buildSource: async (ctx) => {
-        const { t } = await resolveTranslations()
         const record = ctx.record
         const lines: string[] = []
         appendLine(lines, 'Customer user ID', record.id ?? 'customer_accounts:customer_user')
@@ -67,18 +65,15 @@ export const searchConfig: SearchModuleConfig = {
           {
             title: pickString(record.display_name, record.displayName) ?? String(record.id),
             icon: 'user',
-            badge: t('customer_accounts.search.badge.customerUser', 'Customer User'),
           },
           lines,
         )
       },
       formatResult: async (ctx) => {
-        const { t } = await resolveTranslations()
         const record = ctx.record
         return {
           title: pickString(record.display_name, record.displayName) ?? String(record.id),
           icon: 'user',
-          badge: t('customer_accounts.search.badge.customerUser', 'Customer User'),
         }
       },
       resolveUrl: async (ctx) => `/backend/customer-accounts/users/${encodeURIComponent(String(ctx.record.id))}`,
@@ -94,7 +89,6 @@ export const searchConfig: SearchModuleConfig = {
       enabled: true,
       priority: 6,
       buildSource: async (ctx) => {
-        const { t } = await resolveTranslations()
         const record = ctx.record
         const lines: string[] = []
         appendLine(lines, 'Name', record.name)
@@ -104,19 +98,16 @@ export const searchConfig: SearchModuleConfig = {
             title: pickString(record.name) ?? String(record.id),
             subtitle: formatSubtitle(snippet(record.description)),
             icon: 'shield',
-            badge: t('customer_accounts.search.badge.customerRole', 'Customer Role'),
           },
           lines,
         )
       },
       formatResult: async (ctx) => {
-        const { t } = await resolveTranslations()
         const record = ctx.record
         return {
           title: pickString(record.name) ?? String(record.id),
           subtitle: formatSubtitle(snippet(record.description)),
           icon: 'shield',
-          badge: t('customer_accounts.search.badge.customerRole', 'Customer Role'),
         }
       },
       resolveUrl: async (ctx) => `/backend/customer-accounts/roles/${encodeURIComponent(String(ctx.record.id))}/edit`,
