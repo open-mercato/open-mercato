@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures';
+import { readOnboardingRequestId, waitForOnboardingVerificationLink } from '@open-mercato/core/helpers/integration/onboardingEmailFixture';
 import { lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes';
 
 export const integrationMeta = {
@@ -61,26 +62,6 @@ type PendingRequestAtRest = {
 
 const ONBOARDING_PASSWORD = 'IntegrationPass123!';
 const BASE_URL = process.env.BASE_URL?.trim() || 'http://localhost:3000';
-
-function hashToken(token: string): string {
-  return createHash('sha256').update(token).digest('hex');
-}
-
-async function replaceVerificationToken(email: string, token: string): Promise<string> {
-  return withClient(async (client) => {
-    const result = await client.query<{ id: string }>(
-      `update onboarding_requests
-         set token_hash = $2,
-             expires_at = now() + interval '24 hours',
-             updated_at = now()
-       where email_hash = any($1::text[])
-       returning id`,
-      [lookupHashCandidates(email), hashToken(token)],
-    );
-    expect(result.rowCount, 'onboarding request should exist after submitting the form').toBe(1);
-    return result.rows[0].id;
-  });
-}
 
 async function readPendingRequestAtRest(email: string): Promise<PendingRequestAtRest> {
   return withClient(async (client) => {
@@ -195,7 +176,6 @@ test.describe('TC-ONB-001: self-service onboarding with marketing consent', () =
     const unique = randomUUID().slice(0, 8);
     const email = `qa-onboarding-${unique}@example.test`;
     const organizationName = `QA Onboarding ${unique}`;
-    const token = `integration-onboarding-${randomUUID().replace(/-/g, '')}`;
 
     await page.goto('/onboarding');
     await expect(page.getByText('Create your Open Mercato workspace')).toBeVisible();
@@ -249,8 +229,9 @@ test.describe('TC-ONB-001: self-service onboarding with marketing consent', () =
     expectEncryptedPayload(pendingAtRest.organization_name);
     expectEncryptedPayload(pendingAtRest.password_hash);
 
-    const requestId = await replaceVerificationToken(email, token);
-    const verifyUrl = `${BASE_URL}/api/onboarding/onboarding/verify?token=${encodeURIComponent(token)}`;
+    const requestId = await readOnboardingRequestId(email);
+    const verificationLink = await waitForOnboardingVerificationLink(email);
+    const verifyUrl = new URL(verificationLink.pathname + verificationLink.search, BASE_URL).toString();
 
     await page.setContent(`<a href="${verifyUrl}">Verify workspace</a>`);
     await page.getByRole('link', { name: 'Verify workspace' }).click();

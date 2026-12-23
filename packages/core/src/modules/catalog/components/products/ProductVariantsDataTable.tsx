@@ -32,6 +32,7 @@ export type ProductVariantsDataTableProps = {
   productId: string;
   variants: ProductVariantTableRow[];
   allowVariantActions: boolean;
+  showPricesColumn?: boolean;
   deletingId: string | null;
   formatPriceLabel: (price: ProductVariantPriceSummary) => string;
   formatPriceAmount: (price: ProductVariantPriceSummary) => string;
@@ -42,6 +43,7 @@ export function ProductVariantsDataTable({
   productId,
   variants,
   allowVariantActions,
+  showPricesColumn = true,
   deletingId,
   formatPriceLabel,
   formatPriceAmount,
@@ -49,8 +51,8 @@ export function ProductVariantsDataTable({
 }: ProductVariantsDataTableProps) {
   const t = useT();
 
-  const columns = React.useMemo<ColumnDef<ProductVariantTableRow>[]>(
-    () => [
+  const columns = React.useMemo<ColumnDef<ProductVariantTableRow>[]>(() => {
+    const base: ColumnDef<ProductVariantTableRow>[] = [
       {
         id: "variant",
         accessorKey: "name",
@@ -81,7 +83,9 @@ export function ProductVariantsDataTable({
           );
         },
       },
-      {
+    ];
+    if (showPricesColumn) {
+      base.push({
         id: "prices",
         header: t("catalog.products.edit.variantList.pricesHeading", "Prices"),
         enableSorting: false,
@@ -107,27 +111,28 @@ export function ProductVariantsDataTable({
             </ul>
           );
         },
-      },
-      {
-        id: "isDefault",
-        accessorKey: "isDefault",
-        header: t("catalog.products.edit.variants.default", "Default"),
-        cell: ({ row }) => (
-          <span className="text-muted-foreground">
-            {row.original.isDefault ? t("common.yes", "Yes") : "—"}
-          </span>
-        ),
-      },
-    ],
-    [formatPriceAmount, formatPriceLabel, productId, t],
-  );
+      });
+    }
+    base.push({
+      id: "isDefault",
+      accessorKey: "isDefault",
+      header: t("catalog.products.edit.variants.default", "Default"),
+      cell: ({ row }) => (
+        <span className="text-muted-foreground">
+          {row.original.isDefault ? t("common.yes", "Yes") : "—"}
+        </span>
+      ),
+    });
+    return base;
+  }, [formatPriceAmount, formatPriceLabel, productId, showPricesColumn, t]);
 
   const injectionContext = React.useMemo(
     () => ({
       productId,
       allowVariantActions,
+      canViewPrices: showPricesColumn,
     }),
-    [allowVariantActions, productId],
+    [allowVariantActions, productId, showPricesColumn],
   );
 
   const renderRowActions = React.useCallback(

@@ -10,7 +10,7 @@ export const privacy: PrivacyModuleDeclaration = {
       },
       subjectKinds: ['auth:user'],
       identifierKinds: ['user_id'],
-      tables: ['dashboard_layouts', 'dashboard_user_widgets'],
+      tables: ['dashboard_layouts', 'dashboard_user_widgets', 'dashboard_view_shares', 'dashboard_attention_states'],
       handler: 'dashboardsPrivacyHandler',
       eraseMode: 'delete',
       erasePhase: 'dependant',

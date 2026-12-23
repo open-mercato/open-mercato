@@ -117,6 +117,15 @@ export function resolveGraphMaxMimeBytes(): number {
   if (Number.isFinite(raw) && raw > 0) return Math.floor(raw)
   return GRAPH_DEFAULT_MAX_MIME_BYTES
 }
+/** Default ceiling for the raw bytes one sync call holds before it returns early. */
+const GRAPH_DEFAULT_MAX_PAGE_BYTES = 100 * 1024 * 1024
+
+/** `OM_CHANNEL_MS365_MAX_PAGE_BYTES` — raw MIME bytes one delta/list page may hold in memory. */
+export function resolveGraphMaxPageBytes(): number {
+  const raw = Number(process.env.OM_CHANNEL_MS365_MAX_PAGE_BYTES)
+  if (Number.isFinite(raw) && raw > 0) return Math.floor(raw)
+  return GRAPH_DEFAULT_MAX_PAGE_BYTES
+}
 const GRAPH_DEFAULT_REQUEST_TIMEOUT_MS = 30_000
 const GRAPH_DEFAULT_PAGE_SIZE = 50
 const GRAPH_MAX_PAGE_SIZE = 200

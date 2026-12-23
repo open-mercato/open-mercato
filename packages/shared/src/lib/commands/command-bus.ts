@@ -1936,9 +1936,7 @@ export class CommandBus {
   }
 
   private async resolveHandler<TInput, TResult>(commandId: string): Promise<CommandHandler<TInput, TResult>> {
-    const handler =
-      commandRegistry.get<TInput, TResult>(commandId) ??
-      ((await commandRegistry.load(commandId)) as CommandHandler<TInput, TResult> | null)
+    const handler = (await commandRegistry.load(commandId)) as CommandHandler<TInput, TResult> | null
     if (!handler) {
       const moduleName = commandId.split('.')[0]
       const registered = commandRegistry.list()
