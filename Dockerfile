@@ -118,10 +118,8 @@ COPY packages/enterprise-search-gcp-vertex-ai-search/package.json ./packages/ent
 COPY packages/vector-store-pgvector/package.json ./packages/vector-store-pgvector/
 COPY packages/vector-store-qdrant/package.json ./packages/vector-store-qdrant/
 COPY packages/scheduler-provider-bullmq/package.json ./packages/scheduler-provider-bullmq/
-COPY packages/scheduler-trigger-bullmq/package.json ./packages/scheduler-trigger-bullmq/
 COPY packages/scheduler-provider-local/package.json ./packages/scheduler-provider-local/
 COPY packages/scheduler-provider-postgres/package.json ./packages/scheduler-provider-postgres/
-COPY packages/scheduler-trigger-postgres/package.json ./packages/scheduler-trigger-postgres/
 COPY packages/event-transport-provider-postgres/package.json ./packages/event-transport-provider-postgres/
 COPY packages/event-transport-provider-nats/package.json ./packages/event-transport-provider-nats/
 COPY packages/carrier-inpost/package.json ./packages/carrier-inpost/
@@ -349,10 +347,8 @@ COPY packages/enterprise-search-gcp-vertex-ai-search/package.json ./packages/ent
 COPY packages/vector-store-pgvector/package.json ./packages/vector-store-pgvector/
 COPY packages/vector-store-qdrant/package.json ./packages/vector-store-qdrant/
 COPY packages/scheduler-provider-bullmq/package.json ./packages/scheduler-provider-bullmq/
-COPY packages/scheduler-trigger-bullmq/package.json ./packages/scheduler-trigger-bullmq/
 COPY packages/scheduler-provider-local/package.json ./packages/scheduler-provider-local/
 COPY packages/scheduler-provider-postgres/package.json ./packages/scheduler-provider-postgres/
-COPY packages/scheduler-trigger-postgres/package.json ./packages/scheduler-trigger-postgres/
 COPY packages/event-transport-provider-postgres/package.json ./packages/event-transport-provider-postgres/
 COPY packages/event-transport-provider-nats/package.json ./packages/event-transport-provider-nats/
 COPY packages/carrier-inpost/package.json ./packages/carrier-inpost/
@@ -542,10 +538,8 @@ COPY --from=dev-build /app/packages/fulltext-meilisearch/dist /opt/prebuilt/dist
 COPY --from=dev-build /app/packages/vector-store-pgvector/dist /opt/prebuilt/dist/vector-store-pgvector
 COPY --from=dev-build /app/packages/vector-store-qdrant/dist /opt/prebuilt/dist/vector-store-qdrant
 COPY --from=dev-build /app/packages/scheduler-provider-bullmq/dist /opt/prebuilt/dist/scheduler-provider-bullmq
-COPY --from=dev-build /app/packages/scheduler-trigger-bullmq/dist /opt/prebuilt/dist/scheduler-trigger-bullmq
 COPY --from=dev-build /app/packages/scheduler-provider-local/dist /opt/prebuilt/dist/scheduler-provider-local
 COPY --from=dev-build /app/packages/scheduler-provider-postgres/dist /opt/prebuilt/dist/scheduler-provider-postgres
-COPY --from=dev-build /app/packages/scheduler-trigger-postgres/dist /opt/prebuilt/dist/scheduler-trigger-postgres
 COPY --from=dev-build /app/packages/content/dist /opt/prebuilt/dist/content
 COPY --from=dev-build /app/packages/checkout/dist /opt/prebuilt/dist/checkout
 COPY --from=dev-build /app/packages/assisted-selling/dist /opt/prebuilt/dist/assisted-selling
