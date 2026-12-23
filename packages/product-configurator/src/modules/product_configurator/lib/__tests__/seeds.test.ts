@@ -23,7 +23,7 @@ const PRICE_KIND_ID = 'pk-regular'
 function setup(
   options: {
     model?: unknown
-    priceKinds?: Array<{ id: string; organization_id: string | null }>
+    priceKinds?: Array<{ id: string; organization_id: string | null; currency_code?: string | null }>
     existingSkus?: string[]
     variantSkus?: string[]
     pricedSkus?: string[]
@@ -125,7 +125,7 @@ describe('seedReferenceModel', () => {
       tenantId: scope.tenantId,
       organizationIds: [scope.organizationId, ''],
       filters: { code: { $eq: 'regular' }, is_active: { $eq: true } },
-      fields: ['id', 'organization_id'],
+      fields: ['id', 'organization_id', 'currency_code'],
       page: { page: 1, pageSize: 10 },
     })
     const modelCreate = execute.mock.calls.find(([commandId]) => commandId === 'product_configurator.models.create')
@@ -220,6 +220,26 @@ describe('seedReferenceModel', () => {
 
   it('does nothing when the reference model is already published', async () => {
     const { container, execute } = setup({ model: { id: 'model-1', latestVersionId: 'version-1' } })
+
+    await expect(seedReferenceModel(em, container, scope)).resolves.toBe(false)
+    expect(execute).not.toHaveBeenCalled()
+  })
+
+  it('skips a regular price kind in another currency and uses one in the reference currency', async () => {
+    const { container, execute } = setup({
+      priceKinds: [
+        { id: 'pk-eur', organization_id: scope.organizationId, currency_code: 'EUR' },
+        { id: 'pk-usd', organization_id: null, currency_code: 'USD' },
+      ],
+    })
+
+    await expect(seedReferenceModel(em, container, scope)).resolves.toBe(true)
+    const modelCreate = execute.mock.calls.find(([commandId]) => commandId === 'product_configurator.models.create')
+    expect(modelCreate?.[1].input.priceKindId).toBe('pk-usd')
+  })
+
+  it('does nothing when every regular price kind is in another currency', async () => {
+    const { container, execute } = setup({ priceKinds: [{ id: 'pk-eur', organization_id: null, currency_code: 'EUR' }] })
 
     await expect(seedReferenceModel(em, container, scope)).resolves.toBe(false)
     expect(execute).not.toHaveBeenCalled()

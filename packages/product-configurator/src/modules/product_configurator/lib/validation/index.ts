@@ -1,6 +1,7 @@
 import { indexDefinition } from '../evaluator/context'
 import { checkCatalog, type PublicationCatalogPort } from './catalogChecks'
 import {
+  checkActionValues,
   checkDefaults,
   checkLookupDefaults,
   checkDuplicateKeys,
@@ -34,6 +35,7 @@ export async function validateForPublication(input: PublicationInput): Promise<V
     ...checkNumericExpressionReferences(index),
     ...checkDefaults(index),
     ...checkLookupDefaults(index),
+    ...checkActionValues(index),
     ...checkSurchargeBindings(index),
     ...checkPlaceholders(index),
     ...checkFixedPoint(index),
