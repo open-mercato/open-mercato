@@ -72,14 +72,9 @@ test.describe('TC-PROM-075: capped benefit auto-assigns a selector', () => {
       await page.getByRole('option', { name: 'Most expensive', exact: true }).click();
       await expect(selectorField.getByRole('combobox')).toContainText('Most expensive');
 
-      // A benefit still needs a non-blank label before it can be saved. The
-      // locale field used to be a free-text input; it is now a `Select`
-      // constrained to the app's supported locales (Step 8.8, QA F4) — same
-      // pattern TC-PROM-074 already proves.
-      await page.getByRole('combobox', { name: 'Locale code (e.g. en)' }).click();
-      await page.getByRole('option', { name: 'en', exact: true }).click();
-      await page.getByRole('button', { name: 'Add locale' }).click();
-      await page.getByPlaceholder('Label text').fill('Capped benefit');
+      // A benefit still needs a non-blank label before it can be saved; the
+      // default interface-locale input is immediately visible when a benefit is added.
+      await page.getByLabel('Promotion name shown to the buyer').fill('Capped benefit');
 
       await page.getByRole('button', { name: 'Save rules' }).click();
       await expect(page.getByText('Rule tree saved').first()).toBeVisible();
@@ -95,7 +90,7 @@ test.describe('TC-PROM-075: capped benefit auto-assigns a selector', () => {
       // (only an invalid/empty-labels benefit auto-expands it) — expand it to
       // read the persisted label back.
       await page.getByRole('button', { name: 'Expand Labels section' }).click();
-      await expect(page.getByPlaceholder('Label text')).toHaveValue('Capped benefit');
+      await expect(page.getByLabel('Promotion name shown to the buyer')).toHaveValue('Capped benefit');
     } finally {
       await deletePromotionIfExists(request, token, promotionId);
     }

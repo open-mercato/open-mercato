@@ -1,6 +1,6 @@
 # Promotions label entry and generated-code discovery
 
-Status: in-progress
+Status: completed
 Source doc: .ai/specs/SPEC-055-2026-02-23-promotions-module.md
 Issues: #7704, #7712
 
@@ -34,14 +34,14 @@ Search additions are optional/additive: existing requests and response fields re
 
 ### Phase 1: Benefit labels
 
-- [ ] 1.1 Make the required label immediately accessible with translated field feedback.
+- [x] 1.1 Make the required label immediately accessible with translated field feedback.
 
 ### Phase 2: Generated-code discovery
 
-- [ ] 2.1 Add scoped generated-code search and matched-code presentation.
-- [ ] 2.2 Add modal search with pagination reset and regression coverage.
+- [x] 2.1 Add scoped generated-code search and matched-code presentation.
+- [x] 2.2 Add modal search with pagination reset and regression coverage.
 
 ### Phase 3: Verification and publication
 
-- [ ] 3.1 Update the spec, run validation and integration/UI checks.
-- [ ] 3.2 Obtain independent review, address findings and publish the ready PR.
+- [x] 3.1 Update the spec, run validation and integration/UI checks.
+- [x] 3.2 Obtain independent review, address findings and publish the ready PR.
