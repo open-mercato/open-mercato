@@ -59,6 +59,7 @@ Non-goals (handled in separate parallel PRs — untouched here):
 - Removing `components/detail/assignableStaff.ts` could break relative Jest mocks if any test still points at `components/detail/assignableStaff` — verify with repo-wide grep and targeted Jest runs.
 
 ## Progress
+PR: #14129
 
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
