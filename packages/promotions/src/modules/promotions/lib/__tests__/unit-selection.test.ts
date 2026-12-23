@@ -579,4 +579,37 @@ describe('fractional quantities never discount more than line quantity (#13922)'
       expect(line.appliedQuantity).toBeLessThanOrEqual(line.lineQuantity)
     }
   })
+
+  it('fails closed without throwing on extreme/non-finite config values and fractional nthPosition (F3, F5)', () => {
+    const baseItem = [item({ lineId: 'line-a', productId: 'p1', quantity: '2' })]
+    const nines300 = `${'9'.repeat(300)}.5`
+
+    for (const badMax of [Number.NaN, Infinity, -Infinity, 1e308, 0, -5]) {
+      expect(() =>
+        selectUnits(unitBenefit('product_discount', { maxQuantity: badMax }), context({ items: baseItem })),
+      ).not.toThrow()
+      expect(selectUnits(unitBenefit('product_discount', { maxQuantity: badMax }), context({ items: baseItem }))).toEqual({
+        lines: [],
+        totalQuantity: 0,
+      })
+    }
+
+    for (const badStep of [Number.NaN, Infinity, -Infinity, -2, 0]) {
+      expect(selectUnits(unitBenefit('product_discount', { quantityStep: badStep }), context({ items: baseItem }))).toEqual({
+        lines: [],
+        totalQuantity: 0,
+      })
+    }
+
+    for (const badNth of [1.5, 1e308, Number.NaN, 0, -1]) {
+      expect(selectUnits(unitBenefit('product_discount', { selector: 'nth', nthPosition: badNth }), context({ items: baseItem }))).toEqual({
+        lines: [],
+        totalQuantity: 0,
+      })
+    }
+
+    expect(() =>
+      selectUnits(unitBenefit('product_discount'), context({ items: [item({ quantity: nines300 })] })),
+    ).not.toThrow()
+  })
 })

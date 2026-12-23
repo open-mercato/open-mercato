@@ -615,6 +615,66 @@ describe('fractional quantities across unit-supporting benefit types (#13922)', 
     const [negEffect] = resolveEffects([b], context({ items: withNegative }), 'promo-1') as AddFreeItemEffect[]
     expect(negEffect).toMatchObject({ type: 'ADD_FREE_ITEM', quantity: 1 })
   })
+
+  it('buy_x_get_y fails closed on invalid maxApplications, handles 300-digit boundary, and trims line entitlement with exact decimals (F1, F2, F3)', () => {
+    const lineBxgy = (overrides: Record<string, unknown> = {}) =>
+      benefit('buy_x_get_y', 'line', {
+        triggerProductId: 'trigger-product',
+        triggerCategoryId: null,
+        triggerQuantity: 1,
+        rewardProductId: 'reward-product',
+        rewardVariantId: null,
+        rewardQuantity: 1,
+        discountType: 'percentage',
+        value: '50',
+        maxApplications: null,
+        maxDiscount: null,
+        labels,
+        selector: 'cart_order',
+        maxQuantity: null,
+        maxLines: null,
+        quantityStep: null,
+        nthPosition: null,
+        ...overrides,
+      })
+
+    const trimItems = [
+      item({ lineId: 't1', productId: 'trigger-product', quantity: '1', unitPriceNet: '10.00', unitPriceGross: '10.00' }),
+      item({ lineId: 'r1', productId: 'reward-product', quantity: '0.3', unitPriceNet: '10.10', unitPriceGross: '10.10' }),
+      item({ lineId: 'r2', productId: 'reward-product', quantity: '0.6', unitPriceNet: '10.10', unitPriceGross: '10.10' }),
+      item({ lineId: 'r3', productId: 'reward-product', quantity: '0.1', unitPriceNet: '10.10', unitPriceGross: '10.10' }),
+    ]
+    const trimEffects = resolveEffects([lineBxgy()], context({ items: trimItems }), 'promo-1') as LineDiscountEffect[]
+    expect(trimEffects).toHaveLength(3)
+    expect(trimEffects[2]).toMatchObject({ targetLineId: 'r3', appliedQuantity: 0.1, amountNet: '-0.51' })
+
+    const triggerItems = [item({ lineId: 't1', productId: 'trigger-product', quantity: '5' })]
+    for (const badCap of [Number.NaN, -Infinity, Infinity, 0, -2, 0.5, 1e308]) {
+      expect(resolveEffects([lineBxgy({ value: '100', maxApplications: badCap })], context({ items: triggerItems }), 'promo-1')).toEqual([])
+    }
+    const [cappedEffect] = resolveEffects(
+      [lineBxgy({ value: '100', maxApplications: 1.5 })],
+      context({ items: triggerItems }),
+      'promo-1',
+    ) as AddFreeItemEffect[]
+    expect(cappedEffect).toMatchObject({ type: 'ADD_FREE_ITEM', quantity: 1 })
+
+    const nines300 = `${'9'.repeat(300)}.5`
+    expect(() =>
+      resolveEffects(
+        [lineBxgy({ value: '100', triggerQuantity: 1, maxApplications: 1 })],
+        context({ items: [item({ lineId: 't1', productId: 'trigger-product', quantity: nines300 })] }),
+        'promo-1',
+      ),
+    ).not.toThrow()
+    expect(
+      resolveEffects(
+        [lineBxgy({ value: '100', triggerQuantity: 1e308 })],
+        context({ items: triggerItems }),
+        'promo-1',
+      ),
+    ).toEqual([])
+  })
 })
 
 describe('tiered_discount', () => {

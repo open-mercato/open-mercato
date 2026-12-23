@@ -1,10 +1,12 @@
 import {
   absDecimal,
+  addDecimals,
   compareDecimals,
   decimalsEqual,
   decimalToString,
   divideDecimals,
   isZeroDecimal,
+  MAX_DECIMAL_INTEGER_DIGITS,
   minDecimal,
   multiplyDecimals,
   negateDecimal,
@@ -312,26 +314,41 @@ function computeTriggerQuantityAvailable(config: Record<string, unknown>, contex
 // independent cap on top of whatever `selectUnits` already applied.
 function resolveBuyXGetY(benefit: NormalizedBenefit, context: EvaluationContext, promotionId: string): ResolvedEffect[] {
   const config = benefit.config
-  const triggerQuantity = readNumber(config.triggerQuantity, 0)
-  if (!Number.isFinite(triggerQuantity) || triggerQuantity <= 0) return []
+  const triggerQuantity = parseDecimal(readNumber(config.triggerQuantity, 0))
+  if (triggerQuantity === null || triggerQuantity.lte(0)) return []
 
-  const rewardQuantity = readNumber(config.rewardQuantity, 0)
-  if (!Number.isFinite(rewardQuantity) || rewardQuantity <= 0) return []
+  const rewardQuantity = parseDecimal(readNumber(config.rewardQuantity, 0))
+  if (rewardQuantity === null || rewardQuantity.lte(0)) return []
   const maxApplications = readNullableNumber(config.maxApplications)
   const triggerQuantityAvailable = computeTriggerQuantityAvailable(config, context)
+  if (triggerQuantityAvailable.lte(0) || triggerQuantityAvailable.e - triggerQuantity.e >= MAX_DECIMAL_INTEGER_DIGITS) {
+    return []
+  }
 
   const rawApplications = divideDecimals(triggerQuantityAvailable, triggerQuantity)
-  const roundedApplications = roundDecimal(rawApplications, 0)
-  const flooredApplications = multiplyDecimals(roundedApplications, triggerQuantity).lte(triggerQuantityAvailable)
-    ? roundedApplications
-    : subtractDecimals(roundedApplications, 1)
-  let applications = Number(decimalToString(flooredApplications))
-  if (maxApplications !== null && Number.isFinite(maxApplications)) {
-    applications = Math.min(applications, maxApplications)
+  let applicationsDecimal = rawApplications.round(0, 0)
+  if (
+    applicationsDecimal.e < MAX_DECIMAL_INTEGER_DIGITS - 1 &&
+    applicationsDecimal.e + triggerQuantity.e < MAX_DECIMAL_INTEGER_DIGITS - 1
+  ) {
+    const nextApplication = addDecimals(applicationsDecimal, 1)
+    if (
+      nextApplication.e + triggerQuantity.e < MAX_DECIMAL_INTEGER_DIGITS - 1 &&
+      multiplyDecimals(nextApplication, triggerQuantity).lte(triggerQuantityAvailable)
+    ) {
+      applicationsDecimal = nextApplication
+    }
   }
-  if (!Number.isFinite(applications) || applications <= 0) return []
+  if (maxApplications !== null) {
+    const parsedCap = parseDecimal(maxApplications)
+    if (parsedCap === null || parsedCap.lte(0)) return []
+    const flooredCap = parsedCap.round(0, 0)
+    if (flooredCap.lte(0)) return []
+    applicationsDecimal = minDecimal(applicationsDecimal, flooredCap)
+  }
+  if (applicationsDecimal.lte(0)) return []
 
-  const totalRewardQuantity = applications * rewardQuantity
+  const totalRewardQuantityDecimal = multiplyDecimals(applicationsDecimal, rewardQuantity)
   const discountType = readDiscountType(config.discountType)
   const value = readString(config.value, '0')
   const labels = readLabels(config.labels)
@@ -344,7 +361,7 @@ function resolveBuyXGetY(benefit: NormalizedBenefit, context: EvaluationContext,
       label: labels,
       productId: readString(config.rewardProductId, ''),
       variantId: readNullableString(config.rewardVariantId),
-      quantity: totalRewardQuantity,
+      quantity: Number(decimalToString(totalRewardQuantityDecimal)),
       reason: 'BUY_X_GET_Y',
       promotionId,
     }
@@ -354,14 +371,16 @@ function resolveBuyXGetY(benefit: NormalizedBenefit, context: EvaluationContext,
   const selection = selectUnits(benefit, context)
   if (selection.lines.length === 0) return []
 
-  let remainingEntitlement = totalRewardQuantity
+  let remainingEntitlement = totalRewardQuantityDecimal
   const trimmedLines: UnitSelection['lines'] = []
   for (const line of selection.lines) {
-    if (remainingEntitlement <= 0) break
-    const appliedQuantity = Math.min(line.appliedQuantity, remainingEntitlement)
-    if (appliedQuantity > 0) {
-      trimmedLines.push({ ...line, appliedQuantity })
-      remainingEntitlement -= appliedQuantity
+    if (remainingEntitlement.lte(0)) break
+    const lineApplied = parseDecimal(line.appliedQuantity)
+    if (lineApplied === null || lineApplied.lte(0)) continue
+    const appliedDecimal = minDecimal(lineApplied, remainingEntitlement)
+    if (appliedDecimal.gt(0)) {
+      trimmedLines.push({ ...line, appliedQuantity: Number(decimalToString(appliedDecimal)) })
+      remainingEntitlement = subtractDecimals(remainingEntitlement, appliedDecimal)
     }
   }
   // A <100%-off reward discounts an existing line; after trimming to the trigger-derived

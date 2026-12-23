@@ -1,14 +1,14 @@
 import {
+  addDecimals,
   compareDecimals,
   decimalToString,
   divideDecimals,
+  MAX_DECIMAL_INTEGER_DIGITS,
   minDecimal,
   multiplyDecimals,
   parseDecimal,
-  roundDecimal,
   subtractDecimals,
   sumDecimals,
-  toDecimal,
   type DecimalValue,
 } from '@open-mercato/shared/lib/decimal'
 import type { EnrichedEvaluateItem, EvaluationContext, NormalizedBenefit, UnitSelection } from './types'
@@ -135,14 +135,27 @@ function compareLineCandidates(a: LineCandidate, b: LineCandidate, selector: Qua
   return 0
 }
 
-function floorNonNegativeQuantity(rawQuantity: string): DecimalValue {
+// `big.js` rounding mode 0 is ROUND_DOWN (truncation toward zero). Using it directly
+// avoids float coercion and never rounds a 300-digit value up into MAX_DECIMAL_INTEGER_DIGITS.
+function floorNonNegativeQuantity(rawQuantity: string): DecimalValue | null {
   const parsed = parseDecimal(rawQuantity)
-  if (parsed === null || parsed.lte(0)) return toDecimal(0)
-  // `roundDecimal` uses ROUND_HALF_UP (half away from zero). If rounding moved upward,
-  // subtracting 1 gives the exact integer floor without float coercion, so values like
-  // '0.99999999999999999' floor to 0 rather than 1 and '1.0001' floors to 1.
-  const rounded = roundDecimal(parsed, 0)
-  return rounded.gt(parsed) ? subtractDecimals(rounded, 1) : rounded
+  if (parsed === null || parsed.lte(0)) return null
+  const floored = parsed.round(0, 0)
+  return floored.lte(0) ? null : floored
+}
+
+function floorNonNegativeQuotient(dividend: DecimalValue, divisor: DecimalValue): DecimalValue | null {
+  if (dividend.lte(0) || divisor.lte(0)) return null
+  if (dividend.e - divisor.e >= MAX_DECIMAL_INTEGER_DIGITS) return null
+  const raw = divideDecimals(dividend, divisor)
+  const floored = raw.round(0, 0)
+  if (floored.e < MAX_DECIMAL_INTEGER_DIGITS - 1 && floored.e + divisor.e < MAX_DECIMAL_INTEGER_DIGITS - 1) {
+    const next = addDecimals(floored, 1)
+    if (next.e + divisor.e < MAX_DECIMAL_INTEGER_DIGITS - 1 && multiplyDecimals(next, divisor).lte(dividend)) {
+      return next
+    }
+  }
+  return floored
 }
 
 function selectUnitsForLineTarget(
@@ -166,7 +179,8 @@ function selectUnitsForLineTarget(
 
   if (cap.selector === 'nth') {
     const position = cap.nthPosition ?? 0
-    const picked = position >= 1 ? ordered[position - 1] : undefined
+    if (!Number.isInteger(position) || position < 1) return { lines: [], totalQuantity: 0 }
+    const picked = ordered[position - 1]
     if (!picked) return { lines: [], totalQuantity: 0 }
     return {
       lines: [
@@ -188,7 +202,12 @@ function selectUnitsForLineTarget(
   // when covering it in full would not exceed the remaining `maxQuantity`/`maxLines`
   // budget; otherwise skip it and keep checking the REMAINING lines (never stop at the
   // first line that does not fit — the Benefit table's own worked example requires this).
-  let remainingQuantityBudget: DecimalValue | null = cap.maxQuantity === null ? null : toDecimal(cap.maxQuantity)
+  let remainingQuantityBudget: DecimalValue | null = null
+  if (cap.maxQuantity !== null) {
+    const parsedMaxQuantity = parseDecimal(cap.maxQuantity)
+    if (parsedMaxQuantity === null || parsedMaxQuantity.lte(0)) return { lines: [], totalQuantity: 0 }
+    remainingQuantityBudget = parsedMaxQuantity
+  }
   let remainingLineBudget = cap.maxLines ?? Infinity
   const appliedQuantities: DecimalValue[] = []
   const lines: UnitSelection['lines'] = []
@@ -232,11 +251,13 @@ function buildUnitGroups(qualifyingItems: EnrichedEvaluateItem[], allItems: Enri
   const groups: UnitLineGroup[] = []
   for (const item of qualifyingItems) {
     const unitCount = floorNonNegativeQuantity(item.quantity)
-    if (unitCount.lte(0)) continue
+    if (unitCount === null) continue
+    const quantity = parseDecimal(item.quantity)
+    if (quantity === null) continue
     groups.push({
       item,
       sourceIndex: indexByItem.get(item) ?? 0,
-      lineQuantity: Number(item.quantity),
+      lineQuantity: Number(decimalToString(quantity)),
       unitCount,
     })
   }
@@ -254,7 +275,7 @@ function compareUnitGroups(a: UnitLineGroup, b: UnitLineGroup, selector: Quantit
     if (a.sourceIndex !== b.sourceIndex) return a.sourceIndex - b.sourceIndex
   }
   if (a.item.lineId !== b.item.lineId) return a.item.lineId < b.item.lineId ? -1 : 1
-  return 0
+  return a.sourceIndex - b.sourceIndex
 }
 
 function selectUnitsForUnitTarget(
@@ -267,8 +288,10 @@ function selectUnitsForUnitTarget(
 
   if (cap.selector === 'nth') {
     const position = cap.nthPosition ?? 0
-    if (!Number.isFinite(position) || position < 1) return { lines: [], totalQuantity: 0 }
-    let remaining = toDecimal(position - 1)
+    if (!Number.isInteger(position) || position < 1) return { lines: [], totalQuantity: 0 }
+    const parsedPosition = parseDecimal(position)
+    if (parsedPosition === null) return { lines: [], totalQuantity: 0 }
+    let remaining = subtractDecimals(parsedPosition, 1)
     for (const group of ordered) {
       if (remaining.lt(group.unitCount)) {
         return {
@@ -296,10 +319,14 @@ function selectUnitsForUnitTarget(
   // the touched-line budget is spent, a brand-new line is skipped even if `maxQuantity`
   // budget remains; an already-touched line keeps receiving blocks until its own run (or
   // the quantity budget) runs out.
-  const step = cap.quantityStep ?? 1
-  if (!Number.isFinite(step) || step <= 0) return { lines: [], totalQuantity: 0 }
-  const stepDecimal = toDecimal(step)
-  let remainingQuantityBudget: DecimalValue | null = cap.maxQuantity === null ? null : toDecimal(cap.maxQuantity)
+  const stepDecimal = parseDecimal(cap.quantityStep ?? 1)
+  if (stepDecimal === null || stepDecimal.lte(0)) return { lines: [], totalQuantity: 0 }
+  let remainingQuantityBudget: DecimalValue | null = null
+  if (cap.maxQuantity !== null) {
+    const parsedMaxQuantity = parseDecimal(cap.maxQuantity)
+    if (parsedMaxQuantity === null || parsedMaxQuantity.lte(0)) return { lines: [], totalQuantity: 0 }
+    remainingQuantityBudget = parsedMaxQuantity
+  }
   const maxLinesBudget = cap.maxLines ?? Infinity
   let touchedLinesCount = 0
   const appliedQuantities: DecimalValue[] = []
@@ -310,12 +337,9 @@ function selectUnitsForUnitTarget(
 
     const available =
       remainingQuantityBudget === null ? group.unitCount : minDecimal(group.unitCount, remainingQuantityBudget)
-    const rawBlocks = divideDecimals(available, stepDecimal)
-    const roundedBlocks = roundDecimal(rawBlocks, 0)
-    const blocks = multiplyDecimals(roundedBlocks, stepDecimal).lte(available)
-      ? roundedBlocks
-      : subtractDecimals(roundedBlocks, 1)
-    const appliedDecimal = blocks.lte(0) ? toDecimal(0) : multiplyDecimals(blocks, stepDecimal)
+    const blocks = floorNonNegativeQuotient(available, stepDecimal)
+    if (blocks === null || blocks.lte(0)) continue
+    const appliedDecimal = multiplyDecimals(blocks, stepDecimal)
 
     if (appliedDecimal.gt(0)) {
       lines.push({
