@@ -67,6 +67,8 @@ Implement tenant/organization-scoped per-tool MCP mutation modes (`deny | approv
 
 ### Phase 5: Integration Tests, Docs & Delta Archive
 
-- [ ] 5.1 Add self-contained Playwright integration tests for per-tool modes and ElevenLabs writes
-- [ ] 5.2 Update Compose env forwarding, docs, .env.example template sync, and upgrade notes
-- [ ] 5.3 Archive Delta into .ai/specs/capabilities/mcp-tool-write-policies.md
+- [x] 5.1 Add self-contained Playwright integration tests for per-tool modes and ElevenLabs writes — a0f57445802
+- [x] 5.2 Update Compose env forwarding, docs, .env.example template sync, and upgrade notes — 28766629ad4
+- [x] 5.3 Archive Delta into .ai/specs/capabilities/mcp-tool-write-policies.md — 8756f4b81ac
+
+PR: #14211
