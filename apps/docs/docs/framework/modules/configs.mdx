@@ -124,7 +124,7 @@ Install the optional `@open-mercato/upgrade-actions` package at the platform ver
 
 Keep `UPGRADE_ACTIONS_ENABLED=true` for the server and `NEXT_PUBLIC_UPGRADE_ACTIONS_ENABLED=true` for the app build, then run `yarn generate` and rebuild. The banner is shown to operators with `configs.manage`.
 
-Use `GET` and `POST` at `/api/upgrade_actions/actions`. The deprecated Configs URL forwards both operations when the module is enabled. With the module disabled, the Configs URL returns an empty list for GET and HTTP 403 for POST. Both URLs use the same permission, payloads and completion history. The `canManageUpgradeActions` AppShell prop and the direct `UpgradeActionBanner` import are deprecated. They render the banner only when the `upgrade_actions` module is enabled. An explicit `canManageUpgradeActions={false}` still hides it.
+Use `GET` and `POST` at `/api/upgrade_actions/actions` (requires `configs.manage`). The `upgrade_actions` module automatically injects the upgrade banner into the backoffice layout (`backend:layout:top`). The legacy `/api/configs/upgrade-actions` route, `canManageUpgradeActions` `AppShell` prop, and `@open-mercato/ui/backend/upgrades/UpgradeActionBanner` shim were removed in `0.12.0`.
 
 ### Running actions from the CLI
 
