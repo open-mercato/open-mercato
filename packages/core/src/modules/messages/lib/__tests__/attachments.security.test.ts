@@ -249,6 +249,37 @@ describe('messages attachment source authorization (#9017)', () => {
     await expect(link(em, 'draft', ['file'], 'org', 'tenant', access)).rejects.toMatchObject({ status: 403 })
   })
 
+  it('denies a named recipient from linking attachments out of another user unsent draft (#13912)', async () => {
+    const { em, access } = fixture('messages:message')
+    const find = em.find.getMockImplementation()!
+    em.find.mockImplementation(async (entity: unknown) => {
+      if (entity === Message) {
+        return [{ id: 'source', senderUserId: 'sender', tenantId: 'tenant', organizationId: 'org', isDraft: true }]
+      }
+      if (entity === MessageRecipient) {
+        return [{ messageId: 'source', recipientUserId: 'actor', deletedAt: null }]
+      }
+      return find(entity)
+    })
+
+    await expect(link(em, 'draft', ['file'], 'org', 'tenant', access)).rejects.toMatchObject({ status: 403 })
+    expect(mockCanRead).not.toHaveBeenCalled()
+  })
+
+  it('allows the author of an unsent draft to copy their own draft attachment (#13912)', async () => {
+    const { em, access } = fixture('messages:message')
+    const find = em.find.getMockImplementation()!
+    em.find.mockImplementation(async (entity: unknown) => {
+      if (entity === Message) {
+        return [{ id: 'source', senderUserId: 'actor', tenantId: 'tenant', organizationId: 'org', isDraft: true }]
+      }
+      if (entity === MessageRecipient) return []
+      return find(entity)
+    })
+
+    await expect(link(em, 'draft', ['file'], 'org', 'tenant', access)).resolves.toBeUndefined()
+  })
+
   it('fails closed without an authenticated access context', async () => {
     const { em } = fixture()
     await expect(link(em, 'draft', ['file'], 'org', 'tenant')).rejects.toMatchObject({ status: 403 })

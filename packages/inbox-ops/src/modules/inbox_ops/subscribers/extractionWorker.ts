@@ -560,7 +560,7 @@ export default async function handle(payload: EmailReceivedPayload, ctx: Resolve
           status: email.status,
         },
         {
-          container: ctx,
+          container: (ctx as typeof ctx & { container?: typeof ctx }).container ?? ctx,
           scope: {
             tenantId: email.tenantId,
             organizationId: email.organizationId,

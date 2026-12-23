@@ -75,6 +75,17 @@ function omitHubOwnedMetadataKeys(metadata: Record<string, unknown> | undefined)
   return rest
 }
 
+function readStoredOutboundPolicy(
+  metadata: Record<string, unknown> | undefined,
+): Pick<OutboundDeliveryContent, 'requiredPolicyIds' | 'policyContext'> {
+  const policyIds = metadata?.[OUTBOUND_REQUIRED_POLICY_IDS_METADATA_KEY]
+  const policyContext = metadata?.[OUTBOUND_POLICY_CONTEXT_METADATA_KEY]
+  return {
+    requiredPolicyIds: Array.isArray(policyIds) ? policyIds.filter((id): id is string => typeof id === 'string') : [],
+    policyContext: policyContext && typeof policyContext === 'object' ? (policyContext as OutboundPolicyContext) : undefined,
+  }
+}
+
 export type SendAsUserActor = {
   userId: string
   tenantId: string
@@ -920,6 +931,7 @@ async function sendExistingMessageAsUser(
       inReplyTo: input.channelMetadata ? null : stored?.inReplyTo ?? null,
       references: input.channelMetadata ? [] : stored?.references ?? [],
       channelMetadata: input.channelMetadata ?? stored?.channelMetadata,
+      ...readStoredOutboundPolicy(stored?.channelMetadata),
       parentMessageId: message.parentMessageId ?? null,
       attachments: attachments.stored,
       deliveries,

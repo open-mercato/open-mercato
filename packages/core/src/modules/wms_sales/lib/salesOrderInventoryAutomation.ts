@@ -1,6 +1,7 @@
 import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { SafeCommandPreconditionError } from '@open-mercato/shared/lib/commands/safe-recovery-contract'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
@@ -28,6 +29,7 @@ const logger = createLogger('wms')
 
 type EventContext = {
   resolve: <T = unknown>(name: string) => T
+  container?: CommandRuntimeContext['container']
   tenantId?: string | null
   organizationId?: string | null
 }
@@ -113,10 +115,9 @@ function getWarehouseId(balance: WarehouseInventoryBalance): string | null {
 }
 
 function buildCommandContext(ctx: EventContext, scope: Scope): CommandRuntimeContext {
+  if (!ctx.container) throw new SafeCommandPreconditionError('unsupported_host')
   return {
-    container: {
-      resolve: ctx.resolve,
-    } as CommandRuntimeContext['container'],
+    container: ctx.container,
     auth: null,
     tenantId: scope.tenantId,
     organizationScope: null,

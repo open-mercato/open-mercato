@@ -122,8 +122,9 @@ export async function canUseChannelThreadFallback(
 export async function hasChannelThreadReadAccess(
   ctx: ChannelThreadCallerContext,
   scope: MessageScope,
-  message: { id: string; threadId?: string | null; sourceEntityType?: string | null },
+  message: { id: string; threadId?: string | null; sourceEntityType?: string | null; isDraft?: boolean },
 ): Promise<boolean> {
+  if (message.isDraft === true) return false
   if (message.sourceEntityType !== EXTERNAL_CONVERSATION_SOURCE_ENTITY_TYPE) return false
   if (!(await canUseChannelThreadFallback(ctx, scope))) return false
   const channelThread = await resolveMessageChannelThreadAccess(
@@ -144,9 +145,11 @@ export type MessageReadAccess = {
 
 /**
  * The read rule of `GET /api/messages/[id]`, for a message already loaded in the
- * caller's scope: the sender, a recipient whose row is not deleted, or — for an
- * explicitly public message only — a caller the channels hub lets work the
- * channel thread. Channel access never opens an internal note.
+ * caller's scope: drafts (including scheduled drafts) are readable by their
+ * genuine author only (#13912); sent messages are readable by the sender, a
+ * recipient whose row is not deleted, or — for an explicitly public message
+ * only — a caller the channels hub lets work the channel thread. Channel access
+ * never opens an internal note or an unsent draft.
  *
  * Shared by the detail read and by every write that names another message as its
  * parent, so "may reference" can never be wider than "may read".
@@ -156,10 +159,21 @@ export async function resolveMessageReadAccess(
   scope: MessageScope,
   message: Pick<Message, 'id' | 'senderUserId' | 'visibility' | 'threadId' | 'sourceEntityType'> & {
     idempotencyKey?: string | null
+    isDraft?: boolean
   },
   preloaded?: { recipient: MessageRecipient | null },
 ): Promise<MessageReadAccess> {
   const em = ctx.container.resolve('em') as EntityManager
+  const isSender = message.senderUserId === scope.userId
+    && !(await isTechnicalSenderMessage(ctx.container, em, scope, message))
+  if (message.isDraft === true) {
+    return {
+      recipient: null,
+      isSender,
+      hasChannelThreadAccess: false,
+      canRead: isSender,
+    }
+  }
   const recipient = preloaded
     ? preloaded.recipient
     : await em.findOne(MessageRecipient, {
@@ -167,8 +181,6 @@ export async function resolveMessageReadAccess(
         recipientUserId: scope.userId,
         deletedAt: null,
       })
-  const isSender = message.senderUserId === scope.userId
-    && !(await isTechnicalSenderMessage(ctx.container, em, scope, message))
   const hasChannelThreadAccess = await hasChannelThreadReadAccess(ctx, scope, message)
   const isParticipant = isSender || Boolean(recipient)
   return {

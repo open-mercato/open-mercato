@@ -718,4 +718,16 @@ describe('messageReactionsEnricher — public shared-channel reader fallback (#1
     expect(mixedOut[0]._reactions).toEqual([])
     expect(mixed.find.mock.calls.some(([entity]) => entity === MessageReaction)).toBe(false)
   })
+
+  it('excludes unsent drafts from channel-thread reaction fallback queries (#13912)', async () => {
+    const { ctx, find } = setupChannelReadCtx({ messages: [] })
+    const out = (await enricher.enrichMany!([{ id: 'm1' }] as any, ctx)) as any[]
+    expect(out[0]._reactions).toEqual([])
+    const messageCall = find.mock.calls.find(([entity]) => entity === Message)
+    expect(messageCall?.[1]).toMatchObject({
+      deletedAt: null,
+      isDraft: false,
+      visibility: 'public',
+    })
+  })
 })

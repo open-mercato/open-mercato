@@ -1673,10 +1673,14 @@ test('resolveJobScope counts only packages changed directly, narrowed to the mod
   assert.deepEqual(pr11511['core-timezone'], { run: true, reason: 'changed or ci-area labelled: @open-mercato/core', packages: ['@open-mercato/core'] })
   assert.deepEqual(pr11511['documents-multi-instance'].packages, ['@open-mercato/core'], 'sales has Postgres suites')
 
+  const dashboardsOnly = directJobScope({ changedFiles: ['packages/core/src/modules/dashboards/lib/widgetRegistry.ts'] })
+  assert.equal(dashboardsOnly['core-timezone'].run, true)
+  assert.equal(dashboardsOnly['documents-multi-instance'].run, false, 'dashboards has no Postgres suite in documents-multi-instance')
+  assert.match(dashboardsOnly['documents-multi-instance'].reason, /^out of scope · /)
+
   const auditOnly = directJobScope({ changedFiles: ['packages/core/src/modules/audit_logs/lib/actionLogRedaction.ts'] })
   assert.equal(auditOnly['core-timezone'].run, true)
-  assert.equal(auditOnly['documents-multi-instance'].run, false, 'audit_logs has no Postgres suite in documents-multi-instance')
-  assert.match(auditOnly['documents-multi-instance'].reason, /^out of scope · /)
+  assert.deepEqual(auditOnly['documents-multi-instance'].packages, ['@open-mercato/core'], 'audit_logs has a Postgres recovery suite in documents-multi-instance')
 
   const coreOutsideModules = directJobScope({ changedFiles: ['packages/core/src/__tests__/money-numeric-widening-migrations.integration.test.ts'] })
   assert.deepEqual(coreOutsideModules['documents-multi-instance'].packages, ['@open-mercato/core'])
@@ -1765,10 +1769,10 @@ test('documents-multi-instance core modules cover every module the core Postgres
 })
 
 test('the job-scope step scopes by directly changed workspaces and emits the matched packages', () => {
-  const audit = runJobScopeStep({ changes: { 'packages/core/src/modules/audit_logs/lib/actionLogRedaction.ts': '' } })
-  assert.equal(audit.values.run_core_timezone, 'true')
-  assert.equal(audit.values.core_timezone_packages, '@open-mercato/core')
-  assert.equal(audit.values.run_documents_multi_instance, 'false')
+  const dashboards = runJobScopeStep({ changes: { 'packages/core/src/modules/dashboards/lib/widgetRegistry.ts': '' } })
+  assert.equal(dashboards.values.run_core_timezone, 'true')
+  assert.equal(dashboards.values.core_timezone_packages, '@open-mercato/core')
+  assert.equal(dashboards.values.run_documents_multi_instance, 'false')
 
   const cache = runJobScopeStep({ changes: { 'packages/cache/src/index.ts': '' } })
   assert.equal(cache.values.run_core_timezone, 'false')
