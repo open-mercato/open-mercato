@@ -234,10 +234,8 @@ describe('catalog products route helpers', () => {
     }
   })
 
-  it('falls back to sentinel id when search results exclude the requested record', async () => {
-    const forkedEm = {
-      find: jest.fn().mockResolvedValue([{ id: 'prod-allowed' }]),
-    }
+  it('preserves requested id alongside $accentSearch without a CatalogProduct prequery', async () => {
+    const forkedEm = { find: jest.fn() }
     const em = { fork: () => forkedEm }
     const container = { resolve: jest.fn().mockReturnValue(em) }
     ;(buildCustomFieldFiltersFromQuery as jest.Mock).mockResolvedValueOnce({})
@@ -250,7 +248,12 @@ describe('catalog products route helpers', () => {
       { container, auth: { tenantId: 'tenant-1' } } as any,
     )
 
-    expect(filters.id).toEqual({ $eq: '00000000-0000-0000-0000-000000000000' })
+    expect(forkedEm.find).not.toHaveBeenCalled()
+    expect(filters.id).toEqual({ $eq: 'prod-requested' })
+    expect(filters.$accentSearch).toEqual({
+      columns: [...PRODUCT_SEARCH_COLUMNS],
+      term: 'widget',
+    })
   })
 
   it('preserves requested id alongside channel join filters without offer prequeries', async () => {
