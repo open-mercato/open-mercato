@@ -54,6 +54,7 @@ async function ensureRolesInContext(
     const seededKey = normalizeSeededRoleKey(name)
     if (!seededKey || seenKeys.has(seededKey)) continue
     seenKeys.add(seededKey)
+    const trimmedName = name.trim()
 
     const existingSeeded = await findOneWithDecryption(
       em,
@@ -67,7 +68,7 @@ async function ensureRolesInContext(
     const existingByName = await findOneWithDecryption(
       em,
       Role,
-      { name, tenantId },
+      { name: trimmedName, tenantId },
       {},
       { tenantId, organizationId: null },
     )
@@ -76,17 +77,17 @@ async function ensureRolesInContext(
       // Binding an arbitrary custom role to a seeded key would grant it automatic module features.
       logger.warn('Skipped seeding role because an existing non-seeded role occupies that name', {
         tenantId,
-        roleName: name,
+        roleName: trimmedName,
         existingRoleId: existingByName.id,
       })
       continue
     }
 
     em.persist(em.create(Role, {
-      name,
+      name: trimmedName,
       tenantId,
       seededKey,
-      minActiveHolders: name === 'admin' ? 1 : 0,
+      minActiveHolders: seededKey === 'admin' ? 1 : 0,
       createdAt: new Date(),
     }))
   }
@@ -111,7 +112,7 @@ async function findSeededRole(
 ): Promise<Role | null> {
   const normalizedTenant = normalizeTenantId(tenantId ?? null) ?? null
   const seededKey = normalizeSeededRoleKey(roleName)
-  if (!seededKey) return null
+  if (!normalizedTenant || !seededKey) return null
   const role = await findOneWithDecryption(
     em,
     Role,

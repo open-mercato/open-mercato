@@ -30,8 +30,11 @@ WHERE r.deleted_at IS NULL
 ```sql
 -- Replace <verified-role-uuid> and <role-key> only after confirming the role and its holders are legitimate.
 UPDATE roles
-SET seeded_key = '<role-key>'
+SET seeded_key = '<role-key>',
+    updated_at = now()
 WHERE id = '<verified-role-uuid>'
   AND deleted_at IS NULL
   AND seeded_key IS NULL;
 ```
+
+Then run `yarn mercato auth sync-role-acls --tenant <tenant-id>` to apply the newly bound role's declared module defaults immediately (advancing `updated_at` also ensures subsequent `mercato auth sync-role-acls --if-changed` runs see the updated role watermark).

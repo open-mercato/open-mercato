@@ -227,4 +227,25 @@ describe('seeded-role binding in auth setup-app (#13885)', () => {
       featuresJson: ['warranty_claims.claim.delete'],
     })
   })
+
+  it('trims seeded role names and sets minActiveHolders=1 for case/whitespace admin variants', async () => {
+    const { em, roles } = createInMemoryRoleEm()
+
+    await ensureRoles(em, { tenantId, roleNames: ['  Admin  ', '  Operator  '] })
+
+    expect(roles).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ name: 'Admin', tenantId, seededKey: 'admin', minActiveHolders: 1 }),
+        expect.objectContaining({ name: 'Operator', tenantId, seededKey: 'operator', minActiveHolders: 0 }),
+      ]),
+    )
+  })
+
+  it('short-circuits seeded role lookups when tenantId normalizes to null', async () => {
+    const { em, findOne } = createInMemoryRoleEm()
+
+    await expect(syncDefaultRoleAcls(em, '   ', modules)).resolves.toBe(false)
+    await expect(syncCustomRoleAcls(em, '', modules)).resolves.toBe(false)
+    expect(findOne).not.toHaveBeenCalled()
+  })
 })
