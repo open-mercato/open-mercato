@@ -1,3 +1,4 @@
+import { reportAiAssistantError } from '../../../../lib/report-ai-assistant-error'
 import { z } from 'zod'
 import type { AiAgentDefinition } from '../../../../lib/ai-agent-definition'
 import type { AiToolDefinition } from '../../../../lib/types'
@@ -14,6 +15,8 @@ const createRequestContainerMock = jest.fn()
 const runAiAgentTextMock = jest.fn()
 const createOrGetConversationMock = jest.fn()
 const appendConversationMessageMock = jest.fn()
+
+jest.mock('../../../../lib/report-ai-assistant-error')
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: (...args: unknown[]) => authMock(...args),
@@ -569,6 +572,21 @@ describe('POST /api/ai/chat', () => {
     expect(response.status).toBe(400)
     expect(await response.json()).toMatchObject({ code: 'baseurl_not_allowlisted' })
     expect(appendConversationMessageMock).not.toHaveBeenCalled()
+  })
+
+  it('returns a generic 500 and reports an unexpected dispatch failure', async () => {
+    seedAgentRegistryForTests([makeAgent({ id: 'customers.assistant', moduleId: 'customers' })])
+    const failure = new Error('Mock runtime failure')
+    runAiAgentTextMock.mockRejectedValueOnce(failure)
+
+    const response = await POST(buildRequest({
+      agent: 'customers.assistant',
+      body: { messages: [{ role: 'user', content: 'Test message' }] },
+    }) as Parameters<typeof POST>[0])
+
+    expect(response.status).toBe(500)
+    expect(await response.json()).toEqual({ error: 'Agent dispatch failed.', code: 'internal_error' })
+    expect(reportAiAssistantError).toHaveBeenCalledWith(failure, 'ai_assistant.chat_dispatch_failed')
   })
 
   it('maps AgentPolicyError thrown by the runtime to the canonical HTTP status', async () => {

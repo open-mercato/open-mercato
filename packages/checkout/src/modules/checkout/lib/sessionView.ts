@@ -1,13 +1,73 @@
-import type { CheckoutSession, CheckoutSessionStatus, CheckoutSessionStep } from '../data/entities'
+import { z } from 'zod'
+import { isDecimalInput } from '@open-mercato/shared/lib/decimal'
+import { moneySnapshotSchema, restoreMoney, serializeMoney, type MoneyInput, type MoneySnapshot } from '@open-mercato/shared/lib/money'
+import type { CheckoutSession, CheckoutSessionInvalidationReason, CheckoutSessionStatus, CheckoutSessionStep } from '../data/entities'
 import type { CheckoutSessionAddress } from '../data/validators'
 import { availableTransitions, completedSteps, requiredSteps } from './sessionSteps'
+
+/** The stored `shipping_method` (§4.1): net `cost` as a `MoneySnapshot`; `taxRate` is kept for re-pricing and never shown. */
+export const storedShippingMethodSchema = z.object({
+  deliveryMethodCode: z.string().min(1),
+  providerKey: z.string().nullable(),
+  serviceCode: z.string().nullable(),
+  label: z.string(),
+  cost: moneySnapshotSchema,
+  estimatedDays: z.number().nullable(),
+  quotedAt: z.string(),
+  source: z.enum(['carrier', 'flat_rate']),
+  taxRate: z.string().nullable(),
+})
+
+export type StoredShippingMethod = z.infer<typeof storedShippingMethodSchema>
+
+/** The stored `quoted_totals` (§4.1): every amount a `MoneySnapshot` computed by `sales` or `promotions`. */
+export const storedQuotedTotalsSchema = z.object({
+  goodsGross: moneySnapshotSchema,
+  deliveryCost: moneySnapshotSchema,
+  deliveryDiscount: moneySnapshotSchema,
+  payableGross: moneySnapshotSchema,
+  currencyCode: z.string(),
+  appliedPromotionIds: z.array(z.string()),
+  cartUpdatedAt: z.string(),
+  evaluatedAt: z.string(),
+})
+
+export type StoredQuotedTotals = z.infer<typeof storedQuotedTotalsSchema>
+
+const legacyAmountSchema = z.string().refine(isDecimalInput)
+const legacyShippingMethodSchema = storedShippingMethodSchema.extend({
+  cost: legacyAmountSchema,
+  currencyCode: z.string().min(1),
+  taxRate: z.string().nullable().default(null),
+})
+const legacyQuotedTotalsSchema = storedQuotedTotalsSchema.extend({
+  goodsGross: legacyAmountSchema,
+  deliveryCost: legacyAmountSchema,
+  deliveryDiscount: legacyAmountSchema,
+  payableGross: legacyAmountSchema,
+})
+
+export type ReadableShippingMethod = StoredShippingMethod | z.infer<typeof legacyShippingMethodSchema>
+export type ReadableQuotedTotals = StoredQuotedTotals | z.infer<typeof legacyQuotedTotalsSchema>
+
+export function readStoredShippingMethod(value: unknown): ReadableShippingMethod | null {
+  const parsed = z.union([storedShippingMethodSchema, legacyShippingMethodSchema]).safeParse(value)
+  return parsed.success ? parsed.data : null
+}
+
+export function readStoredQuotedTotals(value: unknown): ReadableQuotedTotals | null {
+  const parsed = z.union([storedQuotedTotalsSchema, legacyQuotedTotalsSchema]).safeParse(value)
+  return parsed.success ? parsed.data : null
+}
 
 export type CheckoutShippingMethodSnapshot = {
   deliveryMethodCode: string
   providerKey: string | null
   serviceCode: string | null
   label: string
+  /** @deprecated Use costMoney; earliest-removal=0.13.0. */
   cost: string
+  costMoney?: MoneyInput
   currencyCode: string
   estimatedDays: number | null
   quotedAt: string
@@ -15,14 +75,69 @@ export type CheckoutShippingMethodSnapshot = {
 }
 
 export type CheckoutQuotedTotals = {
+  /** @deprecated Use goodsGrossMoney; earliest-removal=0.13.0. */
   goodsGross: string
+  goodsGrossMoney?: MoneyInput
+  /** @deprecated Use deliveryCostMoney; earliest-removal=0.13.0. */
   deliveryCost: string
+  deliveryCostMoney?: MoneyInput
+  /** @deprecated Use deliveryDiscountMoney; earliest-removal=0.13.0. */
   deliveryDiscount: string
+  deliveryDiscountMoney?: MoneyInput
+  /** @deprecated Use payableGrossMoney; earliest-removal=0.13.0. */
   payableGross: string
+  payableGrossMoney?: MoneyInput
   currencyCode: string
   appliedPromotionIds: string[]
   cartUpdatedAt: string
   evaluatedAt: string
+}
+
+function serializeSnapshot(snapshot: MoneySnapshot): MoneyInput {
+  return serializeMoney(restoreMoney(snapshot))
+}
+
+function toShippingMethodView(value: unknown): CheckoutShippingMethodSnapshot | null {
+  const stored = readStoredShippingMethod(value)
+  if (!stored) return null
+  return {
+    deliveryMethodCode: stored.deliveryMethodCode,
+    providerKey: stored.providerKey,
+    serviceCode: stored.serviceCode,
+    label: stored.label,
+    cost: typeof stored.cost === 'string' ? stored.cost : serializeSnapshot(stored.cost).amount,
+    ...(typeof stored.cost === 'string' ? {} : { costMoney: serializeSnapshot(stored.cost) }),
+    currencyCode: 'currencyCode' in stored ? stored.currencyCode : stored.cost.currencyCode,
+    estimatedDays: stored.estimatedDays,
+    quotedAt: stored.quotedAt,
+    source: stored.source,
+  }
+}
+
+function toQuotedTotalsView(value: unknown): CheckoutQuotedTotals | null {
+  const stored = readStoredQuotedTotals(value)
+  if (!stored) return null
+  return {
+    goodsGross: typeof stored.goodsGross === 'string' ? stored.goodsGross : serializeSnapshot(stored.goodsGross).amount,
+    ...(typeof stored.goodsGross === 'string' ? {} : { goodsGrossMoney: serializeSnapshot(stored.goodsGross) }),
+    deliveryCost: typeof stored.deliveryCost === 'string' ? stored.deliveryCost : serializeSnapshot(stored.deliveryCost).amount,
+    ...(typeof stored.deliveryCost === 'string' ? {} : { deliveryCostMoney: serializeSnapshot(stored.deliveryCost) }),
+    deliveryDiscount: typeof stored.deliveryDiscount === 'string' ? stored.deliveryDiscount : serializeSnapshot(stored.deliveryDiscount).amount,
+    ...(typeof stored.deliveryDiscount === 'string' ? {} : { deliveryDiscountMoney: serializeSnapshot(stored.deliveryDiscount) }),
+    payableGross: typeof stored.payableGross === 'string' ? stored.payableGross : serializeSnapshot(stored.payableGross).amount,
+    ...(typeof stored.payableGross === 'string' ? {} : { payableGrossMoney: serializeSnapshot(stored.payableGross) }),
+    currencyCode: stored.currencyCode,
+    appliedPromotionIds: [...stored.appliedPromotionIds],
+    cartUpdatedAt: stored.cartUpdatedAt,
+    evaluatedAt: stored.evaluatedAt,
+  }
+}
+
+const INVALIDATION_REASONS = new Set<CheckoutSessionInvalidationReason>(['address_changed', 'cart_changed'])
+
+function toInvalidationView(value: string | null | undefined): { reason: CheckoutSessionInvalidationReason } | null {
+  if (!value || !INVALIDATION_REASONS.has(value as CheckoutSessionInvalidationReason)) return null
+  return { reason: value as CheckoutSessionInvalidationReason }
 }
 
 /** §9.3 `CheckoutSessionView`: never `token_hash`, reservation or idempotency keys, `payment_intent_ref`, `failure_detail`. */
@@ -50,7 +165,7 @@ export type CheckoutSessionView = {
   requiredSteps: CheckoutSessionStep[]
   completedSteps: CheckoutSessionStep[]
   availableTransitions: CheckoutSessionStep[]
-  invalidation: { reason: 'address_changed' | 'cart_changed' } | null
+  invalidation: { reason: CheckoutSessionInvalidationReason } | null
   submitAttempt: number
   submitProgress: string | null
   outcomeKind: 'order' | 'quote' | null
@@ -93,14 +208,14 @@ export function toCheckoutSessionView(
     shippingAddress: includePii ? (session.shippingAddress as CheckoutSessionAddress | null | undefined) ?? null : null,
     billingAddress: includePii ? (session.billingAddress as CheckoutSessionAddress | null | undefined) ?? null : null,
     billingSameAsShipping: session.billingSameAsShipping,
-    shippingMethod: (session.shippingMethod as CheckoutShippingMethodSnapshot | null | undefined) ?? null,
-    quotedTotals: (session.quotedTotals as CheckoutQuotedTotals | null | undefined) ?? null,
+    shippingMethod: toShippingMethodView(session.shippingMethod),
+    quotedTotals: toQuotedTotalsView(session.quotedTotals),
     paymentMethodCode: session.paymentMethodCode ?? null,
     purchaseOrderNumber: session.purchaseOrderNumber ?? null,
     requiredSteps: requiredSteps(),
     completedSteps: completedSteps(session),
     availableTransitions: availableTransitions(session),
-    invalidation: null,
+    invalidation: toInvalidationView(session.invalidationReason),
     submitAttempt: session.submitAttempt,
     submitProgress: session.submitProgress ?? null,
     outcomeKind: session.outcomeKind ?? null,

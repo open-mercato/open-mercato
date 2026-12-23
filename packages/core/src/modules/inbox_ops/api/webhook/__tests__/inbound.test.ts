@@ -2,6 +2,7 @@
 
 import { createHmac } from 'node:crypto'
 import { Webhook } from 'svix'
+import * as emailParser from '@open-mercato/core/modules/inbox_ops/lib/emailParser'
 import { legacyContentHash, parseInboundEmail } from '@open-mercato/core/modules/inbox_ops/lib/emailParser'
 import { POST } from '../inbound'
 import { InboxSettings, InboxEmail } from '../../../data/entities'
@@ -676,6 +677,158 @@ describe('POST /api/inbox_ops/webhook/inbound', () => {
       const secondPayload = { ...validPayload, to: anotherSettings.inboxAddress }
       const globalFallback = await POST(makeSignedRequestWith(WEBHOOK_SECRET, secondPayload, forwarded))
       expect(globalFallback.status).toBe(200)
+    })
+  })
+
+  describe('ReDoS and pre-parse admission rate-limit protection (issue #13926)', () => {
+    it('rejects unsigned requests with 32,000 spaces or angle brackets in `to` without parsing or DB lookup', async () => {
+      const parseSpy = jest.spyOn(emailParser, 'parseAddressListField')
+      const timestamp = String(Math.floor(Date.now() / 1000))
+      const payloads = [
+        JSON.stringify({ to: `a${' '.repeat(32_000)}b` }),
+        JSON.stringify({ to: '<'.repeat(32_000) }),
+      ]
+
+      try {
+        const startedAt = performance.now()
+        for (const body of payloads) {
+          const response = await POST(new Request('http://localhost/api/inbox_ops/webhook/inbound', {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              'x-webhook-signature': '00',
+              'x-webhook-timestamp': timestamp,
+            },
+            body,
+          }))
+          expect(response.status).toBe(400)
+          expect(await response.json()).toEqual({ error: 'Invalid signature' })
+        }
+        const elapsedMs = performance.now() - startedAt
+
+        expect(elapsedMs).toBeLessThan(100)
+        expect(parseSpy).not.toHaveBeenCalled()
+        expect(mockFindOneWithDecryption).not.toHaveBeenCalled()
+      } finally {
+        parseSpy.mockRestore()
+      }
+    })
+
+    it('rejects syntactically hex-valid unsigned requests with 32,000 spaces or `<` immediately without DB lookup', async () => {
+      const timestamp = String(Math.floor(Date.now() / 1000))
+      const bogusHexSignature = `sha256=${'0'.repeat(64)}`
+      const payloads = [
+        JSON.stringify({ to: `a${' '.repeat(32_000)}b` }),
+        JSON.stringify({ to: '<'.repeat(32_000) }),
+      ]
+
+      const startedAt = performance.now()
+      for (const body of payloads) {
+        const response = await POST(new Request('http://localhost/api/inbox_ops/webhook/inbound', {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-webhook-signature': bogusHexSignature,
+            'x-webhook-timestamp': timestamp,
+          },
+          body,
+        }))
+        expect(response.status).toBe(400)
+        expect(await response.json()).toEqual({ error: 'Missing recipient address' })
+      }
+      const elapsedMs = performance.now() - startedAt
+
+      expect(elapsedMs).toBeLessThan(100)
+      expect(mockFindOneWithDecryption).not.toHaveBeenCalled()
+    })
+
+    it('rejects requests with more than 1,000 recipient entries (including duplicates) before DB lookup', async () => {
+      const timestamp = String(Math.floor(Date.now() / 1000))
+      const bogusHexSignature = `sha256=${'0'.repeat(64)}`
+      const duplicateCommaPayload = JSON.stringify({ to: Array.from({ length: 1001 }, () => 'dup@example.com').join(',') })
+      const duplicateArrayPayload = JSON.stringify({ to: Array.from({ length: 1001 }, () => 'dup@example.com') })
+
+      for (const body of [duplicateCommaPayload, duplicateArrayPayload]) {
+        const response = await POST(new Request('http://localhost/api/inbox_ops/webhook/inbound', {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-webhook-signature': bogusHexSignature,
+            'x-webhook-timestamp': timestamp,
+          },
+          body,
+        }))
+        expect(response.status).toBe(400)
+        expect(await response.json()).toEqual({ error: 'Too many recipients' })
+      }
+      expect(mockFindOneWithDecryption).not.toHaveBeenCalled()
+    })
+
+    it('rejects rate-limited custom webhook requests before JSON.parse and before recipient parsing', async () => {
+      const { checkRateLimit } = jest.requireMock('@open-mercato/core/modules/inbox_ops/lib/rateLimiter') as {
+        checkRateLimit: jest.Mock
+      }
+      const jsonParseSpy = jest.spyOn(JSON, 'parse')
+      const addressParseSpy = jest.spyOn(emailParser, 'parseAddressListField')
+      const timestamp = String(Math.floor(Date.now() / 1000))
+
+      try {
+        checkRateLimit.mockReturnValueOnce({ allowed: false, retryAfterSeconds: 45 })
+        const response = await POST(new Request('http://localhost/api/inbox_ops/webhook/inbound', {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-webhook-signature': `sha256=${'0'.repeat(64)}`,
+            'x-webhook-timestamp': timestamp,
+          },
+          body: '{not-valid-json',
+        }))
+
+        expect(response.status).toBe(429)
+        expect(response.headers.get('Retry-After')).toBe('45')
+        expect(jsonParseSpy).not.toHaveBeenCalled()
+        expect(addressParseSpy).not.toHaveBeenCalled()
+        expect(mockFindOneWithDecryption).not.toHaveBeenCalled()
+      } finally {
+        jsonParseSpy.mockRestore()
+        addressParseSpy.mockRestore()
+      }
+    })
+
+    it('rejects rate-limited Resend webhook requests before fetching Resend email or parsing recipients', async () => {
+      const { checkRateLimit } = jest.requireMock('@open-mercato/core/modules/inbox_ops/lib/rateLimiter') as {
+        checkRateLimit: jest.Mock
+      }
+      const signingSecret = `whsec_${Buffer.from('test-resend-signing-secret').toString('base64')}`
+      const timestamp = new Date()
+      const webhookId = 'resend-rate-limited-1'
+      const body = JSON.stringify({ type: 'email.received', data: { email_id: 'email-rl-1' } })
+      const originalSigningSecret = process.env.RESEND_WEBHOOK_SIGNING_SECRET
+      process.env.RESEND_WEBHOOK_SIGNING_SECRET = signingSecret
+
+      const addressParseSpy = jest.spyOn(emailParser, 'parseAddressListField')
+      try {
+        checkRateLimit.mockReturnValueOnce({ allowed: false, retryAfterSeconds: 20 })
+        const response = await POST(new Request('http://localhost/api/inbox_ops/webhook/inbound', {
+          method: 'POST',
+          headers: {
+            'svix-id': webhookId,
+            'svix-timestamp': String(Math.floor(timestamp.getTime() / 1000)),
+            'svix-signature': new Webhook(signingSecret).sign(webhookId, timestamp, body),
+          },
+          body,
+        }))
+
+        expect(response.status).toBe(429)
+        expect(response.headers.get('Retry-After')).toBe('20')
+        expect(addressParseSpy).not.toHaveBeenCalled()
+        expect(mockGetResendEmail).not.toHaveBeenCalled()
+        expect(mockFindOneWithDecryption).not.toHaveBeenCalled()
+      } finally {
+        addressParseSpy.mockRestore()
+        if (originalSigningSecret === undefined) delete process.env.RESEND_WEBHOOK_SIGNING_SECRET
+        else process.env.RESEND_WEBHOOK_SIGNING_SECRET = originalSigningSecret
+      }
     })
   })
 })

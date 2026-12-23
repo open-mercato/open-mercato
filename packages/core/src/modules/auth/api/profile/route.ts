@@ -22,6 +22,8 @@ import { PROFILE_PASSWORD_PROOF, type ProfilePasswordProof } from '@open-mercato
 import { isCrossSiteBrowserRequest } from '@open-mercato/shared/lib/url'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { sendStaffCredentialEmail } from '@open-mercato/core/modules/auth/lib/sendStaffCredentialEmail'
+import { currentPasswordRateLimit } from '@open-mercato/shared/lib/auth/currentPasswordRateLimit'
+import { rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
 
 const logger = createLogger('auth').child({ component: 'profile' })
 
@@ -181,6 +183,7 @@ export async function PUT(req: Request) {
     const ctx: CommandRuntimeContext & { [PROFILE_PASSWORD_PROOF]?: ProfilePasswordProof } =
       buildCommandContext(container, auth, req)
     const credentialsChanged = Boolean(parsed.data.password || emailChanged)
+    let passwordLimit: ReturnType<typeof currentPasswordRateLimit> | undefined
     if (credentialsChanged) {
       if (!user.passwordHash) {
         return NextResponse.json(
@@ -194,6 +197,11 @@ export async function PUT(req: Request) {
         )
       }
       const currentPassword = parsed.data.currentPassword ?? ''
+      if (currentPassword) {
+        passwordLimit = currentPasswordRateLimit(container, 'staff', auth, translate)
+        const blocked = await passwordLimit.check()
+        if (blocked) return blocked
+      }
       const verified = currentPassword && await authService.verifyPassword(user, currentPassword)
       if (!verified || !user.passwordHash) {
         const message = currentPassword ? translate(
@@ -242,6 +250,7 @@ export async function PUT(req: Request) {
         ctx,
       },
     )
+    await passwordLimit?.reset()
     await decryptEntitiesWithFallbackScope(result, {
       em,
       tenantId: actorTenantId ?? null,
@@ -333,6 +342,8 @@ export const openApi: OpenApiRouteDoc = {
         { status: 403, description: 'Interactive session required', schema: z.object({ error: z.string() }) },
         { status: 404, description: 'User not found', schema: z.object({ error: z.string() }) },
         { status: 409, description: 'The profile changed since it was loaded (optimistic lock conflict)', schema: z.object({ error: z.string() }) },
+        { status: 429, description: 'Current password verification rate limit exceeded', schema: rateLimitErrorSchema },
+        { status: 503, description: 'Rate limiter unavailable', schema: z.object({ error: z.string() }) },
       ],
     },
   },
