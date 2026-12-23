@@ -343,3 +343,168 @@ describe('tie-break determinism (TC-PROM-064)', () => {
     expect(first.lines.map((l) => l.lineId)).toEqual(['line-a'])
   })
 })
+
+describe('huge quantities evaluate in O(lines) without memory exhaustion (#13921)', () => {
+  it('evaluates 999,999,999,999 units under applies_to: unit quickly across selectors and caps', () => {
+    const items = [
+      item({ lineId: 'line-expensive', productId: 'p1', quantity: '999999999999', unitPriceNet: '25.00', unitPriceGross: '30.00' }),
+      item({ lineId: 'line-cheap', productId: 'p1', quantity: '999999999999', unitPriceNet: '10.00', unitPriceGross: '12.00' }),
+    ]
+    const ctx = context({ items })
+
+    const startedAt = performance.now()
+
+    const unbounded = selectUnits(
+      benefit('product_discount', 'unit', {
+        productId: null,
+        limitToCategoryId: null,
+        selector: 'cheapest',
+        maxQuantity: null,
+        maxLines: null,
+        quantityStep: null,
+        nthPosition: null,
+      }),
+      ctx,
+    )
+    expect(unbounded.lines).toEqual([
+      expect.objectContaining({ lineId: 'line-cheap', lineQuantity: 999_999_999_999, appliedQuantity: 999_999_999_999 }),
+      expect.objectContaining({ lineId: 'line-expensive', lineQuantity: 999_999_999_999, appliedQuantity: 999_999_999_999 }),
+    ])
+    expect(unbounded.totalQuantity).toBe(1_999_999_999_998)
+
+    const stepped = selectUnits(
+      benefit('product_discount', 'unit', {
+        productId: null,
+        limitToCategoryId: null,
+        selector: 'cart_order',
+        maxQuantity: null,
+        maxLines: 1,
+        quantityStep: 2,
+        nthPosition: null,
+      }),
+      ctx,
+    )
+    expect(stepped.lines).toEqual([
+      expect.objectContaining({ lineId: 'line-expensive', appliedQuantity: 999_999_999_998 }),
+    ])
+    expect(stepped.totalQuantity).toBe(999_999_999_998)
+
+    const capped = selectUnits(
+      benefit('product_discount', 'unit', {
+        productId: null,
+        limitToCategoryId: null,
+        selector: 'most_expensive',
+        maxQuantity: 5,
+        maxLines: null,
+        quantityStep: 2,
+        nthPosition: null,
+      }),
+      ctx,
+    )
+    expect(capped.lines).toEqual([
+      expect.objectContaining({ lineId: 'line-expensive', appliedQuantity: 4 }),
+    ])
+    expect(capped.totalQuantity).toBe(4)
+
+    const nthFirstLine = selectUnits(
+      benefit('product_discount', 'unit', {
+        productId: null,
+        limitToCategoryId: null,
+        selector: 'nth',
+        maxQuantity: null,
+        maxLines: null,
+        quantityStep: null,
+        nthPosition: 999_999_999_999,
+      }),
+      ctx,
+    )
+    expect(nthFirstLine.lines).toEqual([expect.objectContaining({ lineId: 'line-cheap', appliedQuantity: 1 })])
+    expect(nthFirstLine.totalQuantity).toBe(1)
+
+    const nthSecondLine = selectUnits(
+      benefit('product_discount', 'unit', {
+        productId: null,
+        limitToCategoryId: null,
+        selector: 'nth',
+        maxQuantity: null,
+        maxLines: null,
+        quantityStep: null,
+        nthPosition: 1_000_000_000_000,
+      }),
+      ctx,
+    )
+    expect(nthSecondLine.lines).toEqual([expect.objectContaining({ lineId: 'line-expensive', appliedQuantity: 1 })])
+    expect(nthSecondLine.totalQuantity).toBe(1)
+
+    const nthOutOfRange = selectUnits(
+      benefit('product_discount', 'unit', {
+        productId: null,
+        limitToCategoryId: null,
+        selector: 'nth',
+        maxQuantity: null,
+        maxLines: null,
+        quantityStep: null,
+        nthPosition: 1_999_999_999_999,
+      }),
+      ctx,
+    )
+    expect(nthOutOfRange).toEqual({ lines: [], totalQuantity: 0 })
+
+    expect(performance.now() - startedAt).toBeLessThan(100)
+  })
+
+  it('floors fractional quantities and ignores zero or non-positive caps under applies_to: unit', () => {
+    const baseConfig = {
+      productId: null,
+      limitToCategoryId: null,
+      selector: 'cart_order',
+      maxQuantity: null,
+      maxLines: null,
+      quantityStep: null,
+      nthPosition: null,
+    }
+    const items = [
+      item({ lineId: 'line-sub-unit', productId: 'p1', quantity: '0.5', unitPriceNet: '10.00' }),
+      item({ lineId: 'line-fractional', productId: 'p1', quantity: '2.75', unitPriceNet: '10.00' }),
+      item({ lineId: 'line-zero', productId: 'p1', quantity: '0', unitPriceNet: '10.00' }),
+    ]
+
+    const result = selectUnits(benefit('product_discount', 'unit', baseConfig), context({ items }))
+    expect(result.lines).toEqual([
+      expect.objectContaining({ lineId: 'line-fractional', lineQuantity: 2.75, appliedQuantity: 2 }),
+    ])
+    expect(result.totalQuantity).toBe(2)
+
+    expect(
+      selectUnits(benefit('product_discount', 'unit', { ...baseConfig, maxQuantity: 0 }), context({ items })),
+    ).toEqual({ lines: [], totalQuantity: 0 })
+    expect(
+      selectUnits(benefit('product_discount', 'unit', { ...baseConfig, maxLines: 0 }), context({ items })),
+    ).toEqual({ lines: [], totalQuantity: 0 })
+    expect(
+      selectUnits(benefit('product_discount', 'unit', { ...baseConfig, quantityStep: 0 }), context({ items })),
+    ).toEqual({ lines: [], totalQuantity: 0 })
+    expect(
+      selectUnits(benefit('product_discount', 'unit', { ...baseConfig, selector: 'nth', nthPosition: 1.5 }), context({ items })),
+    ).toEqual({ lines: [], totalQuantity: 0 })
+  })
+
+  it('skips lines that cannot fit a full quantityStep without consuming maxLines budget', () => {
+    const b = benefit('product_discount', 'unit', {
+      productId: null,
+      limitToCategoryId: null,
+      selector: 'cart_order',
+      maxQuantity: null,
+      maxLines: 1,
+      quantityStep: 2,
+      nthPosition: null,
+    })
+    const items = [
+      item({ lineId: 'line-single', productId: 'p1', quantity: '1', unitPriceNet: '10.00' }),
+      item({ lineId: 'line-pair', productId: 'p1', quantity: '4', unitPriceNet: '10.00' }),
+    ]
+    const result = selectUnits(b, context({ items }))
+    expect(result.lines).toEqual([expect.objectContaining({ lineId: 'line-pair', appliedQuantity: 4 })])
+    expect(result.totalQuantity).toBe(4)
+  })
+})
