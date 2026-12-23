@@ -48,6 +48,31 @@ const OPTIONAL_EXTERNAL_SUBSCRIBER_EVENTS: ReadonlyArray<{
   },
 ]
 
+/**
+ * Generic hook wrappers that intentionally forward a caller-supplied event pattern
+ * parameter to an underlying SSE hook. Each entry is self-pruned if the call site
+ * changes or becomes statically resolvable.
+ */
+const DYNAMIC_CLIENT_HOOK_ALLOWLIST: ReadonlyArray<{
+  file: string
+  hook: string
+  arg: string
+  reason: string
+}> = [
+  {
+    file: 'packages/guided-tours/src/modules/guided_tours/runtime/standalone/engine-host.tsx',
+    hook: 'useAppEvent',
+    arg: 'event',
+    reason: 'Generic EventAdvance component forwarding a step-configured event prop',
+  },
+  {
+    file: 'packages/ui/src/backend/injection/useOperationProgress.ts',
+    hook: 'useAppEvent',
+    arg: 'operationPattern',
+    reason: 'Generic progress hook forwarding a caller-supplied operationPattern parameter',
+  },
+]
+
 const SYNC_BEFORE_TO_POST_CRUD: ReadonlyArray<readonly [string, string]> = [
   ['.creating', '.created'],
   ['.updating', '.updated'],
@@ -102,9 +127,19 @@ function collectStringConstants(sourceFile: ts.SourceFile): Map<string, string> 
   return constants
 }
 
-function resolveRelativeTsFile(fromFile: string, specifier: string): string | null {
-  if (!specifier.startsWith('.')) return null
-  const base = resolve(dirname(fromFile), specifier)
+function resolveImportTsFile(fromFile: string, specifier: string, rootDir: string = repoRoot): string | null {
+  let base: string | null = null
+  if (specifier.startsWith('.')) {
+    base = resolve(dirname(fromFile), specifier)
+  } else if (specifier.startsWith('@open-mercato/')) {
+    const rest = specifier.slice('@open-mercato/'.length)
+    const slashIndex = rest.indexOf('/')
+    const pkgName = slashIndex === -1 ? rest : rest.slice(0, slashIndex)
+    const subpath = slashIndex === -1 ? 'index' : rest.slice(slashIndex + 1)
+    if (!pkgName || pkgName.includes('..') || subpath.includes('..')) return null
+    base = resolve(rootDir, 'packages', pkgName, 'src', subpath)
+  }
+  if (!base) return null
   const candidates = [
     base,
     `${base}.ts`,
@@ -145,7 +180,7 @@ function collectExportedMetadataDeclarations(sourceFile: ts.SourceFile): ts.Vari
   return declarations
 }
 
-function buildConstantResolver(fileCache: Map<string, Map<string, string>>) {
+function buildConstantResolver(fileCache: Map<string, Map<string, string>>, rootDir: string = repoRoot) {
   function getConstantsForFile(absPath: string): Map<string, string> {
     const cached = fileCache.get(absPath)
     if (cached) return cached
@@ -173,7 +208,7 @@ function buildConstantResolver(fileCache: Map<string, Map<string, string>>) {
       if (name in KNOWN_EXTERNAL_CONSTANTS) return KNOWN_EXTERNAL_CONSTANTS[name]
       const binding = importedBindings.get(name)
       if (binding) {
-        const target = resolveRelativeTsFile(absFilePath, binding.specifier)
+        const target = resolveImportTsFile(absFilePath, binding.specifier, rootDir)
         if (target) {
           const targetConsts = getConstantsForFile(target)
           if (targetConsts.has(binding.importedName)) return targetConsts.get(binding.importedName)!
@@ -199,7 +234,7 @@ function buildConstantResolver(fileCache: Map<string, Map<string, string>>) {
         ) {
           return applicationLifecycleEvents[propName as keyof typeof applicationLifecycleEvents]
         }
-        const target = resolveRelativeTsFile(absFilePath, binding.specifier)
+        const target = resolveImportTsFile(absFilePath, binding.specifier, rootDir)
         if (target) {
           const targetConsts = getConstantsForFile(target)
           const targetCompound = `${binding.importedName}.${propName}`
@@ -335,7 +370,7 @@ function validateRawEmitEvent(
 
 function isEventBusReceiver(receiverText: string): boolean {
   if (/eventsConfig|commandBus|window|document/i.test(receiverText)) return false
-  return /\b(?:eventBus|bus)\b/i.test(receiverText)
+  return /\b(?:eventBus|bus|events)\b/i.test(receiverText)
 }
 
 describe('declared event reference guard', () => {
@@ -397,7 +432,7 @@ describe('declared event reference guard', () => {
         ].join('\n'),
       )
 
-      expect(resolveRelativeTsFile(subscriberFile, './lib')).toBe(barrelFile)
+      expect(resolveImportTsFile(subscriberFile, './lib', tempDir)).toBe(barrelFile)
 
       const content = readFileSync(subscriberFile, 'utf8')
       const sourceFile = ts.createSourceFile(subscriberFile, content, ts.ScriptTarget.Latest)
@@ -425,6 +460,71 @@ describe('declared event reference guard', () => {
     }
   })
 
+  test('resolves @open-mercato/* package-specifier constants and matches events receivers', () => {
+    const tempDir = mkdtempSync(join(tmpdir(), 'declared-events-pkg-'))
+    try {
+      const constantsDir = join(tempDir, 'packages', 'core', 'src', 'modules', 'staff', 'lib')
+      const consumerDir = join(tempDir, 'packages', 'core', 'src', 'modules', 'staff', 'frontend')
+      mkdirSync(constantsDir, { recursive: true })
+      mkdirSync(consumerDir, { recursive: true })
+
+      const constantsFile = join(constantsDir, 'portalSupport.ts')
+      const consumerFile = join(consumerDir, 'page.tsx')
+      writeFileSync(
+        constantsFile,
+        [
+          "export const PORTAL_SUPPORT_UPDATED_EVENT = 'staff.support_ticket.portal_updated'",
+          "export const SUPPORT_EVENTS = { CREATED: 'staff.support_ticket.created' } as const",
+        ].join('\n'),
+      )
+      writeFileSync(
+        consumerFile,
+        [
+          "import { PORTAL_SUPPORT_UPDATED_EVENT, SUPPORT_EVENTS } from '@open-mercato/core/modules/staff/lib/portalSupport'",
+          'usePortalAppEvent(PORTAL_SUPPORT_UPDATED_EVENT, () => {})',
+          'useAppEvent(SUPPORT_EVENTS.CREATED, () => {})',
+        ].join('\n'),
+      )
+
+      expect(
+        resolveImportTsFile(consumerFile, '@open-mercato/core/modules/staff/lib/portalSupport', tempDir),
+      ).toBe(constantsFile)
+
+      const content = readFileSync(consumerFile, 'utf8')
+      const sourceFile = ts.createSourceFile(consumerFile, content, ts.ScriptTarget.Latest)
+      const localConstants = collectStringConstants(sourceFile)
+      const importedBindings = collectNamedImports(sourceFile)
+      const resolveStringExpression = buildConstantResolver(new Map(), tempDir)
+
+      const resolvedArgs: Array<string | null> = []
+      function visitCalls(node: ts.Node): void {
+        if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && ALL_CLIENT_HOOKS.has(node.expression.text)) {
+          resolvedArgs.push(
+            resolveStringExpression(node.arguments[0], sourceFile, consumerFile, localConstants, importedBindings),
+          )
+        }
+        ts.forEachChild(node, visitCalls)
+      }
+      visitCalls(sourceFile)
+
+      expect(resolvedArgs).toEqual(['staff.support_ticket.portal_updated', 'staff.support_ticket.created'])
+
+      // Receiver matching for eventBus / bus / dependency-object events
+      expect(isEventBusReceiver('eventBus')).toBe(true)
+      expect(isEventBusReceiver('this.bus')).toBe(true)
+      expect(isEventBusReceiver('deps.events')).toBe(true)
+      expect(isEventBusReceiver('deps.applyDeps.events')).toBe(true)
+      expect(isEventBusReceiver('demotionDeps.events')).toBe(true)
+      expect(isEventBusReceiver('eventsConfig')).toBe(false)
+      expect(isEventBusReceiver('commandBus')).toBe(false)
+      expect(isEventBusReceiver('window')).toBe(false)
+      expect(isEventBusReceiver('document')).toBe(false)
+      expect(isEventBusReceiver('emitter')).toBe(false)
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true })
+    }
+  })
+
   test('every subscriber, client event hook, and raw eventBus emit references a declared event', () => {
     const declared = loadDeclaredEvents()
     expect(declared.size).toBeGreaterThan(500)
@@ -447,6 +547,10 @@ describe('declared event reference guard', () => {
       OPTIONAL_EXTERNAL_SUBSCRIBER_EVENTS.map((entry) => [`${entry.file}::${entry.event}`, entry]),
     )
     const matchedAllowlistKeys = new Set<string>()
+    const dynamicHookAllowlistByKey = new Map(
+      DYNAMIC_CLIENT_HOOK_ALLOWLIST.map((entry) => [`${entry.file}::${entry.hook}::${entry.arg}`, entry]),
+    )
+    const matchedDynamicHookKeys = new Set<string>()
 
     const violations: string[] = []
     let checkedSubscribers = 0
@@ -533,14 +637,33 @@ describe('declared event reference guard', () => {
           const channel: ClientHookChannel = PORTAL_HOOKS.has(hookName) ? 'portal' : 'backoffice'
           const arg0 = unwrapExpression(node.arguments[0])
           const resolvedPatterns: string[] = []
+          const unresolvedArgs: string[] = []
           if (arg0 && ts.isArrayLiteralExpression(arg0)) {
-            for (const element of arg0.elements) {
-              const resolved = resolveStringExpression(element, sourceFile, absPath, localConstants, importedBindings)
-              if (resolved) resolvedPatterns.push(resolved)
+            if (arg0.elements.length === 0) {
+              unresolvedArgs.push('[]')
+            } else {
+              for (const element of arg0.elements) {
+                const resolved = resolveStringExpression(element, sourceFile, absPath, localConstants, importedBindings)
+                if (resolved) resolvedPatterns.push(resolved)
+                else unresolvedArgs.push(element.getText(sourceFile))
+              }
             }
           } else {
             const resolved = resolveStringExpression(arg0, sourceFile, absPath, localConstants, importedBindings)
             if (resolved) resolvedPatterns.push(resolved)
+            else unresolvedArgs.push(arg0 ? arg0.getText(sourceFile) : '<missing>')
+          }
+
+          for (const unresolvedArg of unresolvedArgs) {
+            const dynamicKey = `${normalizedFile}::${hookName}::${unresolvedArg}`
+            if (dynamicHookAllowlistByKey.has(dynamicKey)) {
+              matchedDynamicHookKeys.add(dynamicKey)
+            } else {
+              const { line } = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile))
+              violations.push(
+                `${normalizedFile}:${line + 1} (${hookName}): event pattern "${unresolvedArg}" could not be statically resolved`,
+              )
+            }
           }
 
           for (const pattern of resolvedPatterns) {
@@ -589,6 +712,14 @@ describe('declared event reference guard', () => {
       if (!matchedAllowlistKeys.has(allowKey)) {
         violations.push(
           `${entry.file}: stale OPTIONAL_EXTERNAL_SUBSCRIBER_EVENTS entry for "${entry.event}" — remove it`,
+        )
+      }
+    }
+
+    for (const [dynamicKey, entry] of dynamicHookAllowlistByKey.entries()) {
+      if (!matchedDynamicHookKeys.has(dynamicKey)) {
+        violations.push(
+          `${entry.file}: stale DYNAMIC_CLIENT_HOOK_ALLOWLIST entry for "${entry.hook}(${entry.arg})" — remove it`,
         )
       }
     }
