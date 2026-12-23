@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { expect, test, type BrowserContext } from '@playwright/test'
+import { expect, test, type APIRequestContext, type BrowserContext } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { login } from '@open-mercato/core/helpers/integration/auth'
 import { createCompanyFixture, deleteEntityIfExists } from '@open-mercato/core/helpers/integration/crmFixtures'
@@ -9,12 +9,10 @@ import { EUDR_RISK_CRITERIA_KEYS } from '../lib/reference-data'
 
 export const integrationMeta = { dependsOnModules: ['eudr', 'customers'] }
 
-test('TC-EUDR-025 mitigation row edits preserve untouched values and refuse stale saves', async ({ browser, page, request }) => {
+async function createMitigationRowFixture(request: APIRequestContext) {
   const token = await getAuthToken(request, 'admin')
   const stamp = randomUUID()
   const created: Array<{ path: string; id: string }> = []
-  let secondActor: Awaited<ReturnType<typeof createMinimalRoleUser>> | null = null
-  let secondContext: BrowserContext | null = null
 
   async function create(resource: string, data: Record<string, unknown>) {
     const path = '/api/eudr/' + resource
@@ -41,6 +39,21 @@ test('TC-EUDR-025 mitigation row edits preserve untouched values and refuse stal
       riskAssessmentId: riskId, title, description: '  Preserve the original description  ',
       actionType: 'request_documents', notes: 'Original notes', dueDate: '2026-12-22',
     })
+    return { token, stamp, riskId, title, actionId, readAction, cleanup }
+  } catch (error) {
+    await cleanup()
+    throw error
+  }
+
+  async function cleanup() {
+    for (const { path, id } of created) await deleteEntityIfExists(request, token, path, id)
+  }
+}
+
+test('TC-EUDR-025 mitigation row edits preserve untouched values and clear optional fields', async ({ page, request }) => {
+  const fixture = await createMitigationRowFixture(request)
+  const { actionId, riskId, stamp, title, readAction } = fixture
+  try {
     const before = await readAction(actionId)
     await login(page, 'admin')
     await page.goto('/backend/eudr/risk-assessments/' + riskId)
@@ -71,11 +84,24 @@ test('TC-EUDR-025 mitigation row edits preserve untouched values and refuse stal
     await expect(dialog).toBeHidden()
     const emptied = await readAction(actionId)
     expect(emptied).toEqual({ ...cleared, notes: null, updatedAt: expect.any(String) })
+  } finally {
+    await fixture.cleanup()
+  }
+})
 
-    await page.reload()
-    await row.click()
-    await dialog.getByRole('textbox', { name: 'Notes', exact: true }).fill('Stale draft notes')
+test('TC-EUDR-025 mitigation row edits refuse stale saves from another actor', async ({ browser, page, request }) => {
+  const fixture = await createMitigationRowFixture(request)
+  const { actionId, riskId, stamp, readAction } = fixture
+  let secondActor: Awaited<ReturnType<typeof createMinimalRoleUser>> | null = null
+  let secondContext: BrowserContext | null = null
+  try {
     secondActor = await createMinimalRoleUser(request, { label: 'eudr-mitigation-editor', features: ['eudr.*'] })
+    const before = await readAction(actionId)
+    await login(page, 'admin')
+    await page.goto('/backend/eudr/risk-assessments/' + riskId)
+    await page.getByRole('row').filter({ hasText: stamp }).last().click()
+    const dialog = page.getByRole('dialog', { name: 'Edit mitigation action', exact: true })
+    await dialog.getByRole('textbox', { name: 'Notes', exact: true }).fill('Stale draft notes')
     secondContext = await browser.newContext({ baseURL: process.env.BASE_URL })
     const secondPage = await secondContext.newPage()
     await secondActor.openSession(secondPage)
@@ -86,7 +112,7 @@ test('TC-EUDR-025 mitigation row edits preserve untouched values and refuse stal
     await secondDialog.getByRole('textbox', { name: 'Notes', exact: true }).press('Control+Enter')
     await expect(secondDialog).toBeHidden()
     const concurrent = await readAction(actionId)
-    expect(concurrent).toEqual({ ...emptied, notes: 'Other actor notes', updatedAt: expect.any(String) })
+    expect(concurrent).toEqual({ ...before, notes: 'Other actor notes', updatedAt: expect.any(String) })
     const refused = page.waitForResponse((response) =>
       new URL(response.url()).pathname === '/api/eudr/mitigation-actions' && response.request().method() === 'PUT',
     )
@@ -95,9 +121,12 @@ test('TC-EUDR-025 mitigation row edits preserve untouched values and refuse stal
     await expect(dialog.getByRole('textbox', { name: 'Notes', exact: true })).toHaveValue('Stale draft notes')
     expect(await readAction(actionId)).toEqual(concurrent)
   } finally {
-    await secondContext?.close()
-    await secondActor?.cleanup()
-    for (const { path, id } of created) await deleteEntityIfExists(request, token, path, id)
+    try {
+      await secondContext?.close()
+      await secondActor?.cleanup()
+    } finally {
+      await fixture.cleanup()
+    }
   }
 })
 
