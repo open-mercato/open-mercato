@@ -5,6 +5,7 @@ import { POST as calculateRates } from '@open-mercato/core/modules/shipping_carr
 import { POST as createShipment } from '@open-mercato/core/modules/shipping_carriers/api/shipments/route'
 import { GET as getTracking } from '@open-mercato/core/modules/shipping_carriers/api/tracking/route'
 import { POST as refreshTracking } from '@open-mercato/core/modules/shipping_carriers/api/tracking/refresh/route'
+import { ShippingProviderNotRegisteredError } from '@open-mercato/core/modules/shipping_carriers/lib/shipping-service'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
@@ -72,6 +73,57 @@ const ratePayload = {
   packages: [parcel],
 }
 
+const routeCases = [
+  {
+    name: 'shipment creation',
+    send: (failure: Error) => {
+      ;(readJsonSafe as jest.Mock).mockResolvedValue(createPayload)
+      serviceMock.createShipment.mockRejectedValue(failure)
+      return createShipment(createJsonRequest('/api/shipping-carriers/shipments', createPayload))
+    },
+  },
+  {
+    name: 'rate calculation',
+    send: (failure: Error) => {
+      ;(readJsonSafe as jest.Mock).mockResolvedValue(ratePayload)
+      serviceMock.calculateRates.mockRejectedValue(failure)
+      return calculateRates(createJsonRequest('/api/shipping-carriers/rates', ratePayload))
+    },
+  },
+  {
+    name: 'tracking lookup',
+    send: (failure: Error) => {
+      serviceMock.getTracking.mockRejectedValue(failure)
+      return getTracking(new Request(`http://localhost/api/shipping-carriers/tracking?providerKey=test-carrier&shipmentId=${shipmentId}`))
+    },
+  },
+  {
+    name: 'tracking refresh',
+    send: (failure: Error) => {
+      const payload = { providerKey: 'test-carrier', shipmentId }
+      ;(readJsonSafe as jest.Mock).mockResolvedValue(payload)
+      serviceMock.refreshTracking.mockRejectedValue(failure)
+      return refreshTracking(createJsonRequest('/api/shipping-carriers/tracking/refresh', payload))
+    },
+  },
+  {
+    name: 'drop-off point search',
+    send: (failure: Error) => {
+      serviceMock.searchDropOffPoints.mockRejectedValue(failure)
+      return searchDropOffPoints(new Request('http://localhost/api/shipping-carriers/points?providerKey=test-carrier&query=KRA'))
+    },
+  },
+  {
+    name: 'shipment cancellation',
+    send: (failure: Error) => {
+      const payload = { providerKey: 'test-carrier', shipmentId, reason: 'Customer requested' }
+      ;(readJsonSafe as jest.Mock).mockResolvedValue(payload)
+      serviceMock.cancelShipment.mockRejectedValue(failure)
+      return cancelShipment(createJsonRequest('/api/shipping-carriers/cancel', payload))
+    },
+  },
+]
+
 describe('shipping carrier upstream errors', () => {
   beforeEach(() => {
     jest.clearAllMocks()
@@ -87,57 +139,8 @@ describe('shipping carrier upstream errors', () => {
     mutationGuard.afterMutationSuccess.mockResolvedValue(undefined)
   })
 
-  it.each([
-    {
-      name: 'shipment creation',
-      setup: () => {
-        ;(readJsonSafe as jest.Mock).mockResolvedValue(createPayload)
-        serviceMock.createShipment.mockRejectedValue(new Error(sensitiveMessage))
-        return createShipment(createJsonRequest('/api/shipping-carriers/shipments', createPayload))
-      },
-    },
-    {
-      name: 'rate calculation',
-      setup: () => {
-        ;(readJsonSafe as jest.Mock).mockResolvedValue(ratePayload)
-        serviceMock.calculateRates.mockRejectedValue(new Error(sensitiveMessage))
-        return calculateRates(createJsonRequest('/api/shipping-carriers/rates', ratePayload))
-      },
-    },
-    {
-      name: 'tracking lookup',
-      setup: () => {
-        serviceMock.getTracking.mockRejectedValue(new Error(sensitiveMessage))
-        return getTracking(new Request(`http://localhost/api/shipping-carriers/tracking?providerKey=test-carrier&shipmentId=${shipmentId}`))
-      },
-    },
-    {
-      name: 'tracking refresh',
-      setup: () => {
-        const payload = { providerKey: 'test-carrier', shipmentId }
-        ;(readJsonSafe as jest.Mock).mockResolvedValue(payload)
-        serviceMock.refreshTracking.mockRejectedValue(new Error(sensitiveMessage))
-        return refreshTracking(createJsonRequest('/api/shipping-carriers/tracking/refresh', payload))
-      },
-    },
-    {
-      name: 'drop-off point search',
-      setup: () => {
-        serviceMock.searchDropOffPoints.mockRejectedValue(new Error(sensitiveMessage))
-        return searchDropOffPoints(new Request('http://localhost/api/shipping-carriers/points?providerKey=test-carrier&query=KRA'))
-      },
-    },
-    {
-      name: 'shipment cancellation',
-      setup: () => {
-        const payload = { providerKey: 'test-carrier', shipmentId, reason: 'Customer requested' }
-        ;(readJsonSafe as jest.Mock).mockResolvedValue(payload)
-        serviceMock.cancelShipment.mockRejectedValue(new Error(sensitiveMessage))
-        return cancelShipment(createJsonRequest('/api/shipping-carriers/cancel', payload))
-      },
-    },
-  ])('returns a generic 502 response for $name without dropping the server-side error detail', async ({ setup }) => {
-    const response = await setup()
+  it.each(routeCases)('returns a generic 502 response for $name without dropping the server-side error detail', async ({ send }) => {
+    const response = await send(new Error(sensitiveMessage))
     const body = await response.json()
 
     expect(response.status).toBe(502)
@@ -145,5 +148,14 @@ describe('shipping carrier upstream errors', () => {
     expect(body.error).not.toContain('sk_live_secret')
     expect(body.error).not.toContain('internal-carrier.local')
     expect(carrierLoggerError).toHaveBeenCalledWith('Provider upstream error', { routeId: expect.any(String), err: expect.any(Error) })
+  })
+
+  it.each(routeCases)('answers 422 for an unknown provider on $name and does not log a provider failure', async ({ send }) => {
+    const response = await send(new ShippingProviderNotRegisteredError('no-such-carrier'))
+
+    expect(response.status).toBe(422)
+    await expect(response.json()).resolves.toEqual({ error: 'Unknown shipping provider' })
+    expect(mockTranslate).toHaveBeenCalledWith('shipping_carriers.errors.unknownProvider', 'Unknown shipping provider')
+    expect(carrierLoggerError).not.toHaveBeenCalled()
   })
 })
