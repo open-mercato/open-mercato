@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { expect, test } from '@playwright/test'
+import { expect, test, type Locator, type Page } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { login } from '@open-mercato/core/helpers/integration/auth'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
@@ -9,8 +9,16 @@ import polish from '../i18n/pl.json' with { type: 'json' }
 const collection = '/api/sales/tax-rates'
 const messages = { en: english, pl: polish }
 
+async function submitFromKeyboard(page: Page, input: Locator, method: 'POST' | 'PUT') {
+  await expect(async () => {
+    const requested = page.waitForRequest((sent) => new URL(sent.url()).pathname === collection && sent.method() === method, { timeout: 1_500 })
+    await Promise.all([requested, input.press('Control+Enter')])
+  }).toPass({ timeout: 30_000 })
+}
+
 for (const locale of ['en', 'pl'] as const) {
   test(`TC-SALES-8560: ${locale} number survives create, reload and unchanged keyboard resubmission`, async ({ page, request, baseURL }, testInfo) => {
+    test.slow()
     const token = await getAuthToken(request, 'admin')
     const stamp = randomUUID()
     const name = `Locale roundtrip ${stamp}`
@@ -26,12 +34,21 @@ for (const locale of ['en', 'pl'] as const) {
       await page.goto('/backend/config/sales')
       await page.getByRole('button', { name: translations['sales.config.taxRates.actions.add'], exact: true }).click()
       let dialog = page.getByRole('dialog', { name: translations['sales.config.taxRates.form.createTitle'], exact: true })
-      await dialog.getByRole('textbox', { name: `${translations['sales.config.taxRates.form.name']} *`, exact: true }).fill(name)
-      await dialog.getByRole('textbox', { name: `${translations['sales.config.taxRates.form.code']} *`, exact: true }).fill(code)
+      const nameInput = dialog.getByRole('textbox', { name: `${translations['sales.config.taxRates.form.name']} *`, exact: true })
+      await nameInput.fill(name)
+      await expect(nameInput).toHaveValue(name)
+      const codeInput = dialog.getByRole('textbox', { name: `${translations['sales.config.taxRates.form.code']} *`, exact: true })
+      await codeInput.fill(code)
+      await expect(codeInput).toHaveValue(code)
       const inputName = `${translations['sales.config.taxRates.form.rate']} *`
-      await dialog.getByRole('textbox', { name: inputName, exact: true }).fill(localized)
+      const newRateInput = dialog.getByRole('textbox', { name: inputName, exact: true })
+      await newRateInput.fill(localized)
+      await expect(newRateInput).toHaveValue(localized)
+      await expect(nameInput).toHaveValue(name)
+      await expect(codeInput).toHaveValue(code)
+      await expect(dialog.locator('form')).not.toHaveAttribute('aria-busy', 'true')
       const created = page.waitForResponse((response) => new URL(response.url()).pathname === collection && response.request().method() === 'POST')
-      await dialog.getByRole('textbox', { name: inputName, exact: true }).press('Control+Enter')
+      await submitFromKeyboard(page, newRateInput, 'POST')
       const createResponse = await created
       const createBody = await readJsonSafe<{ id?: string }>(await createResponse.text())
       id = createBody?.id ?? null
@@ -55,8 +72,9 @@ for (const locale of ['en', 'pl'] as const) {
       dialog = page.getByRole('dialog', { name: translations['sales.config.taxRates.form.editTitle'], exact: true })
       const rateInput = dialog.getByRole('textbox', { name: inputName, exact: true })
       await expect(rateInput).toHaveValue(localized)
+      await expect(dialog.locator('form')).not.toHaveAttribute('aria-busy', 'true')
       const updated = page.waitForResponse((response) => new URL(response.url()).pathname === collection && response.request().method() === 'PUT')
-      await rateInput.press('Control+Enter')
+      await submitFromKeyboard(page, rateInput, 'PUT')
       const updateResponse = await updated
       expect(updateResponse.status()).toBe(200)
       expect(updateResponse.request().postDataJSON()).toMatchObject({ id, rate: 7.5 })

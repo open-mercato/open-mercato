@@ -2,6 +2,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { JobContext, QueuedJob, WorkerMeta } from '@open-mercato/queue'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { CART_EXPIRE_QUEUE } from '../lib/queues'
+import { resolveCartApprovalServiceBestEffort } from '../lib/approvalLifecycle'
 import { sweepExpiredCarts, sweepExpiredProposals, type CartCodeServiceLike, type CartSweepOptions, type CartSweepResult, type CartSweepScope } from '../lib/sweepers'
 
 const logger = createLogger('cart')
@@ -52,12 +53,13 @@ export default async function handle(job: QueuedJob<CartSweepTickPayload>, ctx: 
     })
     throw error
   }
+  const approvalService = resolveCartApprovalServiceBestEffort(ctx)
   const now = new Date()
   let firstError: unknown = null
 
   for (const { label, sweep } of EXPIRE_SWEEPS) {
     try {
-      const result = await sweep(rootEm.fork(), { tenantId }, now, { codeService })
+      const result = await sweep(rootEm.fork(), { tenantId }, now, { codeService, approvalService })
       if (result.transitioned > 0) {
         logger.info(`cart:expire swept ${label}`, { tenantId, transitioned: result.transitioned })
       }

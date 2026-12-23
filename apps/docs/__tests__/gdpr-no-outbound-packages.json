@@ -8,6 +8,9 @@
   "apps/mercato": {
     "reason": "Host Next.js application that wires installed modules and provider packages; direct calls are loopback-only, and external flows belong to the enabled provider packages."
   },
+  "apps/storefront": {
+    "reason": "Reference storefront that calls only the deployment's own Open Mercato API (STOREFRONT_API_URL) from its server; fonts and assets are bundled, and it has no third-party clients."
+  },
   "assisted-selling": {
     "reason": "Business module backed strictly by local PostgreSQL/MikroORM with no outbound network clients."
   },

@@ -50,6 +50,7 @@ import {
   type IngestInboundMessageInput,
   type IngestInboundMessageResult,
 } from '../../../commands/ingest-inbound-message'
+import { COMMUNICATION_CHANNELS_SYSTEM_USER_ID } from '../../../lib/system-user'
 
 /**
  * TEST-ONLY channel seeding endpoint.
@@ -823,10 +824,15 @@ export async function POST(req: Request): Promise<Response> {
   em.persist(conversation)
   await em.flush()
 
+  // Mirror `ingest-inbound-message` (#13873): inbound channel messages carry a
+  // technical system sender (never the human mailbox owner) and route a
+  // personal mailbox's owner via `message_recipients` so detail reads and
+  // channel/reaction enrichers authorize through recipient participation.
   const messageId = await createTestSeedPlatformMessage(em, {
     providerKey,
     threadId: body.messageThreadId,
-    senderUserId: userId,
+    senderUserId: COMMUNICATION_CHANNELS_SYSTEM_USER_ID,
+    recipientUserId: ownedChannel.userId ?? null,
     subject: body.subject,
     bodyText: body.bodyText,
     channelId: body.channelId,

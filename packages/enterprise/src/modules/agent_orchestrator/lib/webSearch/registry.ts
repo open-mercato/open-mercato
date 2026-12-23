@@ -3,6 +3,8 @@ import {
   createHttpClient,
   createSearchEngine,
   createUnavailableAdapter,
+  describeOptionsSchema,
+  filterDescribedOptions,
   instantiateAdapter,
   resolveAdapterModules,
   type AdapterRegistryEntry,
@@ -74,10 +76,18 @@ export function buildWebSearchAdapter(
     const reason = settings.unreadableSecrets.reason
     return { id, packageName, adapter: createUnavailableAdapter(id, reason), error: reason }
   }
-  return instantiateAdapter(entry, {
-    ...((settings.adapterOptions[id] as Record<string, unknown> | undefined) ?? {}),
-    ...hostCapabilitiesFor(id, container),
-  })
+  const fields = describeOptionsSchema(entry.module)
+  const rawOptions = Object.hasOwn(settings.adapterOptions, id) ? settings.adapterOptions[id] : undefined
+  const tenantOptions =
+    typeof rawOptions === 'object' && rawOptions !== null && !Array.isArray(rawOptions)
+      ? filterDescribedOptions(rawOptions as Record<string, unknown>, fields)
+      : {}
+  const hostCapabilities = hostCapabilitiesFor(id, container)
+  return instantiateAdapter(
+    entry,
+    id === MODEL_ADAPTER_ID ? { ...tenantOptions, ...hostCapabilities } : tenantOptions,
+    hostCapabilities,
+  )
 }
 
 function resolveCache(container: AwilixContainer, tenantId: string | null): ResultCache<SearchEngineResult> | null {

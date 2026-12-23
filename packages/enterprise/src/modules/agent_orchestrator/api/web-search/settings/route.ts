@@ -13,7 +13,7 @@ import {
   ENCRYPTION_UNAVAILABLE_ERROR_KEY,
   isEncryptionUnavailableError,
 } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
-import { describeOptionsSchema, maskSecrets } from '@open-mercato/web-research'
+import { describeOptionsSchema, filterDescribedOptions, maskSecrets } from '@open-mercato/web-research'
 import {
   WEB_SEARCH_CONFIG_MODULE,
   WEB_SEARCH_CONFIG_NAME,
@@ -118,7 +118,13 @@ function catalogue(container: AwilixContainer, settings: WebSearchSettings) {
   return {
     installed: registry.loaded.map((entry) => {
       const fields = describeOptionsSchema(entry.module)
-      const stored = (settings.adapterOptions[entry.module.id] as Record<string, unknown> | undefined) ?? {}
+      const rawStored = Object.hasOwn(settings.adapterOptions, entry.module.id)
+        ? settings.adapterOptions[entry.module.id]
+        : undefined
+      const stored =
+        typeof rawStored === 'object' && rawStored !== null && !Array.isArray(rawStored)
+          ? filterDescribedOptions(rawStored as Record<string, unknown>, fields)
+          : {}
       const built = buildWebSearchAdapter(entry, settings, container)
       const readiness = built.adapter.readiness()
       return {
@@ -288,14 +294,14 @@ export const openApi: OpenApiRouteDoc = {
     PUT: {
       summary: 'Save the tenant web-search policy',
       description:
-        'Writes the tenant-scoped policy row through the undoable agent_orchestrator.webSearchSettings.update command (audit snapshots and undo data carry no adapter credential; undo of a save that replaced a credential is refused with 409). Requires agent_orchestrator.agents.manage in every organization of the tenant (or super admin). Validated against the engine policy schema; unknown adapters are accepted so a policy can be written before its package is installed. Send the loaded `updatedAt` in the x-om-ext-optimistic-lock-expected-updated-at header to reject a stale save; while `updatedAt` is null, send 1970-01-01T00:00:00.000Z.',
+        'Writes the tenant-scoped policy row through the undoable agent_orchestrator.webSearchSettings.update command (audit snapshots and undo data carry no adapter credential; undo of a save that replaced a credential is refused with 409). Requires agent_orchestrator.agents.manage in every organization of the tenant (or super admin). Validated against the engine policy schema; unknown adapters in `adapters` are accepted so a policy can be written before its package is installed, whereas `adapterOptions` only accepts installed adapters and option keys returned in `installed[].fields`. Send the loaded `updatedAt` in the x-om-ext-optimistic-lock-expected-updated-at header to reject a stale save; while `updatedAt` is null, send 1970-01-01T00:00:00.000Z.',
       responses: [{ status: 200, description: 'Saved settings', schema: settingsResponseSchema }],
       errors: [
-        { status: 400, description: 'Invalid settings, missing tenant, or masked credentials echoed while changing an adapter URL', schema: z.object({ error: z.string() }) },
+        { status: 400, description: 'Invalid settings, missing tenant, unsupported adapter option key, unknown adapter in adapterOptions, or masked credentials echoed while changing an adapter URL', schema: z.object({ error: z.string() }) },
         { status: 401, description: 'Unauthorized', schema: z.object({ error: z.string() }) },
         { status: 403, description: 'Missing agent_orchestrator.agents.manage in some organization of the tenant', schema: z.object({ error: z.string() }) },
         { status: 409, description: 'The settings changed since the version sent in the optimistic-lock header', schema: z.object({ error: z.string(), code: z.literal('optimistic_lock_conflict'), currentUpdatedAt: z.string(), expectedUpdatedAt: z.string() }) },
-        { status: 503, description: 'Config store unavailable, the tenant encryption key is unavailable for a secret value (code ENCRYPTION_UNAVAILABLE), or a retained credential is sealed under a key that is no longer readable', schema: z.object({ error: z.string(), code: z.string().optional() }) },
+        { status: 503, description: 'Config store unavailable, the web-search adapter registry is unavailable or incomplete, the tenant encryption key is unavailable for a secret value (code ENCRYPTION_UNAVAILABLE), or a retained credential is sealed under a key that is no longer readable', schema: z.object({ error: z.string(), code: z.string().optional() }) },
       ],
     },
   },
