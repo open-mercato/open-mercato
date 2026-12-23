@@ -9,7 +9,7 @@ Extends: .ai/specs/2026-12-11-ai-tools-external-runtime-channel.md
 
 ## 📝 TLDR
 
-Today a single process-wide environment variable (`OM_MCP_MUTATION_MODE` = `deny | approval | direct`) governs every write tool across all MCP servers and the `external-runtime` channel, forcing operators to either block all unattended writes or unlock every destructive tool (including Code Mode `execute`) globally. This specification proposes **per-tool mutation-mode overrides** persisted per tenant/organization in PostgreSQL, while keeping `OM_MCP_MUTATION_MODE` as a read-only deployment default and adding an optional hard ceiling (`OM_MCP_MAX_MUTATION_MODE` / CLI `--mutation-mode`). Operators manage per-tool modes on a new **MCP Tools** settings page (`/backend/config/ai-assistant/mcp-tools`) gated by a dedicated permission (`ai_assistant.mcp_policies.manage`), and the same per-tool mode governs both MCP servers and `external-runtime` callers (such as ElevenLabs voice agents via `agent_orchestrator`).
+Today a single process-wide environment variable (`OM_MCP_MUTATION_MODE` = `deny | approval | direct`) governs every write tool across all MCP servers and the `external-runtime` channel, forcing operators to either block all unattended writes or unlock every destructive tool (including Code Mode `execute`) globally. This specification proposes **per-tool mutation-mode overrides** persisted per tenant/organization in PostgreSQL, while keeping `OM_MCP_MUTATION_MODE` as a read-only deployment default (with an implicit hard `'deny'` ceiling when `OM_MCP_MUTATION_MODE=deny` is set without an explicit ceiling so existing write-prohibited deployments upgrade fail-closed) and adding an optional explicit ceiling (`OM_MCP_MAX_MUTATION_MODE` / CLI `--max-mutation-mode`, plus unconditional CLI `--mutation-mode deny`). Operators manage per-tool modes on a new **MCP Tools** settings page (`/backend/config/ai-assistant/mcp-tools`) gated by a dedicated permission (`ai_assistant.mcp_policies.manage`), and the same per-tool mode governs both MCP servers and `external-runtime` callers (such as ElevenLabs voice agents via `agent_orchestrator`), with a live PostgreSQL policy recheck (`bypassCache: true`) before executing any mutation on any transport.
 
 ---
 
@@ -39,7 +39,7 @@ Verified against the current codebase on `2026-12-23`:
 
 ### Locked Product & UX Decisions (Confirmed 2026-12-23)
 
-1. **ENV vs UI/DB model:** `OM_MCP_MUTATION_MODE` remains the **read-only deployment default** (fallback `approval`). The UI and DB store **only per-tool overrides** (`deny | approval | direct`) per `(tenant_id, organization_id)`. An optional server ceiling — `OM_MCP_MAX_MUTATION_MODE` env var or `--max-mutation-mode` CLI flag, plus a CLI `--mutation-mode deny` hard lock on dedicated read-only sidecars — caps effective modes fail-closed so DB overrides can never exceed the server's ceiling.
+1. **ENV vs UI/DB model:** `OM_MCP_MUTATION_MODE` remains the **read-only deployment default** (fallback `approval`). The UI and DB store **only per-tool overrides** (`deny | approval | direct`) per `(tenant_id, organization_id)`. An optional server ceiling — `OM_MCP_MAX_MUTATION_MODE` env var or `--max-mutation-mode` CLI flag, an unconditional CLI `--mutation-mode deny` hard lock on dedicated read-only sidecars, and an **implicit `'deny'` ceiling when `OM_MCP_MUTATION_MODE=deny` is set without an explicit ceiling** — caps effective modes fail-closed so DB overrides can never exceed the server's ceiling or activate writes on an upgraded `OM_MCP_MUTATION_MODE=deny` deployment unless the operator explicitly opts in (by setting `OM_MCP_MAX_MUTATION_MODE=approval|direct` or changing `OM_MCP_MUTATION_MODE`).
 2. **Dedicated permission:** Add `ai_assistant.mcp_policies.manage` (depending on `ai_assistant.view`), separate from `ai_assistant.settings.manage`. Users with `ai_assistant.view` (including `ai_assistant.settings.manage` holders without `mcp_policies.manage`) see the screen in **read-only** mode and cannot switch tools to `direct` or persist changes.
 3. **Dedicated Settings page:** New page `/backend/config/ai-assistant/mcp-tools` (*MCP Tools* / *Narzędzia MCP*) under Settings (`pageContext: 'settings'`, `pageGroupKey: 'settings.sections.moduleConfigs'`). `/backend/config/ai-assistant/settings` keeps `Connections` and `Developer Tools`, replacing the collapsed `McpExposureSection` + redundant `MCP Tools` accordion with a compact summary card linking to `/backend/config/ai-assistant/mcp-tools`.
 4. **Toolbar `SegmentedControl` without duplicating tabs:** One toolbar row combining `SearchInput` + native DS `SegmentedControl` (`Write | Read-only | All` with live search match counts in each segment), paired with a top KPI posture strip, compact ENV baseline bar, module grouping with per-module bulk actions, compact `SegmentedControl` (`size="sm"`) per write tool (`Deny | Approval | Direct`) + `Default`/`Custom` tag + reset button (`↺`), confirmation dialog when enabling `Direct` on `isDestructive` or `explicitDirectOnly` tools, and a sticky save bar with diff preview.
@@ -48,7 +48,7 @@ Verified against the current codebase on `2026-12-23`:
 ### Market Reference & Alternatives Considered
 
 - **Market reference:** GitHub's MCP server offers `--read-only` and `--toolsets` (deployment-level only); AWS Bedrock AgentCore Gateway and WorkOS/Cloudflare MCP gateways separate read/write tool policies per tool/grant with a server-side ceiling so an admin UI cannot escalate a read-only gateway. **Adopted:** per-tool write policy + server ceiling + risk-proportional confirmation for destructive tools. **Skipped:** per-API-key override matrices in v1 (API key RBAC already gates *which* tools a key can call; per-key mutation modes are deferred to Future Work to keep the policy model comprehensible).
-- **Rejected alternative — Env always as hard ceiling (`OM_MCP_MUTATION_MODE` as ceiling):** Would force operators to set `OM_MCP_MUTATION_MODE=direct` globally just to enable `direct` on one safe tool, recreating the exact blast-radius problem we are solving. Separating the default (`OM_MCP_MUTATION_MODE`) from an optional ceiling (`OM_MCP_MAX_MUTATION_MODE`) gives safe-by-default ergonomics and strict-ceiling lockdown when needed.
+- **Rejected alternative — Env always as hard ceiling (`OM_MCP_MUTATION_MODE` as ceiling for `approval` too):** Would force operators to set `OM_MCP_MUTATION_MODE=direct` globally just to enable `direct` on one safe tool, recreating the exact blast-radius problem we are solving. Separating the default (`OM_MCP_MUTATION_MODE`) from an explicit ceiling (`OM_MCP_MAX_MUTATION_MODE`) while keeping an implicit `'deny'` ceiling for legacy `OM_MCP_MUTATION_MODE=deny` deployments (unless an explicit ceiling opts out) gives safe-by-default ergonomics, strict-ceiling lockdown when needed, and fail-closed upgrade compatibility.
 - **Rejected alternative — Disjoint 2-way `Write | Read-only` with no `All` view:** Rejected during UX review because operators auditing or searching a module want the ability to inspect all tools together.
 
 ---
@@ -80,16 +80,24 @@ The system SHALL store optional per-tool mutation mode overrides (`deny | approv
 - WHEN an administrator transitions an `isDestructive` (boolean `true` OR predicate function `typeof tool.isDestructive === 'function'`, matching `buildMcpToolAnnotations` conservative semantics) or `explicitDirectOnly` tool from non-`direct` to `direct`
 - THEN `PUT /api/ai_assistant/mcp-policies` requires the tool name in `confirmDestructiveDirect` (failing with `400 destructive_confirmation_required` otherwise), whereas saving unrelated tools while an existing destructive `direct` override remains unchanged does not re-require confirmation; module bulk action `Safe → Direct` skips all statically destructive (`true` or predicate) tools.
 
-#### ADDED Requirement: Optional server-side mutation ceiling
-The system SHALL enforce `OM_MCP_MAX_MUTATION_MODE` (and CLI `--max-mutation-mode` or `--mutation-mode deny`) as a fail-closed upper bound (`deny < approval < direct`) that tenant DB overrides cannot exceed.
+#### ADDED Requirement: Optional server-side mutation ceiling and fail-closed `deny` upgrade lock
+The system SHALL enforce explicit `OM_MCP_MAX_MUTATION_MODE` / CLI `--max-mutation-mode`, unconditional CLI `--mutation-mode deny`, and implicit env `OM_MCP_MUTATION_MODE=deny` (when no explicit ceiling is configured) as a fail-closed upper bound (`deny < approval < direct`) that tenant DB overrides cannot exceed.
+
+##### Scenario: Existing `OM_MCP_MUTATION_MODE=deny` deployment upgrades safely without activating writes
+- WHEN an existing deployment runs with `OM_MCP_MUTATION_MODE=deny` and neither `OM_MCP_MAX_MUTATION_MODE` nor CLI `--max-mutation-mode` / `--mutation-mode` is set, and a tenant has or attempts to save a per-tool override (`approval` or `direct`)
+- THEN `resolveMcpExposureConfig` derives an implicit `'deny'` ceiling (`maxMutationMode: 'deny'`, `maxMutationModeSource: 'env_deny_implicit'`), `resolveToolMutationMode` clamps every mutation tool to `'deny'` (zero writes activated), `PUT /api/ai_assistant/mcp-policies` rejects overrides above `'deny'` with `400 exceeds_env_ceiling`, and the UI displays an alert explaining that `OM_MCP_MUTATION_MODE=deny` locks writes to `deny` until the operator explicitly sets `OM_MCP_MAX_MUTATION_MODE` or changes `OM_MCP_MUTATION_MODE`.
+
+##### Scenario: Operator explicitly opts into deny-by-default with per-tool overrides
+- WHEN an operator sets both `OM_MCP_MUTATION_MODE=deny` AND `OM_MCP_MAX_MUTATION_MODE=approval` (or `direct`)
+- THEN unconfigured mutation tools default to `'deny'`, while tenant/org per-tool overrides up to `OM_MCP_MAX_MUTATION_MODE` take effect normally (still capped by that explicit ceiling; CLI `--mutation-mode deny` on a dedicated read-only sidecar still unconditionally locks that process to `'deny'`).
 
 ##### Scenario: Ceiling caps stored direct override without deleting it
 - WHEN a tenant has `staff.start_timer = direct` stored in PostgreSQL and the MCP server runs with `OM_MCP_MAX_MUTATION_MODE=approval`
 - THEN `resolveToolMutationMode` resolves `staff.start_timer` to `approval` (queuing writes instead of running directly), `GET /api/ai_assistant/mcp-policies` reports both the stored override (`direct`) and the capped effective mode (`approval`), and the UI disables selecting `direct` with a ceiling notice.
 
-##### Scenario: Invalid ceiling refuses server startup and fails closed
-- WHEN `OM_MCP_MAX_MUTATION_MODE` or `--max-mutation-mode` contains an unrecognized value
-- THEN MCP server startup (`assertValidMcpExposureConfig`) throws and refuses to start, and non-server readers (API/UI/recheck) fail closed with `envCeiling: 'deny'` and `envCeilingInvalid: true` so the UI surfaces an explicit configuration-error alert rather than silently masquerading as a normal ceiling.
+##### Scenario: Invalid mode or ceiling refuses server startup and fails closed
+- WHEN `OM_MCP_MUTATION_MODE`, `--mutation-mode`, `OM_MCP_MAX_MUTATION_MODE`, or `--max-mutation-mode` contains an unrecognized value
+- THEN MCP server startup (`assertValidMcpExposureConfig`) throws and refuses to start, and non-server readers (API/UI/recheck) fail closed with `envCeiling: 'deny'` and `envCeilingInvalid: true` (even if another ceiling flag/env is permissive) so the UI surfaces an explicit configuration-error alert rather than silently masquerading as a normal ceiling.
 
 ##### Scenario: Policy database unavailable during MCP call fails closed
 - WHEN PostgreSQL is unreachable while loading tenant overrides during `tools/list` or `tools/call`
@@ -121,6 +129,10 @@ The system SHALL evaluate MCP tool visibility (`tools/list`), call-time gating (
 - WHEN a pending action for `catalog.update_product` was queued under `approval` (either as a raw MCP tool call or by an `agentRef` agent on `mcp`/`tools-api`) and an admin subsequently sets `catalog.update_product = deny` before confirmation
 - THEN `POST /api/ai_assistant/ai/actions/:id/confirm` re-reads the live DB policy (bypassing cache) and refuses confirmation with `403 tool_not_exposed`.
 
+##### Scenario: Revoking direct mode blocks or queues immediately across runtime processes on any transport
+- WHEN an administrator revokes a tool's override from `direct` to `approval` or `deny` via `PUT`/`DELETE /api/ai_assistant/mcp-policies` (or Undo) while another runtime process (`mcp:serve-http`, `mcp:serve`, `mcp:dev`, or `external-runtime` / `agent_orchestrator`) still holds a cached `direct` policy entry — including under local in-memory cache with no cross-process invalidation
+- THEN the very next mutation execution (`tools/call` on any MCP transport or `externalToolGateway` on `external-runtime`) bypasses the policy cache (`bypassCache: true`), reads the committed PostgreSQL state before invoking the tool handler, and immediately refuses (`deny`) or queues for approval (`approval`) with zero stale `direct` executions.
+
 ##### Scenario: Agent-as-tool inner mutation tools respect per-tool deny
 - WHEN an agent tool (`agentRef`) runs on `mcp` or `tools-api` in deployment `approval` mode (where `agent-channel-policy.ts` lifts the `read-only` channel downgrade per `2026-10-21` §3.1) and one of its `allowedTools` has an effective per-tool mode of `deny`
 - THEN `resolveAiAgentTools` strips that inner mutation tool, while non-denied mutation tools (including tools overridden to `direct` for raw MCP/`external-runtime`) continue to queue via `prepareMutation` (never running unattended `direct` from an agent tool); under deployment `direct` or `deny` mode, `agent-channel-policy.ts` keeps its existing `read-only` downgrade unchanged.
@@ -132,7 +144,7 @@ The system SHALL evaluate MCP tool visibility (`tools/list`), call-time gating (
 Frozen by: `packages/ai-assistant/src/modules/ai_assistant/lib/__tests__/mcp-exposure.test.ts` and `packages/ai-assistant/src/modules/ai_assistant/lib/__tests__/pending-action-recheck.test.ts`
 
 #### MODIFIED Requirement: External runtime write gate and ElevenLabs tool availability
-The system SHALL permit writes on the `external-runtime` channel for a tool with `external.expose === true`, `external.allowMutation === true`, and non-destructive input whenever that tool's resolved effective mutation mode is explicitly `direct` (either via a per-tool DB override or explicit `OM_MCP_MUTATION_MODE=direct`), without requiring global `direct` mode.
+The system SHALL permit writes on the `external-runtime` channel for a tool with `external.expose === true`, `external.allowMutation === true`, and non-destructive input whenever that tool's live DB-verified effective mutation mode (`bypassCache: true`) is explicitly `direct` (either via a per-tool DB override or explicit `OM_MCP_MUTATION_MODE=direct`, subject to server ceiling), without requiring global `direct` mode.
 
 ##### Scenario: Voice booking tool runs directly while other MCP writes stay on approval
 - WHEN `OM_MCP_MUTATION_MODE=approval` and tenant A sets `waitlist_example.book_offered_slot = direct`
@@ -162,7 +174,7 @@ flowchart TD
   API["NEW: GET/PUT/DELETE /api/ai_assistant/mcp-policies"]
   CMD["NEW: Command ai_assistant.mcp_tool_policy.save + action_logs"]
   DB[("NEW: ai_mcp_tool_policies (PostgreSQL)")]
-  CACHE[("EXISTING: DI cache (tenant-scoped, 30s TTL)")]
+  CACHE[("EXISTING: DI cache (30s TTL — discovery/listing only)")]
   RES["NEW: resolveToolMutationMode + loadTenantMcpPolicySet"]
   MCP["UPDATED: mcp:serve-http / mcp:serve / mcp:dev"]
   EXEC["UPDATED: executeTool + pending-action-recheck"]
@@ -173,14 +185,14 @@ flowchart TD
   API -->|"runMutationGuards + commandBus"| CMD
   CMD --> DB
   CMD -->|"deleteByTags(tenant)"| CACHE
-  MCP --> RES
-  EXEC --> RES
-  GW --> RES
-  RES --> CACHE
-  CACHE -.->|"miss / bypassCache"| DB
+  MCP -->|"tools/list (cached) · mutation tools/call (bypassCache)"| RES
+  EXEC -->|"bypassCache: true"| RES
+  GW -->|"mutation calls (bypassCache: true)"| RES
+  RES -->|"discovery reads"| CACHE
+  RES -->|"mutation execution / writes / miss"| DB
 ```
 
-**Takeaway:** A single resolver in `@open-mercato/ai-assistant` (`lib/mcp-tool-policies.ts` + `lib/mcp-exposure.ts`) becomes the authoritative source of per-tool mutation modes across the Next.js app, all three MCP server processes, pending-action re-checks, and the optional enterprise `externalToolGateway` / ElevenLabs surfaces.
+**Takeaway:** A single resolver in `@open-mercato/ai-assistant` (`lib/mcp-tool-policies.ts` + `lib/mcp-exposure.ts`) becomes the authoritative source of per-tool mutation modes across the Next.js app, all three MCP server processes, pending-action re-checks, and the optional enterprise `externalToolGateway` / ElevenLabs surfaces. Discovery surfaces use DI cache for speed, while every mutation execution across every transport re-reads live PostgreSQL (`bypassCache: true`) before running.
 
 ### Resolution Precedence (`resolveToolMutationMode`)
 
@@ -193,8 +205,13 @@ For any tool `tool` and resolved `McpEffectivePolicyContext` (`envConfig`, `orgO
    - Else → `candidate = envConfig.mutationMode` (from `--mutation-mode` / `OM_MCP_MUTATION_MODE`, fallback `'approval'`), `source = envConfig.mutationModeSource` (`'cli' | 'env' | 'default'`), `explicitDirect = envConfig.explicitDirectMode === true`.
 3. **Apply server ceiling (`envConfig.maxMutationMode`):**
    - Restrictiveness rank: `deny = 0`, `approval = 1`, `direct = 2`.
-   - Ceiling takes the **strictest** (`min` rank) of: explicit `--max-mutation-mode` CLI flag, `OM_MCP_MAX_MUTATION_MODE` env var, and an implicit `'deny'` ceiling whenever CLI `--mutation-mode deny` is passed (so `--mutation-mode deny --max-mutation-mode direct` still enforces `'deny'` on a dedicated read-only sidecar). An invalid ceiling fails server startup and resolves non-server readers fail-closed to `'deny'` with `envCeilingInvalid: true`.
-   - If `rank(candidate) > rank(ceiling)`: `effective = ceiling`, `cappedByCeiling = true`, `explicitDirect = false`.
+   - Ceiling resolution precedence (first matching rule wins):
+     1. **Invalid config fail-closed:** If any of `OM_MCP_MUTATION_MODE`, `--mutation-mode`, `OM_MCP_MAX_MUTATION_MODE`, or `--max-mutation-mode` has an unrecognized value → MCP server startup (`assertValidMcpExposureConfig`) throws and refuses to start; non-server readers resolve fail-closed to ceiling `'deny'` with `envCeilingInvalid: true` (regardless of any permissive ceiling value).
+     2. **Unconditional CLI read-only sidecar lock:** If CLI `--mutation-mode deny` is passed → ceiling is `'deny'` (`maxMutationModeSource: 'cli'`), even when `OM_MCP_MAX_MUTATION_MODE` or `--max-mutation-mode` is set (so `--mutation-mode deny --max-mutation-mode direct` still locks a dedicated read-only sidecar to `'deny'`).
+     3. **Explicit server ceiling:** Else if `--max-mutation-mode` and/or `OM_MCP_MAX_MUTATION_MODE` is set → ceiling is the **strictest** (`min` rank) of the configured explicit ceiling values (`maxMutationModeSource: 'cli'` when CLI is strictly tighter or equal, else `'env'`). Setting an explicit ceiling alongside `OM_MCP_MUTATION_MODE=deny` is the operator's explicit opt-in to deny-by-default with per-tool DB overrides permitted up to that ceiling.
+     4. **Backward-compatible implicit env `deny` ceiling:** Else if `OM_MCP_MUTATION_MODE=deny` (and CLI did not override `--mutation-mode` to `approval` or `direct`) → implicit ceiling `'deny'` (`maxMutationModeSource: 'env_deny_implicit'`), preserving existing deployment-wide write prohibition across upgrades so no saved DB override can activate writes until the operator explicitly configures `OM_MCP_MAX_MUTATION_MODE` or changes `OM_MCP_MUTATION_MODE`.
+     5. **No ceiling:** Otherwise (`OM_MCP_MUTATION_MODE` unset, `approval`, or `direct`, with no ceiling env/CLI configured) → ceiling is `null` (`maxMutationModeSource: null`).
+   - If `ceiling !== null && rank(candidate) > rank(ceiling)`: `effective = ceiling`, `cappedByCeiling = true`, `explicitDirect = false`.
 4. **Apply tool-level hard invariants:**
    - If `effective === 'approval'` and `tool.mcp?.approvalMode === 'refuse'` (Code Mode `execute`): downgrade to `'deny'` (hidden from `tools/list`, refused at call time).
    - If `tool.mcp?.explicitDirectOnly === true` and (`effective !== 'direct'` or `!explicitDirect`): hidden from `tools/list` (`hiddenReason = 'mutation_mode'`) and refused at call time.
@@ -209,17 +226,26 @@ For any tool `tool` and resolved `McpEffectivePolicyContext` (`envConfig`, `orgO
 
 ### Caching & Cross-Process Consistency
 
-- Policy reads go through DI `container.resolve('cache')` (`@open-mercato/cache`) when registered, falling back to direct PostgreSQL reads when unregistered (e.g. unit tests or cacheless CLI).
-- **Cache key:** `ai_assistant:mcp_tool_policies:${tenantId}:${organizationId ?? 'null'}`.
+- **Strict discovery vs mutation-execution split:**
+  - **Cached discovery path (30s TTL via DI `cache`):** Used ONLY for read-only listing/UI surfaces (`tools/list`, `GET /api/ai_assistant/tools?view=mcp`, `GET /api/ai_assistant/mcp-policies`, `GET /api/elevenlabs/tool-candidates`, `mcp:list-tools --as-api-key`). Goes through DI `container.resolve('cache')` (`@open-mercato/cache`) when registered, falling back to direct PostgreSQL reads when unregistered (e.g. unit tests or cacheless CLI).
+  - **Mandatory live PostgreSQL recheck before every mutation (`{ bypassCache: true }`):** Every mutation execution (`tool.isMutation === true`) across **all transports and runtime processes** MUST re-read the current committed PostgreSQL policy directly (`bypassCache: true`) right before invoking the tool handler (a single indexed lookup on `ai_mcp_tool_policies_tenant_org_active_idx`, optionally filtered to `tool_name = ?` via `loadToolPolicyLive(em, { tenantId, organizationId, toolName })`, touching 0–2 rows in <1 ms):
+    - `mcp:serve-http` (`http-server.ts` `tools/call` for mutation tools, evaluated against `effectiveContext`'s `(tenantId, organizationId)`)
+    - `mcp:serve` (`mcp-server.ts` `tools/call` for mutation tools)
+    - `mcp:dev` (`mcp-dev-server.ts` `tools/call` for mutation tools)
+    - `external-runtime` (`externalToolGateway.ts` via `resolveExternalRuntimeToolMutationMode` for mutation tools)
+    - `pending-action-recheck.ts` (`checkRawToolExposure` and non-raw `mcp`/`tools-api` confirm re-checks)
+    - `agent-tools.ts` (`resolveAiAgentTools` when filtering inner mutation tools for `agentRef` calls on `mcp`/`tools-api`)
+    - Policy mutations (`PUT`/`DELETE /api/ai_assistant/mcp-policies` and Command Bus `undo`)
+  - Consequently, revoking `direct` to `approval` or `deny` takes effect **immediately (0 ms stale-execution window)** across all runtime processes (Next.js app, standalone MCP HTTP/stdio/dev sidecars, and external-runtime workers), even when `CACHE_STRATEGY=memory` (local in-memory cache) is configured or Redis invalidation has not yet propagated.
+- **Discovery cache key:** `ai_assistant:mcp_tool_policies:${tenantId}:${organizationId ?? 'null'}`.
 - **Policy-namespaced tags (no cross-module eviction):**
-  - Every cached entry (both `null` and org-scoped merged entries) is tagged with `ai_assistant:mcp_tool_policies:tenant:${tenantId}`.
+  - Every cached discovery entry (both `null` and org-scoped merged entries) is tagged with `ai_assistant:mcp_tool_policies:tenant:${tenantId}`.
   - Org-scoped entries additionally carry `ai_assistant:mcp_tool_policies:org:${tenantId}:${organizationId}`.
-- **TTL:** `30_000` ms (30 seconds).
-- **Invalidation:**
+- **Discovery cache TTL & invalidation:**
+  - TTL: `30_000` ms (30 seconds).
   - Saving or undoing a **tenant-wide** (`organizationId === null`) change calls `cache.deleteByTags(['ai_assistant:mcp_tool_policies:tenant:' + tenantId])`, atomically evicting the tenant-wide entry AND all org-scoped merged entries for that tenant without touching any unrelated module cache.
   - Saving or undoing an **org-scoped** change calls `cache.deleteByTags(['ai_assistant:mcp_tool_policies:org:' + tenantId + ':' + organizationId])`.
-  - Both emit `ai_assistant.mcp_tool_policy.updated`. Under Redis cache (production / Docker full-app), separate MCP server processes (`mcp:serve-http`, `mcp:serve`) see changes immediately; under local in-memory cache, changes propagate within ≤30s.
-- **Security-critical bypass:** `pending-action-recheck.ts` (`checkRawToolExposure`) and `PUT`/`DELETE /api/ai_assistant/mcp-policies` ALWAYS pass `{ bypassCache: true }` so confirm re-checks and optimistic-lock writes never read stale state.
+  - Both emit `ai_assistant.mcp_tool_policy.updated`. Under Redis cache (production / Docker full-app), `tools/list` and UI discovery reflect changes immediately across processes; under local in-memory cache, `tools/list` converges within ≤30 s while any mutation call against a still-listed tool is still blocked/queued immediately by the mandatory live DB recheck above.
 - **Null-org fallback:** Like `ai_agent_mutation_policy_overrides`, org-scoped reads load both `(tenant_id, organization_id)` and `(tenant_id, null)` in one query (`organization_id = ? OR organization_id IS NULL`) and layer org overrides on top of tenant-wide overrides before falling back to ENV default.
 
 ---
@@ -296,7 +322,7 @@ erDiagram
     envDefault: 'deny' | 'approval' | 'direct'
     envDefaultSource: 'cli' | 'env' | 'default'
     envCeiling: 'deny' | 'approval' | 'direct' | null
-    envCeilingSource: 'cli' | 'env' | null
+    envCeilingSource: 'cli' | 'env' | 'env_deny_implicit' | null
     envCeilingInvalid: boolean
     allowlist: string[] | null
     denylist: string[]
@@ -397,7 +423,7 @@ Proposed UI mockup: attached inline in spec PR `#14141` (validated via an intera
 2. **KPI Posture Strip (4 interactive cards):** `Direct` (highlights `status-error` when any `isDestructive` tool is `direct`, `status-warning` otherwise), `Approval` (`status-info`), `Deny` (`status-neutral`), `Read-only`. Clicking any card toggles filtering directly to that bucket.
 3. **ENV Baseline & Ceiling Banner:**
    - Always shows the read-only ENV default (`OM_MCP_MUTATION_MODE`) and compact `Allowlist` / `Denylist` summary.
-   - When `envCeiling` is active, renders an `<Alert status="information">` explaining the cap and naming any stored overrides currently clamped.
+   - When `envCeiling` is active, renders an `<Alert status="information">` explaining the cap and naming any stored overrides currently clamped; when `envCeilingSource === 'env_deny_implicit'`, explicitly explains that `OM_MCP_MUTATION_MODE=deny` acts as a hard read-only ceiling for upgrade safety and instructs the operator to set `OM_MCP_MAX_MUTATION_MODE` (or change `OM_MCP_MUTATION_MODE`) to permit per-tool overrides.
    - When `!canManage`, renders an `<Alert status="information">` explaining that viewing is allowed while changing modes requires `ai_assistant.mcp_policies.manage`, and disables all write controls.
 4. **Unified Toolbar (zero duplicating tabs):**
    - Row 1: `SearchInput` + native `@open-mercato/ui/primitives/segmented-control` (`size="default"`) with **`Write (N) | Read-only (M) | All (N+M)`** (default: `Write`). All three segment counters update live on search; when the active segment has 0 matches while another has matches, `<EmptyState>` offers a 1-click button to switch segments.
@@ -434,6 +460,9 @@ Proposed UI mockup: attached inline in spec PR `#14141` (validated via an intera
 | `mcp:serve-http` receives request with `x-om-session-token` header OR per-call `_sessionToken` argument from a different org than the transport key | Policy lookup uses the resolved effective principal's `(tenantId, organizationId)` — never the transport key's scope when a session token is present. At `tools/call` time (`http-server.ts`), re-evaluate `resolveToolMutationMode`, `isToolExposed`, and `explicitDirectOnly` against `effectiveContext`'s `(tenantId, organizationId)` and pass the resolved `mutationMode` + `explicitDirectMode` into `executeTool`, failing closed (`NOT_FOUND` / audited `denied`) if the tool is `deny` in the session principal's org even when exposed to `listPrincipal`. |
 | PostgreSQL temporarily unreachable during `tools/list` or `tools/call` on MCP server | Fail-closed: log structured error + `reportError`, do NOT fall back to `direct`; treat unresolved DB policy as `deny` for mutation tools (read-only tools continue working). |
 | Redis cache unavailable | Soft-fallback to direct PostgreSQL query via `em`; log warning once. |
+| `OM_MCP_MUTATION_MODE=deny` on an upgraded deployment without `OM_MCP_MAX_MUTATION_MODE` | Implicit hard ceiling `'deny'` (`maxMutationModeSource: 'env_deny_implicit'`): all mutation tools stay locked to `'deny'`, `PUT` rejects overrides above `'deny'` with `400 exceeds_env_ceiling`, and any pre-existing stored rows cannot activate writes until the operator explicitly opts in via `OM_MCP_MAX_MUTATION_MODE=approval\|direct` (or changes `OM_MCP_MUTATION_MODE`). |
+| `OM_MCP_MUTATION_MODE=deny` with explicit `OM_MCP_MAX_MUTATION_MODE=approval\|direct` | Explicit operator opt-in: unconfigured mutation tools default to `'deny'`, while tenant/org overrides up to `OM_MCP_MAX_MUTATION_MODE` are permitted (CLI `--mutation-mode deny` on a dedicated read-only sidecar still unconditionally locks that process to `'deny'`). |
+| Operator revokes `direct` → `approval`/`deny` while another runtime process has `direct` cached in memory | Every mutation call across all transports (`mcp:serve-http`, `mcp:serve`, `mcp:dev`, `external-runtime`, and `pending-action-recheck`) re-reads PostgreSQL with `bypassCache: true` before executing, so revocation takes effect immediately (0 ms stale-execution window) even under local in-memory cache; `tools/list` discovery refreshes immediately under Redis or within ≤30 s under in-memory cache. |
 | `OM_MCP_MAX_MUTATION_MODE=deny` with stored `direct` overrides | All mutation tools resolve to `deny` and are hidden from `tools/list`; stored DB rows remain intact so relaxing the ceiling later restores configuration without data loss. |
 | Code Mode `execute` under `OM_MCP_MUTATION_MODE=approval` with no override | Resolves to `deny` (`approvalMode: 'refuse'`). Can only be enabled by explicitly overriding `execute = direct` (requires destructive confirmation dialog AND no ceiling below `direct`). |
 | Admin clicks `Save` with 0 net changes | Save button is hidden when dirty diff is empty; direct API `PUT` with identical state succeeds idempotently without writing a noisy empty `action_logs` entry. |
@@ -445,15 +474,15 @@ Proposed UI mockup: attached inline in spec PR `#14141` (validated via an intera
 Per `BACKWARD_COMPATIBILITY.md`:
 
 - **Database schema:** Additive-only new table `ai_mcp_tool_policies` via stacked MikroORM migration + snapshot update. Rollback = revert code (table is ignored by older builds) or run migration `down()`.
-- **Environment variables & CLI flags:** `OM_MCP_MUTATION_MODE` and `--mutation-mode` keep exact existing behavior when no DB overrides exist. `OM_MCP_MAX_MUTATION_MODE` and `--max-mutation-mode` are purely additive. (Per-tool env/CLI map syntax such as `OM_MCP_TOOL_MUTATION_MODES` is explicitly deferred to Future Work.)
+- **Environment variables & CLI flags:** `OM_MCP_MUTATION_MODE` and `--mutation-mode` keep exact existing behavior when no DB overrides exist, **and** existing deployments running with `OM_MCP_MUTATION_MODE=deny` (and `OM_MCP_MAX_MUTATION_MODE` unset) stay hard-locked to `'deny'` via an implicit ceiling (`maxMutationModeSource: 'env_deny_implicit'`) so upgrading never allows a saved DB policy to activate writes. Operators who intentionally want deny-by-default with per-tool opt-in explicitly set `OM_MCP_MAX_MUTATION_MODE=approval|direct` (or `--max-mutation-mode`). `OM_MCP_MAX_MUTATION_MODE` and `--max-mutation-mode` are purely additive. (Per-tool env/CLI map syntax such as `OM_MCP_TOOL_MUTATION_MODES` is explicitly deferred to Future Work.)
 - **Public TypeScript surfaces (`@open-mercato/ai-assistant`, `@open-mercato/shared`):**
-  - `McpExposureConfig` gains optional `maxMutationMode?: McpMutationMode | null`, `mutationModeSource?: 'cli' | 'env' | 'default'`, `maxMutationModeSource?: 'cli' | 'env' | null`, and `maxMutationModeInvalid?: boolean` — all existing fields (`allow`, `deny`, `mutationMode`, `includeAgentTools`, `explicitDirectMode`) stay intact.
+  - `McpExposureConfig` gains optional `maxMutationMode?: McpMutationMode | null`, `mutationModeSource?: 'cli' | 'env' | 'default'`, `maxMutationModeSource?: 'cli' | 'env' | 'env_deny_implicit' | null`, and `maxMutationModeInvalid?: boolean` — all existing fields (`allow`, `deny`, `mutationMode`, `includeAgentTools`, `explicitDirectMode`) stay intact.
   - `resolveMcpExposureConfig`, `isToolExposed`, `filterToolsForCaller`, `executeTool`, `AiToolDefinition`, `McpToolContext` keep existing required signatures; new parameters/fields are optional.
 - **HTTP APIs:**
   - `GET /api/ai_assistant/tools?view=mcp` preserves all existing fields; new fields are optional additions.
   - `GET /api/elevenlabs/tool-candidates` preserves top-level `writesEnabled`; adds per-item `writeActive` and `effectiveMutationMode`.
   - `/api/ai_assistant/mcp-policies` is a new additive route.
-- **ACL & Upgrade notes:** Add an `upgrade-notes/unreleased/` fragment documenting the new `ai_assistant.mcp_policies.manage` feature (run `yarn mercato auth sync-role-acls` for existing `admin` roles to gain edit access; existing deployments without DB overrides keep identical runtime behavior).
+- **ACL & Upgrade notes:** Add an `upgrade-notes/unreleased/` fragment documenting: (1) the new `ai_assistant.mcp_policies.manage` feature (run `yarn mercato auth sync-role-acls` for existing `admin` roles to gain edit access), (2) that existing deployments with `OM_MCP_MUTATION_MODE=deny` remain hard-locked to `deny` unless `OM_MCP_MAX_MUTATION_MODE` is explicitly configured (or `OM_MCP_MUTATION_MODE` is changed), and (3) that deployments without DB overrides keep identical runtime behavior.
 
 ---
 
@@ -461,8 +490,8 @@ Per `BACKWARD_COMPATIBILITY.md`:
 
 | Risk | Severity | Affected area | Mitigation | Residual risk |
 |---|---|---|---|---|
-| **Unintended `direct` escalation via UI** (compromised or careless AI settings account enables `direct` on `execute` or bulk write tool) | High | MCP servers, `external-runtime`, tenant data integrity | Dedicated `ai_assistant.mcp_policies.manage` permission (separate from `settings.manage`), destructive confirmation gate (`confirmDestructiveDirect`), optional hard server ceiling `OM_MCP_MAX_MUTATION_MODE`, full `action_logs` audit + undo, and API-key ACL still enforced per call. | Medium: an authorized `mcp_policies.manage` holder can deliberately enable `direct` unless `OM_MCP_MAX_MUTATION_MODE` is set. |
-| **Stale policy across separate MCP server processes** (admin changes tool from `direct` to `deny` while MCP HTTP sidecar has cached `direct`) | High | `mcp:serve-http`, `mcp:serve`, `mcp:dev` | DI Redis cache invalidated immediately via `deleteByTags` on `save`/`undo`; 30s bounded TTL fallback; `pending-action-recheck` always bypasses cache. | Low (≤30s window only in non-Redis local dev setups). |
+| **Unintended `direct` escalation via UI or on `OM_MCP_MUTATION_MODE=deny` upgrade** (compromised/careless account enables `direct` on `execute` or bulk write tool, or upgraded `OM_MCP_MUTATION_MODE=deny` deployment unexpectedly permits writes) | High | MCP servers, `external-runtime`, tenant data integrity | Dedicated `ai_assistant.mcp_policies.manage` permission (separate from `settings.manage`), destructive confirmation gate (`confirmDestructiveDirect`), implicit hard `'deny'` ceiling when `OM_MCP_MUTATION_MODE=deny` has no explicit `OM_MCP_MAX_MUTATION_MODE`, explicit `OM_MCP_MAX_MUTATION_MODE` / CLI `--mutation-mode deny` ceiling, full `action_logs` audit + undo, and API-key ACL still enforced per call. | Medium: an authorized `mcp_policies.manage` holder can deliberately enable `direct` on non-`deny` deployments unless `OM_MCP_MAX_MUTATION_MODE` is set. |
+| **Stale policy across separate runtime processes on revocation** (admin revokes `direct` → `deny`/`approval` while MCP HTTP/stdio/dev sidecar or `external-runtime` has cached `direct`) | High | `mcp:serve-http`, `mcp:serve`, `mcp:dev`, `external-runtime` (`agent_orchestrator`) | Every mutation execution across all transports unconditionally re-reads live PostgreSQL policy (`bypassCache: true`) before invoking the tool handler (0 ms direct-execution revocation window across processes and cache backends); DI Redis cache is also invalidated via `deleteByTags` for immediate `tools/list` freshness. | Low (only read-only `tools/list` discovery retains ≤30 s TTL under local in-memory cache; any call against a stale listing is still refused/queued at call time). |
 | **DB failure during MCP call accidentally fails open** | High | `mcp-exposure`, `tool-executor`, `externalToolGateway` | Fail-closed policy loader: any DB error while loading overrides forces mutation tools to `deny` and emits telemetry `reportError`. | Low. |
 | **Cross-tenant or cross-org override leakage** | High | `AiMcpToolPolicyRepository`, DI cache keys | Mandatory `tenant_id` filter on every query, partial unique indexes separating `organization_id IS NULL` vs non-null, tenant-prefixed cache keys, strict `data-exit.ts` org isolation, and dedicated isolation integration tests. | Low. |
 | **Concurrent admin edits clobbering overrides** | Medium | `PUT`/`DELETE /api/ai_assistant/mcp-policies` | Transaction-scoped advisory lock + `MAX(updated_at)` watermark (including soft-delete tombstones) checked via `enforceCommandOptimisticLockWithGuards` (`x-om-ext-optimistic-lock-expected-updated-at` + `OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION`) → `409 optimistic_lock_conflict`. | Low. |
@@ -484,18 +513,19 @@ Per `BACKWARD_COMPATIBILITY.md`:
 
 ### Phase 1 — Core Resolver, Schema, ACL & Command
 1. **Characterize existing exposure & recheck behavior:** Add/verify characterization tests in `packages/ai-assistant/src/modules/ai_assistant/lib/__tests__/mcp-exposure.test.ts` and `pending-action-recheck.test.ts` pinning current scalar `mutationMode` behavior before changes.
-2. **Extend `mcp-exposure.ts` with per-tool resolution & ceiling:** Add `maxMutationMode`, `mutationModeSource`, `maxMutationModeSource`, `maxMutationModeInvalid` (`OM_MCP_MAX_MUTATION_MODE`, `--max-mutation-mode`, implicit `--mutation-mode deny` strictest ceiling), and pure `resolveToolMutationMode(tool, config, orgOverrides, tenantOverrides)` with full unit-test matrix (precedence, strictest-ceiling clamping, `approvalMode: 'refuse'`, `explicitDirectOnly`, invalid ceiling startup refusal & non-server fail-closed).
+2. **Extend `mcp-exposure.ts` with per-tool resolution & ceiling:** Add `maxMutationMode`, `mutationModeSource`, `maxMutationModeSource` (`'cli' | 'env' | 'env_deny_implicit' | null`), `maxMutationModeInvalid` (`OM_MCP_MAX_MUTATION_MODE`, `--max-mutation-mode`, unconditional CLI `--mutation-mode deny` sidecar lock, and backward-compatible implicit `'deny'` ceiling when `OM_MCP_MUTATION_MODE=deny` has no explicit ceiling), and pure `resolveToolMutationMode(tool, config, orgOverrides, tenantOverrides)` with full unit-test matrix (precedence, upgraded `OM_MCP_MUTATION_MODE=deny` implicit lock, explicit `OM_MCP_MUTATION_MODE=deny` + `OM_MCP_MAX_MUTATION_MODE=approval|direct` opt-in, strictest-ceiling clamping, `approvalMode: 'refuse'`, `explicitDirectOnly`, invalid mode/ceiling startup refusal & non-server fail-closed).
 3. **Add `AiMcpToolPolicy` entity, migration, privacy & data-exit:** Add entity to `packages/ai-assistant/src/modules/ai_assistant/data/entities.ts`, generate stacked migration + update `.snapshot-open-mercato.json`, update `privacy.ts` (`exemptTables`), `data-exit.ts`, and `data/__tests__/schema-unique-indexes.test.ts`.
-4. **Implement `AiMcpToolPolicyRepository` & DI-cached loader:** Add `packages/ai-assistant/src/modules/ai_assistant/data/repositories/AiMcpToolPolicyRepository.ts` and `lib/mcp-tool-policies.ts` (advisory-locked batch upsert/soft-delete with `MAX(updated_at)` optimistic lock enforced via `enforceCommandOptimisticLockWithGuards` + `OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION`, tenant+org fallback, DI cache 30s TTL + tag invalidation, fail-closed DB error handling) with unit tests.
+4. **Implement `AiMcpToolPolicyRepository` & DI-cached / live-recheck loader:** Add `packages/ai-assistant/src/modules/ai_assistant/data/repositories/AiMcpToolPolicyRepository.ts` and `lib/mcp-tool-policies.ts` (advisory-locked batch upsert/soft-delete with `MAX(updated_at)` optimistic lock enforced via `enforceCommandOptimisticLockWithGuards` + `OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION`, tenant+org fallback, DI cache 30s TTL + tag invalidation for discovery reads, dedicated `{ bypassCache: true }` / single-tool `loadToolPolicyLive` live PostgreSQL path for every mutation execution, fail-closed DB error handling) with unit tests verifying stale in-memory cache is bypassed on mutation execution.
 5. **Add ACL feature & Command Bus handler:** Add `ai_assistant.mcp_policies.manage` to `acl.ts`, `setup.ts`, and auth i18n files (`en/pl/de/es/ko`); add `ai_assistant.mcp_tool_policy.updated` to `events.ts`; register undoable command `ai_assistant.mcp_tool_policy.save` in `commands/mcp-tool-policies.ts` with unit tests covering execute, audit snapshot, and undo.
 
 ### Phase 2 — Runtime Enforcement & API Routes
 6. **Add `/api/ai_assistant/mcp-policies` (`GET`/`PUT`/`DELETE`)**: Implement Zod schemas, `openApi` doc, `metadata`, `runMutationGuards`, destructive confirmation check, optimistic-lock `409` handling, and command dispatch; add route unit tests covering RBAC (`view` vs `settings.manage` vs `mcp_policies.manage`), validation, ceiling rejection, and `409`.
 7. **Wire MCP servers, `pending-action-recheck`, `agent-tools`, `cli.ts` & `GET /api/ai_assistant/tools?view=mcp`:**
-   - Update `http-server.ts`, `mcp-server.ts`, `mcp-dev-server.ts` to resolve tenant/org overrides per request/principal and pass each tool's resolved `mutationMode` + `explicitDirectMode` into `filterToolsForCaller` and `executeTool`. In `http-server.ts`, re-evaluate per-tool policy, `isToolExposed`, and `explicitDirectOnly` against `effectiveContext`'s `(tenantId, organizationId)` at `tools/call` time whenever `_sessionToken` switches scope from `listPrincipal`.
+   - Update `http-server.ts`, `mcp-server.ts`, `mcp-dev-server.ts` to resolve tenant/org overrides per request/principal (`tools/list` may use DI cache; **`tools/call` for any `isMutation: true` tool MUST pass `{ bypassCache: true }` / `loadToolPolicyLive`** to re-read committed PostgreSQL policy right before executing) and pass each tool's resolved `mutationMode` + `explicitDirectMode` into `filterToolsForCaller` and `executeTool`. In `http-server.ts`, re-evaluate per-tool policy (live for mutations), `isToolExposed`, and `explicitDirectOnly` against `effectiveContext`'s `(tenantId, organizationId)` at `tools/call` time whenever `_sessionToken` switches scope from `listPrincipal`.
    - Update `pending-action-recheck.ts` to read live DB policy (`bypassCache: true`) both in `checkRawToolExposure` and for non-raw pending actions on non-`agent` channels (`mcp`/`tools-api`) so switching a tool to `deny` blocks confirm on every MCP-originated pending action.
-   - Update `agent-tools.ts` (keeping `agent-channel-policy.ts`'s `2026-10-21` §3.1 global `direct`/`deny` read-only downgrade intact) to strip inner mutation tools whose resolved per-tool mode is `deny` on `mcp`/`tools-api` while keeping queued `prepareMutation` approval for allowed writes (including inner tools set to `direct`).
+   - Update `agent-tools.ts` (keeping `agent-channel-policy.ts`'s `2026-10-21` §3.1 global `direct`/`deny` read-only downgrade intact) to read live DB policy (`bypassCache: true`) and strip inner mutation tools whose resolved per-tool mode is `deny` on `mcp`/`tools-api` while keeping queued `prepareMutation` approval for allowed writes (including inner tools set to `direct`).
    - Extend `api/tools/route.ts` (`?view=mcp`) additively; update `cli.ts` help/flags for `--max-mutation-mode` and wire `mcp:list-tools --as-api-key` to apply the API key's tenant/org DB overrides (while `--effective` without `--as-api-key` stays ENV/CLI-only).
+   - Add cross-process revocation unit tests covering every MCP transport (`http-server`, `mcp-server`, `mcp-dev-server`) and `pending-action-recheck` where an in-memory cache holds a stale `direct` entry and a DB write revokes it to `approval` or `deny` — asserting immediate block/queue with zero stale direct executions.
    - Keep the zero-override scalar-default characterization tests from Step 1 passing intact alongside new per-tool scenario tests, and run `yarn workspace @open-mercato/ai-assistant test`.
 
 ### Phase 3 — Dedicated MCP Tools UI & Settings Integration
@@ -504,13 +534,13 @@ Per `BACKWARD_COMPATIBILITY.md`:
 
 ### Phase 4 — Enterprise Consumers (`external-runtime` + ElevenLabs)
 10. **Characterize existing `external-runtime` gate & ElevenLabs tool candidates:** Verify/pin tests in `tool-executor.external-runtime.test.ts` and `packages/enterprise-elevenlabs/src/modules/elevenlabs/__tests__/tool-route.test.ts`.
-11. **Wire `externalToolGateway.ts` & ElevenLabs UI:** Update `packages/enterprise/src/modules/agent_orchestrator/lib/runtime/externalToolGateway.ts` to resolve per-tool effective mode (`resolveExternalRuntimeToolMutationMode`) for `(run.tenantId, run.organizationId)`; update `packages/enterprise-elevenlabs/src/modules/elevenlabs/lib/tool-candidates.ts`, `api/tool-candidates/route.ts`, and `components/ToolSelector.tsx` to display per-tool write status + deep link to `/backend/config/ai-assistant/mcp-tools?q=<toolName>`. Update characterization tests and run enterprise unit tests.
+11. **Wire `externalToolGateway.ts` & ElevenLabs UI:** Update `packages/enterprise/src/modules/agent_orchestrator/lib/runtime/externalToolGateway.ts` to resolve per-tool effective mode (`resolveExternalRuntimeToolMutationMode` with `{ bypassCache: true }` for every mutation call so revoking `direct` stops external-runtime writes immediately across runtime processes); update `packages/enterprise-elevenlabs/src/modules/elevenlabs/lib/tool-candidates.ts`, `api/tool-candidates/route.ts`, and `components/ToolSelector.tsx` to display per-tool write status + deep link to `/backend/config/ai-assistant/mcp-tools?q=<toolName>`. Add revocation unit tests (stale in-memory cache + DB revocation → immediate refusal) alongside characterization tests and run enterprise unit tests.
 
 ### Phase 5 — Integration Tests, Docs & Delta Archive
 12. **Add self-contained Playwright integration tests:**
-    - `TC-AI-MCP-POLICY-020-per-tool-modes.spec.ts`: API + UI flow creating per-tool override (`direct` vs `deny`), verifying `403` for `settings.manage`-only user, `409` optimistic-lock conflict, destructive confirm dialog, MCP server enforcement (one tool `direct`, another `approval`, another `deny`), and audit log Undo restoring defaults (cleaning up fixtures in `finally`).
-    - Extend `TC-ELEVENLABS-004-server-tools.spec.ts` (or add sibling spec) verifying a single `external.allowMutation` tool runs under per-tool `direct` while `OM_MCP_MUTATION_MODE=approval`.
-13. **Update docs & upgrade notes:** Update `apps/docs/docs/framework/ai-assistant/mcp.mdx`, `apps/docs/docs/enterprise/elevenlabs-voice-agents.mdx`, `apps/mercato/.env.example` + `packages/create-app/template/.env.example` (`yarn template:sync:fix`), and add `upgrade-notes/unreleased/` fragment.
+    - `TC-AI-MCP-POLICY-020-per-tool-modes.spec.ts`: API + UI flow creating per-tool override (`direct` vs `deny`), verifying `403` for `settings.manage`-only user, `409` optimistic-lock conflict, destructive confirm dialog, MCP server enforcement (one tool `direct`, another `approval`, another `deny`), immediate cross-process revocation (revoking `direct` → `approval`/`deny` via the app API immediately blocks/queues the very next call on the separate MCP server process without waiting for cache TTL), and audit log Undo restoring defaults (cleaning up fixtures in `finally`).
+    - Extend `TC-ELEVENLABS-004-server-tools.spec.ts` (or add sibling spec) verifying a single `external.allowMutation` tool runs under per-tool `direct` while `OM_MCP_MUTATION_MODE=approval`, and is immediately refused after revoking `direct`.
+13. **Update docs & upgrade notes:** Update `apps/docs/docs/framework/ai-assistant/mcp.mdx`, `apps/docs/docs/enterprise/elevenlabs-voice-agents.mdx`, `apps/mercato/.env.example` + `packages/create-app/template/.env.example` (`yarn template:sync:fix`), and add `upgrade-notes/unreleased/` fragment covering `ai_assistant.mcp_policies.manage` role sync and the backward-compatible `OM_MCP_MUTATION_MODE=deny` implicit ceiling / explicit `OM_MCP_MAX_MUTATION_MODE` opt-in upgrade path.
 14. **Archive the Delta:** Create `.ai/specs/capabilities/mcp-tool-write-policies.md` from `## 📝 Delta` on the implementation PR.
 
 ---
@@ -534,7 +564,7 @@ Per `BACKWARD_COMPATIBILITY.md`:
 | root `AGENTS.md` | Update `privacy.ts` & `data-exit.ts` for new tables | Compliant | Both explicitly specified in Data Model |
 | root `AGENTS.md` | Canonical UI primitives & DS tokens | Compliant | `SegmentedControl`, `StatusBadge`, `Alert`, `EmptyState`, `useGuardedMutation`, `apiCall`, semantic tokens only |
 | root `AGENTS.md` | Mirror `.env.example` into `create-app` template | Compliant | Step 13 (`yarn template:sync:fix`) |
-| `packages/ai-assistant/AGENTS.md` | Fail-closed MCP & mutation guards | Compliant | DB failure → `deny`; ceiling fail-closed; `execute` refuses `approval`; `/tools/execute` remains read-only |
+| `packages/ai-assistant/AGENTS.md` | Fail-closed MCP & mutation guards | Compliant | DB failure → `deny`; implicit `'deny'` ceiling on legacy `OM_MCP_MUTATION_MODE=deny`; live DB policy recheck (`bypassCache: true`) before every mutation on every transport; `execute` refuses `approval`; `/tools/execute` remains read-only |
 | `packages/core/AGENTS.md` | Cross-module decoupling | Compliant | OSS `ai_assistant` owns policy engine; enterprise consumers call exported helper only |
 | `BACKWARD_COMPATIBILITY.md` | Additive-only on STABLE surfaces + Migration section | Compliant | All env/CLI/API/TS changes additive; upgrade-note fragment included |
 | `.ai/qa/AGENTS.md` | Self-contained integration tests in same change | Compliant | Phase 5 covers API + UI + MCP + ElevenLabs with clean fixture teardown |
@@ -563,3 +593,9 @@ Per `BACKWARD_COMPATIBILITY.md`:
   3. Clarified `agentRef` interaction with `agent-channel-policy.ts` (preserving `2026-10-21` §3.1 global `direct`/`deny` read-only downgrade while stripping per-tool `deny` inner tools under `approval` mode) and extended `pending-action-recheck.ts` live DB `deny` re-check to non-raw `mcp`/`tools-api` pending actions.
   4. Added `http-server.ts` per-call `_sessionToken` scope re-evaluation (`isToolExposed` + `explicitDirectOnly` against `effectiveContext`) and `cli.ts` `mcp:list-tools --as-api-key` DB override parity in Step 7.
   5. Corrected `hiddenReason` response type reference to `McpToolHiddenReason | 'agent_unavailable' | null`.
+
+### PR Review Remediation (Maintainer Review) — 2026-12-23
+- **Reviewer:** `@haxiorz` (`PRR_kwDOPtV_vM8AAAABghJJyw` on PR #14141 at `76737760e8`)
+- **Remediated findings (1 blocker, 1 major):**
+  1. **[blocker] Legacy `OM_MCP_MUTATION_MODE=deny` upgrade lock:** Treated `OM_MCP_MUTATION_MODE=deny` (when neither `OM_MCP_MAX_MUTATION_MODE` nor CLI `--max-mutation-mode` / `--mutation-mode` is set) as an implicit hard `'deny'` ceiling (`maxMutationModeSource: 'env_deny_implicit'`) so existing write-prohibited deployments stay locked to read-only across upgrades; operators explicitly opting into deny-by-default with per-tool overrides set `OM_MCP_MAX_MUTATION_MODE=approval|direct` (while CLI `--mutation-mode deny` remains an unconditional sidecar lock). Added Delta scenarios, API/UI/upgrade-note coverage, and unit tests.
+  2. **[major] Immediate cross-process revocation before mutation execution:** Required live PostgreSQL policy recheck (`bypassCache: true` / `loadToolPolicyLive`) right before executing any `isMutation: true` tool across every transport (`mcp:serve-http`, `mcp:serve`, `mcp:dev`, `external-runtime` / `externalToolGateway`, `agent-tools`, and `pending-action-recheck`), restricting the 30 s DI cache strictly to discovery/listing reads so revoking `direct` stops direct execution immediately across runtime processes even under local in-memory cache. Added Delta scenario, edge case, updated Risks table, and cross-process revocation unit + integration test coverage.
