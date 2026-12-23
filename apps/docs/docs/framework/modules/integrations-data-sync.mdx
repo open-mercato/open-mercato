@@ -359,7 +359,7 @@ Recommended pattern:
 
 1. Read provider env vars in a provider-local helper such as `lib/preset.ts`.
 2. Apply them from the provider module's `setup.ts` using `applyIntegrationPresets` (never `onTenantCreated` or `seedDefaults`). The setup runner (`runModuleIntegrationPresets` in `@open-mercato/shared/modules/setup`) gates `applyIntegrationPresets` centrally once per tenant using `shouldApplyIntegrationEnvPresets`.
-3. If a module's `seedDefaults` needs to distinguish how a tenant is being provisioned, inspect the optional `ctx.creationSource` field (`'initialize' | 'self-service' | 'seed-defaults' | 'cli' | 'organization-created'`).
+3. If a module's `seedDefaults` needs to distinguish how a tenant is being provisioned, inspect the optional `ctx.creationSource` field (`'initialize' | 'self-service' | 'seed-defaults'`).
 4. Expose a provider-local CLI command such as `configure-from-env --tenant <tenantId> --org <organizationId>` so operators can explicitly apply or rerun the preset for a chosen tenant later.
 5. Persist through the normal integration services and data-sync mapping APIs instead of adding provider-specific branches to `integrations` or `data_sync`.
 

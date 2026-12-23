@@ -7,8 +7,6 @@ export type TenantCreationSource =
   | 'initialize'
   | 'self-service'
   | 'seed-defaults'
-  | 'cli'
-  | 'organization-created'
 
 export type TenantSetupScope = {
   tenantId: string
@@ -144,11 +142,11 @@ export function shouldApplyIntegrationEnvPresets(
   env?: NodeJS.ProcessEnv,
 ): boolean {
   if (context.creationSource === 'self-service') return false
-  if (context.creationSource === 'initialize') return true
   const normalizedTenantId = typeof context.tenantId === 'string'
     ? context.tenantId.trim().toLowerCase()
     : ''
   if (!normalizedTenantId) return false
+  if (context.creationSource === 'initialize') return true
   return parseIntegrationPresetTenantIds(env).has(normalizedTenantId)
 }
 

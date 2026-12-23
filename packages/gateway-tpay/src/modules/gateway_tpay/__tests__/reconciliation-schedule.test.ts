@@ -242,13 +242,13 @@ describe('gateway_tpay setup seedDefaults', () => {
     expect(register).toHaveBeenCalledWith(expect.objectContaining({ isEnabled: true, organizationId: ORG }))
   })
 
-  it('does not register the reconciliation schedule when the Tpay env preset leaves the integration disabled', async () => {
+  it('does not register the reconciliation schedule when the Tpay env preset leaves the integration disabled and no schedule exists', async () => {
     jest.mocked(applyTpayEnvPreset).mockResolvedValueOnce({
       status: 'configured',
       appliedApiVersion: '2024-01-01',
       enabled: false,
     })
-    const { register, container } = buildContainer()
+    const { register, exists, container } = buildContainer(undefined, true, jest.fn().mockResolvedValue(false))
     await setup.applyIntegrationPresets?.({
       em: {} as never,
       container: container as never,
@@ -258,6 +258,27 @@ describe('gateway_tpay setup seedDefaults', () => {
     })
 
     expect(applyTpayEnvPreset).toHaveBeenCalledTimes(1)
+    expect(exists).toHaveBeenCalledWith(tpayReconciliationScheduleId({ tenantId: TENANT, organizationId: ORG }))
     expect(register).not.toHaveBeenCalled()
+  })
+
+  it('disables an existing reconciliation schedule when a Tpay env preset configures the integration disabled', async () => {
+    jest.mocked(applyTpayEnvPreset).mockResolvedValueOnce({
+      status: 'configured',
+      appliedApiVersion: '2024-01-01',
+      enabled: false,
+    })
+    const { register, exists, container } = buildContainer(undefined, true, jest.fn().mockResolvedValue(true))
+    await setup.applyIntegrationPresets?.({
+      em: {} as never,
+      container: container as never,
+      tenantId: TENANT,
+      organizationId: ORG,
+      creationSource: 'seed-defaults',
+    })
+
+    expect(applyTpayEnvPreset).toHaveBeenCalledTimes(1)
+    expect(exists).toHaveBeenCalledWith(tpayReconciliationScheduleId({ tenantId: TENANT, organizationId: ORG }))
+    expect(register).toHaveBeenCalledWith(expect.objectContaining({ isEnabled: false, organizationId: ORG }))
   })
 })

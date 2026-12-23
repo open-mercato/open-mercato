@@ -15,10 +15,10 @@ export const setup: ModuleSetupConfig = {
   },
 
   async applyIntegrationPresets({ tenantId, organizationId, container }) {
-    const credentialsService = container.resolve('integrationCredentialsService') as CredentialsService
-    const integrationStateService = container.resolve('integrationStateService') as IntegrationStateService
-    const integrationLogService = container.resolve('integrationLogService') as IntegrationLogService
     try {
+      const credentialsService = container.resolve('integrationCredentialsService') as CredentialsService
+      const integrationStateService = container.resolve('integrationStateService') as IntegrationStateService
+      const integrationLogService = container.resolve('integrationLogService') as IntegrationLogService
       await applyShopifyEnvPreset({
         credentialsService,
         integrationStateService,

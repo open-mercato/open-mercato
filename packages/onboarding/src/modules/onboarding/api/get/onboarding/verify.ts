@@ -52,7 +52,7 @@ const SEED_DEFAULTS_SLOW_AFTER_MS = 15_000
 
 async function runModuleSetupHook(args: {
   moduleId: string
-  phase: 'seedDefaults' | 'seedExamples' | 'applyIntegrationPresets'
+  phase: 'seedDefaults' | 'seedExamples'
   slowAfterMs: number
   run: () => Promise<void>
 }) {
@@ -381,21 +381,9 @@ async function handleGet(req: Request) {
           container,
           creationSource: 'self-service',
         },
-        invoke: async (mod, hook) => {
-          activeLease.assertHeld()
-          await runBestEffortProvisioningStep(`applyIntegrationPresets:${mod.id}`, () =>
-            runOnboardingTenant(resolvedTenantId, async (seedContainer) => runModuleSetupHook({
-              moduleId: mod.id,
-              phase: 'applyIntegrationPresets',
-              slowAfterMs: SEED_DEFAULTS_SLOW_AFTER_MS,
-              run: () => hook({
-                em: seedContainer.resolve('em') as EntityManager,
-                tenantId: resolvedTenantId,
-                organizationId: resolvedOrganizationId,
-                container: seedContainer,
-                creationSource: 'self-service',
-              }),
-            })),
+        invoke: async (mod) => {
+          throw new Error(
+            `[internal] applyIntegrationPresets (${mod.id}) must never run during self-service onboarding`,
           )
         },
       })

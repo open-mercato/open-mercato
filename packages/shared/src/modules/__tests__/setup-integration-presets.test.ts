@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import ts from 'typescript'
 import { describe, expect, it, jest } from '@jest/globals'
 import {
   INTEGRATION_PRESET_TENANTS_ENV,
@@ -40,8 +41,10 @@ describe('parseIntegrationPresetTenantIds', () => {
 })
 
 describe('shouldApplyIntegrationEnvPresets', () => {
-  it('allows the tenant created by initialize even without OM_INTEGRATION_PRESET_TENANTS', () => {
+  it('allows the tenant created by initialize even without OM_INTEGRATION_PRESET_TENANTS, but rejects blank tenant ids', () => {
     expect(shouldApplyIntegrationEnvPresets({ tenantId: TENANT_A, creationSource: 'initialize' }, {})).toBe(true)
+    expect(shouldApplyIntegrationEnvPresets({ tenantId: '', creationSource: 'initialize' }, {})).toBe(false)
+    expect(shouldApplyIntegrationEnvPresets({ tenantId: '   ', creationSource: 'initialize' }, {})).toBe(false)
   })
 
   it('never allows self-service onboarding tenants, even when OM_INTEGRATION_PRESET_TENANTS is set', () => {
@@ -60,15 +63,12 @@ describe('shouldApplyIntegrationEnvPresets', () => {
     ).toBe(false)
   })
 
-  it('allows seed-defaults, cli, and unspecified callers only for explicitly listed tenant ids', () => {
+  it('allows seed-defaults and unspecified callers only for explicitly listed tenant ids', () => {
     const env = { [INTEGRATION_PRESET_TENANTS_ENV]: `${TENANT_A.toUpperCase()}, *` }
 
     expect(shouldApplyIntegrationEnvPresets({ tenantId: TENANT_A, creationSource: 'seed-defaults' }, {})).toBe(false)
     expect(shouldApplyIntegrationEnvPresets({ tenantId: TENANT_A, creationSource: 'seed-defaults' }, env)).toBe(true)
     expect(shouldApplyIntegrationEnvPresets({ tenantId: TENANT_B, creationSource: 'seed-defaults' }, env)).toBe(false)
-
-    expect(shouldApplyIntegrationEnvPresets({ tenantId: TENANT_A, creationSource: 'cli' }, {})).toBe(false)
-    expect(shouldApplyIntegrationEnvPresets({ tenantId: TENANT_A, creationSource: 'cli' }, env)).toBe(true)
 
     expect(shouldApplyIntegrationEnvPresets({ tenantId: TENANT_A }, {})).toBe(false)
     expect(shouldApplyIntegrationEnvPresets({ tenantId: TENANT_A }, env)).toBe(true)
@@ -146,7 +146,7 @@ describe('runModuleIntegrationPresets', () => {
 
 describe('monorepo provider setup.ts preset isolation guard', () => {
   const repoRoot = path.resolve(__dirname, '../../../../..')
-  const packagesDir = path.join(repoRoot, 'packages')
+  const moduleRoots = [path.join(repoRoot, 'packages'), path.join(repoRoot, 'apps')]
   const expectedPresetModules = [
     'packages/carrier-inpost/src/modules/carrier_inpost/setup.ts',
     'packages/channel-discord/src/modules/channel_discord/setup.ts',
@@ -163,47 +163,127 @@ describe('monorepo provider setup.ts preset isolation guard', () => {
     'packages/sync-shopify/src/modules/sync_shopify/setup.ts',
     'packages/tillio/src/modules/tillio/setup.ts',
   ]
+  const ENV_PRESET_CALL_RE = /^apply[A-Za-z0-9]+EnvPreset$/
 
   function listModuleSetupFiles(): string[] {
     const found: string[] = []
-    for (const pkgEntry of fs.readdirSync(packagesDir, { withFileTypes: true })) {
-      if (!pkgEntry.isDirectory()) continue
-      const modulesDir = path.join(packagesDir, pkgEntry.name, 'src', 'modules')
-      if (!fs.existsSync(modulesDir)) continue
-      for (const modEntry of fs.readdirSync(modulesDir, { withFileTypes: true })) {
-        if (!modEntry.isDirectory()) continue
-        const setupPath = path.join(modulesDir, modEntry.name, 'setup.ts')
-        if (fs.existsSync(setupPath)) {
-          found.push(path.relative(repoRoot, setupPath).split(path.sep).join('/'))
+    for (const rootDir of moduleRoots) {
+      if (!fs.existsSync(rootDir)) continue
+      for (const workspaceEntry of fs.readdirSync(rootDir, { withFileTypes: true })) {
+        if (!workspaceEntry.isDirectory()) continue
+        const modulesDir = path.join(rootDir, workspaceEntry.name, 'src', 'modules')
+        if (!fs.existsSync(modulesDir)) continue
+        for (const modEntry of fs.readdirSync(modulesDir, { withFileTypes: true })) {
+          if (!modEntry.isDirectory()) continue
+          const setupPath = path.join(modulesDir, modEntry.name, 'setup.ts')
+          if (fs.existsSync(setupPath)) {
+            found.push(path.relative(repoRoot, setupPath).split(path.sep).join('/'))
+          }
         }
       }
     }
     return found.sort()
   }
 
+  function unwrapExpression(expr: ts.Expression): ts.Expression {
+    let current = expr
+    while (
+      ts.isParenthesizedExpression(current)
+      || ts.isAsExpression(current)
+      || ts.isSatisfiesExpression(current)
+    ) {
+      current = current.expression
+    }
+    return current
+  }
+
+  function collectPresetCalls(node: ts.Node): string[] {
+    const calls: string[] = []
+    const visit = (current: ts.Node) => {
+      if (ts.isCallExpression(current)) {
+        const expr = current.expression
+        const calleeName = ts.isIdentifier(expr)
+          ? expr.text
+          : ts.isPropertyAccessExpression(expr)
+            ? expr.name.text
+            : null
+        if (calleeName && ENV_PRESET_CALL_RE.test(calleeName)) {
+          calls.push(calleeName)
+        }
+      }
+      ts.forEachChild(current, visit)
+    }
+    visit(node)
+    return calls
+  }
+
+  function findSetupObjectLiteral(sourceFile: ts.SourceFile): ts.ObjectLiteralExpression | null {
+    for (const stmt of sourceFile.statements) {
+      if (ts.isVariableStatement(stmt)) {
+        for (const decl of stmt.declarationList.declarations) {
+          if (ts.isIdentifier(decl.name) && decl.name.text === 'setup' && decl.initializer) {
+            const unwrapped = unwrapExpression(decl.initializer)
+            if (ts.isObjectLiteralExpression(unwrapped)) return unwrapped
+          }
+        }
+      }
+      if (ts.isExportAssignment(stmt) && !stmt.isExportEquals) {
+        const unwrapped = unwrapExpression(stmt.expression)
+        if (ts.isObjectLiteralExpression(unwrapped)) return unwrapped
+      }
+    }
+    return null
+  }
+
+  function getPropertyName(prop: ts.ObjectLiteralElementLike): string | null {
+    if (!prop.name) return null
+    if (ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name)) return prop.name.text
+    return null
+  }
+
   it('keeps every env-preset provider wired through applyIntegrationPresets rather than onTenantCreated or seedDefaults', () => {
     const setupFiles = listModuleSetupFiles()
-    const presetConsumers = setupFiles.filter((relPath) => {
-      const content = fs.readFileSync(path.join(repoRoot, relPath), 'utf8')
-      return /\bapply[A-Za-z0-9]+EnvPreset\s*\(/.test(content)
-    })
+    const presetConsumers: string[] = []
+
+    for (const relPath of setupFiles) {
+      const fullPath = path.join(repoRoot, relPath)
+      const content = fs.readFileSync(fullPath, 'utf8')
+      const sourceFile = ts.createSourceFile(fullPath, content, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
+      const allPresetCalls = collectPresetCalls(sourceFile)
+      if (allPresetCalls.length === 0) continue
+
+      presetConsumers.push(relPath)
+
+      const setupObj = findSetupObjectLiteral(sourceFile)
+      expect(setupObj).not.toBeNull()
+      if (!setupObj) continue
+
+      let presetHookNode: ts.ObjectLiteralElementLike | null = null
+      const nonPresetHookNodes: Array<{ name: string; node: ts.ObjectLiteralElementLike }> = []
+
+      for (const prop of setupObj.properties) {
+        const propName = getPropertyName(prop)
+        if (propName === 'applyIntegrationPresets') {
+          presetHookNode = prop
+        } else if (propName) {
+          nonPresetHookNodes.push({ name: propName, node: prop })
+        }
+      }
+
+      expect(presetHookNode).not.toBeNull()
+      if (presetHookNode) {
+        expect(collectPresetCalls(presetHookNode).length).toBeGreaterThan(0)
+      }
+
+      for (const { name, node } of nonPresetHookNodes) {
+        expect({ relPath, hook: name, calls: collectPresetCalls(node) }).toEqual({
+          relPath,
+          hook: name,
+          calls: [],
+        })
+      }
+    }
 
     expect(presetConsumers).toEqual(expectedPresetModules)
-
-    for (const relPath of presetConsumers) {
-      const content = fs.readFileSync(path.join(repoRoot, relPath), 'utf8')
-      expect(content).toMatch(/\bapplyIntegrationPresets\s*(?:\(|:)/)
-
-      // Strip the applyIntegrationPresets hook body and assert no other hook invokes an env preset.
-      const presetIdx = content.search(/\bapplyIntegrationPresets\s*(?:\(|:)/)
-      const beforePreset = content.slice(0, presetIdx)
-      const afterPresetHeader = content.slice(presetIdx)
-      const nextHookOffset = afterPresetHeader.slice(1).search(/\n  (?:async )?(?:onTenantCreated|onOrganizationCreated|seedDefaults|seedExamples|defaultRoleFeatures|defaultCustomerRoleFeatures)\b/)
-      const outsidePresetHook = nextHookOffset === -1
-        ? beforePreset
-        : `${beforePreset}\n${afterPresetHeader.slice(nextHookOffset + 1)}`
-
-      expect(outsidePresetHook).not.toMatch(/\bapply[A-Za-z0-9]+EnvPreset\s*\(/)
-    }
   })
 })

@@ -30,15 +30,19 @@ export const setup: ModuleSetupConfig = {
       logger.warn('Failed to apply env preset during tenant setup', { err: error })
       return
     }
-    if (result.status === 'configured' && result.enabled) {
+    if (result.status === 'configured') {
       try {
-        await syncTpayReconciliationSchedule({ container, scope, enabled: true, onlyIfMissing: true })
+        if (result.enabled) {
+          await syncTpayReconciliationSchedule({ container, scope, enabled: true, onlyIfMissing: true })
+        } else {
+          await syncTpayReconciliationSchedule({ container, scope, enabled: false, onlyIfExists: true })
+        }
       } catch (error) {
         getTelemetryRuntime()?.reportError(error, {
           module: 'gateway_tpay',
           code: 'gateway_tpay.reconciliation_schedule_failed',
         })
-        logger.warn('Failed to register Tpay reconciliation schedule during tenant setup', { err: error })
+        logger.warn('Failed to sync Tpay reconciliation schedule during tenant setup', { err: error })
       }
     }
   },

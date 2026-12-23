@@ -1,14 +1,18 @@
 import { randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
 import path from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { config as loadEnv } from 'dotenv'
 import { expect, test, type APIRequestContext } from '@playwright/test'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { bootstrapFromAppRoot } from '@open-mercato/shared/lib/bootstrap/dynamicLoader'
+import { runWithFreshDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
+import { runDatabaseTenantSetup } from '@open-mercato/shared/lib/db/setup'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import {
   INTEGRATION_PRESET_TENANTS_ENV,
   runModuleIntegrationPresets,
+  type InitSetupContext,
   type ModuleSetupConfig,
 } from '@open-mercato/shared/modules/setup'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
@@ -22,14 +26,28 @@ export const integrationMeta = {
   requiredAnyEnvVars: ['CONSENT_INTEGRITY_SECRET', 'AUTH_SECRET', 'NEXTAUTH_SECRET', 'JWT_SECRET'],
 }
 
-const APP_ROOT = path.resolve(process.env.OM_TEST_APP_ROOT?.trim() || path.resolve(process.cwd(), 'apps/mercato'))
+const currentDir = path.dirname(fileURLToPath(import.meta.url))
+const repoRoot = path.resolve(currentDir, '..', '..', '..', '..', '..', '..')
+const defaultAppDir = path.join(repoRoot, 'apps', 'mercato')
+const APP_ROOT = process.env.OM_TEST_APP_ROOT?.trim()
+  ? path.resolve(process.env.OM_TEST_APP_ROOT.trim())
+  : defaultAppDir
+
+if (!process.env.OM_TEST_APP_ROOT?.trim()) {
+  loadEnv({ path: path.resolve(defaultAppDir, '.env') })
+}
+
 const BASE_URL = process.env.BASE_URL?.trim() || 'http://localhost:3000'
 const ONBOARDING_PASSWORD = 'PresetScopeTest123!'
-const PREPARATION_DEADLINE_MS = 180_000
+const PREPARATION_DEADLINE_MS = 120_000
+const STATUS_POLL_INTERVAL_MS = 3_000
+const STATE_READ_INTERVAL_MS = 500
 const PRESET_PROVIDER_IDS = [
   'sync_shopify',
   'sync_akeneo',
   'tillio',
+  'tillio_environment',
+  'tillio_operators',
   'carrier_inpost',
   'gateway_stripe',
   'gateway_autopay',
@@ -42,6 +60,7 @@ const PRESET_PROVIDER_IDS = [
   'gus_regon',
   'elevenlabs',
 ] as const
+const SYSTEM_EMAIL_PROVIDER_KEYS = ['smtp', 'ses', 'resend'] as const
 
 type ModuleLike = {
   id: string
@@ -72,8 +91,12 @@ async function submitOnboarding(request: APIRequestContext, email: string, organ
 
 async function waitForPreparationComplete(request: APIRequestContext, requestId: string, tenantId: string): Promise<void> {
   const deadline = Date.now() + PREPARATION_DEADLINE_MS
+  let nextStatusPollAt = 0
   while (Date.now() < deadline) {
-    await pollOnboardingStatus(request, tenantId).catch(() => undefined)
+    if (Date.now() >= nextStatusPollAt) {
+      nextStatusPollAt = Date.now() + STATUS_POLL_INTERVAL_MS
+      await pollOnboardingStatus(request, tenantId).catch(() => undefined)
+    }
     const row = await withClient(async (client) => {
       const result = await client.query<{ preparation_completed_at: Date | null }>(
         'select preparation_completed_at from onboarding_requests where id = $1',
@@ -82,7 +105,7 @@ async function waitForPreparationComplete(request: APIRequestContext, requestId:
       return result.rows[0] ?? null
     })
     if (row?.preparation_completed_at) return
-    await new Promise((resolve) => setTimeout(resolve, 500))
+    await new Promise((resolve) => setTimeout(resolve, STATE_READ_INTERVAL_MS))
   }
   throw new Error(`[internal] onboarding workspace ${tenantId} did not finish preparing within ${PREPARATION_DEADLINE_MS}ms`)
 }
@@ -149,6 +172,22 @@ async function listEnabledTenantIntegrations(tenantId: string, integrationIds: r
   })
 }
 
+async function listTenantSystemEmailChannels(tenantId: string): Promise<string[]> {
+  return withClient(async (client) => {
+    const result = await client.query<{ provider_key: string }>(
+      `select provider_key
+         from communication_channels
+        where tenant_id = $1
+          and user_id is null
+          and deleted_at is null
+          and provider_key = any($2::text[])
+        order by provider_key asc`,
+      [tenantId, [...SYSTEM_EMAIL_PROVIDER_KEYS]],
+    )
+    return result.rows.map((row) => row.provider_key)
+  })
+}
+
 test.describe('TC-ONB-008: integration environment preset tenant isolation (#13871)', () => {
   test('self-service sign-up stores no preset credentials while initialize and allowlisted tenants still receive them', async ({ request }) => {
     const unique = randomUUID().slice(0, 8)
@@ -163,14 +202,22 @@ test.describe('TC-ONB-008: integration environment preset tenant isolation (#138
       OM_INTEGRATION_SHOPIFY_SHOP_DOMAIN: process.env.OM_INTEGRATION_SHOPIFY_SHOP_DOMAIN,
       OM_INTEGRATION_SHOPIFY_CLIENT_ID: process.env.OM_INTEGRATION_SHOPIFY_CLIENT_ID,
       OM_INTEGRATION_SHOPIFY_CLIENT_SECRET: process.env.OM_INTEGRATION_SHOPIFY_CLIENT_SECRET,
+      OM_INTEGRATION_SHOPIFY_FORCE: process.env.OM_INTEGRATION_SHOPIFY_FORCE,
       OM_INTEGRATION_STRIPE_PUBLISHABLE_KEY: process.env.OM_INTEGRATION_STRIPE_PUBLISHABLE_KEY,
       OM_INTEGRATION_STRIPE_SECRET_KEY: process.env.OM_INTEGRATION_STRIPE_SECRET_KEY,
       OM_INTEGRATION_STRIPE_WEBHOOK_SECRET: process.env.OM_INTEGRATION_STRIPE_WEBHOOK_SECRET,
+      OM_INTEGRATION_STRIPE_ENABLED: process.env.OM_INTEGRATION_STRIPE_ENABLED,
+      OPENMERCATO_STRIPE_ENABLED: process.env.OPENMERCATO_STRIPE_ENABLED,
+      STRIPE_ENABLED: process.env.STRIPE_ENABLED,
+      OM_INTEGRATION_STRIPE_API_VERSION: process.env.OM_INTEGRATION_STRIPE_API_VERSION,
+      OM_INTEGRATION_STRIPE_FORCE_PRECONFIGURE: process.env.OM_INTEGRATION_STRIPE_FORCE_PRECONFIGURE,
       [INTEGRATION_PRESET_TENANTS_ENV]: process.env[INTEGRATION_PRESET_TENANTS_ENV],
     }
 
     try {
-      // 1. Live self-service onboarding verification must never store provider preset credentials.
+      // Part 1: Live HTTP self-service onboarding verification against the running app server
+      // must leave the provisioned tenant with zero preset provider credentials, enabled preset
+      // states, or tenant-scoped system email channels.
       await submitOnboarding(request, email, `QA Preset Scope ${unique}`)
       const requestId = await readOnboardingRequestId(email)
       const verificationLink = await waitForOnboardingVerificationLink(email)
@@ -193,8 +240,14 @@ test.describe('TC-ONB-008: integration environment preset tenant isolation (#138
         await listEnabledTenantIntegrations(selfServiceTenantId, PRESET_PROVIDER_IDS),
         'self-service tenant must have zero preset providers enabled',
       ).toEqual([])
+      expect(
+        await listTenantSystemEmailChannels(selfServiceTenantId),
+        'self-service tenant must receive zero preset system email channels',
+      ).toEqual([])
 
-      // 2. Real provider setup hooks against Postgres with operator presets configured in env.
+      // Part 2: In-process verification of real provider setup hooks (`sync_shopify` and
+      // `gateway_stripe`) and `runModuleIntegrationPresets` against Postgres with operator
+      // env presets actively configured in `process.env`.
       const bootstrap = await bootstrapFromAppRoot(APP_ROOT) as {
         modules: ModuleLike[]
         entityIds: Record<string, Record<string, string>>
@@ -213,48 +266,55 @@ test.describe('TC-ONB-008: integration environment preset tenant isolation (#138
       process.env.OM_INTEGRATION_SHOPIFY_SHOP_DOMAIN = `qa-preset-${unique}.myshopify.com`
       process.env.OM_INTEGRATION_SHOPIFY_CLIENT_ID = `shopify-client-${unique}`
       process.env.OM_INTEGRATION_SHOPIFY_CLIENT_SECRET = `shopify-secret-${unique}`
+      delete process.env.OM_INTEGRATION_SHOPIFY_FORCE
       process.env.OM_INTEGRATION_STRIPE_PUBLISHABLE_KEY = `pk_test_${unique}`
       process.env.OM_INTEGRATION_STRIPE_SECRET_KEY = `sk_test_${unique}`
       process.env.OM_INTEGRATION_STRIPE_WEBHOOK_SECRET = `whsec_${unique}`
+      delete process.env.OM_INTEGRATION_STRIPE_ENABLED
+      delete process.env.OPENMERCATO_STRIPE_ENABLED
+      delete process.env.STRIPE_ENABLED
+      delete process.env.OM_INTEGRATION_STRIPE_API_VERSION
+      delete process.env.OM_INTEGRATION_STRIPE_FORCE_PRECONFIGURE
       delete process.env[INTEGRATION_PRESET_TENANTS_ENV]
 
       initFixture = await createTenantFixture(`QA Init Preset ${unique}`)
       allowlistedFixture = await createTenantFixture(`QA Allowlisted Preset ${unique}`)
       blockedSeedFixture = await createTenantFixture(`QA Unallowlisted Preset ${unique}`)
 
-      const container = await createRequestContainer()
+      const container = await runWithFreshDatabaseExecutionContext(
+        { kind: 'maintenance', tenantId: null, source: 'cli', operation: 'tc-onb-008-preset-scope' },
+        () => createRequestContainer(),
+      )
       try {
         const em = container.resolve('em') as EntityManager
+        const invokeTenantHook = async (
+          context: InitSetupContext,
+          callback: (dbContext: InitSetupContext) => Promise<void>,
+        ) => runDatabaseTenantSetup(context, callback)
 
         // Self-service context: running onTenantCreated, seedDefaults, and runModuleIntegrationPresets
         // must leave the tenant completely untouched even if OM_INTEGRATION_PRESET_TENANTS names it.
         process.env[INTEGRATION_PRESET_TENANTS_ENV] = `${blockedSeedFixture.tenantId},*`
+        const selfServiceCtx: InitSetupContext = {
+          em: em.fork(),
+          container,
+          tenantId: blockedSeedFixture.tenantId,
+          organizationId: blockedSeedFixture.organizationId,
+          creationSource: 'self-service',
+        }
         for (const mod of targetModules) {
-          await mod.setup?.onTenantCreated?.({
-            em: em.fork(),
-            container,
-            tenantId: blockedSeedFixture.tenantId,
-            organizationId: blockedSeedFixture.organizationId,
-            creationSource: 'self-service',
-          })
-          await mod.setup?.seedDefaults?.({
-            em: em.fork(),
-            container,
-            tenantId: blockedSeedFixture.tenantId,
-            organizationId: blockedSeedFixture.organizationId,
-            creationSource: 'self-service',
-          })
+          if (mod.setup?.onTenantCreated) {
+            await invokeTenantHook(selfServiceCtx, (dbCtx) => mod.setup!.onTenantCreated!(dbCtx))
+          }
+          if (mod.setup?.seedDefaults) {
+            await invokeTenantHook(selfServiceCtx, (dbCtx) => mod.setup!.seedDefaults!(dbCtx))
+          }
         }
         const selfServiceRun = await runModuleIntegrationPresets({
           modules: targetModules,
-          context: {
-            em: em.fork(),
-            container,
-            tenantId: blockedSeedFixture.tenantId,
-            organizationId: blockedSeedFixture.organizationId,
-            creationSource: 'self-service',
-          },
+          context: selfServiceCtx,
           env: { ...process.env, [INTEGRATION_PRESET_TENANTS_ENV]: `${blockedSeedFixture.tenantId},*` },
+          invoke: async (_mod, hook, context) => invokeTenantHook(context, hook),
         })
         expect(selfServiceRun).toEqual({ applied: false, executedModules: [] })
         expect(await listTenantIntegrationCredentials(blockedSeedFixture.tenantId, ['sync_shopify', 'gateway_stripe'])).toEqual([])
@@ -271,6 +331,7 @@ test.describe('TC-ONB-008: integration environment preset tenant isolation (#138
             organizationId: initFixture.organizationId,
             creationSource: 'initialize',
           },
+          invoke: async (_mod, hook, context) => invokeTenantHook(context, hook),
         })
         expect(initRun.applied).toBe(true)
         expect(initRun.executedModules.sort()).toEqual(['gateway_stripe', 'sync_shopify'])
@@ -294,6 +355,7 @@ test.describe('TC-ONB-008: integration environment preset tenant isolation (#138
             organizationId: blockedSeedFixture.organizationId,
             creationSource: 'seed-defaults',
           },
+          invoke: async (_mod, hook, context) => invokeTenantHook(context, hook),
         })
         expect(unallowlistedRun).toEqual({ applied: false, executedModules: [] })
         expect(await listTenantIntegrationCredentials(blockedSeedFixture.tenantId, ['sync_shopify', 'gateway_stripe'])).toEqual([])
@@ -307,6 +369,7 @@ test.describe('TC-ONB-008: integration environment preset tenant isolation (#138
             organizationId: allowlistedFixture.organizationId,
             creationSource: 'seed-defaults',
           },
+          invoke: async (_mod, hook, context) => invokeTenantHook(context, hook),
         })
         expect(allowlistedRun.applied).toBe(true)
         expect(await listTenantIntegrationCredentials(allowlistedFixture.tenantId, ['sync_shopify', 'gateway_stripe'])).toEqual([
