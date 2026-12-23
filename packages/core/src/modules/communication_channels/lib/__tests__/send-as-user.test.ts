@@ -30,7 +30,11 @@ import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createTranslator } from '@open-mercato/shared/lib/i18n/translate'
 import polish from '../../i18n/pl.json'
-import { sendAsUser } from '../send-as-user'
+import {
+  MAX_SEND_AS_USER_HTML_BODY_CHARS,
+  MAX_SEND_AS_USER_PLAIN_BODY_CHARS,
+  sendAsUser,
+} from '../send-as-user'
 import { COMMUNICATION_CHANNELS_QUEUES, getCommunicationChannelsQueue } from '../queue'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { composeMessageSchema } from '@open-mercato/core/modules/messages/data/validators'
@@ -100,7 +104,7 @@ function makeContainer() {
     begin: jest.fn(async () => undefined),
     commit: jest.fn(async () => undefined),
     rollback: jest.fn(async () => undefined),
-    transactional: jest.fn(async (work: () => Promise<void>) => work()),
+    transactional: jest.fn(async (work: (trx: unknown) => Promise<void>) => work(em)),
     fork: (): unknown => em,
   }
   const commandBus = {
@@ -533,5 +537,78 @@ describe('sendAsUser external email admission', () => {
     expect(result).toMatchObject({ ok: false, status: 429, error: 'Budget exhausted', headers: { 'retry-after': '60' } })
     expect(created).toHaveLength(0)
     expect(enqueue).not.toHaveBeenCalled()
+  })
+
+  it('rejects an HTML body over the send-as-user cap before looking up channels or running htmlToText', async () => {
+    const { container, commandBus } = makeContainer()
+    const result = await sendAsUser(container, actor, {
+      ...input,
+      body: { html: '<'.repeat(MAX_SEND_AS_USER_HTML_BODY_CHARS + 1) },
+    })
+
+    expect(result).toMatchObject({
+      ok: false,
+      status: 422,
+      fieldErrors: { body: expect.any(String) },
+    })
+    expect(mockFindOne).not.toHaveBeenCalled()
+    expect(commandBus.execute).not.toHaveBeenCalled()
+    expect(enqueue).not.toHaveBeenCalled()
+  })
+
+  it('rejects a plain body over the send-as-user cap before looking up channels', async () => {
+    const { container, commandBus } = makeContainer()
+    const result = await sendAsUser(container, actor, {
+      ...input,
+      body: { plain: 'a'.repeat(MAX_SEND_AS_USER_PLAIN_BODY_CHARS + 1) },
+    })
+
+    expect(result).toMatchObject({
+      ok: false,
+      status: 422,
+      fieldErrors: { body: expect.any(String) },
+    })
+    expect(mockFindOne).not.toHaveBeenCalled()
+    expect(commandBus.execute).not.toHaveBeenCalled()
+    expect(enqueue).not.toHaveBeenCalled()
+  })
+
+  it('rejects HTML whose extracted plaintext exceeds the 50,000-char message cap with 422 instead of failing in compose', async () => {
+    const { container, commandBus } = makeContainer()
+    primeStore({ channels: [channel], conversations: [], mappings: [], links: [] })
+    const polishT = createTranslator(polish)
+    ;(resolveTranslations as jest.Mock).mockResolvedValueOnce({ t: polishT })
+
+    const result = await sendAsUser(container, actor, {
+      ...input,
+      body: { html: '<'.repeat(MAX_SEND_AS_USER_PLAIN_BODY_CHARS + 10_000) },
+    })
+
+    expect(result).toEqual({
+      ok: false,
+      status: 422,
+      error: 'Treść wiadomości przekracza maksymalną długość 50000 znaków.',
+      fieldErrors: {
+        body: 'Treść wiadomości przekracza maksymalną długość 50000 znaków.',
+      },
+    })
+    expect(commandBus.execute).not.toHaveBeenCalled()
+    expect(enqueue).not.toHaveBeenCalled()
+  })
+
+  it('accepts HTML at the exact 100,000-char cap when its converted plaintext stays within 50,000 chars', async () => {
+    const { container, commandBus } = makeContainer()
+    primeStore({ channels: [channel], conversations: [], mappings: [], links: [] })
+    const fillerTag = '<b></b>'
+    const padding = fillerTag.repeat(Math.floor((MAX_SEND_AS_USER_HTML_BODY_CHARS - 20) / fillerTag.length))
+    const htmlAtCap = `${padding}<p>ok</p>`.padEnd(MAX_SEND_AS_USER_HTML_BODY_CHARS, ' ')
+
+    const result = await sendAsUser(container, actor, {
+      ...input,
+      body: { html: htmlAtCap },
+    })
+
+    expect(result).toMatchObject({ ok: true })
+    expect(commandBus.execute).toHaveBeenCalledTimes(1)
   })
 })

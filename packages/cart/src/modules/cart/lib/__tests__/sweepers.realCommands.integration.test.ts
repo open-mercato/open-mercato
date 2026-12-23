@@ -195,6 +195,26 @@ describeWithPostgres('cart sweeps and merge release code reservations (real comm
     )
   })
 
+  it('TC-CART-SWP-02 (4b half): expiry withdraws the pending approval with cart_expired', async () => {
+    const scope = h().newTenant()
+    const cart = await h().seedBasketCart(scope, [await h().seedPricedProduct(scope)])
+    const approvalId = await h().seedApproval(scope, { cartId: cart.cartId, status: 'pending', amount: '12.00', currencyCode: 'USD' })
+    await h().orm.em.fork().nativeUpdate(
+      Cart,
+      { id: cart.cartId },
+      { approvalId, awaitingApprovalSince: new Date(), expiresAt: new Date(Date.now() - 1_000) },
+    )
+    const approvalService = h()
+      .requestContext(scope, { customerGroups: true })
+      .container.resolve<NonNullable<Parameters<typeof sweepExpiredCarts>[3]>['approvalService']>('customerPurchaseApprovalService')
+
+    const result = await sweepExpiredCarts(h().orm.em.fork(), { tenantId: scope.tenantId }, new Date(), { codeService, approvalService })
+
+    expect(result.transitioned).toBe(1)
+    expect(await h().readApproval(approvalId)).toMatchObject({ status: 'withdrawn', withdrawnReason: 'cart_expired' })
+    expect(await h().readCart(cart.cartId)).toMatchObject({ status: 'expired', approvalId, awaitingApprovalSince: null })
+  })
+
   it('leaves another tenant\'s basket and reservation untouched', async () => {
     const mine = await seedBasketWithCode()
     const theirs = await seedBasketWithCode()

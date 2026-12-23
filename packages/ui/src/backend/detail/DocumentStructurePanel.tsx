@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { useEffectiveDetailReadOnly } from './DetailReadOnly'
 import { ChevronDown, ChevronRight, FileSearch, RefreshCw } from 'lucide-react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { hasFeature } from '@open-mercato/shared/security/features'
@@ -53,6 +54,7 @@ type LoadedChildren = { items: DocumentStructureNode[]; nextCursor: number | nul
 export type DocumentStructurePanelProps = {
   attachmentId: string
   canManage?: boolean
+  readOnly?: boolean
 }
 
 const OUTLINE_MAX_DEPTH = 2
@@ -198,9 +200,11 @@ function OutlineNodeItem({
   )
 }
 
-export function DocumentStructurePanel({ attachmentId, canManage }: DocumentStructurePanelProps) {
+export function DocumentStructurePanel({ attachmentId, canManage, readOnly: readOnlyProp = false }: DocumentStructurePanelProps) {
+  const effectiveReadOnly = useEffectiveDetailReadOnly(readOnlyProp)
   const t = useT()
-  const allowManage = useCanManageStructure(canManage)
+  const allowManage = useCanManageStructure(effectiveReadOnly ? false : canManage)
+  const effectiveCanManage = allowManage && !effectiveReadOnly
   const [structure, setStructure] = React.useState<StructureResponse | null>(null)
   const [loadError, setLoadError] = React.useState<string | null>(null)
   const [reloadToken, setReloadToken] = React.useState(0)
@@ -367,6 +371,7 @@ export function DocumentStructurePanel({ attachmentId, canManage }: DocumentStru
   }, [])
 
   const handleExtract = React.useCallback(async () => {
+    if (!effectiveCanManage) return
     const force = Boolean(structure?.extraction)
     const previousId = structure?.extraction?.id ?? null
     setRequesting(true)
@@ -403,7 +408,7 @@ export function DocumentStructurePanel({ attachmentId, canManage }: DocumentStru
     } finally {
       setRequesting(false)
     }
-  }, [attachmentId, retryLastMutation, runMutation, structure, t])
+  }, [attachmentId, effectiveCanManage, retryLastMutation, runMutation, structure, t])
 
   if (loadError && !structure) {
     return (
@@ -424,7 +429,7 @@ export function DocumentStructurePanel({ attachmentId, canManage }: DocumentStru
   const extraction = structure.extraction
   const displayStatus: DocumentStructureStatus | null = awaiting ? 'pending' : status
   const busy = requesting || (displayStatus !== null && ACTIVE_STATUSES.has(displayStatus))
-  const extractButton = allowManage ? (
+  const extractButton = effectiveCanManage ? (
     <Button type="button" variant="outline" size="sm" onClick={() => void handleExtract()} disabled={busy}>
       {extraction
         ? t('attachments.structure.actions.reextract', 'Re-extract')

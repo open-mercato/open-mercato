@@ -2,6 +2,8 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { makeCrudRoute, type CrudCtx } from '@open-mercato/shared/lib/crud/factory'
+import { forbidden } from '@open-mercato/shared/lib/crud/errors'
+import { buildQueryParams } from '@open-mercato/shared/lib/crud/query-params'
 import { staffTimeProjectCrudEvents } from '../../../lib/crud'
 import { PROJECT_SCOPE_TENANT_HEADER, PROJECT_SCOPE_ORGANIZATION_HEADER, type ResolvedProjectAccessScope } from '../../../lib/time-tracking-ui/projectAccessScopeHeaders'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -19,6 +21,12 @@ import { StaffTimeProject, StaffTimeProjectMember, StaffTeamMember } from '../..
 import { staffTimeProjectCreateSchema, staffTimeProjectUpdateSchema } from '../../../data/validators'
 import { resolveFeatureAccess } from '../../../lib/time-tracking/featureAccess'
 import { MANAGE_PROJECTS_FEATURE, resolveProjectAccess, type ProjectAccess } from '../../../lib/time-tracking/access'
+import { resolveMoneyVisibility } from '../../../lib/time-tracking/moneyVisibility'
+import {
+  hasProjectMoneySort,
+  isProjectMoneyField,
+  omitProjectMoneyFilters,
+} from '../../../lib/timesheets-projects/projectListVisibility'
 import { resolveTimesheetStaffUserId } from '../../../lib/time-tracking/principal'
 import { readTimeTrackingSettings } from '../../../lib/time-tracking/settings'
 import { buildSqlInClause } from '../../../lib/time-tracking/sqlInClause'
@@ -277,6 +285,8 @@ export async function decorateProjectCurrencyLock(
 /**
  * The list projection doubles as the detail projection (the edit page re-reads this
  * route with `?id=`), so every column the project form round-trips has to be here.
+ * Money columns (`hourly_rate`, `currency_code`, `budget_kind`, `budget_value`) are
+ * selected only for callers holding `staff.timesheets.rates.view`.
  */
 export const timeProjectListFields = [
   F.id,
@@ -304,6 +314,20 @@ export const timeProjectListFields = [
   F.updated_at,
 ] as const
 
+const timeProjectListFieldsWithoutMoney = timeProjectListFields.filter((field) => !isProjectMoneyField(field))
+
+const projectMoneyByRequest = new WeakMap<Request, boolean>()
+
+function canSeeProjectListMoney(ctx: CrudCtx): boolean {
+  return ctx.request !== undefined && projectMoneyByRequest.get(ctx.request) === true
+}
+
+function stripProjectMoneyFields(record: Record<string, unknown>): void {
+  for (const field of Object.keys(record)) {
+    if (isProjectMoneyField(field)) delete record[field]
+  }
+}
+
 const crud = makeCrudRoute({
   metadata: routeMetadata,
   orm: {
@@ -319,7 +343,7 @@ const crud = makeCrudRoute({
   list: {
     schema: listSchema,
     entityId: 'staff:staff_time_project',
-    fields: [...timeProjectListFields],
+    fields: (_query, ctx) => (canSeeProjectListMoney(ctx) ? [...timeProjectListFields] : [...timeProjectListFieldsWithoutMoney]),
     decorateCustomFields: { entityIds: [E.staff.staff_time_project] },
     sortFieldMap: {
       name: F.name,
@@ -331,11 +355,14 @@ const crud = makeCrudRoute({
       projectType: F.project_type,
     },
     cacheScope: async (_query, ctx) => {
-      // The membership set and its assignment window are not in the request, so the
-      // resolved project ids partition the list cache (#7529).
+      // The membership set, its assignment window, and rate visibility are not in
+      // the request, so they partition the list cache (#7529, #13890).
       const access = await resolveListProjectAccess(ctx)
-      if (access.canManageAll) return 'projects:all'
-      return `projects:${[...access.projectIds].sort((left, right) => left.localeCompare(right)).join(',') || 'none'}`
+      const projectScope = access.canManageAll
+        ? 'projects:all'
+        : `projects:${[...access.projectIds].sort((left, right) => left.localeCompare(right)).join(',') || 'none'}`
+      const moneyScope = canSeeProjectListMoney(ctx) ? 'rates:visible' : 'rates:hidden'
+      return `${projectScope}|${moneyScope}`
     },
     buildFilters: async (query, ctx) => {
       const filters: Record<string, unknown> = {}
@@ -403,11 +430,35 @@ const crud = makeCrudRoute({
     },
   },
   hooks: {
+    async beforeList(query, ctx) {
+      const { auth, container, request } = ctx
+      const tenantId = auth?.tenantId ?? null
+      const organizationId = ctx.selectedOrganizationId ?? auth?.orgId ?? null
+      const canSeeMoney = Boolean(
+        auth && tenantId && organizationId &&
+        await resolveMoneyVisibility(
+          container,
+          typeof auth.sub === 'string' ? auth.sub : null,
+          { tenantId, organizationId },
+        ),
+      )
+      if (request) projectMoneyByRequest.set(request, canSeeMoney)
+      if (canSeeMoney) return
+
+      const rawQuery = request ? buildQueryParams(new URL(request.url).searchParams) : {}
+      if (hasProjectMoneySort({ ...rawQuery, ...query })) throw forbidden()
+      omitProjectMoneyFilters(query)
+    },
     afterList: async (res, ctx) => {
       const items = Array.isArray((res as { items?: unknown })?.items)
         ? ((res as { items: ProjectListItem[] }).items)
         : []
       if (items.length === 0) return
+      if (!canSeeProjectListMoney(ctx)) {
+        for (const item of items) {
+          stripProjectMoneyFields(item as Record<string, unknown>)
+        }
+      }
       const tenantId = ctx.auth?.tenantId ?? null
       const organizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
       if (!tenantId || !organizationId) return
@@ -431,7 +482,25 @@ const crud = makeCrudRoute({
       schema: rawBodySchema,
       mapInput: async ({ raw, ctx }) => {
         const { translate } = await resolveTranslations()
-        return parseWithLocalizedIssues(() => parseScopedCommandInput(staffTimeProjectUpdateSchema, raw ?? {}, ctx, translate), translate)
+        const input = parseWithLocalizedIssues(() => parseScopedCommandInput(staffTimeProjectUpdateSchema, raw ?? {}, ctx, translate), translate)
+        const tenantId = ctx.auth?.tenantId ?? null
+        const organizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
+        const canSeeMoney = Boolean(
+          ctx.auth && tenantId && organizationId &&
+          await resolveMoneyVisibility(
+            ctx.container,
+            typeof ctx.auth.sub === 'string' ? ctx.auth.sub : null,
+            { tenantId, organizationId },
+          ),
+        )
+        if (!canSeeMoney) {
+          // Preserve stored rate and budget when a caller without rates.view saves a project.
+          delete input.hourlyRate
+          delete input.budgetKind
+          delete input.budgetValue
+          delete input.budgetWarnAtPercent
+        }
+        return input
       },
       response: () => ({ ok: true }),
     },
@@ -588,7 +657,7 @@ export const openApi = {
       ? {
           GET: {
             ...baseOpenApi.methods.GET,
-            description: `${baseOpenApi.methods.GET.description ?? ''} Project-specific reads include optional x-om-project-scope-tenant-id and x-om-project-scope-organization-id response headers when the server resolves a scope. These identify the request scope for client hydration; a missing header provides no scope identity. Rows are intersected with the caller's project access: without staff.timesheets.projects.manage only projects the caller is an active member of are returned. Asking for a single id the caller may not see answers 404 with reason=${NO_PROJECT_ACCESS_REASON} and never names the project or its customer; the same 404 covers ids that do not exist, so the endpoint cannot be used to enumerate projects.`.trim(),
+            description: `${baseOpenApi.methods.GET.description ?? ''} Project-specific reads include optional x-om-project-scope-tenant-id and x-om-project-scope-organization-id response headers when the server resolves a scope. These identify the request scope for client hydration; a missing header provides no scope identity. Rows are intersected with the caller's project access: without staff.timesheets.projects.manage only projects the caller is an active member of are returned. Rate and budget fields (\`hourly_rate\`, \`currency_code\`, \`budget_kind\`, \`budget_value\`) are returned only for callers holding \`staff.timesheets.rates.view\`. Asking for a single id the caller may not see answers 404 with reason=${NO_PROJECT_ACCESS_REASON} and never names the project or its customer; the same 404 covers ids that do not exist, so the endpoint cannot be used to enumerate projects.`.trim(),
             responses: [
               ...(baseOpenApi.methods.GET.responses ?? []),
               {

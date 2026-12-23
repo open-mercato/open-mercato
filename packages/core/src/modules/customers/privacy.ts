@@ -25,6 +25,8 @@ export const privacy: PrivacyModuleDeclaration = {
         'customer_email_conversation_shares',
         'customer_deal_people',
         'customer_deals',
+        'customer_deal_line_items',
+        'customer_deal_line_create_receipts',
       ],
       handler: 'customersPrivacyHandler',
       eraseMode: 'delete',

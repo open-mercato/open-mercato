@@ -1,4 +1,5 @@
 import { createLogger } from './logger'
+import { hasSessionCookieInHeader } from './auth/cookies'
 
 const logger = createLogger('shared').child({ component: 'origin-check' })
 
@@ -312,7 +313,7 @@ export function isCrossOriginSessionMutation(req: Request): boolean {
   const method = req.method.toUpperCase()
   if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return false
   const cookie = req.headers.get('cookie') ?? ''
-  if (!/(?:^|;\s*)(?:auth_token|session_token|customer_auth_token|customer_session_token)=[^;]/.test(cookie)) return false
+  if (!hasSessionCookieInHeader(cookie)) return false
   return req.headers.get('sec-fetch-site')?.trim().toLowerCase() === 'same-site' || isCrossSiteBrowserRequest(req)
 }
 

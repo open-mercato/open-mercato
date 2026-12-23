@@ -437,6 +437,8 @@ The route lives under `customers/api/interactions/[id]/visibility/route.ts` (not
   clientBroadcast: true }
 ```
 
+The staff browser receives refresh signals containing tenant and organization scope and an opaque per-emission refresh ID. The ID lets distinct refreshes pass client deduplication. The bridge sends unshared private links only to the author and sends links readable through email, conversation, or mailbox sharing to the organization. Both visibility transitions send the same kind of organization-scoped refresh so a fresh read can reflect the current access policy. An unshared private link with no author or a visibility change with no organization has no browser recipient. Server-side subscribers still receive the full event data.
+
 ### `OpenAPI` exports
 
 All three new routes (`POST .../emails`, `GET .../email-threads`, `PATCH .../interactions/{id}/visibility`) export an `openApi` block per `packages/core/AGENTS.md`. Ad-hoc shapes for the compose POST, the threaded GET, and the visibility PATCH.
@@ -507,7 +509,7 @@ No new env vars. The existing hub env (`OM_HUB_OAUTH_STATE_KEY`, `OM_HUB_POLL_*`
 |---|---|---|
 | `customer_interactions` table | 3 additive nullable columns + 2 indexes + 1 unique-partial index | None on existing rows; legacy interactions keep null in the new columns. |
 | `customer_interactions` API | 3 new optional fields surfaced (external_message_id, visibility, channel_provider_key) | Additive; existing clients ignore new fields. |
-| New events | `customers.email.linked` + `customers.email.visibility_changed` | Additive event IDs; existing subscribers unaffected. |
+| New events | `customers.email.linked` + `customers.email.visibility_changed` | Additive event IDs. **2026-12-23 security tightening (Emergency Security Exception, #13181):** both events declare `clientPayloadFields: ['tenantId', 'organizationId', 'refreshId']` so browser SSE frames carry only refresh scope and an opaque per-emission `refreshId` (never `personId`, `interactionId`, `authorUserId`, `actorUserId`, or visibility flags), and unshared private `customers.email.linked` refreshes set `recipientUserId` to the mailbox owner (or fail closed when owner/org scope is missing). Server-side subscribers continue receiving the full payload unchanged. See `upgrade-notes/security-exceptions/2026-12-23-crm-email-browser-event-scoping.md` and `upgrade-notes/unreleased/2026-12-23-crm-email-browser-event-scoping.md`. |
 | New ACL features | `customers.email.compose` + `customers.email.view_private` | Additive. `customers.email.compose` default-granted to `admin` + `employee` + `manager`; `view_private` default-granted to `admin` only. Run `yarn mercato auth sync-role-acls` on deploy. |
 | New API routes | `POST /api/customers/people/{id}/emails`, `GET /api/customers/people/{id}/email-threads`, `PATCH /api/customers/interactions/{id}/visibility` | New paths only; no existing routes renamed. |
 | `EntityExtension` declaration | New entry in `customers/data/extensions.ts` | Additive. |
@@ -802,6 +804,10 @@ None.
 ---
 
 ## Changelog
+
+### 2026-12-19 — Scope CRM email refresh signals (#13181)
+
+- Restrict unshared private link refreshes to the author. Project both email events to refresh-only browser data and retain organization refreshes for shared links and visibility transitions.
 
 ### 2026-09-15 — Interactions dated with the provider timestamp (#6095)
 
