@@ -1,0 +1,230 @@
+import { expect, test, type APIRequestContext } from '@playwright/test'
+import { apiRequest, getAuthToken, withCredentialIsolatedRequest } from '@open-mercato/core/helpers/integration/api'
+import {
+  createOrganizationFixture,
+  createRoleFixture,
+  createUserFixture,
+  deleteOrganizationIfExists,
+  deleteRoleIfExists,
+  deleteUserIfExists,
+  setRoleAclFeatures,
+} from '@open-mercato/core/helpers/integration/authFixtures'
+import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import {
+  SCHEDULER_JOBS_PATH,
+  SCHEDULER_TRIGGER_PATH,
+  createScheduleJob,
+  deleteScheduleJob,
+} from './helpers/scheduler'
+
+/**
+ * TC-SCHED-014: Regression for #5385 — single-schedule routes (`GET /api/scheduler/jobs/[id]/executions`
+ * and `POST /api/scheduler/trigger`) must evaluate the resolved `OrganizationScope` instead of comparing
+ * only the static JWT `auth.orgId`.
+ *
+ * Verifies:
+ * 1. A non-superadmin user with tenant-wide organization access (`organizations: null`) whose home org
+ *    is `OrgA` can inspect durable executions and pass access checks on trigger for `SchedB` (owned by
+ *    `OrgB`) both when switched to `OrgB` (`om_selected_org=<orgB>`) and under `All organizations`
+ *    (`om_selected_org=__all__`).
+ * 2. A restricted single-org user (`organizations: [OrgA]`) can access `SchedA` (authorized control),
+ *    but receives `404` for `SchedB` on both executions and trigger even with forged `om_selected_org=<orgB>`
+ *    or `om_selected_org=__all__` cookies.
+ */
+
+const SCHEDULER_FEATURES = ['scheduler.jobs.view', 'scheduler.jobs.manage', 'scheduler.jobs.trigger']
+
+type ActorFixture = {
+  roleId: string
+  userId: string
+  token: string
+}
+
+async function createActor(
+  request: APIRequestContext,
+  superadminToken: string,
+  input: {
+    tenantId: string
+    homeOrganizationId: string
+    organizations: string[] | null
+    stamp: string
+    label: string
+  },
+): Promise<ActorFixture> {
+  const roleId = await createRoleFixture(request, superadminToken, {
+    name: `sched-scope-${input.label}-${input.stamp}`,
+    tenantId: input.tenantId,
+  })
+  await setRoleAclFeatures(request, superadminToken, {
+    roleId,
+    features: SCHEDULER_FEATURES,
+    organizations: input.organizations,
+  })
+  const email = `sched-scope-${input.label}-${input.stamp}@test.invalid`
+  const password = 'QaValid1!Pass'
+  const userId = await createUserFixture(request, superadminToken, {
+    email,
+    password,
+    organizationId: input.homeOrganizationId,
+    roles: [roleId],
+  })
+  const token = await getAuthToken(request, email, password)
+  return { roleId, userId, token }
+}
+
+async function cleanupActor(
+  request: APIRequestContext,
+  superadminToken: string,
+  actor: ActorFixture | null,
+): Promise<void> {
+  if (!actor) return
+  await deleteUserIfExists(request, superadminToken, actor.userId)
+  await deleteRoleIfExists(request, superadminToken, actor.roleId)
+}
+
+test.describe('TC-SCHED-014: single-route scheduler scope follows resolved OrganizationScope (#5385)', () => {
+  test('allows non-home and All-organizations access for tenant-wide actor while denying restricted single-org actor', async ({ request }) => {
+    const superadminToken = await getAuthToken(request, 'superadmin')
+    const adminToken = await getAuthToken(request, 'admin')
+    const { tenantId, organizationId: orgAId } = getTokenContext(adminToken)
+    expect(tenantId.length).toBeGreaterThan(0)
+    expect(orgAId.length).toBeGreaterThan(0)
+
+    const stamp = `${Date.now()}`
+    let orgBId: string | null = null
+    let orgBCreator: ActorFixture | null = null
+    let multiOrgActor: ActorFixture | null = null
+    let restrictedOrgAActor: ActorFixture | null = null
+    let schedAId: string | null = null
+    let schedBId: string | null = null
+
+    try {
+      orgBId = await createOrganizationFixture(request, superadminToken, {
+        name: `QA SCHED 5385 Org B ${stamp}`,
+        tenantId,
+      })
+
+      orgBCreator = await createActor(request, superadminToken, {
+        tenantId,
+        homeOrganizationId: orgBId,
+        organizations: [orgBId],
+        stamp,
+        label: 'orgb-creator',
+      })
+      multiOrgActor = await createActor(request, superadminToken, {
+        tenantId,
+        homeOrganizationId: orgAId,
+        organizations: null,
+        stamp,
+        label: 'all-orgs',
+      })
+      restrictedOrgAActor = await createActor(request, superadminToken, {
+        tenantId,
+        homeOrganizationId: orgAId,
+        organizations: [orgAId],
+        stamp,
+        label: 'orga-only',
+      })
+
+      schedAId = await createScheduleJob(request, restrictedOrgAActor.token, {
+        name: `QA 5385 Sched A ${stamp}`,
+        scopeType: 'organization',
+      })
+      schedBId = await createScheduleJob(request, orgBCreator.token, {
+        name: `QA 5385 Sched B ${stamp}`,
+        scopeType: 'organization',
+      })
+
+      const resolvedSchedAId = schedAId
+      const resolvedSchedBId = schedBId
+      const resolvedOrgBId = orgBId
+      const multiToken = multiOrgActor.token
+      const restrictedToken = restrictedOrgAActor.token
+
+      await withCredentialIsolatedRequest(async (isolated) => {
+        // 1. Multi-org user (home OrgA) switched to OrgB can read OrgB executions & pass trigger access check.
+        const execOrgB = await apiRequest(
+          isolated,
+          'GET',
+          `${SCHEDULER_JOBS_PATH}/${encodeURIComponent(resolvedSchedBId)}/executions?view=durable`,
+          {
+            token: multiToken,
+            headers: { cookie: `om_selected_org=${encodeURIComponent(resolvedOrgBId)}` },
+          },
+        )
+        expect(execOrgB.status(), 'switched OrgB executions should return 200').toBe(200)
+        const execOrgBBody = await readJsonSafe<{ items?: unknown[]; total?: number }>(execOrgB)
+        expect(Array.isArray(execOrgBBody?.items)).toBe(true)
+
+        const triggerOrgB = await apiRequest(isolated, 'POST', SCHEDULER_TRIGGER_PATH, {
+          token: multiToken,
+          headers: { cookie: `om_selected_org=${encodeURIComponent(resolvedOrgBId)}` },
+          data: { id: resolvedSchedBId },
+        })
+        expect(
+          [200, 400],
+          'switched OrgB trigger should pass access checks (200 in async or 400 strategy_unsupported in local, never 403/404)',
+        ).toContain(triggerOrgB.status())
+
+        // 2. Multi-org user under "All organizations" can also access OrgB executions & trigger.
+        const execAllOrgs = await apiRequest(
+          isolated,
+          'GET',
+          `${SCHEDULER_JOBS_PATH}/${encodeURIComponent(resolvedSchedBId)}/executions?view=durable`,
+          {
+            token: multiToken,
+            headers: { cookie: 'om_selected_org=__all__' },
+          },
+        )
+        expect(execAllOrgs.status(), 'All-organizations executions should return 200').toBe(200)
+
+        const triggerAllOrgs = await apiRequest(isolated, 'POST', SCHEDULER_TRIGGER_PATH, {
+          token: multiToken,
+          headers: { cookie: 'om_selected_org=__all__' },
+          data: { id: resolvedSchedBId },
+        })
+        expect(
+          [200, 400],
+          'All-organizations trigger should pass access checks (200 in async or 400 strategy_unsupported in local)',
+        ).toContain(triggerAllOrgs.status())
+
+        // 3. Authorized control: restricted OrgA user can access OrgA's schedule executions.
+        const execOwn = await apiRequest(
+          isolated,
+          'GET',
+          `${SCHEDULER_JOBS_PATH}/${encodeURIComponent(resolvedSchedAId)}/executions?view=durable`,
+          { token: restrictedToken },
+        )
+        expect(execOwn.status(), 'restricted OrgA user should read own OrgA executions').toBe(200)
+
+        // 4. Negative controls: restricted OrgA user gets 404 for OrgB even with forged cookies.
+        for (const cookie of [`om_selected_org=${encodeURIComponent(resolvedOrgBId)}`, 'om_selected_org=__all__']) {
+          const deniedExec = await apiRequest(
+            isolated,
+            'GET',
+            `${SCHEDULER_JOBS_PATH}/${encodeURIComponent(resolvedSchedBId)}/executions?view=durable`,
+            {
+              token: restrictedToken,
+              headers: { cookie },
+            },
+          )
+          expect(deniedExec.status(), `restricted OrgA user must get 404 on OrgB executions (${cookie})`).toBe(404)
+
+          const deniedTrigger = await apiRequest(isolated, 'POST', SCHEDULER_TRIGGER_PATH, {
+            token: restrictedToken,
+            headers: { cookie },
+            data: { id: resolvedSchedBId },
+          })
+          expect(deniedTrigger.status(), `restricted OrgA user must get 404 on OrgB trigger (${cookie})`).toBe(404)
+        }
+      })
+    } finally {
+      await deleteScheduleJob(request, superadminToken, schedAId).catch(() => undefined)
+      await deleteScheduleJob(request, superadminToken, schedBId).catch(() => undefined)
+      await cleanupActor(request, superadminToken, restrictedOrgAActor)
+      await cleanupActor(request, superadminToken, multiOrgActor)
+      await cleanupActor(request, superadminToken, orgBCreator)
+      await deleteOrganizationIfExists(request, superadminToken, orgBId)
+    }
+  })
+})
