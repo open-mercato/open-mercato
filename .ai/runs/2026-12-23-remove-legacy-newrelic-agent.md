@@ -54,6 +54,6 @@ Remove the deprecated legacy New Relic host-agent preload (`applyLegacyNewRelicA
 
 ### Phase 2: Clean up Docker, Compose, env templates, docs, spec, and upgrade note
 
-- [ ] 2.1 Clean up Dockerfile and fullapp Compose legacy New Relic references
-- [ ] 2.2 Remove legacy New Relic APM env block from .env.example and sync create-app template
-- [ ] 2.3 Update docs, telemetry spec, and add removal upgrade-note fragment
+- [x] 2.1 Clean up Dockerfile and fullapp Compose legacy New Relic references — `e1ea091ad1b`
+- [x] 2.2 Remove legacy New Relic APM env block from .env.example and sync create-app template — `6443b7abcf9`
+- [x] 2.3 Update docs, telemetry spec, and add removal upgrade-note fragment — `4ebc71f09d3`
