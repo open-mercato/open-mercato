@@ -184,7 +184,13 @@ it('validates ownership before interceptors and preserves the existing lifecycle
   }], { transaction: true })
 })
 
-it('runs only ungated interceptors in a transaction without a principal', async () => {
+it.each([
+  ['null auth', null],
+  ['null subject', { sub: null as unknown as string, tenantId: scope.tenantId, orgId: scope.organizationId }],
+  ['empty subject', { sub: '', tenantId: scope.tenantId, orgId: scope.organizationId }],
+  ['whitespace subject', { sub: '   ', tenantId: scope.tenantId, orgId: scope.organizationId }],
+  ['non-string subject', { sub: 123 as unknown as string, tenantId: scope.tenantId, orgId: scope.organizationId }],
+])('runs only ungated interceptors in a transaction without a principal (%s)', async (_label, auth) => {
   const { bus, em, context, contextFor, chronology } = fixture()
   const getGrantedFeatures = jest.fn(async () => ['example.manage'])
   const getGrantedFeaturesWithEntityManager = jest.fn(async () => ['example.manage'])
@@ -213,7 +219,7 @@ it('runs only ungated interceptors in a transaction without a principal', async 
       input: { id: 'record' },
       ctx: {
         ...contextFor(),
-        auth: { sub: null as unknown as string, tenantId: scope.tenantId, orgId: scope.organizationId },
+        auth,
       },
     })
   }], { transaction: true })
