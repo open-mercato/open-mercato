@@ -833,6 +833,28 @@ describe('API Route Authorization', () => {
       expect(setCookie).toContain('session_token=;')
     })
 
+    it('should clear __Host- prefixed auth cookies with Secure when OM_SESSION_COOKIE_PREFIX=__Host-', async () => {
+      const prev = process.env.OM_SESSION_COOKIE_PREFIX
+      process.env.OM_SESSION_COOKIE_PREFIX = '__Host-'
+      mockResolveAuthFromRequestDetailed.mockResolvedValue({ auth: null, status: 'invalid' })
+      try {
+        const request = new NextRequest('https://app.example.test/api/example/test')
+        const response = await GET(request, { params: Promise.resolve({ slug: ['example', 'test'] }) })
+
+        expect(response.status).toBe(401)
+        const setCookies = response.headers.getSetCookie()
+        const authClear = setCookies.find((entry) => entry.startsWith('__Host-auth_token=;'))
+        const sessionClear = setCookies.find((entry) => entry.startsWith('__Host-session_token=;'))
+        expect(authClear).toContain('Secure')
+        expect(authClear).toContain('Path=/')
+        expect(sessionClear).toContain('Secure')
+        expect(sessionClear).toContain('Path=/')
+      } finally {
+        if (prev === undefined) delete process.env.OM_SESSION_COOKIE_PREFIX
+        else process.env.OM_SESSION_COOKIE_PREFIX = prev
+      }
+    })
+
     it('returns 429 with retry guidance without clearing cookies when API-key verification is throttled', async () => {
       mockResolveAuthFromRequestDetailed.mockResolvedValue({ auth: null, status: 'error', retryAfterMs: 1200 })
       const request = new NextRequest('http://localhost:3001/api/example/test')
