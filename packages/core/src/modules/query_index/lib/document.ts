@@ -9,6 +9,7 @@ import {
   isTokenExcludedSearchField,
   resolveEntitySearchFieldPolicy,
   resolveJsonTokenPathsForField,
+  type ResolvedEntitySearchFieldPolicy,
 } from '@open-mercato/shared/lib/search/fieldPolicy'
 import { looksLikeEncryptedPayload } from '@open-mercato/shared/lib/encryption/aes'
 import { isIndexDocEnrichedKey } from './doc-enrichers'
@@ -179,6 +180,7 @@ function collectAggregateSearchValues(
   entityType: string | null,
   config: SearchConfig,
   guardCiphertext: boolean,
+  policy: ResolvedEntitySearchFieldPolicy | undefined,
 ): string[] {
   const lower = field.toLowerCase()
   if (
@@ -194,7 +196,6 @@ function collectAggregateSearchValues(
 
   if (isSearchFieldBlocklisted(field, entityType, config)) return []
   if (isIndexDocEnrichedKey(entityType, field)) return []
-  const policy = entityType ? resolveEntitySearchFieldPolicy(entityType, config) : undefined
   if (isTokenExcludedSearchField(policy, field)) return []
 
   const isIndexable = (entry: string) =>
@@ -218,6 +219,7 @@ export function attachAggregateSearchField(
   const config = options.config ?? resolveSearchConfig()
   const entityType = options.entityType ?? null
   const guardCiphertext = options.guardCiphertext === true
+  const policy = entityType ? resolveEntitySearchFieldPolicy(entityType, config) : undefined
   const parts: string[] = []
   const seen = new Set<string>()
 
@@ -226,7 +228,7 @@ export function attachAggregateSearchField(
       delete doc[field]
       continue
     }
-    const values = collectAggregateSearchValues(field, value, entityType, config, guardCiphertext)
+    const values = collectAggregateSearchValues(field, value, entityType, config, guardCiphertext, policy)
     for (const entry of values) {
       const key = entry.toLowerCase()
       if (seen.has(key)) continue

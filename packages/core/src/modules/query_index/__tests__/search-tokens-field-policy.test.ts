@@ -1,3 +1,4 @@
+import * as fieldPolicyModule from '@open-mercato/shared/lib/search/fieldPolicy'
 import {
   clearSearchFieldPolicyCache,
 } from '@open-mercato/shared/lib/search/fieldPolicy'
@@ -364,5 +365,42 @@ describe('search_tokens fieldPolicy, JSON, and decimal guards', () => {
     expect(rebuilt.search_text).not.toContain('internalKey')
     expect(rebuilt.search_text).not.toContain('internalFlag')
     expect(rebuilt.search_text).not.toContain('150.0000')
+  })
+
+  it('resolves entity field policy once per document in attachAggregateSearchField and parses each JSON field once in collectNormalizedSearchTokens', () => {
+    const resolvePolicySpy = jest.spyOn(fieldPolicyModule, 'resolveEntitySearchFieldPolicy')
+    const extractTextsSpy = jest.spyOn(fieldPolicyModule, 'extractSearchTokenTexts')
+
+    try {
+      const doc = {
+        order_number: 'ORD-2026-0099',
+        status: 'confirmed',
+        currency_code: 'USD',
+        customer_snapshot: JSON.stringify({ customer: { displayName: 'Single Parse Corp' } }),
+        totals_snapshot: JSON.stringify({ subtotalNetAmount: 100 }),
+        metadata: JSON.stringify({ key: 'val' }),
+        comments: 'Priority dispatch',
+      }
+
+      buildIndexDocument(doc, [], {}, { entityType: 'sales:sales_order' })
+      expect(resolvePolicySpy).toHaveBeenCalledTimes(1)
+
+      extractTextsSpy.mockClear()
+      collectNormalizedSearchTokens({
+        entityType: 'sales:sales_order',
+        recordId: 'ord-single-parse',
+        doc,
+        guardCiphertext: false,
+        encryptedFields: new Set(['customer_snapshot', 'totals_snapshot', 'metadata', 'comments']),
+      })
+
+      const customerSnapshotCalls = extractTextsSpy.mock.calls.filter(
+        ([value]) => value === doc.customer_snapshot,
+      )
+      expect(customerSnapshotCalls).toHaveLength(1)
+    } finally {
+      resolvePolicySpy.mockRestore()
+      extractTextsSpy.mockRestore()
+    }
   })
 })
