@@ -143,7 +143,11 @@ describe('catalog.products.create', () => {
         },
         context,
       ),
-    ).rejects.toThrow()
+    ).rejects.toMatchObject({
+      issues: expect.arrayContaining([
+        expect.objectContaining({ path: ['metadata', 'optionSchema', 0, 'title'] }),
+      ]),
+    })
     expect(performance.now() - start).toBeLessThan(100)
     expect(em.create).not.toHaveBeenCalled()
 
