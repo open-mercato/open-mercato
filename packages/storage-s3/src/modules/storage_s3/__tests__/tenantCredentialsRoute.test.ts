@@ -8,7 +8,10 @@ jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => 
 }))
 jest.mock('@open-mercato/shared/lib/di/container', () => ({ createRequestContainer: jest.fn() }))
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
-  resolveTranslations: async () => ({ t: (key: string) => key }),
+  resolveTranslations: async () => ({
+    t: (key: string) => key,
+    translate: (key: string, fallback?: string) => fallback ?? key,
+  }),
 }))
 jest.mock('@open-mercato/core/modules/integrations/events', () => ({ emitIntegrationsEvent: jest.fn() }))
 
