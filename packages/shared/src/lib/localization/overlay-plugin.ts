@@ -13,6 +13,8 @@ export type TranslationOverlayFn = (
 
 export type ResolveLocaleFromRequestFn = (request: Request) => string | null
 
+export type TranslationSearchParameter = string | string[]
+
 export type TranslationSearchSource = (options: {
   entityType: string
   field: string
@@ -20,7 +22,7 @@ export type TranslationSearchSource = (options: {
   tenantId: string
   organizationIds: string[]
   container: AwilixContainer
-}) => { sql: string; params: unknown[] }
+}) => { sql: string; params: TranslationSearchParameter[] }
 
 type OverlayPluginState = {
   searchSource?: TranslationSearchSource

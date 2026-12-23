@@ -1,6 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { asFunction, asValue, createContainer } from 'awilix'
-import { getTranslationOverlayPlugin, registerTranslationOverlayPlugin } from '@open-mercato/shared/lib/localization/overlay-plugin'
+import { getTranslationOverlayPlugin, registerTranslationOverlayPlugin, type TranslationSearchParameter } from '@open-mercato/shared/lib/localization/overlay-plugin'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CustomerDictionaryEntry } from '../../../data/entities'
 import { localizeCustomerDictionaryEntries } from '../../dictionaryLabels'
@@ -62,7 +62,7 @@ function stored(...rows: CustomerDictionaryEntry[]) {
     || left.label.localeCompare(right.label))
   const nearest = ordered.filter((row, index) => ordered.findIndex(other => (other.normalizedValue?.trim() || other.value.toLowerCase())
     === (row.normalizedValue?.trim() || row.value.toLowerCase())) === index)
-  execute.mockImplementation(async (_sql: string, params: unknown[]) => {
+  execute.mockImplementation(async (_sql: string, params: (TranslationSearchParameter | number)[]) => {
     const query = String(params[6])
     const offset = Number(params[9])
     const size = Number(params[8])
@@ -137,7 +137,11 @@ describe('type options', () => {
     const query = jest.fn().mockResolvedValue([{ matches: [{ id: inherited.id, label: 'Büro' }], total: 1200, hasEntries: true }])
     const snapshot = { execute: query } as unknown as EntityManager
     const manager = { transactional: (work: (manager: EntityManager) => Promise<unknown>) => work(snapshot) } as unknown as EntityManager
-    const source = jest.fn(() => ({ sql: 'select entity_id, organization_id, translated from test_labels where locale = ?', params: ['de'] }))
+    const owners = ['leaf', 'middle', 'root']
+    const source = jest.fn(() => ({
+      sql: 'select entity_id, organization_id, translated from test_labels where locale = ? and organization_id = any(array[?]::uuid[])',
+      params: ['de', owners],
+    }))
     const overlay = jest.fn()
     find.mockResolvedValue([inherited])
     registerTranslationOverlayPlugin(overlay, null, source)
@@ -149,7 +153,8 @@ describe('type options', () => {
         tenantId, organizationIds: ['leaf', 'middle', 'root'], locale: 'de', field: 'label',
       }))
       expect(query).toHaveBeenCalledTimes(1)
-      expect(query).toHaveBeenCalledWith(expect.stringContaining('from test_labels'), expect.arrayContaining(['de', 'büro']))
+      expect(query).toHaveBeenCalledWith(expect.stringContaining('from test_labels'), expect.arrayContaining(['de', owners, 'büro']))
+      expect(query.mock.calls[0][1].slice(6, 8)).toEqual(['de', owners])
       expect(localize).not.toHaveBeenCalled()
       expect(overlay).not.toHaveBeenCalled()
       expect(find).toHaveBeenCalledTimes(1)

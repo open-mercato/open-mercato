@@ -3,7 +3,7 @@ import { raw, type EntityManager } from '@mikro-orm/postgresql'
 import { asValue, type AwilixContainer } from 'awilix'
 import type { OrganizationHierarchyService } from '@open-mercato/shared/lib/auth/principal-service'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { getTranslationOverlayPlugin } from '@open-mercato/shared/lib/localization/overlay-plugin'
+import { getTranslationOverlayPlugin, type TranslationSearchParameter } from '@open-mercato/shared/lib/localization/overlay-plugin'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { TranslateWithFallbackFn } from '@open-mercato/shared/lib/i18n/translate'
 import { CustomerDictionaryEntry, type CustomerEntityKind } from '../../data/entities'
@@ -134,6 +134,10 @@ async function searchLocalizedContactTypes(
           entityType: 'customers:customer_dictionary_entry', field: 'label', locale,
           tenantId: input.tenantId, organizationIds: organizations, container: scopedContainer,
         })
+        const params: (TranslationSearchParameter | number)[] = [
+          organizations, trimCharacters, trimCharacters, input.tenantId, organizations, kind,
+          ...source.params, trimCharacters, query, query, pageSize, offset,
+        ]
         const [page] = await snapshot.execute<{
           hasEntries: boolean
           total: number
@@ -153,8 +157,7 @@ async function searchLocalizedContactTypes(
                  coalesce(json_agg(json_build_object('id', id, 'label', display_label)
                    order by distance, label, value, id), '[]'::json) as matches
           from requested
-        `, [organizations, trimCharacters, trimCharacters, input.tenantId, organizations, kind,
-          ...source.params, trimCharacters, query, query, pageSize, offset])
+        `, params)
         if (!page.hasEntries) return null
         return await hydrate(new Map(page.matches.map(({ id, label }) => [id, label])), page.total)
       }

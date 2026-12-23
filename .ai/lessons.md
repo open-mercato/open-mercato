@@ -1,6 +1,6 @@
 # Lessons
 
-This catalog indexes 219 focused lessons. Route the task first, then read only records whose modules, areas, or topics match the work.
+This catalog indexes 220 focused lessons. Route the task first, then read only records whose modules, areas, or topics match the work.
 
 ## How to use this catalog
 
@@ -18,6 +18,7 @@ This catalog indexes 219 focused lessons. Route the task first, then read only r
 
 ## Catalog
 
+- [Verify the shared lock in the write transaction](lessons/verify-the-shared-lock-in-the-write-transaction.md) — area:module-data,testing; module:customers,shared; topic:advisory-locks,transactions,command-pattern
 - [Latest-per-parent lookups use a lateral top-1 probe](lessons/latest-per-parent-lookups-use-a-lateral-top-1-probe.md) — area:module-data,architecture; module:customers,core; topic:performance,postgres-jit,query-plans,partial-indexes,read-models
 - [Client in-flight read caches key by organization scope and sign-in](lessons/client-in-flight-read-caches-key-by-organization-scope.md) — area:backend-ui,architecture; module:customers,ui,shared; topic:caching,organization-scope,tenant-isolation,react-hooks,authentication
 

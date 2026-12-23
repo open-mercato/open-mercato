@@ -3,6 +3,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { asValue, createContainer } from 'awilix'
 import type { CommandHandler, CommandRuntimeContext, CommandUndoLogEntry } from '@open-mercato/shared/lib/commands'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
+import { acquireAdvisoryXactLock } from '@open-mercato/shared/lib/db/advisoryLock'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CustomerDictionaryEntry } from '../../data/entities'
@@ -15,6 +16,10 @@ const commands = new Map<string, CommandHandler<Input, Result>>()
 jest.mock('@open-mercato/shared/lib/commands', () => ({
   registerCommand: (handler: CommandHandler<Input, Result>) => commands.set(handler.id, handler),
 }))
+jest.mock('@open-mercato/shared/lib/db/advisoryLock', () => {
+  const actual = jest.requireActual<typeof import('@open-mercato/shared/lib/db/advisoryLock')>('@open-mercato/shared/lib/db/advisoryLock')
+  return { ...actual, acquireAdvisoryXactLock: jest.fn(actual.acquireAdvisoryXactLock) }
+})
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: jest.fn(), findWithDecryption: jest.fn(),
 }))
@@ -51,9 +56,8 @@ function setup(...initial: CustomerDictionaryEntry[]) {
     return {
       isInTransaction: () => inTransaction,
       begin: async () => { trace.push('begin'); inTransaction = true },
-      execute: async (sql: string, params: string[]) => {
+      execute: async (_sql: string, params: string[]) => {
         expect(inTransaction).toBe(true)
-        expect(sql).toBe('select pg_advisory_xact_lock(hashtextextended(?, 0))')
         expect(params).toEqual([`customers:contact-point-types:${tenantId}`])
         const waitingFor = previousLock
         previousLock = new Promise((resolve) => { releaseLock = resolve })
@@ -296,6 +300,7 @@ describe('contact-type dictionary transactions', () => {
     const beforeTransactionalWrite = jest.fn()
     const transaction = withAtomicFlush(em, [async () => {
       await create.execute(input, { ...ctx, transactionalEm: em, beforeTransactionalWrite })
+      expect(acquireAdvisoryXactLock).toHaveBeenCalledWith(em, `customers:contact-point-types:${tenantId}`)
       expect(invalidate).not.toHaveBeenCalled()
       expect(beforeTransactionalWrite).toHaveBeenCalledWith(em, input)
       if (outcome === 'rollback') throw new Error('test rollback')

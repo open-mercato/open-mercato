@@ -5,6 +5,7 @@ import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { onTransactionLifetimeComplete } from '@open-mercato/shared/lib/commands/transaction-lifetime'
 import { buildChanges } from '@open-mercato/shared/lib/commands/helpers'
 import { conflict, CrudHttpError, forbidden, isUniqueViolation, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { acquireAdvisoryXactLock } from '@open-mercato/shared/lib/db/advisoryLock'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
@@ -101,7 +102,7 @@ async function withDictionaryWrite<Result>(
   let result!: Result
   await withAtomicFlush(em, [async () => {
     await requireContactTypeManagement(em, ctx, scope)
-    await em.execute('select pg_advisory_xact_lock(hashtextextended(?, 0))', [`customers:contact-point-types:${scope.tenantId}`])
+    await acquireAdvisoryXactLock(em, `customers:contact-point-types:${scope.tenantId}`)
     if (finalInput !== undefined) await ctx.beforeTransactionalWrite?.(em, finalInput)
     result = await write(em)
   }], { transaction: true })
