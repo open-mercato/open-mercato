@@ -390,6 +390,17 @@ export const checkoutSessionUpdateSchema = z.object({
 
 export const checkoutSessionCancelSchema = z.object({}).strict()
 
+const SESSION_DELIVERY_METHOD_CODE_MAX = 200
+const SESSION_PAYMENT_METHOD_CODE_MAX = 100
+
+export const checkoutSessionDeliverySelectSchema = z.object({
+  deliveryMethodCode: requiredTrimmedString('checkout.validation.common.required').max(SESSION_DELIVERY_METHOD_CODE_MAX, tooLongMessage),
+}).strict()
+
+export const checkoutSessionPaymentSelectSchema = z.object({
+  paymentMethodCode: requiredTrimmedString('checkout.validation.common.required').max(SESSION_PAYMENT_METHOD_CODE_MAX, tooLongMessage),
+}).strict()
+
 export const checkoutSessionStepSchema = z.object({
   to: z.enum(CHECKOUT_SESSION_STEPS),
 }).strict()
@@ -418,6 +429,8 @@ export type CheckoutSessionCreateInput = z.infer<typeof checkoutSessionCreateSch
 export type CheckoutSessionUpdateInput = z.infer<typeof checkoutSessionUpdateSchema>
 export type CheckoutSessionCancelInput = z.infer<typeof checkoutSessionCancelSchema>
 export type CheckoutSessionStepInput = z.infer<typeof checkoutSessionStepSchema>
+export type CheckoutSessionDeliverySelectInput = z.infer<typeof checkoutSessionDeliverySelectSchema>
+export type CheckoutSessionPaymentSelectInput = z.infer<typeof checkoutSessionPaymentSelectSchema>
 export type CheckoutSessionListQuery = z.infer<typeof checkoutSessionListQuerySchema>
 export type CustomerFieldDefinitionInput = z.infer<typeof customerFieldDefinitionSchema>
 export type PriceListItemInput = z.infer<typeof priceListItemSchema>

@@ -1,3 +1,8 @@
+import {
+  PublicRequestBodyTooLargeError,
+  publicRequestBodyTooLargeErrorSchema,
+  readPublicRequestJson,
+} from '@open-mercato/shared/lib/http/publicRequestBody'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
@@ -57,7 +62,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: t('api.errors.localeForced', 'Locale is fixed by configuration') }, { status: 409 })
   }
   try {
-    const { locale } = await req.json()
+    const { locale } = await readPublicRequestJson(req) as { locale?: unknown }
     const resolved = await resolveLocaleForRequest(locale)
     if (!resolved) {
       return NextResponse.json({ error: t('api.errors.invalidLocale', 'Invalid locale') }, { status: 400 })
@@ -65,7 +70,8 @@ export async function POST(req: Request) {
     const res = NextResponse.json({ ok: true })
     res.cookies.set('locale', resolved, { path: '/', maxAge: 60 * 60 * 24 * 365 })
     return res
-  } catch {
+  } catch (error) {
+    if (error instanceof PublicRequestBodyTooLargeError) return NextResponse.json({ error: 'payload_too_large' }, { status: 413 })
     return NextResponse.json({ error: t('api.errors.badRequest', 'Bad request') }, { status: 400 })
   }
 }
@@ -110,6 +116,9 @@ export const openApi: OpenApiRouteDoc = {
       responses: [
         { status: 200, description: 'Locale cookie set', schema: localeResponseSchema },
         { status: 400, description: 'Invalid locale or malformed request body', schema: localeErrorSchema },
+      ],
+      errors: [
+        { status: 413, description: 'Request body exceeds 1 MiB', schema: publicRequestBodyTooLargeErrorSchema },
       ],
     },
   },
