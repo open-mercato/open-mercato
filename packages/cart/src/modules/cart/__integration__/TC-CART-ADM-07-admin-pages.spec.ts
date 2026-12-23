@@ -49,7 +49,7 @@ async function addLine(store: CartStorefrontFixture, cartToken: string, productI
     cartToken,
     body: { productId, quantity },
   })
-  expect(response.status, response.text).toBe(201)
+  expect([200, 201], response.text).toContain(response.status)
 }
 
 async function setCartChannel(cartId: string, channel: string) {

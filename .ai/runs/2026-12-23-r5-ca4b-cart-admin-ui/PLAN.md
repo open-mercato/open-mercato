@@ -14,13 +14,14 @@
 
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
-| 1 | 1.1 | Cart spec rev 10.21 for slice CA4b | inline | done | 866c3afcc4 |
-| 2 | 2.1 | Pure display helpers for the admin cart pages | inline | done | f4516220b6 |
-| 2 | 2.2 | Admin cart list page with filters, badges and its locale keys | inline | done | 29bfeca209 |
-| 2 | 2.3 | Admin cart detail page with Re-price and its locale keys | inline | done | b94941d98c |
-| 2 | 2.4 | Translate the twelve Release-4 cart strings | inline | done | e16cf4e419 |
-| 3 | 3.1 | Playwright TC-CART-ADM-07 for the admin pages | inline | done | 205bc702d3 |
-| 3 | 3.2 | Upgrade note and cart AGENTS.md updates | inline | done | 6e5d990c26 |
+| 1 | 1.1 | Cart spec rev 10.21 for slice CA4b | inline | done | b7fa3023bc |
+| 2 | 2.1 | Pure display helpers for the admin cart pages | inline | done | d231c38402 |
+| 2 | 2.2 | Admin cart list page with filters, badges and its locale keys | inline | done | b448f68111 |
+| 2 | 2.3 | Admin cart detail page with Re-price and its locale keys | inline | done | 88b5d26970 |
+| 2 | 2.4 | Translate the twelve Release-4 cart strings | inline | done | 782c8a2187 |
+| 3 | 3.1 | Playwright TC-CART-ADM-07 for the admin pages | inline | done | 0980c45ff2 |
+| 3 | 3.2 | Upgrade note and cart AGENTS.md updates | inline | done | 798f5b15ec |
+| 4 | 4.1-qa-fix | Forward the approval filters' "No" choice and keep list dates on one line (found in the live QA run) | inline | done | 0d3bf68bea |
 
 ## Goal
 
@@ -106,6 +107,8 @@ From `.ai/analysis/pre-implement-2026-08-14-cart-module-release-5.md`:
 - Approval badge: awaiting / decided / required / none from `approvalBadgeState` (D-CA4b-1 = A) instead of the reference's green "Approval resolved" whenever `requiresApproval` was set; column `meta.truncate: false` + `tooltipContent` returning the label (#8416).
 - Totals stay decimal strings (`formatCurrency` takes strings); the reference used `Number()`.
 - The reference passed the FilterBar's `yyyy-MM-dd` straight into `lastActivityFrom/To`; the API's `z.iso.datetime({ offset: true })` refuses that with `400`. The page converts the day range to local start / end-of-day ISO instants.
+- Merge strategy labels say what happened: `keep_target` → "Customer cart kept" and `manual` → "Selected lines" (the reference showed "Target kept" / "Accepted proposal").
+- The twelve Release-4 strings are translated in de/es/ko (and the seven still English in pl); `scripts/i18n-baseline.json` shrinks by their entries, and `scripts/i18n-values-allowlist.json` gains de/pl "Agent" and "Status" (same word in both languages).
 - Detail: `RecordNotFoundState` for a 404; the server's translated `error` for a 403; Re-price hidden (not disabled) without `cart.carts.manage` and never rendered for a proposal; a non-lock error flashes the server text; localized channel, kind, approval status, merge strategy and actor; `pickExactAmount` for line and grand totals; `formatCartQuantity` without a float round-trip; note / currency / expires rendered; `Table`, `SectionHeader`, `Alert`, `TabEmptyState`, `formatDisplayDateTime` + `useLocale`.
 - R11: the reference's review-round comments are dropped.
 

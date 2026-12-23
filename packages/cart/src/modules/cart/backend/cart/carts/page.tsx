@@ -159,8 +159,8 @@ export default function CartAdminListPage() {
       if (typeof filterValues.customerId === 'string' && filterValues.customerId.trim()) {
         params.set('customerId', filterValues.customerId.trim())
       }
-      if (filterValues.requiresApproval === true) params.set('requiresApproval', 'true')
-      if (filterValues.awaitingApproval === true) params.set('awaitingApproval', 'true')
+      if (typeof filterValues.requiresApproval === 'boolean') params.set('requiresApproval', String(filterValues.requiresApproval))
+      if (typeof filterValues.awaitingApproval === 'boolean') params.set('awaitingApproval', String(filterValues.awaitingApproval))
       const { lastActivityFrom, lastActivityTo } = toLastActivityRange(filterValues.lastActivity)
       if (lastActivityFrom) params.set('lastActivityFrom', lastActivityFrom)
       if (lastActivityTo) params.set('lastActivityTo', lastActivityTo)
@@ -346,9 +346,9 @@ export default function CartAdminListPage() {
       {
         accessorKey: 'lastActivityAt',
         header: t('cart.admin.list.table.lastActivity', 'Last activity'),
-        meta: { priority: 2 },
+        meta: { priority: 2, truncate: false },
         cell: ({ row }) => (
-          <span className="text-xs text-muted-foreground">
+          <span className="whitespace-nowrap text-xs text-muted-foreground">
             {formatDisplayDateTime(row.original.lastActivityAt, locale) ?? '—'}
           </span>
         ),
@@ -357,9 +357,9 @@ export default function CartAdminListPage() {
         accessorKey: 'expiresAt',
         header: t('cart.admin.list.table.expiresAt', 'Expires'),
         enableSorting: false,
-        meta: { priority: 5 },
+        meta: { priority: 5, truncate: false },
         cell: ({ row }) => (
-          <span className="text-xs text-muted-foreground">{formatDisplayDateTime(row.original.expiresAt, locale) ?? '—'}</span>
+          <span className="whitespace-nowrap text-xs text-muted-foreground">{formatDisplayDateTime(row.original.expiresAt, locale) ?? '—'}</span>
         ),
       },
     )

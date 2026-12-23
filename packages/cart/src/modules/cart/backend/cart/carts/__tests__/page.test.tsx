@@ -257,6 +257,20 @@ describe('CartAdminListPage', () => {
     expect(url.searchParams.get('lastActivityTo')).toBe(new Date(2026, 11, 2, 23, 59, 59, 999).toISOString())
   })
 
+  it('sends the "No" choice of the approval filters as false', async () => {
+    mockList([])
+    await renderPage()
+    readApiResultOrThrowMock.mockClear()
+    const props = tableProps.current as unknown as { onFiltersApply: (values: Record<string, unknown>) => void }
+    React.act(() => {
+      props.onFiltersApply({ awaitingApproval: false, requiresApproval: false })
+    })
+    await waitFor(() => expect(readApiResultOrThrowMock).toHaveBeenCalled())
+    const url = new URL(String(readApiResultOrThrowMock.mock.calls[0][0]), 'http://localhost')
+    expect(url.searchParams.get('awaitingApproval')).toBe('false')
+    expect(url.searchParams.get('requiresApproval')).toBe('false')
+  })
+
   it('falls back to baskets with a flash when the proposal list answers 403', async () => {
     grantedFeatures = ['cart.*']
     mockList([])
