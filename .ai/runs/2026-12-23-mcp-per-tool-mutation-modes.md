@@ -62,8 +62,8 @@ Implement tenant/organization-scoped per-tool MCP mutation modes (`deny | approv
 
 ### Phase 4: Enterprise Consumers (external-runtime + ElevenLabs)
 
-- [ ] 4.1 Characterize existing external-runtime gate and ElevenLabs tool candidates
-- [ ] 4.2 Wire externalToolGateway and ElevenLabs API, provisioning, and UI surfaces
+- [x] 4.1 Characterize existing external-runtime gate and ElevenLabs tool candidates — verified existing suites (237/237 + external-runtime gate)
+- [x] 4.2 Wire externalToolGateway and ElevenLabs API, provisioning, and UI surfaces — 01bd29e1669
 
 ### Phase 5: Integration Tests, Docs & Delta Archive
 
