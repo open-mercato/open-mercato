@@ -163,6 +163,7 @@ export async function invalidateOrganizationScopeCacheForTenant(
 // dropped with the request object by the GC.
 const ORG_SCOPE_REQUEST_MEMO_SYMBOL = Symbol.for('@open-mercato/core/directory/orgScopeRequestMemo')
 const FEATURE_SCOPE_REQUEST_MEMO_SYMBOL = Symbol.for('@open-mercato/core/directory/featureScopeRequestMemo')
+const FEATURE_REJECTED_SCOPES_SYMBOL = Symbol.for('@open-mercato/core/directory/featureRejectedScopes')
 
 function getGlobalRequestWeakMap<V>(symbol: symbol): WeakMap<object, V> {
   const store = globalThis as Record<symbol, WeakMap<object, V> | undefined>
@@ -174,15 +175,25 @@ function getGlobalRequestWeakMap<V>(symbol: symbol): WeakMap<object, V> {
   return map
 }
 
-// Keep per-request WeakMaps on globalThis via Symbol.for so bindings written by
-// one bundled Next.js/Turbopack server chunk (e.g. DI `organizationScopeService`)
-// are visible to `resolveOrganizationScopeForRequest` in another chunk (e.g.
-// CRUD route handlers).
+function getGlobalWeakSet<T extends object>(symbol: symbol): WeakSet<T> {
+  const store = globalThis as Record<symbol, WeakSet<T> | undefined>
+  let set = store[symbol]
+  if (!set) {
+    set = new WeakSet<T>()
+    store[symbol] = set
+  }
+  return set
+}
+
+// Keep per-request WeakMaps/WeakSets on globalThis via Symbol.for so bindings
+// written by one bundled Next.js/Turbopack server chunk (e.g. DI
+// `organizationScopeService`) are visible to `resolveOrganizationScopeForRequest`
+// and `isSelectionRejectedByFeatureScope` in another chunk (e.g. route handlers).
 const orgScopeRequestMemo = getGlobalRequestWeakMap<Map<string, Promise<OrganizationScope>>>(
   ORG_SCOPE_REQUEST_MEMO_SYMBOL,
 )
 const aclErrorScopes = new WeakSet<OrganizationScope>()
-const featureRejectedScopes = new WeakSet<OrganizationScope>()
+const featureRejectedScopes = getGlobalWeakSet<OrganizationScope>(FEATURE_REJECTED_SCOPES_SYMBOL)
 
 export function isSelectionRejectedByFeatureScope(scope: OrganizationScope | null | undefined): boolean {
   return Boolean(scope && featureRejectedScopes.has(scope))

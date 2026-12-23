@@ -64,13 +64,17 @@ export class DefaultOrganizationScopeService implements OrganizationScopeService
       : approvedIds
     const finalAllowedSet = new Set(nextAllowedIds)
     const nextSelectedId = scope.selectedId && finalAllowedSet.has(scope.selectedId) ? scope.selectedId : null
-    const nextFilterIds = Array.isArray(scope.filterIds)
-      ? scope.filterIds.filter((id) => finalAllowedSet.has(id))
-      : [...nextAllowedIds]
     const rawRequested = typeof input.selectedId === 'string' ? input.selectedId.trim() : null
     const explicitConcrete = rawRequested && !isAllOrganizationsSelection(rawRequested) ? rawRequested : null
+    const selectedRejectedByFeature = scope.selectedId !== null && nextSelectedId === null
     const selectionRejected = scope.selectionRejected === true
+      || selectedRejectedByFeature
       || (explicitConcrete !== null && nextSelectedId !== explicitConcrete)
+    const nextFilterIds = (selectionRejected && (explicitConcrete !== null || selectedRejectedByFeature))
+      ? []
+      : Array.isArray(scope.filterIds)
+        ? scope.filterIds.filter((id) => finalAllowedSet.has(id))
+        : [...nextAllowedIds]
     return {
       ...scope,
       selectedId: nextSelectedId,

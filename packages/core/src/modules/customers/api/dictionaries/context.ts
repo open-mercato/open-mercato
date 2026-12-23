@@ -253,34 +253,38 @@ export async function resolveDictionaryRouteContext(
     cache = (container.resolve('cache') as CacheStrategy)
   } catch {}
 
+  const hasExplicitEmptyScope = Array.isArray(scope?.filterIds) && scope.filterIds.length === 0
+
   const readableOrganizationIds = new Set<string>()
-  try {
-    const shouldLoadAll = candidateIds.size === 0
-    const organizations = await em.find(
-      Organization,
-      {
-        tenant: tenantId as any,
-        deletedAt: null,
-        ...(shouldLoadAll ? {} : { id: { $in: Array.from(candidateIds) } }),
-      } as any,
-      { fields: ['id', 'ancestorIds'] },
-    )
-    for (const organization of organizations) {
-      const id = normalizeId(organization.id)
-      if (id) readableOrganizationIds.add(id)
-      if (Array.isArray(organization.ancestorIds)) {
-        for (const ancestorId of organization.ancestorIds) {
-          const normalized = normalizeId(ancestorId)
-          if (normalized) readableOrganizationIds.add(normalized)
+  if (!hasExplicitEmptyScope) {
+    try {
+      const shouldLoadAll = candidateIds.size === 0
+      const organizations = await em.find(
+        Organization,
+        {
+          tenant: tenantId as any,
+          deletedAt: null,
+          ...(shouldLoadAll ? {} : { id: { $in: Array.from(candidateIds) } }),
+        } as any,
+        { fields: ['id', 'ancestorIds'] },
+      )
+      for (const organization of organizations) {
+        const id = normalizeId(organization.id)
+        if (id) readableOrganizationIds.add(id)
+        if (Array.isArray(organization.ancestorIds)) {
+          for (const ancestorId of organization.ancestorIds) {
+            const normalized = normalizeId(ancestorId)
+            if (normalized) readableOrganizationIds.add(normalized)
+          }
         }
       }
-    }
-    if (!shouldLoadAll && readableOrganizationIds.size === 0) {
+      if (!shouldLoadAll && readableOrganizationIds.size === 0) {
+        for (const id of candidateIds) readableOrganizationIds.add(id)
+      }
+    } catch (err) {
+      logger.warn('Failed to resolve ancestor organizations', { component: 'dictionaries.context', err })
       for (const id of candidateIds) readableOrganizationIds.add(id)
     }
-  } catch (err) {
-    logger.warn('Failed to resolve ancestor organizations', { component: 'dictionaries.context', err })
-    for (const id of candidateIds) readableOrganizationIds.add(id)
   }
 
   const commandContext: CommandRuntimeContext = {

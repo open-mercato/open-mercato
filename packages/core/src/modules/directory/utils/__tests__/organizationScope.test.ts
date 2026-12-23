@@ -1591,6 +1591,11 @@ describe('resolveFeatureCheckContext with a selected organization (#13872)', () 
       })
       expect(explicitOrgAScope.selectionRejected).toBe(true)
       expect(isSelectionRejectedByFeatureScope(explicitOrgAScope)).toBe(true)
+      let isolatedIsFeatureRejected: typeof isSelectionRejectedByFeatureScope
+      jest.isolateModules(() => {
+        isolatedIsFeatureRejected = require('../organizationScope').isSelectionRejectedByFeatureScope
+      })
+      expect(isolatedIsFeatureRejected!(explicitOrgAScope)).toBe(true)
       expect(explicitOrgAScope.selectedId).toBeNull()
       expect(explicitOrgAScope.filterIds).toEqual([])
       expect(explicitOrgAScope.allowedIds).toEqual([ORG_B_ID])

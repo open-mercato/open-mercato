@@ -1580,7 +1580,8 @@ async function authorizeUserReplay(
       ? operation === 'undo' ? 'auth.users.create' : 'auth.users.delete'
       : 'auth.users.edit'
   const em = requireTransactionalReplayEntityManager(ctx)
-  if (commandKind !== 'update' || !isSelfProfileReplay(replayInput, ctx, userId)) {
+  const isSelfUpdate = commandKind === 'update' && isSelfProfileReplay(replayInput, ctx, userId)
+  if (!isSelfUpdate) {
     await requireCurrentReplayFeature(ctx, requiredFeature)
   }
 
@@ -1609,6 +1610,20 @@ async function authorizeUserReplay(
       organizationScope: { allowedIds },
       targetUserId: userId,
     })
+    if (!isSelfUpdate && ctx.auth?.sub) {
+      const currentTenantId = currentUser.tenantId ? String(currentUser.tenantId) : null
+      const currentOrganizationId = currentUser.organizationId ? String(currentUser.organizationId) : null
+      const hasCurrentOrgFeature = await rbacService.userHasAllFeaturesWithEntityManager(
+        em,
+        ctx.auth.sub,
+        [requiredFeature],
+        { tenantId: currentTenantId, organizationId: currentOrganizationId },
+      )
+      if (!hasCurrentOrgFeature) {
+        const { translate } = await resolveTranslations()
+        throw forbidden(translate('auth.users.errors.targetAccessDenied', 'Not authorized to access this user.'))
+      }
+    }
     await assertActorCanModifySuperAdminUserTarget({
       em,
       rbacService,
@@ -1661,6 +1676,18 @@ async function authorizeUserReplay(
     || Array.isArray(replayInput.roles)
     || 'organizationId' in replayInput
   if (restoresMembership) {
+    if (!isSelfUpdate && ctx.auth?.sub) {
+      const hasDestinationFeature = await rbacService.userHasAllFeaturesWithEntityManager(
+        em,
+        ctx.auth.sub,
+        [requiredFeature],
+        { tenantId: desiredState.tenantId, organizationId: desiredState.organizationId ?? null },
+      )
+      if (!hasDestinationFeature) {
+        const { translate } = await resolveTranslations()
+        throw forbidden(translate('auth.users.errors.targetAccessDenied', 'Not authorized to access this user.'))
+      }
+    }
     const roles = await assertActorCanGrantRoleTokens({
       em,
       rbacService,

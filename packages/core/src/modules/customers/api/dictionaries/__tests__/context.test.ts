@@ -84,4 +84,33 @@ describe('resolveDictionaryRouteContext all-organizations flag', () => {
     expect(context.allOrganizationsSelected).toBe(true)
     expect(context.readableOrganizationIds).toEqual(['org-b'])
   })
+
+  it('rejects an explicitly empty filterIds scope with 403 and never widens to all tenant organizations (#13872)', async () => {
+    const { createRequestContainer } = jest.requireMock('@open-mercato/shared/lib/di/container') as {
+      createRequestContainer: jest.Mock
+    }
+    const emFind = jest.fn(async () => [
+      { id: 'org-a', ancestorIds: [] },
+      { id: 'org-b', ancestorIds: [] },
+    ])
+    createRequestContainer.mockResolvedValueOnce({
+      resolve: (name: string) => {
+        if (name === 'em') return { find: emFind }
+        throw new Error(`[internal] ${name} is not registered`)
+      },
+    })
+    scope.mockResolvedValueOnce({
+      tenantId: 'tenant-1',
+      selectedId: null,
+      filterIds: [],
+      allowedIds: ['org-b'],
+      selectionRejected: true,
+    })
+    await expect(
+      resolveDictionaryRouteContext(
+        new Request('http://localhost/api/customers/dictionaries/statuses'),
+      ),
+    ).rejects.toMatchObject({ status: 403 })
+    expect(emFind).not.toHaveBeenCalled()
+  })
 })
