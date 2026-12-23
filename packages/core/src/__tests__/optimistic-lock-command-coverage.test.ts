@@ -26,7 +26,7 @@ import { assertGuardAllowlist } from '../../../../scripts/lib/guard-allowlist.cj
 // "enabled" site was migrated to `enforceCommandOptimisticLockWithGuards` and
 // therefore no longer appears here. The entries below are intentional OSS-only /
 // exempt sites (the OSS `updated_at` floor still runs via the synchronous helper).
-const COMMAND_GUARD_CEILING = 35
+const COMMAND_GUARD_CEILING = 36
 const COMMAND_GUARD_ALLOWLIST: Record<string, { reason: string; issue?: string }> = {
   // OSS-only / exempt — record_locks intentionally not engaged; the OSS floor
   // (synchronous `enforceCommandOptimisticLock`) still guards concurrent edits.
@@ -174,6 +174,10 @@ const COMMAND_GUARD_ALLOWLIST: Record<string, { reason: string; issue?: string }
     reason: 'OSS-only — cart.promotions.remove locks the CART aggregate, addressed by a single buyer token, not a staff collaborative-edit surface. Enterprise record_locks migration deferred.',
     issue: '#12237',
   },
+  'packages/cart/src/modules/cart/api/current/request-approval/route.ts': {
+    reason: 'OSS-only — cart.approval.request locks the CART aggregate, addressed by a single buyer token, not a staff collaborative-edit surface. Enterprise record_locks migration deferred.',
+    issue: '#12237',
+  },
   'packages/cart/src/modules/cart/api/current/merge/route.ts': {
     reason: 'OSS-only — cart.merge locks the TARGET cart aggregate, addressed by the buyer\'s own session token, not a staff collaborative-edit surface. Enterprise record_locks migration deferred.',
     issue: '#12237',
@@ -253,7 +257,7 @@ describe('optimistic-lock-command-coverage: command-layer guard', () => {
     // helper directly (they call the async seam), so this guard would be hollow
     // if the seam were never adopted. Assert several known-migrated files use it.
     const migratedSamples = [
-      'packages/core/src/modules/business_rules/api/rules/route.ts',
+      'packages/core/src/modules/business_rules/commands/shared.ts',
       'packages/core/src/modules/dictionaries/api/[dictionaryId]/route.ts',
       'packages/core/src/modules/entities/api/records.ts',
       'packages/core/src/modules/feature_toggles/api/overrides/route.ts',

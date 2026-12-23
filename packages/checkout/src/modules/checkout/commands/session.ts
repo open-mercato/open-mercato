@@ -5,18 +5,18 @@ import { registerCommand } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   CheckoutSession,
   type CheckoutSessionChannel,
   type CheckoutSessionStatus,
+  type CheckoutSessionStep,
 } from '../data/entities'
 import type { CheckoutSessionUpdateInput } from '../data/validators'
-import { emitCheckoutEvent } from '../events'
 import { assertCartCheckoutViewAvailable, canBuyerAccessCart, readCartCheckoutView } from '../lib/cartCheckoutView'
 import { assertCartReadyForCheckout } from '../lib/cartSessionConsistency'
-import { writeSessionEvent } from '../lib/sessionEvents'
+import { emitAfterCommit, writeSessionEvent, type PendingCheckoutEvent } from '../lib/sessionEvents'
 import { assertValidCheckoutSessionTransition } from '../lib/session-status-machine'
+import { validateStepMove } from '../lib/sessionSteps'
 import { generateCheckoutSessionToken } from '../lib/sessionToken'
 
 /** Optimistic-lock resource kind every mutating session command pairs with the session id (C20). */
@@ -31,11 +31,6 @@ const PROCEEDING_CART_STATUSES = new Set<string>(['active', 'abandoned', 'locked
 
 type SessionScope = { tenantId: string; organizationId: string }
 type CartSessionScope = SessionScope & { cartId: string }
-
-type PendingCheckoutEvent = {
-  eventId: 'checkout.session.created' | 'checkout.session.cancelled'
-  payload: Record<string, unknown> & { sessionId: string }
-}
 
 /** §3.4 soft-dependency gate: no `cartService`, or none offering `getCheckoutView`, is `503`. */
 export function assertCartPeerAvailable(ctx: CommandRuntimeContext): void {
@@ -67,20 +62,6 @@ function isUniqueViolation(error: unknown): boolean {
   return candidate.code === '23505'
     || candidate.cause?.code === '23505'
     || candidate.name === 'UniqueConstraintViolationException'
-}
-
-async function emitAfterCommit(events: PendingCheckoutEvent[]): Promise<void> {
-  for (const event of events) {
-    try {
-      await emitCheckoutEvent(event.eventId, event.payload)
-    } catch (error) {
-      reportTelemetryError(error, {
-        module: 'checkout',
-        code: 'checkout.session_event_emit_failed',
-        attributes: { eventId: event.eventId, sessionId: event.payload.sessionId },
-      })
-    }
-  }
 }
 
 /** The cart's sessions that §9.0 decides on: the live ones, the unresolved cancellation, the pending conversion. */
@@ -321,6 +302,8 @@ const createSessionCommand: CommandHandler<CheckoutSessionCreateCommandInput, Ch
 export type CheckoutSessionUpdateCommandInput = SessionScope & {
   sessionId: string
   patch: CheckoutSessionUpdateInput
+  /** Navigation of `POST /sessions/current/step` (§5.2); not part of the PATCH body. */
+  step?: CheckoutSessionStep
 }
 
 export type CheckoutSessionUpdateResult = { session: CheckoutSession }
@@ -362,9 +345,18 @@ function applySessionPatch(session: CheckoutSession, patch: CheckoutSessionUpdat
   return changedKeys
 }
 
+function stepsIncompleteError(steps: CheckoutSessionStep[]): CrudHttpError {
+  return new CrudHttpError(422, {
+    error: '[internal] a checkout step before the target is incomplete',
+    code: 'steps_incomplete',
+    details: { steps },
+  })
+}
+
 /**
- * Contact, addresses, consent and terms of an `open` session (§9.3 `PATCH /sessions/current`).
- * Token resolution and the live-cart binding (§9.0) run in the route before this command.
+ * Contact, addresses, consent and terms of an `open` session (§9.3 `PATCH /sessions/current`),
+ * and step navigation (`POST /sessions/current/step`, §5.2). Token resolution and the live-cart
+ * binding (§9.0) run in the route before this command.
  */
 const updateSessionCommand: CommandHandler<CheckoutSessionUpdateCommandInput, CheckoutSessionUpdateResult> = {
   id: 'checkout.session.update',
@@ -373,6 +365,7 @@ const updateSessionCommand: CommandHandler<CheckoutSessionUpdateCommandInput, Ch
     const scope = { tenantId: input.tenantId, organizationId: input.organizationId }
     // A clean identity map: the row is read under its row lock inside this transaction only.
     const em = (ctx.container.resolve('em') as EntityManager).fork()
+    const events: PendingCheckoutEvent[] = []
     const session = await em.transactional(async (tx) => {
       const row = await findOneWithDecryption(
         tx,
@@ -390,17 +383,41 @@ const updateSessionCommand: CommandHandler<CheckoutSessionUpdateCommandInput, Ch
         request: ctx.request ?? null,
       })
       const changedKeys = applySessionPatch(row, input.patch)
-      if (changedKeys.length === 0) return row
+      const fromStep = row.step
+      const toStep = input.step
+      if (toStep !== undefined) {
+        const { incomplete } = validateStepMove(row, toStep)
+        if (incomplete.length > 0) throw stepsIncompleteError(incomplete)
+      }
+      const stepChanged = toStep !== undefined && toStep !== fromStep
+      if (stepChanged) row.step = toStep
+      if (changedKeys.length === 0 && !stepChanged) return row
       await tx.flush()
-      await writeSessionEvent(tx, {
-        ...scope,
-        sessionId: row.id,
-        kind: 'field_updated',
-        actor: 'buyer',
-        payload: { changedKeys },
-      })
+      if (changedKeys.length > 0) {
+        await writeSessionEvent(tx, {
+          ...scope,
+          sessionId: row.id,
+          kind: 'field_updated',
+          actor: 'buyer',
+          payload: { changedKeys },
+        })
+      }
+      if (stepChanged) {
+        await writeSessionEvent(tx, {
+          ...scope,
+          sessionId: row.id,
+          kind: 'step_entered',
+          actor: 'buyer',
+          payload: { fromStep, toStep },
+        })
+        events.push({
+          eventId: 'checkout.session.stepChanged',
+          payload: { sessionId: row.id, ...scope, fromStep, toStep },
+        })
+      }
       return row
     })
+    await emitAfterCommit(events)
     return { session }
   },
 }

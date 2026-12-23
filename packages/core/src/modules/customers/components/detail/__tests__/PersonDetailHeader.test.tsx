@@ -37,6 +37,27 @@ describe('PersonDetailHeader', () => {
     mockSendObjectMessageDialog.mockReset()
   })
 
+  it('renders the native historical token and ignores person custom fields for health', () => {
+    renderWithProviders(
+      <PersonDetailHeader
+        data={{
+          person: { id: 'person-1', displayName: 'Ada', relationshipHealth: 'old_tier' },
+          profile: null, customFields: { relationship_health: 'monitor' }, tags: [], comments: [],
+          activities: [], interactions: [], deals: [], todos: [], companies: [],
+        }}
+        onTagsChange={jest.fn()}
+        tagsSectionControllerRef={{ current: null }}
+        onSave={jest.fn()}
+        onDelete={jest.fn(async () => undefined)}
+        isDirty={false}
+        isSaving={false}
+      />,
+    )
+    expect(screen.getByText('old_tier')).toBeVisible()
+    expect(screen.queryByText('monitor')).toBeNull()
+    expect(screen.queryByText('customers.relationshipHealth.notReconciled')).toBeNull()
+  })
+
   it('passes the overview and heading to a replacement contact photo', () => {
     const data = {
       person: { id: 'person-1', displayName: '' },

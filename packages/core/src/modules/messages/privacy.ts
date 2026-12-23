@@ -37,9 +37,11 @@ export const privacy: PrivacyModuleDeclaration = {
       tables: [
         'messages',
         'message_recipients',
+        'message_channel_inbox_states',
         'message_objects',
         'message_confirmations',
         'message_access_tokens',
+        'message_external_participants',
       ],
       handler: 'messagesPrivacyHandler',
       eraseMode: 'anonymize',

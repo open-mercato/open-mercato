@@ -28,6 +28,7 @@ import type {
   AiPendingActionRecordDiff,
   AiPendingActionStatus,
 } from './pending-action-types'
+import type { PendingActionReconciliationState } from './pending-action-reconcile'
 
 /**
  * Client-visible subset of {@link AiPendingAction}. Never includes
@@ -135,6 +136,7 @@ export interface SerializedPendingActionWithRequester extends SerializedPendingA
   channel: AiPendingActionChannel
   requester: { userId: string | null; apiKeyId: string | null }
   providedParameterNames?: string[]
+  reconciliation?: PendingActionReconciliationState
 }
 
 export interface SerializablePendingActionRowWithRequester extends SerializablePendingActionRow {

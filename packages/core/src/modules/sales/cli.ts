@@ -6,6 +6,10 @@ import { backfillDealLossReasonDictionary, seedSalesAdjustmentKinds, seedSalesSt
 import { seedSalesTaxRates } from './lib/seeds'
 import { ensureExamplePaymentMethods, ensureExampleShippingMethods } from './seed/examples-data'
 import { seedSalesExamples } from './seed/examples'
+import { runPerfSeed } from './lib/perfSeed/run'
+import { seedRevenueScenarios } from './seed/revenueScenarios'
+import { runWithCacheTenant, type CacheStrategy } from '@open-mercato/cache'
+import { resolveOptionalBaseCurrencyResolver } from '@open-mercato/core/modules/dashboards/lib/optionalBaseCurrency'
 
 function parseArgs(rest: string[]) {
   return parseModuleCliOptions(rest, { flagValue: undefined })
@@ -211,7 +215,47 @@ const seedExamplesCommand: ModuleCli = {
   },
 }
 
-export default [
+const seedPerfCommand: ModuleCli = {
+  databaseAccess: 'tenant-or-maintenance' as const,
+  command: 'seed-perf',
+  async run(rest) {
+    process.exitCode = await runPerfSeed(rest, {
+      createContainer: () => createRequestContainer(),
+      writeLine: (line) => console.log(line),
+      writeError: (line) => console.error(line),
+    })
+  },
+}
+
+const seedRevenueScenariosCommand: ModuleCli = {
+  command: 'seed-revenue-scenarios',
+  async run(rest) {
+    const args = parseArgs(rest)
+    const tenantId = String(args.tenantId ?? args.tenant ?? '')
+    const organizationId = String(args.organizationId ?? args.org ?? args.orgId ?? '')
+    if (!tenantId || !organizationId) {
+      console.error('Usage: mercato sales seed-revenue-scenarios --tenant <tenantId> --org <organizationId>')
+      return
+    }
+    const container = await createRequestContainer()
+    try {
+      const em = container.resolve<EntityManager>('em')
+      const currency = await resolveOptionalBaseCurrencyResolver(container)?.resolveBaseCurrency({ tenantId, organizationIds: [organizationId] })
+      if (currency?.status !== 'resolved') throw new Error('[internal] Configure a base currency in the organization first')
+      const count = await em.transactional((transaction) => seedRevenueScenarios(transaction, { tenantId, organizationId }, currency.code))
+      const cache = container.resolve<CacheStrategy>('cache')
+      await runWithCacheTenant(tenantId, () => cache.deleteByTags(['widget-data:sales:orders', `dashboards:insights:${tenantId}`]))
+      console.log(`Revenue scenarios ready (${count} orders added). Compare Sep 8 to 14 or Sep 22 to 28, 2025 with the previous period.`)
+    } finally {
+      const disposable = container as unknown as { dispose?: () => Promise<void> }
+      if (typeof disposable.dispose === 'function') {
+        await disposable.dispose()
+      }
+    }
+  },
+}
+
+const salesCliCommands: ModuleCli[] = [
   seedTaxRatesCommand,
   seedStatusesCommand,
   seedAdjustmentKindsCommand,
@@ -219,4 +263,8 @@ export default [
   seedShippingMethodsCommand,
   seedPaymentMethodsCommand,
   seedExamplesCommand,
+  seedPerfCommand,
+  seedRevenueScenariosCommand,
 ]
+
+export default salesCliCommands

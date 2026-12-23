@@ -12,6 +12,7 @@ import { DefaultCatalogPricingService, type CatalogPricingService } from './serv
 import { DefaultCatalogOmnibusService } from './services/catalogOmnibusService'
 import { DefaultCatalogBuyerPricingService } from './services/catalogBuyerPricingService'
 import { DefaultCatalogScopedProductService } from './services/catalogScopedProductService'
+import { DefaultCatalogPriceRowService } from './services/catalogPriceRowService'
 import { CatalogProduct, CatalogProductPrice, CatalogProductVariant } from './data/entities'
 import { catalogProductScopeKeysEnricher } from './lib/productScopeKeys'
 import { createCatalogCategorizationService } from './lib/aiCategorization/categorizationService'
@@ -91,6 +92,9 @@ function registerWithActivation(container: AppContainer, activate: (callback: ()
       .proxy(),
     'attachmentAssignmentLinks.catalog': asValue(catalogAttachmentAssignmentLinks),
     catalogReferenceReader: asValue(catalogReferenceReader),
+    catalogPriceRowService: asFunction(() => new DefaultCatalogPriceRowService())
+      .singleton()
+      .proxy(),
     CatalogProduct: asValue(CatalogProduct),
     CatalogProductPrice: asValue(CatalogProductPrice),
     CatalogProductVariant: asValue(CatalogProductVariant),

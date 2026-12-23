@@ -13,6 +13,7 @@ export async function POST(request: Request) {
     routePath: 'wms/inventory/cycle-count',
     inputSchema: inventoryCycleCountSchema,
     commandId: 'wms.inventory.cycleCount',
+    bindPerformedByToActor: true,
     describeResource: (input) => ({
       resourceKind: 'wms.inventory',
       resourceId: `${input.warehouseId}:${input.locationId}:${input.catalogVariantId}`,
@@ -38,7 +39,7 @@ export const openApi: OpenApiRouteDoc = {
   methods: {
     POST: {
       summary: 'Cycle count reconcile',
-      description: 'Reconciles a counted quantity against the current on-hand balance and appends a cycle-count movement when a delta exists. Send expectedOnHand to require the reviewed balance to match.',
+      description: 'Reconciles a counted quantity against the current on-hand balance and appends a cycle-count movement when a delta exists. Send expectedOnHand to require the reviewed balance to match. The movement is always attributed to the authenticated caller; a performedBy value in the body is ignored.',
       requestBody: { contentType: 'application/json', schema: inventoryCycleCountSchema },
       responses: [{ status: 200, description: 'Cycle count reconciled', schema: successSchema }],
       errors: [

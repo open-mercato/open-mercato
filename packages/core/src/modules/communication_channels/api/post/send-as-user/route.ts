@@ -3,7 +3,17 @@ import { z } from 'zod'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
-import { sendAsUser } from '../../../lib/send-as-user'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { CommunicationChannel } from '../../../data/entities'
+import {
+  channelNotFoundResponse,
+  isOutOfScopeOrglessPersonalChannel,
+  resolveChannelRequestOrgScope,
+  withScopedAuthOrg,
+} from '../../../lib/request-org-scope'
+import { findSendSeparatelyCopyFields, sendAsUser } from '../../../lib/send-as-user'
 import { validateRouteMutationGuard } from '../../../lib/route-mutation-guard'
 import { outboundAttachmentRefSchema } from '../../../lib/outbound-attachments'
 
@@ -14,6 +24,8 @@ export const metadata = {
     requireFeatures: ['communication_channels.manage'],
   },
 }
+
+const SEND_SEPARATELY_WITH_COPIES = 'messages.errors.sendSeparatelyWithCopies'
 
 const bodySchema = z.object({
   /** ID of the user-owned channel to send from. Caller MUST own the channel. */
@@ -40,13 +52,29 @@ const bodySchema = z.object({
    * caller-supplied value.
    */
   channelMetadata: z.record(z.string(), z.unknown()).optional(),
+  /** One email per "to" address; with more than one "to" it cannot be combined with cc/bcc (400). */
+  sendSeparately: z.boolean().optional(),
   /**
    * Files from the attachments module, by id and owning record. Sent only
    * through a channel whose adapter advertises `fileSharing`. The count is
    * checked by the facade so the refusal carries its `code`.
    */
   attachments: z.array(outboundAttachmentRefSchema).optional(),
+}).superRefine((value, ctx) => {
+  for (const field of findSendSeparatelyCopyFields(value)) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: [field], message: SEND_SEPARATELY_WITH_COPIES })
+  }
 })
+
+/** Delivers an existing sent message of the caller through the channel instead of composing one. */
+const existingMessageBodySchema = z.object({
+  userChannelId: z.string().uuid(),
+  messageId: z.string().uuid(),
+  channelMetadata: z.record(z.string(), z.unknown()).optional(),
+})
+
+/** Both request shapes the handler accepts, published as one OpenAPI request body. */
+export const requestBodySchema = z.union([existingMessageBodySchema, bodySchema])
 
 /**
  * Programmatic send-as-user facade (HTTP entry point).
@@ -62,10 +90,25 @@ export async function POST(req: Request): Promise<Response> {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
-  let body: z.infer<typeof bodySchema>
+  let body: z.infer<typeof bodySchema> | z.infer<typeof existingMessageBodySchema>
   try {
-    body = bodySchema.parse(await readJsonSafe(req, null))
+    const raw = await readJsonSafe<Record<string, unknown> | null>(req, null)
+    body = raw && raw.messageId !== undefined ? existingMessageBodySchema.parse(raw) : bodySchema.parse(raw)
   } catch (err) {
+    const copyIssues = err instanceof z.ZodError
+      ? err.issues.filter((issue) => issue.message === SEND_SEPARATELY_WITH_COPIES)
+      : []
+    if (copyIssues.length > 0) {
+      const { t } = await resolveTranslations()
+      const error = t(
+        SEND_SEPARATELY_WITH_COPIES,
+        'Send separately cannot be combined with CC or BCC when there is more than one recipient.',
+      )
+      return NextResponse.json(
+        { error, fieldErrors: Object.fromEntries(copyIssues.map((issue) => [String(issue.path[0]), error])) },
+        { status: 400 },
+      )
+    }
     return NextResponse.json(
       { error: err instanceof Error ? err.message : 'Invalid request body' },
       { status: 422 },
@@ -73,11 +116,33 @@ export async function POST(req: Request): Promise<Response> {
   }
 
   const container = await createRequestContainer()
-  const organizationId = (auth as { orgId?: string | null }).orgId ?? null
+  const orgScope = await resolveChannelRequestOrgScope({ container, auth, request: req })
+  if (!orgScope.ok) return orgScope.response
+  if (orgScope.isEmpty) {
+    return channelNotFoundResponse()
+  }
+  const { orgFilter, organizationId } = orgScope
+  const em = container.resolve('em') as EntityManager
+  const channel = await findOneWithDecryption(
+    em,
+    CommunicationChannel,
+    {
+      id: body.userChannelId,
+      tenantId: auth.tenantId as string,
+      ...orgFilter.where,
+      deletedAt: null,
+    },
+    undefined,
+    { tenantId: auth.tenantId as string, organizationId },
+  )
+  if (!channel || isOutOfScopeOrglessPersonalChannel(channel, orgScope)) {
+    return channelNotFoundResponse()
+  }
+  const channelOrgId = (channel as { organizationId?: string | null }).organizationId ?? null
   const guard = await validateRouteMutationGuard({
     container,
     req,
-    auth,
+    auth: withScopedAuthOrg(auth, channelOrgId),
     input: {
       resourceKind: 'communication_channels.channel',
       resourceId: body.userChannelId,
@@ -89,7 +154,7 @@ export async function POST(req: Request): Promise<Response> {
 
   const result = await sendAsUser(
     container,
-    { userId: auth.sub as string, tenantId: auth.tenantId as string, organizationId, auth },
+    { userId: auth.sub as string, tenantId: auth.tenantId as string, organizationId: channelOrgId, auth },
     body,
   )
 
@@ -125,13 +190,16 @@ export const openApi = {
     POST: {
       summary: 'Send an email through the current user\'s own email channel',
       tags: ['CommunicationChannels'],
-      requestBody: { required: true, contentType: 'application/json', schema: bodySchema },
+      description:
+        'Composes and sends a new message, or (with `messageId`) delivers an existing sent message of the caller through the channel.',
+      requestBody: { required: true, contentType: 'application/json', schema: requestBodySchema },
       responses: [
         { status: 202, description: 'Message persisted; outbound delivery enqueued' },
+        { status: 400, description: 'Invalid organization scope, or sendSeparately combined with cc/bcc for more than one recipient' },
         { status: 401, description: 'Unauthorized' },
         { status: 403, description: 'Cannot send through a channel you don\'t own' },
-        { status: 404, description: 'Channel not found' },
-        { status: 409, description: 'Channel in a non-deliverable transitional status' },
+        { status: 404, description: 'Channel (or the given messageId) not found' },
+        { status: 409, description: 'Channel in a non-deliverable transitional status, or messageId already linked / not sent yet' },
         {
           status: 422,
           description:

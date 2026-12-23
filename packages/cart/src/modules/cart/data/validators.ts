@@ -136,6 +136,37 @@ export const cartLineAddInputSchema = z.object({
 
 export type CartLineAddInput = z.infer<typeof cartLineAddInputSchema>
 
+// `cart.proposal.create`'s in-process input (§7a.2, §7a.3). The command input carries no
+// code field (S14) and no author field (R16); `buyerContext` is a trusted, server-owned
+// object and is not validated here. The `POST /proposals` body gets its own `.strict()`
+// schema with the route (CA9b).
+export const CART_PROPOSAL_MIN_TTL_SECONDS = 3600
+export const CART_PROPOSAL_MAX_TTL_SECONDS = 1_209_600
+export const CART_PROPOSAL_DEFAULT_TTL_SECONDS = 259_200
+export const CART_PROPOSAL_MAX_LINES = 100
+
+export const cartProposalCreateLineInputSchema = z
+  .object({
+    productId: uuid(),
+    variantId: clearableUuidSchema,
+    quantity: cartQuantitySchema,
+    configuration: jsonRecordSchema.nullable().optional(),
+  })
+  .strict()
+
+export type CartProposalCreateLineInput = z.infer<typeof cartProposalCreateLineInputSchema>
+
+export const cartProposalIdSchema = uuid()
+
+export const cartProposalCreateLinesSchema = z.array(cartProposalCreateLineInputSchema).min(1).max(CART_PROPOSAL_MAX_LINES)
+
+export const cartProposalCreateTtlSecondsSchema = z
+  .number()
+  .int()
+  .min(CART_PROPOSAL_MIN_TTL_SECONDS)
+  .max(CART_PROPOSAL_MAX_TTL_SECONDS)
+  .optional()
+
 // ---------------------------------------------------------------------------
 // Public HTTP request bodies for `/api/cart/current/*` (Step 4.7, §6a.1a/§8.1/§10).
 // `.strict()` per D-R4-1/6 so an unrecognized key 400s. None of these carry
@@ -202,6 +233,10 @@ export const cartPromotionApplyRequestSchema = z
   .strict()
 export type CartPromotionApplyRequest = z.infer<typeof cartPromotionApplyRequestSchema>
 
+/** §10 `POST /current/request-approval`: no body field; the totals come from the server (G3). */
+export const cartRequestApprovalRequestSchema = z.object({}).strict()
+export type CartRequestApprovalRequest = z.infer<typeof cartRequestApprovalRequestSchema>
+
 /** `POST /current/merge` (Step 7.3, §10 "Merge a guest cart into the session's cart"). The
  * spec never states this body's exact shape (checked — only the route table's one-line
  * purpose exists) — `sourceToken` is the only thing that can possibly identify the guest
@@ -252,6 +287,7 @@ export const cartAdminListQuerySchema = z
     storeId: uuid().optional(),
     customerId: uuid().optional(),
     requiresApproval: z.enum(['true', 'false']).optional(),
+    awaitingApproval: z.enum(['true', 'false']).optional(),
     lastActivityFrom: isoDateTimeSchema.optional(),
     lastActivityTo: isoDateTimeSchema.optional(),
     ids: z.string().optional(),

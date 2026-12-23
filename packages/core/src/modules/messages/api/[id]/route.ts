@@ -9,20 +9,25 @@ import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { User } from '../../../auth/data/entities'
-import { Message, MessageObject, MessageRecipient } from '../../data/entities'
+import { Message, MessageExternalParticipant, MessageObject, MessageRecipient } from '../../data/entities'
 import { updateDraftSchema } from '../../data/validators'
 import { buildResolvedMessageActions } from '../../lib/actions'
+import { ensureChannelInboxRecipient } from '../../lib/channelInboxRecipient'
 import { MESSAGE_OPTIMISTIC_LOCK_RESOURCE_KIND } from '../../lib/constants'
 import { getMessageTypeOrDefault } from '../../lib/message-types-registry'
 import { resolveMessageObjectPresentation, resolveMessageViewerFeatures } from '../../lib/objectPresentation'
 import { attachOperationMetadataHeader } from '../../lib/operationMetadata'
 import {
+  buildValidationFieldErrors,
   canPostToChannelThread,
   canUseMessageEmailFeature,
   hasOrganizationAccess,
+  refuseUnsupportedSchedule,
   resolveMessageContext,
   resolveMessageReadAccess,
 } from '../../lib/routeHelpers'
+import { validateMessageSender } from '../../lib/composeSenderDelegation'
+import { getMessageAttachments } from '../../lib/attachments'
 import { resolveUserFeatures, runMessageMutationGuardAfterSuccess, runMessageMutationGuards } from '../guards'
 import {
   errorResponseSchema,
@@ -71,43 +76,15 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
     return Response.json({ error: 'Access denied' }, { status: 403 })
   }
 
-  const { recipient, isSender, hasChannelThreadAccess } = await resolveMessageReadAccess(ctx, scope, message)
-  const isRecipient = Boolean(recipient)
-
-  // #5535: a message that arrived over a communication channel has the channel
-  // system user as its sender and, on an unassigned conversation, no recipient
-  // rows — so the participant test below denies every operator and the reply
-  // button is unreachable. For a thread the channels hub owns, that hub's access
-  // rule applies instead; an internal thread resolves to `null` and keeps the
-  // participant rule unchanged.
-  //
-  // `hasChannelThreadReadAccess` feature-gates the fallback before consulting the
-  // hub, because `assertCanAccessChannel` — the rule behind it — deliberately
-  // ignores features and returns for EVERY shared channel; its documented
-  // precondition is a caller the route already feature-gated, and this route is
-  // `requireAuth` only so that a participant can always read their own message.
-  // The gate goes through RBAC, not through `ctx.auth.features` — the session JWT
-  // carries no `features` claim at all, so reading it would deny everyone.
-
-  if (!isSender && !isRecipient && !hasChannelThreadAccess) {
+  const readAccess = await resolveMessageReadAccess(ctx, scope, message)
+  if (!readAccess.canRead) {
     return Response.json({ error: 'Access denied' }, { status: 403 })
   }
 
-  // Channel access says "you may work this conversation", not "you may read what
-  // other operators kept off it". An internal note stays participant-only however
-  // the caller reached the thread.
-  //
-  // The test is "not explicitly public" rather than "explicitly internal":
-  // `data/validators.ts` refines a compose under `value.visibility ?? 'internal'`
-  // and `composeMessageCommand` persists `input.visibility ?? null`, so a caller
-  // that omits the field files a message the module itself validated as internal
-  // yet stored as `null`. `ingest-inbound-message.ts` stamps the inbound message
-  // `'public'` and the reply/forward commands copy it forward, so the journey
-  // this route exists for is unaffected.
-  if (!isSender && !isRecipient && message.visibility !== 'public') {
-    return Response.json({ error: 'Access denied' }, { status: 403 })
-  }
-
+  const { hasChannelThreadAccess } = readAccess
+  const recipient = readAccess.recipient ?? (hasChannelThreadAccess && !readAccess.isSender
+    ? await ensureChannelInboxRecipient(ctx.container, em, scope, params.id, skipMarkRead ? 'preview' : 'create')
+    : null)
   const autoMarkRead = !skipMarkRead && recipient?.status === 'unread'
   const readAt = autoMarkRead ? new Date() : recipient?.readAt ?? null
 
@@ -224,12 +201,27 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
     })
   }
 
+  const externalParticipants = await findWithDecryption(
+    em,
+    MessageExternalParticipant,
+    {
+      messageId: message.id,
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId ?? null,
+    },
+    { orderBy: { createdAt: 'asc' } },
+    { tenantId: scope.tenantId, organizationId: scope.organizationId },
+  )
+
   const detail: Record<string, unknown> = {
     id: message.id,
     updatedAt: message.updatedAt ?? null,
     type: message.type,
     isDraft: message.isDraft,
-    canEditDraft: message.isDraft && message.senderUserId === scope.userId,
+    status: message.status,
+    scheduledAt: message.scheduledAt ? message.scheduledAt.toISOString() : null,
+    senderChannelId: message.senderUserId === scope.userId ? message.senderChannelId ?? null : null,
+    canEditDraft: message.isDraft && message.status !== 'releasing' && message.senderUserId === scope.userId,
     canArchive: Boolean(recipient),
     isArchived: recipient?.status === 'archived',
     visibility: message.visibility,
@@ -237,6 +229,20 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
     sourceEntityId: message.sourceEntityId,
     externalEmail: message.externalEmail,
     externalName: message.externalName,
+    emailSendSeparately: message.emailSendSeparately ?? false,
+    canResendFailed: message.senderUserId === scope.userId && !message.isDraft,
+    // Blind copies stay with the author: other thread viewers must not learn who was copied.
+    externalParticipants: externalParticipants
+      .filter((participant) => participant.role !== 'bcc' || message.senderUserId === scope.userId)
+      .map((participant) => ({
+      id: participant.id,
+      role: participant.role,
+      email: participant.email,
+      name: participant.name ?? null,
+      deliveryStatus: participant.deliveryStatus ?? null,
+      deliveryError: participant.deliveryError ?? null,
+      sentAt: participant.sentAt ? participant.sentAt.toISOString() : null,
+    })),
     typeDefinition: {
       labelKey: messageType.labelKey,
       icon: messageType.icon,
@@ -331,7 +337,11 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
   if (!parsed.success) {
     const { translate } = await resolveTranslations()
     return Response.json(
-      { error: translate('messages.errors.invalidComposePayload', 'Invalid message payload'), details: parsed.error.issues },
+      {
+        error: translate('messages.errors.invalidComposePayload', 'Invalid message payload'),
+        details: parsed.error.issues,
+        fieldErrors: buildValidationFieldErrors(parsed.error),
+      },
       { status: 400 },
     )
   }
@@ -361,7 +371,14 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
     return Response.json({ error: 'Only draft messages can be edited' }, { status: 409 })
   }
 
-  if (input.isDraft === false && input.senderChannelId && !(await canUseMessageEmailFeature(ctx, scope))) {
+  if (input.scheduledAt) {
+    const scheduleRefusal = await refuseUnsupportedSchedule(ctx.container, message.organizationId)
+    if (scheduleRefusal) return scheduleRefusal
+  }
+
+  const finalVisibility = input.visibility !== undefined ? input.visibility : message.visibility
+  const senderChannelId = input.senderChannelId ?? message.senderChannelId ?? null
+  if (input.isDraft === false && senderChannelId && !(await canUseMessageEmailFeature(ctx, scope))) {
     const { t } = await resolveTranslations()
     const error = t('messages.errors.senderUnavailable', 'Sending from your own mailbox is not available.')
     return Response.json({ error, fieldErrors: { senderChannelId: error } }, { status: 403 })
@@ -369,11 +386,29 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
 
   if (
     input.isDraft === false &&
-    input.senderChannelId &&
+    senderChannelId &&
     !(await canPostToChannelThread(ctx, scope, message.threadId ?? message.id))
   ) {
     const { t } = await resolveTranslations()
     return Response.json({ error: t('messages.errors.accessDenied', 'Access denied') }, { status: 403 })
+  }
+  if (senderChannelId && (input.isDraft === false || input.scheduledAt instanceof Date)) {
+    const senderCheck = await validateMessageSender(
+      ctx.container,
+      { userId: scope.userId, tenantId: scope.tenantId, organizationId: scope.organizationId ?? null },
+      {
+        senderChannelId,
+        visibility: finalVisibility,
+        externalEmails: input.externalEmails
+          ?? (input.externalEmail ? [input.externalEmail] : message.externalEmail ? [message.externalEmail] : []),
+        attachmentIds: input.attachmentIds
+          ?? (await getMessageAttachments(em, message.id, message.organizationId ?? null, message.tenantId)).map((attachment) => attachment.id),
+        objects: input.objects,
+      },
+    )
+    if (!senderCheck.ok) {
+      return Response.json({ error: senderCheck.error, fieldErrors: senderCheck.fieldErrors }, { status: senderCheck.status })
+    }
   }
 
   const guardResult = await runMessageMutationGuards(
@@ -494,17 +529,19 @@ export async function DELETE(req: Request, { params }: { params: { id: string } 
   // message is the common path, and the lookup is a decryption-aware query.
   const isRecipient = isSender
     ? false
-    : Boolean(await findOneWithDecryption(
-      em,
-      MessageRecipient,
-      {
-        messageId: params.id,
-        recipientUserId: scope.userId,
-        deletedAt: null,
-      },
-      undefined,
-      { tenantId: scope.tenantId, organizationId: scope.organizationId },
-    ))
+    : Boolean(
+      (await findOneWithDecryption(
+        em,
+        MessageRecipient,
+        {
+          messageId: params.id,
+          recipientUserId: scope.userId,
+          deletedAt: null,
+        },
+        undefined,
+        { tenantId: scope.tenantId, organizationId: scope.organizationId },
+      )) ?? (await ensureChannelInboxRecipient(ctx.container, em, scope, params.id)),
+    )
 
   if (!isSender && !isRecipient) {
     return Response.json({ error: 'Access denied' }, { status: 403 })
@@ -618,8 +655,9 @@ export const openApi: OpenApiRouteDoc = {
         { status: 400, description: 'Invalid message payload', schema: errorResponseSchema },
         { status: 403, description: 'Access denied', schema: draftErrorResponseSchema },
         { status: 404, description: 'Message or sender mailbox not found', schema: draftErrorResponseSchema },
+        { status: 400, description: 'Payload failed validation (e.g. scheduledAt in the past, too far ahead or not a whole minute)', schema: draftErrorResponseSchema },
         { status: 409, description: 'Draft is already sent, changed concurrently, or the sender mailbox is unavailable', schema: draftErrorResponseSchema },
-        { status: 422, description: 'Sender mailbox or message payload is unavailable for delivery', schema: draftErrorResponseSchema },
+        { status: 422, description: 'Sender mailbox or message payload is unavailable for delivery, or scheduledAt given while scheduling is unavailable', schema: draftErrorResponseSchema },
         { status: 429, description: 'External email rate or recipient budget exceeded', schema: errorResponseSchema },
         { status: 503, description: 'External email budget or mailbox delivery is temporarily unavailable', schema: draftErrorResponseSchema },
       ],

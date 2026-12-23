@@ -11,6 +11,7 @@ export const dataExit: DataExitModuleDeclaration = {
   denyFields: {
     'messages:message': ['external_email_hash'],
     'messages:message_external_recipient_day': ['recipient_hash'],
+    'messages:message_external_participant': ['email_hash'],
   },
   gdprReturn: {
     entities: {
@@ -38,6 +39,11 @@ export const dataExit: DataExitModuleDeclaration = {
           'source_entity_id',
           'external_email',
           'external_name',
+          'email_send_separately',
+          'email_delivery_route',
+          'scheduled_at',
+          'scheduled_release_attempts',
+          'sender_channel_id',
           'external_email_sent_at',
           'external_email_failed_at',
           'created_at',
@@ -63,6 +69,20 @@ export const dataExit: DataExitModuleDeclaration = {
           'email_opened_at',
           'email_failed_at',
           'created_at',
+        ],
+      },
+      'messages:message_channel_inbox_state': {
+        allowFields: [
+          'id',
+          'organization_id',
+          'message_id',
+          'recipient_user_id',
+          'status',
+          'read_at',
+          'archived_at',
+          'deleted_at',
+          'created_at',
+          'updated_at',
         ],
       },
       'messages:message_object': {
@@ -104,6 +124,21 @@ export const dataExit: DataExitModuleDeclaration = {
           'subject_id',
           'window_start',
           'count',
+          'created_at',
+          'updated_at',
+        ],
+      },
+      'messages:message_external_participant': {
+        allowFields: [
+          'id',
+          'organization_id',
+          'message_id',
+          'role',
+          'email',
+          'name',
+          'delivery_status',
+          'next_attempt_at',
+          'sent_at',
           'created_at',
           'updated_at',
         ],

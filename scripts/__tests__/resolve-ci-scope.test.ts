@@ -137,7 +137,19 @@ test('fullSuitePatterns keep FULL_SUITE_PATTERN from the pre-resolver prepare jo
   assert.ok(match, 'FULL_SUITE_PATTERN not found in the frozen pre-resolver script')
   const legacyPatterns = match[1].split('|^').map((pattern, index) => (index === 0 ? pattern : `^${pattern}`))
   assert.deepEqual(config.fullSuitePatterns.slice(0, legacyPatterns.length), legacyPatterns)
-  assert.deepEqual(config.fullSuitePatterns.slice(legacyPatterns.length), ['^scripts/ci/test-configs-omitted\\.sh$'])
+  assert.deepEqual(config.fullSuitePatterns.slice(legacyPatterns.length), [
+    '^scripts/ci/test-configs-omitted\\.sh$',
+    '^\\.github/actions/',
+  ])
+})
+
+test('composite Yarn setup changes exercise integration and both package-scoped jobs', () => {
+  const changedFiles = ['.github/actions/setup-yarn-deps/action.yml']
+  assert.equal(resolve({ changedFiles }).level, 'full')
+  const jobs = jobScope({ changedFiles })
+  for (const name of ['core-timezone', 'documents-multi-instance']) {
+    assert.equal(jobs[name].run, true, name)
+  }
 })
 
 test('the prepare job no longer carries inline scope rules', () => {
@@ -713,6 +725,7 @@ function runJobScopeStep({
   changes = {} as Record<string, string | null>,
   baseFiles = baseJobScopeFiles as Record<string, string>,
   baseCommitPresent = true,
+  configSource = JSON.stringify(rawConfig),
   resolverSource = fs.readFileSync(new URL('../ci/resolve-ci-scope.mts', import.meta.url), 'utf8'),
 } = {}) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-job-scope-'))
@@ -754,11 +767,12 @@ function runJobScopeStep({
     commit(baseFiles, 'base')
     if (baseCommitPresent) commit(changes, 'head')
     fs.writeFileSync(path.join(scope, 'resolve-ci-scope.mts'), resolverSource)
-    fs.writeFileSync(path.join(scope, 'ci-scope.json'), JSON.stringify(rawConfig))
+    fs.writeFileSync(path.join(scope, 'ci-scope.json'), configSource)
     const result = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', jobScopeStep.run], { cwd: workspace, env, encoding: 'utf8', timeout: 10000 })
     assert.equal(result.status, 0, result.stderr)
     const output = fs.existsSync(env.GITHUB_OUTPUT) ? fs.readFileSync(env.GITHUB_OUTPUT, 'utf8').trim() : ''
     return {
+      stdout: result.stdout,
       values: Object.fromEntries(output.split('\n').filter(Boolean).map((line) => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)])),
       summary: fs.readFileSync(env.GITHUB_STEP_SUMMARY, 'utf8'),
     }
@@ -884,7 +898,7 @@ test('prepare exposes run_<job> and <job>_reason for every package-scoped job', 
   const jobScopeIndex = steps.findIndex((step) => step.id === 'job-scope')
   const integrationScopeIndex = steps.findIndex((step) => step.id === 'integration-scope')
   assert.ok(integrationScopeIndex >= 0 && integrationScopeIndex < jobScopeIndex)
-  for (const stepName of ['Enable Corepack', 'Cache Yarn packages', 'Cache node_modules', 'Cache Turbo build outputs', 'Install dependencies', 'Plan integration shards']) {
+  for (const stepName of ['Setup Yarn dependencies', 'Cache Turbo build outputs', 'Plan integration shards']) {
     assert.ok(jobScopeIndex < steps.findIndex((step) => step.name === stepName), stepName)
   }
   assert.ok(steps.findIndex((step) => step.uses?.startsWith('actions/cache@')) > jobScopeIndex)
@@ -1480,6 +1494,50 @@ test('integration-scope emits area_modules, existing specs, and run_* flags, and
   assert.match(deleted.summary, /deleted/)
 })
 
+test('unexpected parser failures still fail prepare', () => {
+  const step = runCiScopeStep({
+    resolverSource: `
+      export class CiScopeError extends Error {}
+      export function parseCiScopeConfig() { throw new SyntaxError('unexpected parser failure') }
+    `,
+  })
+  assert.notEqual(step.status, 0)
+  assert.match(step.stderr, /unexpected parser failure/)
+  assert.deepEqual(step.values, {})
+})
+
+const releaseConflict = [
+  '<<<<<<< HEAD',
+  '        "@open-mercato/core": ["auth", "catalog", "communication_channels", "configs", "currencies", "customer_accounts", "customers", "devices", "directory", "entities", "eudr", "forms", "inbox_ops", "integrations", "messages", "notifications", "payment_gateways", "phone_calls", "progress", "query_index", "sales", "shipping_carriers", "staff", "translations", "warranty_claims", "wms", "workflows"]',
+  '=======',
+  '        "@open-mercato/core": ["auth", "catalog", "communication_channels", "configs", "currencies", "customer_accounts", "customers", "data_sync", "devices", "directory", "entities", "eudr", "forms", "inbox_ops", "integrations", "messages", "notifications", "payment_gateways", "phone_calls", "progress", "query_index", "sales", "shipping_carriers", "staff", "translations", "warranty_claims", "wms", "wms_sales", "workflows"]',
+  '>>>>>>> 45c5a3df3c (fix(core,enterprise,wms): group 12 reworked security, concurrency, data-sync, catalog, and MFA fixes (#12786))',
+].join('\n')
+
+for (const [name, configSource] of [
+  ['release conflict from cf63991297', `{\n${releaseConflict}\n}`],
+  ['invalid schema', '{}'],
+]) {
+  test(`invalid base config (${name}) runs full CI even for docs-only changes`, () => {
+    const step = runCiScopeStep({ changedFiles: ['README.md'], configSource })
+    assert.equal(step.status, 0, step.stderr)
+    assert.match(step.stdout, /::warning.*Invalid base/)
+    assert.equal(step.values.level, 'full')
+    assert.equal(step.values.skip, 'false')
+    for (const key of ['modules', 'area_modules', 'specs']) assert.equal(step.values[key], '')
+    for (const key of STEP_FLAG_OUTPUTS) assert.equal(step.values[key], 'true', key)
+    assert.deepEqual(JSON.parse(step.values.shard_matrix), FULL_SHARDS)
+    const plan = runShardPlanStep({ shardMatrix: step.values.shard_matrix })
+    assert.equal(plan.status, 0, plan.stderr)
+    assert.deepEqual(JSON.parse(plan.values.shard_matrix), FULL_SHARDS)
+
+    const jobs = runJobScopeStep({ configSource, level: step.values.level })
+    assert.match(jobs.stdout, /::warning.*Invalid base/)
+    assert.deepEqual(jobs.values, {})
+    assert.match(jobs.summary, /all run/)
+  })
+}
+
 test('integration-scope fails open with all run_* flags true when base resolver predates resolveStepScope', () => {
   const legacyResolver = `
 export class CiScopeError extends Error {}
@@ -1579,10 +1637,10 @@ test('ci.yml removes spec_only/SPEC_ONLY and wires area_modules, integration_spe
   const integrationRunStep = workflow.jobs['ephemeral-integration'].steps.find((step) => step.name === 'Run ephemeral integration tests with code coverage')
   assert.equal(integrationRunStep?.env?.OM_INTEGRATION_SPECS, '${{ needs.prepare.outputs.integration_specs }}')
 
-  const authRateLimitStep = workflow.jobs['ephemeral-integration'].steps.find((step) => step.name === 'Verify staff and portal auth rate limits')
+  const authRateLimitStep = workflow.jobs['integration-profile-checks'].steps.find((step) => step.name === 'Verify staff and portal auth rate limits')
   assert.ok(authRateLimitStep?.if?.includes("needs.prepare.outputs.run_auth_rate_limit != 'false'"))
 
-  const configsOmittedStep = workflow.jobs['ephemeral-integration'].steps.find((step) => step.name === 'Verify Entities settings with Configs omitted')
+  const configsOmittedStep = workflow.jobs['integration-profile-checks'].steps.find((step) => step.name === 'Verify Entities settings with Configs omitted')
   assert.ok(configsOmittedStep?.if?.includes("needs.prepare.outputs.run_configs_omitted != 'false'"))
 
   assert.ok(workflow.jobs['docker-build'].if?.includes("needs.prepare.outputs.run_docker_build != 'false'"))

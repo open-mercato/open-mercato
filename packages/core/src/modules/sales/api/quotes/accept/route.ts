@@ -9,9 +9,17 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { LockMode } from '@mikro-orm/core'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { getCachedRateLimiterService } from '@open-mercato/core/bootstrap'
-import { readEndpointRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
-import { checkRateLimit, getClientIp, RATE_LIMIT_FALLBACK_KEY, rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
+import { readEndpointRateLimitConfig, readRateLimitEnabled } from '@open-mercato/shared/lib/ratelimit/config'
+import {
+  enforceIpRateLimit,
+  RATE_LIMIT_FALLBACK_KEY,
+  RATE_LIMIT_UNAVAILABLE_FALLBACK,
+  RATE_LIMIT_UNAVAILABLE_KEY,
+  rateLimitErrorSchema,
+  rateLimitUnavailableResponse,
+  resolveRateLimiterService,
+  shouldBypassRateLimitInTestMode,
+} from '@open-mercato/shared/lib/ratelimit/helpers'
 import { recurringQuoteConversionErrorSchema } from '../../openapi'
 import { validateSameOriginMutationRequest } from './originGuard'
 import { hashAuthToken } from '../../../../auth/lib/tokenHash'
@@ -19,12 +27,31 @@ import { SalesOrder, SalesQuote } from '../../../data/entities'
 import { quoteAcceptSchema } from '../../../data/validators'
 import { sendEmail } from '@open-mercato/shared/lib/email/send'
 import { resolveStatusEntryIdByValue } from '../../../lib/statusHelpers'
-import { resolveEffectiveTenantId } from '../../../lib/publicQuoteTenantScope'
+import {
+  createQuoteApprovalLookup,
+  evaluateQuoteApprovalGate,
+  resolveEffectiveTenantId,
+} from '../../../lib/publicQuoteTenantScope'
 import { QuoteAcceptedAdminEmail } from '../../../emails/QuoteAcceptedAdminEmail'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
+import { getTelemetryRuntime, reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('sales')
+let loggedMissingRateLimiter = false
+
+function logMissingRateLimiterOnce(): void {
+  if (loggedMissingRateLimiter) return
+  loggedMissingRateLimiter = true
+  logger.error('Rate limiter service is not registered — check RATE_LIMIT_* configuration; skipping rate limit check', {
+    route: 'sales.quotes.accept',
+  })
+}
+
+/** @internal Reset the one-time absent rate-limiter diagnostic flag in unit tests. */
+export function resetMissingRateLimiterDiagnostic(): void {
+  loggedMissingRateLimiter = false
+}
 
 type ConvertToOrderResult = {
   result?: { orderId?: string } | null
@@ -53,19 +80,48 @@ export async function POST(req: Request) {
       )
     }
 
-    const rateLimiterService = getCachedRateLimiterService()
+    let rateLimiterService: ReturnType<typeof resolveRateLimiterService> = null
+    let checkedClientIp = false
+    const rateLimitErrorMessage = translate('api.errors.rateLimit', 'Too many requests. Please try again later.')
+    if (!shouldBypassRateLimitInTestMode(req) && readRateLimitEnabled()) {
+      try {
+        rateLimiterService = resolveRateLimiterService()
+      } catch {
+        try {
+          const payload = new Error('[internal] Rate limiter unavailable')
+          const attrs = { module: 'sales', code: 'sales.quotes_accept_rate_limit_unavailable' }
+          if (typeof reportTelemetryError === 'function') {
+            reportTelemetryError(payload, attrs)
+          } else if (typeof getTelemetryRuntime === 'function') {
+            getTelemetryRuntime()?.reportError(payload, attrs)
+          }
+        } catch {
+          // Telemetry must never disrupt fail-closed 503 responses.
+        }
+        return rateLimitUnavailableResponse(
+          translate(RATE_LIMIT_UNAVAILABLE_KEY, RATE_LIMIT_UNAVAILABLE_FALLBACK),
+        )
+      }
+      if (!rateLimiterService) {
+        logMissingRateLimiterOnce()
+      }
+    }
     const limitConfig = rateLimiterService?.sharedEnabled
       ? { ...quoteAcceptRateLimitConfig, requireShared: true }
       : quoteAcceptRateLimitConfig
-    const clientIp = rateLimiterService ? getClientIp(req, rateLimiterService.trustProxyDepth) : null
-    if (rateLimiterService && clientIp) {
-      const rateLimitResponse = await checkRateLimit(
+    if (rateLimiterService) {
+      const rateLimitResponse = await enforceIpRateLimit(req, limitConfig, {
         rateLimiterService,
-        limitConfig,
-        clientIp,
-        translate('api.errors.rateLimit', 'Too many requests. Please try again later.'),
-        { failClosed: true },
-      )
+        failClosed: true,
+        errorMessage: rateLimitErrorMessage,
+        telemetryModule: 'sales',
+        telemetryCode: 'sales.quotes_accept_rate_limit_unavailable',
+        key: (ip) => {
+          if (!ip) return null
+          checkedClientIp = true
+          return ip
+        },
+      })
       if (rateLimitResponse) return rateLimitResponse
     }
 
@@ -105,17 +161,18 @@ export async function POST(req: Request) {
           tenantScope,
         )
       const quote = await findQuoteByToken(hashedToken)
-      if (rateLimiterService && !clientIp) {
+      if (rateLimiterService && !checkedClientIp) {
         const key = quote
           ? `quote:${quote.tenantId}:${quote.organizationId}:${quote.id}`
           : RATE_LIMIT_FALLBACK_KEY
-        const rateLimitResponse = await checkRateLimit(
+        const rateLimitResponse = await enforceIpRateLimit(req, limitConfig, {
           rateLimiterService,
-          limitConfig,
+          failClosed: true,
           key,
-          translate('api.errors.rateLimit', 'Too many requests. Please try again later.'),
-          { failClosed: true },
-        )
+          errorMessage: rateLimitErrorMessage,
+          telemetryModule: 'sales',
+          telemetryCode: 'sales.quotes_accept_rate_limit_unavailable',
+        })
         if (rateLimitResponse) return { response: rateLimitResponse }
       }
       if (!quote) {
@@ -130,6 +187,28 @@ export async function POST(req: Request) {
       if ((quote.status ?? null) !== 'sent') {
         throw new CrudHttpError(400, {
           error: translate('sales.quotes.accept.invalidStatus', 'This quote cannot be accepted in its current status.'),
+        })
+      }
+
+      const rawRequirement = quote.approvalRequirement ?? null
+      const gate = rawRequirement
+        ? await evaluateQuoteApprovalGate({
+            rawRequirement,
+            quote,
+            lookupApproval: createQuoteApprovalLookup(
+              container,
+              { tenantId: quote.tenantId, organizationId: quote.organizationId },
+              trx,
+            ),
+          })
+        : 'not_required'
+      if (gate === 'unsatisfied') {
+        throw new CrudHttpError(409, {
+          error: translate(
+            'sales.quotes.accept.requiresApproval',
+            'This quote needs approval for its current total before it can be accepted. Please contact the seller.',
+          ),
+          code: 'quote_requires_approval',
         })
       }
 
@@ -232,6 +311,11 @@ export const openApi: OpenApiRouteDoc = {
         { status: 400, description: 'Invalid or expired quote', schema: z.object({ error: z.string() }) },
         { status: 403, description: 'Cross-site request rejected', schema: z.object({ error: z.string() }) },
         { status: 404, description: 'Quote not found', schema: z.object({ error: z.string() }) },
+        {
+          status: 409,
+          description: 'The quote requires an approval that no longer covers it',
+          schema: z.object({ error: z.string(), code: z.literal('quote_requires_approval') }),
+        },
         {
           status: 422,
           description: 'Recurring quote has no lines or its start date has passed',

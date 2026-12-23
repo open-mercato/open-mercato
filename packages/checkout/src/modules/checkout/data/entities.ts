@@ -209,7 +209,7 @@ export class CheckoutLinkTemplate {
 
 @Entity({ tableName: 'checkout_links' })
 @Index({ properties: ['organizationId', 'tenantId', 'status', 'deletedAt'] })
-@Index({ properties: ['slug'], options: { unique: true, where: 'deleted_at is null' } })
+@Unique({ name: 'checkout_links_slug_index', properties: ['slug'], where: 'deleted_at is null' })
 export class CheckoutLink extends CheckoutLinkTemplate {
   @Property({ name: 'template_id', type: 'uuid', nullable: true })
   templateId?: string | null
@@ -246,9 +246,9 @@ export class CheckoutLinkSlugOwner {
 @Index({ properties: ['organizationId', 'tenantId', 'linkId', 'status'] })
 @Index({ properties: ['organizationId', 'tenantId', 'createdAt'] })
 @Index({ properties: ['gatewayTransactionId'] })
-@Index({
+@Unique({
+  name: 'checkout_transactions_organization_id_tenant_id_li_7548d_index',
   properties: ['organizationId', 'tenantId', 'linkId', 'idempotencyKey'],
-  options: { unique: true },
 })
 export class CheckoutTransaction {
   [OptionalProps]?:

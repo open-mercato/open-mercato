@@ -14,6 +14,19 @@ const SETTINGS_ID = '33333333-3333-4333-8333-333333333333'
 const STORE_ID = '44444444-4444-4444-8444-444444444444'
 const AI_AGENT_USER_ID = '55555555-5555-4555-8555-555555555555'
 const SECRET_COLUMN_PATTERN = /(password|secret|token|hash|private_key|credential|salt)/
+const CONVERSATION_ENTITY_IDS = [
+  'assisted_selling:assisted_selling_thread',
+  'assisted_selling:assisted_selling_participant',
+  'assisted_selling:assisted_selling_message',
+  'assisted_selling:assisted_selling_proposal',
+]
+const OMITTED_COLUMNS: Record<string, string[]> = {
+  'assisted_selling:assisted_selling_store_settings': ['tenant_id'],
+  'assisted_selling:assisted_selling_thread': ['tenant_id'],
+  'assisted_selling:assisted_selling_participant': ['tenant_id'],
+  'assisted_selling:assisted_selling_message': ['tenant_id', 'ai_input_flagged_at', 'ai_read_by_turn_id'],
+  'assisted_selling:assisted_selling_proposal': ['tenant_id', 'request_digest', 'response_snapshot'],
+}
 
 type SnapshotColumn = {
   type: string
@@ -92,7 +105,13 @@ describe('assisted_selling data-exit GDPR return declaration', () => {
     expect(declarationSrc).not.toMatch(/modules\/data_exit/)
     expect(declarationSrc).not.toMatch(/from\s+['"]\.\./)
 
-    expect(assistedSellingPrivacy.dataClasses).toEqual([])
+    expect(assistedSellingPrivacy.dataClasses.map((dataClass) => dataClass.id)).toEqual(['assisted_selling.conversations'])
+    expect(assistedSellingPrivacy.dataClasses[0].tables).toEqual([
+      'assisted_selling_threads',
+      'assisted_selling_participants',
+      'assisted_selling_messages',
+      'assisted_selling_proposals',
+    ])
     expect(Object.keys(assistedSellingPrivacy.exemptTables ?? {})).toEqual([
       'assisted_selling_store_settings',
     ])
@@ -101,12 +120,12 @@ describe('assisted_selling data-exit GDPR return declaration', () => {
   it('covers 100% of assisted_selling ORM entities and snapshot tables with strict tenant+org scoping and safe columns', () => {
     const { entities, snapshotTables } = loadAssistedSellingOrmAndSnapshot()
     expect(entities).toHaveLength(snapshotTables.length)
-    expect(entities).toHaveLength(1)
+    expect(entities).toHaveLength(5)
 
     expect(findMissingOwnedEntitySources(entities, assistedSellingDataExit)).toEqual([])
-    expect(findMissingOwnedEntitySources(entities, { gdprReturn: { entities: {} } })).toEqual([
-      'assisted_selling:assisted_selling_store_settings',
-    ])
+    expect(findMissingOwnedEntitySources(entities, { gdprReturn: { entities: {} } }).sort()).toEqual(
+      ['assisted_selling:assisted_selling_store_settings', ...CONVERSATION_ENTITY_IDS].sort(),
+    )
 
     expect(() =>
       validateDataExitDeclaration('assisted_selling', {
@@ -126,28 +145,33 @@ describe('assisted_selling data-exit GDPR return declaration', () => {
     const declaredEntities = assistedSellingDataExit.gdprReturn?.entities ?? {}
     expect(Object.keys(declaredEntities)).toEqual([
       'assisted_selling:assisted_selling_store_settings',
+      ...CONVERSATION_ENTITY_IDS,
     ])
 
-    const [entry] = entities
-    const physicalColumns = new Set(Object.keys(entry.table.columns))
-    expect(physicalColumns.has('tenant_id')).toBe(true)
-    expect(entry.table.columns.tenant_id.nullable).not.toBe(true)
-    expect(physicalColumns.has('organization_id')).toBe(true)
-    expect(entry.table.columns.organization_id.nullable).not.toBe(true)
+    for (const entry of entities) {
+      const physicalColumns = new Set(Object.keys(entry.table.columns))
+      expect(physicalColumns.has('tenant_id')).toBe(true)
+      expect(entry.table.columns.tenant_id.nullable).not.toBe(true)
+      expect(physicalColumns.has('organization_id')).toBe(true)
+      expect(entry.table.columns.organization_id.nullable).not.toBe(true)
 
-    const policy = declaredEntities[entry.entityId]
-    expect(policy.allowNestedPaths).toBeUndefined()
-    for (const field of policy.allowFields) {
-      expect(physicalColumns.has(field)).toBe(true)
-      expect(field).not.toBe('tenant_id')
-      expect(SECRET_COLUMN_PATTERN.test(field)).toBe(false)
-      expect(entry.table.columns[field].type).not.toBe('bytea')
-      expect(/^jsonb?$/.test(entry.table.columns[field].type)).toBe(false)
+      const policy = declaredEntities[entry.entityId]
+      expect(policy.allowNestedPaths).toBeUndefined()
+      for (const field of policy.allowFields) {
+        expect(physicalColumns.has(field)).toBe(true)
+        expect(field).not.toBe('tenant_id')
+        expect(field).not.toBe('request_digest')
+        expect(SECRET_COLUMN_PATTERN.test(field)).toBe(false)
+        expect(entry.table.columns[field].type).not.toBe('bytea')
+        expect(/^jsonb?$/.test(entry.table.columns[field].type)).toBe(false)
+      }
+
+      const omitted = [...physicalColumns].filter((column) => !policy.allowFields.includes(column)).sort()
+      expect(omitted).toEqual([...OMITTED_COLUMNS[entry.entityId]].sort())
     }
 
-    // 15 allowlisted + 1 explicitly omitted (tenant_id) = 16 columns.
-    expect(policy.allowFields.length).toBe(15)
-    expect(physicalColumns.size).toBe(16)
+    const messagePolicy = declaredEntities['assisted_selling:assisted_selling_message']
+    expect(messagePolicy.allowFields.filter((field) => field.startsWith('ai_'))).toEqual([])
   })
 
   it('projects safe assisted_selling_store_settings fields while omitting tenant_id and undeclared extras', () => {

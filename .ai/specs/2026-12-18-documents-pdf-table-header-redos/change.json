@@ -1,0 +1,81 @@
+{
+  "id": "2026-12-18-documents-pdf-table-header-redos",
+  "title": "Quadratic regex in PDF export sanitizer lets an editor stall the server",
+  "track": "bug",
+  "ui": true,
+  "branch": "fix/documents-pdf-table-header-redos",
+  "stages": {
+    "diagnose": {
+      "status": "done",
+      "at": "2026-12-18T22:40:45.852Z"
+    },
+    "implement": {
+      "status": "pending"
+    },
+    "verify": {
+      "status": "pending"
+    },
+    "ship": {
+      "status": "pending"
+    }
+  },
+  "repro": {
+    "command": "cd packages/documents && npx jest --config jest.config.cjs src/modules/documents/__tests__/exportRequestPolicy.test.ts -t \"AC-\"",
+    "red": {
+      "state": "de5715e5e65f",
+      "code": 1,
+      "at": "2026-12-18T22:40:11.593Z"
+    },
+    "green": {
+      "state": "5f639f5fd347",
+      "at": "2026-12-18T22:40:58.480Z"
+    }
+  },
+  "gate": {
+    "state": "0551dde5190d",
+    "at": "2026-12-18T22:41:54.120Z",
+    "results": [
+      {
+        "command": "yarn build:packages",
+        "code": 0,
+        "seconds": 2
+      },
+      {
+        "command": "yarn generate",
+        "code": 0,
+        "seconds": 13
+      },
+      {
+        "command": "yarn build:packages",
+        "code": 0,
+        "seconds": 1
+      },
+      {
+        "command": "yarn i18n:check-sync",
+        "code": 0,
+        "seconds": 1
+      },
+      {
+        "command": "yarn i18n:check-values --baseline",
+        "code": 0,
+        "seconds": 1
+      },
+      {
+        "command": "yarn i18n:check-usage",
+        "code": 0,
+        "seconds": 4
+      },
+      {
+        "command": "yarn typecheck",
+        "code": 0,
+        "seconds": 2
+      },
+      {
+        "command": "yarn test",
+        "code": 1,
+        "seconds": 10
+      }
+    ],
+    "complete": false
+  }
+}
