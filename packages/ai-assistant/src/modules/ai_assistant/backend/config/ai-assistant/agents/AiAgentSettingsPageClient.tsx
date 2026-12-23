@@ -545,7 +545,7 @@ function MutationPolicySection({ agent }: { agent: AgentSettings }) {
   const hasChange = selected !== null && selected !== (currentOverride?.mutationPolicy ?? null)
 
   const save = React.useCallback(async () => {
-    if (!selected || isSaving) return
+    if (!selected || isSaving || selectedWouldEscalate) return
     setIsSaving(true)
     setState({ kind: 'idle' })
     try {
@@ -662,14 +662,15 @@ function MutationPolicySection({ agent }: { agent: AgentSettings }) {
             </p>
           </div>
         </div>
-        <StatusBadge
-          variant={mutationPolicyStatusMap[effectivePolicy] ?? 'neutral'}
-          dot
-          className="max-w-full whitespace-normal break-all"
-          data-ai-agent-mutation-policy-effective
-        >
-          {effectivePolicy}
-        </StatusBadge>
+        <span data-ai-agent-mutation-policy-effective>
+          <StatusBadge
+            variant={mutationPolicyStatusMap[effectivePolicy] ?? 'neutral'}
+            dot
+            className="max-w-full whitespace-normal break-all"
+          >
+            {effectivePolicy}
+          </StatusBadge>
+        </span>
       </header>
 
       <div className="mt-3 flex flex-col gap-3">
