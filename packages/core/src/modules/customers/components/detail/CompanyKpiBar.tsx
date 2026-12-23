@@ -78,11 +78,12 @@ type CompanyKpiBarProps = {
 export function CompanyKpiBar({ data, canViewDeals = true }: CompanyKpiBarProps) {
   const t = useT()
   const locale = useLocale()
-  const { vocabulary, isLoading: vocabularyLoading, isError: vocabularyError } = useDealStatusVocabulary()
-
   const needsVocabulary = data.kpis === undefined
-  const fallbackLoading = needsVocabulary && vocabularyLoading
-  const fallbackError = needsVocabulary && vocabularyError
+  const { vocabulary, isLoading: vocabularyLoading, isError: vocabularyError } = useDealStatusVocabulary({
+    enabled: canViewDeals && needsVocabulary,
+  })
+  const fallbackLoading = canViewDeals && needsVocabulary && vocabularyLoading
+  const fallbackError = canViewDeals && needsVocabulary && vocabularyError
 
   const activeDeals = React.useMemo(() => getActiveDeals(data.deals, vocabulary), [data.deals, vocabulary])
   const activeDealsValue = React.useMemo(
@@ -157,6 +158,7 @@ export function CompanyKpiBar({ data, canViewDeals = true }: CompanyKpiBarProps)
     },
     {
       id: 'activities',
+      requiresDealsAccess: false,
       title: t('customers.companies.dashboard.kpi.activities', 'ACTIVITIES'),
       value: data.kpis?.activityCount ?? data.interactions.length,
       trend: activityTrend,
@@ -174,6 +176,7 @@ export function CompanyKpiBar({ data, canViewDeals = true }: CompanyKpiBarProps)
     },
     {
       id: 'clientSince',
+      requiresDealsAccess: false,
       title: t('customers.companies.dashboard.kpi.clientSince', 'CLIENT SINCE'),
       value: clientTenureYears,
       formatValue: clientTenureYears !== null
@@ -191,7 +194,7 @@ export function CompanyKpiBar({ data, canViewDeals = true }: CompanyKpiBarProps)
     },
   ], [t, locale, activeDealsValue, dealTrend, dealCurrency, ltvCurrency, activeDealsCount, activityTrend, ltvValue, clientTenureYears, data.deals, data.interactions.length, data.kpis, canViewDeals, vocabulary, fallbackError, fallbackLoading])
 
-  const availableTiles = kpiTiles.filter((tile) => canViewDeals || !tile.requiresDealsAccess)
+  const availableTiles = canViewDeals ? kpiTiles : kpiTiles.filter((tile) => !tile.requiresDealsAccess)
   const visibleTiles = availableTiles.filter((tile) => !hiddenTiles.has(tile.id))
   const hiddenTileCount = availableTiles.length - visibleTiles.length
 

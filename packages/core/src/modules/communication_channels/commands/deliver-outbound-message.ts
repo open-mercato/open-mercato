@@ -4,7 +4,7 @@ import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { emitCommunicationChannelsEvent } from '../events'
 import { bumpChannelLifecycleGeneration } from '../lib/lifecycle-generation'
@@ -28,6 +28,7 @@ import { adoptProviderConversationRef, isOutboundConversationRef } from '../lib/
 import { resolveOutboundRouting } from '../lib/outbound-routing'
 import {
   AcceptedOutboundPersistenceError,
+  MAX_RECEIPT_PARTICIPANT_ERROR_LENGTH,
   acceptedOutboundDeliverySchema,
   reportAcceptedOutboundFailure,
   type AcceptedOutboundDelivery,
@@ -35,7 +36,15 @@ import {
 import type { ChannelNativeContent, SendMessageResult } from '../lib/adapter'
 import type { ChannelAdapterRegistry } from '../lib/registry'
 import { getUniqueViolationConstraint, isUniqueViolation } from '@open-mercato/shared/lib/db/pg-errors'
-import { Message, MessageObject } from '../../messages/data/entities'
+import { Message, MessageExternalParticipant, MessageObject } from '../../messages/data/entities'
+import {
+  DELIVERY_WINDOW_EXCEEDED_ERROR,
+  planTransientRetry,
+  recordExternalDeliverySummary,
+  settleExternalParticipants,
+  type ExternalParticipantSettlement,
+} from '../../messages/lib/externalParticipants'
+import { ensureMessagesEmailRetrySchedule } from '../../messages/lib/emailRetrySchedule'
 import { SEND_AS_USER_SOURCE_ENTITY_TYPE } from '../../messages/lib/messageSourceEntityTypes'
 import {
   defaultOutboundDenialMessage,
@@ -76,6 +85,16 @@ const deliverInputSchema = z.object({
    * after a 401 from the provider.
    */
   forceCredentialRefresh: z.boolean().optional(),
+  /**
+   * Delivers the "send separately" link of this participant. Omitted/null
+   * delivers the message's joint link (one send to every participant).
+   */
+  externalParticipantId: z.string().uuid().nullable().optional(),
+  /**
+   * Retry delay the worker wants for a transient failure on this attempt (its
+   * short in-process backoff). Omitted means the configured retry delay.
+   */
+  transientRetryDelayMs: z.number().int().nonnegative().optional(),
   acceptedDelivery: acceptedOutboundDeliverySchema.optional(),
 })
 
@@ -84,6 +103,8 @@ export type DeliverOutboundMessageInput = z.infer<typeof deliverInputSchema>
 export type DeliverOutboundMessageResult =
   | { status: 'no_channel_link' }
   | { status: 'already_delivered'; messageId: string; channelLinkId: string }
+  /** Every participant of the link is settled, or another delivery holds them until a later attempt. */
+  | { status: 'not_due'; messageId: string; channelLinkId: string }
   | {
       status: 'delivered'
       messageId: string
@@ -104,7 +125,14 @@ export type DeliverOutboundMessageResult =
        * forced credential refresh before giving up.
        */
       requiresReauth: boolean
+      /**
+       * Present when the link has participants: their state owns the retry
+       * schedule. `nextAttemptAt` (ISO) is set while any of them stays pending.
+       */
+      participantDelivery?: { nextAttemptAt: string | null }
     }
+
+const PARTICIPANT_CLAIM_LOCK_MS = 15 * 60 * 1000
 
 export const COMMUNICATION_CHANNELS_DELIVER_OUTBOUND_COMMAND_ID =
   'communication_channels.message.deliver_outbound'
@@ -186,13 +214,15 @@ async function recordClaimedDeliveryFailure(
     scope: DeliverOutboundMessageInput['scope']
     claimToken: string | null
     metadata: Record<string, unknown>
+    deliveryStatus?: 'pending' | 'failed'
   },
 ): Promise<boolean> {
   const nowIso = new Date().toISOString()
+  const targetStatus = args.deliveryStatus ?? 'failed'
   const updated = await executeScopedSql<{ id: string }>(
     em,
     `UPDATE message_channel_links
-        SET delivery_status = 'failed',
+        SET delivery_status = ?::text,
             channel_metadata = ?::jsonb
       WHERE id = ?::uuid
         AND tenant_id = ?::uuid
@@ -210,6 +240,7 @@ async function recordClaimedDeliveryFailure(
         )
       RETURNING id`,
     [
+      targetStatus,
       JSON.stringify(omitDeliveryClaim(args.metadata)),
       args.linkId,
       args.scope.tenantId,
@@ -222,6 +253,35 @@ async function recordClaimedDeliveryFailure(
     ],
   )
   return Array.isArray(updated) && updated.length > 0
+}
+
+function addressSet(value: unknown): Set<string> {
+  if (!Array.isArray(value)) return new Set()
+  return new Set(
+    value
+      .map((entry) => (typeof entry === 'string' ? entry : (entry as { address?: unknown } | null)?.address))
+      .filter((entry): entry is string => typeof entry === 'string')
+      .map((entry) => entry.trim().toLowerCase()),
+  )
+}
+
+/**
+ * Splits the link's participants by the provider's verdict. Adapters that report
+ * per-address results (SMTP/IMAP `metadata.accepted`/`rejected`) decide per
+ * participant; a whole-message acceptance (Gmail, test-seed) marks all of them sent.
+ */
+export function splitParticipantsByDeliveryResult<T extends { email: string }>(
+  participants: T[],
+  resultMetadata: Record<string, unknown> | undefined,
+): { sent: T[]; rejected: T[] } {
+  const rejectedAddresses = addressSet(resultMetadata?.rejected)
+  const sent: T[] = []
+  const rejected: T[] = []
+  for (const participant of participants) {
+    if (rejectedAddresses.has(participant.email.trim().toLowerCase())) rejected.push(participant)
+    else sent.push(participant)
+  }
+  return { sent, rejected }
 }
 
 type CredentialsServiceLike = {
@@ -248,7 +308,8 @@ type IntegrationLogLike = {
  * Steps (SPEC-045d §7):
  *   1. Re-fetch the Message by ID. Bail if internal-only (no ChannelThreadMapping).
  *   2. Resolve channel + adapter + credentials.
- *   3. Idempotently upsert a 'pending' MessageChannelLink (unique on `messageId`).
+ *   3. Idempotently upsert a 'pending' MessageChannelLink — one joint link per
+ *      message, or one per participant for a "send separately" delivery.
  *      Skip if a 'sent'/'delivered' link already exists.
  *   4. Refresh credentials when OAuth + near expiry (or when caller forces it).
  *   5. Call `adapter.convertOutbound(...)` → channel-native content.
@@ -258,8 +319,12 @@ type IntegrationLogLike = {
  *      emit `.delivery_failed`. The worker decides whether to retry based on
  *      `result.transient`.
  *
- * The unique link guards concurrent link creation. Once a provider accepts a
- * send, worker retries resume persistence from the accepted delivery receipt.
+ * Idempotency: the partial unique indexes on `message_channel_links`
+ * (`message_id` for the joint link, `(message_id, external_participant_id)` per participant)
+ * guard concurrent link creation, so a repeated subscriber fire cannot open a
+ * second link. Once a provider accepts a send, worker retries resume persistence
+ * from the accepted delivery receipt — including the participant settlement —
+ * instead of sending again.
  */
 const deliverOutboundMessageCommand: CommandHandler<
   DeliverOutboundMessageInput,
@@ -297,17 +362,13 @@ const deliverOutboundMessageCommand: CommandHandler<
       return NO_THREAD_MAPPING_RESULT
     }
 
-    let link = await findOneWithDecryption(
-      em,
-      MessageChannelLink,
-      {
-        messageId: message.id,
-        tenantId: input.scope.tenantId,
-        organizationId: input.scope.organizationId ?? null,
-      },
-      undefined,
-      dscope,
-    )
+    const linkFilter = {
+      messageId: message.id,
+      externalParticipantId: input.externalParticipantId ?? null,
+      tenantId: input.scope.tenantId,
+      organizationId: input.scope.organizationId ?? null,
+    }
+    let link = await findOneWithDecryption(em, MessageChannelLink, linkFilter, undefined, dscope)
 
     if (link && DELIVERED_LINK_STATUSES.includes(link.deliveryStatus)) {
       return { status: 'already_delivered', messageId: message.id, channelLinkId: link.id }
@@ -346,6 +407,7 @@ const deliverOutboundMessageCommand: CommandHandler<
     if (!link) {
       link = em.create(MessageChannelLink, {
         messageId: message.id,
+        externalParticipantId: input.externalParticipantId ?? null,
         externalConversationId: mapping.externalConversationId,
         providerKey: channel.providerKey,
         channelType: channel.channelType,
@@ -361,22 +423,13 @@ const deliverOutboundMessageCommand: CommandHandler<
         // Concurrency guard: the link lookup above is not atomic with this
         // insert, so two deliveries of the same message (a replayed
         // `messages.message.sent`, or an overlapping worker retry) can both
-        // reach here. The `message_channel_links_message_uq` index rejects the
+        // reach here. The partial unique index on `(message_id)` for a joint
+        // link, or `(message_id, external_participant_id)` for a separate one, rejects the
         // loser with a 23505. Defer to the winning job — re-read its link on a
         // fresh fork and report `already_delivered` — instead of re-invoking the
         // adapter (double send) or letting the raw error dead-letter the job.
         if (isUniqueViolation(flushErr)) {
-          const winner = await findOneWithDecryption(
-            em.fork(),
-            MessageChannelLink,
-            {
-              messageId: message.id,
-              tenantId: input.scope.tenantId,
-              organizationId: input.scope.organizationId ?? null,
-            },
-            undefined,
-            dscope,
-          )
+          const winner = await findOneWithDecryption(em.fork(), MessageChannelLink, linkFilter, undefined, dscope)
           if (winner) {
             return {
               status: 'already_delivered',
@@ -388,6 +441,48 @@ const deliverOutboundMessageCommand: CommandHandler<
         throw flushErr
       }
     }
+
+    // Participants are the source of truth for addressing: one for a separate
+    // link, all still-pending ones for a joint link. The claim pushes their
+    // `next_attempt_at` past a lock window so a retry-tick duplicate cannot send
+    // twice. Legacy messages without status-bearing participant rows keep the
+    // recipients stored on the link.
+    const participantScope = {
+      messageId: message.id,
+      tenantId: input.scope.tenantId,
+      organizationId: input.scope.organizationId ?? null,
+    }
+    const linkParticipantFilter = {
+      ...participantScope,
+      ...(link.externalParticipantId ? { id: link.externalParticipantId } : {}),
+    }
+    const claimNow = new Date()
+    const claimUntil = new Date(claimNow.getTime() + PARTICIPANT_CLAIM_LOCK_MS)
+    const claimedCount = await em.nativeUpdate(
+      MessageExternalParticipant,
+      {
+        ...linkParticipantFilter,
+        deliveryStatus: 'pending',
+        $or: [{ nextAttemptAt: null }, { nextAttemptAt: { $lte: claimNow } }],
+      },
+      { nextAttemptAt: claimUntil },
+    )
+    const claimedUntil = claimedCount > 0 ? claimUntil : null
+    if (!claimedUntil && (await em.count(MessageExternalParticipant, { ...linkParticipantFilter, deliveryStatus: { $ne: null } })) > 0) {
+      return { status: 'not_due', messageId: message.id, channelLinkId: link.id }
+    }
+    const participants = await findWithDecryption(
+      em,
+      MessageExternalParticipant,
+      claimedUntil ? { ...linkParticipantFilter, deliveryStatus: 'pending', nextAttemptAt: claimedUntil } : linkParticipantFilter,
+      { orderBy: { createdAt: 'asc' } },
+      dscope,
+    )
+    const participantAddresses = (role: MessageExternalParticipant['role']) =>
+      participants.filter((participant) => participant.role === role).map((participant) => participant.email)
+    const participantRouting = participants.length > 0
+      ? { to: participantAddresses('to'), cc: participantAddresses('cc'), bcc: participantAddresses('bcc') }
+      : null
 
     if (!adapter) {
       const { lastErrorMetadata: _lastErrorMetadata, ...previousMetadata } = link.channelMetadata ?? {}
@@ -401,6 +496,13 @@ const deliverOutboundMessageCommand: CommandHandler<
         requiresReauth: false,
       }
       await em.flush()
+      const settlement = participants.length > 0
+        ? { failed: participants.map((participant) => ({ id: participant.id, error })) }
+        : null
+      if (settlement) {
+        await settleExternalParticipants(em, participantScope, settlement, { claimedUntil })
+        await recordExternalDeliverySummary(em, participantScope, { error })
+      }
       const failure = {
         messageId: message.id,
         channelLinkId: link.id,
@@ -420,7 +522,12 @@ const deliverOutboundMessageCommand: CommandHandler<
         },
         { persistent: true },
       )
-      return { status: 'failed', ...failure, requiresReauth: false }
+      return {
+        status: 'failed',
+        ...failure,
+        requiresReauth: false,
+        ...(settlement ? { participantDelivery: { nextAttemptAt: null } } : {}),
+      }
     }
 
     // (2 cont.) Decrypted credentials via the integrations module (if available).
@@ -545,6 +652,7 @@ const deliverOutboundMessageCommand: CommandHandler<
     // (5) + (6) Convert + send.
     let converted: ChannelNativeContent
     let sendResult: SendMessageResult
+    let participantOutcome: { sent: MessageExternalParticipant[]; rejected: MessageExternalParticipant[] }
     try {
       const outboundPayload = (link.channelPayload as Record<string, unknown> | null) ?? {}
       const outboundHtml = typeof outboundPayload.html === 'string' ? outboundPayload.html : null
@@ -812,6 +920,7 @@ const deliverOutboundMessageCommand: CommandHandler<
           // or a parent that does not resolve — is exactly the one a caller
           // controls.
           ...stripCallerReplyTargeting(omitOutboundAttachments(baseMetadata)),
+          ...(participantRouting ?? {}),
           references: mergedReferences,
           ...(threadToken ? { omThreadToken: threadToken } : {}),
           ...(replyToExternalId ? { replyToExternalId } : {}),
@@ -834,7 +943,7 @@ const deliverOutboundMessageCommand: CommandHandler<
 
       // NOTE — at-least-once delivery (accepted v1 semantics). This provider
       // send is a non-transactional external side effect. The terminal-status
-      // short-circuit above and the `message_channel_links_message_uq` index
+      // short-circuit above and the per-link partial unique indexes
       // prevent duplicate link records and re-sends after a *completed*
       // delivery, but if the process crashes in the narrow window between this
       // call returning and recording the accepted outcome, the link stays `pending`
@@ -853,14 +962,37 @@ const deliverOutboundMessageCommand: CommandHandler<
         metadata: converted.metadata,
       })
 
-      if (sendResult.status === 'failed') {
+      const resultMetadata = sendResult.metadata as Record<string, unknown> | undefined
+      participantOutcome = splitParticipantsByDeliveryResult(participants, resultMetadata)
+      // A partial rejection (SMTP/IMAP report the accepted/rejected split) is a
+      // send: the accepted participants got the mail, only the rejected ones fail.
+      const partiallyAccepted =
+        sendResult.status === 'failed' && addressSet(resultMetadata?.accepted).size > 0 && participantOutcome.sent.length > 0
+      if (sendResult.status === 'failed' && !partiallyAccepted) {
         failedSendResult = sendResult
-        throw new Error(sendResult.error ?? `Adapter '${adapter.providerKey}' reported send failure`)
+        throw Object.assign(new Error(sendResult.error ?? `Adapter '${adapter.providerKey}' reported send failure`), {
+          ...(sendResult.transient !== undefined ? { transient: sendResult.transient } : {}),
+          ...(sendResult.retryAt ? { retryAt: sendResult.retryAt } : {}),
+        })
       }
     } catch (sendErr) {
       // (8) Failure path — classify, persist, emit, return.
       const classification = classifyOutboundError(sendErr)
       const requiresReauth = isReauthError(classification)
+      const providerRetryAt = (sendErr as { retryAt?: unknown } | null)?.retryAt
+      const settlement = participants.length > 0
+        ? planParticipantFailure(participants.map((participant) => participant.id), {
+            error: classification.message,
+            transient: classification.transient,
+            requiresReauth,
+            forcedRefresh: Boolean(input.forceCredentialRefresh),
+            messageSentAt: message.sentAt ?? null,
+            retryAt: providerRetryAt instanceof Date ? providerRetryAt : undefined,
+            delayMs: input.transientRetryDelayMs,
+          })
+        : null
+      const retries = settlement?.retry ?? []
+      const nextDeliveryStatus: 'pending' | 'failed' = retries.length > 0 ? 'pending' : 'failed'
       const { lastErrorMetadata: _lastErrorMetadata, ...previousMetadata } = omitDeliveryClaim(link.channelMetadata ?? undefined)
       const externalMessageId = stringOrUndefined(failedSendResult?.externalMessageId)
       const messageId = stripBrackets(stringOrUndefined(failedSendResult?.metadata?.messageId) ?? externalMessageId)
@@ -879,6 +1011,7 @@ const deliverOutboundMessageCommand: CommandHandler<
         scope: dscope,
         claimToken: activeClaimToken,
         metadata: nextFailureMetadata,
+        deliveryStatus: nextDeliveryStatus,
       })
       if (!failureRecorded) {
         return { status: 'already_delivered', messageId: message.id, channelLinkId: link.id }
@@ -893,8 +1026,20 @@ const deliverOutboundMessageCommand: CommandHandler<
         bumpChannelLifecycleGeneration(channel, { status: 'requires_reauth' })
         await em.flush()
       }
-      link.deliveryStatus = 'failed'
+      link.deliveryStatus = nextDeliveryStatus
       link.channelMetadata = nextFailureMetadata
+
+      if (settlement) {
+        await settleExternalParticipants(em, participantScope, settlement, { claimedUntil })
+        if (retries.length === 0) {
+          await recordExternalDeliverySummary(em, participantScope, { error: classification.message })
+        } else {
+          await ensureMessagesEmailRetrySchedule(ctx.container, {
+            tenantId: input.scope.tenantId,
+            organizationId: input.scope.organizationId ?? null,
+          })
+        }
+      }
 
       try {
         await integrationLog?.error?.({
@@ -952,15 +1097,35 @@ const deliverOutboundMessageCommand: CommandHandler<
         error: classification.message,
         transient: classification.transient,
         requiresReauth,
+        ...(settlement
+          ? {
+              participantDelivery: {
+                nextAttemptAt: retries.length > 0
+                  ? new Date(Math.min(...retries.map((entry) => entry.nextAttemptAt.getTime()))).toISOString()
+                  : null,
+              },
+            }
+          : {}),
       }
     }
 
     const providerMessageId = stringOrUndefined(sendResult.metadata?.providerMessageId)
+    const rejectionSettlement = planRejectedParticipants(participantOutcome.rejected, {
+      error: (sendResult.error ?? 'Rejected by the mail server').slice(0, MAX_RECEIPT_PARTICIPANT_ERROR_LENGTH),
+      transientAddresses: addressSet((sendResult.metadata as Record<string, unknown> | undefined)?.rejectedTransient),
+      messageSentAt: message.sentAt ?? null,
+      retryAt: sendResult.retryAt,
+    })
     const receipt: AcceptedOutboundDelivery = {
       messageId: message.id,
       channelLinkId: link.id,
       channelId: channel.id,
-      status: sendResult.status === 'sent' ? 'sent' : 'queued',
+      // A partially accepted send (status `failed`) reaches this point as a send. While a
+      // temporarily refused recipient awaits its retry the link stays pending, so the
+      // retry tick can deliver to that recipient alone through this link.
+      status: rejectionSettlement.retry?.length
+        ? 'pending'
+        : sendResult.status === 'queued' ? 'queued' : 'sent',
       externalMessageId: sendResult.externalMessageId,
       ...(providerMessageId ? { providerMessageId } : {}),
       providerConversationId: stringOrUndefined(sendResult.conversationId),
@@ -972,11 +1137,83 @@ const deliverOutboundMessageCommand: CommandHandler<
           sendResult.externalMessageId,
       ),
       providerTimestamp: new Date().toISOString(),
+      ...(participantRouting
+        ? {
+            participants: {
+              claimedUntil: claimedUntil ? claimedUntil.toISOString() : null,
+              to: participantRouting.to,
+              cc: participantRouting.cc,
+              sent: participantOutcome.sent.map((participant) => participant.id),
+              failed: rejectionSettlement.failed ?? [],
+              retry: (rejectionSettlement.retry ?? []).map((entry) => ({
+                ...entry,
+                nextAttemptAt: entry.nextAttemptAt.toISOString(),
+              })),
+            },
+          }
+        : {}),
     }
     return persistAcceptedDelivery(em, {
       message, link, mapping, channel, scope: dscope, receipt, convertedMetadata: converted.metadata,
     })
   },
+}
+
+/**
+ * Participant outcome of a failed link delivery. A reauth failure is retried once
+ * right away (the worker forces a credential refresh) and fails every participant
+ * once that refresh did not help; a transient failure waits for the provider's
+ * retry time or the delay, inside the delivery window; anything else fails.
+ */
+export function planParticipantFailure(
+  participantIds: string[],
+  failure: {
+    error: string
+    transient: boolean
+    requiresReauth: boolean
+    forcedRefresh: boolean
+    messageSentAt: Date | null
+    retryAt?: Date
+    delayMs?: number
+  },
+  now: Date = new Date(),
+): ExternalParticipantSettlement {
+  const failAll = (error: string): ExternalParticipantSettlement => ({ failed: participantIds.map((id) => ({ id, error })) })
+  if (failure.requiresReauth) {
+    return failure.forcedRefresh
+      ? failAll(failure.error)
+      : { retry: participantIds.map((id) => ({ id, error: failure.error, nextAttemptAt: now })) }
+  }
+  if (!failure.transient) return failAll(failure.error)
+  const plan = planTransientRetry({ messageSentAt: failure.messageSentAt, retryAt: failure.retryAt, delayMs: failure.delayMs, now })
+  if ('expired' in plan) return failAll(DELIVERY_WINDOW_EXCEEDED_ERROR)
+  return { retry: participantIds.map((id) => ({ id, error: failure.error, nextAttemptAt: plan.nextAttemptAt })) }
+}
+
+/**
+ * Outcome of the recipients a partially accepted send did not reach. A recipient the
+ * relay refused temporarily (SMTP 4xx, reported in `metadata.rejectedTransient`) is
+ * retried inside the delivery window; every other rejection is final.
+ */
+export function planRejectedParticipants(
+  rejected: Array<{ id: string; email: string }>,
+  context: { error: string; transientAddresses: Set<string>; messageSentAt: Date | null; retryAt?: Date },
+  now: Date = new Date(),
+): Pick<ExternalParticipantSettlement, 'failed' | 'retry'> {
+  const isTransient = (participant: { email: string }) => context.transientAddresses.has(participant.email.trim().toLowerCase())
+  const permanent = rejected.filter((participant) => !isTransient(participant))
+  const transient = rejected.filter(isTransient)
+  const transientPlan = transient.length > 0
+    ? planParticipantFailure(
+      transient.map((participant) => participant.id),
+      { error: context.error, transient: true, requiresReauth: false, forcedRefresh: false, messageSentAt: context.messageSentAt, retryAt: context.retryAt },
+      now,
+    )
+    : {}
+  return {
+    failed: [...permanent.map((participant) => ({ id: participant.id, error: context.error })), ...(transientPlan.failed ?? [])],
+    ...(transientPlan.retry?.length ? { retry: transientPlan.retry } : {}),
+  }
 }
 
 type AcceptedDeliveryContext = {
@@ -1002,12 +1239,19 @@ function applyAcceptedDelivery(
   if (channel.status === 'requires_reauth' || channel.status === 'error') {
     bumpChannelLifecycleGeneration(channel, { status: 'connected' })
   }
-  const { providerConversationId, providerMessageId } = receipt
+  const { providerConversationId, providerMessageId, participants } = receipt
   link.deliveryStatus = receipt.status
   link.externalMessageId = externalRowId
-  link.channelMetadata = {
+  // The actual per-link to/cc stay on the link as a snapshot for the CRM
+  // enricher (`toAddresses`/`ccAddresses`); bcc is never written back.
+  const deliveredMetadata: Record<string, unknown> = {
     ...omitDeliveryClaim(link.channelMetadata ?? undefined),
     ...omitRawMessage(convertedMetadata),
+    ...(participants ? { to: participants.to, cc: participants.cc } : {}),
+  }
+  if (participants) delete deliveredMetadata.bcc
+  link.channelMetadata = {
+    ...deliveredMetadata,
     externalMessageId: receipt.externalMessageId,
     messageId: receipt.messageIdHeader,
     ...(providerMessageId ? { providerMessageId } : {}),
@@ -1126,6 +1370,20 @@ async function recordDeliveryOnStoredProviderCopy(
           return notAttributed
         }
       }
+      if (receipt.participants) {
+        const participantScope = { messageId: receipt.messageId, tenantId: scope.tenantId, organizationId: scope.organizationId }
+        await settleExternalParticipants(
+          tx,
+          participantScope,
+          {
+            sent: receipt.participants.sent,
+            failed: receipt.participants.failed,
+            retry: receipt.participants.retry.map((entry) => ({ ...entry, nextAttemptAt: new Date(entry.nextAttemptAt) })),
+          },
+          { claimedUntil: receipt.participants.claimedUntil ? new Date(receipt.participants.claimedUntil) : null },
+        )
+        await recordExternalDeliverySummary(tx, participantScope, { sentAt: new Date(receipt.providerTimestamp) })
+      }
       applyAcceptedDelivery(lockedLink, freshChannel, receipt, storedCopy.id, convertedMetadata)
       await tx.flush()
       return { outcome: 'recorded', externalRowId: storedCopy.id }
@@ -1154,7 +1412,7 @@ async function persistAcceptedDelivery(
   // deliveredExternalRowId` before the flush would silently persist NULL on the
   // link's FK. Mirrors the inbound ingest path (ingest-inbound-message.ts).
   let deliveredExternalRowId: string = randomUUID()
-  const { providerConversationId } = receipt
+  const { providerConversationId, participants } = receipt
   try {
     await em.begin()
     const lockedLinks = await executeScopedSql<{ delivery_status: string }>(
@@ -1171,6 +1429,20 @@ async function persistAcceptedDelivery(
     if (lockedStatus && DELIVERED_LINK_STATUSES.includes(lockedStatus)) {
       await em.rollback()
       return { status: 'already_delivered', messageId: message.id, channelLinkId: link.id }
+    }
+    if (participants) {
+      const participantScope = { messageId: message.id, tenantId: scope.tenantId, organizationId: scope.organizationId }
+      await settleExternalParticipants(
+        em,
+        participantScope,
+        {
+          sent: participants.sent,
+          failed: participants.failed,
+          retry: participants.retry.map((entry) => ({ ...entry, nextAttemptAt: new Date(entry.nextAttemptAt) })),
+        },
+        { claimedUntil: participants.claimedUntil ? new Date(participants.claimedUntil) : null },
+      )
+      await recordExternalDeliverySummary(em, participantScope, { sentAt: new Date(receipt.providerTimestamp) })
     }
     const externalMessage = em.create(ExternalMessage, {
       id: deliveredExternalRowId,

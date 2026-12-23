@@ -190,7 +190,7 @@ describe('admin customer-user detail routes — target organization scope', () =
 
     expect(res.status).toBe(200)
     await expect(res.json()).resolves.toEqual({ ok: true })
-    expect(mockSoftDelete).toHaveBeenCalledWith(userId, { tenantId, organizationId: orgId })
+    expect(mockSoftDelete).toHaveBeenCalledWith(userId, { tenantId, organizationId: orgId }, { deletedBy: adminId })
     expect(mockRevokeAllUserSessions).toHaveBeenCalledWith(userId)
     expect(mockInvalidateUserCache).toHaveBeenCalledWith(userId)
     expect(mockEmit).toHaveBeenCalledWith('customer_accounts.user.deleted', {
@@ -199,7 +199,7 @@ describe('admin customer-user detail routes — target organization scope', () =
       tenantId,
       organizationId: orgId,
       deletedBy: adminId,
-    }, { tenantId, organizationId: orgId })
+    }, { tenantId, organizationId: orgId, persistent: true })
   })
 
   it('returns 404 without querying users when the caller has no accessible organization', async () => {
@@ -263,7 +263,7 @@ describe('admin customer-user detail routes — target organization scope', () =
     const res = await DELETE(buildMethodRequest('DELETE'), { params: { id: userId } })
 
     expect(res.status).toBe(200)
-    expect(mockSoftDelete).toHaveBeenCalledWith(userId, { tenantId, organizationId: foreignOrgId })
+    expect(mockSoftDelete).toHaveBeenCalledWith(userId, { tenantId, organizationId: foreignOrgId }, { deletedBy: adminId })
     expect(mockRevokeAllUserSessions).toHaveBeenCalledWith(userId)
   })
 

@@ -12,6 +12,7 @@ import {
 } from 'kysely'
 import { applyMessageParticipantScope, type MessagesParticipantScopeDatabase } from '../../../messages/lib/participantScope'
 import { buildChannelInboxPredicate } from '../../lib/channel-inbox-predicate'
+import { buildInboundMessagePredicate } from '../../lib/inbound-message-predicate'
 
 const findEnricher = (id: string): ResponseEnricher => {
   const e = enrichers.find((x) => x.id === id)
@@ -25,7 +26,9 @@ function makeParticipantQuery(rows: Array<{ id: string }>) {
     on: jest.fn(() => joinBuilder),
   }
   const expressionBuilder: any = jest.fn((...args: unknown[]) => args)
-  expressionBuilder.or = jest.fn((expressions: unknown[]) => expressions)
+  expressionBuilder.or = jest.fn((expressions: unknown[]) => ({ or: expressions }))
+  expressionBuilder.and = jest.fn((expressions: unknown[]) => ({ and: expressions }))
+  expressionBuilder.not = jest.fn((expression: unknown) => ({ not: expression }))
   const query: any = {
     selectFrom: jest.fn(() => query),
     leftJoin: jest.fn((_table: string, join: (builder: any) => unknown) => {
@@ -327,7 +330,9 @@ describe('message-channel enricher — participant scope agrees with the list ro
       on: (...args: unknown[]) => { on.push(args); return joinBuilder },
     }
     const expressionBuilder: any = (...args: unknown[]) => { or.push(args); return args }
-    expressionBuilder.or = (expressions: unknown[]) => expressions
+    expressionBuilder.or = (expressions: unknown[]) => ({ or: expressions })
+    expressionBuilder.and = (expressions: unknown[]) => ({ and: expressions })
+    expressionBuilder.not = (expression: unknown) => ({ not: expression })
     const query: any = {
       selectFrom: () => query,
       leftJoin: (_table: string, join: (builder: any) => unknown) => { join(joinBuilder); return query },
@@ -359,20 +364,16 @@ describe('message-channel enricher — participant scope agrees with the list ro
       container: { resolve: () => null },
     } as any)
 
-    // Both must emit the exact same sender-OR-recipient predicate — a drift in
+    // Both must emit the exact same author-OR-recipient predicate — a drift in
     // either call site would break this equality.
     expect(enricherRecorder.signature()).toEqual(routeRecorder.signature())
-    expect(routeRecorder.signature()).toEqual({
-      onRef: [['m.id', '=', 'r.message_id']],
-      on: [
-        ['r.recipient_user_id', '=', 'user-1'],
-        ['r.deleted_at', 'is', null],
-      ],
-      or: [
-        ['m.sender_user_id', '=', 'user-1'],
-        ['r.message_id', 'is not', null],
-      ],
-    })
+    expect(routeRecorder.signature().onRef).toEqual([['m.id', '=', 'r.message_id']])
+    expect(routeRecorder.signature().on).toEqual([
+      ['r.recipient_user_id', '=', 'user-1'],
+      ['r.deleted_at', 'is', null],
+    ])
+    expect(routeRecorder.signature().or).toContainEqual(['m.sender_user_id', '=', 'user-1'])
+    expect(routeRecorder.signature().or).toContainEqual(['r.message_id', 'is not', null])
   })
 })
 
@@ -439,6 +440,41 @@ describe('message-channel enricher — channel-inbox widening follows the list r
     const { recorded } = await run({ granted: true, hub: false })
 
     expect(recorded[0]!.sql).not.toContain('channel_thread_mappings')
+  })
+
+  it('excludes technical senders via inbound predicate while keeping recipient participation intact (#13873)', async () => {
+    const recorded: CompiledQuery[] = []
+    const db = new Kysely<MessagesParticipantScopeDatabase>({
+      dialect: {
+        createAdapter: () => new PostgresAdapter(),
+        createDriver: () => new DummyDriver(),
+        createQueryCompiler: () => new PostgresQueryCompiler(),
+        createIntrospector: (instance) => new PostgresIntrospector(instance),
+      },
+      log: (event) => {
+        if (event.level === 'query') recorded.push(event.query)
+      },
+    })
+    const container = {
+      resolve: (name: string) => {
+        if (name === 'rbacService') return { userHasAllFeatures: jest.fn(async () => false) }
+        if (name === 'communicationChannelsBuildInboundMessagePredicate') return buildInboundMessagePredicate
+        return null
+      },
+    }
+    const enricher = findEnricher('communication_channels.message-channel')
+    await enricher.enrichMany!([{ id: 'm1' }], {
+      organizationId: 'org',
+      tenantId: 'tenant',
+      userId: 'user-1',
+      em: { find: jest.fn(async () => []), getKysely: () => db },
+      container,
+    })
+
+    const text = recorded[0]!.sql.replace(/\s+/g, ' ')
+    expect(text).toContain('not exists (select 1 as "one" from "message_channel_links" as "mcl_in"')
+    expect(text).toContain('"r"."message_id" is not null')
+    expect(recorded[0]!.parameters).toContain('inbound')
   })
 })
 
