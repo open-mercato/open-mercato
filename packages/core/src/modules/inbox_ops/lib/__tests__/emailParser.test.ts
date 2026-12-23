@@ -1,6 +1,6 @@
 /** @jest-environment node */
 
-import { parseInboundEmail } from '../emailParser'
+import { MAX_ADDRESS_FIELD_LENGTH, parseAddressListField, parseInboundEmail } from '../emailParser'
 
 describe('parseInboundEmail', () => {
   it('parses basic email fields', () => {
@@ -200,5 +200,53 @@ describe('parseInboundEmail', () => {
     })
 
     expect(result.from).toEqual({ name: 'Doe, John', email: 'john@example.com' })
+  })
+
+  it('preserves display names with single quotes or embedded angle brackets', () => {
+    expect(parseAddressListField("'Alice Smith' <alice@example.com>")).toEqual([
+      { name: 'Alice Smith', email: 'alice@example.com' },
+    ])
+    expect(parseAddressListField('Team <ops> <ops@example.com>')).toEqual([
+      { name: 'Team <ops>', email: 'ops@example.com' },
+    ])
+  })
+
+  it('rejects oversized address inputs including 32,000 spaces and 32,000 angle brackets in linear time', () => {
+    const longSpaces = `a${' '.repeat(32_000)}b`
+    const longOpenAngles = '<'.repeat(32_000)
+    const longOpenAnglesClosed = `${'<'.repeat(32_000)}>`
+
+    const startedAt = performance.now()
+    expect(parseAddressListField(longSpaces)).toEqual([])
+    expect(parseAddressListField(longOpenAngles)).toEqual([])
+    expect(parseAddressListField(longOpenAnglesClosed)).toEqual([])
+    expect(parseInboundEmail({ from: longSpaces, to: longOpenAngles }).from).toEqual({ email: '' })
+    const elapsedMs = performance.now() - startedAt
+
+    expect(elapsedMs).toBeLessThan(100)
+  })
+
+  it('handles near-limit runs of spaces and angle brackets without quadratic backtracking', () => {
+    const nearLimitSpaces = `a${' '.repeat(MAX_ADDRESS_FIELD_LENGTH - 2)}b`
+    const nearLimitAngles = `${'<'.repeat(MAX_ADDRESS_FIELD_LENGTH - 1)}>`
+    const validAtLimit = `${'A'.repeat(MAX_ADDRESS_FIELD_LENGTH - ' <ops@example.com>'.length)} <ops@example.com>`
+    const overLimit = `${'A'.repeat(MAX_ADDRESS_FIELD_LENGTH - ' <ops@example.com>'.length + 1)} <ops@example.com>`
+
+    expect(validAtLimit.length).toBe(MAX_ADDRESS_FIELD_LENGTH)
+    expect(overLimit.length).toBe(MAX_ADDRESS_FIELD_LENGTH + 1)
+
+    const startedAt = performance.now()
+    expect(parseAddressListField(nearLimitSpaces)).toEqual([{ email: nearLimitSpaces }])
+    expect(parseAddressListField(nearLimitAngles)).toEqual([{ email: nearLimitAngles }])
+    expect(parseAddressListField(validAtLimit)).toEqual([
+      { name: 'A'.repeat(MAX_ADDRESS_FIELD_LENGTH - ' <ops@example.com>'.length), email: 'ops@example.com' },
+    ])
+    expect(parseAddressListField(overLimit)).toEqual([])
+    expect(parseAddressListField(['John Doe <john@example.com>', `a${' '.repeat(32_000)}b`])).toEqual([
+      { name: 'John Doe', email: 'john@example.com' },
+    ])
+    const elapsedMs = performance.now() - startedAt
+
+    expect(elapsedMs).toBeLessThan(100)
   })
 })

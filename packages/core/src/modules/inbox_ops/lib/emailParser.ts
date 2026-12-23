@@ -111,37 +111,71 @@ export function legacyContentHash(email: ParsedEmail): string {
   return createHash('sha256').update(input.toLowerCase().replace(/\s+/g, ' ').trim()).digest('hex')
 }
 
+export const MAX_ADDRESS_FIELD_LENGTH = 1000
+
+function stripSurroundingQuotes(value: string): string {
+  let start = 0
+  let end = value.length
+  if (start < end && (value[start] === '"' || value[start] === "'")) start++
+  if (start < end && (value[end - 1] === '"' || value[end - 1] === "'")) end--
+  return value.slice(start, end)
+}
+
 function parseAddressField(value: string | undefined | null): { name?: string; email: string } {
-  if (!value) return { email: '' }
-  const match = value.match(/^(.*?)\s*<([^>]+)>$/)
-  if (match) {
-    return { name: match[1].trim().replace(/(?:^["']|["']$)/g, ''), email: match[2].trim().toLowerCase() }
+  if (!value || value.length > MAX_ADDRESS_FIELD_LENGTH) return { email: '' }
+  const trimmed = value.trim()
+  if (!trimmed) return { email: '' }
+
+  if (trimmed.endsWith('>')) {
+    const openIndex = trimmed.lastIndexOf('<')
+    if (openIndex !== -1) {
+      const inside = trimmed.slice(openIndex + 1, -1)
+      if (inside.length > 0 && !inside.includes('>')) {
+        const rawName = trimmed.slice(0, openIndex).trim()
+        return {
+          name: stripSurroundingQuotes(rawName),
+          email: inside.trim().toLowerCase(),
+        }
+      }
+    }
   }
-  return { email: value.trim().toLowerCase() }
+
+  return { email: trimmed.toLowerCase() }
 }
 
 export function parseAddressListField(value: string | string[] | undefined | null): { name?: string; email: string }[] {
   if (!value) return []
-  const list: string[] = []
+  const results: { name?: string; email: string }[] = []
+  const pushSegment = (entry: string, start: number, end: number) => {
+    if (end <= start) return
+    if (end - start > MAX_ADDRESS_FIELD_LENGTH) return
+    const parsed = parseAddressField(entry.slice(start, end))
+    if (parsed.email) results.push(parsed)
+  }
+
   for (const entry of Array.isArray(value) ? value : [value]) {
     if (typeof entry !== 'string') continue
+    if (!entry.includes(',')) {
+      pushSegment(entry, 0, entry.length)
+      continue
+    }
     // A quoted display name may contain a comma, even in a single To field.
     let quoted = false
     let start = 0
-    for (let i = 0; i < entry.length; i++) {
-      if (quoted && entry[i] === '\\') {
-        i++
+    for (let index = 0; index < entry.length; index++) {
+      if (quoted && entry[index] === '\\') {
+        index++
         continue
       }
-      if (entry[i] === '"') quoted = !quoted
-      if (entry[i] === ',' && !quoted) {
-        list.push(entry.slice(start, i))
-        start = i + 1
+      if (entry[index] === '"') quoted = !quoted
+      if (entry[index] === ',' && !quoted) {
+        pushSegment(entry, start, index)
+        start = index + 1
       }
     }
-    list.push(entry.slice(start))
+    pushSegment(entry, start, entry.length)
   }
-  return list.map((v) => parseAddressField(v.trim())).filter((a) => a.email)
+  return results
 }
 
 function parseDateFromBlock(block: string): string {
