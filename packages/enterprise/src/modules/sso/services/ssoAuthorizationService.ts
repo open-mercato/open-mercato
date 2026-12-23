@@ -3,9 +3,8 @@ import { Role, User, UserAcl, UserRole } from '@open-mercato/core/modules/auth/d
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { lockAuthorizationState } from '@open-mercato/core/modules/auth/lib/authorizationStateLocks'
 import {
-  assertActorCanGrantAcl,
-  assertActorCanGrantRoles,
   assertActorCanModifySuperAdminUserTarget,
+  createCurrentGrantChecks,
 } from '@open-mercato/core/modules/auth/lib/grantChecks'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { forbidden, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -162,14 +161,15 @@ export class SsoAuthorizationService {
         ...scope,
         requireBoundRbac: true,
       }
+      const grantChecks = createCurrentGrantChecks(context)
       try {
-        await assertActorCanGrantRoles({ ...context, roles: mappedRoles })
+        await grantChecks.assertRoles(mappedRoles)
         if (currentTarget) {
           await assertActorCanModifySuperAdminUserTarget({ ...context, targetUserId: currentTarget.id })
-          await assertActorCanGrantRoles({ ...context, roles: targetRoles })
+          await grantChecks.assertRoles(targetRoles)
           if (targetAcl) {
-            await assertActorCanGrantAcl({
-              ...context,
+            await grantChecks.assertAcl({
+              tenantId,
               features: targetAcl.featuresJson,
               isSuperAdmin: targetAcl.isSuperAdmin,
               organizations: targetAcl.organizationsJson ?? null,

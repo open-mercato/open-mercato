@@ -83,7 +83,7 @@ function createFixture(actorRoles: RoleGrant[]) {
     tenantId,
     organizationId: homeOrgId,
   }
-  return { addRole, context, rows }
+  return { addRole, context, em, rows }
 }
 
 const forbidden = { status: 403 }
@@ -294,5 +294,105 @@ describe('RbacService tenant-wide ACL projection', () => {
     await expect(context.rbacService.loadAcl(actorId, {
       tenantId, organizationId: null, tenantWide: true,
     })).resolves.toEqual({ isSuperAdmin: false, features: [], organizations: [homeOrgId] })
+  })
+})
+
+describe('batched target-organization ACL projection', () => {
+  test('checks 50 target organizations in constant query count for assertActorCanGrantAcl and assertActorCanGrantRoles', async () => {
+    const orgIds = Array.from({ length: 50 }, (_, index) => `org-${index + 1}`)
+    const { addRole, context, em, rows } = createFixture([
+      { features: [viewPeople], organizations: [homeOrgId, ...orgIds] },
+    ])
+    for (const orgId of orgIds) {
+      rows(Organization).push({ id: orgId, tenant: tenantId, ancestorIds: [], deletedAt: null })
+    }
+    const wideRole = addRole({ features: [viewPeople], organizations: orgIds })
+
+    em.find.mockClear()
+    em.findOne.mockClear()
+    await expect(assertActorCanGrantAcl({
+      ...context, features: [viewPeople], organizations: orgIds,
+    })).resolves.toBeUndefined()
+    const aclQueries = em.find.mock.calls.length + em.findOne.mock.calls.length
+    expect(aclQueries).toBeLessThanOrEqual(20)
+
+    em.find.mockClear()
+    em.findOne.mockClear()
+    await expect(assertActorCanGrantRoles({
+      ...context, roles: [wideRole],
+    })).resolves.toBeUndefined()
+    const roleQueries = em.find.mock.calls.length + em.findOne.mock.calls.length
+    expect(roleQueries).toBeLessThanOrEqual(20)
+
+    em.find.mockClear()
+    em.findOne.mockClear()
+    const shared = createCurrentGrantChecks(context)
+    await expect(shared.assertRoles([wideRole])).resolves.toBeUndefined()
+    const afterFirstCall = em.find.mock.calls.length + em.findOne.mock.calls.length
+    await expect(shared.assertAcl({
+      tenantId, features: [viewPeople], organizations: orgIds, grantee: 'user',
+    })).resolves.toBeUndefined()
+    const afterSecondCall = em.find.mock.calls.length + em.findOne.mock.calls.length
+    expect(afterSecondCall).toBe(afterFirstCall)
+  })
+
+  test('loadAclsForOrganizationsWithEntityManager matches loadAclWithEntityManager for users, overrides, and delegated API keys', async () => {
+    const { context, rows } = createFixture([
+      { features: [manageRates], organizations: [homeOrgId] },
+      { features: [viewPeople], organizations: [otherOrgId] },
+    ])
+    const targets: Array<string | null> = [null, homeOrgId, otherOrgId, childOrgId, 'org-missing']
+
+    const batchedRoles = await context.rbacService.loadAclsForOrganizationsWithEntityManager(
+      context.em, actorId, { tenantId, organizationIds: targets, includeDeletedOrganization: true },
+    )
+    for (const target of targets) {
+      const single = await context.rbacService.loadAclWithEntityManager(context.em, actorId, {
+        tenantId,
+        organizationId: target,
+        tenantWide: target === null,
+        includeDeletedOrganization: true,
+      })
+      expect(batchedRoles.get(target)).toEqual(single)
+    }
+
+    rows(ApiKey).push({
+      id: 'key-delegated',
+      tenantId,
+      organizationId: null,
+      sessionUserId: actorId,
+      deletedAt: null,
+      expiresAt: null,
+      rolesJson: ['role-1', 'role-2'],
+    })
+    const batchedKey = await context.rbacService.loadAclsForOrganizationsWithEntityManager(
+      context.em, 'api_key:key-delegated', { tenantId, organizationIds: targets, includeDeletedOrganization: true },
+    )
+    for (const target of targets) {
+      const single = await context.rbacService.loadAclWithEntityManager(context.em, 'api_key:key-delegated', {
+        tenantId,
+        organizationId: target,
+        tenantWide: target === null,
+        includeDeletedOrganization: true,
+      })
+      expect(batchedKey.get(target)).toEqual(single)
+    }
+
+    rows(UserAcl).push({
+      id: 'uacl-1', user: actorId, tenantId, deletedAt: null, isSuperAdmin: false,
+      featuresJson: [manageRates], organizationsJson: [otherOrgId],
+    })
+    const batchedOverride = await context.rbacService.loadAclsForOrganizationsWithEntityManager(
+      context.em, actorId, { tenantId, organizationIds: targets, includeDeletedOrganization: true },
+    )
+    for (const target of targets) {
+      const single = await context.rbacService.loadAclWithEntityManager(context.em, actorId, {
+        tenantId,
+        organizationId: target,
+        tenantWide: target === null,
+        includeDeletedOrganization: true,
+      })
+      expect(batchedOverride.get(target)).toEqual(single)
+    }
   })
 })

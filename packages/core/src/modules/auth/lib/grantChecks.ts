@@ -29,7 +29,10 @@ type AclLoadInput = GrantCheckContext & {
   includeDeletedOrganization?: boolean
 }
 
-type AclLoader = (input: AclLoadInput) => Promise<ActorAcl>
+type AclLoader = {
+  load: (input: AclLoadInput) => Promise<ActorAcl>
+  loadTargets: (context: GrantCheckContext, targets: readonly (string | null)[]) => Promise<Map<string | null, ActorAcl>>
+}
 
 type RoleGrantCheckInput = GrantCheckContext & {
   roles: Role[]
@@ -187,21 +190,88 @@ export async function throwUserDestinationOrganizationNotFound(status: 400 | 404
   })
 }
 
+function aclCacheKey(
+  tenantId: string | null,
+  organizationId: string | null,
+  tenantWide: boolean,
+  includeDeletedOrganization: boolean,
+): string {
+  return JSON.stringify([tenantId, organizationId, tenantWide, includeDeletedOrganization])
+}
+
+function normalizeActorAcl(acl: { isSuperAdmin?: unknown; features?: unknown; organizations?: unknown } | null | undefined): ActorAcl {
+  return {
+    isSuperAdmin: !!acl?.isSuperAdmin,
+    features: normalizeStringList(acl?.features),
+    organizations: normalizeOrganizationList(acl?.organizations),
+  }
+}
+
 function createAclLoader(): AclLoader {
   const aclByScope = new Map<string, Promise<ActorAcl>>()
-  return (input) => {
-    const key = JSON.stringify([
+  const load = (input: AclLoadInput): Promise<ActorAcl> => {
+    const key = aclCacheKey(
       normalizeNullableString(input.tenantId),
-      normalizeNullableString(input.organizationId),
+      input.tenantWide ? null : normalizeNullableString(input.organizationId),
       input.tenantWide === true,
       input.includeDeletedOrganization === true,
-    ])
+    )
     const cached = aclByScope.get(key)
     if (cached) return cached
     const acl = loadActorAcl(input)
     aclByScope.set(key, acl)
     return acl
   }
+
+  const loadTargets = async (
+    context: GrantCheckContext,
+    targets: readonly (string | null)[],
+  ): Promise<Map<string | null, ActorAcl>> => {
+    const uniqueTargets = Array.from(new Set(targets))
+    const tenantId = normalizeNullableString(context.tenantId)
+    const missingTargets: Array<string | null> = []
+    for (const target of uniqueTargets) {
+      const key = aclCacheKey(tenantId, target, target === null, target !== null)
+      if (!aclByScope.has(key)) missingTargets.push(target)
+    }
+
+    if (missingTargets.length > 0) {
+      const loadBatch = context.rbacService.loadAclsForOrganizationsWithEntityManager
+      if (typeof loadBatch === 'function') {
+        const actorUserId = normalizeNullableString(context.actorUserId)
+        if (!actorUserId) {
+          throw forbidden(await translateAuthError(
+            'auth.acl.errors.actorRequired',
+            'Not authorized to grant ACL privileges.',
+          ))
+        }
+        const loaded = await loadBatch.call(context.rbacService, context.em, actorUserId, {
+          tenantId,
+          organizationIds: missingTargets,
+          includeDeletedOrganization: true,
+        })
+        for (const target of missingTargets) {
+          const key = aclCacheKey(tenantId, target, target === null, target !== null)
+          aclByScope.set(key, Promise.resolve(normalizeActorAcl(loaded.get(target))))
+        }
+      } else {
+        for (const target of missingTargets) {
+          await load(target === null
+            ? { ...context, tenantId, organizationId: null, tenantWide: true }
+            : { ...context, tenantId, organizationId: target, includeDeletedOrganization: true })
+        }
+      }
+    }
+
+    const result = new Map<string | null, ActorAcl>()
+    for (const target of uniqueTargets) {
+      const key = aclCacheKey(tenantId, target, target === null, target !== null)
+      result.set(target, await aclByScope.get(key)!)
+    }
+    return result
+  }
+
+  return { load, loadTargets }
 }
 
 export function createCurrentGrantChecks(context: GrantCheckContext) {
@@ -225,7 +295,7 @@ async function assertGrantRoles(
   if (!input.roles.length) return
 
   const tenantId = normalizeNullableString(input.tenantId)
-  const actorAcl = await loadAcl({ ...input, tenantId })
+  const actorAcl = await loadAcl.load({ ...input, tenantId })
   if (actorAcl.isSuperAdmin) return
 
   if (!tenantId) {
@@ -235,6 +305,7 @@ async function assertGrantRoles(
     ))
   }
 
+  const requestedByRole: RequestedAclGrant[] = []
   for (const role of input.roles) {
     const roleTenantId = normalizeNullableString(role.tenantId)
     if (roleTenantId !== tenantId) {
@@ -253,13 +324,29 @@ async function assertGrantRoles(
     )
     if (!acl) continue
 
-    const requested: RequestedAclGrant = {
+    requestedByRole.push({
       isSuperAdmin: !!acl.isSuperAdmin,
       features: normalizeStringList(acl.featuresJson),
       organizations: normalizeOrganizationList(acl.organizationsJson),
+    })
+  }
+
+  const roleContext = { ...input, tenantId }
+  if (requestedByRole.length > 1) {
+    const prewarmTargets = requestedByRole.flatMap((requested) => {
+      if (!requested.features.length || requested.organizations === undefined) return []
+      return requested.organizations?.length && !isUnrestrictedOrganizationList(requested.organizations)
+        ? requested.organizations
+        : [null]
+    })
+    if (prewarmTargets.length > 0 && !isUnrestrictedOrganizationList(actorAcl.organizations)) {
+      await loadAcl.loadTargets(roleContext, prewarmTargets)
     }
+  }
+
+  for (const requested of requestedByRole) {
     await assertActorCanGrantAclSnapshot(actorAcl, requested)
-    await assertActorHoldsFeaturesWhereGranted({ ...input, tenantId }, loadAcl, actorAcl, requested, 'role')
+    await assertActorHoldsFeaturesWhereGranted(roleContext, loadAcl, actorAcl, requested, 'role')
   }
 }
 
@@ -271,7 +358,7 @@ async function assertGrantAcl(
   input: FeatureGrantCheckInput,
   loadAcl: AclLoader,
 ): Promise<void> {
-  const actorAcl = await loadAcl(input)
+  const actorAcl = await loadAcl.load(input)
   if (actorAcl.isSuperAdmin) return
 
   const tenantId = normalizeNullableString(input.tenantId)
@@ -673,15 +760,14 @@ async function assertActorHoldsFeaturesWhereGranted(
   if (organizations?.length === 0 && grantee === 'user') return
 
   if (isUnrestrictedOrganizationList(actorAcl.organizations)) {
-    const tenantWideAcl = await loadAcl({ ...context, organizationId: null, tenantWide: true })
+    const tenantWideAcl = await loadAcl.load({ ...context, organizationId: null, tenantWide: true })
     if (findFeatureNotHeld(tenantWideAcl, null, features) === null) return
   }
 
   const targets = organizations?.length && !isUnrestrictedOrganizationList(organizations) ? organizations : [null]
+  const targetAcls = await loadAcl.loadTargets(context, targets)
   for (const organizationId of targets) {
-    const targetAcl = await loadAcl(organizationId === null
-      ? { ...context, organizationId, tenantWide: true }
-      : { ...context, organizationId, includeDeletedOrganization: true })
+    const targetAcl = targetAcls.get(organizationId) ?? { isSuperAdmin: false, features: [], organizations: [] }
     const feature = findFeatureNotHeld(targetAcl, organizationId, features)
     if (feature === null) continue
     if (isWildcardFeature(feature)) {
