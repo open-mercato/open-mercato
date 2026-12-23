@@ -1,13 +1,95 @@
 import { randomUUID } from 'node:crypto'
-import { expect, test } from '@playwright/test'
+import { expect, test, type BrowserContext } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { login } from '@open-mercato/core/helpers/integration/auth'
 import { createCompanyFixture, deleteEntityIfExists } from '@open-mercato/core/helpers/integration/crmFixtures'
 import { expectId, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
-import { createMultiOrgAdmin } from '@open-mercato/core/helpers/integration/scopedActorFixtures'
+import { createMinimalRoleUser, createMultiOrgAdmin } from '@open-mercato/core/helpers/integration/scopedActorFixtures'
 import { EUDR_RISK_CRITERIA_KEYS } from '../lib/reference-data'
 
 export const integrationMeta = { dependsOnModules: ['eudr', 'customers'] }
+
+test('TC-EUDR-025 mitigation row edits preserve untouched values and refuse stale saves', async ({ browser, page, request }) => {
+  const token = await getAuthToken(request, 'admin')
+  const stamp = randomUUID()
+  const created: Array<{ path: string; id: string }> = []
+  let secondActor: Awaited<ReturnType<typeof createMinimalRoleUser>> | null = null
+  let secondContext: BrowserContext | null = null
+
+  async function create(resource: string, data: Record<string, unknown>) {
+    const path = '/api/eudr/' + resource
+    const response = await apiRequest(request, 'POST', path, { token, data })
+    expect(response.status(), path).toBe(201)
+    const id = expectId((await readJsonSafe<{ id?: string }>(response))?.id, path)
+    created.unshift({ path, id })
+    return id
+  }
+
+  async function readAction(id: string) {
+    const response = await apiRequest(request, 'GET', '/api/eudr/mitigation-actions?id=' + id, { token })
+    expect(response.status()).toBe(200)
+    const body = await readJsonSafe<{ items: Array<Record<string, unknown>> }>(response)
+    expect(body?.items).toHaveLength(1)
+    return body!.items[0]
+  }
+
+  try {
+    const statementId = await create('statements', { title: `TC-EUDR-025 ${stamp}`, commodity: 'cocoa', quantityKg: 1 })
+    const riskId = await create('risk-assessments', { statementId, criteria: {}, conclusion: 'non_negligible' })
+    const title = `  Mitigation ${stamp}  `
+    const actionId = await create('mitigation-actions', {
+      riskAssessmentId: riskId, title, description: '  Preserve the original description  ',
+      actionType: 'request_documents', notes: 'Original notes', dueDate: '2026-12-22',
+    })
+    const before = await readAction(actionId)
+    await login(page, 'admin')
+    await page.goto('/backend/eudr/risk-assessments/' + riskId)
+    const row = page.getByRole('row').filter({ hasText: stamp }).last()
+    await row.click()
+    const dialog = page.getByRole('dialog', { name: 'Edit mitigation action', exact: true })
+    await expect(dialog.getByRole('textbox', { name: 'Title *', exact: true })).toHaveValue(title)
+    await dialog.getByRole('textbox', { name: 'Notes', exact: true }).fill('Edited notes')
+    await dialog.getByRole('textbox', { name: 'Notes', exact: true }).press('Control+Enter')
+    await expect(dialog).toBeHidden()
+    const edited = await readAction(actionId)
+    expect(edited).toEqual({ ...before, notes: 'Edited notes', updatedAt: expect.any(String) })
+
+    await page.reload()
+    await row.click()
+    await dialog.getByRole('textbox', { name: 'Description', exact: true }).fill('')
+    await dialog.getByRole('textbox', { name: 'Description', exact: true }).press('Control+Enter')
+    await expect(dialog).toBeHidden()
+    const cleared = await readAction(actionId)
+    expect(cleared).toEqual({ ...edited, description: null, updatedAt: expect.any(String) })
+
+    await page.reload()
+    await row.click()
+    await dialog.getByRole('textbox', { name: 'Notes', exact: true }).fill('Stale draft notes')
+    secondActor = await createMinimalRoleUser(request, { label: 'eudr-mitigation-editor', features: ['eudr.*'] })
+    secondContext = await browser.newContext({ baseURL: process.env.BASE_URL })
+    const secondPage = await secondContext.newPage()
+    await secondActor.openSession(secondPage)
+    await secondPage.goto('/backend/eudr/risk-assessments/' + riskId)
+    await secondPage.getByRole('row').filter({ hasText: stamp }).last().click()
+    const secondDialog = secondPage.getByRole('dialog', { name: 'Edit mitigation action', exact: true })
+    await secondDialog.getByRole('textbox', { name: 'Notes', exact: true }).fill('Other actor notes')
+    await secondDialog.getByRole('textbox', { name: 'Notes', exact: true }).press('Control+Enter')
+    await expect(secondDialog).toBeHidden()
+    const concurrent = await readAction(actionId)
+    expect(concurrent).toEqual({ ...cleared, notes: 'Other actor notes', updatedAt: expect.any(String) })
+    const refused = page.waitForResponse((response) =>
+      new URL(response.url()).pathname === '/api/eudr/mitigation-actions' && response.request().method() === 'PUT',
+    )
+    await dialog.getByRole('textbox', { name: 'Notes', exact: true }).press('Control+Enter')
+    expect((await refused).status()).toBe(409)
+    await expect(dialog.getByRole('textbox', { name: 'Notes', exact: true })).toHaveValue('Stale draft notes')
+    expect(await readAction(actionId)).toEqual(concurrent)
+  } finally {
+    await secondContext?.close()
+    await secondActor?.cleanup()
+    for (const { path, id } of created) await deleteEntityIfExists(request, token, path, id)
+  }
+})
 
 test('TC-EUDR-025 searches displayed names within the selected organization', async ({ request }) => {
   const actor = await createMultiOrgAdmin(request, {

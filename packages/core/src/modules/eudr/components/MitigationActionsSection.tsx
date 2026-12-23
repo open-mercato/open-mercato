@@ -389,11 +389,14 @@ export function MitigationActionsSection({
                 notes: optionalText(values.notes),
               }
               if (dialogMode === 'edit' && editingRow) {
+                const changes = Object.fromEntries(Object.entries(payload).filter(([field]) =>
+                  field !== 'riskAssessmentId' && values[field] !== initialValues[field],
+                ))
                 await withScopedApiRequestHeaders(
                   buildOptimisticLockHeader(editingRow.updatedAt),
                   () => updateCrud('eudr/mitigation-actions', {
                     id: editingRow.id,
-                    ...payload,
+                    ...changes,
                   }, {
                     errorMessage: translate('eudr.mitigationActions.updateError'),
                   }),
