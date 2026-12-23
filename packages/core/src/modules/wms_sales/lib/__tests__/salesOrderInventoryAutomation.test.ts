@@ -1491,13 +1491,39 @@ describe('reholdInventoryForRevivedOrder', () => {
     it.each([
       ['draft', null],
       ['in_fulfillment', null],
-      ['confirmed', 'partially_fulfilled'],
-    ])('holds a %s order (fulfillment %p) that never held stock', async (orderStatus, fulfillmentStatus) => {
-      const world = buildWorld({ orderStatus, fulfillmentStatus })
+      ['on_hold', 'partially_fulfilled'],
+    ])('tops up a %s order (fulfillment %p) whose holds the lifecycle released', async (orderStatus, fulfillmentStatus) => {
+      const world = buildWorld({
+        orderStatus,
+        fulfillmentStatus,
+        reservations: [releasedRow('reservation-old', 3, 'sales.order.deleted')],
+      })
 
       await expect(reRunReservationForOrder(payload, world.ctx)).resolves.toEqual({ cancelled: false })
 
       expect(world.activeQuantity()).toBe(3)
+    })
+
+    it('tops up a confirmed order with open fulfillment that never held stock', async () => {
+      const world = buildWorld({ orderStatus: 'confirmed', fulfillmentStatus: 'partially_fulfilled' })
+
+      await expect(reRunReservationForOrder(payload, world.ctx)).resolves.toEqual({ cancelled: false })
+
+      expect(world.activeQuantity()).toBe(3)
+    })
+
+    it.each([
+      ['a draft that never held stock', 'draft', [] as FakeReservation[]],
+      ['a rejected order that never held stock', 'rejected', [] as FakeReservation[]],
+      ['an order with status fulfilled', 'fulfilled', [] as FakeReservation[]],
+      ['an on_hold order whose holds staff released by hand', 'on_hold', [releasedRow('reservation-manual', 3, 'manual release')]],
+    ])('holds nothing for %s', async (_label, orderStatus, reservations) => {
+      const world = buildWorld({ orderStatus, reservations })
+
+      await expect(reRunReservationForOrder(payload, world.ctx)).resolves.toEqual({ cancelled: false })
+
+      expect(world.execute).not.toHaveBeenCalled()
+      expect(world.activeQuantity()).toBe(0)
     })
 
     it.each([
@@ -1527,8 +1553,11 @@ describe('reholdInventoryForRevivedOrder', () => {
       expect(findWithDecryptionMock).not.toHaveBeenCalled()
     })
 
-    it('holds nothing when the sales order inventory toggle is off', async () => {
-      const world = buildWorld({ orderStatus: 'on_hold' })
+    it.each([
+      ['holds nothing for a live order', 'on_hold', { cancelled: false }],
+      ['still reports a cancelled order', 'canceled', { cancelled: true }],
+    ])('%s when the sales order inventory toggle is off', async (_label, orderStatus, outcome) => {
+      const world = buildWorld({ orderStatus, reservations: [releasedRow('reservation-old', 3, 'sales.order.cancelled')] })
       const ctx = {
         resolve: (name: string) =>
           name === 'featureTogglesService'
@@ -1536,7 +1565,7 @@ describe('reholdInventoryForRevivedOrder', () => {
             : world.ctx.resolve(name),
       }
 
-      await expect(reRunReservationForOrder(payload, ctx)).resolves.toEqual({ cancelled: false })
+      await expect(reRunReservationForOrder(payload, ctx)).resolves.toEqual(outcome)
 
       expect(world.execute).not.toHaveBeenCalled()
     })
