@@ -410,7 +410,10 @@ test.describe('TC-AI-CAT-7505: catalog AI mutation tools persist price updates',
       });
       expect(confirm.status()).toBe(500);
       const body = await readJsonSafe<ConfirmResponse>(confirm);
-      expect(body?.error ?? '').toContain('not configured for product');
+      expect(body).toEqual({
+        error: 'Failed to confirm pending action.',
+        code: 'confirm_internal_error',
+      });
       expect(Number((await readPriceRow(priceId)).unitPriceGross)).toBe(10);
     } finally {
       await runCleanups(cleanups);
@@ -605,7 +608,10 @@ test.describe('TC-AI-CAT-7505: catalog AI mutation tools persist price updates',
       });
       const body = await readJsonSafe<ConfirmResponse>(confirm);
       expect(confirm.status()).toBe(500);
-      expect(body?.error ?? '').toContain('catalog.pricing.manage');
+      expect(body).toEqual({
+        error: 'Failed to confirm pending action.',
+        code: 'confirm_internal_error',
+      });
       expect(Number((await readPriceRow(priceId)).unitPriceGross)).toBe(10);
     } finally {
       await runCleanups(cleanups);

@@ -9,7 +9,7 @@ import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimi
 import { collectCustomFieldValues } from '@open-mercato/ui/backend/utils/customFieldValues'
 import { createCrud, updateCrud } from '@open-mercato/ui/backend/utils/crud'
 import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
-import { handleSectionMutationError } from './optimisticLock'
+import { salesDocumentMutationVersion } from './optimisticLock'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@open-mercato/ui/primitives/dialog'
 import { useDialogKeyHandler } from '@open-mercato/ui/hooks/useDialogKeyHandler'
 import { Input } from '@open-mercato/ui/primitives/input'
@@ -94,6 +94,8 @@ export function PaymentDialog({
   const t = useT()
   const locale = useLocale()
   const dialogContentRef = React.useRef<HTMLDivElement | null>(null)
+  const initializedDialogKeyRef = React.useRef<string | null>(null)
+  const lastSavedTotalsRef = React.useRef<PaymentTotals | null>(null)
   const [formResetKey, setFormResetKey] = React.useState(0)
   const [paymentMethods, setPaymentMethods] = React.useState<PaymentMethodOption[]>([])
   const [methodsLoading, setMethodsLoading] = React.useState(false)
@@ -277,7 +279,13 @@ export function PaymentDialog({
   }, [])
 
   React.useEffect(() => {
-    if (!open) return
+    if (!open) {
+      initializedDialogKeyRef.current = null
+      return
+    }
+    const dialogKey = `${orderId}:${mode}:${payment?.id ?? 'new'}`
+    if (initializedDialogKeyRef.current === dialogKey) return
+    initializedDialogKeyRef.current = dialogKey
     setFormResetKey((prev) => prev + 1)
     if (!paymentMethods.length) {
       void loadPaymentMethods()
@@ -297,6 +305,7 @@ export function PaymentDialog({
     loadPaymentMethods,
     mode,
     open,
+    orderId,
     payment?.id,
     paymentStatuses.length,
     paymentMethods.length,
@@ -552,41 +561,26 @@ export function PaymentDialog({
       if (Object.keys(customFields).length) payload.customFields = customFields
 
       const action = payment?.id ? updateCrud : createCrud
-      try {
-        const result = await withScopedApiRequestHeaders(
-          // The server guards the PARENT order's aggregate version (Gap A) for
-          // both create and update, so send the order's `updated_at`.
-          buildOptimisticLockHeader(documentUpdatedAt ?? undefined),
-          () =>
-            action(
-              'sales/payments',
-              payment?.id ? { id: payment.id, ...payload } : payload,
-              {
-                errorMessage: t('sales.documents.payments.errorSave', 'Failed to save payment.'),
-              }
-            )
-        )
-        if (result.ok) {
-          const totals = (result.result as any)?.orderTotals as PaymentTotals | undefined
-          if (onSaved) {
-            await onSaved(totals ?? null)
-          }
-          setFormResetKey((prev) => prev + 1)
-          onOpenChange(false)
-        }
-      } catch (err) {
-        if (
-          handleSectionMutationError(err, t, () => {
-            if (onSaved) void onSaved()
-          })
-        ) {
-          onOpenChange(false)
-          return
-        }
-        throw err
+      lastSavedTotalsRef.current = null
+      const result = await withScopedApiRequestHeaders(
+        // The server guards the PARENT order's aggregate version (Gap A) for
+        // both create and update, so send the order's `updated_at`.
+        buildOptimisticLockHeader(salesDocumentMutationVersion({ kind: 'order', id: orderId, updatedAt: documentUpdatedAt }, t)),
+        () =>
+          action(
+            'sales/payments',
+            payment?.id ? { id: payment.id, ...payload } : payload,
+            {
+              errorMessage: t('sales.documents.payments.errorSave', 'Failed to save payment.'),
+            }
+          )
+      )
+      if (result.ok) {
+        const totals = (result.result as any)?.orderTotals as PaymentTotals | undefined
+        lastSavedTotalsRef.current = totals ?? null
       }
     },
-    [currencyCode, documentUpdatedAt, mode, onOpenChange, onSaved, orderId, organizationId, payment?.id, t, tenantId]
+    [currencyCode, documentUpdatedAt, locale, orderId, organizationId, payment?.id, t, tenantId]
   )
 
   const handleSubmitForm = React.useCallback(
@@ -614,6 +608,9 @@ export function PaymentDialog({
         </DialogHeader>
         <CrudForm
           key={formResetKey}
+          formId={`record-lock:sales.order:${orderId}`}
+          resourceKind="sales.order"
+          resourceId={orderId}
           embedded
           entityId={E.sales.sales_payment}
           fields={fields}
@@ -622,6 +619,14 @@ export function PaymentDialog({
           customFieldsetBindings={{ [E.sales.sales_payment]: { valueKey: 'customFieldSetId' } }}
           submitLabel={shortcutLabel}
           onSubmit={handleSubmit}
+          onSubmitSuccess={async () => {
+            const totals = lastSavedTotalsRef.current
+            lastSavedTotalsRef.current = null
+            if (onSaved) {
+              await onSaved(totals)
+            }
+            onOpenChange(false)
+          }}
           loadingMessage={t('sales.documents.payments.loading', 'Loading payments…')}
           customFieldsLoadingMessage={t('ui.forms.loading', 'Loading data...')}
           contentHeader={
