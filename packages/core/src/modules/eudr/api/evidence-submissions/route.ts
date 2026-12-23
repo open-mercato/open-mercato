@@ -1,6 +1,6 @@
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { z } from 'zod'
-import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
+import { makeCrudRoute, type CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { splitCustomFieldPayload } from '@open-mercato/shared/lib/crud/custom-fields'
 import { buildIlikeTerm } from '@open-mercato/shared/lib/db/buildIlikeTerm'
@@ -9,6 +9,7 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { E } from '#generated/entities.ids.generated'
 import { EudrEvidenceSubmission } from '../../data/entities'
+import { matchLabelIds } from '../../lib/list-search'
 import { resolveDetailReadScope } from '../../lib/detail-read-scope'
 import { computeHarvestCutoffWarning } from '../../lib/completeness'
 import {
@@ -115,7 +116,7 @@ function resolveDeleteInput(parsed: unknown, ctx: { request?: Request }, transla
   return { id }
 }
 
-function buildFilters(query: EvidenceSubmissionListQuery): Record<string, unknown> {
+async function buildFilters(query: EvidenceSubmissionListQuery, ctx: CrudCtx): Promise<Record<string, unknown>> {
   const filters: Record<string, unknown> = {}
   if (query.id) filters.id = { $eq: query.id }
   if (query.commodity) filters.commodity = { $eq: query.commodity }
@@ -125,7 +126,9 @@ function buildFilters(query: EvidenceSubmissionListQuery): Record<string, unknow
   const search = typeof query.search === 'string' ? query.search.trim() : ''
   if (search) {
     const searchPattern = buildIlikeTerm(search)
+    const supplierMatches = await matchLabelIds(ctx, 'eudr_evidence_submissions', searchPattern)
     filters.$or = [
+      ...(supplierMatches.length ? [{ id: { $in: supplierMatches } }] : []),
       { commodity: { $ilike: searchPattern } },
       { status: { $ilike: searchPattern } },
       { origin_country: { $ilike: searchPattern } },

@@ -67,8 +67,8 @@ jest.mock('@open-mercato/ui/backend/CrudForm', () => ({
 }))
 
 jest.mock('@open-mercato/core/modules/attachments/fields/attachment', () => ({
-  AttachmentInput: ({ onUploaded }: { onUploaded?: () => void }) => (
-    <button type="button" data-testid="mock-upload" onClick={() => onUploaded?.()}>
+  AttachmentInput: ({ onUploaded, disabled }: { onUploaded?: () => void; disabled?: boolean }) => (
+    <button type="button" data-testid="mock-upload" disabled={disabled} onClick={() => onUploaded?.()}>
       upload
     </button>
   ),
@@ -118,6 +118,26 @@ describe('EditEudrEvidenceSubmissionPage optimistic-lock snapshot', () => {
   beforeEach(() => {
     apiCallMock.mockReset()
     crudFormPropsCapture.current = null
+  })
+
+  it.each([
+    ['submitted', true],
+    ['available', true],
+    ['draft', false],
+    ['inaccessible', true],
+  ])('respects the linked statement state %s for both evidence and attachments', async (status, readOnly) => {
+    apiCallMock
+      .mockResolvedValueOnce({ ok: true, result: { items: [{ ...submissionRecord(STALE_UPDATED_AT), statementId: 'stmt-1' }] } })
+      .mockResolvedValueOnce(status === 'inaccessible'
+        ? { ok: false, status: 403 }
+        : { ok: true, result: { items: [{ id: 'stmt-1', status, commodity: 'cocoa' }] } })
+
+    renderWithProviders(<EditEudrEvidenceSubmissionPage params={{ id: 'sub-1' }} />)
+
+    const upload = await screen.findByTestId('mock-upload')
+    expect(upload).toHaveProperty('disabled', readOnly)
+    expect(crudFormPropsCapture.current?.readOnly).toBe(readOnly)
+    expect(crudFormPropsCapture.current?.deleteVisible).toBe(!readOnly)
   })
 
   it('refreshes the lock snapshot after an attachment upload without remounting the form', async () => {

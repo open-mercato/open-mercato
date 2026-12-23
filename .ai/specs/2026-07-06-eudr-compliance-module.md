@@ -355,6 +355,14 @@ Implemented on `feat/eudr-compliance-module` across five delivery batches (see C
 
 ## Changelog
 
+### 2026-12-23 — Local QA and workflow corrections
+
+- A status transition requires a clean statement form. Reject incomplete upstream reference rows before saving. Keep the original assessment date and linked statement visible as decision metadata on edit.
+- Preserve unsaved evidence when adding a plot, restrict linking to compatible drafts, and prevent futile edits against filed statements. Scope searches to supplier snapshots or linked statement titles within the active organization scope.
+- Keep the existing review cutoff and statement status parameters. Use a single cutoff date, shareable status filters, compact lists, direct links to related records and an annual commodity table using the existing report values.
+- TC-EUDR-025 checks supplier and statement search on `GET /api/eudr/{plots,evidence-submissions,risk-assessments}`, unsaved edits, incomplete references, the persisted draft from `GET /api/eudr/statements`, and embedded plot creation via `POST /api/eudr/plots`. Each test creates and removes its own fixtures.
+- Verify the overview queues, status link, inclusive review date, locked evidence and commodity totals against the JSON and CSV downloads from `GET /api/eudr/reports/annual`. These changes use the existing endpoints and schema.
+
 ### 2026-12-22 — Statement integrity (#13789)
 
 The operator workflow, document retention, assessment versions and filing history above supersede the earlier country-only and reference-only shortcuts. Apply the [upgrade steps](../../upgrade-notes/unreleased/2026-12-22-eudr-statement-integrity.md).

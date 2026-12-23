@@ -79,11 +79,11 @@ function formatDateTime(value: string | null | undefined, emptyLabel: string, lo
   return formatDisplayDateTime(value, locale || undefined) ?? emptyLabel
 }
 
-function formatArea(value: number | string | null | undefined, emptyLabel: string): string {
+function formatArea(value: number | string | null | undefined, emptyLabel: string, locale: string): string {
   if (value === null || value === undefined || value === '') return emptyLabel
   const numeric = typeof value === 'number' ? value : Number(value)
   if (!Number.isFinite(numeric)) return String(value)
-  return new Intl.NumberFormat(undefined, { maximumFractionDigits: 4 }).format(numeric)
+  return new Intl.NumberFormat(locale, { maximumFractionDigits: 4 }).format(numeric)
 }
 
 function normalizeCompanyOption(raw: unknown): { value: string; label: string } | null {
@@ -231,9 +231,11 @@ export default function EudrPlotsPage() {
     transformLabel: (code, label) => `${label} (${code})`,
   }).map((option) => ({ value: option.code, label: option.label })), [locale])
 
-  const loadSupplierOptions = React.useCallback(async () => {
+  const loadSupplierOptions = React.useCallback(async (query?: string) => {
+    const params = new URLSearchParams({ pageSize: '100', sortField: 'name', sortDir: 'asc' })
+    if (query?.trim()) params.set('search', query.trim())
     const call = await apiCall<CompanyOptionResponse>(
-      '/api/customers/companies?pageSize=100&sortField=name&sortDir=asc',
+      `/api/customers/companies?${params}`,
       undefined,
       { fallback: { items: [] } },
     )
@@ -256,11 +258,11 @@ export default function EudrPlotsPage() {
       accessorKey: 'name',
       header: translate('eudr.plots.list.columns.name'),
       cell: ({ row }) => (
-        <Link href={`/backend/eudr/plots/${row.original.id}`} className="font-medium hover:underline">
+        <Link href={`/backend/eudr/plots/${row.original.id}`} className="line-clamp-2 w-36 max-w-full whitespace-normal font-medium hover:underline md:block md:w-60 md:truncate" title={row.original.name ?? undefined}>
           {row.original.name ?? translate('eudr.common.recordUnavailable')}
         </Link>
       ),
-      meta: { maxWidth: '260px', truncate: true },
+      meta: { truncate: false },
     },
     {
       accessorKey: 'originCountry',
@@ -287,7 +289,7 @@ export default function EudrPlotsPage() {
     {
       accessorKey: 'areaHa',
       header: translate('eudr.plots.list.columns.areaHa'),
-      cell: ({ row }) => formatArea(row.original.areaHa, translate('eudr.common.empty')),
+      cell: ({ row }) => <span className="block text-right tabular-nums">{formatArea(row.original.areaHa, translate('eudr.common.empty'), locale)}</span>,
     },
     {
       accessorKey: 'validationWarnings',
@@ -351,8 +353,9 @@ export default function EudrPlotsPage() {
     <Page>
       <PageBody>
         <DataTable<PlotRow>
-        title={translate('eudr.plots.list.title')}
-        titleHeadingLevel={1}
+          title={translate('eudr.plots.list.title')}
+          titleHeadingLevel={1}
+          stickyFirstColumn
           columns={columns}
           data={rows}
           searchValue={search}

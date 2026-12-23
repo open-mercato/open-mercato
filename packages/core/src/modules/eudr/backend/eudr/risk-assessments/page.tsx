@@ -20,10 +20,13 @@ import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/u
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { Button } from '@open-mercato/ui/primitives/button'
+import { DatePicker } from '@open-mercato/ui/primitives/date-picker'
+import { resolveDateFnsLocale } from '@open-mercato/ui/primitives/date-locale'
+import { Label } from '@open-mercato/ui/primitives/label'
 import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
 import type { SortingState } from '@tanstack/react-table'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
-import { formatDisplayDate, formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
+import { formatDisplayDate, formatDisplayDateTime, toDateInputValue, toUtcDateInputValue } from '@open-mercato/ui/primitives/date-format'
 import {
   riskConclusionBadgeVariant,
   riskTierBadgeVariant,
@@ -67,17 +70,13 @@ function formatDateTime(value: string | null | undefined, emptyLabel: string, lo
 
 function formatDate(value: string | null | undefined, emptyLabel: string, locale: string): string {
   if (!value) return emptyLabel
-  return formatDisplayDate(value, locale || undefined) ?? emptyLabel
+  return formatDisplayDate(toUtcDateInputValue(value), locale || undefined) ?? emptyLabel
 }
 
 function isOverdue(value: string | null | undefined): boolean {
   if (!value) return false
   const date = new Date(value)
   return !Number.isNaN(date.getTime()) && date.getTime() < Date.now()
-}
-
-function isDateRangeValue(value: unknown): value is { to?: string } {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
 function conclusionOptions(translate: ReturnType<typeof useT>) {
@@ -108,6 +107,7 @@ export default function EudrRiskAssessmentsPage() {
   const [totalIsCapped, setTotalIsCapped] = React.useState(false)
   const [sorting, setSorting] = React.useState<SortingState>([{ id: 'assessedAt', desc: true }])
   const [filters, setFilters] = React.useState<FilterValues>({})
+  const [reviewDueBefore, setReviewDueBefore] = React.useState<Date | null>(null)
   const [search, setSearch] = useUrlSearchState()
   const [loading, setLoading] = React.useState(true)
   const [reloadToken, setReloadToken] = React.useState(0)
@@ -128,9 +128,8 @@ export default function EudrRiskAssessmentsPage() {
     if (typeof filters.overallTier === 'string' && filters.overallTier.trim()) {
       params.set('overallTier', filters.overallTier.trim())
     }
-    if (isDateRangeValue(filters.reviewDueBefore) && typeof filters.reviewDueBefore.to === 'string' && filters.reviewDueBefore.to.trim()) {
-      params.set('reviewDueBefore', filters.reviewDueBefore.to.trim())
-    }
+    const throughDay = toDateInputValue(reviewDueBefore)
+    if (throughDay) params.set('reviewDueBefore', `${throughDay}T23:59:59.999Z`)
     if (search.trim()) params.set('search', search.trim())
     const firstSort = sorting[0]
     if (firstSort) {
@@ -138,7 +137,7 @@ export default function EudrRiskAssessmentsPage() {
       params.set('sortDir', firstSort.desc ? 'desc' : 'asc')
     }
     return params.toString()
-  }, [filters.conclusion, filters.overallTier, filters.reviewDueBefore, page, pageSize, search, sorting])
+  }, [filters.conclusion, filters.overallTier, reviewDueBefore, page, pageSize, search, sorting])
 
   React.useEffect(() => {
     let cancelled = false
@@ -226,11 +225,11 @@ export default function EudrRiskAssessmentsPage() {
       header: translate('eudr.riskAssessments.list.columns.statement'),
       enableSorting: false,
       cell: ({ row }) => row.original.statementId ? (
-        <Link href={`/backend/eudr/statements/${row.original.statementId}`} className="font-medium hover:underline">
+        <Link href={`/backend/eudr/statements/${row.original.statementId}`} className="line-clamp-2 w-36 max-w-full whitespace-normal font-medium hover:underline md:block md:w-60 md:truncate" title={row.original.statementTitle ?? undefined}>
           {row.original.statementTitle ?? translate('eudr.common.recordUnavailable')}
         </Link>
       ) : translate('eudr.common.empty'),
-      meta: { maxWidth: '260px', truncate: true },
+      meta: { truncate: false },
     },
     {
       accessorKey: 'conclusion',
@@ -290,19 +289,15 @@ export default function EudrRiskAssessmentsPage() {
         ...tierOptions(translate),
       ],
     },
-    {
-      id: 'reviewDueBefore',
-      label: translate('eudr.riskAssessments.list.filters.reviewDueBefore'),
-      type: 'dateRange',
-    },
-  ], [locale, translate])
+  ], [translate])
 
   return (
     <Page>
       <PageBody>
         <DataTable<RiskAssessmentRow>
-        title={translate('eudr.riskAssessments.list.title')}
-        titleHeadingLevel={1}
+          title={translate('eudr.riskAssessments.list.title')}
+          titleHeadingLevel={1}
+          stickyFirstColumn
           columns={columns}
           data={rows}
           searchValue={search}
@@ -319,15 +314,30 @@ export default function EudrRiskAssessmentsPage() {
           }}
           onFiltersClear={() => {
             setFilters({})
+            setReviewDueBefore(null)
             setPage(1)
           }}
           actions={(
-            <Button asChild>
-              <Link href="/backend/eudr/risk-assessments/create">
-                <Plus className="mr-2 h-4 w-4" aria-hidden />
-                {translate('eudr.riskAssessments.list.actions.create')}
-              </Link>
-            </Button>
+            <>
+              <Label htmlFor="eudr-review-due-before">{translate('eudr.riskAssessments.list.filters.reviewDueBefore')}</Label>
+              <DatePicker
+                id="eudr-review-due-before"
+                locale={resolveDateFnsLocale(locale)}
+                className="w-auto"
+                value={reviewDueBefore}
+                footer="today-clear"
+                onChange={(nextDate) => {
+                  setReviewDueBefore(nextDate)
+                  setPage(1)
+                }}
+              />
+              <Button asChild>
+                <Link href="/backend/eudr/risk-assessments/create">
+                  <Plus className="size-4" aria-hidden />
+                  {translate('eudr.riskAssessments.list.actions.create')}
+                </Link>
+              </Button>
+            </>
           )}
           rowActions={(row) => (
             <RowActions

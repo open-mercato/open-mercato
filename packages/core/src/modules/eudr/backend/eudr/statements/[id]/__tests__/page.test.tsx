@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 import * as React from 'react'
-import { waitFor } from '@testing-library/react'
+import { act, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import EditEudrStatementPage from '../page'
 
@@ -81,7 +81,9 @@ jest.mock('@open-mercato/ui/backend/CrudForm', () => ({
 }))
 
 jest.mock('../../../../../components/StatementLifecycleBar', () => ({
-  StatementLifecycleBar: () => null,
+  StatementLifecycleBar: ({ hasUnsavedChanges }: { hasUnsavedChanges: boolean }) => (
+    <div data-testid="lifecycle" data-dirty={hasUnsavedChanges} />
+  ),
 }))
 
 jest.mock('../../../../../components/StatementReadinessChecklist', () => ({
@@ -162,6 +164,15 @@ describe('EditEudrStatementPage delete affordance', () => {
     await renderDetailFor('draft')
 
     expect(crudFormPropsCapture.current?.deleteVisible).toBe(true)
+  })
+
+  it('blocks lifecycle actions while there are unsaved edits and restores them after undo', async () => {
+    await renderDetailFor('draft')
+    const onDirtyChange = crudFormPropsCapture.current?.onDirtyChange as (dirty: boolean) => void
+    act(() => onDirtyChange(true))
+    expect(screen.getByTestId('lifecycle').getAttribute('data-dirty')).toBe('true')
+    act(() => onDirtyChange(false))
+    expect(screen.getByTestId('lifecycle').getAttribute('data-dirty')).toBe('false')
   })
 
   it('hides Delete for an archived statement, which the server always refuses', async () => {

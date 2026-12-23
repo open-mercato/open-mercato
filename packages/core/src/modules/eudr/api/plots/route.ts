@@ -1,6 +1,6 @@
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { z } from 'zod'
-import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
+import { makeCrudRoute, type CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { splitCustomFieldPayload } from '@open-mercato/shared/lib/crud/custom-fields'
 import { buildIlikeTerm } from '@open-mercato/shared/lib/db/buildIlikeTerm'
@@ -10,6 +10,7 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { E } from '#generated/entities.ids.generated'
 import { EudrPlot } from '../../data/entities'
+import { matchLabelIds } from '../../lib/list-search'
 import { resolveDetailReadScope } from '../../lib/detail-read-scope'
 import {
   EUDR_PLOT_TYPES,
@@ -81,7 +82,7 @@ function recordFrom(value: object): Record<string, unknown> {
   return value as Record<string, unknown>
 }
 
-function buildFilters(query: PlotListQuery): Record<string, unknown> {
+async function buildFilters(query: PlotListQuery, ctx: CrudCtx): Promise<Record<string, unknown>> {
   const filters: Record<string, unknown> = {}
   if (query.id) filters.id = { $eq: query.id }
   if (query.supplierEntityId) filters.supplier_entity_id = { $eq: query.supplierEntityId }
@@ -92,7 +93,9 @@ function buildFilters(query: PlotListQuery): Record<string, unknown> {
   const search = typeof query.search === 'string' ? query.search.trim() : ''
   if (search) {
     const searchPattern = buildIlikeTerm(search)
+    const supplierMatches = await matchLabelIds(ctx, 'eudr_plots', searchPattern)
     filters.$or = [
+      ...(supplierMatches.length ? [{ id: { $in: supplierMatches } }] : []),
       { name: { $ilike: searchPattern } },
       { external_id: { $ilike: searchPattern } },
     ]

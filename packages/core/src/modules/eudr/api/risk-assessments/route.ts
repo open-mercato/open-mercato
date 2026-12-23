@@ -1,6 +1,6 @@
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { z } from 'zod'
-import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
+import { makeCrudRoute, type CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { splitCustomFieldPayload } from '@open-mercato/shared/lib/crud/custom-fields'
 import { withScopedPayload } from '@open-mercato/shared/lib/api/scoped'
@@ -9,6 +9,7 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { E } from '#generated/entities.ids.generated'
 import { EudrDueDiligenceStatement, EudrRiskAssessment } from '../../data/entities'
+import { matchLabelIds } from '../../lib/list-search'
 import { resolveDetailReadScope } from '../../lib/detail-read-scope'
 import {
   EUDR_RISK_CONCLUSIONS,
@@ -78,7 +79,7 @@ function resolveDeleteInput(parsed: unknown, ctx: { request?: Request }, transla
   return { id }
 }
 
-function buildFilters(query: RiskAssessmentListQuery): Record<string, unknown> {
+async function buildFilters(query: RiskAssessmentListQuery, ctx: CrudCtx): Promise<Record<string, unknown>> {
   const filters: Record<string, unknown> = {}
   if (query.id) filters.id = { $eq: query.id }
   if (query.statementId) filters.statement_id = { $eq: query.statementId }
@@ -87,7 +88,12 @@ function buildFilters(query: RiskAssessmentListQuery): Record<string, unknown> {
   if (query.reviewDueBefore) filters.review_due_at = { $lte: query.reviewDueBefore }
   const search = typeof query.search === 'string' ? query.search.trim() : ''
   if (search) {
-    filters.assessed_by_name = { $ilike: buildIlikeTerm(search) }
+    const searchPattern = buildIlikeTerm(search)
+    const statementIds = await matchLabelIds(ctx, 'eudr_due_diligence_statements', searchPattern)
+    filters.$or = [
+      { assessed_by_name: { $ilike: searchPattern } },
+      ...(statementIds.length ? [{ statement_id: { $in: statementIds } }] : []),
+    ]
   }
   return filters
 }

@@ -42,6 +42,10 @@ describe('StatementReadinessChecklist', () => {
     expect(screen.getByText('eudr.gate.riskConclusionMissing')).toBeInTheDocument()
     expect(screen.getByText('eudr.lifecycle.readinessTitle')).toBeInTheDocument()
     expect(screen.getByTestId('alert-information')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'eudr.statements.detail.addEvidence' })).toHaveAttribute(
+      'href', '/backend/eudr/evidence-submissions/create?statementId=st-1',
+    )
+    expect(screen.getByRole('link', { name: 'eudr.risk.statementSection.title' })).toHaveAttribute('href', '#statement-risk')
     expect(apiCallMock).toHaveBeenCalledWith(
       '/api/eudr/statements/st-1/readiness',
       undefined,
