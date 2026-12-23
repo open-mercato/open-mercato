@@ -53,9 +53,9 @@ Remove the deprecated legacy `configs` and `ui` upgrade-actions compatibility br
 
 ### Phase 1: Remove legacy bridges and decouple `@open-mercato/upgrade-actions`
 
-- [ ] 1.1 Remove deprecated configs upgrade-actions bridges
-- [ ] 1.2 Remove deprecated UI AppShell prop and UpgradeActionBanner shim
-- [ ] 1.3 Decouple upgrade-actions package and remove compatibility bridge
+- [x] 1.1 Remove deprecated configs upgrade-actions bridges — d71e8fbf0ec
+- [x] 1.2 Remove deprecated UI AppShell prop and UpgradeActionBanner shim — 413ad4e1be5
+- [x] 1.3 Decouple upgrade-actions package and remove compatibility bridge — 31418c51512
 
 ### Phase 2: Update tests, docs, deprecation allowlist, and upgrade notes
 
