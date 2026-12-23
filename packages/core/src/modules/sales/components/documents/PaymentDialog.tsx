@@ -19,6 +19,7 @@ import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import { formatLocaleDecimalInput, parseLocaleDecimal } from '@open-mercato/shared/lib/number'
 import { compareDecimals, decimalToNumber, decimalToString, isDecimalInput } from '@open-mercato/shared/lib/decimal'
 import { normalizeCustomFieldSubmitValue, extractCustomFieldValues } from './customFieldHelpers'
+import { localizePaymentMethodName } from '../../lib/paymentMethodLabels'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('sales')
@@ -173,26 +174,40 @@ export function PaymentDialog({
 
   const fetchPaymentMethodItems = React.useCallback(
     async (query?: string): Promise<LookupSelectItem[]> => {
-      const options =
-        paymentMethods.length && !query
-          ? paymentMethods
-          : await loadPaymentMethods(query)
       const term = query?.trim().toLowerCase() ?? ''
+      let options: PaymentMethodOption[]
+      if (!term.length) {
+        options = paymentMethods.length ? paymentMethods : await loadPaymentMethods()
+      } else {
+        const [cachedOrLoaded, remoteMatches] = await Promise.all([
+          paymentMethods.length ? Promise.resolve(paymentMethods) : loadPaymentMethods(),
+          loadPaymentMethods(query),
+        ])
+        const merged = new Map<string, PaymentMethodOption>()
+        for (const option of cachedOrLoaded) merged.set(option.id, option)
+        for (const option of remoteMatches) merged.set(option.id, option)
+        options = Array.from(merged.values())
+      }
       return options
+        .map((option) => ({
+          option,
+          displayName: localizePaymentMethodName(t, option.name, option.code) || option.name,
+        }))
         .filter(
-          (option) =>
+          ({ option, displayName }) =>
             !term.length ||
+            displayName.toLowerCase().includes(term) ||
             option.name.toLowerCase().includes(term) ||
             option.code.toLowerCase().includes(term)
         )
-        .map<LookupSelectItem>((option) => ({
+        .map<LookupSelectItem>(({ option, displayName }) => ({
           id: option.id,
-          title: option.name,
+          title: displayName,
           subtitle: option.code,
           icon: <CreditCard className="h-4 w-4 text-muted-foreground" />,
         }))
     },
-    [loadPaymentMethods, paymentMethods]
+    [loadPaymentMethods, paymentMethods, t]
   )
 
   const shortcutLabel = t('sales.documents.payments.saveShortcut', 'Save ⌘⏎ / Ctrl+Enter')

@@ -22,6 +22,7 @@ import { emitSalesDocumentTotalsRefresh } from '@open-mercato/core/modules/sales
 import { extensionPoints } from '@open-mercato/core/modules/sales/extension-points'
 import { PaymentDialog, type PaymentFormData, type PaymentTotals } from './PaymentDialog'
 import { extractCustomFieldValues } from './customFieldHelpers'
+import { localizePaymentMethodName } from '../../lib/paymentMethodLabels'
 import { Plus } from 'lucide-react'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { resolveExactDecimal } from '@open-mercato/shared/lib/decimal'
@@ -34,6 +35,7 @@ type PaymentRow = {
   paymentReference: string | null
   paymentMethodId: string | null
   paymentMethodName: string | null
+  paymentMethodCode: string | null
   status: string | null
   statusEntryId: string | null
   statusLabel: string | null
@@ -148,6 +150,7 @@ export function SalesDocumentPaymentsSection({
                 : typeof item.payment_method_code === 'string'
                   ? item.payment_method_code
                   : null,
+            paymentMethodCode: typeof item.payment_method_code === 'string' ? item.payment_method_code : null,
             status: typeof item.status === 'string' ? item.status : null,
             statusEntryId:
               typeof (item as any).status_entry_id === 'string'
@@ -307,7 +310,10 @@ export function SalesDocumentPaymentsSection({
       {
         accessorKey: 'paymentMethodName',
         header: t('sales.documents.payments.method', 'Method'),
-        cell: ({ row }) => row.original.paymentMethodName ?? '—',
+        cell: ({ row }) =>
+          row.original.paymentMethodName || row.original.paymentMethodCode
+            ? localizePaymentMethodName(t, row.original.paymentMethodName, row.original.paymentMethodCode)
+            : '—',
       },
       {
         // Injected columns are placed against `ColumnDef.id` before the table is
