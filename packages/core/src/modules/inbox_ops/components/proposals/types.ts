@@ -25,6 +25,7 @@ export type ActionDetail = {
   requiredFeature?: string
   createdEntityId?: string
   createdEntityType?: string
+  metadata?: Record<string, unknown> | null
   executionError?: string
   executedAt?: string
   updatedAt?: string

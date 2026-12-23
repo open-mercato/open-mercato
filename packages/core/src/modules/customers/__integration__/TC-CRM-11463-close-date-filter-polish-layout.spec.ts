@@ -16,12 +16,6 @@ function boxesOverlap(first: Box, second: Box): boolean {
 }
 
 async function expectFooterContainedWithoutOverlap(popover: Locator, viewportLabel: string): Promise<void> {
-  await expect.poll(() => popover.evaluate(element =>
-    element.getAnimations().some(animation => animation.playState === 'running' || animation.pending),
-  )).toBe(false)
-  const popoverBox = await popover.boundingBox()
-  expect(popoverBox, `${viewportLabel}: popover has a bounding box`).not.toBeNull()
-
   const statusText = popover.getByText('Zakres ustawiony', { exact: true })
   const clearButton = popover.getByRole('button', { name: 'Wyczyść', exact: true })
   const cancelButton = popover.getByRole('button', { name: 'Anuluj', exact: true })
@@ -34,41 +28,97 @@ async function expectFooterContainedWithoutOverlap(popover: Locator, viewportLab
     { label: 'Zastosuj', locator: applyButton },
   ]
 
-  const measured: Array<{ label: string; box: Box }> = []
   for (const item of items) {
     await expect(item.locator, `${viewportLabel}: ${item.label} is visible`).toBeVisible()
     await expect(item.locator, `${viewportLabel}: ${item.label} stays in viewport`).toBeInViewport({ ratio: 1 })
-    const box = await item.locator.boundingBox()
-    expect(box, `${viewportLabel}: ${item.label} has a bounding box`).not.toBeNull()
-    const rect = box!
-    expect(rect.x, `${viewportLabel}: ${item.label} left edge inside popover`).toBeGreaterThanOrEqual(popoverBox!.x - 1)
-    expect(rect.x + rect.width, `${viewportLabel}: ${item.label} right edge inside popover`).toBeLessThanOrEqual(
-      popoverBox!.x + popoverBox!.width + 1,
-    )
-    expect(rect.y, `${viewportLabel}: ${item.label} top edge inside popover`).toBeGreaterThanOrEqual(popoverBox!.y - 1)
-    expect(rect.y + rect.height, `${viewportLabel}: ${item.label} bottom edge inside popover`).toBeLessThanOrEqual(
-      popoverBox!.y + popoverBox!.height + 1,
-    )
-    measured.push({ label: item.label, box: rect })
   }
 
-  const statusBox = measured.find((item) => item.label === 'Zakres ustawiony')!.box
-  const cancelBox = measured.find((item) => item.label === 'Anuluj')!.box
-  expect(
-    cancelBox.x - (statusBox.x + statusBox.width),
-    `${viewportLabel}: Zakres ustawiony keeps visible horizontal clearance from Anuluj`,
-  ).toBeGreaterThanOrEqual(4)
+  // Measure the popover and all footer items atomically in one layout frame so async
+  // toolbar chip shifts that reposition Floating UI between RPCs cannot skew boxes.
+  await expect
+    .poll(async () => {
+      const snapshot = await popover.evaluate((root) => {
+        let animating = false
+        for (let node: Element | null = root; node; node = node.parentElement) {
+          if (node.getAnimations().some((animation) => animation.playState === 'running' || animation.pending)) {
+            animating = true
+            break
+          }
+        }
+        const toBox = (el: Element): Box => {
+          const rect = el.getBoundingClientRect()
+          return { x: rect.x, y: rect.y, width: rect.width, height: rect.height }
+        }
+        const statusEl = Array.from(root.querySelectorAll('span')).find(
+          (el) => el.textContent?.trim() === 'Zakres ustawiony',
+        )
+        const buttons = Array.from(root.querySelectorAll('button'))
+        const findButton = (label: string) => buttons.find((el) => el.textContent?.trim() === label)
+        const entries: Array<{ label: string; element: Element | undefined }> = [
+          { label: 'Zakres ustawiony', element: statusEl },
+          { label: 'Wyczyść', element: findButton('Wyczyść') },
+          { label: 'Anuluj', element: findButton('Anuluj') },
+          { label: 'Zastosuj', element: findButton('Zastosuj') },
+        ]
+        return {
+          animating,
+          popoverBox: toBox(root),
+          measured: entries.map((entry) => ({
+            label: entry.label,
+            box: entry.element ? toBox(entry.element) : null,
+          })),
+        }
+      })
 
-  for (let firstIndex = 0; firstIndex < measured.length; firstIndex += 1) {
-    for (let secondIndex = firstIndex + 1; secondIndex < measured.length; secondIndex += 1) {
-      const first = measured[firstIndex]
-      const second = measured[secondIndex]
-      expect(
-        boxesOverlap(first.box, second.box),
-        `${viewportLabel}: ${first.label} must not overlap ${second.label}`,
-      ).toBe(false)
-    }
-  }
+      if (snapshot.animating) {
+        return `${viewportLabel}: popover animation still running`
+      }
+      const { popoverBox } = snapshot
+      if (popoverBox.width <= 0 || popoverBox.height <= 0) {
+        return `${viewportLabel}: popover has an empty bounding box`
+      }
+
+      const resolved: Array<{ label: string; box: Box }> = []
+      for (const item of snapshot.measured) {
+        if (!item.box || item.box.width <= 0 || item.box.height <= 0) {
+          return `${viewportLabel}: ${item.label} has no bounding box`
+        }
+        const rect = item.box
+        if (rect.x < popoverBox.x - 1) {
+          return `${viewportLabel}: ${item.label} left edge outside popover (${rect.x} < ${popoverBox.x - 1})`
+        }
+        if (rect.x + rect.width > popoverBox.x + popoverBox.width + 1) {
+          return `${viewportLabel}: ${item.label} right edge outside popover (${rect.x + rect.width} > ${popoverBox.x + popoverBox.width + 1})`
+        }
+        if (rect.y < popoverBox.y - 1) {
+          return `${viewportLabel}: ${item.label} top edge outside popover (${rect.y} < ${popoverBox.y - 1})`
+        }
+        if (rect.y + rect.height > popoverBox.y + popoverBox.height + 1) {
+          return `${viewportLabel}: ${item.label} bottom edge outside popover (${rect.y + rect.height} > ${popoverBox.y + popoverBox.height + 1})`
+        }
+        resolved.push({ label: item.label, box: rect })
+      }
+
+      const statusBox = resolved.find((item) => item.label === 'Zakres ustawiony')!.box
+      const cancelBox = resolved.find((item) => item.label === 'Anuluj')!.box
+      const clearance = cancelBox.x - (statusBox.x + statusBox.width)
+      if (clearance < 4) {
+        return `${viewportLabel}: Zakres ustawiony clearance from Anuluj too small (${clearance} < 4)`
+      }
+
+      for (let firstIndex = 0; firstIndex < resolved.length; firstIndex += 1) {
+        for (let secondIndex = firstIndex + 1; secondIndex < resolved.length; secondIndex += 1) {
+          const first = resolved[firstIndex]
+          const second = resolved[secondIndex]
+          if (boxesOverlap(first.box, second.box)) {
+            return `${viewportLabel}: ${first.label} overlaps ${second.label}`
+          }
+        }
+      }
+
+      return null
+    }, { message: `${viewportLabel}: footer elements must stay contained inside popover without overlap` })
+    .toBeNull()
 }
 
 test('TC-CRM-11463: Polish close-date filter keeps Clear, Cancel, and Apply inside the popover without overlap', async ({

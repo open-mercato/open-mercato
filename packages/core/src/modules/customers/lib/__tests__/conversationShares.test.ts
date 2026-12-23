@@ -12,6 +12,7 @@ import {
   loadConversationVisibilityForViewers,
   listGrantsForViewerOnPerson,
   listSharedChannelIds,
+  resolveSharedChannelRelation,
   loadLiveInteractionAuthority,
   LIVE_INTERACTION_ARM_MAX,
   SHARE_ARM_MAX,
@@ -84,6 +85,49 @@ describe('malformed and hostile query results fail closed', () => {
       }),
     })
     await expect(listSharedChannelIds(manager, SCOPE, 'me')).resolves.toEqual([])
+  })
+})
+
+describe('resolveSharedChannelRelation', () => {
+  const properties = {
+    id: { fieldNames: ['mailbox_id'] },
+    tenantId: { fieldNames: ['tenant_key'] },
+    organizationId: { fieldNames: ['org_key'] },
+    visibility: { fieldNames: ['sharing'] },
+    deletedAt: { fieldNames: ['removed_at'] },
+    userId: { fieldNames: ['owner_id', 'unused'] },
+  }
+
+  it('uses the registered table and first physical field of each property', () => {
+    const getByClassName = jest.fn(() => ({ tableName: 'crm.mailboxes', properties }))
+    expect(resolveSharedChannelRelation(em({ getMetadata: () => ({ getByClassName }) }))).toEqual({
+      table: 'crm.mailboxes',
+      columns: {
+        id: 'mailbox_id',
+        tenantId: 'tenant_key',
+        organizationId: 'org_key',
+        visibility: 'sharing',
+        deletedAt: 'removed_at',
+        userId: 'owner_id',
+      },
+    })
+    expect(getByClassName).toHaveBeenCalledWith('CommunicationChannel', false)
+  })
+
+  it('returns null when the channel module is absent', () => {
+    expect(resolveSharedChannelRelation(em({ getMetadata: () => ({ getByClassName: () => undefined }) }))).toBeNull()
+  })
+
+  it.each([
+    { tableName: undefined, properties },
+    { tableName: 'mailboxes', properties: { ...properties, organizationId: undefined } },
+    { tableName: 'mailboxes', properties: { ...properties, visibility: { fieldNames: [] } } },
+    { tableName: 'mailboxes', properties: { ...properties, userId: { fieldNames: [' '] } } },
+  ])('rejects incomplete metadata %#', (metadata) => {
+    const manager = em({ getMetadata: () => ({ getByClassName: () => metadata }) })
+    expect(() => resolveSharedChannelRelation(manager)).toThrow(
+      '[internal] communication channel metadata is missing an expected property',
+    )
   })
 })
 

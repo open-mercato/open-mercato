@@ -222,3 +222,51 @@ export function subscribeOrganizationScopeChanged(
     window.removeEventListener(ORGANIZATION_SCOPE_CHANGED_EVENT, listener as EventListener)
   }
 }
+
+export const ORGANIZATION_SCOPE_SYNC_EVENT = 'om:sync-organization-scope'
+
+export type OrganizationScopeSyncResult = {
+  ok: boolean
+  scope: OrganizationScopeChangedDetail | null
+  aborted?: boolean
+}
+
+export type OrganizationScopeSyncDetail = {
+  onSettled?: (result: OrganizationScopeSyncResult) => void
+}
+
+/**
+ * The tenant currently persisted in `om_selected_tenant`, independent of whether
+ * `om_selected_org` is set. Returns `null` when unavailable or blank.
+ */
+export function readPersistedTenantId(): string | null {
+  return readPersistedScope().tenantId
+}
+
+/**
+ * Ask the mounted organization switcher to re-read live scope cookies and refresh
+ * its selection from the server. Returns `true` when a listener claimed the sync.
+ */
+export function requestOrganizationScopeSync(options?: OrganizationScopeSyncDetail): boolean {
+  if (typeof window === 'undefined' || typeof CustomEvent === 'undefined') return false
+  const event = new CustomEvent<OrganizationScopeSyncDetail>(ORGANIZATION_SCOPE_SYNC_EVENT, {
+    cancelable: true,
+    detail: options ?? {},
+  })
+  return !window.dispatchEvent(event)
+}
+
+export function subscribeOrganizationScopeSync(
+  handler: (detail: OrganizationScopeSyncDetail) => void,
+): () => void {
+  if (typeof window === 'undefined') return () => {}
+  const listener = (event: Event) => {
+    event.preventDefault()
+    const detail = (event as CustomEvent<OrganizationScopeSyncDetail>).detail ?? {}
+    handler(detail)
+  }
+  window.addEventListener(ORGANIZATION_SCOPE_SYNC_EVENT, listener as EventListener)
+  return () => {
+    window.removeEventListener(ORGANIZATION_SCOPE_SYNC_EVENT, listener as EventListener)
+  }
+}

@@ -15,6 +15,7 @@ import { productsBulkCreateSchema } from '../../../data/validators'
 import { DEFAULT_CHECKPOINT_INTERVAL } from '../../../lib/bulkCreateCheckpoint'
 import { runBulkCreateMutationGuards } from '../../../lib/bulkCreateMutationGuards'
 import {
+  CATALOG_PRODUCT_BULK_CREATE_JOB_TYPE,
   CATALOG_PRODUCT_BULK_CREATE_QUEUE,
   getCatalogQueue,
 } from '../../../lib/bulkCreateProducts'
@@ -130,6 +131,7 @@ export async function POST(req: Request) {
   const { translate } = await resolveTranslations()
   const enqueueResult = await enqueueBulkJob({
     queueName: CATALOG_PRODUCT_BULK_CREATE_QUEUE,
+    jobType: CATALOG_PRODUCT_BULK_CREATE_JOB_TYPE,
     getQueue: getCatalogQueue,
     payload: {
       progressJobId: progressJob.id,

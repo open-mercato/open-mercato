@@ -352,10 +352,11 @@ export async function assertDocumentNotArchived(
 export async function resolveDocumentsContext(
   request: Request,
   requiredFeatures: string[],
+  requestAuth?: AuthContext,
 ): Promise<DocumentsRouteContext> {
   const container = await createRequestContainer()
   const em = container.resolve('em') as EntityManager
-  const auth = await getAuthFromRequest(request)
+  const auth = requestAuth === undefined ? await getAuthFromRequest(request) : requestAuth
   if (!auth || !auth.tenantId) {
     throw new CrudHttpError(401, { error: 'api.errors.unauthorized' })
   }

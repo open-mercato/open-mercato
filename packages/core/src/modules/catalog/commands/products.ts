@@ -156,7 +156,7 @@ type ProductSnapshot = {
   uomRoundingScale: number;
   uomRoundingMode: "half_up" | "down" | "up";
   unitPriceEnabled: boolean;
-  unitPriceReferenceUnit: "kg" | "l" | "m2" | "m3" | "pc" | null;
+  unitPriceReferenceUnit: string | null;
   unitPriceBaseQuantity: string | null;
   defaultMediaId: string | null;
   defaultMediaUrl: string | null;
@@ -272,7 +272,7 @@ function resolveUnitPriceInput(
   parsed: ProductCreateInput | ProductUpdateInput,
 ): {
   enabled?: boolean;
-  referenceUnit?: "kg" | "l" | "m2" | "m3" | "pc" | null;
+  referenceUnit?: string | null;
   baseQuantity?: string | null;
   enabledProvided: boolean;
   referenceProvided: boolean;
@@ -293,7 +293,7 @@ function resolveUnitPriceInput(
   const enabled = enabledFromNested ?? enabledFromFlat;
   const referenceUnit = canonicalizeUnitCode(
     referenceFromNested ?? referenceFromFlat ?? null,
-  ) as "kg" | "l" | "m2" | "m3" | "pc" | null | undefined;
+  );
   const baseQuantitySource = baseFromNested ?? baseFromFlat;
   const baseQuantity =
     baseQuantitySource === undefined

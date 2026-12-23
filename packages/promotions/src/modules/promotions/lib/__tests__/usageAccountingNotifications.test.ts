@@ -48,6 +48,7 @@ function buildHarness() {
   )
   const container = {
     resolve: (name: string): unknown => {
+      if (name === 'notificationService') return undefined
       if (name === 'em') return em
       if (name === 'eventBus') return { emit: jest.fn().mockResolvedValue(undefined) }
       if (name === 'rbacService') return { filterUsersByOrganizationFeatures }
