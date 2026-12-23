@@ -11,6 +11,7 @@ Ctrl/Cmd+Enter submits a `CrudForm` whenever its Save button can, also while cus
 ## Scope
 
 - `packages/ui/src/backend/CrudForm.tsx` and `CrudForm.submitShortcutLoading.test.tsx`.
+- `TC-SALES-14052`, a browser test for the shortcut while definitions load, and its timeout entry in the shared Playwright config.
 - Merging `main` into the branch and re-running the validation gate.
 
 ## Non-goals
@@ -24,7 +25,8 @@ Ctrl/Cmd+Enter submits a `CrudForm` whenever its Save button can, also while cus
 |---|---|---|
 | The shortcut must match Save | Issue #14052, PR body | high |
 | The fix is still needed on `main` | `CrudForm.tsx` at `5dd0b41a9d` still checks `isLoadingCustomFields` in all three keyboard guards | high |
-| Only the red gate blocked the last review | Review of `2e329ba4c0`: two test files that also failed on `main` | high |
+| Only the red gate blocked the first review | Review of `2e329ba4c0`: two test files that also failed on `main` | high |
+| A `risk-high` change needs an integration test, and the unit tests had two gaps | [Review of `f7c049a514`](https://github.com/open-mercato/open-mercato/pull/14053#pullrequestreview-6482418658) | high |
 
 ## Assumptions
 
@@ -49,4 +51,11 @@ Ctrl/Cmd+Enter submits a `CrudForm` whenever its Save button can, also while cus
 ### Phase 3: Verify
 
 - [x] 3.1 Run the full validation gate — 615af96bd6
-- [ ] 3.2 Review the updated head
+- [x] 3.2 Review the updated head — f7c049a514
+
+### Phase 4: Address the review of `f7c049a514`
+
+- [x] 4.1 Cover Ctrl+Enter from a textarea and replace the fixed waits in the unit tests — adb24a8faf
+- [x] 4.2 Add the browser test `TC-SALES-14052` — 04201d4101
+- [ ] 4.3 Run the full validation gate
+- [ ] 4.4 Review the updated head
