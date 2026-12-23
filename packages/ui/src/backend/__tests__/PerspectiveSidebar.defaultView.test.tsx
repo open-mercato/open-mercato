@@ -27,6 +27,13 @@ const PERSONAL_VIEW: PerspectiveDto = {
   updatedAt: '2026-08-06T00:00:00.000Z',
 }
 
+const SECOND_PERSONAL_VIEW: PerspectiveDto = {
+  ...PERSONAL_VIEW,
+  id: 'persp-2',
+  name: 'Second view',
+  isDefault: false,
+}
+
 const DEFAULT_PERSONAL_VIEW: PerspectiveDto = {
   ...PERSONAL_VIEW,
   id: 'persp-default',
@@ -347,11 +354,11 @@ describe('PerspectiveSidebar "Set as default" control (#2036)', () => {
     }
   })
 
-  it('syncs checkbox to the newly active view when switching views while a default toggle is in flight', async () => {
+  it('syncs checkbox to a different non-default view when switching while a default toggle is in flight', async () => {
     let rejectToggle: ((err: Error) => void) | undefined
     const onSave = jest.fn(() => new Promise<void>((_resolve, reject) => { rejectToggle = reject }))
     const { rerenderWith } = renderSidebar({
-      perspectives: [PERSONAL_VIEW, DEFAULT_PERSONAL_VIEW],
+      perspectives: [PERSONAL_VIEW, SECOND_PERSONAL_VIEW],
       activePerspectiveId: PERSONAL_VIEW.id,
       onSave,
     })
@@ -360,13 +367,39 @@ describe('PerspectiveSidebar "Set as default" control (#2036)', () => {
     fireEvent.click(checkbox)
     expect(checkbox).toHaveAttribute('aria-checked', 'true')
 
-    rerenderWith({ activePerspectiveId: DEFAULT_PERSONAL_VIEW.id })
+    rerenderWith({ activePerspectiveId: SECOND_PERSONAL_VIEW.id })
+    expect(checkbox).toHaveAttribute('aria-checked', 'false')
+
+    await act(async () => {
+      rejectToggle?.(new Error('Failed'))
+    })
+
+    expect(checkbox).toHaveAttribute('aria-checked', 'false')
+  })
+
+  it('restores optimistic pending state when switching A -> B -> A while A default toggle is in flight, and reverts on reject', async () => {
+    let rejectToggle: ((err: Error) => void) | undefined
+    const onSave = jest.fn(() => new Promise<void>((_resolve, reject) => { rejectToggle = reject }))
+    const { rerenderWith } = renderSidebar({
+      perspectives: [PERSONAL_VIEW, SECOND_PERSONAL_VIEW],
+      activePerspectiveId: PERSONAL_VIEW.id,
+      onSave,
+    })
+
+    const checkbox = screen.getByRole('checkbox', { name: 'Set as default' })
+    fireEvent.click(checkbox)
+    expect(checkbox).toHaveAttribute('aria-checked', 'true')
+
+    rerenderWith({ activePerspectiveId: SECOND_PERSONAL_VIEW.id })
+    expect(checkbox).toHaveAttribute('aria-checked', 'false')
+
+    rerenderWith({ activePerspectiveId: PERSONAL_VIEW.id })
     expect(checkbox).toHaveAttribute('aria-checked', 'true')
 
     await act(async () => {
       rejectToggle?.(new Error('Failed'))
     })
 
-    expect(checkbox).toHaveAttribute('aria-checked', 'true')
+    expect(checkbox).toHaveAttribute('aria-checked', 'false')
   })
 })

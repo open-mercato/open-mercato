@@ -116,7 +116,7 @@ export function PerspectiveSidebar({
   const newViewSaveRef = React.useRef(false)
   const renameSaveRef = React.useRef(false)
   const cloneInFlightRef = React.useRef(false)
-  const defaultToggleTargetIdRef = React.useRef<string | null>(null)
+  const defaultTogglePendingRef = React.useRef<{ targetId: string; nextChecked: boolean } | null>(null)
   const autosaveRef = React.useRef<ReturnType<typeof setTimeout> | null>(null)
   const pendingAutosaveActionRef = React.useRef<(() => void) | null>(null)
   const modeTypeRef = React.useRef<SidebarMode['type']>(mode.type)
@@ -191,8 +191,9 @@ export function PerspectiveSidebar({
     flushAutosave()
     const targetId = activePersonal.id
     const targetName = activePersonal.name
-    const targetIsDefault = defaultToggleTargetIdRef.current === targetId
-      ? isDefaultRef.current
+    const pendingToggle = defaultTogglePendingRef.current
+    const targetIsDefault = pendingToggle && pendingToggle.targetId === targetId
+      ? pendingToggle.nextChecked
       : activePersonal.isDefault
     const runSave = () => {
       autosaveRef.current = null
@@ -260,8 +261,10 @@ export function PerspectiveSidebar({
 
   React.useEffect(() => {
     if (!open || mode.type === 'new') return
-    if (activePersonal && defaultToggleTargetIdRef.current === activePersonal.id) return
-    const nextDefault = activePersonal ? activePersonal.isDefault : false
+    const pending = defaultTogglePendingRef.current
+    const nextDefault = activePersonal
+      ? (pending && pending.targetId === activePersonal.id ? pending.nextChecked : activePersonal.isDefault)
+      : false
     isDefaultRef.current = nextDefault
     setIsDefault(nextDefault)
   }, [open, mode.type, activePersonal?.id, activePersonal?.isDefault])
@@ -273,13 +276,13 @@ export function PerspectiveSidebar({
       setIsDefault(nextChecked)
       return
     }
-    if (!activePersonal || defaultToggleTargetIdRef.current !== null || deletingIds.includes(activePersonal.id)) return
+    if (!activePersonal || defaultTogglePendingRef.current !== null || deletingIds.includes(activePersonal.id)) return
     const nextChecked = checked === true
     const targetId = activePersonal.id
     const targetName = activePersonal.name
     const previousChecked = activePersonal.isDefault
     flushAutosave()
-    defaultToggleTargetIdRef.current = targetId
+    defaultTogglePendingRef.current = { targetId, nextChecked }
     isDefaultRef.current = nextChecked
     setIsDefault(nextChecked)
     void (async () => {
@@ -301,7 +304,7 @@ export function PerspectiveSidebar({
         if (surfaceRecordConflict(err, t)) return
         flash(t('ui.perspectives.autosave.error', 'Failed to save view'), 'error')
       } finally {
-        defaultToggleTargetIdRef.current = null
+        defaultTogglePendingRef.current = null
         if (modeTypeRef.current !== 'new' && activePerspectiveIdRef.current !== targetId) {
           const currentPersonal = perspectivesRef.current.find((p) => p.id === activePerspectiveIdRef.current)
           const synced = currentPersonal ? currentPersonal.isDefault : false

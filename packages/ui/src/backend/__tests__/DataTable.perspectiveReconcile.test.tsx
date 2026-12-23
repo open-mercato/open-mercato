@@ -824,6 +824,58 @@ describe('DataTable default perspective priority on reload/return (#2036)', () =
     expect(cached?.perspectives.find((p) => p.id === 'persp-1')?.updatedAt).toBe(savedAt)
   })
 
+  it('synchronously clears cached defaultPerspectiveId without mutating sibling updatedAt when unsetting default, and inserts a newly created default view', async () => {
+    const apiCallMock = jest.requireMock('../utils/apiCall').apiCall as jest.Mock
+    const unsetAt = '2026-08-06T02:00:00.000Z'
+    const createdAt = '2026-08-06T03:00:00.000Z'
+    const firstView = { ...buildPerspective('persp-1', 'first'), isDefault: true }
+    const secondView = { ...buildPerspective('persp-2', 'second'), isDefault: false }
+    const response = buildIndexResponse([firstView, secondView], { defaultPerspectiveId: 'persp-1' })
+
+    apiCallMock.mockImplementationOnce(async () => ({
+      ok: true,
+      status: 200,
+      result: { perspective: { ...firstView, isDefault: false, updatedAt: unsetAt }, rolePerspectives: [] },
+      response: { ok: true, status: 200 } as Response,
+      cacheStatus: null,
+    }))
+
+    const rendered = renderAdvancedFilterTable(response)
+    const unsetResult = await act(async () => rendered.viewApiRef.current!.saveCurrentView({
+      perspectiveId: 'persp-1',
+      name: 'persp-1',
+      isDefault: false,
+    }))
+    expect(unsetResult.ok).toBe(true)
+
+    const afterUnset = rendered.queryClient.getQueryData<PerspectivesIndexResponse>(['table-perspectives', TABLE_ID])
+    expect(afterUnset?.defaultPerspectiveId).toBeNull()
+    expect(afterUnset?.perspectives.find((p) => p.id === 'persp-1')?.isDefault).toBe(false)
+    expect(afterUnset?.perspectives.find((p) => p.id === 'persp-2')?.updatedAt).toBe(SERVER_UPDATED_AT)
+
+    const createdView = { ...buildPerspective('persp-3', 'third', createdAt), isDefault: true }
+    apiCallMock.mockImplementationOnce(async () => ({
+      ok: true,
+      status: 200,
+      result: { perspective: createdView, rolePerspectives: [] },
+      response: { ok: true, status: 200 } as Response,
+      cacheStatus: null,
+    }))
+
+    const createResult = await act(async () => rendered.viewApiRef.current!.saveCurrentView({
+      perspectiveId: null,
+      name: 'persp-3',
+      isDefault: true,
+    }))
+    expect(createResult.ok).toBe(true)
+
+    const afterCreate = rendered.queryClient.getQueryData<PerspectivesIndexResponse>(['table-perspectives', TABLE_ID])
+    expect(afterCreate?.defaultPerspectiveId).toBe('persp-3')
+    expect(afterCreate?.perspectives.find((p) => p.id === 'persp-3')?.isDefault).toBe(true)
+    expect(afterCreate?.perspectives.find((p) => p.id === 'persp-1')?.updatedAt).toBe(createdAt)
+    expect(afterCreate?.perspectives.find((p) => p.id === 'persp-2')?.updatedAt).toBe(createdAt)
+  })
+
   it('keeps the last-selected cookie view when no default perspective is configured', () => {
     document.cookie = `om_table_perspective:${TABLE_ID}=persp-second; Path=/`
 
