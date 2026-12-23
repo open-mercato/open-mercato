@@ -179,7 +179,7 @@ const archiveConversationForActorCommand: CommandHandler<unknown, { ok: true; af
         userId: input.userId,
         tenantId: input.tenantId,
         organizationId: input.organizationId,
-      }, { persistent: true })
+      }, { persistent: true, tenantId: input.tenantId, organizationId: input.organizationId ?? null })
     }
 
     return { ok: true, affectedCount: archivedIds.length }
@@ -221,7 +221,7 @@ const markConversationUnreadForActorCommand: CommandHandler<unknown, { ok: true;
         userId: input.userId,
         tenantId: input.tenantId,
         organizationId: input.organizationId,
-      }, { persistent: true })
+      }, { persistent: true, tenantId: input.tenantId, organizationId: input.organizationId ?? null })
     }
 
     return { ok: true, affectedCount: markedIds.length }
@@ -263,7 +263,7 @@ const unarchiveConversationForActorCommand: CommandHandler<unknown, { ok: true; 
         userId: input.userId,
         tenantId: input.tenantId,
         organizationId: input.organizationId,
-      }, { persistent: true })
+      }, { persistent: true, tenantId: input.tenantId, organizationId: input.organizationId ?? null })
     }
 
     return { ok: true, affectedCount: unarchivedIds.length }
@@ -306,7 +306,7 @@ const markConversationReadForActorCommand: CommandHandler<unknown, { ok: true; a
         userId: input.userId,
         tenantId: input.tenantId,
         organizationId: input.organizationId,
-      }, { persistent: true })
+      }, { persistent: true, tenantId: input.tenantId, organizationId: input.organizationId ?? null })
     }
 
     return { ok: true, affectedCount: markedIds.length }
@@ -366,7 +366,7 @@ const deleteConversationForActorCommand: CommandHandler<unknown, { ok: true; aff
         target,
         tenantId: input.tenantId,
         organizationId: input.organizationId,
-      }, { persistent: true })
+      }, { persistent: true, tenantId: input.tenantId, organizationId: input.organizationId ?? null })
     }
 
     return { ok: true, affectedCount: deletedTargets.length }

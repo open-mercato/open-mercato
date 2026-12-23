@@ -288,6 +288,7 @@ export function LinkedPeopleSection<
     },
     [onLinkDialogOpenChange],
   )
+  const linkLauncherRef = React.useRef<HTMLButtonElement | null>(null)
   const [searchQuery, setSearchQuery] = React.useState('')
   const defaultSortMode = sortOptions[0]
   const [sorting, setSorting] = React.useState<SortingState>(() => toSortingState(defaultSortMode))
@@ -507,6 +508,7 @@ export function LinkedPeopleSection<
       type="button"
       variant="outline"
       size="sm"
+      ref={linkLauncherRef}
       onClick={() => setLinkDialogOpen(true)}
       disabled={disabled}
     >
@@ -525,6 +527,7 @@ export function LinkedPeopleSection<
     <LinkEntityDialog
       open={linkDialogOpen}
       onOpenChange={setLinkDialogOpen}
+      returnFocusRef={linkLauncherRef}
       adapter={linkAdapter}
       initialSelectedIds={linkedIds ?? []}
       onConfirm={handleLinkConfirm}
@@ -536,16 +539,18 @@ export function LinkedPeopleSection<
     const emptyStateAction = readOnly ? undefined : onEmptyStateAction ?? onAddPerson
     return (
       <>
-        {header}
-        <EmptyState
-          icon={<Users className="h-10 w-10 text-muted-foreground" />}
-          title={emptyState.title}
-          actionLabel={emptyStateAction ? emptyState.actionLabel : undefined}
-          onAction={emptyStateAction}
-        >
-          <p className="text-sm text-muted-foreground">{emptyLabel}</p>
-          <div className="mt-4">{linkAction}</div>
-        </EmptyState>
+        <div className="space-y-4">
+          {header}
+          <EmptyState
+            icon={<Users className="h-10 w-10 text-muted-foreground" />}
+            title={emptyState.title}
+            actionLabel={emptyStateAction ? emptyState.actionLabel : undefined}
+            onAction={emptyStateAction}
+          >
+            <p className="text-sm text-muted-foreground">{emptyLabel}</p>
+            <div className="mt-4">{linkAction}</div>
+          </EmptyState>
+        </div>
         {linkDialog}
       </>
     )

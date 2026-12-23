@@ -6,11 +6,12 @@ import {
   projectGdprReturnRecord,
   validateDataExitDeclaration,
 } from '@open-mercato/shared/modules/data-exit'
-import { isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
+import { hashForLookup, isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
 import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import type { KmsService } from '@open-mercato/shared/lib/encryption/kms'
 import customersDataExit from '../data-exit'
 import customersEncryptionMaps from '../encryption'
+import { applyRelationshipHealth } from '../lib/relationshipHealth'
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
 const ORG_ID = '22222222-2222-4222-8222-222222222222'
@@ -70,20 +71,19 @@ function createEncryptionService() {
     getTenantDek: async (tenantId) => ({ tenantId, key, fetchedAt: Date.now() }),
     createTenantDek: async (tenantId) => ({ tenantId, key, fetchedAt: Date.now() }),
   }
-  return new TenantDataEncryptionService(em as never, { kms })
+  return new TenantDataEncryptionService(em as never, { kms, defaultEncryptionMaps: customersEncryptionMaps })
 }
 
 describe('customers data-exit GDPR return declaration', () => {
-  const previousEnabled = process.env.TENANT_DATA_ENCRYPTION
-
   beforeEach(() => {
-    process.env.TENANT_DATA_ENCRYPTION = 'yes'
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      TENANT_DATA_ENCRYPTION: 'yes',
+      LOOKUP_HASH_PEPPER: 'customer-data-exit-test-pepper',
+    })
   })
 
-  afterEach(() => {
-    if (previousEnabled === undefined) delete process.env.TENANT_DATA_ENCRYPTION
-    else process.env.TENANT_DATA_ENCRYPTION = previousEnabled
-  })
+  afterEach(() => jest.restoreAllMocks())
 
   it('validates against the shared Data Exit contract and preserves standard Data Exit behavior', () => {
     const validated = validateDataExitDeclaration('customers', customersDataExit)
@@ -95,9 +95,10 @@ describe('customers data-exit GDPR return declaration', () => {
     expect(validated.strategies).toBeUndefined()
     expect(validated.exclude).toBeUndefined()
     expect(validated.denyFields).toEqual({
-      'customers:customer_entity': ['primary_email_hash', 'primary_phone_digits_hash'],
+      'customers:customer_entity': ['primary_email_hash', 'primary_phone_digits_hash', 'relationship_health_hash'],
       'customers:customer_company_profile': ['domain_hash'],
       'customers:customer_company_identifier': ['value_hash'],
+      'customers:customer_email_thread_summary': ['message_set_digest'],
     })
   })
 
@@ -155,6 +156,27 @@ describe('customers data-exit GDPR return declaration', () => {
     }
   })
 
+  it('stores the helper digest only when keyed and clears it on a null encrypted write', async () => {
+    const encryption = createEncryptionService()
+    const entity = { relationshipHealth: null, relationshipHealthHash: null }
+    const encrypt = () => encryption.encryptEntityPayload('customers:customer_entity', entity, TENANT_ID, ORG_ID)
+    applyRelationshipHealth(entity, ' Monitor ')
+    const encrypted = await encrypt()
+    expect(isEncryptedPayloadShape(encrypted.relationshipHealth)).toBe(true)
+    expect(encrypted.relationshipHealthHash).toBe(entity.relationshipHealthHash)
+    applyRelationshipHealth(entity, null)
+    expect(await encrypt()).toMatchObject({ relationshipHealth: null, relationshipHealthHash: null })
+
+    delete process.env.LOOKUP_HASH_PEPPER
+    delete process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY
+    delete process.env.TENANT_DATA_ENCRYPTION_KEY
+    applyRelationshipHealth(entity, 'monitor')
+    expect(entity.relationshipHealthHash).toBe(hashForLookup('monitor'))
+    const withoutPepper = await encrypt()
+    expect(isEncryptedPayloadShape(withoutPepper.relationshipHealth)).toBe(true)
+    expect(withoutPepper.relationshipHealthHash).toBeNull()
+  })
+
   it('projects decrypted customer_entity and company profile fields while omitting lookup hashes and tenant_id', async () => {
     const encryption = createEncryptionService()
 
@@ -170,6 +192,7 @@ describe('customers data-exit GDPR return declaration', () => {
         primary_email: 'alicja@example.com',
         primary_phone: '+48 600 111 222',
         primary_phone_digits_hash: 'hmac-phone-digest-secret',
+        relationship_health: 'at_risk',
         next_interaction_name: 'Renewal call',
         status: 'active',
         is_active: true,
@@ -182,6 +205,8 @@ describe('customers data-exit GDPR return declaration', () => {
     expect(isEncryptedPayloadShape(encryptedEntity.display_name)).toBe(true)
     expect(isEncryptedPayloadShape(encryptedEntity.primary_email)).toBe(true)
     expect(typeof encryptedEntity.primary_email_hash).toBe('string')
+    expect(isEncryptedPayloadShape(encryptedEntity.relationship_health)).toBe(true)
+    expect(encryptedEntity.relationship_health_hash).toBe(hashForLookup('at_risk'))
 
     const decryptedEntity = await encryption.decryptEntityPayload(
       'customers:customer_entity',
@@ -200,16 +225,18 @@ describe('customers data-exit GDPR return declaration', () => {
       description: 'VIP enterprise account',
       primary_email: 'alicja@example.com',
       primary_phone: '+48 600 111 222',
+      relationship_health: 'at_risk',
       next_interaction_name: 'Renewal call',
       status: 'active',
       is_active: true,
     })
     expect(entityProjected.omittedFields).toEqual(
-      expect.arrayContaining(['primary_email_hash', 'primary_phone_digits_hash', 'tenant_id']),
+      expect.arrayContaining(['primary_email_hash', 'primary_phone_digits_hash', 'relationship_health_hash', 'tenant_id']),
     )
     const serializedEntity = JSON.stringify(entityProjected.projected)
     expect(serializedEntity).not.toContain('hmac-phone-digest-secret')
     expect(serializedEntity).not.toContain(String(encryptedEntity.primary_email_hash))
+    expect(serializedEntity).not.toContain(String(encryptedEntity.relationship_health_hash))
     expect(serializedEntity).not.toContain(TENANT_ID)
 
     const encryptedCompany = await encryption.encryptEntityPayload(

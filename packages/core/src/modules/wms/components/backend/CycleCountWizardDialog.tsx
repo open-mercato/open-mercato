@@ -1049,7 +1049,7 @@ export function CycleCountWizardDialog({
         autoAdjust,
         reason: parsed.data.reason || DEFAULT_CYCLE_COUNT_REASON_CODE,
         referenceId,
-        performedBy: form.assigneeId.trim() || access.userId,
+        performedBy: access.userId,
       }
       if (form.lotId.trim()) payload.lotId = form.lotId.trim()
       if (form.serialNumber.trim()) payload.serialNumber = form.serialNumber.trim()

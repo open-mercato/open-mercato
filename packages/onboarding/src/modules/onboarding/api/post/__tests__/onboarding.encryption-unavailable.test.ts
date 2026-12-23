@@ -4,11 +4,14 @@ import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption
 import defaultEncryptionMaps from '@open-mercato/onboarding/modules/onboarding/encryption'
 
 const mockFindOneWithDecryption = jest.fn()
-const mockSendExistingAccountNotice = jest.fn()
+const mockClaimExistingAccountNoticeWindow = jest.fn()
+const mockReleaseExistingAccountNoticeWindow = jest.fn()
+const mockEnqueueOnboardingSignupEmail = jest.fn()
 const mockCreateOrUpdateRequest = jest.fn()
 const mockSendEmail = jest.fn()
 const mockReportError = jest.fn()
 const mockLoggerError = jest.fn()
+const mockHashPassword = jest.fn(async () => 'equalized-hash')
 let mockEncryptionService: TenantDataEncryptionService | null = null
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
@@ -16,7 +19,18 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 }))
 
 jest.mock('@open-mercato/onboarding/modules/onboarding/lib/existing-account-notice', () => ({
-  sendExistingAccountNotice: (...args: unknown[]) => mockSendExistingAccountNotice(...args),
+  claimExistingAccountNoticeWindow: (...args: unknown[]) => mockClaimExistingAccountNoticeWindow(...args),
+  releaseExistingAccountNoticeWindow: (...args: unknown[]) => mockReleaseExistingAccountNoticeWindow(...args),
+}))
+
+jest.mock('@open-mercato/onboarding/modules/onboarding/lib/signup-email-queue', () => ({
+  enqueueOnboardingSignupEmail: (...args: unknown[]) => mockEnqueueOnboardingSignupEmail(...args),
+}))
+
+jest.mock('@open-mercato/shared/lib/auth/passwordHasher', () => ({
+  getPasswordHasher: () => ({
+    hash: (...args: unknown[]) => mockHashPassword(...args),
+  }),
 }))
 
 jest.mock('@open-mercato/onboarding/modules/onboarding/lib/service', () => ({
@@ -44,6 +58,7 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 }))
 
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/telemetry/runtime'),
   getTelemetryRuntime: () => ({ reportError: (...args: unknown[]) => mockReportError(...args) }),
 }))
 
@@ -127,10 +142,24 @@ describe('POST /api/onboarding/onboarding — no system encryption key (D38, D45
     mockFindOneWithDecryption.mockImplementation(async (_em: unknown, _entity: unknown, where: { $or: Array<{ email?: string }> }) =>
       where.$or[0]?.email === 'existing@example.com' ? { id: 'user-1', email: 'existing@example.com' } : null,
     )
-    mockSendExistingAccountNotice.mockResolvedValue(undefined)
+    mockClaimExistingAccountNoticeWindow.mockResolvedValue({
+      outcome: 'claimed',
+      claimedAt: new Date('2026-12-21T11:00:00.000Z'),
+      claimedInDb: true,
+    })
+    mockReleaseExistingAccountNoticeWindow.mockResolvedValue(undefined)
+    mockEnqueueOnboardingSignupEmail.mockResolvedValue('job-1')
     mockSendEmail.mockResolvedValue(undefined)
     mockCreateOrUpdateRequest.mockImplementation(async (input: { email: string }) => ({
-      request: { email: input.email, firstName: 'Probe', lastName: 'User', organizationName: 'Probe Org', marketingConsent: false },
+      request: {
+        id: 'req-1',
+        email: input.email,
+        firstName: 'Probe',
+        lastName: 'User',
+        organizationName: 'Probe Org',
+        marketingConsent: false,
+        lastEmailSentAt: new Date('2026-12-21T11:00:00.000Z'),
+      },
       token: 'verify-token',
     }))
   })
@@ -155,8 +184,11 @@ describe('POST /api/onboarding/onboarding — no system encryption key (D38, D45
     expect(existing.body).not.toHaveProperty('code')
     expect(JSON.stringify(existing.body)).not.toContain('ENCRYPTION_UNAVAILABLE')
     expect(mockFindOneWithDecryption).not.toHaveBeenCalled()
+    expect(mockHashPassword).not.toHaveBeenCalled()
     expect(mockCreateOrUpdateRequest).not.toHaveBeenCalled()
-    expect(mockSendExistingAccountNotice).not.toHaveBeenCalled()
+    expect(mockClaimExistingAccountNoticeWindow).not.toHaveBeenCalled()
+    expect(mockEnqueueOnboardingSignupEmail).not.toHaveBeenCalled()
+    expect(mockSendEmail).not.toHaveBeenCalled()
     expect(mockLoggerError).toHaveBeenCalledWith('Onboarding start failed', expect.objectContaining({ err: expect.objectContaining({ status: 503 }) }))
     expect(mockReportError).toHaveBeenCalledTimes(2)
     expect(mockReportError).toHaveBeenCalledWith(
@@ -203,8 +235,10 @@ describe('POST /api/onboarding/onboarding — no system encryption key (D38, D45
     expect(created.status).toBe(200)
     expect(existing.body).toEqual({ ok: true, email: 'existing@example.com' })
     expect(created.body).toEqual({ ok: true, email: 'new@example.com' })
-    expect(mockSendExistingAccountNotice).toHaveBeenCalledTimes(1)
+    expect(mockClaimExistingAccountNoticeWindow).toHaveBeenCalledTimes(1)
     expect(mockCreateOrUpdateRequest).toHaveBeenCalledTimes(1)
+    expect(mockEnqueueOnboardingSignupEmail).toHaveBeenCalledTimes(2)
+    expect(mockSendEmail).not.toHaveBeenCalled()
     expect(mockReportError).not.toHaveBeenCalled()
   })
 })

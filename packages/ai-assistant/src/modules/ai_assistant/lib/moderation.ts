@@ -2,7 +2,7 @@
  * Input pre-moderation service.
  *
  * Wraps OpenAI's free `/v1/moderations` endpoint so the agent runtime can
- * screen the current user turn BEFORE the model call on surfaces that opt in
+ * screen caller-supplied chat text BEFORE the model call on surfaces that opt in
  * (or are forced on via `untrustedInput`). The service is intentionally pure:
  * it performs the HTTP check and returns category flags + scores, or throws
  * {@link AiModerationUnavailableError} when the endpoint is unreachable. It does
@@ -19,6 +19,8 @@ export const DEFAULT_MODERATION_MODEL = 'omni-moderation-latest'
 
 const DEFAULT_OPENAI_BASE_URL = 'https://api.openai.com/v1'
 const REQUEST_TIMEOUT_MS = 3000
+const MODERATION_CHUNK_SIZE = 8192
+const MODERATION_CHUNK_OVERLAP = 256
 
 /** Per-category moderation outcome: whether it tripped and the model's score. */
 export interface ModerationCategoryResult {
@@ -34,7 +36,7 @@ export interface ModerationResult {
 
 /** Arguments for {@link ModerationService.checkInput}. */
 export interface ModerationCheckInput {
-  /** The current user turn text to screen. */
+  /** The caller-supplied chat text to screen. */
   text: string
   /** Resolved OpenAI(-compatible) API key for the moderations endpoint. */
   apiKey: string
@@ -91,18 +93,33 @@ const moderationResponseSchema = z.object({
     .min(1),
 })
 
-function mergeCategories(
-  categories: Record<string, boolean>,
-  scores: Record<string, number>,
-): Record<string, ModerationCategoryResult> {
-  const merged: Record<string, ModerationCategoryResult> = {}
-  for (const [name, flagged] of Object.entries(categories)) {
-    merged[name] = { flagged, score: scores[name] ?? 0 }
+function mergeCategories(results: z.infer<typeof moderationResponseSchema>['results']): ModerationResult['categories'] {
+  const merged = new Map<string, ModerationCategoryResult>()
+  for (const result of results) {
+    for (const [name, flagged] of Object.entries(result.categories)) {
+      const previous = merged.get(name)
+      merged.set(name, {
+        flagged: flagged || previous?.flagged === true,
+        score: Math.max(previous?.score ?? 0, result.category_scores[name] ?? 0),
+      })
+    }
   }
-  return merged
+  return Object.fromEntries(merged)
 }
 
-async function postModeration(input: ModerationCheckInput): Promise<Response> {
+function splitModerationText(text: string): string[] {
+  if (text.length <= MODERATION_CHUNK_SIZE) return [text]
+  const characters = Array.from(text)
+  const chunks: string[] = []
+  for (let start = 0; start < characters.length; start += MODERATION_CHUNK_SIZE - MODERATION_CHUNK_OVERLAP) {
+    const end = start + MODERATION_CHUNK_SIZE
+    chunks.push(characters.slice(start, end).join(''))
+    if (end >= characters.length) break
+  }
+  return chunks
+}
+
+async function postModeration(input: ModerationCheckInput, chunks: string[]): Promise<Response> {
   const baseURL = (input.baseURL ?? DEFAULT_OPENAI_BASE_URL).replace(/\/$/, '')
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS)
@@ -115,7 +132,7 @@ async function postModeration(input: ModerationCheckInput): Promise<Response> {
       },
       body: JSON.stringify({
         model: input.model ?? DEFAULT_MODERATION_MODEL,
-        input: input.text,
+        input: chunks.length === 1 ? chunks[0] : chunks,
       }),
       signal: controller.signal,
     })
@@ -131,12 +148,13 @@ async function postModeration(input: ModerationCheckInput): Promise<Response> {
 export function createModerationService(): ModerationService {
   return {
     async checkInput(input: ModerationCheckInput): Promise<ModerationResult> {
+      const chunks = splitModerationText(input.text)
       let lastError: unknown
       // One short-timeout attempt + one retry (R: outage mitigation).
       for (let attempt = 0; attempt < 2; attempt += 1) {
         let response: Response
         try {
-          response = await postModeration(input)
+          response = await postModeration(input, chunks)
         } catch (error) {
           lastError = error
           continue
@@ -164,11 +182,12 @@ export function createModerationService(): ModerationService {
             parsed.error,
           )
         }
-        const result = parsed.data.results[0]
-        return {
-          flagged: result.flagged,
-          categories: mergeCategories(result.categories, result.category_scores),
+        const { results } = parsed.data
+        const flagged = results.some((result) => result.flagged)
+        if (!flagged && results.length !== chunks.length) {
+          throw new AiModerationUnavailableError('moderation result count did not match the input')
         }
+        return { flagged, categories: mergeCategories(results) }
       }
       throw new AiModerationUnavailableError(
         'moderation endpoint unreachable after retry',

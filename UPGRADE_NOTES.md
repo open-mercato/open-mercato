@@ -44,6 +44,7 @@ No database migration.
 
 | Window | Release Date | Notes | Companion Skill |
 | --- | --- | --- | --- |
+| `0.10.0 → 0.11.0` | `unreleased` | [0.10.0-to-0.11.0.md](upgrade-notes/versions/0.10.0-to-0.11.0.md) | [`om-auto-upgrade-0.10.0-to-0.11.0`](.ai/skills/om-auto-upgrade-0.10.0-to-0.11.0/SKILL.md) |
 | `0.9.0 → 0.10.0` | `2026-11-23` | [0.9.0-to-0.10.0.md](upgrade-notes/versions/0.9.0-to-0.10.0.md) | [`om-auto-upgrade-0.9.0-to-0.10.0`](.ai/skills/om-auto-upgrade-0.9.0-to-0.10.0/SKILL.md) |
 | `0.8.0 → 0.9.0` | `2026-10-09` | [0.8.0-to-0.9.0.md](upgrade-notes/versions/0.8.0-to-0.9.0.md) | [`om-auto-upgrade-0.8.0-to-0.9.0`](.ai/skills/om-auto-upgrade-0.8.0-to-0.9.0/SKILL.md) |
 | `0.7.0 → 0.8.0` | `2026-09-18` | [0.7.0-to-0.8.0.md](upgrade-notes/versions/0.7.0-to-0.8.0.md) | [`om-auto-upgrade-0.7.0-to-0.8.0`](.ai/skills/om-auto-upgrade-0.7.0-to-0.8.0/SKILL.md) |
