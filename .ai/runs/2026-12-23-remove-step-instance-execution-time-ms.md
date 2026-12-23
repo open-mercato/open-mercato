@@ -52,8 +52,8 @@ Remove all application reads, writes, API, OpenAPI, UI, validator, fixture, and 
 
 ### Phase 1: Entity & Engine Changes
 
-- [ ] 1.1 Mark StepInstance.executionTimeMs lazy and verify MikroORM select/snapshot parity
-- [ ] 1.2 Remove StepInstance.executionTimeMs from step-handler and run-execution
+- [x] 1.1 Mark StepInstance.executionTimeMs lazy and verify MikroORM select/snapshot parity — b58b8735ce3
+- [x] 1.2 Remove StepInstance.executionTimeMs from step-handler and run-execution — 294fe1d8a44
 
 ### Phase 2: API, UI, Validator, Data-Exit, Docs & Upgrade Note
 
