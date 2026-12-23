@@ -23,8 +23,8 @@
 | 2 | 2.5 | GET and POST /storefront/thread | inline | done | 6e85c142ef |
 | 2 | 2.6 | POST /storefront/thread/messages | inline | done | 5b53579cd3 |
 | 2 | 2.7 | GET /storefront/thread/events with opaque cursor, weak ETag and skew window | inline | done | 47d861bbc5 |
-| 2 | 2.8 | Cross-tenant token suite across the four routes | inline | done | pending |
-| 3 | 3.1 | Playwright TC-ASSIST-008 buyer thread routes | inline | todo | — |
+| 2 | 2.8 | Cross-tenant token suite across the four routes | inline | done | 07f3134723 |
+| 3 | 3.1 | Playwright TC-ASSIST-008 buyer thread routes | inline | done | pending |
 | 3 | 3.2 | Playwright TC-ASSIST-009 buyer thread races | inline | todo | — |
 | 3 | 3.3 | Upgrade note fragment assisted-selling-buyer-thread-routes | inline | todo | — |
 
