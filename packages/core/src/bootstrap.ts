@@ -43,6 +43,7 @@ import {
 } from '@open-mercato/search'
 import { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
 import { readRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
+import { setRateLimiterResolver } from '@open-mercato/shared/lib/ratelimit/helpers'
 import {
   closePreparedRateLimitAdmissionProvider,
   prepareRateLimitAdmissionProvider,
@@ -445,6 +446,8 @@ export function getCachedRateLimiterService(): RateLimiterService | null {
   }
   return service
 }
+
+setRateLimiterResolver(getCachedRateLimiterService)
 
 async function prepareSelectedRateLimitAdmissionProvider(): Promise<void> {
   const prepared = await prepareRateLimitAdmissionProvider()

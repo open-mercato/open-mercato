@@ -23,20 +23,11 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
   }),
 }))
 
-const checkRateLimit = jest.fn(async (): Promise<NextResponse | null> => null)
-
-jest.mock('@open-mercato/core/bootstrap', () => ({
-  getCachedRateLimiterService: () => ({ trustProxyDepth: 0 }),
-}))
+const enforceIpRateLimit = jest.fn(async (): Promise<NextResponse | null> => null)
 
 jest.mock('@open-mercato/shared/lib/ratelimit/helpers', () => ({
-  checkRateLimit: (...args: unknown[]) => checkRateLimit(...(args as [])),
-  getClientIp: () => '203.0.113.10',
+  enforceIpRateLimit: (...args: unknown[]) => enforceIpRateLimit(...(args as [])),
   rateLimitErrorSchema: { _def: {} },
-}))
-
-jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
-  resolveTranslations: async () => ({ translate: (_key: string, fallback: string) => fallback }),
 }))
 
 import { GET } from '@open-mercato/core/modules/directory/api/get/tenants/lookup'
@@ -47,7 +38,7 @@ function lookupRequest(id: string): Request {
 
 beforeEach(() => {
   jest.clearAllMocks()
-  checkRateLimit.mockResolvedValue(null)
+  enforceIpRateLimit.mockResolvedValue(null)
   em.findOne.mockResolvedValue({ id: tenantId, name: 'Acme Corp' })
 })
 
@@ -60,11 +51,11 @@ describe('GET /api/directory/tenants/lookup', () => {
       ok: true,
       tenant: { id: tenantId, name: 'Acme Corp' },
     })
-    expect(checkRateLimit).toHaveBeenCalledTimes(1)
+    expect(enforceIpRateLimit).toHaveBeenCalledTimes(1)
   })
 
   it('returns the limiter 429 and discloses no tenant name once the IP cap is exceeded', async () => {
-    checkRateLimit.mockResolvedValue(NextResponse.json({ error: 'Too many requests.' }, { status: 429 }))
+    enforceIpRateLimit.mockResolvedValue(NextResponse.json({ error: 'Too many requests.' }, { status: 429 }))
 
     const res = await GET(lookupRequest(tenantId))
 
@@ -73,7 +64,7 @@ describe('GET /api/directory/tenants/lookup', () => {
   })
 
   it('consumes the rate limit before touching the database', async () => {
-    checkRateLimit.mockResolvedValue(NextResponse.json({ error: 'Too many requests.' }, { status: 429 }))
+    enforceIpRateLimit.mockResolvedValue(NextResponse.json({ error: 'Too many requests.' }, { status: 429 }))
 
     await GET(lookupRequest(tenantId))
 
@@ -81,7 +72,7 @@ describe('GET /api/directory/tenants/lookup', () => {
   })
 
   it('rate-limits invalid tenant ids too, so the limiter cannot be bypassed with junk input', async () => {
-    checkRateLimit.mockResolvedValue(NextResponse.json({ error: 'Too many requests.' }, { status: 429 }))
+    enforceIpRateLimit.mockResolvedValue(NextResponse.json({ error: 'Too many requests.' }, { status: 429 }))
 
     const res = await GET(lookupRequest('not-a-uuid'))
 
@@ -103,15 +94,18 @@ describe('GET /api/directory/tenants/lookup', () => {
     expect(res.status).toBe(404)
   })
 
-  it('fails open when the limiter throws, so a limiter outage cannot break the login bootstrap', async () => {
-    checkRateLimit.mockRejectedValue(new Error('rate limiter unavailable') as never)
-
+  it('delegates to the fail-open shared helper (never passes failClosed: true)', async () => {
     const res = await GET(lookupRequest(tenantId))
 
     expect(res.status).toBe(200)
-    await expect(res.json()).resolves.toEqual({
-      ok: true,
-      tenant: { id: tenantId, name: 'Acme Corp' },
-    })
+    expect(enforceIpRateLimit).toHaveBeenCalledWith(
+      expect.any(Request),
+      expect.objectContaining({ points: 60, duration: 60, keyPrefix: 'directory-tenant-lookup' }),
+      expect.objectContaining({
+        telemetryModule: 'directory',
+        telemetryCode: 'directory.tenant_lookup_rate_limit_failed',
+      }),
+    )
+    expect(enforceIpRateLimit.mock.calls[0]?.[2]).not.toHaveProperty('failClosed', true)
   })
 })
