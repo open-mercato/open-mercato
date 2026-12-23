@@ -1818,6 +1818,9 @@ function DataTableImpl<T extends RowData>({
   // fresh `Date.now()`, which would make every server row look older than it is.
   const hydratedSnapshotRef = React.useRef<PerspectiveSnapshot | null>(null)
   const hydratedAdvancedFilterRestoredRef = React.useRef(false)
+  const hydratedSearchRestoredRef = React.useRef(false)
+  const searchValuePropRef = React.useRef<string | undefined>(searchValue)
+  searchValuePropRef.current = searchValue
   const pendingPerspectiveFiltersRef = React.useRef<{ filters: PerspectiveSettings['filters'] } | null>(null)
   React.useLayoutEffect(() => {
     pendingPerspectiveFiltersRef.current = null
@@ -2553,6 +2556,8 @@ function DataTableImpl<T extends RowData>({
       preserveAdvancedFilter?: boolean
       /** When true, keep the host's controlled sorting intact (e.g., URL-restored sort). */
       preserveSorting?: boolean
+      /** When true, keep the host's non-empty search query intact (e.g., URL-restored search). */
+      preserveSearch?: boolean
     },
   ) => {
     const normalized = sanitizePerspectiveSettings(settings) ?? {}
@@ -2562,21 +2567,30 @@ function DataTableImpl<T extends RowData>({
         filters: isPersistedFilterTree(normalized.filters) ? normalized.filters : undefined,
       }
     }
+    if (!options?.preserveSearch) {
+      hydratedSearchRestoredRef.current = false
+    }
     // The applied settings replace the baseline outright, so the defaults hidden under
     // the *previous* view must not leak into it. The pass below re-runs and re-folds
     // whatever this view leaves undecided.
     autoHiddenVisibilityRef.current = {}
-    // `preserveAdvancedFilter` leaves the host's filter state untouched, so the
-    // applied settings' `filters` never become the live ones — keeping the live
-    // payload here is what stops the mount-time restore from reporting a
-    // filter change the user never made.
+    // `preserveAdvancedFilter` / `preserveSearch` leave the host's URL-owned state
+    // untouched, so keeping the live payload in the baseline stops mount-time
+    // restore/reconciliation from reporting changes the user never made.
     setViewBaseline(
-      options?.preserveAdvancedFilter
+      options?.preserveAdvancedFilter || options?.preserveSearch
         ? {
             ...normalized,
-            filters: pendingPerspectiveFiltersRef.current
-              ? pendingPerspectiveFiltersRef.current.filters
-              : getCurrentSettings().filters,
+            ...(options?.preserveAdvancedFilter
+              ? {
+                  filters: pendingPerspectiveFiltersRef.current
+                    ? pendingPerspectiveFiltersRef.current.filters
+                    : getCurrentSettings().filters,
+                }
+              : {}),
+            ...(options?.preserveSearch
+              ? { searchValue: searchValuePropRef.current }
+              : {}),
           }
         : normalized,
     )
@@ -2641,7 +2655,7 @@ function DataTableImpl<T extends RowData>({
         onFiltersApply(legacy as FilterValues)
       }
     }
-    if (onSearchChange) {
+    if (onSearchChange && !options?.preserveSearch) {
       onSearchChange(normalized.searchValue ?? '')
     }
     setActivePerspectiveId(nextId)
@@ -2721,6 +2735,7 @@ function DataTableImpl<T extends RowData>({
     if (snapshotHydratedTableRef.current === perspectiveTableId) return
     snapshotHydratedTableRef.current = perspectiveTableId
     hydratedAdvancedFilterRestoredRef.current = false
+    hydratedSearchRestoredRef.current = false
     const snapshot = readPerspectiveSnapshot(perspectiveTableId)
     if (!snapshot) return
     initialSnapshotRef.current = snapshot
@@ -2731,12 +2746,18 @@ function DataTableImpl<T extends RowData>({
     const preserveAdvancedFilter = !!advancedFilter?.onApplyTree && (
       advancedFilter.value.root.children.length > 0 || !restoredTree?.root.children.length
     )
+    const preserveSearch = Boolean(searchValuePropRef.current && searchValuePropRef.current.trim().length > 0)
     applyPerspectiveSettings(
       snapshot.settings,
       snapshot.perspectiveId ?? null,
-      { preserveAdvancedFilter, preserveSorting: Boolean(sortingPropRef.current && sortingPropRef.current.length > 0) },
+      {
+        preserveAdvancedFilter,
+        preserveSorting: Boolean(sortingPropRef.current && sortingPropRef.current.length > 0),
+        preserveSearch,
+      },
     )
     hydratedAdvancedFilterRestoredRef.current = !!advancedFilter?.onApplyTree && !preserveAdvancedFilter
+    hydratedSearchRestoredRef.current = !preserveSearch && Boolean(snapshot.settings.searchValue?.trim())
     initialPerspectiveAppliedRef.current = true
   }, [perspectiveTableId, applyPerspectiveSettings, advancedFilter])
 
@@ -3339,6 +3360,10 @@ function DataTableImpl<T extends RowData>({
       ? tryResolve(source.defaultPerspectiveId)
       : undefined
     const hasControlledSorting = Boolean(sortingPropRef.current && sortingPropRef.current.length > 0)
+    const restoredSearchStillActive = hydratedSearchRestoredRef.current
+      && (searchValuePropRef.current ?? '') === (hydratedSnapshotRef.current?.settings.searchValue ?? '')
+    const preserveSearch = Boolean(searchValuePropRef.current && searchValuePropRef.current.trim().length > 0)
+      && !restoredSearchStillActive
 
     // Whatever was painted at mount — the server's initial settings or the
     // localStorage snapshot — is a paint-flash optimisation, not a source of
@@ -3376,6 +3401,7 @@ function DataTableImpl<T extends RowData>({
           applyPerspectiveSettings(serverDefault.settings, serverDefault.id, {
             preserveAdvancedFilter: preserveFilterForDefaultSwitch,
             preserveSorting: hasControlledSorting,
+            preserveSearch,
           })
           initialPerspectiveAppliedRef.current = true
           return
@@ -3399,6 +3425,7 @@ function DataTableImpl<T extends RowData>({
           applyPerspectiveSettings(local.settings, local.id, {
             preserveAdvancedFilter,
             preserveSorting: hasControlledSorting,
+            preserveSearch,
           })
           initialPerspectiveAppliedRef.current = true
         }
@@ -3438,10 +3465,11 @@ function DataTableImpl<T extends RowData>({
       applyPerspectiveSettings(
         target.settings,
         target.id,
-        orphanedSnapshotDropped || hasControlledSorting
+        orphanedSnapshotDropped || hasControlledSorting || preserveSearch
           ? {
               preserveAdvancedFilter: orphanedSnapshotDropped ? preserveAdvancedFilter : false,
               preserveSorting: hasControlledSorting,
+              preserveSearch,
             }
           : undefined,
       )
@@ -3449,6 +3477,7 @@ function DataTableImpl<T extends RowData>({
       applyPerspectiveSettings({}, null, {
         preserveAdvancedFilter,
         preserveSorting: hasControlledSorting,
+        preserveSearch,
       })
     }
     serverReconciledTableRef.current = perspectiveTableId

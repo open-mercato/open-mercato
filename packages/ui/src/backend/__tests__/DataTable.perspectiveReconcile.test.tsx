@@ -138,7 +138,7 @@ function buildFilterTree(value: string): AdvancedFilterTree {
 
 function renderAdvancedFilterTable(
   response: PerspectivesIndexResponse,
-  options: { initialTree?: AdvancedFilterTree; strictMode?: boolean } = {},
+  options: { initialTree?: AdvancedFilterTree; initialSearch?: string; strictMode?: boolean } = {},
 ) {
   const appliedTrees: AdvancedFilterTree[] = []
   const searchChanges: string[] = []
@@ -151,14 +151,17 @@ function renderAdvancedFilterTable(
   queryClient.setQueryData(['feature-check', 'perspectives'], { use: true, roleDefaults: true })
   queryClient.setQueryData(['table-perspectives', TABLE_ID], response)
   const initialTree = options.initialTree ?? createEmptyTree()
+  const initialSearch = options.initialSearch ?? ''
   const viewApiRef = React.createRef<DataTableViewApi>()
   let currentTree = initialTree
+  let currentSearch = initialSearch
   let replaceHostTree: ((tree: AdvancedFilterTree) => void) | undefined
 
   function Host() {
     const [tree, setTree] = React.useState(initialTree)
-    const [searchValue, setSearchValue] = React.useState('')
+    const [searchValue, setSearchValue] = React.useState(initialSearch)
     currentTree = tree
+    currentSearch = searchValue
     replaceHostTree = setTree
     return (
       <DataTable<Row>
@@ -201,6 +204,7 @@ function renderAdvancedFilterTable(
     queryClient,
     viewApiRef,
     getTree: () => currentTree,
+    getSearch: () => currentSearch,
     clear: () => {
       act(() => { replaceHostTree?.(createEmptyTree()) })
     },
@@ -874,6 +878,29 @@ describe('DataTable default perspective priority on reload/return (#2036)', () =
     expect(afterCreate?.perspectives.find((p) => p.id === 'persp-3')?.isDefault).toBe(true)
     expect(afterCreate?.perspectives.find((p) => p.id === 'persp-1')?.updatedAt).toBe(createdAt)
     expect(afterCreate?.perspectives.find((p) => p.id === 'persp-2')?.updatedAt).toBe(createdAt)
+  })
+
+  it('preserves a URL-derived search query when reconciling to the default view, while keeping the default view search for a bare revisit', () => {
+    writePerspectiveSnapshot(TABLE_ID, {
+      perspectiveId: 'persp-other',
+      settings: { searchValue: '' },
+      updatedAt: SERVER_UPDATED_AT_MS + 60_000,
+    })
+
+    const defaultView = { ...buildPerspective('persp-default', 'default-search'), isDefault: true }
+    const otherView = buildPerspective('persp-other', '')
+    const response = buildIndexResponse([defaultView, otherView], { defaultPerspectiveId: 'persp-default' })
+
+    const rendered = renderAdvancedFilterTable(response, { initialSearch: 'url-query' })
+    expect(rendered.viewApiRef.current?.getDirtyState().activePerspectiveId).toBe('persp-default')
+    expect(rendered.getSearch()).toBe('url-query')
+    expect(rendered.searchChanges).toHaveLength(0)
+    expect(rendered.viewApiRef.current?.getDirtyState().changedKeys).not.toContain('searchValue')
+    rendered.unmount()
+
+    const bareRevisit = renderAdvancedFilterTable(response)
+    expect(bareRevisit.viewApiRef.current?.getDirtyState().activePerspectiveId).toBe('persp-default')
+    expect(bareRevisit.getSearch()).toBe('default-search')
   })
 
   it('keeps the last-selected cookie view when no default perspective is configured', () => {
