@@ -141,6 +141,8 @@ const eventFamilies = [
   eventCase(InboxOpsEvents, 'inbox_ops.action.edited'),
   eventCase(IntegrationsEvents, 'integrations.credentials.updated'),
   eventCase(NotificationsEvents, 'notifications.preference.updated'),
+  eventCase(NotificationsEvents, 'notifications.created'),
+  eventCase(NotificationsEvents, 'notifications.expired'),
   eventCase(PaymentGatewaysEvents, 'payment_gateways.session.created'),
   eventCase(PhoneCallsEvents, 'phone_calls.call.ingest_failed'),
   eventCase(PromotionsEvents, 'promotions.generated_code.created'),
@@ -160,6 +162,7 @@ const eventFamilies = [
   eventCase(ExampleCustomersSyncEvents, 'example_customers_sync.mapping.updated'),
   eventCase(ExampleEvents, 'example.todo_announcement.published'),
   eventCase(SearchEvents, 'search.index_record'),
+  eventCase(SearchEvents, 'search.delete_record'),
 ] as const
 
 const dispatchLoggerWarn = createLogger('webhooks').warn as jest.Mock

@@ -1,4 +1,5 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import fg from 'fast-glob'
 import ts from 'typescript-js'
@@ -113,9 +114,35 @@ function resolveRelativeTsFile(fromFile: string, specifier: string): string | nu
     join(base, 'index.tsx'),
   ]
   for (const candidate of candidates) {
-    if (existsSync(candidate)) return candidate
+    if (existsSync(candidate) && statSync(candidate).isFile()) return candidate
   }
   return null
+}
+
+function collectExportedMetadataDeclarations(sourceFile: ts.SourceFile): ts.VariableDeclaration[] {
+  const exportedIdentifiers = new Set<string>()
+  for (const statement of sourceFile.statements) {
+    if (ts.isExportDeclaration(statement) && statement.exportClause && ts.isNamedExports(statement.exportClause)) {
+      for (const element of statement.exportClause.elements) {
+        const localName = element.propertyName ? element.propertyName.text : element.name.text
+        exportedIdentifiers.add(localName)
+      }
+    }
+  }
+
+  const declarations: ts.VariableDeclaration[] = []
+  for (const statement of sourceFile.statements) {
+    if (!ts.isVariableStatement(statement)) continue
+    const hasExportModifier =
+      statement.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword) ?? false
+    for (const declaration of statement.declarationList.declarations) {
+      if (!ts.isIdentifier(declaration.name) || declaration.name.text !== 'metadata') continue
+      if (hasExportModifier || exportedIdentifiers.has('metadata')) {
+        declarations.push(declaration)
+      }
+    }
+  }
+  return declarations
 }
 
 function buildConstantResolver(fileCache: Map<string, Map<string, string>>) {
@@ -262,7 +289,7 @@ function validateSubscriberEvent(
     for (const [beforeSuffix, postSuffix] of SYNC_BEFORE_TO_POST_CRUD) {
       if (eventPattern.endsWith(beforeSuffix)) {
         const postEvent = `${eventPattern.slice(0, -beforeSuffix.length)}${postSuffix}`
-        if (declared.has(postEvent)) return null
+        if (declaredIds.some((id) => matchEventPattern(id, postEvent))) return null
       }
     }
   }
@@ -327,8 +354,9 @@ describe('declared event reference guard', () => {
     expect(validateSubscriberEvent('sales.order.cretaed', false, sample)).toMatch(/does not match/)
     // Backend EventBus uses single-segment wildcards, so staff.* must NOT match 4-segment staff.timesheets.time_entry.created
     expect(validateSubscriberEvent('staff.*', false, sample)).toMatch(/does not match/)
-    // Sync before-CRUD derived from declared post-CRUD
+    // Sync before-CRUD derived from declared post-CRUD (exact and single-segment wildcard)
     expect(validateSubscriberEvent('example.todo.creating', true, sample)).toBeNull()
+    expect(validateSubscriberEvent('example.*.creating', true, sample)).toBeNull()
     expect(validateSubscriberEvent('example.tdoo.creating', true, sample)).toMatch(/does not match/)
     expect(validateSubscriberEvent('example.todo.creating', false, sample)).toMatch(/does not match/)
 
@@ -347,6 +375,54 @@ describe('declared event reference guard', () => {
     // Raw eventBus emits
     expect(validateRawEmitEvent('sales.order.created', sample)).toBeNull()
     expect(validateRawEmitEvent('sales.order.cretaed', sample)).toMatch(/not declared/)
+  })
+
+  test('resolves directory barrel imports without EISDIR and ignores non-exported local metadata', () => {
+    const tempDir = mkdtempSync(join(tmpdir(), 'declared-events-guard-'))
+    try {
+      const libDir = join(tempDir, 'lib')
+      mkdirSync(libDir, { recursive: true })
+      const barrelFile = join(libDir, 'index.ts')
+      const subscriberFile = join(tempDir, 'subscriber.ts')
+      writeFileSync(barrelFile, "export const EVENTS = { CREATED: 'sales.order.created' } as const\n")
+      writeFileSync(
+        subscriberFile,
+        [
+          "import { EVENTS } from './lib'",
+          'export const metadata = { event: EVENTS.CREATED }',
+          'export default function handle(dynamicName: string) {',
+          '  const metadata = { event: dynamicName }',
+          '  return metadata',
+          '}',
+        ].join('\n'),
+      )
+
+      expect(resolveRelativeTsFile(subscriberFile, './lib')).toBe(barrelFile)
+
+      const content = readFileSync(subscriberFile, 'utf8')
+      const sourceFile = ts.createSourceFile(subscriberFile, content, ts.ScriptTarget.Latest)
+      const localConstants = collectStringConstants(sourceFile)
+      const importedBindings = collectNamedImports(sourceFile)
+      const resolveStringExpression = buildConstantResolver(new Map())
+
+      const matchedEvents: Array<string | null> = []
+      for (const declaration of collectExportedMetadataDeclarations(sourceFile)) {
+        const init = unwrapExpression(declaration.initializer)
+        if (init && ts.isObjectLiteralExpression(init)) {
+          for (const prop of init.properties) {
+            if (ts.isPropertyAssignment(prop) && ts.isIdentifier(prop.name) && prop.name.text === 'event') {
+              matchedEvents.push(
+                resolveStringExpression(prop.initializer, sourceFile, subscriberFile, localConstants, importedBindings),
+              )
+            }
+          }
+        }
+      }
+
+      expect(matchedEvents).toEqual(['sales.order.created'])
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true })
+    }
   })
 
   test('every subscriber, client event hook, and raw eventBus emit references a declared event', () => {
@@ -394,14 +470,9 @@ describe('declared event reference guard', () => {
       const importedBindings = collectNamedImports(sourceFile)
       constantFileCache.set(absPath, localConstants)
 
-      function visit(node: ts.Node): void {
-        if (
-          isSubscriber &&
-          ts.isVariableDeclaration(node) &&
-          ts.isIdentifier(node.name) &&
-          node.name.text === 'metadata'
-        ) {
-          const init = unwrapExpression(node.initializer)
+      if (isSubscriber) {
+        for (const declaration of collectExportedMetadataDeclarations(sourceFile)) {
+          const init = unwrapExpression(declaration.initializer)
           if (init && ts.isObjectLiteralExpression(init)) {
             let hasEventProperty = false
             let eventValue: string | null = null
@@ -423,7 +494,7 @@ describe('declared event reference guard', () => {
               }
             }
             if (hasEventProperty && !eventValue) {
-              const { line } = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile))
+              const { line } = sourceFile.getLineAndCharacterOfPosition(declaration.getStart(sourceFile))
               violations.push(
                 `${normalizedFile}:${line + 1}: subscriber metadata.event could not be statically resolved to a string`,
               )
@@ -435,7 +506,7 @@ describe('declared event reference guard', () => {
                 if (allowlistByKey.has(allowKey)) {
                   matchedAllowlistKeys.add(allowKey)
                 } else {
-                  const { line } = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile))
+                  const { line } = sourceFile.getLineAndCharacterOfPosition(declaration.getStart(sourceFile))
                   violations.push(`${normalizedFile}:${line + 1}: ${error}`)
                 }
               } else if (allowlistByKey.has(allowKey)) {
@@ -446,6 +517,11 @@ describe('declared event reference guard', () => {
             }
           }
         }
+      }
+
+      if (!hasClientHook && !hasEmitCall) continue
+
+      function visit(node: ts.Node): void {
 
         if (
           hasClientHook &&
