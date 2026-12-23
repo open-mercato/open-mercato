@@ -619,6 +619,55 @@ describe('checkAuthRateLimit', () => {
       [accountConfig, 'hash_victim@example.com'],
     ])
   })
+
+  it('skips compound and account buckets for whitespace-only identifiers', async () => {
+    const accountConfig: RateLimitConfig = { points: 15, duration: 300, blockDuration: 60, keyPrefix: 'login-account' }
+    mockGetCachedRateLimiterService.mockReturnValue(makeFakeService({ trustProxyDepth: 1 }))
+    mockGetClientIp.mockReturnValue('203.0.113.55')
+    mockCheckRateLimit.mockResolvedValue(null)
+
+    const result = await checkAuthRateLimit({
+      req: makeRequest(),
+      ipConfig,
+      compoundConfig,
+      accountConfig,
+      compoundIdentifier: '   ',
+    })
+
+    expect(result).toEqual({ error: null, compoundKey: null, accountKey: null })
+    expect(mockComputeEmailHash).not.toHaveBeenCalled()
+    expect(mockCheckRateLimit).toHaveBeenCalledTimes(1)
+  })
+
+  it('propagates requireShared to accountConfig and returns 503 when degraded', async () => {
+    const accountConfig: RateLimitConfig = { points: 15, duration: 300, blockDuration: 60, keyPrefix: 'login-account' }
+    const outage = NextResponse.json({ error: 'Unavailable' }, { status: 503 })
+    mockGetCachedRateLimiterService.mockReturnValue(makeFakeService({ trustProxyDepth: 1 }))
+    mockGetClientIp.mockReturnValue('203.0.113.55')
+    mockCheckRateLimit
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(outage)
+
+    const result = await checkAuthRateLimit({
+      req: makeRequest(),
+      requireShared: true,
+      ipConfig,
+      compoundConfig,
+      accountConfig,
+      compoundIdentifier: 'staff@example.com',
+    })
+
+    expect(result.error?.status).toBe(503)
+    expect(mockCheckRateLimit).toHaveBeenNthCalledWith(
+      3,
+      expect.anything(),
+      expect.objectContaining({ ...accountConfig, requireShared: true }),
+      'hash_staff@example.com',
+      expect.any(String),
+      expect.objectContaining({ failClosed: true }),
+    )
+  })
 })
 
 describe('resetAuthRateLimit', () => {

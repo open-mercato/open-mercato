@@ -108,8 +108,9 @@ export async function checkAuthRateLimit(options: CheckAuthRateLimitOptions): Pr
     if (options.ipCheck === 'trusted-only' && !clientIp) {
       return { error: null, compoundKey: null }
     }
-    const emailHash = (options.compoundConfig || options.accountConfig) && options.compoundIdentifier
-      ? computeEmailHash(options.compoundIdentifier)
+    const trimmedIdentifier = options.compoundIdentifier?.trim()
+    const emailHash = (options.compoundConfig || options.accountConfig) && trimmedIdentifier
+      ? computeEmailHash(trimmedIdentifier)
       : null
     const verifiedClientId = !clientIp && emailHash && options.useSignedClientCookieWithoutTrustedIp
       ? resolveVerifiedRateLimitClientId(options.req, emailHash)

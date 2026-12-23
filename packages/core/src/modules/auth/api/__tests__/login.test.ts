@@ -1251,6 +1251,10 @@ describeWithRedis('POST /api/auth/login with a real shared Redis limiter', () =>
           mockSharedService.delete(RATE_LIMIT_FALLBACK_KEY, { ...ipConfig, requireShared: true }),
           mockSharedService.delete(`${proxyIp}:${accountHash}`, { ...compoundConfig, requireShared: true }),
           mockSharedService.delete(`${RATE_LIMIT_FALLBACK_KEY}:${accountHash}`, { ...compoundConfig, requireShared: true }),
+          mockSharedService.delete(accountHash, {
+            ...readEndpointRateLimitConfig('LOGIN_ACCOUNT', { points: 15, duration: 300, blockDuration: 60, keyPrefix: 'login-account' }),
+            requireShared: true,
+          }),
         ])
       }
     } finally {
