@@ -57,8 +57,8 @@ Remove all application reads, writes, API, OpenAPI, UI, validator, fixture, and 
 
 ### Phase 2: API, UI, Validator, Data-Exit, Docs & Upgrade Note
 
-- [ ] 2.1 Remove executionTimeMs from API, OpenAPI, validator, UI, data-exit, and fixtures
-- [ ] 2.2 Update workflows docs/comments and add upgrade-notes fragment
+- [x] 2.1 Remove executionTimeMs from API, OpenAPI, validator, UI, data-exit, and fixtures — 3990b2c3f1e
+- [x] 2.2 Update workflows docs/comments and add upgrade-notes fragment — ecf208087f0
 
 ### Phase 3: Validation & Review
 
