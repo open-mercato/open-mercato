@@ -8,11 +8,11 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { PlannerAvailabilityRuleSet } from '../data/entities'
-
-const logger = createLogger('planner').child({ component: 'availability-rule-sets' })
 import { plannerAvailabilityRuleSetCreateSchema, plannerAvailabilityRuleSetUpdateSchema } from '../data/validators'
 import { E } from '#generated/entities.ids.generated'
 import { createPlannerCrudOpenApi, createPagedListResponseSchema, defaultOkResponseSchema } from './openapi'
+
+const logger = createLogger('planner').child({ component: 'availability-rule-sets' })
 
 const routeMetadata = {
   GET: { requireAuth: true, requireFeatures: ['planner.view'] },
@@ -110,6 +110,12 @@ const crud = makeCrudRoute({
                   ['planner.manage_availability'],
                   { tenantId: input.tenantId, organizationId: input.organizationId },
                 )) === true
+              } else {
+                logger.warn('Planner availability rule-set feature check unavailable; denying', { userId })
+                getTelemetryRuntime()?.reportError(
+                  new Error('[internal] planner_availability_rbac_unavailable'),
+                  { module: 'planner', code: 'planner.availability_access_check_failed' },
+                )
               }
             } catch (err) {
               logger.warn('Planner availability rule-set feature check failed; denying', { err, userId })

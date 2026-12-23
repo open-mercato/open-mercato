@@ -135,6 +135,12 @@ jest.mock('@open-mercato/shared/lib/crud/mutation-guard-service', () => ({
   resolveCrudMutationGuardService: () => null,
 }))
 
+const reportErrorMock = jest.fn()
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: jest.fn(() => ({ reportError: reportErrorMock })),
+}))
+
 jest.mock('@open-mercato/shared/lib/crud/route-mutation-guard', () => ({
   runRouteMutationGuards: jest.fn(async () => ({
     ok: true,
@@ -366,7 +372,7 @@ describe('planner availability routes — target organization permission check (
     expect(commandBusExecuteMock).toHaveBeenCalledTimes(1)
   })
 
-  it('fails closed with 403 on POST /api/planner/availability-rule-sets when rbacService is unregistered or throws', async () => {
+  it('fails closed with 403 and reports telemetry on POST /api/planner/availability-rule-sets when rbacService is unregistered or throws', async () => {
     rbacRegistered = false
     const unregistered = await postRuleSet(makeRequest('availability-rule-sets', {
       tenantId,
@@ -376,7 +382,12 @@ describe('planner availability routes — target organization permission check (
     }))
     expect(unregistered.status).toBe(403)
     expect(commandBusExecuteMock).not.toHaveBeenCalled()
+    expect(reportErrorMock).toHaveBeenCalledWith(
+      expect.any(Error),
+      { module: 'planner', code: 'planner.availability_access_check_failed' },
+    )
 
+    reportErrorMock.mockClear()
     rbacRegistered = true
     userHasAllFeaturesMock.mockRejectedValueOnce(new Error('RBAC lookup failed'))
     const thrown = await postRuleSet(makeRequest('availability-rule-sets', {
@@ -387,6 +398,10 @@ describe('planner availability routes — target organization permission check (
     }))
     expect(thrown.status).toBe(403)
     expect(commandBusExecuteMock).not.toHaveBeenCalled()
+    expect(reportErrorMock).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'RBAC lookup failed' }),
+      { module: 'planner', code: 'planner.availability_access_check_failed' },
+    )
   })
 
   it('checks PUT and DELETE /api/planner/availability against the loaded rule organization', async () => {
