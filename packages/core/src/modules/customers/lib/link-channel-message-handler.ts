@@ -2,11 +2,10 @@ import { randomUUID } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
-import { CustomerEntity, CustomerInteraction } from '../data/entities'
+import { CustomerEmailConversationShare, CustomerEntity, CustomerInteraction } from '../data/entities'
 import { findPeopleByAddresses, normalizeAddresses } from './findPeopleByAddresses'
 import { emitCustomersEvent } from '../events'
 import { INTERACTION_STATUS_COMPLETED } from './interactionStatus'
-import { findOwnShare } from './conversationShares'
 import { NO_EMAIL_BROWSER_RECIPIENT } from './visibilityFilter'
 
 /**
@@ -69,7 +68,9 @@ export default async function handler(
   if (typeof payload.tenantId !== 'string' || !payload.tenantId) return
 
   const tenantId = payload.tenantId
-  const organizationId = payload.organizationId ?? null
+  const organizationId = typeof payload.organizationId === 'string' && payload.organizationId.trim().length > 0
+    ? payload.organizationId.trim()
+    : null
   // CustomerEntity and CustomerInteraction are organization-scoped. Without an
   // organization id, fail closed instead of linking tenant-wide by email/thread.
   if (!organizationId) return
@@ -522,11 +523,51 @@ interface InteractionData {
   channelShared: boolean
 }
 
+async function loadOwnSharedPersonIds(
+  em: EntityManager,
+  scope: { tenantId: string; organizationId: string },
+  ownerUserId: string,
+  personIds: readonly string[],
+): Promise<Set<string>> {
+  if (personIds.length === 0) return new Set()
+  try {
+    const rows = (await em.find(CustomerEmailConversationShare, {
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+      ownerUserId,
+      personEntity: { $in: [...personIds] },
+      deletedAt: null,
+    } as never)) as unknown as Array<{ personEntity?: string | { id?: string | null } | null }>
+    const sharedPersonIds = new Set<string>()
+    if (!Array.isArray(rows)) return sharedPersonIds
+    for (const row of rows) {
+      const personId = typeof row?.personEntity === 'string'
+        ? row.personEntity
+        : row?.personEntity?.id
+      if (typeof personId === 'string' && personId.length > 0) {
+        sharedPersonIds.add(personId)
+      }
+    }
+    return sharedPersonIds
+  } catch (error: unknown) {
+    try {
+      getTelemetryRuntime()?.reportError(error, {
+        module: 'customers',
+        code: 'customers.email_link_share_lookup_failed',
+      })
+    } catch {
+      /* telemetry failures must not abort email linking */
+    }
+    return new Set()
+  }
+}
+
 async function persistInteractions(
   em: EntityManager,
   personIdSet: Set<string>,
   data: InteractionData,
 ): Promise<void> {
+  const persisted: Array<{ personId: string; interactionId: string }> = []
   for (const personId of personIdSet) {
     // Fork per row so a unique-violation on one row doesn't poison the identity
     // map for subsequent rows. The parent em's connection pool is reused.
@@ -566,21 +607,33 @@ async function persistInteractions(
       // Duplicate (retried delivery) — already linked, skip the refresh signal.
       continue
     }
-    const conversationShare = data.visibility === 'private' && !data.channelShared && data.authorUserId
-      ? await findOwnShare(rowEm, data, data.authorUserId, personId).catch((error: unknown) => {
-          getTelemetryRuntime()?.reportError(error, { module: 'customers', code: 'customers.email_link_share_lookup_failed' })
-          return null
-        })
-      : null
-    const shared = data.visibility === 'shared' || data.channelShared || !!conversationShare
+    persisted.push({ personId, interactionId: interaction.id })
+  }
+
+  if (persisted.length === 0) return
+
+  const authorUserId = typeof data.authorUserId === 'string' && data.authorUserId.trim().length > 0
+    ? data.authorUserId.trim()
+    : null
+  const sharedPersonIds = data.visibility === 'private' && !data.channelShared && authorUserId
+    ? await loadOwnSharedPersonIds(
+        em,
+        { tenantId: data.tenantId, organizationId: data.organizationId },
+        authorUserId,
+        persisted.map((entry) => entry.personId),
+      )
+    : new Set<string>()
+
+  for (const { personId, interactionId } of persisted) {
+    const shared = data.visibility === 'shared' || data.channelShared || sharedPersonIds.has(personId)
     try {
       await emitCustomersEvent('customers.email.linked', {
         personId,
-        interactionId: interaction.id,
+        interactionId,
         tenantId: data.tenantId,
         organizationId: data.organizationId,
         refreshId: randomUUID(),
-        ...(!shared ? { recipientUserId: data.authorUserId || NO_EMAIL_BROWSER_RECIPIENT } : {}),
+        ...(!shared ? { recipientUserId: authorUserId ?? NO_EMAIL_BROWSER_RECIPIENT } : {}),
       })
     } catch {
       /* swallow — UI refresh signal is non-critical */

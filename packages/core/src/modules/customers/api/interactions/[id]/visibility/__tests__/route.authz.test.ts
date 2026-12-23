@@ -67,11 +67,12 @@ beforeEach(() => {
 
 describe('PATCH visibility — authorization', () => {
   it.each([
-    { previous: 'private', next: 'shared', organizationId: 'org-1' },
-    { previous: 'shared', next: 'private', organizationId: 'org-1' },
-    { previous: 'shared', next: 'private', organizationId: null },
+    { previous: 'private', next: 'shared', organizationId: 'org-1', expectNoRecipient: false },
+    { previous: 'shared', next: 'private', organizationId: 'org-1', expectNoRecipient: false },
+    { previous: 'shared', next: 'private', organizationId: null, expectNoRecipient: true },
+    { previous: 'shared', next: 'private', organizationId: '   ', expectNoRecipient: true },
   ])('emits the audit record and limits the browser refresh for $previous → $next in $organizationId', async ({
-    previous, next, organizationId,
+    previous, next, organizationId, expectNoRecipient,
   }) => {
     mockAuth.mockResolvedValue({ sub: 'user-A', tenantId: TENANT_ID, orgId: 'org-1' } as never)
     setupContainer([])
@@ -94,7 +95,7 @@ describe('PATCH visibility — authorization', () => {
       tenantId: TENANT_ID,
       organizationId,
       refreshId: expect.any(String),
-      ...(organizationId ? {} : { recipientUserId: '00000000-0000-0000-0000-000000000000' }),
+      ...(expectNoRecipient ? { recipientUserId: '00000000-0000-0000-0000-000000000000' } : {}),
     })
     const event = eventsConfig.events.find((definition) => definition.id === eventId)
     expect(event?.clientBroadcast).toBe(true)

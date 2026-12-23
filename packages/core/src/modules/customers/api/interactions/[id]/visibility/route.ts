@@ -139,6 +139,8 @@ export async function PATCH(req: Request, context: RouteContext): Promise<Respon
 
   await guardResult.runAfterSuccess()
 
+  const hasOrganizationScope = typeof organizationId === 'string' && organizationId.trim().length > 0
+
   // Emit audit event best-effort — failure must NOT roll back the DB flush.
   try {
     await emitCustomersEvent('customers.email.visibility_changed', {
@@ -153,7 +155,7 @@ export async function PATCH(req: Request, context: RouteContext): Promise<Respon
       tenantId: auth.tenantId,
       organizationId,
       refreshId: randomUUID(),
-      ...(!organizationId ? { recipientUserId: NO_EMAIL_BROWSER_RECIPIENT } : {}),
+      ...(!hasOrganizationScope ? { recipientUserId: NO_EMAIL_BROWSER_RECIPIENT } : {}),
     })
   } catch {
     /* swallow — audit emission must not block the response */
