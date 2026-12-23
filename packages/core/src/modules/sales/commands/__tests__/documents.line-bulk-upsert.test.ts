@@ -27,6 +27,7 @@ import { setRecordCustomFields } from '@open-mercato/core/modules/entities/lib/h
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
   SalesOrder,
+  SalesOrderLine,
   SalesQuote,
   SalesShipment,
   SalesShipmentItem,
@@ -447,13 +448,14 @@ async function runBulk(
   body: TestWhere,
   tenantId: string = TENANT_ID,
   expectedUpdatedAt?: string,
+  orderChanges?: TestWhere,
 ) {
   const harness = makeHarness(world, tenantId, expectedUpdatedAt)
   let caught: unknown
   let result: BulkResult | undefined
   try {
     result = (await bulkHandler().execute(
-      { body: { organizationId: ORG_ID, tenantId: TENANT_ID, orderId: ORDER_ID, ...body } } as never,
+      { orderChanges, body: { organizationId: ORG_ID, tenantId: TENANT_ID, orderId: ORDER_ID, ...body } } as never,
       harness.ctx as never,
     )) as BulkResult
   } catch (err) {
@@ -552,8 +554,22 @@ describe('sales.orders.lines.upsert_many', () => {
     expect(harness.em.flush).toHaveBeenCalledTimes(1)
   })
 
-  it.each(['order', 'quote'] as const)('restores first-line currency on %s creation redo', async (kind) => {
+  it('rejects a foreign line in a batch without persisting or publishing totals', async () => {
+    const world = makeWorld(1)
+    const harness = makeHarness(world)
+    const currencyCode = world.order.currencyCode
+    await expect(bulkHandler().execute({ body: {
+      organizationId: ORG_ID, tenantId: TENANT_ID, orderId: ORDER_ID,
+      lines: [newLineBody(1, { currencyCode: 'PLN' })],
+    } } as never, harness.ctx as never)).rejects.toMatchObject({ status: 400 })
+    expect(world.order.currencyCode).toBe(currencyCode)
+    expect(harness.em.commit).not.toHaveBeenCalled()
+    expect(harness.emitEvent).not.toHaveBeenCalled()
+  })
+
+  it.each(['order', 'quote'] as const)('preserves explicit document currency on %s creation redo', async (kind) => {
     const world = makeWorld(0)
+    world.order.currencyCode = 'EUR'
     const body = { organizationId: ORG_ID, tenantId: TENANT_ID, [kind === 'order' ? 'orderId' : 'quoteId']: ORDER_ID,
       ...newLineBody(1, { currencyCode: 'EUR' }) }
     const input = { body }
@@ -766,6 +782,74 @@ describe('sales.orders.lines.upsert_many', () => {
       lines: [newLineBody(1), newLineBody(2), newLineBody(3), newLineBody(4)],
     })
     expect(em.findCounts.SalesOrderLine).toBe(1)
+  })
+
+  it.each([false, true])('commits header and line changes together (invalid second line %s)', async (invalid) => {
+    const world = makeWorld(2)
+    const expectedDeliveryAt = new Date('2027-01-03T00:00:00Z')
+    const { caught, em } = await runBulk(world, {
+      lines: [
+        { id: world.lines[0].id, quantity: 5, currencyCode: 'USD' },
+        { id: invalid ? '5f0c6a3e-9d2b-4c1e-8a7f-2b3c4d5e6f70' : world.lines[1].id, quantity: 3, currencyCode: 'USD' },
+      ],
+    }, TENANT_ID, undefined, { noteAdditions: ['New instructions'], expectedDeliveryAt })
+    if (invalid) {
+      expect(caught).toMatchObject({ status: 404 })
+      expect(em.flush).not.toHaveBeenCalled()
+      expect(world.order).not.toMatchObject({ comments: 'New instructions' })
+    } else {
+      expect(caught).toBeUndefined()
+      expect(world.order).toMatchObject({ comments: 'New instructions', expectedDeliveryAt })
+    }
+  })
+
+  it.each([false, true])('applies named Inbox lines through the registry (second line shipped: %s)', async (shipped) => {
+    const { inboxActions } = await import('../../inbox-actions')
+    const definition = inboxActions.find((item) => item.type === 'update_order')
+    if (!definition) throw new Error('Missing Inbox order update handler')
+    const world = makeWorld(2)
+    if (shipped) {
+      world.shipments.push({ id: 'shipment-1', deletedAt: null })
+      world.shipmentItems.push({
+        id: 'shipment-item-1', shipment: { id: 'shipment-1' }, orderLine: world.lines[1].id, quantity: '1',
+      })
+    }
+    const { em, ctx } = makeHarness(world)
+    const container = createContainer()
+    container.register({
+      SalesOrder: asValue(SalesOrder),
+      SalesOrderLine: asValue(SalesOrderLine),
+      commandBus: asValue({
+        async execute(id: string, { input }: { input: unknown }) {
+          const handler = commandRegistry.get(id)
+          if (!handler) throw new Error('Unregistered Sales command')
+          return { result: await handler.execute(input as never, ctx as never) }
+        },
+      }),
+    })
+    const result = definition.execute({
+      id: 'inbox-1', proposalId: 'proposal-1',
+      payload: {
+        orderId: ORDER_ID, noteAdditions: ['Buyer change'],
+        quantityChanges: [
+          { lineItemName: 'Line 1', newQuantity: '4' },
+          { lineItemName: 'Line 2', newQuantity: shipped ? '0' : '5' },
+        ],
+      },
+    }, {
+      tenantId: TENANT_ID, organizationId: ORG_ID, userId: 'user-1', container, em,
+      executeCommand: jest.fn(), resolveEntityClass: () => null,
+    })
+    if (shipped) {
+      await expect(result).rejects.toMatchObject({ status: 409 })
+      expect(em.flush).not.toHaveBeenCalled()
+      expect(world.order.comments).toBeUndefined()
+      expect(world.lines.map((line) => Number(line.quantity))).toEqual([1, 1])
+    } else {
+      await expect(result).resolves.toMatchObject({ createdEntityId: ORDER_ID })
+      expect(world.order.comments).toBe('Buyer change')
+      expect(world.lines.map((line) => Number(line.quantity))).toEqual([4, 5])
+    }
   })
 
   it('updates a line by id and appends an id-less line in the same call', async () => {

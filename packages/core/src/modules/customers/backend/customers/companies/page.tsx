@@ -141,6 +141,7 @@ type CompanyRow = {
   organizationId?: string | null
   source?: string | null
   ownerUserId?: string | null
+  last_contacted_at?: string | null
   createdAt?: string | null
 } & Record<string, unknown>
 
@@ -224,6 +225,9 @@ function mapApiItem(item: Record<string, unknown>): CompanyRow | null {
     organizationId,
     source,
     ownerUserId,
+    ...(typeof item.last_contacted_at === 'string' || item.last_contacted_at === null
+      ? { last_contacted_at: item.last_contacted_at }
+      : {}),
     createdAt,
     ...customFields,
   }, item)
@@ -473,24 +477,23 @@ export default function CustomersCompaniesPage() {
   }), [currentParams])
 
   React.useEffect(() => {
-    let cancelled = false
+    const controller = new AbortController()
+    const { signal } = controller
     async function load() {
       setIsLoading(true)
       setCacheStatus(null)
       try {
-        const call = await apiCall<CompaniesResponse>(`/api/customers/companies?${queryParams}`)
+        const call = await apiCall<CompaniesResponse>(`/api/customers/companies?${queryParams}`, { signal })
+        if (signal.aborted) return
         if (!call.ok) {
           const errorPayload = call.result as { error?: string } | undefined
           const message = typeof errorPayload?.error === 'string' ? errorPayload.error : t('customers.companies.list.error.load')
           flash(message, 'error')
-          if (!cancelled) {
-            setCacheStatus(null)
-            setLoadError(message)
-          }
+          setCacheStatus(null)
+          setLoadError(message)
           return
         }
         const payload = call.result ?? {}
-        if (cancelled) return
         setLoadError(null)
         setCacheStatus(call.cacheStatus ?? null)
         const items = Array.isArray(payload.items) ? payload.items : []
@@ -510,7 +513,7 @@ export default function CustomersCompaniesPage() {
         setTotalPages(resolvedTotalPages)
         setTotalIsCapped(resolvedIsCapped)
       } catch (err) {
-        if (!cancelled) {
+        if (!signal.aborted) {
           setCacheStatus(null)
           const message = err instanceof Error && !(err instanceof TypeError)
             ? err.message
@@ -519,11 +522,11 @@ export default function CustomersCompaniesPage() {
           setLoadError(message)
         }
       } finally {
-        if (!cancelled) setIsLoading(false)
+        if (!signal.aborted) setIsLoading(false)
       }
     }
     load()
-    return () => { cancelled = true }
+    return () => { controller.abort() }
   }, [queryParams, reloadToken, scopeVersion, t])
 
   const handleRefresh = React.useCallback(() => {
@@ -845,6 +848,20 @@ export default function CustomersCompaniesPage() {
               </div>
             )
             : noValue,
+      },
+      {
+        accessorKey: 'last_contacted_at',
+        header: t('customers.lastContacted.label', 'Last contacted'),
+        enableSorting: false,
+        meta: {
+          hidden: true,
+          filterable: false,
+          columnChooserGroup: t('customers.columnGroups.dates', 'Dates'),
+        },
+        cell: ({ row }) => {
+          const value = row.original.last_contacted_at
+          return value === undefined ? null : formatDate(value, '—', locale)
+        },
       },
       {
         accessorKey: 'createdAt',

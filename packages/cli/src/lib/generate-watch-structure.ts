@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import ts from 'typescript-js'
 import { databaseDeclarationsPlugin } from './generators/database-declarations'
+import { parsedSourceHasNamedExport } from './generators/source-exports'
 import {
   MODULE_CODE_EXTENSIONS,
   SCAN_CONFIGS,
@@ -203,7 +204,7 @@ function pageFingerprint(parsed: ts.SourceFile): string | null {
     || (ts.isExportDeclaration(statement) && statement.exportClause && ts.isNamedExports(statement.exportClause)
       && statement.exportClause.elements.some((element) => element.name.text === 'default')),
   )
-  return `page:default:${hasDefault}`
+  return `page:default:${hasDefault}:generateMetadata:${parsedSourceHasNamedExport(parsed, 'generateMetadata')}`
 }
 
 const SUPERVISOR_OVERRIDE_CALLS = ['applyWorkerOverrides', 'applyCliOverrides']
@@ -556,7 +557,7 @@ function addModule(collector: SnapshotCollector, roots: WatchRoots, index: numbe
     convention(relativePath, { category: 'extension', extensionId })
   }
   collector.pair(identity, roots, 'widgets/payments/client.tsx', { category: 'extension', extensionId: 'registry.notifications' })
-  for (const category of ['cli', 'di', 'search', 'events'] as const) convention(category, { category })
+  for (const category of ['cli', 'di', 'instrumentation', 'search', 'events'] as const) convention(category, { category })
   convention('widgets/injection-table', { category: 'injection-widgets' })
   for (const descriptor of convention('generators', { category: 'generator-plugin' })) {
     const cached = collector.entry(descriptor)

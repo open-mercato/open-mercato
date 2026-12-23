@@ -60,7 +60,7 @@ export async function resolveMessageObjectPresentation(
       })
       if (!preview) return hidden
     } else if (options.loadPreview && objectType.loadPreview) {
-      preview = await objectType.loadPreview(item.entityId, previewScope)
+      preview = await objectType.loadPreview(item.entityId, { ...previewScope, grantedFeatures })
     }
   } catch (error) {
     logger.error('Failed to load preview', { entityModule: item.entityModule, entityType: item.entityType, entityId: item.entityId, err: error })
