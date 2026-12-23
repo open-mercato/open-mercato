@@ -183,7 +183,11 @@ export function describeIdentityMismatch(
   requested: Record<string, unknown>,
   keys?: readonly string[],
 ): string[] {
-  const compareKeys = keys ?? Array.from(new Set([...Object.keys(saved), ...Object.keys(requested)])).sort()
+  const compareKeys =
+    keys ??
+    Array.from(new Set([...Object.keys(saved), ...Object.keys(requested)])).sort((left, right) =>
+      left < right ? -1 : left > right ? 1 : 0,
+    )
   return compareKeys
     .filter((key) => saved[key] !== requested[key])
     .map((key) => `${key}: checkpoint=${String(saved[key])} requested=${String(requested[key])}`)
