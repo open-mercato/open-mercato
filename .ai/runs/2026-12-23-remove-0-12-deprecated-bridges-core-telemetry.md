@@ -64,11 +64,11 @@ Non-goals (handled in separate parallel PRs — untouched here):
 
 ### Phase 1: Customers & Auth bridges + `localDay` JSDoc
 
-- [ ] 1.1 Remove `customers/components/detail/assignableStaff.ts` shim and migrate remaining imports/mocks to `lib/assignableStaff`
-- [ ] 1.2 Remove `loadSidebarPreference` from `auth/services/sidebarPreferencesService.ts` and update its unit tests
-- [ ] 1.3 Remove `DEAL_STATUS_LOSE` from `customers/lib/dealStatus.ts` and update its unit tests
-- [ ] 1.4 Remove `applyDecryptedFields` from `customers/api/interactions/decryptedFields.ts` and update its unit tests
-- [ ] 1.5 Update `USER_TIMEZONE` JSDoc in `customers/lib/localDay.ts` to `Since 0.12.0; earliest-removal=0.13.0`
+- [x] 1.1 Remove `customers/components/detail/assignableStaff.ts` shim and migrate remaining imports/mocks to `lib/assignableStaff` — fbaaf076a49
+- [x] 1.2 Remove `loadSidebarPreference` from `auth/services/sidebarPreferencesService.ts` and update its unit tests — fbaaf076a49
+- [x] 1.3 Remove `DEAL_STATUS_LOSE` from `customers/lib/dealStatus.ts` and update its unit tests — fbaaf076a49
+- [x] 1.4 Remove `applyDecryptedFields` from `customers/api/interactions/decryptedFields.ts` and update its unit tests — fbaaf076a49
+- [x] 1.5 Update `USER_TIMEZONE` JSDoc in `customers/lib/localDay.ts` to `Since 0.12.0; earliest-removal=0.13.0` — fbaaf076a49
 
 ### Phase 2: Communication channels, Payment gateways, Data sync, and Sales bridges
 
