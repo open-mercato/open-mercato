@@ -19,6 +19,7 @@ const mockResetPasswordEmail = jest.fn<unknown, [{ resetUrl: string }]>((props) 
 const mockEmitAuthEvent = jest.fn(async (_eventId: string, _payload: Record<string, unknown>, _options?: Record<string, unknown>) => undefined)
 
 const mockCreateNotification = jest.fn()
+const mockConsumeStaffResetEmailBudget = jest.fn()
 
 const mockContainer = {
   dispose: jest.fn(async () => undefined),
@@ -90,12 +91,17 @@ jest.mock('@open-mercato/core/modules/auth/lib/rateLimitCheck', () => ({
   checkAuthRateLimit: jest.fn((args: unknown) => mockCheckAuthRateLimit(args)),
 }))
 
+jest.mock('@open-mercato/core/modules/auth/lib/resetEmailBudget', () => ({
+  consumeStaffResetEmailBudget: (...args: unknown[]) => mockConsumeStaffResetEmailBudget(...args),
+}))
+
 jest.mock('@open-mercato/shared/lib/ratelimit/config', () => ({
-  readEndpointRateLimitConfig: jest.fn(() => ({})),
+  readEndpointRateLimitConfig: jest.fn((_prefix: string, defaults: Record<string, unknown>) => defaults),
 }))
 
 jest.mock('@open-mercato/shared/lib/ratelimit/helpers', () => ({
   rateLimitErrorSchema: {},
+  shouldBypassRateLimitInTestMode: jest.fn(() => false),
 }))
 
 jest.mock('@open-mercato/core/modules/auth/events', () => ({
@@ -142,6 +148,7 @@ describe('POST /api/auth/reset', () => {
       APP_ALLOWED_ORIGINS: undefined,
     }
     mockCheckAuthRateLimit.mockResolvedValue({ error: null })
+    mockConsumeStaffResetEmailBudget.mockResolvedValue(true)
     mockIsUserEffectivelySuperAdmin.mockResolvedValue(false)
     mockRequestPasswordReset.mockResolvedValue({
       user: {
@@ -527,6 +534,36 @@ describe('POST /api/auth/reset', () => {
 
       expect(res.status).toBe(200)
       expect(await res.json()).toEqual({ ok: true })
+      expect(mockSendEmail).not.toHaveBeenCalled()
+      expect(mockEmitAuthEvent).not.toHaveBeenCalled()
+      expect(mockCreateNotification).not.toHaveBeenCalled()
+    })
+
+    test('passes per-recipient accountConfig to checkAuthRateLimit (#13907)', async () => {
+      await POST(makeResetRequest('https://app.example.com/api/auth/reset'))
+
+      expect(mockCheckAuthRateLimit).toHaveBeenCalledWith(expect.objectContaining({
+        compoundIdentifier: 'staff@example.com',
+        accountConfig: expect.objectContaining({
+          keyPrefix: 'reset-recipient',
+          points: 5,
+          duration: 3600,
+        }),
+      }))
+    })
+
+    test('skips token minting and email delivery when the per-recipient email budget is exhausted (#13907)', async () => {
+      mockConsumeStaffResetEmailBudget.mockResolvedValueOnce(false)
+
+      const res = await runReset(makeResetRequest('https://app.example.com/api/auth/reset'))
+
+      expect(res.status).toBe(200)
+      expect(await res.json()).toEqual({ ok: true })
+      expect(mockConsumeStaffResetEmailBudget).toHaveBeenCalledWith(
+        expect.objectContaining({ resolve: mockContainer.resolve }),
+        { email: 'staff@example.com' },
+      )
+      expect(mockRequestPasswordReset).not.toHaveBeenCalled()
       expect(mockSendEmail).not.toHaveBeenCalled()
       expect(mockEmitAuthEvent).not.toHaveBeenCalled()
       expect(mockCreateNotification).not.toHaveBeenCalled()

@@ -14,6 +14,7 @@ jest.mock('@open-mercato/core/modules/customer_accounts/lib/rateLimiter', () => 
   checkAuthRateLimit: jest.fn(async () => ({ error: null })),
   customerPasswordResetRateLimitConfig: {},
   customerPasswordResetIpRateLimitConfig: {},
+  customerPasswordResetRecipientRateLimitConfig: { keyPrefix: 'customer-password-reset-recipient' },
 }))
 
 jest.mock('@open-mercato/core/modules/customer_accounts/lib/resolveTenantContext', () => {
@@ -70,6 +71,7 @@ describe('customer /api/customer_accounts/password/reset-request — account-ind
     expect(await res.json()).toEqual({ ok: true })
     expect(checkAuthRateLimit).toHaveBeenCalledWith(expect.objectContaining({
       compoundIdentifier: 'buyer@example.com',
+      accountConfig: expect.objectContaining({ keyPrefix: 'customer-password-reset-recipient' }),
     }))
     expect(readBoundedRequestBytes).toHaveBeenCalledTimes(1)
     expect(mockEnqueue).toHaveBeenCalledTimes(1)

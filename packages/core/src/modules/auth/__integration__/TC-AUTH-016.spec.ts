@@ -155,6 +155,187 @@ test.describe('TC-AUTH-016: Rate Limiting on Authentication Endpoints', () => {
     }, { headers: rateLimitHeaders });
     expect(postResetResponse.status()).not.toBe(429);
   });
+
+  test('login rate limit — rotating IPv6 addresses within one /64 hit 429 at the same limit as a single address (#13907)', async ({ request }) => {
+    test.skip(!authRateLimitingEnabled, 'Auth rate limiting is disabled in this runtime');
+
+    const email = `ratelimit-ipv6-${Date.now()}-${randomInt(10_000)}@test.invalid`;
+    const subnetTag = randomInt(0x1000, 0xffff).toString(16);
+    let lastResponse;
+
+    // 5 failed attempts from 5 distinct host addresses inside one /64 prefix
+    for (let i = 1; i <= 5; i += 1) {
+      lastResponse = await postForm(request, '/api/auth/login', {
+        email,
+        password: 'wrong-password',
+      }, {
+        headers: {
+          'x-om-test-rate-limit': 'on',
+          'x-forwarded-for': `2001:db8:${subnetTag}:1::${i.toString(16)}`,
+        },
+      });
+      expect(lastResponse.status()).toBe(401);
+    }
+
+    // 6th attempt from another host address in the same /64 must hit 429 at the same 5-attempt limit
+    const blocked = await postForm(request, '/api/auth/login', {
+      email,
+      password: 'wrong-password',
+    }, {
+      headers: {
+        'x-om-test-rate-limit': 'on',
+        'x-forwarded-for': `2001:db8:${subnetTag}:1:dead:beef:cafe:1234`,
+      },
+    });
+
+    expect(blocked.status()).toBe(429);
+    expect(blocked.headers()['x-ratelimit-limit']).toBe('5');
+    expect(blocked.headers()['x-ratelimit-remaining']).toBe('0');
+    expect(blocked.headers()['retry-after']).toBeDefined();
+  });
+
+  test('login rate limit — IPv4-mapped IPv6 shares the IPv4 bucket (#13907)', async ({ request }) => {
+    test.skip(!authRateLimitingEnabled, 'Auth rate limiting is disabled in this runtime');
+
+    const email = `ratelimit-v4mapped-${Date.now()}-${randomInt(10_000)}@test.invalid`;
+    const baseHeaders = createRateLimitHeaders();
+    const ipv4 = baseHeaders['x-forwarded-for'];
+
+    for (let i = 1; i <= 5; i += 1) {
+      const forwarded = i % 2 === 0 ? `::ffff:${ipv4}` : ipv4;
+      const res = await postForm(request, '/api/auth/login', {
+        email,
+        password: 'wrong-password',
+      }, {
+        headers: {
+          'x-om-test-rate-limit': 'on',
+          'x-forwarded-for': forwarded,
+        },
+      });
+      expect(res.status()).toBe(401);
+    }
+
+    const blocked = await postForm(request, '/api/auth/login', {
+      email,
+      password: 'wrong-password',
+    }, {
+      headers: {
+        'x-om-test-rate-limit': 'on',
+        'x-forwarded-for': `::FFFF:${ipv4}`,
+      },
+    });
+    expect(blocked.status()).toBe(429);
+    expect(blocked.headers()['x-ratelimit-limit']).toBe('5');
+  });
+
+  test('login rate limit — distributed attempts across distinct IPv6 /64 prefixes hit per-account limit (#13907)', async ({ request }) => {
+    test.skip(!authRateLimitingEnabled, 'Auth rate limiting is disabled in this runtime');
+
+    const email = `ratelimit-dist-${Date.now()}-${randomInt(10_000)}@test.invalid`;
+    const runTag = randomInt(0x1000, 0xffff).toString(16);
+
+    // 15 attempts from 15 completely distinct /64 prefixes
+    for (let i = 1; i <= 15; i += 1) {
+      const res = await postForm(request, '/api/auth/login', {
+        email,
+        password: 'wrong-password',
+      }, {
+        headers: {
+          'x-om-test-rate-limit': 'on',
+          'x-forwarded-for': `2001:db8:${runTag}:${i.toString(16)}::1`,
+        },
+      });
+      expect(res.status()).toBe(401);
+    }
+
+    // 16th attempt from a fresh /64 hits the per-account slowdown cap
+    const blocked = await postForm(request, '/api/auth/login', {
+      email,
+      password: 'wrong-password',
+    }, {
+      headers: {
+        'x-om-test-rate-limit': 'on',
+        'x-forwarded-for': `2001:db8:${runTag}:10::1`,
+      },
+    });
+    expect(blocked.status()).toBe(429);
+    expect(blocked.headers()['x-ratelimit-limit']).toBe('15');
+    expect(blocked.headers()['retry-after']).toBeDefined();
+  });
+
+  test('password reset and magic-link per-recipient limits block repeated requests from rotating IPv6 /64 prefixes (#13907)', async ({ request }) => {
+    test.skip(!authRateLimitingEnabled, 'Auth rate limiting is disabled in this runtime');
+
+    const runTag = randomInt(0x1000, 0xffff).toString(16);
+    const staffEmail = `ratelimit-reset-recip-${Date.now()}-${randomInt(10_000)}@test.invalid`;
+
+    // Staff password reset: 5 requests across 5 distinct /64 prefixes succeed, 6th hits 429
+    for (let i = 1; i <= 5; i += 1) {
+      const res = await postForm(request, '/api/auth/reset', {
+        email: staffEmail,
+      }, {
+        headers: {
+          'x-om-test-rate-limit': 'on',
+          'x-forwarded-for': `2001:db8:${runTag}:${(0x100 + i).toString(16)}::1`,
+        },
+      });
+      expect(res.status()).toBe(200);
+    }
+    const staffResetBlocked = await postForm(request, '/api/auth/reset', {
+      email: staffEmail,
+    }, {
+      headers: {
+        'x-om-test-rate-limit': 'on',
+        'x-forwarded-for': `2001:db8:${runTag}:106::1`,
+      },
+    });
+    expect(staffResetBlocked.status()).toBe(429);
+    expect(staffResetBlocked.headers()['x-ratelimit-limit']).toBe('5');
+
+    // Portal password reset: 5 requests across 5 distinct /64 prefixes succeed, 6th hits 429
+    const portalResetEmail = `ratelimit-portal-reset-${Date.now()}-${randomInt(10_000)}@test.invalid`;
+    for (let i = 1; i <= 5; i += 1) {
+      const res = await request.post('/api/customer_accounts/password/reset-request', {
+        data: { email: portalResetEmail },
+        headers: {
+          'x-om-test-rate-limit': 'on',
+          'x-forwarded-for': `2001:db8:${runTag}:${(0x200 + i).toString(16)}::1`,
+        },
+      });
+      expect(res.status()).toBe(200);
+    }
+    const portalResetBlocked = await request.post('/api/customer_accounts/password/reset-request', {
+      data: { email: portalResetEmail },
+      headers: {
+        'x-om-test-rate-limit': 'on',
+        'x-forwarded-for': `2001:db8:${runTag}:206::1`,
+      },
+    });
+    expect(portalResetBlocked.status()).toBe(429);
+    expect(portalResetBlocked.headers()['x-ratelimit-limit']).toBe('5');
+
+    // Portal magic link: 5 requests across 5 distinct /64 prefixes succeed, 6th hits 429
+    const portalMagicEmail = `ratelimit-portal-magic-${Date.now()}-${randomInt(10_000)}@test.invalid`;
+    for (let i = 1; i <= 5; i += 1) {
+      const res = await request.post('/api/customer_accounts/magic-link/request', {
+        data: { email: portalMagicEmail },
+        headers: {
+          'x-om-test-rate-limit': 'on',
+          'x-forwarded-for': `2001:db8:${runTag}:${(0x300 + i).toString(16)}::1`,
+        },
+      });
+      expect(res.status()).toBe(200);
+    }
+    const portalMagicBlocked = await request.post('/api/customer_accounts/magic-link/request', {
+      data: { email: portalMagicEmail },
+      headers: {
+        'x-om-test-rate-limit': 'on',
+        'x-forwarded-for': `2001:db8:${runTag}:306::1`,
+      },
+    });
+    expect(portalMagicBlocked.status()).toBe(429);
+    expect(portalMagicBlocked.headers()['x-ratelimit-limit']).toBe('5');
+  });
 });
 
 test.describe('TC-AUTH-016: default proxy depth rate-limit fixture', () => {
