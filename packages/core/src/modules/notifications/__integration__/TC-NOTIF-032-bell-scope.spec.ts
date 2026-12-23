@@ -23,6 +23,7 @@ export const integrationMeta = { dependsOnModules: ['dashboards'] }
 const features = ['notifications.view', 'dashboards.view']
 const markAllPath = '/api/notifications/mark-all-read'
 const unreadCountPath = '/api/notifications/unread-count'
+const organizationSwitcherPath = '/api/directory/organization-switcher'
 const foreignTenantPath = '/api/directory/tenants'
 
 type FixtureNotification = {
@@ -42,6 +43,7 @@ type NotificationState = Omit<FixtureNotification, 'title'> & {
 type BellScope = {
   openSession: (locale: 'en' | 'pl') => Promise<void>
   switcherOrgId: string
+  switcherOrgName: string
   selectedOrgId: string | null
   visible: FixtureNotification[]
   hidden: FixtureNotification[]
@@ -63,8 +65,9 @@ const test = base.extend<{ selected: boolean; bellScope: BellScope }>({
     let foreignRecipientId: string | null = null
     try {
       const parentOrgId = expectId(actor.otherOrgId, 'the actor needs a parent organization to select')
+      const childOrgName = `QA bell child ${stamp}`
       childOrgId = await createOrganizationFixture(request, rootToken, {
-        name: `QA bell child ${stamp}`, tenantId: actor.tenantId, parentId: parentOrgId,
+        name: childOrgName, tenantId: actor.tenantId, parentId: parentOrgId,
       })
       siblingOrgId = await createOrganizationFixture(request, rootToken, {
         name: `QA bell sibling ${stamp}`, tenantId: actor.tenantId,
@@ -138,6 +141,7 @@ const test = base.extend<{ selected: boolean; bellScope: BellScope }>({
           if (!selected) await page.context().clearCookies({ name: SELECTED_ORGANIZATION_COOKIE })
         },
         switcherOrgId: selected ? parentOrgId : childOrgId,
+        switcherOrgName: childOrgName,
         selectedOrgId: selected ? parentOrgId : null,
         visible,
         hidden,
@@ -199,6 +203,17 @@ for (const { locale, selected } of [
 
       await page.setViewportSize({ width: 375, height: 812 })
       await bellScope.openSession(locale)
+      // When no organization is selected on initial load, OrganizationSwitcher persists the first
+      // accessible org, triggering a backend-chrome refresh and a second switcher load. Wait for
+      // that second load to commit before clearing the cookie so it cannot rewrite it mid-test.
+      const switcherSettled = !selected
+        ? page.waitForResponse(async (response) => {
+            if (!isResponseFor(response, 'GET', organizationSwitcherPath) || !response.ok()) return false
+            const cookie = await response.request().headerValue('cookie')
+            return parseScopeSelectionCookie(cookie, SELECTED_ORGANIZATION_COOKIE) === bellScope.switcherOrgId
+          })
+        : null
+      switcherSettled?.catch(() => undefined)
       await page.goto('/backend', { waitUntil: 'domcontentloaded' })
       await expect(page.getByTestId('backend-chrome-ready')).toHaveAttribute('data-ready', 'true')
 
@@ -206,9 +221,9 @@ for (const { locale, selected } of [
       const unreadLabel = messages['notifications.badge.unread'].replace('{count}', String(visible.length))
       const unreadBell = page.getByRole('button', { name: unreadLabel, exact: true })
       const zeroBell = page.getByRole('button', { name: messages['notifications.title'], exact: true })
-      if (!selected) {
-        await expect.poll(async () => (await page.context().cookies())
-          .find(({ name }) => name === SELECTED_ORGANIZATION_COOKIE)?.value).toBe(bellScope.switcherOrgId)
+      if (switcherSettled) {
+        await switcherSettled
+        await expect(page.getByRole('button', { name: bellScope.switcherOrgName })).toBeVisible()
         await page.context().clearCookies({ name: SELECTED_ORGANIZATION_COOKIE })
       }
       await unreadBell.click()
@@ -218,10 +233,17 @@ for (const { locale, selected } of [
       for (const { title } of visible) await expect(panel.getByText(title, { exact: true })).toBeVisible()
       for (const { title } of hidden) await expect(panel.getByText(title, { exact: true })).toHaveCount(0)
 
-      await page.route(`**${markAllPath}`, (route) => route.fulfill({
-        status: 403,
-        json: { error: 'Controlled mutation refusal' },
-      }), { times: 1 })
+      let refuseMarkAll = true
+      await page.route(`**${markAllPath}`, (route) => {
+        if (refuseMarkAll && route.request().method() === 'PUT') {
+          refuseMarkAll = false
+          return route.fulfill({
+            status: 403,
+            json: { error: 'Controlled mutation refusal' },
+          })
+        }
+        return route.continue()
+      })
       const [refused] = await Promise.all([
         page.waitForResponse((response) => isResponseFor(response, 'PUT', markAllPath)),
         markAll.click(),
