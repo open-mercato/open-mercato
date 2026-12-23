@@ -53,7 +53,7 @@ const SUPPORTED_CURRENCY_DECIMALS: ReadonlyMap<string, 0 | 2 | 3> = (() => {
 })()
 
 export const STRIPE_SUPPORTED_CURRENCIES: readonly string[] = Object.freeze(
-  Array.from(SUPPORTED_CURRENCY_DECIMALS.keys()).sort(),
+  Array.from(SUPPORTED_CURRENCY_DECIMALS.keys()).sort((left, right) => (left < right ? -1 : left > right ? 1 : 0)),
 )
 
 function resolveCurrencyDecimals(currencyCode: string): 0 | 2 | 3 {
