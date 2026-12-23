@@ -9,9 +9,17 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { LockMode } from '@mikro-orm/core'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { getCachedRateLimiterService } from '@open-mercato/core/bootstrap'
-import { readEndpointRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
-import { checkRateLimit, getClientIp, RATE_LIMIT_FALLBACK_KEY, rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
+import { readEndpointRateLimitConfig, readRateLimitEnabled } from '@open-mercato/shared/lib/ratelimit/config'
+import {
+  enforceIpRateLimit,
+  RATE_LIMIT_FALLBACK_KEY,
+  RATE_LIMIT_UNAVAILABLE_FALLBACK,
+  RATE_LIMIT_UNAVAILABLE_KEY,
+  rateLimitErrorSchema,
+  rateLimitUnavailableResponse,
+  resolveRateLimiterService,
+  shouldBypassRateLimitInTestMode,
+} from '@open-mercato/shared/lib/ratelimit/helpers'
 import { recurringQuoteConversionErrorSchema } from '../../openapi'
 import { validateSameOriginMutationRequest } from './originGuard'
 import { hashAuthToken } from '../../../../auth/lib/tokenHash'
@@ -27,6 +35,7 @@ import {
 import { QuoteAcceptedAdminEmail } from '../../../emails/QuoteAcceptedAdminEmail'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
+import { getTelemetryRuntime, reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('sales')
 let loggedMissingRateLimiter = false
@@ -71,22 +80,48 @@ export async function POST(req: Request) {
       )
     }
 
-    const rateLimiterService = getCachedRateLimiterService()
-    if (!rateLimiterService) {
-      logMissingRateLimiterOnce()
+    let rateLimiterService: ReturnType<typeof resolveRateLimiterService> = null
+    let checkedClientIp = false
+    const rateLimitErrorMessage = translate('api.errors.rateLimit', 'Too many requests. Please try again later.')
+    if (!shouldBypassRateLimitInTestMode(req) && readRateLimitEnabled()) {
+      try {
+        rateLimiterService = resolveRateLimiterService()
+      } catch {
+        try {
+          const payload = new Error('[internal] Rate limiter unavailable')
+          const attrs = { module: 'sales', code: 'sales.quotes_accept_rate_limit_unavailable' }
+          if (typeof reportTelemetryError === 'function') {
+            reportTelemetryError(payload, attrs)
+          } else if (typeof getTelemetryRuntime === 'function') {
+            getTelemetryRuntime()?.reportError(payload, attrs)
+          }
+        } catch {
+          // Telemetry must never disrupt fail-closed 503 responses.
+        }
+        return rateLimitUnavailableResponse(
+          translate(RATE_LIMIT_UNAVAILABLE_KEY, RATE_LIMIT_UNAVAILABLE_FALLBACK),
+        )
+      }
+      if (!rateLimiterService) {
+        logMissingRateLimiterOnce()
+      }
     }
     const limitConfig = rateLimiterService?.sharedEnabled
       ? { ...quoteAcceptRateLimitConfig, requireShared: true }
       : quoteAcceptRateLimitConfig
-    const clientIp = rateLimiterService ? getClientIp(req, rateLimiterService.trustProxyDepth) : null
-    if (rateLimiterService && clientIp) {
-      const rateLimitResponse = await checkRateLimit(
+    if (rateLimiterService) {
+      const rateLimitResponse = await enforceIpRateLimit(req, limitConfig, {
         rateLimiterService,
-        limitConfig,
-        clientIp,
-        translate('api.errors.rateLimit', 'Too many requests. Please try again later.'),
-        { failClosed: true },
-      )
+        failClosed: true,
+        errorMessage: rateLimitErrorMessage,
+        telemetryModule: 'sales',
+        telemetryCode: 'sales.quotes_accept_rate_limit_unavailable',
+        key: (ip) => {
+          if (!ip) return null
+          checkedClientIp = true
+          return ip
+        },
+      })
       if (rateLimitResponse) return rateLimitResponse
     }
 
@@ -126,17 +161,18 @@ export async function POST(req: Request) {
           tenantScope,
         )
       const quote = await findQuoteByToken(hashedToken)
-      if (rateLimiterService && !clientIp) {
+      if (rateLimiterService && !checkedClientIp) {
         const key = quote
           ? `quote:${quote.tenantId}:${quote.organizationId}:${quote.id}`
           : RATE_LIMIT_FALLBACK_KEY
-        const rateLimitResponse = await checkRateLimit(
+        const rateLimitResponse = await enforceIpRateLimit(req, limitConfig, {
           rateLimiterService,
-          limitConfig,
+          failClosed: true,
           key,
-          translate('api.errors.rateLimit', 'Too many requests. Please try again later.'),
-          { failClosed: true },
-        )
+          errorMessage: rateLimitErrorMessage,
+          telemetryModule: 'sales',
+          telemetryCode: 'sales.quotes_accept_rate_limit_unavailable',
+        })
         if (rateLimitResponse) return { response: rateLimitResponse }
       }
       if (!quote) {

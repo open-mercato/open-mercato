@@ -1,7 +1,11 @@
 import {
+  BUYER_APPROVER_ID,
   CART_ID,
+  COMPANY_ID,
   DAY_MS,
   FakeApprovalEntityManager,
+  OTHER_COMPANY_ID,
+  OTHER_COMPANY_USER_ID,
   OTHER_ORG_ID,
   REQUESTER_ID,
   TENANT_ID,
@@ -33,6 +37,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   ) => em.findOne(entity, where, options),
 }))
 
+import { NO_PORTAL_RECIPIENT_ID } from '../approvalPortalAudience'
 import { EXPIRE_APPROVALS_BATCH_SIZE, expirePendingApprovals } from '../expireApprovals'
 
 const OTHER_TENANT_ID = '11111111-1111-4111-8111-999999999999'
@@ -143,5 +148,49 @@ describe('expirePendingApprovals', () => {
     expect(em.rows.find((row) => row.id === first.id)?.status).toBe('expired')
     expect(emittedIds()).toEqual([`customer_groups.approval.expired:${first.id}`, `customer_groups.approval.expired:${second.id}`])
     expect(mockReportError).toHaveBeenCalledWith(expect.any(Error), expect.objectContaining({ code: 'customer_groups.expire_approvals.emit_failed' }))
+  })
+
+  it('resolves the portal decide audience once per company within a tick', async () => {
+    const em = new FakeApprovalEntityManager()
+    em.seedCustomerUser(REQUESTER_ID, COMPANY_ID)
+    em.seedCustomerUser(BUYER_APPROVER_ID, COMPANY_ID)
+    em.seedCustomerUser(OTHER_COMPANY_USER_ID, OTHER_COMPANY_ID)
+    for (let index = 0; index < 5; index += 1) {
+      em.seedApproval({
+        subjectId: `77777777-7777-4777-8777-${String(index).padStart(12, '0')}`,
+        expiresAt: new Date(em.databaseNow.getTime() - 1),
+      })
+    }
+    em.seedApproval({
+      customerId: OTHER_COMPANY_ID,
+      requestedByActorType: 'staff_user',
+      subjectId: '77777777-7777-4777-8777-100000000000',
+      expiresAt: new Date(em.databaseNow.getTime() - 1),
+    })
+    const userHasAllFeatures = jest.fn(async (userId: string) => userId !== REQUESTER_ID)
+
+    const result = await expirePendingApprovals({ em: em.asEntityManager(), rbac: { userHasAllFeatures }, tenantId: TENANT_ID })
+
+    expect(result).toEqual({ expiredCount: 6, emitFailures: 0 })
+    expect(userHasAllFeatures).toHaveBeenCalledTimes(3)
+    const audiences = mockEmitCustomerGroupsEvent.mock.calls.map(([, payload]) => (payload as { customerId: string; recipientUserIds: string[] }))
+    expect(audiences.filter((payload) => payload.customerId === COMPANY_ID).map((payload) => payload.recipientUserIds)).toEqual(
+      Array.from({ length: 5 }, () => [REQUESTER_ID, BUYER_APPROVER_ID]),
+    )
+    expect(audiences.find((payload) => payload.customerId === OTHER_COMPANY_ID)?.recipientUserIds).toEqual([OTHER_COMPANY_USER_ID])
+    expect(audiences.every((payload) => !payload.recipientUserIds.includes(NO_PORTAL_RECIPIENT_ID))).toBe(true)
+  })
+
+  it('does not reuse the audience cache across ticks', async () => {
+    const em = new FakeApprovalEntityManager()
+    em.seedCustomerUser(BUYER_APPROVER_ID, COMPANY_ID)
+    em.seedApproval({ subjectId: CART_ID, expiresAt: new Date(em.databaseNow.getTime() - 1) })
+    const userHasAllFeatures = jest.fn(async () => true)
+
+    await expirePendingApprovals({ em: em.asEntityManager(), rbac: { userHasAllFeatures }, tenantId: TENANT_ID })
+    em.seedApproval({ subjectId: '77777777-7777-4777-8777-200000000000', expiresAt: new Date(em.databaseNow.getTime() - 1) })
+    await expirePendingApprovals({ em: em.asEntityManager(), rbac: { userHasAllFeatures }, tenantId: TENANT_ID })
+
+    expect(userHasAllFeatures).toHaveBeenCalledTimes(2)
   })
 })

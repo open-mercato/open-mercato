@@ -547,6 +547,15 @@ interface CustomerPurchaseApprovalService {
 
   getApproval(input: { scope: CommerceScope; approvalId: string }): Promise<ApprovalView | null>
 
+  // Optional, read-only (rev for cart CA7, RL-65): the buyer checks of requestApproval that end in
+  // invalid_buyer, answered as { eligible: false, reason: 'company_required' } instead of thrown.
+  // requestApproval runs the same checks, so the two never drift. No write, no event.
+  checkRequestEligibility?(input: {
+    scope: CommerceScope
+    buyer: { customerIds: string[] }
+    requestedBy: { actorType: 'customer_user'; actorId: string }
+  }): Promise<{ eligible: true } | { eligible: false; reason: 'company_required' }>
+
   // The pending request for the subject, or null.
   getActiveApprovalForSubject(input: {
     scope: CommerceScope
@@ -1393,6 +1402,10 @@ The buyer's own story for a refused on-account order is checkout's **US-B3**. Si
   - Playwright TC-CGRP-041, through real sales commands: (a) cancel and its undo (#8404), (b) Canceled → On hold → Confirmed (#9073), (c) the create undo and redo (SA4d).
 - Issues: #9073 is closed here (credit half; the promotion half is TC-PROM-092 from PR1c). #8404 is credit-verified; its owner keeps it open for the release lines (#13336). #9183 stays open for its other owners; this step covers its lifecycle part.
 - Gap for CH6a: `linkCreditReservationToOrder` runs after the order exists. A staff cancel that lands before the link finds no linked reservation, and the credit stays held on a cancelled order. CH6a should link inside the create transaction, or take the `customer_groups_credit_lifecycle:{orderId}` lock and re-check the status when it links.
+
+### 2026-12-22 (cart re-landing step CA7, RL-65)
+
+- §6: optional read-only `checkRequestEligibility` on `CustomerPurchaseApprovalService`. It runs the buyer checks of `requestApproval` that end in `invalid_buyer` and answers `{ eligible: false, reason: 'company_required' }` instead of throwing; `requestApproval` uses it. The cart reads it to tell a storefront before the click that a person buyer cannot request approval (cart §10.1 `approvalRequest`). Additive on a STABLE service type.
 
 ### 2026-12-21 (Credit panel extensions, #8421)
 

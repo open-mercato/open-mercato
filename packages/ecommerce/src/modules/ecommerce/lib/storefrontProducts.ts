@@ -16,6 +16,7 @@ import {
 } from '@open-mercato/core/modules/catalog/data/entities'
 import type { CatalogProductType } from '@open-mercato/core/modules/catalog/data/types'
 import {
+  CATALOG_PRODUCT_FILTER_JOINS,
   buildProductFilters,
   scoreProductSearchRelevance,
   type CatalogProductFilterQuery,
@@ -394,6 +395,7 @@ async function queryCandidates(
     tenantId: runtime.scope.tenantId,
     organizationId: runtime.scope.organizationId,
     withDeleted: runtime.scope.withDeleted,
+    joins: CATALOG_PRODUCT_FILTER_JOINS,
     filters,
     fields: CANDIDATE_FIELDS,
     sort,
@@ -411,6 +413,7 @@ async function queryProductsByIds(runtime: Runtime, ids: string[]): Promise<Prod
     tenantId: runtime.scope.tenantId,
     organizationId: runtime.scope.organizationId,
     withDeleted: runtime.scope.withDeleted,
+    joins: CATALOG_PRODUCT_FILTER_JOINS,
     filters: composeStorefrontProductFilters(runtime.scope, { id: { $in: ids } }),
     fields: LIST_FIELDS,
     page: { page: 1, pageSize: ids.length },
@@ -892,6 +895,7 @@ export async function listStorefrontProducts(
       tenantId: scope.tenantId,
       organizationId: scope.organizationId,
       withDeleted: scope.withDeleted,
+      joins: CATALOG_PRODUCT_FILTER_JOINS,
       filters,
       fields: LIST_FIELDS,
       sort: sqlSortFor(sqlOrder),

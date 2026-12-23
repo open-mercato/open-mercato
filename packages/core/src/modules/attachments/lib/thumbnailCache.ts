@@ -58,8 +58,42 @@ export async function writeThumbnailCache(
   data: Buffer,
 ): Promise<void> {
   const cachePath = resolveCachePath(partitionCode, attachmentId, cacheKey)
-  await fs.mkdir(path.dirname(cachePath), { recursive: true })
+  const cacheDir = path.dirname(cachePath)
+  await fs.mkdir(cacheDir, { recursive: true })
+  await evictOldestThumbnails(cacheDir, path.basename(cachePath))
   await fs.writeFile(cachePath, data)
+}
+
+const MAX_THUMBNAILS_PER_ATTACHMENT = 32
+
+async function readCacheEntries(cacheDir: string): Promise<string[]> {
+  try {
+    return await fs.readdir(cacheDir)
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return []
+    throw error
+  }
+}
+
+async function evictOldestThumbnails(cacheDir: string, incomingEntry: string): Promise<void> {
+  const entries = await readCacheEntries(cacheDir)
+  if (entries.includes(incomingEntry)) return
+  const overflow = entries.length - MAX_THUMBNAILS_PER_ATTACHMENT + 1
+  if (overflow <= 0) return
+  const stats = await Promise.all(
+    entries.map(async (entry) => {
+      try {
+        return { entry, mtimeMs: (await fs.stat(path.join(cacheDir, entry))).mtimeMs }
+      } catch {
+        return null
+      }
+    }),
+  )
+  const oldest = stats
+    .filter((item): item is { entry: string; mtimeMs: number } => item !== null)
+    .sort((left, right) => left.mtimeMs - right.mtimeMs)
+    .slice(0, overflow)
+  await Promise.all(oldest.map(({ entry }) => fs.rm(path.join(cacheDir, entry), { force: true })))
 }
 
 export async function clearAttachmentThumbnailCache(
