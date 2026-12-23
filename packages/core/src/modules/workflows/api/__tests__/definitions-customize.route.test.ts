@@ -104,6 +104,7 @@ describe('Workflow Definition customize/reset event emissions', () => {
 
     commandBus = new CommandBus()
     mockContainer = {
+      hasRegistration: (name: string) => ['em', 'commandBus', 'actionLogService', 'rbacService', 'eventBus'].includes(name),
       resolve: jest.fn((name: string) => {
         if (name === 'em') return mockEm
         if (name === 'commandBus') return commandBus
@@ -511,6 +512,7 @@ describe('Workflow Definition customize/reset event emissions', () => {
     })
 
     test('does not throw when eventBus is not available', async () => {
+      mockContainer.hasRegistration = (name: string) => ['em', 'commandBus', 'actionLogService', 'rbacService'].includes(name)
       mockContainer.resolve = jest.fn((name: string) => {
         if (name === 'em') return mockEm
         if (name === 'commandBus') return commandBus

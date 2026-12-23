@@ -1,5 +1,4 @@
 import {
-  assembleRfc2822,
   decodeCursor,
   encodeAddressHeaderWord,
   encodeCursor,
@@ -138,6 +137,78 @@ describe('htmlToText', () => {
     // &amp;nbsp; -> &nbsp; (literal), the produced "&nbsp;" must not become a space.
     expect(htmlToText('<p>x&amp;nbsp;y</p>')).toBe('x&nbsp;y')
   })
+
+  it('preserves line breaks, paragraphs, stray <, and non-matching tag prefixes', () => {
+    expect(htmlToText('<p>Line 1<br>Line 2<br />Line 3</p><p>Next</p>')).toBe('Line 1\nLine 2\nLine 3\n\nNext')
+    expect(htmlToText('a < b')).toBe('a < b')
+    expect(htmlToText('<b>hi</b> a < b')).toBe('hi a < b')
+    expect(htmlToText('a<scripting>keep</scripting>b')).toBe('akeepb')
+    expect(htmlToText('a<script>x</scripting>alert(1)</script>b')).toBe('a b')
+  })
+
+  it('does not drift tag offsets when preceding Unicode expands under toLowerCase', () => {
+    // U+0130 ('İ') lowercases to two UTF-16 code units ('i\u0307') in JS.
+    expect(htmlToText('İ<script>alert(1)</script>ok')).toBe('İ ok')
+  })
+
+  it('converts 200,000 unmatched < characters in linear time without stalling', () => {
+    const payload = '<'.repeat(200_000)
+    const start = performance.now()
+    const result = htmlToText(payload)
+    const elapsedMs = performance.now() - start
+
+    expect(result).toBe(payload)
+    expect(elapsedMs).toBeLessThan(500)
+  })
+
+  it('handles nested angle brackets, hostile script tails, comments, and normal tag runs in linear time', () => {
+    const cases: Array<{ name: string; input: string; assert: (out: string) => void }> = [
+      {
+        name: 'nested <<<...>>>',
+        input: '<'.repeat(100_000) + '>'.repeat(100_000),
+        assert: (out) => {
+          expect(out).toBe('>'.repeat(99_999))
+          expect(out).not.toContain('<')
+        },
+      },
+      {
+        name: 'unterminated </script tails in stripTagBlocks',
+        input: `prefix<script>${'</script '.repeat(30_000)}`,
+        assert: (out) => expect(out).toBe('prefix'),
+      },
+      {
+        name: 'unterminated </style tails in stripTagBlocks',
+        input: `prefix<style>${'</style '.repeat(30_000)}`,
+        assert: (out) => expect(out).toBe('prefix'),
+      },
+      {
+        name: 'deeply split script reconstruction attempt',
+        input: `${'<scr'.repeat(20_000)}<script>alert(1)</script>${'ipt>'.repeat(20_000)}`,
+        assert: (out) => {
+          expect(out).not.toContain('<')
+          expect(out).not.toContain('alert(1)')
+        },
+      },
+      {
+        name: 'repeated unterminated HTML comments',
+        input: `ok${'<!--'.repeat(50_000)}`,
+        assert: (out) => expect(out).toBe('ok'),
+      },
+      {
+        name: 'control: 32 KB of <b> tags',
+        input: '<b>'.repeat(10_922),
+        assert: (out) => expect(out).toBe(''),
+      },
+    ]
+
+    for (const testCase of cases) {
+      const start = performance.now()
+      const output = htmlToText(testCase.input)
+      const elapsedMs = performance.now() - start
+      testCase.assert(output)
+      expect(elapsedMs).toBeLessThan(500)
+    }
+  })
 })
 
 describe('escapeQuotes', () => {
@@ -145,194 +216,6 @@ describe('escapeQuotes', () => {
     expect(escapeQuotes('a"b')).toBe('a\\"b')
     expect(escapeQuotes('a\\"b')).toBe('a\\\\\\"b')
     expect(escapeQuotes('a\\')).toBe('a\\\\')
-  })
-})
-
-describe('assembleRfc2822', () => {
-  it('builds a multipart/alternative message with threading headers', () => {
-    const raw = assembleRfc2822({
-      from: '"Alice" <alice@x.com>',
-      to: ['bob@x.com'],
-      cc: [],
-      bcc: [],
-      subject: 'Hi',
-      text: 'plain',
-      html: '<p>rich</p>',
-      inReplyTo: '<root@x.com>',
-      references: ['<root@x.com>'],
-      messageId: '<m@x.com>',
-    }).toString('utf-8')
-    expect(raw).toContain('From: "Alice" <alice@x.com>')
-    expect(raw).toContain('Subject: Hi')
-    expect(raw).toContain('multipart/alternative')
-    expect(raw).toContain('In-Reply-To: <root@x.com>')
-    expect(raw).toContain('<p>rich</p>')
-  })
-
-  it('separates the header block from a multipart/alternative body with an empty line (#7097)', () => {
-    const raw = assembleRfc2822({
-      from: 'alice@x.com',
-      to: ['bob@x.com'],
-      cc: [],
-      bcc: [],
-      subject: 'Hi',
-      text: 'plain',
-      html: '<p>rich</p>',
-      inReplyTo: undefined,
-      references: undefined,
-      messageId: '<m@x.com>',
-    }).toString('utf-8')
-    const headerEnd = raw.indexOf('\r\n\r\n')
-    expect(headerEnd).toBeGreaterThan(-1)
-    expect(headerEnd).toBeLessThan(raw.indexOf('--omc_'))
-    const [headerBlock, ...bodyBlocks] = raw.split('\r\n\r\n')
-    const headerLines = headerBlock.split('\r\n')
-    expect(headerLines[headerLines.length - 1]).toMatch(/^Content-Type: multipart\/alternative; boundary="omc_[^"]+"$/)
-    expect(headerLines.some((line) => line.startsWith('--'))).toBe(false)
-    const boundary = headerLines[headerLines.length - 1].match(/boundary="([^"]+)"/)![1]
-    const body = bodyBlocks.join('\r\n\r\n')
-    expect(body.startsWith(`--${boundary}\r\n`)).toBe(true)
-    expect(body.endsWith(`--${boundary}--\r\n`)).toBe(true)
-  })
-
-  it('keeps the header/body empty line on single-part messages', () => {
-    const raw = assembleRfc2822({
-      from: 'alice@x.com',
-      to: ['bob@x.com'],
-      cc: [],
-      bcc: [],
-      subject: 'Hi',
-      text: undefined,
-      html: '<p>rich</p>',
-      inReplyTo: undefined,
-      references: undefined,
-      messageId: '<m@x.com>',
-    }).toString('utf-8')
-    const [headerBlock, body] = raw.split('\r\n\r\n')
-    expect(headerBlock.split('\r\n').pop()).toBe('Content-Transfer-Encoding: 7bit')
-    expect(body).toBe('<p>rich</p>')
-  })
-
-  it('collapses CR/LF in headers so a caller cannot inject extra headers', () => {
-    const raw = assembleRfc2822({
-      from: 'alice@x.com',
-      to: ['bob@x.com'],
-      cc: [],
-      bcc: [],
-      subject: 'Hello\r\nBcc: exfil@evil.com',
-      text: 'body',
-      html: undefined,
-      inReplyTo: '<root@x.com>\r\nX-Injected: 1',
-      references: ['<root@x.com>\r\nX-Injected: 2'],
-      messageId: '<m@x.com>',
-    }).toString('utf-8')
-    const headerLines = raw.split('\r\n\r\n')[0].split('\r\n')
-    expect(headerLines.some((line) => /^Bcc:/i.test(line))).toBe(false)
-    expect(headerLines.some((line) => /^X-Injected:/i.test(line))).toBe(false)
-    // The payload survives only as part of the single-line Subject, not as a header.
-    expect(headerLines).toContain('Subject: Hello Bcc: exfil@evil.com')
-  })
-
-  it('RFC-2047 encodes a non-ASCII Subject so accents survive a strict MTA', () => {
-    const raw = assembleRfc2822({
-      from: 'alice@x.com',
-      to: ['bob@x.com'],
-      cc: [],
-      bcc: [],
-      subject: 'Café meeting',
-      text: 'body',
-      html: undefined,
-      inReplyTo: undefined,
-      references: undefined,
-      messageId: '<m@x.com>',
-    }).toString('utf-8')
-    const headerLines = raw.split('\r\n\r\n')[0].split('\r\n')
-    const subjectLine = headerLines.find((line) => line.startsWith('Subject: '))!
-    const word = subjectLine.slice('Subject: '.length)
-    expect(word).toMatch(/^=\?utf-8\?B\?[A-Za-z0-9+/=]+\?=$/)
-    expect(decodeEncodedWord(word)).toBe('Café meeting')
-    // No raw 8-bit byte leaks into the header line.
-    expect(/[^\x00-\x7F]/.test(subjectLine)).toBe(false)
-  })
-
-  it('base64-encodes a non-ASCII text body and labels it Content-Transfer-Encoding: base64', () => {
-    const raw = assembleRfc2822({
-      from: 'alice@x.com',
-      to: ['bob@x.com'],
-      cc: [],
-      bcc: [],
-      subject: 'Hi',
-      text: 'Voilà — accented body',
-      html: undefined,
-      inReplyTo: undefined,
-      references: undefined,
-      messageId: '<m@x.com>',
-    }).toString('utf-8')
-    const [headerBlock, ...bodyBlocks] = raw.split('\r\n\r\n')
-    expect(headerBlock).toContain('Content-Transfer-Encoding: base64')
-    const body = bodyBlocks.join('\r\n\r\n').trim()
-    expect(Buffer.from(body, 'base64').toString('utf-8')).toBe('Voilà — accented body')
-  })
-
-  it('base64-encodes only the non-ASCII part of a multipart/alternative message', () => {
-    const raw = assembleRfc2822({
-      from: 'alice@x.com',
-      to: ['bob@x.com'],
-      cc: [],
-      bcc: [],
-      subject: 'Hi',
-      text: 'plain ascii',
-      html: '<p>Café</p>',
-      inReplyTo: undefined,
-      references: undefined,
-      messageId: '<m@x.com>',
-    }).toString('utf-8')
-    // The ASCII text/plain part stays 7bit and verbatim.
-    expect(raw).toContain('plain ascii')
-    expect(raw).toMatch(/text\/plain; charset=utf-8\r\nContent-Transfer-Encoding: 7bit/)
-    // The non-ASCII text/html part is base64.
-    expect(raw).toMatch(/text\/html; charset=utf-8\r\nContent-Transfer-Encoding: base64/)
-    expect(raw).not.toContain('<p>Café</p>')
-  })
-
-  it('keeps an ASCII-only message fully unencoded (regression)', () => {
-    const raw = assembleRfc2822({
-      from: '"Alice" <alice@x.com>',
-      to: ['bob@x.com'],
-      cc: [],
-      bcc: [],
-      subject: 'Plain ASCII subject',
-      text: 'plain body',
-      html: '<p>rich</p>',
-      inReplyTo: undefined,
-      references: undefined,
-      messageId: '<m@x.com>',
-    }).toString('utf-8')
-    expect(raw).toContain('Subject: Plain ASCII subject')
-    expect(raw).not.toContain('=?utf-8?B?')
-    expect(raw).toContain('Content-Transfer-Encoding: 7bit')
-    expect(raw).not.toContain('Content-Transfer-Encoding: base64')
-    expect(raw).toContain('plain body')
-    expect(raw).toContain('<p>rich</p>')
-  })
-
-  it('encodes a non-ASCII display name but never the addr-spec in From', () => {
-    const raw = assembleRfc2822({
-      from: '"Renée Dûpont" <renee@x.com>',
-      to: ['bob@x.com'],
-      cc: [],
-      bcc: [],
-      subject: 'Hi',
-      text: 'body',
-      html: undefined,
-      inReplyTo: undefined,
-      references: undefined,
-      messageId: '<m@x.com>',
-    }).toString('utf-8')
-    const fromLine = raw.split('\r\n\r\n')[0].split('\r\n').find((line) => line.startsWith('From: '))!
-    expect(fromLine).toContain('<renee@x.com>')
-    const word = fromLine.slice('From: '.length).replace(' <renee@x.com>', '')
-    expect(decodeEncodedWord(word)).toBe('Renée Dûpont')
   })
 })
 

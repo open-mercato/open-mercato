@@ -16,6 +16,8 @@ import {
   CustomerPipeline,
   CustomerPipelineStage,
 } from '../../../data/entities'
+import { dealValueModeSchema } from '../../../data/validators'
+import { dealValueEnvelope } from '../../../commands/dealValue'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import type { ActionLogService } from '@open-mercato/core/modules/audit_logs/services/actionLogService'
@@ -25,7 +27,10 @@ import { E } from '#generated/entities.ids.generated'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { findWithDecryption, findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
+import { resolveDetailTenantScope } from '@open-mercato/shared/lib/crud/detailTenantScope'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { denyCustomerDetailReadAsNotFound } from '../../../lib/detailReadAccess'
+import { canReadDealAmount } from '../../../lib/dealLineAccess'
 import { dealReopenFeatures, isDealClosedForReopen } from '../../../lib/dealReopen'
 import { resolveDealStatusVocabulary } from '../../../lib/dealStatusVocabulary'
 import { resolveEffectivePipelineStage } from '../../../lib/effectiveDealPipelineStage'
@@ -343,7 +348,7 @@ function buildDealDetailCacheKey(params: {
   relatedAccess: string
 }): string {
   return [
-    'customers:deal:detail:v2',
+    'customers:deal:detail:v3',
     `tenant=${params.tenantId ?? 'null'}`,
     `org=${params.organizationId ?? 'null'}`,
     `deal=${params.dealId}`,
@@ -387,18 +392,20 @@ export async function GET(request: Request, context: { params?: Record<string, u
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request })
   const em = (container.resolve('em') as EntityManager)
 
+  const tenantScope = resolveDetailTenantScope({ id: parsedParams.data.id, deletedAt: null }, auth)
+  if (!tenantScope.allowed) {
+    const { translate } = await resolveTranslations()
+    return notFound(translate('customers.errors.deal_not_found', 'Deal not found'))
+  }
+
   const deal = await findOneWithDecryption(
     em,
     CustomerDeal,
-    { id: parsedParams.data.id, deletedAt: null, ...(auth.tenantId ? { tenantId: auth.tenantId } : {}) },
+    tenantScope.where,
     {},
-    { tenantId: auth.tenantId ?? null, organizationId: auth.orgId ?? null },
+    { tenantId: tenantScope.tenantId, organizationId: auth.orgId ?? null },
   )
   if (!deal) {
-    return notFound('Deal not found')
-  }
-
-  if (auth.tenantId && deal.tenantId && auth.tenantId !== deal.tenantId) {
     return notFound('Deal not found')
   }
 
@@ -794,6 +801,8 @@ export async function GET(request: Request, context: { params?: Record<string, u
       pipelineStageId: effectivePipelineStageId,
       valueAmount: deal.valueAmount ?? null,
       valueCurrency: deal.valueCurrency ?? null,
+      valueMode: deal.valueMode,
+      calculatedValue: await canReadDealAmount(recordAccess) ? dealValueEnvelope(deal).calculatedValue : null,
       probability: deal.probability ?? null,
       expectedCloseAt: deal.expectedCloseAt ? deal.expectedCloseAt.toISOString() : null,
       ownerUserId: deal.ownerUserId ?? null,
@@ -891,6 +900,8 @@ const dealDetailResponseSchema = z.object({
     pipelineStageId: z.string().uuid().nullable().optional(),
     valueAmount: z.string().nullable().optional(),
     valueCurrency: z.string().nullable().optional(),
+    valueMode: dealValueModeSchema,
+    calculatedValue: z.object({ amount: z.string(), currencyCode: z.string() }).nullable(),
     probability: z.number().nullable().optional(),
     expectedCloseAt: z.string().nullable().optional(),
     ownerUserId: z.string().uuid().nullable().optional(),

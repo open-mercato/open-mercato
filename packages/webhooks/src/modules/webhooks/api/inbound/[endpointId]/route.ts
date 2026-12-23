@@ -5,8 +5,8 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { parseNumberWithDefault } from '@open-mercato/shared/lib/number'
-import { checkRateLimit, getClientIp, RATE_LIMIT_ERROR_FALLBACK, RATE_LIMIT_ERROR_KEY } from '@open-mercato/shared/lib/ratelimit/helpers'
-import type { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
+import { readEndpointRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
+import { enforceIpRateLimit, getClientIp, RATE_LIMIT_ERROR_FALLBACK, RATE_LIMIT_ERROR_KEY } from '@open-mercato/shared/lib/ratelimit/helpers'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
   isWebhookTimestampWithinTolerance,
@@ -32,6 +32,20 @@ type IntegrationCredentialsService = {
 }
 
 const logger = createLogger('webhooks').child({ component: 'inbound-webhook' })
+let loggedMissingRateLimiter = false
+
+function logMissingRateLimiterOnce(endpointId: string): void {
+  if (loggedMissingRateLimiter) return
+  loggedMissingRateLimiter = true
+  logger.error('Rate limiter service is not registered — check RATE_LIMIT_* configuration; skipping inbound webhook rate limit check', {
+    endpointId,
+  })
+}
+
+/** @internal Reset the one-time absent rate-limiter diagnostic flag in unit tests. */
+export function resetMissingRateLimiterDiagnostic(): void {
+  loggedMissingRateLimiter = false
+}
 
 const CREDENTIALS_ENCRYPTION_UNAVAILABLE_CODE = 'CREDENTIALS_ENCRYPTION_UNAVAILABLE'
 
@@ -79,18 +93,38 @@ export async function POST(request: Request, context: RouteContext): Promise<Res
 
   const container = await createRequestContainer()
   const em = (container.resolve('em') as EntityManager).fork()
-  const rateLimiterService = tryResolve<RateLimiterService>(container, 'rateLimiterService')
-
-  if (rateLimiterService) {
-    const rateLimitResponse = await checkRateLimit(
-      rateLimiterService,
-      { points: 60, duration: 60, keyPrefix: `webhooks:inbound:${params.endpointId}` },
-      buildInboundRateLimitKey(params.endpointId, request, rateLimiterService.trustProxyDepth),
-      translate(RATE_LIMIT_ERROR_KEY, RATE_LIMIT_ERROR_FALLBACK),
-    )
-
-    if (rateLimitResponse) return rateLimitResponse
-  }
+  const rateLimitResponse = await enforceIpRateLimit(
+    request,
+    readEndpointRateLimitConfig('WEBHOOKS_INBOUND', {
+      points: 60,
+      duration: 60,
+      keyPrefix: `webhooks:inbound:${params.endpointId}`,
+    }),
+    {
+      container,
+      errorMessage: translate(RATE_LIMIT_ERROR_KEY, RATE_LIMIT_ERROR_FALLBACK),
+      key: (clientIp) => (clientIp ? `${params.endpointId}:ip:${clientIp}` : `${params.endpointId}:global`),
+      telemetryModule: 'webhooks',
+      telemetryCode: 'webhooks.inbound_rate_limit_failed',
+      telemetryAttributes: { endpointId: params.endpointId },
+      onMissingRateLimiter: () => logMissingRateLimiterOnce(params.endpointId),
+      onError: (error) => {
+        // Fail-open: signature verification, bounded bodies, and replay checks
+        // remain enforced; letting a limiter failure return 5xx risks dropped
+        // deliveries or disabled provider webhooks.
+        logger.warn('Inbound webhook rate limit check failed; allowing request (fail-open)', {
+          endpointId: params.endpointId,
+          err: error,
+        })
+      },
+      onTelemetryError: () => {
+        logger.warn('Inbound webhook rate limit failure could not be reported', {
+          endpointId: params.endpointId,
+        })
+      },
+    },
+  )
+  if (rateLimitResponse) return rateLimitResponse
 
   let body: string
   try {

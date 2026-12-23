@@ -31,7 +31,7 @@ import {
   type ReleaseAvailabilityResult,
   type ReserveAvailabilityResult,
 } from '../reservationCommands'
-import { CATALOG_VARIANTS_TABLE_SQL, seedCatalogVariant } from './reservationCatalogFixture'
+import { CATALOG_VARIANTS_TABLE_SQL, seedCatalogVariant, softDeleteCatalogVariant } from './reservationCatalogFixture'
 import '../../commands/reservations'
 
 type RecordedEvent = { eventId: string; payload: Record<string, unknown> }
@@ -534,6 +534,35 @@ describeWithPostgres('availability.reserve and availability.release on real Post
     expect(outcome.value.shortfall).toEqual([expect.objectContaining({ requested: 5, available: 2 })])
     expect(await reservedQuantity(scope, variant.catalogVariantId)).toBe(0)
     expect(await holdRows(scope)).toHaveLength(0)
+  }, CASE_TIMEOUT_MS)
+
+  it.each([
+    ['without a backorder policy', false],
+    ['under an allow_backorder policy', true],
+  ])('answers a shortfall line, never a thrown 409, for a soft-deleted variant that still has stock (%s)', async (_label, allowBackorder) => {
+    const scope = newScope()
+    const live = await seedStockedVariant(scope, { quantityOnHand: 10 })
+    const deleted = await seedStockedVariant(scope, { quantityOnHand: 10 })
+    if (allowBackorder) await seedPolicy(scope, { productId: deleted.catalogProductId, allowBackorder: true })
+    await softDeleteCatalogVariant(activeOrm().em.fork(), scope, deleted.catalogVariantId)
+    const input = reserveInput(scope, [itemFor(live, 2), itemFor(deleted, 3)])
+
+    const outcome = await settle(reserveAvailability(container, input))
+
+    expect(outcome.ok).toBe(true)
+    if (!outcome.ok) return
+    const shortfall = [{ catalogProductId: deleted.catalogProductId, catalogVariantId: deleted.catalogVariantId, requested: 3, available: 0 }]
+    expect(outcome.value).toMatchObject({ reserved: false, reservationId: null, shortfall })
+    expect(outcome.value.lines).toEqual([
+      expect.objectContaining({ catalogVariantId: live.catalogVariantId, heldQuantity: 0 }),
+      expect.objectContaining({ catalogVariantId: deleted.catalogVariantId, outcome: 'shortfall', heldQuantity: 0, available: 0 }),
+    ])
+    expect(await holdRows(scope)).toHaveLength(0)
+    expect(await wmsRows(scope, { sourceId: input.sourceId })).toHaveLength(0)
+    expect(await reservedQuantity(scope, live.catalogVariantId)).toBe(0)
+    expect(await reservedQuantity(scope, deleted.catalogVariantId)).toBe(0)
+    expect(reservationEventIds()).toEqual(['availability.shortfall.detected'])
+    expect(eventsNamed('availability.shortfall.detected')[0].payload).toMatchObject({ reason: 'reserve', lines: shortfall })
   }, CASE_TIMEOUT_MS)
 
   it('holds what is sellable and backorders the rest under an allow_backorder policy', async () => {
