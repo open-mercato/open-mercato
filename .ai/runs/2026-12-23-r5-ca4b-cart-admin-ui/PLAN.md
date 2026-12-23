@@ -15,7 +15,7 @@
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
 | 1 | 1.1 | Cart spec rev 10.21 for slice CA4b | inline | done | 866c3afcc4 |
-| 2 | 2.1 | Pure display helpers for the admin cart pages | inline | todo | — |
+| 2 | 2.1 | Pure display helpers for the admin cart pages | inline | done | f4516220b6 |
 | 2 | 2.2 | Admin cart list page with filters, badges and its locale keys | inline | todo | — |
 | 2 | 2.3 | Admin cart detail page with Re-price and its locale keys | inline | todo | — |
 | 2 | 2.4 | Translate the twelve Release-4 cart strings | inline | todo | — |
