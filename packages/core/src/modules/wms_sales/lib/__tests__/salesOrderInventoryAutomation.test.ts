@@ -297,6 +297,9 @@ describe('reserveInventoryForConfirmedOrder', () => {
       getBoolConfig: jest.fn().mockResolvedValue({ ok: true, value: true }),
       invalidateIsEnabledCacheByKey: jest.fn().mockResolvedValue(undefined),
     }
+    const reserve = jest.fn<Promise<{ result: object }>, [string, { input: Record<string, unknown> }]>(
+      async () => ({ result: {} }),
+    )
 
     await reserveInventoryForConfirmedOrder(
       {
@@ -307,20 +310,16 @@ describe('reserveInventoryForConfirmedOrder', () => {
       {
         ...eventContext({
           em: () => em,
-          commandBus: () => ({ execute }),
+          commandBus: () => ({ execute: reserve }),
           queryEngine: () => queryEngine,
           featureTogglesService: () => featureTogglesService,
         }),
       },
     )
 
-    expect(execute).toHaveBeenCalledTimes(1)
-    expect(execute).toHaveBeenCalledWith(
-      'wms.inventory.reserve',
-      expect.objectContaining({
-        input: expect.objectContaining({ warehouseId: 'warehouse-1', quantity: 7 }),
-      }),
-    )
+    expect(
+      reserve.mock.calls.map(([commandId, call]) => [commandId, call.input.warehouseId, call.input.quantity]),
+    ).toEqual([['wms.inventory.reserve', 'warehouse-1', 7]])
     expect(emitWmsEventMock).toHaveBeenCalledWith(
       'wms.inventory.reservation_shortfall',
       expect.objectContaining({
