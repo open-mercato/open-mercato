@@ -195,7 +195,15 @@ describe('sendAsUser — existing message', () => {
     expect(metadata).not.toHaveProperty('outboundPolicyContext')
   })
 
-  it.each([{}, { origin: 'caller' }])(
+  it.each([
+    {},
+    { origin: 'caller' },
+    {
+      origin: 'caller',
+      outboundRequiredPolicyIds: ['caller.policy'],
+      outboundPolicyContext: { version: 1, channel: 'email', personId: 'caller-person' },
+    },
+  ])(
     'preserves the stored outbound policy while using caller metadata (%j)',
     async (channelMetadata) => {
       const policyMetadata = {
