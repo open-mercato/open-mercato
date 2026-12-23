@@ -605,6 +605,7 @@ const PDF_BUDGET_TOO_LARGE_REASONS = new Set<PdfExpansionBudgetFailureReason>([
   'expanded_size_exceeded',
   'compression_ratio_exceeded',
   'too_many_streams',
+  'too_many_indirect_references',
   'filter_chain_too_deep',
 ])
 

@@ -763,6 +763,13 @@ describe('pdf layout engine', () => {
     )
 
     jest.mocked(openPdfDocument).mockRejectedValueOnce(
+      new PdfExpansionBudgetExceededError('too_many_indirect_references', 10_000_000, 0),
+    )
+    await expect(engine.extract({ filePath: pdfFile(), mimeType: 'application/pdf' })).rejects.toBeInstanceOf(
+      DocumentStructureFileTooLargeError,
+    )
+
+    jest.mocked(openPdfDocument).mockRejectedValueOnce(
       new PdfExpansionBudgetExceededError('encrypted_pdf', 10_000_000, 0),
     )
     await expect(engine.extract({ filePath: pdfFile(), mimeType: 'application/pdf' })).rejects.toBeInstanceOf(

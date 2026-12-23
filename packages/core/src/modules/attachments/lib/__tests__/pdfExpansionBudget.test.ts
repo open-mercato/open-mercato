@@ -1202,6 +1202,219 @@ describe('pdfExpansionBudget', () => {
     expect(dupRes.ok).toBe(true)
   })
 
+  it('memoizes and deduplicates nested duplicate indirect references (top-level and ObjStm) without fan-out blowup', async () => {
+    const repeat = 50
+    const buildNestedDupChain = (leaf: string): Buffer => {
+      const chunks: string[] = []
+      for (let i = 0; i < repeat; i += 1) chunks.push('10 0 obj\n11 0 R\nendobj\n')
+      for (let i = 0; i < repeat; i += 1) chunks.push('11 0 obj\n12 0 R\nendobj\n')
+      for (let i = 0; i < repeat; i += 1) chunks.push('12 0 obj\n13 0 R\nendobj\n')
+      for (let i = 0; i < repeat; i += 1) chunks.push(`13 0 obj\n${leaf}\nendobj\n`)
+      return Buffer.from(chunks.join(''), 'latin1')
+    }
+
+    // 50^4 = 6,250,000 naive paths: benign stream completes quickly without array spread overflow
+    const benignCompressed = deflateSync(Buffer.from('BT /F1 12 Tf (Safe) Tj ET', 'latin1'))
+    const benignPdf = Buffer.concat([
+      Buffer.from(`%PDF-1.4\n1 0 obj\n<< /Length ${benignCompressed.length} /Filter 10 0 R >>\nstream\n`, 'latin1'),
+      benignCompressed,
+      Buffer.from('\nendstream\nendobj\n', 'latin1'),
+      buildNestedDupChain('/FlateDecode'),
+      Buffer.from('%%EOF\n', 'latin1'),
+    ])
+    const t0 = Date.now()
+    const benignRes = await checkPdfExpansionBudget(benignPdf, TEN_MB)
+    expect(Date.now() - t0).toBeLessThan(1_000)
+    expect(benignRes.ok).toBe(true)
+
+    // Same 50^4 duplicate reference graph hiding a Flate bomb still catches the bomb quickly
+    const bomb = deflateSync(Buffer.alloc(1024 * 1024, 0x20), { level: 9 })
+    const bombPdf = Buffer.concat([
+      Buffer.from(`%PDF-1.4\n1 0 obj\n<< /Length ${bomb.length} /Filter 10 0 R >>\nstream\n`, 'latin1'),
+      bomb,
+      Buffer.from('\nendstream\nendobj\n', 'latin1'),
+      buildNestedDupChain('/FlateDecode'),
+      Buffer.from('%%EOF\n', 'latin1'),
+    ])
+    const t1 = Date.now()
+    const bombRes = await checkPdfExpansionBudget(bombPdf, TEN_MB)
+    expect(Date.now() - t1).toBeLessThan(1_000)
+    expect(bombRes.ok).toBe(false)
+    if (!bombRes.ok) {
+      expect(['compression_ratio_exceeded', 'expanded_size_exceeded']).toContain(bombRes.reason)
+    }
+
+    // Same 50^4 duplicate reference graph stored inside /Type /ObjStm (objStmByKey path)
+    const objStmBodyParts = ['11 0 R ', '12 0 R ', '13 0 R ', '/FlateDecode ']
+    const bodyOffsets: number[] = []
+    let bodyCursor = 0
+    for (const part of objStmBodyParts) {
+      bodyOffsets.push(bodyCursor)
+      bodyCursor += part.length
+    }
+    const headerEntries: string[] = []
+    for (let i = 0; i < repeat; i += 1) headerEntries.push(`10 ${bodyOffsets[0]}`)
+    for (let i = 0; i < repeat; i += 1) headerEntries.push(`11 ${bodyOffsets[1]}`)
+    for (let i = 0; i < repeat; i += 1) headerEntries.push(`12 ${bodyOffsets[2]}`)
+    for (let i = 0; i < repeat; i += 1) headerEntries.push(`13 ${bodyOffsets[3]}`)
+    const objStmHeader = headerEntries.join(' ') + ' '
+    const objStmPayload = Buffer.from(objStmHeader + objStmBodyParts.join(''), 'latin1')
+    const objStmBombPdf = Buffer.concat([
+      Buffer.from(
+        `%PDF-1.5\n2 0 obj\n<< /Type /ObjStm /N ${repeat * 4} /First ${objStmHeader.length} /Length ${objStmPayload.length} >>\nstream\n`,
+        'latin1',
+      ),
+      objStmPayload,
+      Buffer.from('\nendstream\nendobj\n', 'latin1'),
+      Buffer.from(`1 0 obj\n<< /Length ${bomb.length} /Filter 10 0 R >>\nstream\n`, 'latin1'),
+      bomb,
+      Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1'),
+    ])
+    const t2 = Date.now()
+    const objStmBombRes = await checkPdfExpansionBudget(objStmBombPdf, TEN_MB)
+    expect(Date.now() - t2).toBeLessThan(1_000)
+    expect(objStmBombRes.ok).toBe(false)
+    if (!objStmBombRes.ok) {
+      expect(['compression_ratio_exceeded', 'expanded_size_exceeded']).toContain(objStmBombRes.reason)
+    }
+  })
+
+  it('fails closed with typed too_many_indirect_references when candidate or work budgets are exceeded', async () => {
+    const tiny = deflateSync(Buffer.from('ok', 'latin1'))
+
+    // 1. Candidate cap: 10 -> 100..109 -> 10 distinct numbers each (100 distinct leaves > 64)
+    const distinctChunks: string[] = []
+    for (let i = 0; i < 10; i += 1) {
+      distinctChunks.push(`10 0 obj\n${100 + i} 0 R\nendobj\n`)
+      for (let j = 0; j < 10; j += 1) {
+        distinctChunks.push(`${100 + i} 0 obj\n${i * 10 + j + 1}\nendobj\n`)
+      }
+    }
+    const candidateOverflowPdf = Buffer.concat([
+      Buffer.from(`%PDF-1.4\n1 0 obj\n<< /Length 10 0 R /Filter /FlateDecode >>\nstream\n`, 'latin1'),
+      tiny,
+      Buffer.from('\nendstream\nendobj\n', 'latin1'),
+      Buffer.from(distinctChunks.join(''), 'latin1'),
+      Buffer.from('%%EOF\n', 'latin1'),
+    ])
+    const candRes = await checkPdfExpansionBudget(candidateOverflowPdf, TEN_MB)
+    expect(candRes.ok).toBe(false)
+    if (!candRes.ok) {
+      expect(candRes.reason).toBe('too_many_indirect_references')
+    }
+
+    // 2. Shared work cap: single unique leaf (/FlateDecode), but > 32,768 duplicate definitions
+    const workChunks: string[] = []
+    for (let i = 0; i < 9_000; i += 1) workChunks.push('10 0 obj\n11 0 R\nendobj\n')
+    for (let i = 0; i < 9_000; i += 1) workChunks.push('11 0 obj\n12 0 R\nendobj\n')
+    for (let i = 0; i < 9_000; i += 1) workChunks.push('12 0 obj\n13 0 R\nendobj\n')
+    for (let i = 0; i < 9_000; i += 1) workChunks.push('13 0 obj\n/FlateDecode\nendobj\n')
+    const workOverflowPdf = Buffer.concat([
+      Buffer.from(`%PDF-1.4\n1 0 obj\n<< /Length ${tiny.length} /Filter 10 0 R >>\nstream\n`, 'latin1'),
+      tiny,
+      Buffer.from('\nendstream\nendobj\n', 'latin1'),
+      Buffer.from(workChunks.join(''), 'latin1'),
+      Buffer.from('%%EOF\n', 'latin1'),
+    ])
+    const t0 = Date.now()
+    const workRes = await checkPdfExpansionBudget(workOverflowPdf, TEN_MB)
+    expect(Date.now() - t0).toBeLessThan(1_000)
+    expect(workRes.ok).toBe(false)
+    if (!workRes.ok) {
+      expect(workRes.reason).toBe('too_many_indirect_references')
+    }
+
+    // 3. Budget rejection on /Type (isObjStmDict), /Subtype (isImageXObjectDict), and /ObjStm candidates must not be swallowed
+    const typeOverflowPdf = Buffer.concat([
+      Buffer.from(`%PDF-1.4\n1 0 obj\n<< /Type 10 0 R /Length ${tiny.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'),
+      tiny,
+      Buffer.from('\nendstream\nendobj\n', 'latin1'),
+      Buffer.from(distinctChunks.join(''), 'latin1'),
+      Buffer.from('%%EOF\n', 'latin1'),
+    ])
+    const typeRes = await checkPdfExpansionBudget(typeOverflowPdf, TEN_MB)
+    expect(typeRes.ok).toBe(false)
+    if (!typeRes.ok) {
+      expect(typeRes.reason).toBe('too_many_indirect_references')
+    }
+
+    const subtypeOverflowPdf = Buffer.concat([
+      Buffer.from(`%PDF-1.4\n1 0 obj\n<< /Subtype 10 0 R /Length ${tiny.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'),
+      tiny,
+      Buffer.from('\nendstream\nendobj\n', 'latin1'),
+      Buffer.from(distinctChunks.join(''), 'latin1'),
+      Buffer.from('%%EOF\n', 'latin1'),
+    ])
+    const subtypeRes = await checkPdfExpansionBudget(subtypeOverflowPdf, TEN_MB)
+    expect(subtypeRes.ok).toBe(false)
+    if (!subtypeRes.ok) {
+      expect(subtypeRes.reason).toBe('too_many_indirect_references')
+    }
+
+    // 4. Candidate cap via /ObjStm (objStmByKey): 80 distinct leaves for object 10
+    const objStmDistinctHeader: string[] = []
+    const objStmDistinctBody: string[] = []
+    let cursor = 0
+    for (let i = 0; i < 80; i += 1) {
+      const token = `${i + 1} `
+      objStmDistinctHeader.push(`10 ${cursor}`)
+      objStmDistinctBody.push(token)
+      cursor += token.length
+    }
+    const distinctHeaderStr = objStmDistinctHeader.join(' ') + ' '
+    const distinctObjStmPayload = Buffer.from(distinctHeaderStr + objStmDistinctBody.join(''), 'latin1')
+    const objStmCandidateOverflowPdf = Buffer.concat([
+      Buffer.from(
+        `%PDF-1.5\n2 0 obj\n<< /Type /ObjStm /N 80 /First ${distinctHeaderStr.length} /Length ${distinctObjStmPayload.length} >>\nstream\n`,
+        'latin1',
+      ),
+      distinctObjStmPayload,
+      Buffer.from('\nendstream\nendobj\n', 'latin1'),
+      Buffer.from(`1 0 obj\n<< /Length 10 0 R /Filter /FlateDecode >>\nstream\n`, 'latin1'),
+      tiny,
+      Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1'),
+    ])
+    const objStmCandRes = await checkPdfExpansionBudget(objStmCandidateOverflowPdf, TEN_MB)
+    expect(objStmCandRes.ok).toBe(false)
+    if (!objStmCandRes.ok) {
+      expect(objStmCandRes.reason).toBe('too_many_indirect_references')
+    }
+  })
+
+  it('honors AbortSignal cancellation during indirect-reference resolution', async () => {
+    const tiny = deflateSync(Buffer.from('ok', 'latin1'))
+    const dupChunks: string[] = []
+    for (let i = 0; i < 200; i += 1) dupChunks.push('10 0 obj\n11 0 R\nendobj\n')
+    for (let i = 0; i < 200; i += 1) dupChunks.push('11 0 obj\n/FlateDecode\nendobj\n')
+    const pdf = Buffer.concat([
+      Buffer.from(`%PDF-1.4\n1 0 obj\n<< /Length ${tiny.length} /Filter 10 0 R >>\nstream\n`, 'latin1'),
+      tiny,
+      Buffer.from('\nendstream\nendobj\n', 'latin1'),
+      Buffer.from(dupChunks.join(''), 'latin1'),
+      Buffer.from('%%EOF\n', 'latin1'),
+    ])
+
+    let checks = 0
+    const controller = new AbortController()
+    const flippingSignal = new Proxy(controller.signal, {
+      get(target, prop, receiver) {
+        if (prop === 'aborted') {
+          checks += 1
+          if (checks >= 25) return true
+          return false
+        }
+        const value = Reflect.get(target, prop, receiver)
+        return typeof value === 'function' ? value.bind(target) : value
+      },
+    })
+
+    const res = await checkPdfExpansionBudget(pdf, TEN_MB, { signal: flippingSignal })
+    expect(res.ok).toBe(false)
+    if (!res.ok) {
+      expect(res.reason).toBe('aborted')
+    }
+  })
+
   it('exposes typed PdfExpansionBudgetExceededError metadata', () => {
     const error = new PdfExpansionBudgetExceededError('compression_ratio_exceeded', TEN_MB, 16 * 1024 * 1024)
     expect(error).toBeInstanceOf(Error)

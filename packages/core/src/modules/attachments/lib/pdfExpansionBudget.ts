@@ -7,6 +7,9 @@ const SLAB_BUFFER_BYTES = 64 * 1024
 const MAX_DICT_SCAN_BACK_BYTES = 256 * 1024
 const MAX_DICT_NESTING_DEPTH = 16
 const MAX_INDIRECT_RESOLUTION_DEPTH = 4
+const MAX_INDIRECT_RESOLUTION_CANDIDATES = 64
+const MAX_INDIRECT_RESOLUTION_WORK = 32_768
+const MAX_PDF_VALUE_FINGERPRINT_NODES = 128
 const MAX_INLINE_IMAGE_DEPTH = 2
 const MAX_INLINE_EI_CANDIDATES = 8
 const MAX_OBJSTM_OBJECTS = 16_384
@@ -36,6 +39,7 @@ export type PdfExpansionBudgetFailureReason =
   | 'invalid_budget'
   | 'input_too_large'
   | 'too_many_streams'
+  | 'too_many_indirect_references'
   | 'filter_chain_too_deep'
   | 'unresolved_filter'
   | 'unsupported_filter'
@@ -640,17 +644,36 @@ type IndirectObjectHeader = {
   bodyStart: number
 }
 
+type IndirectResolutionFailure = 'aborted' | 'too_many_indirect_references'
+
+type IndirectMemoEntry =
+  | { status: 'ok'; values: readonly PdfValue[] }
+  | { status: 'unresolved' }
+
+type IndirectResolveResult =
+  | { status: 'ok'; values: readonly PdfValue[] }
+  | { status: 'unresolved' }
+  | { status: 'aborted' }
+  | { status: 'budget_exceeded' }
+
 type IndirectObjectIndex = {
   byKey: Map<string, number[]>
   objStmByKey: Map<string, PdfValue[]>
   headers: IndirectObjectHeader[]
   aborted: boolean
+  signal?: AbortSignal
+  parsedOffsetCache: Map<number, PdfValue | null>
+  resolutionMemo: Map<string, IndirectMemoEntry>
+  resolutionWorkUsed: number
+  resolutionFailure: IndirectResolutionFailure | null
 }
 
 function buildIndirectObjectIndex(buf: Buffer, signal?: AbortSignal): IndirectObjectIndex {
   const byKey = new Map<string, number[]>()
   const objStmByKey = new Map<string, PdfValue[]>()
   const headers: IndirectObjectHeader[] = []
+  const parsedOffsetCache = new Map<number, PdfValue | null>()
+  const resolutionMemo = new Map<string, IndirectMemoEntry>()
   const lineScanner = new LineCommentScanner(buf)
   const rawLineMemo = new Map<number, number>()
   let pos = 0
@@ -658,7 +681,17 @@ function buildIndirectObjectIndex(buf: Buffer, signal?: AbortSignal): IndirectOb
   while (pos < buf.length) {
     iterations += 1
     if ((iterations & 0x1ff) === 0 && signal?.aborted) {
-      return { byKey, objStmByKey, headers, aborted: true }
+      return {
+        byKey,
+        objStmByKey,
+        headers,
+        aborted: true,
+        signal,
+        parsedOffsetCache,
+        resolutionMemo,
+        resolutionWorkUsed: 0,
+        resolutionFailure: 'aborted',
+      }
     }
     const objIdx = buf.indexOf(OBJ_TOKEN, pos)
     if (objIdx < 0) break
@@ -709,43 +742,213 @@ function buildIndirectObjectIndex(buf: Buffer, signal?: AbortSignal): IndirectOb
     if (existing) existing.push(bodyStart)
     else byKey.set(key, [bodyStart])
   }
-  return { byKey, objStmByKey, headers, aborted: false }
+  return {
+    byKey,
+    objStmByKey,
+    headers,
+    aborted: false,
+    signal,
+    parsedOffsetCache,
+    resolutionMemo,
+    resolutionWorkUsed: 0,
+    resolutionFailure: null,
+  }
+}
+
+function consumeResolutionWork(index: IndirectObjectIndex, units = 1): IndirectResolutionFailure | null {
+  if (index.resolutionFailure) return index.resolutionFailure
+  if (index.signal?.aborted) {
+    index.resolutionFailure = 'aborted'
+    return 'aborted'
+  }
+  index.resolutionWorkUsed += units
+  if (index.resolutionWorkUsed > MAX_INDIRECT_RESOLUTION_WORK) {
+    index.resolutionFailure = 'too_many_indirect_references'
+    return 'too_many_indirect_references'
+  }
+  return null
+}
+
+function parseIndirectOffset(buf: Buffer, index: IndirectObjectIndex, offset: number): PdfValue | null {
+  if (index.parsedOffsetCache.has(offset)) {
+    return index.parsedOffsetCache.get(offset) ?? null
+  }
+  const parsed = parsePdfValue(buf, offset, Math.min(buf.length, offset + 4096), 0)
+  const val = parsed ? parsed.value : null
+  index.parsedOffsetCache.set(offset, val)
+  return val
+}
+
+function fingerprintPdfValue(value: PdfValue, budget: { remaining: number }): string | null {
+  if (budget.remaining <= 0) return null
+  budget.remaining -= 1
+  switch (value.kind) {
+    case 'null':
+      return 'null'
+    case 'other':
+      return 'other'
+    case 'name':
+      return `n:${value.value.length}:${value.value}`
+    case 'number':
+      return `#:${Object.is(value.value, -0) ? '0' : String(value.value)}`
+    case 'ref':
+      return `r:${value.objNum}:${value.genNum}`
+    case 'array': {
+      const parts: string[] = []
+      for (let i = 0; i < value.items.length; i += 1) {
+        const itemKey = fingerprintPdfValue(value.items[i], budget)
+        if (itemKey === null) return null
+        parts.push(itemKey)
+      }
+      return `[${parts.length}:${parts.join(',')}]`
+    }
+    case 'dict': {
+      const keys = Array.from(value.entries.keys()).sort()
+      const parts: string[] = []
+      for (let i = 0; i < keys.length; i += 1) {
+        const k = keys[i]
+        const entryVal = value.entries.get(k)
+        if (!entryVal) continue
+        const valKey = fingerprintPdfValue(entryVal, budget)
+        if (valKey === null) return null
+        parts.push(`${k.length}:${k}=${valKey}`)
+      }
+      return `{${parts.length}:${parts.join(',')}}`
+    }
+  }
+}
+
+function resolveIndirectRefKey(
+  buf: Buffer,
+  index: IndirectObjectIndex,
+  key: string,
+  depth: number,
+  visiting: Set<string>,
+): IndirectResolveResult {
+  const workFailure = consumeResolutionWork(index)
+  if (workFailure) {
+    return workFailure === 'aborted' ? { status: 'aborted' } : { status: 'budget_exceeded' }
+  }
+  if (depth >= MAX_INDIRECT_RESOLUTION_DEPTH) return { status: 'unresolved' }
+  if (visiting.has(key)) return { status: 'unresolved' }
+
+  const remainingDepth = MAX_INDIRECT_RESOLUTION_DEPTH - depth
+  const memoKey = `${key}@${remainingDepth}`
+  const cached = index.resolutionMemo.get(memoKey)
+  if (cached) {
+    return cached
+  }
+
+  const offsets = index.byKey.get(key)
+  const objStmValues = index.objStmByKey.get(key)
+  const hasTopLevel = Boolean(offsets && offsets.length > 0)
+  const hasObjStm = Boolean(objStmValues && objStmValues.length > 0)
+  if (!hasTopLevel && !hasObjStm) {
+    index.resolutionMemo.set(memoKey, { status: 'unresolved' })
+    return { status: 'unresolved' }
+  }
+
+  visiting.add(key)
+  try {
+    const resolvedValues: PdfValue[] = []
+    const seenValueKeys = new Set<string>()
+    const seenObjectRefs = new Set<PdfValue>()
+    const seenChildRefs = new Set<string>()
+
+    const addLeafCandidate = (candidate: PdfValue): IndirectResolutionFailure | null => {
+      if (seenObjectRefs.has(candidate)) return null
+      const fp = fingerprintPdfValue(candidate, { remaining: MAX_PDF_VALUE_FINGERPRINT_NODES })
+      if (fp !== null) {
+        if (seenValueKeys.has(fp)) return null
+        seenValueKeys.add(fp)
+      }
+      seenObjectRefs.add(candidate)
+      if (resolvedValues.length >= MAX_INDIRECT_RESOLUTION_CANDIDATES) {
+        index.resolutionFailure = 'too_many_indirect_references'
+        return 'too_many_indirect_references'
+      }
+      resolvedValues.push(candidate)
+      return null
+    }
+
+    const processCandidate = (candidate: PdfValue): 'ok' | 'unresolved' | IndirectResolutionFailure => {
+      if (candidate.kind !== 'ref') {
+        const leafFailure = addLeafCandidate(candidate)
+        return leafFailure ?? 'ok'
+      }
+
+      const childKey = `${candidate.objNum}:${candidate.genNum}`
+      if (seenChildRefs.has(childKey)) return 'ok'
+      seenChildRefs.add(childKey)
+
+      const nested = resolveIndirectRefKey(buf, index, childKey, depth + 1, visiting)
+      if (nested.status === 'aborted') return 'aborted'
+      if (nested.status === 'budget_exceeded') return 'too_many_indirect_references'
+      if (nested.status === 'unresolved' || nested.values.length === 0) return 'unresolved'
+
+      for (let i = 0; i < nested.values.length; i += 1) {
+        const mergeWorkFailure = consumeResolutionWork(index)
+        if (mergeWorkFailure) return mergeWorkFailure
+        const leafFailure = addLeafCandidate(nested.values[i])
+        if (leafFailure) return leafFailure
+      }
+      return 'ok'
+    }
+
+    if (offsets) {
+      for (let i = 0; i < offsets.length; i += 1) {
+        const offsetFailure = consumeResolutionWork(index)
+        if (offsetFailure) {
+          return offsetFailure === 'aborted' ? { status: 'aborted' } : { status: 'budget_exceeded' }
+        }
+        const parsedVal = parseIndirectOffset(buf, index, offsets[i])
+        if (!parsedVal) {
+          index.resolutionMemo.set(memoKey, { status: 'unresolved' })
+          return { status: 'unresolved' }
+        }
+        const res = processCandidate(parsedVal)
+        if (res === 'aborted') return { status: 'aborted' }
+        if (res === 'too_many_indirect_references') return { status: 'budget_exceeded' }
+        if (res === 'unresolved') {
+          index.resolutionMemo.set(memoKey, { status: 'unresolved' })
+          return { status: 'unresolved' }
+        }
+      }
+    }
+
+    if (objStmValues) {
+      for (let i = 0; i < objStmValues.length; i += 1) {
+        const entryFailure = consumeResolutionWork(index)
+        if (entryFailure) {
+          return entryFailure === 'aborted' ? { status: 'aborted' } : { status: 'budget_exceeded' }
+        }
+        const res = processCandidate(objStmValues[i])
+        if (res === 'aborted') return { status: 'aborted' }
+        if (res === 'too_many_indirect_references') return { status: 'budget_exceeded' }
+        if (res === 'unresolved') {
+          index.resolutionMemo.set(memoKey, { status: 'unresolved' })
+          return { status: 'unresolved' }
+        }
+      }
+    }
+
+    const entry: IndirectMemoEntry =
+      resolvedValues.length > 0 ? { status: 'ok', values: resolvedValues } : { status: 'unresolved' }
+    index.resolutionMemo.set(memoKey, entry)
+    return entry
+  } finally {
+    visiting.delete(key)
+  }
 }
 
 function resolveAllIndirectValues(
   buf: Buffer,
   value: PdfValue | undefined,
   getIndex: () => IndirectObjectIndex,
-  depth = 0,
-): PdfValue[] | null {
-  if (!value) return []
-  if (value.kind !== 'ref') return [value]
-  if (depth >= MAX_INDIRECT_RESOLUTION_DEPTH) return null
-  const index = getIndex()
-  const key = `${value.objNum}:${value.genNum}`
-  const offsets = index.byKey.get(key)
-  const objStmValues = index.objStmByKey.get(key)
-  const hasTopLevel = Boolean(offsets && offsets.length > 0)
-  const hasObjStm = Boolean(objStmValues && objStmValues.length > 0)
-  if (!hasTopLevel && !hasObjStm) return null
-  const resolvedValues: PdfValue[] = []
-  if (offsets) {
-    for (const offset of offsets) {
-      const parsed = parsePdfValue(buf, offset, Math.min(buf.length, offset + 4096), 0)
-      if (!parsed) return null
-      const nested = resolveAllIndirectValues(buf, parsed.value, getIndex, depth + 1)
-      if (!nested || nested.length === 0) return null
-      resolvedValues.push(...nested)
-    }
-  }
-  if (objStmValues) {
-    for (const candidate of objStmValues) {
-      const nested = resolveAllIndirectValues(buf, candidate, getIndex, depth + 1)
-      if (!nested || nested.length === 0) return null
-      resolvedValues.push(...nested)
-    }
-  }
-  return resolvedValues
+): IndirectResolveResult {
+  if (!value) return { status: 'ok', values: [] }
+  if (value.kind !== 'ref') return { status: 'ok', values: [value] }
+  return resolveIndirectRefKey(buf, getIndex(), `${value.objNum}:${value.genNum}`, 0, new Set())
 }
 
 function resolveUniqueNonNegativeInt(
@@ -754,9 +957,9 @@ function resolveUniqueNonNegativeInt(
   getIndex: () => IndirectObjectIndex,
 ): number | null {
   const resolved = resolveAllIndirectValues(buf, value, getIndex)
-  if (!resolved || resolved.length === 0) return null
+  if (resolved.status !== 'ok' || resolved.values.length === 0) return null
   let uniqueValue: number | null = null
-  for (const candidate of resolved) {
+  for (const candidate of resolved.values) {
     if (candidate.kind !== 'number' || !Number.isSafeInteger(candidate.value) || candidate.value < 0) {
       return null
     }
@@ -770,6 +973,7 @@ type OptionalIntResolution =
   | { kind: 'absent' }
   | { kind: 'invalid' }
   | { kind: 'value'; value: number }
+  | { kind: 'failed'; reason: IndirectResolutionFailure }
 
 function resolveStrictMaxNonNegativeInt(
   buf: Buffer,
@@ -778,9 +982,11 @@ function resolveStrictMaxNonNegativeInt(
 ): OptionalIntResolution {
   if (value === undefined || value.kind === 'null') return { kind: 'absent' }
   const resolved = resolveAllIndirectValues(buf, value, getIndex)
-  if (!resolved || resolved.length === 0) return { kind: 'invalid' }
+  if (resolved.status === 'aborted') return { kind: 'failed', reason: 'aborted' }
+  if (resolved.status === 'budget_exceeded') return { kind: 'failed', reason: 'too_many_indirect_references' }
+  if (resolved.status !== 'ok' || resolved.values.length === 0) return { kind: 'invalid' }
   let maxValue: number | null = null
-  for (const candidate of resolved) {
+  for (const candidate of resolved.values) {
     if (candidate.kind === 'null') continue
     if (candidate.kind !== 'number' || !Number.isSafeInteger(candidate.value) || candidate.value < 0) {
       return { kind: 'invalid' }
@@ -798,12 +1004,14 @@ function extractFilterNamesFromValue(
   if (value.kind === 'null') return []
   if (value.kind === 'name') return [value.value]
   if (value.kind === 'array') {
+    const index = getIndex()
     const names: string[] = []
     for (const item of value.items) {
+      if (consumeResolutionWork(index)) return null
       const resolvedItems = resolveAllIndirectValues(buf, item, getIndex)
-      if (!resolvedItems || resolvedItems.length === 0) return null
+      if (resolvedItems.status !== 'ok' || resolvedItems.values.length === 0) return null
       let uniqueName: string | null = null
-      for (const candidate of resolvedItems) {
+      for (const candidate of resolvedItems.values) {
         if (candidate.kind !== 'name') return null
         if (uniqueName === null) uniqueName = candidate.value
         else if (uniqueName !== candidate.value) return null
@@ -823,9 +1031,9 @@ function resolveFilterNamesFromEntry(
 ): string[] | null {
   if (rawFilter === undefined || rawFilter.kind === 'null') return []
   const resolved = resolveAllIndirectValues(buf, rawFilter, getIndex)
-  if (!resolved || resolved.length === 0) return null
+  if (resolved.status !== 'ok' || resolved.values.length === 0) return null
   let canonical: string[] | null = null
-  for (const candidate of resolved) {
+  for (const candidate of resolved.values) {
     const list = extractFilterNamesFromValue(buf, candidate, getIndex)
     if (list === null) return null
     if (canonical === null) {
@@ -851,8 +1059,8 @@ function resolveStreamFilterNames(
   const rawShortFilter = dict.get('F')
   if (rawShortFilter !== undefined && rawShortFilter.kind !== 'null') {
     const resolvedShort = resolveAllIndirectValues(buf, rawShortFilter, getIndex)
-    if (!resolvedShort || resolvedShort.length === 0) return null
-    const allFileSpecLike = resolvedShort.every(
+    if (resolvedShort.status !== 'ok' || resolvedShort.values.length === 0) return null
+    const allFileSpecLike = resolvedShort.values.every(
       (candidate) => candidate.kind === 'dict' || candidate.kind === 'other' || candidate.kind === 'null',
     )
     if (!allFileSpecLike) {
@@ -870,16 +1078,18 @@ function extractParmsDictStagesFromValue(
   if (value.kind === 'null') return []
   if (value.kind === 'dict') return [[value.entries]]
   if (value.kind === 'array') {
+    const index = getIndex()
     const stages: Array<Array<Map<string, PdfValue>>> = []
     for (const item of value.items) {
+      if (consumeResolutionWork(index)) return null
       if (item.kind === 'null') {
         stages.push([])
         continue
       }
       const resolvedItems = resolveAllIndirectValues(buf, item, getIndex)
-      if (!resolvedItems || resolvedItems.length === 0) return null
+      if (resolvedItems.status !== 'ok' || resolvedItems.values.length === 0) return null
       const stageDicts: Array<Map<string, PdfValue>> = []
-      for (const entry of resolvedItems) {
+      for (const entry of resolvedItems.values) {
         if (entry.kind === 'null') continue
         if (entry.kind === 'dict') stageDicts.push(entry.entries)
         else return null
@@ -906,11 +1116,13 @@ function resolveDecodeParmsCandidates(
   if (rawDecodeParms !== undefined && rawDecodeParms.kind !== 'null') sources.push(rawDecodeParms)
   if (sources.length === 0) return []
 
+  const index = getIndex()
   const allCandidates: Array<Array<Array<Map<string, PdfValue>>>> = []
   for (const source of sources) {
     const resolved = resolveAllIndirectValues(buf, source, getIndex)
-    if (!resolved || resolved.length === 0) return null
-    for (const candidate of resolved) {
+    if (resolved.status !== 'ok' || resolved.values.length === 0) return null
+    for (const candidate of resolved.values) {
+      if (consumeResolutionWork(index)) return null
       const stages = extractParmsDictStagesFromValue(buf, candidate, getIndex)
       if (stages === null) return null
       allCandidates.push(stages)
@@ -1667,9 +1879,13 @@ function checkDeclaredImagePixelBounds(
   dict: Map<string, PdfValue>,
 ): PdfExpansionBudgetFailureReason | null {
   const widthRes = resolveStrictMaxNonNegativeInt(ctx.buf, dict.get('Width'), ctx.getIndex)
+  if (widthRes.kind === 'failed') return widthRes.reason
   const shortWidthRes = resolveStrictMaxNonNegativeInt(ctx.buf, dict.get('W'), ctx.getIndex)
+  if (shortWidthRes.kind === 'failed') return shortWidthRes.reason
   const heightRes = resolveStrictMaxNonNegativeInt(ctx.buf, dict.get('Height'), ctx.getIndex)
+  if (heightRes.kind === 'failed') return heightRes.reason
   const shortHeightRes = resolveStrictMaxNonNegativeInt(ctx.buf, dict.get('H'), ctx.getIndex)
+  if (shortHeightRes.kind === 'failed') return shortHeightRes.reason
   if (
     widthRes.kind === 'invalid'
     || shortWidthRes.kind === 'invalid'
@@ -1704,9 +1920,13 @@ function checkImagePixelBounds(
   rawImageBytes: Buffer,
 ): PdfExpansionBudgetFailureReason | null {
   const widthRes = resolveStrictMaxNonNegativeInt(ctx.buf, dict.get('Width'), ctx.getIndex)
+  if (widthRes.kind === 'failed') return widthRes.reason
   const shortWidthRes = resolveStrictMaxNonNegativeInt(ctx.buf, dict.get('W'), ctx.getIndex)
+  if (shortWidthRes.kind === 'failed') return shortWidthRes.reason
   const heightRes = resolveStrictMaxNonNegativeInt(ctx.buf, dict.get('Height'), ctx.getIndex)
+  if (heightRes.kind === 'failed') return heightRes.reason
   const shortHeightRes = resolveStrictMaxNonNegativeInt(ctx.buf, dict.get('H'), ctx.getIndex)
+  if (shortHeightRes.kind === 'failed') return shortHeightRes.reason
   if (
     widthRes.kind === 'invalid'
     || shortWidthRes.kind === 'invalid'
@@ -1753,14 +1973,19 @@ function checkPredictorRowBudget(
 ): PredictorRowBudgetResult {
   if (!stageParms) return { ok: true, rowBytes: 0 }
   const predictorRes = resolveStrictMaxNonNegativeInt(buf, stageParms.get('Predictor'), getIndex)
+  if (predictorRes.kind === 'failed') return { ok: false, reason: predictorRes.reason }
   if (predictorRes.kind === 'invalid') return { ok: false, reason: 'unresolved_filter' }
   const predictor = predictorRes.kind === 'value' ? predictorRes.value : 1
   if (predictor <= 1) return { ok: true, rowBytes: 0 }
 
   const columnsRes = resolveStrictMaxNonNegativeInt(buf, stageParms.get('Columns'), getIndex)
+  if (columnsRes.kind === 'failed') return { ok: false, reason: columnsRes.reason }
   const colorsRes = resolveStrictMaxNonNegativeInt(buf, stageParms.get('Colors'), getIndex)
+  if (colorsRes.kind === 'failed') return { ok: false, reason: colorsRes.reason }
   const bpcRes = resolveStrictMaxNonNegativeInt(buf, stageParms.get('BitsPerComponent'), getIndex)
+  if (bpcRes.kind === 'failed') return { ok: false, reason: bpcRes.reason }
   const shortBpcRes = resolveStrictMaxNonNegativeInt(buf, stageParms.get('BPC'), getIndex)
+  if (shortBpcRes.kind === 'failed') return { ok: false, reason: shortBpcRes.reason }
   if (
     columnsRes.kind === 'invalid'
     || colorsRes.kind === 'invalid'
@@ -1788,24 +2013,32 @@ function checkPredictorRowBudget(
   return { ok: true, rowBytes }
 }
 
+type MonochromeEstimateResult =
+  | { ok: true; bytes: number }
+  | { ok: false; reason?: IndirectResolutionFailure }
+
 function estimateMonochromeImageBytes(
   buf: Buffer,
   dict: Map<string, PdfValue>,
   parmsList: ReadonlyArray<Map<string, PdfValue> | null>,
   filter: 'CCITTFaxDecode' | 'JBIG2Decode',
   getIndex: () => IndirectObjectIndex,
-): number | null {
+): MonochromeEstimateResult {
   const dictWidthRes = resolveStrictMaxNonNegativeInt(buf, dict.get('Width'), getIndex)
+  if (dictWidthRes.kind === 'failed') return { ok: false, reason: dictWidthRes.reason }
   const dictShortWidthRes = resolveStrictMaxNonNegativeInt(buf, dict.get('W'), getIndex)
+  if (dictShortWidthRes.kind === 'failed') return { ok: false, reason: dictShortWidthRes.reason }
   const dictHeightRes = resolveStrictMaxNonNegativeInt(buf, dict.get('Height'), getIndex)
+  if (dictHeightRes.kind === 'failed') return { ok: false, reason: dictHeightRes.reason }
   const dictShortHeightRes = resolveStrictMaxNonNegativeInt(buf, dict.get('H'), getIndex)
+  if (dictShortHeightRes.kind === 'failed') return { ok: false, reason: dictShortHeightRes.reason }
   if (
     dictWidthRes.kind === 'invalid'
     || dictShortWidthRes.kind === 'invalid'
     || dictHeightRes.kind === 'invalid'
     || dictShortHeightRes.kind === 'invalid'
   ) {
-    return null
+    return { ok: false }
   }
 
   let parmsColumns = 0
@@ -1813,8 +2046,10 @@ function estimateMonochromeImageBytes(
   for (const parms of parmsList) {
     if (!parms) continue
     const colRes = resolveStrictMaxNonNegativeInt(buf, parms.get('Columns'), getIndex)
+    if (colRes.kind === 'failed') return { ok: false, reason: colRes.reason }
     const rowRes = resolveStrictMaxNonNegativeInt(buf, parms.get('Rows'), getIndex)
-    if (colRes.kind === 'invalid' || rowRes.kind === 'invalid') return null
+    if (rowRes.kind === 'failed') return { ok: false, reason: rowRes.reason }
+    if (colRes.kind === 'invalid' || rowRes.kind === 'invalid') return { ok: false }
     if (colRes.kind === 'value') parmsColumns = Math.max(parmsColumns, colRes.value)
     if (rowRes.kind === 'value') parmsRows = Math.max(parmsRows, rowRes.value)
   }
@@ -1833,9 +2068,9 @@ function estimateMonochromeImageBytes(
   if (width === 0 && height > 0 && filter === 'CCITTFaxDecode') {
     width = CCITT_DEFAULT_COLUMNS
   }
-  if (width <= 0 || height <= 0) return null
+  if (width <= 0 || height <= 0) return { ok: false }
   const estimated = Math.ceil(width / 8) * height
-  return Number.isSafeInteger(estimated) ? estimated : null
+  return Number.isSafeInteger(estimated) ? { ok: true, bytes: estimated } : { ok: false }
 }
 
 function exceedsRatioCap(
@@ -1849,30 +2084,42 @@ function exceedsRatioCap(
   return expandedBytes > compressedBytes * maxCompressionRatio
 }
 
+type IndirectBooleanCheckResult =
+  | { ok: true; value: boolean }
+  | { ok: false; reason: IndirectResolutionFailure }
+
 function isImageXObjectDict(
   buf: Buffer,
   dict: Map<string, PdfValue>,
   getIndex: () => IndirectObjectIndex,
-): boolean {
+): IndirectBooleanCheckResult {
   const subtype = dict.get('Subtype')
-  if (!subtype) return false
+  if (!subtype) return { ok: true, value: false }
   const resolved = resolveAllIndirectValues(buf, subtype, getIndex)
-  return Boolean(resolved && resolved.length === 1 && resolved[0].kind === 'name' && resolved[0].value === 'Image')
+  if (resolved.status === 'aborted') return { ok: false, reason: 'aborted' }
+  if (resolved.status === 'budget_exceeded') return { ok: false, reason: 'too_many_indirect_references' }
+  if (resolved.status !== 'ok') return { ok: true, value: false }
+  return {
+    ok: true,
+    value: resolved.values.some((entry) => entry.kind === 'name' && entry.value === 'Image'),
+  }
 }
 
 function isObjStmDict(
   buf: Buffer,
   dict: Map<string, PdfValue>,
   getIndex: () => IndirectObjectIndex,
-): boolean {
+): IndirectBooleanCheckResult {
   const typeVal = dict.get('Type')
   if (typeVal) {
     const resolved = resolveAllIndirectValues(buf, typeVal, getIndex)
-    if (resolved && resolved.some((entry) => entry.kind === 'name' && entry.value === 'ObjStm')) {
-      return true
+    if (resolved.status === 'aborted') return { ok: false, reason: 'aborted' }
+    if (resolved.status === 'budget_exceeded') return { ok: false, reason: 'too_many_indirect_references' }
+    if (resolved.status === 'ok' && resolved.values.some((entry) => entry.kind === 'name' && entry.value === 'ObjStm')) {
+      return { ok: true, value: true }
     }
   }
-  return dict.has('N') && dict.has('First')
+  return { ok: true, value: dict.has('N') && dict.has('First') }
 }
 
 function objStmContainsNestedStreamToken(payload: Buffer): boolean {
@@ -1940,7 +2187,9 @@ function inspectAndIndexObjStm(
   }
 
   const nRes = resolveStrictMaxNonNegativeInt(ctx.buf, dict.get('N'), ctx.getIndex)
+  if (nRes.kind === 'failed') return nRes.reason
   const firstRes = resolveStrictMaxNonNegativeInt(ctx.buf, dict.get('First'), ctx.getIndex)
+  if (firstRes.kind === 'failed') return firstRes.reason
   if (nRes.kind !== 'value' || firstRes.kind !== 'value') return 'unresolved_filter'
 
   const objectCount = nRes.value
@@ -1980,6 +2229,7 @@ function inspectAndIndexObjStm(
     )
   }
 
+  let addedObjStmEntries = false
   let entryScanBudget = Math.max(4 * payload.length, 256 * 1024)
   // Deduplicate scanning by `relOffset` so `N` entries pointing to the same offset
   // never rescan `entrySlice` quadratically (`O(payload.length + N)` total).
@@ -1996,6 +2246,7 @@ function inspectAndIndexObjStm(
         const existing = index.objStmByKey.get(key)
         if (existing) existing.push(cachedVal)
         else index.objStmByKey.set(key, [cachedVal])
+        addedObjStmEntries = true
       }
       continue
     }
@@ -2046,6 +2297,11 @@ function inspectAndIndexObjStm(
     const existing = index.objStmByKey.get(key)
     if (existing) existing.push(parsed.value)
     else index.objStmByKey.set(key, [parsed.value])
+    addedObjStmEntries = true
+  }
+
+  if (addedObjStmEntries) {
+    index.resolutionMemo.clear()
   }
 
   return null
@@ -2084,9 +2340,16 @@ async function evaluateStreamPayload(
   if (filters.length === 0) {
     ctx.totalExpandedBytes += rawSlice.length
     if (ctx.totalExpandedBytes > ctx.maxBytes) return 'expanded_size_exceeded'
-    if (isInlineImage || isImageXObjectDict(ctx.buf, dict, ctx.getIndex)) {
+    if (isInlineImage) {
       const pixelFailure = checkDeclaredImagePixelBounds(ctx, dict)
       if (pixelFailure) return pixelFailure
+    } else {
+      const imageCheck = isImageXObjectDict(ctx.buf, dict, ctx.getIndex)
+      if (!imageCheck.ok) return imageCheck.reason
+      if (imageCheck.value) {
+        const pixelFailure = checkDeclaredImagePixelBounds(ctx, dict)
+        if (pixelFailure) return pixelFailure
+      }
     }
     if (isObjStm) {
       const objStmFailure = inspectAndIndexObjStm(ctx, dict, rawSlice)
@@ -2100,6 +2363,8 @@ async function evaluateStreamPayload(
 
   const normalizedFilters = filters.map(normalizeFilterName)
   const decodeParmsCandidates = resolveDecodeParmsCandidates(ctx.buf, dict, ctx.getIndex)
+  const dpFailure = ctx.getIndex().resolutionFailure
+  if (dpFailure) return dpFailure
   if (decodeParmsCandidates === null) return 'unresolved_filter'
 
   const remainingBudget = ctx.maxBytes - ctx.totalExpandedBytes
@@ -2143,9 +2408,18 @@ async function evaluateStreamPayload(
     const filter = normalizedFilters[stage]
     const isLastStage = stage === normalizedFilters.length - 1
     const stageParmsList: Array<Map<string, PdfValue>> = []
+    const seenStageParms = new Set<Map<string, PdfValue>>()
     for (const candidate of decodeParmsCandidates) {
       const stageDicts = candidate[stage] ?? (candidate.length === 1 ? candidate[0] : undefined)
-      if (stageDicts) stageParmsList.push(...stageDicts)
+      if (stageDicts) {
+        for (let i = 0; i < stageDicts.length; i += 1) {
+          const stageDict = stageDicts[i]
+          if (!seenStageParms.has(stageDict)) {
+            seenStageParms.add(stageDict)
+            stageParmsList.push(stageDict)
+          }
+        }
+      }
     }
 
     if (filter === 'Crypt') return 'encrypted_pdf'
@@ -2162,10 +2436,12 @@ async function evaluateStreamPayload(
     if (filter === 'CCITTFaxDecode' || filter === 'JBIG2Decode') {
       if (!isLastStage) return 'unsupported_filter'
       hasImageCodecFilter = true
-      const estimated = estimateMonochromeImageBytes(ctx.buf, dict, stageParmsList, filter, ctx.getIndex)
-      if (estimated === null) {
+      const estimatedRes = estimateMonochromeImageBytes(ctx.buf, dict, stageParmsList, filter, ctx.getIndex)
+      if (!estimatedRes.ok) {
+        if (estimatedRes.reason) return estimatedRes.reason
         return ctx.isEncryptedPdf() ? 'encrypted_pdf' : 'invalid_compressed_stream'
       }
+      const estimated = estimatedRes.bytes
       if (estimated > remainingBudget) {
         ctx.totalExpandedBytes += estimated
         return 'expanded_size_exceeded'
@@ -2226,6 +2502,7 @@ async function evaluateStreamPayload(
       let earlyChange: number | null = null
       for (const stageParms of stageParmsList) {
         const ecRes = resolveStrictMaxNonNegativeInt(ctx.buf, stageParms.get('EarlyChange'), ctx.getIndex)
+        if (ecRes.kind === 'failed') return ecRes.reason
         if (ecRes.kind === 'invalid') return 'unresolved_filter'
         if (ecRes.kind === 'value') {
           const normalizedEc = ecRes.value === 0 ? 0 : 1
@@ -2267,9 +2544,18 @@ async function evaluateStreamPayload(
   ctx.totalExpandedBytes += effectiveExpandedBytes
   if (ctx.totalExpandedBytes > ctx.maxBytes) return 'expanded_size_exceeded'
 
-  if (!hasImageCodecFilter && (isInlineImage || isImageXObjectDict(ctx.buf, dict, ctx.getIndex))) {
-    const pixelFailure = checkDeclaredImagePixelBounds(ctx, dict)
-    if (pixelFailure) return pixelFailure
+  if (!hasImageCodecFilter) {
+    if (isInlineImage) {
+      const pixelFailure = checkDeclaredImagePixelBounds(ctx, dict)
+      if (pixelFailure) return pixelFailure
+    } else {
+      const imageCheck = isImageXObjectDict(ctx.buf, dict, ctx.getIndex)
+      if (!imageCheck.ok) return imageCheck.reason
+      if (imageCheck.value) {
+        const pixelFailure = checkDeclaredImagePixelBounds(ctx, dict)
+        if (pixelFailure) return pixelFailure
+      }
+    }
   }
 
   if (isCompressedStream) {
@@ -2440,6 +2726,8 @@ async function scanInlineImagesInStream(
     if (!parseOk || dataStart < 0) continue
 
     const filters = resolveStreamFilterNames(ctx.buf, entries, ctx.getIndex)
+    const inlineResFailure = ctx.getIndex().resolutionFailure
+    if (inlineResFailure) return inlineResFailure
     if (filters === null) return 'unresolved_filter'
     if (filters.length === 0) {
       const pixelFailure = checkDeclaredImagePixelBounds(ctx, entries)
@@ -2708,6 +2996,7 @@ export async function checkPdfExpansionBudget(
     const streamStart = skipStreamKeywordToNextLine(buf, item.streamKeywordPos + STREAM_TOKEN.length)
     if (streamStart < 0) continue
     const declaredLength = resolveUniqueNonNegativeInt(buf, item.dict.get('Length'), getIndex)
+    if (indirectIndex.resolutionFailure) return fail(indirectIndex.resolutionFailure)
     const dataEnd = locateStreamDataEnd(buf, streamStart, declaredLength)
     if (dataEnd > streamStart) {
       rawRanges.push({ start: streamStart, end: dataEnd })
@@ -2780,7 +3069,9 @@ export async function checkPdfExpansionBudget(
   const objStmStreams: DiscoveredStream[] = []
   const regularStreams: DiscoveredStream[] = []
   for (const item of discoveredStreams) {
-    if (isObjStmDict(buf, item.dict, getIndex)) objStmStreams.push(item)
+    const objStmCheck = isObjStmDict(buf, item.dict, getIndex)
+    if (!objStmCheck.ok) return fail(objStmCheck.reason)
+    if (objStmCheck.value) objStmStreams.push(item)
     else regularStreams.push(item)
   }
 
@@ -2793,6 +3084,7 @@ export async function checkPdfExpansionBudget(
     if (ctx.streamCount > maxStreams) return 'too_many_streams'
 
     const filters = resolveStreamFilterNames(buf, item.dict, getIndex)
+    if (indirectIndex.resolutionFailure) return indirectIndex.resolutionFailure
     if (filters === null) return 'unresolved_filter'
 
     const streamStart = skipStreamKeywordToNextLine(buf, item.streamKeywordPos + STREAM_TOKEN.length)
@@ -2802,6 +3094,7 @@ export async function checkPdfExpansionBudget(
     }
 
     const declaredLength = resolveUniqueNonNegativeInt(buf, item.dict.get('Length'), getIndex)
+    if (indirectIndex.resolutionFailure) return indirectIndex.resolutionFailure
     const dataEnd = locateStreamDataEnd(buf, streamStart, declaredLength)
     const rawSlice = buf.subarray(streamStart, dataEnd)
 
@@ -2814,8 +3107,13 @@ export async function checkPdfExpansionBudget(
     let progressed = false
     for (const item of pendingObjStms) {
       const filtersReady = resolveStreamFilterNames(buf, item.dict, getIndex) !== null
-      const nReady = resolveStrictMaxNonNegativeInt(buf, item.dict.get('N'), getIndex).kind === 'value'
-      const firstReady = resolveStrictMaxNonNegativeInt(buf, item.dict.get('First'), getIndex).kind === 'value'
+      if (indirectIndex.resolutionFailure) return fail(indirectIndex.resolutionFailure)
+      const nRes = resolveStrictMaxNonNegativeInt(buf, item.dict.get('N'), getIndex)
+      if (nRes.kind === 'failed') return fail(nRes.reason)
+      const firstRes = resolveStrictMaxNonNegativeInt(buf, item.dict.get('First'), getIndex)
+      if (firstRes.kind === 'failed') return fail(firstRes.reason)
+      const nReady = nRes.kind === 'value'
+      const firstReady = firstRes.kind === 'value'
       if ((!filtersReady || !nReady || !firstReady) && pendingObjStms.length > 1) {
         nextPending.push(item)
         continue
