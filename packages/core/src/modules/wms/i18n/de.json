@@ -1324,6 +1324,7 @@
   "wms.validation.location.parentCycle": "Ein Lagerort kann nicht sich selbst oder einem seiner eigenen untergeordneten Lagerorte untergeordnet werden.",
   "wms.validation.location.parentWarehouseMismatch": "Der übergeordnete Lagerort muss zum selben Lager gehören.",
   "wms.validation.lot.deleteHasStock": "Diese Charge enthält noch Bestand. Geben Sie Reservierungen und Zuweisungen frei und lagern Sie den Bestand dann um oder korrigieren Sie ihn auf null, bevor Sie sie löschen.",
+  "wms.validation.lot.variantInUse": "Für diese Charge wurden bereits Bestand, Reservierungen oder Bewegungen zu ihrer Variante erfasst, daher kann ihre Variante nicht mehr geändert werden.",
   "wms.validation.warehouse.deleteHasStock": "Dieses Lager enthält noch Bestand. Geben Sie Reservierungen und Zuweisungen frei und korrigieren Sie den Bestand dann auf null, bevor Sie es archivieren.",
   "wms.validation.warehouse.inactivePrimary": "Inaktive Lager können nicht als Hauptlager markiert werden.",
   "wms.validation.warehouse.primaryConflict": "Ein anderes Lager wurde soeben als Hauptlager für diese Organisation festgelegt. Bitte versuchen Sie es erneut.",
