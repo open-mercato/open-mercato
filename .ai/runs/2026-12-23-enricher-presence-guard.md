@@ -32,6 +32,8 @@ Implement the central opt-in `ResponseEnricher.presenceGuard` contract, per-tabl
 
 ## Progress
 
+PR: #14228
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Core Presence Guard Contract, Registry & Runner (`packages/shared`)
@@ -63,6 +65,6 @@ Implement the central opt-in `ResponseEnricher.presenceGuard` contract, per-tabl
 
 ### Phase 5: Consolidate `wms` (#13709) & Update Documentation
 
-- [ ] 5.1 Migrate `wms` enrichers onto `presenceGuard` and deprecate `hasAnyWmsInventoryData` with upgrade note
-- [ ] 5.2 Update `wms` cache-behavior unit tests for central presence guard and subscriber invalidation
-- [ ] 5.3 Update `widget-injection.md`, `packages/core/AGENTS.md` (<= 0 net bytes), and add compatibility change record
+- [x] 5.1 Migrate `wms` enrichers onto `presenceGuard` and deprecate `hasAnyWmsInventoryData` with upgrade note — 829609a3f66
+- [x] 5.2 Update `wms` cache-behavior unit tests for central presence guard and subscriber invalidation — 829609a3f66
+- [x] 5.3 Update `widget-injection.md`, `packages/core/AGENTS.md` (<= 0 net bytes), and add compatibility change record — 829609a3f66
