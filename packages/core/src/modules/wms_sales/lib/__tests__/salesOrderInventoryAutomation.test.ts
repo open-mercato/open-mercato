@@ -1528,6 +1528,7 @@ describe('reholdInventoryForRevivedOrder', () => {
 
     it.each([
       ['canceled', null],
+      ['cancelled', null],
       ['confirmed', 'cancelled'],
       ['confirmed', 'canceled'],
     ])('reports a %s order (fulfillment %p) as cancelled and holds nothing', async (orderStatus, fulfillmentStatus) => {
