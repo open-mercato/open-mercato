@@ -163,7 +163,12 @@ test('TC-CART-ADM-07: admin cart list, detail, Re-price conflict bar and the vie
       created.viewer = viewer
       await page.context().clearCookies()
       await setAuthSessionCookies(page, viewer.token)
+      const chromeLoaded = page.waitForResponse(
+        (response) => response.url().includes('/api/auth/admin/nav') && response.ok(),
+        { timeout: 30_000 },
+      )
       await page.goto(`${LIST_PATH}/${basket.cartId}`)
+      await chromeLoaded
       await expect(page.getByTestId('cart-admin-line').first()).toBeVisible({ timeout: 30_000 })
       await expect(page.getByRole('button', { name: 'Re-price' })).toHaveCount(0)
     })

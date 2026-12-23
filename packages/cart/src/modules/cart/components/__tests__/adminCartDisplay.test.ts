@@ -1,4 +1,5 @@
 import {
+  isCartCustomerIdFilter,
   CART_APPROVAL_STATUS_LABELS,
   CART_CHANNEL_LABELS,
   CART_MERGE_ACTOR_LABELS,
@@ -119,5 +120,13 @@ describe('translateCartEnum', () => {
   it('returns an unmapped value as is', () => {
     expect(translateCartEnum(CART_CHANNEL_LABELS, 'fax', translate)).toBe('fax')
     expect(translateCartEnum(CART_CHANNEL_LABELS, null, translate)).toBe('')
+  })
+})
+
+describe('isCartCustomerIdFilter', () => {
+  it('accepts only a full UUID', () => {
+    expect(isCartCustomerIdFilter(' 2f9c0b9e-3b7d-4d8f-a8a2-0c4bbf5f1d01 ')).toBe(true)
+    expect(isCartCustomerIdFilter('2f9c0b9e')).toBe(false)
+    expect(isCartCustomerIdFilter('Jane Doe')).toBe(false)
   })
 })

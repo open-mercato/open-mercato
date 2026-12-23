@@ -1,3 +1,4 @@
+import { z } from 'zod'
 import type { StatusBadgeVariant } from '@open-mercato/ui/primitives/status-badge'
 import type {
   CartChannel,
@@ -195,4 +196,11 @@ export function cartCustomerText(label: CartCustomerLabel, t: CartTranslate): st
   if (label.type === 'email') return label.email
   if (label.type === 'unknown') return t('cart.admin.customer.unknown', 'Unknown customer')
   return t('cart.admin.customer.guest', 'Guest')
+}
+
+const customerIdFilterSchema = z.string().uuid()
+
+/** The list API only filters by a full customer UUID; anything else would answer 400. */
+export function isCartCustomerIdFilter(value: string): boolean {
+  return customerIdFilterSchema.safeParse(value.trim()).success
 }

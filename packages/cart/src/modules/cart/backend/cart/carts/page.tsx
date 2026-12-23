@@ -28,6 +28,7 @@ import {
   CART_STATUS_VARIANTS,
   approvalBadgeState,
   cartCustomerText,
+  isCartCustomerIdFilter,
   resolveCartCustomerLabel,
   toLastActivityRange,
   translateCartEnum,
@@ -184,8 +185,11 @@ export default function CartAdminListPage() {
           setPage(1)
           return
         }
-        logger.error('Admin cart list failed to load', { err: error })
-        reportTelemetryError(error, { module: 'cart', code: 'cart.admin_list_load_failed' })
+        const status = readErrorStatus(error)
+        if (status === null || status >= 500) {
+          logger.error('Admin cart list failed to load', { err: error })
+          reportTelemetryError(error, { module: 'cart', code: 'cart.admin_list_load_failed' })
+        }
         setRows([])
         flash(loadError, 'error')
       } finally {
@@ -201,9 +205,17 @@ export default function CartAdminListPage() {
   const handleRefresh = React.useCallback(() => setReloadToken((token) => token + 1), [])
 
   const handleFiltersApply = React.useCallback((values: FilterValues) => {
-    setFilterValues(values)
+    const customerId = typeof values.customerId === 'string' ? values.customerId.trim() : ''
+    if (customerId && !isCartCustomerIdFilter(customerId)) {
+      flash(t('cart.admin.list.errors.customerIdInvalid', 'Enter a full customer ID (UUID).'), 'warning')
+      const withoutCustomerId: FilterValues = { ...values }
+      delete withoutCustomerId.customerId
+      setFilterValues(withoutCustomerId)
+    } else {
+      setFilterValues(values)
+    }
     setPage(1)
-  }, [])
+  }, [t])
 
   const filters = React.useMemo<FilterDef[]>(() => {
     const defs: FilterDef[] = []

@@ -271,6 +271,35 @@ describe('CartAdminListPage', () => {
     expect(url.searchParams.get('requiresApproval')).toBe('false')
   })
 
+  it('refuses a partial customer id instead of sending a request the API answers with 400', async () => {
+    mockList([])
+    await renderPage()
+    readApiResultOrThrowMock.mockClear()
+    const props = tableProps.current as unknown as { onFiltersApply: (values: Record<string, unknown>) => void }
+    React.act(() => {
+      props.onFiltersApply({ customerId: 'abc-123', status: 'active' })
+    })
+    await waitFor(() => expect(readApiResultOrThrowMock).toHaveBeenCalled())
+    const url = new URL(String(readApiResultOrThrowMock.mock.calls[0][0]), 'http://localhost')
+    expect(url.searchParams.get('customerId')).toBeNull()
+    expect(url.searchParams.get('status')).toBe('active')
+    expect(flashMock).toHaveBeenCalledWith('Enter a full customer ID (UUID).', 'warning')
+  })
+
+  it('sends a full customer id', async () => {
+    mockList([])
+    await renderPage()
+    readApiResultOrThrowMock.mockClear()
+    const props = tableProps.current as unknown as { onFiltersApply: (values: Record<string, unknown>) => void }
+    React.act(() => {
+      props.onFiltersApply({ customerId: ' 2f9c0b9e-3b7d-4d8f-a8a2-0c4bbf5f1d01 ' })
+    })
+    await waitFor(() => expect(readApiResultOrThrowMock).toHaveBeenCalled())
+    const url = new URL(String(readApiResultOrThrowMock.mock.calls[0][0]), 'http://localhost')
+    expect(url.searchParams.get('customerId')).toBe('2f9c0b9e-3b7d-4d8f-a8a2-0c4bbf5f1d01')
+    expect(flashMock).not.toHaveBeenCalled()
+  })
+
   it('falls back to baskets with a flash when the proposal list answers 403', async () => {
     grantedFeatures = ['cart.*']
     mockList([])

@@ -101,6 +101,10 @@ type CartAdminDetailResponse = {
   warnings?: WarningRow[]
 }
 
+type CartRepriceResponse = {
+  warnings?: WarningRow[]
+}
+
 type LoadState =
   | { kind: 'loading' }
   | { kind: 'notFound' }
@@ -111,6 +115,16 @@ function readServerError(value: unknown): string | null {
   if (!value || typeof value !== 'object') return null
   const message = (value as { error?: unknown }).error
   return typeof message === 'string' && message.trim().length > 0 ? message.trim() : null
+}
+
+function mergeCartWarnings(loaded: WarningRow[], fromReprice: WarningRow[]): WarningRow[] {
+  const seen = new Set<string>()
+  return [...loaded, ...fromReprice].filter((warning) => {
+    const key = `${warning.code}|${warning.lineId ?? ''}|${warning.message}`
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
 }
 
 function DetailField({ label, children }: { label: string; children: React.ReactNode }) {
@@ -133,7 +147,13 @@ export default function CartAdminDetailPage({ params }: { params?: { id?: string
   const [state, setState] = React.useState<LoadState>({ kind: 'loading' })
   const [reloadToken, setReloadToken] = React.useState(0)
   const [isRepricing, setIsRepricing] = React.useState(false)
+  const [repriceWarnings, setRepriceWarnings] = React.useState<WarningRow[]>([])
   const reload = React.useCallback(() => setReloadToken((token) => token + 1), [])
+
+  React.useEffect(() => {
+    setState({ kind: 'loading' })
+    setRepriceWarnings([])
+  }, [cartId])
 
   React.useEffect(() => {
     let cancelled = false
@@ -177,10 +197,10 @@ export default function CartAdminDetailPage({ params }: { params?: { id?: string
     if (!readyCart || isRepricing) return
     setIsRepricing(true)
     try {
-      await runMutation({
+      const call = await runMutation({
         operation: () =>
           withScopedApiRequestHeaders(buildOptimisticLockHeader(readyCart.updatedAt), () =>
-            apiCallOrThrow(`/api/cart/carts/${encodeURIComponent(readyCart.id)}/reprice`, {
+            apiCallOrThrow<CartRepriceResponse>(`/api/cart/carts/${encodeURIComponent(readyCart.id)}/reprice`, {
               method: 'POST',
               body: '{}',
             }),
@@ -193,7 +213,14 @@ export default function CartAdminDetailPage({ params }: { params?: { id?: string
         },
         mutationPayload: {},
       })
-      flash(t('cart.admin.detail.flash.repriced', 'Cart re-priced.'), 'success')
+      const returnedWarnings = Array.isArray(call.result?.warnings) ? call.result.warnings : []
+      setRepriceWarnings(returnedWarnings)
+      flash(
+        returnedWarnings.length > 0
+          ? t('cart.admin.detail.flash.repricedWithWarnings', 'Cart re-priced. Check the warnings.')
+          : t('cart.admin.detail.flash.repriced', 'Cart re-priced.'),
+        returnedWarnings.length > 0 ? 'warning' : 'success',
+      )
       reload()
     } catch (error) {
       if (surfaceRecordConflict(error, t, { onRefresh: reload })) return
@@ -237,7 +264,8 @@ export default function CartAdminDetailPage({ params }: { params?: { id?: string
     )
   }
 
-  const { cart, approval, mergeLogEntries, warnings } = state.data
+  const { cart, approval, mergeLogEntries } = state.data
+  const warnings = mergeCartWarnings(state.data.warnings ?? [], repriceWarnings)
   const isProposal = cart.kind === 'proposal'
   const showReprice = canManage && !isProposal
   const canRepriceNow = REPRICEABLE_STATUSES.has(cart.status) && !isRepricing

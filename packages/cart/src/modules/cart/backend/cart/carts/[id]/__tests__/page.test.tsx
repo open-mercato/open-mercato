@@ -178,6 +178,20 @@ describe('CartAdminDetailPage', () => {
       )
     })
 
+    it('shows the warnings the re-price returned and flashes a warning instead of success', async () => {
+      mockDetail(makeDetail())
+      apiCallOrThrowMock.mockResolvedValue({
+        ok: true,
+        status: 200,
+        result: { cart: {}, warnings: [{ code: 'promotion_no_longer_valid', message: 'Kod rabatowy przestał obowiązywać' }] },
+      })
+      await renderReady()
+      fireEvent.click(screen.getByRole('button', { name: 'Re-price' }))
+      await waitFor(() => expect(flashMock).toHaveBeenCalledWith('Cart re-priced. Check the warnings.', 'warning'))
+      expect(flashMock).not.toHaveBeenCalledWith('Cart re-priced.', 'success')
+      await waitFor(() => expect(screen.getByTestId('cart-admin-warnings')).toHaveTextContent('Kod rabatowy przestał obowiązywać'))
+    })
+
     it('routes a 409 conflict to surfaceRecordConflict and flashes no success (#8555)', async () => {
       mockDetail(makeDetail())
       const conflict = Object.assign(new Error('conflict'), { status: 409, code: 'optimistic_lock_conflict' })
@@ -316,6 +330,17 @@ describe('CartAdminDetailPage', () => {
     expect(screen.getByText('Leave at the door')).toBeInTheDocument()
     expect(screen.getByText('Unknown customer')).toBeInTheDocument()
     expect(screen.queryByText(CART_ID)).not.toBeInTheDocument()
+  })
+
+  it('drops the previous cart while the linked cart loads, so Re-price never targets the old one', async () => {
+    grantedFeatures = ['cart.*']
+    mockDetail(makeDetail({ kind: 'proposal', proposedToCartId: TARGET_ID }))
+    const { rerender } = render(<CartAdminDetailPage params={{ id: CART_ID }} />)
+    await waitFor(() => expect(screen.queryByTestId('loading')).not.toBeInTheDocument())
+    apiCallMock.mockReturnValue(new Promise(() => undefined))
+    rerender(<CartAdminDetailPage params={{ id: TARGET_ID }} />)
+    expect(await screen.findByTestId('loading')).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'Open the target basket' })).not.toBeInTheDocument()
   })
 
   it('renders RecordNotFoundState, not ErrorMessage, for a 404', async () => {
