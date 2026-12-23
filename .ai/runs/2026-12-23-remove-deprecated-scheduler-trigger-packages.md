@@ -62,5 +62,5 @@ Remove the deprecated `@open-mercato/scheduler-trigger-bullmq` and `@open-mercat
 
 ### Phase 3: Add upgrade note and run validation
 
-- [ ] 3.1 Add removal upgrade-note fragment in upgrade-notes/unreleased/
-- [ ] 3.2 Run deprecation check, repo guards, builds, typecheck, and tests
+- [x] 3.1 Add removal upgrade-note fragment in upgrade-notes/unreleased/ — f702f92e2c2
+- [x] 3.2 Run deprecation check, repo guards, builds, typecheck, and tests — f702f92e2c2
