@@ -940,7 +940,11 @@
   "customers.deals.create.fields.datePlaceholder": "Wybierz datę",
   "customers.deals.create.fields.expectedCloseAt": "Przewidywana data zamknięcia",
   "customers.deals.create.fields.probability": "Prawdopodobieństwo",
+<<<<<<< HEAD
   "customers.deals.create.fields.stageOf": "· etap {position} z {total}",
+=======
+  "customers.deals.create.fields.required": "Wymagane",
+>>>>>>> 0da0713726 (fix(customers): wire aria-required, aria-invalid, and error links in DealCustomFieldControl (#14047))
   "customers.deals.create.fields.title": "Tytuł szansy",
   "customers.deals.create.fields.valueAmount": "Wartość szansy",
   "customers.deals.create.hints.pipelineStage": "Etapy zależą od wybranego lejka",
