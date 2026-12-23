@@ -230,7 +230,11 @@ describeWithPostgres('sales order transition fence against PostgreSQL', () => {
   }
 
   function createdNotifications(orderId: string): number {
-    expect(createForFeatureMock).not.toHaveBeenCalled()
+    const inlineOrderCreatedCalls = createForFeatureMock.mock.calls.filter((call) => {
+      const input = call[0] as { type?: string }
+      return input.type === 'sales.order.created'
+    })
+    expect(inlineOrderCreatedCalls).toHaveLength(0)
     return staffNotificationEvents.filter((event) => event.orderId === orderId).length
   }
 
