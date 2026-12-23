@@ -11,7 +11,7 @@ Ctrl/Cmd+Enter submits a `CrudForm` whenever its Save button can, also while cus
 ## Scope
 
 - `packages/ui/src/backend/CrudForm.tsx` and `CrudForm.submitShortcutLoading.test.tsx`.
-- `TC-SALES-14052`, a browser test for the shortcut while definitions load, and its timeout entry in the shared Playwright config.
+- `TC-SALES-14052`, a browser test for the shortcut while definitions load.
 - Merging `main` into the branch and re-running the validation gate.
 
 ## Non-goals
@@ -58,4 +58,7 @@ Ctrl/Cmd+Enter submits a `CrudForm` whenever its Save button can, also while cus
 - [x] 4.1 Cover Ctrl+Enter from a textarea and replace the fixed waits in the unit tests — adb24a8faf
 - [x] 4.2 Add the browser test `TC-SALES-14052` — 04201d4101
 - [x] 4.3 Run the full validation gate — 80a81b8c68
-- [ ] 4.4 Review the updated head
+- [x] 4.4 Review the updated head — 6c70d041e3
+- [x] 4.5 Fit the browser test in the default time limit and make its cleanup reliable — 4827994729
+- [ ] 4.6 Run the full validation gate again
+- [ ] 4.7 Review the pushed head
