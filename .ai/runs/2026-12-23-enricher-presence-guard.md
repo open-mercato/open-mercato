@@ -50,9 +50,9 @@ Implement the central opt-in `ResponseEnricher.presenceGuard` contract, per-tabl
 
 ### Phase 3: QA Fixture Endpoint & Independent `TC-CRM-UMES-SIDEBAR-001` Isolation (`apps/mercato` + `packages/create-app` + `customers` E2E)
 
-- [ ] 3.1 Add `OM_INTEGRATION_TEST`-gated `/api/example/qa-external-id-mappings` route + unit tests, sync template, and run generate
-- [ ] 3.2 Add `organizations: 'fresh'` mode and `createFreshOrgActor` to `scopedActorFixtures.ts`
-- [ ] 3.3 Isolate `TC-CRM-UMES-SIDEBAR-001.spec.ts` via `createFreshOrgActor` keeping `example`-free deps
+- [x] 3.1 Add `OM_INTEGRATION_TEST`-gated `/api/example/qa-external-id-mappings` route + unit tests, sync template, and run generate — 5f95cb61ecb
+- [x] 3.2 Add `organizations: 'fresh'` mode and `createFreshOrgActor` to `scopedActorFixtures.ts` — 5f95cb61ecb
+- [x] 3.3 Isolate `TC-CRM-UMES-SIDEBAR-001.spec.ts` via `createFreshOrgActor` keeping `example`-free deps — 5f95cb61ecb
 
 ### Phase 4: Supporting Index, Hot Enricher Adoption (#14074) & E2E / Cross-Process Freshness Coverage (`packages/core`)
 
