@@ -4,7 +4,7 @@ Goal: Deliver #3562 and #3563 through a scoped carrier shipment summary API, the
 
 Source doc: .ai/specs/2026-11-20-carrier-shipment-visibility.md
 Design PR: #10042
-Status: in-progress
+Status: ready
 Engine: om-auto-create-pr (steps: 7, --loop: no)
 
 ## Scope
@@ -46,11 +46,11 @@ Tenant/organization leakage is prevented by trusted scope and tested explicitly.
 
 ### Phase 2: User-facing flows
 
-- [ ] 2.1 Inject the paginated carrier shipment section into order shipping.
-- [ ] 2.2 Add wizard acknowledgement, history recheck and retry behavior.
-- [ ] 2.3 Add five-locale copy and component regressions.
+- [x] 2.1 Inject the paginated carrier shipment section into order shipping. — 76403c9560
+- [x] 2.2 Add wizard acknowledgement, history recheck and retry behavior. — 76403c9560
+- [x] 2.3 Add five-locale copy and component regressions. — 76403c9560
 
 ### Phase 3: Verification and delivery
 
-- [ ] 3.1 Add integration coverage and run validation/browser checks.
-- [ ] 3.2 Complete review, publish evidence and mark implementation ready.
+- [x] 3.1 Add integration coverage and run validation/browser checks. — 76403c9560
+- [x] 3.2 Complete review, publish evidence and mark implementation ready. — 76403c9560
