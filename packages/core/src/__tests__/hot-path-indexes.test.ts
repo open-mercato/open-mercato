@@ -274,4 +274,35 @@ describe('hot-path indexes (#2966)', () => {
       )
     })
   })
+
+  /**
+   * catalog_product_variant_prices (offer_id, organization_id, tenant_id) (#13706).
+   *
+   * `GET /api/catalog/offers` decorates listed offers by querying
+   * `CatalogProductPrice` with `offer_id IN (...)` and `GET /api/catalog/prices?offerId=...`
+   * filters by `offer_id = ...`. Without a partial index leading with `offer_id`,
+   * both queries scan the full `catalog_product_variant_prices` table.
+   */
+  describe('catalog_product_variant_prices offer_id lookup (#13706)', () => {
+    const indexName = 'catalog_product_variant_prices_offer_scope_idx'
+    const expectedExpression =
+      'create index "catalog_product_variant_prices_offer_scope_idx" on "catalog_product_variant_prices" ("offer_id", "organization_id", "tenant_id") where "offer_id" is not null'
+
+    it('declares the partial composite offer_id index on CatalogProductPrice', () => {
+      const source = readEntities('catalog')
+      expect(source).toContain(`name: '${indexName}'`)
+      expect(source).toContain(expectedExpression)
+    })
+
+    it('creates the partial offer_id index concurrently in a catalog migration', () => {
+      const sql = readAllMigrationSql('catalog')
+      expect(sql).toContain(
+        `create index concurrently "${indexName}" on "catalog_product_variant_prices" ("offer_id", "organization_id", "tenant_id") where "offer_id" is not null`,
+      )
+    })
+
+    it('records the partial offer_id index in the catalog schema snapshot', () => {
+      expect(readSnapshotIndexNames('catalog', 'catalog_product_variant_prices')).toContain(indexName)
+    })
+  })
 })
