@@ -330,12 +330,17 @@ describe('catalog offers route helpers', () => {
   })
 
   describe('split fallback price lookups (issue #13707)', () => {
+    const loadOrganizationAcls = jest.fn(async () => new Map([
+      ['org-1', { features: ['catalog.pricing.view'], isSuperAdmin: false }],
+    ]))
     const createCtx = (em: { find: jest.Mock }) => ({
       query: {},
-      auth: { tenantId: 'tenant-1', orgId: 'org-1' },
+      auth: { sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' },
       selectedOrganizationId: 'org-1',
       organizationIds: null,
-      container: { resolve: jest.fn().mockReturnValue(em) },
+      container: {
+        resolve: jest.fn((key: string) => (key === 'rbacService' ? { loadOrganizationAcls } : em)),
+      },
     }) as any
 
     it('queries only product fallback prices when there are no default variants', async () => {

@@ -609,14 +609,17 @@ describe('catalog product-list decoration', () => {
     const itemB: Product = { id: 'product-b', organization_id: 'org-b', omnibus: { lowestPrice: '99.00' } }
     await afterList({ items: [itemA, itemB] }, ctx)
 
-    const priceCall = mockFindWithDecryption.mock.calls.find(([, entity]) => entity === CatalogProductPrice)
-    expect(priceCall?.[2]).toMatchObject({
+    const priceCalls = mockFindWithDecryption.mock.calls.filter(([, entity]) => entity === CatalogProductPrice)
+    expect(priceCalls).toHaveLength(2)
+    expect(priceCalls[0][2]).toMatchObject({
       organizationId: { $in: ['org-a'] },
-      $or: [
-        { product: { $in: ['product-a'] } },
-        { variant: { $in: ['var-a'] } },
-      ],
+      product: { $in: ['product-a'] },
     })
+    expect(priceCalls[1][2]).toMatchObject({
+      organizationId: { $in: ['org-a'] },
+      variant: { $in: ['var-a'] },
+    })
+    priceCalls.forEach(([, , where]) => expect(where).not.toHaveProperty('$or'))
     expect(itemA.pricing).toEqual(expect.objectContaining({ unit_price_net: '15.00' }))
     expect(itemB.pricing).toBeNull()
     expect(itemB.omnibus).toBeUndefined()
@@ -661,15 +664,19 @@ describe('catalog product-list decoration', () => {
       deletedAt: null,
       tenantId: 'tenant-1',
     })
-    const priceCall = mockFindWithDecryption.mock.calls.find(([, entity]) => entity === CatalogProductPrice)
-    expect(priceCall?.[2]).toMatchObject({
+    const priceCalls = mockFindWithDecryption.mock.calls.filter(([, entity]) => entity === CatalogProductPrice)
+    expect(priceCalls).toHaveLength(2)
+    expect(priceCalls[0][2]).toMatchObject({
       tenantId: 'tenant-1',
       organizationId: { $in: ['org-visible'] },
-      $or: [
-        { product: { $in: ['product-visible'] } },
-        { variant: { $in: ['var-visible'] } },
-      ],
+      product: { $in: ['product-visible'] },
     })
+    expect(priceCalls[1][2]).toMatchObject({
+      tenantId: 'tenant-1',
+      organizationId: { $in: ['org-visible'] },
+      variant: { $in: ['var-visible'] },
+    })
+    priceCalls.forEach(([, , where]) => expect(where).not.toHaveProperty('$or'))
     expect(hiddenItem.pricing).toBeNull()
     expect(hiddenItem.omnibus).toBeUndefined()
     expect(visibleItem.pricing).toEqual(expect.objectContaining({ unit_price_net: '123.45' }))
