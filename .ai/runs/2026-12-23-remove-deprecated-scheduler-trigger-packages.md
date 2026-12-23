@@ -52,8 +52,8 @@ Remove the deprecated `@open-mercato/scheduler-trigger-bullmq` and `@open-mercat
 
 ### Phase 1: Remove deprecated compatibility packages and legacy aliases
 
-- [ ] 1.1 Remove scheduler-trigger-bullmq and scheduler-trigger-postgres packages and lockfile entries
-- [ ] 1.2 Remove legacySchedulerProviderIds and legacy provider checks in scheduler runtime and tests
+- [x] 1.1 Remove scheduler-trigger-bullmq and scheduler-trigger-postgres packages and lockfile entries — e3de1e87219
+- [x] 1.2 Remove legacySchedulerProviderIds and legacy provider checks in scheduler runtime and tests — 46d0b34bc09
 
 ### Phase 2: Clean up repository infrastructure, scripts, and documentation
 
