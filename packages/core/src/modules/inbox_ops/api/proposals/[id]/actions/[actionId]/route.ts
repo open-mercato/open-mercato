@@ -13,7 +13,7 @@ import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-muta
 import { actionEditSchema, validateActionPayloadForType } from '../../../../../data/validators'
 import { emitInboxOpsEvent } from '../../../../../events'
 import { resolveCache, invalidateCountsCache } from '../../../../../lib/cache'
-import { normalizeContactTypeFields } from '../../../../../lib/contactValidation'
+import { normalizeContactActionPayload } from '../../../../../lib/contactValidation'
 import {
   resolveRequestContext,
   resolveActionAndProposal,
@@ -85,9 +85,7 @@ export async function PATCH(req: Request) {
             delete merged.shippingAddressId
           }
         }
-        return action.actionType === 'create_contact' || action.actionType === 'link_contact'
-          ? normalizeContactTypeFields(merged)
-          : merged
+        return normalizeContactActionPayload(action.actionType, merged)
       }
       let mergedPayload = mergePayload(parsed.data.payload)
       const { getInboxAction } = await import('@/.mercato/generated/inbox-actions.generated')

@@ -13,6 +13,9 @@ import { join } from 'node:path'
 // for them (#5727) — it mirrors the real `warranty_claims/i18n/en.json` entry.
 const COMMAND_RAW_KEY_TRANSLATIONS: Record<string, string> = {
   'warranty_claims.errors.invalidTransition': 'That status change is not allowed.',
+  'warranty_claims.errors.returnLabelInProgress': 'A return label operation is already in progress for this claim.',
+  'warranty_claims.errors.returnLabelReconciling': 'A previous return label attempt requires reconciliation before creating another label.',
+  'warranty_claims.errors.idempotencyKeyConflict': 'This idempotency key was already used for a different return label request.',
 }
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({
@@ -114,7 +117,21 @@ describe('warranty_claims error responses are localized, never raw i18n keys (#5
     })
     resolveAssigneeDisplayNamesMock.mockResolvedValue(new Map())
     getCustomerAuthMock.mockResolvedValue(null)
-    containerStub.resolve.mockImplementation((token: string) => (token === 'em' ? { fork: () => ({}) } : undefined))
+    containerStub.resolve.mockImplementation((token: string) => {
+      if (token === 'em') {
+        const forkedEm = {
+          transactional: async <T>(cb: (tx: typeof forkedEm) => Promise<T>) => cb(forkedEm),
+        }
+        return { fork: () => forkedEm }
+      }
+      if (token === 'warrantyReturnLabelProvider') {
+        return {
+          supportsIdempotency: true,
+          createReturnLabel: jest.fn(async () => ({ status: 'notConfigured' as const })),
+        }
+      }
+      return undefined
+    })
     runRouteMutationGuardsMock.mockResolvedValue({ ok: true, modifiedPayload: null, runAfterSuccess: jest.fn() })
     findOneWithDecryptionMock.mockResolvedValue(null)
     findWithDecryptionMock.mockResolvedValue([])
@@ -470,6 +487,69 @@ describe('warranty_claims error responses are localized, never raw i18n keys (#5
       expect(error).not.toMatch(RAW_I18N_KEY)
       expect(error).toBe('That status change is not allowed.')
     })
+
+    it.each([
+      'warranty_claims.errors.returnLabelInProgress',
+      'warranty_claims.errors.returnLabelReconciling',
+      'warranty_claims.errors.idempotencyKeyConflict',
+    ])('translates 409 %s from POST /api/warranty_claims/return-label instead of forwarding it raw (#8725)', async (key) => {
+      const tenantId = randomUUID()
+      const organizationId = randomUUID()
+      getAuthMock.mockResolvedValue({ sub: 'user-1', tenantId, orgId: organizationId })
+      resolveOrganizationScopeForRequestMock.mockResolvedValue({
+        tenantId,
+        selectedId: organizationId,
+        filterIds: [organizationId],
+        allowedIds: [organizationId],
+      })
+      containerStub.resolve.mockImplementation((token: string) => {
+        if (token === 'em') return { fork: () => ({}) }
+        if (token === 'commandBus') {
+          return { execute: jest.fn().mockRejectedValue(new CrudHttpError(409, { error: key, code: key })) }
+        }
+        return undefined
+      })
+      const { status, body, error } = await readError(
+        await returnLabelPOST(new Request('http://localhost/api/warranty_claims/return-label', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            claimId: randomUUID(),
+            manual: true,
+            trackingNumber: '1Z999AA10123456784',
+          }),
+        })),
+      )
+      expect(status).toBe(409)
+      expect(body.code).toBe(key)
+      expect(error).not.toMatch(RAW_I18N_KEY)
+      expect(error).toBe(COMMAND_RAW_KEY_TRANSLATIONS[key])
+    })
+  })
+})
+
+describe('new return-label conflict error keys exist in every warranty_claims locale (#8725)', () => {
+  const i18nDir = join(__dirname, '..', 'i18n')
+  const requiredKeys = [
+    'warranty_claims.errors.returnLabelInProgress',
+    'warranty_claims.errors.returnLabelReconciling',
+    'warranty_claims.errors.idempotencyKeyConflict',
+    'warranty_claims.errors.returnLabelProviderError',
+    'warranty_claims.errors.invalidProviderResult',
+  ]
+
+  it('ships non-empty localized strings in en, de, es, ko, and pl', () => {
+    const files = readdirSync(i18nDir).filter((name) => name.endsWith('.json')).sort()
+    expect(files).toEqual(['de.json', 'en.json', 'es.json', 'ko.json', 'pl.json'])
+    for (const file of files) {
+      const dict = JSON.parse(readFileSync(join(i18nDir, file), 'utf8')) as Record<string, unknown>
+      for (const key of requiredKeys) {
+        const value = dict[key]
+        expect(typeof value).toBe('string')
+        expect((value as string).trim().length).toBeGreaterThan(0)
+        expect(value).not.toMatch(RAW_I18N_KEY)
+      }
+    }
   })
 })
 

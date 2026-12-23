@@ -59,6 +59,10 @@ function normalizeOptions(input?: Array<string | ComboboxOption>): ComboboxOptio
     .filter((option): option is ComboboxOption => !!option)
 }
 
+function normalizeSearchText(value: string): string {
+  return value.toLowerCase().replace(/_/g, ' ').replace(/\s+/g, ' ').trim()
+}
+
 function areOptionsEqual(a: ComboboxOption[], b: ComboboxOption[]): boolean {
   if (a.length !== b.length) return false
   return a.every((option, index) => {
@@ -180,12 +184,20 @@ export function ComboboxInput({
   React.useEffect(() => resetBlurCloseState, [resetBlurCloseState])
 
   const filteredSuggestions = React.useMemo(() => {
-    const query = input.toLowerCase().trim()
-    if (!query) return availableOptions
+    const rawQuery = input.toLowerCase().trim()
+    if (!rawQuery) return availableOptions
+    const query = normalizeSearchText(input)
+    if (!query) {
+      return availableOptions.filter((option) => {
+        const labelMatch = option.label.toLowerCase().includes(rawQuery)
+        const descMatch = option.description?.toLowerCase().includes(rawQuery) ?? false
+        return labelMatch || descMatch
+      })
+    }
     return availableOptions.filter((option) => {
-      const labelMatch = option.label.toLowerCase().includes(query)
-      const descMatch = option.description?.toLowerCase().includes(query)
-      return labelMatch || Boolean(descMatch)
+      const labelMatch = normalizeSearchText(option.label).includes(query)
+      const descMatch = option.description ? normalizeSearchText(option.description).includes(query) : false
+      return labelMatch || descMatch
     })
   }, [availableOptions, input])
 
@@ -301,11 +313,15 @@ export function ComboboxInput({
 
   const findOptionForInput = React.useCallback(
     (raw: string): ComboboxOption | null => {
-      const query = raw.trim().toLowerCase()
+      const trimmed = raw.trim()
+      const query = normalizeSearchText(trimmed)
       if (!query) return null
       for (const option of optionMap.values()) {
-        if (option.value === raw.trim()) return option
-        if (option.label.toLowerCase() === query) return option
+        if (option.value === trimmed) return option
+        if (option.label.toLowerCase() === trimmed.toLowerCase()) return option
+      }
+      for (const option of optionMap.values()) {
+        if (normalizeSearchText(option.label) === query) return option
       }
       return null
     },
@@ -401,6 +417,25 @@ export function ComboboxInput({
         event.preventDefault()
         setSelectedIndex((prev) => Math.max(prev - 1, -1))
       } else if (event.key === 'Enter') {
+        if (event.nativeEvent.isComposing) return
+        if (event.metaKey || event.ctrlKey) {
+          if (selectedIndex >= 0 && filteredSuggestions[selectedIndex]) {
+            selectValue(filteredSuggestions[selectedIndex].value)
+          } else if (userTypedRef.current) {
+            const canCommit =
+              allowCustomValues
+              || (clearable && input.trim() === '')
+              || findOptionForInput(input) !== null
+            confirmSelection(input)
+            if (!canCommit) {
+              userTypedRef.current = false
+              event.preventDefault()
+              return
+            }
+          }
+          // Let Cmd/Ctrl+Enter bubble to the enclosing form to submit.
+          return
+        }
         event.preventDefault()
         if (selectedIndex >= 0 && filteredSuggestions[selectedIndex]) {
           selectValue(filteredSuggestions[selectedIndex].value)
@@ -415,7 +450,7 @@ export function ComboboxInput({
         setSelectedIndex(-1)
       }
     },
-    [confirmSelection, disabled, filteredSuggestions, input, selectValue, selectedIndex, showSuggestions]
+    [allowCustomValues, clearable, confirmSelection, disabled, filteredSuggestions, findOptionForInput, input, selectValue, selectedIndex, showSuggestions]
   )
 
   const optionDomId = React.useCallback(

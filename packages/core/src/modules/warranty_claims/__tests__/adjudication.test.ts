@@ -3,6 +3,7 @@ import type { ClaimRiskAssessment } from '../lib/risk'
 import type { WarrantyClaimEffectiveSettings } from '../lib/settings'
 import type { WarrantyClaim, WarrantyClaimLine } from '../data/entities'
 import { createWarrantyAdjudicationEvaluator } from '../services/adjudicationEvaluator'
+import { computeHeaderRollups } from '../lib/stateMachine'
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
 const ORG_ID = '22222222-2222-4222-8222-222222222222'
@@ -89,6 +90,42 @@ async function evaluate(input: {
 }
 
 describe('warranty adjudication evaluator', () => {
+  test.each([
+    [null, 'manual_review'],
+    ['0', 'auto_approve'],
+    ['95', 'auto_approve'],
+    ['95.00001', 'manual_review'],
+  ] as const)('checks the cap with a second line worth %s', async (creditAmount, expected) => {
+    const lines = [makeLine({ creditAmount: '5' }), makeLine({ id: CLAIM_ID, creditAmount })]
+    const { totalClaimedAmountExact } = computeHeaderRollups(lines)
+    const result = await evaluate({ lines, claim: makeClaim({ totalClaimedAmount: totalClaimedAmountExact }) })
+    expect(result.decision).toBe(expected)
+    expect(result.facts.fullyValued).toBe(creditAmount !== null)
+  })
+
+  const guard = { rule: { ruleType: 'GUARD' }, conditionResult: true }
+  const failedGuard = { ...guard, conditionResult: false }
+  const action = { rule: { ruleType: 'ACTION' }, conditionResult: false }
+  test.each([
+    [{ allowed: true, executedRules: [] }, 'manual_review'],
+    [{ allowed: true, executedRules: [action] }, 'manual_review'],
+    [{ allowed: true, executedRules: [{ ...action, conditionResult: true }] }, 'manual_review'],
+    [{ allowed: true, executedRules: [guard, action] }, 'auto_approve'],
+    [{ allowed: false, executedRules: [failedGuard] }, 'manual_review'],
+    [{ allowed: true, executedRules: [guard, failedGuard] }, 'manual_review'],
+    [{ allowed: true, executedRules: [guard], errors: ['failed'] }, 'manual_review'],
+    [{ allowed: true, executedRules: [guard], errors: 'failed' }, 'manual_review'],
+    [{ allowed: true, executedRules: [guard], error: 'failed' }, 'manual_review'],
+    [{ result: { decision: 'auto_approve' } }, 'auto_approve'],
+    [{ decision: 'auto_approve', result: { errors: ['failed'] } }, 'manual_review'],
+  ] as const)('requires affirmative delegated approval for %j', async (response, expected) => {
+    const result = await evaluate({
+      settings: { ...settings, adjudicationUseRules: true, autoApproveEnabled: false },
+      container: { resolve: <R = unknown>(): R => ({ executeRules: async () => response }) as R },
+    })
+    expect(result.decision).toBe(expected)
+  })
+
   test('flag off and light auto-approve conditions met returns auto_approve', async () => {
     const result = await evaluate({})
 

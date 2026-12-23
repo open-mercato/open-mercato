@@ -1270,6 +1270,9 @@ export class SearchIndexer {
         const queryResult = await this.queryEngine.query(params.entityId, {
           tenantId: params.tenantId,
           organizationId: params.organizationId ?? undefined,
+          // Vector reindex only reads `id` to enqueue/reload each record; skip decryption and extra columns (#5845).
+          fields: ['id'],
+          decryptEncryptedFields: false,
           sort: [{ field: 'id', dir: SortDir.Asc }],
           page: { page, pageSize },
           skipAutoReindex: true,

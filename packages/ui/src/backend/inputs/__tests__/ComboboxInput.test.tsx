@@ -976,3 +976,161 @@ describe('ComboboxInput labelling and validation attributes', () => {
     expect(input).not.toHaveAttribute('aria-describedby')
   })
 })
+
+describe('ComboboxInput underscore search and modified Enter', () => {
+  it('matches underscored options when searching with spaces and selects on Enter', () => {
+    const onChange = jest.fn()
+    render(
+      <Harness
+        allowCustomValues={false}
+        onChange={onChange}
+        suggestions={[
+          { value: 'America/New_York', label: 'America/New_York' },
+          { value: 'Europe/Warsaw', label: 'Europe/Warsaw' },
+        ]}
+      />,
+    )
+
+    const input = screen.getByRole('combobox')
+    fireEvent.focus(input)
+    fireEvent.change(input, { target: { value: 'New York' } })
+    expect(screen.getByRole('option', { name: 'America/New_York' })).toBeInTheDocument()
+    expect(screen.queryByRole('option', { name: 'Europe/Warsaw' })).not.toBeInTheDocument()
+
+    fireEvent.change(input, { target: { value: 'America/New York' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(onChange).toHaveBeenCalledWith('America/New_York')
+    expect(input).toHaveValue('America/New_York')
+  })
+
+  it('prefers an exact label match over an underscore/space normalized match', () => {
+    const onChange = jest.fn()
+    render(
+      <Harness
+        allowCustomValues={false}
+        onChange={onChange}
+        suggestions={[
+          { value: 'underscored', label: 'New_York' },
+          { value: 'spaced', label: 'New York' },
+        ]}
+      />,
+    )
+
+    const input = screen.getByRole('combobox')
+    fireEvent.focus(input)
+    fireEvent.change(input, { target: { value: 'New York' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(onChange).toHaveBeenCalledWith('spaced')
+  })
+
+  it('lets Cmd/Ctrl+Enter bubble to the enclosing form without swallowing it', () => {
+    const onSubmit = jest.fn((event: React.FormEvent) => event.preventDefault())
+    render(
+      <form onSubmit={onSubmit} onKeyDown={(event) => {
+        if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && !event.defaultPrevented) {
+          event.preventDefault()
+          event.currentTarget.requestSubmit()
+        }
+      }}>
+        <Harness
+          initialValue="red"
+          allowCustomValues={false}
+        />
+      </form>,
+    )
+
+    const input = screen.getByRole('combobox')
+    fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true })
+    fireEvent.keyDown(input, { key: 'Enter', metaKey: true })
+    expect(onSubmit).toHaveBeenCalledTimes(2)
+  })
+
+  it('commits a highlighted or typed option before letting Cmd/Ctrl+Enter bubble', () => {
+    const onChange = jest.fn()
+    const onSubmit = jest.fn((event: React.FormEvent) => event.preventDefault())
+    render(
+      <form onSubmit={onSubmit} onKeyDown={(event) => {
+        if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && !event.defaultPrevented) {
+          event.preventDefault()
+          event.currentTarget.requestSubmit()
+        }
+      }}>
+        <Harness
+          allowCustomValues={false}
+          onChange={onChange}
+          suggestions={[
+            { value: 'America/New_York', label: 'America/New_York' },
+            { value: 'Europe/Warsaw', label: 'Europe/Warsaw' },
+          ]}
+        />
+      </form>,
+    )
+
+    const input = screen.getByRole('combobox')
+    fireEvent.focus(input)
+    fireEvent.change(input, { target: { value: 'New York' } })
+    fireEvent.keyDown(input, { key: 'ArrowDown' })
+    fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true })
+    expect(onChange).toHaveBeenCalledWith('America/New_York')
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+
+    fireEvent.change(input, { target: { value: 'America/New York' } })
+    fireEvent.keyDown(input, { key: 'Enter', metaKey: true })
+    expect(onChange).toHaveBeenLastCalledWith('America/New_York')
+    expect(onSubmit).toHaveBeenCalledTimes(2)
+  })
+
+  it('filters strictly when the query contains only underscores', () => {
+    render(
+      <Harness
+        suggestions={[
+          { value: 'America/New_York', label: 'America/New_York' },
+          { value: 'Europe/Warsaw', label: 'Europe/Warsaw' },
+        ]}
+      />,
+    )
+
+    const input = screen.getByRole('combobox')
+    fireEvent.focus(input)
+    fireEvent.change(input, { target: { value: '_' } })
+    expect(screen.getByRole('option', { name: 'America/New_York' })).toBeInTheDocument()
+    expect(screen.queryByRole('option', { name: 'Europe/Warsaw' })).not.toBeInTheDocument()
+  })
+
+  it('reverts and blocks Cmd/Ctrl+Enter submit on an invalid draft when custom values are disallowed', () => {
+    const onChange = jest.fn()
+    const onSubmit = jest.fn((event: React.FormEvent) => event.preventDefault())
+    render(
+      <form onSubmit={onSubmit} onKeyDown={(event) => {
+        if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && !event.defaultPrevented) {
+          event.preventDefault()
+          event.currentTarget.requestSubmit()
+        }
+      }}>
+        <Harness
+          initialValue="America/New_York"
+          allowCustomValues={false}
+          onChange={onChange}
+          suggestions={[
+            { value: 'America/New_York', label: 'America/New_York' },
+            { value: 'Europe/Warsaw', label: 'Europe/Warsaw' },
+          ]}
+        />
+      </form>,
+    )
+
+    const input = screen.getByRole('combobox')
+    fireEvent.focus(input)
+    fireEvent.change(input, { target: { value: 'Mars/Invalid' } })
+    fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true })
+    expect(input).toHaveValue('America/New_York')
+    expect(onChange).not.toHaveBeenCalled()
+    expect(onSubmit).not.toHaveBeenCalled()
+
+    fireEvent.change(input, { target: { value: '_' } })
+    fireEvent.keyDown(input, { key: 'Enter', metaKey: true })
+    expect(input).toHaveValue('America/New_York')
+    expect(onChange).not.toHaveBeenCalled()
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+})

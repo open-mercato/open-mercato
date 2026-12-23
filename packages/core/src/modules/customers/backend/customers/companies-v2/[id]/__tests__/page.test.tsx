@@ -267,8 +267,8 @@ jest.mock('../../../../../components/detail/usePeopleAccess', () => ({
 }))
 
 jest.mock('../../../../../components/detail/CompanyHierarchySection', () => ({
-  CompanyHierarchySection: ({ companyId, refreshKey }: { companyId: string; refreshKey: number }) => (
-    <div data-testid="hierarchy">{companyId}:{refreshKey}</div>
+  CompanyHierarchySection: ({ companyId, refreshKey, onSetParent }: { companyId: string; refreshKey: number; onSetParent?: () => void }) => (
+    <div data-testid="hierarchy" data-can-set-parent={Boolean(onSetParent)}>{companyId}:{refreshKey}</div>
   ),
 }))
 
@@ -433,6 +433,24 @@ describe('CompanyDetailV2Page', () => {
     mockScopeVersion += 1
     view.rerender(renderPage())
     expect(screen.getByRole('textbox', { name: 'Identifier draft' })).toHaveValue('')
+  })
+
+  it.each([
+    { manage: true, canEdit: true, level: 'editable', expected: true },
+    { manage: false, canEdit: true, level: 'editable', expected: false },
+    { manage: true, canEdit: false, level: 'editable', expected: false },
+    { manage: true, canEdit: true, level: 'read_only', expected: false },
+    { manage: true, canEdit: true, level: 'hidden', expected: false },
+  ])('gates the parent shortcut for manage=$manage, canEdit=$canEdit, field=$level', async ({ manage, canEdit, level, expected }) => {
+    activeTabParam = 'hierarchy'
+    mockGrantedFeatures = manage ? ['customers.companies.manage'] : ['customers.companies.view']
+    readApiResultOrThrowMock.mockResolvedValue({
+      company: { id: 'child', displayName: 'Child', organizationId: 'org-1', _access: { canEdit } },
+      profile: { _access: { fields: { parent_company_id: level } } },
+      people: [], tags: [],
+    })
+    renderWithProviders(<CompanyDetailV2Page params={{ id: 'child' }} />)
+    expect(await screen.findByTestId('hierarchy')).toHaveAttribute('data-can-set-parent', String(expected))
   })
 
   it('opens a hierarchy deep link and refreshes it after saving against the initial parent', async () => {

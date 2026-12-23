@@ -19,7 +19,7 @@ import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { BRIDGE_RECONNECTED_EVENT_ID, useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
 import { useAppEventCoalesced } from '@open-mercato/ui/backend/injection/useAppEventCoalesced'
-import { Archive, ChevronDown, FilePenLine, Inbox, Layers, Send } from 'lucide-react'
+import { Archive, ChevronDown, FilePenLine, Inbox, Info, Layers, Send } from 'lucide-react'
 import { getMessageUiComponentRegistry } from './utils/typeUiRegistry'
 import { DefaultMessageListItem } from './defaults/DefaultMessageListItem'
 import { getMessageListParticipantLabel } from './messageListLabels'
@@ -297,29 +297,31 @@ export function MessagesInboxPageClient() {
         const ComponentToUse = ListItemComponent || DefaultMessageListItem
 
         return (
-          <ComponentToUse
-            message={{
-              id: item.id,
-              type: item.type,
-              typeLabel: messageTypeLabelMap[item.type] ?? item.type,
-              subject: item.subject,
-              body: item.bodyPreview,
-              bodyFormat: 'text' as const,
-              priority: (item.priority as 'low' | 'normal' | 'high' | 'urgent') ?? 'normal',
-              sentAt: item.sentAt ? new Date(item.sentAt) : null,
-              isDraft: item.isDraft,
-              senderName: getMessageListParticipantLabel(item, folder, t),
-              hasObjects: item.hasObjects,
-              objectCount: item.objectCount,
-              hasAttachments: item.hasAttachments,
-              attachmentCount: item.attachmentCount,
-              recipientCount: item.recipientCount ?? 0,
-              hasActions: item.hasActions,
-              actionTaken: item.actionTaken ?? null,
-              unread: item.status === 'unread',
-            }}
-            onClick={() => router.push(`/backend/messages/${item.id}`)}
-          />
+          <div className="min-w-0 w-full overflow-hidden" data-message-list-item="">
+            <ComponentToUse
+              message={{
+                id: item.id,
+                type: item.type,
+                typeLabel: messageTypeLabelMap[item.type] ?? item.type,
+                subject: item.subject,
+                body: item.bodyPreview,
+                bodyFormat: 'text' as const,
+                priority: (item.priority as 'low' | 'normal' | 'high' | 'urgent') ?? 'normal',
+                sentAt: item.sentAt ? new Date(item.sentAt) : null,
+                isDraft: item.isDraft,
+                senderName: getMessageListParticipantLabel(item, folder, t),
+                hasObjects: item.hasObjects,
+                objectCount: item.objectCount,
+                hasAttachments: item.hasAttachments,
+                attachmentCount: item.attachmentCount,
+                recipientCount: item.recipientCount ?? 0,
+                hasActions: item.hasActions,
+                actionTaken: item.actionTaken ?? null,
+                unread: item.status === 'unread',
+              }}
+              onClick={() => router.push(`/backend/messages/${item.id}`)}
+            />
+          </div>
         )
       },
     },
@@ -362,7 +364,21 @@ export function MessagesInboxPageClient() {
   const totalPages = listQuery.data?.totalPages ?? 0
 
   return (
-    <div className="min-w-0 max-w-full space-y-4 [&_.isolate]:overflow-x-auto">
+    <div className="min-w-0 max-w-full space-y-4 [&_.isolate]:overflow-x-auto [&_td:has([data-message-list-item])]:w-full [&_td:has([data-message-list-item])]:max-w-0">
+      {canUseMessageActions && folder === 'all' ? (
+        <div
+          role="status"
+          className="flex items-start gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
+        >
+          <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-status-info-icon" aria-hidden />
+          <span>
+            {t(
+              'messages.bulk.allUnavailable',
+              'Bulk actions are unavailable in All because it mixes sent, received, and draft messages. Switch to Inbox, Archived, Sent, or Drafts to select messages in bulk.',
+            )}
+          </span>
+        </div>
+      ) : null}
       <DataTable
         title={t('messages.title', 'Messages')}
         titleHeadingLevel={1}

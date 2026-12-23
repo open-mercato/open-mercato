@@ -9,6 +9,8 @@ import {
 import { recordIndexerError } from '@open-mercato/shared/lib/indexers/error-log'
 import { isReadProjectionAlwaysConsistent } from '@open-mercato/shared/lib/data/consistency'
 import { isOrmBackedSystemEntityId } from '@open-mercato/shared/lib/data/engine'
+import { isReservedSystemEntityType } from '@open-mercato/shared/lib/entities/system-entities'
+import { isQueryIndexEntityExcluded } from '../lib/entity-exclusions'
 import {
   acquireQueryIndexRefreshLock,
   projectionWriteIdSelection,
@@ -82,6 +84,7 @@ export default async function handle(payload: any, ctx: SubscriberContext) {
   const coverageDelayMs = typeof payload?.coverageDelayMs === 'number' ? payload.coverageDelayMs : undefined
   const alwaysConsistent = isReadProjectionAlwaysConsistent()
   const translationRefresh = payload?.translationRefresh === true
+  const excludedEntity = isQueryIndexEntityExcluded(entityType) || isReservedSystemEntityType(entityType)
   try {
     if (translationRefresh && !isOrmBackedSystemEntityId(em, entityType)) return
     const source = resolveQueryIndexSourceMetadata(em, entityType)
@@ -138,7 +141,7 @@ export default async function handle(payload: any, ctx: SubscriberContext) {
           trx,
           refreshLockHeld: true,
         })
-        if (!suppressCoverage) {
+        if (!suppressCoverage && !excludedEntity) {
           const doc = result.doc
           const isActive = !!doc && (doc.deleted_at == null || doc.deleted_at === null)
           let baseDelta: number | undefined =
@@ -181,7 +184,7 @@ export default async function handle(payload: any, ctx: SubscriberContext) {
         }
         return { doc: result.doc }
       })
-      if (!projected) return
+      if (!projected || excludedEntity) return
 
       const bus = ctx.resolve<any>('eventBus')
       const eventScope = { entityType, recordId, organizationId, tenantId }
@@ -211,7 +214,7 @@ export default async function handle(payload: any, ctx: SubscriberContext) {
       searchTokenDoc,
       deferSearchTokens: true,
     })
-    if (!suppressCoverage) {
+    if (!suppressCoverage && !excludedEntity) {
       const doc = result.doc
       const isActive = !!doc && (doc.deleted_at == null || doc.deleted_at === null)
       let baseDelta: number | undefined =
@@ -287,12 +290,14 @@ export default async function handle(payload: any, ctx: SubscriberContext) {
       } else {
         await reindexSearchTokensForRecord(em, { ...eventScope, doc: resolvedDoc, searchTokenDoc })
       }
-      const bus = ctx.resolve<any>('eventBus')
-      if (resolvedDoc) {
-        await bus.emitEvent('query_index.vectorize_one', eventScope)
-        await bus.emitEvent('search.index_record', { entityId: entityType, recordId, organizationId, tenantId }, searchEventScope)
-      } else {
-        await bus.emitEvent('search.delete_record', { entityId: entityType, recordId, organizationId, tenantId }, searchEventScope)
+      if (!excludedEntity) {
+        const bus = ctx.resolve<any>('eventBus')
+        if (resolvedDoc) {
+          await bus.emitEvent('query_index.vectorize_one', eventScope)
+          await bus.emitEvent('search.index_record', { entityId: entityType, recordId, organizationId, tenantId }, searchEventScope)
+        } else {
+          await bus.emitEvent('search.delete_record', { entityId: entityType, recordId, organizationId, tenantId }, searchEventScope)
+        }
       }
     } catch (error) {
       await recordIndexerError(

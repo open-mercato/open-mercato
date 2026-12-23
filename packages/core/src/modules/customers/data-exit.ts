@@ -5,6 +5,7 @@ export const dataExit: DataExitModuleDeclaration = {
     'customers:customer_entity': ['primary_email_hash', 'primary_phone_digits_hash', 'relationship_health_hash'],
     'customers:customer_company_profile': ['domain_hash'],
     'customers:customer_company_identifier': ['value_hash'],
+    'customers:customer_email_thread_summary': ['message_set_digest'],
   },
   gdprReturn: {
     entities: {
@@ -466,6 +467,26 @@ export const dataExit: DataExitModuleDeclaration = {
           'created_at',
           'updated_at',
           'deleted_at',
+        ],
+      },
+      'customers:customer_email_thread_summary': {
+        allowFields: [
+          'id',
+          'organization_id',
+          'entity_id',
+          'locale',
+          'summary',
+          'sentiment',
+          'message_count',
+          'created_at',
+        ],
+      },
+      'customers:customer_email_thread_summary_epoch': {
+        allowFields: [
+          'id',
+          'epoch',
+          'created_at',
+          'updated_at',
         ],
       },
     },

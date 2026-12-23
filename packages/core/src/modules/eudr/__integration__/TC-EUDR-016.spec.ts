@@ -1,3 +1,4 @@
+import { documentedCriteria, supportFiling } from './filingFixtures'
 import { expect, test, type APIRequestContext } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
@@ -15,7 +16,7 @@ import { listNotifications } from '@open-mercato/core/helpers/integration/notifi
 import { expectId, getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 
 export const integrationMeta = {
-  dependsOnModules: ['eudr', 'notifications'],
+  dependsOnModules: ['attachments', 'eudr', 'notifications'],
 }
 
 const STATEMENTS_PATH = '/api/eudr/statements'
@@ -172,7 +173,7 @@ test.describe('TC-EUDR-016: lifecycle notifications', () => {
       statementId = await createJson(request, token, STATEMENTS_PATH, {
         title,
         commodity: 'coffee',
-        actorRole: 'sme_trader',
+        actorRole: 'operator', activityType: 'import', quantityKg: 1500,
         referencedStatements: [{ referenceNumber: `UP${stamp.replace(/[^A-Za-z0-9]/g, '').slice(0, 8)}`.toUpperCase() }],
       })
 
@@ -191,6 +192,7 @@ test.describe('TC-EUDR-016: lifecycle notifications', () => {
       })
       const restrictedToken = await getAuthToken(request, restrictedEmail, TEST_PASSWORD)
 
+      await supportFiling(request, token, statementId, 'coffee')
       await putJson(request, token, STATEMENTS_PATH, { id: statementId, status: 'submitted' })
       const submittedNotification = await pollForNotification(
         request,
@@ -239,7 +241,7 @@ test.describe('TC-EUDR-016: lifecycle notifications', () => {
 
       flipRiskId = await createJson(request, token, RISK_PATH, {
         statementId,
-        criteria: {},
+        criteria: documentedCriteria,
         conclusion: 'negligible',
       })
       const riskNotificationMatcher = (item: NotificationItem) => (item.linkHref ?? '').includes(statementId ?? '')

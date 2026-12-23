@@ -1,6 +1,7 @@
 import { parseModuleCliOptions } from '@open-mercato/shared/lib/cli/parseModuleCliOptions'
 import type { ModuleCli } from '@open-mercato/shared/modules/registry'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { currentDatabaseExecutionContext, isDatabaseRuntimeEnabled } from '@open-mercato/shared/lib/db/runtime'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { type Kysely, type SelectQueryBuilder, sql } from 'kysely'
 import { createProgressBar } from '@open-mercato/shared/lib/cli/progress'
@@ -8,7 +9,8 @@ import { resolveTenantEncryptionService } from '@open-mercato/shared/lib/encrypt
 import { encryptIndexDocForStorage } from '@open-mercato/shared/lib/encryption/indexDoc'
 import { createTokenDocDecryptor } from './lib/decrypt-for-tokens'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
-import { skipExcludedQueryIndexEntity } from './lib/entity-exclusions'
+import { withoutQueryIndexExcludedEntityTypes } from './lib/excluded-entity-types'
+import { getExcludedQueryIndexEntities, skipExcludedQueryIndexEntity } from './lib/entity-exclusions'
 
 type ProgressBarHandle = {
   update(completed: number): void
@@ -48,8 +50,11 @@ function warnIfReindexRefused(entityType: string, result: ReindexJobResult): voi
 import { purgeIndexScope } from './lib/purge'
 import { customerProfileParentActive, isCustomerProfileEntityType } from './lib/document'
 import { refreshCoverageSnapshot } from './lib/coverage'
-import { flattenSystemEntityIds } from '@open-mercato/shared/lib/entities/system-entities'
-import { withoutQueryIndexExcludedEntityTypes } from './lib/excluded-entity-types'
+import {
+  flattenSystemEntityIds,
+  getReservedSystemEntityTypes,
+  isReservedSystemEntityType,
+} from '@open-mercato/shared/lib/entities/system-entities'
 import type { VectorIndexService } from '@open-mercato/search/vector'
 import type { EventBus } from '@open-mercato/events'
 import type { KmsService } from '@open-mercato/shared/lib/encryption/kms'
@@ -61,12 +66,15 @@ import {
   buildSearchTokenIndexes,
   dropLegacySearchTokensTable,
   getSearchTokensStatus,
+  purgeSearchTokens,
   rekeySearchTokens,
   swapSearchTokensTables,
   SEARCH_TOKENS_DEFAULT_BACKFILL_BATCH,
   SEARCH_TOKENS_DEFAULT_LOCK_TIMEOUT_MS,
   SEARCH_TOKENS_DEFAULT_PARTITIONS,
+  SEARCH_TOKENS_DEFAULT_PURGE_BATCH,
   SEARCH_TOKENS_DEFAULT_SWAP_RETRIES,
+  SEARCH_TOKENS_PURGE_VACUUM_GUIDANCE,
 } from './lib/search-tokens-backfill'
 
 type ParsedArgs = Record<string, string | boolean>
@@ -657,6 +665,10 @@ const rebuild: ModuleCli = {
       return
     }
 
+    if (isReservedSystemEntityType(entity)) {
+      console.log(`Skipping reserved system entity ${entity}`)
+      return
+    }
     if (skipExcludedQueryIndexEntity(entity)) return
 
     const globalFlag = flagEnabled(args, 'global')
@@ -892,6 +904,10 @@ const reindex: ModuleCli = {
     const resetCoverageFlag = flagEnabled(args, 'resetCoverage')
     const skipResetCoverageFlag = flagEnabled(args, 'skipResetCoverage', 'noResetCoverage')
     const skipPurge = flagEnabled(args, 'skipPurge', 'noPurge')
+    if (entity && isReservedSystemEntityType(entity)) {
+      console.log(`Skipping reserved system entity ${entity}`)
+      return
+    }
     if (entity && skipExcludedQueryIndexEntity(entity)) return
 
     const container = await createRequestContainer()
@@ -1819,6 +1835,151 @@ const searchTokensRekey: ModuleCli = {
   },
 }
 
+const searchTokensPurge: ModuleCli = {
+  databaseAccess: 'tenant-or-maintenance',
+  command: 'search-tokens:purge',
+  async run(rest) {
+    const args = parseArgs(rest)
+    const hasEntityOption = Object.prototype.hasOwnProperty.call(args, 'entity')
+      || Object.prototype.hasOwnProperty.call(args, 'e')
+      || Object.prototype.hasOwnProperty.call(args, 'entityType')
+    const entity = stringOption(args, 'entity', 'e', 'entityType')
+    const excluded = flagEnabled(args, 'excluded')
+
+    if (hasEntityOption && !entity) {
+      console.error('Invalid --entity: expected a non-empty entity type.')
+      process.exitCode = 1
+      return
+    }
+    if (entity && excluded) {
+      console.error('Cannot combine --entity with --excluded. Pass either --entity <module:entity> or --excluded.')
+      process.exitCode = 1
+      return
+    }
+    if (!entity && !excluded) {
+      console.error(
+        'Usage: mercato query_index search-tokens:purge (--entity <module:entity> | --excluded) ' +
+        '(--tenant <uuid|null> | --all-tenants) [--org <uuid|null>] [--include-index] [--batch <n>] [--dry-run]',
+      )
+      process.exitCode = 1
+      return
+    }
+
+    const hasTenantOption = Object.prototype.hasOwnProperty.call(args, 'tenant')
+      || Object.prototype.hasOwnProperty.call(args, 'tenantId')
+    const tenantArg = stringOption(args, 'tenant', 'tenantId')
+    const allTenants = flagEnabled(args, 'all-tenants', 'allTenants', 'global')
+    if (allTenants && (hasTenantOption || tenantArg !== undefined)) {
+      console.error('Cannot combine --all-tenants/--global with --tenant. Pass either --tenant <uuid|null> or --all-tenants.')
+      process.exitCode = 1
+      return
+    }
+    if (!allTenants && !hasTenantOption && tenantArg === undefined) {
+      console.error(
+        'Missing required --tenant <uuid|null> (or pass --all-tenants for a deliberate maintenance-only global purge).',
+      )
+      process.exitCode = 1
+      return
+    }
+    if (hasTenantOption && !tenantArg) {
+      console.error('Invalid --tenant: expected a valid UUID or "null".')
+      process.exitCode = 1
+      return
+    }
+    if (tenantArg && tenantArg !== 'null' && !isSearchTokenUuid(tenantArg)) {
+      console.error(`Invalid --tenant UUID: "${tenantArg}". Pass a valid UUID or "null".`)
+      process.exitCode = 1
+      return
+    }
+    const tenantId = allTenants ? undefined : (tenantArg === 'null' ? null : tenantArg!)
+    if (isDatabaseRuntimeEnabled() && (allTenants || tenantId === null)) {
+      if (currentDatabaseExecutionContext()?.kind !== 'maintenance') {
+        console.error('Refusing unscoped/global search-tokens:purge outside a classified maintenance database context.')
+        process.exitCode = 1
+        return
+      }
+    }
+
+    const hasOrgOption = Object.prototype.hasOwnProperty.call(args, 'org')
+      || Object.prototype.hasOwnProperty.call(args, 'organizationId')
+    const orgArg = stringOption(args, 'org', 'organizationId')
+    if (hasOrgOption && !orgArg) {
+      console.error('Invalid --org: expected a valid UUID or "null".')
+      process.exitCode = 1
+      return
+    }
+    if (orgArg && orgArg !== 'null' && !isSearchTokenUuid(orgArg)) {
+      console.error(`Invalid --org UUID: "${orgArg}". Pass a valid UUID or "null".`)
+      process.exitCode = 1
+      return
+    }
+    const organizationId = orgArg === undefined ? undefined : (orgArg === 'null' ? null : orgArg)
+
+    const parsedBatch = parseExplicitPositiveIntOption(args, '--batch', PG_INT4_MAX, 'batch', 'batchSize', 'batch-size')
+    if (!parsedBatch.ok) {
+      console.error(parsedBatch.error)
+      process.exitCode = 1
+      return
+    }
+    const batchSize = parsedBatch.value ?? SEARCH_TOKENS_DEFAULT_PURGE_BATCH
+    const includeIndex = flagEnabled(args, 'include-index', 'includeIndex')
+    const dryRun = flagEnabled(args, 'dry-run', 'dryRun')
+
+    const targetEntityTypes = excluded
+      ? Array.from(
+        new Set([
+          ...getExcludedQueryIndexEntities(),
+          ...getReservedSystemEntityTypes().filter((id) => id.startsWith('query_index:')),
+        ]),
+      )
+      : [entity!]
+
+    const container = await createRequestContainer()
+    try {
+      const em = container.resolve('em') as EntityManager
+      const result = await purgeSearchTokens(em, {
+        entityTypes: targetEntityTypes,
+        tenantId,
+        ...(allTenants ? { allTenants: true } : {}),
+        organizationId,
+        includeIndex,
+        batchSize,
+        dryRun,
+      })
+      const modeLabel = dryRun ? 'Dry-run' : 'Purge'
+      for (const entry of result.entities) {
+        const tokenCount = dryRun ? entry.tokensMatched : entry.tokensDeleted
+        const shadowSuffix = entry.shadowTokensMatched > 0 || entry.shadowTokensDeleted > 0
+          ? `, shadowTokens=${dryRun ? entry.shadowTokensMatched : entry.shadowTokensDeleted}`
+          : ''
+        const indexSuffix = includeIndex
+          ? `, entity_indexes=${dryRun ? entry.indexRowsMatched : entry.indexRowsDeleted}, entity_index_coverage=${dryRun ? entry.coverageRowsMatched : entry.coverageRowsDeleted}`
+          : ''
+        console.log(
+          `  -> ${entry.entityType}: search_tokens=${tokenCount}${shadowSuffix}${indexSuffix}`,
+        )
+      }
+      const totalTokens = dryRun ? result.totalTokensMatched : result.totalTokensDeleted
+      const totalShadowSuffix = result.totalShadowTokensMatched > 0 || result.totalShadowTokensDeleted > 0
+        ? `, shadowTokens=${dryRun ? result.totalShadowTokensMatched : result.totalShadowTokensDeleted}`
+        : ''
+      const totalIndexSuffix = includeIndex
+        ? `, entity_indexes=${dryRun ? result.totalIndexRowsMatched : result.totalIndexRowsDeleted}, entity_index_coverage=${dryRun ? result.totalCoverageRowsMatched : result.totalCoverageRowsDeleted}`
+        : ''
+      console.log(
+        `${modeLabel} complete (storageMode=${result.storageMode}, entities=${result.entities.length}, ` +
+        `batchSize=${result.batchSize}, search_tokens=${totalTokens}${totalShadowSuffix}${totalIndexSuffix})`,
+      )
+      console.log(SEARCH_TOKENS_PURGE_VACUUM_GUIDANCE)
+    } finally {
+      const disposable = container as { dispose?: () => Promise<void> } | null | undefined
+      if (typeof disposable?.dispose === 'function') {
+        await disposable.dispose()
+      }
+    }
+  },
+}
+
 export default [
   rebuild,
   rebuildAll,
@@ -1830,4 +1991,5 @@ export default [
   searchTokensSwap,
   searchTokensDropLegacy,
   searchTokensRekey,
+  searchTokensPurge,
 ]
