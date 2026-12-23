@@ -67,10 +67,10 @@ Create a domain-free, deterministic performance-seeding infrastructure kit in `p
 
 ### Phase 2: State, bulk insert, encryption, and cross-module links
 
-- [ ] 2.1 Create checkpoint/resume state, guards, and manifest/catalog helpers
-- [ ] 2.2 Create chunked bulk insert, advisory locks, schema introspection, and scoped queries
-- [ ] 2.3 Create fail-closed row encryptor with JSONB encoding and custom-field hooks
-- [ ] 2.4 Create deterministic cross-module reference loader and fingerprinting
+- [x] 2.1 Create checkpoint/resume state, guards, and manifest/catalog helpers — f532cafff1e
+- [x] 2.2 Create chunked bulk insert, advisory locks, schema introspection, and scoped queries — f532cafff1e
+- [x] 2.3 Create fail-closed row encryptor with JSONB encoding and custom-field hooks — f532cafff1e
+- [x] 2.4 Create deterministic cross-module reference loader and fingerprinting — f532cafff1e
 
 ### Phase 3: Exports, documentation, and comprehensive unit tests
 
