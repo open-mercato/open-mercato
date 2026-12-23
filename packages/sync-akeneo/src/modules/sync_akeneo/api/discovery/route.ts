@@ -1,16 +1,14 @@
 import { NextResponse } from 'next/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { organizationScopeRequiredResponse } from '@open-mercato/shared/lib/auth/organizationScope'
-import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import type { CredentialsService } from '@open-mercato/core/modules/integrations/lib/credentials-service'
 import { CatalogPriceKind } from '@open-mercato/core/modules/catalog/data/entities'
 import { SalesChannel } from '@open-mercato/core/modules/sales/data/entities'
 import { areSalesChannelsAvailable } from '../../lib/salesChannelsAvailability'
 import { createAkeneoClient } from '../../lib/client'
+import { resolveAkeneoRouteOrganizationId } from '../../lib/request-scope'
 import { akeneoDiscoveryQuerySchema, akeneoDiscoveryResponseSchema } from '../../data/validators'
 
 export const metadata = {
@@ -36,18 +34,9 @@ export async function GET(req: Request) {
   }
 
   const container = await createRequestContainer()
-  let organizationId: string | null
-  try {
-    organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
-  } catch (error) {
-    if (isCrudHttpError(error)) {
-      return NextResponse.json(error.body, { status: error.status, headers: error.headers })
-    }
-    throw error
-  }
-  if (!organizationId) {
-    return organizationScopeRequiredResponse()
-  }
+  const orgResolution = await resolveAkeneoRouteOrganizationId({ container, auth, request: req })
+  if (!orgResolution.ok) return orgResolution.response
+  const { organizationId } = orgResolution
 
   const credentialsService = container.resolve('integrationCredentialsService') as CredentialsService
   const em = container.resolve('em') as EntityManager

@@ -2,17 +2,15 @@ import { NextResponse } from 'next/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { organizationScopeRequiredResponse } from '@open-mercato/shared/lib/auth/organizationScope'
-import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
-import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import type { ProgressService } from '@open-mercato/core/modules/progress/lib/progressService'
 import { getSyncQueue } from '@open-mercato/core/modules/data_sync/lib/queue'
 import {
   AKENEO_DELETE_IMPORTED_PRODUCTS_QUEUE,
   findAkeneoImportedProductIds,
 } from '../../lib/delete-imported-products'
+import { resolveAkeneoRouteOrganizationId } from '../../lib/request-scope'
 
 const requestSchema = z.object({
   confirm: z.literal(true),
@@ -53,18 +51,9 @@ export async function POST(req: Request) {
   }
 
   const container = await createRequestContainer()
-  let organizationId: string | null
-  try {
-    organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
-  } catch (error) {
-    if (isCrudHttpError(error)) {
-      return NextResponse.json(error.body, { status: error.status, headers: error.headers })
-    }
-    throw error
-  }
-  if (!organizationId) {
-    return organizationScopeRequiredResponse()
-  }
+  const orgResolution = await resolveAkeneoRouteOrganizationId({ container, auth, request: req })
+  if (!orgResolution.ok) return orgResolution.response
+  const { organizationId } = orgResolution
 
   const em = container.resolve('em') as EntityManager
   const progressService = container.resolve('progressService') as ProgressService

@@ -21,7 +21,12 @@ export const integrationMeta = {
 
 type CreateResponse = { id?: string }
 type ProductListResponse = { items?: Array<Record<string, unknown>> }
-type DeleteProductsResponse = { ok?: boolean; progressJobId?: string | null; message?: string }
+type DeleteProductsResponse = {
+  ok?: boolean
+  progressJobId?: string | null
+  message?: string
+  requiredFeatures?: string[]
+}
 type CustomFieldsResponse = { ok?: boolean; productKeys?: string[]; variantKeys?: string[] }
 type ProgressJobResponse = {
   id?: string
@@ -216,6 +221,11 @@ test.describe('TC-AKENEO-001: sync_akeneo delete-products permission & organizat
         deleteResponse.status(),
         'POST /api/sync_akeneo/delete-products without catalog.products.manage must return 403',
       ).toBe(403)
+      const deleteForbiddenBody = await readJsonSafe<DeleteProductsResponse>(deleteResponse)
+      expect(
+        deleteForbiddenBody?.requiredFeatures,
+        '403 response should identify catalog.products.manage as a required feature',
+      ).toEqual(expect.arrayContaining(['data_sync.configure', 'catalog.products.manage']))
 
       expect(
         await countProductInOrg(request, superadminToken, orgAId, importedProductAId),
@@ -403,6 +413,7 @@ test.describe('TC-AKENEO-001: sync_akeneo delete-products permission & organizat
 
       const job = await waitForProgressJob(request, superadminToken, orgBId, progressJobId)
       expect(job.status, `delete-products job in org B should complete (job: ${JSON.stringify(job)})`).toBe('completed')
+      expect(job.organizationId, 'delete-products progress job must be scoped to authorized org B').toBe(orgBId)
 
       expect(
         await countProductInOrg(request, superadminToken, orgAId, importedProductAId),
@@ -565,6 +576,7 @@ test.describe('TC-AKENEO-001: sync_akeneo delete-products permission & organizat
       const jobBId = expectId(deleteOrgBBody?.progressJobId ?? undefined, 'org B progressJobId')
       const jobB = await waitForProgressJob(request, superadminToken, orgBId, jobBId)
       expect(jobB.status).toBe('completed')
+      expect(jobB.organizationId).toBe(orgBId)
 
       expect(await countProductInOrg(request, superadminToken, orgBId, importedProductBId)).toBe(0)
       expect(await countProductInOrg(request, superadminToken, orgAId, importedProductAId)).toBe(1)
@@ -586,6 +598,7 @@ test.describe('TC-AKENEO-001: sync_akeneo delete-products permission & organizat
       const jobAId = expectId(deleteOrgABody?.progressJobId ?? undefined, 'org A progressJobId')
       const jobA = await waitForProgressJob(request, superadminToken, orgAId, jobAId)
       expect(jobA.status).toBe('completed')
+      expect(jobA.organizationId).toBe(orgAId)
 
       expect(await countProductInOrg(request, superadminToken, orgAId, importedProductAId)).toBe(0)
       expect(await countProductInOrg(request, superadminToken, orgAId, plainProductAId)).toBe(1)

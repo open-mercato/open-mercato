@@ -1,12 +1,9 @@
 import { NextResponse } from 'next/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { organizationScopeRequiredResponse } from '@open-mercato/shared/lib/auth/organizationScope'
-import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { ProgressJob } from '@open-mercato/core/modules/progress/data/entities'
 import type { ProgressService } from '@open-mercato/core/modules/progress/lib/progressService'
 import type { IntegrationStateService } from '@open-mercato/core/modules/integrations/lib/state-service'
@@ -16,6 +13,7 @@ import {
   AKENEO_FIRST_IMPORT_QUEUE,
   getAkeneoFirstImportStatus,
 } from '../../lib/first-import'
+import { resolveAkeneoRouteOrganizationId } from '../../lib/request-scope'
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['data_sync.configure'] },
@@ -40,18 +38,9 @@ export async function GET(req: Request) {
   }
 
   const container = await createRequestContainer()
-  let organizationId: string | null
-  try {
-    organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
-  } catch (error) {
-    if (isCrudHttpError(error)) {
-      return NextResponse.json(error.body, { status: error.status, headers: error.headers })
-    }
-    throw error
-  }
-  if (!organizationId) {
-    return organizationScopeRequiredResponse()
-  }
+  const orgResolution = await resolveAkeneoRouteOrganizationId({ container, auth, request: req })
+  if (!orgResolution.ok) return orgResolution.response
+  const { organizationId } = orgResolution
 
   const syncRunService = container.resolve('dataSyncRunService') as SyncRunService
   const scope = {
@@ -88,18 +77,9 @@ export async function POST(req: Request) {
   }
 
   const container = await createRequestContainer()
-  let organizationId: string | null
-  try {
-    organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
-  } catch (error) {
-    if (isCrudHttpError(error)) {
-      return NextResponse.json(error.body, { status: error.status, headers: error.headers })
-    }
-    throw error
-  }
-  if (!organizationId) {
-    return organizationScopeRequiredResponse()
-  }
+  const orgResolution = await resolveAkeneoRouteOrganizationId({ container, auth, request: req })
+  if (!orgResolution.ok) return orgResolution.response
+  const { organizationId } = orgResolution
 
   const scope = {
     organizationId,
