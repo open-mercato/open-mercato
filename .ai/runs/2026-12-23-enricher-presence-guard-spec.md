@@ -24,9 +24,11 @@ Land the finalized, review-approved specification `.ai/specs/2026-12-23-enricher
 
 ## Progress
 
+PR: #14143
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Land and verify specification
 
-- [ ] 1.1 Commit finalized specification at `.ai/specs/2026-12-23-enricher-presence-guard.md`
-- [ ] 1.2 Validate spec links, codebase grounding, and docs-only diff
+- [x] 1.1 Commit finalized specification at `.ai/specs/2026-12-23-enricher-presence-guard.md` — 05f6c99069c
+- [x] 1.2 Validate spec links, codebase grounding, and docs-only diff — 05f6c99069c
