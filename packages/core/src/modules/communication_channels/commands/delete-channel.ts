@@ -6,6 +6,7 @@ import { registerCommand } from '@open-mercato/shared/lib/commands'
 import { extractUndoPayload as extractSharedUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CommunicationChannel } from '../data/entities'
+import { clearChannelInboxStatesForChannel } from '../lib/clear-channel-inbox-states'
 import {
   captureChannelRestoreRecord,
   parseChannelRestoreRecord,
@@ -128,6 +129,13 @@ const deleteChannelCommand: CommandHandler<DeleteChannelInput, DeleteChannelResu
     channel.isPrimary = false
     bumpChannelLifecycleGeneration(channel, { deletedAt: new Date() })
     await em.flush()
+
+    await clearChannelInboxStatesForChannel(ctx, em, {
+      channelId: channel.id,
+      tenantId: input.scope.tenantId,
+      organizationId: input.scope.organizationId ?? null,
+      channelOrganizationId: channel.organizationId ?? input.scope.organizationId ?? null,
+    })
 
     // Emit AFTER flush so subscribers observe the committed soft-delete.
     // Lifecycle parity with `disconnect` (which emits `channel.disconnected`) so

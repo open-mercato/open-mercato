@@ -1,6 +1,6 @@
 # Lessons
 
-This catalog indexes 215 focused lessons. Route the task first, then read only records whose modules, areas, or topics match the work.
+This catalog indexes 219 focused lessons. Route the task first, then read only records whose modules, areas, or topics match the work.
 
 ## How to use this catalog
 
@@ -17,6 +17,9 @@ This catalog indexes 215 focused lessons. Route the task first, then read only r
 - Run `yarn lessons:check` before committing.
 
 ## Catalog
+
+- [Latest-per-parent lookups use a lateral top-1 probe](lessons/latest-per-parent-lookups-use-a-lateral-top-1-probe.md) — area:module-data,architecture; module:customers,core; topic:performance,postgres-jit,query-plans,partial-indexes,read-models
+- [Client in-flight read caches key by organization scope and sign-in](lessons/client-in-flight-read-caches-key-by-organization-scope.md) — area:backend-ui,architecture; module:customers,ui,shared; topic:caching,organization-scope,tenant-isolation,react-hooks,authentication
 
 - [Keep independent integration coverage free of optional fixtures](lessons/keep-independent-integration-coverage-free-of-optional-fixtures.md) — area:testing,integration; module:customer_accounts,cli; topic:module-dependencies,integration-discovery,fixtures
 
@@ -55,7 +58,7 @@ This catalog indexes 215 focused lessons. Route the task first, then read only r
 - [Carry authorized SSO role IDs through synchronization](lessons/carry-authorized-sso-role-ids-through-synchronization.md) — area:module-data,testing; module:sso,auth; topic:access-control,concurrency,role-mappings
 - [Serialize deprovisioning with final session issuance](lessons/serialize-deprovisioning-with-session-issuance.md) — area:module-data,testing; module:auth,sso; topic:security,concurrency,session-revocation,tenant-isolation
 - [Assert auth redirect responses before following them](lessons/assert-auth-redirects-before-following-them.md) — area:integration,testing; module:auth,sso,security; topic:testing,api-contracts,redirects,session-revocation
-- [Verify integration fixture cleanup against the actual endpoint](lessons/verify-integration-fixture-cleanup-contracts.md) — area:testing,integration; module:resources,entities,customers,sales,warranty_claims,channel_discord,catalog,workflows,security; topic:testing,fixture-cleanup,fixture-setup,api-contracts,proposal-origin,error-handling
+- [Verify integration fixture cleanup against the actual endpoint](lessons/verify-integration-fixture-cleanup-contracts.md) — area:testing,integration; module:resources,entities,customers,sales,warranty_claims,channel_discord,catalog,workflows,security,data_exit; topic:fixture-cleanup,fixture-setup,api-contracts,proposal-origin,error-handling,tenant-selection
 - [Realtime detail refreshes must preserve drafts and reject stale responses](lessons/realtime-detail-refreshes-preserve-drafts-and-response-order.md) — area:backend-ui,testing; module:warranty_claims,ui,events; topic:events,realtime,request-ordering,testing,telemetry
 
 - [Bounded trackers need per-admission identity](lessons/bounded-trackers-need-per-admission-identity.md) — area:architecture,testing; module:shared,audit_logs; topic:concurrency,observability,testing,security,tenant-isolation
@@ -102,7 +105,8 @@ This catalog indexes 215 focused lessons. Route the task first, then read only r
 
 ### module-data
 
-- [Cart contention tests must prove transaction liveness](lessons/cart-contention-tests-must-prove-transaction-liveness.md) — area:module-data,testing; module:cart,wms; topic:transactions,concurrency,pool-liveness
+- [Custom fields named like native columns read only their prefixed index key](lessons/custom-fields-named-like-native-columns-read-prefixed-index-keys.md) — area:module-data,architecture; module:query_index,customers; topic:query-index,custom-fields,legacy-fallback,native-column-promotion
+- [Cart contention tests must prove transaction liveness](lessons/cart-contention-tests-must-prove-transaction-liveness.md) — area:module-data,integration,testing; module:cart,sales,shared,wms; topic:transactions,concurrency,pool-liveness,database-pool,workers,testing
 
 - [Personal API-key data must fail closed when policy is unavailable](lessons/personal-data-api-keys-must-fail-closed-on-missing-policy.md) — area:module-data,debugging; module:auth,dashboards; topic:access-control,api-keys,failure-states
 - [Materialize locking prune batches before deleting](lessons/materialize-locking-prune-batches.md) — area:module-data,debugging,testing; module:payment_gateways; topic:concurrency,postgresql,retention,data-integrity
@@ -243,6 +247,7 @@ This catalog indexes 215 focused lessons. Route the task first, then read only r
 
 ### testing
 
+- [Open collapsed v2 detail forms and acknowledge local notices in Playwright](lessons/open-collapsed-detail-forms-and-acknowledge-local-notices-in-playwright.md) — area:testing,backend-ui; module:customers,ui; topic:playwright,viewport,accessibility,stateful-locators,enterprise-notice
 - [Measure visible checkbox content in layout tests](lessons/measure-visible-checkbox-content-in-layout-tests.md) — area:testing,backend-ui; module:checkout,ui; topic:testing,layout,checkbox
 - [Verify persisted state with fresh CRUD reads](lessons/verify-persisted-state-with-fresh-crud-reads.md) — area:testing,integration,module-data; module:customers,shared; topic:cache,data-integrity,testing
 - [Repository-source tests must register as cross-package guards](lessons/repository-source-tests-must-register-as-cross-package-guards.md) — area:testing; module:cli,catalog,staff,create_app; topic:testing,module-boundaries,generated-files,source-guards,sorting,cross-package-tests

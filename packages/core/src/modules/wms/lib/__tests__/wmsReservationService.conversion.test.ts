@@ -112,7 +112,7 @@ describe('WmsReservationService.lockOrderDemandInTransaction', () => {
     expect(warehouseCandidates?.[1]).toEqual(expect.arrayContaining([WAREHOUSE_A, WAREHOUSE_B]))
 
     const warehouseLockIndex = findWithDecryption.mock.calls.findIndex(([, entity]) => entity === Warehouse)
-    expect(findWithDecryption.mock.calls[warehouseLockIndex][3]).toEqual({ lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { id: 'asc' } })
+    expect(findWithDecryption.mock.calls[warehouseLockIndex][3]).toEqual({ lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { id: 'asc' }, refresh: true })
     const warehouseLockOrder = findWithDecryption.mock.invocationCallOrder[warehouseLockIndex]
     const firstDemandLockOrder = execute.mock.invocationCallOrder[execute.mock.calls.findIndex(([sql]) => String(sql).includes('pg_advisory_xact_lock'))]
     const firstHeldReadIndex = findWithDecryption.mock.calls.findIndex(([, entity]) => entity === InventoryReservation)

@@ -90,7 +90,10 @@ export function buildCartSalesSnapshot(
   const liveLines = lines.filter((line) => line.flagState == null)
   const giftLineIds = new Set(liveLines.filter((line) => line.origin === 'promotion').map((line) => line.id))
   return {
-    lines: liveLines.map((line) => ({ cartLineId: line.id, snapshot: toCartTotalsLineSnapshot(line, cart.currencyCode) })),
+    lines: liveLines.map((line) => ({
+      cartLineId: line.id,
+      snapshot: toCartTotalsLineSnapshot(line, cart.currencyCode, cart.taxMode),
+    })),
     adjustments: buildAdjustments(cart, applications),
     appliedCodes: collectAppliedCodes(applications, giftLineIds),
     totals: { ...(cart.totals ?? {}) },

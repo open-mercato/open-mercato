@@ -4,7 +4,12 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { acquireDevSessionWithRecovery } from '../dev-session-recovery.mjs'
+import {
+  acquireDevSessionWithRecovery,
+  extractWindowsCommandPaths,
+  resolveWindowsProcessWorkspace,
+} from '../dev-session-recovery.mjs'
+import { parseWindowsProcessTable } from '../dev-shutdown-utils.mjs'
 import { DevSessionConflictError } from '../dev-session-guard.mjs'
 
 function orphanFixture(context) {
@@ -180,4 +185,105 @@ test('a new owner acquired while consent was pending is never signaled', async (
   }
   await assert.rejects(acquireDevSessionWithRecovery({ workspaceRoot: fixture.workspaceRoot, token: null }, fixture.dependencies), DevSessionConflictError)
   assert.deepEqual(fixture.signals, [])
+})
+
+test('parseWindowsProcessTable parses single-object and array CIM JSON outputs (#9308)', () => {
+  const single = parseWindowsProcessTable(JSON.stringify({
+    ProcessId: 21476,
+    ParentProcessId: 1000,
+    CreationDate: '2026-11-11T08:00:00.0000000Z',
+    CommandLine: '"C:\\Program Files\\nodejs\\node.exe" "C:\\qa-wt\\weekly\\scripts\\dev.mjs"',
+    ExecutablePath: 'C:\\Program Files\\nodejs\\node.exe',
+  }))
+  assert.equal(single.length, 1)
+  assert.equal(single[0].pid, 21476)
+  assert.equal(single[0].parentPid, 1000)
+  assert.equal(single[0].startedAt, '2026-11-11T08:00:00.0000000Z')
+
+  const invalid = parseWindowsProcessTable('{not-json')
+  assert.equal(invalid, null)
+})
+
+test('extractWindowsCommandPaths and resolveWindowsProcessWorkspace verify Windows dev-session trees (#9308)', () => {
+  const workspaceRoot = 'C:\\qa-wt\\weekly'
+  const devRunner = {
+    pid: 21476,
+    parentPid: 1000,
+    startedAt: '2026-11-11T08:00:00.000Z',
+    command: '"C:\\Program Files\\nodejs\\node.exe" "c:\\QA-WT\\weekly\\scripts\\dev.mjs"',
+    executablePath: 'C:\\Program Files\\nodejs\\node.exe',
+  }
+  const appServer = {
+    pid: 21188,
+    parentPid: 21476,
+    startedAt: '2026-11-11T08:00:02.000Z',
+    command: '"C:\\Program Files\\nodejs\\node.exe" "C:\\qa-wt\\weekly\\node_modules\\next\\dist\\bin\\next" dev',
+    executablePath: 'C:\\Program Files\\nodejs\\node.exe',
+  }
+  const childWorker = {
+    pid: 16664,
+    parentPid: 21188,
+    startedAt: '2026-11-11T08:00:04.000Z',
+    command: '"C:\\Program Files\\nodejs\\node.exe" --enable-source-maps',
+    executablePath: 'C:\\Program Files\\nodejs\\node.exe',
+  }
+  const unrelated = {
+    pid: 99999,
+    parentPid: 1,
+    startedAt: '2026-11-11T08:00:05.000Z',
+    command: '"C:\\Program Files\\nodejs\\node.exe" "C:\\other-repo\\index.js"',
+    executablePath: 'C:\\Program Files\\nodejs\\node.exe',
+  }
+
+  assert.ok(extractWindowsCommandPaths(devRunner.command, devRunner.executablePath).some((p) => p.toLowerCase().includes('qa-wt\\weekly\\scripts\\dev.mjs')))
+  assert.ok(resolveWindowsProcessWorkspace(devRunner.pid, { root: devRunner, tree: [devRunner, appServer, childWorker], workspaceRoot }))
+
+  const allByPid = new Map([devRunner, appServer, childWorker].map((row) => [row.pid, row]))
+  const verifiedPids = new Set([devRunner.pid, appServer.pid])
+  assert.equal(
+    resolveWindowsProcessWorkspace(childWorker.pid, { root: childWorker, tree: [childWorker], workspaceRoot, verifiedPids, allByPid }),
+    workspaceRoot,
+  )
+  assert.equal(
+    resolveWindowsProcessWorkspace(unrelated.pid, { root: unrelated, tree: [unrelated], workspaceRoot, verifiedPids, allByPid }),
+    null,
+  )
+})
+
+test('Windows recovery prompts and stops verified workspace processes instead of refusing (#9308)', async (context) => {
+  const fixture = orphanFixture(context)
+  const windowsRoot = 'C:\\qa-wt\\weekly'
+  const devRunnerRow = {
+    pid: process.pid,
+    parentPid: 1,
+    startedAt: new Date(Date.now() - 10_000).toISOString(),
+    command: `"C:\\Program Files\\nodejs\\node.exe" "${windowsRoot}\\scripts\\dev.mjs"`,
+    executablePath: 'C:\\Program Files\\nodejs\\node.exe',
+  }
+  let running = true
+  let prompted = false
+  fixture.dependencies.platform = 'win32'
+  fixture.dependencies.inspectTree = () => running ? [devRunnerRow] : []
+  fixture.dependencies.processWorkspace = (pid, ctx) => {
+    const verified = resolveWindowsProcessWorkspace(pid, { ...ctx, workspaceRoot: windowsRoot })
+    return verified ? ctx.workspaceRoot : null
+  }
+  fixture.dependencies.confirm = async (description) => {
+    prompted = true
+    assert.match(description, /Stop these processes, clean up the session lock and continue startup\?/)
+    return true
+  }
+  fixture.dependencies.signalTree = (records, signal) => {
+    fixture.signals.push({ records, signal })
+    running = false
+    fs.rmSync(path.join(fixture.lockDirectory, 'members', `${process.pid}.json`), { force: true })
+    fs.writeFileSync(fixture.ownerPath, JSON.stringify({ ...fixture.owner, pid: 2147483647 }))
+    return true
+  }
+
+  const session = await acquireDevSessionWithRecovery({ workspaceRoot: fixture.workspaceRoot, token: null }, fixture.dependencies)
+  session.release()
+  assert.equal(prompted, true)
+  assert.equal(fixture.signals.length, 1)
+  assert.equal(fixture.signals[0].records[0].pid, process.pid)
 })

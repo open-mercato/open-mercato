@@ -64,6 +64,12 @@ jest.mock('../../../utils', () => {
   return { ...actual, findMatchingEntityIdsBySearchTokensAcrossSources: jest.fn() }
 })
 
+jest.mock('@open-mercato/shared/lib/access/route', () => {
+  const actual = jest.requireActual('@open-mercato/shared/lib/access/route')
+  return { ...actual, resolveRouteRecordReadGuard: jest.fn(actual.resolveRouteRecordReadGuard) }
+})
+
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
 import { GET } from '../route'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { findMatchingEntityIdsBySearchTokensAcrossSources } from '../../../utils'
@@ -227,6 +233,49 @@ describe('customers deals map route', () => {
         addressId: companyAddressId,
       },
     })
+  })
+
+  it('filters both kinds together and starts address reads before labels finish, using only approved ids', async () => {
+    mockLinksAndAddresses()
+    const filterRows = jest.fn()
+    const guard = jest.requireActual<typeof import('@open-mercato/shared/lib/access/route')>('@open-mercato/shared/lib/access/route')
+    jest.mocked(resolveRouteRecordReadGuard).mockImplementationOnce((...args) => ({
+      ...guard.resolveRouteRecordReadGuard(...args),
+      async filterRows(_entity, links, getId) {
+        filterRows(links.map(getId))
+        return links.filter((link) => getId(link) === personEntityId)
+      },
+    }))
+    const read = findWithDecryptionMock.getMockImplementation()!
+    findWithDecryptionMock.mockImplementation(async (...args: unknown[]) => {
+      if (args[1] === CustomerEntity) {
+        await Promise.resolve()
+        expect(findWithDecryptionMock.mock.calls.some(([, entity]) => entity === CustomerAddress)).toBe(true)
+      }
+      return read(...args)
+    })
+
+    const response = await GET(new Request('http://localhost/api/customers/deals/map'))
+    const body = await response.json()
+    expect(filterRows).toHaveBeenCalledTimes(1)
+    expect(filterRows).toHaveBeenCalledWith([companyEntityId, personEntityId])
+    const filters = findWithDecryptionMock.mock.calls.filter(([, entity]) => entity === CustomerEntity || entity === CustomerAddress)
+    expect(filters.map(([, , filter]) => filter)).toEqual([
+      expect.objectContaining({ id: { $in: [personEntityId] }, $or: expect.any(Array) }),
+      expect.objectContaining({ entity: { $in: [personEntityId] }, tenantId }),
+    ])
+    expect(body.total).toBe(1)
+    expect(body.items[0].companies).toEqual([])
+    expect(body.items[0].people).toEqual([{ id: personEntityId, label: 'Anna Nowak' }])
+    expect(body.items[0].location).toMatchObject({ entityId: personEntityId, source: 'person' })
+  })
+
+  it('skips labels and addresses for a page without associations', async () => {
+    executeMock.mockResolvedValue([{ deal_id: locatedDealId }])
+    const response = await GET(new Request('http://localhost/api/customers/deals/map'))
+    const body = await response.json()
+    expect(body.items[0]).toMatchObject({ companies: [], people: [], location: null })
+    expect(findWithDecryptionMock.mock.calls.map(([, entity]) => entity)).toEqual([CustomerDealCompanyLink, CustomerDealPersonLink])
   })
 
   it('restricts the deal query to deals that have a coordinate-bearing address', async () => {

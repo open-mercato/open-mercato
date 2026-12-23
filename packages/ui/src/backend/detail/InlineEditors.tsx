@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { useDetailReadOnly } from './DetailReadOnly'
 import { FileCode, Loader2, Mail, Pencil, Phone, X } from 'lucide-react'
 import type { PluggableList } from 'unified'
 import { PhoneNumberField } from '@open-mercato/ui/backend/inputs/PhoneNumberField'
@@ -124,7 +125,7 @@ export function InlineTextEditor({
   inputType,
   validator,
   variant = 'default',
-  activateOnClick = false,
+  activateOnClick: requestedActivation = false,
   containerClassName,
   triggerClassName,
   hideLabel = false,
@@ -138,6 +139,8 @@ export function InlineTextEditor({
   draftEquals,
 }: InlineTextEditorProps) {
   const t = useT()
+  const readOnly = useDetailReadOnly()
+  const activateOnClick = requestedActivation && !readOnly
   const [editing, setEditing] = React.useState(false)
   const [draft, setDraft] = React.useState(value ?? '')
   const [error, setError] = React.useState<string | null>(null)
@@ -456,21 +459,23 @@ export function InlineTextEditor({
           )}
         </div>
         {renderActions ? <div className="flex items-center gap-2">{renderActions}</div> : null}
-        <Button
-          type="button"
-          variant="ghost"
-          size={triggerSize}
-          className={triggerClasses}
-          onClick={(event) => {
-            event.stopPropagation()
-            const next = !editing
-            setEditingSafe(next)
-          }}
-          aria-label={triggerLabel}
-          title={triggerLabel}
-        >
-          {editing ? <X className="h-4 w-4" aria-hidden /> : <Pencil className="h-4 w-4" aria-hidden />}
-        </Button>
+        {!readOnly ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size={triggerSize}
+            className={triggerClasses}
+            onClick={(event) => {
+              event.stopPropagation()
+              const next = !editing
+              setEditingSafe(next)
+            }}
+            aria-label={triggerLabel}
+            title={triggerLabel}
+          >
+            {editing ? <X className="h-4 w-4" aria-hidden /> : <Pencil className="h-4 w-4" aria-hidden />}
+          </Button>
+        ) : null}
       </div>
     </div>
   )
@@ -516,7 +521,7 @@ export function InlineMultilineEditor({
   onSave,
   validator,
   variant = 'default',
-  activateOnClick = true,
+  activateOnClick: requestedActivation = true,
   containerClassName,
   triggerClassName,
   renderDisplay,
@@ -524,6 +529,8 @@ export function InlineMultilineEditor({
   draftEquals,
 }: InlineMultilineEditorProps) {
   const t = useT()
+  const readOnly = useDetailReadOnly()
+  const activateOnClick = requestedActivation && !readOnly
   const [editing, setEditing] = React.useState(false)
   const [draft, setDraft] = React.useState(value ?? '')
   const [error, setError] = React.useState<string | null>(null)
@@ -772,20 +779,22 @@ export function InlineMultilineEditor({
             </div>
           )}
         </div>
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          className={triggerClasses}
-          onClick={(event) => {
-            event.stopPropagation()
-            setEditing((state) => !state)
-          }}
-          aria-label={triggerLabel}
-          title={triggerLabel}
-        >
-          {editing ? <X className="h-4 w-4" aria-hidden /> : <Pencil className="h-4 w-4" aria-hidden />}
-        </Button>
+        {!readOnly ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className={triggerClasses}
+            onClick={(event) => {
+              event.stopPropagation()
+              setEditing((state) => !state)
+            }}
+            aria-label={triggerLabel}
+            title={triggerLabel}
+          >
+            {editing ? <X className="h-4 w-4" aria-hidden /> : <Pencil className="h-4 w-4" aria-hidden />}
+          </Button>
+        ) : null}
       </div>
     </div>
   )
@@ -817,7 +826,7 @@ export function InlineSelectEditor({
   options,
   onSave,
   variant = 'default',
-  activateOnClick = false,
+  activateOnClick: requestedActivation = false,
   containerClassName,
   triggerClassName,
   hideLabel = false,
@@ -827,6 +836,8 @@ export function InlineSelectEditor({
   draftEquals,
 }: InlineSelectEditorProps) {
   const t = useT()
+  const readOnly = useDetailReadOnly()
+  const activateOnClick = requestedActivation && !readOnly
   const [editing, setEditing] = React.useState(false)
   const [draft, setDraft] = React.useState<string>(value ?? '')
   const [saving, setSaving] = React.useState(false)
@@ -952,20 +963,22 @@ export function InlineSelectEditor({
             </div>
           )}
         </div>
-        <Button
-          type="button"
-          variant="ghost"
-          size={variant === 'plain' ? 'icon' : 'sm'}
-          className={triggerClasses}
-          onClick={(event) => {
-            event.stopPropagation()
-            setEditing((state) => !state)
-          }}
-          aria-label={triggerLabel}
-          title={triggerLabel}
-        >
-          {editing ? <X className="h-4 w-4" aria-hidden /> : <Pencil className="h-4 w-4" aria-hidden />}
-        </Button>
+        {!readOnly ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size={variant === 'plain' ? 'icon' : 'sm'}
+            className={triggerClasses}
+            onClick={(event) => {
+              event.stopPropagation()
+              setEditing((state) => !state)
+            }}
+            aria-label={triggerLabel}
+            title={triggerLabel}
+          >
+            {editing ? <X className="h-4 w-4" aria-hidden /> : <Pencil className="h-4 w-4" aria-hidden />}
+          </Button>
+        ) : null}
       </div>
     </div>
   )

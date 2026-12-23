@@ -1,7 +1,7 @@
 import type { ModuleSetupConfig } from '@open-mercato/shared/modules/setup'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
-import { registerCustomerGroupsSchedules } from './lib/scheduling'
+import { registerCreditExposureAuditSchedule, registerCustomerGroupsSchedules } from './lib/scheduling'
 
 const logger = createLogger('customer_groups').child({ component: 'setup' })
 
@@ -28,6 +28,15 @@ export const setup: ModuleSetupConfig = {
       await registerCustomerGroupsSchedules(container, { tenantId, organizationId })
     } catch (error) {
       logger.warn('Failed to register customer_groups schedules', { tenantId, err: error })
+      getTelemetryRuntime()?.reportError(error, { module: 'customer_groups', code: 'customer_groups.schedules.register_failed' })
+    }
+  },
+
+  async onOrganizationCreated({ container, tenantId, organizationId }) {
+    try {
+      await registerCreditExposureAuditSchedule(container, { tenantId, organizationId })
+    } catch (error) {
+      logger.warn('Failed to register the customer_groups credit exposure audit schedule', { tenantId, organizationId, err: error })
       getTelemetryRuntime()?.reportError(error, { module: 'customer_groups', code: 'customer_groups.schedules.register_failed' })
     }
   },

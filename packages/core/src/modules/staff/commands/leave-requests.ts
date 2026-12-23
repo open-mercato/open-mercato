@@ -13,8 +13,10 @@ import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { invalidateCrudCache } from '@open-mercato/shared/lib/crud/cache'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { PlannerAvailabilityRule } from '@open-mercato/core/modules/planner/data/entities'
+import { zonedDayBounds } from '@open-mercato/core/modules/planner/lib/availabilityTimezone'
 import { StaffLeaveRequest, StaffTeamMember, type StaffLeaveRequestStatus } from '../data/entities'
 import {
+  exceedsStaffLeaveRequestMaxDays,
   staffLeaveRequestCreateSchema,
   staffLeaveRequestDecisionSchema,
   staffLeaveRequestUpdateSchema,
@@ -143,12 +145,10 @@ function buildAvailabilityRrule(start: Date, end: Date): string {
   return `DTSTART:${dtStart}\nDURATION:${duration}\nRRULE:FREQ=DAILY;COUNT=1`
 }
 
-function buildFullDayRrule(date: string): string | null {
-  const [year, month, day] = date.split('-').map((part) => Number(part))
-  if (!Number.isFinite(year) || !Number.isFinite(month) || !Number.isFinite(day)) return null
-  const start = new Date(Date.UTC(year, month - 1, day, 0, 0, 0))
-  const end = new Date(start.getTime() + 24 * 60 * 60 * 1000)
-  return buildAvailabilityRrule(start, end)
+function buildFullDayRrule(date: string, timeZone: string): string | null {
+  const bounds = zonedDayBounds(date, timeZone)
+  if (!bounds) return null
+  return buildAvailabilityRrule(bounds.start, bounds.end)
 }
 
 async function loadLeaveRequestSnapshot(em: EntityManager, id: string, scope?: StaffSnapshotScope | null): Promise<LeaveRequestSnapshot | null> {
@@ -233,15 +233,26 @@ async function ensurePendingStatus(request: StaffLeaveRequest): Promise<void> {
   })
 }
 
-async function ensureValidDateRange(request: StaffLeaveRequest): Promise<void> {
-  if (request.endDate.getTime() >= request.startDate.getTime()) return
+async function throwDateRangeError(key: string, fallback: string): Promise<never> {
   const { translate } = await resolveTranslations()
-  const message = translate('staff.leaveRequests.errors.invalidDateRange', 'End date must be after start date.')
+  const message = translate(key, fallback)
   throw new CrudHttpError(400, {
     error: message,
     fieldErrors: { endDate: message },
     details: [{ path: ['endDate'], message, code: 'custom', origin: 'validation' }],
   })
+}
+
+async function ensureDateRangeWithinMaximum(request: StaffLeaveRequest): Promise<void> {
+  if (!exceedsStaffLeaveRequestMaxDays(request.startDate, request.endDate)) return
+  await throwDateRangeError('staff.leaveRequests.errors.dateRangeTooLong', 'Leave request cannot span more than 366 days.')
+}
+
+async function ensureValidDateRange(request: StaffLeaveRequest): Promise<void> {
+  if (request.endDate.getTime() < request.startDate.getTime()) {
+    await throwDateRangeError('staff.leaveRequests.errors.invalidDateRange', 'End date must be after start date.')
+  }
+  await ensureDateRangeWithinMaximum(request)
 }
 
 async function ensureUndoablePending(request: StaffLeaveRequest): Promise<void> {
@@ -288,7 +299,7 @@ async function createUnavailabilityRules(params: {
   const now = new Date()
   const createdIds: string[] = []
   params.dates.forEach((date) => {
-    const rrule = buildFullDayRrule(date)
+    const rrule = buildFullDayRrule(date, params.timezone)
     if (!rrule) return
     const ruleId = randomUUID()
     const rule = params.em.create(PlannerAvailabilityRule, {
@@ -699,6 +710,7 @@ const acceptLeaveRequestCommand: CommandHandler<StaffLeaveRequestDecisionInput, 
     ensureTenantScope(ctx, request.tenantId)
     ensureOrganizationScope(ctx, request.organizationId)
     await ensurePendingStatus(request)
+    await ensureDateRangeWithinMaximum(request)
 
     const memberId = typeof request.member === 'string' ? request.member : request.member.id
     const decidedByUserId = parsed.decidedByUserId ?? resolveAuthUserId(ctx)

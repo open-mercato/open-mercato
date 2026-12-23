@@ -2,6 +2,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { PostgresQueryCompiler, type CompiledQuery } from 'kysely'
 import { BasicQueryEngine, clearEncryptedLikeFieldsCache } from '../engine'
+import { SortDir } from '../types'
 import { resetCiphertextLikeWarnCache } from '../ciphertext-search-warning'
 import { TenantDataEncryptionService } from '../../encryption/tenantDataEncryptionService'
 import { invalidateEncryptionPolicyMemos } from '../../encryption/policyMemo'
@@ -148,6 +149,34 @@ describe('BasicQueryEngine transactional executor forwarding & cache isolation (
         expect.objectContaining({ ignoreRuntimeHealth: true, em, trx }),
       )
     }
+  })
+
+  it('forwards { em, trx } to the sort-candidate decryptor (#11486)', async () => {
+    const tenantId = '11111111-1111-4111-8111-111111111111'
+    const organizationId = '22222222-2222-4222-8222-222222222222'
+    const row = { id: '33333333-3333-4333-8333-333333333333', tenant_id: tenantId, organization_id: organizationId, title: 'sealed' }
+    const trx = makeFakeKyselyDb({ isTransaction: true, rows: [row] })
+    const em = { getMetadata: () => ({ getAll: () => ({}) }) } as unknown as EntityManager
+    const createFieldDecryptor = jest.fn(async () => ({
+      decrypt: () => ({ payload: { title: 'decrypted' }, needsSlowPath: false as const }),
+    }))
+    const engine = new BasicQueryEngine(em, () => trx, () => ({
+      isEnabled: () => true,
+      getEncryptedFieldNames: async () => ['title'],
+      decryptEntityPayload: async () => ({ title: 'decrypted' }),
+      createFieldDecryptor,
+    }))
+
+    await engine.query('example:todo', {
+      tenantId,
+      organizationId,
+      fields: ['id', 'tenant_id', 'organization_id', 'title'],
+      sort: [{ field: 'title', dir: SortDir.Asc }],
+      page: { page: 1, pageSize: 10 },
+    })
+
+    expect(createFieldDecryptor).toHaveBeenCalledTimes(1)
+    expect(createFieldDecryptor).toHaveBeenCalledWith('example:todo', tenantId, organizationId, expect.objectContaining({ em, trx }))
   })
 
   it('bypasses encryptedLikeFieldsCache inside a transaction without polluting the shared cache', async () => {

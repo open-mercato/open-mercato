@@ -4,6 +4,8 @@ import * as React from 'react'
 import { extensionPoints } from '@open-mercato/core/modules/customers/extension-points'
 import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
+import { DetailReadOnly } from '@open-mercato/ui/backend/detail/DetailReadOnly'
+import { useCustomerDetailAccess } from '../../../../components/detail/useCustomerDetailAccess'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
@@ -18,6 +20,7 @@ import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import {
   ActivitiesSection,
 } from '../../../../components/detail/ActivitiesSection'
+import { useInteractionUndoRefresh } from '../../../../components/detail/hooks/useInteractionUndoRefresh'
 import {
   NotesSection,
   type CommentSummary,
@@ -42,6 +45,7 @@ import {
 import { DetailFieldsSection, type DetailFieldConfig } from '@open-mercato/ui/backend/detail'
 import { isValidSocialUrl, isDetailNotFoundStatus } from '@open-mercato/core/modules/customers/lib/detailHelpers'
 import type { ActivitySummary, DealSummary, TagSummary, TodoLinkSummary } from '../../../../components/detail/types'
+import { RELATIONSHIP_HEALTH_ROUTE_KIND } from '../../../../lib/relationshipHealthConstants'
 import { CustomDataSection } from '../../../../components/detail/CustomDataSection'
 import { createTranslatorWithFallback } from '@open-mercato/shared/lib/i18n/translate'
 import { normalizeCustomFieldSubmitValue } from '../../../../components/detail/customFieldUtils'
@@ -55,6 +59,7 @@ import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuarde
 import { SendObjectMessageDialog } from '@open-mercato/ui/backend/messages'
 
 type PersonOverview = {
+  interactionMode?: 'legacy' | 'canonical'
   person: {
     id: string
     displayName: string
@@ -65,7 +70,9 @@ type PersonOverview = {
     primaryPhone?: string | null
     status?: string | null
     lifecycleStage?: string | null
+    relationshipHealth?: string | null
     source?: string | null
+    lastContactedAt?: string | null
     nextInteractionAt?: string | null
     nextInteractionName?: string | null
     nextInteractionRefId?: string | null
@@ -124,6 +131,7 @@ export default function CustomerPersonDetailPage({ params }: { params?: { id?: s
   const [isLoading, setIsLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
   const [isNotFound, setIsNotFound] = React.useState(false)
+  const access = useCustomerDetailAccess('people', data?.person, data?.interactionMode)
   const [activeTab, setActiveTab] = React.useState<SectionKey>(initialTab)
   const [sectionAction, setSectionAction] = React.useState<SectionAction | null>(null)
   const [isDeleting, setIsDeleting] = React.useState(false)
@@ -200,10 +208,15 @@ export default function CustomerPersonDetailPage({ params }: { params?: { id?: s
     [data, id, mutationContextId, personId, retryLastMutation],
   )
   const runMutationWithContext = React.useCallback(
-    async <T,>(operation: () => Promise<T>, mutationPayload?: Record<string, unknown>): Promise<T> => {
+    async <T,>(
+      operation: () => Promise<T>,
+      mutationPayload?: Record<string, unknown>,
+      onSuccess?: () => void | Promise<void>,
+    ): Promise<T> => {
       return runMutation({
         operation,
         mutationPayload,
+        onSuccess,
         context: injectionContext,
       })
     },
@@ -237,15 +250,20 @@ export default function CustomerPersonDetailPage({ params }: { params?: { id?: s
 
   const tabs = React.useMemo(
     () => [
-      { id: 'notes' as const, label: t('customers.people.detail.tabs.notes') },
-      { id: 'activities' as const, label: t('customers.people.detail.tabs.activities') },
-      { id: 'deals' as const, label: t('customers.people.detail.tabs.deals') },
-      { id: 'addresses' as const, label: t('customers.people.detail.tabs.addresses') },
-      { id: 'tasks' as const, label: t('customers.people.detail.tabs.tasks') },
+      ...(access.canViewActivities ? [{ id: 'notes' as const, label: t('customers.people.detail.tabs.notes') }] : []),
+      ...(access.canViewActivities ? [{ id: 'activities' as const, label: t('customers.people.detail.tabs.activities') }] : []),
+      ...(access.canViewDeals ? [{ id: 'deals' as const, label: t('customers.people.detail.tabs.deals') }] : []),
+      ...(access.canViewActivities ? [{ id: 'addresses' as const, label: t('customers.people.detail.tabs.addresses') }] : []),
+      ...(access.canViewTasks ? [{ id: 'tasks' as const, label: t('customers.people.detail.tabs.tasks') }] : []),
       ...injectedTabs.map((tab) => ({ id: tab.id as SectionKey, label: tab.label })),
     ],
-    [injectedTabs, t]
+    [access.canViewActivities, access.canViewDeals, access.canViewTasks, injectedTabs, t]
   )
+  const visibleTab = tabs.some((tab) => tab.id === activeTab) ? activeTab : tabs[0]?.id
+
+  React.useEffect(() => {
+    if (access.isReady && data && visibleTab && activeTab !== visibleTab) setActiveTab(visibleTab)
+  }, [access.isReady, activeTab, data, visibleTab])
 
   const personName = React.useMemo(
     () => (data?.person?.displayName ? data.person.displayName : t('customers.people.list.deleteFallbackName')),
@@ -319,6 +337,7 @@ export default function CustomerPersonDetailPage({ params }: { params?: { id?: s
   React.useEffect(() => {
     loadData().catch(() => {})
   }, [loadData])
+  useInteractionUndoRefresh(activeTab === 'activities' ? undefined : loadData, 'customers.people.detail')
 
   const savePerson = React.useCallback(
     async (patch: Record<string, unknown>, apply: (prev: PersonOverview) => PersonOverview) => {
@@ -616,6 +635,30 @@ export default function CustomerPersonDetailPage({ params }: { params?: { id?: s
         ),
       },
       {
+        key: 'relationshipHealth',
+        kind: 'custom',
+        label: t('customers.relationshipHealth.label'),
+        emptyLabel: t('customers.people.detail.noValue'),
+        render: () => (
+          <InlineDictionaryEditor
+            label={t('customers.relationshipHealth.label')}
+            value={person.relationshipHealth ?? null}
+            emptyLabel={t('customers.people.detail.noValue')}
+            kind={RELATIONSHIP_HEALTH_ROUTE_KIND}
+            onSave={async (next) => {
+              const relationshipHealth = next && next.trim().length ? next : null
+              await savePerson({ relationshipHealth }, (previous) => ({
+                ...previous,
+                person: { ...previous.person, relationshipHealth },
+              }))
+            }}
+            selectClassName="h-9 w-full rounded border px-3 text-sm"
+            variant="muted"
+            activateOnClick
+          />
+        ),
+      },
+      {
         key: 'source',
         kind: 'custom',
         label: t('customers.people.form.source'),
@@ -700,135 +743,138 @@ export default function CustomerPersonDetailPage({ params }: { params?: { id?: s
     return (
       <Page>
         <PageBody className="space-y-8">
-          <PersonHighlights
-            person={person}
-            profile={profile}
-            createdByUserId={person.createdByUserId}
-            createdByName={person.createdByName}
-            validators={{
-              email: validators.email,
-              phone: validators.phone,
-              displayName: validators.displayName,
-            }}
-            utilityActions={(
-              <SendObjectMessageDialog
-                object={{
-                  entityModule: 'customers',
-                  entityType: 'person',
-                  entityId: personId,
-                  previewData: {
-                    title: person.displayName,
-                    subtitle: person.primaryEmail ?? undefined,
-                    metadata: {
-                      [t('customers.people.detail.highlights.primaryPhone')]: person.primaryPhone ?? '-',
-                      [t('customers.people.detail.fields.jobTitle')]: profile?.jobTitle ?? '-',
+          <DetailReadOnly readOnly={!access.canEdit}>
+            <PersonHighlights
+              person={person}
+              profile={profile}
+              createdByUserId={person.createdByUserId}
+              createdByName={person.createdByName}
+              validators={{
+                email: validators.email,
+                phone: validators.phone,
+                displayName: validators.displayName,
+              }}
+              utilityActions={access.canCompose ? (
+                <SendObjectMessageDialog
+                  object={{
+                    entityModule: 'customers',
+                    entityType: 'person',
+                    entityId: personId,
+                    previewData: {
+                      title: person.displayName,
+                      subtitle: person.primaryEmail ?? undefined,
+                      metadata: {
+                        [t('customers.people.detail.highlights.primaryPhone')]: person.primaryPhone ?? '-',
+                        [t('customers.people.detail.fields.jobTitle')]: profile?.jobTitle ?? '-',
+                      },
                     },
-                  },
-                }}
-                viewHref={`/backend/customers/people/${personId}`}
-              />
-            )}
-            onDisplayNameSave={updateDisplayName}
-            onPrimaryEmailSave={async (next) => {
-              const send = typeof next === 'string' ? next : ''
-              await savePerson(
-                { primaryEmail: send },
-                (prev) => ({
-                  ...prev,
-                  person: {
-                    ...prev.person,
-                    primaryEmail: next && next.length ? next.toLowerCase() : null,
-                  },
-                })
-              )
-            }}
-            onPrimaryPhoneSave={async (next) => {
-              const send = typeof next === 'string' ? next : ''
-              await savePerson(
-                { primaryPhone: send },
-                (prev) => ({
-                  ...prev,
-                  person: {
-                    ...prev.person,
-                    primaryPhone: next && next.length ? next : null,
-                  },
-                })
-              )
-            }}
-            onStatusSave={async (next) => {
-              const send = typeof next === 'string' ? next : ''
-              await savePerson(
-                { status: send },
-                (prev) => ({
-                  ...prev,
-                  person: {
-                    ...prev.person,
-                    status: next && next.length ? next : null,
-                  },
-                })
-              )
-            }}
-            onNextInteractionSave={async (next) => {
-              await savePerson(
-                {
-                  nextInteraction: next
-                    ? {
-                        at: next.at,
-                        name: next.name,
-                        refId: next.refId ?? undefined,
-                        icon: next.icon ?? undefined,
-                        color: next.color ?? undefined,
-                      }
-                    : null,
-                },
-                (prev) => ({
-                  ...prev,
-                  person: {
-                    ...prev.person,
-                    nextInteractionAt: next ? next.at : null,
-                    nextInteractionName: next ? next.name || null : null,
-                    nextInteractionRefId: next ? next.refId || null : null,
-                    nextInteractionIcon: next ? next.icon || null : null,
-                    nextInteractionColor: next ? next.color || null : null,
-                  },
-                })
-              )
-            }}
-            onDelete={handleDelete}
-            isDeleting={isDeleting}
-            onCompanySave={async (next) => {
-              const normalized = typeof next === 'string' && next.trim().length ? next.trim() : null
-              await savePerson(
-                { companyEntityId: normalized },
-                (prev) => {
-                  if (!prev.profile) return prev
-                  return {
+                  }}
+                  viewHref={`/backend/customers/people/${personId}`}
+                />
+              ) : null}
+              onDisplayNameSave={updateDisplayName}
+              onPrimaryEmailSave={async (next) => {
+                const send = typeof next === 'string' ? next : ''
+                await savePerson(
+                  { primaryEmail: send },
+                  (prev) => ({
                     ...prev,
-                    profile: {
-                      ...prev.profile,
-                      companyEntityId: normalized,
+                    person: {
+                      ...prev.person,
+                      primaryEmail: next && next.length ? next.toLowerCase() : null,
                     },
+                  })
+                )
+              }}
+              onPrimaryPhoneSave={async (next) => {
+                const send = typeof next === 'string' ? next : ''
+                await savePerson(
+                  { primaryPhone: send },
+                  (prev) => ({
+                    ...prev,
+                    person: {
+                      ...prev.person,
+                      primaryPhone: next && next.length ? next : null,
+                    },
+                  })
+                )
+              }}
+              onStatusSave={async (next) => {
+                const send = typeof next === 'string' ? next : ''
+                await savePerson(
+                  { status: send },
+                  (prev) => ({
+                    ...prev,
+                    person: {
+                      ...prev.person,
+                      status: next && next.length ? next : null,
+                    },
+                  })
+                )
+              }}
+              onNextInteractionSave={async (next) => {
+                await savePerson(
+                  {
+                    nextInteraction: next
+                      ? {
+                          at: next.at,
+                          name: next.name,
+                          refId: next.refId ?? undefined,
+                          icon: next.icon ?? undefined,
+                          color: next.color ?? undefined,
+                        }
+                      : null,
+                  },
+                  (prev) => ({
+                    ...prev,
+                    person: {
+                      ...prev.person,
+                      nextInteractionAt: next ? next.at : null,
+                      nextInteractionName: next ? next.name || null : null,
+                      nextInteractionRefId: next ? next.refId || null : null,
+                      nextInteractionIcon: next ? next.icon || null : null,
+                      nextInteractionColor: next ? next.color || null : null,
+                    },
+                  })
+                )
+              }}
+              onDelete={handleDelete}
+              isDeleting={isDeleting}
+              onCompanySave={async (next) => {
+                const normalized = typeof next === 'string' && next.trim().length ? next.trim() : null
+                await savePerson(
+                  { companyEntityId: normalized },
+                  (prev) => {
+                    if (!prev.profile) return prev
+                    return {
+                      ...prev,
+                      profile: {
+                        ...prev.profile,
+                        companyEntityId: normalized,
+                      },
+                    }
                   }
-                }
-              )
-            }}
-          />
+                )
+              }}
+            />
+          </DetailReadOnly>
   
-          <DetailTabsLayout
+          {visibleTab ? <DetailTabsLayout
             tabs={tabs}
-            activeTab={activeTab}
+            activeTab={visibleTab}
             onTabChange={handleTabChange}
-            sectionAction={sectionAction}
+            sectionAction={visibleTab === activeTab ? sectionAction : null}
             onSectionAction={handleSectionAction}
             navAriaLabel={t('customers.people.detail.tabs.label', 'Person detail sections')}
             headerClassName="mb-1"
           >
             {(() => {
-              const injected = injectedTabMap.get(activeTab)
+              const injected = injectedTabMap.get(visibleTab)
               if (injected) return injected()
-              if (activeTab === 'notes') {
+              if (visibleTab === 'notes') {
                 return (
                   <NotesSection
+                    readOnly={!access.canManageActivities}
                     entityId={personId}
                     dealOptions={dealSelectOptions}
                     emptyLabel={t('customers.people.detail.empty.comments')}
@@ -852,14 +898,18 @@ export default function CustomerPersonDetailPage({ params }: { params?: { id?: s
                   />
                 )
               }
-              if (activeTab === 'activities') {
+              if (visibleTab === 'activities') {
                 return (
                   <ActivitiesSection
+                    canViewInteractions={access.canViewInteractions}
+                    canMarkDone={access.canManageInteractions}
+                    readOnly={!access.canManageActivities && !access.canManageInteractions}
                     entityId={personId}
                     includeLinked
                     dealOptions={dealSelectOptions}
                     defaultEntityId={personId ?? undefined}
                     runGuardedMutation={runMutationWithContext}
+                    onDataRefresh={loadData}
                     addActionLabel={t('customers.people.detail.activities.add')}
                     emptyState={{
                       title: t('customers.people.detail.emptyState.activities.title'),
@@ -870,9 +920,10 @@ export default function CustomerPersonDetailPage({ params }: { params?: { id?: s
                   />
                 )
               }
-              if (activeTab === 'deals') {
+              if (visibleTab === 'deals') {
                 return (
                   <DealsSection
+                    canManage={access.canManageDeals}
                     scope={dealsScope}
                     emptyLabel={t('customers.people.detail.empty.deals')}
                     addActionLabel={t('customers.people.detail.actions.addDeal')}
@@ -888,9 +939,10 @@ export default function CustomerPersonDetailPage({ params }: { params?: { id?: s
                   />
                 )
               }
-              if (activeTab === 'addresses') {
+              if (visibleTab === 'addresses') {
                 return (
                   <AddressesSection
+                    readOnly={!access.canManageActivities}
                     entityId={personId}
                     emptyLabel={t('customers.people.detail.empty.addresses')}
                     addActionLabel={t('customers.people.detail.addresses.add')}
@@ -904,9 +956,11 @@ export default function CustomerPersonDetailPage({ params }: { params?: { id?: s
                   />
                 )
               }
-              if (activeTab === 'tasks') {
+              if (visibleTab === 'tasks') {
                 return (
                   <TasksSection
+                    useLegacyReadEndpoint={access.useLegacyTaskRead}
+                    readOnly={!access.canManageInteractions}
                     entityId={personId}
                     initialTasks={data.todos}
                     runGuardedMutation={runMutationWithContext}
@@ -927,12 +981,14 @@ export default function CustomerPersonDetailPage({ params }: { params?: { id?: s
               }
               return null
             })()}
-          </DetailTabsLayout>
+          </DetailTabsLayout> : null}
   
           <div className="space-y-6">
             <div className="space-y-3">
               <h2 className="text-sm font-semibold">{t('customers.people.detail.sections.details')}</h2>
-              <DetailFieldsSection fields={detailFields} />
+              <DetailReadOnly readOnly={!access.canEdit}>
+                <DetailFieldsSection fields={detailFields} />
+              </DetailReadOnly>
               <InjectionSpot
                 spotId={extensionPoints.hosts.personLegacyDetails.spotId}
                 context={injectionContext}
@@ -941,12 +997,14 @@ export default function CustomerPersonDetailPage({ params }: { params?: { id?: s
               />
             </div>
 
-            <CustomDataSection
-              entityIds={[E.customers.customer_entity, E.customers.customer_person_profile]}
-              values={data.customFields ?? {}}
-              onSubmit={handleCustomFieldsSubmit}
-              title={t('customers.people.detail.sections.customFields')}
-            />
+            <DetailReadOnly readOnly={!access.canEdit}>
+              <CustomDataSection
+                entityIds={[E.customers.customer_entity, E.customers.customer_person_profile]}
+                values={data.customFields ?? {}}
+                onSubmit={handleCustomFieldsSubmit}
+                title={t('customers.people.detail.sections.customFields')}
+              />
+            </DetailReadOnly>
   
             <TagsSection
               entityId={data.person.id}

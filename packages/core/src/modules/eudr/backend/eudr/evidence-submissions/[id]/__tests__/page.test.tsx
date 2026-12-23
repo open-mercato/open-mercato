@@ -4,6 +4,7 @@
 import * as React from 'react'
 import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
+import { updateCrud } from '@open-mercato/ui/backend/utils/crud'
 import EditEudrEvidenceSubmissionPage from '../page'
 
 const apiCallMock = jest.fn()
@@ -32,7 +33,7 @@ jest.mock('@open-mercato/ui/primitives/textarea', () => ({
 }))
 
 jest.mock('@open-mercato/ui/backend/utils/crud', () => ({
-  updateCrud: jest.fn(),
+  updateCrud: jest.fn().mockResolvedValue({ ok: true }),
   deleteCrud: jest.fn(),
 }))
 
@@ -52,6 +53,7 @@ jest.mock('@open-mercato/shared/lib/i18n/context', () => {
   const stableTranslate = (key: string) => key
   return {
     useT: () => stableTranslate,
+    useLocale: () => 'pl',
     I18nProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
   }
 })
@@ -138,6 +140,27 @@ describe('EditEudrEvidenceSubmissionPage optimistic-lock snapshot', () => {
     })
     expect(apiCallMock).toHaveBeenCalledTimes(2)
     expect(crudFormPropsCapture.current?.initialValues).toBe(initialValuesBeforeUpload)
+  })
+
+  it('keeps the original version if another editor changed the batch during upload', async () => {
+    apiCallMock
+      .mockResolvedValueOnce({ ok: true, result: { items: [submissionRecord(STALE_UPDATED_AT)] } })
+      .mockResolvedValueOnce({ ok: true, result: { items: [{ ...submissionRecord(FRESH_UPDATED_AT), batchNumber: 'other' }] } })
+    renderWithProviders(<EditEudrEvidenceSubmissionPage params={{ id: 'sub-1' }} />)
+    fireEvent.click(await screen.findByTestId('mock-upload'))
+    await waitFor(() => expect(apiCallMock).toHaveBeenCalledTimes(2))
+    expect(crudFormPropsCapture.current?.optimisticLockUpdatedAt).toBe(STALE_UPDATED_AT)
+  })
+
+  it('submits localized mass as a numeric quantity', async () => {
+    apiCallMock.mockResolvedValueOnce({ ok: true, result: { items: [submissionRecord(STALE_UPDATED_AT)] } })
+    renderWithProviders(<EditEudrEvidenceSubmissionPage params={{ id: 'sub-1' }} />)
+    await screen.findByTestId('mock-upload')
+    const submit = crudFormPropsCapture.current?.onSubmit as (data: Record<string, unknown>) => Promise<void>
+    await submit({ ...submissionRecord(STALE_UPDATED_AT), quantityKg: '132,5' })
+    expect(updateCrud).toHaveBeenCalledWith(
+      'eudr/evidence-submissions', expect.objectContaining({ quantityKg: 132.5 }), expect.anything(),
+    )
   })
 
   it('keeps the loaded snapshot when the refresh call fails', async () => {
