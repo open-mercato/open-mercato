@@ -309,7 +309,7 @@ async function authorizeScheduleReplay(
   const primarySnapshot = commandKind === 'create' ? after : before
   const scheduleId = primarySnapshot?.id ?? before?.id ?? after?.id ?? inputId ?? logEntry?.resourceId ?? null
 
-  const em = ctx.transactionalEm ?? ctx.container.resolve<EntityManager>('em').fork()
+  const em = ctx.transactionalEm ?? ctx.container.resolve<EntityManager>('em')
   const existing = scheduleId ? await em.findOne(ScheduledJob, { id: scheduleId }) : null
 
   const targets: ScheduleAuthorizationTarget[] = []
@@ -317,11 +317,12 @@ async function authorizeScheduleReplay(
   if (before) targets.push(before)
   if (after) targets.push(after)
 
+  let createInputTarget: ScheduleAuthorizationTarget | null = null
   let effectiveRedoUpdateTarget: ScheduleAuthorizationTarget | null = null
   if (operation === 'redo' && inputRecord) {
     if (commandKind === 'create') {
       const base = after ?? existing
-      const createInputTarget: ScheduleAuthorizationTarget = {
+      createInputTarget = {
         scopeType: typeof inputRecord.scopeType === 'string' ? inputRecord.scopeType : (base?.scopeType ?? null),
         tenantId: inputRecord.tenantId !== undefined
           ? (typeof inputRecord.tenantId === 'string' ? inputRecord.tenantId : null)
@@ -360,7 +361,8 @@ async function authorizeScheduleReplay(
 
   const payloadTargets: ScheduleAuthorizationTarget[] = []
   if (operation === 'redo' && commandKind === 'create') {
-    if (after) payloadTargets.push(after)
+    const createTarget = after ?? createInputTarget
+    if (createTarget) payloadTargets.push(createTarget)
   } else if (operation === 'undo' && commandKind === 'update') {
     if (before) payloadTargets.push(before)
   } else if (operation === 'redo' && commandKind === 'update') {

@@ -131,7 +131,7 @@ async function authorizeLegalDocumentReplay(
 
   const inputId = typeof inputRecord?.id === 'string' && inputRecord.id.trim().length > 0 ? inputRecord.id : null
   const docId = primarySnapshot?.id ?? snapshotBefore?.id ?? snapshotAfter?.id ?? inputId ?? logEntry?.resourceId ?? null
-  const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
+  const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager)
   const existing = docId ? await em.findOne(LegalDocument, { id: docId }) : null
 
   // Derive target tenant scope from live row and snapshots, never from logEntry.tenantId,

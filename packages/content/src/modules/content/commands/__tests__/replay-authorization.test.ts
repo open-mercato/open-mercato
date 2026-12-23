@@ -316,5 +316,33 @@ describe('content command replay authorization (issue #13903)', () => {
         } as CommandReplayAuthorizationArgs<unknown>),
       ).resolves.toBeUndefined()
     })
+
+    it('reuses ctx.transactionalEm without calling em.fork during authorizeReplay', async () => {
+      const handler = commandRegistry.get(commandId)!
+      const liveRow = Object.assign(new LegalDocument(), {
+        id: DOC_ID,
+        tenantId: TENANT_A,
+        kind: 'privacy',
+        version: 1,
+        status: 'draft',
+        locales: { en: { title: 'Privacy', markdown: 'Body' } },
+      })
+      const baseEm = makeEm(null)
+      const txEm = makeEm(liveRow)
+      const ctx = makeCtx('tenantAdmin', baseEm)
+      ctx.transactionalEm = txEm as unknown as NonNullable<CommandRuntimeContext['transactionalEm']>
+      const logEntry = legalDocLogEntry(kind, TENANT_A)
+
+      await expect(
+        handler.authorizeReplay!({
+          operation: 'undo',
+          input: logEntry.commandPayload.__redoInput,
+          ctx,
+          logEntry,
+        } as CommandReplayAuthorizationArgs<unknown>),
+      ).resolves.toBeUndefined()
+      expect(txEm.findOne).toHaveBeenCalled()
+      expect(baseEm.fork).not.toHaveBeenCalled()
+    })
   })
 })

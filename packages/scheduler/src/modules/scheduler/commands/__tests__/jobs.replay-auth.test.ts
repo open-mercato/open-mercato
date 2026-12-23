@@ -373,4 +373,24 @@ describe('scheduler.jobs replay authorization (issue #13903)', () => {
       } as CommandReplayAuthorizationArgs<unknown>),
     ).resolves.toBeUndefined()
   })
+
+  it('reuses ctx.transactionalEm without calling em.fork during authorizeReplay', async () => {
+    const commands = loadCommands()
+    const tenantJob = makeSnapshot({ scopeType: 'tenant', tenantId: TENANT_A, organizationId: null })
+    const baseEm = makeEm(null)
+    const txEm = makeEm(tenantJob)
+    const ctx = makeCtx({ sub: 'admin-a', isSuperAdmin: false, tenantId: TENANT_A, orgId: ORG_A }, baseEm)
+    ctx.transactionalEm = txEm as unknown as NonNullable<CommandRuntimeContext['transactionalEm']>
+
+    await expect(
+      commands.update.authorizeReplay!({
+        operation: 'undo',
+        input: { id: JOB_ID },
+        ctx,
+        logEntry: makeLogEntry('update', { scopeType: 'tenant', tenantId: TENANT_A, organizationId: null }),
+      } as CommandReplayAuthorizationArgs<unknown>),
+    ).resolves.toBeUndefined()
+    expect(txEm.findOne).toHaveBeenCalled()
+    expect(baseEm.fork).not.toHaveBeenCalled()
+  })
 })
