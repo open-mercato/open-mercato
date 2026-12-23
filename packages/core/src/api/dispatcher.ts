@@ -307,19 +307,13 @@ export async function checkAuthorization(
       (features) => rbac.userHasAllFeatures(auth.sub, features, featureScope),
     )
     if (!ok) {
-      try {
-        const acl = await rbac.loadAcl(auth.sub, featureScope)
-        logger.warn('Forbidden - missing required features', {
-          method: req.method,
-          requiredFeatureCount: requiredFeatures.length,
-          grantedFeatureCount: acl.features.length,
-        })
-      } catch {
-        reportTelemetryError(
-          new Error('[internal] Failed to record authorization denial'),
-          { module: 'api', code: 'api.denial_logging_failed' },
-        )
-      }
+      emitDiagnosticSafely(() => logger.debug('Forbidden - missing required features', {
+        path: req.nextUrl.pathname,
+        method: req.method,
+        userId: auth.sub,
+        ...featureScope,
+        requiredFeatures,
+      }))
       return NextResponse.json({ error: t('api.errors.forbidden', 'Forbidden'), requiredFeatures }, { status: 403 })
     }
     if (featureContext.adjusted && !isReadHttpMethod(req.method)) {
@@ -518,7 +512,7 @@ export async function extractTenantCandidates(req: NextRequest): Promise<unknown
   return candidates
 }
 
-function observeHeadCleanupFailure(report: () => void): void {
+function emitDiagnosticSafely(report: () => void): void {
   try {
     report()
   } catch {
@@ -530,8 +524,8 @@ async function cancelHeadResponseBody(response: Response): Promise<void> {
   try {
     await response.body?.cancel()
   } catch (error) {
-    observeHeadCleanupFailure(() => logger.error('Failed to cancel suppressed HEAD response body', { err: error }))
-    observeHeadCleanupFailure(() => getTelemetryRuntime()?.reportError(error, { module: 'api', code: 'api.head_body_cancel_failed' }))
+    emitDiagnosticSafely(() => logger.error('Failed to cancel suppressed HEAD response body', { err: error }))
+    emitDiagnosticSafely(() => getTelemetryRuntime()?.reportError(error, { module: 'api', code: 'api.head_body_cancel_failed' }))
   }
 }
 
