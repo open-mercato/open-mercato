@@ -57,23 +57,36 @@ export function DefaultMessageListItem({ message, onClick }: MessageListItemProp
   const subject = message.subject.trim() || t('messages.list.noSubject', '(No subject)')
   const unknownDate = t('messages.unknownDate', 'Unknown date')
   const draftStatusLabel = t('messages.status.draft', 'Draft')
-  const absoluteSentAt = message.isDraft
-    ? null
-    : formatDateTime(message.sentAt, unknownDate, locale, dateLocaleSettings)
-  const sentAtLabel = message.isDraft
-    ? draftStatusLabel
-    : formatSentTime(message.sentAt, unknownDate, locale, dateLocaleSettings)
-  const ariaLabel = message.isDraft
+  const scheduledLabel = message.scheduledAt
+    ? t('messages.detail.scheduledFor', 'Scheduled for {date}', { date: formatDateTime(message.scheduledAt, unknownDate, locale, dateLocaleSettings) })
+    : null
+  const absoluteSentAt = scheduledLabel ?? (
+    message.isDraft
+      ? null
+      : formatDateTime(message.sentAt, unknownDate, locale, dateLocaleSettings)
+  )
+  const sentAtLabel = scheduledLabel ?? (
+    message.isDraft
+      ? draftStatusLabel
+      : formatSentTime(message.sentAt, unknownDate, locale, dateLocaleSettings)
+  )
+  const ariaLabel = scheduledLabel
     ? t('messages.openDraftDetailedA11y', 'Open draft {subject}, {sender}, {status}', {
         subject,
         sender: senderLabel,
-        status: draftStatusLabel,
+        status: scheduledLabel,
       })
-    : t('messages.openMessageDetailedA11y', 'Open message {subject} from {sender}, sent {sentAt}', {
-        subject,
-        sender: senderLabel,
-        sentAt: absoluteSentAt ?? unknownDate,
-      })
+    : message.isDraft
+      ? t('messages.openDraftDetailedA11y', 'Open draft {subject}, {sender}, {status}', {
+          subject,
+          sender: senderLabel,
+          status: draftStatusLabel,
+        })
+      : t('messages.openMessageDetailedA11y', 'Open message {subject} from {sender}, sent {sentAt}', {
+          subject,
+          sender: senderLabel,
+          sentAt: absoluteSentAt ?? unknownDate,
+        })
   const bodyPreview = truncateWords(message.body || '', 16)
 
   return (
@@ -121,7 +134,7 @@ export function DefaultMessageListItem({ message, onClick }: MessageListItemProp
 
         <span
           className={cn('flex-shrink-0 whitespace-nowrap text-xs', message.unread ? 'font-semibold text-foreground' : 'font-normal text-muted-foreground')}
-          title={message.isDraft ? draftStatusLabel : (absoluteSentAt ?? unknownDate)}
+          title={scheduledLabel ?? (message.isDraft ? draftStatusLabel : (absoluteSentAt ?? unknownDate))}
         >
           {sentAtLabel}
         </span>

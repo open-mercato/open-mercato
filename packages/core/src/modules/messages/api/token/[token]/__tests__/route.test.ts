@@ -320,4 +320,29 @@ describe('messages /api/messages/token/[token]', () => {
     expect(em.findOne).toHaveBeenCalledWith(MessageAccessToken, { token: hashAuthToken(legacyRawToken) })
     expect(em.findOne).not.toHaveBeenCalledWith(MessageAccessToken, { token: legacyRawToken })
   })
+
+  it('rejects unsent draft messages with 404 before consuming the access token (#13912)', async () => {
+    const { em, commandBus } = setupContainer(async (entity, where) => {
+      if (entity === MessageAccessToken && where.token === hashAuthToken('draft-tok')) {
+        return { ...createValidToken(), token: hashAuthToken('draft-tok') }
+      }
+      if (entity === Message) {
+        if (where.isDraft === false) return null
+        return { ...createMessage(), isDraft: true }
+      }
+      if (entity === MessageRecipient) return createRecipient()
+      return null
+    })
+
+    const response = await GET(new Request('http://localhost'), { params: { token: 'draft-tok' } })
+
+    expect(response.status).toBe(404)
+    await expect(response.json()).resolves.toEqual({ error: 'Message not found' })
+    expect(em.findOne).toHaveBeenCalledWith(Message, {
+      id: 'message-1',
+      deletedAt: null,
+      isDraft: false,
+    })
+    expect(commandBus.execute).not.toHaveBeenCalled()
+  })
 })

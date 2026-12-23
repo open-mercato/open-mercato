@@ -107,7 +107,7 @@ function ExecutionRecord({
 }) {
   const t = useT()
   const locale = useLocale()
-  const duration = formatRunDuration(execution.enteredAt, execution.exitedAt, execution.executionTimeMs)
+  const duration = formatRunDuration(execution.enteredAt, execution.exitedAt)
   const attempts = typeof execution.retryCount === 'number' ? execution.retryCount + 1 : 1
 
   return (

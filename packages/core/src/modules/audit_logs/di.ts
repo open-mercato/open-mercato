@@ -1,3 +1,9 @@
+import { createCommandRecoveryPrivacyHandler } from './lib/commandRecoveryPrivacy'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { createSafeRecoveryContracts } from '@open-mercato/shared/lib/commands/safe-recovery-contracts'
+import { AuditCommandOperationLedger } from './services/commandOperationLedger'
+import { createCommandRecoveryPurposeKeys } from '@open-mercato/shared/lib/commands/safe-recovery-keys'
+import type { KmsService } from '@open-mercato/shared/lib/encryption/kms'
 import { defineProcessDiRegistrar } from '@open-mercato/shared/lib/di/process-registrar'
 import { asClass, asFunction, asValue } from 'awilix'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
@@ -84,6 +90,10 @@ export function register(container: AppContainer) {
   container.register({
     actionLogService: asClass(ActionLogService).scoped(),
     actionLogHistoryService: asClass(ActionLogService).scoped(),
+    commandOperationLedger: asClass(AuditCommandOperationLedger).scoped(),
+    commandRecoveryPrivacyHandler: asFunction(({ em }: { em: EntityManager }) => createCommandRecoveryPrivacyHandler(em)).scoped().proxy(),
+    commandRecoveryContracts: asValue(createSafeRecoveryContracts([])),
+    commandRecoveryPurposeKeys: asFunction(({ kmsService }: { kmsService: KmsService }) => createCommandRecoveryPurposeKeys(kmsService)).scoped().proxy(),
   })
 
   container.register({

@@ -666,6 +666,9 @@ export class SubmissionService {
       const ajvValid = compiled.ajv(merged)
       if (!ajvValid) {
         const errors = Array.isArray(compiled.ajv.errors) ? compiled.ajv.errors : []
+        if (errors.length > 0 && errors.every((err) => err.keyword === 'pattern')) {
+          validateCompiledFieldRules(compiled, formVersion.schema, merged)
+        }
         throw new SubmissionServiceError('VALIDATION_FAILED', 'Merged payload failed validation.', 422, {
           errors: errors.map((err) => ({
             instancePath: err.instancePath,

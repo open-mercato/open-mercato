@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { normalizeEmbedOrigin } from '../lib/embed-frame-policy'
 import { isNavigableUrl } from '../lib/navigable-url'
+import { findDisallowedFormSchemaKeyword } from '../schema/schema-keywords'
 
 /**
  * Forms module shared Zod primitives + Phase 1b/1c command/API schemas.
@@ -152,6 +153,17 @@ export const formVersionStatusSchema = z.enum(['draft', 'published', 'archived']
 
 const jsonObjectSchema = z.record(z.string(), z.unknown())
 
+const formVersionSchemaObjectSchema = jsonObjectSchema.superRefine((schema, ctx) => {
+  const violation = findDisallowedFormSchemaKeyword(schema)
+  if (violation) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: violation.path,
+      message: violation.message,
+    })
+  }
+})
+
 const supportedLocalesSchema = z.array(localeSchema).min(1).max(20)
 
 /**
@@ -234,7 +246,7 @@ export const formVersionUpdateDraftCommandSchema = z.object({
   ...scopedFields,
   formId: z.string().uuid(),
   versionId: z.string().uuid(),
-  schema: jsonObjectSchema.optional(),
+  schema: formVersionSchemaObjectSchema.optional(),
   uiSchema: jsonObjectSchema.optional(),
   roles: z.array(roleIdentifierSchema).max(50).optional(),
   changelog: optionalChangelog,
@@ -283,7 +295,7 @@ export const formVersionForkRequestSchema = z.object({
 
 /** PATCH /api/forms/:id/versions/:versionId request body. */
 export const formVersionPatchRequestSchema = z.object({
-  schema: jsonObjectSchema.optional(),
+  schema: formVersionSchemaObjectSchema.optional(),
   uiSchema: jsonObjectSchema.optional(),
   roles: z.array(roleIdentifierSchema).max(50).optional(),
   changelog: optionalChangelog,

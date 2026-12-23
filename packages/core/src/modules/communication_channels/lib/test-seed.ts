@@ -135,6 +135,7 @@ export async function createTestSeedPlatformMessage(
     providerKey: string
     threadId?: string
     senderUserId: string
+    recipientUserId?: string | null
     subject?: string
     bodyText?: string
     channelId: string
@@ -163,7 +164,18 @@ export async function createTestSeedPlatformMessage(
       input.organizationId,
     ],
   )) as Array<{ id: string }>
-  return rows[0]?.id ?? null
+  const messageId = rows[0]?.id ?? null
+  if (messageId && input.recipientUserId) {
+    await em.getConnection().execute(
+      `INSERT INTO message_recipients
+         (message_id, recipient_user_id, recipient_type, status, created_at)
+       VALUES
+         (?, ?, 'to', 'unread', now())
+       ON CONFLICT (message_id, recipient_user_id) DO NOTHING`,
+      [messageId, input.recipientUserId],
+    )
+  }
+  return messageId
 }
 
 /**
@@ -182,15 +194,20 @@ export async function deleteTestSeedPlatformMessage(
   },
 ): Promise<void> {
   await em.getConnection().execute(
-    `DELETE FROM messages
-     WHERE id = ?
-       AND (
-         (source_entity_type = 'communication_channels.test_seed_inbound' AND source_entity_id = ?)
-         OR
-         (source_entity_type = 'communication_channels.external_conversation' AND source_entity_id = ?)
-       )
-       AND tenant_id = ?
-       AND organization_id IS NOT DISTINCT FROM ?`,
+    `WITH deleted_messages AS (
+       DELETE FROM messages
+       WHERE id = ?
+         AND (
+           (source_entity_type = 'communication_channels.test_seed_inbound' AND source_entity_id = ?)
+           OR
+           (source_entity_type = 'communication_channels.external_conversation' AND source_entity_id = ?)
+         )
+         AND tenant_id = ?
+         AND organization_id IS NOT DISTINCT FROM ?
+       RETURNING id
+     )
+     DELETE FROM message_recipients
+     WHERE message_id IN (SELECT id FROM deleted_messages)`,
     [
       input.messageId,
       input.channelId,
@@ -342,6 +359,8 @@ async function captureTestSeedMessage(record: TestSeedCapturedMessage): Promise<
  * edit/delete, nor conversation history — so the strict registry validator
  * (`validateAdapterCapabilities`) requires only the core method surface.
  */
+const TEST_SEED_RETRY_AFTER_MS = 120_000
+
 const testSeedCapabilities: ChannelCapabilities = {
   ...baseEmailCapabilities,
   fileSharing: true,
@@ -428,6 +447,23 @@ class TestSeedChannelAdapter implements ChannelAdapter {
     if (injectedFailure) {
       return { externalMessageId: '', conversationId: input.conversationId, status: 'failed', error: injectedFailure }
     }
+    // Delivery-outcome fixtures for the integration harness: a `+ratelimit@`
+    // recipient makes the whole send a transient 429 with a retry time, a
+    // `+reject@` recipient is rejected while the others are accepted.
+    const recipients = (['to', 'cc', 'bcc'] as const).flatMap((role) => {
+      const value = input.metadata?.[role]
+      return Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : []
+    })
+    if (recipients.some((address) => /\+ratelimit@/i.test(address))) {
+      return {
+        externalMessageId: '',
+        status: 'failed',
+        error: 'TEST_SEED_RATE_LIMITED: 429 Too Many Requests',
+        transient: true,
+        retryAt: new Date(Date.now() + TEST_SEED_RETRY_AFTER_MS),
+      }
+    }
+    const rejected = recipients.filter((address) => /\+reject@/i.test(address))
     // Synthesize a deterministic-looking RFC2822-style message id; never touches
     // the network. The delivery worker persists this as the external message id.
     const externalMessageId = `test-seed-${Date.now()}-${Math.random().toString(16).slice(2, 10)}@test-seed.local`
@@ -444,6 +480,19 @@ class TestSeedChannelAdapter implements ChannelAdapter {
       metadata: input.metadata,
       captureCorrelationToken: resolveTestEmailCaptureCorrelationToken() ?? undefined,
     })
+    if (rejected.length > 0) {
+      return {
+        externalMessageId,
+        conversationId: input.conversationId,
+        status: 'failed',
+        error: `TEST_SEED_PARTIALLY_REJECTED: 550 5.1.1 rejected ${rejected.join(', ')}`,
+        metadata: {
+          testSeed: true,
+          accepted: recipients.filter((address) => !rejected.includes(address)),
+          rejected,
+        },
+      }
+    }
     return {
       externalMessageId,
       conversationId: input.conversationId,

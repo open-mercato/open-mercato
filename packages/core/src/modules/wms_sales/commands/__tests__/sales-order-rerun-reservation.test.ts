@@ -68,7 +68,7 @@ describe('wms.sales-order.re-run-reservation', () => {
     await expect(handler!.execute!(input, ctx as never)).resolves.toEqual({ ok: true })
     expect(reRunReservationForOrderMock).toHaveBeenCalledWith(
       { orderId: input.salesOrderId, tenantId: input.tenantId, organizationId: input.organizationId },
-      expect.objectContaining({ resolve: expect.any(Function) }),
+      expect.objectContaining({ container: ctx.container, resolve: expect.any(Function) }),
     )
     expect(deleteByTags).toHaveBeenCalled()
   })

@@ -79,10 +79,7 @@ test.describe('TC-PROM-085: Polish promotion form', () => {
       await page.goto(`/backend/promotions/${fixture.id}`, { waitUntil: 'domcontentloaded' });
       await expect(page.getByText('D-R4-27', { exact: false })).toHaveCount(0);
       await page.getByRole('button', { name: 'Dodaj korzyść', exact: true }).click();
-      await page.getByRole('combobox', { name: 'Kod języka (np. en)' }).click();
-      await page.getByRole('option', { name: 'pl', exact: true }).click();
-      await page.getByRole('button', { name: 'Dodaj język', exact: true }).click();
-      await page.getByPlaceholder('Tekst etykiety').fill('Rabat');
+      await page.getByLabel('Nazwa promocji widoczna dla klienta').fill('Rabat');
 
       const value = page.locator('label').filter({ hasText: /^Wartość$/ }).getByRole('textbox');
       for (const [input, message] of [
@@ -191,10 +188,7 @@ test.describe('TC-PROM-085: Polish promotion form', () => {
       await page.getByRole('button', { name: 'Dodaj korzyść', exact: true }).click();
       const value = page.locator('label').filter({ hasText: /^Wartość$/ }).getByRole('textbox');
       await value.fill('10,5');
-      await page.getByRole('combobox', { name: 'Kod języka (np. en)' }).click();
-      await page.getByRole('option', { name: 'pl', exact: true }).click();
-      await page.getByRole('button', { name: 'Dodaj język', exact: true }).click();
-      await page.getByPlaceholder('Tekst etykiety').fill('Rabat październikowy');
+      await page.getByLabel('Nazwa promocji widoczna dla klienta').fill('Rabat październikowy');
       const treePath = promotionTreePath(promotionId);
       const [savedTree] = await Promise.all([
         page.waitForResponse((response) =>
