@@ -404,7 +404,7 @@ for (const kind of parentKinds) {
       expect(versions.size).toBeGreaterThan(1)
     })
 
-    test('Legacy bridge — formatted phone, unchanged resend, health, matching secondary, null and old-instance cascade', async ({ cp }) => {
+    test('Legacy bridge — formatted phone, unchanged resend, health, matching secondary, null and safe rollback of an old-instance delete', async ({ cp }) => {
       const original = email()
       const primaryPhone = '+1 (415) 555-2671'
       const id = await cp.parent(kind, { primaryEmail: original, primaryPhone })
@@ -439,19 +439,23 @@ for (const kind of parentKinds) {
       expect((await cp.profile(kind, id, { primaryEmail: null })).status()).toBe(200)
       expect((await cp.list(id, { kind: 'email' }))).toMatchObject({ primaries: { email: null }, items: [{ id: first.id, isPrimary: false }] })
       expect(await withClient(async (db) => (await db.query('select deleted_at from customer_contact_points where id = $1', [matching.id])).rows[0].deleted_at)).toBeTruthy()
+      const beforeLegacyDelete = await persistedState(id)
       await withClient(async (db) => {
         await db.query('begin')
         try {
           const table = kind === 'person' ? 'customer_people' : 'customer_companies'
-          await db.query(`delete from ${table} where entity_id = $1`, [id])
-          expect((await db.query('delete from customer_entities where id = $1', [id])).rowCount).toBe(1)
-          await db.query('commit')
-        } catch (error) {
+          const owner = [id, cp.scope.organizationId, cp.scope.tenantId]
+          const scope = 'organization_id = $2 and tenant_id = $3'
+          expect((await db.query(`delete from ${table} where entity_id = $1 and ${scope}`, owner)).rowCount).toBe(1)
+          await expect(db.query(`delete from customer_entities where id = $1 and ${scope}`, owner)).rejects.toMatchObject({
+            code: '23503', constraint: 'customer_contact_points_entity_id_foreign',
+          })
+        } finally {
           await db.query('rollback')
-          throw error
         }
       })
-      expect(await withClient(async (db) => (await db.query('select id from customer_contact_points where entity_id = $1', [id])).rows)).toEqual([])
+      expect(await persistedState(id)).toEqual(beforeLegacyDelete)
+      expect((await detail(cp, kind, id)).primaryPhone).toBe(primaryPhone)
 
       const oldId = await cp.parent(kind, { primaryEmail: original })
       await legacyOnly(oldId)

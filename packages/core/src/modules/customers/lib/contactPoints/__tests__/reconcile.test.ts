@@ -29,6 +29,12 @@ jest.mock('../versions', () => ({
   ...jest.requireActual<typeof import('../versions')>('../versions'), advanceParentVersion: jest.fn(),
 }))
 
+const guards = {
+  child: jest.fn(async () => undefined),
+  parent: jest.fn(async () => undefined),
+  restore: jest.fn(async () => undefined),
+}
+
 const timestamp = new Date('2026-01-02T03:04:05.001Z')
 const parent = Object.assign(new CustomerEntity(), {
   id: 'parent', kind: 'person' as const, organizationId: 'org', tenantId: 'tenant', updatedAt: timestamp,
@@ -76,7 +82,7 @@ describe('reconciliation', () => {
     const { em } = setup([])
     parent.primaryEmail = '  A@Example.com '
     parent.primaryPhone = 'Legacy ext. 1'
-    const changes = await ensureContactProjectionMaterialized(em, parent, ['phone', 'email'])
+    const changes = await ensureContactProjectionMaterialized(em, parent, ['phone', 'email'], { guards })
     expect(changes).toHaveLength(2)
     expect(changes[0]).toMatchObject({
       before: null, change: 'created', after: {
@@ -89,7 +95,7 @@ describe('reconciliation', () => {
     })
     expect(parent.primaryEmail).toBe('  A@Example.com ')
     expect(jest.mocked(advanceParentVersion).mock.calls).toEqual([[em, parent, timestamp]])
-    expect(await ensureContactProjectionMaterialized(em, parent, ['email', 'phone'])).toEqual([])
+    expect(await ensureContactProjectionMaterialized(em, parent, ['email', 'phone'], { guards })).toEqual([])
     expect(advanceParentVersion).toHaveBeenCalledTimes(1)
   })
 
@@ -98,7 +104,7 @@ describe('reconciliation', () => {
     const second = point('second', 'New@Example.com', false)
     const { em, livePrimaryCounts } = setup([first, second])
     parent.primaryEmail = 'new@example.com'
-    const changes = await ensureContactProjectionMaterialized(em, parent, ['email'], { parentVersion: 'caller' })
+    const changes = await ensureContactProjectionMaterialized(em, parent, ['email'], { parentVersion: 'caller', guards })
     expect(livePrimaryCounts).toEqual([0, 1])
     expect(changes.map(({ after }) => [after?.id, after?.isPrimary])).toEqual([['first', false], ['second', true]])
     for (const { before, after } of changes) {
@@ -114,7 +120,7 @@ describe('reconciliation', () => {
     const row = point('secondary', 'work@example.com', false)
     const { em } = setup([row])
     parent.primaryEmail = row.value.toUpperCase()
-    const result = await reconcileKind(em, parent, 'email')
+    const result = await reconcileKind(em, parent, 'email', guards)
     expect(result).toHaveLength(1)
     expect(result[0].after).toMatchObject({ id: row.id, isPrimary: true, value: row.value, deliveryStatus: 'bounced' })
   })
@@ -123,7 +129,7 @@ describe('reconciliation', () => {
     const row = point('prior', 'old@example.com', true)
     const { em } = setup([row])
     parent.primaryEmail = 'replacement@example.com'
-    const [change] = await reconcileKind(em, parent, 'email')
+    const [change] = await reconcileKind(em, parent, 'email', guards)
     expect(change.before).toMatchObject({ id: row.id, value: 'old@example.com', deliveryStatus: 'bounced' })
     expect(change.after).toMatchObject({
       id: row.id, value: parent.primaryEmail, isPrimary: true, type: 'work', deliveryStatus: 'unknown',
@@ -139,7 +145,7 @@ describe('reconciliation', () => {
       stored[0].value = encrypted
       stored[0].normalizedValue = encrypted
     })
-    const [change] = await reconcileKind(em, parent, 'email')
+    const [change] = await reconcileKind(em, parent, 'email', guards)
     expect(stored[0].value).toBe(encrypted)
     expect(change.after).toMatchObject({ id: stored[0].id, value: 'new@example.com', normalizedValue: 'new@example.com' })
     expect(change.before?.value ?? null).toBe(exists ? 'prior@example.com' : null)
@@ -149,19 +155,19 @@ describe('reconciliation', () => {
     const first = point('primary', 'primary@example.com', true)
     const second = point('secondary', 'secondary@example.com', false)
     const { em } = setup([first, second])
-    const changes = await reconcileKind(em, parent, 'email')
+    const changes = await reconcileKind(em, parent, 'email', guards)
     expect(changes).toHaveLength(1)
     expect(changes[0]).toMatchObject({ change: 'deleted', after: { id: first.id, deletedAt: expect.any(String) } })
     expect(second.isPrimary).toBe(false)
-    expect(jest.mocked(applyTombstoneRetention).mock.calls).toEqual([[em, parent, 'email']])
-    expect(await reconcileKind(em, parent, 'email')).toEqual([])
+    expect(jest.mocked(applyTombstoneRetention).mock.calls).toEqual([[em, parent, 'email', guards]])
+    expect(await reconcileKind(em, parent, 'email', guards)).toEqual([])
   })
 
   it('keeps the tombstone version for the deletion event when retention purges the row it just deleted', async () => {
     const first = point('primary', 'primary@example.com', true)
     const { em } = setup([first])
     jest.mocked(applyTombstoneRetention).mockResolvedValueOnce([first.id])
-    const [deleted] = await reconcileKind(em, parent, 'email')
+    const [deleted] = await reconcileKind(em, parent, 'email', guards)
     expect(deleted).toMatchObject({ change: 'deleted', purged: true, before: { updatedAt: timestamp.toISOString() } })
     expect(deleted.after).toMatchObject({ id: first.id, deletedAt: deleted.after?.updatedAt })
     expect(deleted.after!.updatedAt > timestamp.toISOString()).toBe(true)
@@ -177,7 +183,7 @@ describe('reconciliation', () => {
   it('makes no write on an empty requested list', async () => {
     parent.primaryPhone = '+48 600 100 200'
     const { em, manager } = setup([])
-    expect(await ensureContactProjectionMaterialized(em, parent, [])).toEqual([])
+    expect(await ensureContactProjectionMaterialized(em, parent, [], { guards })).toEqual([])
     expect(findWithDecryption).not.toHaveBeenCalled()
     expect(manager.flush).not.toHaveBeenCalled()
     expect(advanceParentVersion).not.toHaveBeenCalled()
@@ -213,8 +219,8 @@ describe('scoped decryption', () => {
   it('refuses to materialize a sealed projection and checks only the requested kind', async () => {
     const { em, manager } = setup([])
     parent.primaryPhone = encrypted
-    await expect(reconcileKind(em, parent, 'email')).resolves.toEqual([])
-    await expect(reconcileKind(em, parent, 'phone')).rejects.toMatchObject({ status: 500 })
+    await expect(reconcileKind(em, parent, 'email', guards)).resolves.toEqual([])
+    await expect(reconcileKind(em, parent, 'phone', guards)).rejects.toMatchObject({ status: 500 })
     expect(reportContactPointUnreadable).toHaveBeenCalledWith(expect.anything(), {
       entityId: parent.id, tenantId: parent.tenantId, organizationId: parent.organizationId, kind: 'phone',
     })
@@ -253,7 +259,7 @@ describe('scoped decryption', () => {
     const { em } = setup([])
     for (const error of [new EncryptionUnavailableError(), new Error('query failed')]) {
       jest.mocked(findWithDecryption).mockRejectedValueOnce(error)
-      await expect(reconcileKind(em, parent, 'email')).rejects.toBe(error)
+      await expect(reconcileKind(em, parent, 'email', guards)).rejects.toBe(error)
     }
     expect(reportContactPointUnreadable).not.toHaveBeenCalled()
   })
@@ -264,10 +270,10 @@ describe('scoped decryption', () => {
     const { em, manager } = setup([first, second])
     second.deliverySource = encrypted
     parent.primaryEmail = 'other@example.com'
-    await expect(reconcileKind(em, parent, 'email')).resolves.toHaveLength(1)
+    await expect(reconcileKind(em, parent, 'email', guards)).resolves.toHaveLength(1)
     parent.primaryEmail = second.value
     const flushed = manager.flush.mock.calls.length
-    await expect(reconcileKind(em, parent, 'email')).rejects.toMatchObject({ status: 500 })
+    await expect(reconcileKind(em, parent, 'email', guards)).rejects.toMatchObject({ status: 500 })
     expect(manager.flush.mock.calls).toHaveLength(flushed)
     expect(first.isPrimary).toBe(true)
   })

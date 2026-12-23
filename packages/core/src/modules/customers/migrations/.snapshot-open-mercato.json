@@ -2498,7 +2498,7 @@
           ],
           "referencedTableName": "public.customer_entities",
           "updateRule": "cascade",
-          "deleteRule": "cascade"
+          "deleteRule": "restrict"
         }
       },
       "comment": null

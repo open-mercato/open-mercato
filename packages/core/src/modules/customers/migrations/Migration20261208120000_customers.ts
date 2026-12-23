@@ -10,7 +10,7 @@ export class Migration20261208120000_customers extends Migration {
     this.addSql(`create index "customer_contact_points_entity_all_idx" on "customer_contact_points" ("entity_id", "kind", "deleted_at");`);
     this.addSql(`create unique index "customer_contact_points_primary_uniq" on "customer_contact_points" ("tenant_id", "organization_id", "entity_id", "kind") where "deleted_at" is null and "is_primary";`);
     this.addSql(`create index "customer_contact_points_entity_idx" on "customer_contact_points" ("tenant_id", "organization_id", "entity_id", "kind") where "deleted_at" is null;`);
-    this.addSql(`alter table "customer_contact_points" add constraint "customer_contact_points_entity_id_foreign" foreign key ("entity_id") references "customer_entities" ("id") on update cascade on delete cascade;`);
+    this.addSql(`alter table "customer_contact_points" add constraint "customer_contact_points_entity_id_foreign" foreign key ("entity_id") references "customer_entities" ("id") on update cascade on delete restrict;`);
     this.addSql(buildEncryptionMapBackfillSql({
       entityId: 'customers:customer_contact_point',
       fields: [{ field: 'value' }, { field: 'normalized_value' }, { field: 'delivery_source' }],

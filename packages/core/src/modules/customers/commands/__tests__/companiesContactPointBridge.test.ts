@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { asValue, createContainer } from 'awilix'
 import { LockMode } from '@mikro-orm/core'
 import { commandRegistry, type CommandRuntimeContext, type CommandUndoLogEntry } from '@open-mercato/shared/lib/commands'
+import { resolveRedoSnapshot } from '@open-mercato/shared/lib/commands/redo'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
@@ -196,6 +197,10 @@ it('creates primary email and phone with private replay data and value-free even
   expect(Object.keys(created.result).sort()).toEqual(['companyId', 'entityId', 'relationshipTypes'])
   expect(created.result).toMatchObject({ relationshipTypes: { before: [], after: [], changed: false } })
   expect(created.logEntry.snapshotAfter).not.toHaveProperty('contactPoints')
+  expect(created.logEntry.snapshotAfter).toHaveProperty('entity.id', created.result.entityId)
+  const legacyRedo = resolveRedoSnapshot(created.logEntry)
+  expect(legacyRedo).toMatchObject({ contactPointsVersion: 1, count: 2 })
+  expect(legacyRedo).not.toHaveProperty('entity')
   expect(extractUndoPayload<{ contactPoints: ParentContactLog }>(created.logEntry)?.contactPoints)
     .toMatchObject({ version: 1, created: expect.any(Array) })
   expect(childEventIds('created')).toEqual(ids)
@@ -326,6 +331,10 @@ it('restores a full deleted set, emits live IDs only, and fences a later child o
   contactEvents.mockClear()
   const deleted = await remove()
   expect(JSON.stringify(deleted.logEntry.snapshotBefore)).not.toContain(hidden)
+  expect(deleted.logEntry.snapshotBefore).toHaveProperty('entity.id', input.body.id)
+  const legacyBefore = extractUndoPayload<{ before: unknown }>(deleted.logEntry)?.before
+  expect(legacyBefore).toMatchObject({ contactPointsVersion: 1, count: 52 })
+  expect(legacyBefore).not.toHaveProperty('entity')
   expect(JSON.stringify(deleted.result)).not.toContain(privateSource)
   expect(childEventIds('deleted')).toEqual(liveIds.sort())
   checkFeatures.mockResolvedValue(false)

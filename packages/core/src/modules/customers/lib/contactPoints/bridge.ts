@@ -8,6 +8,7 @@ import {
 import { getUniqueViolationConstraint } from '@open-mercato/shared/lib/db/pg-errors'
 import { CustomerContactPoint, type CustomerEntity } from '../../data/entities'
 import { buildContactPointIdentity, contactPointIdentityKey, type ContactPointIdentity } from './canonical'
+import type { ContactPointGuards } from './cascadeGuards'
 import { CONTACT_POINT_KINDS, type ContactPointKind } from './constants'
 import {
   contactPointPrimaryInvariant, contactPointReplayConflict, contactPointVersionConflict, reportContactPointPrimaryInvariant,
@@ -150,6 +151,7 @@ async function mapBridgeConstraint(error: unknown): Promise<never> {
 
 export async function applyLegacyContactProjection(
   em: EntityManager, parent: CustomerEntity, { kind, value, redoIds }: { kind: ContactPointKind; value: string | null; redoIds?: RedoIds },
+  guards: ContactPointGuards,
 ): Promise<BridgeGroup & { changes: ContactPointRowChange[] }> {
   const live = await loadLiveContactPoints(em, parent, kind, 'identity')
   const transitions = planLegacyBridge(live, kind, value)
@@ -160,11 +162,19 @@ export async function applyLegacyContactProjection(
   const softDeletedIds: string[] = []
   const purgedIds: string[] = []
   for (const { id, action } of transitions) {
+    if (!id) continue
+    if (action === 'soft-delete') await guards.child({ operation: 'delete', id })
+    else if (action === 'overwrite' && identity) await guards.child({ operation: 'update', id, value: identity.value })
+    else await guards.child({ operation: 'update', id, isPrimary: action === 'promote' })
+  }
+  for (const { id, action } of transitions) {
     if (action === 'create') {
       if (!identity) throw new Error('[internal] Missing primary contact point identity')
+      const createdId = redoIds?.[kind] ?? randomUUID()
+      await guards.child({ operation: 'create', id: createdId, kind, value: identity.value, isPrimary: true })
       const now = nextVersion(null)
       const row = em.create(CustomerContactPoint, {
-        ...identity, id: redoIds?.[kind] ?? randomUUID(), entity: parent, tenantId: parent.tenantId, organizationId: parent.organizationId,
+        ...identity, id: createdId, entity: parent, tenantId: parent.tenantId, organizationId: parent.organizationId,
         kind, type: null, isPrimary: true, deliveryStatus: 'unknown', deliveryStatusAt: null, deliverySource: null,
         deletedAt: null, createdAt: now, updatedAt: now,
       })
@@ -186,7 +196,7 @@ export async function applyLegacyContactProjection(
       changes.push({ before, after: snapshotContactPoint(row, parent.kind), change: row.deletedAt ? 'deleted' : 'updated' })
     }
     await em.flush().catch(mapBridgeConstraint)
-    if (action === 'soft-delete' && id && (await applyTombstoneRetention(em, parent, kind)).includes(id)) {
+    if (action === 'soft-delete' && id && (await applyTombstoneRetention(em, parent, kind, guards)).includes(id)) {
       purgedIds.push(id)
       changes[changes.length - 1].purged = true
     }
@@ -194,8 +204,8 @@ export async function applyLegacyContactProjection(
   return { ...groupSnapshots(changes), createdIds, softDeletedIds, ...(purgedIds.length ? { purgedIds } : {}), transitions, changes }
 }
 
-export function reconcileBeforeLegacyWrite(em: EntityManager, parent: CustomerEntity, kinds: readonly ContactPointKind[]) {
-  return ensureContactProjectionMaterialized(em, parent, kinds, { parentVersion: 'caller' }).catch(mapBridgeConstraint)
+export function reconcileBeforeLegacyWrite(em: EntityManager, parent: CustomerEntity, kinds: readonly ContactPointKind[], guards: ContactPointGuards) {
+  return ensureContactProjectionMaterialized(em, parent, kinds, { parentVersion: 'caller', guards }).catch(mapBridgeConstraint)
 }
 
 export async function validateLiveSiblingSet(rows: readonly Sibling[]): Promise<void> {
@@ -206,12 +216,13 @@ export async function validateLiveSiblingSet(rows: readonly Sibling[]): Promise<
 
 export async function createParentContactPoints(
   em: EntityManager, parent: CustomerEntity,
-  projection: Record<ContactPointKind, string | null> = { email: readProjection(parent, 'email'), phone: readProjection(parent, 'phone') },
+  projection: Record<ContactPointKind, string | null>,
+  guards: ContactPointGuards,
 ) {
   const changes: ContactPointRowChange[] = []
   for (const kind of CONTACT_POINT_KINDS) {
     const value = projection[kind]
-    if (value !== null) changes.push(...(await applyLegacyContactProjection(em, parent, { kind, value })).changes)
+    if (value !== null) changes.push(...(await applyLegacyContactProjection(em, parent, { kind, value }, guards)).changes)
   }
   return { created: groupSnapshots(changes).after, changes }
 }
@@ -299,7 +310,8 @@ export type PreparedLegacyUpdate = {
 }
 
 export async function prepareLegacyUpdate(
-  em: EntityManager, parent: CustomerEntity, input: ProjectionKeys, normalize: LegacyNormalizer, replay?: LegacyUpdateReplay,
+  em: EntityManager, parent: CustomerEntity, input: ProjectionKeys, normalize: LegacyNormalizer, replay: LegacyUpdateReplay | undefined,
+  guards: ContactPointGuards,
 ): Promise<PreparedLegacyUpdate> {
   if (replay) await fenceBridgeReplay(em, parent, replay, 'redo')
   for (const kind of CONTACT_POINT_KINDS) {
@@ -315,7 +327,7 @@ export async function prepareLegacyUpdate(
     if (id) redoIds[kind] = id
     return { kind, projection: { before: readProjection(parent, kind), after: normalize(kind, input[projectionKey[kind]] ?? null) } }
   })
-  const reconciled = changed.length ? await reconcileBeforeLegacyWrite(em, parent, changed) : []
+  const reconciled = changed.length ? await reconcileBeforeLegacyWrite(em, parent, changed, guards) : []
   return { kinds, reconciled, redoIds }
 }
 
@@ -323,11 +335,11 @@ export function writeLegacyUpdateProjections(parent: CustomerEntity, prepared: P
   for (const { kind, projection } of prepared.kinds) setProjection(parent, kind, projection.after)
 }
 
-export async function finishLegacyUpdate(em: EntityManager, parent: CustomerEntity, prepared: PreparedLegacyUpdate) {
+export async function finishLegacyUpdate(em: EntityManager, parent: CustomerEntity, prepared: PreparedLegacyUpdate, guards: ContactPointGuards) {
   const log: LegacyUpdateLog = { version: 1, kinds: {} }
   const changes = [...prepared.reconciled]
   for (const { kind, projection } of prepared.kinds) {
-    const { changes: bridgedChanges, ...bridged } = await applyLegacyContactProjection(em, parent, { kind, value: projection.after, redoIds: prepared.redoIds })
+    const { changes: bridgedChanges, ...bridged } = await applyLegacyContactProjection(em, parent, { kind, value: projection.after, redoIds: prepared.redoIds }, guards)
     const repaired = prepared.reconciled.filter(change => (change.after ?? change.before)?.kind === kind)
     log.kinds[kind] = { projection, reconciled: groupSnapshots(repaired), bridged }
     changes.push(...bridgedChanges)
@@ -335,9 +347,10 @@ export async function finishLegacyUpdate(em: EntityManager, parent: CustomerEnti
   return { log, changes }
 }
 
-export async function undoLegacyUpdate(em: EntityManager, parent: CustomerEntity, replay: LegacyUpdateReplay) {
+export async function undoLegacyUpdate(em: EntityManager, parent: CustomerEntity, replay: LegacyUpdateReplay, guards: ContactPointGuards) {
   const updates = await fenceBridgeReplay(em, parent, replay, 'undo')
   const changes: ContactPointRowChange[] = []
+  for (const { current, desired } of updates) await guards.restore(current.id, desired, true)
   updates.sort((left, right) => Number(!!left.desired?.isPrimary) - Number(!!right.desired?.isPrimary))
   for (const { current, before, desired } of updates) {
     if (desired) {
@@ -350,7 +363,7 @@ export async function undoLegacyUpdate(em: EntityManager, parent: CustomerEntity
     await em.flush().catch(mapBridgeConstraint)
   }
   const historical = CONTACT_POINT_KINDS.filter(kind => replay[kind] && !replay[kind]?.bridged)
-  if (historical.length) changes.push(...await reconcileBeforeLegacyWrite(em, parent, historical))
+  if (historical.length) changes.push(...await reconcileBeforeLegacyWrite(em, parent, historical, guards))
   for (const kind of CONTACT_POINT_KINDS) {
     const delta = replay[kind]
     if (delta) setProjection(parent, kind, delta.projection.before)
@@ -359,7 +372,7 @@ export async function undoLegacyUpdate(em: EntityManager, parent: CustomerEntity
     await em.flush()
     for (const kind of historical) {
       const { projection } = replay[kind]!
-      changes.push(...(await applyLegacyContactProjection(em, parent, { kind, value: projection.before })).changes)
+      changes.push(...(await applyLegacyContactProjection(em, parent, { kind, value: projection.before }, guards)).changes)
     }
   }
   return changes

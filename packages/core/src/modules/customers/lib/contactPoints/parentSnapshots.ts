@@ -1,9 +1,12 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
-import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import type { CommandRuntimeContext, CommandUndoLogEntry } from '@open-mercato/shared/lib/commands'
+import { extractUndoPayload, type UndoDateRevivalOptions } from '@open-mercato/shared/lib/commands/undo'
 import { getUniqueViolationConstraint } from '@open-mercato/shared/lib/db/pg-errors'
 import { CustomerContactPoint, CustomerEntity } from '../../data/entities'
 import { assertContactPointOrganizationScope, parentKindFeatures } from './access'
+import type { ParentContactLog } from './bridge'
+import type { ContactPointGuards } from './cascadeGuards'
 import { CONTACT_POINT_KINDS } from './constants'
 import {
   contactPointNotFound, contactPointPrimaryInvariant, contactPointReplayConflict,
@@ -15,6 +18,40 @@ import { contentEqualsSnapshot, restoreContactPoint, snapshotContactPoint } from
 import type { ContactPointRowChange, ContactPointSnapshot } from './types'
 
 type ParentIdentity = Pick<CustomerEntity, 'id' | 'kind' | 'tenantId' | 'organizationId'>
+
+type ParentRestorePayload = { before?: unknown; after?: unknown; contactPoints?: ParentContactLog }
+
+function restoreRows(contacts: ParentContactLog | undefined, field: 'before' | 'after') {
+  if (!contacts) return undefined
+  if (field === 'before' && 'rows' in contacts) return contacts.rows
+  if (field === 'after' && 'created' in contacts) return contacts.created
+  return undefined
+}
+
+export function encodeParentRestore<Payload extends ParentRestorePayload>(undo: Payload) {
+  const field = undo.before ? 'before' : 'after'
+  const rows = restoreRows(undo.contactPoints, field)
+  if (!rows?.length) return undo
+  return { ...undo, [field]: { contactPointsVersion: 1, count: rows.length, snapshot: undo[field] } }
+}
+
+export async function readParentRestore<Payload extends ParentRestorePayload>(
+  logEntry: CommandUndoLogEntry, options?: UndoDateRevivalOptions,
+): Promise<Payload | null> {
+  const undo = extractUndoPayload<ParentRestorePayload>(logEntry)
+  if (!undo) return null
+  const field = undo.before ? 'before' : 'after'
+  const stored = undo[field]
+  if (!stored || typeof stored !== 'object' || !('contactPointsVersion' in stored)) {
+    return extractUndoPayload<Payload>(logEntry, options)
+  }
+  const rows = restoreRows(undo.contactPoints, field)
+  if (stored.contactPointsVersion !== 1 || !('snapshot' in stored) || !stored.snapshot ||
+      !('count' in stored) || !Array.isArray(rows) || !rows.length || rows.length !== stored.count) {
+    throw await contactPointReplayConflict()
+  }
+  return extractUndoPayload<Payload>({ commandPayload: { undo: { ...undo, [field]: stored.snapshot } } }, options)
+}
 
 function belongsToParent(row: ContactPointSnapshot, parent: ParentIdentity) {
   return row.entityId === parent.id && row.parentKind === parent.kind
@@ -31,10 +68,11 @@ export async function snapshotParentContactPoints(em: EntityManager, parent: Cus
 }
 
 export async function removeParentContactPoints(
-  em: EntityManager, parent: ParentIdentity, rows: readonly ContactPointSnapshot[],
+  em: EntityManager, parent: ParentIdentity, rows: readonly ContactPointSnapshot[], guards: ContactPointGuards,
 ): Promise<ContactPointRowChange[]> {
   if (!rows.length) return []
   if (!rows.every(row => belongsToParent(row, parent))) throw await contactPointNotFound()
+  for (const row of rows) await guards.child({ operation: 'delete', id: row.id })
   const deleted = await em.nativeDelete(CustomerContactPoint, {
     entity: parent.id, tenantId: parent.tenantId, organizationId: parent.organizationId, id: { $in: rows.map(row => row.id) },
   })
@@ -83,7 +121,7 @@ export async function rethrowParentContactRestoreError(error: unknown, snapshots
 }
 
 export async function restoreAbsentParentContactPoints(
-  em: EntityManager, snapshots: readonly ContactPointSnapshot[], expectedParent?: ParentIdentity,
+  em: EntityManager, snapshots: readonly ContactPointSnapshot[], expectedParent: ParentIdentity | undefined, guards: ContactPointGuards,
 ): Promise<ContactPointRowChange[]> {
   const first = snapshots[0]
   const parent = expectedParent ?? (first
@@ -96,6 +134,7 @@ export async function restoreAbsentParentContactPoints(
   })
   if (existing > 0) throw await contactPointReplayConflict()
   if (!snapshots.length) return []
+  for (const snapshot of snapshots) await guards.restore(snapshot.id, snapshot, false)
   try {
     for (const snapshot of snapshots) {
       const row = new CustomerContactPoint()

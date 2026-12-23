@@ -2,7 +2,6 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import {
   beginTransactionLifetime, completeTransactionLifetime, onTransactionLifetimeComplete, type TransactionOutcome,
 } from '@open-mercato/shared/lib/commands/transaction-lifetime'
-import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CustomerContactPoint, CustomerEntity } from '../../../data/entities'
@@ -19,12 +18,17 @@ import { advanceParentVersion } from '../versions'
 import * as reconciliation from '../reconcile'
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({ findWithDecryption: jest.fn() }))
-jest.mock('@open-mercato/shared/lib/crud/route-mutation-guard', () => ({ runRouteMutationGuards: jest.fn() }))
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({ translate: (key: string) => key }),
 }))
 jest.mock('../retention', () => ({ applyTombstoneRetention: jest.fn(async () => []) }))
 jest.mock('../versions', () => ({ ...jest.requireActual('../versions'), advanceParentVersion: jest.fn() }))
+
+const guards = {
+  child: jest.fn(async () => undefined),
+  parent: jest.fn(async () => undefined),
+  restore: jest.fn(async () => undefined),
+}
 
 const initial = new Date('2099-01-02T03:04:05.100Z')
 const encrypted = 'AAAAAAAAAAAAAAAA:AQ==:AAAAAAAAAAAAAAAAAAAAAA==:v1'
@@ -72,11 +76,11 @@ function setup() {
   }
   const em = manager as unknown as EntityManager
   const apply = (value: string | null, kind: ContactPointKind = 'email', redoIds?: Partial<Record<ContactPointKind, string>>) =>
-    applyLegacyContactProjection(em, parent, { kind, value, redoIds })
+    applyLegacyContactProjection(em, parent, { kind, value, redoIds }, guards)
   async function update(input: { primaryEmail?: string | null; primaryPhone?: string | null }, replay?: LegacyUpdateReplay) {
-    const prepared = await prepareLegacyUpdate(em, parent, input, companySpelling, replay)
+    const prepared = await prepareLegacyUpdate(em, parent, input, companySpelling, replay, guards)
     writeLegacyUpdateProjections(parent, prepared)
-    return finishLegacyUpdate(em, parent, prepared)
+    return finishLegacyUpdate(em, parent, prepared, guards)
   }
   return { em, manager, parent, rows, add, apply, update, primaryIds }
 }
@@ -97,8 +101,8 @@ describe('legacy contact projection', () => {
     const { parent, rows, em, apply } = setup()
     parent.primaryEmail = oldEmail
     const repair = jest.spyOn(reconciliation, 'ensureContactProjectionMaterialized')
-    const repaired = await reconcileBeforeLegacyWrite(em, parent, ['email'])
-    expect(repair).toHaveBeenCalledWith(em, parent, ['email'], { parentVersion: 'caller' })
+    const repaired = await reconcileBeforeLegacyWrite(em, parent, ['email'], guards)
+    expect(repair).toHaveBeenCalledWith(em, parent, ['email'], { parentVersion: 'caller', guards })
     expect(advanceParentVersion).not.toHaveBeenCalled()
     const id = repaired[0].after!.id
     const transitions = [{ id, action: 'overwrite' }]
@@ -109,7 +113,8 @@ describe('legacy contact projection', () => {
     expect(bridge.before).toEqual([repaired[0].after])
     expect(bridge.after[0]).toMatchObject({ id, value: newEmail, parentKind: 'company' })
     expect(Date.parse(bridge.after[0].updatedAt)).toBeGreaterThan(Date.parse(bridge.before[0].updatedAt))
-    expect(runRouteMutationGuards).not.toHaveBeenCalled()
+    expect(guards.child).toHaveBeenNthCalledWith(1, { operation: 'create', id, kind: 'email', value: oldEmail, isPrimary: true })
+    expect(guards.child).toHaveBeenNthCalledWith(2, { operation: 'update', id, value: newEmail })
   })
 
   it('preserves the exact stored value, version and health for a spelling-only change', async () => {
@@ -169,7 +174,7 @@ describe('legacy contact projection', () => {
     expect(result.transitions).toEqual(transitions)
     expect(result.softDeletedIds).toEqual(['primary'])
     expect(result.changes[0]).toMatchObject({ change: 'deleted', after: { id: 'primary', deletedAt: result.after[0].updatedAt } })
-    expect(applyTombstoneRetention).toHaveBeenCalledWith(em, parent, 'email')
+    expect(applyTombstoneRetention).toHaveBeenCalledWith(em, parent, 'email', guards)
     expect(secondary).toMatchObject({ isPrimary: false, deletedAt: null, updatedAt: initial })
     expect((await apply(null)).transitions).toEqual([])
   })
@@ -200,7 +205,8 @@ describe('legacy contact projection', () => {
     await update({ primaryEmail: null })
     expect(parent.primaryEmail).toBeNull()
     expect(rows.filter(row => !row.deletedAt)).toHaveLength(50)
-    expect(runRouteMutationGuards).not.toHaveBeenCalled()
+    expect(guards.child).toHaveBeenCalledTimes(3)
+    expect(guards.child).toHaveBeenLastCalledWith({ operation: 'delete', id: rows.find(row => row.deletedAt)?.id })
   })
 
   it('reads identity only for siblings and checks provenance on every row entering the log', async () => {
@@ -235,7 +241,7 @@ describe('parent update replay', () => {
     expect(reconciled.before).toEqual([])
     expect(reconciled.after).toEqual(bridged.before)
     const id = rows[0].id
-    const undone = await undoLegacyUpdate(em, parent, log.kinds)
+    const undone = await undoLegacyUpdate(em, parent, log.kinds, guards)
     expect(rows).toHaveLength(1)
     expect(rows[0]).toMatchObject({ id, value: oldEmail })
     expect(parent.primaryEmail).toBe(oldEmail)
@@ -244,7 +250,7 @@ describe('parent update replay', () => {
     expect(changes).toHaveLength(1)
     expect(nextLog.kinds.email!.reconciled).toEqual({ before: [], after: [] })
     expect(nextLog.kinds.email!.bridged.after[0].id).toBe(id)
-    await undoLegacyUpdate(em, parent, nextLog.kinds)
+    await undoLegacyUpdate(em, parent, nextLog.kinds, guards)
     expect(parent.primaryEmail).toBe(oldEmail)
   })
 
@@ -258,7 +264,7 @@ describe('parent update replay', () => {
     expect(bridged).toMatchObject({ softDeletedIds: ['old'], purgedIds: ['old'], after: [] })
     expect(bridged.before.map(row => row.id)).toEqual(['old'])
     expect(changes).toEqual([expect.objectContaining({ change: 'deleted', purged: true, after: expect.objectContaining({ id: 'old' }) })])
-    await expect(undoLegacyUpdate(em, parent, log.kinds)).rejects.toMatchObject({ status: 409 })
+    await expect(undoLegacyUpdate(em, parent, log.kinds, guards)).rejects.toMatchObject({ status: 409 })
     expect(parent.primaryEmail).toBeNull()
   })
 
@@ -268,7 +274,7 @@ describe('parent update replay', () => {
     add('old', oldEmail, true)
     add('new', newEmail, false)
     const { log } = await update({ primaryEmail: newEmail })
-    await undoLegacyUpdate(em, parent, log.kinds)
+    await undoLegacyUpdate(em, parent, log.kinds, guards)
     expect(primaryIds.at(-1)).toEqual(['old'])
     expect(parent.primaryEmail).toBe(oldEmail)
   })
@@ -285,11 +291,11 @@ describe('parent update replay', () => {
     parent.primaryEmail = oldEmail
     const { log } = await update({ primaryEmail: newEmail })
     const duplicate = add('old-copy', oldEmail, false)
-    await expect(undoLegacyUpdate(em, parent, log.kinds)).rejects.toMatchObject({ status: 409 })
+    await expect(undoLegacyUpdate(em, parent, log.kinds, guards)).rejects.toMatchObject({ status: 409 })
     expect(parent.primaryEmail).toBe(newEmail)
     expect(rows[0].value).toBe(newEmail)
     rows.splice(rows.indexOf(duplicate), 1)
-    await undoLegacyUpdate(em, parent, log.kinds)
+    await undoLegacyUpdate(em, parent, log.kinds, guards)
     add('new-copy', newEmail, false)
     await expect(update({ primaryEmail: newEmail }, log.kinds)).rejects.toMatchObject({ status: 409 })
     expect(rows[0].value).toBe(oldEmail)
@@ -301,10 +307,10 @@ describe('parent update replay', () => {
     parent.primaryEmail = oldEmail
     add('primary', oldEmail, true)
     const { log } = await update({ primaryEmail: null })
-    expect((await undoLegacyUpdate(em, parent, log.kinds))[0].change).toBe('created')
+    expect((await undoLegacyUpdate(em, parent, log.kinds, guards))[0].change).toBe('created')
     const redo = await update({ primaryEmail: null }, log.kinds)
     rows.length = 0
-    await expect(undoLegacyUpdate(em, parent, redo.log.kinds)).rejects.toMatchObject({ status: 409 })
+    await expect(undoLegacyUpdate(em, parent, redo.log.kinds, guards)).rejects.toMatchObject({ status: 409 })
     expect(parent.primaryEmail).toBeNull()
   })
 
@@ -312,7 +318,7 @@ describe('parent update replay', () => {
     const { em, rows, parent, update } = setup()
     const { log } = await update({ primaryEmail: oldEmail })
     const id = rows[0].id
-    await undoLegacyUpdate(em, parent, log.kinds)
+    await undoLegacyUpdate(em, parent, log.kinds, guards)
     expect(rows).toHaveLength(0)
     await update({ primaryEmail: oldEmail }, log.kinds)
     expect(rows[0].id).toBe(id)
@@ -326,15 +332,15 @@ describe('parent update replay', () => {
     const { log } = await update(input)
     manager.flush.mockClear()
     parent.primaryPhone = 'other'
-    await expect(undoLegacyUpdate(em, parent, log.kinds)).rejects.toMatchObject({ status: 409 })
+    await expect(undoLegacyUpdate(em, parent, log.kinds, guards)).rejects.toMatchObject({ status: 409 })
     parent.primaryPhone = 'ext 2'
     const phone = rows.find(row => row.kind === 'phone')!
     const version = phone.updatedAt
     phone.updatedAt = new Date(version.getTime() + 1)
-    await expect(undoLegacyUpdate(em, parent, log.kinds)).rejects.toMatchObject({ status: 409 })
+    await expect(undoLegacyUpdate(em, parent, log.kinds, guards)).rejects.toMatchObject({ status: 409 })
     expect(manager.flush).not.toHaveBeenCalled()
     phone.updatedAt = version
-    await undoLegacyUpdate(em, parent, log.kinds)
+    await undoLegacyUpdate(em, parent, log.kinds, guards)
     manager.flush.mockClear()
     phone.deliverySource = 'changed'
     await expect(update(input, log.kinds)).rejects.toMatchObject({ status: 409 })
@@ -358,7 +364,7 @@ describe('parent update replay', () => {
     const { em, parent, rows, update } = setup()
     parent.primaryEmail = newEmail
     const replay = { email: { projection: { before: oldEmail, after: newEmail } } }
-    const changes = await undoLegacyUpdate(em, parent, replay)
+    const changes = await undoLegacyUpdate(em, parent, replay, guards)
     expect(changes.map(change => change.change)).toEqual(['created', 'updated'])
     expect(rows[0].value).toBe(oldEmail)
     rows.length = 0

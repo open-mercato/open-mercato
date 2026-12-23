@@ -143,12 +143,15 @@ import {
   assertDeleteRedoSafe,
   assertParentRestorable,
   authorizeAbsentParentRestore,
+  encodeParentRestore,
+  readParentRestore,
   removeParentContactPoints,
   rethrowParentContactRestoreError,
   restoreAbsentParentContactPoints,
   snapshotParentContactPoints,
 } from '../lib/contactPoints/parentSnapshots'
 import { assertContactProjectionReadable } from '../lib/contactPoints/reconcile'
+import { contactPointGuards } from '../lib/contactPoints/cascadeGuards'
 import { emitContactPointEvents } from '../lib/contactPoints/events'
 import type { ContactPointSnapshot } from '../lib/contactPoints/types'
 
@@ -987,7 +990,7 @@ const createCompanyCommand: CommandHandler<
         em.persist(profile)
       },
       async () => {
-        const points = await createParentContactPoints(em, entity, { email: parsed.primaryEmail ?? null, phone: primaryPhone })
+        const points = await createParentContactPoints(em, entity, { email: parsed.primaryEmail ?? null, phone: primaryPhone }, contactPointGuards(em, ctx, entity))
         created = points.created
         emitContactPointEvents(em, ctx, points.changes)
         createdIdentifiers = stageInitialIdentifiers(em, identifierScope(entity), entries)
@@ -1043,17 +1046,17 @@ const createCompanyCommand: CommandHandler<
       organizationId: snapshot?.entity.organizationId ?? null,
       snapshotAfter: snapshot ?? null,
       payload: {
-        undo: {
+        undo: encodeParentRestore({
           after: snapshot,
           relationshipTypes: result.relationshipTypes,
           contactPoints: parentContactLog(result),
           identifiers: companyIdentifierSnapshots.get(result),
-        } satisfies CompanyUndoPayload,
+        } satisfies CompanyUndoPayload),
       },
     }
   },
   undo: async ({ logEntry, ctx }) => {
-    const payload = extractUndoPayload<CompanyUndoPayload>(logEntry, CUSTOMER_ENTITY_UNDO_DATE_OPTIONS)
+    const payload = await readParentRestore<CompanyUndoPayload>(logEntry, CUSTOMER_ENTITY_UNDO_DATE_OPTIONS)
     const entityId = logEntry?.resourceId
     if (!entityId) return
     const em = ctx.transactionalEm ?? ctx.container.resolve<EntityManager>('em').fork()
@@ -1079,7 +1082,7 @@ const createCompanyCommand: CommandHandler<
       const indexDeletes = await loadEntityChildIndexEntries(em, entity)
       const created = payload?.contactPoints && 'created' in payload.contactPoints ? payload.contactPoints.created : []
       await assertCreateUndoSafe(em, entity, created)
-      const changes = await removeParentContactPoints(em, entity, created)
+      const changes = await removeParentContactPoints(em, entity, created, contactPointGuards(em, ctx, entity))
       emitContactPointEvents(em, ctx, changes)
       if (indexDeletes.length || await em.count(CustomerLabelAssignment, { entity, ...scope })
         || await em.count(CustomerPersonCompanyLink, deletedPersonLinks)) {
@@ -1123,7 +1126,8 @@ const createCompanyCommand: CommandHandler<
     })
   },
   redo: async ({ logEntry, ctx }) => {
-    const redoSnapshot = resolveRedoSnapshot<CompanySnapshot>(logEntry)
+    const payload = await readParentRestore<CompanyUndoPayload>(logEntry)
+    const redoSnapshot = payload?.after ?? resolveRedoSnapshot<CompanySnapshot>(logEntry)
     if (!redoSnapshot) {
       throw new CrudHttpError(400, { error: '[internal] redo snapshot unavailable for company create' })
     }
@@ -1135,7 +1139,6 @@ const createCompanyCommand: CommandHandler<
     const em = ctx.transactionalEm ?? ctx.container.resolve<EntityManager>('em').fork({ flushMode: FlushMode.COMMIT })
     ensureTenantScope(ctx, after.entity.tenantId)
     ensureOrganizationScope(ctx, after.entity.organizationId)
-    const payload = extractUndoPayload<CompanyUndoPayload>(logEntry)
     const created = payload?.contactPoints && 'created' in payload.contactPoints ? payload.contactPoints.created : []
     await redactRestoredNextInteractionName(em, after.entity)
     let restoredEntity!: CustomerEntity
@@ -1150,7 +1153,7 @@ const createCompanyCommand: CommandHandler<
         restoredProfile = restored.profile
       },
       async () => {
-        emitContactPointEvents(em, ctx, await restoreAbsentParentContactPoints(em, created, restoredEntity))
+        emitContactPointEvents(em, ctx, await restoreAbsentParentContactPoints(em, created, restoredEntity, contactPointGuards(em, ctx, restoredEntity)))
         restoredIdentifiers = await restoreCompanyIdentifiers(
           em, identifierScope(restoredEntity), payload?.identifiers, after.profile.taxId, (await resolveTranslations()).translate,
         )
@@ -1260,7 +1263,7 @@ const updateCompanyCommand = {
           tokens = await validateCompanyRelationshipTypes(em, ctx, scope, requested, current)
           relationshipTypesChanged = tokens.length !== current.length || tokens.some((token, index) => token !== current[index].value)
         }
-        if (hasProjection) prepared = await prepareLegacyUpdate(em, record, parsed, normalizeCompanyProjection, replay)
+        if (hasProjection) prepared = await prepareLegacyUpdate(em, record, parsed, normalizeCompanyProjection, replay, contactPointGuards(em, ctx, record))
         health = await prepareCompanyRelationshipHealth(em, record, profile.id, parsed.relationshipHealth, custom)
         if (parsed.taxId !== undefined) {
           changes.taxChange = await writeCompanyTaxId(em, identifierScope(record), profile, parsed.taxId, translate, ctx, replayTaxChange)
@@ -1317,7 +1320,7 @@ const updateCompanyCommand = {
       },
       ...(hasProjection ? [async () => {
         if (!prepared) return
-        const update = await finishLegacyUpdate(em, record, prepared)
+        const update = await finishLegacyUpdate(em, record, prepared, contactPointGuards(em, ctx, record))
         contactPoints = update.log
         emitContactPointEvents(em, ctx, update.changes)
       }] : []),
@@ -1435,7 +1438,7 @@ const updateCompanyCommand = {
       }, { refresh: true }, scope) : null
       if (payload.taxChange !== undefined && (!entity || entity.deletedAt || !profile)) throw identifierConflict(translate)
       if (!entity) await assertAbsentParentUpdateUndoable(replay)
-      const changes = entity ? await undoLegacyUpdate(em, entity, replay) : []
+      const changes = entity ? await undoLegacyUpdate(em, entity, replay, contactPointGuards(em, ctx, entity)) : []
       if (!entity) {
         entity = em.create(CustomerEntity, {
           id: before.entity.id,
@@ -1634,7 +1637,7 @@ async function expectedIdentifiersForDeleteRedo(
   logEntry: CommandUndoLogEntry,
   translate: TranslateWithFallbackFn,
 ): Promise<IdentifierSnapshot[]> {
-  const payload = extractUndoPayload<CompanyUndoPayload>(logEntry)
+  const payload = await readParentRestore<CompanyUndoPayload>(logEntry)
   const before = payload?.before
   if (!before || !profile || before.entity.id !== company.id || before.entity.tenantId !== company.tenantId ||
       before.entity.organizationId !== company.organizationId || before.profile.id !== profile.id ||
@@ -1706,7 +1709,7 @@ const deleteCompanyCommand =
           resourceKind: 'customers.company', resourceId: record.id, current: record.updatedAt, request: ctx.request ?? null,
           expected: replay ? undefined : await reviewedCompanyVersion(ctx, 'customers.company', record, 'DELETE'),
         })
-        const undo = replay ? extractUndoPayload<CompanyUndoPayload>(replay) : undefined
+        const undo = replay ? await readParentRestore<CompanyUndoPayload>(replay) : undefined
         const logged = undo?.contactPoints
         const baseline = logged && 'rows' in logged ? logged : {
           version: 1 as const, rows: [], projection: {
@@ -1721,7 +1724,7 @@ const deleteCompanyCommand =
         await assertContactProjectionReadable(record, 'phone')
         const contactRows = verifiedRows ?? await snapshotParentContactPoints(em, record)
         const projection = { email: record.primaryEmail ?? null, phone: record.primaryPhone ?? null }
-        const changes = await removeParentContactPoints(em, record, contactRows)
+        const changes = await removeParentContactPoints(em, record, contactRows, contactPointGuards(em, ctx, record))
         emitContactPointEvents(eventEm, ctx, changes)
         const rows = await loadCompanyRelationshipTypeRows(em, { companyEntityId: record.id, ...dependentScope })
         const relationshipTypes = { before: rows, after: [], changed: rows.length > 0 }
@@ -1872,19 +1875,19 @@ const deleteCompanyCommand =
         organizationId: before.entity.organizationId,
         snapshotBefore: omitInteractionRestoreDetails(before),
         payload: {
-          undo: {
+          undo: encodeParentRestore({
             before,
             labelAssignments: result?.labelAssignments,
             dependencies: result?.dependencies,
             contactPoints: parentContactLog(result),
             identifiers: companyIdentifierSnapshots.get(result),
             ...(relationshipTypes ? { relationshipTypes } : {}),
-          } satisfies CompanyUndoPayload,
+          } satisfies CompanyUndoPayload),
         },
       }
     },
     undo: async ({ logEntry, ctx }) => {
-      const payload = extractUndoPayload<CompanyUndoPayload>(logEntry, CUSTOMER_ENTITY_UNDO_DATE_OPTIONS)
+      const payload = await readParentRestore<CompanyUndoPayload>(logEntry, CUSTOMER_ENTITY_UNDO_DATE_OPTIONS)
       const before = payload?.before
       if (!before) return
       ensureTenantScope(ctx, before.entity.tenantId)
@@ -1923,7 +1926,7 @@ const deleteCompanyCommand =
           profile = restored.profile
         },
         async () => {
-          emitContactPointEvents(em, ctx, await restoreAbsentParentContactPoints(em, rows, entity))
+          emitContactPointEvents(em, ctx, await restoreAbsentParentContactPoints(em, rows, entity, contactPointGuards(em, ctx, entity)))
           restoredIdentifiers = await restoreCompanyIdentifiers(
             em, identifierScope(entity), payload.identifiers, before.profile.taxId, (await resolveTranslations()).translate,
           )

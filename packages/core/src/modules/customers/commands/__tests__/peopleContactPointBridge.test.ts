@@ -1,8 +1,12 @@
 import { randomUUID } from 'node:crypto'
+import { registerMutationGuards } from '@open-mercato/shared/lib/crud/mutation-guard-store'
+import type { MutationGuardInput } from '@open-mercato/shared/lib/crud/mutation-guard-registry'
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { asValue, createContainer } from 'awilix'
 import { commandRegistry, type CommandRuntimeContext, type CommandUndoLogEntry } from '@open-mercato/shared/lib/commands'
+import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
+import { resolveRedoSnapshot } from '@open-mercato/shared/lib/commands/redo'
 import { answerMissingWriteDek } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { Organization, Tenant } from '@open-mercato/core/modules/directory/data/entities'
@@ -131,6 +135,7 @@ function fixture(organizationTenantId = scope.tenantId) {
 const previousPolicy = process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY
 
 afterEach(() => {
+  registerMutationGuards([])
   jest.clearAllMocks()
   if (previousPolicy === undefined) delete process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY
   else process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY = previousPolicy
@@ -265,6 +270,10 @@ it('create undo rejects new tombstones and create redo restores the original ids
   const create = { ...scope, firstName: 'Ada', lastName: 'Hill', primaryEmail: 'NEW@EXAMPLE.ORG', primaryPhone: '+48600100200' }
   const { log, result } = await setup.run('create', create)
   const created = setup.points()
+  expect(log.snapshotAfter).toHaveProperty('entity.id', result.entityId)
+  const legacyRedo = resolveRedoSnapshot(log)
+  expect(legacyRedo).toMatchObject({ contactPointsVersion: 1, count: 2 })
+  expect(legacyRedo).not.toHaveProperty('entity')
   expect(created.map(row => row.value)).toEqual([updated, '+48600100200'])
   const tombstone = setup.seed('retired@example.org', { entity: setup.records.get(result.entityId) as CustomerEntity, deletedAt: clock })
   await expect(setup.undo('create', log)).rejects.toMatchObject({ status: 409 })
@@ -285,14 +294,14 @@ it('create redo rolls back the person, its contact rows and their events when re
   const create = { ...scope, firstName: 'Ada', lastName: 'Hill', primaryEmail: 'NEW@EXAMPLE.ORG' }
   const { log, result } = await setup.run('create', create)
   await setup.undo('create', log)
-  const payload = log.commandPayload as { undo: { after: { custom?: Record<string, unknown> } } }
-  payload.undo.after.custom = { priority: 'high' }
+  const payload = log.commandPayload as { undo: { after: { snapshot: { custom?: Record<string, unknown> } } } }
+  payload.undo.after.snapshot.custom = { priority: 'high' }
   jest.mocked(emitCustomersEvent).mockClear()
   await expect(setup.run('create', create, log)).rejects.toBeDefined()
   expect(setup.records.has(result.entityId)).toBe(false)
   expect(setup.points()).toEqual([])
   expect(emitCustomersEvent).not.toHaveBeenCalled()
-  delete payload.undo.after.custom
+  delete payload.undo.after.snapshot.custom
   await setup.run('create', create, log)
   expect(setup.records.has(result.entityId)).toBe(true)
   expect(setup.points()).toHaveLength(1)
@@ -380,8 +389,8 @@ it('delete undo restores custom fields in its transaction, so a failure rolls ba
   const setup = fixture()
   const live = setup.seed(original, { isPrimary: true })
   const { log } = await setup.del()
-  const envelope = log.commandPayload as { undo: { before: { custom?: Record<string, unknown>; interactions?: Array<Record<string, unknown>> } } }
-  envelope.undo.before.custom = { priority: 'high' }
+  const envelope = log.commandPayload as { undo: { before: { snapshot: { custom?: Record<string, unknown> } } } }
+  envelope.undo.before.snapshot.custom = { priority: 'high' }
   const setCustomFields = jest.fn().mockRejectedValueOnce(new Error('[internal] custom field write failed')).mockResolvedValue(undefined)
   Object.assign(setup.ctx.container.resolve<object>('dataEngine'), { setCustomFields })
   jest.mocked(emitCustomersEvent).mockClear()
@@ -393,6 +402,23 @@ it('delete undo restores custom fields in its transaction, so a failure rolls ba
   expect(setup.records.get(personId)).toMatchObject({ primaryEmail: original })
   expect(setup.records.get(live.id)).toMatchObject({ value: original, isPrimary: true })
   expect(setCustomFields).toHaveBeenLastCalledWith(expect.objectContaining({ values: { priority: 'high' }, transactionalEm: setup.manager }))
+})
+
+it('fences legacy person delete undo and restores all contact data on a compatible retry', async () => {
+  const setup = fixture()
+  setup.seed(original, { isPrimary: true })
+  const secondary = setup.seed(updated, { deliveryStatus: 'bounced', deliveryStatusAt: clock, deliverySource: privateSource })
+  const { log } = await setup.del()
+  const persisted: CommandUndoLogEntry = JSON.parse(JSON.stringify(log))
+  expect(persisted.snapshotBefore).toHaveProperty('entity.id', personId)
+  const legacyBefore = extractUndoPayload<{ before: unknown }>(persisted)?.before
+  expect(legacyBefore).toMatchObject({ contactPointsVersion: 1, count: 2 })
+  expect(legacyBefore).not.toHaveProperty('entity')
+  expect(setup.records.has(personId)).toBe(false)
+  await setup.undo('delete', persisted)
+  expect(setup.records.get(secondary.id)).toMatchObject({
+    value: updated, deliveryStatus: 'bounced', deliveryStatusAt: clock, deliverySource: privateSource,
+  })
 })
 
 it('delete snapshots live and soft-deleted points. Restore checks access and announces only live ids', async () => {
@@ -639,4 +665,25 @@ it('a competing promotion and person update acquire the same parent lock first a
   ])
   expect(log.commandPayload).toHaveProperty('undo.contactPoints.kinds.email.projection', { before: updated, after: original })
   expect(setup.points().filter(row => row.isPrimary)).toMatchObject([{ value: original }])
+})
+
+it('rolls back both legacy fields and a prior inline repair on a later child veto', async () => {
+  const setup = fixture()
+  setup.parent.primaryPhone = '+48600123456'
+  const phone = setup.seed(setup.parent.primaryPhone, { kind: 'phone', isPrimary: true })
+  const afterSuccess = jest.fn()
+  const validate = jest.fn(async (input: MutationGuardInput) => ({
+    ok: input.resourceId !== phone.id, status: 423, body: { code: 'record_locked' }, shouldRunAfterSuccess: true,
+  }))
+  registerMutationGuards([{ moduleId: 'customers', guards: [{
+    id: 'customers.test', targetEntity: 'customers.contact_point', operations: ['create', 'update', 'delete'], validate, afterSuccess,
+  }] }])
+  await expect(setup.update({ primaryEmail: updated, primaryPhone: null }))
+    .rejects.toMatchObject({ status: 423, body: { code: 'record_locked' } })
+  expect(validate.mock.calls.map(([input]) => input.operation)).toEqual(['create', 'update', 'delete'])
+  expect(setup.parent).toMatchObject({ primaryEmail: original, primaryPhone: phone.value, updatedAt: clock })
+  expect(setup.points()).toEqual([phone])
+  expect(phone.deletedAt).toBeNull()
+  expect(afterSuccess).not.toHaveBeenCalled()
+  expect(emitCustomersEvent).not.toHaveBeenCalled()
 })

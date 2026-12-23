@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto'
+import { registerMutationGuards } from '@open-mercato/shared/lib/crud/mutation-guard-store'
+import type { MutationGuardInput } from '@open-mercato/shared/lib/crud/mutation-guard-registry'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { asValue, createContainer } from 'awilix'
 import {
@@ -147,6 +149,7 @@ function fixture(kind: 'person' | 'company' = 'person') {
 }
 
 afterEach(() => {
+  registerMutationGuards([])
   jest.useRealTimers()
   jest.clearAllMocks()
   registerCommandInterceptors([])
@@ -795,4 +798,83 @@ it('reuses the replay transaction for the new redo log and undoes that entry wit
   expect(setup.rows.size).toBe(0)
   expect(setup.mock.fork).not.toHaveBeenCalled()
   expect(setup.parent.primaryEmail).toBeNull()
+})
+
+describe('contact point cascade guards', () => {
+  function guard(validate: (input: MutationGuardInput) => { ok: boolean; modifiedPayload?: Record<string, unknown> }) {
+    const afterSuccess = jest.fn()
+    const check = jest.fn(async (input: MutationGuardInput) => ({
+      status: 423, body: { code: 'record_locked', resourceId: input.resourceId },
+      shouldRunAfterSuccess: true, ...validate(input),
+    }))
+    registerMutationGuards([{ moduleId: 'customers', guards: [{
+      id: 'customers.test', targetEntity: '*', operations: ['update', 'delete', 'create'], validate: check, afterSuccess,
+    }] }])
+    return { check, afterSuccess }
+  }
+
+  it.each(['promotion', 'reconciliation'])('rolls back %s when a parent or sibling refuses the write', async operation => {
+    for (const blocked of ['parent', 'primary']) {
+      const setup = fixture()
+      const primary = setup.seed('old@example.org', { isPrimary: true })
+      const next = setup.seed('new@example.org')
+      if (operation === 'reconciliation') setup.parent.primaryEmail = next.value
+      const previous = setup.parent.primaryEmail
+      const id = blocked === 'parent' ? setup.parent.id : primary.id
+      const { afterSuccess } = guard(input => ({ ok: input.resourceId !== id }))
+      const write = operation === 'promotion' ? setup.update(next.id, { isPrimary: true }) : setup.reconcile()
+      await expect(write).rejects.toMatchObject({ status: 423, body: { code: 'record_locked', resourceId: id } })
+      expect(setup.parent).toMatchObject({ primaryEmail: previous, updatedAt: clock })
+      expect(setup.rows.get(primary.id)).toMatchObject({ isPrimary: true, updatedAt: clock })
+      expect(setup.rows.get(next.id)).toMatchObject({ isPrimary: false, updatedAt: clock })
+      expect(afterSuccess).not.toHaveBeenCalled()
+      expect(setup.mock.rollback).toHaveBeenCalledTimes(1)
+    }
+  })
+
+  it('passes only the parent version to a projected company and commits both callbacks in the outer transaction', async () => {
+    const setup = fixture('company')
+    const primary = setup.seed('old@example.org', { isPrimary: true })
+    const next = setup.seed('new@example.org')
+    const versionHeader = 'x-om-ext-optimistic-lock-expected-updated-at'
+    setup.ctx.request = new Request('https://example.test', { headers: {
+      [versionHeader]: 'child-version', 'x-om-record-lock-token': 'child-lock',
+      'x-om-record-lock-resolution': 'accept_mine', 'x-om-record-lock-resource-id': next.id,
+    } })
+    const { check, afterSuccess } = guard(() => ({ ok: true }))
+    await withAtomicFlush(setup.em, [async () => {
+      await setup.run('update', { id: next.id, isPrimary: true, entityUpdatedAt: clock.toISOString() },
+        { ...setup.ctx, transactionalEm: setup.em })
+      expect(afterSuccess).not.toHaveBeenCalled()
+    }], { transaction: true })
+    const inputs = check.mock.calls.map(([input]) => input)
+    expect(inputs).toMatchObject([
+      { ...scope, resourceKind: 'customers.company', resourceId: setup.parent.id, mutationPayload: { primaryEmail: next.value } },
+      { ...scope, resourceKind: 'customers.contact_point', resourceId: primary.id, mutationPayload: { isPrimary: false } },
+    ])
+    expect(inputs.map(input => Object.fromEntries(input.requestHeaders))).toEqual([{ [versionHeader]: clock.toISOString() }, {}])
+    expect(setup.ctx.request.headers.get(versionHeader)).toBe('child-version')
+    expect(afterSuccess.mock.calls.map(([input]) => input.resourceId)).toEqual([setup.parent.id, primary.id])
+  })
+
+  it('rejects a guard rewrite that would change the locked projection plan', async () => {
+    const setup = fixture()
+    const primary = setup.seed('old@example.org', { isPrimary: true })
+    const { afterSuccess } = guard(() => ({ ok: true, modifiedPayload: { primaryEmail: 'different@example.org' } }))
+    await expect(setup.remove(primary.id)).rejects.toMatchObject({ status: 409, body: { code: 'CONTACT_POINT_TARGET_MISMATCH' } })
+    expect(setup.parent.primaryEmail).toBe(primary.value)
+    expect(setup.rows.get(primary.id)?.deletedAt).toBeNull()
+    expect(afterSuccess).not.toHaveBeenCalled()
+  })
+
+  it('runs the create callback with the actual reconciled id, and skips all guards for a no-op repair', async () => {
+    const setup = fixture()
+    setup.parent.primaryPhone = '+48600123456'
+    const { check, afterSuccess } = guard(() => ({ ok: true }))
+    const repaired = await setup.reconcile(['phone'])
+    await setup.reconcile(['phone'])
+    expect(check).toHaveBeenCalledTimes(2)
+    expect(check).toHaveBeenCalledWith(expect.objectContaining({ operation: 'create', resourceId: null }))
+    expect(afterSuccess.mock.calls.map(([input]) => input.resourceId)).toEqual([setup.parent.id, repaired.changedPoints[0].id])
+  })
 })

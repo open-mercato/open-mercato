@@ -9,7 +9,8 @@ import { CustomerContactPoint, CustomerEntity } from '../../../data/entities'
 import { emitCustomersEvent } from '../../../events'
 import { emitContactPointEvents } from '../events'
 import {
-  assertCreateUndoSafe, assertDeleteRedoSafe, assertParentRestorable, authorizeAbsentParentRestore, removeParentContactPoints,
+  assertCreateUndoSafe, assertDeleteRedoSafe, assertParentRestorable, authorizeAbsentParentRestore,
+  encodeParentRestore, readParentRestore, removeParentContactPoints,
   restoreAbsentParentContactPoints, rethrowParentContactRestoreError, snapshotParentContactPoints,
 } from '../parentSnapshots'
 import { restoreContactPoint, snapshotContactPoint } from '../snapshots'
@@ -20,6 +21,12 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 }))
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({ findWithDecryption: jest.fn() }))
 jest.mock('../../../events', () => ({ emitCustomersEvent: jest.fn() }))
+
+const guards = {
+  child: jest.fn(async () => undefined),
+  parent: jest.fn(async () => undefined),
+  restore: jest.fn(async () => undefined),
+}
 
 const scope = { tenantId: 'tenant', organizationId: 'org' }
 const date = '2026-10-22T00:00:00.001Z'
@@ -73,6 +80,32 @@ function manager() {
 beforeEach(() => {
   jest.clearAllMocks()
   readRows([])
+})
+
+describe('mixed-version parent replay', () => {
+  const before = { entity: { id: parent.id, nextInteractionAt: date } }
+  const options = { datePaths: ['before.entity.nextInteractionAt'] }
+
+  it('preserves legacy payloads without contacts and revives dates after decoding a protected snapshot', async () => {
+    const empty = { before, contactPoints: { version: 1 as const, rows: [], projection } }
+    expect(encodeParentRestore(empty)).toEqual(empty)
+    const snapshot = { before: { entity: { id: parent.id, nextInteractionAt: new Date(date) } } }
+    await expect(readParentRestore({ snapshotBefore: before }, options)).resolves.toMatchObject(snapshot)
+    const undo = encodeParentRestore({ before, contactPoints: { version: 1, rows: [live, tombstone], projection } })
+    await expect(readParentRestore({ commandPayload: { undo } }, options)).resolves.toMatchObject(snapshot)
+  })
+
+  it('refuses missing, truncated and unknown-version child restores even when a public parent snapshot exists', async () => {
+    const contacts = { version: 1 as const, rows: [live, tombstone], projection }
+    const undo = encodeParentRestore({ before, contactPoints: contacts })
+    for (const damaged of [
+      { ...undo, contactPoints: undefined },
+      { ...undo, contactPoints: { ...contacts, rows: [live] } },
+      { ...undo, before: { ...undo.before, contactPointsVersion: 2 } },
+    ]) {
+      await expect(readParentRestore({ snapshotBefore: before, commandPayload: { undo: damaged } })).rejects.toMatchObject(replay)
+    }
+  })
 })
 
 describe('snapshots under the parent lock', () => {
@@ -140,12 +173,12 @@ describe('parent removal and absent-parent restore', () => {
     const { em, mock, persisted } = manager()
     const logs = [live, ...Array.from({ length: 60 }, (_, index) => ({ ...tombstone, id: 'old-' + index }))]
     const lifetime = beginTransactionLifetime(em)
-    const removed = await removeParentContactPoints(em, parent, logs)
+    const removed = await removeParentContactPoints(em, parent, logs, guards)
     expect(mock.nativeDelete).toHaveBeenCalledWith(CustomerContactPoint, {
       ...scope, entity: parent.id, id: { $in: logs.map(row => row.id) },
     })
     emitContactPointEvents(em, {}, removed)
-    const restored = await restoreAbsentParentContactPoints(em, logs, parent)
+    const restored = await restoreAbsentParentContactPoints(em, logs, parent, guards)
     expect(persisted.map(row => snapshotContactPoint(row, parent.kind))).toEqual(logs)
     expect(mock.flush).toHaveBeenCalledTimes(1)
     emitContactPointEvents(em, {}, restored)
@@ -157,13 +190,13 @@ describe('parent removal and absent-parent restore', () => {
 
   it('avoids writes for an empty pre-release log and rejects foreign snapshots before any row is touched', async () => {
     const { em, mock } = manager()
-    expect(await removeParentContactPoints(em, parent, [])).toEqual([])
-    expect(await restoreAbsentParentContactPoints(em, [], parent)).toEqual([])
+    expect(await removeParentContactPoints(em, parent, [], guards)).toEqual([])
+    expect(await restoreAbsentParentContactPoints(em, [], parent, guards)).toEqual([])
     for (const foreign of [{ entityId: 'other' }, { tenantId: 'other' }, { organizationId: 'other' }, { parentKind: 'company' as const }]) {
       const rows = [live, { ...tombstone, ...foreign }]
-      await expect(removeParentContactPoints(em, parent, rows)).rejects.toMatchObject(missing)
-      await expect(restoreAbsentParentContactPoints(em, rows, parent)).rejects.toMatchObject(missing)
-      await expect(restoreAbsentParentContactPoints(em, rows)).rejects.toMatchObject(missing)
+      await expect(removeParentContactPoints(em, parent, rows, guards)).rejects.toMatchObject(missing)
+      await expect(restoreAbsentParentContactPoints(em, rows, parent, guards)).rejects.toMatchObject(missing)
+      await expect(restoreAbsentParentContactPoints(em, rows, undefined, guards)).rejects.toMatchObject(missing)
     }
     expect(mock.nativeDelete).not.toHaveBeenCalled()
     expect(mock.persist).not.toHaveBeenCalled()
@@ -174,7 +207,7 @@ describe('parent removal and absent-parent restore', () => {
     const { em, mock } = manager()
     for (const rows of [[live, tombstone], []]) {
       mock.count.mockResolvedValueOnce(1)
-      await expect(restoreAbsentParentContactPoints(em, rows, parent)).rejects.toMatchObject(replay)
+      await expect(restoreAbsentParentContactPoints(em, rows, parent, guards)).rejects.toMatchObject(replay)
     }
     expect(mock.count).toHaveBeenCalledWith(CustomerContactPoint, { ...scope, entity: parent.id })
     expect(mock.persist).not.toHaveBeenCalled()
@@ -198,14 +231,14 @@ describe('parent removal and absent-parent restore', () => {
     const primaryCollision = { code: '23505', constraint: 'customer_contact_points_primary_uniq' }
     await expect(rethrowParentContactRestoreError(primaryCollision, [])).rejects.toBe(primaryCollision)
     mock.flush.mockRejectedValueOnce({ cause: { code: '23505', constraint: 'customer_contact_points_pkey', detail: 'Key (id)=(old) already exists.' } })
-    await expect(restoreAbsentParentContactPoints(em, [live, tombstone], parent)).rejects.toMatchObject(replay)
+    await expect(restoreAbsentParentContactPoints(em, [live, tombstone], parent, guards)).rejects.toMatchObject(replay)
     mock.flush.mockRejectedValueOnce({ code: '23505', constraint: 'customer_contact_points_primary_uniq' })
-    await expect(restoreAbsentParentContactPoints(em, [live], parent)).rejects.toMatchObject({
+    await expect(restoreAbsentParentContactPoints(em, [live], parent, guards)).rejects.toMatchObject({
       status: 500, body: { code: 'CONTACT_POINT_PRIMARY_INVARIANT' },
     })
     for (const error of [unavailable, { code: '23505', constraint: 'other_unique' }]) {
       mock.flush.mockRejectedValueOnce(error)
-      await expect(restoreAbsentParentContactPoints(em, [live], parent)).rejects.toBe(error)
+      await expect(restoreAbsentParentContactPoints(em, [live], parent, guards)).rejects.toBe(error)
     }
   })
 })
@@ -236,8 +269,8 @@ it('a competing restore waits for the winner and rolls back its entire batch on 
     for (const [id, snapshot] of staged) committed.set(id, snapshot)
   })
   const results = await Promise.allSettled([
-    restoreAbsentParentContactPoints(winner.em, [live, winnerOnly], parent),
-    restoreAbsentParentContactPoints(competitor.em, [competitorOnly, live], parent),
+    restoreAbsentParentContactPoints(winner.em, [live, winnerOnly], parent, guards),
+    restoreAbsentParentContactPoints(competitor.em, [competitorOnly, live], parent, guards),
   ])
   expect(results[0].status).toBe('fulfilled')
   expect(results[1]).toMatchObject({ status: 'rejected', reason: replay })

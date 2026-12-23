@@ -5,7 +5,7 @@ import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixt
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
 import { expectOperation } from '@open-mercato/core/helpers/integration/undoHarness'
 import { contactPointUpdateResponseSchema } from '../lib/contactPoints/responseSchemas'
-import { contactPath, email, expect, parentPath, test, versionHeaders, type ContactFixtures } from './helpers/contactPoints'
+import { clearEmail, contactPath, email, expect, parentPath, test, versionHeaders, type ContactFixtures } from './helpers/contactPoints'
 
 export const integrationMeta = {
   dependsOnModules: ['customers', 'auth', 'notifications'],
@@ -115,6 +115,14 @@ async function expectVersionConflict(response: APIResponse, expectedUpdatedAt: s
   expect(await readJsonSafe(response)).toMatchObject({ code: 'optimistic_lock_conflict', expectedUpdatedAt, currentUpdatedAt })
 }
 
+async function expectLocked(response: APIResponse, lock: Lock) {
+  expect(response.status()).toBe(423)
+  expect(await readJsonSafe(response)).toMatchObject({
+    code: 'record_locked', lock: { resourceKind: lock.resourceKind, resourceId: lock.resourceId },
+  })
+  expect(response.headers()['x-om-operation']).toBeUndefined()
+}
+
 async function expectActiveLock(cp: ContactFixtures, token: string, lock: Lock) {
   const response = await apiRequest(cp.request, 'POST', '/api/record_locks/heartbeat', {
     token, data: { resourceId: lock.resourceId, resourceKind: lock.resourceKind, token: lock.token },
@@ -143,8 +151,7 @@ test.describe('TC-CRM-7700 contact point record locks', () => {
     const data = { id: point.id, value: email('edit') }
 
     const blocked = await put(cp, editor.token, contactPath, data, versionHeaders(point.updatedAt))
-    expect(blocked.status()).toBe(423)
-    expect(await readJsonSafe(blocked)).toMatchObject({ code: 'record_locked' })
+    await expectLocked(blocked, lock)
     expect(await cp.list(parentId)).toEqual(before)
 
     const result = await savedPoint(await put(cp, holder.token, contactPath, data, lockHeaders(lock, point.updatedAt)))
@@ -239,8 +246,47 @@ test.describe('TC-CRM-7700 contact point record locks', () => {
     })
   }
 
+  test('a locked primary blocks a legacy company profile update atomically', async ({ cp }) => {
+    const { editor, holder } = await enableLocks(cp, 'pessimistic')
+    const parentId = await cp.parent('company', { primaryEmail: email('original') })
+    const before = await cp.list(parentId)
+    const lock = await acquire(cp, holder.token, pointKind, before.items[0].id)
+    const blocked = await put(cp, editor.token, parentPath('company'), {
+      id: parentId, primaryEmail: email('replacement'),
+    }, versionHeaders(before.entityUpdatedAt))
+    await expectLocked(blocked, lock)
+    expect(await cp.list(parentId)).toEqual(before)
+    await expectActiveLock(cp, holder.token, lock)
+  })
+
+  test('a successful promotion releases all three locks owned by the editor', async ({ cp }) => {
+    const { editor, holder } = await enableLocks(cp, 'pessimistic')
+    const parentId = await cp.parent('person')
+    const former = (await cp.add(parentId, email('former'), { isPrimary: true })).item
+    const next = (await cp.add(parentId, email('next'))).item
+    const before = await cp.list(parentId)
+    await acquire(cp, editor.token, 'customers.person', parentId)
+    await acquire(cp, editor.token, pointKind, former.id)
+    const targetLock = await acquire(cp, editor.token, pointKind, next.id)
+
+    const result = await savedPoint(await put(cp, editor.token, contactPath, {
+      id: next.id, isPrimary: true, entityUpdatedAt: before.entityUpdatedAt,
+    }, lockHeaders(targetLock, next.updatedAt)))
+    expect(result.projectionChanged).toEqual(['email'])
+    expect(result.item).toMatchObject({ id: next.id, isPrimary: true })
+    expect(result.changedPoints).toEqual([expect.objectContaining({ id: former.id, isPrimary: false, change: 'updated' })])
+    const state = await cp.list(parentId)
+    expect(state.entityUpdatedAt).not.toBe(before.entityUpdatedAt)
+    expect(state.primaries.email).toMatchObject({ id: next.id, value: next.value, pending: false })
+    expect(state.items.filter((row) => row.isPrimary).map((row) => row.id)).toEqual([next.id])
+    expect(state.items).toContainEqual(expect.objectContaining({ id: former.id, value: former.value, isPrimary: false }))
+    await acquire(cp, holder.token, 'customers.person', parentId)
+    await acquire(cp, holder.token, pointKind, former.id)
+    await acquire(cp, holder.token, pointKind, next.id)
+  })
+
   for (const lockTarget of ['person', 'former primary'] as const) {
-    test(`promotion while another user holds a pessimistic lock on the ${lockTarget}`, async ({ cp }) => {
+    test(`promotion changes nothing when another user locks the ${lockTarget}`, async ({ cp }) => {
       const { editor, holder } = await enableLocks(cp, 'pessimistic')
       const parentId = await cp.parent('person')
       const former = (await cp.add(parentId, email('former'), { isPrimary: true })).item
@@ -250,27 +296,30 @@ test.describe('TC-CRM-7700 contact point record locks', () => {
         ? await acquire(cp, holder.token, 'customers.person', parentId)
         : await acquire(cp, holder.token, pointKind, former.id)
 
-      const result = await savedPoint(await put(cp, editor.token, contactPath, {
+      const targetLock = await acquire(cp, editor.token, pointKind, next.id)
+      const blocked = await put(cp, editor.token, contactPath, {
         id: next.id, isPrimary: true, entityUpdatedAt: before.entityUpdatedAt,
-      }, versionHeaders(next.updatedAt)))
-      expect(result.projectionChanged).toEqual(['email'])
-      expect(result.item).toMatchObject({ id: next.id, isPrimary: true })
-      expect(result.changedPoints).toEqual([expect.objectContaining({ id: former.id, isPrimary: false, change: 'updated' })])
-      const state = await cp.list(parentId)
-      expect(state.entityUpdatedAt).not.toBe(before.entityUpdatedAt)
-      expect(state.primaries.email).toMatchObject({ id: next.id, value: next.value, pending: false })
-      expect(state.items.filter((row) => row.isPrimary).map((row) => row.id)).toEqual([next.id])
-      expect(state.items).toContainEqual(expect.objectContaining({ id: former.id, value: former.value, isPrimary: false }))
+      }, lockHeaders(targetLock, next.updatedAt))
+      await expectLocked(blocked, lock)
+      expect(await cp.list(parentId)).toEqual(before)
+      await expectActiveLock(cp, editor.token, targetLock)
       await expectActiveLock(cp, holder.token, lock)
       await expectNoIncomingChanges(cp, holder.token)
+    })
 
-      if (lockTarget === 'person') {
-        const profile = await put(cp, holder.token, parentPath('person'), {
-          id: parentId, primaryEmail: former.value,
-        }, lockHeaders(lock, before.entityUpdatedAt))
-        await expectVersionConflict(profile, before.entityUpdatedAt, state.entityUpdatedAt)
-        expect(await cp.list(parentId)).toEqual(state)
-      }
+    test(`reconciliation leaves a pending clear intact when another user locks the ${lockTarget}`, async ({ cp }) => {
+      const { editor, holder } = await enableLocks(cp, 'pessimistic')
+      const parentId = await cp.parent('person', { primaryEmail: email('former') })
+      await clearEmail(parentId)
+      const before = await cp.list(parentId)
+      expect(before).toMatchObject({ reconciliation: { email: 'required' }, primaries: { email: null } })
+      const lock = lockTarget === 'person'
+        ? await acquire(cp, holder.token, 'customers.person', parentId)
+        : await acquire(cp, holder.token, pointKind, before.items[0].id)
+      const blocked = await cp.as(editor.token).call('POST', contactPath + '/reconcile', { entityId: parentId, kinds: ['email'] })
+      await expectLocked(blocked, lock)
+      expect(await cp.list(parentId)).toEqual(before)
+      await expectActiveLock(cp, holder.token, lock)
     })
   }
 })

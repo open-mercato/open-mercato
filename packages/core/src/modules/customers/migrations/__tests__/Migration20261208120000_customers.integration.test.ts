@@ -76,6 +76,33 @@ describeWithPostgres('contact points migration against PostgreSQL', () => {
     }
   }, 30_000)
 
+  it.each(['person', 'company'])('rejects a legacy %s delete before it can discard contact history', async (kind) => {
+    const scope = [randomUUID(), randomUUID(), randomUUID()]
+    const parent = 'where id = $1 and organization_id = $2 and tenant_id = $3'
+    const contacts = 'where entity_id = $1 and organization_id = $2 and tenant_id = $3'
+    const readContacts = async () => (await client.query('select * from customer_contact_points ' + contacts + ' order by id', scope)).rows
+    await migrate('up')
+    try {
+      await client.query(`insert into customer_entities (id, organization_id, tenant_id, kind, display_name, created_at, updated_at)
+        values ($1, $2, $3, $4, 'Contact owner', now(), now())`, [...scope, kind])
+      await client.query(`insert into customer_contact_points
+        (entity_id, organization_id, tenant_id, kind, value, is_primary, delivery_status, delivery_status_at, delivery_source, created_at, updated_at, deleted_at)
+        values ($1, $2, $3, 'email', 'primary@example.org', true, 'deliverable', now(), 'provider', now(), now(), null),
+               ($1, $2, $3, 'email', 'secondary@example.org', false, 'bounced', now(), 'provider', now(), now(), null),
+               ($1, $2, $3, 'phone', '+12025550123', false, 'unknown', null, null, now(), now(), now())`, scope)
+      const before = await readContacts()
+      await expect(client.query('delete from customer_entities ' + parent, scope)).rejects.toMatchObject({
+        code: '23503', constraint: 'customer_contact_points_entity_id_foreign',
+      })
+      expect((await client.query('select id from customer_entities ' + parent, scope)).rows).toEqual([{ id: scope[0] }])
+      expect(await readContacts()).toEqual(before)
+    } finally {
+      await client.query('delete from customer_contact_points ' + contacts, scope)
+      await client.query('delete from customer_entities ' + parent, scope)
+      await migrate('down')
+    }
+  })
+
   it('backfills encrypting scopes, preserves parent data and refuses a populated rollback', async () => {
     const tenant = randomUUID()
     const otherTenant = randomUUID()

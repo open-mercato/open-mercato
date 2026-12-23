@@ -4,6 +4,7 @@ import { isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CustomerContactPoint, type CustomerEntity } from '../../data/entities'
 import { buildContactPointIdentity, contactPointIdentityKey, projectionIdentityKey } from './canonical'
+import type { ContactPointGuards } from './cascadeGuards'
 import { CONTACT_POINT_KINDS, type ContactPointKind, type ContactPointReconciliationState } from './constants'
 import { contactPointUnreadable, reportContactPointUnreadable } from './errors'
 import { planReconciliation } from './plan'
@@ -96,13 +97,14 @@ export function describeContactPointState(
 type KindReconciliation = { changes: ContactPointRowChange[]; actions: ReconciliationPlan['actions'] }
 
 export async function reconcileKind(
-  em: EntityManager, parent: CustomerEntity, kind: ContactPointKind,
+  em: EntityManager, parent: CustomerEntity, kind: ContactPointKind, guards: ContactPointGuards,
 ): Promise<ContactPointRowChange[]> {
-  return (await applyKindReconciliation(em, parent, kind)).changes
+  return (await applyKindReconciliation(em, parent, kind, guards)).changes
 }
 
 async function applyKindReconciliation(
   em: EntityManager, parent: CustomerEntity, kind: ContactPointKind,
+  guards: ContactPointGuards, guardParent = false,
 ): Promise<KindReconciliation> {
   await assertContactProjectionReadable(parent, kind)
   const rows = await loadLiveContactPoints(em, parent, kind)
@@ -113,13 +115,22 @@ async function applyKindReconciliation(
   const projection = readProjection(parent, kind)
   const identity = projection === null ? null : buildContactPointIdentity({ kind, value: projection, allowLegacyUnparsed: true })
   const promoted = changedRows.find((row) => !row.isPrimary)
+  if (guardParent) await guards.parent(null, parent.updatedAt.toISOString())
+  for (const { id, action } of actions) {
+    if (!id) continue
+    if (action === 'delete') await guards.child({ operation: 'delete', id })
+    else if (promoted) await guards.child({ operation: 'update', id, isPrimary: id === promoted.id })
+    else if (identity) await guards.child({ operation: 'update', id, value: identity.value })
+  }
   const changes: ContactPointRowChange[] = []
   for (const action of actions) {
     if (action.action === 'create') {
       if (!identity) throw new Error('[internal] Missing primary contact point identity')
+      const id = randomUUID()
+      await guards.child({ operation: 'create', id, kind, value: identity.value, isPrimary: true })
       const now = nextVersion(null)
       const row = em.create(CustomerContactPoint, {
-        ...identity, id: randomUUID(), entity: parent, tenantId: parent.tenantId, organizationId: parent.organizationId,
+        ...identity, id, entity: parent, tenantId: parent.tenantId, organizationId: parent.organizationId,
         kind, isPrimary: true, deliveryStatus: 'unknown', deliveryStatusAt: null, deliverySource: null,
         type: null, deletedAt: null, createdAt: now, updatedAt: now,
       })
@@ -143,7 +154,7 @@ async function applyKindReconciliation(
     const after = snapshotContactPoint(row, parent.kind)
     await em.flush()
     if (action.action === 'delete') {
-      const purged = await applyTombstoneRetention(em, parent, kind)
+      const purged = await applyTombstoneRetention(em, parent, kind, guards)
       changes.push({ before, after, change: 'deleted', ...(purged.includes(row.id) && { purged: true }) })
     } else {
       changes.push({ before, after, change: 'updated' })
@@ -155,20 +166,20 @@ async function applyKindReconciliation(
 /** Caller holds the parent write lock and emits the parent's update side effects after commit when rows changed. */
 export async function ensureContactProjectionMaterialized(
   em: EntityManager, parent: CustomerEntity, kinds: readonly ContactPointKind[],
-  { parentVersion = 'advance' }: { parentVersion?: 'advance' | 'caller' } = {},
+  { parentVersion = 'advance', guards }: { parentVersion?: 'advance' | 'caller'; guards: ContactPointGuards },
 ): Promise<ContactPointRowChange[]> {
-  return (await materializeContactProjection(em, parent, kinds, { parentVersion })).changes
+  return (await materializeContactProjection(em, parent, kinds, { parentVersion, guards })).changes
 }
 
 export async function materializeContactProjection(
   em: EntityManager, parent: CustomerEntity, kinds: readonly ContactPointKind[],
-  { parentVersion = 'advance' }: { parentVersion?: 'advance' | 'caller' } = {},
+  { parentVersion = 'advance', guards }: { parentVersion?: 'advance' | 'caller'; guards: ContactPointGuards },
 ): Promise<{ changes: ContactPointRowChange[]; plan: ReconciliationPlan }> {
   const lockedVersion = parent.updatedAt
   const changes: ContactPointRowChange[] = []
   const actions: ReconciliationPlan['actions'] = []
   for (const kind of CONTACT_POINT_KINDS.filter((kind) => kinds.includes(kind))) {
-    const applied = await applyKindReconciliation(em, parent, kind)
+    const applied = await applyKindReconciliation(em, parent, kind, guards, parentVersion === 'advance' && !changes.length)
     changes.push(...applied.changes)
     actions.push(...applied.actions)
   }

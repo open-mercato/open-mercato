@@ -24,14 +24,14 @@ function migrationHarness() {
 }
 
 describe('contact points migration', () => {
-  it('creates the table, three indexes and cascading parent FK, then backfills only the PII fields', () => {
+  it('creates the table, three indexes and restrictive parent FK, then backfills only the PII fields', () => {
     const { migration, statements } = migrationHarness()
     migration.up()
 
     expect(statements[0]).toMatch(/^create table "customer_contact_points" .*primary key \("id"\)\);$/)
     expect(statements.filter((sql) => /^create (unique )?index/.test(sql)).sort())
       .toEqual(Object.values(indexes).map((expression) => expression + ';').sort())
-    expect(statements).toContain('alter table "customer_contact_points" add constraint "customer_contact_points_entity_id_foreign" foreign key ("entity_id") references "customer_entities" ("id") on update cascade on delete cascade;')
+    expect(statements).toContain('alter table "customer_contact_points" add constraint "customer_contact_points_entity_id_foreign" foreign key ("entity_id") references "customer_entities" ("id") on update cascade on delete restrict;')
     expect(statements.at(-1)).toBe(buildEncryptionMapBackfillSql({
       entityId: 'customers:customer_contact_point',
       fields: [{ field: 'value' }, { field: 'normalized_value' }, { field: 'delivery_source' }],
@@ -62,7 +62,7 @@ describe('contact points migration', () => {
     expect(execute.mock.calls).toEqual([[tableLookup], [lockTable], [countRows]])
   })
 
-  it('records the columns, defaults, expression indexes and cascading FK in the snapshot', () => {
+  it('records the columns, defaults, expression indexes and restrictive FK in the snapshot', () => {
     const table = snapshot.tables.find(({ name }) => name === 'customer_contact_points')
     expect(Object.keys(table?.columns ?? {}).sort()).toEqual([
       'created_at', 'deleted_at', 'delivery_source', 'delivery_status', 'delivery_status_at', 'entity_id',
@@ -83,7 +83,7 @@ describe('contact points migration', () => {
           columnNames: ['entity_id'],
           referencedTableName: 'public.customer_entities',
           referencedColumnNames: ['id'],
-          deleteRule: 'cascade',
+          deleteRule: 'restrict',
           updateRule: 'cascade',
         },
       },

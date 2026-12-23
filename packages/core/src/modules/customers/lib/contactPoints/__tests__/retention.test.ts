@@ -7,6 +7,12 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({ translate: (key: string, fallback?: string) => fallback ?? key }),
 }))
 
+const guards = {
+  child: jest.fn(async () => undefined),
+  parent: jest.fn(async () => undefined),
+  restore: jest.fn(async () => undefined),
+}
+
 const parent = { id: 'parent', tenantId: 'tenant', organizationId: 'org' } as CustomerEntity
 const where = { entity: parent.id, tenantId: 'tenant', organizationId: 'org', kind: 'email', deletedAt: { $ne: null } }
 const deletedAt = new Date()
@@ -31,7 +37,7 @@ it.each([0, 49, 50, 51, 53])('retains the newest fifty of %i tombstones with a s
     execute: jest.fn(async () => rows.slice().reverse().slice(50)),
   }
   const em = { createQueryBuilder: jest.fn((_entity: typeof CustomerContactPoint) => query), nativeDelete: jest.fn(deletedCount) }
-  const purged = await applyTombstoneRetention(em as unknown as EntityManager, parent, 'email')
+  const purged = await applyTombstoneRetention(em as unknown as EntityManager, parent, 'email', guards)
   expect(em.createQueryBuilder.mock.calls).toEqual([[CustomerContactPoint]])
   expect(query.select).toHaveBeenCalledWith('id')
   expect(query.where).toHaveBeenCalledWith(where)
@@ -49,6 +55,6 @@ it.each([0, 49, 50, 51, 53])('retains the newest fifty of %i tombstones with a s
 it('rejects a purge that removed fewer tombstones than it selected, so the write rolls back', async () => {
   const query = overflowQuery(['002', '001', '000'])
   const em = { createQueryBuilder: jest.fn(() => query), nativeDelete: jest.fn(async () => 2) }
-  await expect(applyTombstoneRetention(em as unknown as EntityManager, parent, 'email')).rejects.toMatchObject({ status: 409 })
+  await expect(applyTombstoneRetention(em as unknown as EntityManager, parent, 'email', guards)).rejects.toMatchObject({ status: 409 })
   expect(em.nativeDelete.mock.calls).toEqual([[CustomerContactPoint, { ...where, id: { $in: ['000', '001', '002'] } }]])
 })

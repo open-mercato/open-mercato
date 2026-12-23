@@ -105,11 +105,14 @@ import {
   assertDeleteRedoSafe,
   assertParentRestorable,
   authorizeAbsentParentRestore,
+  encodeParentRestore,
+  readParentRestore,
   removeParentContactPoints,
   restoreAbsentParentContactPoints,
   rethrowParentContactRestoreError,
   snapshotParentContactPoints,
 } from '../lib/contactPoints/parentSnapshots'
+import { contactPointGuards } from '../lib/contactPoints/cascadeGuards'
 import { emitContactPointEvents } from '../lib/contactPoints/events'
 import { assertContactProjectionReadable } from '../lib/contactPoints/reconcile'
 import type { ContactPointSnapshot } from '../lib/contactPoints/types'
@@ -994,7 +997,7 @@ const createPersonCommand: CommandHandler<PersonCreateInput, { entityId: string;
         profile = graph.profile
       },
       async () => {
-        const points = await createParentContactPoints(em, entity, { email: primaryEmail, phone: primaryPhone })
+        const points = await createParentContactPoints(em, entity, { email: primaryEmail, phone: primaryPhone }, contactPointGuards(em, ctx, entity))
         created = points.created
         emitContactPointEvents(em, ctx, points.changes)
       },
@@ -1069,15 +1072,15 @@ const createPersonCommand: CommandHandler<PersonCreateInput, { entityId: string;
       organizationId: snapshot?.entity.organizationId ?? null,
       snapshotAfter: snapshot ?? null,
       payload: {
-        undo: {
+        undo: encodeParentRestore({
           after: snapshot,
           contactPoints: parentContactLog(result),
-        },
+        } satisfies PersonUndoPayload),
       },
     }
   },
   undo: async ({ logEntry, ctx }) => {
-    const payload = extractUndoPayload<PersonUndoPayload<CreateContactLog>>(logEntry) ?? null
+    const payload = await readParentRestore<PersonUndoPayload<CreateContactLog>>(logEntry)
     const entityId = logEntry?.resourceId ?? payload?.after?.entity.id ?? null
     if (!entityId) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
@@ -1098,7 +1101,7 @@ const createPersonCommand: CommandHandler<PersonCreateInput, { entityId: string;
         await requireEntityCleanupAccess(em, entity, ctx, 'customers.people.manage')
       }
       const profile = await findOneWithDecryption(em, CustomerPersonProfile, { entity, ...scope }, undefined, scope)
-      const changes = await removeParentContactPoints(em, entity, created)
+      const changes = await removeParentContactPoints(em, entity, created, contactPointGuards(em, ctx, entity))
       emitContactPointEvents(em, ctx, changes)
       const labels = await removeEntityLabelAssignments(em, entity)
       await removeEntityChildren(em, entity)
@@ -1130,12 +1133,13 @@ const createPersonCommand: CommandHandler<PersonCreateInput, { entityId: string;
     await emitEntityChildDeleteEffects(ctx, entity, indexDeletes)
   },
   redo: async ({ logEntry, ctx }) => {
-    const after = resolveRedoSnapshot<PersonSnapshot>(logEntry)
+    const payload = await readParentRestore<PersonUndoPayload<CreateContactLog>>(logEntry)
+    const after = payload?.after ?? resolveRedoSnapshot<PersonSnapshot>(logEntry)
     if (!after) {
       throw new CrudHttpError(400, { error: '[internal] redo snapshot unavailable for person create' })
     }
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const created = extractUndoPayload<PersonUndoPayload<CreateContactLog>>(logEntry)?.contactPoints?.created ?? []
+    const created = payload?.contactPoints?.created ?? []
     const scope = { tenantId: after.entity.tenantId, organizationId: after.entity.organizationId }
     let entity!: CustomerEntity
     let profile!: CustomerPersonProfile
@@ -1197,7 +1201,7 @@ const createPersonCommand: CommandHandler<PersonCreateInput, { entityId: string;
       () => syncLegacyPrimaryCompanyLink(em, entity, profile, after.profile.companyEntityId),
       () => syncEntityTags(em, entity, after.tagIds, { ignoreMissing: true }),
       async () => {
-        const changes = await restoreAbsentParentContactPoints(em, created, entity)
+        const changes = await restoreAbsentParentContactPoints(em, created, entity, contactPointGuards(em, ctx, entity))
         emitContactPointEvents(em, ctx, changes)
       },
       () => setCustomFieldsForPerson(
@@ -1294,7 +1298,7 @@ const updatePersonCommand = {
           await guardPersonCompanyReplay(em, record, [replay.previousCompanyId, parsed.companyEntityId], replay)
         }
         if (hasProjections) {
-          preparedContacts = await prepareLegacyUpdate(em, record, parsed, normalizePersonProjection, replay?.contactPoints)
+          preparedContacts = await prepareLegacyUpdate(em, record, parsed, normalizePersonProjection, replay?.contactPoints, contactPointGuards(em, ctx, record))
         }
         if (parsed.description !== undefined) record.description = normalizeOptionalString(parsed.description)
         if (parsed.ownerUserId !== undefined) record.ownerUserId = parsed.ownerUserId ?? null
@@ -1352,7 +1356,7 @@ const updatePersonCommand = {
       },
       async () => {
         if (preparedContacts) {
-          const finished = await finishLegacyUpdate(em, record, preparedContacts)
+          const finished = await finishLegacyUpdate(em, record, preparedContacts, contactPointGuards(em, ctx, record))
           contactPoints = finished.log
           emitContactPointEvents(em, ctx, finished.changes)
         }
@@ -1510,7 +1514,7 @@ const updatePersonCommand = {
             await em.flush()
           }
         }
-        const changes = await undoLegacyUpdate(em, entity, replay)
+        const changes = await undoLegacyUpdate(em, entity, replay, contactPointGuards(em, ctx, entity))
         emitContactPointEvents(em, ctx, changes)
         entity.displayName = before.entity.displayName
         entity.description = before.entity.description
@@ -1685,7 +1689,7 @@ const deletePersonCommand = {
           const projection = { email: record.primaryEmail ?? null, phone: record.primaryPhone ?? null }
           const rows = verifiedRows ?? await snapshotParentContactPoints(em, record)
           contactPoints = { version: 1, rows, projection }
-          const changes = await removeParentContactPoints(em, record, rows)
+          const changes = await removeParentContactPoints(em, record, rows, contactPointGuards(em, ctx, record))
           emitContactPointEvents(em, ctx, changes)
 
           const profile = await findOneWithDecryption(em, CustomerPersonProfile, { entity: record, tenantId: record.tenantId, organizationId: record.organizationId }, { populate: ['company'], refresh: true }, {
@@ -1833,17 +1837,17 @@ const deletePersonCommand = {
         organizationId: before.entity.organizationId,
         snapshotBefore: omitInteractionRestoreDetails(snapshotBefore),
         payload: {
-          undo: {
+          undo: encodeParentRestore({
             before,
             contactPoints: parentContactLog(result),
             labelAssignments: result?.labelAssignments,
             dependencies: result?.dependencies,
-          } satisfies PersonUndoPayload,
+          } satisfies PersonUndoPayload),
         },
       }
     },
     undo: async ({ logEntry, ctx }) => {
-      const payload = extractUndoPayload<PersonUndoPayload<DeleteContactLog>>(logEntry, {
+      const payload = await readParentRestore<PersonUndoPayload<DeleteContactLog>>(logEntry, {
         ...CUSTOMER_ENTITY_UNDO_DATE_OPTIONS,
         datePaths: [
           ...CUSTOMER_ENTITY_UNDO_DATE_OPTIONS.datePaths,
@@ -2211,7 +2215,7 @@ const deletePersonCommand = {
         }, { updatedAt: null })
       }
 
-      const changes = await restoreAbsentParentContactPoints(em, rows, entity)
+      const changes = await restoreAbsentParentContactPoints(em, rows, entity, contactPointGuards(em, ctx, entity))
       emitContactPointEvents(em, ctx, changes)
       txResult = { entity, profile, beforeInteractions, beforeTodos, restoredLabelAssignments }
       }, async () => {
@@ -2309,8 +2313,8 @@ const deletePersonCommand = {
       await emitQueryIndexUpsertEvents(ctx, entityRoleDependencyIndexEntries(entity, payload?.dependencies, { activeOnly: true }))
       await emitQueryIndexUpsertEvents(ctx, dealUpserts)
     },
-    redo({ input, ctx, logEntry }): Promise<PersonDeleteResult> {
-      const payload = extractUndoPayload<PersonUndoPayload<DeleteContactLog>>(logEntry)
+    async redo({ input, ctx, logEntry }): Promise<PersonDeleteResult> {
+      const payload = await readParentRestore<PersonUndoPayload<DeleteContactLog>>(logEntry)
       const before = payload?.before
       if (!before) throw new CrudHttpError(400, { error: '[internal] redo snapshot unavailable for person delete' })
       return deletePersonCommand.execute(input, ctx, payload.contactPoints ?? {

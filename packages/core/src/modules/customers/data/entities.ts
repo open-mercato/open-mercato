@@ -1136,7 +1136,7 @@ export class CustomerContactPoint {
   @Property({ name: 'tenant_id', type: 'uuid' })
   tenantId!: string
 
-  @ManyToOne(() => CustomerEntity, { fieldName: 'entity_id', deleteRule: 'cascade', updateRule: 'cascade' })
+  @ManyToOne(() => CustomerEntity, { fieldName: 'entity_id', deleteRule: 'restrict', updateRule: 'cascade' })
   entity!: CustomerEntity
 
   @Property({ type: 'text' })

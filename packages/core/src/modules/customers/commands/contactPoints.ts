@@ -16,6 +16,7 @@ import {
   type ContactPointCreateInput, type ContactPointDeleteInput, type ContactPointUpdateInput,
 } from '../data/validators'
 import { assertContactPointOrganizationScope, authorizeContactPointParent } from '../lib/contactPoints/access'
+import { contactPointGuards } from '../lib/contactPoints/cascadeGuards'
 import { buildContactPointIdentity, contactPointIdentityKey, trimContactValue, type ContactPointIdentity } from '../lib/contactPoints/canonical'
 import {
   CONTACT_POINT_KINDS, CONTACT_POINT_RECONCILE_RESOURCE_KIND, CONTACT_POINT_RESOURCE_KIND, type ContactPointKind,
@@ -229,6 +230,9 @@ async function applyMutation(em: EntityManager, ctx: CommandRuntimeContext, muta
   const affected = changedRows.filter(row => affectedIds.includes(row.id))
   target = changedRows.find(row => row.id === targetId) ?? null
   if ((targetId && !target) || affected.length !== affectedIds.length) throw await contactPointNotFound()
+  const guards = contactPointGuards(em, ctx, parent)
+  if (plan.projection) await guards.parent(plan.projection, mutation.input.entityUpdatedAt)
+  for (const row of affected) await guards.child({ operation: 'update', id: row.id, isPrimary: false })
   const changes: ContactPointRowChange[] = []
   for (const row of affected) {
     const snapshot = snapshotContactPoint(row, parent.kind)
@@ -266,7 +270,7 @@ async function applyMutation(em: EntityManager, ctx: CommandRuntimeContext, muta
   })
   await em.flush()
   if (projection) await advanceParentVersion(em, parent, previous)
-  if (mutation.op === 'delete') markPurged(changes, await applyTombstoneRetention(em, parent, kind))
+  if (mutation.op === 'delete') markPurged(changes, await applyTombstoneRetention(em, parent, kind, guards))
   return mutationResult(em, ctx, parent, changes, projection, row.id)
 }
 
@@ -345,7 +349,7 @@ async function executeReconcile(raw: unknown, ctx: CommandRuntimeContext): Promi
     await ctx.beforeTransactionalWrite?.(em, input)
     for (const kind of CONTACT_POINT_KINDS) await assertContactProjectionReadable(parent, kind)
     const projection = { email: readProjection(parent, 'email'), phone: readProjection(parent, 'phone') }
-    const { changes: rows, plan: reconciliationPlan } = await materializeContactProjection(em, parent, input.kinds)
+    const { changes: rows, plan: reconciliationPlan } = await materializeContactProjection(em, parent, input.kinds, { guards: contactPointGuards(em, ctx, parent) })
     const reconciliation: ContactPointReconcileResult['reconciliation'] = { email: 'reconciled', phone: 'reconciled' }
     for (const kind of CONTACT_POINT_KINDS) {
       if (input.kinds.includes(kind)) continue
@@ -452,6 +456,11 @@ async function replay(direction: 'undo' | 'redo', logEntry: CommandUndoLogEntry,
     }
     const updates = await prepareReplay(em, parent, kind, undo, direction)
     if (direction === 'redo') await ctx.beforeTransactionalWrite?.(em, input)
+    const guards = contactPointGuards(em, ctx, parent)
+    if (projection) await guards.parent(projection)
+    for (const entry of updates) {
+      await guards.restore((entry.before ?? entry.desired)!.id, entry.desired, !!entry.before)
+    }
     const changes: ContactPointRowChange[] = []
     const becomesPrimary = ({ desired }: ReplayRow) => desired && desired.isPrimary && !desired.deletedAt
     for (const entry of updates.filter(entry => !becomesPrimary(entry))) changes.push(restoreReplayRow(em, parent, entry))
@@ -461,7 +470,7 @@ async function replay(direction: 'undo' | 'redo', logEntry: CommandUndoLogEntry,
     await em.flush()
     if (projection) await advanceParentVersion(em, parent, previous)
     if (changes.some(change => change.after?.deletedAt && !change.before?.deletedAt)) {
-      markPurged(changes, await applyTombstoneRetention(em, parent, kind))
+      markPurged(changes, await applyTombstoneRetention(em, parent, kind, guards))
     }
     if (direction === 'redo') return mutationResult(em, ctx, parent, changes, projection, resourceId)
     await effects(em, ctx, parent, changes, !!projection, true)
