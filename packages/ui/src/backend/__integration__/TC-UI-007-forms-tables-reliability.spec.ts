@@ -201,9 +201,13 @@ for (const collection of ['people', 'companies'] as const) {
       await expect(page.locator('tbody tr').first()).toBeVisible();
       await expect(page.getByText(/21\s+(?:to|do)\s+22/i)).toBeVisible();
     } finally {
-      await Promise.all(ids.map((id) => collection === 'people'
-        ? deletePersonIfExists(request, token, id)
-        : deleteEntityIfExists(request, token, apiPath, id)));
+      const cleanupBatchSize = 5;
+      for (let start = 0; start < ids.length; start += cleanupBatchSize) {
+        const batch = ids.slice(start, start + cleanupBatchSize);
+        await Promise.all(batch.map((id) => collection === 'people'
+          ? deletePersonIfExists(request, token, id)
+          : deleteEntityIfExists(request, token, apiPath, id)));
+      }
     }
   });
 }
