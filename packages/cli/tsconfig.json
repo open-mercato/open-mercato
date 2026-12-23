@@ -5,7 +5,10 @@
     "noEmit": true,
     "verbatimModuleSyntax": false,
     "experimentalDecorators": true,
-    "emitDecoratorMetadata": true
+    "emitDecoratorMetadata": true,
+    "paths": {
+      "@open-mercato/shared/lib/boolean": ["../shared/src/lib/boolean.ts"]
+    }
   },
   "include": ["src/**/*"],
   "exclude": ["node_modules", "dist", "**/__tests__/**"]

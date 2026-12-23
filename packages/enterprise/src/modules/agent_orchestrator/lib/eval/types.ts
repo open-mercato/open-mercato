@@ -34,6 +34,16 @@ export type ScorerRunView = {
   toolCalls: ReadonlyArray<ScorerToolCallView>
   stepCount: number
   disposition: string | null
+  /** The run's persisted guardrail verdicts, projected without evidence beyond the rule id and outcome. */
+  guardrailChecks?: ReadonlyArray<ScorerGuardrailCheckView>
+}
+
+export type ScorerGuardrailCheckView = {
+  kind: string
+  phase: string
+  result: string
+  ruleId: string | null
+  outcome: string | null
 }
 
 export type ScorerToolCallView = {
@@ -65,6 +75,8 @@ export const SKIP_REASON = {
   noModelFactory: 'no_model_factory',
   /** The config is fine; the run simply lacks the input this scorer reads. */
   notApplicable: 'not_applicable',
+  /** An `llm_judge` config names a `rubricRef` the rubric library cannot resolve. */
+  unknownRubric: 'unknown_rubric',
 } as const
 
 export type SkipReason = (typeof SKIP_REASON)[keyof typeof SKIP_REASON]
@@ -112,15 +124,18 @@ export type ScorerField =
       labelKey: string
       hintKey?: string
       required?: boolean
+      /** Longest value accepted on write, in UTF-16 code units; the form checks it before submitting. */
+      maxLength?: number
       /** Shown in the empty control — an EXAMPLE, not an instruction. */
       placeholderKey?: string
       /**
        * Autocomplete source. `tool` offers the tool names actually registered in
        * this deployment: an assertion that names a tool the agent cannot call is
        * silently unsatisfiable, and nothing else in the form would catch it.
+       * `rubric` offers the rubric library keys the agent can reference.
        * Suggestions only — a name from an agent not currently loaded is still typeable.
        */
-      suggest?: 'tool'
+      suggest?: 'tool' | 'rubric'
     }
   | {
       name: string
@@ -153,20 +168,11 @@ export type ScorerDefinition<TConfig = unknown> = {
   group: ScorerGroup
   kind: ScorerKind
   /**
-   * EVALUATION-time schema. MUST be at least as permissive as whatever the scorer
-   * previously accepted: a stored config that used to produce a real verdict must
-   * keep producing one. Parse failure here yields a SKIPPED result, which is
-   * excluded from aggregation — so tightening this schema can silently REMOVE an
-   * existing gate failure and flip `evalPassed` from false to true. Use `.catch()`
-   * for coercible fields rather than rejecting.
+   * The one config schema: a 422 at the write boundary, a SKIPPED verdict at
+   * evaluation time. A skip is excluded from aggregation, so tightening this schema
+   * removes a stored assertion that no longer parses from the gate.
    */
   configSchema: z.ZodType<TConfig>
-  /**
-   * Optional stricter schema applied only at the WRITE boundary (422). This is
-   * where range and shape constraints belong: rejecting there cannot move the
-   * verdict of an already-stored assertion.
-   */
-  writeConfigSchema?: z.ZodType<TConfig>
   fields: ReadonlyArray<ScorerField>
   /**
    * Derived from config, NOT a static flag: a comparison scorer configured with
@@ -184,6 +190,4 @@ export type ScorerDescriptor = {
   group: ScorerGroup
   kind: ScorerKind
   fields: ReadonlyArray<ScorerField>
-  deprecated?: boolean
-  deprecatedInFavourOf?: string
 }

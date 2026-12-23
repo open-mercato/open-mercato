@@ -29,7 +29,9 @@ import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/u
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { formatDisplayDate, formatDisplayDateTime, formatDisplayTime } from '@open-mercato/ui/primitives/date-format'
+import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
 import { cn } from '@open-mercato/shared/lib/utils'
 import {
   type CredentialFieldType,
@@ -55,9 +57,20 @@ import {
 import {
   buildCredentialEditValues,
   buildIntegrationCredentialSavePayload,
+  resolveS3AuthMode,
   type SecretFieldsConfigured,
 } from '../credential-secret-fields'
-import { isValidCredentialUrl } from '../../../lib/credentials-field-validation'
+import {
+  CredentialsReadStateBanner,
+  resolveCredentialsReadState,
+  type CredentialsReadState,
+} from '../../../components/CredentialsReadStateBanner'
+import { translateCredentialFields } from '../credential-translations'
+import { localizeIntegrationHealthMessage, resolveIntegrationHealthDiagnostic } from '../detail-page-health'
+import {
+  collectCredentialFieldValidationErrors,
+  createCredentialValidationMessageBuilder,
+} from '../../../lib/credentials-field-validation'
 import { useIntegrationCredentialsFeatureAccess } from '../useIntegrationCredentialsFeatureAccess'
 import { OAuthGrantReauthBanner, resolveOAuthGrantReconnectHref } from '../../../components/OAuthGrantReauthBanner'
 
@@ -219,6 +232,7 @@ function RunActivityStrip({
   onRefresh: () => void
   t: ReturnType<typeof useT>
 }) {
+  const locale = useLocale()
   if (!run) return null
 
   const progress = typeof run.progressJob?.progressPercent === 'number' ? run.progressJob.progressPercent : 0
@@ -246,7 +260,7 @@ function RunActivityStrip({
       </span>
       {refreshedAt ? (
         <span className="text-muted-foreground">
-          {t('integrations.detail.runActivity.lastRefreshed', 'Last refreshed')}: {new Date(refreshedAt).toLocaleTimeString()}
+          {t('integrations.detail.runActivity.lastRefreshed', 'Last refreshed')}: {formatDisplayTime(refreshedAt, locale)}
         </span>
       ) : null}
       <Button type="button" variant="outline" size="sm" className="ml-auto" onClick={onRefresh} disabled={isRefreshing}>
@@ -298,12 +312,13 @@ function buildCredentialFields(
   t: ReturnType<typeof useT>,
 ): CrudField[] {
   return credFields.map((field) => {
+    const helpText = field.helpText
     const baseDescription = field.helpDetails ? (
       <div className="space-y-1">
-        {field.helpText ? <div>{field.helpText}</div> : null}
+        {helpText ? <div>{helpText}</div> : null}
         <WebhookSetupGuide guide={field.helpDetails} />
       </div>
-    ) : field.helpText
+    ) : helpText
     const description = field.type === 'secret' && secretFieldsConfigured[field.key] ? (
       <div className="space-y-1">
         {baseDescription ? <div>{baseDescription}</div> : null}
@@ -375,7 +390,7 @@ function formatHealthValue(value: unknown): string {
   if (typeof value === 'boolean') return value ? 'Yes' : 'No'
   if (typeof value === 'string') return value
   if (typeof value === 'number') return String(value)
-  if (value instanceof Date) return value.toLocaleString()
+  if (value instanceof Date) return formatDisplayDateTime(value) ?? value.toISOString()
   return JSON.stringify(value)
 }
 
@@ -433,7 +448,9 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
   const router = useRouter()
   const searchParams = useSearchParams()
   const integrationId = params?.id
+  const dataSyncEnabled = useModuleEnabled('data_sync') !== false
   const t = useT()
+  const locale = useLocale()
 
   const [detail, setDetail] = React.useState<IntegrationDetail | null>(null)
   const [isLoading, setIsLoading] = React.useState(true)
@@ -444,6 +461,8 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
   const [secretFieldsConfigured, setSecretFieldsConfigured] = React.useState<SecretFieldsConfigured>({})
   const [credentialsUpdatedAt, setCredentialsUpdatedAt] = React.useState<string | null>(null)
   const [credentialsFormKey, setCredentialsFormKey] = React.useState(0)
+  const [credentialsReadState, setCredentialsReadState] = React.useState<CredentialsReadState | null>(null)
+  const [loadedCredentialsId, setLoadedCredentialsId] = React.useState<string | null>(null)
   const [isSavingCredentials, setIsSavingCredentials] = React.useState(false)
 
   const [logs, setLogs] = React.useState<LogEntry[]>([])
@@ -505,11 +524,15 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
       credentials: Record<string, unknown>
       secretFieldsConfigured?: SecretFieldsConfigured
       updatedAt?: string | null
+      storedCredentialsUnreadable?: boolean
+      storedCredentialsUnreadableReason?: 'undecryptable' | 'sealed-while-disabled'
     }>(
       `/api/integrations/${encodeURIComponent(integrationId)}/credentials`,
       { headers: credentialsRequestHeaders },
       { fallback: null },
     )
+    if (call.ok || call.status === 503) setCredentialsReadState(resolveCredentialsReadState(call))
+    if (call.ok) setLoadedCredentialsId(integrationId)
     if (call.ok && call.result) {
       setCredentialsUpdatedAt(call.result.updatedAt ?? null)
       setSecretFieldsConfigured(call.result.secretFieldsConfigured ?? {})
@@ -517,11 +540,7 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
     if (call.ok && call.result?.credentials) {
       const next = { ...call.result.credentials }
       if (integrationId === 'storage_s3') {
-        const authMode = next.authMode
-        if (authMode !== 'access_keys' && authMode !== 'ambient') {
-          const hasKeys = Boolean(next.accessKeyId || next.secretAccessKey)
-          next.authMode = hasKeys ? 'access_keys' : 'ambient'
-        }
+        next.authMode = resolveS3AuthMode(next, Boolean(call.result.storedCredentialsUnreadable))
       }
       setCredValues(next)
       setCredentialsFormKey((current) => current + 1)
@@ -567,7 +586,7 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
   }, [loadDetail])
   const runIdFromUrl = searchParams?.get('runId') ?? null
   const refreshRunActivity = React.useCallback(async (options?: { showLoading?: boolean }) => {
-    if (!runIdFromUrl) {
+    if (!dataSyncEnabled || !runIdFromUrl) {
       setActiveRunDetail(null)
       setActiveRunRefreshedAt(null)
       return null
@@ -591,7 +610,7 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
     } finally {
       if (options?.showLoading) setIsRefreshingRunActivity(false)
     }
-  }, [loadDetail, loadLogs, runIdFromUrl])
+  }, [dataSyncEnabled, loadDetail, loadLogs, runIdFromUrl])
   const injectionContext = React.useMemo(
     () => ({
       formId: mutationContextId,
@@ -648,7 +667,7 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
     ),
     [detailWidgets, t],
   )
-  const hasDataSyncScheduleTab = Boolean(
+  const hasDataSyncScheduleTab = dataSyncEnabled && Boolean(
     detail?.integration.hub === 'data_sync'
       && detail?.integration.providerKey
       && detail.integration.providerKey.trim().length > 0,
@@ -840,8 +859,12 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
   const integration = detail?.integration ?? null
   const state = detail?.state ?? null
   const editableCredentialFields = React.useMemo(
-    () => (detail?.integration.credentials?.fields ?? detail?.bundle?.credentials?.fields ?? []).filter(isEditableCredentialField),
-    [detail?.bundle?.credentials?.fields, detail?.integration.credentials?.fields],
+    () => translateCredentialFields(
+      (detail?.integration.credentials?.fields ?? detail?.bundle?.credentials?.fields ?? []).filter(isEditableCredentialField),
+      detail?.integration.credentials?.fields ? detail.integration.id : detail?.bundle?.id ?? '',
+      t,
+    ),
+    [detail?.bundle, detail?.integration.credentials?.fields, detail?.integration.id, t],
   )
   const credentialFormFields = React.useMemo(
     () => buildCredentialFields(editableCredentialFields, secretFieldsConfigured, t),
@@ -854,88 +877,23 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
   const credentialSchema = React.useMemo(() => (
     z.object({}).passthrough().superRefine((rawValues, ctx) => {
       const values = rawValues as Record<string, unknown>
-
-      editableCredentialFields.forEach((field) => {
-        if (field.visibleWhen) {
-          const targetValue = values[field.visibleWhen.field]
-          if (targetValue !== field.visibleWhen.equals) return
-        }
-        const value = values[field.key]
-
-        if (field.type === 'boolean') {
-          if (value !== undefined && value !== null && typeof value !== 'boolean') {
-            ctx.addIssue({
-              code: z.ZodIssueCode.custom,
-              path: [field.key],
-              message: t('integrations.detail.credentials.validation.boolean', 'Select a valid value.'),
-            })
-          }
-          if (field.required && typeof value !== 'boolean') {
-            ctx.addIssue({
-              code: z.ZodIssueCode.custom,
-              path: [field.key],
-              message: t('integrations.detail.credentials.validation.required', '{field} is required.', { field: field.label }),
-            })
-          }
-          return
-        }
-
-        if (value !== undefined && value !== null && typeof value !== 'string') {
-          ctx.addIssue({
-            code: z.ZodIssueCode.custom,
-            path: [field.key],
-            message: t('integrations.detail.credentials.validation.text', 'Enter a valid value.'),
-          })
-          return
-        }
-
-        const normalizedValue = typeof value === 'string' ? value : ''
-
-        if (
-          field.required
-          && normalizedValue.trim().length === 0
-          && !(field.type === 'secret' && secretFieldsConfigured[field.key])
-        ) {
-          ctx.addIssue({
-            code: z.ZodIssueCode.custom,
-            path: [field.key],
-            message: t('integrations.detail.credentials.validation.required', '{field} is required.', { field: field.label }),
-          })
-        }
-
-        if (normalizedValue.length > 20_000) {
-          ctx.addIssue({
-            code: z.ZodIssueCode.custom,
-            path: [field.key],
-            message: t('integrations.detail.credentials.validation.tooLong', 'Value is too long.'),
-          })
-        }
-
-        if (
-          field.type === 'url'
-          && normalizedValue.trim().length > 0
-          && !isValidCredentialUrl(normalizedValue.trim())
-        ) {
-          ctx.addIssue({
-            code: z.ZodIssueCode.custom,
-            path: [field.key],
-            message: t('integrations.detail.credentials.validation.url', '{field} must be a valid http(s) URL.', { field: field.label }),
-          })
-        }
-
-        if (
-          field.type === 'select'
-          && normalizedValue
-          && field.options
-          && !field.options.some((option) => option.value === normalizedValue)
-        ) {
-          ctx.addIssue({
-            code: z.ZodIssueCode.custom,
-            path: [field.key],
-            message: t('integrations.detail.credentials.validation.option', 'Select one of the available options.'),
-          })
-        }
-      })
+      const buildMessage = createCredentialValidationMessageBuilder(t)
+      const fieldErrors = collectCredentialFieldValidationErrors(
+        { fields: editableCredentialFields },
+        values,
+        {
+          requireAllVisibleFields: true,
+          preservedSecretFields: secretFieldsConfigured,
+          buildMessage,
+        },
+      )
+      for (const [key, message] of Object.entries(fieldErrors)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: [key],
+          message,
+        })
+      }
     })
   ) as z.ZodType<Record<string, unknown>>, [editableCredentialFields, secretFieldsConfigured, t])
   const latestHealthLog = React.useMemo(() => logs.find(isHealthLog) ?? null, [logs])
@@ -946,26 +904,45 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
     )) ?? null,
     [logs],
   )
-  const healthMessage =
-    latestHealthResult?.message ??
-    (typeof latestHealthLog?.payload?.message === 'string'
-      ? latestHealthLog.payload.message
-      : typeof latestOperationalLog?.payload?.summary === 'string'
-        ? latestOperationalLog.payload.summary
-        : null)
-  const healthDetailsSource = latestHealthResult?.details ?? extractHealthDetails(latestHealthLog?.payload ?? latestOperationalLog?.payload)
-  const healthDetails = latestHealthLog?.code
-    ? { ...healthDetailsSource, code: latestHealthLog.code }
-    : healthDetailsSource
+  const storedHealthPayload = latestHealthLog?.payload
+  const storedOperationalPayload = latestOperationalLog?.payload
+  const storedHealthMessage = typeof storedHealthPayload?.message === 'string'
+    ? storedHealthPayload.message
+    : typeof storedHealthPayload?.summary === 'string'
+      ? storedHealthPayload.summary
+      : null
+  const storedOperationalMessage = typeof storedOperationalPayload?.message === 'string'
+    ? storedOperationalPayload.message
+    : typeof storedOperationalPayload?.summary === 'string'
+      ? storedOperationalPayload.summary
+      : null
+  const healthDiagnostic = resolveIntegrationHealthDiagnostic(latestHealthResult, {
+    message: storedHealthMessage,
+    details: {
+      ...extractHealthDetails(storedHealthPayload),
+      ...(latestHealthLog?.code ? { code: latestHealthLog.code } : {}),
+    },
+  }, latestOperationalLog ? {
+    message: storedOperationalMessage,
+    details: {
+      ...extractHealthDetails(storedOperationalPayload),
+      ...(latestOperationalLog?.code ? { code: latestOperationalLog.code } : {}),
+    },
+  } : undefined)
+  const healthDetails = healthDiagnostic.details
+  const healthMessage = localizeIntegrationHealthMessage(healthDiagnostic.message, healthDiagnostic.details, t)
   const healthDetailEntries = Object.entries(healthDetails)
   const resolvedIntegration = detail?.integration ?? null
   const resolvedState = detail?.state ?? null
   const displayHealthStatus =
     latestHealthResult?.status ?? detail?.healthStatus ?? resolvedState?.lastHealthStatus ?? 'unconfigured'
 
+  const healthStatusTranslation = displayHealthStatus === 'unhealthy' && integration?.id !== 'gateway_stripe'
+    ? 'genericUnhealthy'
+    : displayHealthStatus
   const healthStatusDescription = displayHealthStatus && displayHealthStatus !== 'unconfigured'
     ? t(
-      `integrations.detail.health.meaning.${displayHealthStatus}`,
+      `integrations.detail.health.meaning.${healthStatusTranslation}`,
       displayHealthStatus === 'healthy'
         ? 'The provider responded successfully using the current credentials.'
         : displayHealthStatus === 'degraded'
@@ -1030,6 +1007,7 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
     && activeTab === 'credentials'
     && credentialFormFields.length > 0
     && canManageCredentials
+    && credentialsReadState !== 'unavailable'
 
   React.useEffect(() => {
     setActiveTab(resolveRequestedIntegrationDetailTab(searchParams?.get('tab'), visibleTabIds))
@@ -1126,13 +1104,13 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
 
         <div className="space-y-2">
           {resolvedIntegration.description ? (
-            <p className="text-sm text-muted-foreground">{resolvedIntegration.description}</p>
+            <p className="text-sm text-muted-foreground">{t(`${resolvedIntegration.id}.description`, resolvedIntegration.description)}</p>
           ) : null}
           <div className="flex flex-wrap items-center gap-4 text-sm text-muted-foreground">
             {resolvedIntegration.category ? (
               <div className="flex items-center gap-2">
                 {CategoryIcon ? <CategoryIcon className="h-4 w-4" /> : null}
-                <span>{formatTypeLabel(resolvedIntegration.category)}</span>
+                <span>{t(`integrations.marketplace.categories.${resolvedIntegration.category}`, formatTypeLabel(resolvedIntegration.category))}</span>
               </div>
             ) : null}
             {resolvedIntegration.hub ? (
@@ -1140,7 +1118,7 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
                 <span className="text-xs font-medium uppercase tracking-wide text-muted-foreground/80">
                   {t('integrations.detail.hub.label', 'Hub')}
                 </span>
-                <span>{formatTypeLabel(resolvedIntegration.hub)}</span>
+                <span>{t(`integrations.hubs.${resolvedIntegration.hub}`, formatTypeLabel(resolvedIntegration.hub))}</span>
               </div>
             ) : null}
           </div>
@@ -1162,7 +1140,7 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
               </p>
               <p>
                 {detail.analytics.lastActivityAt
-                  ? `${t('integrations.detail.analytics.lastActivity')}: ${new Date(detail.analytics.lastActivityAt).toLocaleString()}`
+                  ? `${t('integrations.detail.analytics.lastActivity')}: ${formatDisplayDateTime(detail.analytics.lastActivityAt, locale) ?? detail.analytics.lastActivityAt}`
                   : t('integrations.detail.analytics.never')}
               </p>
             </div>
@@ -1293,18 +1271,25 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
                     icon={<Key className="h-8 w-8" aria-hidden="true" />}
                     title={t('integrations.detail.credentials.noPermission', 'You do not have permission to manage credentials for this integration.')}
                   />
+                ) : credentialsReadState === 'unavailable' && loadedCredentialsId !== integrationId ? (
+                  <CredentialsReadStateBanner state={credentialsReadState} />
                 ) : (
-                  <CrudForm<Record<string, unknown>>
-                    key={`${resolvedIntegration.id}:${credentialsFormKey}`}
-                    formId={credentialsFormId}
-                    entityId="integrations.integration"
-                    schema={credentialSchema}
-                    fields={credentialFormFields}
-                    initialValues={credentialFormValues}
-                    onSubmit={handleSaveCredentials}
-                    embedded
-                    hideFooterActions
-                  />
+                  <>
+                    <CredentialsReadStateBanner state={credentialsReadState} />
+                    <CrudForm<Record<string, unknown>>
+                      key={`${resolvedIntegration.id}:${credentialsFormKey}`}
+                      formId={credentialsFormId}
+                      entityId="integrations.integration"
+                      schema={credentialSchema}
+                      fields={credentialFormFields}
+                      initialValues={credentialFormValues}
+                      onSubmit={handleSaveCredentials}
+                      readOnly={isSavingCredentials}
+                      readOnlyDisplay="fields"
+                      embedded
+                      hideFooterActions
+                    />
+                  </>
                 )}
               </section>
             </TabsContent>
@@ -1339,7 +1324,7 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
                           </Badge>
                           {version.status === 'deprecated' && version.sunsetAt ? (
                             <span className="ml-2 text-xs text-muted-foreground">
-                              {t('integrations.detail.version.sunsetAt', { date: new Date(version.sunsetAt).toLocaleDateString() })}
+                              {t('integrations.detail.version.sunsetAt', { date: formatDisplayDate(version.sunsetAt, locale) ?? version.sunsetAt })}
                             </span>
                           ) : null}
                         </div>
@@ -1417,7 +1402,7 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
                     ) : null}
                     <p className="text-xs text-muted-foreground md:ml-auto">
                       {resolvedState.lastHealthCheckedAt
-                        ? t('integrations.detail.health.lastChecked', { date: new Date(resolvedState.lastHealthCheckedAt).toLocaleString() })
+                        ? t('integrations.detail.health.lastChecked', { date: formatDisplayDateTime(resolvedState.lastHealthCheckedAt, locale) ?? resolvedState.lastHealthCheckedAt })
                         : t('integrations.detail.health.neverChecked')
                       }
                     </p>
@@ -1440,7 +1425,9 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
                           <dl className="mt-2 grid gap-x-6 gap-y-2 sm:grid-cols-2">
                             {healthDetailEntries.map(([key, value]) => (
                               <div key={key}>
-                                <dt className="text-xs font-medium text-muted-foreground">{formatLogDetailLabel(key)}</dt>
+                                <dt className="text-xs font-medium text-muted-foreground">
+                                  {t(`integrations.detail.health.detailLabels.${key}`, formatLogDetailLabel(key))}
+                                </dt>
                                 <dd className="mt-0.5 text-sm">{formatHealthValue(value)}</dd>
                               </div>
                             ))}
@@ -1504,7 +1491,7 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
               <LogList
                 entries={logs.map<LogListEntry>((log) => {
                   const metadataEntries = [
-                    ['Time', new Date(log.createdAt).toLocaleString()],
+                    ['Time', formatDisplayDateTime(log.createdAt, locale)],
                     ['Level', log.level],
                     ['Code', log.code ?? null],
                     ['Run ID', log.runId ?? null],
@@ -1515,7 +1502,7 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
 
                   return {
                     id: log.id,
-                    time: new Date(log.createdAt).toLocaleString(),
+                    time: formatDisplayDateTime(log.createdAt, locale) ?? log.createdAt,
                     level: log.level,
                     message: log.message,
                     body: (

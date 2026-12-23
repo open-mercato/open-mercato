@@ -14,9 +14,10 @@
 #     -f starters/docker/compose.fullapp.traefik.dev.yml up --build
 #
 # To opt back into LE production from a dev compose set, drop this file from
-# the `-f` chain or export `TRAEFIK_CA_SERVER` explicitly before running.
+# the `-f` chain. The dev overlay selects a separate ACME state file for staging.
 
 services:
   traefik:
     environment:
-      TRAEFIK_CA_SERVER: ${TRAEFIK_CA_SERVER:-https://acme-staging-v02.api.letsencrypt.org/directory}
+      TRAEFIK_CERTIFICATESRESOLVERS_LETSENCRYPT_ACME_CASERVER: ${TRAEFIK_CA_SERVER:-https://acme-staging-v02.api.letsencrypt.org/directory}
+      TRAEFIK_CERTIFICATESRESOLVERS_LETSENCRYPT_ACME_STORAGE: /letsencrypt/acme-staging.json

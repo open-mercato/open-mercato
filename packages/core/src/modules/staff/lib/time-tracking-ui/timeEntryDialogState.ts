@@ -5,6 +5,8 @@ import {
   type ComputedIntervalField,
   type IntervalInput,
 } from '../time-tracking/interval'
+import { decimalToString, parseDecimal } from '@open-mercato/shared/lib/decimal'
+import { resolveLocaleNumberSeparators } from '@open-mercato/shared/lib/number'
 import type { TimeEntryMode } from '../time-tracking/settings'
 
 export type IntervalField = 'start' | 'end' | 'duration'
@@ -172,6 +174,17 @@ export function shiftIsoDate(date: string, days: number): string {
   return `${shifted.getUTCFullYear()}-${month}-${day}`
 }
 
+/**
+ * Shows the exact rate digits with a comma when the locale writes decimals that way. Only
+ * a comma is swapped in: grouping and other separators (e.g. Arabic `٫`) would not
+ * round-trip through `parseLocaleDecimal`, and saving the untouched form must keep the rate.
+ */
+export function localizeRateText(text: string, locale: string): string {
+  const { decimal } = resolveLocaleNumberSeparators(locale)
+  return decimal === ',' ? text.replace('.', ',') : text
+}
+
+/** Today's calendar day in the browser zone — the frame time entries are typed, stored and read back in. */
 export function todayIsoDate(now: Date = new Date()): string {
   const month = String(now.getMonth() + 1).padStart(2, '0')
   const day = String(now.getDate()).padStart(2, '0')
@@ -231,11 +244,15 @@ export type TimeEntryRecord = {
   timeProjectId: string | null
   isBillable: boolean
   rateOverrideAmount: number | null
+  /** The stored override as an exact decimal string, so an edit never rounds it through a float. */
+  rateOverrideAmountExact?: string | null
   currencyCode: string | null
   tagIds: string[]
   isLocked: boolean
   lockedReportId: string | null
   updatedAt: string | null
+  staffMemberId?: string | null
+  staffMemberName?: string | null
 }
 
 export type ApiRow = Record<string, unknown>
@@ -256,6 +273,14 @@ export function readRowNumber(row: ApiRow, ...keys: string[]): number | null {
       const parsed = Number(value)
       if (Number.isFinite(parsed)) return parsed
     }
+  }
+  return null
+}
+
+function readRowDecimal(row: ApiRow, ...keys: string[]): string | null {
+  for (const key of keys) {
+    const parsed = parseDecimal(row[key])
+    if (parsed) return decimalToString(parsed)
   }
   return null
 }
@@ -288,6 +313,7 @@ export function toTimeEntryRecord(row: ApiRow): TimeEntryRecord | null {
     timeProjectId: readRowString(row, 'time_project_id', 'timeProjectId'),
     isBillable: readRowBoolean(row, true, 'is_billable', 'isBillable'),
     rateOverrideAmount: readRowNumber(row, 'rate_override_amount', 'rateOverrideAmount'),
+    rateOverrideAmountExact: readRowDecimal(row, 'rate_override_amount', 'rateOverrideAmount'),
     currencyCode: readRowString(row, 'currencyCode', 'rate_currency_code', 'rateCurrencyCode'),
     tagIds: tags
       .map((tag) => (tag && typeof tag === 'object' ? readRowString(tag as ApiRow, 'id') : null))
@@ -295,7 +321,20 @@ export function toTimeEntryRecord(row: ApiRow): TimeEntryRecord | null {
     isLocked: readRowBoolean(row, false, 'isLocked', 'is_locked'),
     lockedReportId: readRowString(row, 'lockedReportId', 'locked_report_id'),
     updatedAt: readRowString(row, 'updated_at', 'updatedAt'),
+    staffMemberId: readRowString(row, 'staff_member_id', 'staffMemberId'),
+    staffMemberName: readRowString(row, 'staff_member_name', 'staffMemberName'),
   }
+}
+
+/**
+ * The override rate as the dialog shows and sends it: the exact stored digits,
+ * falling back to the float copy for a record mapped without them.
+ */
+export function timeEntryRateOverrideText(
+  record: Pick<TimeEntryRecord, 'rateOverrideAmount' | 'rateOverrideAmountExact'>,
+): string | null {
+  const exact = parseDecimal(record.rateOverrideAmountExact) ?? parseDecimal(record.rateOverrideAmount)
+  return exact ? decimalToString(exact) : null
 }
 
 export type TaskOption = {
@@ -322,6 +361,8 @@ export type ProjectOption = {
   name: string
   customerName: string | null
   hourlyRate: number | null
+  /** `hourlyRate` as an exact decimal string. */
+  hourlyRateExact?: string | null
   currencyCode: string | null
   billableByDefault: boolean | null
 }
@@ -352,6 +393,7 @@ export function toProjectOption(row: ApiRow): ProjectOption | null {
     name: readRowString(row, 'name') ?? id,
     customerName,
     hourlyRate: readRowNumber(row, 'hourly_rate', 'hourlyRate'),
+    hourlyRateExact: readRowDecimal(row, 'hourly_rate', 'hourlyRate'),
     currencyCode: readRowString(row, 'currency_code', 'currencyCode'),
     billableByDefault:
       typeof row.billable_by_default === 'boolean'

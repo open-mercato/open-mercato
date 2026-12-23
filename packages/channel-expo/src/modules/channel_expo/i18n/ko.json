@@ -1,0 +1,4 @@
+{
+  "channel_expo.credentials.accessToken.helpText": "프로젝트에서 Expo의 향상된 푸시 보안을 사용할 때만 필요합니다. Expo 대시보드에서 Account → Access Tokens로 이동하세요. 토큰은 암호화되어 저장됩니다.",
+  "channel_expo.credentials.accessToken.label": "Expo 액세스 토큰(선택 사항)"
+}

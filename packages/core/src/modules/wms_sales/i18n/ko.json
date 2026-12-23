@@ -1,0 +1,3 @@
+{
+  "wms_sales.optionalRequires.notifications": "판매 주문 예약 부족 시 창고 담당자에게 알림"
+}

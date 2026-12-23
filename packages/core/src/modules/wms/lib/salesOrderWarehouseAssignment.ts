@@ -1,5 +1,5 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { SalesOrderWarehouseAssignment, Warehouse } from '../data/entities'
 
 type Scope = {
@@ -75,4 +75,24 @@ export async function loadSalesOrderWarehouseAssignmentView(
     notes: assignment.notes ?? null,
     assignedBy: assignment.assignedBy ?? null,
   }
+}
+
+export async function loadExplicitAssignments(
+  em: EntityManager,
+  orderIds: string[],
+  scope: Scope,
+): Promise<ReadonlyArray<Pick<SalesOrderWarehouseAssignment, 'salesOrderId' | 'warehouse'>>> {
+  if (orderIds.length === 0) return []
+  return findWithDecryption(
+    em,
+    SalesOrderWarehouseAssignment,
+    {
+      salesOrderId: { $in: orderIds },
+      organizationId: scope.organizationId,
+      tenantId: scope.tenantId,
+      deletedAt: null,
+    },
+    undefined,
+    scope,
+  )
 }

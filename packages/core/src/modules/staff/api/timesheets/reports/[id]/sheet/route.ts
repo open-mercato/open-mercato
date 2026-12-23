@@ -25,6 +25,7 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { StaffTimeReport, StaffTimeReportEvent } from '../../../../../data/entities'
+import { assertReportProjectAccess } from '../../../../../lib/timesheets-reports/reportProjectAccess'
 import { loadReportProjectIds } from '../../../../../commands/timesheets-reports'
 import { buildReportSheet } from '../../../../../lib/timesheets-reports/buildReportSheet'
 import { buildReportRows } from '../../../../../lib/timesheets-reports/reportRows'
@@ -35,6 +36,7 @@ import {
   readSearchParamsRecord,
   runTimesheetInterceptors,
 } from '../../../_shared/withTimesheetInterceptors'
+import { resolveCurrencyDecimalPlaces } from '@open-mercato/shared/lib/currencyPrecision'
 
 const logger = createLogger('staff').child({ component: 'api/timesheets/reports/sheet' })
 
@@ -80,7 +82,14 @@ export async function GET(req: Request) {
     }
 
     const timeProjectIds = await loadReportProjectIds(em, report.id, { tenantId, organizationId })
+    await assertReportProjectAccess(container, auth.sub ?? null, { tenantId, organizationId }, timeProjectIds, translate)
     const labels = reportSheetLabels(translate)
+    const amountDecimalPlaces =
+      (await resolveCurrencyDecimalPlaces(container, {
+        code: report.currencyCode,
+        tenantId,
+        organizationId,
+      })) ?? undefined
     const sheet = await buildReportSheet({
       em,
       scope: { tenantId, organizationId },
@@ -88,6 +97,7 @@ export async function GET(req: Request) {
       timeProjectIds,
       labels,
       grouping: readGrouping(session.searchParams),
+      amountDecimalPlaces,
     })
 
     const rows = buildReportRows({
@@ -95,6 +105,7 @@ export async function GET(req: Request) {
       projects: sheet.projects,
       directory: sheet.directory,
       labels,
+      amountDecimalPlaces,
     })
 
     const events = await em.find(
@@ -134,6 +145,7 @@ export async function GET(req: Request) {
         billableMinutes: sheet.totals.billableMinutes,
         nonbillableMinutes: sheet.totals.nonbillableMinutes,
         totalAmount: canSeeMoney ? sheet.totals.totalAmount : null,
+        totalAmountExact: canSeeMoney ? (sheet.totals.totalAmountExact ?? String(sheet.totals.totalAmount)) : null,
       },
       alreadyReportedCount: sheet.totals.alreadyReportedCount,
       alreadyReportedMinutes: sheet.totals.alreadyReportedMinutes,
@@ -141,7 +153,9 @@ export async function GET(req: Request) {
       rows: rows.slice(0, MAX_SHEET_ROWS).map((row) => ({
         ...row,
         rate: canSeeMoney ? row.rate : null,
+        rateExact: canSeeMoney ? (row.rateExact ?? null) : null,
         amount: canSeeMoney ? row.amount : null,
+        amountExact: canSeeMoney ? (row.amountExact ?? null) : null,
       })),
       rowCount: rows.length,
       rowsTruncated: rows.length > MAX_SHEET_ROWS,
@@ -150,7 +164,7 @@ export async function GET(req: Request) {
         eventType: event.eventType,
         reason: event.reason ?? null,
         actorUserId: event.actorUserId ?? null,
-        metadata: event.metadata ?? null,
+        metadata: canSeeMoney ? event.metadata ?? null : stripMoneyMetadata(event.metadata),
         createdAt: event.createdAt ? event.createdAt.toISOString() : null,
       })),
     })
@@ -167,6 +181,29 @@ export async function GET(req: Request) {
   }
 }
 
+const nonfinancialEventMetadataKeys = [
+  'frozenEntryCount',
+  'lockedEntryCount',
+  'roundingUnitMinutes',
+  'roundingDirection',
+  'unlockedEntryCount',
+  'transferredLockCount',
+  'frozenBillableMinutes',
+  'frozenNonbillableMinutes',
+  'format',
+  'grouping',
+  'rowCount',
+] as const
+
+function stripMoneyMetadata(metadata: Record<string, unknown> | null | undefined): Record<string, unknown> | null {
+  if (!metadata) return null
+  return Object.fromEntries(
+    nonfinancialEventMetadataKeys
+      .filter((key) => Object.prototype.hasOwnProperty.call(metadata, key))
+      .map((key) => [key, metadata[key]]),
+  )
+}
+
 type SheetGroups = Awaited<ReturnType<typeof buildReportSheet>>['totals']['groups']
 
 /** Money is absent, not zeroed, for a caller without `rates.view`. */
@@ -174,9 +211,11 @@ function stripAmounts(groups: SheetGroups): SheetGroups {
   return groups.map((group) => ({
     ...group,
     rate: null,
+    rateExact: null,
     amount: 0,
+    amountExact: '0',
     lines: group.lines.map(function strip(line): SheetGroups[number]['lines'][number] {
-      return { ...line, rate: null, amount: 0, children: line.children.map(strip) }
+      return { ...line, rate: null, rateExact: null, amount: 0, amountExact: '0', children: line.children.map(strip) }
     }),
   }))
 }
@@ -197,6 +236,7 @@ const sheetResponseSchema = z.object({
     billableMinutes: z.number().int(),
     nonbillableMinutes: z.number().int(),
     totalAmount: z.number().nullable(),
+    totalAmountExact: z.string().nullable().optional(),
   }),
   rowCount: z.number().int(),
   rowsTruncated: z.boolean(),

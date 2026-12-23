@@ -5,6 +5,7 @@ import path from 'node:path'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
+import { SCAFFOLD_INCLUDED_TEST_FILES } from '../index.js'
 
 const TEMPLATE_DIR = new URL('../../template/', import.meta.url)
 const PACKAGE_JSON_TEMPLATE = new URL('package.json.template', TEMPLATE_DIR)
@@ -112,6 +113,46 @@ test('lint does not use `next lint` (removed in Next 16) and a flat config ships
     /['"]\.ai\/framework-context\/\*\*['"]/,
     'materialized read-only framework source must stay outside the app lint scope',
   )
+  const playwrightConfig = fs.readFileSync(
+    new URL('.ai/qa/tests/playwright.config.ts', TEMPLATE_DIR),
+    'utf8',
+  )
+  assert.match(
+    playwrightConfig,
+    /['"]\.ai['"],\s*['"]qa['"],\s*['"]test-results['"]/,
+    'the template Playwright config writes its report under .ai/qa/test-results',
+  )
+  assert.match(
+    eslintConfig,
+    /['"]\.ai\/qa\/test-results\/\*\*['"]/,
+    'the generated Playwright report (trace viewer bundles) must stay outside the app lint scope',
+  )
+})
+
+// #12449: `core-web-vitals` omits `eslint:recommended`, so a duplicated `case`
+// or a self-comparison passed `yarn lint` and `yarn typecheck` in a scaffolded app.
+test('the app lint config enables ESLint core correctness rules as errors', () => {
+  const eslintConfig = fs.readFileSync(new URL('eslint.config.mjs', TEMPLATE_DIR), 'utf8')
+  const correctnessRules = [
+    'no-duplicate-case',
+    'no-dupe-else-if',
+    'no-self-assign',
+    'no-self-compare',
+    'no-unsafe-finally',
+  ]
+
+  for (const rule of correctnessRules) {
+    assert.match(
+      eslintConfig,
+      new RegExp(`['"]${rule}['"]\\s*:\\s*['"]error['"]`),
+      `template eslint.config.mjs must set ${rule} to "error"`,
+    )
+  }
+  assert.match(
+    eslintConfig,
+    /rules:\s*correctnessRules\b/,
+    'the correctness rule block must be registered in the exported flat config',
+  )
 })
 
 test('Jest ships the environment required by jsdom-annotated template tests', () => {
@@ -125,7 +166,11 @@ test('Jest ships the environment required by jsdom-annotated template tests', ()
 test('Jest loads shared DOM matchers and transforms framework ESM dependencies', () => {
   const jestConfig = createRequire(import.meta.url)(
     fileURLToPath(new URL('jest.config.cjs', TEMPLATE_DIR)),
-  ) as { setupFilesAfterEnv?: string[]; transformIgnorePatterns?: string[] }
+  ) as {
+    setupFilesAfterEnv?: string[]
+    transformIgnorePatterns?: string[]
+    testPathIgnorePatterns?: string[]
+  }
   const setup = fs.readFileSync(new URL('jest.setup.ts', TEMPLATE_DIR), 'utf8')
   const ignoredPatterns = (jestConfig.transformIgnorePatterns ?? []).map(
     (pattern) => new RegExp(pattern),
@@ -139,6 +184,9 @@ test('Jest loads shared DOM matchers and transforms framework ESM dependencies',
   for (const modulePath of [
     '/node_modules/@open-mercato/ui/dist/index.js',
     '/node_modules/@mikro-orm/decorators/legacy/index.js',
+    // ESM-only; imported by @mikro-orm/sql and by framework modules such as
+    // @open-mercato/core notifications (`import { sql } from 'kysely'`).
+    '/node_modules/kysely/dist/index.js',
   ]) {
     assert.equal(
       ignoredPatterns.some((pattern) => pattern.test(modulePath)),
@@ -146,6 +194,24 @@ test('Jest loads shared DOM matchers and transforms framework ESM dependencies',
       `${modulePath} must be transformed by Jest`,
     )
   }
+})
+
+test('Jest skips Playwright specs under __integration__', () => {
+  const jestConfig = createRequire(import.meta.url)(
+    fileURLToPath(new URL('jest.config.cjs', TEMPLATE_DIR)),
+  ) as { testPathIgnorePatterns?: string[] }
+  const ignoredPaths = (jestConfig.testPathIgnorePatterns ?? []).map((pattern) => new RegExp(pattern))
+
+  assert.equal(
+    ignoredPaths.some((pattern) => pattern.test('/app/src/modules/example/__integration__/TC-EXAMPLE-001.spec.ts')),
+    true,
+    '__integration__ specs are Playwright tests and must not be collected by Jest',
+  )
+  assert.equal(
+    ignoredPaths.some((pattern) => pattern.test('/app/src/modules/example/lib/__tests__/service.test.ts')),
+    false,
+    'unit tests must still be collected',
+  )
 })
 
 // MikroORM v7 is ESM-only and calls `import.meta.resolve()` at module scope.
@@ -238,7 +304,7 @@ test('the standalone smoke installs from the same Verdaccio registry it publishe
 
   assert.match(
     smokeTest,
-    /\[CREATE_APP_BIN, appDir, '--registry', VERDACCIO_URL, '--agents', 'all'\]/,
+    /\[CREATE_APP_BIN, appDir, \.\.\.presetArgs, '--registry', VERDACCIO_URL, '--agents', 'all'\]/,
     'the scaffold must not silently fall back to the fixed --verdaccio port',
   )
   assert.match(
@@ -266,21 +332,32 @@ test('the standalone integration lane uses the configured Verdaccio registry', (
   )
 })
 
-test('`yarn test` succeeds on a scaffold that ships no test files', () => {
-  const scaffoldedTestFiles = listScaffoldedTestFiles(fileURLToPath(new URL('src/', TEMPLATE_DIR)))
+test('`yarn test` ships only the allowlisted standalone privacy coverage guard and keeps passWithNoTests', () => {
+  const unexpectedTestFiles = listScaffoldedTestFiles(fileURLToPath(new URL('src/', TEMPLATE_DIR)))
   const jestConfig = createRequire(import.meta.url)(
     fileURLToPath(new URL('jest.config.cjs', TEMPLATE_DIR)),
   ) as { passWithNoTests?: boolean }
 
   assert.equal(
-    scaffoldedTestFiles.length,
+    unexpectedTestFiles.length,
     0,
-    'template test files live in __tests__/__integration__, which create-mercato-app skips',
+    'unrelated template test files live in __tests__/__integration__, which create-mercato-app skips',
   )
+  assert.deepEqual(
+    [...SCAFFOLD_INCLUDED_TEST_FILES],
+    ['src/__tests__/privacy-coverage.test.ts'],
+    'only the standalone privacy coverage test is allowlisted for scaffold copy',
+  )
+  for (const relativePath of SCAFFOLD_INCLUDED_TEST_FILES) {
+    assert.ok(
+      fs.existsSync(new URL(relativePath, TEMPLATE_DIR)),
+      `allowlisted scaffold test ${relativePath} must exist in template/`,
+    )
+  }
   assert.equal(
     jestConfig.passWithNoTests,
     true,
-    'the scaffold copies no test files, so `yarn test` needs passWithNoTests to avoid exiting 1 on a clean app',
+    'keep passWithNoTests so filtered or minimal Jest runs do not exit 1 on zero matches',
   )
 })
 

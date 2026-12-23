@@ -29,8 +29,11 @@ jest.mock('../../lib/timesheets-projects/budgetThresholdState', () => ({
   claimBudgetThresholdAlert: (...args: unknown[]) => claimBudgetThresholdAlert(...(args as [])),
 }))
 
+const resolveProjectAmountDecimalPlaces = jest.fn(async () => ({ [timeProjectId]: 2 }) as Record<string, number>)
+
 jest.mock('../../lib/timesheets-projects/computeProjectFinancials', () => ({
   computeProjectFinancials: (...args: unknown[]) => computeProjectFinancials(...(args as [])),
+  resolveProjectAmountDecimalPlaces: (...args: unknown[]) => resolveProjectAmountDecimalPlaces(...(args as [])),
 }))
 
 jest.mock('../../events', () => ({
@@ -45,7 +48,11 @@ import handle, {
 } from '../time-project-budget-threshold-notification'
 
 const em = { fork: () => ({ marker: 'forked-em' }) }
-const ctx = { resolve: <T,>(_name: string) => em as unknown as T }
+const ctx = {
+  resolve: <T,>(_name: string) => em as unknown as T,
+  tenantId: tenantA,
+  organizationId,
+}
 
 const payload = { id: timeEntryId, tenantId: tenantA, organizationId }
 
@@ -82,6 +89,8 @@ describe('staff time project budget threshold subscriber', () => {
     claimBudgetThresholdAlert.mockImplementation(async () => true)
     computeProjectFinancials.mockReset()
     computeProjectFinancials.mockImplementation(async () => new Map())
+    resolveProjectAmountDecimalPlaces.mockReset()
+    resolveProjectAmountDecimalPlaces.mockImplementation(async () => ({ [timeProjectId]: 2 }))
     emitStaffEvent.mockReset()
     emitStaffEvent.mockImplementation(async () => undefined)
   })
@@ -136,7 +145,26 @@ describe('staff time project budget threshold subscriber', () => {
         thresholdPercent: 80,
         percent: 80,
       }),
-      { persistent: true },
+      { persistent: true, tenantId: tenantA, organizationId },
+    )
+  })
+
+  it('does not promote payload scope when subscriber context scope is missing or mismatched', async () => {
+    loadTimeProjectBudgetStateForEntry.mockImplementation(async () => hoursProject())
+    computeProjectFinancials.mockImplementation(async () => financials({ totalMinutes: 80 * 60, cost: null }))
+
+    await handle(payload, { resolve: <T,>(_name: string) => em as unknown as T })
+    expect(emitStaffEvent).toHaveBeenLastCalledWith(
+      'staff.timesheets.time_project.budget_threshold_reached',
+      expect.objectContaining({ timeProjectId }),
+      { persistent: true, tenantId: null, organizationId: null },
+    )
+
+    await handle(payload, { ...ctx, tenantId: tenantB })
+    expect(emitStaffEvent).toHaveBeenLastCalledWith(
+      'staff.timesheets.time_project.budget_threshold_reached',
+      expect.objectContaining({ timeProjectId }),
+      { persistent: true, tenantId: null, organizationId: null },
     )
   })
 
@@ -230,6 +258,38 @@ describe('staff time project budget threshold subscriber', () => {
     const [financialsScope] = computeProjectFinancials.mock.calls[0] as [Record<string, unknown>]
     expect(financialsScope).toMatchObject({ tenantId: tenantA, organizationId, projectIds: [timeProjectId] })
     expect((financialsScope.hourlyRateByProjectId as Map<string, number | null>).get(timeProjectId)).toBe(200)
+
+    const [input] = createForFeature.mock.calls[0] as [Record<string, unknown>]
+    expect(input.bodyVariables).toMatchObject({ percent: '90', thresholdPercent: '80' })
+  })
+
+  it('prices an amount budget with the exact project rate at the currency decimals', async () => {
+    loadTimeProjectBudgetStateForEntry.mockImplementation(async () =>
+      hoursProject({
+        budgetKind: 'amount',
+        budgetValue: 1000,
+        hourlyRate: 200,
+        hourlyRateExact: '199.99999999999999999',
+        currencyCode: 'JPY',
+      }),
+    )
+    resolveProjectAmountDecimalPlaces.mockImplementation(async () => ({ [timeProjectId]: 0 }))
+    computeProjectFinancials.mockImplementation(async () => financials({ totalMinutes: 1, cost: 900 }))
+
+    await handle(payload, ctx)
+
+    const [, projects, scope] = resolveProjectAmountDecimalPlaces.mock.calls[0] as unknown as [
+      unknown,
+      Array<{ id: string; currencyCode: string | null }>,
+      Record<string, unknown>,
+    ]
+    expect(projects).toEqual([{ id: timeProjectId, currencyCode: 'JPY' }])
+    expect(scope).toEqual({ tenantId: tenantA, organizationId })
+    const [financialsScope] = computeProjectFinancials.mock.calls[0] as [Record<string, unknown>]
+    expect((financialsScope.hourlyRateByProjectId as Map<string, string | number | null>).get(timeProjectId)).toBe(
+      '199.99999999999999999',
+    )
+    expect(financialsScope.amountDecimalPlacesByProjectId).toEqual({ [timeProjectId]: 0 })
 
     const [input] = createForFeature.mock.calls[0] as [Record<string, unknown>]
     expect(input.bodyVariables).toMatchObject({ percent: '90', thresholdPercent: '80' })

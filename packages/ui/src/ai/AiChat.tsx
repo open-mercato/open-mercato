@@ -34,6 +34,7 @@ import {
   Wrench,
   X,
 } from 'lucide-react'
+import Link from 'next/link'
 import ReactMarkdown from 'react-markdown'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { cn } from '@open-mercato/shared/lib/utils'
@@ -64,6 +65,7 @@ import {
   type AiUiPartComponentId,
   type AiUiPartRegistry,
 } from './ui-part-registry'
+import { collectMessageCitations } from './citations/merge'
 import {
   useAiChat,
   type AiAgentTaskSnapshot,
@@ -73,11 +75,14 @@ import {
   type AiChatToolCallSnapshot,
 } from './useAiChat'
 import { useAiChatUpload } from './useAiChatUpload'
+import { useAiChatSessions } from './AiChatSessions'
 import { useAiShortcuts } from './useAiShortcuts'
 import { LoopTracePanel, type LoopTracePanelTrace } from './LoopTracePanel'
+import { buildAiRunTraceHref, useCanViewAiRunTrace } from './run-trace-link'
 import { AiIcon } from './AiIcon'
 import { readModelPickerValue, writeModelPickerValue } from './modelPickerStorage'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { titleWords } from './titleWords'
 
 const logger = createLogger('ui').child({ component: 'AiChat' })
 
@@ -374,6 +379,11 @@ function resolveChatErrorMessage(
         'ai_assistant.errors.moderationUnavailable',
         'The content safety check is temporarily unavailable. Please try again in a moment.',
       )
+    case 'conversation_read_only':
+      return translate(
+        'ai_assistant.chat.readOnlyNotice',
+        'This is a shared conversation. You can read but not reply.',
+      )
     default:
       return fallback
   }
@@ -455,10 +465,6 @@ function safeStringify(value: unknown): string {
   } catch {
     return String(value)
   }
-}
-
-function titleWords(value: string): string {
-  return value.replace(/\b[a-z]/g, (char) => char.toUpperCase())
 }
 
 function formatToolCaption(call: AiChatToolCallSnapshot): string {
@@ -840,6 +846,9 @@ function MessageRow({
       ? t('ai_assistant.chat.ownerRoleLabel', 'Owner')
       : t('ai_assistant.chat.userRoleLabel', 'You')
   const Icon = isAssistant ? Bot : User
+  const canViewRunTrace = useCanViewAiRunTrace()
+  const runTraceHref =
+    isAssistant && message.runId && canViewRunTrace ? buildAiRunTraceHref(message.runId) : null
   const [copied, setCopied] = React.useState(false)
   const copyTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null)
   const visibleTaskPlan =
@@ -897,30 +906,49 @@ function MessageRow({
       >
         <Icon className="size-4" />
       </div>
-      <div className="flex-1 space-y-1">
+      <div className="min-w-0 flex-1 space-y-1 break-words">
         <div className="flex items-center justify-between gap-2">
           <div className="text-xs font-medium text-muted-foreground">{label}</div>
-          {message.content ? (
-            <IconButton
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={handleCopy}
-              aria-label={
-                copied
-                  ? t('ai_assistant.chat.copied', 'Copied')
-                  : t('ai_assistant.chat.copyMessage', 'Copy message')
-              }
-              data-ai-chat-copy-button=""
-              className="opacity-0 transition-opacity group-hover/message:opacity-100 focus-visible:opacity-100"
-            >
-              {copied ? (
-                <Check className="size-3.5 text-status-success-icon" aria-hidden />
-              ) : (
-                <Copy className="size-3.5" aria-hidden />
-              )}
-            </IconButton>
-          ) : null}
+          <div className="flex items-center gap-1">
+            {runTraceHref ? (
+              <IconButton
+                asChild
+                variant="ghost"
+                size="sm"
+                className="opacity-0 transition-opacity group-hover/message:opacity-100 focus-visible:opacity-100"
+              >
+                <Link
+                  href={runTraceHref}
+                  aria-label={t('ai_assistant.chat.viewRunTrace', 'View run trace')}
+                  title={t('ai_assistant.chat.viewRunTrace', 'View run trace')}
+                  data-ai-chat-run-trace-link={message.runId}
+                >
+                  <Activity className="size-3.5" aria-hidden />
+                </Link>
+              </IconButton>
+            ) : null}
+            {message.content ? (
+              <IconButton
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={handleCopy}
+                aria-label={
+                  copied
+                    ? t('ai_assistant.chat.copied', 'Copied')
+                    : t('ai_assistant.chat.copyMessage', 'Copy message')
+                }
+                data-ai-chat-copy-button=""
+                className="opacity-0 transition-opacity group-hover/message:opacity-100 focus-visible:opacity-100"
+              >
+                {copied ? (
+                  <Check className="size-3.5 text-status-success-icon" aria-hidden />
+                ) : (
+                  <Copy className="size-3.5" aria-hidden />
+                )}
+              </IconButton>
+            ) : null}
+          </div>
         </div>
         {message.files && message.files.length > 0 ? (
           <div className="flex flex-wrap gap-2 py-1">
@@ -965,7 +993,7 @@ function MessageUiParts({
 }) {
   return (
     <div className="mt-2 flex flex-col gap-2" data-ai-message-ui-parts="">
-      {parts.map((part) => (
+      {collectMessageCitations(parts).map((part) => (
         <AiUiPartRenderer
           key={part.key}
           part={{
@@ -1219,23 +1247,14 @@ export function AiChat({
   const footerRef = React.useRef<HTMLDivElement | null>(null)
   const [isCompactFooter, setIsCompactFooter] = React.useState(defaultCompactFooter)
 
-  React.useEffect(() => {
-    const element = footerRef.current
-    if (!element || typeof ResizeObserver === 'undefined') return
-
-    const updateCompactState = (width: number) => {
-      setIsCompactFooter(width < COMPACT_FOOTER_MAX_WIDTH)
-    }
-
-    updateCompactState(element.getBoundingClientRect().width)
-    const observer = new ResizeObserver((entries) => {
-      const entry = entries[0]
-      if (!entry) return
-      updateCompactState(entry.contentRect.width)
-    })
-    observer.observe(element)
-    return () => observer.disconnect()
-  }, [])
+  const sessionsApi = useAiChatSessions()
+  const sessionIsOwner = React.useMemo(() => {
+    if (!conversationId) return null
+    const matched = sessionsApi.state.sessions.find(
+      (session) => session.conversationId === conversationId,
+    )
+    return typeof matched?.isOwner === 'boolean' ? matched.isOwner : null
+  }, [conversationId, sessionsApi.state.sessions])
 
   const uploadedAttachmentIds = React.useMemo(
     () =>
@@ -1325,6 +1344,7 @@ export function AiChat({
     initialMessages,
     onError,
     conversationId,
+    initialIsOwner: sessionIsOwner,
     providerOverride: effectiveModelPickerValue?.providerId ?? null,
     modelOverride: effectiveModelPickerValue?.modelId ?? null,
     onConversationNotFound,
@@ -1333,6 +1353,25 @@ export function AiChat({
   const isStreaming = chat.status === 'streaming'
   const isSubmitting = chat.status === 'submitting'
   const isBusy = isStreaming || isSubmitting
+  const isComposerHidden = chat.isOwner === false || chat.isHydratingOwnership
+
+  React.useEffect(() => {
+    const element = footerRef.current
+    if (!element || typeof ResizeObserver === 'undefined') return
+
+    const updateCompactState = (width: number) => {
+      setIsCompactFooter(width < COMPACT_FOOTER_MAX_WIDTH)
+    }
+
+    updateCompactState(element.getBoundingClientRect().width)
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0]
+      if (!entry) return
+      updateCompactState(entry.contentRect.width)
+    })
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [isComposerHidden])
 
   React.useEffect(() => {
     onConversationIdChangeRef.current?.(chat.conversationId)
@@ -1429,7 +1468,7 @@ export function AiChat({
 
   const handleSendMessage = React.useCallback(
     (text: string) => {
-      if (!text.trim() || isBusy) return
+      if (!text.trim() || isBusy || isComposerHidden) return
       // Block send while any attachment is still uploading. Without this guard
       // the message would ship with an empty attachmentIds list (the chip is
       // visible but the server hasn't returned an id yet), the model would
@@ -1451,7 +1490,7 @@ export function AiChat({
       setPendingFiles([])
       void chat.sendMessage(text, filesToAttach.length > 0 ? filesToAttach : undefined)
     },
-    [chat, hasUploadingFiles, isBusy, isUploading, pendingFiles],
+    [chat, hasUploadingFiles, isBusy, isComposerHidden, isUploading, pendingFiles],
   )
 
   const handleSubmit = React.useCallback(() => {
@@ -1560,8 +1599,9 @@ export function AiChat({
   })
 
   React.useEffect(() => {
+    if (isComposerHidden) return
     textareaRef.current?.focus()
-  }, [])
+  }, [isComposerHidden])
 
   // Sticky-bottom autoscroll: only re-pin to the bottom when the user is
   // already there (or within a small tolerance). If they have scrolled up to
@@ -1612,8 +1652,10 @@ export function AiChat({
     setInput('')
     setPendingFiles([])
     upload.reset()
-    setTimeout(() => textareaRef.current?.focus(), 0)
-  }, [chat, upload])
+    if (!isComposerHidden) {
+      setTimeout(() => textareaRef.current?.focus(), 0)
+    }
+  }, [chat, isComposerHidden, upload])
 
   const resolvedPlaceholder =
     placeholder ?? t('ai_assistant.chat.composerPlaceholder', 'Message the AI agent...')
@@ -1659,13 +1701,13 @@ export function AiChat({
         role="log"
         aria-live="polite"
         aria-label={t('ai_assistant.chat.transcriptLabel', 'Chat transcript')}
-        className="min-w-0 flex-1 space-y-2 overflow-y-auto overflow-x-hidden pr-1"
+        className="min-w-0 flex-1 space-y-2 overflow-y-auto overflow-x-auto pr-1"
       >
         {chat.messages.length === 0 ? (
           <WelcomeState
             title={welcomeTitle}
             description={welcomeDescription}
-            suggestions={suggestions}
+            suggestions={isComposerHidden ? undefined : suggestions}
             onSuggestionClick={handleSendMessage}
           />
         ) : (
@@ -1720,8 +1762,9 @@ export function AiChat({
           {t('ai_assistant.chat.readOnlyNotice', 'This is a shared conversation. You can read but not reply.')}
         </div>
       ) : null}
+      {!isComposerHidden ? (
       <form
-        className={cn('flex min-w-0 flex-col gap-2', chat.isOwner === false && 'hidden')}
+        className="flex min-w-0 flex-col gap-2"
         onSubmit={(event) => {
           event.preventDefault()
           handleSubmit()
@@ -1864,6 +1907,7 @@ export function AiChat({
           </div>
         </div>
       </form>
+      ) : null}
 
       {debug ? (
         <AiChatDebugPanel

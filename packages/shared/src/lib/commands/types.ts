@@ -43,6 +43,13 @@ export type CommandRuntimeContext = {
   organizationScope: OrganizationScope | null
   selectedOrganizationId: string | null
   organizationIds: string[] | null
+  /**
+   * Tenant the command acts for when `auth` does not name one (workers, subscribers, CLIs).
+   * The command bus pins this tenant's write key around the command and attributes the audit
+   * row to it when the handler reports no tenant. An explicit `null` marks a command that has
+   * no tenant by design; it is not pinned.
+   */
+  tenantId?: string | null
   request?: Request
   syncOrigin?: string | null
   /**
@@ -75,9 +82,14 @@ export type CommandRuntimeContext = {
    * stays optional so existing handlers and callers remain source-compatible.
    */
   beforeTransactionalWrite?: (em: EntityManager, input?: unknown) => Promise<void>
+  /** Deletion mode supplied by a proven server-side CrudForm route adapter. */
+  crudFormSectionDeleteMode?: 'hard' | 'soft'
+  /** Target-version requirement supplied by a proven server-side CrudForm route adapter. */
+  crudFormSectionTargetVersionRequired?: true
   /**
    * Identifies the owner of an already-active {@link transactionalEm} lifetime.
-   * Atomic replay accepts an ambient EntityManager only when this is the exact
+   * Normal execution opts in to an ambient transaction when this token is
+   * supplied. Atomic replay also requires that it be the exact
    * token returned by `getTransactionLifetime(transactionalEm)` from the outer
    * `withAtomicFlush` phase. The owner completes the token after its real commit
    * or rollback, allowing replay leases and post-commit work to follow that
@@ -109,6 +121,18 @@ export type CommandRuntimeContext = {
    * audit path.
    */
   runAs?: CommandRunAsContext
+  /**
+   * Correlation ids (e.g. `agentRunId`, `proposalId`) merged into the action log
+   * `context.correlation` of every write this context produces. Additive: keys
+   * already present in the logged context win, and non-string values are dropped.
+   */
+  auditCorrelation?: Record<string, string>
+  /**
+   * Optional idempotent operation identity for a write. When supplied, the
+   * command bus stamps it onto the audit entry context and uses it to establish
+   * one recoverable outcome across retries and interruptions.
+   */
+  operationId?: string
 }
 
 export type CommandRunAsContext = {
@@ -157,19 +181,39 @@ export type CommandLogMetadata = {
   context?: Record<string, unknown> | null
 }
 
+export const ambientCommandExecutionMarker: unique symbol = Symbol.for('open-mercato.ambient-command-execution')
+
+export type AmbientCommandExecution<TResult> = {
+  readonly [ambientCommandExecutionMarker]: true
+  readonly tentativeResult: TResult
+  readonly logEntry: CommandUndoLogEntry | null
+  readonly supportsAtomicUndo?: true
+  finalizedResult(): TResult
+}
+
+export function isAmbientCommandExecution<TResult>(
+  value: TResult | AmbientCommandExecution<TResult>,
+): value is AmbientCommandExecution<TResult> {
+  return !!value && typeof value === 'object' && ambientCommandExecutionMarker in value
+}
+
 export type CommandExecuteResult<TResult> = {
   result: TResult
   logEntry: any | null
+  /** Unique operation identity assigned to this write execution. */
+  operationId?: string
+  /** True when the execution reconciled an already-committed operation by `operationId`. */
+  reconciled?: boolean
+  ambient?: AmbientCommandExecution<TResult>
   /**
    * True when an atomic redo finalized its source action log in the same
    * transaction as the domain mutation and the newly persisted log entry, and
    * that transaction has committed. An ambient replay returns this as false
    * while its caller-owned transaction is still active; the returned result
    * object is updated to true by the owner's commit callback. It remains false
-   * on rollback. A non-atomic redo returns true once its compare-and-set claim
-   * moved the source log to redone before the command ran; with
-   * `ctx.transactionalEm` that claim is part of the caller's transaction, whose
-   * rollback reverts it. Callers that historically finalized redo themselves
+   * on rollback. A non-atomic redo returns true when the bus finalized the
+   * source log. With `ctx.transactionalEm`, that write is part of the caller's
+   * transaction, whose rollback reverts it. Callers that finalize redo themselves
    * can use this additive signal to avoid a redundant post-commit write.
    */
   replaySourceFinalized?: boolean
@@ -238,6 +282,13 @@ export interface CommandHandler<TInput = unknown, TResult = unknown> {
    */
   readonly atomicReplay?: boolean
   /**
+   * Opts normal execution into a single managed transaction spanning `prepare`,
+   * `execute`, `captureAfter`, `buildLog`, and `persistLog`. Handlers enabling
+   * this MUST reuse `ctx.transactionalEm` for all database reads and writes so
+   * capture or history failures roll back domain changes cleanly.
+   */
+  readonly atomicWrite?: boolean
+  /**
    * Acquires every authorization-state lock needed by an atomic replay before
    * request-level replay authorization and feature-gated interceptors run.
    * Implementations MUST discover their complete actor/target/destination set
@@ -301,6 +352,11 @@ export type CommandExecutionOptions<TInput> = {
    * resourceId. Ignored when the handler has no `redo` method (legacy replay path).
    */
   redoLogEntry?: CommandUndoLogEntry | null
+  /**
+   * Optional stable operation identity for idempotent write recovery and lookup.
+   * When omitted, the command bus generates a fresh UUID per execution.
+   */
+  operationId?: string
 }
 
 export function defaultUndoToken(): string {

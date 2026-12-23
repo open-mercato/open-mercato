@@ -48,6 +48,10 @@ jest.mock('../../lib/time-tracking/access', () => {
 
 jest.mock('../../lib/staffMemberResolver', () => ({
   getStaffMemberByUserId: jest.fn((...args: unknown[]) => mockGetStaffMemberByUserId(...args)),
+  getOwnStaffMemberIds: jest.fn(async (...args: unknown[]) => {
+    const member = await mockGetStaffMemberByUserId(...args)
+    return member ? [member.id] : []
+  }),
 }))
 
 jest.mock('@open-mercato/core/modules/staff/events', () => ({
@@ -423,7 +427,7 @@ describe('staff timesheets lock gate (T4.2 / TC-TT-018)', () => {
         taskId: TASK_ID,
         durationMinutes: 60,
         isBillable: false,
-        rateOverrideAmount: 260,
+        rateOverrideAmount: '260.0000',
         description: 'Discovery workshop',
         source: 'manual',
       })

@@ -83,19 +83,33 @@ test.describe('TC-AGENT-PERF-002: metrics/overview rollup-or-live figures + RBAC
       const viewerToken = await getAuthToken(request, `qa-tc-agent-perf-002-viewer-${stamp}@example.com`, password)
 
       const seedScope = { tenantId, organizationId: orgId, agentId: `it-perf-002-${stamp}` }
-      const runIds = await insertAgentRunFixtures([
-        { ...seedScope, createdAt: new Date(now - 60 * 60_000) },
+      const [firstRunId] = await insertAgentRunFixtures([
+        { ...seedScope, latencyMs: 100, createdAt: new Date(now - 60 * 60_000) },
+      ])
+      const overviewPath = '/api/agent_orchestrator/metrics/overview?window=7d'
+      const beforeEval = await apiRequest(request, 'GET', overviewPath, { token: viewerToken })
+      expect(beforeEval.status(), await beforeEval.text()).toBe(200)
+      expect(await beforeEval.json()).toMatchObject({ runsTotal: 1, traces: { p95LatencyMs: 100 } })
+
+      await insertAgentRunFixtures([
+        { ...seedScope, source: 'eval', latencyMs: 10_000, createdAt: new Date(now - 45 * 60_000) },
+      ])
+      const afterEval = await apiRequest(request, 'GET', overviewPath, { token: viewerToken })
+      expect(afterEval.status(), await afterEval.text()).toBe(200)
+      expect(await afterEval.json()).toMatchObject({ runsTotal: 1, traces: { p95LatencyMs: 100 } })
+
+      const [secondRunId] = await insertAgentRunFixtures([
         { ...seedScope, createdAt: new Date(now - 30 * 60_000) },
       ])
       await insertAgentProposalFixtures([
-        { ...seedScope, runId: runIds[0], disposition: 'pending', createdAt: oldestPendingAt },
-        { ...seedScope, runId: runIds[0], disposition: 'pending', createdAt: new Date(now - 60 * 60_000) },
-        { ...seedScope, runId: runIds[1], disposition: 'auto_approved', createdAt: new Date(now - 30 * 60_000) },
-        { ...seedScope, runId: runIds[1], disposition: 'approved', createdAt: new Date(now - 20 * 60_000) },
-        { ...seedScope, runId: runIds[1], disposition: 'rejected', createdAt: new Date(now - 10 * 60_000) },
+        { ...seedScope, runId: firstRunId, disposition: 'pending', createdAt: oldestPendingAt },
+        { ...seedScope, runId: firstRunId, disposition: 'pending', createdAt: new Date(now - 60 * 60_000) },
+        { ...seedScope, runId: secondRunId, disposition: 'auto_approved', createdAt: new Date(now - 30 * 60_000) },
+        { ...seedScope, runId: secondRunId, disposition: 'approved', createdAt: new Date(now - 20 * 60_000) },
+        { ...seedScope, runId: secondRunId, disposition: 'rejected', createdAt: new Date(now - 10 * 60_000) },
       ])
 
-      const response = await apiRequest(request, 'GET', '/api/agent_orchestrator/metrics/overview?window=7d', { token: viewerToken })
+      const response = await apiRequest(request, 'GET', overviewPath, { token: viewerToken })
       expect(response.status(), await response.text()).toBe(200)
       const overview = (await response.json()) as OverviewResponse
 

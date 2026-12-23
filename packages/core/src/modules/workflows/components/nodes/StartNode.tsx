@@ -9,6 +9,7 @@ import { NODE_TYPE_COLORS, NODE_TYPE_ICONS } from '../../lib/node-type-icons'
 import { TriggerCap } from './TriggerCap'
 import type { TriggerNodeModel } from '../../lib/trigger-node'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { tourAnchorProps } from '@open-mercato/shared/lib/guided-tours/anchor'
 
 export interface StartNodeData {
   label: string
@@ -58,6 +59,7 @@ export function StartNode({ id, data, isConnectable, selected }: NodeProps) {
         aria-label={`${nodeData.label || 'Start'} — ${statusLabel}`}
         data-node-status={workflowStatus}
         data-node-variant="start-card"
+        {...tourAnchorProps('workflows.definition.steps')}
         title={nodeData.tooltip}
         className={`start-node w-fit rounded-lg border ${borderClass} ${bodyBackground} transition-all duration-200 ${elevationClass}`}
       >

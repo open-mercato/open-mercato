@@ -25,7 +25,8 @@ export type PgTestPool = {
  * A real Postgres 16 with the integrations credential, log and state tables and the encryption maps.
  * `em` is the ORM's root EntityManager, carrying the tenant field-encryption subscriber; tests fork it.
  * `setKms(kms)` makes every `createKmsService()` (a Jest module mock the test file declares) and the
- * field-level layer use `kms`, and drops the DEKs the static field-level cache holds for every tenant
+ * field-level layer use `kms` (its optional `getTenantReadDeks`, `getCachedTenantDek`,
+ * `resolveTenantWriteDek` and `invalidateDek` are forwarded only when `kms` defines them, so a single-key KMS stays single-key), and drops the DEKs the static field-level cache holds for every tenant
  * seen so far, so no key carries over between cases. `openPool(options)` opens another pool (its own
  * size, acquire timeout or `idle_in_transaction_session_timeout`) on the same database; `close()`
  * closes the pools it opened.
@@ -93,6 +94,28 @@ export function createTestKms(options: { behavior?: TestKmsBehavior; deks?: Map<
     },
   }
   return kms
+}
+
+/**
+ * A Vault+fallback KMS during an outage with no cached Vault key: the only read key and the key the
+ * DEK pin resolves is a fresh derived-style key per tenant, and the current (Vault) key is not in
+ * hand. A value sealed under any other key therefore reads as "no key available" (`field_ciphertext`
+ * / `no_dek`), never as `envelope_undecryptable`.
+ */
+export function createOutageKms(): KmsService {
+  const derived = new Map<string, string>()
+  const derivedDek = (tenantId: string): TenantDek => {
+    const key = derived.get(tenantId) ?? generateDek()
+    derived.set(tenantId, key)
+    return { tenantId, key, fetchedAt: Date.now() }
+  }
+  return {
+    isHealthy: () => true,
+    getTenantDek: async (tenantId) => derivedDek(tenantId),
+    createTenantDek: async (tenantId) => derivedDek(tenantId),
+    getCachedTenantDek: () => null,
+    getTenantReadDeks: async (tenantId) => [derivedDek(tenantId)],
+  }
 }
 
 function restoreEnv(name: string, value: string | undefined): void {
@@ -190,6 +213,36 @@ export async function startPgTestOrm(options: PgTestOrmOptions = {}): Promise<Pg
       return active.createTenantDek(tenantId)
     },
   }
+  Object.defineProperty(kmsSwitch, 'getTenantReadDeks', {
+    enumerable: true,
+    get: () => {
+      const listReadDeks = active.getTenantReadDeks?.bind(active)
+      if (!listReadDeks) return undefined
+      return (tenantId: string) => {
+        seenTenantIds.add(tenantId)
+        return listReadDeks(tenantId)
+      }
+    },
+  })
+  Object.defineProperty(kmsSwitch, 'getCachedTenantDek', {
+    enumerable: true,
+    get: () => active.getCachedTenantDek?.bind(active),
+  })
+  Object.defineProperty(kmsSwitch, 'resolveTenantWriteDek', {
+    enumerable: true,
+    get: () => {
+      const resolveTenantWriteDek = active.resolveTenantWriteDek?.bind(active)
+      if (!resolveTenantWriteDek) return undefined
+      return (tenantId: string, options?: { createIfMissing?: boolean }) => {
+        seenTenantIds.add(tenantId)
+        return resolveTenantWriteDek(tenantId, options)
+      }
+    },
+  })
+  Object.defineProperty(kmsSwitch, 'invalidateDek', {
+    enumerable: true,
+    get: () => active.invalidateDek?.bind(active),
+  })
   mockedCreateKmsService.mockReturnValue(kmsSwitch)
   registerEntityIds({ integrations: { integration_credentials: CREDENTIALS_ENTITY_ID } })
 

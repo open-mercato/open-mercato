@@ -1,3 +1,4 @@
+import { parseModuleCliOptions } from '@open-mercato/shared/lib/cli/parseModuleCliOptions'
 import type { ModuleCli } from '@open-mercato/shared/modules/registry'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -5,22 +6,12 @@ import { backfillDealLossReasonDictionary, seedSalesAdjustmentKinds, seedSalesSt
 import { seedSalesTaxRates } from './lib/seeds'
 import { ensureExamplePaymentMethods, ensureExampleShippingMethods } from './seed/examples-data'
 import { seedSalesExamples } from './seed/examples'
+import { seedRevenueScenarios } from './seed/revenueScenarios'
+import { runWithCacheTenant, type CacheStrategy } from '@open-mercato/cache'
+import { resolveOptionalBaseCurrencyResolver } from '@open-mercato/core/modules/dashboards/lib/optionalBaseCurrency'
 
 function parseArgs(rest: string[]) {
-  const args: Record<string, string> = {}
-  for (let i = 0; i < rest.length; i += 1) {
-    const part = rest[i]
-    if (!part) continue
-    if (part.startsWith('--')) {
-      const [rawKey, rawValue] = part.slice(2).split('=')
-      if (rawValue !== undefined) args[rawKey] = rawValue
-      else if (rest[i + 1] && !rest[i + 1]!.startsWith('--')) {
-        args[rawKey] = rest[i + 1]!
-        i += 1
-      }
-    }
-  }
-  return args
+  return parseModuleCliOptions(rest, { flagValue: undefined })
 }
 
 const seedTaxRatesCommand: ModuleCli = {
@@ -126,6 +117,7 @@ const backfillDealLossReasonsCommand: ModuleCli = {
           `Deal loss reasons dictionary ready for organization ${organizationId}.`,
           `dictionaryId=${result.dictionaryId}`,
           `createdDictionary=${String(result.createdDictionary)}`,
+          `revivedDictionary=${String(result.revivedDictionary)}`,
           `copiedLegacyEntries=${String(result.copiedLegacyEntries)}`,
           `seededDefaultEntries=${String(result.seededDefaultEntries)}`,
           `existingEntries=${String(result.existingEntries)}`,
@@ -222,6 +214,34 @@ const seedExamplesCommand: ModuleCli = {
   },
 }
 
+const seedRevenueScenariosCommand: ModuleCli = {
+  command: 'seed-revenue-scenarios',
+  async run(rest) {
+    const args = parseArgs(rest)
+    const tenantId = String(args.tenantId ?? args.tenant ?? '')
+    const organizationId = String(args.organizationId ?? args.org ?? args.orgId ?? '')
+    if (!tenantId || !organizationId) {
+      console.error('Usage: mercato sales seed-revenue-scenarios --tenant <tenantId> --org <organizationId>')
+      return
+    }
+    const container = await createRequestContainer()
+    try {
+      const em = container.resolve<EntityManager>('em')
+      const currency = await resolveOptionalBaseCurrencyResolver(container)?.resolveBaseCurrency({ tenantId, organizationIds: [organizationId] })
+      if (currency?.status !== 'resolved') throw new Error('[internal] Configure a base currency in the organization first')
+      const count = await em.transactional((transaction) => seedRevenueScenarios(transaction, { tenantId, organizationId }, currency.code))
+      const cache = container.resolve<CacheStrategy>('cache')
+      await runWithCacheTenant(tenantId, () => cache.deleteByTags(['widget-data:sales:orders', `dashboards:insights:${tenantId}`]))
+      console.log(`Revenue scenarios ready (${count} orders added). Compare Sep 8 to 14 or Sep 22 to 28, 2025 with the previous period.`)
+    } finally {
+      const disposable = container as unknown as { dispose?: () => Promise<void> }
+      if (typeof disposable.dispose === 'function') {
+        await disposable.dispose()
+      }
+    }
+  },
+}
+
 export default [
   seedTaxRatesCommand,
   seedStatusesCommand,
@@ -230,4 +250,5 @@ export default [
   seedShippingMethodsCommand,
   seedPaymentMethodsCommand,
   seedExamplesCommand,
+  seedRevenueScenariosCommand,
 ]

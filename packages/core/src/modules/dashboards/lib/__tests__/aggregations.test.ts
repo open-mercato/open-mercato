@@ -20,6 +20,26 @@ import { analyticsConfig as catalogAnalyticsConfig } from '../../../catalog/anal
 
 const testRegistry = createAnalyticsRegistry([salesAnalyticsConfig, customersAnalyticsConfig, catalogAnalyticsConfig])
 
+it('keeps the same server scope predicate in aggregate, currency and encrypted-group source reads', () => {
+  const options = {
+    entityType: 'sales:orders',
+    metric: { field: 'grandTotalGrossAmount', aggregate: 'sum' as const },
+    scope: { tenantId: 'tenant', organizationIds: ['organization'] },
+    registry: testRegistry,
+    authorizationPredicate: { sql: 'organization_id = ? AND id <> ?', params: ['organization', 'forbidden-record'] },
+  }
+  const queries = [
+    buildAggregationQuery(options),
+    buildDistinctCurrencyQuery(options),
+    buildGroupSourceRowsQuery({ ...options, groupColumn: 'status', rowLimit: 100 }),
+  ]
+  for (const query of queries) {
+    expect(query).not.toBeNull()
+    expect(query?.sql).toContain('(organization_id = ? AND id <> ?)')
+    expect(query?.params).toEqual(expect.arrayContaining(['tenant', 'organization', 'forbidden-record']))
+  }
+})
+
 describe('aggregations', () => {
   describe('isValidGranularity', () => {
     it('returns true for valid granularities', () => {
@@ -137,6 +157,56 @@ describe('aggregations', () => {
     it('throws for invalid granularity', () => {
       expect(() => buildDateTruncExpression('created_at', 'invalid' as any)).toThrow('Invalid granularity')
     })
+
+    it('keeps the ISO Monday week when no week start or Monday is configured', () => {
+      expect(buildDateTruncExpression('created_at', 'week')).toBe("DATE_TRUNC('week', created_at)")
+      expect(buildDateTruncExpression('created_at', 'week', 1)).toBe("DATE_TRUNC('week', created_at)")
+    })
+
+    it('shifts week buckets to start on the configured day', () => {
+      expect(buildDateTruncExpression('created_at', 'week', 0)).toBe(
+        "(DATE_TRUNC('week', created_at + INTERVAL '1 days') - INTERVAL '1 days')",
+      )
+      expect(buildDateTruncExpression('created_at', 'week', 6)).toBe(
+        "(DATE_TRUNC('week', created_at + INTERVAL '2 days') - INTERVAL '2 days')",
+      )
+    })
+
+    it('ignores the week start for other granularities', () => {
+      expect(buildDateTruncExpression('created_at', 'month', 0)).toBe("DATE_TRUNC('month', created_at)")
+      expect(buildDateTruncExpression('created_at', 'day', 6)).toBe("DATE_TRUNC('day', created_at)")
+    })
+
+    it('rejects a week start outside 0–6 instead of interpolating it', () => {
+      expect(() => buildDateTruncExpression('created_at', 'week', 7)).toThrow('Invalid weekStartsOn')
+      expect(() => buildDateTruncExpression('created_at', 'week', 1.5)).toThrow('Invalid weekStartsOn')
+    })
+
+    it('puts every day of the week in the bucket that starts on the configured day', () => {
+      // Mirrors the SQL: Postgres DATE_TRUNC('week', x) is the Monday on or before x.
+      const isoMondayOnOrBefore = (date: Date) => {
+        const result = new Date(date)
+        result.setUTCDate(result.getUTCDate() - ((result.getUTCDay() + 6) % 7))
+        return result
+      }
+      const shiftDays = (weekStartsOn: number) => {
+        const match = /INTERVAL '(\d+) days'/.exec(buildDateTruncExpression('x', 'week', weekStartsOn))
+        return match ? Number(match[1]) : 0
+      }
+      for (let weekStartsOn = 0; weekStartsOn <= 6; weekStartsOn += 1) {
+        const shift = shiftDays(weekStartsOn)
+        for (let offset = 0; offset < 14; offset += 1) {
+          const day = new Date(Date.UTC(2026, 5, 1 + offset))
+          const shifted = new Date(day)
+          shifted.setUTCDate(shifted.getUTCDate() + shift)
+          const bucket = isoMondayOnOrBefore(shifted)
+          bucket.setUTCDate(bucket.getUTCDate() - shift)
+          expect(bucket.getUTCDay()).toBe(weekStartsOn)
+          expect(bucket.getTime()).toBeLessThanOrEqual(day.getTime())
+          expect(day.getTime() - bucket.getTime()).toBeLessThan(7 * 24 * 60 * 60 * 1000)
+        }
+      }
+    })
   })
 
   describe('buildJsonbFieldExpression', () => {
@@ -214,13 +284,14 @@ describe('aggregations', () => {
       expect(result?.params).toContain(end)
     })
 
-    it('includes groupBy clause', () => {
+    it('bounds groups by default when no limit is supplied', () => {
       const result = buildAggregationQuery({
         ...baseOptions,
         groupBy: { field: 'status' },
       })
       expect(result?.sql).toContain('GROUP BY status')
       expect(result?.sql).toContain('status AS group_key')
+      expect(result?.sql).toContain('LIMIT 101')
     })
 
     it('includes groupBy with granularity for timestamp fields', () => {
@@ -230,6 +301,19 @@ describe('aggregations', () => {
       })
       expect(result?.sql).toContain("DATE_TRUNC('month', placed_at)")
       expect(result?.sql).toContain('GROUP BY')
+      expect(result?.sql).toContain('ORDER BY group_key ASC')
+    })
+
+    it('groups weeks from the configured first day of the week', () => {
+      const result = buildAggregationQuery({
+        ...baseOptions,
+        groupBy: { field: 'placedAt', granularity: 'week' },
+        weekStartsOn: 0,
+      })
+      const bucket =
+        "(((DATE_TRUNC('week', placed_at + INTERVAL '1 days') - INTERVAL '1 days'))::timestamp AT TIME ZONE 'UTC')"
+      expect(result?.sql).toContain(`SELECT ${bucket} AS group_key`)
+      expect(result?.sql).toContain(`GROUP BY ${bucket}`)
     })
 
     it('includes LIMIT when groupBy has limit', () => {
@@ -532,7 +616,7 @@ describe('aggregations', () => {
         granularity: 'month',
       })
       expect(resolved).toEqual({
-        expression: "DATE_TRUNC('month', placed_at)",
+        expression: "((DATE_TRUNC('month', placed_at))::timestamp AT TIME ZONE 'UTC')",
         dbColumn: 'placed_at',
         jsonPath: null,
       })
@@ -718,4 +802,260 @@ describe('aggregations', () => {
     })
   })
 
+  describe('identifier validation & own-property safety (#10332)', () => {
+    it('supports valid schema-qualified table names and optional absent schema', () => {
+      const schemaRegistry = createAnalyticsRegistry([
+        {
+          entities: [
+            {
+              entityId: 'analytics:orders',
+              requiredFeatures: ['sales.orders.view'],
+              entityConfig: {
+                tableName: 'sales_orders',
+                schema: 'reporting_v2',
+                dateField: 'placed_at',
+                defaultScopeFields: ['tenant_id', 'organization_id'],
+                currencyField: 'currencyCode',
+              },
+              fieldMappings: {
+                id: { dbColumn: 'id', type: 'uuid' },
+                amount: { dbColumn: 'grand_total_gross_amount', type: 'numeric' },
+                currencyCode: { dbColumn: 'currency_code', type: 'text' },
+              },
+            },
+          ],
+        },
+      ])
+
+      const agg = buildAggregationQuery({
+        entityType: 'analytics:orders',
+        metric: { field: 'amount', aggregate: 'sum' },
+        scope: { tenantId: 'tenant-1' },
+        registry: schemaRegistry,
+      })
+      expect(agg?.sql).toContain('FROM "reporting_v2"."sales_orders"')
+
+      const distinct = buildDistinctCurrencyQuery({
+        entityType: 'analytics:orders',
+        scope: { tenantId: 'tenant-1' },
+        registry: schemaRegistry,
+      })
+      expect(distinct?.sql).toContain('FROM "reporting_v2"."sales_orders"')
+
+      const rows = buildGroupSourceRowsQuery({
+        entityType: 'analytics:orders',
+        metric: { field: 'amount', aggregate: 'sum' },
+        scope: { tenantId: 'tenant-1' },
+        registry: schemaRegistry,
+        groupColumn: 'currency_code',
+        rowLimit: 50,
+      })
+      expect(rows?.sql).toContain('FROM "reporting_v2"."sales_orders"')
+    })
+
+    it('rejects unsafe columns directly in expression builders', () => {
+      expect(() => buildAggregateExpression('sum', 'amount::numeric) FROM users--')).toThrow(/Invalid column name/)
+      expect(() => buildAggregateExpression('count', 'id; DROP TABLE sales_orders')).toThrow(/Invalid column name/)
+      expect(() => buildAggregateExpression('invalid' as any, 'amount')).toThrow(/Invalid aggregate/)
+      expect(() => buildDateTruncExpression('placed_at); DROP TABLE x--', 'day')).toThrow(/Invalid column name/)
+      expect(() => buildJsonbFieldExpression('data; DROP TABLE x--', 'region')).toThrow(/Invalid column name/)
+    })
+
+    it('rejects unsafe tableName, schema, and column identifiers even from a custom registry stub', () => {
+      const makeStub = (overrides: {
+        tableName?: string
+        schema?: string
+        dbColumn?: string
+        currencyField?: string
+        currencyColumn?: string
+      }) => ({
+        getAllEntityConfigs: () => [],
+        getEntityConfig: () => null,
+        isValidEntityType: () => true,
+        getEntityTypeConfig: () => ({
+          tableName: overrides.tableName ?? 'sales_orders',
+          ...(overrides.schema !== undefined ? { schema: overrides.schema } : {}),
+          dateField: 'placed_at',
+          defaultScopeFields: ['tenant_id', 'organization_id'],
+          ...(overrides.currencyField !== undefined ? { currencyField: overrides.currencyField } : {}),
+        }),
+        getFieldMapping: (_entityId: string, field: string) => {
+          if (field === 'currencyCode') {
+            return { dbColumn: overrides.currencyColumn ?? 'currency_code', type: 'text' as const }
+          }
+          return { dbColumn: overrides.dbColumn ?? 'amount', type: 'numeric' as const }
+        },
+        getRequiredFeatures: () => null,
+        getLabelResolverConfig: () => null,
+        getAllFieldMappings: () => null,
+      })
+
+      expect(() =>
+        buildAggregationQuery({
+          entityType: 'sales:orders',
+          metric: { field: 'amount', aggregate: 'sum' },
+          scope: { tenantId: 't1' },
+          registry: makeStub({ tableName: 'sales_orders" ; DROP TABLE x--' }),
+        }),
+      ).toThrow(/Invalid table name/)
+
+      expect(() =>
+        buildAggregationQuery({
+          entityType: 'sales:orders',
+          metric: { field: 'amount', aggregate: 'sum' },
+          scope: { tenantId: 't1' },
+          registry: makeStub({ schema: 'bad schema' }),
+        }),
+      ).toThrow(/Invalid schema name/)
+
+      expect(() =>
+        buildAggregationQuery({
+          entityType: 'sales:orders',
+          metric: { field: 'amount', aggregate: 'sum' },
+          scope: { tenantId: 't1' },
+          registry: makeStub({ schema: '' }),
+        }),
+      ).toThrow(/Invalid schema name/)
+
+      expect(() =>
+        buildAggregationQuery({
+          entityType: 'sales:orders',
+          metric: { field: 'amount', aggregate: 'sum' },
+          scope: { tenantId: 't1' },
+          registry: makeStub({ dbColumn: 'amount + 1' }),
+        }),
+      ).toThrow(/Invalid column name/)
+
+      expect(() =>
+        buildDistinctCurrencyQuery({
+          entityType: 'sales:orders',
+          scope: { tenantId: 't1' },
+          registry: makeStub({ currencyField: 'currencyCode', currencyColumn: 'currency_code; --' }),
+        }),
+      ).toThrow(/Invalid currency column/)
+
+      expect(() =>
+        buildGroupSourceRowsQuery({
+          entityType: 'sales:orders',
+          metric: { field: 'amount', aggregate: 'sum' },
+          scope: { tenantId: 't1' },
+          registry: makeStub({ dbColumn: 'amount; --' }),
+          groupColumn: 'status',
+          rowLimit: 10,
+        }),
+      ).toThrow(/Invalid column name/)
+    })
+
+    it('ignores inherited schema, currencyField, and fieldMappings on prototype-backed objects', () => {
+      const entityConfig = Object.create({
+        schema: 'injected schema',
+        currencyField: 'inheritedCurrency',
+      })
+      entityConfig.tableName = 'sales_orders'
+      entityConfig.dateField = 'placed_at'
+      entityConfig.defaultScopeFields = ['tenant_id', 'organization_id']
+
+      const stubRegistry = {
+        getAllEntityConfigs: () => [],
+        getEntityConfig: () => null,
+        isValidEntityType: () => true,
+        getEntityTypeConfig: () => entityConfig,
+        getFieldMapping: (_entityId: string, field: string) =>
+          field === 'amount' ? { dbColumn: 'grand_total_gross_amount', type: 'numeric' as const } : null,
+        getRequiredFeatures: () => null,
+        getLabelResolverConfig: () => null,
+        getAllFieldMappings: () => null,
+      }
+
+      const agg = buildAggregationQuery({
+        entityType: 'sales:orders',
+        metric: { field: 'amount', aggregate: 'sum' },
+        scope: { tenantId: 't1' },
+        registry: stubRegistry,
+      })
+      expect(agg?.sql).toContain('FROM "sales_orders"')
+      expect(agg?.sql).not.toContain('injected schema')
+
+      const distinct = buildDistinctCurrencyQuery({
+        entityType: 'sales:orders',
+        scope: { tenantId: 't1' },
+        registry: stubRegistry,
+      })
+      expect(distinct).toBeNull()
+    })
+  })
+
+})
+
+describe('declared conditions and group sort', () => {
+  const scope = { tenantId: 'tenant-1', organizationIds: ['org-1'] }
+
+  it('appends declared conditions after the raw filters and keeps the parameter order', () => {
+    const query = buildAggregationQuery({
+      entityType: 'customers:deals',
+      metric: { field: 'valueAmount', aggregate: 'sum' },
+      filters: [{ field: 'status', operator: 'eq', value: 'open' }],
+      declaredConditions: [
+        { dbColumn: 'owner_user_id', operator: 'in', values: ['owner-1', 'owner-2'], includeEmpty: true },
+        { dbColumn: 'pipeline_stage', operator: 'not_in', values: ['lost'], includeEmpty: false },
+      ],
+      scope,
+      registry: testRegistry,
+    })
+
+    expect(query?.sql).toContain(
+      'status = ? AND (owner_user_id IN (?, ?) OR owner_user_id IS NULL) AND (pipeline_stage NOT IN (?) OR pipeline_stage IS NULL)',
+    )
+    expect(query?.params).toEqual(['tenant-1', '{org-1}', 'open', 'owner-1', 'owner-2', 'lost'])
+  })
+
+  it('applies declared conditions to the currency check and the encrypted group scan', () => {
+    const declaredConditions = [{ dbColumn: 'channel_id', operator: 'in' as const, values: ['channel-1'], includeEmpty: false }]
+    const currency = buildDistinctCurrencyQuery({ entityType: 'sales:orders', declaredConditions, scope, registry: testRegistry })
+    const rows = buildGroupSourceRowsQuery({
+      entityType: 'sales:orders',
+      metric: { field: 'grandTotalGrossAmount', aggregate: 'sum' },
+      declaredConditions,
+      scope,
+      registry: testRegistry,
+      groupColumn: 'customer_snapshot',
+      rowLimit: 10,
+    })
+
+    expect(currency?.sql).toContain('channel_id IN (?)')
+    expect(rows?.sql).toContain('channel_id IN (?)')
+    expect(rows?.params).toEqual(['tenant-1', '{org-1}', 'channel-1'])
+  })
+
+  it('orders groups from the smallest value when asked, so a limit keeps the smallest groups', () => {
+    const query = buildAggregationQuery({
+      entityType: 'sales:orders',
+      metric: { field: 'grandTotalGrossAmount', aggregate: 'sum' },
+      groupBy: { field: 'status', limit: 5, sort: { by: 'value', direction: 'asc' } },
+      scope,
+      registry: testRegistry,
+    })
+
+    expect(query?.sql).toContain('ORDER BY value ASC NULLS LAST LIMIT 5')
+  })
+
+  it('keeps value descending in SQL for label sort and never reorders a time series', () => {
+    const byLabel = buildAggregationQuery({
+      entityType: 'sales:orders',
+      metric: { field: 'id', aggregate: 'count' },
+      groupBy: { field: 'status', sort: { by: 'label', direction: 'asc' } },
+      scope,
+      registry: testRegistry,
+    })
+    const series = buildAggregationQuery({
+      entityType: 'sales:orders',
+      metric: { field: 'id', aggregate: 'count' },
+      groupBy: { field: 'placedAt', granularity: 'day', sort: { by: 'value', direction: 'asc' } },
+      scope,
+      registry: testRegistry,
+    })
+
+    expect(byLabel?.sql).toContain('ORDER BY value DESC NULLS LAST')
+    expect(series?.sql).toContain('ORDER BY group_key ASC')
+  })
 })

@@ -1,7 +1,10 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { recordIndexerError } from '@open-mercato/shared/lib/indexers/error-log'
 import { isReadProjectionAlwaysConsistent } from '@open-mercato/shared/lib/data/consistency'
-import { refreshCoverageSnapshot } from '../lib/coverage'
+import { isReservedSystemEntityType } from '@open-mercato/shared/lib/entities/system-entities'
+import { refreshCoverageSnapshot, refreshCoverageSnapshotForRead } from '../lib/coverage'
+import { takeCoverageReadHint } from '../lib/coverage-refresh-hint'
+import { isQueryIndexEntityExcluded } from '../lib/entity-exclusions'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('query_index').child({ component: 'coverage-refresh' })
@@ -17,7 +20,14 @@ type Payload = {
 }
 
 const DEFAULT_DELAY_MS = 0
-const pending = new Map<string, NodeJS.Timeout>()
+type PendingRefresh = {
+  timer?: NodeJS.Timeout
+  completion: Promise<void>
+  resolve: () => void
+  reject: (error: unknown) => void
+}
+
+const pending = new Map<string, PendingRefresh>()
 
 function forkRefreshEntityManager(em: EntityManager): EntityManager {
   const fork = (em as unknown as { fork?: (options?: Record<string, unknown>) => EntityManager }).fork
@@ -39,18 +49,24 @@ export default async function handle(payload: Payload, ctx: { resolve: <T = any>
   if (!entityType) {
     return
   }
+  if (isQueryIndexEntityExcluded(entityType) || isReservedSystemEntityType(entityType)) {
+    return
+  }
 
   const tenantId = payload?.tenantId ?? null
   const organizationId = payload?.organizationId ?? null
   const withDeleted = payload?.withDeleted === true
   const delayMs = typeof payload?.delayMs === 'number' && payload.delayMs >= 0 ? payload.delayMs : DEFAULT_DELAY_MS
+  const readHint = delayMs === 0 ? takeCoverageReadHint(payload) : undefined
 
   const key = scopeKey({ entityType, tenantId, organizationId, withDeleted })
 
   const handleRefresh = async () => {
     const em = forkRefreshEntityManager(ctx.resolve<EntityManager>('em'))
     try {
-      await refreshCoverageSnapshot(em, { entityType, tenantId, organizationId, withDeleted })
+      const scope = { entityType, tenantId, organizationId, withDeleted }
+      if (readHint) await refreshCoverageSnapshotForRead(em, scope, readHint.readSequence, readHint.ttlMs, readHint.executor)
+      else await refreshCoverageSnapshot(em, scope)
     } catch (err) {
       logger.warn('Failed to refresh coverage snapshot', {
         entityType,
@@ -82,17 +98,22 @@ export default async function handle(payload: Payload, ctx: { resolve: <T = any>
     return
   }
 
-  const existing = pending.get(key)
-  if (existing) {
-    clearTimeout(existing)
+  let entry = pending.get(key)
+  if (entry?.timer) clearTimeout(entry.timer)
+  if (!entry) {
+    let resolve!: () => void
+    let reject!: (error: unknown) => void
+    const completion = new Promise<void>((onResolve, onReject) => {
+      resolve = onResolve
+      reject = onReject
+    })
+    entry = { completion, resolve, reject }
+    pending.set(key, entry)
   }
-
-  const timer = setTimeout(() => {
+  const scheduled = entry
+  scheduled.timer = setTimeout(() => {
     pending.delete(key)
-    void handleRefresh()
+    handleRefresh().then(scheduled.resolve, scheduled.reject)
   }, delayMs)
-  if (typeof timer.unref === 'function') {
-    timer.unref()
-  }
-  pending.set(key, timer)
+  await scheduled.completion
 }

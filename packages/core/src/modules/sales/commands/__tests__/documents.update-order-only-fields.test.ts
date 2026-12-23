@@ -240,6 +240,20 @@ describe('documentUpdateSchema — order-only fields', () => {
     expect(result.error?.issues.map((issue) => issue.path.join('.'))).toContain('exchangeRate')
   })
 
+  it.each([
+    ['a numeric 1e305', 1e305],
+    ['a string 1e305', '1e305'],
+    ['a 1001 significant digit string', `0.${'1'.repeat(1001)}`],
+  ])(
+    'rejects an exchangeRate of %s beyond the decimal size caps, matching the create schema',
+    (_label, exchangeRate) => {
+      const result = documentUpdateSchema.safeParse({ id: ORDER_ID, exchangeRate })
+
+      expect(result.success).toBe(false)
+      expect(result.error?.issues.map((issue) => issue.path.join('.'))).toContain('exchangeRate')
+    },
+  )
+
   it.each(['paymentStatusEntryId', 'fulfillmentStatusEntryId'])(
     'rejects a non-uuid %s',
     (field) => {
@@ -419,5 +433,42 @@ describe('sales.quotes.update — order-only columns are rejected, not dropped',
     const quote = await updateQuote({ customerReference: 'REF-1' })
 
     expect(quote.customerReference).toBe('REF-1')
+  })
+})
+
+describe('expectedStatusEntryId — the order transition fence input', () => {
+  it('is not an edit on its own: the update payload is still empty', () => {
+    const result = documentUpdateSchema.safeParse({ id: ORDER_ID, expectedStatusEntryId: PAID_ENTRY_ID })
+
+    expect(result.success).toBe(false)
+    expect(result.error?.issues.map((issue) => issue.message)).toContain('update_payload_empty')
+  })
+
+  it('is accepted next to a status change', () => {
+    const result = documentUpdateSchema.safeParse({
+      id: ORDER_ID,
+      statusEntryId: PAID_ENTRY_ID,
+      expectedStatusEntryId: SHIPPED_ENTRY_ID,
+    })
+
+    expect(result.success).toBe(true)
+    expect(result.data?.expectedStatusEntryId).toBe(SHIPPED_ENTRY_ID)
+  })
+
+  it.each([['not-a-uuid'], [null]])('rejects %s', (value) => {
+    const result = documentUpdateSchema.safeParse({
+      id: ORDER_ID,
+      statusEntryId: PAID_ENTRY_ID,
+      expectedStatusEntryId: value,
+    })
+
+    expect(result.success).toBe(false)
+    expect(result.error?.issues.map((issue) => issue.path.join('.'))).toContain('expectedStatusEntryId')
+  })
+
+  it('answers 400 on a quote update: quotes have no transition fence', async () => {
+    await expect(
+      updateQuote({ customerReference: 'REF-1', expectedStatusEntryId: PAID_ENTRY_ID }),
+    ).rejects.toMatchObject({ status: 400, body: { error: 'sales.quotes.expected_status_unsupported' } })
   })
 })

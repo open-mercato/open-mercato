@@ -1,7 +1,20 @@
+import { z } from 'zod'
+
 const authMock = jest.fn()
 const loadAclMock = jest.fn()
 const createRequestContainerMock = jest.fn()
 const repoGetByIdMock = jest.fn()
+const repoIsExecutionActiveMock = jest.fn().mockResolvedValue(false)
+const ensureModuleToolsLoadedMock = jest.fn()
+const getToolMock = jest.fn()
+
+jest.mock('../../../../../lib/tool-loader', () => ({
+  ensureModuleToolsLoaded: () => ensureModuleToolsLoadedMock(),
+}))
+
+jest.mock('../../../../../lib/tool-registry', () => ({
+  toolRegistry: { getTool: (name: string) => getToolMock(name) },
+}))
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: (...args: unknown[]) => authMock(...args),
@@ -11,11 +24,24 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: (...args: unknown[]) => createRequestContainerMock(...args),
 }))
 
-jest.mock('../../../../../data/repositories/AiPendingActionRepository', () => ({
-  AiPendingActionRepository: jest.fn().mockImplementation(() => ({
-    getById: repoGetByIdMock,
-  })),
-}))
+jest.mock('../../../../../data/repositories/AiPendingActionRepository', () => {
+  const actual = jest.requireActual('../../../../../data/repositories/AiPendingActionRepository')
+  return {
+    ...actual,
+    AiPendingActionRepository: jest.fn().mockImplementation(() => ({
+      getById: repoGetByIdMock,
+      isExecutionActive: repoIsExecutionActiveMock,
+      getByIdForApprover: async (
+        id: string,
+        scope: { tenantId: string; organizationId?: string | null },
+        viewer: { userId: string; canApproveAny: boolean },
+      ) => {
+        const row = await repoGetByIdMock(id, scope)
+        return row && actual.canViewerAccessPendingAction(row, viewer) ? row : null
+      },
+    })),
+  }
+})
 
 import { GET } from '../route'
 
@@ -131,13 +157,120 @@ describe('GET /api/ai/actions/:id route (Step 5.7)', () => {
     expect(body.resolvedAt).toBeNull()
     expect(body.resolvedByUserId).toBeNull()
     expect(body.queueMode).toBe('inline')
+    expect(body).not.toHaveProperty('providedParameterNames')
+    expect(ensureModuleToolsLoadedMock).not.toHaveBeenCalled()
 
     // Repository was called with the tenant/org scope from the auth context.
     expect(repoGetByIdMock).toHaveBeenCalledTimes(1)
     expect(repoGetByIdMock).toHaveBeenCalledWith(PENDING_ACTION_ID, {
       tenantId: 'tenant-1',
       organizationId: 'org-1',
-      userId: 'user-1',
+    })
+  })
+
+  it('lists only submitted schema fields when a detailed preview is unavailable', async () => {
+    repoGetByIdMock.mockResolvedValueOnce(makeRow({
+      fieldDiff: [],
+      targetRecordId: null,
+      normalizedInput: {
+        productId: 'private sample identifier',
+        patch: { title: 'private sample title' },
+        unregistered: 'private sample argument',
+      },
+    }))
+    getToolMock.mockReturnValueOnce({
+      inputSchema: z.object({ productId: z.string(), patch: z.object({ title: z.string() }), notes: z.string().optional() }),
+    })
+
+    const response = await GET(buildRequest() as Parameters<typeof GET>[0], buildContext(PENDING_ACTION_ID))
+    const body = await response.json()
+
+    expect(response.status).toBe(200)
+    expect(getToolMock).toHaveBeenCalledWith('catalog.update_product')
+    expect(body.providedParameterNames).toEqual(['productId', 'patch'])
+    expect(body).not.toHaveProperty('normalizedInput')
+    expect(JSON.stringify(body)).not.toContain('private sample')
+    expect(JSON.stringify(body)).not.toContain('unregistered')
+  })
+
+  it('keeps only the fallback indicator when the original tool schema is unavailable', async () => {
+    repoGetByIdMock.mockResolvedValueOnce(makeRow({ fieldDiff: [], targetRecordId: null }))
+    getToolMock.mockReturnValueOnce(undefined)
+
+    const response = await GET(buildRequest() as Parameters<typeof GET>[0], buildContext(PENDING_ACTION_ID))
+    expect((await response.json()).providedParameterNames).toEqual([])
+  })
+
+  describe('owner / approver visibility', () => {
+    const approverAcl = {
+      features: ['ai_assistant.view', 'ai_assistant.pending_actions.approve'],
+      isSuperAdmin: false,
+    }
+
+    it('another user without the approve feature gets 404 on a chat row', async () => {
+      authMock.mockResolvedValueOnce({ sub: 'user-2', tenantId: 'tenant-1', orgId: 'org-1' })
+      repoGetByIdMock.mockResolvedValueOnce(makeRow({ channel: 'agent' }))
+
+      const response = await GET(buildRequest() as any, buildContext(PENDING_ACTION_ID))
+
+      expect(response.status).toBe(404)
+      expect((await response.json()).code).toBe('pending_action_not_found')
+    })
+
+    it('another user without the approve feature gets 404 on an MCP row', async () => {
+      authMock.mockResolvedValueOnce({ sub: 'user-2', tenantId: 'tenant-1', orgId: 'org-1' })
+      repoGetByIdMock.mockResolvedValueOnce(
+        makeRow({ channel: 'mcp', agentId: 'ai_assistant.raw_tool' }),
+      )
+
+      const response = await GET(buildRequest() as any, buildContext(PENDING_ACTION_ID))
+
+      expect(response.status).toBe(404)
+    })
+
+    it('an approver can read another user\'s MCP row', async () => {
+      authMock.mockResolvedValueOnce({ sub: 'user-2', tenantId: 'tenant-1', orgId: 'org-1' })
+      loadAclMock.mockResolvedValueOnce(approverAcl)
+      repoGetByIdMock.mockResolvedValueOnce(
+        makeRow({ channel: 'mcp', agentId: 'ai_assistant.raw_tool' }),
+      )
+
+      const response = await GET(buildRequest() as any, buildContext(PENDING_ACTION_ID))
+
+      expect(response.status).toBe(200)
+      expect((await response.json()).id).toBe(PENDING_ACTION_ID)
+    })
+
+    it('an approver can read another user\'s MCP row through a wildcard grant', async () => {
+      authMock.mockResolvedValueOnce({ sub: 'user-2', tenantId: 'tenant-1', orgId: 'org-1' })
+      loadAclMock.mockResolvedValueOnce({ features: ['ai_assistant.*'], isSuperAdmin: false })
+      repoGetByIdMock.mockResolvedValueOnce(
+        makeRow({ channel: 'tools-api', agentId: 'ai_assistant.raw_tool' }),
+      )
+
+      const response = await GET(buildRequest() as any, buildContext(PENDING_ACTION_ID))
+
+      expect(response.status).toBe(200)
+    })
+
+    it('an approver still gets 404 on someone else\'s chat row', async () => {
+      authMock.mockResolvedValueOnce({ sub: 'user-2', tenantId: 'tenant-1', orgId: 'org-1' })
+      loadAclMock.mockResolvedValueOnce(approverAcl)
+      repoGetByIdMock.mockResolvedValueOnce(makeRow({ channel: 'agent' }))
+
+      const response = await GET(buildRequest() as any, buildContext(PENDING_ACTION_ID))
+
+      expect(response.status).toBe(404)
+    })
+
+    it('the creator still reads their own MCP row without the approve feature', async () => {
+      repoGetByIdMock.mockResolvedValueOnce(
+        makeRow({ channel: 'mcp', agentId: 'ai_assistant.raw_tool' }),
+      )
+
+      const response = await GET(buildRequest() as any, buildContext(PENDING_ACTION_ID))
+
+      expect(response.status).toBe(200)
     })
   })
 
@@ -191,6 +324,19 @@ describe('GET /api/ai/actions/:id route (Step 5.7)', () => {
     expect(body).not.toHaveProperty('organizationId')
   })
 
+  it('returns the channel and requester like the list route', async () => {
+    repoGetByIdMock.mockResolvedValueOnce(
+      makeRow({ channel: 'mcp', agentId: 'ai_assistant.raw_tool', apiKeyId: 'key-1' }),
+    )
+
+    const response = await GET(buildRequest() as any, buildContext(PENDING_ACTION_ID))
+
+    expect(response.status).toBe(200)
+    const body = await response.json()
+    expect(body.channel).toBe('mcp')
+    expect(body.requester).toEqual({ userId: 'user-1', apiKeyId: 'key-1' })
+  })
+
   it('returns 400 when the id param is empty', async () => {
     const response = await GET(buildRequest() as any, buildContext(''))
 
@@ -225,6 +371,81 @@ describe('GET /api/ai/actions/:id route (Step 5.7)', () => {
     const body = await response.json()
     expect(body.code).toBe('pending_action_not_found')
     expect(repoGetByIdMock).not.toHaveBeenCalled()
+  })
+
+  it('attaches reconciliation metadata with correlationId only for executing rows', async () => {
+    loadAclMock.mockResolvedValueOnce({
+      features: ['ai_assistant.view', 'ai_assistant.pending_actions.approve'],
+      isSuperAdmin: false,
+    })
+    repoGetByIdMock.mockResolvedValueOnce(
+      makeRow({
+        status: 'executing',
+        channel: 'mcp',
+        correlationId: 'corr-exec-1',
+        resolvedAt: new Date(Date.now() - 3600 * 1000),
+      }),
+    )
+
+    const response = await GET(buildRequest() as Parameters<typeof GET>[0], buildContext(PENDING_ACTION_ID))
+    expect(response.status).toBe(200)
+    const body = await response.json()
+    expect(body.reconciliation).toMatchObject({
+      eligible: true,
+      stale: true,
+      executionActive: false,
+      correlationId: 'corr-exec-1',
+      canReconcile: true,
+    })
+    expect(body).not.toHaveProperty('normalizedInput')
+    expect(body).not.toHaveProperty('idempotencyKey')
+  })
+
+  it('marks reconciliation ineligible when execution is still actively running', async () => {
+    loadAclMock.mockResolvedValueOnce({
+      features: ['ai_assistant.view', 'ai_assistant.pending_actions.approve'],
+      isSuperAdmin: false,
+    })
+    repoGetByIdMock.mockResolvedValueOnce(
+      makeRow({
+        status: 'executing',
+        channel: 'mcp',
+        correlationId: 'corr-exec-active',
+        resolvedAt: new Date(Date.now() - 3600 * 1000),
+      }),
+    )
+    repoIsExecutionActiveMock.mockResolvedValueOnce(true)
+
+    const response = await GET(buildRequest() as Parameters<typeof GET>[0], buildContext(PENDING_ACTION_ID))
+    expect(response.status).toBe(200)
+    const body = await response.json()
+    expect(body.reconciliation).toMatchObject({
+      eligible: false,
+      stale: true,
+      executionActive: true,
+      correlationId: 'corr-exec-active',
+      canReconcile: true,
+    })
+  })
+
+  it('omits reconciliation metadata for pending rows and sets canReconcile=false without approve feature', async () => {
+    repoGetByIdMock.mockResolvedValueOnce(makeRow({ status: 'pending', correlationId: 'corr-1' }))
+    const pendingBody = await (await GET(buildRequest() as Parameters<typeof GET>[0], buildContext(PENDING_ACTION_ID))).json()
+    expect(pendingBody).not.toHaveProperty('reconciliation')
+
+    repoGetByIdMock.mockResolvedValueOnce(
+      makeRow({
+        status: 'executing',
+        correlationId: 'corr-exec-2',
+        resolvedAt: new Date(Date.now() - 3600 * 1000),
+      }),
+    )
+    const execBody = await (await GET(buildRequest() as Parameters<typeof GET>[0], buildContext(PENDING_ACTION_ID))).json()
+    expect(execBody.reconciliation).toMatchObject({
+      eligible: true,
+      stale: true,
+      canReconcile: false,
+    })
   })
 
   it('returns 500 when the repository throws', async () => {

@@ -34,8 +34,10 @@ import { buildInventoryMutationReferenceId } from '../../lib/inventoryMutationUi
 import {
   loadCatalogVariantOptions,
   loadInventoryProfileForVariant,
-  loadLotNumberOptions,
+  loadLotOptions,
   loadWarehouseOptions,
+  lookupLotIdByNumber,
+  type LotNumberLookupResult,
   resolveCatalogVariantLabel,
   resolveLotNumberFromId,
   resolveWarehouseLabel,
@@ -44,6 +46,8 @@ import type { WmsInventoryMutationAccess } from './useWmsInventoryMutationAccess
 
 const RESERVE_SOURCE_TYPES = ['manual', 'order', 'transfer'] as const
 type ReserveSourceType = (typeof RESERVE_SOURCE_TYPES)[number]
+
+const lotIdSchema = z.string().uuid()
 
 type ReserveInventoryDialogProps = {
   open: boolean
@@ -84,6 +88,23 @@ export function ReserveInventoryDialog({
   const [warehouseId, setWarehouseId] = React.useState(initialWarehouseId)
   const [catalogVariantId, setCatalogVariantId] = React.useState(initialCatalogVariantId)
   const [lotId, setLotId] = React.useState('')
+  const committedLotIdRef = React.useRef('')
+  const lotDraftRef = React.useRef<string | null>(null)
+  const rejectedLotInputRef = React.useRef<string | null>(null)
+  const commitLotId = React.useCallback((next: string) => {
+    committedLotIdRef.current = next
+    lotDraftRef.current = null
+    setLotId(next)
+  }, [])
+  const trackLotDraft = React.useCallback((event: React.FormEvent<HTMLDivElement>) => {
+    if (event.target instanceof HTMLInputElement) {
+      lotDraftRef.current = event.target.value
+      if (rejectedLotInputRef.current !== null && event.target.value.trim() !== rejectedLotInputRef.current) {
+        rejectedLotInputRef.current = null
+        setFieldErrors((e) => (e.lotId ? { ...e, lotId: '' } : e))
+      }
+    }
+  }, [])
   // Plain refs (not state): these caches only memoize already-resolved labels
   // for the async `resolveLabel`/`loadSuggestions` callbacks below. Mutating
   // them in place — instead of `setState` with a freshly spread object every
@@ -100,21 +121,22 @@ export function ReserveInventoryDialog({
   const [submitting, setSubmitting] = React.useState(false)
   const [fieldErrors, setFieldErrors] = React.useState<Record<string, string>>({})
   const [trackingProfile, setTrackingProfile] = React.useState<{
-    trackLot: boolean
     trackSerial: boolean
   } | null>(null)
 
   const resetDialog = React.useCallback(() => {
     setWarehouseId(initialWarehouseId)
     setCatalogVariantId(initialCatalogVariantId)
-    setLotId('')
+    lotLabelCacheRef.current = {}
+    rejectedLotInputRef.current = null
+    commitLotId('')
     setSerialNumber('')
     setQuantity('1')
     setSourceType('manual')
     setSubmitting(false)
     setFieldErrors({})
     setTrackingProfile(null)
-  }, [initialWarehouseId, initialCatalogVariantId])
+  }, [commitLotId, initialWarehouseId, initialCatalogVariantId])
 
   const closeDialog = React.useCallback(() => {
     onOpenChange(false)
@@ -138,7 +160,6 @@ export function ReserveInventoryDialog({
         return
       }
       setTrackingProfile({
-        trackLot: profile.track_lot === true,
         trackSerial: profile.track_serial === true,
       })
     })
@@ -177,7 +198,7 @@ export function ReserveInventoryDialog({
 
   const loadLotSuggestions = React.useCallback(
     async (query?: string) => {
-      const options = await loadLotNumberOptions(catalogVariantId.trim(), query)
+      const options = await loadLotOptions(catalogVariantId.trim(), query)
       for (const option of options) lotLabelCacheRef.current[option.value] = option.label
       return options
     },
@@ -187,10 +208,24 @@ export function ReserveInventoryDialog({
   const resolveLotComboboxLabel = React.useCallback(async (value: string) => {
     const cached = lotLabelCacheRef.current[value]
     if (cached) return cached
+    if (!lotIdSchema.safeParse(value).success) return value
     const label = await resolveLotNumberFromId(value)
     if (label) lotLabelCacheRef.current[value] = label
     return label ?? value
   }, [])
+
+  const resolveLotInput = React.useCallback(
+    async (lotInput: string): Promise<LotNumberLookupResult> => {
+      if (lotIdSchema.safeParse(lotInput).success) return { status: 'found', lotId: lotInput }
+      const normalizedInput = lotInput.toLowerCase()
+      const labelMatch = Object.entries(lotLabelCacheRef.current).find(
+        ([, label]) => label.toLowerCase() === normalizedInput,
+      )
+      if (labelMatch) return { status: 'found', lotId: labelMatch[0] }
+      return lookupLotIdByNumber(catalogVariantId.trim(), lotInput)
+    },
+    [catalogVariantId],
+  )
 
   const handleSubmit = React.useCallback(
     async (event?: React.FormEvent) => {
@@ -217,12 +252,6 @@ export function ReserveInventoryDialog({
           'Enter a positive quantity.',
         )
       }
-      if (trackingProfile?.trackLot && !lotId.trim()) {
-        nextErrors.lotId = t(
-          'wms.backend.inventory.reserve.errors.lotRequired',
-          'Select a lot for this variant.',
-        )
-      }
       if (trackingProfile?.trackSerial && !serialNumber.trim()) {
         nextErrors.serialNumber = t(
           'wms.backend.inventory.reserve.errors.serialRequired',
@@ -236,6 +265,33 @@ export function ReserveInventoryDialog({
 
       setSubmitting(true)
       try {
+        const lotInput = (lotDraftRef.current ?? committedLotIdRef.current).trim()
+        let resolvedLotId: string | null = null
+        if (lotInput) {
+          const lotLookup = await resolveLotInput(lotInput)
+          if (lotLookup.status === 'failed') {
+            await raiseCrudError(
+              lotLookup.response,
+              t('wms.backend.inventory.reserve.errors.failed', 'Failed to reserve inventory.'),
+            )
+          }
+          if (lotLookup.status === 'inconclusive') {
+            throw new Error(
+              t('wms.backend.inventory.reserve.errors.failed', 'Failed to reserve inventory.'),
+            )
+          }
+          if (lotLookup.status === 'found') resolvedLotId = lotLookup.lotId
+          if (!resolvedLotId) {
+            rejectedLotInputRef.current = lotInput
+            setFieldErrors({
+              lotId: t(
+                'wms.backend.inventory.reserve.errors.lotNotFound',
+                'No lot with this number exists for the selected variant.',
+              ),
+            })
+            return
+          }
+        }
         const body: Record<string, unknown> = {
           organizationId: access.organizationId,
           tenantId: access.tenantId,
@@ -245,7 +301,7 @@ export function ReserveInventoryDialog({
           sourceType,
           sourceId: buildInventoryMutationReferenceId(),
         }
-        if (lotId.trim()) body.lotId = lotId.trim()
+        if (resolvedLotId) body.lotId = resolvedLotId
         const serial = serialNumber.trim()
         if (serial) body.serialNumber = serial
 
@@ -297,10 +353,10 @@ export function ReserveInventoryDialog({
       access.tenantId,
       catalogVariantId,
       closeDialog,
-      lotId,
       mutationContext,
       quantity,
       queryClient,
+      resolveLotInput,
       runMutation,
       serialNumber,
       sourceType,
@@ -370,9 +426,11 @@ export function ReserveInventoryDialog({
                 value={catalogVariantId}
                 onChange={(next) => {
                   setCatalogVariantId(next.trim())
-                  setLotId('')
+                  lotLabelCacheRef.current = {}
+                  rejectedLotInputRef.current = null
+                  commitLotId('')
                   setSerialNumber('')
-                  setFieldErrors((e) => ({ ...e, catalogVariantId: '' }))
+                  setFieldErrors((e) => ({ ...e, catalogVariantId: '', lotId: '' }))
                 }}
                 loadSuggestions={loadVariantSuggestions}
                 resolveLabel={resolveVariantComboboxLabel}
@@ -430,35 +488,33 @@ export function ReserveInventoryDialog({
             </FormField>
 
             {catalogVariantId.trim() ? (
-              <FormField
-                label={t(
-                  'wms.backend.inventory.reserve.fields.lot',
-                  trackingProfile?.trackLot ? 'Lot' : 'Lot (optional)',
-                )}
-                required={trackingProfile?.trackLot === true}
-                error={fieldErrors.lotId}
-              >
-                <ComboboxInput
-                  value={lotId}
-                  onChange={(next) => {
-                    setLotId(next.trim())
-                    setFieldErrors((e) => ({ ...e, lotId: '' }))
-                  }}
-                  loadSuggestions={loadLotSuggestions}
-                  resolveLabel={resolveLotComboboxLabel}
-                  placeholder={t(
-                    trackingProfile?.trackLot
-                      ? 'wms.backend.inventory.reserve.fields.lotRequiredPlaceholder'
-                      : 'wms.backend.inventory.reserve.fields.lotPlaceholder',
-                    trackingProfile?.trackLot
-                      ? 'Select lot…'
-                      : 'Any lot (system selects)…',
-                  )}
-                  allowCustomValues={false}
-                  clearable={!trackingProfile?.trackLot}
-                  disabled={isMutating}
-                />
-              </FormField>
+              <div onInput={trackLotDraft}>
+                <FormField
+                  label={t('wms.backend.inventory.reserve.fields.lot', 'Lot (optional)')}
+                  error={fieldErrors.lotId}
+                >
+                  <ComboboxInput
+                    value={lotId}
+                    onChange={(next) => {
+                      const trimmed = next.trim()
+                      commitLotId(trimmed)
+                      if (trimmed !== rejectedLotInputRef.current) {
+                        rejectedLotInputRef.current = null
+                        setFieldErrors((e) => (e.lotId ? { ...e, lotId: '' } : e))
+                      }
+                    }}
+                    loadSuggestions={loadLotSuggestions}
+                    resolveLabel={resolveLotComboboxLabel}
+                    placeholder={t(
+                      'wms.backend.inventory.reserve.fields.lotPlaceholder',
+                      'Any lot (system selects)…',
+                    )}
+                    allowCustomValues
+                    clearable
+                    disabled={isMutating}
+                  />
+                </FormField>
+              </div>
             ) : null}
 
             {catalogVariantId.trim() && trackingProfile?.trackSerial ? (

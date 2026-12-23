@@ -1,6 +1,8 @@
 "use client"
 
 import type { AiChatMessage, AiChatMessageUiPart } from './useAiChat'
+import { readRunIdFromMessageMetadata } from './run-trace-link'
+import { parseSafeConversationId } from './conversation-id'
 
 const CONVERSATIONS_ENDPOINT = '/api/ai_assistant/ai/conversations'
 
@@ -149,8 +151,10 @@ export async function updateAiServerConversation(
     pageContext?: Record<string, unknown> | null
   },
 ): Promise<AiServerConversation | null> {
+  const safeId = parseSafeConversationId(conversationId)
+  if (!safeId) return null
   const result = await requestJson<AiServerConversation>(
-    `${CONVERSATIONS_ENDPOINT}/${encodeURIComponent(conversationId)}`,
+    `${CONVERSATIONS_ENDPOINT}/${encodeURIComponent(safeId)}`,
     {
       method: 'PATCH',
       body: JSON.stringify(patch),
@@ -163,10 +167,12 @@ export async function loadAiServerTranscript(
   conversationId: string,
   options: { limit?: number } = {},
 ): Promise<LoadTranscriptResult> {
+  const safeId = parseSafeConversationId(conversationId)
+  if (!safeId) return { ok: false, notFound: true }
   const params = new URLSearchParams()
   params.set('limit', String(options.limit ?? 100))
   const result = await requestJson<AiServerTranscriptResponse>(
-    `${CONVERSATIONS_ENDPOINT}/${encodeURIComponent(conversationId)}?${params.toString()}`,
+    `${CONVERSATIONS_ENDPOINT}/${encodeURIComponent(safeId)}?${params.toString()}`,
   )
   if (result.ok) return { ok: true, data: result.data }
   return { ok: false, notFound: result.status === 404 }
@@ -208,6 +214,7 @@ export async function importAiLocalConversation(input: {
 
 export function serverMessageToChatMessage(message: AiServerMessage): AiChatMessage | null {
   if (message.role !== 'user' && message.role !== 'assistant') return null
+  const runId = message.role === 'assistant' ? readRunIdFromMessageMetadata(message.metadata) : null
   const uiParts: AiChatMessageUiPart[] = []
   message.uiParts.forEach((part, index) => {
     if (!part || typeof part !== 'object') return
@@ -262,5 +269,6 @@ export function serverMessageToChatMessage(message: AiServerMessage): AiChatMess
       .filter((file): file is NonNullable<AiChatMessage['files']>[number] => file !== null),
     uiParts,
     senderUserId: message.senderUserId ?? null,
+    ...(runId ? { runId } : {}),
   }
 }

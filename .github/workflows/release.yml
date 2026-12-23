@@ -37,12 +37,13 @@ jobs:
     timeout-minutes: 60
     # workflow_dispatch reads this file from the ref it runs on: dispatch from the line's BRANCH.
     if: startsWith(github.ref, 'refs/heads/release/v')
+    environment: release-automation
     env:
       HUSKY: '0'
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # The line's current tip, not the dispatch SHA: "Re-run jobs" replays the dispatch SHA,
           # which predates a bump commit an earlier attempt already pushed to the line.
@@ -50,7 +51,7 @@ jobs:
           fetch-depth: 0  # every v* tag: the next version is chosen from them
 
       - name: Setup Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24.19.0'
 
@@ -59,10 +60,10 @@ jobs:
       # GITHUB_TOKEN would not.
       - name: Mint the release token
         id: app-token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
-          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          private-key: ${{ secrets.RELEASE_ENV_APP_PRIVATE_KEY }}
 
       - name: Bump and tag the release line
         id: prepare
@@ -86,7 +87,7 @@ jobs:
 
       - name: Install dependencies
         if: ${{ inputs.dry_run }}
-        run: yarn install --immutable
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/yarn-retry-on-install-crash.sh" yarn install --immutable
 
       - name: Verify version alignment
         if: ${{ inputs.dry_run }}

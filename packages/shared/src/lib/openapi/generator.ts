@@ -143,21 +143,24 @@ function unwrap(schema?: ZodTypeAny): {
   schema: ZodTypeAny | undefined
   optional: boolean
   nullable: boolean
+  readOnly: boolean
   defaultValue?: unknown
 } {
   if (!schema) {
-    return { schema: undefined, optional: true, nullable: false }
+    return { schema: undefined, optional: true, nullable: false, readOnly: false }
   }
 
   let current: ZodTypeAny = schema
   let optional = false
   let nullable = false
+  let readOnly = false
   let defaultValue: unknown
   // eslint-disable-next-line no-constant-condition
   while (true) {
+    if (z.globalRegistry.get(current)?.readOnly === true) readOnly = true
     const def = (current as any)?._def
     if (!def) {
-      return { schema: current, optional, nullable, defaultValue }
+      return { schema: current, optional, nullable, readOnly, defaultValue }
     }
     const typeName = resolveType(def)
     if (typeName === 'ZodOptional' || typeName === 'optional') {
@@ -200,6 +203,7 @@ function unwrap(schema?: ZodTypeAny): {
       continue
     }
     if (typeName === 'ZodReadonly' || typeName === 'readonly') {
+      readOnly = true
       current = (current as any)._def.innerType
       continue
     }
@@ -209,7 +213,7 @@ function unwrap(schema?: ZodTypeAny): {
     }
     break
   }
-  return { schema: current, optional, nullable, defaultValue }
+  return { schema: current, optional, nullable, readOnly, defaultValue }
 }
 
 /**
@@ -278,6 +282,30 @@ function extractZodDescription(schema?: ZodTypeAny): string | undefined {
   return undefined
 }
 
+const schemasBeingConverted = new WeakSet<JsonSchema>()
+
+/**
+ * Description and read-only marker of one object property, taken from its wrappers
+ * (`.describe()`, `.meta({ description, readOnly })`, `.readonly()`). Only the property
+ * carries them, so a schema shared by several properties keeps its own output.
+ */
+function annotateProperty(
+  propertySchema: JsonSchema,
+  baseSchema: JsonSchema,
+  rawSchema: ZodTypeAny,
+  readOnly: boolean,
+): JsonSchema {
+  const description = extractZodDescription(rawSchema)
+  if (!description && !readOnly) return propertySchema
+  const annotations: JsonSchema = {
+    ...(description ? { description } : {}),
+    ...(readOnly ? { readOnly: true } : {}),
+  }
+  if (propertySchema !== baseSchema) return { ...propertySchema, ...annotations }
+  if (schemasBeingConverted.has(baseSchema)) return { allOf: [baseSchema], ...annotations }
+  return { ...baseSchema, ...annotations }
+}
+
 export function zodToJsonSchema(schema?: ZodTypeAny, ctx?: SchemaConversionContext): JsonSchema | undefined {
   if (!schema) return undefined
   const context: SchemaConversionContext = ctx ?? { memo: new WeakMap<ZodTypeAny, JsonSchema>() }
@@ -287,7 +315,15 @@ export function zodToJsonSchema(schema?: ZodTypeAny, ctx?: SchemaConversionConte
 
   const placeholder: JsonSchema = {}
   context.memo.set(schema, placeholder)
+  schemasBeingConverted.add(placeholder)
+  try {
+    return fillJsonSchema(schema, placeholder, context)
+  } finally {
+    schemasBeingConverted.delete(placeholder)
+  }
+}
 
+function fillJsonSchema(schema: ZodTypeAny, placeholder: JsonSchema, context: SchemaConversionContext): JsonSchema {
   const { schema: inner, nullable } = unwrap(schema)
   if (!inner) {
     if (nullable) placeholder.nullable = true
@@ -501,6 +537,7 @@ export function zodToJsonSchema(schema?: ZodTypeAny, ctx?: SchemaConversionConte
             propertySchema = { ...propertySchema, default: unwrapped.defaultValue }
           }
         }
+        propertySchema = annotateProperty(propertySchema, baseSchema, rawSchema as ZodTypeAny, unwrapped.readOnly)
         properties[key] = propertySchema
         if (!unwrapped.optional) required.push(key)
       }

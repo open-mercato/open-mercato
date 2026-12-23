@@ -159,6 +159,7 @@ New table: `customer_interactions`
 - `interaction_type`: text, required (dictionary-backed, normalized)
 - `title`: text, nullable
 - `body`: text, nullable
+- `body_format`: nullable text. `markdown` identifies Markdown source and `text` identifies explicit plaintext. A null value uses the legacy plaintext preview contract.
 - `status`: text enum (`planned`, `done`, `canceled`), required
 - `scheduled_at`: timestamptz, nullable (planning axis)
 - `occurred_at`: timestamptz, nullable (actual completion axis)
@@ -196,9 +197,10 @@ Legacy tables:
   - `limit` max: `100` (default `25`)
   - keyset cursor mode (`cursor`) is canonical for scale
 - Response: keyset list of `CustomerInteraction` + `nextCursor`.
+- Canonical and compatibility activity summaries may include `bodyFormat` when stored. The `body` field carries the original source string.
 
 #### `POST /api/customers/interactions`
-- Body: `entityId`, `interactionType`, optional `title`, `body`, `scheduledAt`, `ownerUserId`, `priority`, `dealId`.
+- Body: `entityId`, `interactionType`, optional `title`, `body`, `bodyFormat`, `scheduledAt`, `ownerUserId`, `priority`, `dealId`.
 - Response: `{ id: "<uuid>" }` + undo metadata header.
 - Notes:
   - No provider-specific required fields in canonical contract.
@@ -207,6 +209,7 @@ Legacy tables:
 #### `PUT /api/customers/interactions`
 - Body: `id` + mutable fields.
 - Response: `{ ok: true }`.
+- Omitting `body` preserves its format. Replacing the body without a format uses the plaintext default. Sending a null body clears the format.
 
 #### `POST /api/customers/interactions/complete`
 - Body: `id`, optional `occurredAt`.
@@ -228,6 +231,8 @@ Legacy tables:
 
 #### `POST/PUT/DELETE /api/customers/activities`
 - Translate payloads to interaction commands.
+- Require `customers.activities.manage` at the route. The stored `adapter:activity` source identifies legacy-compatible activities, including historical backfill and writes from authorized compatibility producers. Updating or deleting any other visible interaction also requires `customers.interactions.manage` in the record's organization.
+- Creates and activity type changes accept the built-in non-task activity types and custom types configured in the record's organization or inherited from its ancestors. Existing bridged activities keep their historical type during ordinary edits. Create tasks or change an interaction's type to task through the task or interaction endpoints.
 - No writes to `customer_activities` table.
 - Response includes deprecation headers (`Deprecation`, `Sunset`) and migration docs link.
 
@@ -255,10 +260,10 @@ Legacy tables:
 ### Security & Validation Contract
 1. Every request body/query for canonical and compatibility endpoints is validated with zod before business logic.
 2. Route metadata uses declarative guards:
-   - read: `requireAuth`, `requireFeatures: ['customers.view']`
-   - write: `requireAuth`, `requireFeatures: ['customers.create'|'customers.edit'|'customers.delete']` as applicable
+   - Interaction and task reads require authentication and `customers.interactions.view`. Only the legacy todos GET accepts `customers.view` as a scoped `legacyRequireFeatures` alternative (`earliest-removal=0.13.0`).
+   - interaction and task writes: `requireAuth`, `requireFeatures: ['customers.interactions.manage']` on the canonical interactions and legacy todos CRUD routes
 3. Custom write handlers (non-CRUD factory routes like `complete`/`cancel`) must run mutation guard hooks before/after success.
-4. Interaction `title`/`body` are treated as plain text; UI rendering forbids unsafe raw HTML injection.
+4. Interaction titles and unmarked bodies are displayed as plaintext. Activity previews parse only explicitly marked Markdown bodies and render the resulting text with React. Existing bodies are never inferred or backfilled by pattern because a literal plaintext entity can have the same stored bytes as a Markdown escape.
 5. Integration secrets/tokens are never stored in interaction payloads and never logged by customers module routes/commands.
 6. Error payloads must not reveal provider credentials or internal stack traces.
 7. Persistence/query layer uses ORM parameterized queries only; no dynamic SQL string interpolation for user input.
@@ -346,6 +351,14 @@ Canonical interaction create/update and legacy activity adapters reject foreign-
 Routes and response fields remain unchanged. Canonical lists, compatibility activity lists, and person/company details return null author names and emails for foreign-tenant or missing users, while retaining the reference UUID. Same-tenant authors remain readable across organizations and after soft deletion. No database migration runs. Clients must select live authors and owners from the interaction's tenant for new explicit assignments. Operators should audit foreign-tenant or missing references before replaying command history; soft-deleted same-tenant references do not require rewriting historical records. Record access remains subject to the acting user's existing organization and privacy guards.
 
 Regression coverage: `TC-CRM-7531-interaction-user-scope.spec.ts` exercises canonical and legacy writes across two tenants and multiple organizations, plus poisoned canonical/legacy rows on list and person/company detail reads. Focused command tests cover missing/deleted new assignments, same-tenant cross-organization delegation and implicit actors, null/omitted updates, historical offboarding through update/delete undo and create redo, and poisoned foreign-tenant snapshots. Command and HTTP regressions also exercise offboarded legacy promotion through canonical and compatibility edits/deletes, unchanged reference resubmission, rejected deleted-user assignments, and adapter-source spoofing. Mixed-scope and HTTP read tests cover same-tenant cross-organization and offboarded attribution alongside foreign-tenant isolation.
+
+### Migration & Backward Compatibility — legacy activity write permissions (#9158)
+
+The STABLE legacy activity API returns HTTP 403 for updates or deletes of visible canonical interactions outside the legacy activity bridge when the principal lacks `customers.interactions.manage` in the record's organization. A fallback that accepts only `customers.activities.manage` on those records would preserve the authorization bypass. The legacy permission still covers writes to bridged activities, including historical records promoted through the adapter.
+
+Legacy creates and type changes accept built-in non-task activity types and custom activity types configured in the record's organization or inherited from an ancestor. Task types and unconfigured types return HTTP 400 so the legacy activity grant covers only valid legacy activity types. An ordinary edit can retain a bridged historical activity's existing type. Clients should use the canonical interaction API for canonical writes and task types, and configure legitimate custom activity types before using them on the legacy route. Operators should audit integrations, effective permissions by organization, and historical canonical writes before rollout. See the [client and operator upgrade instructions](../../../upgrade-notes/unreleased/2026-12-11-legacy-activity-authorization.md).
+
+The emergency security exception for deprecation steps 1–3 requires a named core-team maintainer's personal approval before the replacement PR can merge. [Original review](https://github.com/open-mercato/open-mercato/pull/10205#pullrequestreview-6342109555)
 
 ### Migration plan
 1. Create `customer_interactions`.
@@ -602,6 +615,19 @@ Large tenants may face expensive initial recompute. Mitigation: batch recompute 
 - **Fully compliant**: Approved for implementation planning.
 
 ## Changelog
+### 2026-12-09
+
+- Declared `customers.interactions.view` on the legacy todos reader and preserved `customers.view` there for existing roles, user ACLs and API keys through 0.12.x (#11192). Migrate principals intended to read CRM interactions before 0.13.0.
+
+### 2026-12-04
+- Document the legacy activity API's authorization and type-validation changes, client and operator migration, and pending compatibility waiver (#9158).
+
+### 2026-11-25
+- Record the format when the activity dialog writes a note body and apply it in legacy and V2 activity previews (#10328). Browser coverage checks a Markdown edit, trailing whitespace, and literal entity text across person, company, and deal views.
+
+### 2026-11-21
+- Enforce canonical interaction permissions on compatibility activity writes (#9158). Preserve writes to legacy activities and restrict newly selected activity types to the legacy activity catalog.
+
 ### 2026-10-29
 - Preserve verified historical authors during legacy activity promotion and unchanged update references, with focused command and HTTP regressions. New assignments still require live same-tenant users.
 
@@ -654,3 +680,6 @@ Large tenants may face expensive initial recompute. Mitigation: batch recompute 
 - **Commands**: Passed
 - **Risks**: Passed
 - **Verdict**: Approved
+
+### 2026-12-11
+- Preserved legacy activity client and operator migration guidance in the unreleased fragment layout. The named waiver remains pending.

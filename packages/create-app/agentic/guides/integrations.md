@@ -1,6 +1,6 @@
 # Integration and Provider Engineering
 
-Build provider-owned modules around generic integration, data-sync, webhook, queue, and progress contracts. Never place provider-specific behavior inside a generic host module.
+Build business integration providers with host contracts for sync, webhooks, queues, and progress. Keep provider logic in its package.
 
 ## Provider Family Selector
 
@@ -13,11 +13,11 @@ Build provider-owned modules around generic integration, data-sync, webhook, que
 | Commerce/ERP sync | `DataSyncAdapter`, mappings/presets, external IDs, cursors, reconciliation, progress. |
 | Generic webhook | Standard signing/verification, replay protection, delivery queue/log/status, scoped configuration. |
 | File import/export | Streaming parser/writer, format adapter, progress, cleanup, row errors, formula neutralization. |
-| Storage/media | Provider adapter, scoped object keys, signed access, metadata, cleanup and lifecycle. |
+| Storage/media | Resolve `storageProviderService` (`@open-mercato/shared/lib/storage/storage-service`) from DI (`forDefault`, `forProvider`, `forPartition`) for tenant-scoped uploads, `visibility: 'public'` verified `publicUrl`, `downloadUrl`, and `getSignedUrl`; use `attachmentService.createScoped` only when Attachment Library, image resizing, or OCR is needed. Register providers in `src/providers/storage.ts`. |
 
 ## Package and Activation
 
-- In this standalone repository, put an app-specific provider under `src/modules/<provider>/` and activate it through `src/modules.ts`. Do not invent a `packages/*` workspace: the scaffold has no workspace topology.
+- In this standalone repository, put an app-specific business integration provider under `src/modules/<provider>/` and activate it through `src/modules.ts`. Do not invent a `packages/*` workspace: the scaffold has no workspace topology.
 - When the user explicitly needs reuse across applications, build a separately published provider package/repository with compatible peer/runtime dependencies, public exports, build/prepack output, and module discovery files; install its packed artifact as an app dependency.
 - Ask before changing repository topology or adding the production dependency. Keep packed-consumer validation on the reusable-package branch only.
 - Register provider services through DI and use an `integration.ts` definition for credentials, health, versions, bundle membership, and detail-page extension spot.
@@ -70,7 +70,7 @@ Build provider-owned modules around generic integration, data-sync, webhook, que
 
 - First decide whether the request is **transactional delivery** or a **connected mailbox**. SMTP used only for application-generated mail is a transactional provider: register its `IntegrationDefinition`, encrypted credentials, DI sender/health services, and app module, but do not claim it implements a mailbox contract that the installed framework does not expose.
 - Gmail, IMAP/SMTP mailboxes, inbox sync, threading, history, or per-user send/receive belong to the installed `communication_channels` module. Implement `ChannelAdapter` from `@open-mercato/core/modules/communication_channels/lib/adapter`, set `integration.hub: 'communication_channels'`, register the adapter and exact `healthCheck.service` in `di.ts`, ensure idempotent adapter registration/default grants in `setup.ts`, and activate both the hub and provider in `src/modules.ts`.
-- Use the installed `channel_gmail` and `channel_imap` facts/source as precedent. Thread `userId` on every mailbox credential read/write; tenant-wide transactional credentials must not read per-user rows.
+- Use the installed `channel_gmail`, `channel_imap` and `channel_ms365` facts/source as precedent. Thread `userId` on every mailbox credential read/write; tenant-wide transactional credentials must not read per-user rows.
 
 ## Testing
 

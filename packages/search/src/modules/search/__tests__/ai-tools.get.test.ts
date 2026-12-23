@@ -1,4 +1,11 @@
 import { aiTools } from '../ai-tools'
+import type { AccessScopeQueryHook } from '@open-mercato/shared/lib/access/types'
+import type { QueryOptions } from '@open-mercato/shared/lib/query/types'
+import { prepareQueryRowAccess } from '@open-mercato/shared/lib/query/row-access'
+
+const HOME_ORG_ID = '20000000-0000-4000-8000-000000000001'
+const ALLOWED_ORG_ID = '20000000-0000-4000-8000-000000000002'
+const OTHER_ALLOWED_ORG_ID = '20000000-0000-4000-8000-000000000003'
 
 const getTool = aiTools.find((t) => t.name === 'search_get')
 if (!getTool) throw new Error('search_get tool not found in aiTools — was it renamed?')
@@ -7,8 +14,8 @@ const PERSON_CONFIG = {
   aclFeatures: ['customers.people.view'],
   fieldPolicy: {
     searchable: ['first_name', 'last_name'],
-    hashOnly: ['primary_email', 'primary_phone'],
-    excluded: ['ssn', 'date_of_birth'],
+    hashOnly: ['primary_email', 'cf:primary_phone', 'cf_work_email'],
+    excluded: ['ssn', 'cf_date_of_birth', 'cf:tax_id'],
   },
 }
 
@@ -31,7 +38,7 @@ function makeCtx(
   }
   const ctx = {
     tenantId: 'tenant-1',
-    organizationId: overrides.organizationId !== undefined ? overrides.organizationId : 'org-1',
+    organizationId: overrides.organizationId !== undefined ? overrides.organizationId : HOME_ORG_ID,
     userId: overrides.userId !== undefined ? overrides.userId : 'user-1',
     userFeatures: overrides.userFeatures ?? ['customers.people.view'],
     isSuperAdmin: overrides.isSuperAdmin ?? false,
@@ -44,7 +51,7 @@ function makeCtx(
         }
         if (name === 'rbacService') {
           if (overrides.orgScope) return overrides.orgScope.rbacService
-          throw new Error('rbacService not mocked')
+          return { loadAcl: async () => ({ isSuperAdmin: overrides.isSuperAdmin ?? false, features: ['customers.people.view'], organizations: null }) }
         }
         return { query: mockQuery }
       },
@@ -63,18 +70,41 @@ function makeOrgScopeResolver(options: { aclOrganizations: string[] | null; isSu
   const em = {
     find: jest.fn(async (_entity: unknown, filter: { id?: { $in: string[] } }) => {
       const ids = filter?.id?.$in ?? []
-      const known = new Set(options.knownOrgIds ?? ['org-1', 'org-2', 'org-3'])
+      const known = new Set(options.knownOrgIds ?? [HOME_ORG_ID, ALLOWED_ORG_ID, OTHER_ALLOWED_ORG_ID])
       return ids.filter((id) => known.has(id)).map((id) => ({ id, descendantIds: [] }))
     }),
   }
+  const acl = {
+    isSuperAdmin: options.isSuperAdmin ?? false,
+    features: ['customers.people.view'],
+    organizations: options.aclOrganizations,
+  }
   const rbacService = {
-    loadAcl: jest.fn(async () => ({
-      isSuperAdmin: options.isSuperAdmin ?? false,
-      features: [],
-      organizations: options.aclOrganizations,
-    })),
+    loadAcl: jest.fn(async () => acl),
+    loadOrganizationAcls: jest.fn(async (_user, _tenant, ids: string[] | null) =>
+      new Map((ids ?? [null]).map((id) => [id, acl])),
+    ),
   }
   return { em, rbacService }
+}
+
+
+function governingHook() {
+  const hook: AccessScopeQueryHook = {
+    governs: (entityId) => entityId.startsWith('customers:'),
+    decide: jest.fn(async (_entityId, subject) => subject.kind === 'principal' && subject.userId === 'user-1'
+      ? { kind: 'unrestricted' as const }
+      : { kind: 'deny' as const, reason: 'not-the-caller' }),
+  }
+  return hook
+}
+
+function governedQuery(hook: AccessScopeQueryHook, items: Array<Record<string, unknown>>) {
+  return async (entityId: string, options: QueryOptions) => {
+    const access = await prepareQueryRowAccess(hook, entityId, options)
+    if (access?.rootDenied) return { items: [], total: 0 }
+    return { items, total: items.length }
+  }
 }
 
 describe('search_get tool', () => {
@@ -125,22 +155,29 @@ describe('search_get tool', () => {
   })
 
   describe.each(['cf_', 'cf:'])('custom fields with the %s prefix', (prefix) => {
-    it.each([false, true])('strips sensitive values when isSuperAdmin is %s', async (isSuperAdmin) => {
-      const rawRecord = {
+    it.each([false, true])('matches bare and prefixed policies when isSuperAdmin is %s', async (isSuperAdmin) => {
+      const rawRecord = Object.freeze({
         id: 'rec-1',
         first_name: 'Jane',
         primary_email: 'jane@example.com',
+        primary_phone: '+1555',
+        work_email: 'work@example.com',
         ssn: '123-45-6789',
+        date_of_birth: '1990-01-01',
+        tax_id: 'private-id',
         [`${prefix}primary_email`]: 'private@example.com',
         [`${prefix}primary_phone`]: '+1555',
+        [`${prefix}work_email`]: 'work@example.com',
         [`${prefix}ssn`]: '987-65-4321',
         [`${prefix}date_of_birth`]: '1990-01-01',
+        [`${prefix}tax_id`]: 'private-id',
+        [`${prefix}cf_work_email`]: 'literal@example.com',
         [`${prefix}interests`]: ['reading', 'travel'],
         [`${prefix}score`]: 0,
         [`${prefix}subscribed`]: false,
         [`${prefix}notes`]: null,
         legacy_cf_ssn: 'visible legacy field',
-      }
+      })
       const { ctx } = makeCtx(rawRecord, { isSuperAdmin })
 
       const result = await getTool.handler(
@@ -216,7 +253,7 @@ describe('search_get tool', () => {
 
   describe('org-allowlist enforcement (issue #7808)', () => {
     it('scopes a restricted user with no current org to their organization allowlist', async () => {
-      const orgScope = makeOrgScopeResolver({ aclOrganizations: ['org-2', 'org-3'] })
+      const orgScope = makeOrgScopeResolver({ aclOrganizations: [ALLOWED_ORG_ID, OTHER_ALLOWED_ORG_ID] })
       const { ctx, mockQuery } = makeCtx(
         { id: 'rec-1', first_name: 'Jane' },
         { organizationId: null, orgScope },
@@ -230,7 +267,7 @@ describe('search_get tool', () => {
       expect(result.found).toBe(true)
       expect(mockQuery).toHaveBeenCalledWith(
         'customers:customer_person_profile',
-        expect.objectContaining({ organizationIds: ['org-2', 'org-3'] }),
+        expect.objectContaining({ organizationIds: [ALLOWED_ORG_ID, OTHER_ALLOWED_ORG_ID] }),
       )
     })
 
@@ -267,6 +304,29 @@ describe('search_get tool', () => {
         'customers:customer_person_profile',
         expect.objectContaining({ organizationIds: undefined }),
       )
+    })
+  })
+
+  describe('under a row-access query hook', () => {
+    it('reads a governed record with the invoking user as the access subject', async () => {
+      const hook = governingHook()
+      const { ctx, mockQuery } = makeCtx(undefined)
+      mockQuery.mockImplementation(governedQuery(hook, [{ id: 'rec-1', first_name: 'Jane' }]))
+
+      const result = await getTool.handler(
+        { entityType: 'customers:customer_person_profile', recordId: 'rec-1' },
+        ctx,
+      ) as { found: boolean; record: Record<string, unknown> }
+
+      expect(result.found).toBe(true)
+      expect(result.record.first_name).toBe('Jane')
+      expect(hook.decide).toHaveBeenCalledWith('customers:customer_person_profile', expect.objectContaining({
+        kind: 'principal',
+        userId: 'user-1',
+        tenantId: 'tenant-1',
+        requiredFeatures: ['search.view'],
+      }))
+      expect(hook.decide).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ kind: 'system' }))
     })
   })
 })

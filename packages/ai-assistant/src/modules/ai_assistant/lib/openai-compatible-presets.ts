@@ -109,6 +109,26 @@ const DEEPINFRA_PRESET: OpenAICompatiblePreset = {
 }
 
 /**
+ * Atlas Cloud — OpenAI-compatible access to a curated model catalog.
+ */
+const ATLAS_CLOUD_PRESET: OpenAICompatiblePreset = {
+  id: 'atlas-cloud',
+  name: 'Atlas Cloud',
+  baseURL: 'https://api.atlascloud.ai/v1',
+  baseURLEnvKeys: ['ATLASCLOUD_BASE_URL'],
+  envKeys: ['ATLASCLOUD_API_KEY'],
+  defaultModel: 'qwen/qwen3.7-plus',
+  defaultModels: [
+    {
+      id: 'qwen/qwen3.7-plus',
+      name: 'Qwen3.7 Plus',
+      contextWindow: 1000000,
+      tags: ['flagship'],
+    },
+  ],
+}
+
+/**
  * Groq — specializes in low-latency inference on LPU hardware.
  * Best suited for snappy tool-use and routing, less so for long reasoning.
  */
@@ -279,6 +299,27 @@ const REQUESTY_PRESET: OpenAICompatiblePreset = {
 }
 
 /**
+ * Cheaper Inference — OpenAI-compatible LLM gateway. One API key gives
+ * access to models from several labs. Model ids are bare (e.g.
+ * `gpt-5.4-mini`), so no vendor prefix handling is needed.
+ */
+const CHEAPER_INFERENCE_PRESET: OpenAICompatiblePreset = {
+  id: 'cheaperinference',
+  name: 'Cheaper Inference',
+  baseURL: 'https://api.cheaperinference.com/v1',
+  baseURLEnvKeys: ['CHEAPER_INFERENCE_BASE_URL'],
+  envKeys: ['CHEAPER_INFERENCE_API_KEY'],
+  defaultModel: 'gpt-5.4-mini',
+  defaultModels: [
+    {
+      id: 'gpt-5.4-mini',
+      name: 'GPT-5.4 Mini',
+      contextWindow: 400000,
+    },
+  ],
+}
+
+/**
  * LM Studio — local model server for development and offline use.
  * Default port 1234 can be overridden via `LM_STUDIO_BASE_URL`.
  * `defaultModel` is intentionally empty — LM Studio auto-detects
@@ -303,6 +344,7 @@ const LM_STUDIO_PRESET: OpenAICompatiblePreset = {
 export const OPENAI_COMPATIBLE_PRESETS: readonly OpenAICompatiblePreset[] = [
   OPENAI_PRESET,
   DEEPINFRA_PRESET,
+  ATLAS_CLOUD_PRESET,
   GROQ_PRESET,
   TOGETHER_PRESET,
   FIREWORKS_PRESET,
@@ -311,4 +353,5 @@ export const OPENAI_COMPATIBLE_PRESETS: readonly OpenAICompatiblePreset[] = [
   OPENROUTER_PRESET,
   REQUESTY_PRESET,
   LM_STUDIO_PRESET,
+  CHEAPER_INFERENCE_PRESET,
 ]

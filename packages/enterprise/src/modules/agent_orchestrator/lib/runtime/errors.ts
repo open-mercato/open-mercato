@@ -3,8 +3,7 @@ import type { GuardrailKindInput, GuardrailPhaseInput } from '../../data/validat
 /**
  * Typed agent-run error classes, extracted from `agentRuntime.ts` so both the
  * dispatch service and the `NativeAgentRunner` can import them without a
- * circular module edge. `agentRuntime.ts` re-exports every class, so existing
- * `from './agentRuntime'` / package-index imports are unchanged (BC).
+ * circular module edge.
  */
 
 export class AgentNotFoundError extends Error {
@@ -13,6 +12,107 @@ export class AgentNotFoundError extends Error {
     super(`[internal] unknown agent id "${agentId}"`)
     this.name = 'AgentNotFoundError'
   }
+}
+
+/**
+ * The run's invoker does not hold every feature the agent declares in
+ * `requiredFeatures`. The message never names the missing features so a
+ * non-admin caller cannot enumerate the agent's ACL.
+ */
+export class AgentInvokeDeniedError extends Error {
+  readonly code = 'agent_invoke_denied'
+  readonly agentId: string
+  constructor(agentId: string) {
+    super(`[internal] invoker may not run agent "${agentId}"`)
+    this.name = 'AgentInvokeDeniedError'
+    this.agentId = agentId
+  }
+}
+
+export const AGENT_INVOKE_DENIED_CODE = 'agent_invoke_denied' as const
+
+/**
+ * Structural match so a denial is recognised after crossing a boundary that
+ * drops the prototype (admission queue, workflow job, duplicated module copy).
+ */
+export function isAgentInvokeDeniedError(err: unknown): err is { code: typeof AGENT_INVOKE_DENIED_CODE; agentId?: string } {
+  if (err instanceof AgentInvokeDeniedError) return true
+  if (!err || typeof err !== 'object') return false
+  return (err as { code?: unknown }).code === AGENT_INVOKE_DENIED_CODE
+}
+
+/**
+ * The agent declares `principal.required: true` but has no enabled principal in
+ * the run's organization, so the run refuses instead of falling back to the
+ * caller's attribution.
+ */
+export class AgentPrincipalMissingError extends Error {
+  readonly code = 'agent_principal_missing'
+  readonly agentId: string
+  constructor(agentId: string) {
+    super(`[internal] agent "${agentId}" requires a provisioned principal and has none in this organization`)
+    this.name = 'AgentPrincipalMissingError'
+    this.agentId = agentId
+  }
+}
+
+export const AGENT_PRINCIPAL_MISSING_CODE = 'agent_principal_missing' as const
+
+export const AGENT_CALL_SETTINGS_UNSUPPORTED_CODE = 'agent_call_settings_unsupported' as const
+
+/**
+ * Call-time model settings were sent for an agent on the OpenCode runtime, which
+ * cannot apply them. The run refuses before any row is written instead of
+ * running with the settings silently dropped.
+ */
+export class AgentCallSettingsUnsupportedError extends Error {
+  readonly code = AGENT_CALL_SETTINGS_UNSUPPORTED_CODE
+  readonly agentId: string
+  constructor(agentId: string) {
+    super(`[internal] agent "${agentId}" runs on OpenCode, which does not support call-time model settings`)
+    this.name = 'AgentCallSettingsUnsupportedError'
+    this.agentId = agentId
+  }
+}
+
+/** Structural match, like {@link isAgentInvokeDeniedError}. */
+export function isAgentCallSettingsUnsupportedError(
+  err: unknown,
+): err is { code: typeof AGENT_CALL_SETTINGS_UNSUPPORTED_CODE; agentId?: string } {
+  if (err instanceof AgentCallSettingsUnsupportedError) return true
+  if (!err || typeof err !== 'object') return false
+  return (err as { code?: unknown }).code === AGENT_CALL_SETTINGS_UNSUPPORTED_CODE
+}
+
+/** Structural match, like {@link isAgentInvokeDeniedError}. */
+export function isAgentPrincipalMissingError(
+  err: unknown,
+): err is { code: typeof AGENT_PRINCIPAL_MISSING_CODE; agentId?: string } {
+  if (err instanceof AgentPrincipalMissingError) return true
+  if (!err || typeof err !== 'object') return false
+  return (err as { code?: unknown }).code === AGENT_PRINCIPAL_MISSING_CODE
+}
+
+export const RUNTIME_OVERRIDE_DISABLED_CODE = 'runtime_override_disabled' as const
+
+/**
+ * The ai-assistant runtime refused per-call `callSettings` because the agent
+ * declares `allowRuntimeOverride: false`. Matched by `name` and `code`, never by
+ * `instanceof`: the run executes behind the admission queue and the error loses
+ * its prototype on the way back, the same as the model-factory error.
+ */
+export function isRuntimeOverrideDisabledError(
+  err: unknown,
+): err is { name: 'AgentPolicyError'; code: typeof RUNTIME_OVERRIDE_DISABLED_CODE } {
+  if (!err || typeof err !== 'object') return false
+  const candidate = err as { name?: unknown; code?: unknown }
+  return candidate.name === 'AgentPolicyError' && candidate.code === RUNTIME_OVERRIDE_DISABLED_CODE
+}
+
+/** True when at least one per-call model setting is set. */
+export function hasCallSettings(settings: Record<string, unknown> | null | undefined): boolean {
+  if (!settings) return false
+  return Object.values(settings).some((value) => value !== undefined)
 }
 
 /**
@@ -27,6 +127,44 @@ export class AgentRunTimeoutError extends Error {
     super(`[internal] agent "${agentId}" run exceeded the ${timeoutMs}ms wall-clock deadline`)
     this.name = 'AgentRunTimeoutError'
   }
+}
+
+export const AGENT_RUN_CANCELLED_CODE = 'agent_run_cancelled' as const
+
+/**
+ * The caller's `AbortSignal` cancelled the agent run before it settled. When
+ * thrown after `createRun`, the run row is already marked `'cancelled'` via
+ * `cancelRun` with any tokens consumed so far. Deterministic — NOT retryable.
+ */
+export class AgentRunCancelledError extends Error {
+  readonly code = AGENT_RUN_CANCELLED_CODE
+  readonly agentId: string
+  readonly reason?: unknown
+  constructor(agentId: string, reason?: unknown) {
+    const detail =
+      reason instanceof Error && reason.message
+        ? reason.message
+        : typeof reason === 'string' && reason.trim().length > 0
+          ? reason.trim()
+          : null
+    super(
+      detail
+        ? `[internal] agent "${agentId}" run cancelled: ${detail}`
+        : `[internal] agent "${agentId}" run cancelled`,
+    )
+    this.name = 'AgentRunCancelledError'
+    this.agentId = agentId
+    if (reason !== undefined) this.reason = reason
+  }
+}
+
+/** Structural match, like {@link isAgentInvokeDeniedError}. */
+export function isAgentRunCancelledError(
+  err: unknown,
+): err is { code: typeof AGENT_RUN_CANCELLED_CODE; agentId?: string; reason?: unknown } {
+  if (err instanceof AgentRunCancelledError) return true
+  if (!err || typeof err !== 'object') return false
+  return (err as { code?: unknown }).code === AGENT_RUN_CANCELLED_CODE
 }
 
 export class AgentOutputInvalidError extends Error {
@@ -49,15 +187,53 @@ export class AgentGuardrailBlockedError extends AgentOutputInvalidError {
   readonly phase: GuardrailPhaseInput
   readonly kind: GuardrailKindInput
   readonly guardrailSetVersion: string
+  readonly ruleId: string | null
   constructor(
     agentId: string,
     detail: string,
-    reason: { phase: GuardrailPhaseInput; kind: GuardrailKindInput; guardrailSetVersion: string },
+    reason: {
+      phase: GuardrailPhaseInput
+      kind: GuardrailKindInput
+      guardrailSetVersion: string
+      ruleId?: string | null
+    },
   ) {
     super(agentId, detail)
     this.name = 'AgentGuardrailBlockedError'
     this.phase = reason.phase
     this.kind = reason.kind
     this.guardrailSetVersion = reason.guardrailSetVersion
+    this.ruleId = reason.ruleId ?? null
+  }
+}
+
+export const EXTERNAL_RUNNER_UNAVAILABLE_CODE = 'external_runner_unavailable' as const
+
+/** The agent runs on an external runtime whose runner no package registered. */
+export class ExternalRunnerUnavailableError extends Error {
+  readonly code = EXTERNAL_RUNNER_UNAVAILABLE_CODE
+  readonly agentId: string
+  readonly externalRunner: string | null
+  constructor(agentId: string, externalRunner: string | null) {
+    super(`[internal] ${EXTERNAL_RUNNER_UNAVAILABLE_CODE}: agent "${agentId}" needs external runner "${externalRunner ?? '(none)'}", which is not registered`)
+    this.name = 'ExternalRunnerUnavailableError'
+    this.agentId = agentId
+    this.externalRunner = externalRunner
+  }
+}
+
+export const EXTERNAL_RUNTIME_NOT_DEFERRABLE_CODE = 'external_runtime_not_deferrable' as const
+
+/**
+ * The caller cannot wait for a deferred outcome (inline workflow path, nested
+ * delegation), so an external agent is refused before its runner starts.
+ */
+export class ExternalRuntimeNotDeferrableError extends Error {
+  readonly code = EXTERNAL_RUNTIME_NOT_DEFERRABLE_CODE
+  readonly agentId: string
+  constructor(agentId: string) {
+    super(`[internal] ${EXTERNAL_RUNTIME_NOT_DEFERRABLE_CODE}: agent "${agentId}" runs on an external runtime and this caller cannot wait for its outcome`)
+    this.name = 'ExternalRuntimeNotDeferrableError'
+    this.agentId = agentId
   }
 }

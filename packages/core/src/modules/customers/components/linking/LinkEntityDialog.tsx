@@ -12,7 +12,8 @@ import {
 } from 'lucide-react'
 import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
 import { cn } from '@open-mercato/shared/lib/utils'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { ErrorMessage } from '@open-mercato/ui/backend/detail/ErrorMessage'
 import { Avatar } from '@open-mercato/ui/primitives/avatar'
 import { Button } from '@open-mercato/ui/primitives/button'
 import {
@@ -22,11 +23,12 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  DialogTrigger,
 } from '@open-mercato/ui/primitives/dialog'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
 import { Input } from '@open-mercato/ui/primitives/input'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('customers')
 
@@ -133,6 +135,9 @@ type GuardedMutationRunner = <T,>(
 export type LinkEntityDialogProps<TDetails = unknown, TLinkSettings = Record<string, unknown>> = {
   open: boolean
   onOpenChange: (open: boolean) => void
+  trigger?: React.ReactElement
+  /** Current launcher when a controlled caller replaces its button while this dialog is open. */
+  returnFocusRef?: React.RefObject<HTMLElement | null>
   adapter: LinkEntityAdapter<TDetails, TLinkSettings>
   initialSelectedIds: string[]
   initialPrimaryId?: string | null
@@ -143,6 +148,49 @@ export type LinkEntityDialogProps<TDetails = unknown, TLinkSettings = Record<str
 }
 
 const SEARCH_DEBOUNCE_MS = 200
+
+type FooterPluralCategory = 'one' | 'few' | 'many' | 'other'
+
+const FOOTER_COUNT_LABELS: Record<
+  LinkEntityKind,
+  Record<FooterPluralCategory, readonly [string, string]>
+> = {
+  person: {
+    one: ['customers.linking.footer.person.one', '{{count}} person selected'],
+    few: ['customers.linking.footer.person.few', '{{count}} people selected'],
+    many: ['customers.linking.footer.person.many', '{{count}} people selected'],
+    other: ['customers.linking.footer.person.other', '{{count}} people selected'],
+  },
+  company: {
+    one: ['customers.linking.footer.company.one', '{{count}} company selected'],
+    few: ['customers.linking.footer.company.few', '{{count}} companies selected'],
+    many: ['customers.linking.footer.company.many', '{{count}} companies selected'],
+    other: ['customers.linking.footer.company.other', '{{count}} companies selected'],
+  },
+  deal: {
+    one: ['customers.linking.footer.deal.one', '{{count}} deal selected'],
+    few: ['customers.linking.footer.deal.few', '{{count}} deals selected'],
+    many: ['customers.linking.footer.deal.many', '{{count}} deals selected'],
+    other: ['customers.linking.footer.deal.other', '{{count}} deals selected'],
+  },
+}
+
+function selectFooterPluralCategory(locale: string, count: number): FooterPluralCategory {
+  try {
+    const category = new Intl.PluralRules(locale).select(count)
+    if (category === 'one' || category === 'few' || category === 'many') {
+      return category
+    }
+    return 'other'
+  } catch (error: unknown) {
+    reportTelemetryError(new Error('[internal] Linking selection pluralization failed'), {
+      module: 'customers',
+      code: 'customers.link_count_pluralization_failed',
+      attributes: { failure: error instanceof Error ? error.name : typeof error },
+    })
+    return count === 1 ? 'one' : 'other'
+  }
+}
 
 function diffSelection(initial: string[], next: string[]): { addedIds: string[]; removedIds: string[] } {
   const initialSet = new Set(initial)
@@ -236,6 +284,8 @@ function DefaultRow({
 export function LinkEntityDialog<TDetails = unknown, TLinkSettings = Record<string, unknown>>({
   open,
   onOpenChange,
+  trigger,
+  returnFocusRef,
   adapter,
   initialSelectedIds,
   initialPrimaryId,
@@ -244,6 +294,9 @@ export function LinkEntityDialog<TDetails = unknown, TLinkSettings = Record<stri
   avatarVariant = 'monochrome',
 }: LinkEntityDialogProps<TDetails, TLinkSettings>) {
   const t = useT()
+  const locale = useLocale()
+  const returnFocusTargetRef = React.useRef<HTMLElement | null>(null)
+  const searchInputRef = React.useRef<HTMLInputElement | null>(null)
   const [query, setQuery] = React.useState('')
   const [activeFilter, setActiveFilter] = React.useState<string | undefined>(
     adapter.filters?.defaultId,
@@ -253,6 +306,8 @@ export function LinkEntityDialog<TDetails = unknown, TLinkSettings = Record<stri
   const [searchTotal, setSearchTotal] = React.useState<number | null>(null)
   const [searchResults, setSearchResults] = React.useState<LinkEntityOption[]>([])
   const [searchLoading, setSearchLoading] = React.useState(false)
+  const [searchFailed, setSearchFailed] = React.useState(false)
+  const [searchAttempt, setSearchAttempt] = React.useState(0)
   const [draftIds, setDraftIds] = React.useState<string[]>(initialSelectedIds)
   const [draftPrimaryId, setDraftPrimaryId] = React.useState<string | null>(
     initialPrimaryId ?? null,
@@ -299,6 +354,7 @@ export function LinkEntityDialog<TDetails = unknown, TLinkSettings = Record<stri
     let cancelled = false
     const current = ++requestIdRef.current
     setSearchLoading(true)
+    setSearchFailed(false)
     const timeout = window.setTimeout(async () => {
       try {
         const result = await adapter.searchPage(query, searchPage, activeFilter)
@@ -307,11 +363,13 @@ export function LinkEntityDialog<TDetails = unknown, TLinkSettings = Record<stri
         setSearchTotalPages(Math.max(1, result.totalPages))
         setSearchTotal(typeof result.total === 'number' ? result.total : null)
         setOptionCache((prev) => mergeOptionMaps(prev, result.items))
-      } catch {
+      } catch (error) {
         if (cancelled || current !== requestIdRef.current) return
         setSearchResults([])
         setSearchTotalPages(1)
-        setSearchTotal(0)
+        setSearchTotal(null)
+        setSearchFailed(true)
+        reportTelemetryError(error, { module: 'customers', code: 'customers.link_search_failed' })
       } finally {
         if (!cancelled && current === requestIdRef.current) {
           setSearchLoading(false)
@@ -322,7 +380,7 @@ export function LinkEntityDialog<TDetails = unknown, TLinkSettings = Record<stri
       cancelled = true
       window.clearTimeout(timeout)
     }
-  }, [adapter, activeFilter, open, query, searchPage])
+  }, [adapter, activeFilter, open, query, searchPage, searchAttempt])
 
   React.useEffect(() => {
     if (!open) return
@@ -478,7 +536,7 @@ export function LinkEntityDialog<TDetails = unknown, TLinkSettings = Record<stri
       onOpenChange(false)
     } catch (error) {
       try {
-        getTelemetryRuntime()?.reportError(error, { module: 'customers', code: 'customers.link_confirmation_failed' })
+        reportTelemetryError(error, { module: 'customers', code: 'customers.link_confirmation_failed' })
       } catch (reportingError) {
         logger.warn('Failed to report link confirmation error', { err: reportingError })
       }
@@ -516,51 +574,43 @@ export function LinkEntityDialog<TDetails = unknown, TLinkSettings = Record<stri
   )
 
   const selectedCountLabel = React.useMemo(() => {
-    const kindLabels: Record<LinkEntityKind, [string, string, string, string]> = {
-      person: [
-        'customers.linking.footer.personSingular',
-        '{{count}} person selected',
-        'customers.linking.footer.personPlural',
-        '{{count}} people selected',
-      ],
-      company: [
-        'customers.linking.footer.companySingular',
-        '{{count}} company selected',
-        'customers.linking.footer.companyPlural',
-        '{{count}} companies selected',
-      ],
-      deal: [
-        'customers.linking.footer.dealSingular',
-        '{{count}} deal selected',
-        'customers.linking.footer.dealPlural',
-        '{{count}} deals selected',
-      ],
-    }
-    const [singularKey, singularDefault, pluralKey, pluralDefault] = kindLabels[adapter.kind]
-    if (draftIds.length === 1) {
-      return t(singularKey, singularDefault, { count: String(draftIds.length) })
-    }
-    return t(pluralKey, pluralDefault, { count: String(draftIds.length) })
-  }, [adapter.kind, draftIds.length, t])
+    const category = selectFooterPluralCategory(locale, draftIds.length)
+    const [key, fallback] = FOOTER_COUNT_LABELS[adapter.kind][category]
+    return t(key, fallback, { count: String(draftIds.length) })
+  }, [adapter.kind, draftIds.length, locale, t])
 
   const filterOptions = adapter.filters?.options ?? []
 
   return (
     <>
       <Dialog open={open} onOpenChange={handleDialogOpenChange}>
+        {trigger ? <DialogTrigger asChild>{trigger}</DialogTrigger> : null}
         {/* Fixed height for the side-by-side layout (`lg:h-160`, capped by the inline
             `maxHeight` below): the modal used to open at the loading-state size and jump
             ~180px taller once the first results page arrived. Both panes scroll inside the
             fixed shell. Below `lg` the panes stack, and a fixed height would let a full
             results page collapse the right pane to its padding. */}
         <DialogContent
-          className="flex flex-col gap-0 overflow-hidden p-0 lg:h-160"
+          className="flex flex-col gap-0 overflow-hidden p-0 sm:max-w-xl md:max-w-2xl lg:h-160 lg:max-w-4xl"
           style={{
-            width: 'min(calc(100vw - 2rem), 920px)',
-            maxWidth: 'min(calc(100vw - 2rem), 920px)',
             maxHeight: 'min(640px, calc(100vh - 4rem))',
           }}
           onKeyDown={handleKeyDown}
+          onOpenAutoFocus={(event) => {
+            const activeElement = document.activeElement
+            if (!trigger) {
+              returnFocusTargetRef.current = activeElement instanceof HTMLElement ? activeElement : null
+            }
+            if (!searchInputRef.current) return
+            event.preventDefault()
+            searchInputRef.current.focus()
+          }}
+          onCloseAutoFocus={(event) => {
+            const returnTarget = returnFocusRef?.current ?? returnFocusTargetRef.current
+            if (trigger || !returnTarget?.isConnected) return
+            event.preventDefault()
+            returnTarget.focus()
+          }}
           aria-hidden={nestedOpen ? 'true' : undefined}
         >
           <DialogHeader className="flex flex-row items-center gap-3 space-y-0 border-b border-border/70 bg-card px-6 py-5">
@@ -581,16 +631,21 @@ export function LinkEntityDialog<TDetails = unknown, TLinkSettings = Record<stri
             </div>
           </DialogHeader>
 
-          <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
+          <div
+            className={cn(
+              'flex min-h-0 flex-1 flex-col lg:flex-row',
+              displayedResults.length === 0 && 'max-lg:block max-lg:overflow-y-auto',
+            )}
+          >
             <div className="flex min-h-0 flex-col gap-3 border-b border-border/70 bg-card p-4 lg:w-[480px] lg:shrink-0 lg:border-b-0 lg:border-r">
               <div className="relative">
                 <Search className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
                 <Input
+                  ref={searchInputRef}
                   value={query}
                   onChange={(event) => setQuery(event.target.value)}
                   placeholder={adapter.searchPlaceholder}
                   className="h-10 rounded-md pl-9 pr-20 text-sm"
-                  autoFocus
                   aria-label={adapter.searchPlaceholder}
                 />
                 {searchTotal !== null && !searchLoading ? (
@@ -656,6 +711,20 @@ export function LinkEntityDialog<TDetails = unknown, TLinkSettings = Record<stri
                     <Loader2 className="size-4 animate-spin" />
                     {t('customers.linking.searching', 'Searching…')}
                   </div>
+                ) : searchFailed ? (
+                  <ErrorMessage
+                    label={t('customers.linking.searchFailed', 'Could not load search results.')}
+                    action={(
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setSearchAttempt((attempt) => attempt + 1)}
+                      >
+                        {t('customers.linking.retrySearch', 'Retry')}
+                      </Button>
+                    )}
+                  />
                 ) : displayedResults.length === 0 ? (
                   <EmptyState
                     size="sm"

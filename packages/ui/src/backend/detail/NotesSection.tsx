@@ -100,7 +100,13 @@ export type NotesDataAdapter<C = unknown> = {
     totalPages: number
   }>
   create: (params: NotesCreatePayload & { context?: C }) => Promise<Partial<CommentSummary> | void>
-  update: (params: { id: string; patch: NotesUpdatePayload; updatedAt?: string | null; context?: C }) => Promise<void>
+  update: (params: {
+    id: string
+    patch: NotesUpdatePayload
+    updatedAt?: string | null
+    context?: C
+    onSavedVersion?: (updatedAt: string) => void
+  }) => Promise<void>
   delete: (params: { id: string; updatedAt?: string | null; context?: C }) => Promise<void>
 }
 
@@ -528,6 +534,8 @@ function NotesSectionImpl<C = unknown>({
   // a page past the end comes back empty rather than clamped.
   const [hasMore, setHasMore] = React.useState(false)
   const [deletingNoteId, setDeletingNoteId] = React.useState<string | null>(null)
+  const loadGenerationRef = React.useRef(0)
+  const createdDuringLoadRef = React.useRef<Map<number, CommentSummary[]>>(new Map())
   const pagedMode = typeof dataAdapter.listPage === 'function'
 
   React.useEffect(() => {
@@ -542,6 +550,16 @@ function NotesSectionImpl<C = unknown>({
       return
     }
     let cancelled = false
+    const loadGeneration = ++loadGenerationRef.current
+    const createdDuringLoad = createdDuringLoadRef.current
+    createdDuringLoad.set(loadGeneration, [])
+    const mergeWithConcurrentCreates = (items: CommentSummary[]) => {
+      const concurrentCreated = createdDuringLoad.get(loadGeneration) ?? []
+      if (!concurrentCreated.length) return items
+      const loadedIds = new Set(items.map((item) => item.id))
+      const missingCreated = concurrentCreated.filter((item) => !loadedIds.has(item.id))
+      return missingCreated.length ? [...missingCreated, ...items] : items
+    }
     setIsLoading(true)
     setLoadError(null)
     pushLoading()
@@ -556,7 +574,7 @@ function NotesSectionImpl<C = unknown>({
             context: dataContext,
           })
           if (cancelled) return
-          setNotes(pageResult.items)
+          setNotes(mergeWithConcurrentCreates(pageResult.items))
           setCurrentPage(pageResult.page)
           setHasMore(hasMoreFromPage(pageResult.items.length, NOTES_PAGE_SIZE))
           return
@@ -567,19 +585,20 @@ function NotesSectionImpl<C = unknown>({
           context: dataContext,
         })
         if (cancelled) return
-        setNotes(mapped)
+        setNotes(mergeWithConcurrentCreates(mapped))
         setCurrentPage(1)
         setHasMore(false)
       } catch (err) {
         if (cancelled) return
         const message =
           err instanceof Error ? err.message : label('loadError', 'Failed to load notes.')
-        setNotes([])
+        setNotes(mergeWithConcurrentCreates([]))
         setLoadError(message)
         setCurrentPage(1)
         setHasMore(false)
         flash(message, 'error')
       } finally {
+        createdDuringLoad.delete(loadGeneration)
         if (!cancelled) setIsLoading(false)
         popLoading()
       }
@@ -587,6 +606,7 @@ function NotesSectionImpl<C = unknown>({
     loadNotes().catch(() => {})
     return () => {
       cancelled = true
+      createdDuringLoad.delete(loadGeneration)
     }
   }, [dataAdapter, dataContext, dealId, entityId, label, popLoading, pushLoading])
 
@@ -700,36 +720,39 @@ function NotesSectionImpl<C = unknown>({
             dealId: targetDealId,
             context: dataContext,
           })) ?? {}
-        setNotes((prev) => {
-          const viewerId = viewerUserId ?? null
-          const resolvedAuthorId =
-            typeof responseBody?.authorUserId === 'string' ? responseBody.authorUserId : viewerId ?? null
-          const resolvedAuthorName = (() => {
-            if (resolvedAuthorId && viewerId && resolvedAuthorId === viewerId) {
-              return youLabel
-            }
-            return typeof responseBody?.authorName === 'string' ? responseBody.authorName : viewerLabel
-          })()
-          const resolvedAuthorEmail = (() => {
-            if (resolvedAuthorId && viewerId && resolvedAuthorId === viewerId) {
-              return viewerEmail ?? null
-            }
-            return typeof responseBody?.authorEmail === 'string' ? responseBody.authorEmail : null
-          })()
-          const newNote: CommentSummary = {
-            id: typeof responseBody?.id === 'string' ? responseBody.id : generateTempId(),
-            body,
-            createdAt: new Date().toISOString(),
-            authorUserId: resolvedAuthorId,
-            authorName: resolvedAuthorName,
-            authorEmail: resolvedAuthorEmail,
-            dealId: targetDealId,
-            dealTitle: dealLabel,
-            appearanceIcon: icon,
-            appearanceColor: color,
+        const viewerId = viewerUserId ?? null
+        const resolvedAuthorId =
+          typeof responseBody?.authorUserId === 'string' ? responseBody.authorUserId : viewerId ?? null
+        const resolvedAuthorName = (() => {
+          if (resolvedAuthorId && viewerId && resolvedAuthorId === viewerId) {
+            return youLabel
           }
-          return [newNote, ...prev]
-        })
+          return typeof responseBody?.authorName === 'string' ? responseBody.authorName : viewerLabel
+        })()
+        const resolvedAuthorEmail = (() => {
+          if (resolvedAuthorId && viewerId && resolvedAuthorId === viewerId) {
+            return viewerEmail ?? null
+          }
+          return typeof responseBody?.authorEmail === 'string' ? responseBody.authorEmail : null
+        })()
+        const newNote: CommentSummary = {
+          id: typeof responseBody?.id === 'string' ? responseBody.id : generateTempId(),
+          body,
+          createdAt: new Date().toISOString(),
+          updatedAt: typeof responseBody.updatedAt === 'string' ? responseBody.updatedAt : undefined,
+          authorUserId: resolvedAuthorId,
+          authorName: resolvedAuthorName,
+          authorEmail: resolvedAuthorEmail,
+          dealId: targetDealId,
+          dealTitle: dealLabel,
+          appearanceIcon: icon,
+          appearanceColor: color,
+        }
+        const pendingLoadCreates = createdDuringLoadRef.current.get(loadGenerationRef.current)
+        if (pendingLoadCreates && !pendingLoadCreates.some((note) => note.id === newNote.id)) {
+          pendingLoadCreates.unshift(newNote)
+        }
+        setNotes((prev) => (prev.some((note) => note.id === newNote.id) ? prev : [newNote, ...prev]))
         setVisibleCount((prev) => Math.max(prev, 1))
         flash(label('success'), 'success')
         return true
@@ -757,7 +780,19 @@ function NotesSectionImpl<C = unknown>({
       const sanitizedColor =
         patch.appearanceColor !== undefined ? sanitizeHexColor(patch.appearanceColor ?? null) : undefined
       const noteUpdatedAt = notes.find((comment) => comment.id === noteId)?.updatedAt ?? null
+      const applySavedPatch = (updatedAt?: string) => {
+        setNotes((prev) => prev.map((comment) => {
+          if (comment.id !== noteId || (comment.updatedAt ?? null) !== noteUpdatedAt) return comment
+          const next = { ...comment }
+          if (sanitizedBody !== undefined) next.body = sanitizedBody
+          if (sanitizedIcon !== undefined) next.appearanceIcon = sanitizedIcon ?? null
+          if (sanitizedColor !== undefined) next.appearanceColor = sanitizedColor ?? null
+          if (updatedAt !== undefined) next.updatedAt = updatedAt
+          return next
+        }))
+      }
       try {
+        let receivedSavedVersion = false
         await dataAdapter.update({
           id: noteId,
           patch: {
@@ -767,18 +802,12 @@ function NotesSectionImpl<C = unknown>({
           },
           updatedAt: noteUpdatedAt,
           context: dataContext,
+          onSavedVersion: (updatedAt) => {
+            receivedSavedVersion = true
+            applySavedPatch(updatedAt)
+          },
         })
-        setNotes((prev) => {
-          const nextComments = prev.map((comment) => {
-            if (comment.id !== noteId) return comment
-            const next = { ...comment }
-            if (sanitizedBody !== undefined) next.body = sanitizedBody
-            if (sanitizedIcon !== undefined) next.appearanceIcon = sanitizedIcon ?? null
-            if (sanitizedColor !== undefined) next.appearanceColor = sanitizedColor ?? null
-            return next
-          })
-          return nextComments
-        })
+        if (!receivedSavedVersion) applySavedPatch()
         flash(label('updateSuccess'), 'success')
       } catch (error) {
         const message = error instanceof Error ? error.message : label('updateError')
@@ -1041,7 +1070,7 @@ function NotesSectionImpl<C = unknown>({
                       setAppearanceDialogError(null)
                       setAppearanceDialogState({ mode: 'create', icon: draftIcon, color: draftColor })
                     }}
-                    disabled={isSubmitting || isLoading || !hasEntity}
+                    disabled={isSubmitting || !hasEntity}
                   >
                     <span className="sr-only">{label('appearance.toggleOpen', 'Customize appearance')}</span>
                     <Palette className="h-4 w-4" />
@@ -1054,7 +1083,7 @@ function NotesSectionImpl<C = unknown>({
                     size="icon"
                     onClick={handleMarkdownToggle}
                     aria-pressed={isMarkdownActive}
-                    disabled={isSubmitting || isLoading}
+                    disabled={isSubmitting}
                   >
                     <FileCode className="h-4 w-4" />
                   </Button>
@@ -1069,7 +1098,7 @@ function NotesSectionImpl<C = unknown>({
                     setDraftIcon(null)
                     setDraftColor(null)
                   }}
-                  disabled={isSubmitting || isLoading}
+                  disabled={isSubmitting}
                 >
                   {inlineLabel('cancel')}
                 </Button>
@@ -1088,7 +1117,7 @@ function NotesSectionImpl<C = unknown>({
                     <Select
                       value={selectedEntityId || undefined}
                       onValueChange={(next) => setSelectedEntityId(next ?? '')}
-                      disabled={isSubmitting || isLoading || !normalizedEntityOptions.length}
+                      disabled={isSubmitting || !normalizedEntityOptions.length}
                     >
                       <SelectTrigger id="note-entity-select">
                         <SelectValue />
@@ -1114,7 +1143,7 @@ function NotesSectionImpl<C = unknown>({
                     <Select
                       value={selectedDealId || undefined}
                       onValueChange={(next) => setSelectedDealId(next ?? '')}
-                      disabled={isSubmitting || isLoading}
+                      disabled={isSubmitting}
                     >
                       <SelectTrigger id="note-deal-select">
                         <SelectValue placeholder={label('fields.dealPlaceholder', 'No linked deal')} />
@@ -1140,7 +1169,7 @@ function NotesSectionImpl<C = unknown>({
               placeholder={label('placeholder')}
               textareaRef={textareaRef}
               onTextareaInput={(event) => adjustTextareaSize(event.currentTarget)}
-              disabled={isSubmitting || isLoading || !hasEntity}
+              disabled={isSubmitting || !hasEntity}
               remarkPlugins={markdownPlugins}
             />
             {composerHasAppearance ? (
@@ -1177,7 +1206,7 @@ function NotesSectionImpl<C = unknown>({
               <Button
                 type="submit"
                 size="sm"
-                disabled={isSubmitting || isLoading || !hasEntity}
+                disabled={isSubmitting || !hasEntity}
               >
                 {isSubmitting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
                 {composerSubmitLabel}

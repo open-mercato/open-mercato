@@ -34,7 +34,9 @@ import {
   type PlotUpdateInput,
 } from '../data/validators'
 import { isUnchangedSince, lockForUndo, throwUndoConflict } from '../lib/undo-guard'
+import { guardUpdateRedo, withUpdateRedoLog } from '../lib/redo-guard'
 import { POINT_MAX_AREA_HA, validatePlotGeometry } from '../lib/geometry'
+import { importedPlotId, type PlotImportCommandContext } from '../lib/plotImportIdentity'
 
 const PLOT_ENTITY_ID = 'eudr:eudr_plot'
 
@@ -289,15 +291,32 @@ async function setPlotCustomFields(
   })
 }
 
+const replayedPlotCreates = new WeakSet<PlotCommandResult>()
+
 const createPlotCommand: CommandHandler<ScopedPlotCreateInput, PlotCommandResult> = {
   id: 'eudr.plots.create',
+  atomicWrite: true,
   async execute(rawInput, ctx) {
     const { parsed, custom } = parseWithCustomFields(plotCreateSchema, rawInput)
     const scope = parseScopedCommandInput(rawInput)
     ensureTenantScope(ctx, scope.tenantId)
     ensureOrganizationScope(ctx, scope.organizationId)
 
-    const entityManager = (ctx.container.resolve('em') as EntityManager).fork()
+    const importId = ctx.systemActor === true ? (ctx as PlotImportCommandContext)[importedPlotId] : undefined
+    const entityManager = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
+    await ctx.beforeTransactionalWrite?.(entityManager, rawInput)
+
+    if (importId) {
+      if (!entityManager.isInTransaction()) throw new Error('[internal] Plot imports require a command transaction')
+      await entityManager.execute('select pg_advisory_xact_lock(hashtextextended(?, 0))', [importId])
+      const existing = await findOneWithDecryption(entityManager, EudrPlot, { id: importId, ...scope }, {}, scope)
+      if (existing) {
+        const result = { entityId: existing.id }
+        replayedPlotCreates.add(result)
+        return result
+      }
+    }
+
     let record!: EudrPlot
 
     await runCrudCommandWrite({
@@ -307,6 +326,7 @@ const createPlotCommand: CommandHandler<ScopedPlotCreateInput, PlotCommandResult
       action: 'created',
       scope,
       customFields: custom,
+      atomicCustomFields: true,
       events: plotCrudEvents,
       indexer: plotCrudIndexer,
       sideEffect: () => ({
@@ -324,7 +344,7 @@ const createPlotCommand: CommandHandler<ScopedPlotCreateInput, PlotCommandResult
             areaHa: parsed.areaHa ?? null,
           })
           record = entityManager.create(EudrPlot, {
-            id: randomUUID(),
+            id: importId ?? randomUUID(),
             organizationId: scope.organizationId,
             tenantId: scope.tenantId,
             supplierEntityId: parsed.supplierEntityId,
@@ -348,10 +368,12 @@ const createPlotCommand: CommandHandler<ScopedPlotCreateInput, PlotCommandResult
     return { entityId: record.id }
   },
   captureAfter: async (_rawInput, result, ctx) => {
-    const entityManager = (ctx.container.resolve('em') as EntityManager).fork()
+    if (replayedPlotCreates.has(result)) return undefined
+    const entityManager = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
     return loadPlotSnapshot(entityManager, result.entityId)
   },
-  buildLog: async ({ snapshots }) => {
+  buildLog: async ({ snapshots, result }) => {
+    if (replayedPlotCreates.has(result)) return { skipLog: true }
     const after = snapshots.after as PlotSnapshot | undefined
     if (!after) return null
     const { translate } = await resolveTranslations()
@@ -440,6 +462,7 @@ const updatePlotCommand: CommandHandler<ScopedPlotUpdateInput, PlotCommandResult
       const record = await lockForUndo(entityManager, EudrPlot, unlockedRecord)
       if (!record || record.deletedAt) throw new CrudHttpError(404, { error: 'eudr.errors.plotNotFound' })
       const before = structuredClone(await buildPlotSnapshot(entityManager, record))
+      await guardUpdateRedo(ctx, before)
 
       await runCrudCommandWrite({
         ctx,
@@ -448,6 +471,7 @@ const updatePlotCommand: CommandHandler<ScopedPlotUpdateInput, PlotCommandResult
         action: 'updated',
         scope: { tenantId: record.tenantId, organizationId: record.organizationId },
         customFields: custom,
+      atomicCustomFields: true,
         events: plotCrudEvents,
         indexer: plotCrudIndexer,
         sideEffect: () => ({
@@ -481,11 +505,13 @@ const updatePlotCommand: CommandHandler<ScopedPlotUpdateInput, PlotCommandResult
       })
 
       const result = { entityId: record.id, updatedAt: record.updatedAt }
-      const after = structuredClone(await buildPlotSnapshot(entityManager, record))
+      const persisted = (await lockForUndo(entityManager, EudrPlot, record)) ?? record
+      const after = structuredClone(await buildPlotSnapshot(entityManager, persisted))
       updatePlotSnapshots.set(result, { before, after })
       return result
     })
   },
+  redo: ({ input, ctx, logEntry }) => updatePlotCommand.execute(input, withUpdateRedoLog(ctx, logEntry)),
   captureAfter: async (_rawInput, result) => updatePlotSnapshots.get(result)?.after,
   buildLog: async ({ result }) => {
     const lockedSnapshots = updatePlotSnapshots.get(result)

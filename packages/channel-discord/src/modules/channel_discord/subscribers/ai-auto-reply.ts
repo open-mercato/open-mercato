@@ -2,6 +2,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import type { ComposeTransactionGuard } from '@open-mercato/shared/modules/messages/compose-payload'
 import { CommunicationChannel } from '@open-mercato/core/modules/communication_channels/data/entities'
 import { Message } from '@open-mercato/core/modules/messages/data/entities'
 import { resolveCommunicationChannelsSystemUserId } from '@open-mercato/core/modules/communication_channels/lib/system-user'
@@ -20,6 +21,9 @@ import {
 } from '../lib/ai-reply'
 import { DISCORD_CHANNEL_TYPE } from '../lib/channel-identity'
 import { fileDiscordReplyProposal } from '../lib/ai-proposal'
+import { CHANNEL_DISCORD_AI_PROPOSAL_SOURCE_ENTITY_TYPE } from '../lib/ai-proposal-contract'
+import { DISCORD_PROPOSAL_ORIGIN_KEY_LIKE } from '../lib/ai-proposal-origin'
+import { CHANNEL_DISCORD_AI_PROPOSAL_MESSAGE_TYPE } from '../message-types'
 import { resolveDiscordAiPrincipal, type DiscordAiPrincipal } from '../lib/ai-service-principal'
 import { recordDiscordAutoReplyOutcome } from '../lib/channel-state-store'
 import { describeAgentFailure } from '../lib/failure-reason'
@@ -68,6 +72,9 @@ export const metadata = {
  * is much higher than the cost of a human glancing at a proposal.
  */
 export const AUTO_SEND_MIN_CONFIDENCE = 0.6
+
+const CHANNEL_DISCORD_AUTO_REPLY_IDEMPOTENCY_PREFIX = 'channel_discord:ai-auto-reply:'
+const outcomeAlreadyCommitted = new Error('[internal] Discord auto-reply outcome already committed')
 
 type MessageReceivedPayload = {
   messageId?: string
@@ -157,6 +164,8 @@ export default async function handler(payload: MessageReceivedPayload, ctx: Ctx)
       scope,
       tier: classification.tier,
       classificationReason: classification.reason,
+    }).catch((err: unknown) => {
+      if (err !== outcomeAlreadyCommitted) throw err
     })
     // Clearing costs a read-modify-write, so only pay it on a channel that is
     // actually carrying a stale failure. The row was already loaded above.
@@ -212,6 +221,10 @@ async function draftAndRoute(args: {
 }): Promise<void> {
   const { ctx, em, message, channelId, conversationId, agentId, body, scope, tier, classificationReason } = args
 
+  const autoReplyKey = `${CHANNEL_DISCORD_AUTO_REPLY_IDEMPOTENCY_PREFIX}${message.id}`
+  const outcome = { scope, inboundMessageId: message.id, autoReplyKey }
+  if (await wasAlreadyHandled({ em, ...outcome })) return
+
   const principal = await resolveDiscordAiPrincipal({ em, resolver: { resolve: (name) => resolveFromCtx(ctx, name) }, scope })
 
   const draft = await runAutoReplyAgent({ ctx, agentId, body, principal, sessionId: message.threadId ?? message.id })
@@ -223,12 +236,24 @@ async function draftAndRoute(args: {
   const autoSend =
     tier === 'easy' && !draft.requiresHuman && draft.confidence >= AUTO_SEND_MIN_CONFIDENCE
   const commandBus = resolveFromCtx<CommandBus>(ctx, 'commandBus')
+  const lockKey = `channel_discord:auto-reply:${scope.tenantId}:${scope.organizationId ?? '-'}:${message.id}`.toLowerCase()
+  const composeTransaction: ComposeTransactionGuard = {
+    composeTransactionGuard: async (txEm) => {
+      await txEm.execute("set local lock_timeout = '5s'")
+      await txEm.execute('select pg_advisory_xact_lock(hashtextextended(?, 0))', [lockKey])
+      if (await wasAlreadyHandled({ em: txEm, ...outcome })) {
+        throw outcomeAlreadyCommitted
+      }
+    },
+  }
   const containerCtx = {
     container: { resolve: (name: string) => resolveFromCtx(ctx, name) },
     auth: null,
+    tenantId: scope.tenantId,
     organizationScope: null,
     selectedOrganizationId: scope.organizationId,
     organizationIds: scope.organizationId ? [scope.organizationId] : null,
+    ...composeTransaction,
   }
   const botUserId = await resolveCommunicationChannelsSystemUserId(em, scope.tenantId, null)
 
@@ -279,9 +304,45 @@ async function draftAndRoute(args: {
       tenantId: scope.tenantId,
       organizationId: scope.organizationId,
       userId: botUserId,
+      idempotencyKey: autoReplyKey,
     },
     ctx: containerCtx as never,
   })
+}
+
+/**
+ * The events worker retries a job when ANY persistent subscriber on the event
+ * fails, re-running the ones that already succeeded. A retry must neither post
+ * the reply again nor file a second proposal, so an inbound message that already
+ * has this subscriber's reply or proposal is left alone. Soft-deleted rows count
+ * too: an undone reply was still posted, and a removed proposal must not come
+ * back on a retry. A proposal is recognised by the origin key it was filed with,
+ * not by its sender: the bot-user lookup falls back to the sentinel on a
+ * transient error, so the sender can differ between attempts. The message API
+ * cannot set an idempotency key, so a key with that prefix is never
+ * user-supplied.
+ */
+async function wasAlreadyHandled(params: {
+  em: EntityManager
+  scope: { tenantId: string; organizationId: string | null }
+  inboundMessageId: string
+  autoReplyKey: string
+}): Promise<boolean> {
+  const { em, scope, inboundMessageId, autoReplyKey } = params
+  const existing = await em.count(Message, {
+    tenantId: scope.tenantId,
+    organizationId: scope.organizationId,
+    $or: [
+      { idempotencyKey: autoReplyKey },
+      {
+        type: CHANNEL_DISCORD_AI_PROPOSAL_MESSAGE_TYPE,
+        sourceEntityType: CHANNEL_DISCORD_AI_PROPOSAL_SOURCE_ENTITY_TYPE,
+        sourceEntityId: inboundMessageId,
+        idempotencyKey: { $like: DISCORD_PROPOSAL_ORIGIN_KEY_LIKE },
+      },
+    ],
+  })
+  return existing > 0
 }
 
 async function runAutoReplyAgent(args: {

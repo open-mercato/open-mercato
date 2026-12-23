@@ -1,4 +1,5 @@
 import {
+  ImapUidValidityChangedError,
   credentialsToConnection,
   getImapClient,
   pickSentMailbox,
@@ -18,7 +19,13 @@ const mockFetch = jest.fn((_range: string, _query: unknown, _options?: unknown) 
 )
 
 let lastImapFlowOptions: Record<string, unknown> | undefined
-let fakeMailboxes: Array<{ path?: string; specialUse?: string }> = []
+let selectedUidValidity: bigint | null = BigInt(3)
+let fakeMailboxes: Array<{ path?: string; name?: string; specialUse?: string; flags?: Set<string> }> = []
+const lockSpy = jest.fn((_path: string) => undefined)
+const statusSpy = jest.fn(async (path: string, _query: unknown): Promise<Record<string, unknown>> => {
+  if (path === 'Gone') throw Object.assign(new Error('Command failed'), { serverResponseCode: 'NONEXISTENT' })
+  return { path, uidValidity: BigInt(3), uidNext: 12, messages: 4 }
+})
 const appendSpy = jest.fn(async (_mailbox: string, _message: Buffer, _flags?: string[]) => undefined)
 
 // Connect-time SSRF pinning resolves the host via node:dns. Stub it to a fixed
@@ -30,14 +37,20 @@ jest.mock('node:dns/promises', () => ({
 jest.mock('imapflow', () => {
   class FakeImapFlow {
     secureConnection = true
+    mailbox: { uidValidity?: bigint } | null = null
     constructor(options: Record<string, unknown>) {
       lastImapFlowOptions = options
     }
     on() {}
     async connect() {}
     async logout() {}
-    async getMailboxLock() {
+    async getMailboxLock(path: string) {
+      lockSpy(path)
+      this.mailbox = selectedUidValidity === null ? {} : { uidValidity: selectedUidValidity }
       return { release() {} }
+    }
+    async status(path: string, query: unknown) {
+      return statusSpy(path, query)
     }
     fetch(range: string, query: unknown, options?: unknown) {
       return mockFetch(range, query, options)
@@ -176,5 +189,62 @@ describe('credentialsToConnection — socket timeout override', () => {
     expect(credentialsToConnection(baseCredentials).timeoutMs).toBeUndefined()
     process.env.OM_CHANNEL_IMAP_SOCKET_TIMEOUT_MS = '0'
     expect(credentialsToConnection(baseCredentials).timeoutMs).toBeUndefined()
+  })
+})
+
+describe('ImapflowClient selected mailboxes', () => {
+  beforeEach(() => {
+    lockSpy.mockClear()
+    statusSpy.mockClear()
+    mockFetch.mockClear()
+    setImapClient(null)
+  })
+  afterAll(() => setImapClient(null))
+
+  it('locks INBOX by default and the requested mailbox otherwise', async () => {
+    const client = getImapClient()
+    await client.fetchUidRange(connection, '1:*', {})
+    await client.fetchUidRange(connection, '1:*', { mailbox: 'Offers' })
+    expect(lockSpy.mock.calls.map((call) => call[0])).toEqual(['INBOX', 'Offers'])
+  })
+
+  it('refuses to fetch or search a mailbox whose selected UIDVALIDITY differs from the expected one', async () => {
+    const client = getImapClient()
+    selectedUidValidity = BigInt(3)
+    await expect(client.fetchUidRange(connection, '1,2', { mailbox: 'Offers', expectedUidValidity: 3 })).resolves.toHaveLength(1)
+    selectedUidValidity = BigInt(9)
+    mockFetch.mockClear()
+    await expect(client.fetchUidRange(connection, '1,2', { mailbox: 'Offers', expectedUidValidity: 3 })).rejects.toBeInstanceOf(ImapUidValidityChangedError)
+    expect(mockFetch).not.toHaveBeenCalled()
+    await expect(
+      client.searchUidsByFromAndSince(connection, { mailbox: 'Offers', sinceDate: new Date('2026-11-01T00:00:00Z'), expectedUidValidity: 3 }),
+    ).rejects.toMatchObject({ code: 'uid_validity_changed', mailbox: 'Offers', expected: 3, actual: 9 })
+    await expect(client.fetchUidRange(connection, '1,2', { mailbox: 'Offers' })).resolves.toHaveLength(1)
+    selectedUidValidity = null
+    await expect(client.fetchUidRange(connection, '1,2', { mailbox: 'Offers', expectedUidValidity: 3 })).resolves.toHaveLength(1)
+    selectedUidValidity = BigInt(3)
+  })
+
+  it('reads STATUS for each mailbox on one connection and reports missing ones per path', async () => {
+    const client = getImapClient()
+    const statuses = await client.statusMailboxes!(connection, ['Offers', 'Gone'])
+    expect(statuses).toEqual([
+      { path: 'Offers', state: { uidValidity: 3, uidNext: 12, exists: 4 } },
+      { path: 'Gone', error: { code: 'not_found', message: 'Command failed' } },
+    ])
+    expect(statusSpy).toHaveBeenCalledWith('Offers', { uidValidity: true, uidNext: true, messages: true })
+  })
+
+  it('lists mailboxes with special-use and flags', async () => {
+    fakeMailboxes = [
+      { path: 'INBOX', name: 'Inbox', specialUse: '\\Inbox', flags: new Set(['\\HasNoChildren']) },
+      { path: '[Gmail]', name: '[Gmail]', flags: new Set(['\\Noselect']) },
+      { path: '' },
+    ]
+    const client = getImapClient()
+    await expect(client.listMailboxes!(connection)).resolves.toEqual([
+      { path: 'INBOX', name: 'Inbox', specialUse: '\\Inbox', flags: ['\\HasNoChildren'] },
+      { path: '[Gmail]', name: '[Gmail]', flags: ['\\Noselect'] },
+    ])
   })
 })

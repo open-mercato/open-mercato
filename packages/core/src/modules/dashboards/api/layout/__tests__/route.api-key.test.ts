@@ -1,3 +1,4 @@
+import { LockMode } from '@mikro-orm/postgresql'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 
 const tenantId = '11111111-1111-4111-8111-111111111111'
@@ -5,16 +6,25 @@ const organizationId = '22222222-2222-4222-8222-222222222222'
 const userId = '33333333-3333-4333-8333-333333333333'
 const actorId = 'api_key:44444444-4444-4444-8444-444444444444'
 const itemId = '55555555-5555-4555-8555-555555555555'
+const lockedRead = (method: string) => (method === 'GET' ? [] : [{ lockMode: LockMode.PESSIMISTIC_WRITE }])
 const authMock = jest.fn<Promise<AuthContext>, []>()
 const findUser = jest.fn()
-const em = { fork: jest.fn(), findOne: jest.fn(), create: jest.fn(), persist: jest.fn(), flush: jest.fn() }
-const rbac = { getEffectiveFeatures: jest.fn(), userHasAllFeatures: jest.fn() }
+const em: Record<string, jest.Mock> = { fork: jest.fn(), transactional: jest.fn(), findOne: jest.fn(), create: jest.fn(), persist: jest.fn(), flush: jest.fn() }
+const rbac = { getEffectiveFeatures: jest.fn(), getGrantedFeatures: jest.fn(), userHasAllFeatures: jest.fn() }
 const guard = jest.fn()
 const afterSuccess = jest.fn()
 const allowedWidgets = jest.fn()
 const widgetRegistry = jest.fn()
-const container = { resolve: (name: string) => name === 'em' ? em : rbac }
+const container = {
+  resolve: (name: string) => {
+    if (name === 'crudMutationGuardService') return { validateMutation: guard, afterMutationSuccess: afterSuccess }
+    return name === 'em' ? em : rbac
+  },
+}
 
+jest.mock('@open-mercato/core/modules/dashboards/lib/layoutScope', () => ({
+  resolveDashboardOrganization: async (_req: Request, _container: unknown, auth: AuthContext) => auth.orgId ?? null,
+}))
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({ getAuthFromRequest: () => authMock() }))
 jest.mock('@open-mercato/shared/lib/di/container', () => ({ createRequestContainer: async () => container }))
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({ findOneWithDecryption: (...args: unknown[]) => findUser(...args) }))
@@ -27,11 +37,6 @@ jest.mock('@open-mercato/core/modules/dashboards/lib/widgets', () => ({
 jest.mock('@open-mercato/core/modules/dashboards/lib/access', () => ({
   resolveAllowedWidgetIds: (...args: unknown[]) => allowedWidgets(...args),
 }))
-jest.mock('@open-mercato/shared/lib/crud/mutation-guard', () => ({
-  validateCrudMutationGuard: (...args: unknown[]) => guard(...args),
-  runCrudMutationGuardAfterSuccess: (...args: unknown[]) => afterSuccess(...args),
-}))
-
 import { GET, PUT } from '../route'
 import { PATCH } from '../[itemId]/route'
 
@@ -55,9 +60,10 @@ beforeEach(() => {
   authMock.mockResolvedValue({ sub: actorId, userId, isApiKey: true, tenantId, orgId: organizationId, roles: ['restricted'] })
   findUser.mockResolvedValue({ id: userId, tenantId, organizationId, name: 'Ada', email: 'ada@example.com' })
   em.fork.mockReturnValue(em)
+  em.transactional.mockImplementation(async (work: (tem: unknown) => unknown) => work(em))
   em.findOne.mockResolvedValue({ layoutJson: savedItems.map((item) => ({ ...item })) })
   allowedWidgets.mockResolvedValue(['visible'])
-  widgetRegistry.mockResolvedValue([{ metadata: { id: 'visible', title: 'Visible' } }])
+  widgetRegistry.mockResolvedValue([{ key: 'example:visible:widget', moduleId: 'example', metadata: { id: 'visible', title: 'Visible' } }])
   rbac.getEffectiveFeatures.mockResolvedValue(['dashboards.view'])
   rbac.userHasAllFeatures.mockResolvedValue(true)
   guard.mockResolvedValue({ ok: true, shouldRunAfterSuccess: true })
@@ -76,6 +82,8 @@ it('uses the bound user for data and the key for capabilities without pruning th
   expect(em.findOne).toHaveBeenCalledWith(expect.anything(), { userId, tenantId, organizationId, deletedAt: null })
   expect(rbac.getEffectiveFeatures).toHaveBeenCalledWith(actorId, { tenantId, organizationId })
   expect(allowedWidgets).toHaveBeenCalledWith(em, expect.objectContaining({ userId, features: ['dashboards.view'] }), expect.anything())
+  await allowedWidgets.mock.calls[0][1].loadLegacyGrants()
+  expect(rbac.getGrantedFeatures).toHaveBeenCalledWith(actorId, { tenantId, organizationId })
   expect(layout.layoutJson).toEqual(savedItems)
   expect(em.flush).not.toHaveBeenCalled()
   expect(em.persist).not.toHaveBeenCalled()
@@ -86,6 +94,31 @@ it('does not seed a personal layout during an API-key read', async () => {
   expect((await GET(request())).status).toBe(200)
   expect(em.create).not.toHaveBeenCalled()
   expect(em.persist).not.toHaveBeenCalled()
+})
+
+it('filters v2 views for the key without changing the bound user saved state', async () => {
+  const preferences = { dateRange: { preset: 'this_month', compare: 'previous_period' } }
+  const layout = { layoutJson: {
+    items: savedItems.map((item) => ({ ...item })),
+    presets: [{ id: 'saved-view', name: 'Saved view', items: savedItems.map((item) => ({ ...item })) }],
+    activePresetId: 'saved-view',
+    preferences,
+  } }
+  const savedLayout = structuredClone(layout)
+  em.findOne.mockResolvedValue(layout)
+
+  const response = await GET(request())
+
+  expect(response.status).toBe(200)
+  expect((await response.json()).layout).toEqual({
+    items: [expect.objectContaining({ widgetId: 'visible' })],
+    presets: [{ id: 'saved-view', name: 'Saved view', items: [expect.objectContaining({ widgetId: 'visible' })] }],
+    activePresetId: 'saved-view',
+    preferences,
+  })
+  expect(layout).toEqual(savedLayout)
+  expect(em.persist).not.toHaveBeenCalled()
+  expect(em.flush).not.toHaveBeenCalled()
 })
 
 it('withholds saved widget settings from a restricted key when the widget registry is unavailable', async () => {
@@ -139,14 +172,14 @@ it.each(['PUT', 'PATCH'])('attributes an authorized %s to the key while updating
   em.findOne.mockResolvedValue(layout)
   const response = method === 'PUT' ? await PUT(request('PUT')) : await PATCH(request('PATCH'), { params: { itemId } })
   expect(response.status).toBe(200)
-  expect(guard).toHaveBeenCalledWith(container, expect.objectContaining({ userId: actorId, tenantId, organizationId }))
-  expect(afterSuccess).toHaveBeenCalledWith(container, expect.objectContaining({ userId: actorId }))
-  expect(em.findOne).toHaveBeenCalledWith(expect.anything(), { userId, tenantId, organizationId, deletedAt: null })
+  expect(guard).toHaveBeenCalledWith(expect.objectContaining({ userId: actorId, tenantId, organizationId }))
+  expect(afterSuccess).toHaveBeenCalledWith(expect.objectContaining({ userId: actorId }))
+  expect(em.findOne).toHaveBeenCalledWith(expect.anything(), { userId, tenantId, organizationId, deletedAt: null }, ...lockedRead(method))
   expect(em.flush).toHaveBeenCalledTimes(1)
   if (method === 'PUT') {
     expect(allowedWidgets).toHaveBeenCalledWith(em, expect.objectContaining({ userId }), expect.anything())
     expect(rbac.getEffectiveFeatures).toHaveBeenCalledWith(actorId, { tenantId, organizationId })
-    expect(layout.layoutJson).toEqual([{ id: itemId, widgetId: 'visible', order: 0, priority: 0, size: 'md' }])
+    expect(layout.layoutJson).toEqual({ items: [{ id: itemId, widgetId: 'visible', order: 0, priority: 0, size: 'md' }] })
   } else {
     expect(layout.layoutJson).toEqual([{ ...savedItems[0], size: 'lg' }, savedItems[1]])
   }
@@ -162,13 +195,13 @@ it.each(['GET', 'PUT', 'PATCH'])('keeps a tenant-wide key in its own layout scop
     id: userId, tenantId, deletedAt: null,
   }, undefined, { tenantId, organizationId: null })
   expect(em.findOne).toHaveBeenCalledTimes(1)
-  expect(em.findOne).toHaveBeenCalledWith(expect.anything(), { userId, tenantId, organizationId: null, deletedAt: null })
+  expect(em.findOne).toHaveBeenCalledWith(expect.anything(), { userId, tenantId, organizationId: null, deletedAt: null }, ...lockedRead(method))
   if (method === 'GET') {
     expect(await response.json()).toMatchObject({ context: { userId, tenantId, organizationId: null } })
     expect(em.flush).not.toHaveBeenCalled()
   } else {
     expect(rbac.userHasAllFeatures).toHaveBeenCalledWith(actorId, ['dashboards.configure'], { tenantId, organizationId: null })
-    expect(guard).toHaveBeenCalledWith(container, expect.objectContaining({ userId: actorId, tenantId, organizationId: null }))
+    expect(guard).toHaveBeenCalledWith(expect.objectContaining({ userId: actorId, tenantId, organizationId: null }))
     expect(em.flush).toHaveBeenCalledTimes(1)
   }
 })

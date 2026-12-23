@@ -1,15 +1,15 @@
 /** @jest-environment jsdom */
 
 import * as React from 'react'
-import { screen } from '@testing-library/react'
+import { fireEvent, screen, within } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { PipelineStepper } from '../PipelineStepper'
 
 describe('PipelineStepper', () => {
   const formatTransitionDate = (value: string) =>
-    new Date(value).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+    new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric' }).format(new Date(value))
 
-  it('renders achieved stage dates and marks the current stage like the detail mockup', () => {
+  it('labels every stage, keeps dates off the strip and shows the current stage date in the compact view', () => {
     const qualificationDate = formatTransitionDate('2026-03-12T09:00:00.000Z')
     const proposalDate = formatTransitionDate('2026-03-20T09:00:00.000Z')
     const currentDate = formatTransitionDate('2026-04-01T09:00:00.000Z')
@@ -50,11 +50,11 @@ describe('PipelineStepper', () => {
     expect(screen.getAllByText('Qualification').length).toBeGreaterThan(0)
     expect(screen.getAllByText('Proposal').length).toBeGreaterThan(0)
     expect(screen.getAllByText('Negotiation').length).toBeGreaterThan(0)
-    expect(screen.getByText(qualificationDate)).toBeInTheDocument()
-    expect(screen.getByText(proposalDate)).toBeInTheDocument()
-    expect(screen.getAllByText(`${currentDate} · current`).length).toBeGreaterThan(0)
+    expect(screen.queryByText(qualificationDate)).not.toBeInTheDocument()
+    expect(screen.queryByText(proposalDate)).not.toBeInTheDocument()
+    expect(screen.getAllByText(`${currentDate}, current`).length).toBeGreaterThan(0)
     expect(screen.getByText('Contract')).toBeInTheDocument()
-    expect(screen.getByText('—')).toBeInTheDocument()
+    expect(screen.queryByText('—')).not.toBeInTheDocument()
   })
 
   it('exposes progressbar semantics and marks the current stage with aria-current', () => {
@@ -86,6 +86,139 @@ describe('PipelineStepper', () => {
     expect(currentSteps.length).toBeGreaterThan(0)
   })
 
+  it('moves the deal from the path and keeps the current stage read-only', () => {
+    const onStageChange = jest.fn()
+    renderWithProviders(
+      <PipelineStepper
+        stages={[
+          { id: 'stage-1', label: 'Qualification', order: 1 },
+          { id: 'stage-2', label: 'Proposal', order: 2 },
+        ]}
+        transitions={[]}
+        currentStageId="stage-1"
+        onStageChange={onStageChange}
+      />,
+    )
+    expect(screen.queryByRole('button', { name: /Qualification/ })).not.toBeInTheDocument()
+    const proposalSegment = screen.getByRole('button', { name: /Proposal/ })
+    expect(proposalSegment).toHaveAttribute('data-slot', 'button')
+    expect(proposalSegment).toHaveAttribute('type', 'button')
+    fireEvent.click(proposalSegment)
+    expect(onStageChange).toHaveBeenCalledWith('stage-2')
+  })
+
+  it('offers a compact stage menu for narrow screens with the same callback', () => {
+    const onStageChange = jest.fn()
+    renderWithProviders(
+      <PipelineStepper
+        stages={[
+          { id: 'stage-1', label: 'Qualification', order: 1 },
+          { id: 'stage-2', label: 'Proposal', order: 2 },
+          { id: 'stage-won', label: 'Won', order: 3 },
+        ]}
+        transitions={[]}
+        currentStageId="stage-1"
+        pipelineName="Enterprise Sales"
+        onStageChange={onStageChange}
+      />,
+    )
+    const compact = screen.getByRole('group', { name: 'Pipeline progress — Enterprise Sales' })
+    fireEvent.click(within(compact).getByRole('button', { name: 'Move stage' }))
+    const menu = within(screen.getByRole('dialog'))
+    expect(menu.getByRole('button', { name: 'Qualification' })).toBeDisabled()
+    expect(menu.queryByRole('button', { name: 'Won' })).not.toBeInTheDocument()
+    fireEvent.click(menu.getByRole('button', { name: 'Proposal' }))
+    expect(onStageChange).toHaveBeenCalledWith('stage-2')
+  })
+
+  it('hides the compact stage menu once the deal is closed', () => {
+    renderWithProviders(
+      <PipelineStepper
+        stages={[{ id: 'stage-1', label: 'Qualification', order: 1 }]}
+        transitions={[]}
+        currentStageId="stage-1"
+        closureOutcome="won"
+        onStageChange={jest.fn()}
+      />,
+    )
+    expect(screen.queryByRole('button', { name: 'Move stage' })).not.toBeInTheDocument()
+  })
+
+  it('renders the deprecated footer under the strip, with and without stages', () => {
+    const { unmount } = renderWithProviders(
+      <PipelineStepper
+        stages={[{ id: 'stage-1', label: 'Qualification', order: 1 }]}
+        transitions={[]}
+        currentStageId="stage-1"
+        footer={<button type="button">Legacy closure footer</button>}
+      />,
+    )
+    const footer = screen.getByRole('button', { name: 'Legacy closure footer' })
+    expect(footer.parentElement).toHaveClass('border-t')
+    expect(footer.compareDocumentPosition(screen.getByRole('list'))).toBe(Node.DOCUMENT_POSITION_PRECEDING)
+    unmount()
+
+    renderWithProviders(
+      <PipelineStepper
+        stages={[]}
+        transitions={[]}
+        currentStageId={null}
+        footer={<button type="button">Legacy closure footer</button>}
+      />,
+    )
+    expect(screen.getByRole('button', { name: 'Legacy closure footer' })).toBeInTheDocument()
+  })
+
+  it('renders a read-only path while the form is dirty', () => {
+    renderWithProviders(
+      <PipelineStepper
+        stages={[
+          { id: 'stage-1', label: 'Qualification', order: 1 },
+          { id: 'stage-2', label: 'Proposal', order: 2 },
+        ]}
+        transitions={[]}
+        currentStageId="stage-1"
+        onStageChange={jest.fn()}
+        stageChangeDisabled
+      />,
+    )
+    expect(screen.queryByRole('button')).not.toBeInTheDocument()
+  })
+
+  it('shows the outcome as the final step once the deal is closed', () => {
+    renderWithProviders(
+      <PipelineStepper
+        stages={[
+          { id: 'stage-1', label: 'Qualification', order: 1 },
+          { id: 'stage-2', label: 'Proposal', order: 2 },
+        ]}
+        transitions={[]}
+        currentStageId="stage-2"
+        closureOutcome="lost"
+      />,
+    )
+    const items = screen.getAllByRole('listitem')
+    expect(items[items.length - 1]).toHaveTextContent('Lost')
+    expect(screen.queryByRole('button')).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ['no stages at all', []],
+    ['only terminal stages', [{ id: 'stage-won', label: 'Won', order: 1 }]],
+  ])('still shows the outcome of a closed deal with %s', (_name, stages) => {
+    renderWithProviders(
+      <PipelineStepper stages={stages} transitions={[]} currentStageId={null} closureOutcome="won" />,
+    )
+    expect(screen.getByText('Won')).toBeInTheDocument()
+  })
+
+  it('renders nothing for an open deal without stages', () => {
+    const { container } = renderWithProviders(
+      <PipelineStepper stages={[]} transitions={[]} currentStageId={null} />,
+    )
+    expect(container).toBeEmptyDOMElement()
+  })
+
   it('announces the closure outcome in aria-valuetext when the deal is closed', () => {
     renderWithProviders(
       <PipelineStepper
@@ -101,4 +234,17 @@ describe('PipelineStepper', () => {
     const progressbar = screen.getByRole('progressbar')
     expect(progressbar.getAttribute('aria-valuetext')).toMatch(/won/i)
   })
+})
+
+
+it('hides configured Unicode terminal stages from the normal pipeline steps', () => {
+  renderWithProviders(<PipelineStepper
+    vocabulary={{ won: ['승인'], lost: ['거절'], closed: ['종료'] }}
+    stages={[{ id: 'open', label: '진행', order: 0 }, { id: 'won', label: '승인', order: 1 }]}
+    transitions={[]}
+    currentStageId="won"
+    closureOutcome="won"
+  />)
+  expect(screen.queryByText('승인')).not.toBeInTheDocument()
+  expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuemax', '1')
 })

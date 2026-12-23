@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
+import { resolveDetailTenantScope } from '@open-mercato/shared/lib/crud/detailTenantScope'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveCrudRecordId, parseScopedCommandInput } from '@open-mercato/shared/lib/api/scoped'
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
@@ -72,6 +73,8 @@ const crud = makeCrudRoute({
     ],
     sortFieldMap: {
       name: F.name,
+      description: F.description,
+      isActive: F.is_active,
       createdAt: F.created_at,
       updatedAt: F.updated_at,
     },
@@ -148,17 +151,21 @@ const crud = makeCrudRoute({
           ? { $in: orgIds }
           : ctx.selectedOrganizationId ?? ctx.organizationScope?.selectedId ?? null
       const scope = { tenantId, organizationId: ctx.selectedOrganizationId ?? ctx.organizationScope?.selectedId ?? null }
-      const members = await findWithDecryption(
-        em,
-        StaffTeamMember,
+      const tenantScope = resolveDetailTenantScope(
         {
           teamId: { $in: teamIds },
           deletedAt: null,
-          ...(tenantId ? { tenantId } : {}),
           ...(orgFilter ? { organizationId: orgFilter } : {}),
         },
+        { tenantId, isSuperAdmin: ctx.auth?.isSuperAdmin === true },
+      )
+      if (!tenantScope.allowed) return
+      const members = await findWithDecryption(
+        em,
+        StaffTeamMember,
+        tenantScope.where,
         { fields: ['id', 'teamId'] },
-        scope,
+        { ...scope, tenantId: tenantScope.tenantId },
       )
       const countMap = new Map<string, number>()
       members.forEach((member) => {

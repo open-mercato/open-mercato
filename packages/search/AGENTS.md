@@ -4,13 +4,16 @@ When working on search functionality, use this guide. It covers indexing, queryi
 
 ## Always
 
-1. **MUST** create a `search.ts` file for every module with searchable entities.
-2. **MUST** define `fieldPolicy.excluded` for any sensitive fields (passwords, tokens, SSNs, bank accounts) -- never allow them into any index.
-3. **MUST** define `formatResult` for every entity that uses the tokens strategy -- without it, users see raw UUIDs instead of names.
-4. **MUST** include `checksumSource` in every `buildSource` return value so the indexer can detect changes and skip redundant re-embedding.
-5. **MUST** use the `entityId` format `module:entity_name` and ensure it matches the entity registry exactly.
-6. **MUST** use `fieldPolicy.hashOnly` for PII fields (email, phone, tax_id) that need exact-match filtering but not fuzzy search.
-7. **MUST** declare `aclFeatures` on every entity, naming the owning module's view feature(s) — the same gate that entity's own list/read route enforces. `search.global` only authorizes *using* search; `aclFeatures` is what authorizes *reading the records*. Global search, the hybrid `GET /api/search/search` endpoint and the AI tools all fail closed, so an entity without it silently vanishes from results for every non-superadmin.
+1. **MUST** resolve `SearchIndexer` from DI; direct `SearchIndexer` or `VectorIndexService` constructors pass `encryptedCustomFieldKeysResolver` and fail closed without it.
+2. **MUST** create a `search.ts` file for every module with searchable entities.
+3. **MUST** use `fieldPolicy.excluded` for sensitive fields in fulltext and vector field selection. To exclude a field from `search_tokens`, use `OM_SEARCH_FIELD_BLOCKLIST` and reindex the affected entity.
+4. **MUST** define `formatResult` for every entity that uses the tokens strategy -- without it, users see raw UUIDs instead of names.
+5. **MUST** include `checksumSource` in every `buildSource` return value so the indexer can detect changes and skip redundant re-embedding.
+6. **MUST** use the `entityId` format `module:entity_name` and ensure it matches the entity registry exactly.
+7. **MUST** use `fieldPolicy.hashOnly` to omit PII from plaintext field selection when using a configured hash for exact lookup.
+8. **MUST** declare `aclFeatures` on every entity, naming the owning module's view feature(s) — the same gate that entity's own list/read route enforces. `search.global` only authorizes *using* search; `aclFeatures` is what authorizes *reading the records*. Global search, the hybrid `GET /api/search/search` endpoint and the AI tools all fail closed, so an entity without it silently vanishes from results for every non-superadmin.
+9. **MUST** use the optional `shouldIndex(ctx)` hook when only some records of an entity may be searchable (per-record opt-in). `SearchIndexer` evaluates it on every index/reindex path; `false` or a throw deletes the record from all strategies (fail closed), and the query index evaluates the same hook per record before writing `search_tokens` (tokens on `true`, deleted on `false`/throw), so tokens work without fulltext/vector providers and every token writer honors the gate.
+10. **MUST** use the optional `filterResults(ctx)` hook when indexed records need a per-record read check beyond `aclFeatures` (e.g. the record's own open rule, message participant scope, or polymorphic sales document kinds). `SearchService.search()` runs it per entity after merging and before presenter enrichment, with `SearchOptions.viewer` (`{ auth, container }`); no viewer or a throw drops all of that entity's results (fail closed), and results can come back shorter than `limit`. When the hook hides every result of a full first `tokens` page, `SearchService.search()` reads one more `tokens` page (up to 100 rows, same tenant, organization and viewer) and runs the hook again on it, so a hook can be called twice per search. Callers that should return such entities MUST pass `viewer` (the `/api/search/search` and global search routes do, and so do the `search_query`, `search_get`, `search_aggregate`, `search.hybrid_search` and `search.get_record_context` AI tools — as the user, or as `api_key:<id>` with no user for API-key callers). Callers with no principal (the `search query` CLI, or agent context retrieval without a caller identity) pass none, so such entities stay hidden there; agent context retrieval with a caller identity passes an effective-ACL-clamped `viewer`. Polymorphic entities whose per-row read feature varies by record context may set `aclFeaturesMode: 'any'` alongside all candidate read features in `aclFeatures`, which MUST be paired with `filterResults` (`canReadSearchEntity` and CI drift guards fail closed otherwise).
 
 ## Ask First
 
@@ -21,7 +24,6 @@ When working on search functionality, use this guide. It covers indexing, queryi
 
 - Never call raw `fetch` against the search API; use `apiCall`/`apiCallOrThrow` from `@open-mercato/ui/backend/utils/apiCall`.
 - Never include encrypted or sensitive fields in `buildSource` text output; they end up in plain text in vector stores.
-- Never skip `fieldPolicy.hashOnly` for PII fields (email, phone, tax_id) that need exact-match filtering but not fuzzy search.
 
 ## Validation Commands
 
@@ -37,9 +39,11 @@ Choose strategies based on what users need:
 
 | Strategy | When to use | Backend required |
 |----------|-------------|------------------|
-| **Fulltext** | When users need fast, typo-tolerant search (names, descriptions, titles) | Meilisearch (`MEILISEARCH_HOST`) |
+| **Fulltext** | Fast, typo-tolerant search (names, descriptions, titles) | App-owned provider in `src/providers/fulltext.ts` (stock: `@open-mercato/fulltext-meilisearch`, `FULLTEXT_DRIVER` / `MEILISEARCH_HOST`) |
 | **Vector** | When users need semantic/meaning-based search ("find customers interested in automation") | Embedding provider (`OPENAI_API_KEY` or Ollama) |
-| **Tokens** | When you need baseline keyword search that always works, even without external services | PostgreSQL (always available) |
+| **Tokens** | When you need baseline keyword search that always works, even without external services (compact keyed `HMAC-SHA256 → int8` `search_tokens` with declarative `tokenParentSource` 3-arm `UNION ALL`) | PostgreSQL (always available) |
+
+Declare `fieldPolicy` (`enumFields`, `longTextFields`, `literalSearchFields`, `nonSearchableMetadataFields`) and `tokenParentSource` in `search.ts` so `query_index` and `TokenSearchStrategy` keep `search_tokens` compact without hardcoding domain modules. `TokenSearchStrategy` receives `encryptionService` and `kmsService` from DI (`packages/search/src/di.ts`) for per-tenant and global HKDF token hashing.
 
 Strategies automatically become unavailable if their backend is not configured (e.g., no `MEILISEARCH_HOST` means fulltext is unavailable).
 
@@ -60,11 +64,15 @@ Set global search dialog strategies per-tenant via **Settings > Search** or the 
 ```typescript
 // Get current config
 GET /api/search/settings/global-search
-// Response: { "enabledStrategies": ["fulltext", "vector", "tokens"], "source": "tenant" }
+// Response: { "enabledStrategies": ["fulltext", "vector", "tokens"], "source": "tenant", "updatedAt": "2026-12-01T10:00:00.000Z" }
 
 // Update config (writes only this tenant's row)
 POST /api/search/settings/global-search
+// Header (optional): x-om-ext-optimistic-lock-expected-updated-at: <updatedAt from GET>
 // Body: { "enabledStrategies": ["fulltext", "tokens"] }
+// A stale header answers 409 optimistic_lock_conflict; no header keeps last-write-wins.
+// Before the tenant has a stored row, the page sends OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION (epoch, via
+// buildUpsertOptimisticLockHeader) so a save from a page loaded before another admin's first save also answers 409.
 ```
 
 Provider availability is verified by an active, cached, fail-closed probe
@@ -116,7 +124,7 @@ export default searchConfig
 
 ### Configure Fulltext
 
-Use `fieldPolicy` to control which fields are indexed in the fulltext engine.
+Use `fieldPolicy` to control field selection for fulltext indexing and vector fallback text.
 
 ```typescript
 {
@@ -126,10 +134,10 @@ Use `fieldPolicy` to control which fields are indexed in the fulltext engine.
     // Indexed and searchable with typo tolerance
     searchable: ['name', 'description', 'title', 'notes'],
 
-    // Hashed for exact match only (e.g., for filtering, not fuzzy search)
+    // Omit from plaintext search fields and use an approved hash for exact lookup
     hashOnly: ['email', 'phone', 'tax_id'],
 
-    // Never indexed (sensitive data)
+    // Omit from fulltext and vector field selection
     excluded: ['password', 'ssn', 'bank_account', 'api_key'],
   },
 }
@@ -331,7 +339,7 @@ interface SearchResultPresenter {
   icon?: string
 
   /**
-   * @deprecated Never rendered by any search UI; slated for removal in 0.11.0.
+   * @deprecated Never rendered by any search UI. earliest-removal=0.11.0
    * Do not populate it. For an entity-type label add a
    * `search.entityType.<module>.<entity>` key in your own module's `i18n/*.json`
    * (dictionaries merge flat, so a `search.*` key resolves from any module), which
@@ -490,8 +498,9 @@ await searchIndexer.reindexAll({ tenantId, purgeFirst: true })
 | `searchService` | `SearchService` | When you need to execute searches or directly index/delete records |
 | `searchIndexer` | `SearchIndexer` | When you need config-aware indexing with automatic presenter resolution |
 | `searchStrategies` | `SearchStrategy[]` | When you need to inspect or iterate over registered strategy instances |
-| `fulltextIndexQueue` | `Queue` | When you need to enqueue or monitor fulltext indexing jobs directly |
-| `vectorIndexQueue` | `Queue` | When you need to enqueue or monitor vector indexing jobs directly |
+| `activeFulltextProvider` | `ActiveFulltextProvider` | Active full-text provider definition, driver, selection source, and cached health probe |
+| `fulltextIndexQueue` | `Queue` | Enqueue or monitor fulltext indexing jobs |
+| `vectorIndexQueue` | `Queue` | Enqueue or monitor vector indexing jobs |
 
 ## REST API
 
@@ -545,8 +554,9 @@ curl "https://your-app.com/api/search?q=john%20doe&limit=20" \
 
 | Variable | When to configure | MUST rules |
 |----------|-------------------|------------|
-| `MEILISEARCH_HOST` | When enabling fulltext search | MUST be a valid URL to a running Meilisearch instance |
-| `MEILISEARCH_API_KEY` | When enabling fulltext search | MUST match the Meilisearch server's master or admin key |
+| `FULLTEXT_DRIVER` | Select registered full-text provider (`src/providers/fulltext.ts`) | Canonical `scope/name` ID (e.g. `open-mercato/meilisearch`; legacy alias `meilisearch`). Enterprise adapters also require `OM_ENABLE_ENTERPRISE_MODULES=true` + `OM_ENABLE_ENTERPRISE_MODULES_SEARCH_PROVIDERS=true` |
+| `MEILISEARCH_HOST` | Stock Meilisearch endpoint | Valid URL; activates stock driver when `FULLTEXT_DRIVER` is unset |
+| `MEILISEARCH_API_KEY` | Stock Meilisearch auth | Server master/admin key (optional in dev) |
 | `OPENAI_API_KEY` | When enabling vector search with OpenAI | MUST be a valid OpenAI API key with embeddings access |
 | `QUEUE_STRATEGY` | When choosing job processing mode | Set `local` for dev, `async` for production |
 | `REDIS_URL` | When using `QUEUE_STRATEGY=async` | MUST be a valid Redis connection URL |
@@ -555,15 +565,16 @@ curl "https://your-app.com/api/search?q=john%20doe&limit=20" \
 | `OM_SEARCH_DEBUG` | When debugging search behavior | Enables verbose debug logging |
 | `OM_SEARCH_MIN_LEN` | When tuning the Postgres `search_tokens` index | Default: `3`. Minimum token length + floor of prefix expansion. **Token strategy only** — no effect on fulltext/vector |
 | `OM_SEARCH_ENABLE_PARTIAL` | When trading `search_tokens` size for prefix matching | Default: `true`. Prefix/partial expansion for tokens (Meilisearch unaffected); increases `search_tokens` size ~5–6×. **Token strategy only** |
-| `OM_SEARCH_HASH_ALGO` | When choosing the token hash algorithm | Default: `sha256` (accepts `sha1`, `md5`). **Token strategy only** |
-| `OM_SEARCH_STORE_RAW_TOKENS` | Almost never — debugging tokenization only | Default: `false`. Stores plaintext token alongside the hash — **security-sensitive**, retains plaintext of otherwise-hashed values. **Token strategy only** |
-| `OM_SEARCH_FIELD_BLOCKLIST` | When extra fields must never be tokenized | Comma-separated field-name substrings, merged with built-in `password,token,secret,hash`; prefix an entry with `entityType@` to scope it to one entity. Applies to per-field tokens and aggregate `search_text`; reindex affected entities after changes. **Token strategy only** |
+| `OM_SEARCH_HASH_ALGO` | Legacy pre-cutover only (**deprecated**, `earliest-removal=0.13.0`, ignored on `compact_v2`) | Default: `sha256` (accepts `sha1`, `md5`). **Token strategy only** |
+| `OM_SEARCH_STORE_RAW_TOKENS` | Legacy pre-cutover only (**deprecated**, `earliest-removal=0.13.0`, ignored on `compact_v2`) | Default: `false`. `compact_v2` never stores raw tokens. **Token strategy only** |
+| `OM_SEARCH_FIELD_BLOCKLIST` | To exclude fields from `search_tokens` | Comma-separated, case-insensitive field-name substrings plus built-in `password,token,secret,hash,private_key,credential`. Use `entityType@pattern` for one entity. After changes, run `yarn mercato query_index reindex --entity <entityType>` for each affected entity. |
 | `OM_SEARCH_MAX_FIELD_CHARS` | When bounding large searchable values | Default: `20000`. Maximum input characters considered per field value before splitting or prefix expansion; `0` disables the limit. **Token strategy only** |
 | `OM_SEARCH_MAX_TOKENS_PER_FIELD` | When bounding token fan-out for one field | Default: `5000`. Maximum distinct token rows across all values of one field; `0` disables the limit. **Token strategy only** |
 | `OM_SEARCH_MAX_TOKENS_PER_RECORD` | When bounding token fan-out for one record | Default: `20000`. Maximum token rows across all fields in one indexed record; `0` disables the limit. **Token strategy only** |
+| `OM_SEARCH_MAX_QUERY_TERMS` | When bounding the words one `tokens` query looks up | Default: `10`. Distinct query words looked up by global search, Cmd+K, storefront search, AI search tools, and list-route lookups (`findEntityIdsBySearchTokens` / `findEntityIdsBySearchTokensAcrossSources`); later words are ignored; `0` disables the limit. **Token strategy only** |
 | `OM_SEARCH_TOKEN_PRESENCE_CACHE_MS` | When tuning the query engines' "does this entity have search tokens?" probe | Default: `30000` (ms); `0` disables. Process-level TTL cache in `@open-mercato/shared/lib/search/availability` — bounds how long a token purge or first-index is invisible to like/ilike routing. **Token strategy only** |
 | `OM_SEARCH_CUSTOMERS_INDEX_BASE_ENTITY` | When base `customers:customer_entity` rows should stay searchable | Default: `false`. A customer is found through their person/company profile, which carries the detail-page link; the base row adds only a navigation-less duplicate, and one that superadmins saw while nobody else did (#5046). `false` filters the type out of token results; `true` restores the previous behavior, where both rows are returned and the presenter enricher merges the pair. **Read-side only** — the `search_tokens` rows are still written, because `findEntityIdsBySearchTokens` (People/Companies list search) and the query engines' encrypted `like`/`ilike` rewrite resolve ids through them. No reindex needed either way. Policy lives in `packages/core/src/modules/query_index/lib/search-entity-policy.ts`. **Token strategy only** |
-| `SEARCH_EXCLUDE_ENCRYPTED_FIELDS` | When you need to keep encrypted fields out of fulltext | Set to `true` to exclude encrypted fields from fulltext index |
+| `SEARCH_EXCLUDE_ENCRYPTED_FIELDS` | Defaults to tenant data encryption | `false` allows plaintext. Rebuild via `POST /api/search/reindex` after changes. |
 | `OM_LOG_LEVEL` | When debugging presenter enrichment | Set to `debug` to surface presenter enricher diagnostics (replaces the former `DEBUG_SEARCH_ENRICHER` flag) |
 
 ## Run Queue Workers
@@ -709,8 +720,8 @@ buildSource: async (ctx) => {
 
   fieldPolicy: {
     searchable: ['name', 'description'],
-    hashOnly: ['email', 'phone'],           // Exact match only
-    excluded: ['ssn', 'password', 'token'], // Never indexed
+    hashOnly: ['email', 'phone'],           // Omit from plaintext search fields
+    excluded: ['ssn', 'password', 'token'], // Omit from fulltext and vector field selection
   },
 
   // In buildSource, skip sensitive fields

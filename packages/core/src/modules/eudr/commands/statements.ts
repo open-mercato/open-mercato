@@ -22,7 +22,8 @@ import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { CrudEventsConfig, CrudIndexerConfig } from '@open-mercato/shared/lib/crud/types'
-import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { IsolationLevel } from '@mikro-orm/core'
+import { buildLivePacket, freezePacket, recallPacket } from '../lib/statement-packet'
 import { emitEudrLifecycleEvent } from './lifecycle-events'
 import { E } from '#generated/entities.ids.generated'
 import { sql } from 'kysely'
@@ -30,8 +31,6 @@ import { z } from 'zod'
 import {
   EudrDueDiligenceStatement,
   EudrEvidenceSubmission,
-  EudrMitigationAction,
-  EudrRiskAssessment,
 } from '../data/entities'
 import {
   EUDR_STATEMENT_STATUSES,
@@ -42,15 +41,12 @@ import {
   type StatementUpdateInput,
 } from '../data/validators'
 import { isUnchangedSince, lockForUndo, throwUndoConflict } from '../lib/undo-guard'
+import { guardUpdateRedo, withUpdateRedoLog } from '../lib/redo-guard'
 import {
   EUDR_AMEND_GUARDED_FIELDS,
-  canDeleteStatement,
   canTransition,
-  evaluateSubmissionGate,
   isAmendWindowOpen,
   isStatementReadOnly,
-  type GateAssessmentView,
-  type GateSubmissionView,
 } from '../lib/statement-lifecycle'
 
 const STATEMENT_ENTITY_ID = 'eudr:eudr_due_diligence_statement'
@@ -271,6 +267,7 @@ type PatchedStatementView = {
 }
 
 type StatementServerFields = {
+  packet?: Awaited<ReturnType<typeof buildLivePacket>>
   submittedAt?: Date
   referenceIssuedAt?: Date | null
 }
@@ -296,6 +293,12 @@ const STATEMENT_UPDATE_FIELDS = [
 ] as const
 
 type StatementUpdateField = (typeof STATEMENT_UPDATE_FIELDS)[number]
+type StatementFieldPatch = Omit<StatementUpdateInput, 'id' | 'commodity' | 'referencedStatements' | 'quantityKg' | 'supplementaryQuantity'> & {
+  commodity?: string
+  referencedStatements?: StatementSnapshot['referencedStatements']
+  quantityKg?: number | string | null
+  supplementaryQuantity?: number | string | null
+}
 
 function isStatementStatus(value: string): value is EudrStatementStatus {
   return STATEMENT_STATUS_SET.has(value)
@@ -317,7 +320,7 @@ function jsonValuesEqual(left: unknown, right: unknown): boolean {
 
 // PG numeric columns read back scale-padded ('100.000'); compare numerically so
 // an unchanged echo from a whole-document save is not treated as an amendment.
-function numericValuesEqual(left: string | null | undefined, right: string | null | undefined): boolean {
+function numericValuesEqual(left: number | string | null | undefined, right: string | null | undefined): boolean {
   const leftNumber = left === null || left === undefined || left === '' ? null : Number(left)
   const rightNumber = right === null || right === undefined || right === '' ? null : Number(right)
   if (leftNumber === null || rightNumber === null) return leftNumber === rightNumber
@@ -333,7 +336,7 @@ function referencedStatementsEqual(
 
 function statementFieldChanged(
   record: EudrDueDiligenceStatement,
-  parsed: StatementUpdateInput,
+  parsed: StatementFieldPatch,
   field: StatementUpdateField,
 ): boolean {
   switch (field) {
@@ -354,11 +357,11 @@ function statementFieldChanged(
     case 'referencedStatements':
       return parsed.referencedStatements !== undefined && !referencedStatementsEqual(parsed.referencedStatements, record.referencedStatements)
     case 'quantityKg':
-      return parsed.quantityKg !== undefined && !numericValuesEqual(toNumericString(parsed.quantityKg), record.quantityKg ?? null)
+      return parsed.quantityKg !== undefined && !numericValuesEqual(parsed.quantityKg, record.quantityKg)
     case 'supplementaryUnit':
       return parsed.supplementaryUnit !== undefined && (parsed.supplementaryUnit ?? null) !== (record.supplementaryUnit ?? null)
     case 'supplementaryQuantity':
-      return parsed.supplementaryQuantity !== undefined && !numericValuesEqual(toNumericString(parsed.supplementaryQuantity), record.supplementaryQuantity ?? null)
+      return parsed.supplementaryQuantity !== undefined && !numericValuesEqual(parsed.supplementaryQuantity, record.supplementaryQuantity)
     case 'orderId':
       return parsed.orderId !== undefined && (parsed.orderId ?? null) !== (record.orderId ?? null)
     case 'referenceIssuedAt':
@@ -387,72 +390,13 @@ function buildPatchedStatementView(record: EudrDueDiligenceStatement, parsed: St
   }
 }
 
-function hasChangedAmendGuardedField(record: EudrDueDiligenceStatement, parsed: StatementUpdateInput): boolean {
-  return EUDR_AMEND_GUARDED_FIELDS.some((field) => statementFieldChanged(record, parsed, field))
-}
-
-function hasConcernAnswers(criteria: Record<string, { answer: string; note?: string | null }>): boolean {
-  return Object.values(criteria).some((entry) => entry.answer === 'concern')
-}
-
-export async function loadStatementSubmissionsForGate(
-  em: EntityManager,
+function isGuardedAmendmentOutsideWindow(
   record: EudrDueDiligenceStatement,
-): Promise<GateSubmissionView[]> {
-  const submissions = await findWithDecryption(
-    em,
-    EudrEvidenceSubmission,
-    {
-      statementId: record.id,
-      tenantId: record.tenantId,
-      organizationId: record.organizationId,
-      deletedAt: null,
-    },
-    undefined,
-    { tenantId: record.tenantId, organizationId: record.organizationId },
-  )
-  return submissions.map((submission) => ({
-    status: submission.status,
-    completenessScore: submission.completenessScore,
-    originCountry: submission.originCountry ?? null,
-  }))
-}
-
-export async function loadLatestAssessmentForGate(
-  em: EntityManager,
-  record: EudrDueDiligenceStatement,
-): Promise<GateAssessmentView> {
-  const assessments = await findWithDecryption(
-    em,
-    EudrRiskAssessment,
-    {
-      statementId: record.id,
-      tenantId: record.tenantId,
-      organizationId: record.organizationId,
-      deletedAt: null,
-    },
-    {
-      orderBy: { assessedAt: 'desc', createdAt: 'desc' },
-      limit: 1,
-    },
-    { tenantId: record.tenantId, organizationId: record.organizationId },
-  )
-  const assessment = assessments[0]
-  if (!assessment) return null
-  const completedMitigationCount = await em.count(EudrMitigationAction, {
-    riskAssessmentId: assessment.id,
-    tenantId: record.tenantId,
-    organizationId: record.organizationId,
-    status: 'completed',
-    deletedAt: null,
-  })
-  return {
-    conclusion: assessment.conclusion,
-    countryRisks: assessment.countryRisks.map((risk) => ({ country: risk.country, tier: risk.tier })),
-    reviewDueAt: assessment.reviewDueAt ?? null,
-    hasConcernAnswers: hasConcernAnswers(assessment.criteria),
-    hasCompletedMitigation: completedMitigationCount > 0,
-  }
+  patch: Pick<StatementFieldPatch, (typeof EUDR_AMEND_GUARDED_FIELDS)[number]>,
+): boolean {
+  return record.status === 'available'
+    && !isAmendWindowOpen(record.referenceIssuedAt)
+    && EUDR_AMEND_GUARDED_FIELDS.some((field) => statementFieldChanged(record, patch, field))
 }
 
 async function hasDownstreamReferences(
@@ -501,8 +445,11 @@ async function resolveStatementDeleteBlocker(
   em: EntityManager,
   record: EudrDueDiligenceStatement,
 ): Promise<StatementDeleteBlocker | null> {
-  if (isStatementStatus(record.status) && !canDeleteStatement(record.status)) {
+  if (record.status === 'archived') {
     return { key: 'eudr.errors.archivedReadOnly', fallback: 'Archived statements are read-only.' }
+  }
+  if (record.status !== 'available' && (record.filedPacket || record.submittedAt || record.status === 'submitted' || record.status === 'withdrawn')) {
+    return { key: 'eudr.gate.filedReadOnly', fallback: 'Filed statements are read-only.' }
   }
   if (record.status !== 'available') return null
   if (!isAmendWindowOpen(record.referenceIssuedAt ?? null)) {
@@ -514,7 +461,7 @@ async function resolveStatementDeleteBlocker(
       fallback: 'This statement is referenced by a downstream statement.',
     }
   }
-  return null
+  return { key: 'eudr.gate.filedReadOnly', fallback: 'Filed statements are read-only.' }
 }
 
 async function throwStatementUndoRefusal(key: string, fallback: string): Promise<never> {
@@ -543,28 +490,29 @@ async function validateStatementUpdate(
     throw new CrudHttpError(400, { error: 'eudr.errors.archivedReadOnly' })
   }
 
+  if (record.status === 'draft' && parsed.commodity !== undefined && parsed.commodity !== record.commodity) {
+    const conflicts = await em.count(EudrEvidenceSubmission, {
+      tenantId: record.tenantId, organizationId: record.organizationId, statementId: record.id,
+      deletedAt: null, commodity: { $ne: parsed.commodity },
+    })
+    if (conflicts) throw new CrudHttpError(400, { error: 'eudr.gate.evidenceMismatch' })
+  }
   const patched = buildPatchedStatementView(record, parsed)
   const serverFields: StatementServerFields = {}
   const isSubmittedToAvailable = record.status === 'submitted' && requestedStatus === 'available'
 
   if (statusChanged) {
     if (record.status === 'draft' && requestedStatus === 'submitted') {
-      const submissions = await loadStatementSubmissionsForGate(em, record)
-      const latestAssessment = await loadLatestAssessmentForGate(em, record)
-      const gate = evaluateSubmissionGate({
-        actorRole: patched.actorRole,
-        referencedStatementsCount: patched.referencedStatements.length,
-        submissions,
-        latestAssessment,
-      })
-      if (!gate.allowed) {
+      const candidate = Object.assign(new EudrDueDiligenceStatement(), record)
+      applyStatementUpdate(candidate, parsed)
+      const packet = await buildLivePacket(em, candidate)
+      if (!packet.readiness.ready) {
         throw new CrudHttpError(400, {
           error: 'eudr.errors.gateFailed',
-          details: {
-            reasons: gate.reasons.map((reason) => `eudr.gate.${reason}`),
-          },
+          details: { reasons: packet.readiness.reasons },
         })
       }
+      serverFields.packet = packet
       serverFields.submittedAt = new Date()
     }
 
@@ -603,14 +551,19 @@ async function validateStatementUpdate(
   // Guarded fields freeze once the amend window elapses, regardless of any
   // status transition requested in the same call (available→archived must not
   // smuggle in a quantity/commodity change).
-  if (
-    record.status === 'available'
-    && !isAmendWindowOpen(record.referenceIssuedAt ?? null)
-    && hasChangedAmendGuardedField(record, parsed)
-  ) {
+  if (isGuardedAmendmentOutsideWindow(record, parsed)) {
     throw new CrudHttpError(400, { error: 'eudr.errors.amendWindowElapsed' })
   }
 
+  if (record.status !== 'draft') {
+    const changed = STATEMENT_UPDATE_FIELDS.filter((field) => statementFieldChanged(record, parsed, field))
+    const issueFields = ['referenceNumber', 'verificationNumber', 'referenceIssuedAt']
+    if (changed.some((field) => field !== 'status' && !(isSubmittedToAvailable && issueFields.includes(field)))
+        || Object.keys(custom).length > 0) {
+      throw new CrudHttpError(409, { error: 'eudr.gate.filedReadOnly' })
+    }
+    if (isSubmittedToAvailable && !record.filedRisk) throw new CrudHttpError(409, { error: 'eudr.gate.manualReview' })
+  }
   return serverFields
 }
 
@@ -635,6 +588,7 @@ const createStatementCommand: CommandHandler<ScopedStatementCreateInput, Stateme
       action: 'created',
       scope,
       customFields: custom,
+      atomicCustomFields: true,
       events: statementCrudEvents,
       indexer: statementCrudIndexer,
       sideEffect: () => ({
@@ -767,6 +721,7 @@ const updateStatementCommand: CommandHandler<ScopedStatementUpdateInput, Stateme
       const record = await lockForUndo(entityManager, EudrDueDiligenceStatement, unlockedRecord)
       if (!record || record.deletedAt) throw new CrudHttpError(404, { error: 'EUDR due diligence statement not found' })
       const before = structuredClone(await buildStatementSnapshot(entityManager, record))
+      await guardUpdateRedo(ctx, before)
       const previousStatus = record.status
 
       await runCrudCommandWrite({
@@ -776,6 +731,7 @@ const updateStatementCommand: CommandHandler<ScopedStatementUpdateInput, Stateme
         action: 'updated',
         scope: { tenantId: record.tenantId, organizationId: record.organizationId },
         customFields: custom,
+      atomicCustomFields: true,
         events: statementCrudEvents,
         indexer: statementCrudIndexer,
         sideEffect: () => ({
@@ -791,6 +747,12 @@ const updateStatementCommand: CommandHandler<ScopedStatementUpdateInput, Stateme
             const serverFields = await validateStatementUpdate(entityManager, record, parsed, custom)
             applyStatementUpdate(record, parsed)
             if (serverFields.submittedAt !== undefined) record.submittedAt = serverFields.submittedAt
+            if (previousStatus === 'submitted' && record.status === 'draft') recallPacket(record)
+            if (previousStatus === 'draft' && record.status === 'archived') {
+              record.submittedAt = null
+              freezePacket(record, await buildLivePacket(entityManager, record))
+            }
+            if (serverFields.packet) freezePacket(record, serverFields.packet)
             if (serverFields.referenceIssuedAt !== undefined) record.referenceIssuedAt = serverFields.referenceIssuedAt
           },
         ],
@@ -807,6 +769,7 @@ const updateStatementCommand: CommandHandler<ScopedStatementUpdateInput, Stateme
               : null
       const lifecycleEvent = lifecycleEventId
         ? {
+          scope: { tenantId: record.tenantId, organizationId: record.organizationId },
           eventId: lifecycleEventId,
           payload: {
             id: record.id,
@@ -822,12 +785,13 @@ const updateStatementCommand: CommandHandler<ScopedStatementUpdateInput, Stateme
       const after = structuredClone(await buildStatementSnapshot(entityManager, record))
       updateStatementSnapshots.set(result, { before, after })
       return { result, lifecycleEvent }
-    })
+    }, { isolationLevel: IsolationLevel.REPEATABLE_READ })
     if (lifecycleEvent) {
-      await emitEudrLifecycleEvent(ctx.container, lifecycleEvent.eventId, lifecycleEvent.payload)
+      await emitEudrLifecycleEvent(ctx.container, lifecycleEvent.eventId, lifecycleEvent.payload, lifecycleEvent.scope)
     }
     return result
   },
+  redo: ({ input, ctx, logEntry }) => updateStatementCommand.execute(input, withUpdateRedoLog(ctx, logEntry)),
   captureAfter: async (_rawInput, result) => updateStatementSnapshots.get(result)?.after,
   buildLog: async ({ result }) => {
     const lockedSnapshots = updateStatementSnapshots.get(result)
@@ -861,6 +825,7 @@ const updateStatementCommand: CommandHandler<ScopedStatementUpdateInput, Stateme
     return entityManager.transactional(async (entityManager) => {
       let record = await lockForUndo(entityManager, EudrDueDiligenceStatement, before)
       if (!record) {
+        if (before.status !== 'draft' || after.status !== 'draft') await throwUndoConflict()
         record = entityManager.create(EudrDueDiligenceStatement, statementSeedFromSnapshot(before))
         entityManager.persist(record)
         await entityManager.flush()
@@ -870,6 +835,10 @@ const updateStatementCommand: CommandHandler<ScopedStatementUpdateInput, Stateme
           if (blocker) await throwStatementUndoRefusal(blocker.key, blocker.fallback)
         }
         if (!isUnchangedSince(await buildStatementSnapshot(entityManager, record), after)) await throwUndoConflict()
+        if (isGuardedAmendmentOutsideWindow(record, before)) {
+          await throwStatementUndoRefusal('eudr.errors.amendWindowElapsed', 'The amendment window has elapsed.')
+        }
+        if (record.filedPacket || before.status !== 'draft' || record.status !== 'draft') await throwUndoConflict()
         restoreStatement(record, before)
         await entityManager.flush()
       }
@@ -966,6 +935,7 @@ const deleteStatementCommand: CommandHandler<{ body?: Record<string, unknown>; q
     } else {
       ensureTenantScope(ctx, before.tenantId)
       ensureOrganizationScope(ctx, before.organizationId)
+      if (!record.deletedAt || record.filedPacket || before.status !== 'draft') await throwUndoConflict()
       restoreStatement(record, before)
     }
     await entityManager.flush()

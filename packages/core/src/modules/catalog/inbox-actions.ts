@@ -6,8 +6,8 @@ import {
   asHelperContext,
   ExecutionError,
   executeCommand,
-  resolveProductDiscrepanciesInProposal,
 } from '../inbox_ops/lib/executionHelpers'
+import { findCatalogCandidates, resolveProduct } from '../inbox_ops/lib/productMatching'
 import { CatalogPriceKind } from './data/entities'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
@@ -19,6 +19,13 @@ async function executeCreateProductAction(
 ): Promise<{ createdEntityId?: string | null; createdEntityType?: string | null }> {
   const hCtx = asHelperContext(ctx)
   const payload = action.payload as CreateProductPayload
+
+  const scope = { tenantId: hCtx.tenantId, organizationId: hCtx.organizationId }
+  const item = { productName: payload.title, sku: payload.sku }
+  const candidates = await findCatalogCandidates(hCtx.em, scope, [item], hCtx.container)
+  const { match, conflicts } = resolveProduct(item, candidates)
+  if (conflicts?.length) throw new ExecutionError('Confirm the matching catalog product before accepting', 422)
+  if (match) return { createdEntityId: match.id, createdEntityType: 'catalog_product' }
 
   const createInput: Record<string, unknown> = {
     organizationId: hCtx.organizationId,
@@ -87,18 +94,13 @@ async function executeCreateProductAction(
           tenantId: hCtx.tenantId,
           priceKindId: priceKind.id,
           currencyCode: payload.currencyCode,
-          unitPriceNet: Number(payload.unitPrice),
+          unitPriceNet: payload.unitPrice,
         })
       }
     } catch (priceErr) {
       logger.warn('catalog.inbox-action Failed to set price on default variant (non-fatal)', { err: priceErr })
     }
   }
-
-  await resolveProductDiscrepanciesInProposal(hCtx.em, action.proposalId, payload.title, result.productId, {
-    tenantId: hCtx.tenantId,
-    organizationId: hCtx.organizationId,
-  })
 
   return { createdEntityId: result.productId, createdEntityType: 'catalog_product' }
 }

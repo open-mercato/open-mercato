@@ -1,8 +1,16 @@
+import { DEFAULT_QUOTE_VALID_FOR_DAYS } from '../lib/quoteValidity'
 import { Collection, OptionalProps } from '@mikro-orm/core'
-import { Entity, Index, ManyToOne, OneToMany, PrimaryKey, Property, Unique } from '@mikro-orm/decorators/legacy'
+import { Embedded, Entity, Index, ManyToOne, OneToMany, PrimaryKey, Property, Unique } from '@mikro-orm/decorators/legacy'
+import { MoneyColumns } from '@open-mercato/shared/lib/db/moneyColumns'
+import { ExactDecimalType } from '@open-mercato/shared/lib/db/exactDecimalType'
 import { DEFAULT_ORDER_NUMBER_FORMAT, DEFAULT_QUOTE_NUMBER_FORMAT, type SalesDocumentNumberKind } from '../lib/documentNumberTokens'
 import type { ShipmentItemSnapshot } from '../lib/shipments/types'
 import type { SalesLineUomSnapshot } from '../lib/types'
+import type {
+  SalesOrderRecurrenceStatus,
+  SalesRecurrenceFrequency,
+  SalesRecurringCancelSettlement,
+} from '../lib/recurrence'
 
 export type SalesDocumentKind = 'order' | 'quote' | 'invoice' | 'credit_memo'
 export type SalesLineKind = 'product' | 'service' | 'shipping' | 'discount' | 'adjustment'
@@ -125,10 +133,10 @@ export class SalesShippingMethod {
   @Property({ name: 'estimated_transit_days', type: 'integer', nullable: true })
   estimatedTransitDays?: number | null
 
-  @Property({ name: 'base_rate_net', type: 'numeric', precision: 16, scale: 4, default: '0' })
+  @Property({ name: 'base_rate_net', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   baseRateNet: string = '0'
 
-  @Property({ name: 'base_rate_gross', type: 'numeric', precision: 16, scale: 4, default: '0' })
+  @Property({ name: 'base_rate_gross', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   baseRateGross: string = '0'
 
   @Property({ name: 'currency_code', type: 'text', nullable: true })
@@ -330,10 +338,14 @@ export class SalesTaxRate {
 @Index({ name: 'sales_orders_status_idx', properties: ['organizationId', 'tenantId', 'status'] })
 @Index({ name: 'sales_orders_fulfillment_status_idx', properties: ['organizationId', 'tenantId', 'fulfillmentStatus'] })
 @Index({ name: 'sales_orders_payment_status_idx', properties: ['organizationId', 'tenantId', 'paymentStatus'] })
+// Staff and support read orders by (tenant_id, external_reference); checkout's idempotency is
+// the document creation key (sales_document_creation_keys), never this column. Hash, not B-tree:
+// external_reference is unbounded text and a B-tree entry has a size limit; the lookup is equality-only.
+@Index({ name: 'sales_orders_external_reference_hash_idx', properties: ['externalReference'], type: 'hash' })
 @Unique({ name: 'sales_orders_number_unique', properties: ['organizationId', 'tenantId', 'orderNumber'] })
 export class SalesOrder {
   // Optional so existing `em.create(SalesOrder, ...)` callers keep compiling.
-  [OptionalProps]?: 'totalsMode'
+  [OptionalProps]?: 'totalsMode' | 'staffNotificationDeferred'
 
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -374,10 +386,13 @@ export class SalesOrder {
   @Property({ name: 'shipping_address_snapshot', type: 'jsonb', nullable: true })
   shippingAddressSnapshot?: Record<string, unknown> | null
 
+  @Property({ name: 'address_custom_values', type: 'jsonb', nullable: true, hidden: true })
+  addressCustomValues?: Record<string, unknown> | string | null
+
   @Property({ name: 'currency_code', type: 'text' })
   currencyCode!: string
 
-  @Property({ name: 'exchange_rate', type: 'numeric', precision: 18, scale: 8, nullable: true })
+  @Property({ name: 'exchange_rate', type: ExactDecimalType, columnType: 'numeric', nullable: true })
   exchangeRate?: string | null
 
   @Property({ name: 'status_entry_id', type: 'uuid', nullable: true })
@@ -431,43 +446,43 @@ export class SalesOrder {
   @Property({ name: 'internal_notes', type: 'text', nullable: true })
   internalNotes?: string | null
 
-  @Property({ name: 'subtotal_net_amount', type: 'numeric', precision: 18, scale: 4, default: '0' })
+  @Property({ name: 'subtotal_net_amount', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   subtotalNetAmount: string = '0'
 
-  @Property({ name: 'subtotal_gross_amount', type: 'numeric', precision: 18, scale: 4, default: '0' })
+  @Property({ name: 'subtotal_gross_amount', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   subtotalGrossAmount: string = '0'
 
-  @Property({ name: 'discount_total_amount', type: 'numeric', precision: 18, scale: 4, default: '0' })
+  @Property({ name: 'discount_total_amount', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   discountTotalAmount: string = '0'
 
-  @Property({ name: 'tax_total_amount', type: 'numeric', precision: 18, scale: 4, default: '0' })
+  @Property({ name: 'tax_total_amount', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   taxTotalAmount: string = '0'
 
-  @Property({ name: 'shipping_net_amount', type: 'numeric', precision: 18, scale: 4, default: '0' })
+  @Property({ name: 'shipping_net_amount', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   shippingNetAmount: string = '0'
 
-  @Property({ name: 'shipping_gross_amount', type: 'numeric', precision: 18, scale: 4, default: '0' })
+  @Property({ name: 'shipping_gross_amount', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   shippingGrossAmount: string = '0'
 
-  @Property({ name: 'surcharge_total_amount', type: 'numeric', precision: 18, scale: 4, default: '0' })
+  @Property({ name: 'surcharge_total_amount', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   surchargeTotalAmount: string = '0'
 
-  @Property({ name: 'grand_total_net_amount', type: 'numeric', precision: 18, scale: 4, default: '0' })
+  @Property({ name: 'grand_total_net_amount', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   grandTotalNetAmount: string = '0'
 
-  @Property({ name: 'grand_total_gross_amount', type: 'numeric', precision: 18, scale: 4, default: '0' })
+  @Property({ name: 'grand_total_gross_amount', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   grandTotalGrossAmount: string = '0'
 
   @Property({ name: 'totals_snapshot', type: 'jsonb', nullable: true })
   totalsSnapshot?: Record<string, unknown> | null
 
-  @Property({ name: 'paid_total_amount', type: 'numeric', precision: 18, scale: 4, default: '0' })
+  @Property({ name: 'paid_total_amount', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   paidTotalAmount: string = '0'
 
-  @Property({ name: 'refunded_total_amount', type: 'numeric', precision: 18, scale: 4, default: '0' })
+  @Property({ name: 'refunded_total_amount', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   refundedTotalAmount: string = '0'
 
-  @Property({ name: 'outstanding_amount', type: 'numeric', precision: 18, scale: 4, default: '0' })
+  @Property({ name: 'outstanding_amount', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   outstandingAmount: string = '0'
 
   /** `external`: the header totals are the caller's and never rebuilt; payment totals stay core-owned. */
@@ -476,6 +491,14 @@ export class SalesOrder {
 
   @Property({ name: 'line_item_count', type: 'integer', default: 0 })
   lineItemCount: number = 0
+
+  /** Identity of the latest cancellation, carried as `transitionId` by `sales.order.cancelled` and its replays. */
+  @Property({ name: 'cancellation_transition_id', type: 'uuid', nullable: true })
+  cancellationTransitionId?: string | null
+
+  /** Set by a create with `suppressStaffNotification`; the first confirmation clears it and sends the notification. */
+  @Property({ name: 'staff_notification_deferred', type: 'boolean', default: false })
+  staffNotificationDeferred: boolean = false
 
   @Property({ name: 'metadata', type: 'jsonb', nullable: true })
   metadata?: Record<string, unknown> | null
@@ -593,6 +616,9 @@ export class SalesOrderLine {
   @Property({ name: 'product_variant_id', type: 'uuid', nullable: true })
   productVariantId?: string | null
 
+  @Property({ name: 'service_id', type: 'uuid', nullable: true })
+  serviceId?: string | null
+
   @Property({ name: 'catalog_snapshot', type: 'jsonb', nullable: true })
   catalogSnapshot?: Record<string, unknown> | null
 
@@ -635,13 +661,13 @@ export class SalesOrderLine {
   @Property({ name: 'currency_code', type: 'text' })
   currencyCode!: string
 
-  @Property({ name: 'unit_price_net', type: 'numeric', precision: 18, scale: 4, default: '0' })
+  @Property({ name: 'unit_price_net', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   unitPriceNet: string = '0'
 
-  @Property({ name: 'unit_price_gross', type: 'numeric', precision: 18, scale: 4, default: '0' })
+  @Property({ name: 'unit_price_gross', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   unitPriceGross: string = '0'
 
-  @Property({ name: 'discount_amount', type: 'numeric', precision: 18, scale: 4, default: '0' })
+  @Property({ name: 'discount_amount', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   discountAmount: string = '0'
 
   @Property({ name: 'discount_percent', type: 'numeric', precision: 7, scale: 4, default: '0' })
@@ -650,13 +676,13 @@ export class SalesOrderLine {
   @Property({ name: 'tax_rate', type: 'numeric', precision: 7, scale: 4, default: '0' })
   taxRate: string = '0'
 
-  @Property({ name: 'tax_amount', type: 'numeric', precision: 18, scale: 4, default: '0' })
+  @Property({ name: 'tax_amount', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   taxAmount: string = '0'
 
-  @Property({ name: 'total_net_amount', type: 'numeric', precision: 18, scale: 4, default: '0' })
+  @Property({ name: 'total_net_amount', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   totalNetAmount: string = '0'
 
-  @Property({ name: 'total_gross_amount', type: 'numeric', precision: 18, scale: 4, default: '0' })
+  @Property({ name: 'total_gross_amount', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   totalGrossAmount: string = '0'
 
   /** `external`: amounts are the caller's; `discount_amount` is then signed. Matches the order's `totals_mode`. */
@@ -677,6 +703,24 @@ export class SalesOrderLine {
 
   @Property({ name: 'custom_field_set_id', type: 'uuid', nullable: true })
   customFieldSetId?: string | null
+
+  @Embedded(() => MoneyColumns, { prefix: 'omnibus_reference_net_', nullable: true })
+  omnibusReferenceNet?: MoneyColumns | null
+
+  @Embedded(() => MoneyColumns, { prefix: 'omnibus_reference_gross_', nullable: true })
+  omnibusReferenceGross?: MoneyColumns | null
+
+  @Property({ name: 'omnibus_promotion_anchor_at', type: Date, nullable: true })
+  omnibusPromotionAnchorAt?: Date | null
+
+  @Property({ name: 'omnibus_applicability_reason', type: 'text', nullable: true })
+  omnibusApplicabilityReason?: string | null
+
+  @Property({ name: 'is_personalized', type: 'boolean', nullable: true })
+  isPersonalized?: boolean | null
+
+  @Property({ name: 'personalization_reason', type: 'text', nullable: true })
+  personalizationReason?: string | null
 
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()
@@ -739,10 +783,10 @@ export class SalesOrderAdjustment {
   @Property({ name: 'rate', type: 'numeric', precision: 7, scale: 4, default: '0' })
   rate: string = '0'
 
-  @Property({ name: 'amount_net', type: 'numeric', precision: 18, scale: 4, default: '0' })
+  @Property({ name: 'amount_net', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   amountNet: string = '0'
 
-  @Property({ name: 'amount_gross', type: 'numeric', precision: 18, scale: 4, default: '0' })
+  @Property({ name: 'amount_gross', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   amountGross: string = '0'
 
   @Property({ name: 'currency_code', type: 'text', nullable: true })
@@ -767,7 +811,7 @@ export class SalesOrderAdjustment {
 @Entity({ tableName: 'sales_settings' })
 @Unique({ name: 'sales_settings_scope_unique', properties: ['organizationId', 'tenantId'] })
 export class SalesSettings {
-  [OptionalProps]?: 'createdAt' | 'updatedAt'
+  [OptionalProps]?: 'createdAt' | 'updatedAt' | 'defaultQuoteValidityDays'
 
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -783,6 +827,9 @@ export class SalesSettings {
 
   @Property({ name: 'quote_number_format', type: 'text', default: DEFAULT_QUOTE_NUMBER_FORMAT })
   quoteNumberFormat: string = DEFAULT_QUOTE_NUMBER_FORMAT
+
+  @Property({ name: 'default_quote_validity_days', type: 'integer', default: DEFAULT_QUOTE_VALID_FOR_DAYS })
+  defaultQuoteValidityDays: number = DEFAULT_QUOTE_VALID_FOR_DAYS
 
   @Property({ name: 'order_customer_editable_statuses', type: 'jsonb', nullable: true })
   orderCustomerEditableStatuses?: string[] | null
@@ -806,7 +853,7 @@ export class SalesSettings {
   properties: ['organizationId', 'tenantId', 'documentKind'],
 })
 export class SalesDocumentSequence {
-  [OptionalProps]?: 'createdAt' | 'updatedAt'
+  [OptionalProps]?: 'createdAt' | 'updatedAt' | 'usesCounter'
 
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -821,15 +868,14 @@ export class SalesDocumentSequence {
   documentKind!: SalesDocumentNumberKind
 
   /**
-   * @deprecated Since #5604 the authoritative counter is the Postgres sequence named after
-   * this row (`sales_docseq_<id without dashes>`); `nextval` on it is what issues document
-   * numbers. This column is retained for backward compatibility, is only refreshed by
-   * `setNextSequence` and by the down-migration, and must not be read as the current value —
-   * use `SalesDocumentNumberGenerator.peekSequences()`. Scheduled for removal one minor
-   * version after the deprecation window, per BACKWARD_COMPATIBILITY.md.
+   * @deprecated Read through `SalesDocumentNumberGenerator.peekSequences()`. This value can
+   * differ from the PostgreSQL sequence for series with `usesCounter` disabled.
    */
   @Property({ name: 'current_value', type: 'integer', default: 0 })
   currentValue: number = 0
+
+  @Property({ name: 'uses_counter', type: 'boolean', default: false })
+  usesCounter: boolean = false
 
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()
@@ -844,6 +890,9 @@ export class SalesDocumentSequence {
 @Entity({ tableName: 'sales_quotes' })
 @Index({ name: 'sales_quotes_scope_idx', properties: ['organizationId', 'tenantId'] })
 @Index({ name: 'sales_quotes_status_idx', properties: ['organizationId', 'tenantId', 'status'] })
+// Staff and support read quotes by (tenant_id, external_reference), as for orders; checkout's
+// idempotency is the document creation key. Hash for the same reason as SalesOrder's.
+@Index({ name: 'sales_quotes_external_reference_hash_idx', properties: ['externalReference'], type: 'hash' })
 @Unique({ name: 'sales_quotes_number_unique', properties: ['organizationId', 'tenantId', 'quoteNumber'] })
 @Unique({ name: 'sales_quotes_acceptance_token_unique', properties: ['acceptanceToken'] })
 export class SalesQuote {
@@ -891,6 +940,9 @@ export class SalesQuote {
 
   @Property({ name: 'shipping_address_snapshot', type: 'jsonb', nullable: true })
   shippingAddressSnapshot?: Record<string, unknown> | null
+
+  @Property({ name: 'address_custom_values', type: 'jsonb', nullable: true, hidden: true })
+  addressCustomValues?: Record<string, unknown> | string | null
 
   @Property({ name: 'currency_code', type: 'text' })
   currencyCode!: string
@@ -952,22 +1004,22 @@ export class SalesQuote {
   @Property({ name: 'payment_method_snapshot', type: 'jsonb', nullable: true })
   paymentMethodSnapshot?: Record<string, unknown> | null
 
-  @Property({ name: 'subtotal_net_amount', type: 'numeric', precision: 18, scale: 4, default: '0' })
+  @Property({ name: 'subtotal_net_amount', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   subtotalNetAmount: string = '0'
 
-  @Property({ name: 'subtotal_gross_amount', type: 'numeric', precision: 18, scale: 4, default: '0' })
+  @Property({ name: 'subtotal_gross_amount', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   subtotalGrossAmount: string = '0'
 
-  @Property({ name: 'discount_total_amount', type: 'numeric', precision: 18, scale: 4, default: '0' })
+  @Property({ name: 'discount_total_amount', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   discountTotalAmount: string = '0'
 
-  @Property({ name: 'tax_total_amount', type: 'numeric', precision: 18, scale: 4, default: '0' })
+  @Property({ name: 'tax_total_amount', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   taxTotalAmount: string = '0'
 
-  @Property({ name: 'grand_total_net_amount', type: 'numeric', precision: 18, scale: 4, default: '0' })
+  @Property({ name: 'grand_total_net_amount', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   grandTotalNetAmount: string = '0'
 
-  @Property({ name: 'grand_total_gross_amount', type: 'numeric', precision: 18, scale: 4, default: '0' })
+  @Property({ name: 'grand_total_gross_amount', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   grandTotalGrossAmount: string = '0'
 
   @Property({ name: 'totals_snapshot', type: 'jsonb', nullable: true })
@@ -996,6 +1048,9 @@ export class SalesQuote {
 
   @Property({ name: 'acceptance_token', type: 'text', nullable: true })
   acceptanceToken?: string | null
+
+  @Property({ name: 'approval_requirement', type: 'jsonb', nullable: true })
+  approvalRequirement?: Record<string, unknown> | null
 
   @Property({ name: 'sent_at', type: Date, nullable: true })
   sentAt?: Date | null
@@ -1054,6 +1109,9 @@ export class SalesQuoteLine {
   @Property({ name: 'product_variant_id', type: 'uuid', nullable: true })
   productVariantId?: string | null
 
+  @Property({ name: 'service_id', type: 'uuid', nullable: true })
+  serviceId?: string | null
+
   @Property({ name: 'catalog_snapshot', type: 'jsonb', nullable: true })
   catalogSnapshot?: Record<string, unknown> | null
 
@@ -1084,13 +1142,13 @@ export class SalesQuoteLine {
   @Property({ name: 'currency_code', type: 'text' })
   currencyCode!: string
 
-  @Property({ name: 'unit_price_net', type: 'numeric', precision: 18, scale: 4, default: '0' })
+  @Property({ name: 'unit_price_net', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   unitPriceNet: string = '0'
 
-  @Property({ name: 'unit_price_gross', type: 'numeric', precision: 18, scale: 4, default: '0' })
+  @Property({ name: 'unit_price_gross', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   unitPriceGross: string = '0'
 
-  @Property({ name: 'discount_amount', type: 'numeric', precision: 18, scale: 4, default: '0' })
+  @Property({ name: 'discount_amount', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   discountAmount: string = '0'
 
   @Property({ name: 'discount_percent', type: 'numeric', precision: 7, scale: 4, default: '0' })
@@ -1099,13 +1157,13 @@ export class SalesQuoteLine {
   @Property({ name: 'tax_rate', type: 'numeric', precision: 7, scale: 4, default: '0' })
   taxRate: string = '0'
 
-  @Property({ name: 'tax_amount', type: 'numeric', precision: 18, scale: 4, default: '0' })
+  @Property({ name: 'tax_amount', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   taxAmount: string = '0'
 
-  @Property({ name: 'total_net_amount', type: 'numeric', precision: 18, scale: 4, default: '0' })
+  @Property({ name: 'total_net_amount', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   totalNetAmount: string = '0'
 
-  @Property({ name: 'total_gross_amount', type: 'numeric', precision: 18, scale: 4, default: '0' })
+  @Property({ name: 'total_gross_amount', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   totalGrossAmount: string = '0'
 
   @Property({ name: 'configuration', type: 'jsonb', nullable: true })
@@ -1122,6 +1180,24 @@ export class SalesQuoteLine {
 
   @Property({ name: 'custom_field_set_id', type: 'uuid', nullable: true })
   customFieldSetId?: string | null
+
+  @Embedded(() => MoneyColumns, { prefix: 'omnibus_reference_net_', nullable: true })
+  omnibusReferenceNet?: MoneyColumns | null
+
+  @Embedded(() => MoneyColumns, { prefix: 'omnibus_reference_gross_', nullable: true })
+  omnibusReferenceGross?: MoneyColumns | null
+
+  @Property({ name: 'omnibus_promotion_anchor_at', type: Date, nullable: true })
+  omnibusPromotionAnchorAt?: Date | null
+
+  @Property({ name: 'omnibus_applicability_reason', type: 'text', nullable: true })
+  omnibusApplicabilityReason?: string | null
+
+  @Property({ name: 'is_personalized', type: 'boolean', nullable: true })
+  isPersonalized?: boolean | null
+
+  @Property({ name: 'personalization_reason', type: 'text', nullable: true })
+  personalizationReason?: string | null
 
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()
@@ -1175,10 +1251,10 @@ export class SalesQuoteAdjustment {
   @Property({ name: 'rate', type: 'numeric', precision: 7, scale: 4, default: '0' })
   rate: string = '0'
 
-  @Property({ name: 'amount_net', type: 'numeric', precision: 18, scale: 4, default: '0' })
+  @Property({ name: 'amount_net', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   amountNet: string = '0'
 
-  @Property({ name: 'amount_gross', type: 'numeric', precision: 18, scale: 4, default: '0' })
+  @Property({ name: 'amount_gross', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   amountGross: string = '0'
 
   @Property({ name: 'currency_code', type: 'text', nullable: true })
@@ -1246,10 +1322,10 @@ export class SalesShipment {
   @Property({ name: 'weight_unit', type: 'text', nullable: true })
   weightUnit?: string | null
 
-  @Property({ name: 'declared_value_net', type: 'numeric', precision: 18, scale: 4, nullable: true })
+  @Property({ name: 'declared_value_net', type: ExactDecimalType, columnType: 'numeric', nullable: true })
   declaredValueNet?: string | null
 
-  @Property({ name: 'declared_value_gross', type: 'numeric', precision: 18, scale: 4, nullable: true })
+  @Property({ name: 'declared_value_gross', type: ExactDecimalType, columnType: 'numeric', nullable: true })
   declaredValueGross?: string | null
 
   @Property({ name: 'currency_code', type: 'text', nullable: true })
@@ -1376,16 +1452,16 @@ export class SalesReturnLine {
   @Property({ name: 'quantity_returned', type: 'numeric', precision: 18, scale: 4, default: '0' })
   quantityReturned: string = '0'
 
-  @Property({ name: 'unit_price_net', type: 'numeric', precision: 18, scale: 4, default: '0' })
+  @Property({ name: 'unit_price_net', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   unitPriceNet: string = '0'
 
-  @Property({ name: 'unit_price_gross', type: 'numeric', precision: 18, scale: 4, default: '0' })
+  @Property({ name: 'unit_price_gross', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   unitPriceGross: string = '0'
 
-  @Property({ name: 'total_net_amount', type: 'numeric', precision: 18, scale: 4, default: '0' })
+  @Property({ name: 'total_net_amount', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   totalNetAmount: string = '0'
 
-  @Property({ name: 'total_gross_amount', type: 'numeric', precision: 18, scale: 4, default: '0' })
+  @Property({ name: 'total_gross_amount', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   totalGrossAmount: string = '0'
 
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
@@ -1433,28 +1509,28 @@ export class SalesInvoice {
   @Property({ name: 'currency_code', type: 'text' })
   currencyCode!: string
 
-  @Property({ name: 'subtotal_net_amount', type: 'numeric', precision: 18, scale: 4, default: '0' })
+  @Property({ name: 'subtotal_net_amount', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   subtotalNetAmount: string = '0'
 
-  @Property({ name: 'subtotal_gross_amount', type: 'numeric', precision: 18, scale: 4, default: '0' })
+  @Property({ name: 'subtotal_gross_amount', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   subtotalGrossAmount: string = '0'
 
-  @Property({ name: 'discount_total_amount', type: 'numeric', precision: 18, scale: 4, default: '0' })
+  @Property({ name: 'discount_total_amount', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   discountTotalAmount: string = '0'
 
-  @Property({ name: 'tax_total_amount', type: 'numeric', precision: 18, scale: 4, default: '0' })
+  @Property({ name: 'tax_total_amount', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   taxTotalAmount: string = '0'
 
-  @Property({ name: 'grand_total_net_amount', type: 'numeric', precision: 18, scale: 4, default: '0' })
+  @Property({ name: 'grand_total_net_amount', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   grandTotalNetAmount: string = '0'
 
-  @Property({ name: 'grand_total_gross_amount', type: 'numeric', precision: 18, scale: 4, default: '0' })
+  @Property({ name: 'grand_total_gross_amount', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   grandTotalGrossAmount: string = '0'
 
-  @Property({ name: 'paid_total_amount', type: 'numeric', precision: 18, scale: 4, default: '0' })
+  @Property({ name: 'paid_total_amount', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   paidTotalAmount: string = '0'
 
-  @Property({ name: 'outstanding_amount', type: 'numeric', precision: 18, scale: 4, default: '0' })
+  @Property({ name: 'outstanding_amount', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   outstandingAmount: string = '0'
 
   @Property({ name: 'metadata', type: 'jsonb', nullable: true })
@@ -1507,6 +1583,9 @@ export class SalesInvoiceLine {
   @Property({ name: 'kind', type: 'text', default: 'product' })
   kind: SalesLineKind = 'product'
 
+  @Property({ name: 'service_id', type: 'uuid', nullable: true })
+  serviceId?: string | null
+
   @Property({ name: 'name', type: 'text', nullable: true })
   name?: string | null
 
@@ -1534,13 +1613,13 @@ export class SalesInvoiceLine {
   @Property({ name: 'currency_code', type: 'text' })
   currencyCode!: string
 
-  @Property({ name: 'unit_price_net', type: 'numeric', precision: 18, scale: 4, default: '0' })
+  @Property({ name: 'unit_price_net', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   unitPriceNet: string = '0'
 
-  @Property({ name: 'unit_price_gross', type: 'numeric', precision: 18, scale: 4, default: '0' })
+  @Property({ name: 'unit_price_gross', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   unitPriceGross: string = '0'
 
-  @Property({ name: 'discount_amount', type: 'numeric', precision: 18, scale: 4, default: '0' })
+  @Property({ name: 'discount_amount', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   discountAmount: string = '0'
 
   @Property({ name: 'discount_percent', type: 'numeric', precision: 7, scale: 4, default: '0' })
@@ -1549,13 +1628,13 @@ export class SalesInvoiceLine {
   @Property({ name: 'tax_rate', type: 'numeric', precision: 7, scale: 4, default: '0' })
   taxRate: string = '0'
 
-  @Property({ name: 'tax_amount', type: 'numeric', precision: 18, scale: 4, default: '0' })
+  @Property({ name: 'tax_amount', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   taxAmount: string = '0'
 
-  @Property({ name: 'total_net_amount', type: 'numeric', precision: 18, scale: 4, default: '0' })
+  @Property({ name: 'total_net_amount', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   totalNetAmount: string = '0'
 
-  @Property({ name: 'total_gross_amount', type: 'numeric', precision: 18, scale: 4, default: '0' })
+  @Property({ name: 'total_gross_amount', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   totalGrossAmount: string = '0'
 
   @Property({ name: 'metadata', type: 'jsonb', nullable: true })
@@ -1603,19 +1682,19 @@ export class SalesCreditMemo {
   @Property({ name: 'currency_code', type: 'text' })
   currencyCode!: string
 
-  @Property({ name: 'subtotal_net_amount', type: 'numeric', precision: 18, scale: 4, default: '0' })
+  @Property({ name: 'subtotal_net_amount', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   subtotalNetAmount: string = '0'
 
-  @Property({ name: 'subtotal_gross_amount', type: 'numeric', precision: 18, scale: 4, default: '0' })
+  @Property({ name: 'subtotal_gross_amount', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   subtotalGrossAmount: string = '0'
 
-  @Property({ name: 'tax_total_amount', type: 'numeric', precision: 18, scale: 4, default: '0' })
+  @Property({ name: 'tax_total_amount', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   taxTotalAmount: string = '0'
 
-  @Property({ name: 'grand_total_net_amount', type: 'numeric', precision: 18, scale: 4, default: '0' })
+  @Property({ name: 'grand_total_net_amount', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   grandTotalNetAmount: string = '0'
 
-  @Property({ name: 'grand_total_gross_amount', type: 'numeric', precision: 18, scale: 4, default: '0' })
+  @Property({ name: 'grand_total_gross_amount', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   grandTotalGrossAmount: string = '0'
 
   @Property({ name: 'metadata', type: 'jsonb', nullable: true })
@@ -1665,6 +1744,12 @@ export class SalesCreditMemoLine {
   @Property({ name: 'line_number', type: 'integer', default: 0 })
   lineNumber: number = 0
 
+  @Property({ name: 'kind', type: 'text', default: 'product' })
+  kind: SalesLineKind = 'product'
+
+  @Property({ name: 'service_id', type: 'uuid', nullable: true })
+  serviceId?: string | null
+
   @Property({ name: 'name', type: 'text', nullable: true })
   name?: string | null
 
@@ -1692,22 +1777,22 @@ export class SalesCreditMemoLine {
   @Property({ name: 'currency_code', type: 'text' })
   currencyCode!: string
 
-  @Property({ name: 'unit_price_net', type: 'numeric', precision: 18, scale: 4, default: '0' })
+  @Property({ name: 'unit_price_net', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   unitPriceNet: string = '0'
 
-  @Property({ name: 'unit_price_gross', type: 'numeric', precision: 18, scale: 4, default: '0' })
+  @Property({ name: 'unit_price_gross', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   unitPriceGross: string = '0'
 
   @Property({ name: 'tax_rate', type: 'numeric', precision: 7, scale: 4, default: '0' })
   taxRate: string = '0'
 
-  @Property({ name: 'tax_amount', type: 'numeric', precision: 18, scale: 4, default: '0' })
+  @Property({ name: 'tax_amount', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   taxAmount: string = '0'
 
-  @Property({ name: 'total_net_amount', type: 'numeric', precision: 18, scale: 4, default: '0' })
+  @Property({ name: 'total_net_amount', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   totalNetAmount: string = '0'
 
-  @Property({ name: 'total_gross_amount', type: 'numeric', precision: 18, scale: 4, default: '0' })
+  @Property({ name: 'total_gross_amount', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   totalGrossAmount: string = '0'
 
   @Property({ name: 'metadata', type: 'jsonb', nullable: true })
@@ -1717,6 +1802,11 @@ export class SalesCreditMemoLine {
 @Entity({ tableName: 'sales_payments' })
 @Index({ name: 'sales_payments_scope_idx', properties: ['order', 'organizationId', 'tenantId'] })
 @Index({ name: 'sales_payments_status_idx', properties: ['organizationId', 'tenantId', 'status'] })
+@Index({
+  name: 'sales_payments_order_operation_key_unique',
+  expression:
+    'create unique index "sales_payments_order_operation_key_unique" on "sales_payments" ("order_id", "operation_key") where "operation_key" is not null',
+})
 export class SalesPayment {
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -1736,22 +1826,25 @@ export class SalesPayment {
   @Property({ name: 'payment_reference', type: 'text', nullable: true })
   paymentReference?: string | null
 
+  @Property({ name: 'operation_key', type: 'text', nullable: true })
+  operationKey?: string | null
+
   @Property({ name: 'status_entry_id', type: 'uuid', nullable: true })
   statusEntryId?: string | null
 
   @Property({ name: 'status', type: 'text', nullable: true })
   status?: string | null
 
-  @Property({ name: 'amount', type: 'numeric', precision: 18, scale: 4, default: '0' })
+  @Property({ name: 'amount', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   amount: string = '0'
 
   @Property({ name: 'currency_code', type: 'text' })
   currencyCode!: string
 
-  @Property({ name: 'captured_amount', type: 'numeric', precision: 18, scale: 4, default: '0' })
+  @Property({ name: 'captured_amount', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   capturedAmount: string = '0'
 
-  @Property({ name: 'refunded_amount', type: 'numeric', precision: 18, scale: 4, default: '0' })
+  @Property({ name: 'refunded_amount', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   refundedAmount: string = '0'
 
   @Property({ name: 'received_at', type: Date, nullable: true })
@@ -1779,6 +1872,92 @@ export class SalesPayment {
   allocations = new Collection<SalesPaymentAllocation>(this)
 }
 
+// Reserves a payment operation key for life. Rows are never deleted: removing the
+// payment only clears payment_id. Plain uuid columns, because orders and payments
+// are hard-deleted while the ledger outlives both.
+@Entity({ tableName: 'sales_payment_operation_keys' })
+@Index({ name: 'sales_payment_operation_keys_scope_idx', properties: ['tenantId', 'organizationId', 'orderId'] })
+@Unique({ name: 'sales_payment_operation_keys_order_key_unique', properties: ['orderId', 'operationKey'] })
+@Unique({ name: 'sales_payment_operation_keys_original_payment_unique', properties: ['originalPaymentId'] })
+export class SalesPaymentOperationKey {
+  [OptionalProps]?: 'paymentId' | 'createdAt' | 'updatedAt'
+
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @Property({ name: 'organization_id', type: 'uuid' })
+  organizationId!: string
+
+  @Property({ name: 'order_id', type: 'uuid' })
+  orderId!: string
+
+  @Property({ name: 'operation_key', type: 'text' })
+  operationKey!: string
+
+  @Property({ name: 'payment_id', type: 'uuid', nullable: true })
+  paymentId?: string | null
+
+  @Property({ name: 'original_payment_id', type: 'uuid' })
+  originalPaymentId!: string
+
+  @Embedded(() => MoneyColumns, { prefix: 'amount_' })
+  amount!: MoneyColumns
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
+
+  @Property({ name: 'updated_at', type: Date, onUpdate: () => new Date() })
+  updatedAt: Date = new Date()
+}
+
+export type SalesDocumentCreationKeyKind = 'order' | 'quote'
+
+export type SalesDocumentCreationKeyState = 'created' | 'removed' | 'retired'
+
+// Reserves a document creation key for life. Rows are never deleted: removing the
+// document sets state 'removed' and keeps document_id. Plain uuid columns, because
+// orders and quotes are hard-deleted while the ledger outlives them.
+@Entity({ tableName: 'sales_document_creation_keys' })
+@Unique({ name: 'sales_document_creation_keys_scope_key_unique', properties: ['tenantId', 'organizationId', 'creationKey'] })
+@Index({
+  name: 'sales_document_creation_keys_document_unique',
+  expression:
+    'create unique index "sales_document_creation_keys_document_unique" on "sales_document_creation_keys" ("document_kind", "document_id") where "document_id" is not null',
+})
+export class SalesDocumentCreationKey {
+  [OptionalProps]?: 'documentId' | 'createdAt' | 'updatedAt'
+
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @Property({ name: 'organization_id', type: 'uuid' })
+  organizationId!: string
+
+  @Property({ name: 'creation_key', type: 'text' })
+  creationKey!: string
+
+  @Property({ name: 'document_kind', type: 'text' })
+  documentKind!: SalesDocumentCreationKeyKind
+
+  @Property({ name: 'document_id', type: 'uuid', nullable: true })
+  documentId?: string | null
+
+  @Property({ name: 'state', type: 'text' })
+  state!: SalesDocumentCreationKeyState
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
+
+  @Property({ name: 'updated_at', type: Date, onUpdate: () => new Date() })
+  updatedAt: Date = new Date()
+}
+
 @Entity({ tableName: 'sales_payment_allocations' })
 @Index({ name: 'sales_payment_allocations_scope_idx', properties: ['payment', 'organizationId', 'tenantId'] })
 @Index({ name: 'sales_payment_allocations_order_idx', properties: ['order'] })
@@ -1802,7 +1981,7 @@ export class SalesPaymentAllocation {
   @Property({ name: 'tenant_id', type: 'uuid' })
   tenantId!: string
 
-  @Property({ name: 'amount', type: 'numeric', precision: 18, scale: 4, default: '0' })
+  @Property({ name: 'amount', type: ExactDecimalType, columnType: 'numeric', default: '0' })
   amount: string = '0'
 
   @Property({ name: 'currency_code', type: 'text' })
@@ -1867,6 +2046,9 @@ export class SalesNote {
 @Index({ name: 'sales_document_addresses_order_idx', properties: ['order'] })
 @Index({ name: 'sales_document_addresses_quote_idx', properties: ['quote'] })
 export class SalesDocumentAddress {
+  @Property({ name: 'custom_values', type: 'jsonb', nullable: true, hidden: true })
+  customValues?: Record<string, unknown> | string | null
+
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
 
@@ -2006,6 +2188,166 @@ export class SalesDocumentTagAssignment {
 
   @ManyToOne(() => SalesQuote, { fieldName: 'quote_id', nullable: true })
   quote?: SalesQuote | null
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
+
+  @Property({ name: 'updated_at', type: Date, onUpdate: () => new Date() })
+  updatedAt: Date = new Date()
+}
+
+@Entity({ tableName: 'sales_quote_recurrences' })
+@Index({ name: 'sales_quote_recurrences_scope_idx', properties: ['organizationId', 'tenantId'] })
+@Unique({ name: 'sales_quote_recurrences_quote_unique', properties: ['quote'] })
+export class SalesQuoteRecurrence {
+  [OptionalProps]?: 'createdAt' | 'updatedAt'
+
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'organization_id', type: 'uuid' })
+  organizationId!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @ManyToOne(() => SalesQuote, { fieldName: 'quote_id', deleteRule: 'cascade' })
+  quote!: SalesQuote
+
+  @Property({ name: 'frequency', type: 'text' })
+  frequency!: SalesRecurrenceFrequency
+
+  @Property({ name: 'starts_on', type: 'date' })
+  startsOn!: string
+
+  @Property({ name: 'anchor_day', type: 'integer', nullable: true })
+  anchorDay?: number | null
+
+  @Property({ name: 'period_count', type: 'integer', nullable: true })
+  periodCount?: number | null
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
+
+  @Property({ name: 'updated_at', type: Date, onUpdate: () => new Date() })
+  updatedAt: Date = new Date()
+}
+
+@Entity({ tableName: 'sales_order_recurrences' })
+@Index({ name: 'sales_order_recurrences_org_status_idx', properties: ['organizationId', 'status'] })
+@Index({ name: 'sales_order_recurrences_due_idx', properties: ['status', 'nextInvoiceOn'] })
+@Unique({ name: 'sales_order_recurrences_order_unique', properties: ['orderId'] })
+export class SalesOrderRecurrence {
+  [OptionalProps]?: 'createdAt' | 'updatedAt' | 'nextPeriodIndex' | 'status' | 'scheduleVersion'
+
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'organization_id', type: 'uuid' })
+  organizationId!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @Property({ name: 'order_id', type: 'uuid' })
+  orderId!: string
+
+  @Property({ name: 'frequency', type: 'text' })
+  frequency!: SalesRecurrenceFrequency
+
+  @Property({ name: 'starts_on', type: 'date' })
+  startsOn!: string
+
+  @Property({ name: 'anchor_day', type: 'integer', nullable: true })
+  anchorDay?: number | null
+
+  @Property({ name: 'period_count', type: 'integer', nullable: true })
+  periodCount?: number | null
+
+  @Property({ name: 'ends_on', type: 'date', nullable: true })
+  endsOn?: string | null
+
+  @Property({ name: 'next_period_index', type: 'integer', default: 0 })
+  nextPeriodIndex: number = 0
+
+  @Property({ name: 'next_invoice_on', type: 'date' })
+  nextInvoiceOn!: string
+
+  @Property({ name: 'status', type: 'text', default: 'scheduled' })
+  status: SalesOrderRecurrenceStatus = 'scheduled'
+
+  @Property({ name: 'schedule_version', type: 'integer', default: 1 })
+  scheduleVersion: number = 1
+
+  @Property({ name: 'cancel_requested_at', type: Date, nullable: true })
+  cancelRequestedAt?: Date | null
+
+  @Property({ name: 'cancel_effective_on', type: 'date', nullable: true })
+  cancelEffectiveOn?: string | null
+
+  @Property({ name: 'cancel_settlement', type: 'text', nullable: true })
+  cancelSettlement?: SalesRecurringCancelSettlement | null
+
+  @Property({ name: 'cancelled_by_user_id', type: 'uuid', nullable: true })
+  cancelledByUserId?: string | null
+
+  @Property({ name: 'cancel_idempotency_key', type: 'text', nullable: true })
+  cancelIdempotencyKey?: string | null
+
+  @Property({ name: 'cancel_result', type: 'jsonb', nullable: true })
+  cancelResult?: { creditMemoIds: string[] } | null
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
+
+  @Property({ name: 'updated_at', type: Date, onUpdate: () => new Date() })
+  updatedAt: Date = new Date()
+
+  @Property({ name: 'deleted_at', type: Date, nullable: true })
+  deletedAt?: Date | null
+}
+
+@Entity({ tableName: 'sales_recurring_periods' })
+@Index({ name: 'sales_recurring_periods_scope_idx', properties: ['organizationId', 'tenantId'] })
+@Unique({ name: 'sales_recurring_periods_order_period_unique', properties: ['order', 'periodIndex'] })
+export class SalesRecurringPeriod {
+  [OptionalProps]?: 'createdAt' | 'updatedAt' | 'billedFactor'
+
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'organization_id', type: 'uuid' })
+  organizationId!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @ManyToOne(() => SalesOrder, { fieldName: 'order_id' })
+  order!: SalesOrder
+
+  @Property({ name: 'period_index', type: 'integer' })
+  periodIndex!: number
+
+  @Property({ name: 'period_start', type: 'date' })
+  periodStart!: string
+
+  @Property({ name: 'period_end', type: 'date' })
+  periodEnd!: string
+
+  @ManyToOne(() => SalesInvoice, { fieldName: 'invoice_id', nullable: true })
+  invoice?: SalesInvoice | null
+
+  @Property({ name: 'billed_factor', type: 'numeric', precision: 5, scale: 4, default: 1 })
+  billedFactor: string = '1'
+
+  @ManyToOne(() => SalesCreditMemo, { fieldName: 'credit_memo_id', nullable: true })
+  creditMemo?: SalesCreditMemo | null
+
+  @Property({ name: 'credited_factor', type: 'numeric', precision: 5, scale: 4, nullable: true })
+  creditedFactor?: string | null
+
+  @Property({ name: 'events_emitted_at', type: Date, nullable: true })
+  eventsEmittedAt?: Date | null
 
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()

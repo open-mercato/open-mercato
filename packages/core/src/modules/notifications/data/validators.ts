@@ -4,6 +4,16 @@ import { isSafeNotificationHref } from '../lib/safeHref'
 export const notificationStatusSchema = z.enum(['unread', 'read', 'actioned', 'dismissed'])
 export const notificationSeveritySchema = z.enum(['info', 'warning', 'success', 'error'])
 
+export const legacyCommandCleanupOptionsSchema = z.object({
+  tenant: z.string().uuid(),
+  org: z.string().uuid().optional(),
+  before: z.string().datetime({ offset: true }).refine((value) => Date.parse(value) <= Date.now()),
+  limit: z.coerce.number().int().min(1).max(100).default(100),
+  apply: z.boolean().default(false),
+}).strict()
+
+export type LegacyCommandCleanupOptions = z.infer<typeof legacyCommandCleanupOptionsSchema>
+
 export const safeRelativeHrefSchema = z.string().min(1).refine(
   (href) => isSafeNotificationHref(href),
   { message: 'Href must be a same-origin relative path starting with /' }
@@ -112,9 +122,17 @@ const notificationDeliveryStrategySchema = z.object({
   enabled: z.boolean().optional(),
 })
 
+const notificationEmailAddressSchema = z.string()
+  .regex(/^[^\r\n]*$/)
+  .trim()
+  .refine((value) => {
+    const namedAddress = /^[^<>]+<([^<>]+)>$/.exec(value)
+    return z.string().email().safeParse(namedAddress?.[1]?.trim() ?? value).success
+  })
+
 const notificationDeliveryEmailSchema = notificationDeliveryStrategySchema.extend({
-  from: z.string().trim().min(1).optional(),
-  replyTo: z.string().trim().min(1).optional(),
+  from: notificationEmailAddressSchema.optional(),
+  replyTo: notificationEmailAddressSchema.optional(),
   subjectPrefix: z.string().trim().min(1).optional(),
 })
 
@@ -126,7 +144,7 @@ export const notificationDeliveryConfigSchema = z.object({
   appUrl: z.string().url().optional(),
   panelPath: safeRelativeHrefSchema.optional(),
   strategies: z.object({
-    database: notificationDeliveryStrategySchema.optional(),
+    database: notificationDeliveryStrategySchema.extend({ enabled: z.literal(true).optional() }).optional(),
     email: notificationDeliveryEmailSchema.optional(),
     custom: z.record(z.string(), notificationDeliveryCustomSchema).optional(),
   }).optional(),

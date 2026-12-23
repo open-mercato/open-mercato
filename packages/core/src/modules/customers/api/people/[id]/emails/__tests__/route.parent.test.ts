@@ -1,5 +1,7 @@
 /** @jest-environment node */
 
+const mockValidateMutation = jest.fn(async () => ({ ok: true, shouldRunAfterSuccess: false }))
+const mockAfterMutationSuccess = jest.fn()
 const mockEm = { fork: jest.fn(() => mockEm) }
 const mockSendAsUser = jest.fn(async () => ({ ok: true, messageId: 'm1', threadId: 't1' }))
 const mockUserHasAllFeatures = jest.fn(async () => true)
@@ -9,6 +11,7 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({ getAuthFromRequest: j
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => ({
     resolve: (token: string) => {
+      if (token === 'crudMutationGuardService') return { validateMutation: mockValidateMutation, afterMutationSuccess: mockAfterMutationSuccess }
       if (token === 'em') return mockEm
       if (token === 'communicationChannelsSendAsUser') return mockSendAsUser
       if (token === 'rbacService') return { userHasAllFeatures: mockUserHasAllFeatures }
@@ -27,11 +30,6 @@ jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => 
   resolveOrganizationScopeForRequest: jest.fn(),
 }))
 
-jest.mock('@open-mercato/shared/lib/crud/mutation-guard', () => ({
-  validateCrudMutationGuard: jest.fn(async () => ({ ok: true, shouldRunAfterSuccess: false })),
-  runCrudMutationGuardAfterSuccess: jest.fn(async () => {}),
-}))
-
 jest.mock('@open-mercato/core/modules/customers/lib/conversationShares', () => ({
   listGrantsForViewerOnPerson: jest.fn(async () => [{ personEntityId: 'p', ownerUserId: 'owner-1' }]),
   listSharedChannelIds: jest.fn(async () => ['channel-shared']),
@@ -44,7 +42,6 @@ jest.mock('@open-mercato/core/modules/customers/lib/personEmailThreads', () => (
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { validateCrudMutationGuard } from '@open-mercato/shared/lib/crud/mutation-guard'
 import {
   listGrantsForViewerOnPerson,
   listSharedChannelIds,
@@ -117,7 +114,7 @@ describe('POST person emails — reply parent must be on the Person email histor
 
     expect(response.status).toBe(404)
     expect(await response.json()).toEqual({ error: 'The email you are replying to was not found' })
-    expect(validateCrudMutationGuard).not.toHaveBeenCalled()
+    expect(mockValidateMutation).not.toHaveBeenCalled()
     expect(mockSendAsUser).not.toHaveBeenCalled()
   })
 

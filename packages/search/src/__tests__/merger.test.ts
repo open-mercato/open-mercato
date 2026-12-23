@@ -300,3 +300,24 @@ describe('merger', () => {
     })
   })
 })
+
+describe('mergeAndRankResults partialMatch (#11484)', () => {
+  const base = { entityId: 'customers:customer_person_profile' as never, score: 1 }
+
+  it('keeps the flag only when every strategy that found the record matched partially', () => {
+    const merged = mergeAndRankResults(
+      [
+        { ...base, recordId: 'partial-only', source: 'tokens', partialMatch: true },
+        { ...base, recordId: 'confirmed', source: 'tokens', partialMatch: true },
+        { ...base, recordId: 'confirmed', source: 'fulltext' },
+        { ...base, recordId: 'full', source: 'fulltext' },
+      ],
+      DEFAULT_CONFIG,
+    )
+    const byId = new Map(merged.map((result) => [result.recordId, result]))
+
+    expect(byId.get('partial-only')?.partialMatch).toBe(true)
+    expect(byId.get('confirmed')?.partialMatch).toBeUndefined()
+    expect(byId.get('full')?.partialMatch).toBeUndefined()
+  })
+})

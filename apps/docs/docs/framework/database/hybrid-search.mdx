@@ -22,16 +22,16 @@ The three built-in strategy ids are declared in `packages/shared/src/modules/sea
 export type SearchStrategyId = 'tokens' | 'vector' | 'fulltext' | (string & Record<string, never>)
 ```
 
-`FullTextSearchStrategy` is backed by a pluggable **fulltext driver**; today the only implemented driver is Meilisearch (`createFulltextDriver()` returns it when `MEILISEARCH_HOST` is set). The DI wiring registers each strategy that is not skipped:
+`FullTextSearchStrategy` is backed by an app-owned pluggable **full-text provider** registered in `src/providers/fulltext.ts` (see [Infrastructure providers](../../architecture/infrastructure-providers#full-text-search-providers)). The stock MIT driver is extracted into `@open-mercato/fulltext-meilisearch` (`open-mercato/meilisearch`, legacy alias `meilisearch`) and activates automatically when `MEILISEARCH_HOST` is set and `FULLTEXT_DRIVER` is unset. Commercial Enterprise adapters (`@open-mercato/enterprise-search-{algolia,aws-opensearch,azure-ai-search,gcp-vertex-ai-search}`) and custom third-party providers plug into the same contract via `FULLTEXT_DRIVER`. The DI wiring registers each strategy that is not skipped:
 
 ```ts title="packages/search/src/di.ts (simplified)"
 export function registerSearchModule(container: SearchContainer, options?: SearchModuleOptions): void {
   const strategies: SearchStrategy[] = []
 
-  // Token strategy (always available) — Postgres search_tokens via Kysely
+  // Token strategy (always available) — compact keyed Postgres search_tokens via Kysely
   if (!options?.skipTokens) {
     const db = container.resolve<EntityManager>('em').getKysely()
-    strategies.push(new TokenSearchStrategy(db))
+    strategies.push(new TokenSearchStrategy(db, { encryptionService, kmsService }))
   }
 
   // Vector strategy (registered even if not yet available; checked lazily at search time)
@@ -41,10 +41,10 @@ export function registerSearchModule(container: SearchContainer, options?: Searc
     strategies.push(new VectorSearchStrategy(embeddingService, drivers[0]))
   }
 
-  // Fulltext strategy — wraps a pluggable driver (Meilisearch today)
-  if (!options?.skipFulltext) {
-    const fulltextDriver = createFulltextDriver({ host: process.env.MEILISEARCH_HOST, /* ... */ })
-    if (fulltextDriver) strategies.push(new FullTextSearchStrategy(fulltextDriver))
+  // Fulltext strategy — wraps the active app-registered FullTextSearchDriver (stock: @open-mercato/fulltext-meilisearch)
+  if (!options?.skipFulltext && options?.fulltextProvider) {
+    const { driver, definition, probe } = options.fulltextProvider
+    strategies.push(new FullTextSearchStrategy(driver, { fieldPolicyResolver, encryptionMapResolver }, definition.capabilities, probe))
   }
 
   const searchService = new SearchService({
@@ -60,7 +60,10 @@ export function registerSearchModule(container: SearchContainer, options?: Searc
   container.register({
     searchService: asValue(searchService),
     searchStrategies: asValue(strategies),
-    searchIndexer: asValue(new SearchIndexer(searchService, options?.moduleConfigs ?? [])),
+    searchIndexer: asValue(new SearchIndexer(searchService, options?.moduleConfigs ?? [], {
+      // without it, every custom field is left out of buildSource / formatResult / resolveUrl / resolveLinks
+      encryptedCustomFieldKeysResolver: createEncryptedCustomFieldKeysResolver(container.resolve<EntityManager>('em').getKysely()),
+    })),
   })
 }
 ```
@@ -71,8 +74,8 @@ The strategy layer is the **read** interface. Writes land in three independent p
 
 | Store | Backend | Owned by | Written by | Read by |
 |-------|---------|----------|------------|---------|
-| **`search_tokens`** | Postgres table | **query_index** module | The tokenizer during projection (`buildSearchTokenRows` / `replaceSearchTokensForRecord` in `query_index/lib/search-tokens.ts`) | `TokenSearchStrategy` **and directly by list-API routes** |
-| **Fulltext** | Meilisearch | **@open-mercato/search** | The fulltext driver, driven by the `fulltext-indexing` queue/worker | `FullTextSearchStrategy` |
+| **`search_tokens`** | Postgres table (compact keyed `int8` HMAC + `smallint` entity-type / `integer` field dicts) | **query_index** module | The tokenizer during projection (`replaceSearchTokensForRecord` / `replaceSearchTokensForBatch` in `query_index/lib/search-tokens.ts`) | `TokenSearchStrategy` (3-arm `UNION ALL` incl. declarative `tokenParentSource` & global catalogues) **and directly by list-API routes** via `@open-mercato/shared/lib/search/tokenLookup` |
+| **Fulltext** | App-registered full-text provider (default: `@open-mercato/fulltext-meilisearch`) | **@open-mercato/search** | The active full-text provider driver, driven by the `fulltext-indexing` queue/worker | `FullTextSearchStrategy` |
 | **Vector** | pgvector / qdrant / chromadb | **@open-mercato/search** + query_index | `VectorSearchStrategy.index` via the `vector-indexing` queue; embeddings from an `EmbeddingService` | `VectorSearchStrategy` |
 
 **Key invariant: rebuilding one store does not rebuild the others.** They have separate population pipelines, described next.
@@ -111,7 +114,7 @@ There are **three separate reindex entry points, each covering a different subse
 |-------------|----------|------------------------|
 | **CLI** `yarn mercato search reindex` | `entity_indexes` projection + **`search_tokens`** + emits **vector** events | **No** |
 | **Core API** `POST /api/query_index/reindex` (feature `query_index.reindex`) | Same `reindexEntity` path — projection + tokens + vector | **No** |
-| **Search API** `POST /api/search/reindex` (feature `search.reindex`) | Recreates and repopulates the **Meilisearch** index | **Yes — the only fulltext bulk path** |
+| **Search API** `POST /api/search/reindex` (feature `search.reindex`) | Clears and repopulates the reindexed scope in the **Meilisearch** index (the whole tenant index only for an unscoped full reindex) | **Yes — the only fulltext bulk path** |
 | **Vector API** `POST /api/search/embeddings/reindex` (feature `search.manage`) | Vector store only | No |
 
 :::warning The `search reindex` trap
@@ -125,7 +128,7 @@ Which store answers which query:
 - **Global search / Cmd+K** (`GET /api/search/global`) — uses the tenant's saved strategy set (default `['fulltext','vector','tokens']`). Fulltext (Meilisearch) is the intended fuzzy/typo-tolerant backend; tokens participate as an always-available fallback. `GET /api/search` additionally accepts a `strategies` override.
 - **AI assistant** (`search.hybrid_search`) — resolves the same `SearchService`.
 - **DataTable list / column filters** — do **not** go through `SearchService`. Each list route (customers, auth users, customer_accounts, messages) queries **`search_tokens` directly**, because searchable PII columns are **encrypted at rest** and `ILIKE` on ciphertext cannot match plaintext. This is why the token index must exist even when Meilisearch is configured.
-- **Exact-match on encrypted PII** (`fieldPolicy.hashOnly`: email, phone, tax_id) — served by token-hash presence, plus a dedicated `emailHash` column for email.
+- **Lookup on encrypted PII** (email, phone, tax ID) — uses token hashes for text search and dedicated hash columns, such as `emailHash`, for exact equality where available.
 
 ## Declaring Searchable Entities
 
@@ -179,10 +182,11 @@ export default searchConfig
 | Callback | Purpose |
 |----------|---------|
 | `buildSource` | Returns text to index and optional presenter metadata |
+| `shouldIndex` | Optional per-record gate. Return `false` for a record that must not be searchable (for example a customer profile whose parent is soft-deleted); the search indexer removes it from every strategy (tokens, fulltext, vector) and the query index deletes its search tokens instead of writing them. A throw counts as `false` (fail closed) |
 | `formatResult` | Shapes the result payload for UI consumers |
 | `resolveUrl` | Primary URL when a result is clicked |
 | `resolveLinks` | Additional action links (edit, view) |
-| `fieldPolicy` | Controls which fields go to external providers |
+| `fieldPolicy` | Controls fulltext and vector field selection and declares supported token-policy overrides |
 
 ## Strategy Interface
 
@@ -208,8 +212,10 @@ interface SearchStrategy {
 
 Reads the Postgres `search_tokens` table (hashed tokens) via Kysely. Always available, works with encrypted data.
 
+Each query word is looked up as one full-word hash, which also matches longer indexed words it prefixes (`smi` finds `Smith`). A record should hold every query word. The strategy returns those full matches first and, after them on the same page, the records matching only some of the words, each marked `partialMatch: true`. `SearchService.search` runs its per-record visibility filters (`filterResults`) on merged results, then keeps the visible token partial rows only when no visible full token match remains, using `preferFullMatches` from `@open-mercato/shared/lib/search/partialMatch`. Hits from fulltext or vector neither hide the tokens partial matches nor count as tokens full matches; a record another engine also found loses the flag in the merge; a caller of the strategy itself MUST apply it after its own filters, or a full match the viewer cannot see would hide every partial match they can. The search UIs and the storefront `suggest` response use the flag to say the results are partial. At most `OM_SEARCH_MAX_QUERY_TERMS` (default 10) words are looked up.
+
 ```ts
-const strategy = new TokenSearchStrategy(db)
+const strategy = new TokenSearchStrategy(db, { encryptionService, kmsService })
 await strategy.search('john doe', { tenantId: 'tenant-123' })
 ```
 
@@ -224,11 +230,15 @@ await strategy.search('customer support issues', { tenantId: 'tenant-123' })
 
 ### FullTextSearchStrategy (id `fulltext`, priority 30)
 
-Wraps a pluggable `FullTextSearchDriver` for fast full-text fuzzy search with typo tolerance. The only implemented driver today is Meilisearch (chosen automatically when `MEILISEARCH_HOST` is set).
+Wraps a pluggable `FullTextSearchDriver` resolved from `src/providers/fulltext.ts` for fast full-text fuzzy search with typo tolerance. The stock MIT package is `@open-mercato/fulltext-meilisearch` (`open-mercato/meilisearch`, activated automatically when `MEILISEARCH_HOST` is set or explicitly via `FULLTEXT_DRIVER`). Host-side field policy (`fieldPolicy.excluded`, `fieldPolicy.hashOnly`, `SEARCH_EXCLUDE_ENCRYPTED_FIELDS`) and row-level authorization (`aclFeatures`, `filterResults`) execute in `@open-mercato/search` so adapters remain process-scoped singletons and sensitive fields never leave PostgreSQL.
 
 ```ts
-const driver = createFulltextDriver({
-  host: process.env.MEILISEARCH_HOST,
+// Register providers in src/providers/fulltext.ts (generated into .mercato/generated/fulltext-providers.generated.ts)
+// Direct legacy construction remains supported for standalone callers:
+import { createMeilisearchDriver } from '@open-mercato/search/fulltext'
+
+const driver = createMeilisearchDriver({
+  host: process.env.MEILISEARCH_HOST!,
   apiKey: process.env.MEILISEARCH_API_KEY,
 })
 const strategy = new FullTextSearchStrategy(driver)
@@ -257,13 +267,13 @@ A strategy that fails or is unavailable is skipped, not fatal; if none are avail
 
 ## Field Policy
 
-Per-entity `fieldPolicy` controls which fields reach which store:
+The `searchable`, `hashOnly`, and `excluded` settings control plaintext field selection for fulltext indexing and vector fallback text.
 
-- `searchable` — fuzzy-indexed (Meilisearch / vector text).
-- `hashOnly` — hashed into `search_tokens` for exact/prefix match without exposing plaintext (email, phone, tax_id).
-- `excluded` — never indexed anywhere (passwords, secrets, government ids).
+- `searchable` allows selected fields through the plaintext field filter.
+- `hashOnly` omits fields from plaintext field selection for hash-based lookup. Use a configured hash column for exact equality where available.
+- `excluded` omits fields from fulltext and vector field selection. Keep sensitive values out of custom `buildSource` text and presenter output.
 
-In addition, the tokenizer applies a global blocklist: the built-in `password,token,secret,hash` plus anything in `OM_SEARCH_FIELD_BLOCKLIST`.
+The query index applies a separate token policy to index documents. A field in `excluded` can still support hashed lookup, including on an encrypted field. Use [`OM_SEARCH_FIELD_BLOCKLIST`](#excluding-fields-from-the-token-index) to keep a field out of `search_tokens`. Add the field to both controls when it must stay out of both plaintext field selection and the token index.
 
 ## Event Integration
 
@@ -313,14 +323,24 @@ await indexer.indexRecord({
 })
 ```
 
+While it indexes a record, the indexer keeps custom fields whose definition is `encrypted` out of the context it passes to `buildSource`, `formatResult`, `resolveUrl` and `resolveLinks`: it removes them from `ctx.customFields`, from the record's `cf:` / `cf_` keys and from every record a callback loads through `ctx.queryEngine`, so their plaintext stays out of the source text, presenter and links that strategies store or embed. `IndexableRecord.fields` keeps the original values for hashed `search_tokens` indexing, while `plaintextExcludedCustomFields` keeps the encrypted keys out of fulltext document fields and vector fallback text (see [#7894](https://github.com/open-mercato/open-mercato/issues/7894)). When the definitions cannot be read, the indexer leaves out every custom field of that entity and reports `search.encrypted_custom_fields_unresolved`. An indexer constructed without `encryptedCustomFieldKeysResolver` leaves out every custom field and reports `search.encrypted_custom_fields_resolver_missing`: resolve `searchIndexer` from the container, or pass `createEncryptedCustomFieldKeysResolver(em.getKysely())` from `@open-mercato/search/di` when you construct `SearchIndexer` yourself. Search-time presenter enrichment still calls the same callbacks with decrypted values to render results; its output is not stored.
+
+The exported opt-in `VectorIndexService` applies the same callback and query-engine filtering contract. If an application constructs it directly, pass the same `encryptedCustomFieldKeysResolver`; omission or lookup failure excludes every custom field for that indexing operation.
+
 ## Environment Configuration
 
 ```bash
-# Fulltext — Meilisearch (enables FullTextSearchStrategy)
+# Fulltext — app-owned provider registered in src/providers/fulltext.ts
+# Stock MIT driver: @open-mercato/fulltext-meilisearch (ID: open-mercato/meilisearch, legacy alias: meilisearch)
+# FULLTEXT_DRIVER=open-mercato/meilisearch
 MEILISEARCH_HOST=http://localhost:7700
 MEILISEARCH_API_KEY=your_master_key_here
 MEILISEARCH_INDEX_PREFIX=om
-SEARCH_EXCLUDE_ENCRYPTED_FIELDS=false   # keep encrypted fields out of the fulltext index
+# SEARCH_EXCLUDE_ENCRYPTED_FIELDS=true   # defaults to tenant data encryption. Explicit false permits plaintext.
+
+# Enterprise cloud full-text adapters additionally require:
+# OM_ENABLE_ENTERPRISE_MODULES=true
+# OM_ENABLE_ENTERPRISE_MODULES_SEARCH_PROVIDERS=true
 
 # Vector (enables VectorSearchStrategy via embedding providers)
 OPENAI_API_KEY=sk-...
@@ -338,24 +358,21 @@ The `OM_SEARCH_*` flags below are **token/Postgres-only** — they tune the `sea
 | `OM_SEARCH_ENABLED` | `true` | Master kill-switch for token building and `TokenSearchStrategy`. |
 | `OM_SEARCH_MIN_LEN` | `3` | Minimum token length; also the floor of prefix expansion. |
 | `OM_SEARCH_ENABLE_PARTIAL` | `true` | Prefix/partial expansion — indexing "john" stores hashes for `joh`,`john`. Enables prefix matching at the cost of ~5–6× more `search_tokens` rows. |
-| `OM_SEARCH_HASH_ALGO` | `sha256` | Token hash algorithm (`sha1`/`md5` also accepted). |
-| `OM_SEARCH_STORE_RAW_TOKENS` | `false` | Store plaintext token alongside the hash — **security-sensitive**; avoid in production. |
-| `OM_SEARCH_FIELD_BLOCKLIST` | — | Comma-separated extra field names excluded from tokenization (merged with built-in `password,token,secret,hash`). See below for entity-scoped entries. |
+| `OM_SEARCH_HASH_ALGO` | `sha256` | **Deprecated (`earliest-removal=0.13.0`, ignored on `compact_v2`)** — legacy pre-cutover unkeyed hash algorithm (`sha1`/`md5` also accepted). |
+| `OM_SEARCH_STORE_RAW_TOKENS` | `false` | **Deprecated (`earliest-removal=0.13.0`, ignored on `compact_v2`)** — legacy raw-token debug column; `compact_v2` never stores raw tokens. |
+| `OM_SEARCH_FIELD_BLOCKLIST` | — | Comma-separated extra field names excluded from tokenization (merged with built-in `password,token,secret,hash,private_key,credential`). See below for entity-scoped entries. |
 | `OM_SEARCH_MAX_FIELD_CHARS` | `20000` | Maximum input characters considered per field value before splitting or prefix expansion; `0` disables the limit. |
 | `OM_SEARCH_MAX_TOKENS_PER_FIELD` | `5000` | Maximum distinct token rows across all values of one field; `0` disables the limit. |
 | `OM_SEARCH_MAX_TOKENS_PER_RECORD` | `20000` | Maximum token rows across all fields in one indexed record; `0` disables the limit. Spent in the document's key order — see the note below. |
+| `OM_SEARCH_MAX_QUERY_TERMS` | `10` | Maximum distinct query words looked up for one search by `TokenSearchStrategy` and list-route token lookups (`findEntityIdsBySearchTokens` / `findEntityIdsBySearchTokensAcrossSources`); later words are ignored; `0` disables the limit. |
 | `OM_SEARCH_DEBUG` | `false` | Verbose token/indexing debug logging (redacted — never logs raw tokens or PII). |
 
 The per-record budget is spent field by field in the order the indexed document's keys iterate in,
 and the record stops tokenizing at the first field that exhausts it. On a record that fits under the
 limit this is invisible; on one that exceeds it, *which* fields stay searchable follows that key
-order, starving from the end of it first — and the two write paths order it differently. The batch
-reindex path (`buildIndexDocument`) writes base columns, then `cf:*` keys, then the aggregate
-`search_text` field last, so `search_text` starves first. The incremental single-record write path
-(`buildIndexDoc`) additionally inserts `l10n:{locale}:{field}` translation keys between the `cf:*`
-keys and `search_text`, so those translation keys consume budget the batch path would have spent on
-`search_text`: on a translated record over budget, `search_text` starves even sooner, and the
-translation fields starve next, before any `cf:*` key or base column. Each path is self-consistent because it always tokenizes the
+order, starving from the end of it first. Compact `search_tokens` no longer writes the synthetic
+`search_text` field; both the batch reindex path (`buildIndexDocument`) and incremental write path
+(`buildIndexDoc`) tokenize per kept base, `cf:*`, and `l10n:{locale}:{field}` field. Each path is self-consistent because it always tokenizes the
 in-memory document it is about to write. Code that recomputes a record's expected tokens must not
 read the document back out of the `entity_indexes.doc` `jsonb` column first — Postgres stores `jsonb`
 keys in a canonical order (by key length, then byte order) rather than insertion order, so the same
@@ -365,16 +382,13 @@ matches the write path being checked — `buildIndexDoc` for incrementally-writt
 
 ### Excluding fields from the token index
 
-`OM_SEARCH_FIELD_BLOCKLIST` gates both the per-field tokens and the aggregate `search_text`
-field that every entity's search actually queries. Because `search_text` concatenates the
-record's string fields, a field must be blocklisted for it to stay out of the index — you
-cannot blocklist `search_text` itself without disabling search for that entity.
+`OM_SEARCH_FIELD_BLOCKLIST` extends the built-in token blocklist (`password,token,secret,hash,private_key,credential`). It gates per-field tokens and legacy `search_text` on pre-cutover tables.
 
 Each comma-separated entry matches field names by substring (case-insensitive), and may carry
 an optional `entityType@` prefix to scope it to a single entity type:
 
 ```bash
-# `body` is excluded everywhere; `notes` only on customer interactions
+# Block field names containing "body" globally and "notes" on customer interactions
 OM_SEARCH_FIELD_BLOCKLIST=body,customers:customer_interaction@notes
 ```
 
@@ -385,17 +399,12 @@ Changes take effect for documents built after the change — **reindex the affec
 (`yarn mercato query_index reindex --entity <entityType>`) to drop tokens that are already
 stored.
 
-### `search_text` and encrypted fields
+### Encrypted fields and search tokens
 
-The document persisted in `entity_indexes` stays encrypted at rest, so the aggregate stored
-alongside it concatenates ciphertext for every field an encryption map covers. Search tokens
-are therefore built from a **decrypted** copy of the document, with `search_text` recomposed
-from those plaintext values — otherwise the aggregate would be tokenized from ciphertext and
-could never match what a user types. Indexes written before this behavior shipped keep their
-ciphertext-derived `search_text` tokens until they are rewritten: a record heals on its next
-ordinary write, which rebuilds its tokens, so a reindex
-(`yarn mercato query_index reindex --entity <entityType>`) is only needed to heal records
-nothing writes to again.
+The document persisted in `entity_indexes` stays encrypted at rest. Search tokens are built from a
+**decrypted** copy of the document so encrypted fields are tokenized from plaintext and hashed with
+per-tenant HKDF-keyed `HMAC-SHA256 → int8`. On `compact_v2`, synthetic `search_text` is dropped and
+all encrypted base and custom fields remain searchable through per-field tokens.
 
 ## Adding Custom Strategies
 
@@ -416,4 +425,4 @@ export function register(container: AppContainer) {
 }
 ```
 
-Adding a new **fulltext backend** (Typesense, Elasticsearch, …) is better done as a `FullTextSearchDriver` behind `FullTextSearchStrategy` — shipped in a dedicated provider package — so it reuses the existing indexing pipeline. See the search architecture spec (`.ai/specs/2026-07-24-search-architecture-clarification-and-evolution.md`) for the roadmap.
+Adding a new **fulltext backend** (Typesense, Elasticsearch, Algolia, OpenSearch, …) should be implemented as an independently installable npm provider package using `defineFulltextProvider` (`@open-mercato/shared/lib/search/fulltext-provider`) and registered in `src/providers/fulltext.ts` via `defineFulltextProviderRegistration` (`@open-mercato/search/fulltext/provider`) so it automatically integrates with bootstrap validation, Search Settings diagnostics, capability-gated reindexing, queue workers, and CLI status. See [Infrastructure providers — Full-text search providers](../../architecture/infrastructure-providers#full-text-search-providers).

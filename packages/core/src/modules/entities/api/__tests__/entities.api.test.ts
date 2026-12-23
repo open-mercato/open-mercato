@@ -1,5 +1,6 @@
 /** @jest-environment node */
 import { GET, POST } from '../entities'
+import { registerMutationGuards } from '@open-mercato/shared/lib/crud/mutation-guard-store'
 import { OPTIMISTIC_LOCK_HEADER_NAME, OPTIMISTIC_LOCK_CONFLICT_CODE } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 
 const mockEm = {
@@ -14,6 +15,8 @@ const mockRbac = {
   loadAcl: jest.fn(),
 }
 
+const mockModuleConfigService = { getValue: jest.fn() }
+
 // Swappable enterprise command-guard service so a test can assert the async seam
 // (`enforceCommandOptimisticLockWithGuards`) resolves and awaits it from the
 // request container. Null (the default) exercises the OSS-only floor path.
@@ -24,10 +27,15 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
     resolve: (key: string) => {
       if (key === 'em') return mockEm
       if (key === 'rbacService') return mockRbac
+      if (key === 'moduleConfigService') return mockModuleConfigService
       if (key === 'commandOptimisticLockGuardService') return mockCommandGuardService
       return null
     },
   }),
+}))
+
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveOrganizationScopeForRequest: async () => ({ tenantId: 'tenant-1', selectedId: 'org-1', filterIds: ['org-1'], allowedIds: ['org-1'] }),
 }))
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
@@ -137,13 +145,13 @@ describe('POST /api/entities/entities — optimistic locking', () => {
   const entityId = 'example:calendar_entity'
   const currentUpdatedAt = new Date('2026-06-16T08:00:00.000Z')
 
-  function buildRequest(expectedHeader?: string): Request {
+  function buildRequest(expectedHeader?: string, payload: Record<string, unknown> = {}): Request {
     const headers: Record<string, string> = { 'content-type': 'application/json' }
     if (expectedHeader) headers[OPTIMISTIC_LOCK_HEADER_NAME] = expectedHeader
     return new Request('http://x/api/entities/entities', {
       method: 'POST',
       headers,
-      body: JSON.stringify({ entityId, label: 'Updated label', description: 'Version B' }),
+      body: JSON.stringify({ entityId, label: 'Updated label', description: 'Version B', ...payload }),
     })
   }
 
@@ -151,6 +159,7 @@ describe('POST /api/entities/entities — optimistic locking', () => {
     jest.clearAllMocks()
     delete process.env.OM_OPTIMISTIC_LOCK
     mockCommandGuardService = null
+    mockModuleConfigService.getValue.mockResolvedValue(true)
     mockEm.findOne.mockResolvedValue({
       id: 'ent-1',
       entityId,
@@ -161,6 +170,54 @@ describe('POST /api/entities/entities — optimistic locking', () => {
       isActive: true,
       updatedAt: currentUpdatedAt,
     })
+  })
+
+  it.each([true, false])('preserves an existing restriction of %s when metadata omits the field', async (accessRestricted) => {
+    const entity = { id: 'ent-1', entityId, updatedAt: currentUpdatedAt, accessRestricted }
+    mockEm.findOne.mockResolvedValue(entity)
+
+    expect((await POST(buildRequest())).status).toBe(200)
+    expect(entity.accessRestricted).toBe(accessRestricted)
+    expect(mockEm.flush).toHaveBeenCalled()
+  })
+
+  it.each([
+    [{}, true],
+    [{ accessRestricted: false }, false],
+    [{ accessRestricted: true }, true],
+  ] as const)('preserves tenant defaults and explicit restrictions on create %#', async (payload, expected) => {
+    mockEm.findOne.mockResolvedValue(null)
+    mockEm.create.mockImplementation((_entity, values: Record<string, unknown>) => ({ id: 'ent-new', ...values }))
+
+    expect((await POST(buildRequest(undefined, payload))).status).toBe(200)
+    expect(mockEm.persist).toHaveBeenCalledWith(expect.objectContaining({ accessRestricted: expected }))
+    if (!('accessRestricted' in payload)) {
+      expect(mockModuleConfigService.getValue).toHaveBeenCalledWith('entities', 'newEntitiesRestrictedByDefault', {
+        defaultValue: false,
+        scope: { tenantId: 'tenant-1' },
+      })
+    }
+  })
+
+  it.each([
+    [{ label: 'Guarded' }, true],
+    [{ accessRestricted: false }, false],
+    [{ accessRestricted: true }, true],
+  ] as const)('preserves omitted and explicit restrictions in transformed input %#', async (modifiedPayload, expected) => {
+    const entity = { id: 'ent-1', entityId, updatedAt: currentUpdatedAt, accessRestricted: true }
+    mockEm.findOne.mockResolvedValue(entity)
+    const validate = jest.fn().mockResolvedValue({ ok: true, modifiedPayload })
+    registerMutationGuards([{
+      moduleId: 'example',
+      guards: [{ id: 'example.entity', targetEntity: 'entities.entity', operations: ['update'], validate }],
+    }])
+    try {
+      expect((await POST(buildRequest())).status).toBe(200)
+      expect(validate.mock.calls[0]?.[0].mutationPayload).not.toHaveProperty('accessRestricted')
+      expect(entity.accessRestricted).toBe(expected)
+    } finally {
+      registerMutationGuards([])
+    }
   })
 
   it('returns 409 with the conflict code when a stale lock header is sent (OSS floor)', async () => {
@@ -238,5 +295,107 @@ describe('POST /api/entities/entities — optimistic locking', () => {
     const json = await response.json()
     expect(json.ok).toBe(true)
     expect(mockEm.flush).toHaveBeenCalled()
+  })
+
+  it('preserves existing privacyPolicyJson on partial metadata update without privacyPolicy', async () => {
+    const existingPolicy = {
+      classification: 'no_personal_data',
+      reason: 'Reference records',
+    }
+    const entity = {
+      id: 'ent-1',
+      entityId,
+      updatedAt: currentUpdatedAt,
+      accessRestricted: false,
+      privacyPolicyJson: existingPolicy,
+    }
+    mockEm.findOne.mockResolvedValue(entity)
+
+    const response = await POST(buildRequest('2026-06-16T08:00:00.000Z'))
+    expect(response.status).toBe(200)
+    expect(entity.privacyPolicyJson).toEqual(existingPolicy)
+  })
+
+  it('validates subject_owned privacyPolicy against scoped CustomFieldDef before persisting', async () => {
+    const entity = {
+      id: 'ent-1',
+      entityId,
+      updatedAt: currentUpdatedAt,
+      accessRestricted: false,
+      privacyPolicyJson: null,
+    }
+    mockEm.findOne.mockResolvedValue(entity)
+    // Multi-value relation must be rejected as an ownerFieldKey
+    mockEm.find.mockResolvedValueOnce([
+      {
+        key: 'person_id',
+        kind: 'relation',
+        isActive: true,
+        deletedAt: null,
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        configJson: { relatedEntityId: 'customers:customer_entity', multi: true },
+        updatedAt: currentUpdatedAt,
+      },
+    ])
+
+    const rejected = await POST(
+      buildRequest('2026-06-16T08:00:00.000Z', {
+        privacyPolicy: {
+          classification: 'subject_owned',
+          ownerSubjectKind: 'customers:person',
+          ownerFieldKey: 'person_id',
+          eraseMode: 'hard_delete',
+          exportFieldKeys: ['person_id'],
+        },
+      }),
+    )
+    expect(rejected.status).toBe(400)
+    expect(mockEm.flush).not.toHaveBeenCalled()
+
+    // Valid single-value relation succeeds and persists privacyPolicyJson
+    mockEm.find.mockResolvedValueOnce([
+      {
+        key: 'person_id',
+        kind: 'relation',
+        isActive: true,
+        deletedAt: null,
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        configJson: { relatedEntityId: 'customers:customer_entity', multi: false },
+        updatedAt: currentUpdatedAt,
+      },
+      {
+        key: 'notes',
+        kind: 'text',
+        isActive: true,
+        deletedAt: null,
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        configJson: {},
+        updatedAt: currentUpdatedAt,
+      },
+    ])
+
+    const accepted = await POST(
+      buildRequest('2026-06-16T08:00:00.000Z', {
+        privacyPolicy: {
+          classification: 'subject_owned',
+          ownerSubjectKind: 'customers:person',
+          ownerFieldKey: 'person_id',
+          eraseMode: 'hard_delete',
+          exportFieldKeys: ['notes'],
+        },
+      }),
+    )
+    expect(accepted.status).toBe(200)
+    expect(entity.privacyPolicyJson).toEqual({
+      classification: 'subject_owned',
+      ownerSubjectKind: 'customers:person',
+      ownerFieldKey: 'person_id',
+      eraseMode: 'hard_delete',
+      exportFieldKeys: ['notes'],
+    })
+    expect(mockEm.flush).toHaveBeenCalledTimes(1)
   })
 })

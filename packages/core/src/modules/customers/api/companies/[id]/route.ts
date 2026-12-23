@@ -1,7 +1,10 @@
-import { enrichCustomerDetailResponse } from '../../../lib/detailResponseEnrichment'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+import { resolveCustomerDetailView } from '../../../lib/detailViewAccess'
+import { composeCustomerDetailResponse } from '../../../lib/interactionRecencyHttp'
+import { lastContactedAtSchema, lastContactedDetailUnavailableError } from '../../openapi'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { createRequestContainer, type AppContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
@@ -21,6 +24,7 @@ import {
   CustomerTodoLink,
   CustomerInteraction,
 } from '../../../data/entities'
+import { interactionBodyFormatSchema } from '../../../data/validators'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { loadCustomFieldValues } from '@open-mercato/shared/lib/crud/custom-fields'
 import { E } from '#generated/entities.ids.generated'
@@ -30,6 +34,7 @@ import {
 } from '../../../lib/customFieldRouting'
 import { isOpenInteractionStatus, TERMINAL_INTERACTION_STATUS_LIST } from '../../../lib/interactionStatus'
 import { isOpenDealStatus, isWonDealStatus } from '../../../lib/dealStatus'
+import { DEAL_STATUS_VOCABULARY_RESOURCE_KIND, resolveDealStatusVocabulary } from '../../../lib/dealStatusVocabulary'
 import {
   CUSTOMER_INTERACTION_ACTIVITY_ADAPTER_SOURCE,
   EXAMPLE_TODO_SOURCE,
@@ -43,18 +48,23 @@ import { hydrateCanonicalInteractions } from '../../../lib/interactionReadModel'
 import { buildEmailVisibilityMikroFilter } from '../../../lib/visibilityFilter'
 import { listGrantsForViewer, listSharedChannelIds } from '../../../lib/conversationShares'
 import { resolveCustomerDetailTenantScope } from '../../../lib/detailTenantScope'
+import { loadCompanyRelationshipTypeRows } from '../../../lib/companyRelationshipTypes'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { parseBooleanFromUnknown } from '@open-mercato/shared/lib/boolean'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import {
   countCompanyPeopleUnion,
   loadCompanyPeopleUnion,
   type CompanyPersonUnionEntry,
 } from '../../../lib/personCompanies'
 import { normalizeCustomerDetailCustomFields } from '../../detailCustomFields'
+import { companyRefSchema, serializeCompanyRef } from '../payload'
 import { denyCustomerDetailReadAsNotFound } from '../../../lib/detailReadAccess'
+import { resolveOptionalBaseCurrencyCode } from '../../../lib/optionalBaseCurrency'
+import { normalizeCreatorDisplayName } from '../../../lib/creatorName'
 import { runWithCacheTenant } from '@open-mercato/cache'
 import {
   buildCollectionTags,
@@ -63,6 +73,8 @@ import {
   resolveCrudCache,
 } from '@open-mercato/shared/lib/crud/cache'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
+import type { AccessSubject } from '@open-mercato/shared/lib/access/types'
 
 const logger = createLogger('customers')
 
@@ -92,7 +104,8 @@ const COMPANY_DETAIL_CACHE_RESOURCE_KINDS = [
 ] as const
 
 function buildCompanyDetailCacheTags(tenantId: string | null, organizationId: string | null): string[] {
-  const tags = new Set<string>()
+  const vocabularyResource = canonicalizeResourceTag(DEAL_STATUS_VOCABULARY_RESOURCE_KIND) ?? DEAL_STATUS_VOCABULARY_RESOURCE_KIND
+  const tags = new Set<string>(buildCollectionTags(vocabularyResource, tenantId, [null]))
   for (const resourceKind of COMPANY_DETAIL_CACHE_RESOURCE_KINDS) {
     const resource = canonicalizeResourceTag(resourceKind) ?? resourceKind
     for (const tag of buildCollectionTags(resource, tenantId, [organizationId])) {
@@ -102,10 +115,44 @@ function buildCompanyDetailCacheTags(tenantId: string | null, organizationId: st
   return Array.from(tags)
 }
 
+function pickDealCurrency(deals: CustomerDeal[]): string | null {
+  for (const deal of deals) {
+    const code = typeof deal.valueCurrency === 'string' ? deal.valueCurrency.trim() : ''
+    if (code) return code
+  }
+  return null
+}
+
+async function applyBaseCurrencyFallback<T extends Record<string, unknown>>(
+  payload: T,
+  container: AppContainer,
+  tenantId: string | null,
+  organizationId: string | null,
+): Promise<T> {
+  const kpis = payload.kpis
+  if (!kpis || typeof kpis !== 'object' || Array.isArray(kpis)) return payload
+  const summary = kpis as { dealCurrency?: unknown; ltvCurrency?: unknown; ltvValue?: unknown }
+  const needsDealCurrency = 'dealCurrency' in summary && summary.dealCurrency === null
+  const needsLtvCurrency = 'ltvCurrency' in summary && summary.ltvCurrency === null && typeof summary.ltvValue === 'number'
+  if (!needsDealCurrency && !needsLtvCurrency) return payload
+  if (!tenantId || !organizationId) return payload
+  const baseCurrency = await resolveOptionalBaseCurrencyCode(container, tenantId, organizationId)
+  if (!baseCurrency) return payload
+  return {
+    ...payload,
+    kpis: {
+      ...kpis,
+      ...(needsDealCurrency ? { dealCurrency: baseCurrency } : {}),
+      ...(needsLtvCurrency ? { ltvCurrency: baseCurrency } : {}),
+    },
+  }
+}
+
 function buildCompanyDetailCacheKey(parts: {
   tenantId: string | null
   organizationId: string | null
   companyId: string
+  updatedAt: string
   selectedOrganizationId: string | null
   filterIds: string[] | null
   allowedIds: string[] | null
@@ -113,6 +160,8 @@ function buildCompanyDetailCacheKey(parts: {
   viewerUserId: string | null
   interactionMode: string
   includeTokens: string[]
+  cacheAccess: string
+  parentCompanyId: string | null
 }): string {
   const sortKeys = (values: string[]): string[] =>
     [...values].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
@@ -120,10 +169,11 @@ function buildCompanyDetailCacheKey(parts: {
   const allowedIds = parts.allowedIds ? sortKeys(parts.allowedIds).join(',') : 'all'
   const includeTokens = sortKeys(parts.includeTokens).join(',')
   return [
-    'customers:companies:detail',
+    'customers:companies:detail:v4',
     `tenant:${parts.tenantId ?? 'null'}`,
     `org:${parts.organizationId ?? 'null'}`,
     `company:${parts.companyId}`,
+    `version:${parts.updatedAt}`,
     `selected:${parts.selectedOrganizationId ?? 'null'}`,
     `filter:${filterIds}`,
     `allowed:${allowedIds}`,
@@ -131,22 +181,9 @@ function buildCompanyDetailCacheKey(parts: {
     `viewer:${parts.viewerUserId ?? 'null'}`,
     `mode:${parts.interactionMode}`,
     `include:${includeTokens}`,
+    `view:${parts.cacheAccess}`,
+    `hierarchy:${parts.parentCompanyId ?? 'root'}`,
   ].join('|')
-}
-
-function parseIncludeParams(request: Request): Set<string> {
-  const url = new URL(request.url)
-  const raw = url.searchParams.getAll('include')
-  const tokens = new Set<string>()
-  raw.forEach((entry) => {
-    if (!entry) return
-    entry
-      .split(',')
-      .map((part) => part.trim().toLowerCase())
-      .filter((part) => part.length > 0)
-      .forEach((part) => tokens.add(part))
-  })
-  return tokens
 }
 
 function notFound(message: string) {
@@ -230,6 +267,7 @@ type CompanyDetailKpiSummary = {
   activityCount: number
   activityTrend: { value: number; direction: 'up' | 'down' | 'unchanged' } | null
   ltvValue: number | null
+  ltvCurrency: string | null
   completedDealsCount: number
   clientTenureYears: number | null
 }
@@ -276,6 +314,7 @@ async function resolveTodoDetails(
   links: CustomerTodoLink[],
   tenantId: string | null,
   organizationIds: Array<string | null>,
+  accessSubject?: AccessSubject | null,
 ): Promise<Map<string, TodoDetail>> {
   const details = new Map<string, TodoDetail>()
   if (!links.length || !tenantId) return details
@@ -302,6 +341,7 @@ async function resolveTodoDetails(
         filters: { id: { $in: ids } },
         includeCustomFields: ['priority', 'due_at', 'severity', 'description'],
         page: { page: 1, pageSize: Math.max(ids.length, 1) },
+        ...(accessSubject ? { accessSubject } : {}),
       })
       for (const item of result.items ?? []) {
         if (!item || typeof item !== 'object') continue
@@ -429,17 +469,10 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
   const auth = await getAuthFromRequest(_req)
   if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const parse = paramsSchema.safeParse({ id: ctx.params?.id })
-  if (!parse.success) return NextResponse.json({ error: 'Invalid company id' }, { status: 400 })
-
-  const includeTokens = parseIncludeParams(_req)
-  const includeActivities = includeTokens.has('activities')
-  const includeAddresses = includeTokens.has('addresses')
-  const includeComments = includeTokens.has('comments') || includeTokens.has('notes')
-  const includeDeals = includeTokens.has('deals')
-  const includeInteractions = includeTokens.has('interactions')
-  const includeTodos = includeTokens.has('todos') || includeTokens.has('tasks')
-  const includePeople = includeTokens.has('people')
-  const plannedPreviewLimit = 5
+  if (!parse.success) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('customers.errors.invalid_company_id', 'Invalid company id') }, { status: 400 })
+  }
 
   const container = await createRequestContainer()
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request: _req })
@@ -473,10 +506,25 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
   )
   if (organizationReadDenied) return organizationReadDenied
 
+  const recordAccess = resolveRouteRecordReadGuard(container, { request: _req, auth })
+  if (!(await recordAccess.canRead(E.customers.customer_entity, company.id))) return notFound('Company not found')
+
   const companyScope = {
     tenantId: company.tenantId ?? auth.tenantId ?? null,
     organizationId: company.organizationId ?? resolveSingleOrganizationIdOrDeny(scope, auth) ?? null,
   }
+
+  const { view, include, cacheAccess } = await resolveCustomerDetailView(
+    container.resolve<RbacService>('rbacService'), auth.sub, companyScope, _req,
+  )
+  const includeActivities = include.has('activities')
+  const includeAddresses = include.has('addresses')
+  const includeComments = include.has('comments')
+  const includeDeals = include.has('deals')
+  const includeInteractions = include.has('interactions')
+  const includeTodos = include.has('todos')
+  const includePeople = include.has('people')
+  const plannedPreviewLimit = 5
 
   // Per-user email privacy (CRM email integration): exclude private email
   // interactions owned by other users from every read path that returns
@@ -493,10 +541,33 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
     tenantId: companyScope.tenantId,
     organizationId: companyScope.organizationId,
   }
-  const [companyShareGrants, companySharedChannelIds] = await Promise.all([
+  const hierarchyScope = { tenantId: company.tenantId, organizationId: company.organizationId }
+  const parentCompanyId = company.companyProfile?.parentCompanyId ?? null
+  const [companyShareGrants, companySharedChannelIds, [parent]] = await Promise.all([
     listGrantsForViewer(em, companyEmailScope, viewerUserId),
     listSharedChannelIds(em, companyEmailScope, viewerUserId),
+    parentCompanyId
+      ? findWithDecryption(
+          em,
+          CustomerEntity,
+          { ...hierarchyScope, id: { $in: [parentCompanyId] }, kind: 'company', deletedAt: null },
+          { fields: ['id', 'displayName', 'isActive', 'updatedAt', 'tenantId', 'organizationId'] },
+          hierarchyScope,
+        )
+      : [],
   ])
+  const parentCompany = parent && (await recordAccess.canRead(E.customers.customer_entity, parent.id))
+    ? serializeCompanyRef(parent)
+    : null
+  const respond = async (basePayload: Record<string, unknown>) => {
+    const served = await applyBaseCurrencyFallback(basePayload, container, companyScope.tenantId, companyScope.organizationId)
+    const detail = parentCompany ? { ...served, parentCompany } : served
+    return composeCustomerDetailResponse(detail, 'company', {
+      request: _req, auth, container, em,
+      record: { id: company.id, organizationId: company.organizationId, tenantId: companyScope.tenantId },
+      enrichment: { auth, container, em, ...companyScope },
+    })
+  }
   const emailVisibilityFilter = buildEmailVisibilityMikroFilter({
     currentUserId: viewerUserId,
     userFeatures: undefined,
@@ -509,24 +580,34 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
   // detail sweeps below are cached. Key on tenant/org/company + the RBAC scope,
   // viewer (email privacy), interaction mode, and the requested include set.
   const cacheTenantId = companyScope.tenantId
-  const cache = isCrudCacheEnabled() ? resolveCrudCache(container) : null
+  const cache = isCrudCacheEnabled() && !recordAccess.isActive ? resolveCrudCache(container) : null
   const cacheKey = cache
     ? buildCompanyDetailCacheKey({
         tenantId: cacheTenantId,
         organizationId: companyScope.organizationId,
         companyId: company.id,
+        updatedAt: company.updatedAt.toISOString(),
         selectedOrganizationId: resolveSingleOrganizationIdOrDeny(scope, auth) ?? null,
         filterIds: scope?.filterIds ?? null,
         allowedIds: scope?.allowedIds ?? null,
         isSuperAdmin: auth.isSuperAdmin === true,
         viewerUserId,
         interactionMode,
-        includeTokens: Array.from(includeTokens),
+        includeTokens: Array.from(include),
+        cacheAccess,
+        parentCompanyId,
       })
     : null
   if (cache && cacheKey) {
     const cached = await runWithCacheTenant(cacheTenantId, () => cache.get(cacheKey))
-    if (cached) return NextResponse.json(await enrichCustomerDetailResponse(cached as Record<string, unknown>, 'company', { auth, container, em, tenantId: companyScope.tenantId, organizationId: companyScope.organizationId }))
+    if (cached && typeof cached === 'object' && 'profile' in cached && cached.profile === null && !company.companyProfile) {
+      return respond(cached)
+    }
+    if (cached && typeof cached === 'object' && 'profile' in cached && cached.profile && typeof cached.profile === 'object' &&
+        'id' in cached.profile && company.companyProfile && cached.profile.id === company.companyProfile.id &&
+        company.companyProfile.tenantId === company.tenantId && company.companyProfile.organizationId === company.organizationId) {
+      return respond({ ...cached, profile: { ...cached.profile, taxId: company.companyProfile.taxId ?? null } })
+    }
   }
 
   const shouldLoadCanonicalInteractions = includeInteractions || includeActivities || includeTodos
@@ -534,7 +615,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
   // These reads only depend on the resolved company + scope + email visibility
   // filter, so dispatch them together to avoid a server-side request waterfall
   // before the detail surface can render (issue #3203).
-  const [profile, addresses, tagAssignments, labelAssignments, comments, canonicalInteractionRows] = await Promise.all([
+  const [profile, addresses, tagAssignments, labelAssignments, comments, loadedInteractionRows, relationshipTypes] = await Promise.all([
     company.companyProfile
       ? findOneWithDecryption(
           em,
@@ -628,7 +709,17 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
           companyScope,
         )
       : Promise.resolve<CustomerInteraction[]>([]),
+    loadCompanyRelationshipTypeRows(em, {
+      companyEntityId: company.id,
+      tenantId: company.tenantId,
+      organizationId: company.organizationId,
+    }),
   ])
+  const canonicalInteractionRows = await recordAccess.filterRows(
+    E.customers.customer_interaction,
+    loadedInteractionRows,
+    (interaction) => interaction.id,
+  )
   const canonicalActiveInteractions = canonicalInteractionRows.filter((interaction) => !interaction.deletedAt)
   const canonicalInteractions = shouldLoadCanonicalInteractions
     ? await hydrateCanonicalInteractions({
@@ -641,8 +732,9 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
       })
     : []
 
-  const plannedPreviewRows =
-    canonicalActiveInteractions.length > 0
+  const plannedPreviewRows = !view.interactions
+    ? []
+    : canonicalActiveInteractions.length > 0
       ? canonicalActiveInteractions
           .filter((interaction) => isOpenInteractionStatus(interaction.status) && interaction.interactionType !== 'task')
           .sort((left, right) => {
@@ -652,7 +744,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
             return leftTime - rightTime
           })
           .slice(0, plannedPreviewLimit)
-      : await findWithDecryption(
+      : await recordAccess.filterRows(E.customers.customer_interaction, await findWithDecryption(
           em,
           CustomerInteraction,
           {
@@ -666,7 +758,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
           },
           { orderBy: { scheduledAt: 'ASC', createdAt: 'ASC' }, limit: plannedPreviewLimit },
           companyScope,
-        )
+        ), (interaction) => interaction.id)
   const plannedActivitiesPreview = plannedPreviewRows.length
     ? await hydrateCanonicalInteractions({
         em,
@@ -679,7 +771,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
     : []
 
   const activities = includeActivities && !interactionFlags.unified
-    ? await findWithDecryption(
+    ? await recordAccess.filterRows(E.customers.customer_activity, await findWithDecryption(
         em,
         CustomerActivity,
         {
@@ -689,7 +781,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
         },
         { orderBy: { occurredAt: 'desc', createdAt: 'desc' }, limit: 50 },
         companyScope,
-      )
+      ), (activity) => activity.id)
     : []
   const todoLinks = includeTodos && !interactionFlags.unified
     ? await findWithDecryption(
@@ -714,6 +806,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
         todoLinks,
         company.tenantId ?? auth.tenantId ?? null,
         [company.organizationId ?? null, ...(scope?.filterIds ?? [])],
+        recordAccess.subject,
       )
     } catch (err) {
       logger.warn('customers.companies.detail: failed to enrich todo links', { err })
@@ -750,8 +843,9 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
     }
   }
   if (viewerUserId) authorIds.add(viewerUserId)
+  if (company.createdByUserId) authorIds.add(company.createdByUserId)
 
-  let userMap = new Map<string, { name: string | null; email: string | null }>()
+  let userMap = new Map<string, { name: string | null; email: string | null; deletedAt: Date | string | null }>()
   if (authorIds.size) {
     const authorIdList = Array.from(authorIds)
     const users = await findWithDecryption(
@@ -770,13 +864,14 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
         {
           name: user.name ?? null,
           email: user.email ?? null,
+          deletedAt: user.deletedAt ?? null,
         },
       ])
     )
   }
 
   let deals: CustomerDeal[] = []
-  if (includeDeals) {
+  if (view.deals) {
     const dealLinks = await findWithDecryption(
       em,
       CustomerDealCompanyLink,
@@ -786,30 +881,9 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
       { populate: ['deal'] },
       companyScope,
     )
-    deals = dealLinks
-      .map((link) => (link.deal as CustomerDeal | string | null) ?? null)
-      .filter(
-        (deal): deal is CustomerDeal =>
-          !!deal &&
-          typeof deal !== 'string' &&
-          deal.tenantId === company.tenantId &&
-          deal.organizationId === company.organizationId,
-      )
-  }
-
-  const dealLinksForMetrics = includeDeals
-    ? deals
-    : (
-        await findWithDecryption(
-          em,
-          CustomerDealCompanyLink,
-          {
-            company: company.id,
-          },
-          { populate: ['deal'] },
-          companyScope,
-        )
-      )
+    deals = await recordAccess.filterRows(
+      E.customers.customer_deal,
+      dealLinks
         .map((link) => (link.deal as CustomerDeal | string | null) ?? null)
         .filter(
           (deal): deal is CustomerDeal =>
@@ -817,7 +891,10 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
             typeof deal !== 'string' &&
             deal.tenantId === company.tenantId &&
             deal.organizationId === company.organizationId,
-        )
+        ),
+      (deal) => deal.id,
+    )
+  }
 
   const peopleUnionScope = {
     tenantId: company.tenantId ?? auth.tenantId ?? null,
@@ -825,7 +902,11 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
   }
   let relatedPeople: CompanyPersonUnionEntry[] = []
   if (includePeople) {
-    relatedPeople = await loadCompanyPeopleUnion(em, company, peopleUnionScope)
+    relatedPeople = await recordAccess.filterRows(
+      E.customers.customer_entity,
+      await loadCompanyPeopleUnion(em, company, peopleUnionScope),
+      (entry) => entry.entity.id,
+    )
   }
 
   // Entity custom fields, profile custom fields, and the routing lookup do not
@@ -869,9 +950,9 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
   // all independent of each other; dispatch them together rather than awaiting
   // each inline so the response counts/KPIs are assembled in one parallel round
   // instead of a waterfall (issue #3203).
-  const peopleCountQuery = includePeople
-    ? Promise.resolve(relatedPeople.length)
-    : countCompanyPeopleUnion(em, company)
+  const peopleCountQuery = view.people && !includePeople
+    ? countCompanyPeopleUnion(em, company)
+    : relatedPeople.length
   const [
     activityCount,
     interactionCount,
@@ -881,44 +962,43 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
     peopleCount,
     kpiInteractionRows,
   ] = await Promise.all([
-    em.count(CustomerInteraction, {
+    view.activities ? em.count(CustomerInteraction, {
       entity: company.id,
       organizationId: company.organizationId,
       tenantId: company.tenantId,
       deletedAt: null,
       interactionType: { $ne: 'task' },
       ...emailVisibilityFilter,
-    }),
-    em.count(CustomerInteraction, {
+    }) : 0,
+    view.interactions ? em.count(CustomerInteraction, {
       entity: company.id,
       organizationId: company.organizationId,
       tenantId: company.tenantId,
       deletedAt: null,
       ...emailVisibilityFilter,
-    }),
-    countCustomerTodos(em, {
+    }) : 0,
+    view.interactions ? countCustomerTodos(em, {
       entityId: company.id,
       organizationId: company.organizationId,
       tenantId: company.tenantId,
-    }, interactionFlags.unified),
-    includeComments
-      ? Promise.resolve(comments.length)
-      : em.count(CustomerComment, {
+    }, interactionFlags.unified) : 0,
+    view.activities && !includeComments
+      ? em.count(CustomerComment, {
           entity: company.id,
           organizationId: company.organizationId,
           tenantId: company.tenantId,
-        }),
-    includeAddresses
-      ? Promise.resolve(addresses.length)
-      : em.count(CustomerAddress, {
+        })
+      : comments.length,
+    view.activities && !includeAddresses
+      ? em.count(CustomerAddress, {
           entity: company.id,
           organizationId: company.organizationId,
           tenantId: company.tenantId,
-        }),
+        })
+      : addresses.length,
     peopleCountQuery,
-    canonicalActiveInteractions.length
-      ? Promise.resolve(canonicalActiveInteractions)
-      : findWithDecryption(
+    view.interactions && !canonicalActiveInteractions.length
+      ? findWithDecryption(
           em,
           CustomerInteraction,
           {
@@ -932,8 +1012,9 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
             fields: ['id', 'occurredAt', 'scheduledAt', 'createdAt'],
             orderBy: { createdAt: 'DESC' },
           },
-          { tenantId: company.tenantId, organizationId: company.organizationId },
-        ),
+          companyScope,
+        )
+      : canonicalActiveInteractions,
   ])
   const activityTrend = computeActivityTrend(
     kpiInteractionRows
@@ -941,8 +1022,9 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
       .map((value) => (value instanceof Date ? value.toISOString() : typeof value === 'string' ? value : ''))
       .filter((value) => value.length > 0),
   )
-  const activeDeals = dealLinksForMetrics.filter((deal) => isOpenDealStatus(deal.status))
-  const wonDeals = dealLinksForMetrics.filter((deal) => isWonDealStatus(deal.status))
+  const { vocabulary } = await resolveDealStatusVocabulary(container, company.tenantId)
+  const activeDeals = deals.filter((deal) => isOpenDealStatus(deal.status, vocabulary))
+  const wonDeals = deals.filter((deal) => isWonDealStatus(deal.status, vocabulary))
   const activeDealsValue = activeDeals.reduce((sum, deal) => sum + (parseDealAmount(deal.valueAmount) ?? 0), 0)
   const ltvValue = wonDeals.length
     ? wonDeals.reduce((sum, deal) => sum + (parseDealAmount(deal.valueAmount) ?? 0), 0)
@@ -954,21 +1036,22 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
     if (earliest === null) return time
     return Math.min(earliest, time)
   }, null)
-  const companyKpis: CompanyDetailKpiSummary = {
-    activeDealsCount: activeDeals.length,
-    activeDealsValue: activeDeals.length ? activeDealsValue : null,
-    dealCurrency:
-      activeDeals[0]?.valueCurrency ??
-      dealLinksForMetrics[0]?.valueCurrency ??
-      null,
-    activityCount,
-    activityTrend,
-    ltvValue,
-    completedDealsCount: wonDeals.length,
-    clientTenureYears:
-      earliestInteractionTime === null
+  const companyKpis: Partial<CompanyDetailKpiSummary> = {
+    ...(view.deals ? {
+      activeDealsCount: activeDeals.length,
+      activeDealsValue: activeDeals.length ? activeDealsValue : null,
+      dealCurrency: pickDealCurrency(activeDeals) ?? pickDealCurrency(deals),
+      ltvValue,
+      ltvCurrency: pickDealCurrency(wonDeals),
+      completedDealsCount: wonDeals.length,
+    } : {}),
+    ...(view.activities ? { activityCount } : {}),
+    ...(view.interactions ? {
+      activityTrend,
+      clientTenureYears: earliestInteractionTime === null
         ? null
         : Math.floor((Date.now() - earliestInteractionTime) / (365.25 * 86_400_000)),
+    } : {}),
   }
   const counts = {
     tags: tagAssignments.length + labelAssignments.length,
@@ -976,28 +1059,36 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
     activities: activityCount,
     interactions: interactionCount,
     todos: todoCount,
-    deals: includeDeals ? deals.length : dealLinksForMetrics.length,
+    deals: deals.length,
     people: peopleCount,
     addresses: addressesCount,
   }
 
   const payload = {
     interactionMode,
+    parentCompanyId,
+    parentCompany: null,
     company: {
       id: company.id,
       displayName: company.displayName,
       description: company.description,
       ownerUserId: company.ownerUserId,
+      createdByUserId: company.createdByUserId ?? null,
+      createdByName: company.createdByUserId
+        ? normalizeCreatorDisplayName(userMap.get(company.createdByUserId))
+        : null,
       primaryEmail: company.primaryEmail,
       primaryPhone: company.primaryPhone,
       status: company.status,
       lifecycleStage: company.lifecycleStage,
+      relationshipHealth: company.relationshipHealth ?? null,
+      relationshipType: relationshipTypes.map(({ value }) => value),
       source: company.source,
-      nextInteractionAt: company.nextInteractionAt ? company.nextInteractionAt.toISOString() : null,
-      nextInteractionName: company.nextInteractionName,
-      nextInteractionRefId: company.nextInteractionRefId,
-      nextInteractionIcon: company.nextInteractionIcon,
-      nextInteractionColor: company.nextInteractionColor,
+      nextInteractionAt: view.interactions && company.nextInteractionAt ? company.nextInteractionAt.toISOString() : null,
+      nextInteractionName: view.interactions ? company.nextInteractionName : null,
+      nextInteractionRefId: view.interactions ? company.nextInteractionRefId : null,
+      nextInteractionIcon: view.interactions ? company.nextInteractionIcon : null,
+      nextInteractionColor: view.interactions ? company.nextInteractionColor : null,
       organizationId: company.organizationId,
       tenantId: company.tenantId,
       isActive: company.isActive,
@@ -1016,6 +1107,8 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
           industry: profile.industry,
           sizeBucket: profile.sizeBucket,
           annualRevenue: profile.annualRevenue,
+          taxId: profile.taxId ?? null,
+          parentCompanyId: profile.parentCompanyId ?? null,
         }
       : null,
     customFields,
@@ -1033,6 +1126,8 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
       ? addresses.map((address) => ({
           id: address.id,
           name: address.name,
+          recipientName: address.recipientName ?? null,
+          phone: address.phone ?? null,
           purpose: address.purpose,
           addressLine1: address.addressLine1,
           addressLine2: address.addressLine2,
@@ -1082,6 +1177,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
                     authorName: activity.authorUserId ? userMap.get(activity.authorUserId)?.name ?? null : null,
                     authorEmail: activity.authorUserId ? userMap.get(activity.authorUserId)?.email ?? null : null,
                     createdAt: activity.createdAt.toISOString(),
+                    updatedAt: activity.updatedAt ? activity.updatedAt.toISOString() : activity.createdAt.toISOString(),
                     appearanceIcon: activity.appearanceIcon ?? null,
                     appearanceColor: activity.appearanceColor ?? null,
                   })),
@@ -1182,7 +1278,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
           linkedAt,
         }))
       : [],
-    plannedActivitiesPreview,
+    ...(view.interactions ? { plannedActivitiesPreview } : {}),
     counts,
     kpis: companyKpis,
     viewer: {
@@ -1192,10 +1288,18 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
     },
   }
 
+  payload.company = await recordAccess.projectRecord(E.customers.customer_entity, payload.company)
+  payload.profile = payload.profile
+    ? await recordAccess.projectRecord(E.customers.customer_company_profile, payload.profile)
+    : null
+  payload.deals = await recordAccess.projectRows(E.customers.customer_deal, payload.deals)
+  payload.people = await recordAccess.projectRows(E.customers.customer_entity, payload.people)
+  payload.interactions = await recordAccess.projectRows(E.customers.customer_interaction, payload.interactions)
+
   if (cache && cacheKey) {
     try {
       await runWithCacheTenant(cacheTenantId, () =>
-        cache.set(cacheKey, payload, {
+        cache.set(cacheKey, { ...payload, profile: payload.profile ? { ...payload.profile, taxId: null } : null }, {
           ttl: COMPANY_DETAIL_CACHE_TTL_MS,
           tags: buildCompanyDetailCacheTags(cacheTenantId, companyScope.organizationId),
         }),
@@ -1205,7 +1309,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
     }
   }
 
-  return NextResponse.json(await enrichCustomerDetailResponse(payload, 'company', { auth, container, em, tenantId: companyScope.tenantId, organizationId: companyScope.organizationId }))
+  return respond(payload)
 }
 
 const companyDetailQuerySchema = z.object({
@@ -1217,15 +1321,30 @@ const companyDetailQuerySchema = z.object({
 
 const companyDetailResponseSchema = z.object({
   interactionMode: z.enum(['canonical', 'legacy']),
+  parentCompanyId: z.string().uuid().nullable(),
+  parentCompany: companyRefSchema.nullable(),
   company: z.object({
     id: z.string().uuid(),
+    lastContactedAt: lastContactedAtSchema,
     displayName: z.string().nullable().optional(),
     description: z.string().nullable().optional(),
     ownerUserId: z.string().uuid().nullable().optional(),
+    createdByUserId: z
+      .string()
+      .uuid()
+      .nullable()
+      .describe('Read-only server-assigned creator attribution.'),
+    createdByName: z
+      .string()
+      .nullable()
+      .optional()
+      .describe('Read-only server-resolved display name of the creator.'),
     primaryEmail: z.string().nullable().optional(),
     primaryPhone: z.string().nullable().optional(),
     status: z.string().nullable().optional(),
     lifecycleStage: z.string().nullable().optional(),
+    relationshipHealth: z.string().nullable().optional(),
+    relationshipType: z.array(z.string()),
     source: z.string().nullable().optional(),
     nextInteractionAt: z.string().nullable().optional(),
     nextInteractionName: z.string().nullable().optional(),
@@ -1250,6 +1369,8 @@ const companyDetailResponseSchema = z.object({
       industry: z.string().nullable().optional(),
       sizeBucket: z.string().nullable().optional(),
       annualRevenue: z.number().nullable().optional(),
+      taxId: z.string().nullable().optional(),
+      parentCompanyId: z.string().uuid().nullable().optional(),
     })
     .nullable(),
   customFields: z.record(z.string(), z.unknown()),
@@ -1264,6 +1385,8 @@ const companyDetailResponseSchema = z.object({
     z.object({
       id: z.string().uuid(),
       name: z.string().nullable().optional(),
+      recipientName: z.string().nullable().optional(),
+      phone: z.string().nullable().optional(),
       purpose: z.string().nullable().optional(),
       addressLine1: z.string().nullable().optional(),
       addressLine2: z.string().nullable().optional(),
@@ -1298,12 +1421,14 @@ const companyDetailResponseSchema = z.object({
       activityType: z.string(),
       subject: z.string().nullable().optional(),
       body: z.string().nullable().optional(),
+      bodyFormat: interactionBodyFormatSchema.nullish(),
       occurredAt: z.string().nullable().optional(),
       dealId: z.string().uuid().nullable().optional(),
       authorUserId: z.string().uuid().nullable().optional(),
       authorName: z.string().nullable().optional(),
       authorEmail: z.string().nullable().optional(),
       createdAt: z.string(),
+      updatedAt: z.string().nullable().optional(),
       appearanceIcon: z.string().nullable().optional(),
       appearanceColor: z.string().nullable().optional(),
     }),
@@ -1315,6 +1440,7 @@ const companyDetailResponseSchema = z.object({
       interactionType: z.string(),
       title: z.string().nullable().optional(),
       body: z.string().nullable().optional(),
+      bodyFormat: interactionBodyFormatSchema.nullish(),
       status: z.string(),
       scheduledAt: z.string().nullable().optional(),
       occurredAt: z.string().nullable().optional(),
@@ -1403,7 +1529,7 @@ export const openApi: OpenApiRouteDoc = {
   methods: {
     GET: {
       summary: 'Fetch company with related data',
-      description: 'Returns a company customer record with optional related resources such as addresses, comments, activities, interactions, deals, todos, and linked people.',
+      description: 'Returns a company customer record with optional related resources such as addresses, comments, activities, interactions, deals, todos, and linked people. Related data is subject to the caller’s view permissions.',
       query: companyDetailQuerySchema,
       responses: [
         { status: 200, description: 'Company detail payload', schema: companyDetailResponseSchema },
@@ -1413,6 +1539,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 401, description: 'Unauthorized', schema: companyDetailErrorSchema },
         { status: 403, description: 'Forbidden — caller lacks the required feature', schema: companyDetailErrorSchema },
         { status: 404, description: 'Company not found, or its organization is not in the caller’s scope', schema: companyDetailErrorSchema },
+        lastContactedDetailUnavailableError,
       ],
     },
   },

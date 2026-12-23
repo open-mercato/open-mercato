@@ -9,7 +9,7 @@ import type { PaymentGatewayClientSession } from '@open-mercato/shared/modules/p
 import type { PaymentGatewayService } from '@open-mercato/core/modules/payment_gateways/lib/gateway-service'
 import { GatewayTransaction } from '@open-mercato/core/modules/payment_gateways/data/entities'
 import { CheckoutLink, CheckoutTransaction } from '../../../../data/entities'
-import { publicSubmitSchema } from '../../../../data/validators'
+import { publicSubmitEnvelopeSchema, publicSubmitSchema } from '../../../../data/validators'
 import { handleCheckoutRouteError, requireCheckoutPasswordSession } from '../../../helpers'
 import { emitCheckoutEvent } from '../../../../events'
 import {
@@ -17,13 +17,17 @@ import {
   isCheckoutLinkPublic,
   mapGatewayStatusToCheckoutStatus,
   resolveSubmittedAmount,
+  toMoneyString,
   validateDescriptorCurrencies,
 } from '../../../../lib/utils'
 import { validateCheckoutCustomerData } from '../../../../lib/customerDataValidation'
+import { findCheckoutChargePrecisionError } from '../../../../lib/amountPrecision'
 import { checkoutSubmitRateLimitConfig, enforceCheckoutRateLimit } from '../../../../lib/rateLimiter'
 import { rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
 import { checkoutTag } from '../../../openapi'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { withExactAmounts } from '@open-mercato/shared/lib/decimal'
+import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 
 const logger = createLogger('checkout')
 
@@ -289,7 +293,13 @@ export const metadata = {
 
 export async function POST(req: Request, { params }: { params: Promise<{ slug: string }> | { slug: string } }) {
   try {
+    const resolvedParams = await params
     const container = await createRequestContainer()
+    let linkLookup: Promise<CheckoutLink | null> | undefined
+    const loadLink = () => linkLookup ??= findOneWithDecryption(container.resolve('em'), CheckoutLink, {
+      slug: resolvedParams.slug,
+      deletedAt: null,
+    })
     // Fail-closed: this endpoint creates payment sessions that can charge cards.
     const rateLimitResponse = await enforceCheckoutRateLimit({
       req,
@@ -298,9 +308,12 @@ export async function POST(req: Request, { params }: { params: Promise<{ slug: s
       namespace: 'checkout-submit',
       errorMessage: 'Too many payment attempts. Please try again later.',
       posture: 'fail-closed',
+      resolveResource: async () => {
+        const link = await loadLink()
+        return link && isCheckoutLinkPublic(link.status) ? link : null
+      },
     })
     if (rateLimitResponse) return rateLimitResponse
-    const resolvedParams = await params
 
     const allowedOrigins = buildAllowedOrigins()
     if (allowedOrigins.length > 0) {
@@ -335,14 +348,12 @@ export async function POST(req: Request, { params }: { params: Promise<{ slug: s
       return NextResponse.json({ error: 'Idempotency-Key must be between 16 and 128 characters' }, { status: 400 })
     }
 
-    const body = publicSubmitSchema.parse(await req.json().catch(() => ({})))
+    const rawBody = await readJsonSafe<unknown>(req, {})
+    const body = withExactAmounts(publicSubmitEnvelopeSchema.parse(rawBody), rawBody, ['amount'] as const)
     const em = container.resolve('em')
     const commandBus = container.resolve('commandBus') as CommandBus
     const paymentGatewayService = container.resolve('paymentGatewayService') as PaymentGatewayService
-    const link = await findOneWithDecryption(em, CheckoutLink, {
-      slug: resolvedParams.slug,
-      deletedAt: null,
-    })
+    const link = await loadLink()
     if (!link) {
       return NextResponse.json({ error: 'Payment link not found' }, { status: 404 })
     }
@@ -374,20 +385,30 @@ export async function POST(req: Request, { params }: { params: Promise<{ slug: s
         fieldErrors: legalConsentErrors,
       })
     }
-    const collectedCustomerData = link.collectCustomerDetails === false ? {} : body.customerData
     const customerFields = Array.isArray(link.customerFieldsSchema)
       ? link.customerFieldsSchema as CheckoutCustomerFieldRequirement[]
       : []
-    if (link.collectCustomerDetails !== false) {
-      const customerFieldErrors = validateCheckoutCustomerData(customerFields, collectedCustomerData)
-      if (Object.keys(customerFieldErrors).length > 0) {
-        throw new CrudHttpError(422, {
-          error: 'checkout.payPage.validation.fixErrors',
-          fieldErrors: customerFieldErrors,
-        })
-      }
+    const declaredKeys = new Set(customerFields.map((field) => field.key))
+    const filteredCustomerData = link.collectCustomerDetails === false
+      ? {}
+      : Object.fromEntries(Object.entries(body.customerData).filter(([key]) => declaredKeys.has(key)))
+    const validatedCustomerData = publicSubmitSchema.shape.customerData.safeParse(filteredCustomerData)
+    const customerFieldErrors = link.collectCustomerDetails === false
+      ? {}
+      : validateCheckoutCustomerData(customerFields, filteredCustomerData)
+    if (!validatedCustomerData.success || Object.keys(customerFieldErrors).length > 0) {
+      const schemaFieldErrors = validatedCustomerData.success
+        ? {}
+        : Object.fromEntries(validatedCustomerData.error.issues.map((issue) => [
+          `customerData.${issue.path.join('.')}`, issue.message,
+        ]))
+      throw new CrudHttpError(422, {
+        error: 'checkout.payPage.validation.fixErrors',
+        fieldErrors: { ...schemaFieldErrors, ...customerFieldErrors },
+      })
     }
-    const resolvedAmount = resolveSubmittedAmount(link, body)
+    const collectedCustomerData = validatedCustomerData.data
+    const resolvedAmount = resolveSubmittedAmount(link, { ...body, customerData: collectedCustomerData })
     const existingTransaction = await findOneWithDecryption(em, CheckoutTransaction, {
       linkId: link.id,
       idempotencyKey,
@@ -402,10 +423,20 @@ export async function POST(req: Request, { params }: { params: Promise<{ slug: s
         await buildSubmitResponse(req, em, link, existingTransaction, link.gatewayProviderKey),
       )
     }
+    const precisionError = await findCheckoutChargePrecisionError(
+      container,
+      { organizationId: link.organizationId, tenantId: link.tenantId },
+      existingTransaction
+        ? { amount: existingTransaction.amount, currencyCode: existingTransaction.currencyCode }
+        : { amount: resolvedAmount.amountExact, currencyCode: resolvedAmount.currencyCode },
+    )
+    if (precisionError) {
+      return NextResponse.json(precisionError, { status: 400 })
+    }
 
     const transactionInput = {
       linkId: link.id,
-      amount: resolvedAmount.amount,
+      amount: resolvedAmount.amountExact,
       currencyCode: resolvedAmount.currencyCode,
       idempotencyKey,
       customerData: collectedCustomerData,
@@ -423,6 +454,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ slug: s
     const ctx: CommandRuntimeContext = {
       container,
       auth: null,
+      tenantId: link.tenantId,
       organizationScope: null,
       selectedOrganizationId: link.organizationId,
       organizationIds: [link.organizationId],
@@ -498,6 +530,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ slug: s
           paymentId: transactionId,
           idempotencyKey,
           amount: sessionAmount,
+          amountExact: toMoneyString(transaction.amount) ?? undefined,
           currencyCode: sessionCurrencyCode,
           paymentTypes: configuredPaymentTypes.length > 0 ? configuredPaymentTypes : undefined,
           description: link.title ?? link.name,
@@ -590,13 +623,14 @@ export async function POST(req: Request, { params }: { params: Promise<{ slug: s
           status: refreshedTransaction.status,
           paymentStatus: refreshedTransaction.paymentStatus ?? null,
           amount: Number(refreshedTransaction.amount),
+          amountExact: toMoneyString(refreshedTransaction.amount),
           currency: refreshedTransaction.currencyCode,
           gatewayProvider: link.gatewayProviderKey,
           gatewayTransactionId: refreshedTransaction.gatewayTransactionId ?? null,
           occurredAt: new Date().toISOString(),
           tenantId: link.tenantId,
           organizationId: link.organizationId,
-        }).catch(() => undefined)
+        }, { tenantId: link.tenantId, organizationId: link.organizationId }).catch(() => undefined)
       }
       return NextResponse.json(
         await buildSubmitResponse(req, em, link, refreshedTransaction, link.gatewayProviderKey),

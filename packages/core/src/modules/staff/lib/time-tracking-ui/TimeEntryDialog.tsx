@@ -54,18 +54,21 @@ import { extensionSpotChildId } from '@open-mercato/shared/modules/widgets/exten
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { formatCurrency } from '@open-mercato/ui/utils/format'
 import { hasFeature } from '@open-mercato/shared/security/features'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { DurationInput } from './DurationInput'
 import { reportDetailHref } from './reportLinks'
 import { formatDuration } from '../time-tracking/duration'
 import { parseClock } from '../time-tracking/interval'
-import { applicableRate, entryAmount } from '../time-tracking/cost'
+import { applicableRateExact, DEFAULT_STAFF_AMOUNT_DECIMAL_PLACES, entryAmountExact } from '../time-tracking/cost'
+import { decimalToNumber, resolveIsoCurrencyDecimalPlaces, toDecimal } from '@open-mercato/shared/lib/decimal'
+import { parseLocaleDecimal } from '@open-mercato/shared/lib/number'
 import { roundMinutes, DEFAULT_ROUNDING_SETTINGS, type RoundingSettings } from '../time-tracking/rounding'
 import {
   combineDateAndClock,
   createIntervalState,
+  localizeRateText,
   reduceIntervalState,
   resetIntervalState,
   readRowItems,
@@ -73,6 +76,7 @@ import {
   mergeProjectOptions,
   resolveTimeEntryDialogMode,
   shiftIsoDate,
+  timeEntryRateOverrideText,
   todayIsoDate,
   toOverlapEntry,
   toProjectOption,
@@ -182,11 +186,40 @@ function readSettings(payload: unknown): SettingsPayload {
   }
 }
 
-function parseRateText(value: string): number | null {
-  const trimmed = value.trim().replace(',', '.')
-  if (!trimmed) return null
-  const parsed = Number(trimmed)
-  return Number.isFinite(parsed) && parsed >= 0 ? parsed : null
+/**
+ * The decimals the tenant configured for `code` in the currencies module, or
+ * `null` when the module is absent, the caller cannot read currencies, or the
+ * code is not configured.
+ */
+async function loadConfiguredCurrencyDecimalPlaces(code: string): Promise<number | null> {
+  const call = await apiCall<{ items?: Array<{ code?: unknown; decimalPlaces?: unknown }> }>(
+    `/api/currencies/currencies?code=${encodeURIComponent(code)}&pageSize=1`,
+    { headers: { 'x-om-forbidden-redirect': '0' } },
+  ).catch(() => null)
+  if (!call?.ok) return null
+  const items = Array.isArray(call.result?.items) ? call.result.items : []
+  const decimalPlaces = items.find((item) => item.code === code)?.decimalPlaces
+  return typeof decimalPlaces === 'number' && Number.isInteger(decimalPlaces) && decimalPlaces >= 0
+    ? decimalPlaces
+    : null
+}
+
+function parseRateText(value: string): string | null {
+  const parsed = parseLocaleDecimal(value)
+  return parsed !== null && !toDecimal(parsed).lt(0) ? parsed : null
+}
+
+/**
+ * A widget answering `onFieldChange` hands back the float copy of the rate it was
+ * given; writing that over the exact digits on screen would truncate the rate.
+ */
+function injectedRateText(current: string, value: unknown, locale: string): string {
+  if (typeof value === 'number') {
+    const exact = parseRateText(current)
+    if (exact !== null && decimalToNumber(exact) === value) return current
+    return localizeRateText(String(value), locale)
+  }
+  return typeof value === 'string' ? value : ''
 }
 
 /**
@@ -336,11 +369,13 @@ function DefaultTimeEntryDialog({
   mode: modeProp,
 }: TimeEntryDialogProps): React.ReactElement {
   const t = useT()
+  const locale = useLocale()
   const scopeVersion = useOrganizationScopeVersion()
   const { payload } = useBackendChrome()
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const queryClient = useQueryClient()
   const canSeeMoney = hasFeature(payload?.grantedFeatures, RATES_FEATURE)
+  const canViewReports = hasFeature(payload?.grantedFeatures, 'staff.timesheets.reports.view')
   const isEdit = typeof entryId === 'string' && entryId.length > 0
 
   const [taskId, setTaskId] = React.useState<string | null>(null)
@@ -688,7 +723,7 @@ function DefaultTimeEntryDialog({
       end: string | null
       durationMinutes: number | null
       isBillable: boolean
-      rateOverrideAmount: number | null
+      rateOverrideText: string | null
       tagIds: string[]
     }) => {
       setTaskId(seed.taskId)
@@ -704,8 +739,9 @@ function DefaultTimeEntryDialog({
         }),
       )
       setIsBillable(seed.isBillable)
-      setRateOverrideEnabled(seed.rateOverrideAmount !== null)
-      setRateText(seed.rateOverrideAmount !== null ? String(seed.rateOverrideAmount) : '')
+      const seededRate = seed.rateOverrideText === null ? null : parseRateText(seed.rateOverrideText)
+      setRateOverrideEnabled(seed.rateOverrideText !== null)
+      setRateText(seed.rateOverrideText === null ? '' : localizeRateText(seed.rateOverrideText, locale))
       setTagIds(seed.tagIds)
       setOverlaps([])
       setFieldIssues(NO_FIELD_ISSUES)
@@ -726,12 +762,12 @@ function DefaultTimeEntryDialog({
         endText: derived.endText,
         durationMinutes: derived.durationMinutes,
         isBillable: seed.isBillable,
-        rateOverrideEnabled: seed.rateOverrideAmount !== null,
-        rateOverrideAmount: seed.rateOverrideAmount,
+        rateOverrideEnabled: seed.rateOverrideText !== null,
+        rateOverrideAmount: seededRate === null ? null : decimalToNumber(seededRate),
         tagIds: seed.tagIds,
       })
     },
-    [],
+    [locale],
   )
 
   React.useEffect(() => {
@@ -762,7 +798,7 @@ function DefaultTimeEntryDialog({
         end: entry.endText,
         durationMinutes: entry.durationMinutes,
         isBillable: entry.isBillable,
-        rateOverrideAmount: entry.rateOverrideAmount,
+        rateOverrideText: timeEntryRateOverrideText(entry),
         tagIds: entry.tagIds,
       })
       return
@@ -777,7 +813,7 @@ function DefaultTimeEntryDialog({
       end: defaults?.endClock ?? null,
       durationMinutes: defaults?.durationMinutes ?? null,
       isBillable: defaults?.isBillable ?? true,
-      rateOverrideAmount: null,
+      rateOverrideText: null,
       tagIds: defaults?.tagIds ?? [],
     })
   }, [defaults, entry, entryId, isEdit, modeProp, open, resetForm, settingsQuery.data])
@@ -847,8 +883,21 @@ function DefaultTimeEntryDialog({
     }
   }, [date, durationMinutes, endClock, entryId, isEdit, locked, open, settings.warnings.overlap, startClock])
 
-  const rateOverrideAmount = rateOverrideEnabled ? parseRateText(rateText) : null
+  const rateOverrideAmountExact = rateOverrideEnabled ? parseRateText(rateText) : null
+  const rateOverrideAmount = rateOverrideAmountExact === null ? null : decimalToNumber(rateOverrideAmountExact)
   const currencyCode = project?.currencyCode ?? entry?.currencyCode ?? null
+  const normalizedCurrencyCode = currencyCode?.trim().toUpperCase() || null
+
+  const currencyDecimalsQuery = useQuery<number | null>({
+    queryKey: [...DIALOG_QUERY_ROOT, 'currency-decimals', `scope:${scopeVersion}`, normalizedCurrencyCode ?? 'none'],
+    enabled: open && canSeeMoney && normalizedCurrencyCode !== null,
+    staleTime: 300_000,
+    queryFn: () => (normalizedCurrencyCode ? loadConfiguredCurrencyDecimalPlaces(normalizedCurrencyCode) : Promise.resolve(null)),
+  })
+  const amountDecimalPlaces =
+    currencyDecimalsQuery.data ??
+    resolveIsoCurrencyDecimalPlaces(normalizedCurrencyCode) ??
+    DEFAULT_STAFF_AMOUNT_DECIMAL_PLACES
 
   /**
    * The dialog is hand-rolled, so it plays the `CrudForm` host contract by hand:
@@ -955,8 +1004,9 @@ function DefaultTimeEntryDialog({
         setRateOverrideEnabled(value === true)
         return
       case 'rateOverrideAmount':
+        if (typeof value === 'number' && !Number.isFinite(value)) return
         injectedFieldWritesRef.current.add(fieldId)
-        setRateText(typeof value === 'number' || typeof value === 'string' ? String(value) : '')
+        setRateText((current) => injectedRateText(current, value, locale))
         return
       case 'tagIds':
         if (!Array.isArray(value)) return
@@ -985,7 +1035,7 @@ function DefaultTimeEntryDialog({
         return
       default:
     }
-  }, [isProjectMode, selectProject])
+  }, [isProjectMode, locale, selectProject])
 
   const previousEntryFormValuesRef = React.useRef<FormValues | null>(null)
 
@@ -1030,10 +1080,13 @@ function DefaultTimeEntryDialog({
     triggerEntryFormEvent,
   ])
   const roundedMinutes = roundMinutes(durationMinutes ?? 0, settings.rounding)
-  const rate = applicableRate({ rateOverrideAmount }, { hourlyRate: project?.hourlyRate ?? null })
-  const cost = entryAmount(
-    { isBillable, roundedMinutes, rateOverrideAmount },
-    { hourlyRate: project?.hourlyRate ?? null },
+  const projectRate = { hourlyRate: project?.hourlyRateExact ?? project?.hourlyRate ?? null }
+  const rateExact = applicableRateExact({ rateOverrideAmount: rateOverrideAmountExact }, projectRate)
+  const cost = entryAmountExact(
+    { isBillable, roundedMinutes, rateOverrideAmount: rateOverrideAmountExact },
+    projectRate,
+    null,
+    amountDecimalPlaces,
   )
 
   const computedBadge = (field: 'start' | 'end' | 'duration' | 'cost') => (
@@ -1218,6 +1271,7 @@ function DefaultTimeEntryDialog({
     const startedAt = parseClock(startClock) !== null ? combineDateAndClock(date, startClock) : null
     const endedAt =
       parseClock(endClock) !== null ? combineDateAndClock(date, endClock, interval.crossesMidnight ? 1 : 0) : null
+    const submittedRate = rateOverrideEnabled ? rateOverrideAmountExact ?? (rateText.trim() || null) : null
     return {
       date,
       durationMinutes: durationMinutes ?? 0,
@@ -1228,7 +1282,7 @@ function DefaultTimeEntryDialog({
       description: description.trim() ? description.trim() : null,
       isBillable,
       tagIds,
-      rateOverrideAmount: canSeeMoney ? rateOverrideAmount : undefined,
+      rateOverrideAmount: canSeeMoney ? submittedRate : undefined,
     }
   }, [
     canSeeMoney,
@@ -1239,7 +1293,9 @@ function DefaultTimeEntryDialog({
     interval.crossesMidnight,
     isBillable,
     projectId,
-    rateOverrideAmount,
+    rateOverrideAmountExact,
+    rateOverrideEnabled,
+    rateText,
     startClock,
     tagIds,
     taskId,
@@ -1522,10 +1578,11 @@ function DefaultTimeEntryDialog({
     return tagIds.map((id) => byId.get(id) ?? { id, label: id, color: null })
   }, [tagIds, tagOptions])
 
-  const rateLabel = rate !== null ? formatCurrency(rate, currencyCode) ?? String(rate) : null
+  const rateLabel = rateExact !== null ? formatCurrency(rateExact, currencyCode) ?? rateExact : null
+  const projectRateExact = project?.hourlyRateExact ?? project?.hourlyRate ?? null
   const projectRateLabel =
-    project?.hourlyRate !== null && project?.hourlyRate !== undefined
-      ? formatCurrency(project.hourlyRate, currencyCode) ?? String(project.hourlyRate)
+    projectRateExact !== null
+      ? formatCurrency(projectRateExact, currencyCode) ?? String(projectRateExact)
       : null
 
   const body = (() => {
@@ -1559,7 +1616,7 @@ function DefaultTimeEntryDialog({
                 'This entry is closed in a report, so it can no longer be edited.',
               )}
             </AlertDescription>
-            {lockedReportId ? (
+            {lockedReportId && canViewReports ? (
               <Button
                 type="button"
                 variant="outline"
@@ -1882,7 +1939,7 @@ function DefaultTimeEntryDialog({
                   id="entry-dialog-cost"
                   readOnly
                   disabled
-                  value={cost === null ? '' : formatCurrency(cost, currencyCode) ?? String(cost)}
+                  value={cost === null ? '' : formatCurrency(cost, currencyCode, undefined, amountDecimalPlaces) ?? cost}
                   inputClassName="font-mono tabular-nums"
                   data-testid="entry-dialog-cost"
                 />
@@ -1961,16 +2018,25 @@ function DefaultTimeEntryDialog({
 
         <Alert status="information" data-testid="entry-dialog-creator">
           <AlertDescription>
-            {selfQuery.data?.displayName
-              ? t(
-                  'staff.time_tracking.entryDialog.creator',
-                  'Entry author: {name} — assigned automatically and not editable.',
-                  { name: selfQuery.data.displayName },
-                )
-              : t(
-                  'staff.time_tracking.entryDialog.creatorUnknown',
-                  'The entry author is assigned automatically and is not editable.',
-                )}
+            {(() => {
+              const selfDisplayName = selfQuery.data?.displayName?.trim() || null
+              const authorDisplayName = isEdit
+                ? entry?.staffMemberName?.trim() ||
+                  (entry?.staffMemberId && selfQuery.data?.id && entry.staffMemberId === selfQuery.data.id
+                    ? selfDisplayName
+                    : null)
+                : selfDisplayName
+              return authorDisplayName
+                ? t(
+                    'staff.time_tracking.entryDialog.creator',
+                    'Entry author: {name} — assigned automatically and not editable.',
+                    { name: authorDisplayName },
+                  )
+                : t(
+                    'staff.time_tracking.entryDialog.creatorUnknown',
+                    'The entry author is assigned automatically and is not editable.',
+                  )
+            })()}
           </AlertDescription>
         </Alert>
 

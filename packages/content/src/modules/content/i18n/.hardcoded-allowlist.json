@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "file": "lib/sampleDocuments.ts",
+      "reason": "English-only jurisdiction-neutral built-in sample legal copy rendered as a fallback when no published document exists."
+    }
+  ]
+}

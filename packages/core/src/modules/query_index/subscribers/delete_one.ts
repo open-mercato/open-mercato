@@ -1,6 +1,9 @@
+import { matchingOrganizationEventScope, organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { recordIndexerError } from '@open-mercato/shared/lib/indexers/error-log'
 import { isReadProjectionAlwaysConsistent } from '@open-mercato/shared/lib/data/consistency'
+import { isReservedSystemEntityType } from '@open-mercato/shared/lib/entities/system-entities'
 import { sql } from 'kysely'
+import { isQueryIndexEntityExcluded } from '../lib/entity-exclusions'
 import { markDeleted } from '../lib/indexer'
 import { applyCoverageAdjustments, createCoverageAdjustments } from '../lib/coverage'
 import {
@@ -29,7 +32,7 @@ function shouldAllowDeleteCoverageRefresh(entityType: string, tenantId: string |
   return true
 }
 
-export default async function handle(payload: any, ctx: { resolve: <T=any>(name: string) => T }) {
+export default async function handle(payload: any, ctx: { tenantId?: string | null; organizationId?: string | null; resolve: <T=any>(name: string) => T }) {
   // Forked EntityManager — this awaited subscriber runs synchronously on the request
   // `em`; isolating it prevents our queries/writes from resetting the originating CRUD
   // write's UnitOfWork and dropping its pending changes. See upsert_one.ts for detail.
@@ -43,10 +46,15 @@ export default async function handle(payload: any, ctx: { resolve: <T=any>(name:
   const suppressCoverage = payload?.suppressCoverage === true
   const coverageDelayMs = typeof payload?.coverageDelayMs === 'number' ? payload.coverageDelayMs : undefined
   const alwaysConsistent = isReadProjectionAlwaysConsistent()
+  const requireAcknowledgement = payload?.propagateSearchDeleteFailure === true
+  const excludedEntity = isQueryIndexEntityExcluded(entityType) || isReservedSystemEntityType(entityType)
+  const deleteOptions = requireAcknowledgement ? { purgeOrphanTokens: true } : {}
   try {
     const hasPayloadOrganizationId = Object.prototype.hasOwnProperty.call(payload ?? {}, 'organizationId')
     const hasPayloadTenantId = Object.prototype.hasOwnProperty.call(payload ?? {}, 'tenantId')
     const source = resolveQueryIndexSourceMetadata(em, entityType)
+    const { deletedAtColumn } = source
+    const coverageColumn = deletedAtColumn ?? 'id'
     const sourceScope = await loadQueryIndexRowScope(em, source, recordId)
     const resolvedScope = resolveQueryIndexRecordScope({
       payloadOrganizationId: payload?.organizationId,
@@ -57,15 +65,19 @@ export default async function handle(payload: any, ctx: { resolve: <T=any>(name:
     })
     organizationId = resolvedScope.organizationId
     tenantId = resolvedScope.tenantId
+    const searchEventScope = sourceScope.kind === 'row'
+      ? organizationEventScope(sourceScope.scope)
+      : matchingOrganizationEventScope(ctx, resolvedScope)
 
     if (alwaysConsistent) {
       const db = (em as any).getKysely()
       await db.transaction().execute(async (trx: any) => {
-        const { wasActive } = await markDeleted(em, { entityType, recordId, organizationId, tenantId, trx })
+        const { wasActive } = await markDeleted(em, { entityType, recordId, organizationId, tenantId, trx, ...deleteOptions })
+        if (excludedEntity) return
 
         let baseQuery = trx
           .selectFrom(source.table as any)
-          .select(['deleted_at' as any])
+          .select(coverageColumn)
           .where('id' as any, '=', recordId)
         if (source.organizationColumn) {
           baseQuery = baseQuery.where(
@@ -77,8 +89,8 @@ export default async function handle(payload: any, ctx: { resolve: <T=any>(name:
         if (source.tenantColumn) {
           baseQuery = baseQuery.where(sql`${sql.ref(source.tenantColumn)} is not distinct from ${tenantId}`)
         }
-        const row = await baseQuery.executeTakeFirst() as { deleted_at: Date | null } | undefined
-        const baseDelta = !row || row.deleted_at != null ? -1 : 0
+        const row = await baseQuery.executeTakeFirst() as Record<string, unknown> | undefined
+        const baseDelta = !row || (deletedAtColumn && row[deletedAtColumn] != null) ? -1 : 0
 
         const baseDeltaOverride =
           typeof payload?.coverageBaseDelta === 'number' ? payload.coverageBaseDelta : undefined
@@ -108,111 +120,127 @@ export default async function handle(payload: any, ctx: { resolve: <T=any>(name:
         }
       })
 
-      const bus = ctx.resolve<any>('eventBus')
       const shouldRefreshCoverage =
-        !suppressCoverage && (coverageDelayMs === undefined || coverageDelayMs >= 0)
-      const coverageRefreshDelay = coverageDelayMs ?? 0
-      if (shouldRefreshCoverage) {
-        await bus.emitEvent('query_index.coverage.refresh', {
-          entityType,
-          tenantId: tenantId ?? null,
-          organizationId: organizationId ?? null,
-          delayMs: coverageRefreshDelay,
-        }, { rethrowHandlerErrors: true })
-      }
-      await bus.emitEvent('search.delete_record', { entityId: entityType, recordId, organizationId, tenantId }, { rethrowHandlerErrors: true })
-      return
-    }
-
-    const { wasActive } = await markDeleted(em, { entityType, recordId, organizationId, tenantId })
-
-    let baseDelta = 0
-    let baseCheckSucceeded = false
-    try {
-      const db = (em as any).getKysely()
-      let baseQuery = db
-        .selectFrom(source.table as any)
-        .select(['deleted_at' as any])
-        .where('id' as any, '=', recordId)
-      if (source.organizationColumn) {
-        baseQuery = baseQuery.where(
-          source.organizationColumn as any,
-          organizationId === null ? 'is' : '=',
-          organizationId as any,
-        )
-      }
-      if (source.tenantColumn) {
-        baseQuery = baseQuery.where(sql`${sql.ref(source.tenantColumn)} is not distinct from ${tenantId}`)
-      }
-      const row = await baseQuery.executeTakeFirst() as { deleted_at: Date | null } | undefined
-      const baseMissing = !row
-      const baseDeleted = baseMissing || (row && row.deleted_at != null)
-      baseCheckSucceeded = true
-      if (baseDeleted) baseDelta = -1
-    } catch {}
-    if (!baseCheckSucceeded) baseDelta = -1
-
-    const baseDeltaOverride =
-      typeof payload?.coverageBaseDelta === 'number' ? payload.coverageBaseDelta : undefined
-    const indexDeltaOverride =
-      typeof payload?.coverageIndexDelta === 'number' ? payload.coverageIndexDelta : undefined
-    let effectiveBaseDelta = baseDeltaOverride ?? baseDelta
-    let effectiveIndexDelta = indexDeltaOverride ?? (wasActive ? -1 : 0)
-
-    if (!Number.isFinite(effectiveBaseDelta)) effectiveBaseDelta = 0
-    if (!Number.isFinite(effectiveIndexDelta)) effectiveIndexDelta = 0
-
-    if (effectiveBaseDelta !== 0 || effectiveIndexDelta !== 0) {
-      const adjustments = createCoverageAdjustments({
-        entityType,
-        tenantId: tenantId ?? null,
-        organizationId: organizationId ?? null,
-        baseDelta: effectiveBaseDelta,
-        indexDelta: effectiveIndexDelta,
-      })
-      if (adjustments.length) {
-        await applyCoverageAdjustments(em, adjustments)
-      }
-    }
-
-    // The projection row + token removal above are synchronous (the data engine
-    // awaits this subscriber) so list reads are consistent immediately. The coverage
-    // recompute (a COUNT, run inline when delayMs is 0) and the fulltext delete are
-    // secondary, so defer them fire-and-forget to keep write/bulk-delete latency bounded.
-    const explicitDelayRequested = typeof payload?.coverageDelayMs === 'number'
-    const shouldRefreshCoverage =
-      !suppressCoverage &&
-      (coverageDelayMs === undefined || coverageDelayMs >= 0) &&
-      (explicitDelayRequested || shouldAllowDeleteCoverageRefresh(entityType, tenantId))
-    const coverageRefreshDelay = coverageDelayMs ?? 0
-    void (async () => {
-      try {
+        !excludedEntity && !suppressCoverage && (coverageDelayMs === undefined || coverageDelayMs >= 0)
+      const shouldEmitSearchDelete = !excludedEntity || requireAcknowledgement
+      if (shouldRefreshCoverage || shouldEmitSearchDelete) {
         const bus = ctx.resolve<any>('eventBus')
+        const coverageRefreshDelay = coverageDelayMs ?? 0
         if (shouldRefreshCoverage) {
           await bus.emitEvent('query_index.coverage.refresh', {
             entityType,
             tenantId: tenantId ?? null,
             organizationId: organizationId ?? null,
             delayMs: coverageRefreshDelay,
-          })
+          }, { rethrowHandlerErrors: true })
         }
-        await bus.emitEvent('search.delete_record', { entityId: entityType, recordId, organizationId, tenantId })
-      } catch (error) {
-        await recordIndexerError(
-          { em },
-          {
-            source: 'query_index',
-            handler: 'event:query_index.delete_one:coverage_search',
-            error,
-            entityType,
+        if (shouldEmitSearchDelete) {
+          await bus.emitEvent('search.delete_record', {
+            entityId: entityType,
             recordId,
-            tenantId: tenantId ?? null,
-            organizationId: organizationId ?? null,
-            payload,
-          },
-        ).catch(() => {})
+            organizationId,
+            tenantId,
+            ...(requireAcknowledgement ? { requireAcknowledgement: true } : {}),
+          }, { rethrowHandlerErrors: true, ...searchEventScope })
+        }
       }
-    })()
+      return
+    }
+
+    const { wasActive } = await markDeleted(em, { entityType, recordId, organizationId, tenantId, ...deleteOptions })
+
+    if (!excludedEntity) {
+      let baseDelta = 0
+      let baseCheckSucceeded = false
+      try {
+        const db = (em as any).getKysely()
+        let baseQuery = db
+          .selectFrom(source.table as any)
+          .select(coverageColumn)
+          .where('id' as any, '=', recordId)
+        if (source.organizationColumn) {
+          baseQuery = baseQuery.where(
+            source.organizationColumn as any,
+            organizationId === null ? 'is' : '=',
+            organizationId as any,
+          )
+        }
+        if (source.tenantColumn) {
+          baseQuery = baseQuery.where(sql`${sql.ref(source.tenantColumn)} is not distinct from ${tenantId}`)
+        }
+        const row = await baseQuery.executeTakeFirst() as Record<string, unknown> | undefined
+        baseCheckSucceeded = true
+        if (!row || (deletedAtColumn && row[deletedAtColumn] != null)) baseDelta = -1
+      } catch {}
+      if (!baseCheckSucceeded) baseDelta = -1
+
+      const baseDeltaOverride =
+        typeof payload?.coverageBaseDelta === 'number' ? payload.coverageBaseDelta : undefined
+      const indexDeltaOverride =
+        typeof payload?.coverageIndexDelta === 'number' ? payload.coverageIndexDelta : undefined
+      let effectiveBaseDelta = baseDeltaOverride ?? baseDelta
+      let effectiveIndexDelta = indexDeltaOverride ?? (wasActive ? -1 : 0)
+
+      if (!Number.isFinite(effectiveBaseDelta)) effectiveBaseDelta = 0
+      if (!Number.isFinite(effectiveIndexDelta)) effectiveIndexDelta = 0
+
+      if (effectiveBaseDelta !== 0 || effectiveIndexDelta !== 0) {
+        const adjustments = createCoverageAdjustments({
+          entityType,
+          tenantId: tenantId ?? null,
+          organizationId: organizationId ?? null,
+          baseDelta: effectiveBaseDelta,
+          indexDelta: effectiveIndexDelta,
+        })
+        if (adjustments.length) {
+          await applyCoverageAdjustments(em, adjustments)
+        }
+      }
+    }
+
+    const explicitDelayRequested = typeof payload?.coverageDelayMs === 'number'
+    const shouldRefreshCoverage =
+      !excludedEntity &&
+      !suppressCoverage &&
+      (coverageDelayMs === undefined || coverageDelayMs >= 0) &&
+      (explicitDelayRequested || shouldAllowDeleteCoverageRefresh(entityType, tenantId))
+    const shouldEmitSearchDelete = !excludedEntity || requireAcknowledgement
+    if (!shouldRefreshCoverage && !shouldEmitSearchDelete) return
+    const coverageRefreshDelay = coverageDelayMs ?? 0
+    try {
+      const bus = ctx.resolve<any>('eventBus')
+      if (shouldRefreshCoverage) {
+        await bus.emitEvent('query_index.coverage.refresh', {
+          entityType,
+          tenantId: tenantId ?? null,
+          organizationId: organizationId ?? null,
+          delayMs: coverageRefreshDelay,
+        })
+      }
+      if (shouldEmitSearchDelete) {
+        const deletePayload = { entityId: entityType, recordId, organizationId, tenantId }
+        if (requireAcknowledgement) {
+          await bus.emitEvent('search.delete_record', { ...deletePayload, requireAcknowledgement: true }, { rethrowHandlerErrors: true, ...searchEventScope })
+        } else {
+          await bus.emitEvent('search.delete_record', deletePayload, searchEventScope)
+        }
+      }
+    } catch (error) {
+      if (requireAcknowledgement) throw error
+      await recordIndexerError(
+        { em },
+        {
+          source: 'query_index',
+          handler: 'event:query_index.delete_one:coverage_search',
+          error,
+          entityType,
+          recordId,
+          tenantId: tenantId ?? null,
+          organizationId: organizationId ?? null,
+          payload,
+        },
+      ).catch(() => {})
+    }
   } catch (error) {
     await recordIndexerError(
       { em },

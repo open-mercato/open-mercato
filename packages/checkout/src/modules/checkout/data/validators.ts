@@ -1,7 +1,10 @@
 import { z } from 'zod'
 import { fieldsetCodeRegex } from '@open-mercato/shared/modules/entities/validators'
+import { compareDecimals, withDecimalCaps, parseDecimal } from '@open-mercato/shared/lib/decimal'
 import { DEFAULT_CHECKOUT_CUSTOMER_FIELDS } from '../lib/defaults'
 import { CHECKOUT_LINK_STATUSES } from '../lib/constants'
+import { CHECKOUT_SESSION_STEPS } from '../lib/sessionSteps'
+import type { CheckoutSessionStatus } from './entities'
 
 function normalizeBlankString(value: unknown): unknown {
   if (typeof value !== 'string') return value
@@ -43,7 +46,11 @@ const optionalFieldsetCodeSchema = z.preprocess(
     message: 'checkout.validation.common.invalidFieldsetCode',
   }).optional().nullable(),
 )
-const positiveMoneySchema = z.coerce.number().finite('checkout.validation.common.invalidNumber').nonnegative('checkout.validation.common.nonNegativeNumber')
+const moneyInputSchema = <T extends z.ZodType>(schema: T) => withDecimalCaps(schema, 'checkout.validation.common.invalidNumber')
+
+const positiveMoneySchema = moneyInputSchema(
+  z.coerce.number().finite('checkout.validation.common.invalidNumber').nonnegative('checkout.validation.common.nonNegativeNumber'),
+)
 const linkStatusSchema = z.enum(CHECKOUT_LINK_STATUSES)
 const themeModeSchema = z.enum(['light', 'dark', 'auto'])
 const checkoutTypeSchema = z.enum(['pay_link', 'simple_checkout'])
@@ -189,6 +196,25 @@ function validatePricingConsistency<T extends z.infer<typeof checkoutContentSche
   }
 }
 
+export type ExactCustomAmountRangeInput = {
+  pricingMode?: unknown
+  customAmountMinExact?: string | null
+  customAmountMaxExact?: string | null
+}
+
+export function assertExactCustomAmountRange(value: ExactCustomAmountRangeInput): void {
+  if (value.pricingMode !== 'custom_amount') return
+  const minimum = parseDecimal(value.customAmountMinExact)
+  const maximum = parseDecimal(value.customAmountMaxExact)
+  if (!minimum || !maximum || compareDecimals(minimum, maximum) <= 0) return
+  throw new z.ZodError([{
+    code: 'custom',
+    message: 'checkout.validation.customAmount.range',
+    path: ['customAmountMax'],
+    input: value.customAmountMaxExact,
+  }])
+}
+
 export const createTemplateSchema = checkoutContentSchema.superRefine((value, ctx) => {
   validatePricingConsistency(value, ctx)
   if (!value.gatewayProviderKey) {
@@ -274,16 +300,125 @@ export const publicPasswordVerifySchema = z.object({
   password: z.string().min(1, { message: 'checkout.validation.common.required' }),
 })
 
-export const publicSubmitSchema = z.object({
+export const publicSubmitEnvelopeSchema = z.object({
   customerData: z.record(z.string(), z.unknown()),
   acceptedLegalConsents: z.object({
     terms: z.boolean().optional(),
     privacyPolicy: z.boolean().optional(),
   }).default({}),
-  amount: z.coerce.number().finite().nonnegative().optional(),
+  amount: moneyInputSchema(z.coerce.number().finite().nonnegative()).optional(),
   selectedPriceItemId: optionalTrimmedString,
 })
 
+export const publicSubmitSchema = publicSubmitEnvelopeSchema.extend({
+  customerData: z.object({
+    firstName: z.string('checkout.payPage.validation.invalidName').trim().max(100, 'checkout.payPage.validation.nameTooLong').nullish(),
+    lastName: z.string('checkout.payPage.validation.invalidName').trim().max(100, 'checkout.payPage.validation.nameTooLong').nullish(),
+    email: z.preprocess(
+      normalizeBlankString,
+      z.email('checkout.payPage.validation.invalidEmail').optional().nullable(),
+    ),
+  }).catchall(z.unknown()),
+})
+
+function blankToUndefined(value: unknown): unknown {
+  if (typeof value !== 'string') return value
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : undefined
+}
+
+const SESSION_TEXT_MAX = 255
+const SESSION_POSTAL_CODE_MAX = 32
+const SESSION_EMAIL_MAX = 254
+const SESSION_PHONE_MAX = 32
+const SESSION_LOCALE_MAX = 35
+const SESSION_CONSENT_KEY_MAX = 64
+const SESSION_CONSENT_FLAGS_MAX = 50
+const tooLongMessage = { message: 'checkout.validation.common.tooLong' }
+
+const optionalAddressText = z.preprocess(blankToUndefined, z.string().max(SESSION_TEXT_MAX, tooLongMessage).optional())
+const requiredAddressText = (max: number) =>
+  requiredTrimmedString('checkout.validation.common.required').max(max, tooLongMessage)
+
+export const checkoutSessionAddressSchema = z.object({
+  name: optionalAddressText,
+  companyName: optionalAddressText,
+  addressLine1: requiredAddressText(SESSION_TEXT_MAX),
+  addressLine2: optionalAddressText,
+  buildingNumber: optionalAddressText,
+  flatNumber: optionalAddressText,
+  city: requiredAddressText(SESSION_TEXT_MAX),
+  region: optionalAddressText,
+  postalCode: requiredAddressText(SESSION_POSTAL_CODE_MAX),
+  country: z.string().trim().toUpperCase().regex(/^[A-Z]{2}$/, {
+    message: 'checkout.validation.common.invalidCountryCode',
+  }),
+}).strict()
+
+const sessionEmailSchema = z.preprocess(
+  normalizeBlankString,
+  z
+    .string()
+    .max(SESSION_EMAIL_MAX, tooLongMessage)
+    .pipe(z.email({ message: 'checkout.validation.common.invalidEmail' }))
+    .nullable()
+    .optional(),
+)
+
+const sessionPhoneSchema = z.preprocess(
+  normalizeBlankString,
+  z.string().max(SESSION_PHONE_MAX, tooLongMessage).nullable().optional(),
+)
+
+export const checkoutSessionCreateSchema = z.object({
+  source: z.literal('cart'),
+}).strict()
+
+export const checkoutSessionUpdateSchema = z.object({
+  email: sessionEmailSchema,
+  phone: sessionPhoneSchema,
+  shippingAddress: checkoutSessionAddressSchema.nullable().optional(),
+  billingAddress: checkoutSessionAddressSchema.nullable().optional(),
+  billingSameAsShipping: z.boolean().optional(),
+  locale: requiredTrimmedString('checkout.validation.common.required').max(SESSION_LOCALE_MAX, tooLongMessage).optional(),
+  consentFlags: z
+    .record(z.string().min(1).max(SESSION_CONSENT_KEY_MAX, tooLongMessage), z.boolean())
+    .refine((flags) => Object.keys(flags).length <= SESSION_CONSENT_FLAGS_MAX, tooLongMessage)
+    .optional(),
+  termsAccepted: z.boolean().optional(),
+}).strict()
+
+export const checkoutSessionCancelSchema = z.object({}).strict()
+
+export const checkoutSessionStepSchema = z.object({
+  to: z.enum(CHECKOUT_SESSION_STEPS),
+}).strict()
+
+export const CHECKOUT_SESSION_STATUSES = [
+  'open',
+  'awaiting_approval',
+  'submitting',
+  'awaiting_payment',
+  'completed',
+  'failed',
+  'canceled',
+  'expired',
+] as const satisfies readonly CheckoutSessionStatus[]
+
+export const checkoutSessionStatusSchema = z.enum(CHECKOUT_SESSION_STATUSES)
+
+export const checkoutSessionListQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).default(25).transform((value) => Math.min(value, 100)),
+  status: checkoutSessionStatusSchema.optional(),
+})
+
+export type CheckoutSessionAddress = z.infer<typeof checkoutSessionAddressSchema>
+export type CheckoutSessionCreateInput = z.infer<typeof checkoutSessionCreateSchema>
+export type CheckoutSessionUpdateInput = z.infer<typeof checkoutSessionUpdateSchema>
+export type CheckoutSessionCancelInput = z.infer<typeof checkoutSessionCancelSchema>
+export type CheckoutSessionStepInput = z.infer<typeof checkoutSessionStepSchema>
+export type CheckoutSessionListQuery = z.infer<typeof checkoutSessionListQuerySchema>
 export type CustomerFieldDefinitionInput = z.infer<typeof customerFieldDefinitionSchema>
 export type PriceListItemInput = z.infer<typeof priceListItemSchema>
 export type CreateTemplateInput = z.infer<typeof createTemplateSchema>

@@ -10,6 +10,7 @@ export type PipelineStageInfo = {
   id: string
   label: string
   order: number
+  defaultProbability?: number | null
   color: string | null
   icon: string | null
 }
@@ -27,6 +28,7 @@ export type DealDetailPayload = {
     title: string
     description: string | null
     status: string | null
+    dealType?: string | null
     pipelineStage: string | null
     pipelineId: string | null
     pipelineStageId: string | null
@@ -34,7 +36,10 @@ export type DealDetailPayload = {
     valueCurrency: string | null
     probability: number | null
     expectedCloseAt: string | null
+    lastContactedAt?: string | null
     ownerUserId: string | null
+    createdByUserId?: string | null
+    createdByName?: string | null
     source: string | null
     closureOutcome: 'won' | 'lost' | null
     lossReasonId: string | null
@@ -57,9 +62,11 @@ export type DealDetailPayload = {
     userId: string | null
     name: string | null
     email: string | null
+    canReopenDeal?: boolean
   } | null
   pipelineStages: PipelineStageInfo[]
   pipelineName: string | null
+  pipelineStageProbabilitiesEnabled?: boolean
   stageTransitions: StageTransitionInfo[]
   owner: { id: string; name: string; email: string } | null
 }
@@ -79,4 +86,5 @@ export type DealStatsPayload = {
 export type GuardedMutationRunner = <TResult>(
   operation: () => Promise<TResult>,
   mutationPayload?: Record<string, unknown>,
+  onSuccess?: () => void | Promise<void>,
 ) => Promise<TResult>

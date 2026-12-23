@@ -2,13 +2,16 @@
 
 import * as React from 'react'
 import { Loader2, Pencil, X } from 'lucide-react'
+import { useDetailReadOnly } from '@open-mercato/ui/backend/detail/DetailReadOnly'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Input } from '@open-mercato/ui/primitives/input'
 import { DictionaryEntrySelect } from '@open-mercato/core/modules/dictionaries/components/DictionaryEntrySelect'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { formatLocaleDecimalInput, parseLocaleDecimal, parseLocaleNumber } from '@open-mercato/shared/lib/number'
 import { cn } from '@open-mercato/shared/lib/utils'
 import { useCurrencyDictionary } from './hooks/useCurrencyDictionary'
 import type { InlineFieldProps } from './InlineEditors'
+import { decimalToNumber, isDecimalInput } from '@open-mercato/shared/lib/decimal'
 
 export type AnnualRevenueFieldProps = {
   label: string
@@ -16,7 +19,13 @@ export type AnnualRevenueFieldProps = {
   currency: string | null
   emptyLabel: string
   validator?: NonNullable<InlineFieldProps['validator']>
-  onSave: (payload: { amount: number | null; currency: string | null }) => Promise<void>
+  /** `amount` is a float copy of `amountExact`; prefer the exact string. */
+  onSave: (payload: { amount: number | null; amountExact?: string | null; currency: string | null }) => Promise<void>
+}
+
+function amountInputValue(amount: string | null, locale: string): string {
+  if (typeof amount !== 'string') return ''
+  return isDecimalInput(amount) ? formatLocaleDecimalInput(amount, locale) : amount
 }
 
 export function AnnualRevenueField({
@@ -28,6 +37,8 @@ export function AnnualRevenueField({
   onSave,
 }: AnnualRevenueFieldProps) {
   const t = useT()
+  const readOnly = useDetailReadOnly()
+  const locale = useLocale()
   const {
     data: currencyDictionary,
     error: currencyDictionaryErrorRaw,
@@ -43,18 +54,18 @@ export function AnnualRevenueField({
         : null
 
   const [editing, setEditing] = React.useState(false)
-  const [draftAmount, setDraftAmount] = React.useState(() => (typeof amount === 'string' ? amount : ''))
+  const [draftAmount, setDraftAmount] = React.useState(() => amountInputValue(amount, locale))
   const [draftCurrency, setDraftCurrency] = React.useState(() => (typeof currency === 'string' ? currency : ''))
   const [error, setError] = React.useState<string | null>(null)
   const [saving, setSaving] = React.useState(false)
 
   React.useEffect(() => {
     if (!editing) {
-      setDraftAmount(typeof amount === 'string' ? amount : '')
+      setDraftAmount(amountInputValue(amount, locale))
       setDraftCurrency(typeof currency === 'string' ? currency : '')
       setError(null)
     }
-  }, [amount, currency, editing])
+  }, [amount, currency, editing, locale])
 
   const currencyLabel = React.useMemo(() => {
     if (!currency) return null
@@ -87,9 +98,9 @@ export function AnnualRevenueField({
     if (!value.length) {
       return <p className="text-sm text-muted-foreground">{emptyLabel}</p>
     }
-    const numeric = Number(value.replace(/,/g, ''))
+    const numeric = parseLocaleNumber(value, locale)
     let formatted = value
-    if (!Number.isNaN(numeric)) {
+    if (numeric !== null) {
       try {
         formatted = new Intl.NumberFormat(undefined, {
           style: currency ? 'currency' : 'decimal',
@@ -108,7 +119,7 @@ export function AnnualRevenueField({
         ) : null}
       </div>
     )
-  }, [amount, currency, currencyLabel, emptyLabel])
+  }, [amount, currency, currencyLabel, emptyLabel, locale])
 
   const currencyLabels = React.useMemo(
     () => ({
@@ -143,17 +154,21 @@ export function AnnualRevenueField({
         return
       }
     }
-    let numeric: number | null = null
+    let exact: string | null = null
     if (trimmedAmount.length) {
-      numeric = Number(trimmedAmount)
-      if (Number.isNaN(numeric)) {
+      exact = parseLocaleDecimal(trimmedAmount, locale)
+      if (exact === null) {
         setError(t('customers.companies.detail.currency.invalidAmount', 'Enter a valid amount.'))
         return
       }
     }
     setSaving(true)
     try {
-      await onSave({ amount: numeric, currency: draftCurrency.trim() ? draftCurrency.trim() : null })
+      await onSave({
+        amount: exact === null ? null : decimalToNumber(exact),
+        amountExact: exact,
+        currency: draftCurrency.trim() ? draftCurrency.trim() : null,
+      })
       setEditing(false)
     } catch (err) {
       const message =
@@ -164,40 +179,24 @@ export function AnnualRevenueField({
     } finally {
       setSaving(false)
     }
-  }, [draftAmount, draftCurrency, onSave, saving, t, validator])
+  }, [draftAmount, draftCurrency, locale, onSave, saving, t, validator])
 
-  const containerClasses = React.useMemo(
-    () =>
-      cn('group rounded border bg-muted/30 p-3', {
-        'cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring': !editing,
-      }),
-    [editing],
-  )
-
-  const handleActivate = React.useCallback(() => {
-    if (!editing) setEditing(true)
-  }, [editing])
-
-  const handleKeyDown = React.useCallback(
-    (event: React.KeyboardEvent<HTMLDivElement>) => {
-      if (editing) return
-      if (event.key === 'Enter' || event.key === ' ') {
-        event.preventDefault()
-        handleActivate()
-      }
-    },
-    [editing, handleActivate],
-  )
+  const canActivate = !editing && !readOnly
 
   return (
     <div
-      className={containerClasses}
-      role={editing ? undefined : 'button'}
-      tabIndex={editing ? -1 : 0}
-      onClick={() => {
-        if (!editing) handleActivate()
-      }}
-      onKeyDown={handleKeyDown}
+      className={cn('group rounded border bg-muted/30 p-3', {
+        'cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring': canActivate,
+      })}
+      role={canActivate ? 'button' : undefined}
+      tabIndex={canActivate ? 0 : -1}
+      onClick={canActivate ? () => setEditing(true) : undefined}
+      onKeyDown={canActivate ? (event) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault()
+          setEditing(true)
+        }
+      } : undefined}
     >
       <div className="flex items-start justify-between gap-3">
         <div>
@@ -207,16 +206,18 @@ export function AnnualRevenueField({
             <p className="mt-1 text-xs text-muted-foreground">{currencyDictionaryError}</p>
           ) : null}
         </div>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          onClick={() => setEditing((prev) => !prev)}
-          className="h-8 w-8 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100"
-        >
-          {editing ? <X className="h-4 w-4" /> : <Pencil className="h-4 w-4" />}
-          <span className="sr-only">{editing ? t('ui.forms.actions.cancel') : t('ui.forms.actions.edit')}</span>
-        </Button>
+        {!readOnly ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            onClick={() => setEditing((prev) => !prev)}
+            className="h-8 w-8 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100"
+          >
+            {editing ? <X className="h-4 w-4" /> : <Pencil className="h-4 w-4" />}
+            <span className="sr-only">{editing ? t('ui.forms.actions.cancel') : t('ui.forms.actions.edit')}</span>
+          </Button>
+        ) : null}
       </div>
       {editing ? (
         <div className="mt-3 space-y-3">
@@ -231,9 +232,8 @@ export function AnnualRevenueField({
                 if (error) setError(null)
               }}
               placeholder={t('customers.companies.detail.fields.annualRevenuePlaceholder', 'Enter amount')}
-              type="number"
-              min="0"
-              step="0.01"
+              type="text"
+              inputMode="decimal"
             />
           </div>
           <div className="space-y-1">

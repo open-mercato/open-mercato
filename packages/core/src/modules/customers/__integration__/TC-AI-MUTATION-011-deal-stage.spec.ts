@@ -10,6 +10,8 @@ import {
   readJsonSafe,
 } from '@open-mercato/core/modules/core/__integration__/helpers/crmFixtures';
 
+export const integrationMeta = { dependsOnModules: ['ai_assistant'] }
+
 /**
  * TC-AI-MUTATION-011: First mutation-capable flow — customers.update_deal_stage
  * driven by customers.account_assistant (Step 5.13 / Phase 3 WS-C).
@@ -157,7 +159,14 @@ test.describe('TC-AI-MUTATION-011: customers.update_deal_stage pending-action co
       const afterBody = (await readJsonSafe(after)) as { items?: Array<{ id: string; status?: string }> };
       const afterRow = afterBody.items?.find((entry) => entry.id === dealId);
       expect(afterRow).toBeTruthy();
-      expect(afterRow?.status).toBe('won');
+      expect(afterRow?.status).toBe('win');
+
+      const detail = await apiRequest(request, 'GET', `/api/customers/deals/${encodeURIComponent(dealId)}`, {
+        token,
+      });
+      expect(detail.status()).toBe(200);
+      const detailBody = await readJsonSafe<{ deal: { status: string; closureOutcome: string | null } }>(detail);
+      expect(detailBody?.deal).toMatchObject({ status: 'win', closureOutcome: 'won' });
     } finally {
       await deleteEntityByBody(request, token, '/api/customers/deals', dealId);
       await deleteEntityByBody(request, token, '/api/customers/companies', companyId);

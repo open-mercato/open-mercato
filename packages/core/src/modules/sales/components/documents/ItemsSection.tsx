@@ -22,15 +22,20 @@ import { useT, useLocale } from "@open-mercato/shared/lib/i18n/context";
 import { useOrganizationScopeDetail } from "@open-mercato/shared/lib/frontend/useOrganizationScope";
 import { useConfirmDialog } from "@open-mercato/ui/backend/confirm-dialog";
 import { emitSalesDocumentTotalsRefresh } from "@open-mercato/core/modules/sales/lib/frontend/documentTotalsEvents";
+import { isActiveShipmentStatus } from "@open-mercato/core/modules/sales/lib/shipments/status";
 import { LineItemDialog } from "./LineItemDialog";
 import { handleSectionMutationError } from "./optimisticLock";
 import { useSalesDocumentMutation } from "./useSalesDocumentMutation";
 import type { SalesLineRecord } from "./lineItemTypes";
 import {
   formatMoney,
+  grossFromNet,
+  netFromGross,
   normalizeNumber,
   resolveLineDiscountDisplay,
+  toExactAmount,
 } from "./lineItemUtils";
+import { absDecimal, decimalToNumber, decimalToString, multiplyDecimals } from "@open-mercato/shared/lib/decimal";
 import type { SectionAction } from "@open-mercato/ui/backend/detail";
 import { extractCustomFieldValues } from "./customFieldHelpers";
 import { canonicalizeUnitCode } from "@open-mercato/shared/lib/units/unitCodes";
@@ -90,7 +95,7 @@ function DisabledActionHint({
 }
 
 type ResolvedUnitPriceReference = {
-  grossPerReference: number;
+  grossPerReference: string;
   referenceUnitCode: string;
 };
 
@@ -136,11 +141,10 @@ function resolveUnitPriceReference(
   if (!ref || !isPlainObject(ref)) return null;
 
   const refRecord = ref as Record<string, unknown>;
-  const grossPerReference = normalizeNumber(
+  const grossPerReference = toExactAmount(
     refRecord.grossPerReference ?? refRecord.gross_per_reference,
-    Number.NaN,
   );
-  if (!Number.isFinite(grossPerReference)) return null;
+  if (grossPerReference === null) return null;
 
   const referenceUnitCode =
     typeof refRecord.referenceUnitCode === "string"
@@ -196,6 +200,8 @@ type SalesDocumentItemsSectionProps = {
   kind: "order" | "quote";
   currencyCode: string | null | undefined;
   documentUpdatedAt?: string | null;
+  customerId?: string | null;
+  channelId?: string | null;
   organizationId?: string | null;
   tenantId?: string | null;
   onActionChange?: (action: SectionAction | null) => void;
@@ -209,6 +215,8 @@ export function SalesDocumentItemsSection({
   kind,
   currencyCode,
   documentUpdatedAt,
+  customerId,
+  channelId,
   organizationId: orgFromProps,
   tenantId: tenantFromProps,
   onActionChange,
@@ -366,38 +374,30 @@ export function SalesDocumentItemsSection({
             const normalizedUnit =
               canonicalizeUnitCode(uomFields.normalizedUnit) ?? quantityUnit;
             const uomSnapshot = uomFields.uomSnapshot;
-            const unitPriceNetRaw = normalizeNumber(
+            const unitPriceNetRaw = toExactAmount(
               item.unit_price_net ?? item.unitPriceNet,
-              Number.NaN,
             );
-            const unitPriceGrossRaw = normalizeNumber(
+            const unitPriceGrossRaw = toExactAmount(
               item.unit_price_gross ?? item.unitPriceGross,
-              Number.NaN,
             );
-            const unitPriceNet = Number.isFinite(unitPriceNetRaw)
-              ? unitPriceNetRaw
-              : Number.isFinite(unitPriceGrossRaw)
-                ? unitPriceGrossRaw / (1 + taxRate / 100)
-                : 0;
-            const unitPriceGross = Number.isFinite(unitPriceGrossRaw)
-              ? unitPriceGrossRaw
-              : Number.isFinite(unitPriceNetRaw)
-                ? unitPriceNetRaw * (1 + taxRate / 100)
-                : 0;
-            const totalNetRaw = normalizeNumber(
-              item.total_net_amount ?? item.totalNetAmount,
-              Number.NaN,
-            );
-            const totalGrossRaw = normalizeNumber(
-              item.total_gross_amount ?? item.totalGrossAmount,
-              Number.NaN,
-            );
-            const totalNet = Number.isFinite(totalNetRaw)
-              ? totalNetRaw
-              : unitPriceNet * quantity;
-            const totalGross = Number.isFinite(totalGrossRaw)
-              ? totalGrossRaw
-              : unitPriceGross * quantity;
+            const unitPriceNetExact =
+              unitPriceNetRaw ??
+              (unitPriceGrossRaw !== null
+                ? netFromGross(unitPriceGrossRaw, taxRate)
+                : "0");
+            const unitPriceGrossExact =
+              unitPriceGrossRaw ??
+              (unitPriceNetRaw !== null
+                ? grossFromNet(unitPriceNetRaw, taxRate)
+                : "0");
+            const totalNetExact =
+              toExactAmount(item.total_net_amount ?? item.totalNetAmount) ??
+              decimalToString(multiplyDecimals(unitPriceNetExact, quantity));
+            const totalGrossExact =
+              toExactAmount(item.total_gross_amount ?? item.totalGrossAmount) ??
+              decimalToString(multiplyDecimals(unitPriceGrossExact, quantity));
+            const discountAmountExact =
+              toExactAmount(item.discount_amount ?? item.discountAmount) ?? "0";
             const priceModeRaw =
               item.metadata &&
               typeof item.metadata === "object"
@@ -427,6 +427,9 @@ export function SalesDocumentItemsSection({
                 typeof item.product_variant_id === "string"
                   ? item.product_variant_id
                   : null,
+              serviceId:
+                typeof item.service_id === "string" ? item.service_id : null,
+              kind: typeof item.kind === "string" ? item.kind : null,
               quantity,
               quantityUnit,
               normalizedQuantity,
@@ -437,19 +440,21 @@ export function SalesDocumentItemsSection({
                   : typeof currencyCode === "string"
                     ? currencyCode
                     : null,
-              unitPriceNet,
-              unitPriceGross,
-              discountAmount: normalizeNumber(
-                item.discount_amount ?? item.discountAmount,
-                0,
-              ),
+              unitPriceNet: decimalToNumber(unitPriceNetExact),
+              unitPriceGross: decimalToNumber(unitPriceGrossExact),
+              unitPriceNetExact,
+              unitPriceGrossExact,
+              discountAmount: decimalToNumber(discountAmountExact),
+              discountAmountExact,
               discountPercent: normalizeNumber(
                 item.discount_percent ?? item.discountPercent,
                 0,
               ),
               taxRate,
-              totalNet,
-              totalGross,
+              totalNet: decimalToNumber(totalNetExact),
+              totalGross: decimalToNumber(totalGrossExact),
+              totalNetExact,
+              totalGrossExact,
               priceMode,
               uomSnapshot,
               metadata:
@@ -515,6 +520,7 @@ export function SalesDocumentItemsSection({
         if (!response.ok || !Array.isArray(response.result?.items)) return;
         const shipments = response.result.items;
         shipments.forEach((shipment) => {
+          if (!isActiveShipmentStatus(shipment.status)) return;
           const entries = Array.isArray(shipment.items)
             ? (shipment.items as Array<Record<string, unknown>>)
             : [];
@@ -701,6 +707,7 @@ export function SalesDocumentItemsSection({
         <DictionaryValue
           value={value}
           map={lineStatusMap}
+          appearance="dot"
           fallback={<span className="text-xs font-medium">{value}</span>}
           className="text-xs font-medium"
           iconWrapperClassName="inline-flex h-6 w-6 items-center justify-center rounded bg-muted text-muted-foreground"
@@ -937,7 +944,7 @@ export function SalesDocumentItemsSection({
                       <div className="flex flex-col gap-0.5">
                         <span className="font-mono text-sm">
                           {formatMoney(
-                            item.unitPriceGross,
+                            item.unitPriceGrossExact ?? item.unitPriceGross,
                             item.currencyCode ?? currencyCode ?? undefined,
                             locale,
                           )}{" "}
@@ -947,7 +954,7 @@ export function SalesDocumentItemsSection({
                         </span>
                         <span className="font-mono text-xs text-muted-foreground">
                           {formatMoney(
-                            item.unitPriceNet,
+                            item.unitPriceNetExact ?? item.unitPriceNet,
                             item.currencyCode ?? currencyCode ?? undefined,
                             locale,
                           )}{" "}
@@ -986,7 +993,9 @@ export function SalesDocumentItemsSection({
                                   discount.amount < 0 ? "+{{value}}" : "−{{value}}",
                                   {
                                     value: formatMoney(
-                                      Math.abs(discount.amount),
+                                      item.discountAmountExact
+                                        ? decimalToString(absDecimal(item.discountAmountExact))
+                                        : Math.abs(discount.amount),
                                       item.currencyCode ??
                                         currencyCode ??
                                         undefined,
@@ -1019,7 +1028,7 @@ export function SalesDocumentItemsSection({
                       <div className="flex flex-col gap-0.5">
                         <span>
                           {formatMoney(
-                            item.totalGross,
+                            item.totalGrossExact ?? item.totalGross,
                             item.currencyCode ?? currencyCode ?? undefined,
                             locale,
                           )}{" "}
@@ -1029,7 +1038,7 @@ export function SalesDocumentItemsSection({
                         </span>
                         <span className="text-xs font-medium text-muted-foreground">
                           {formatMoney(
-                            item.totalNet,
+                            item.totalNetExact ?? item.totalNet,
                             item.currencyCode ?? currencyCode ?? undefined,
                             locale,
                           )}{" "}
@@ -1118,6 +1127,8 @@ export function SalesDocumentItemsSection({
         documentId={documentId}
         currencyCode={currencyCode}
         documentUpdatedAt={documentUpdatedAt}
+        customerId={customerId}
+        channelId={channelId}
         organizationId={resolvedOrganizationId}
         tenantId={resolvedTenantId}
         initialLine={lineForEdit}

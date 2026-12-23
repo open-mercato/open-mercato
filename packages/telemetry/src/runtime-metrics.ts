@@ -7,7 +7,8 @@ import {
 } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
-const SAMPLE_INTERVAL_MS = 10_000
+export const DEFAULT_RUNTIME_SAMPLE_INTERVAL_MS = 10_000
+const MAX_TIMER_DELAY_MS = 2_147_483_647
 const DELAY_RESOLUTION_MS = 20
 const NANOSECONDS_PER_SECOND = 1_000_000_000
 const GLOBAL_KEY = Symbol.for('@open-mercato/telemetry.runtimeMetrics')
@@ -34,6 +35,11 @@ export type RuntimeMetricSources = {
   heapSpaceStatistics(): HeapSpaceSample[]
   setInterval(handler: () => void, intervalMs: number): ReturnType<typeof setInterval>
   clearInterval(interval: ReturnType<typeof setInterval>): void
+}
+
+export type RuntimeMetricsOptions = {
+  /** Sampling cadence in ms. Defaults to `DEFAULT_RUNTIME_SAMPLE_INTERVAL_MS` (10s). */
+  intervalMs?: number
 }
 
 type ActiveRuntimeSampler = {
@@ -70,8 +76,16 @@ function secondsFromNanoseconds(value: number): number {
   return Number.isFinite(value) ? Math.max(0, value) / NANOSECONDS_PER_SECOND : 0
 }
 
+function resolveSampleIntervalMs(intervalMs: number | undefined): number {
+  if (typeof intervalMs !== 'number' || !Number.isFinite(intervalMs) || intervalMs <= 0) {
+    return DEFAULT_RUNTIME_SAMPLE_INTERVAL_MS
+  }
+  return Math.min(MAX_TIMER_DELAY_MS, Math.max(1, Math.floor(intervalMs)))
+}
+
 export function createRuntimeMetricsSampler(
   sources: RuntimeMetricSources = defaultSources,
+  options: RuntimeMetricsOptions = {},
 ): () => void {
   const delay = sources.createEventLoopDelayMonitor()
   let previousUtilization = sources.eventLoopUtilization()
@@ -133,7 +147,8 @@ export function createRuntimeMetricsSampler(
     }
   }
 
-  const interval = sources.setInterval(sample, SAMPLE_INTERVAL_MS)
+  const intervalMs = resolveSampleIntervalMs(options.intervalMs)
+  const interval = sources.setInterval(sample, intervalMs)
   interval.unref?.()
 
   let disposed = false
@@ -147,12 +162,13 @@ export function createRuntimeMetricsSampler(
 
 export function startRuntimeMetrics(
   sources: RuntimeMetricSources = defaultSources,
+  options: RuntimeMetricsOptions = {},
 ): () => void {
   const current = store()
   if (!current.active) {
     current.active = {
       references: 0,
-      dispose: createRuntimeMetricsSampler(sources),
+      dispose: createRuntimeMetricsSampler(sources, options),
     }
   }
 

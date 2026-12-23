@@ -3,6 +3,7 @@ import path from 'path'
 import { createRequire } from 'module'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { resolveMaxOcrPages, resolvePdfPageIterationLimit } from './ocrLimits'
+import { resolveTextExtractionMaxChars } from './textExtraction'
 
 const moduleRequire = createRequire(path.join(process.cwd(), 'package.json'))
 const pdfJsPackageRoot = path.dirname(moduleRequire.resolve('pdfjs-dist/package.json'))
@@ -14,10 +15,17 @@ const MIN_RENDER_SCALE = 2
 const MAX_RENDER_SCALE = 4
 const MAX_RENDER_DIMENSION = 2200
 const MAX_RENDER_PIXELS = 8_000_000
+const MAX_RENDER_SIDE = 16_384
+
+type PdfTextContentChunk = { items?: Array<{ str?: string }> }
 
 type PdfPageProxyLike = {
   cleanup: () => void
-  getTextContent: () => Promise<{ items?: Array<{ str?: string }> }>
+  streamTextContent: () => {
+    getReader: () => {
+      read: () => Promise<{ done: boolean; value?: PdfTextContentChunk }>
+    }
+  }
   getViewport: (args: { scale: number }) => { width: number; height: number }
   render: (args: { canvasContext: unknown; viewport: { width: number; height: number } }) => { promise: Promise<void> }
 }
@@ -50,18 +58,55 @@ export type PdfOcrPreparationResult = {
   pages: PdfPageOcrInput[]
 }
 
+export type PreparePdfPagesForOcrOptions = {
+  pageNumbers?: readonly number[]
+  alwaysRender?: boolean
+}
+
+function resolveSelectedPageNumbers(
+  numPages: number,
+  maxPages: number,
+  pageNumbers: readonly number[] | undefined,
+): number[] {
+  if (pageNumbers === undefined) {
+    const pageLimit = resolvePdfPageIterationLimit(numPages, maxPages)
+    return Array.from({ length: pageLimit }, (_value, index) => index + 1)
+  }
+  const selected = [...new Set(pageNumbers)]
+    .filter((pageNumber) => Number.isInteger(pageNumber) && pageNumber >= 1 && pageNumber <= numPages)
+    .sort((left, right) => left - right)
+  return selected.slice(0, Math.max(0, Math.floor(maxPages)))
+}
+
 function normalizePdfText(rawText: string): string | null {
   const normalized = rawText.replace(/\s+/g, ' ').trim()
   return normalized.length > 0 ? normalized : null
 }
 
-function extractPdfTextContent(items: Array<{ str?: string }> | undefined): string | null {
-  if (!Array.isArray(items) || items.length === 0) return null
-  const collected = items
-    .map((item) => (typeof item?.str === 'string' ? item.str : ''))
-    .filter((value) => value.length > 0)
-    .join(' ')
-  return normalizePdfText(collected)
+async function readPdfPageTextWithinBudget(
+  page: PdfPageProxyLike,
+  maxChars: number,
+): Promise<{ text: string | null; budgetExhausted: boolean }> {
+  const reader = page.streamTextContent().getReader()
+  let collected = ''
+  let budgetExhausted = false
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done) break
+    if (budgetExhausted) continue
+    const items = Array.isArray(value?.items) ? value.items : []
+    for (const item of items) {
+      const str = typeof item?.str === 'string' ? item.str : ''
+      if (str.length === 0) continue
+      collected = collected.length > 0 ? `${collected} ${str}` : str
+      if (collected.length >= maxChars) {
+        collected = collected.slice(0, maxChars)
+        budgetExhausted = true
+        break
+      }
+    }
+  }
+  return { text: normalizePdfText(collected), budgetExhausted }
 }
 
 function resolvePdfRenderScale(page: PdfPageProxyLike): number {
@@ -72,14 +117,13 @@ function resolvePdfRenderScale(page: PdfPageProxyLike): number {
     Math.max(MIN_RENDER_SCALE, MAX_RENDER_DIMENSION / Math.max(baseLargestDimension, 1)),
   )
 
-  let viewport = page.getViewport({ scale })
+  const viewport = page.getViewport({ scale })
   const pixelCount = viewport.width * viewport.height
   if (pixelCount > MAX_RENDER_PIXELS) {
     scale *= Math.sqrt(MAX_RENDER_PIXELS / pixelCount)
-    viewport = page.getViewport({ scale })
   }
 
-  return Math.max(1, scale)
+  return Math.min(scale, MAX_RENDER_SIDE / Math.max(baseLargestDimension, 1))
 }
 
 async function renderPdfPageToImageBuffer(
@@ -102,7 +146,10 @@ async function renderPdfPageToImageBuffer(
   }
 }
 
-export async function preparePdfPagesForOcr(filePath: string): Promise<PdfOcrPreparationResult> {
+export async function preparePdfPagesForOcr(
+  filePath: string,
+  options: PreparePdfPagesForOcrOptions = {},
+): Promise<PdfOcrPreparationResult> {
   const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs')
   const data = new Uint8Array(await fs.readFile(filePath))
   const loadingTask = getDocument({
@@ -117,29 +164,36 @@ export async function preparePdfPagesForOcr(filePath: string): Promise<PdfOcrPre
   try {
     const pages: PdfPageOcrInput[] = []
     const maxPages = resolveMaxOcrPages()
-    const pageLimit = resolvePdfPageIterationLimit(pdfDocument.numPages, maxPages)
-    if (pdfDocument.numPages > pageLimit) {
+    const selectedPageNumbers = resolveSelectedPageNumbers(pdfDocument.numPages, maxPages, options.pageNumbers)
+    if (options.pageNumbers === undefined && pdfDocument.numPages > selectedPageNumbers.length) {
       logger.warn('PDF page count exceeds OCR cap; truncating', {
         numPages: pdfDocument.numPages,
-        maxPages: pageLimit,
+        maxPages: selectedPageNumbers.length,
         filePath,
       })
     }
 
-    for (let pageNumber = 1; pageNumber <= pageLimit; pageNumber += 1) {
+    let remainingTextChars = resolveTextExtractionMaxChars()
+    for (const pageNumber of selectedPageNumbers) {
+      if (!options.alwaysRender && remainingTextChars <= 0) {
+        logger.warn('PDF text layer exceeds OCR character budget; truncating', { pageNumber, filePath })
+        break
+      }
       const page = await pdfDocument.getPage(pageNumber)
 
       try {
-        const textContent = await page.getTextContent()
-        const extractedText = extractPdfTextContent(textContent.items)
-
-        if (extractedText) {
-          pages.push({
-            pageNumber,
-            extractedText,
-            imageBuffer: null,
-          })
-          continue
+        if (!options.alwaysRender) {
+          const { text: extractedText, budgetExhausted } = await readPdfPageTextWithinBudget(page, remainingTextChars)
+          if (budgetExhausted) remainingTextChars = 0
+          else remainingTextChars -= extractedText?.length ?? 0
+          if (extractedText) {
+            pages.push({
+              pageNumber,
+              extractedText,
+              imageBuffer: null,
+            })
+            continue
+          }
         }
 
         pages.push({

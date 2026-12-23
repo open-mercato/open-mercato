@@ -10,14 +10,63 @@
  *   - listMessages     → gmail.users.messages.list (fallback when historyId expired)
  *   - getMessageRaw    → gmail.users.messages.get?format=raw
  *   - getMessageHeaders → gmail.users.messages.get?format=metadata
- *   - sendRawMessage   → gmail.users.messages.send
+ *   - sendRawMessage   → gmail.users.messages.send (media upload above the simple-send size)
  *   - getProfile       → gmail.users.getProfile (health + initial historyId)
  *   - deleteMessage    → gmail.users.messages.trash (move to trash; matches `deleteMessage: true` capability)
  */
 
+import { randomUUID } from 'node:crypto'
+import { isRateLimit403 } from '@open-mercato/google-auth'
 import { fetchWithTimeout, FetchTimeoutError } from '@open-mercato/shared/lib/http/fetchWithTimeout'
+import {
+  GMAIL_MAX_ERROR_RESPONSE_BYTES,
+  GMAIL_MAX_LIST_RESPONSE_BYTES,
+  GMAIL_MAX_RAW_CHARS,
+  GMAIL_MAX_RAW_RESPONSE_BYTES,
+} from './inbound-limits'
 
 const GMAIL_API_BASE = 'https://gmail.googleapis.com/gmail/v1'
+const GMAIL_UPLOAD_BASE = 'https://gmail.googleapis.com/upload/gmail/v1'
+
+/**
+ * Above this size of the base64url `raw` field a send goes through the media
+ * upload endpoint (messages up to 35 MB); the simple JSON endpoint rejects
+ * large request bodies.
+ */
+export const GMAIL_SIMPLE_SEND_MAX_RAW_CHARS = 4 * 1024 * 1024
+
+/**
+ * Slowest upload throughput a media-upload send is given time for, on top of
+ * the per-request timeout, so a 35 MB message is not cut off after 30 s.
+ */
+const GMAIL_UPLOAD_MIN_BYTES_PER_SECOND = 512 * 1024
+
+type GmailRequestInit = GmailRequestOptions & {
+  rawBody?: { body: Uint8Array; contentType: string }
+  maxResponseBytes?: number
+}
+
+function buildMultipartSendBody(input: GmailSendRawInput): { body: Uint8Array; contentType: string } {
+  const boundary = `om_gmail_${randomUUID()}`
+  const metadata = JSON.stringify(input.threadId ? { threadId: input.threadId } : {})
+  const head = Buffer.from(
+    `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${metadata}\r\n` +
+      `--${boundary}\r\nContent-Type: message/rfc822\r\n\r\n`,
+    'utf-8',
+  )
+  const tail = Buffer.from(`\r\n--${boundary}--`, 'utf-8')
+  return {
+    body: Buffer.concat([head, input.rawMessage ?? decodeBase64Url(input.rawBase64Url), tail]),
+    contentType: `multipart/related; boundary=${boundary}`,
+  }
+}
+
+function asMessageTooLarge(error: unknown): unknown {
+  if (!(error instanceof GmailApiError)) return error
+  const tooLarge = error.status === 413 || (error.status === 400 && /too large|size exceeds|payload size/i.test(error.message))
+  if (!tooLarge) return error
+  return new GmailApiError('[internal] Gmail rejected the message as too large (message_too_large)', error.status, 'message_too_large')
+}
 
 export interface GmailApiAuth {
   accessToken: string
@@ -27,8 +76,24 @@ export interface GmailHistoryListInput {
   startHistoryId: string
   /** Optional page token for paging through history results. */
   pageToken?: string
-  /** Optional label filter; defaults to INBOX-only changes. */
-  labelId?: string
+  /**
+   * Optional label filter; defaults to INBOX-only changes. `null` omits the
+   * parameter so the history covers every label (selected inbound labels are
+   * filtered by the caller).
+   */
+  labelId?: string | null
+  /** History record types; defaults to `['messageAdded']`. */
+  historyTypes?: Array<'messageAdded' | 'labelAdded'>
+}
+
+export interface GmailLabel {
+  id: string
+  name: string
+  type?: 'system' | 'user' | string
+}
+
+export interface GmailLabelsListResponse {
+  labels?: GmailLabel[]
 }
 
 export interface GmailHistoryRecord {
@@ -87,6 +152,11 @@ export interface GmailRequestOptions {
 export interface GmailSendRawInput {
   /** Base64URL-encoded RFC2822 message body. */
   rawBase64Url: string
+  /**
+   * The same message as bytes. A media upload sends them as is instead of
+   * decoding `rawBase64Url` into another copy of a message up to 35 MB.
+   */
+  rawMessage?: Uint8Array
   /** Optional thread to attach to. */
   threadId?: string
 }
@@ -109,8 +179,14 @@ export interface GmailWatchInput {
   topicName: string
   /** Defaults to `['INBOX']` so only inbox changes generate notifications. */
   labelIds?: string[]
-  /** `include` (default) or `exclude`. */
+  /**
+   * `include` (default) or `exclude`. Deprecated by Google in favour of
+   * `labelFilterBehavior`; still sent for channels without selected labels so
+   * their request body is unchanged.
+   */
   labelFilterAction?: 'include' | 'exclude'
+  /** `include` or `exclude`; when set, sent instead of `labelFilterAction`. */
+  labelFilterBehavior?: 'include' | 'exclude'
 }
 
 export interface GmailWatchResponse {
@@ -135,12 +211,14 @@ export interface GmailApiClient {
     headerNames: string[],
     options?: GmailRequestOptions,
   ): Promise<GmailGetMessageHeadersResponse>
-  getProfile(auth: GmailApiAuth): Promise<GmailProfileResponse>
+  getProfile(auth: GmailApiAuth, options?: GmailRequestOptions): Promise<GmailProfileResponse>
   trashMessage(auth: GmailApiAuth, messageId: string): Promise<void>
   /** Spec C — `gmail.users.watch` registers a Pub/Sub topic for push delivery. */
   watchInbox(auth: GmailApiAuth, input: GmailWatchInput): Promise<GmailWatchResponse>
   /** Spec C — `gmail.users.stop` tears down the Pub/Sub registration. */
   stopWatch(auth: GmailApiAuth): Promise<void>
+  /** `users.labels.list`. Optional so existing test fakes keep compiling. */
+  listLabels?(auth: GmailApiAuth): Promise<GmailLabelsListResponse>
 }
 
 const GMAIL_MAX_RETRIES = 3
@@ -158,9 +236,14 @@ class FetchGmailApiClient implements GmailApiClient {
     const url = new URL(`${GMAIL_API_BASE}/users/me/history`)
     url.searchParams.set('startHistoryId', input.startHistoryId)
     if (input.pageToken) url.searchParams.set('pageToken', input.pageToken)
-    url.searchParams.set('labelId', input.labelId ?? 'INBOX')
-    url.searchParams.set('historyTypes', 'messageAdded')
-    return this.requestJson<GmailHistoryListResponse>(auth, url, 'GET')
+    if (input.labelId !== null) url.searchParams.set('labelId', input.labelId ?? 'INBOX')
+    for (const historyType of input.historyTypes ?? ['messageAdded']) url.searchParams.append('historyTypes', historyType)
+    return this.requestJson<GmailHistoryListResponse>(auth, url, 'GET', undefined, { maxResponseBytes: GMAIL_MAX_LIST_RESPONSE_BYTES })
+  }
+
+  async listLabels(auth: GmailApiAuth): Promise<GmailLabelsListResponse> {
+    const url = new URL(`${GMAIL_API_BASE}/users/me/labels`)
+    return this.requestJson<GmailLabelsListResponse>(auth, url, 'GET', undefined, { maxResponseBytes: GMAIL_MAX_LIST_RESPONSE_BYTES })
   }
 
   async listMessages(auth: GmailApiAuth, input: GmailMessagesListInput): Promise<GmailMessagesListResponse> {
@@ -169,13 +252,13 @@ class FetchGmailApiClient implements GmailApiClient {
     for (const label of input.labelIds ?? []) url.searchParams.append('labelIds', label)
     if (input.pageToken) url.searchParams.set('pageToken', input.pageToken)
     if (input.maxResults) url.searchParams.set('maxResults', String(input.maxResults))
-    return this.requestJson<GmailMessagesListResponse>(auth, url, 'GET')
+    return this.requestJson<GmailMessagesListResponse>(auth, url, 'GET', undefined, { maxResponseBytes: GMAIL_MAX_LIST_RESPONSE_BYTES })
   }
 
   async getMessageRaw(auth: GmailApiAuth, messageId: string): Promise<GmailGetMessageRawResponse> {
     const url = new URL(`${GMAIL_API_BASE}/users/me/messages/${encodeURIComponent(messageId)}`)
     url.searchParams.set('format', 'raw')
-    return this.requestJson<GmailGetMessageRawResponse>(auth, url, 'GET')
+    return this.requestJson<GmailGetMessageRawResponse>(auth, url, 'GET', undefined, { maxResponseBytes: GMAIL_MAX_RAW_RESPONSE_BYTES })
   }
 
   async getMessageHeaders(
@@ -191,16 +274,31 @@ class FetchGmailApiClient implements GmailApiClient {
   }
 
   async sendRawMessage(auth: GmailApiAuth, input: GmailSendRawInput): Promise<GmailSendResponse> {
-    const url = new URL(`${GMAIL_API_BASE}/users/me/messages/send`)
-    return this.requestJson<GmailSendResponse>(auth, url, 'POST', {
-      raw: input.rawBase64Url,
-      threadId: input.threadId,
-    })
+    try {
+      if (input.rawBase64Url.length <= GMAIL_SIMPLE_SEND_MAX_RAW_CHARS) {
+        const url = new URL(`${GMAIL_API_BASE}/users/me/messages/send`)
+        return await this.requestJson<GmailSendResponse>(auth, url, 'POST', {
+          raw: input.rawBase64Url,
+          threadId: input.threadId,
+        })
+      }
+      const url = new URL(`${GMAIL_UPLOAD_BASE}/users/me/messages/send`)
+      url.searchParams.set('uploadType', 'multipart')
+      const rawBody = buildMultipartSendBody(input)
+      return await this.requestJson<GmailSendResponse>(auth, url, 'POST', undefined, {
+        rawBody,
+        timeoutMs:
+          resolveGmailRequestTimeoutMs() +
+          Math.ceil(rawBody.body.byteLength / GMAIL_UPLOAD_MIN_BYTES_PER_SECOND) * 1000,
+      })
+    } catch (error) {
+      throw asMessageTooLarge(error)
+    }
   }
 
-  async getProfile(auth: GmailApiAuth): Promise<GmailProfileResponse> {
+  async getProfile(auth: GmailApiAuth, options?: GmailRequestOptions): Promise<GmailProfileResponse> {
     const url = new URL(`${GMAIL_API_BASE}/users/me/profile`)
-    return this.requestJson<GmailProfileResponse>(auth, url, 'GET')
+    return this.requestJson<GmailProfileResponse>(auth, url, 'GET', undefined, options)
   }
 
   async trashMessage(auth: GmailApiAuth, messageId: string): Promise<void> {
@@ -210,6 +308,13 @@ class FetchGmailApiClient implements GmailApiClient {
 
   async watchInbox(auth: GmailApiAuth, input: GmailWatchInput): Promise<GmailWatchResponse> {
     const url = new URL(`${GMAIL_API_BASE}/users/me/watch`)
+    if (input.labelFilterBehavior) {
+      return this.requestJson<GmailWatchResponse>(auth, url, 'POST', {
+        topicName: input.topicName,
+        labelIds: input.labelIds ?? ['INBOX'],
+        labelFilterBehavior: input.labelFilterBehavior,
+      })
+    }
     return this.requestJson<GmailWatchResponse>(auth, url, 'POST', {
       topicName: input.topicName,
       labelIds: input.labelIds ?? ['INBOX'],
@@ -227,7 +332,7 @@ class FetchGmailApiClient implements GmailApiClient {
     url: URL,
     method: 'GET' | 'POST',
     body?: unknown,
-    options?: GmailRequestOptions,
+    options?: GmailRequestInit,
   ): Promise<T> {
     const maxRetries = options?.maxRetries ?? GMAIL_MAX_RETRIES
     const timeoutMs = options?.timeoutMs ?? resolveGmailRequestTimeoutMs()
@@ -235,7 +340,10 @@ class FetchGmailApiClient implements GmailApiClient {
       Authorization: `Bearer ${auth.accessToken}`,
     }
     let payload: BodyInit | undefined
-    if (body !== undefined) {
+    if (options?.rawBody) {
+      headers['Content-Type'] = options.rawBody.contentType
+      payload = options.rawBody.body as BodyInit
+    } else if (body !== undefined) {
       headers['Content-Type'] = 'application/json'
       payload = JSON.stringify(body)
     }
@@ -247,15 +355,16 @@ class FetchGmailApiClient implements GmailApiClient {
     let lastError: GmailApiError | null = null
     while (attempt <= maxRetries) {
       let res: Response
+      let text: string
       try {
-        res = await fetchWithTimeout(url.toString(), {
-          method,
-          headers,
-          body: payload,
-          // Bound each attempt so a stalled connection fails fast instead of
-          // hanging on undici's multi-minute default and pinning the worker slot.
-          timeoutMs,
-        })
+        const request = { method, headers, body: payload }
+        if (options?.maxResponseBytes !== undefined) {
+          res = await fetch(url.toString(), { ...request, signal: AbortSignal.timeout(timeoutMs) })
+          text = await readBoundedResponse(res, res.ok ? options.maxResponseBytes : GMAIL_MAX_ERROR_RESPONSE_BYTES)
+        } else {
+          res = await fetchWithTimeout(url.toString(), { ...request, timeoutMs })
+          text = await res.text()
+        }
       } catch (err) {
         // A timed-out/aborted connection is transient — let the bounded retry
         // loop retry it rather than propagating a raw error. `fetchWithTimeout`
@@ -277,7 +386,6 @@ class FetchGmailApiClient implements GmailApiClient {
         attempt += 1
         continue
       }
-      const text = await res.text()
       if (res.ok) {
         if (!text) return undefined as unknown as T
         return JSON.parse(text) as T
@@ -314,9 +422,7 @@ class FetchGmailApiClient implements GmailApiClient {
  * transient so the backoff/retry path applies; a genuine permission 403 (no
  * rate-limit reason) stays non-retryable.
  */
-function isRateLimit403(body: string): boolean {
-  return /rateLimitExceeded|userRateLimitExceeded/i.test(body)
-}
+export { isRateLimit403 }
 
 function parseRetryAfter(value: string | null): number | null {
   if (!value) return null
@@ -351,6 +457,50 @@ export class GmailApiError extends Error {
     this.status = status
     this.detail = detail
   }
+}
+
+export class GmailInboundSizeError extends Error {
+  constructor() {
+    super('[internal] Gmail inbound payload exceeds the size limit')
+    this.name = 'GmailInboundSizeError'
+  }
+}
+
+async function readBoundedResponse(response: Response, maxBytes: number): Promise<string> {
+  const reader = response.body?.getReader()
+  if (!reader) return ''
+  const decoder = new TextDecoder()
+  const blocks: string[] = []
+  const chunks: string[] = []
+  let bytes = 0
+  try {
+    while (true) {
+      const chunk = await reader.read()
+      if (chunk.done) {
+        blocks.push(chunks.join(''), decoder.decode())
+        return blocks.join('')
+      }
+      bytes += chunk.value.byteLength
+      if (bytes > maxBytes) {
+        void reader.cancel().catch(() => undefined)
+        if (!response.ok) return ''
+        throw new GmailInboundSizeError()
+      }
+      const decoded = decoder.decode(chunk.value, { stream: true })
+      if (decoded) chunks.push(decoded)
+      if (chunks.length === 1024) {
+        blocks.push(chunks.join(''))
+        chunks.length = 0
+      }
+    }
+  } finally {
+    reader.releaseLock()
+  }
+}
+
+export function decodeInboundRaw(value: string): Buffer {
+  if (value.length > GMAIL_MAX_RAW_CHARS) throw new GmailInboundSizeError()
+  return Buffer.from(value, 'base64url')
 }
 
 function parseErrorMessage(text: string): string | null {

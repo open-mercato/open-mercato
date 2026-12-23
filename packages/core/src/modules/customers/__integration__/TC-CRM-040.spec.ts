@@ -30,9 +30,12 @@ test.describe('TC-CRM-040: Company header exposes Object-history icon', () => {
 
       await login(page, 'admin');
       await page.goto(`/backend/customers/companies-v2/${companyId}`, { waitUntil: 'domcontentloaded' });
-      await expect(page.getByRole('heading', { name: companyName, exact: true })).toBeVisible({ timeout: 15000 });
+      const header = page.getByTestId('company-detail-header');
+      await expect(header.getByRole('heading', { name: companyName, exact: true })).toBeVisible({ timeout: 15000 });
+      const avatar = header.getByRole('img', { name: '', exact: true });
+      await expect(avatar.locator('[data-slot="avatar-icon"] .lucide-building-2')).toBeVisible();
 
-      const historyButton = page.getByRole('button', { name: 'Version History' });
+      const historyButton = header.getByRole('button', { name: 'Version History' });
       await expect(historyButton).toBeVisible();
 
       await historyButton.click();

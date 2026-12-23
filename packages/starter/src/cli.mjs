@@ -23,6 +23,7 @@ import readline from 'node:readline'
 
 import { composeArgs, detectDocker, resolveRepoRoot, runCompose, runStreaming, spawnStreaming } from './compose.mjs'
 import { readEnvValue } from './env-file.mjs'
+import { ensureOpenCodePassword, openCodeProbeOptions } from './env-setup.mjs'
 import { chooseServiceMode, printManualSetup } from './service-modes.mjs'
 import { FRESH_CLONE_NO_INFRA_COMMAND, acquireSetupSession, selectStarterServiceMode } from './setup-session.mjs'
 import { FULLAPP_DEV_COMPOSE_FILE, STARTER_STATE_DIR, resolveStackPorts, stackUrls } from './constants.mjs'
@@ -283,7 +284,10 @@ async function runUp(flags, { selectedMode, containerized, session, state }) {
   console.log(`  App:      ${color.cyan(urls.app)}   ${color.dim('(login page appears once the app finishes booting)')}`)
   console.log(`  MCP:      ${color.cyan(urls.mcp)}`)
   console.log(`  OpenCode: ${color.cyan(`http://127.0.0.1:${ports.opencode}`)}`)
-  console.log(color.dim(`  Superadmin sign-in: ${readEnvValue(path.join(repoRoot, '.env'), 'OM_INIT_SUPERADMIN_EMAIL')?.trim() || 'superadmin@acme.com'} / ${readEnvValue(path.join(repoRoot, '.env'), 'OM_INIT_SUPERADMIN_PASSWORD')?.trim() || 'secret'}`))
+  const rootEnv = path.join(repoRoot, '.env')
+  const superEmail = readEnvValue(rootEnv, 'OM_INIT_SUPERADMIN_EMAIL')?.trim() || readEnvValue(rootEnv, 'OM_INIT_DEV_FALLBACK_EMAIL')?.trim() || 'superadmin@acme.com'
+  const superPassword = readEnvValue(rootEnv, 'OM_INIT_SUPERADMIN_PASSWORD')?.trim() || readEnvValue(rootEnv, 'OM_INIT_DEV_FALLBACK_PASSWORD')?.trim() || 'secret'
+  console.log(color.dim(`  Superadmin sign-in: ${superEmail} / ${superPassword}`))
   console.log(color.dim(flags.serviceMode === 'ephemeral'
     ? '  Stop: Ctrl+C (ephemeral services are removed and their previous configuration is restored)'
     : flags.serviceMode === 'reuse' ? '  Stop: Ctrl+C (your existing services are left running)' : '  Stop: Ctrl+C (Compose containers keep running; `stop` shuts them down)'))
@@ -350,19 +354,22 @@ async function commandUpDocker(ctx, flags) {
   log(color.dim('  First boot runs migrations + seed inside the app container — expect several minutes.'))
   if (!(await waitForHttp(urls.app, { label: `app ${urls.app}`, timeoutMs: 30 * 60 * 1000, log }))) process.exit(1)
   const mcpOk = await waitForHttp(urls.mcpHealth, { label: 'MCP /health', log })
-  const opencodeOk = await waitForHttp(urls.opencodeHealth, { label: 'OpenCode /global/health', log })
+  const request = openCodeProbeOptions(repoRoot, ctx.env)
+  const opencodeOk = await waitForHttp(urls.opencodeHealth, { label: 'OpenCode /global/health', log, request })
   if (mcpOk && opencodeOk) {
     await waitForHttp(urls.opencodeMcpStatus, {
       label: 'OpenCode <-> MCP wiring',
       log,
+      request,
       timeoutMs: 2 * 60 * 1000,
       validate: (body) => body.includes('connected'),
     })
   }
   console.log('')
   log(color.bold(color.green('Stack is up.')))
-  const superEmail = readEnvValue(path.join(repoRoot, '.env'), 'OM_INIT_SUPERADMIN_EMAIL')?.trim() || 'superadmin@acme.com'
-  const superPassword = readEnvValue(path.join(repoRoot, '.env'), 'OM_INIT_SUPERADMIN_PASSWORD')?.trim() || 'secret'
+  const rootEnv = path.join(repoRoot, '.env')
+  const superEmail = readEnvValue(rootEnv, 'OM_INIT_SUPERADMIN_EMAIL')?.trim() || readEnvValue(rootEnv, 'OM_INIT_DEV_FALLBACK_EMAIL')?.trim() || 'superadmin@acme.com'
+  const superPassword = readEnvValue(rootEnv, 'OM_INIT_SUPERADMIN_PASSWORD')?.trim() || readEnvValue(rootEnv, 'OM_INIT_DEV_FALLBACK_PASSWORD')?.trim() || 'password'
   console.log(`  App:      ${color.cyan(urls.app)}  ${color.dim(`(sign in: ${superEmail} / ${superPassword})`)}`)
   console.log(`  OpenCode: ${color.cyan(`http://127.0.0.1:${ports.opencode}`)}`)
   console.log(color.dim('  Manage it with the stop / status / logs subcommands.'))
@@ -471,6 +478,7 @@ async function commandInfra(flags) {
       return
     }
     statusLine('info', 'Starting infrastructure containers (first run may pull and build images)', { log })
+    ensureOpenCodePassword(repoRoot)
     const outcome = await startInfra(repoRoot, {
       profiles: flags.profiles,
       logs,

@@ -1,15 +1,13 @@
 import { NextResponse } from 'next/server'
-import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
-import { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
-import { CustomerRole, CustomerRoleAcl } from '@open-mercato/core/modules/customer_accounts/data/entities'
+import { CustomerRole } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import { createRoleSchema } from '@open-mercato/core/modules/customer_accounts/data/validators'
-import { emitCustomerAccountsEvent } from '@open-mercato/core/modules/customer_accounts/events'
-import { resolveAdminTargetOrganization } from '@open-mercato/core/modules/customer_accounts/lib/adminOrganizationScope'
+import { resolveAdminRoleScope } from '@open-mercato/core/modules/customer_accounts/lib/adminOrganizationScope'
+import { runAdminMutation } from '@open-mercato/core/modules/customer_accounts/lib/adminMutation'
 
 export const metadata = {}
 
@@ -20,27 +18,15 @@ export async function GET(req: Request) {
   }
 
   const container = await createRequestContainer()
-  const rbacService = container.resolve('rbacService') as RbacService
-  const hasAccess = await rbacService.userHasAllFeatures(auth.sub, ['customer_accounts.view'], { tenantId: auth.tenantId, organizationId: auth.orgId })
-  if (!hasAccess) {
-    return NextResponse.json({ ok: false, error: 'Insufficient permissions' }, { status: 403 })
-  }
-
   const url = new URL(req.url)
-  const requestedOrganizationId = url.searchParams.get('organizationId')
-  let organizationId = auth.orgId
-  if (requestedOrganizationId) {
-    const target = await resolveAdminTargetOrganization({ container, auth, request: req, requestedOrganizationId })
-    if (!target.ok) return target.response
-    organizationId = target.organizationId
-    if (organizationId !== auth.orgId) {
-      const hasTargetAccess = await rbacService.userHasAllFeatures(auth.sub, ['customer_accounts.view'], { tenantId: auth.tenantId, organizationId })
-      if (!hasTargetAccess) {
-        const { translate } = await resolveTranslations()
-        return NextResponse.json({ ok: false, error: translate('customer_accounts.admin.errors.insufficientPermissions', 'Insufficient permissions') }, { status: 403 })
-      }
-    }
-  }
+  const target = await resolveAdminRoleScope({
+    container,
+    auth,
+    request: req,
+    feature: 'customer_accounts.view',
+    requestedOrganizationId: url.searchParams.get('organizationId'),
+  })
+  if (!target.ok) return target.response
 
   const page = Math.max(1, parseInt(url.searchParams.get('page') || '1', 10) || 1)
   const pageSize = Math.min(100, Math.max(1, parseInt(url.searchParams.get('pageSize') || '50', 10) || 50))
@@ -49,8 +35,7 @@ export async function GET(req: Request) {
   const em = container.resolve('em') as import('@mikro-orm/postgresql').EntityManager
 
   const where: Record<string, unknown> = {
-    tenantId: auth.tenantId,
-    organizationId,
+    ...target.scope,
     deletedAt: null,
   }
 
@@ -80,7 +65,7 @@ export async function GET(req: Request) {
     isSystem: role.isSystem,
     customerAssignable: role.customerAssignable,
     createdAt: role.createdAt,
-    updatedAt: role.updatedAt || null,
+    updatedAt: role.updatedAt ?? role.createdAt ?? null,
   }))
 
   return NextResponse.json({ ok: true, items, total, totalPages, page })
@@ -93,12 +78,8 @@ export async function POST(req: Request) {
   }
 
   const container = await createRequestContainer()
-  const rbacService = container.resolve('rbacService') as RbacService
-  const hasAccess = await rbacService.userHasAllFeatures(auth.sub, ['customer_accounts.roles.manage'], { tenantId: auth.tenantId, organizationId: auth.orgId })
-  if (!hasAccess) {
-    return NextResponse.json({ ok: false, error: 'Insufficient permissions' }, { status: 403 })
-  }
-
+  const target = await resolveAdminRoleScope({ container, auth, request: req, feature: 'customer_accounts.roles.manage' })
+  if (!target.ok) return target.response
   let body: unknown
   try {
     body = await req.json()
@@ -111,62 +92,11 @@ export async function POST(req: Request) {
     return NextResponse.json({ ok: false, error: 'Validation failed', details: parsed.error.flatten().fieldErrors }, { status: 400 })
   }
 
-  const em = container.resolve('em') as import('@mikro-orm/postgresql').EntityManager
-
-  const existing = await em.findOne(CustomerRole, {
-    tenantId: auth.tenantId,
-    slug: parsed.data.slug,
-    deletedAt: null,
+  return runAdminMutation({
+    req, container, auth, organizationId: target.scope.organizationId,
+    resourceKind: 'customer_accounts.role', operation: 'create',
+    data: parsed.data, schema: createRoleSchema,
   })
-  if (existing) {
-    return NextResponse.json({ ok: false, error: 'A role with this slug already exists' }, { status: 409 })
-  }
-
-  const role = em.create(CustomerRole, {
-    tenantId: auth.tenantId,
-    organizationId: auth.orgId,
-    name: parsed.data.name,
-    slug: parsed.data.slug,
-    description: parsed.data.description || null,
-    isDefault: parsed.data.isDefault ?? false,
-    customerAssignable: parsed.data.customerAssignable ?? false,
-    isSystem: false,
-    createdAt: new Date(),
-  } as any) as CustomerRole
-  em.persist(role)
-
-  const acl = em.create(CustomerRoleAcl, {
-    role,
-    tenantId: auth.tenantId,
-    featuresJson: [],
-    isPortalAdmin: false,
-    createdAt: new Date(),
-  } as any)
-  em.persist(acl)
-
-  await em.flush()
-
-  void emitCustomerAccountsEvent('customer_accounts.role.created', {
-    id: role.id,
-    name: role.name,
-    slug: role.slug,
-    tenantId: auth.tenantId,
-    organizationId: auth.orgId,
-  }).catch(() => undefined)
-
-  return NextResponse.json({
-    ok: true,
-    role: {
-      id: role.id,
-      name: role.name,
-      slug: role.slug,
-      description: role.description || null,
-      isDefault: role.isDefault,
-      isSystem: role.isSystem,
-      customerAssignable: role.customerAssignable,
-      createdAt: role.createdAt,
-    },
-  }, { status: 201 })
 }
 
 const roleSchema = z.object({
@@ -190,6 +120,7 @@ const roleResponseSchema = z.object({
   isSystem: z.boolean(),
   customerAssignable: z.boolean(),
   createdAt: z.string().datetime(),
+  updatedAt: z.string().datetime().nullable(),
 })
 
 const errorSchema = z.object({ ok: z.literal(false), error: z.string() })

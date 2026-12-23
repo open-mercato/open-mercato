@@ -5,7 +5,9 @@ import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import {
   ChevronDown,
+  Download,
   Gauge,
+  GitCompareArrows,
   MinusCircle,
   Octagon,
   ScrollText,
@@ -19,6 +21,15 @@ import { SectionHeader, CollapsibleSection } from '@open-mercato/ui/backend/Sect
 import { JsonDisplay } from '@open-mercato/ui/backend/JsonDisplay'
 import { Alert, AlertDescription, AlertTitle } from '@open-mercato/ui/primitives/alert'
 import { Button } from '@open-mercato/ui/primitives/button'
+import {
+  Dropdown,
+  DropdownContent,
+  DropdownItem,
+  DropdownList,
+  DropdownSeparator,
+  DropdownTrigger,
+} from '@open-mercato/ui/primitives/dropdown'
+import { SimpleTooltip } from '@open-mercato/ui/primitives/tooltip'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
 import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
 import { Progress } from '@open-mercato/ui/primitives/progress'
@@ -30,10 +41,14 @@ import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { cn } from '@open-mercato/shared/lib/utils'
 import { useCoalescedReload } from '../../../components/useCoalescedReload'
 import { formatDateTime, formatDurationMs } from '../../../components/types'
 import { agentLabelFor, useAgentLabelMap } from '../../../components/useAgentLabels'
+import { compareRunsHref } from '../../../components/evalRegression'
+import { filenameFromDisposition, saveBlob } from '../../../components/downloadFile'
 import {
   evalCaseRunStatusVariant,
   evalSuiteOutcomeVariant,
@@ -77,6 +92,113 @@ type ResultsState = {
 type EvalCaseState = {
   status: 'loading' | 'ready' | 'error'
   evalCase: EvalCaseView | null
+}
+
+const EVAL_EXPORT_FEATURE = 'agent_orchestrator.eval.export'
+
+type ReportFormat = 'json' | 'md' | 'junit'
+
+const REPORT_FORMATS: ReadonlyArray<{ format: ReportFormat; labelKey: string; extension: string }> = [
+  { format: 'json', labelKey: 'agent_orchestrator.evalRuns.report.json', extension: 'json' },
+  { format: 'md', labelKey: 'agent_orchestrator.evalRuns.report.markdown', extension: 'md' },
+  { format: 'junit', labelKey: 'agent_orchestrator.evalRuns.report.junit', extension: 'xml' },
+]
+
+/**
+ * Renderers live server-side, so the page only streams the finished file into a
+ * Blob. Disabled while the run is still producing results: the route answers 409
+ * until the suite reaches a terminal status.
+ */
+function DownloadReportMenu({ suiteRunId, isActive }: { suiteRunId: string; isActive: boolean }) {
+  const t = useT()
+  const [open, setOpen] = React.useState(false)
+  const [includePayloads, setIncludePayloads] = React.useState(false)
+  const [isDownloading, setIsDownloading] = React.useState(false)
+
+  const download = React.useCallback(
+    async (format: ReportFormat, extension: string) => {
+      setOpen(false)
+      setIsDownloading(true)
+      try {
+        const params = new URLSearchParams({ format })
+        if (includePayloads) params.set('includePayloads', 'true')
+        const call = await apiCall<Blob>(
+          `/api/agent_orchestrator/eval-runs/${encodeURIComponent(suiteRunId)}/report?${params.toString()}`,
+          undefined,
+          { parse: (response) => response.blob() },
+        )
+        if (!call.ok || !call.result) {
+          flash(
+            call.status === 409
+              ? t('agent_orchestrator.evalRuns.report.notFinished')
+              : t('agent_orchestrator.evalRuns.report.error'),
+            'error',
+          )
+          return
+        }
+        saveBlob(
+          call.result,
+          filenameFromDisposition(call.response.headers.get('content-disposition'), `eval-${suiteRunId}.${extension}`),
+        )
+      } catch {
+        flash(t('agent_orchestrator.evalRuns.report.error'), 'error')
+      } finally {
+        setIsDownloading(false)
+      }
+    },
+    [includePayloads, suiteRunId, t],
+  )
+
+  if (isActive) {
+    return (
+      <SimpleTooltip content={t('agent_orchestrator.evalRuns.report.notFinished')}>
+        <span tabIndex={0} className="inline-flex">
+          <Button type="button" variant="outline" size="sm" disabled>
+            <Download className="size-4" />
+            {t('agent_orchestrator.evalRuns.report.download')}
+          </Button>
+        </span>
+      </SimpleTooltip>
+    )
+  }
+
+  return (
+    <Dropdown open={open} onOpenChange={setOpen}>
+      <DropdownTrigger asChild>
+        <Button type="button" variant="outline" size="sm" disabled={isDownloading}>
+          {isDownloading ? <Spinner className="size-4" /> : <Download className="size-4" />}
+          {t('agent_orchestrator.evalRuns.report.download')}
+          <ChevronDown className="size-4" />
+        </Button>
+      </DropdownTrigger>
+      <DropdownContent
+        align="end"
+        className="w-64"
+        aria-label={t('agent_orchestrator.evalRuns.report.download')}
+        commandProps={{ label: t('agent_orchestrator.evalRuns.report.download') }}
+      >
+        <DropdownList>
+          {REPORT_FORMATS.map((entry) => (
+            <DropdownItem
+              key={entry.format}
+              value={entry.format}
+              onSelect={() => void download(entry.format, entry.extension)}
+            >
+              {t(entry.labelKey)}
+            </DropdownItem>
+          ))}
+          <DropdownSeparator />
+          <DropdownItem
+            value="include-payloads"
+            checked={includePayloads}
+            onSelect={() => setIncludePayloads((current) => !current)}
+          >
+            {t('agent_orchestrator.evalRuns.report.includePayloads')}
+          </DropdownItem>
+        </DropdownList>
+      </DropdownContent>
+    </Dropdown>
+  )
 }
 
 function readEventString(payload: Record<string, unknown>, key: string): string | null {
@@ -259,6 +381,7 @@ function GoldenCase({ state, evalCaseId }: { state: EvalCaseState; evalCaseId: s
 function AssertionResults({ state }: { state: ResultsState }) {
   const t = useT()
   const locale = useLocale()
+  const dateLocaleSettings = useDateLocaleSettings()
   if (state.status === 'loading') {
     return (
       <div className="flex items-center gap-2 py-2 text-sm text-muted-foreground">
@@ -291,7 +414,7 @@ function AssertionResults({ state }: { state: ResultsState }) {
                 </span>
               ) : null}
               <span className="ml-auto text-xs tabular-nums text-muted-foreground">
-                {formatDateTime(result.evaluatedAt, locale) ?? '—'}
+                {formatDateTime(result.evaluatedAt, locale, dateLocaleSettings) ?? '—'}
               </span>
             </div>
             <MismatchTable evidence={result.evidence} />
@@ -314,7 +437,10 @@ function AssertionResults({ state }: { state: ResultsState }) {
 export default function AgentEvalRunDetailPage({ params }: { params?: { id?: string } }) {
   const t = useT()
   const locale = useLocale()
+  const dateLocaleSettings = useDateLocaleSettings()
   const router = useRouter()
+  const scopeVersion = useOrganizationScopeVersion()
+  const lastScopeVersionRef = React.useRef(scopeVersion)
   const agentLabels = useAgentLabelMap()
   const suiteRunId = params?.id ?? ''
 
@@ -329,6 +455,7 @@ export default function AgentEvalRunDetailPage({ params }: { params?: { id?: str
   const [results, setResults] = React.useState<Record<string, ResultsState>>({})
   const [evalCases, setEvalCases] = React.useState<Record<string, EvalCaseState>>({})
   const [isCancelling, setIsCancelling] = React.useState(false)
+  const [mayExport, setMayExport] = React.useState(false)
   const loadedRunRef = React.useRef<string | null>(null)
 
   const { runMutation, retryLastMutation } = useGuardedMutation<{ retryLastMutation: () => Promise<boolean> }>({
@@ -338,10 +465,39 @@ export default function AgentEvalRunDetailPage({ params }: { params?: { id?: str
 
   React.useEffect(() => {
     let cancelled = false
+    void apiCall<{ granted?: unknown }>(
+      '/api/auth/feature-check',
+      { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ features: [EVAL_EXPORT_FEATURE] }) },
+      { fallback: { granted: [] } },
+    ).then((call) => {
+      if (cancelled) return
+      const granted = call.ok && Array.isArray(call.result?.granted) ? call.result.granted : []
+      setMayExport(granted.includes(EVAL_EXPORT_FEATURE))
+    }).catch(() => {
+      if (!cancelled) setMayExport(false)
+    })
+    return () => { cancelled = true }
+  }, [scopeVersion])
+
+  React.useEffect(() => {
+    let cancelled = false
+    const scopeChanged = lastScopeVersionRef.current !== scopeVersion
+    lastScopeVersionRef.current = scopeVersion
+    if (scopeChanged) {
+      loadedRunRef.current = null
+      requestedResultsRef.current.clear()
+      requestedCasesRef.current.clear()
+      setRun(null)
+      setCaseRuns([])
+      setNextCursor(null)
+      setExpandedId(null)
+      setResults({})
+      setEvalCases({})
+    }
     async function load() {
       // Live-driven reloads of an already-rendered suite refetch silently, so the
       // page does not flash a loading state while the operator is reading it.
-      const silent = loadedRunRef.current === suiteRunId
+      const silent = !scopeChanged && loadedRunRef.current === suiteRunId
       if (!silent) setIsLoading(true)
       setError(null)
       const call = await apiCall<EvalRunDetailResponse>(
@@ -351,6 +507,10 @@ export default function AgentEvalRunDetailPage({ params }: { params?: { id?: str
       )
       if (cancelled) return
       if (!call.ok || !call.result?.run) {
+        loadedRunRef.current = null
+        setRun(null)
+        setCaseRuns([])
+        setNextCursor(null)
         setError(t('agent_orchestrator.evalRuns.detail.error'))
         setIsLoading(false)
         return
@@ -364,10 +524,11 @@ export default function AgentEvalRunDetailPage({ params }: { params?: { id?: str
     }
     if (suiteRunId) void load()
     return () => { cancelled = true }
-  }, [t, suiteRunId, reloadToken])
+  }, [t, suiteRunId, reloadToken, scopeVersion])
 
   const loadMore = React.useCallback(async () => {
     if (!nextCursor) return
+    const reqScope = lastScopeVersionRef.current
     setIsLoadingMore(true)
     const params = new URLSearchParams({ pageSize: String(CASE_RUN_PAGE_SIZE), after: nextCursor })
     const call = await apiCall<EvalRunDetailResponse>(
@@ -375,6 +536,7 @@ export default function AgentEvalRunDetailPage({ params }: { params?: { id?: str
       undefined,
       { fallback: {} },
     )
+    if (reqScope !== lastScopeVersionRef.current) return
     if (!call.ok) {
       flash(t('agent_orchestrator.evalRuns.detail.loadMoreError'), 'error')
       setIsLoadingMore(false)
@@ -405,6 +567,7 @@ export default function AgentEvalRunDetailPage({ params }: { params?: { id?: str
 
   const loadEvalCase = React.useCallback((evalCaseId: string) => {
     if (!evalCaseId || requestedCasesRef.current.has(evalCaseId)) return
+    const reqScope = lastScopeVersionRef.current
     requestedCasesRef.current.add(evalCaseId)
     setEvalCases((current) => ({ ...current, [evalCaseId]: { status: 'loading', evalCase: null } }))
     void (async () => {
@@ -413,6 +576,7 @@ export default function AgentEvalRunDetailPage({ params }: { params?: { id?: str
         undefined,
         { fallback: {} },
       )
+      if (reqScope !== lastScopeVersionRef.current) return
       const mapped = call.ok && call.result ? mapEvalCase(call.result) : null
       if (!mapped) {
         // Dropped from the requested set so collapsing and re-expanding retries.
@@ -424,10 +588,13 @@ export default function AgentEvalRunDetailPage({ params }: { params?: { id?: str
     })()
   }, [])
 
+  const isFileSet = run?.evalSetSource === 'file'
+
   const toggleExpanded = React.useCallback((caseRunId: string, evalCaseId: string) => {
     setExpandedId((current) => (current === caseRunId ? null : caseRunId))
-    loadEvalCase(evalCaseId)
+    if (!isFileSet) loadEvalCase(evalCaseId)
     if (requestedResultsRef.current.has(caseRunId)) return
+    const reqScope = lastScopeVersionRef.current
     requestedResultsRef.current.add(caseRunId)
     setResults((current) => ({ ...current, [caseRunId]: { status: 'loading', items: [] } }))
     void (async () => {
@@ -436,6 +603,7 @@ export default function AgentEvalRunDetailPage({ params }: { params?: { id?: str
         undefined,
         { fallback: { items: [] } },
       )
+      if (reqScope !== lastScopeVersionRef.current) return
       if (!call.ok) {
         // Dropped from the requested set so the operator can retry by collapsing
         // and re-expanding the row.
@@ -454,7 +622,7 @@ export default function AgentEvalRunDetailPage({ params }: { params?: { id?: str
         },
       }))
     })()
-  }, [suiteRunId, loadEvalCase])
+  }, [suiteRunId, loadEvalCase, isFileSet])
 
   // Live progress: case-run events patch the loaded rows in place (no refetch of
   // a list the very run is still writing). The suite-completion event refreshes
@@ -583,21 +751,34 @@ export default function AgentEvalRunDetailPage({ params }: { params?: { id?: str
                     <p className="mt-0.5 font-mono text-xs text-muted-foreground">{run.agentDefinitionId}</p>
                     <p className="mt-0.5 text-sm text-muted-foreground">
                       {t('agent_orchestrator.evalRuns.detail.startedAt', undefined, {
-                        value: formatDateTime(run.startedAt ?? run.createdAt, locale) ?? '—',
+                        value: formatDateTime(run.startedAt ?? run.createdAt, locale, dateLocaleSettings) ?? '—',
                       })}
                       {run.finishedAt
                         ? ` · ${t('agent_orchestrator.evalRuns.finishedAt', undefined, {
-                            value: formatDateTime(run.finishedAt, locale) ?? '—',
+                            value: formatDateTime(run.finishedAt, locale, dateLocaleSettings) ?? '—',
                           })}`
                         : ''}
                     </p>
                   </div>
-                  {isActiveSuiteStatus(run.status) ? (
-                    <Button type="button" variant="outline" size="sm" onClick={cancelRun} disabled={isCancelling}>
-                      <Octagon className="size-4" />
-                      {t('agent_orchestrator.evalRuns.detail.cancel')}
-                    </Button>
-                  ) : null}
+                  <div className="flex flex-wrap items-center gap-2">
+                    {run.baselineSuiteRunId && !isActiveSuiteStatus(run.status) ? (
+                      <Button asChild variant="outline" size="sm">
+                        <Link href={compareRunsHref(run.baselineSuiteRunId, run.id)}>
+                          <GitCompareArrows className="size-4" />
+                          {t('agent_orchestrator.evalRegression.compare.withBaseline')}
+                        </Link>
+                      </Button>
+                    ) : null}
+                    {mayExport ? (
+                      <DownloadReportMenu suiteRunId={run.id} isActive={isActiveSuiteStatus(run.status)} />
+                    ) : null}
+                    {isActiveSuiteStatus(run.status) ? (
+                      <Button type="button" variant="outline" size="sm" onClick={cancelRun} disabled={isCancelling}>
+                        <Octagon className="size-4" />
+                        {t('agent_orchestrator.evalRuns.detail.cancel')}
+                      </Button>
+                    ) : null}
+                  </div>
                 </div>
               </div>
 
@@ -722,9 +903,14 @@ export default function AgentEvalRunDetailPage({ params }: { params?: { id?: str
                                 </IconButton>
                               </TableCell>
                               <TableCell>
-                                <StatusBadge variant={evalCaseRunStatusVariant[caseRun.status]} dot>
-                                  {t(`agent_orchestrator.evalRuns.caseStatus.${caseRun.status}`)}
-                                </StatusBadge>
+                                <div className="flex flex-wrap items-center gap-1">
+                                  <StatusBadge variant={evalCaseRunStatusVariant[caseRun.status]} dot>
+                                    {t(`agent_orchestrator.evalRuns.caseStatus.${caseRun.status}`)}
+                                  </StatusBadge>
+                                  {isFileSet ? (
+                                    <StatusBadge variant="neutral">{t('agent_orchestrator.evalRuns.fileCase.badge')}</StatusBadge>
+                                  ) : null}
+                                </div>
                               </TableCell>
                               <TableCell className="tabular-nums text-muted-foreground">
                                 {caseRun.trialIndex + 1}
@@ -755,7 +941,7 @@ export default function AgentEvalRunDetailPage({ params }: { params?: { id?: str
                                 className="tabular-nums text-muted-foreground"
                                 title={t('agent_orchestrator.evalRuns.detail.costTooltip')}
                               >
-                                {formatCaseRunCost(caseRun.costMinor) ?? '—'}
+                                {formatCaseRunCost(caseRun.costMinor, caseRun.currency) ?? '—'}
                               </TableCell>
                               <TableCell>
                                 {caseRun.agentRunId ? (
@@ -785,12 +971,18 @@ export default function AgentEvalRunDetailPage({ params }: { params?: { id?: str
                                       title={t('agent_orchestrator.evalRuns.detail.goldenCase')}
                                       defaultCollapsed
                                     >
-                                      <GoldenCase
-                                        state={
-                                          evalCases[caseRun.evalCaseId] ?? { status: 'loading', evalCase: null }
-                                        }
-                                        evalCaseId={caseRun.evalCaseId}
-                                      />
+                                      {isFileSet ? (
+                                        <p className="py-2 text-sm text-muted-foreground">
+                                          {t('agent_orchestrator.evalRuns.detail.fileCaseNoRecord')}
+                                        </p>
+                                      ) : (
+                                        <GoldenCase
+                                          state={
+                                            evalCases[caseRun.evalCaseId] ?? { status: 'loading', evalCase: null }
+                                          }
+                                          evalCaseId={caseRun.evalCaseId}
+                                        />
+                                      )}
                                     </CollapsibleSection>
                                   </div>
                                 </TableCell>

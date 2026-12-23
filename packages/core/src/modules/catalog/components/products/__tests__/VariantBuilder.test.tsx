@@ -51,13 +51,15 @@ jest.mock('@open-mercato/ui/primitives/switch', () => ({
     />
   ),
 }))
+let mockLocale = 'en'
+
 jest.mock('@open-mercato/shared/lib/i18n/context', () => {
   const translate = (key: string, fallback?: string, vars?: Record<string, unknown>) => {
     const base = (fallback ?? key) as string
     if (vars) return base.replace(/\{\{(\w+)\}\}/g, (_, token) => String(vars[token] ?? ''))
     return base
   }
-  return { useT: () => translate }
+  return { useT: () => translate, useOptionalLocale: () => mockLocale }
 })
 
 jest.mock('../ProductMediaManager', () => ({
@@ -150,6 +152,21 @@ describe('VariantBasicsSection', () => {
     render(<VariantBasicsSection values={createDefaultValues()} setValue={setValue} errors={{}} />)
     expect(screen.getByPlaceholderText('Unique identifier')).toBeInTheDocument()
     expect(screen.getByPlaceholderText('EAN, UPC, etc.')).toBeInTheDocument()
+  })
+
+  it('displays SKU validation error inline and marks the SKU input invalid', () => {
+    const setValue = jest.fn()
+    render(
+      <VariantBasicsSection
+        values={createDefaultValues({ sku: 'BAD\u200BSKU' })}
+        setValue={setValue}
+        errors={{ sku: 'SKU must not contain control characters, invisible formatting characters, or line breaks.' }}
+      />,
+    )
+    expect(screen.getByPlaceholderText('Unique identifier')).toHaveAttribute('aria-invalid', 'true')
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'SKU must not contain control characters, invisible formatting characters, or line breaks.',
+    )
   })
 
   it('displays name value from form values', () => {
@@ -264,6 +281,10 @@ describe('VariantDimensionsSection', () => {
 })
 
 describe('VariantPricesSection', () => {
+  beforeEach(() => {
+    mockLocale = 'en'
+  })
+
   it('renders price inputs for each price kind', () => {
     const setValue = jest.fn()
     render(
@@ -302,24 +323,86 @@ describe('VariantPricesSection', () => {
     expect(screen.getByText('No tax override')).toBeInTheDocument()
   })
 
-  it('calls setValue when price amount is changed', () => {
+  it.each(['9.99', '149,99', '0,123456789012345678', '', '12,3,4'])('preserves the typed price amount %s', (amount) => {
     const setValue = jest.fn()
     render(
       <VariantPricesSection
-        values={createDefaultValues()}
+        values={createDefaultValues({ prices: {
+          'pk-1': { priceKindId: 'pk-1', amount: '1', displayMode: 'excluding-tax' },
+        } })}
         setValue={setValue}
         priceKinds={createPriceKinds()}
         taxRates={createTaxRates()}
       />,
     )
     const priceInputs = screen.getAllByPlaceholderText('0.00')
-    fireEvent.change(priceInputs[0], { target: { value: '9.99' } })
+    fireEvent.change(priceInputs[0], { target: { value: amount } })
     expect(setValue).toHaveBeenCalledWith(
       'prices',
       expect.objectContaining({
-        'pk-1': expect.objectContaining({ amount: '9.99', priceKindId: 'pk-1' }),
+        'pk-1': expect.objectContaining({ amount, priceKindId: 'pk-1' }),
       }),
     )
+  })
+
+  it('shows and associates the submitted error only with invalid price fields, then clears it after correction', () => {
+    const values = createDefaultValues({
+      prices: {
+        'pk-1': { priceKindId: 'pk-1', amount: '12,3,4', displayMode: 'excluding-tax' },
+        'pk-2': { priceKindId: 'pk-2', amount: '149,99', displayMode: 'including-tax' },
+      },
+    })
+    const props = {
+      values,
+      setValue: jest.fn(),
+      priceKinds: createPriceKinds(),
+      taxRates: createTaxRates(),
+      errors: { prices: 'Provide a valid non-negative price.' },
+    }
+    const { rerender } = render(<VariantPricesSection {...props} showHeader={false} embedded />)
+    const retailInput = screen.getByLabelText('Retail')
+    const wholesaleInput = screen.getByLabelText('Wholesale')
+    expect(screen.getByRole('alert')).toHaveTextContent(props.errors.prices)
+    expect(retailInput).toHaveAttribute('aria-invalid', 'true')
+    expect(retailInput).toHaveAttribute('aria-describedby', screen.getByRole('alert').id)
+    expect(wholesaleInput).not.toHaveAttribute('aria-invalid')
+    rerender(<VariantPricesSection {...props} values={{
+      ...values,
+      prices: { ...values.prices, 'pk-1': { ...values.prices['pk-1'], amount: '12,34' } },
+    }} showHeader={false} embedded />)
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(retailInput).not.toHaveAttribute('aria-invalid')
+  })
+
+  it('formats saved prices and empty placeholders in the active locale and currency precision', () => {
+    mockLocale = 'pl'
+    const setValue = jest.fn()
+    render(
+      <VariantPricesSection
+        values={createDefaultValues({
+          prices: {
+            'pk-1': { priceKindId: 'pk-1', amount: '246.0000', currencyCode: 'PLN', displayMode: 'excluding-tax' },
+          },
+        })}
+        setValue={setValue}
+        priceKinds={[
+          { id: 'pk-1', code: 'retail', title: 'Retail', currencyCode: 'PLN', displayMode: 'excluding-tax' },
+          { id: 'pk-2', code: 'kwd', title: 'Kuwait', currencyCode: 'KWD', displayMode: 'including-tax' },
+          { id: 'pk-3', code: 'jpy', title: 'Japan', currencyCode: 'JPY', displayMode: 'excluding-tax' },
+        ]}
+        taxRates={createTaxRates()}
+      />,
+    )
+    const retailInput = screen.getByLabelText<HTMLInputElement>('Retail')
+    const kwdInput = screen.getByLabelText<HTMLInputElement>('Kuwait')
+    const jpyInput = screen.getByLabelText<HTMLInputElement>('Japan')
+    expect(retailInput.value).toBe('246,00')
+    expect(retailInput.placeholder).toBe('0,00')
+    expect(kwdInput.value).toBe('')
+    expect(kwdInput.placeholder).toBe('0,000')
+    expect(jpyInput.value).toBe('')
+    expect(jpyInput.placeholder).toBe('0')
+    expect(setValue).not.toHaveBeenCalled()
   })
 })
 

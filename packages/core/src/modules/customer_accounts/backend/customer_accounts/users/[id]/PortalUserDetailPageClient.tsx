@@ -3,6 +3,8 @@
 import * as React from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
+import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
+import { hasFeature } from '@open-mercato/shared/security/features'
 import { FormHeader } from '@open-mercato/ui/backend/forms'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Input } from '@open-mercato/ui/primitives/input'
@@ -14,14 +16,18 @@ import { apiCall, readApiResultOrThrow, withScopedApiRequestHeaders } from '@ope
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
+import { InjectionSpot } from '@open-mercato/ui/backend/injection/InjectionSpot'
 import { RecordNotFoundState, ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { buildPortalUrlPattern } from '../../../../lib/portalUrl'
 
 type UserDetail = {
   id: string
+  tenantId?: string
+  organizationId?: string | null
   displayName: string
   email: string
   emailVerifiedAt: string | null
@@ -42,11 +48,8 @@ type UserDetail = {
   }>
 }
 
-function formatDate(value: string | null | undefined, fallback: string): string {
-  if (!value) return fallback
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return fallback
-  return date.toLocaleString()
+function formatDate(value: string | null | undefined, fallback: string, locale: string): string {
+  return formatDisplayDateTime(value, locale) ?? fallback
 }
 
 function ResetPasswordDialog({
@@ -54,15 +57,25 @@ function ResetPasswordDialog({
   onOpenChange,
   userId,
   onRunMutation,
+  triggerRef,
 }: {
   open: boolean
   onOpenChange: (next: boolean) => void
   userId: string
   onRunMutation: <T>(operation: () => Promise<T>) => Promise<T>
+  triggerRef?: React.RefObject<HTMLButtonElement | null>
 }) {
   const t = useT()
   const [newPassword, setNewPassword] = React.useState('')
   const [isSubmitting, setIsSubmitting] = React.useState(false)
+  const wasOpenRef = React.useRef(false)
+
+  React.useEffect(() => {
+    if (wasOpenRef.current && !open && triggerRef?.current) {
+      triggerRef.current.focus()
+    }
+    wasOpenRef.current = open
+  }, [open, triggerRef])
 
   const handleSubmit = React.useCallback(async (event: React.FormEvent) => {
     event.preventDefault()
@@ -107,7 +120,15 @@ function ResetPasswordDialog({
 
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!next) setNewPassword(''); onOpenChange(next) }}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent
+        className="sm:max-w-md"
+        onCloseAutoFocus={(event) => {
+          if (triggerRef?.current) {
+            event.preventDefault()
+            triggerRef.current.focus()
+          }
+        }}
+      >
         <DialogHeader>
           <DialogTitle>{t('customer_accounts.admin.detail.resetPassword.title', 'Reset Password')}</DialogTitle>
         </DialogHeader>
@@ -142,15 +163,212 @@ function ResetPasswordDialog({
   )
 }
 
+function ChangeEmailDialog({
+  open,
+  onOpenChange,
+  userId,
+  currentEmail,
+  updatedAt,
+  onRunMutation,
+  onSuccess,
+  triggerRef,
+}: {
+  open: boolean
+  onOpenChange: (next: boolean) => void
+  userId: string
+  currentEmail: string
+  updatedAt: string | null
+  onRunMutation: <T>(operation: () => Promise<T>, mutationPayload?: Record<string, unknown>) => Promise<T>
+  onSuccess: (next: { email: string; updatedAt: string | null }) => void
+  triggerRef?: React.RefObject<HTMLButtonElement | null>
+}) {
+  const t = useT()
+  const [newEmail, setNewEmail] = React.useState('')
+  const [formError, setFormError] = React.useState<string | null>(null)
+  const [isSubmitting, setIsSubmitting] = React.useState(false)
+  const wasOpenRef = React.useRef(false)
+
+  React.useEffect(() => {
+    if (wasOpenRef.current && !open && triggerRef?.current) {
+      triggerRef.current.focus()
+    }
+    wasOpenRef.current = open
+  }, [open, triggerRef])
+
+  const handleClose = React.useCallback((next: boolean) => {
+    if (!next) {
+      setNewEmail('')
+      setFormError(null)
+    }
+    onOpenChange(next)
+  }, [onOpenChange])
+
+  const handleSubmit = React.useCallback(async (event: React.FormEvent) => {
+    event.preventDefault()
+    const trimmed = newEmail.trim()
+    if (!trimmed) {
+      const msg = t('customer_accounts.admin.detail.changeEmail.error.required', 'New email address is required')
+      setFormError(msg)
+      flash(msg, 'error')
+      return
+    }
+    if (trimmed.toLowerCase() === currentEmail.toLowerCase().trim()) {
+      const msg = t('customer_accounts.admin.detail.changeEmail.error.unchanged', 'New email address must be different from the current email address')
+      setFormError(msg)
+      flash(msg, 'error')
+      return
+    }
+    setFormError(null)
+    setIsSubmitting(true)
+    try {
+      await onRunMutation(async () => {
+        const call = await withScopedApiRequestHeaders(
+          buildOptimisticLockHeader(updatedAt),
+          () => apiCall<{ ok: boolean; email?: string; updatedAt?: string | null; code?: string; error?: string }>(
+            `/api/customer_accounts/admin/users/${encodeURIComponent(userId)}/change-email`,
+            {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ email: trimmed }),
+            },
+          ),
+        )
+        if (!call.ok) {
+          const code = call.result?.code
+          if (code !== 'customer_accounts.email_taken' && code !== 'customer_accounts.user_anonymized') {
+            if (surfaceRecordConflict({ status: call.status, body: call.result }, t)) {
+              handleClose(false)
+              return
+            }
+          }
+          const message = call.result?.error || t('customer_accounts.admin.detail.changeEmail.error.save', 'Failed to change sign-in email')
+          setFormError(message)
+          flash(message, 'error')
+          return
+        }
+        flash(
+          t(
+            'customer_accounts.admin.detail.changeEmail.flash.success',
+            'Sign-in email updated. Verification link sent to the new address.',
+          ),
+          'success',
+        )
+        onSuccess({
+          email: call.result?.email ?? trimmed.toLowerCase(),
+          updatedAt: call.result?.updatedAt ?? updatedAt,
+        })
+        handleClose(false)
+      }, { id: userId })
+    } catch (err) {
+      const message = err instanceof Error ? err.message : t('customer_accounts.admin.detail.changeEmail.error.save', 'Failed to change sign-in email')
+      setFormError(message)
+      flash(message, 'error')
+    } finally {
+      setIsSubmitting(false)
+    }
+  }, [currentEmail, handleClose, newEmail, onRunMutation, onSuccess, t, updatedAt, userId])
+
+  const handleKeyDown = React.useCallback((event: React.KeyboardEvent) => {
+    if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+      event.preventDefault()
+      const form = (event.target as HTMLElement).closest('form')
+      if (form) form.requestSubmit()
+    } else if (event.key === 'Escape') {
+      event.preventDefault()
+      handleClose(false)
+    }
+  }, [handleClose])
+
+  return (
+    <Dialog open={open} onOpenChange={handleClose}>
+      <DialogContent
+        className="sm:max-w-md"
+        onCloseAutoFocus={(event) => {
+          if (triggerRef?.current) {
+            event.preventDefault()
+            triggerRef.current.focus()
+          }
+        }}
+      >
+        <DialogHeader>
+          <DialogTitle>{t('customer_accounts.admin.detail.changeEmail.title', 'Change sign-in email')}</DialogTitle>
+        </DialogHeader>
+        <form onSubmit={(event) => { void handleSubmit(event) }} onKeyDown={handleKeyDown} className="space-y-4">
+          <p className="text-sm text-muted-foreground">
+            {t(
+              'customer_accounts.admin.detail.changeEmail.description',
+              'All active sessions will be signed out and the user must verify the new email address before signing in again. A notice will also be sent to the current address.',
+            )}
+          </p>
+          <div className="space-y-1 text-sm">
+            <span className="text-muted-foreground">
+              {t('customer_accounts.admin.detail.changeEmail.fields.currentEmail', 'Current email')}:{' '}
+            </span>
+            <span className="font-medium">{currentEmail}</span>
+          </div>
+          <div className="space-y-2">
+            <label className="text-sm font-medium" htmlFor="change-email-input">
+              {t('customer_accounts.admin.detail.changeEmail.fields.newEmail', 'New email address')}
+            </label>
+            <Input
+              id="change-email-input"
+              type="email"
+              required
+              value={newEmail}
+              onChange={(event) => {
+                setNewEmail(event.target.value)
+                if (formError) setFormError(null)
+              }}
+              placeholder={t('customer_accounts.admin.detail.changeEmail.fields.placeholder', 'new.address@example.com')}
+              autoComplete="email"
+            />
+          </div>
+          {formError && (
+            <p className="text-sm text-destructive" role="alert">
+              {formError}
+            </p>
+          )}
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="outline" onClick={() => handleClose(false)}>
+              {t('customer_accounts.admin.detail.changeEmail.actions.cancel', 'Cancel')}
+            </Button>
+            <Button type="submit" disabled={isSubmitting}>
+              {isSubmitting
+                ? t('customer_accounts.admin.detail.changeEmail.actions.submitting', 'Updating...')
+                : t('customer_accounts.admin.detail.changeEmail.actions.submit', 'Change sign-in email')}
+            </Button>
+          </div>
+        </form>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
 export type PortalUserDetailPageClientProps = {
   params?: { id?: string }
   portalOrigin: string
+  canManage?: boolean
 }
 
-export function PortalUserDetailPageClient({ params, portalOrigin }: PortalUserDetailPageClientProps) {
+type RoleOptionsState = {
+  organizationId: string | null
+  status: 'loading' | 'ready' | 'error'
+  items: Array<{ id: string; name: string }>
+}
+
+export function PortalUserDetailPageClient({ params, portalOrigin, canManage: serverCanManage }: PortalUserDetailPageClientProps) {
   const id = params?.id
   const t = useT()
+  const locale = useLocale()
   const router = useRouter()
+  const { payload: backendChromePayload, isReady: backendChromeReady } = useBackendChrome()
+  const chromeHasGrants = backendChromeReady && Array.isArray(backendChromePayload?.grantedFeatures)
+  const hasChromeManageGrant = chromeHasGrants && hasFeature(backendChromePayload?.grantedFeatures, 'customer_accounts.manage')
+  const canManage = serverCanManage === undefined
+    ? hasChromeManageGrant
+    : serverCanManage && (!chromeHasGrants || hasChromeManageGrant)
+  const canViewPeople = chromeHasGrants && hasFeature(backendChromePayload?.grantedFeatures, 'customers.people.view')
+  const canViewCompanies = chromeHasGrants && hasFeature(backendChromePayload?.grantedFeatures, 'customers.companies.view')
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const [data, setData] = React.useState<UserDetail | null>(null)
   const [isLoading, setIsLoading] = React.useState(true)
@@ -159,9 +377,13 @@ export function PortalUserDetailPageClient({ params, portalOrigin }: PortalUserD
   const [isSaving, setIsSaving] = React.useState(false)
   const [editActive, setEditActive] = React.useState<boolean | null>(null)
   const [editDisplayName, setEditDisplayName] = React.useState('')
-  const [availableRoles, setAvailableRoles] = React.useState<Array<{ id: string; name: string }>>([])
+  const [roleOptionsState, setRoleOptionsState] = React.useState<RoleOptionsState>({ organizationId: null, status: 'loading', items: [] })
+  const [roleOptionsReloadKey, setRoleOptionsReloadKey] = React.useState(0)
   const [selectedRoleIds, setSelectedRoleIds] = React.useState<string[]>([])
   const [resetPasswordOpen, setResetPasswordOpen] = React.useState(false)
+  const [changeEmailOpen, setChangeEmailOpen] = React.useState(false)
+  const changeEmailTriggerRef = React.useRef<HTMLButtonElement | null>(null)
+  const resetPasswordTriggerRef = React.useRef<HTMLButtonElement | null>(null)
   const [isVerifying, setIsVerifying] = React.useState(false)
   const [editPersonEntityId, setEditPersonEntityId] = React.useState<string | null>(null)
   const [editCustomerEntityId, setEditCustomerEntityId] = React.useState<string | null>(null)
@@ -233,50 +455,85 @@ export function PortalUserDetailPageClient({ params, portalOrigin }: PortalUserD
     return () => { cancelled = true }
   }, [id, t])
 
+  const userOrganizationId = data?.organizationId ?? null
+
   React.useEffect(() => {
+    if (!canManage || !userOrganizationId) return
     let cancelled = false
+    // Key the options to the organization they were loaded for, so options of a
+    // previously opened organization are never offered for another one.
+    setRoleOptionsState({ organizationId: userOrganizationId, status: 'loading', items: [] })
     async function loadRoles() {
       try {
+        const query = new URLSearchParams({ pageSize: '100', organizationId: userOrganizationId! })
         const call = await apiCall<{ items?: Array<{ id: string; name: string }> }>(
-          '/api/customer_accounts/admin/roles?pageSize=100',
+          `/api/customer_accounts/admin/roles?${query.toString()}`,
         )
-        if (cancelled || !call.ok) return
+        if (cancelled) return
+        if (!call.ok) {
+          setRoleOptionsState({ organizationId: userOrganizationId, status: 'error', items: [] })
+          return
+        }
         const items = Array.isArray(call.result?.items) ? call.result!.items : []
-        setAvailableRoles(
-          items.filter((item) => typeof item?.id === 'string' && typeof item?.name === 'string'),
-        )
+        setRoleOptionsState({
+          organizationId: userOrganizationId,
+          status: 'ready',
+          items: items.filter((item) => typeof item?.id === 'string' && typeof item?.name === 'string'),
+        })
       } catch {
-        // silently ignore role loading failures
+        if (!cancelled) setRoleOptionsState({ organizationId: userOrganizationId, status: 'error', items: [] })
       }
     }
     loadRoles()
     return () => { cancelled = true }
-  }, [])
+  }, [canManage, userOrganizationId, roleOptionsReloadKey])
+
+  const roleOptionsStatus: RoleOptionsState['status'] =
+    roleOptionsState.organizationId === userOrganizationId ? roleOptionsState.status : 'loading'
+  const availableRoles = roleOptionsStatus === 'ready' ? roleOptionsState.items : []
+
+  const personEntityId = data?.personEntityId ?? null
+  const customerEntityId = data?.customerEntityId ?? null
 
   React.useEffect(() => {
-    if (!data) return
+    if (!personEntityId || !canViewPeople) {
+      setPersonName(null)
+      return
+    }
     let cancelled = false
     async function loadPersonName() {
-      if (!data!.personEntityId) return
       try {
-        const call = await apiCall<{ person?: { id?: string; displayName?: string | null } }>(`/api/customers/people/${encodeURIComponent(data!.personEntityId)}`)
+        const call = await apiCall<{ person?: { id?: string; displayName?: string | null } }>(
+          `/api/customers/people/${encodeURIComponent(personEntityId!)}`,
+        )
         if (!cancelled && call.ok && call.result?.person) {
           setPersonName(call.result.person.displayName || call.result.person.id || null)
         }
       } catch { /* ignore */ }
     }
+    void loadPersonName()
+    return () => { cancelled = true }
+  }, [canViewPeople, personEntityId])
+
+  React.useEffect(() => {
+    if (!customerEntityId || !canViewCompanies) {
+      setCompanyName(null)
+      return
+    }
+    let cancelled = false
     async function loadCompanyName() {
-      if (!data!.customerEntityId) return
       try {
-        const call = await apiCall<{ company?: { id?: string; displayName?: string | null } }>(`/api/customers/companies/${encodeURIComponent(data!.customerEntityId)}`)
+        const call = await apiCall<{ company?: { id?: string; displayName?: string | null } }>(
+          `/api/customers/companies/${encodeURIComponent(customerEntityId!)}`,
+        )
         if (!cancelled && call.ok && call.result?.company) {
           setCompanyName(call.result.company.displayName || call.result.company.id || null)
         }
       } catch { /* ignore */ }
     }
-    void Promise.all([loadPersonName(), loadCompanyName()])
+    void loadCompanyName()
     return () => { cancelled = true }
-  }, [data])
+  }, [canViewCompanies, customerEntityId])
 
   const handleSearchPeople = React.useCallback(async (query: string) => {
     setPersonSearchQuery(query)
@@ -315,15 +572,15 @@ export function PortalUserDetailPageClient({ params, portalOrigin }: PortalUserD
     setIsSendingResetLink(true)
     try {
       await runMutationWithContext(async () => {
-        const call = await apiCall<{ ok: boolean; resetLink?: string; error?: string }>(
+        const call = await apiCall<{ ok: boolean; resolvedResetLink?: string; error?: string }>(
           `/api/customer_accounts/admin/users/${encodeURIComponent(id)}/send-reset-link`,
           { method: 'POST' },
         )
-        if (!call.ok || !call.result?.resetLink) {
+        if (!call.ok || !call.result?.resolvedResetLink) {
           flash(call.result?.error || t('customer_accounts.admin.detail.sendResetLink.error', 'Failed to generate reset link'), 'error')
           return
         }
-        setResetLinkUrl(call.result.resetLink)
+        setResetLinkUrl(new URL(call.result.resolvedResetLink, window.location.origin).href)
         flash(t('customer_accounts.admin.detail.sendResetLink.flash.success', 'Reset link generated'), 'success')
       }, { id })
     } catch (err) {
@@ -507,6 +764,9 @@ export function PortalUserDetailPageClient({ params, portalOrigin }: PortalUserD
     )
   }
 
+  const visibleRoles = canManage ? availableRoles : data.roles
+  const visibleRolesStatus: RoleOptionsState['status'] = canManage ? roleOptionsStatus : 'ready'
+
   return (
     <>
       <FormHeader
@@ -515,7 +775,7 @@ export function PortalUserDetailPageClient({ params, portalOrigin }: PortalUserD
         backLabel={t('customer_accounts.admin.detail.actions.backToList', 'Back to list')}
         title={data.displayName}
         subtitle={data.email}
-        onDelete={() => { void handleDelete() }}
+        onDelete={canManage ? () => { void handleDelete() } : undefined}
         deleteLabel={t('customer_accounts.admin.detail.actions.delete', 'Delete')}
       />
 
@@ -557,7 +817,7 @@ export function PortalUserDetailPageClient({ params, portalOrigin }: PortalUserD
                     ? t('customer_accounts.admin.verified', 'Yes')
                     : t('customer_accounts.admin.unverified', 'No')}
                 </span>
-                {!data.emailVerifiedAt && (
+                {canManage && !data.emailVerifiedAt && (
                   <Button
                     variant="outline"
                     size="sm"
@@ -573,11 +833,11 @@ export function PortalUserDetailPageClient({ params, portalOrigin }: PortalUserD
             </div>
             <div className="flex justify-between">
               <dt className="text-muted-foreground">{t('customer_accounts.admin.detail.fields.lastLogin', 'Last Login')}</dt>
-              <dd>{formatDate(data.lastLoginAt, '-')}</dd>
+              <dd>{formatDate(data.lastLoginAt, '-', locale)}</dd>
             </div>
             <div className="flex justify-between">
               <dt className="text-muted-foreground">{t('customer_accounts.admin.detail.fields.createdAt', 'Created')}</dt>
-              <dd>{formatDate(data.createdAt, '-')}</dd>
+              <dd>{formatDate(data.createdAt, '-', locale)}</dd>
             </div>
           </dl>
         </div>
@@ -592,10 +852,14 @@ export function PortalUserDetailPageClient({ params, portalOrigin }: PortalUserD
                   <Link href={`/backend/customers/people/${editPersonEntityId}`} className="text-primary hover:underline">
                     {personName || editPersonEntityId}
                   </Link>
-                  <Button type="button" variant="outline" size="sm" onClick={() => { setEditPersonEntityId(null); setPersonName(null) }}>
-                    {t('customer_accounts.admin.detail.actions.unlink', 'Unlink')}
-                  </Button>
+                  {canManage && (
+                    <Button type="button" variant="outline" size="sm" onClick={() => { setEditPersonEntityId(null); setPersonName(null) }}>
+                      {t('customer_accounts.admin.detail.actions.unlink', 'Unlink')}
+                    </Button>
+                  )}
                 </div>
+              ) : !canManage ? (
+                <p>-</p>
               ) : (
                 <div className="space-y-1">
                   <div className="relative">
@@ -635,10 +899,14 @@ export function PortalUserDetailPageClient({ params, portalOrigin }: PortalUserD
                   <Link href={`/backend/customers/companies/${editCustomerEntityId}`} className="text-primary hover:underline">
                     {companyName || editCustomerEntityId}
                   </Link>
-                  <Button type="button" variant="outline" size="sm" onClick={() => { setEditCustomerEntityId(null); setCompanyName(null) }}>
-                    {t('customer_accounts.admin.detail.actions.unlink', 'Unlink')}
-                  </Button>
+                  {canManage && (
+                    <Button type="button" variant="outline" size="sm" onClick={() => { setEditCustomerEntityId(null); setCompanyName(null) }}>
+                      {t('customer_accounts.admin.detail.actions.unlink', 'Unlink')}
+                    </Button>
+                  )}
                 </div>
+              ) : !canManage ? (
+                <p>-</p>
               ) : (
                 <div className="space-y-1">
                   <div className="relative">
@@ -671,9 +939,11 @@ export function PortalUserDetailPageClient({ params, portalOrigin }: PortalUserD
                 </div>
               )}
             </div>
-            <p className="text-xs text-muted-foreground">
-              {t('customer_accounts.admin.detail.crmLinks.hint', 'Changes to CRM links are saved when you click Save Changes below.')}
-            </p>
+            {canManage && (
+              <p className="text-xs text-muted-foreground">
+                {t('customer_accounts.admin.detail.crmLinks.hint', 'Changes to CRM links are saved when you click Save Changes below.')}
+              </p>
+            )}
           </div>
         </div>
       </div>
@@ -690,6 +960,7 @@ export function PortalUserDetailPageClient({ params, portalOrigin }: PortalUserD
                 id="user-display-name"
                 type="text"
                 value={editDisplayName}
+                readOnly={!canManage}
                 onChange={(event) => setEditDisplayName(event.target.value)}
               />
             </div>
@@ -698,6 +969,7 @@ export function PortalUserDetailPageClient({ params, portalOrigin }: PortalUserD
               id="user-active-toggle"
               label={t('customer_accounts.admin.detail.fields.isActive', 'Active')}
               checked={editActive ?? data.isActive}
+              disabled={!canManage}
               onCheckedChange={(next) => setEditActive(next)}
             />
           </div>
@@ -705,7 +977,8 @@ export function PortalUserDetailPageClient({ params, portalOrigin }: PortalUserD
           <div className="space-y-2">
             <p className="text-sm font-medium">{t('customer_accounts.admin.detail.fields.roles', 'Roles')}</p>
             <div className="flex flex-wrap gap-2">
-              {availableRoles.map((role) => {
+              {visibleRoles.map((role) => {
+                if (!canManage) return <span key={role.id} className="text-sm">{role.name}</span>
                 const isSelected = selectedRoleIds.includes(role.id)
                 return (
                   <Button
@@ -724,7 +997,25 @@ export function PortalUserDetailPageClient({ params, portalOrigin }: PortalUserD
                   </Button>
                 )
               })}
-              {availableRoles.length === 0 && (
+              {visibleRolesStatus === 'loading' && (
+                <span className="text-sm text-muted-foreground">
+                  {t('customer_accounts.admin.detail.rolesLoading', 'Loading roles...')}
+                </span>
+              )}
+              {visibleRolesStatus === 'error' && (
+                <span className="flex items-center gap-2 text-sm text-destructive" role="alert">
+                  {t('customer_accounts.admin.detail.rolesLoadError', 'Failed to load roles.')}
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setRoleOptionsReloadKey((key) => key + 1)}
+                  >
+                    {t('customer_accounts.admin.detail.actions.retry', 'Retry')}
+                  </Button>
+                </span>
+              )}
+              {visibleRolesStatus === 'ready' && visibleRoles.length === 0 && (
                 <span className="text-sm text-muted-foreground">
                   {t('customer_accounts.admin.detail.noRolesAvailable', 'No roles available')}
                 </span>
@@ -732,60 +1023,68 @@ export function PortalUserDetailPageClient({ params, portalOrigin }: PortalUserD
             </div>
           </div>
         </div>
-        <div className="pt-2">
-          <Button onClick={() => { void handleSave() }} disabled={isSaving}>
-            {isSaving
-              ? t('customer_accounts.admin.detail.actions.saving', 'Saving...')
-              : t('customer_accounts.admin.detail.actions.save', 'Save Changes')}
-          </Button>
-        </div>
-      </div>
-
-      <div className="rounded-lg border p-4 space-y-3">
-        <div className="flex items-center justify-between">
-          <h2 className="text-sm font-semibold">{t('customer_accounts.admin.detail.sections.security', 'Security')}</h2>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <Button variant="outline" onClick={() => setResetPasswordOpen(true)}>
-            {t('customer_accounts.admin.detail.resetPassword.actions.open', 'Reset Password')}
-          </Button>
-          <Button
-            variant="outline"
-            onClick={() => { void handleSendResetLink() }}
-            disabled={isSendingResetLink}
-          >
-            {isSendingResetLink
-              ? t('customer_accounts.admin.detail.sendResetLink.actions.sending', 'Generating...')
-              : t('customer_accounts.admin.detail.sendResetLink.actions.send', 'Send Reset Link')}
-          </Button>
-        </div>
-        {resetLinkUrl && (
-          <div className="rounded-md border border-status-info-border bg-status-info-bg p-3">
-            <p className="mb-1.5 text-sm font-medium text-status-info-text">
-              {t('customer_accounts.admin.detail.sendResetLink.linkLabel', 'Password reset link (valid for 60 minutes):')}
-            </p>
-            <div className="flex items-center gap-2">
-              <code className="flex-1 break-all rounded bg-status-info-bg px-2 py-1 text-xs text-status-info-text">
-                {resetLinkUrl}
-              </code>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => {
-                  void navigator.clipboard.writeText(resetLinkUrl)
-                  flash(t('customer_accounts.admin.detail.sendResetLink.flash.copied', 'Link copied to clipboard'), 'success')
-                }}
-              >
-                {t('customer_accounts.admin.detail.sendResetLink.actions.copy', 'Copy')}
-              </Button>
-            </div>
-            <p className="mt-1.5 text-xs text-status-info-text">
-              {t('customer_accounts.admin.detail.sendResetLink.hint', 'Share this link with the customer to let them set a new password.')}
-            </p>
+        {canManage && (
+          <div className="pt-2">
+            <Button onClick={() => { void handleSave() }} disabled={isSaving}>
+              {isSaving
+                ? t('customer_accounts.admin.detail.actions.saving', 'Saving...')
+                : t('customer_accounts.admin.detail.actions.save', 'Save Changes')}
+            </Button>
           </div>
         )}
       </div>
+
+      {canManage && (
+        <div className="rounded-lg border p-4 space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-semibold">{t('customer_accounts.admin.detail.sections.security', 'Security')}</h2>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Button ref={changeEmailTriggerRef} type="button" variant="outline" onClick={() => setChangeEmailOpen(true)}>
+              {t('customer_accounts.admin.detail.changeEmail.actions.open', 'Change sign-in email')}
+            </Button>
+            <Button ref={resetPasswordTriggerRef} type="button" variant="outline" onClick={() => setResetPasswordOpen(true)}>
+              {t('customer_accounts.admin.detail.resetPassword.actions.open', 'Reset Password')}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => { void handleSendResetLink() }}
+              disabled={isSendingResetLink}
+            >
+              {isSendingResetLink
+                ? t('customer_accounts.admin.detail.sendResetLink.actions.sending', 'Generating...')
+                : t('customer_accounts.admin.detail.sendResetLink.actions.send', 'Send Reset Link')}
+            </Button>
+          </div>
+          {resetLinkUrl && (
+            <div className="rounded-md border border-status-info-border bg-status-info-bg p-3">
+              <p className="mb-1.5 text-sm font-medium text-status-info-text">
+                {t('customer_accounts.admin.detail.sendResetLink.linkLabel', 'Password reset link (valid for 60 minutes):')}
+              </p>
+              <div className="flex items-center gap-2">
+                <code className="flex-1 break-all rounded bg-status-info-bg px-2 py-1 text-xs text-status-info-text">
+                  {resetLinkUrl}
+                </code>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    void navigator.clipboard.writeText(resetLinkUrl)
+                    flash(t('customer_accounts.admin.detail.sendResetLink.flash.copied', 'Link copied to clipboard'), 'success')
+                  }}
+                >
+                  {t('customer_accounts.admin.detail.sendResetLink.actions.copy', 'Copy')}
+                </Button>
+              </div>
+              <p className="mt-1.5 text-xs text-status-info-text">
+                {t('customer_accounts.admin.detail.sendResetLink.hint', 'Share this link with the customer to let them set a new password.')}
+              </p>
+            </div>
+          )}
+        </div>
+      )}
 
       <div className="rounded-lg border p-4 space-y-3">
         <h2 className="text-sm font-semibold">
@@ -810,29 +1109,63 @@ export function PortalUserDetailPageClient({ params, portalOrigin }: PortalUserD
                     {session.userAgent || t('customer_accounts.admin.detail.unknownDevice', 'Unknown device')}
                   </p>
                   <p className="text-xs text-muted-foreground">
-                    {t('customer_accounts.admin.detail.fields.lastUsed', 'Last used')}: {formatDate(session.lastUsedAt, '-')}
+                    {t('customer_accounts.admin.detail.fields.lastUsed', 'Last used')}: {formatDate(session.lastUsedAt, '-', locale)}
                   </p>
                 </div>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => { void handleRevokeSession(session.id) }}
-                >
-                  {t('customer_accounts.admin.detail.actions.revoke', 'Revoke')}
-                </Button>
+                {canManage && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => { void handleRevokeSession(session.id) }}
+                  >
+                    {t('customer_accounts.admin.detail.actions.revoke', 'Revoke')}
+                  </Button>
+                )}
               </div>
             ))}
           </div>
         )}
       </div>
 
-      <ResetPasswordDialog
-        open={resetPasswordOpen}
-        onOpenChange={setResetPasswordOpen}
-        userId={id!}
-        onRunMutation={runMutationWithContext}
+      {canManage && (
+        <>
+          <ResetPasswordDialog
+            open={resetPasswordOpen}
+            onOpenChange={setResetPasswordOpen}
+            userId={id!}
+            onRunMutation={runMutationWithContext}
+            triggerRef={resetPasswordTriggerRef}
+          />
+          <ChangeEmailDialog
+            open={changeEmailOpen}
+            onOpenChange={setChangeEmailOpen}
+            userId={id!}
+            currentEmail={data.email}
+            updatedAt={data.updatedAt}
+            onRunMutation={runMutationWithContext}
+            triggerRef={changeEmailTriggerRef}
+            onSuccess={({ email, updatedAt }) => {
+              setData((prev) => prev ? {
+                ...prev,
+                email,
+                emailVerifiedAt: null,
+                sessions: [],
+                updatedAt,
+              } : prev)
+            }}
+          />
+        </>
+      )}
+      <InjectionSpot
+        spotId="customer_accounts.portal-user.detail:sections"
+        context={{
+          customerUserId: data.id,
+          tenantId: data.tenantId ?? null,
+          organizationId: data.organizationId ?? null,
+        }}
       />
-      {ConfirmDialogElement}
+      {canManage && ConfirmDialogElement}
     </>
   )
 }

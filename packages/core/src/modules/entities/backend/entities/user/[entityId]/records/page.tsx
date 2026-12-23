@@ -1,5 +1,6 @@
 "use client"
 import * as React from 'react'
+import { useUrlSearchState } from '@open-mercato/ui/backend/hooks/useUrlSearchState'
 import { resolveExtensionPointPattern } from '@open-mercato/shared/modules/widgets/extension-points'
 import { extensionPoints } from '@open-mercato/core/modules/entities/extension-points'
 import { useSearchParams } from 'next/navigation'
@@ -7,11 +8,12 @@ import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import type { SortingState } from '@tanstack/react-table'
 import { filterCustomFieldDefs, useCustomFieldDefs, type CustomFieldDefDto } from '@open-mercato/ui/backend/utils/customFieldDefs'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
-import { DataTable, type DataTableExportFormat } from '@open-mercato/ui/backend/DataTable'
-import type { PreparedExport } from '@open-mercato/shared/lib/crud/exporters'
+import { DataTable, type DataTableExportConfig, type DataTableExportFormat } from '@open-mercato/ui/backend/DataTable'
 import type { FilterDef } from '@open-mercato/ui/backend/FilterBar'
 import { ContextHelp } from '@open-mercato/ui/backend/ContextHelp'
 import { Button } from '@open-mercato/ui/primitives/button'
+import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
+import { hasFeature } from '@open-mercato/shared/security/features'
 import { RowActions } from '@open-mercato/ui/backend/RowActions'
 import Link from 'next/link'
 import { apiCall, readApiResultOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
@@ -78,17 +80,23 @@ export default function RecordsPage({ params }: { params: { entityId?: string } 
 
 function RecordsPageInner({ params }: { params: { entityId?: string } }) {
   const t = useT()
+  const { payload } = useBackendChrome()
+  const canManageDefinitions = hasFeature(payload?.grantedFeatures, 'entities.definitions.manage')
+  const canManageRecords = hasFeature(payload?.grantedFeatures, 'entities.records.manage')
   const entityId = decodeURIComponent(params?.entityId || '')
   const [sorting, setSorting] = React.useState<SortingState>([{ id: 'id', desc: false }])
   const [page, setPage] = React.useState(1)
   const [pageSize, setPageSize] = React.useState(50)
-  const [search, setSearch] = React.useState('')
+  const [search, setSearch] = useUrlSearchState()
   const [filterValues, setFilterValues] = React.useState<Record<string, any>>({})
   const [rawData, setRawData] = React.useState<any[]>([])
   const [total, setTotal] = React.useState(0)
   const [totalPages, setTotalPages] = React.useState(1)
   const [totalIsCapped, setTotalIsCapped] = React.useState(false)
-  const [loading, setLoading] = React.useState(false)
+  const [recordsLoadState, setRecordsLoadState] = React.useState<'loading' | 'loaded' | 'failed'>(
+    entityId ? 'loading' : 'loaded',
+  )
+  const [retryTick, setRetryTick] = React.useState(0)
   const scopeVersion = useOrganizationScopeVersion()
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const deleteMutationContextId = `entities.user.records.${entityId}:single-delete`
@@ -143,19 +151,21 @@ function RecordsPageInner({ params }: { params: { entityId?: string } }) {
 
   // Fetch records whenever paging/sorting/filters/search change. Search is applied
   // server-side (before pagination) so totals and exports stay consistent (#3229).
+  const trimmedSearch = search.trim()
+  const searchFields = trimmedSearch ? searchableFields.join(',') : ''
+  const loadErrorLabel = t('entities.userEntities.records.errors.load', 'Failed to load records')
   React.useEffect(() => {
     let cancelled = false
     const run = async () => {
-      setLoading(true)
+      setRecordsLoadState('loading')
       try {
         const params = new URLSearchParams()
         params.set('entityId', entityId)
         params.set('page', String(page))
         params.set('pageSize', String(pageSize))
-        const trimmedSearch = search.trim()
         if (trimmedSearch) {
           params.set('search', trimmedSearch)
-          if (searchableFields.length) params.set('searchFields', searchableFields.join(','))
+          if (searchFields) params.set('searchFields', searchFields)
         }
         const s = sorting?.[0]
         if (s?.id) {
@@ -177,14 +187,7 @@ function RecordsPageInner({ params }: { params: { entityId?: string } }) {
           `/api/entities/records?${params.toString()}`,
           undefined,
           {
-            errorMessage: 'Failed to load records',
-            fallback: {
-              items: [],
-              total: 0,
-              page,
-              pageSize,
-              totalPages: 1,
-            },
+            errorMessage: loadErrorLabel,
           },
         )
         if (!cancelled) {
@@ -192,40 +195,25 @@ function RecordsPageInner({ params }: { params: { entityId?: string } }) {
           setTotal(j.total)
           setTotalPages(j.totalPages)
           setTotalIsCapped(j?.totalIsCapped === true)
+          setRecordsLoadState('loaded')
         }
-      } catch (e) {
+      } catch {
         if (!cancelled) {
           setRawData([])
           setTotal(0)
           setTotalPages(1)
+          setTotalIsCapped(false)
+          setRecordsLoadState('failed')
         }
-      } finally {
-        if (!cancelled) setLoading(false)
       }
     }
     if (entityId) run()
     return () => { cancelled = true }
-  }, [entityId, page, pageSize, sorting, filterValues, scopeVersion, search, searchableFields])
+  }, [entityId, page, pageSize, sorting, filterValues, scopeVersion, trimmedSearch, searchFields, retryTick, loadErrorLabel])
 
   // Search is server-side (see fetch effect); render the fetched page as-is so
   // pagination totals and exports stay consistent with the active search (#3229).
   const data = rawData
-
-  const viewExportColumns = React.useMemo(() => {
-    return (columns || [])
-      .map((col) => {
-        const accessorKey = (col as any).accessorKey
-        if (!accessorKey || typeof accessorKey !== 'string') return null
-        if ((col as any).meta?.hidden) return null
-        const header = typeof col.header === 'string'
-          ? col.header
-          : accessorKey.startsWith('cf_')
-            ? accessorKey.slice(3)
-            : accessorKey
-        return { field: accessorKey, header }
-      })
-      .filter((col): col is { field: string; header: string } => !!col)
-  }, [columns])
 
   const buildFullExportUrl = React.useCallback((format: DataTableExportFormat) => {
     const qp = new URLSearchParams({
@@ -247,46 +235,35 @@ function RecordsPageInner({ params }: { params: { entityId?: string } }) {
     return `/api/entities/records?${qp.toString()}`
   }, [entityId, sorting, search, searchableFields])
 
-  const exportConfig = React.useMemo(() => {
+  const exportConfig = React.useMemo<DataTableExportConfig>(() => {
     const safeEntityId = entityId.replace(/[^a-z0-9_-]/gi, '_') || 'records'
     return {
       view: {
-        description: 'Exports the current list respecting filters and column visibility.',
-        prepare: async (): Promise<{ prepared: PreparedExport; filename: string }> => {
-          const rowsForExport = data.map((row) => {
-            const out: Record<string, unknown> = {}
-            for (const col of viewExportColumns) {
-              out[col.field] = (row as Record<string, unknown>)[col.field]
-            }
-            return out
-          })
-          const prepared: PreparedExport = {
-            columns: viewExportColumns.map((col) => ({ field: col.field, header: col.header })),
-            rows: rowsForExport,
-          }
-          return { prepared, filename: `${safeEntityId}_view` }
-        },
+        description: t('entities.userEntities.records.export.viewDescription'),
+        prepare: (_format, view) => view ? { prepared: view, filename: `${safeEntityId}_view` } : null,
       },
       full: {
-        description: 'Exports raw records with every field and custom field included.',
+        description: t('entities.userEntities.records.export.fullDescription'),
         getUrl: (format: DataTableExportFormat) => buildFullExportUrl(format),
         filename: () => `${safeEntityId}_full`,
       },
     }
-  }, [buildFullExportUrl, data, entityId, viewExportColumns])
+  }, [buildFullExportUrl, entityId, t])
 
   const hasAnyFormFields = React.useMemo(() => filterCustomFieldDefs(cfDefs, 'form').length > 0, [cfDefs])
   const actions = (
     <>
-      <Button asChild variant="outline" size="sm">
-        <Link href={`/backend/entities/user/${encodeURIComponent(entityId)}`}>
-          Edit Entity Definition
-        </Link>
-      </Button>
-      {hasAnyFormFields && (
+      {canManageDefinitions && (
+        <Button asChild variant="outline" size="sm">
+          <Link href={`/backend/entities/user/${encodeURIComponent(entityId)}`}>
+            {t('entities.userEntities.records.actions.editDefinition', 'Edit Entity Definition')}
+          </Link>
+        </Button>
+      )}
+      {canManageRecords && hasAnyFormFields && (
         <Button asChild>
           <Link href={`/backend/entities/user/${encodeURIComponent(entityId)}/records/create`}>
-            Create
+            {t('entities.userEntities.records.form.submitCreate', 'Create')}
           </Link>
         </Button>
       )}
@@ -300,54 +277,48 @@ function RecordsPageInner({ params }: { params: { entityId?: string } }) {
 
   return (
     <Page>
-      <PageBody>
-        <ContextHelp bulb title="API: Manage Records via cURL" className="mb-4">
+      <PageBody className="[&_h1]:wrap-anywhere">
+        <ContextHelp bulb title={t('entities.userEntities.records.apiHelp.title')} className="mb-4">
           <p className="mb-2">
-            Interact with this custom entity via the backend API using cURL. Use API keys for machine-to-machine access—mint one from the{' '}
+            {t('entities.userEntities.records.apiHelp.intro')}{' '}
             <a className="underline" target="_blank" rel="noreferrer" href="https://docs.openmercato.com/user-guide/api-keys">
-              Managing API keys guide
-            </a>{' '}
-            or the{' '}
+              {t('entities.userEntities.records.apiHelp.guide')}
+            </a>
+            {' · '}
             <a className="underline" target="_blank" rel="noreferrer" href="https://docs.openmercato.com/cli/api-keys">
-              API keys CLI documentation
-            </a>{' '}
-            before running these calls.
+              {t('entities.userEntities.records.apiHelp.cli')}
+            </a>
           </p>
           <div className="space-y-2">
             <div>
-              <div className="font-medium mb-1">1) Configure environment variables</div>
+              <div className="font-medium mb-1">{t('entities.userEntities.records.apiHelp.environment')}</div>
               <pre className="bg-muted p-3 rounded text-xs overflow-auto"><code>{`export BASE_URL="http://localhost:3000/api"
 export API_KEY="<paste API key secret here>"           # scoped with entities.features
 export ENTITY_ID="${entityId}"
 export RECORD_ID="<record uuid>"`}</code></pre>
               <p className="text-muted-foreground mt-1">
-                Need a new key? Follow the{' '}
-                <a className="underline" target="_blank" rel="noreferrer" href="https://docs.openmercato.com/user-guide/api-keys">
-                  Managing API keys
-                </a>{' '}
-                walkthrough or mint one via{' '}
+                {t('entities.userEntities.records.apiHelp.keyHelp')}{' '}
                 <a className="underline" target="_blank" rel="noreferrer" href="https://docs.openmercato.com/cli/api-keys">
                   mercato api_keys add
-                </a>
-                .
+                </a>.
               </p>
             </div>
 
             <div>
-              <div className="font-medium mb-1">2) List records</div>
+              <div className="font-medium mb-1">{t('entities.userEntities.records.apiHelp.list')}</div>
               <pre className="bg-muted p-3 rounded text-xs overflow-auto"><code>{`curl -s -H "X-Api-Key: $API_KEY" \
   "$BASE_URL/entities/records?entityId=$ENTITY_ID" | jq`}</code></pre>
             </div>
 
             <div>
-              <div className="font-medium mb-1">3) Read a single record (by id)</div>
+              <div className="font-medium mb-1">{t('entities.userEntities.records.apiHelp.read')}</div>
               <pre className="bg-muted p-3 rounded text-xs overflow-auto"><code>{`curl -s -H "X-Api-Key: $API_KEY" \
   "$BASE_URL/entities/records?entityId=$ENTITY_ID&id=$RECORD_ID" | jq`}</code></pre>
-              <p className="text-muted-foreground mt-1">Note: Response is a list; filter by <code>id</code> to get a single item.</p>
+              <p className="text-muted-foreground mt-1">{t('entities.userEntities.records.apiHelp.readNote')}</p>
             </div>
 
             <div>
-              <div className="font-medium mb-1">4) Create a record</div>
+              <div className="font-medium mb-1">{t('entities.userEntities.records.apiHelp.create')}</div>
               <pre className="bg-muted p-3 rounded text-xs overflow-auto"><code>{`curl -s -X POST \
   -H "X-Api-Key: $API_KEY" \
   -H "Content-Type: application/json" \
@@ -359,11 +330,11 @@ export RECORD_ID="<record uuid>"`}</code></pre>
     }
   }" \
   "$BASE_URL/entities/records" | jq`}</code></pre>
-              <p className="text-muted-foreground mt-1">For custom entities, send field keys without the <code>cf_</code> prefix. The API normalizes this server-side.</p>
+              <p className="text-muted-foreground mt-1">{t('entities.userEntities.records.apiHelp.createNote')}</p>
             </div>
 
             <div>
-              <div className="font-medium mb-1">5) Update a record</div>
+              <div className="font-medium mb-1">{t('entities.userEntities.records.apiHelp.update')}</div>
               <pre className="bg-muted p-3 rounded text-xs overflow-auto"><code>{`curl -s -X PUT \
   -H "X-Api-Key: $API_KEY" \
   -H "Content-Type: application/json" \
@@ -378,18 +349,18 @@ export RECORD_ID="<record uuid>"`}</code></pre>
             </div>
 
             <div>
-              <div className="font-medium mb-1">6) Delete a record</div>
+              <div className="font-medium mb-1">{t('entities.userEntities.records.apiHelp.delete')}</div>
               <pre className="bg-muted p-3 rounded text-xs overflow-auto"><code>{`curl -s -X DELETE \
   -H "X-Api-Key: $API_KEY" \
   "$BASE_URL/entities/records?entityId=$ENTITY_ID&recordId=$RECORD_ID" | jq`}</code></pre>
             </div>
 
             <div className="text-muted-foreground">
-              Security notes:
+              {t('entities.userEntities.records.apiHelp.security')}
               <ul className="list-disc pl-5 mt-1 space-y-1">
-                <li>All endpoints require a valid API key. Keys inherit tenant, organization, and feature scope.</li>
-                <li>Rotate keys regularly and delete unused ones in the admin UI.</li>
-                <li>Store the secret in a secure vault; anyone with the header can act within the key&apos;s permissions.</li>
+                <li>{t('entities.userEntities.records.apiHelp.scope')}</li>
+                <li>{t('entities.userEntities.records.apiHelp.rotate')}</li>
+                <li>{t('entities.userEntities.records.apiHelp.protect')}</li>
               </ul>
             </div>
           </div>
@@ -397,7 +368,7 @@ export RECORD_ID="<record uuid>"`}</code></pre>
         <RelationDisplaysProvider displaysByField={relationDisplaysByField}>
           <DataTable
             stickyActionsColumn
-          title={`Records: ${entityId}`}
+          title={t('entities.userEntities.records.title', 'Records: {{entityId}}', { entityId })}
           titleHeadingLevel={1}
             entityId={entityId}
             actions={actions}
@@ -409,15 +380,15 @@ export RECORD_ID="<record uuid>"`}</code></pre>
             exporter={exportConfig}
             filters={baseFilters}
             filterValues={filterValues}
-            rowActions={(row) => (
+            rowActions={canManageRecords ? (row) => (
               <RowActions
                 items={[
-                  { id: 'edit', label: 'Edit', href: `/backend/entities/user/${encodeURIComponent(entityId)}/records/${encodeURIComponent(String((row as any).id))}` },
-                  { id: 'delete', label: 'Delete', destructive: true, onSelect: async () => {
+                  { id: 'edit', label: t('entities.userEntities.records.actions.edit', 'Edit'), href: `/backend/entities/user/${encodeURIComponent(entityId)}/records/${encodeURIComponent(String((row as any).id))}` },
+                  { id: 'delete', label: t('entities.userEntities.records.actions.delete', 'Delete'), destructive: true, onSelect: async () => {
                     const recordId = String((row as any).id)
                     try {
                       const confirmed = await confirm({
-                        title: 'Delete this record?',
+                        title: t('entities.userEntities.records.confirm.delete', 'Delete this record?'),
                         variant: 'destructive',
                       })
                       if (!confirmed) return
@@ -431,7 +402,7 @@ export RECORD_ID="<record uuid>"`}</code></pre>
                             ),
                           )
                           if (!deleteCall.ok) {
-                            await raiseCrudError(deleteCall.response, 'Failed to delete record')
+                            await raiseCrudError(deleteCall.response, t('entities.userEntities.records.errors.deleteFailed', 'Failed to delete record'))
                           }
                         },
                         context: {
@@ -445,22 +416,22 @@ export RECORD_ID="<record uuid>"`}</code></pre>
                         `/api/entities/records?entityId=${encodeURIComponent(entityId)}&page=${page}&pageSize=${pageSize}`,
                         undefined,
                         {
-                          errorMessage: 'Failed to reload records',
+                          errorMessage: t('entities.userEntities.records.errors.reloadFailed', 'Failed to reload records'),
                           fallback: { items: [], total: 0, page, pageSize, totalPages: 1 },
                         },
                       )
                       setRawData(j.items || [])
                       setTotal(j.total || 0)
                       setTotalPages(j.totalPages || 1)
-                      flash('Record has been removed', 'success')
+                      flash(t('entities.userEntities.records.flash.deleted', 'Record has been removed'), 'success')
                     } catch (error) {
-                      const message = error instanceof Error ? error.message : 'Failed to delete record'
+                      const message = error instanceof Error ? error.message : t('entities.userEntities.records.errors.deleteFailed', 'Failed to delete record')
                       flash(message, 'error')
                     }
                   } },
                 ]}
               />
-            )}
+            ) : undefined}
             sortable
             sorting={sorting}
             onSortingChange={setSorting}
@@ -469,7 +440,17 @@ export RECORD_ID="<record uuid>"`}</code></pre>
             onFiltersApply={(vals) => { setFilterValues(vals); setPage(1) }}
             onFiltersClear={() => { setFilterValues({}); setPage(1) }}
             pagination={{ page, pageSize, total, totalPages, totalIsCapped, onPageChange: setPage }}
-            isLoading={loading}
+            isLoading={recordsLoadState === 'loading'}
+            error={recordsLoadState === 'failed' ? (
+              <ErrorMessage
+                label={loadErrorLabel}
+                action={
+                  <Button type="button" variant="outline" size="sm" onClick={() => setRetryTick((currentRetryTick) => currentRetryTick + 1)}>
+                    {t('common.retry', 'Retry')}
+                  </Button>
+                }
+              />
+            ) : null}
           />
         </RelationDisplaysProvider>
       </PageBody>

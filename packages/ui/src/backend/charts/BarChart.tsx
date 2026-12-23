@@ -3,6 +3,8 @@
 import * as React from 'react'
 import dynamic from 'next/dynamic'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
+import { EmptyState } from '../../primitives/empty-state'
+import { EmptyStateIllustration } from '../../primitives/empty-state-illustration'
 
 export type BarChartDataItem = Record<string, string | number | null | undefined>
 
@@ -16,11 +18,23 @@ export type BarChartProps = {
   colors?: string[]
   layout?: 'vertical' | 'horizontal'
   valueFormatter?: (value: number) => string
+  /** Shorter formatter for the value axis (e.g. compact numbers); tooltips and bar labels keep `valueFormatter`. */
+  axisValueFormatter?: (value: number) => string
   showLegend?: boolean
   showGridLines?: boolean
+  /** Emphasize one bar (single-series only): the largest value or the last item. */
+  highlight?: 'max' | 'last'
   className?: string
   emptyMessage?: string
   categoryLabels?: Record<string, string>
+  /** Render only the plot (no card border, padding or title) so a host card can own the chrome. */
+  bare?: boolean
+  /** Height utility for the plot area in bare mode; defaults to `h-52`. */
+  heightClassName?: string
+  /** Recharts draw-in animation; pass false for charts that re-render on interaction. */
+  animate?: boolean
+  /** Recharts keyboard/focus layer; pass false for decorative charts so the plot never takes focus. */
+  accessibilityLayer?: boolean
 }
 
 function defaultValueFormatter(value: number): string {
@@ -52,20 +66,27 @@ export function BarChart({
   colors,
   layout = 'vertical',
   valueFormatter = defaultValueFormatter,
+  axisValueFormatter,
   showLegend = true,
   showGridLines = true,
   className = '',
   emptyMessage = 'No data available',
   categoryLabels,
+  bare = false,
+  heightClassName = 'h-52',
+  animate = true,
+  accessibilityLayer = true,
+  highlight,
 }: BarChartProps) {
-  const hasWrapper = !!title
+  const hasWrapper = !!title && !bare
   const wrapperClass = hasWrapper ? `rounded-lg border bg-card p-4 ${className}` : className
+  const stateClassName = bare ? `flex items-center justify-center ${heightClassName}` : 'flex h-40 sm:h-48 items-center justify-center'
 
   if (error) {
     return (
       <div className={wrapperClass}>
-        {title && <h3 className="mb-4 text-base font-medium text-card-foreground">{title}</h3>}
-        <div className="flex h-40 sm:h-48 items-center justify-center">
+        {title && !bare && <h3 className="mb-4 text-base font-medium text-card-foreground">{title}</h3>}
+        <div className={stateClassName}>
           <p className="text-sm text-destructive">{error}</p>
         </div>
       </div>
@@ -75,8 +96,8 @@ export function BarChart({
   if (loading) {
     return (
       <div className={wrapperClass}>
-        {title && <h3 className="mb-4 text-base font-medium text-card-foreground">{title}</h3>}
-        <div className="flex h-40 sm:h-48 items-center justify-center">
+        {title && !bare && <h3 className="mb-4 text-base font-medium text-card-foreground">{title}</h3>}
+        <div className={stateClassName}>
           <Spinner className="h-6 w-6 text-muted-foreground" />
         </div>
       </div>
@@ -86,9 +107,9 @@ export function BarChart({
   if (!data || data.length === 0) {
     return (
       <div className={wrapperClass}>
-        {title && <h3 className="mb-4 text-base font-medium text-card-foreground">{title}</h3>}
-        <div className="flex h-40 sm:h-48 items-center justify-center">
-          <p className="text-sm text-muted-foreground">{emptyMessage}</p>
+        {title && !bare && <h3 className="mb-4 text-base font-medium text-card-foreground">{title}</h3>}
+        <div className={stateClassName}>
+          <EmptyState variant="subtle" size="sm" illustration={<EmptyStateIllustration kind="mercato-records" className="size-24" />} title={emptyMessage} />
         </div>
       </div>
     )
@@ -96,18 +117,25 @@ export function BarChart({
 
   return (
     <div className={wrapperClass}>
-      {title && <h3 className="mb-4 text-base font-medium text-card-foreground">{title}</h3>}
-      <BarChartImpl
-        data={data}
-        index={index}
-        categories={categories}
-        colors={colors}
-        layout={layout}
-        valueFormatter={valueFormatter}
-        showLegend={showLegend}
-        showGridLines={showGridLines}
-        categoryLabels={categoryLabels}
-      />
+      {title && !bare && <h3 className="mb-4 text-base font-medium text-card-foreground">{title}</h3>}
+      <div className={bare ? `${heightClassName} w-full` : undefined}>
+        <BarChartImpl
+          data={data}
+          index={index}
+          categories={categories}
+          colors={colors}
+          layout={layout}
+          valueFormatter={valueFormatter}
+          axisValueFormatter={axisValueFormatter}
+          showLegend={showLegend}
+          showGridLines={showGridLines}
+          categoryLabels={categoryLabels}
+          highlight={highlight}
+          animate={animate}
+          accessibilityLayer={accessibilityLayer}
+          fillHeight={bare}
+        />
+      </div>
     </div>
   )
 }

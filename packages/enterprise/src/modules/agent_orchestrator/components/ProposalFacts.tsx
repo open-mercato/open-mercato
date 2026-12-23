@@ -2,8 +2,12 @@
 import * as React from 'react'
 import { Check, ShieldAlert } from 'lucide-react'
 import { cn } from '@open-mercato/shared/lib/utils'
+import { parseIdsParam } from '@open-mercato/shared/lib/crud/ids'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { loadAuditDealLabels, readDealSubject } from './auditLabels'
 import type { AgentFactView, GuardCheckView } from './types'
+import { guardrailKindLabelKey } from './guardrailEvidence'
 import {
   deriveFactsFromInput,
   deriveProposedFields,
@@ -32,17 +36,41 @@ export function FactsGrid({
   className?: string
 }) {
   const locale = useLocale()
+  const t = useT()
+  const scopeVersion = useOrganizationScopeVersion()
   const declared = facts && facts.length > 0 ? resolveDeclaredFacts(facts, sources, locale) : []
-  const rows = declared.length > 0 ? declared : deriveFactsFromInput(sources.input, locale)
+  const dealId = declared.length > 0 ? null : readDealSubject(sources.input).id
+  const normalizedDealId = dealId?.toLowerCase() ?? null
+  const lookupId = dealId && normalizedDealId && parseIdsParam(dealId, 1)[0] === normalizedDealId
+    ? normalizedDealId
+    : null
+  const [resolvedDeal, setResolvedDeal] = React.useState<{ id: string; scopeVersion: number; title: string | null } | null>(null)
+
+  React.useEffect(() => {
+    if (!lookupId) return
+    let active = true
+    void loadAuditDealLabels([lookupId]).then((labels) => {
+      if (active) setResolvedDeal({ id: lookupId, scopeVersion, title: labels.get(lookupId) ?? null })
+    })
+    return () => {
+      active = false
+    }
+  }, [lookupId, scopeVersion])
+
+  const dealTitle = resolvedDeal?.id === lookupId && resolvedDeal.scopeVersion === scopeVersion
+    ? resolvedDeal.title
+    : null
+  const deal = dealId ? { id: dealId, label: t('agent_orchestrator.facts.deal'), title: dealTitle } : undefined
+  const rows = declared.length > 0 ? declared : deriveFactsFromInput(sources.input, locale, deal)
   if (rows.length === 0) return null
   return (
     <div className={cn('grid grid-cols-2 gap-4 sm:grid-cols-4', className)}>
       {rows.map((fact) => (
-        <div key={fact.label}>
+        <div key={fact.key ?? fact.label}>
           <p className="truncate text-xs font-medium uppercase tracking-wide text-muted-foreground" title={fact.label}>
             {fact.label}
           </p>
-          <p className="mt-1 truncate text-sm font-medium text-foreground" title={fact.value}>
+          <p className="mt-1 truncate text-sm font-medium text-foreground" title={fact.tooltip ?? fact.value}>
             {fact.value}
           </p>
         </div>
@@ -125,8 +153,10 @@ export function ReasoningList({
                 <ShieldAlert className="size-4 shrink-0 text-status-error-text" />
                 <span className="text-foreground">
                   {t('agent_orchestrator.caseload.inbox.guardrailFlagged', undefined, {
-                    kind: check.kind,
-                    result: check.result,
+                    kind: check.ruleId
+                      ? `${t(guardrailKindLabelKey(check.kind), check.kind)} (${check.ruleId})`
+                      : t(guardrailKindLabelKey(check.kind), check.kind),
+                    result: t(`agent_orchestrator.traces.detail.guardrailResult.${check.result}`, check.result),
                   })}
                 </span>
               </div>

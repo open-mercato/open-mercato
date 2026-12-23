@@ -1,6 +1,7 @@
 'use client'
 
 import * as React from 'react'
+import type { DealStatusVocabulary } from '../../../lib/dealStatus'
 import { AlertTriangle, Briefcase, CalendarDays, Link2 } from 'lucide-react'
 import { readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { Avatar } from '@open-mercato/ui/primitives/avatar'
@@ -27,6 +28,7 @@ type DealDetails = {
 }
 
 type DealAdapterOptions = {
+  vocabulary?: DealStatusVocabulary
   dialogTitle: string
   dialogSubtitle?: string
   sectionLabel?: string
@@ -461,7 +463,6 @@ export function createDealLinkAdapter(options: DealAdapterOptions): LinkEntityAd
           <div className="text-base font-bold text-foreground">{derived.title}</div>
           <div className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
             {derived.code ? <span>{derived.code}</span> : null}
-            {derived.code && createdRel ? <span>·</span> : null}
             {createdRel ? <span>{createdRel}</span> : null}
           </div>
         </div>

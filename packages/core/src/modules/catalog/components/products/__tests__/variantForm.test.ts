@@ -4,7 +4,12 @@ import {
   normalizeOptionSchema,
   buildVariantMetadata,
   mapPriceItemToDraft,
+  isPublicVariantPriceItem,
+  selectPublicVariantPriceDrafts,
   findInvalidVariantPriceKinds,
+  resolveVariantPriceAmount,
+  formatVariantPriceDisplay,
+  formatVariantPricePlaceholder,
 } from '../variantForm'
 import type { VariantFormValues } from '../variantForm'
 import type { PriceKindSummary } from '../productForm'
@@ -387,24 +392,196 @@ describe('findInvalidVariantPriceKinds', () => {
     expect(findInvalidVariantPriceKinds(priceKinds, drafts)).toEqual(['promo'])
   })
 
-  it('flags localized decimal strings with commas', () => {
+  it('accepts localized decimal strings with commas', () => {
     const drafts = {
       promo: { priceKindId: 'promo', amount: '99,9999', displayMode: 'including-tax' as const },
     }
-    expect(findInvalidVariantPriceKinds(priceKinds, drafts)).toEqual(['promo'])
+    expect(findInvalidVariantPriceKinds(priceKinds, drafts)).toEqual([])
   })
 
-  it('flags values above numeric(16,4) integer precision', () => {
+  it('accepts values beyond 12 integer digits', () => {
     const drafts = {
-      regular: { priceKindId: 'regular', amount: '1000000000000', displayMode: 'excluding-tax' as const },
+      regular: { priceKindId: 'regular', amount: '1000000000000000000000', displayMode: 'excluding-tax' as const },
     }
-    expect(findInvalidVariantPriceKinds(priceKinds, drafts)).toEqual(['regular'])
+    expect(findInvalidVariantPriceKinds(priceKinds, drafts)).toEqual([])
   })
 
-  it('flags values with more than four decimal places', () => {
+  it('accepts values with more than four decimal places', () => {
     const drafts = {
-      regular: { priceKindId: 'regular', amount: '12.34567', displayMode: 'excluding-tax' as const },
+      regular: { priceKindId: 'regular', amount: '0.000000000000000001', displayMode: 'excluding-tax' as const },
     }
-    expect(findInvalidVariantPriceKinds(priceKinds, drafts)).toEqual(['regular'])
+    expect(findInvalidVariantPriceKinds(priceKinds, drafts)).toEqual([])
+  })
+})
+
+describe('resolveVariantPriceAmount', () => {
+  const draft = (amount: string) => ({ priceKindId: 'kind-1', amount, displayMode: 'excluding-tax' as const })
+
+  it('returns the exact decimal string for a valid amount', () => {
+    expect(resolveVariantPriceAmount(draft(' 19.90 '))).toBe('19.9')
+    expect(resolveVariantPriceAmount(draft('0.123456789012345678'))).toBe('0.123456789012345678')
+  })
+
+  it.each([
+    ['149,99', '149.99'],
+    ['149.99', '149.99'],
+    ['246.0000', '246'],
+    ['0', '0'],
+    ['0,0000', '0'],
+    ['149', '149'],
+    [' 1\u00a0234,5678 ', '1234.5678'],
+    ['1 234.5678', '1234.5678'],
+    ['12345678901234,123456789', '12345678901234.123456789'],
+    ['0,123456789012345678', '0.123456789012345678'],
+    ['0,000000000000000001', '0.000000000000000001'],
+  ])('validates and resolves %s consistently without losing precision', (amount, exact) => {
+    const priceDraft = draft(amount)
+    const priceKinds: PriceKindSummary[] = [
+      { id: 'kind-1', code: 'regular', title: 'Regular', displayMode: 'excluding-tax', currencyCode: 'USD' },
+    ]
+    expect(findInvalidVariantPriceKinds(priceKinds, { 'kind-1': priceDraft })).toEqual([])
+    expect(resolveVariantPriceAmount(priceDraft)).toBe(exact)
+    expect(priceDraft.amount).toBe(amount)
+  })
+
+  it.each(['-1,50', '12,3,4', '1.234,56', '1,234.56', 'abc', 'NaN', 'Infinity', '1e2', '.5', ',5', '12,', '12.'])(
+    'rejects %s consistently during validation and payload resolution', (amount) => {
+      const priceKinds: PriceKindSummary[] = [
+        { id: 'kind-1', code: 'regular', title: 'Regular', displayMode: 'excluding-tax', currencyCode: 'USD' },
+      ]
+      expect(findInvalidVariantPriceKinds(priceKinds, { 'kind-1': draft(amount) })).toEqual(['kind-1'])
+      expect(resolveVariantPriceAmount(draft(amount))).toBeNull()
+    },
+  )
+
+  it('returns null for blank, invalid or negative amounts', () => {
+    expect(resolveVariantPriceAmount(undefined)).toBeNull()
+    expect(resolveVariantPriceAmount(draft('   '))).toBeNull()
+    expect(resolveVariantPriceAmount(draft('abc'))).toBeNull()
+    expect(resolveVariantPriceAmount(draft('-1'))).toBeNull()
+  })
+})
+
+describe('formatVariantPricePlaceholder', () => {
+  it.each([
+    ['PLN', 'pl-PL', '0,00'],
+    ['PLN', 'en-US', '0.00'],
+    ['pln', 'de-DE', '0,00'],
+    [' eur ', 'es-ES', '0,00'],
+    ['KRW', 'ko-KR', '0'],
+    ['JPY', 'pl-PL', '0'],
+    ['KWD', 'pl-PL', '0,000'],
+    ['KWD', 'en-US', '0.000'],
+    ['ETH', 'pl-PL', '0,00'],
+    [null, 'pl-PL', '0,00'],
+    [undefined, 'en-US', '0.00'],
+  ])('formats empty placeholder for %s in %s as %s', (currencyCode, locale, expected) => {
+    expect(formatVariantPricePlaceholder(currencyCode, locale)).toBe(expected)
+  })
+})
+
+describe('formatVariantPriceDisplay', () => {
+  it.each([
+    ['246.0000', 'PLN', 'pl-PL', '246,00'],
+    ['246.0000', 'PLN', 'en-US', '246.00'],
+    ['246.1200', 'PLN', 'pl-PL', '246,12'],
+    ['246.1234', 'PLN', 'pl-PL', '246,1234'],
+    ['246.5', 'EUR', 'de-DE', '246,50'],
+    ['246.5', 'EUR', 'es-ES', '246,50'],
+    ['246.5', 'KRW', 'ko-KR', '246.5'],
+    ['246.0000', 'JPY', 'pl-PL', '246'],
+    ['246.5000', 'JPY', 'pl-PL', '246,5'],
+    ['246.0000', 'KWD', 'pl-PL', '246,000'],
+    ['246.1234', 'KWD', 'pl-PL', '246,1234'],
+    ['0.0000', 'PLN', 'pl-PL', '0,00'],
+    ['0.0000', 'JPY', 'pl-PL', '0'],
+    ['0.000000000000000001', 'ETH', 'pl-PL', '0,000000000000000001'],
+    ['12345678901234.123456789012345678', 'PLN', 'pl-PL', '12345678901234,123456789012345678'],
+    ['1\u00a0234,5', 'PLN', 'pl-PL', '1234,50'],
+    ['1000000000000000000000', 'PLN', 'pl-PL', '1000000000000000000000,00'],
+  ])('formats %s (%s, %s) as %s and round-trips through resolveVariantPriceAmount', (raw, currencyCode, locale, expected) => {
+    const formatted = formatVariantPriceDisplay(raw, currencyCode, locale)
+    expect(formatted).toBe(expected)
+    expect(resolveVariantPriceAmount({ priceKindId: 'k', amount: formatted, displayMode: 'excluding-tax' }))
+      .toBe(resolveVariantPriceAmount({ priceKindId: 'k', amount: raw, displayMode: 'excluding-tax' }))
+  })
+
+  it.each(['', '   ', '12,', '12.', '12,3,4', 'abc', '-1,50', '1e2'])(
+    'leaves empty, partial, or invalid input %s untouched',
+    (raw) => {
+      expect(formatVariantPriceDisplay(raw, 'PLN', 'pl-PL')).toBe(raw)
+    },
+  )
+})
+
+describe('isPublicVariantPriceItem', () => {
+  it('accepts base public rows', () => {
+    expect(isPublicVariantPriceItem({ id: 'p1', price_kind_id: 'regular' })).toBe(true)
+    expect(isPublicVariantPriceItem({ id: 'p2', price_kind_id: 'regular', min_quantity: 1 })).toBe(true)
+    expect(isPublicVariantPriceItem({ id: 'p3', priceKindId: 'regular', minQuantity: null, customerId: null })).toBe(true)
+  })
+
+  it.each([
+    ['snake bulk integer', { min_quantity: 10 }],
+    ['camel bulk integer', { minQuantity: 2 }],
+    ['serialized bulk string', { min_quantity: '10' }],
+    ['malformed min_quantity string', { min_quantity: 'invalid' }],
+    ['customer_id', { customer_id: 'cust-1' }],
+    ['customerId', { customerId: 'cust-1' }],
+    ['customer_group_id', { customer_group_id: 'cg-1' }],
+    ['customerGroupId', { customerGroupId: 'cg-1' }],
+    ['user_id', { user_id: 'user-1' }],
+    ['userId', { userId: 'user-1' }],
+    ['user_group_id', { user_group_id: 'ug-1' }],
+    ['userGroupId', { userGroupId: 'ug-1' }],
+  ])('rejects %s rows', (_label, override) => {
+    expect(isPublicVariantPriceItem({ id: 'p1', price_kind_id: 'regular', ...override })).toBe(false)
+  })
+})
+
+describe('selectPublicVariantPriceDrafts', () => {
+  const modes = new Map<string, 'including-tax' | 'excluding-tax'>([['regular', 'including-tax']])
+  const now = new Date('2026-06-10T12:00:00.000Z')
+
+  it('ignores bulk and individualized rows that appear after the public price (#6418)', () => {
+    const drafts = selectPublicVariantPriceDrafts([
+      { id: 'public', price_kind_id: 'regular', unit_price_gross: '199.0000', min_quantity: 1, starts_at: '2026-06-10T10:00:00.000Z' },
+      { id: 'bulk', price_kind_id: 'regular', unit_price_gross: '150.0000', min_quantity: 10 },
+      { id: 'customer', price_kind_id: 'regular', unit_price_gross: '140.0000', customer_id: 'cust-1' },
+      { id: 'group', price_kind_id: 'regular', unit_price_gross: '130.0000', customer_group_id: 'cg-1' },
+      { id: 'user', price_kind_id: 'regular', unit_price_gross: '120.0000', user_id: 'user-1' },
+      { id: 'user-group', price_kind_id: 'regular', unit_price_gross: '110.0000', user_group_id: 'ug-1' },
+    ], modes, now)
+    expect(drafts.regular?.priceId).toBe('public')
+    expect(drafts.regular?.amount).toBe('199.0000')
+  })
+
+  it('omits a price kind when only bulk or individualized rows exist', () => {
+    const drafts = selectPublicVariantPriceDrafts([
+      { id: 'bulk', price_kind_id: 'regular', unit_price_gross: '150.0000', min_quantity: 10 },
+      { id: 'customer', price_kind_id: 'regular', unit_price_gross: '140.0000', customer_id: 'cust-1' },
+    ], modes, now)
+    expect(drafts).toEqual({})
+  })
+
+  it('prefers unscoped active dated public prices over undated, future, expired, or channel/offer rows', () => {
+    const drafts = selectPublicVariantPriceDrafts([
+      { id: 'offer', price_kind_id: 'regular', unit_price_gross: '170.0000', offer_id: 'offer-1', starts_at: '2026-06-10T11:00:00.000Z' },
+      { id: 'channel', price_kind_id: 'regular', unit_price_gross: '180.0000', channel_id: 'ch-1', starts_at: '2026-06-10T11:00:00.000Z' },
+      { id: 'expired', price_kind_id: 'regular', unit_price_gross: '160.0000', starts_at: '2026-05-01T00:00:00.000Z', ends_at: '2026-05-10T00:00:00.000Z' },
+      { id: 'future', price_kind_id: 'regular', unit_price_gross: '155.0000', starts_at: '2026-06-20T00:00:00.000Z' },
+      { id: 'promo', price_kind_id: 'regular', unit_price_gross: '199.0000', starts_at: '2026-06-10T10:00:00.000Z' },
+      { id: 'undated', price_kind_id: 'regular', unit_price_gross: '248.0000', starts_at: null },
+    ], modes, now)
+    expect(drafts.regular?.priceId).toBe('promo')
+    expect(drafts.regular?.amount).toBe('199.0000')
+  })
+
+  it('falls back to a channel-scoped public row when no unscoped base row exists', () => {
+    const drafts = selectPublicVariantPriceDrafts([
+      { id: 'channel', price_kind_id: 'regular', unit_price_gross: '180.0000', channel_id: 'ch-1' },
+      { id: 'bulk', price_kind_id: 'regular', unit_price_gross: '150.0000', min_quantity: 10 },
+    ], modes, now)
+    expect(drafts.regular?.priceId).toBe('channel')
   })
 })

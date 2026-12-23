@@ -1,5 +1,10 @@
 import { asValue, createContainer, InjectionMode } from 'awilix'
-import { CommandBus, commandRegistry, registerCommand } from '@open-mercato/shared/lib/commands'
+import {
+  CommandBus,
+  CommandWriteRecoveryError,
+  commandRegistry,
+  registerCommand,
+} from '@open-mercato/shared/lib/commands'
 
 const COMMAND_ID = 'test.command.redo-claim'
 
@@ -40,6 +45,109 @@ const sourceLog = { id: 'source-log', commandId: COMMAND_ID }
 describe('CommandBus.execute redo source claim (non-atomic replay)', () => {
   afterEach(() => {
     commandRegistry.clear()
+  })
+
+  it.each(['success', 'failure'] as const)('settles the in-flight claim after the command reports %s', async (outcome) => {
+    const claim = { complete: jest.fn(async () => true), release: jest.fn(async () => true) }
+    const service = {
+      log: jest.fn(async () => ({ id: 'new-log' })),
+      beginRedoReplay: jest.fn(async () => claim),
+    }
+    const execute = jest.fn(async () => {
+      expect(service.beginRedoReplay).toHaveBeenCalledTimes(1)
+      expect(claim.complete).not.toHaveBeenCalled()
+      expect(claim.release).not.toHaveBeenCalled()
+      if (outcome === 'failure') throw new Error('handler boom')
+      return { ok: true }
+    })
+    registerCommand({ id: COMMAND_ID, execute, undo: jest.fn(async () => undefined) })
+    const replay = new CommandBus().execute(COMMAND_ID, { input: {}, ctx: buildCtx(service), redoLogEntry: sourceLog })
+
+    if (outcome === 'success') {
+      await expect(replay).resolves.toMatchObject({ replaySourceFinalized: true })
+      expect(claim.complete).toHaveBeenCalledTimes(1)
+      expect(claim.release).not.toHaveBeenCalled()
+    } else {
+      await expect(replay).rejects.toThrow('handler boom')
+      expect(claim.complete).not.toHaveBeenCalled()
+      expect(claim.release).toHaveBeenCalledTimes(1)
+    }
+  })
+
+  it('preserves downstream subclass overrides of claimForRedo and releaseRedoClaim when beginRedoReplay is inherited', async () => {
+    class BaseActionLogService {
+      log = jest.fn(async () => ({ id: 'new-log' }))
+      async claimForRedo() {
+        return true
+      }
+      async releaseRedoClaim() {
+        return true
+      }
+      async beginRedoReplay() {
+        throw new Error('inherited beginRedoReplay must not bypass subclass claimForRedo override')
+      }
+    }
+    class DownstreamActionLogService extends BaseActionLogService {
+      overrideCalls: string[] = []
+      override async claimForRedo() {
+        this.overrideCalls.push('claimForRedo')
+        return true
+      }
+      override async releaseRedoClaim() {
+        this.overrideCalls.push('releaseRedoClaim')
+        return true
+      }
+    }
+
+    const service = new DownstreamActionLogService()
+    const execute = jest.fn(async () => ({ ok: true }))
+    registerCommand({ id: COMMAND_ID, execute, undo: jest.fn(async () => undefined) })
+    const res = await new CommandBus().execute(COMMAND_ID, {
+      input: {},
+      ctx: buildCtx(service as unknown as Record<string, unknown>),
+      redoLogEntry: sourceLog,
+    })
+
+    expect(res.replaySourceFinalized).toBe(true)
+    expect(service.overrideCalls).toEqual(['claimForRedo'])
+  })
+
+  it('records durable recovery state on redo settlement failure and reconciles without re-running the handler', async () => {
+    const completeRedoReplay = jest.fn(async () => true)
+    const claim = {
+      complete: jest.fn(async () => {
+        throw new Error('settlement db hiccup')
+      }),
+      release: jest.fn(async () => true),
+    }
+    const service = {
+      log: jest.fn(async () => ({ id: 'committed-redo-log' })),
+      beginRedoReplay: jest.fn(async () => claim),
+      completeRedoReplay,
+    }
+    const execute = jest.fn(async () => ({ ok: true }))
+    registerCommand({ id: COMMAND_ID, execute, undo: jest.fn(async () => undefined) })
+
+    const operationId = 'op-redo-settlement-recovery-1'
+    const ctx = buildCtx(service)
+    const bus = new CommandBus()
+
+    await expect(
+      bus.execute(COMMAND_ID, { input: {}, ctx, redoLogEntry: sourceLog, operationId }),
+    ).rejects.toBeInstanceOf(CommandWriteRecoveryError)
+
+    expect(execute).toHaveBeenCalledTimes(1)
+    expect(claim.release).not.toHaveBeenCalled()
+
+    const recovered = await bus.reconcileOperation(operationId, ctx)
+    expect(recovered).toMatchObject({
+      reconciled: true,
+      replaySourceFinalized: true,
+      result: { ok: true },
+      logEntry: { id: 'committed-redo-log' },
+    })
+    expect(completeRedoReplay).toHaveBeenCalledWith('source-log')
+    expect(execute).toHaveBeenCalledTimes(1)
   })
 
   it('lets only one of two concurrent redos of the same source log run the command', async () => {

@@ -8,6 +8,8 @@ import {
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { ACTIONS_PATH, listActionLogs, type ActionLogQuery } from './helpers/auditLogsApi'
 
+export const integrationMeta = { dependsOnModules: ['catalog'] }
+
 const CATEGORY_RESOURCE_KIND = 'catalog.category'
 const RENAME_COUNT = 21
 const EXPECTED_TOTAL = RENAME_COUNT + 1
@@ -164,18 +166,25 @@ test.describe('TC-AUD-010: action log pages keep rows that share a timestamp', (
     }
   })
 
-  test('Version History load more keeps progressing when rows are written while the panel is open', async ({ page, request }) => {
-    let token: string | null = null
-    let categoryId: string | null = null
+  test.describe('live inserts', () => {
+    let token: string
+    let categoryId: string
+    const uniqueSuffix = `${Date.now()}_${Math.floor(Math.random() * 1_000_000)}`
     const liveRenameCount = VERSION_HISTORY_PAGE_SIZE + 5
 
-    try {
+    test.beforeAll(async ({ request }) => {
       token = await getAuthToken(request, 'admin')
-      const uniqueSuffix = `${Date.now()}_${Math.floor(Math.random() * 1_000_000)}`
       categoryId = await createCategoryFixture(request, token, { name: `aud010 live original ${uniqueSuffix}` })
       for (let index = 1; index <= RENAME_COUNT; index += 1) {
         await renameCategory(request, token, categoryId, `aud010 live rename ${index} ${uniqueSuffix}`)
       }
+    })
+
+    test.afterAll(async ({ request }) => {
+      if (categoryId) await deleteCatalogCategoryIfExists(request, token, categoryId)
+    })
+
+    test('Version History load more keeps progressing when rows are written while the panel is open', async ({ page, request }) => {
       const scope = { resourceKind: CATEGORY_RESOURCE_KIND, resourceId: categoryId }
       const baseline = await listIds(request, token, { ...scope, pageSize: 200 })
       expect(baseline.length, 'the category starts with one create log and one log per rename').toBe(EXPECTED_TOTAL)
@@ -217,8 +226,6 @@ test.describe('TC-AUD-010: action log pages keep rows that share a timestamp', (
       expect(baseline.every((id) => receivedIds.includes(id)), 'no original row is skipped').toBe(true)
       await expect(rows, 'the panel renders each received row once').toHaveCount(new Set(receivedIds).size)
       await page.screenshot({ path: test.info().outputPath('version-history-live-inserts.png'), fullPage: true })
-    } finally {
-      await deleteCatalogCategoryIfExists(request, token, categoryId)
-    }
+    })
   })
 })
