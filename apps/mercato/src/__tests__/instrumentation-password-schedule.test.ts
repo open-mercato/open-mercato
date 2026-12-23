@@ -44,7 +44,6 @@ describe.each([
     '@/.mercato/generated/vector-providers.generated': { vectorProviders: [] },
     '@/.mercato/generated/fulltext-providers.generated': { fulltextProviders: [] },
     '@/.mercato/generated/instrumentation-hooks.generated': { moduleInstrumentationHooks: [] },
-    '@/.mercato/generated/enabled-module-ids.generated': { enabledModuleIds: [] },
   }
   const sourcePath = path.resolve(__dirname, `${instrumentationPath}.ts`)
   const compiled = ts.transpileModule(readFileSync(sourcePath, 'utf8'), {

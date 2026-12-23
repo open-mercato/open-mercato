@@ -1,11 +1,13 @@
 /** @jest-environment node */
 
+import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 import { RawQueryFragment } from '@mikro-orm/postgresql'
 import { DELETE, GET, POST, PUT } from '@open-mercato/core/modules/auth/api/users/route'
 import { Role, RoleAcl, User, UserAcl, UserRole } from '@open-mercato/core/modules/auth/data/entities'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { ARRAY_BOUND_LIST_THRESHOLD } from '@open-mercato/shared/lib/query/array-bound-list'
 import { setSearchTokenStorageModeForTests } from '@open-mercato/shared/lib/search/storageMode'
+import { buildQueryParams } from '@open-mercato/shared/lib/crud/query-params'
 
 beforeEach(() => {
   setSearchTokenStorageModeForTests('legacy_v1')
@@ -70,16 +72,31 @@ type MockCrudAction = {
   mapInput?: (args: {
     parsed: Record<string, unknown>
     raw: Record<string, unknown>
-    ctx: { request: Request }
+    ctx: CrudCtx
   }) => Promise<unknown> | unknown
   status?: number
 }
 
 async function mockRunCrudAction(action: MockCrudAction | undefined, request: Request): Promise<Response> {
   try {
-    const raw = await request.json().catch(() => ({})) as Record<string, unknown>
+    const body = await request.json().catch(() => ({})) as Record<string, unknown>
+    const raw = request.method === 'DELETE'
+      ? { body, query: buildQueryParams(new URL(request.url).searchParams) }
+      : body
     const parsed = action?.schema ? action.schema.parse(raw) : raw
-    if (action?.mapInput) await action.mapInput({ parsed, raw, ctx: { request } })
+    if (action?.mapInput) {
+      const auth = await mockGetAuthFromRequest(request)
+      await action.mapInput({ parsed, raw, ctx: {
+        request,
+        auth,
+        container: mockContainer as unknown as CrudCtx['container'],
+        selectedOrganizationId: auth?.orgId ?? null,
+        organizationIds: auth?.orgId ? [auth.orgId] : null,
+        organizationScope: request.method === 'DELETE'
+          ? await mockResolveOrganizationScopeForRequest({ container: mockContainer, auth, request })
+          : null,
+      } })
+    }
     return new Response(JSON.stringify({ id: 'created-id' }), {
       status: action?.status ?? 200,
       headers: { 'content-type': 'application/json' },
@@ -101,7 +118,7 @@ jest.mock('@open-mercato/shared/lib/crud/factory', () => ({
     metadata: opts.metadata,
     POST: jest.fn((request: Request) => mockRunCrudAction(opts.actions?.create, request)),
     PUT: jest.fn((request: Request) => mockRunCrudAction(opts.actions?.update, request)),
-    DELETE: jest.fn(),
+    DELETE: jest.fn((request: Request) => mockRunCrudAction(opts.actions?.delete, request)),
   })),
   logCrudAccess: jest.fn((args: unknown) => mockLogCrudAccess(args)),
 }))
@@ -1706,6 +1723,19 @@ describe('GET /api/auth/users', () => {
 
     expect(response.status).toBe(403)
     expect(body.error).toContain('super administrator')
+  })
+
+  test('rejects a user deletion before target reads when the resolved organization scope is missing', async () => {
+    mockResolveOrganizationScopeForRequest.mockResolvedValueOnce(null)
+
+    const response = await DELETE(new Request(`http://localhost/api/auth/users?id=${roleId}`, {
+      method: 'DELETE',
+    }))
+
+    expect(response.status).toBe(403)
+    expect(mockLoadAcl).not.toHaveBeenCalled()
+    expect(mockFindOneWithDecryption).not.toHaveBeenCalled()
+    expect(mockEm.findOne).not.toHaveBeenCalled()
   })
 
   test('rejects non-super admin actors deleting a super admin target user', async () => {
