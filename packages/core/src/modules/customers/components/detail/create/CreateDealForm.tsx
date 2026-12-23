@@ -17,6 +17,7 @@ import { Label } from '@open-mercato/ui/primitives/label'
 import { E } from '#generated/entities.ids.generated'
 import { extensionPoints } from '../../../extension-points'
 import { dealExactFormSchema } from '../DealForm'
+import { DealTypeField } from '../DealTypeField'
 import { DictionarySelectField } from '../../formConfig'
 import { createDictionarySelectLabels } from '../utils'
 import { DealDetailsFields } from './DealDetailsFields'
@@ -40,7 +41,7 @@ const ASSOCIATION_FIELDS: ReadonlyArray<keyof BaseValues> = ['personIds', 'compa
 const NO_STAGES: PipelineStageOption[] = []
 // Fields that live under "More details"; an error on one of them (or on a custom field)
 // opens the disclosure so the message is never hidden behind a collapsed section.
-const MORE_DETAILS_FIELDS: ReadonlyArray<keyof BaseValues> = ['status', 'probability', 'description']
+const MORE_DETAILS_FIELDS: ReadonlyArray<keyof BaseValues> = ['status', 'dealType', 'probability', 'description']
 const DETAILS_FIELDS = (Object.keys(EMPTY_VALUES) as Array<keyof BaseValues>).filter(
   (id) => !ASSOCIATION_FIELDS.includes(id) && !MORE_DETAILS_FIELDS.includes(id),
 )
@@ -170,8 +171,28 @@ function InjectedFieldsCard({ children }: { children?: React.ReactNode }) {
 
 function RevealOnErrors({ errors, onReveal }: { errors: Record<string, string>; onReveal: () => void }) {
   const hasHiddenError = Object.keys(errors).some(isMoreDetailsField)
+  const firstErrorRef = React.useRef<string | undefined>(undefined)
+  firstErrorRef.current = Object.keys(errors)[0]
   React.useEffect(() => {
-    if (hasHiddenError) onReveal()
+    if (!hasHiddenError) return
+    onReveal()
+    const fieldId = firstErrorRef.current
+    if (!fieldId || !isMoreDetailsField(fieldId)) return
+    let innerFrame = 0
+    const outerFrame = requestAnimationFrame(() => {
+      innerFrame = requestAnimationFrame(() => {
+        const form = document.getElementById(CONTEXT_ID)
+        const field = Array.from(form?.querySelectorAll<HTMLElement>('[data-crud-field-id]') ?? [])
+          .find((element) => element.dataset.crudFieldId === fieldId)
+        const control = field?.querySelector<HTMLElement>('[data-crud-focus-target], input:not([disabled]), textarea:not([disabled]), select:not([disabled]), button:not([disabled]), [tabindex="0"]')
+        control?.focus({ preventScroll: true })
+        field?.scrollIntoView?.({ block: 'center', behavior: 'smooth' })
+      })
+    })
+    return () => {
+      cancelAnimationFrame(outerFrame)
+      cancelAnimationFrame(innerFrame)
+    }
   }, [hasHiddenError, onReveal])
   return null
 }
@@ -242,6 +263,7 @@ export function CreateDealForm({ returnTo, initialValues }: CreateDealFormProps)
     const payload: Record<string, unknown> = {
       title: data.title,
       status: data.status || undefined,
+      dealType: data.dealType ?? null,
       pipelineId: data.pipelineId || undefined,
       pipelineStageId: data.pipelineStageId || undefined,
       valueAmount: typeof data.valueAmount === 'string' ? decimalToNumber(data.valueAmount) : undefined,
@@ -279,10 +301,10 @@ export function CreateDealForm({ returnTo, initialValues }: CreateDealFormProps)
   }, [router, returnTo])
   const fields = React.useMemo<CrudField[]>(() => Object.keys(EMPTY_VALUES).map((id) => ({
     id,
-    label: tr(`customers.people.detail.deals.fields.${id}`, id),
+    label: id === 'dealType' ? t('customers.deals.fields.dealType') : tr(`customers.people.detail.deals.fields.${id}`, id),
     type: 'text',
     required: id === 'title',
-  })), [tr])
+  })), [t, tr])
   // Section cards like CrudForm's groups on the other CRM create pages, read top to bottom:
   // what the deal is, where it sits in the pipeline, the numbers, who it is with, then
   // everything optional behind one disclosure (#5109).
@@ -327,6 +349,7 @@ export function CreateDealForm({ returnTo, initialValues }: CreateDealFormProps)
               pipelines={pipelines}
               stages={currentStages}
               stagesFailed={stagesFailed}
+              stagesLoading={stagesLoading}
               onRetryStages={retryStages}
               pipelineName={pipelineName(current.pipelineId)}
               ownerInitialOption={ownerInitialOption}
@@ -385,6 +408,14 @@ export function CreateDealForm({ returnTo, initialValues }: CreateDealFormProps)
                   showActiveAppearance={false}
                 />
               </DealFormField>
+              <DealFormField fieldId="dealType" label={t('customers.deals.fields.dealType')} error={errors.dealType}>
+                <DealTypeField
+                  mode="create"
+                  value={current.dealType}
+                  onChange={(next) => setValue('dealType', next ?? '')}
+                  disabled={isSubmitting}
+                />
+              </DealFormField>
               <DealFormField
                 fieldId="probability"
                 label={tr('customers.deals.create.fields.probability', 'Probability')}
@@ -436,6 +467,7 @@ export function CreateDealForm({ returnTo, initialValues }: CreateDealFormProps)
     },
   ], [
     stagesFailed,
+    stagesLoading,
     retryStages,
     isSubmitting,
     loadStages,
@@ -448,6 +480,7 @@ export function CreateDealForm({ returnTo, initialValues }: CreateDealFormProps)
     stages,
     stagesPipelineId,
     statusLabels,
+    t,
     tr,
   ])
 
@@ -469,16 +502,18 @@ export function CreateDealForm({ returnTo, initialValues }: CreateDealFormProps)
         {/* The app breadcrumb already ends in "Create deal", so the bar repeats no title; the
             page still owns an h1 for assistive tech and the readiness checks. */}
         <h1 className="sr-only">{tr('customers.deals.create.title', 'Create deal')}</h1>
-        <FormHeader
-          mode="edit"
-          backHref={returnTo}
-          backLabel={tr('customers.deals.create.back', 'Back to deals')}
-          actions={{
-            cancelHref: returnTo,
-            cancelLabel,
-            submit: { formId: CONTEXT_ID, pending: isSubmitting, label: submitLabel, icon: Save, disabled: !customFieldsLoaded || stagesLoading || stagesFailed },
-          }}
-        />
+        <div title={stagesLoading ? tr('customers.deals.create.stagesLoading', 'Stages are still loading. Try again in a moment.') : undefined}>
+          <FormHeader
+            mode="edit"
+            backHref={returnTo}
+            backLabel={tr('customers.deals.create.back', 'Back to deals')}
+            actions={{
+              cancelHref: returnTo,
+              cancelLabel,
+              submit: { formId: CONTEXT_ID, pending: isSubmitting, label: submitLabel, icon: Save, disabled: !customFieldsLoaded || stagesLoading || stagesFailed },
+            }}
+          />
+        </div>
       </div>
       <div className="mt-6 max-w-5xl">
         <CrudForm<Record<string, unknown>> embedded hideFooterActions formId={CONTEXT_ID}

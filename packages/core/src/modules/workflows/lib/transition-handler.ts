@@ -139,6 +139,9 @@ export interface TransitionExecutionResult {
   }
   activitiesExecuted?: activityExecutor.ActivityExecutionResult[]
   error?: string
+  /** The failed step's `StepExecutionResult.details`, when it carries any. */
+  details?: unknown
+  errorCode?: activityExecutor.ActivityExecutionResult['errorCode']
   // Error routing (spec 5.9). Set only when the failure carries error handling
   // the executor must apply: `errorRoute` names the wired error transition to
   // follow, `parkForAttention` asks for a failure-queue park instead of a fail.
@@ -148,6 +151,11 @@ export interface TransitionExecutionResult {
   parkForAttention?: boolean
   // Definition-level handler step to jump to before failing (spec 5.9).
   errorHandlerStepId?: string
+  // True when the cursor already advanced and the target step itself failed:
+  // the run sits AT that failed step, so the caller must apply the failure
+  // contract (`handleTransitionFailure`) instead of merely reporting it.
+  // Absent on every failure that leaves the cursor where it was.
+  stepExecutionFailed?: boolean
 }
 
 export class TransitionError extends Error {
@@ -598,9 +606,11 @@ export async function executeTransitionForToken(
               activityOutputs[fromStepId] = failureHandling.fallbackValue
             }
           } else {
+            const errorCode = failedActivities.length === 1 ? failedActivities[0].errorCode : undefined
             return {
               success: false,
               error: `Activities failed: ${failedActivities.map(f => f.error).join(', ')}`,
+              ...(errorCode ? { errorCode } : {}),
               conditionsEvaluated: {
                 preConditions: true,
                 postConditions: false,
@@ -676,10 +686,49 @@ export async function executeTransitionForToken(
         organizationId: instance.organizationId,
       })
 
+      // Outside an enclosing transaction (e.g. signal/task/timer/condition
+      // handlers), an async job enqueued above may finish and see the
+      // pre-flush RUNNING status before `em.flush()` commits
+      // WAITING_FOR_ACTIVITIES. Reconcile once now that the wait state is
+      // persisted; the pessimistic lock ensures only one caller resumes.
+      const hasTransactionProbe =
+        typeof (em as { isInTransaction?: unknown }).isInTransaction === 'function' ||
+        typeof (em as { getContext?: unknown }).getContext === 'function'
+      const inTransaction =
+        typeof (em as { isInTransaction?: () => boolean }).isInTransaction === 'function'
+          ? (em as { isInTransaction: () => boolean }).isInTransaction()
+          : Boolean(
+              (em as { getContext?: (create?: boolean) => { getTransactionContext?: () => unknown } | undefined })
+                .getContext?.(false)?.getTransactionContext?.(),
+            )
+      let pausedForActivities = true
+      if (hasTransactionProbe && !inTransaction && pendingJobIds.length > 0) {
+        const { reconcileWorkflowAfterActivities } = await import('./workflow-executor')
+        const reconcile = await reconcileWorkflowAfterActivities(
+          em,
+          container,
+          instance.id,
+          branchInstanceId,
+        )
+        pausedForActivities = !reconcile.waitCleared && reconcile.outcome !== 'not_waiting'
+        if (reconcile.error !== undefined) {
+          logger.error('Failed to reconcile async activities after parking transition', {
+            instanceId: instance.id,
+            branchInstanceId,
+            waitCleared: reconcile.waitCleared,
+            err: reconcile.error,
+          })
+          reportError(reconcile.error, {
+            module: 'workflows',
+            code: 'workflows.async_activity_reconcile_failed',
+          })
+        }
+      }
+
       // Return WITHOUT executing step
       return {
         success: true,
-        pausedForActivities: true,
+        pausedForActivities,
         nextStepId: toStepId,
         conditionsEvaluated: {
           preConditions: true,
@@ -747,7 +796,10 @@ export async function executeTransitionForToken(
         return {
           success: false,
           error: stepExecutionResult.error || 'Step execution failed',
+          ...(stepExecutionResult.details !== undefined ? { details: stepExecutionResult.details } : {}),
+          ...(stepExecutionResult.errorCode ? { errorCode: stepExecutionResult.errorCode } : {}),
           ...buildFailureRouting(failureHandling, toStepId),
+          stepExecutionFailed: true,
         }
       }
     }

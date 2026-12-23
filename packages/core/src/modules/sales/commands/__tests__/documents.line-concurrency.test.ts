@@ -487,6 +487,31 @@ beforeAll(async () => {
 })
 
 describe('sales order line transaction serialization (#6463)', () => {
+  it('reads Catalog units with the scoped entity manager that holds the order lock', async () => {
+    const world = createWorld()
+    world.pauseFirst = false
+    const context = createContext(world, 'first')
+    const rootEm = context.container.resolve<TestEntityManager>('em')
+    const fork = jest.spyOn(rootEm, 'fork')
+    const productId = 'bca22487-21e6-4dc0-9c91-9656ff177503'
+    const loadProductUnits = jest.fn(async (manager: TestEntityManager) => {
+      expect(manager.isInTransaction()).toBe(true)
+      expect(world.heldOrders.has(ORDER_ID)).toBe(true)
+      return null
+    })
+    context.container.register({ catalogReferenceReader: asValue({ loadProductUnits }) })
+
+    await handler().execute(lineInput({ productId }), context)
+
+    expect(loadProductUnits).toHaveBeenCalledTimes(1)
+    expect(loadProductUnits).toHaveBeenCalledWith(
+      fork.mock.results[0].value,
+      { tenantId: TENANT_ID, organizationId: ORGANIZATION_ID },
+      productId,
+    )
+    expectConsistentGraph(world, 35, 3)
+  })
+
   it.each([
     ['upsert_many', 'upsert'],
     ['upsert', 'upsert_many'],
@@ -655,8 +680,8 @@ describe('sales order line transaction serialization (#6463)', () => {
     expect(firstAfterSnapshot.lines.map((line) => line.id)).not.toContain(secondResult.lineId)
     expect(Object.keys(firstResult).sort()).toEqual(['lineId', 'orderId'])
     expect(Object.keys(secondResult).sort()).toEqual(['lineId', 'orderId'])
-    expect(firstLog?.payload).toEqual({ undo: { before: firstBeforeSnapshot, after: firstAfterSnapshot } })
-    expect(secondLog?.payload).toEqual({ undo: { before: secondBeforeSnapshot, after: secondAfterSnapshot } })
+    expect(firstLog?.payload).toBeUndefined()
+    expect(secondLog?.payload).toBeUndefined()
   })
 
   it('reports only quantity when managed decimals normalize to fixed-scale persisted values', async () => {

@@ -48,38 +48,45 @@ export function AclDependencyDiagnosticsPanel({
   const handleDropDependents = (dependents: readonly string[]) =>
     onGrantedChange((prev) => applyRemoveDependents(prev, dependents))
 
+  const actionButtonClassName =
+    'h-auto min-h-8 max-w-full shrink whitespace-normal break-words py-1.5 text-left leading-snug'
+
   return (
-    <div className="space-y-3" data-testid="acl-dependency-diagnostics">
+    <div className="min-w-0 space-y-3" data-testid="acl-dependency-diagnostics">
       {hasMissing && (
         <Alert status="warning" style="lighter">
-          <div className="space-y-2">
-            <div className="text-sm font-medium">
+          <div className="min-w-0 space-y-2">
+            <div className="break-words text-sm font-medium">
               {t(
                 'auth.acl.deps.missing.title',
                 'Some granted permissions need other permissions to work:',
               )}
             </div>
-            <ul className="space-y-1 text-sm">
+            <ul className="space-y-1.5 text-sm">
               {diagnostics.missingDependencies.map((row) => (
                 <li
                   key={row.feature}
-                  className="flex flex-wrap items-center gap-x-2 gap-y-1"
+                  className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"
                   data-testid={`missing-${row.feature}`}
                 >
-                  <span>
+                  <span className="break-words">
                     {t('auth.acl.deps.missing.item', '"{feature}" needs:', {
                       feature: featureLabel(row.feature),
                     })}
                   </span>
                   {row.missing.map((dep) => (
-                    <span key={dep} className="inline-flex items-center gap-1">
-                      <span className="font-mono text-xs text-muted-foreground">
+                    <span
+                      key={dep}
+                      className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+                    >
+                      <span className="min-w-0 break-words font-mono text-xs text-muted-foreground">
                         {featureLabel(dep)}
                       </span>
                       <Button
                         type="button"
                         size="sm"
                         variant="outline"
+                        className={actionButtonClassName}
                         onClick={() => handleAdd(dep)}
                         data-testid={`add-missing-${row.feature}-${dep}`}
                       >
@@ -98,26 +105,26 @@ export function AclDependencyDiagnosticsPanel({
 
       {hasOrphaned && (
         <Alert status="warning" style="lighter">
-          <div className="space-y-2">
-            <div className="text-sm font-medium">
+          <div className="min-w-0 space-y-2">
+            <div className="break-words text-sm font-medium">
               {t(
                 'auth.acl.deps.orphaned.title',
                 'Removing a permission that other granted permissions need:',
               )}
             </div>
-            <ul className="space-y-1 text-sm">
+            <ul className="space-y-1.5 text-sm">
               {diagnostics.orphanedDependents.map((row) => (
                 <li
                   key={row.dependency}
-                  className="flex flex-wrap items-center gap-x-2 gap-y-1"
+                  className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"
                   data-testid={`orphaned-${row.dependency}`}
                 >
-                  <span>
+                  <span className="break-words">
                     {t('auth.acl.deps.orphaned.item', '"{dependency}" is required by:', {
                       dependency: featureLabel(row.dependency),
                     })}
                   </span>
-                  <span className="font-mono text-xs text-muted-foreground">
+                  <span className="min-w-0 break-words font-mono text-xs text-muted-foreground">
                     {row.dependents
                       .map((dependent) => featureLabel(dependent))
                       .join(', ')}
@@ -126,6 +133,7 @@ export function AclDependencyDiagnosticsPanel({
                     type="button"
                     size="sm"
                     variant="outline"
+                    className={actionButtonClassName}
                     onClick={() => handleRestore(row.dependency)}
                     data-testid={`restore-${row.dependency}`}
                   >
@@ -137,6 +145,7 @@ export function AclDependencyDiagnosticsPanel({
                     type="button"
                     size="sm"
                     variant="outline"
+                    className={actionButtonClassName}
                     onClick={() => handleDropDependents(row.dependents)}
                     data-testid={`drop-dependents-${row.dependency}`}
                   >
@@ -151,16 +160,16 @@ export function AclDependencyDiagnosticsPanel({
 
       {showUnknown && (
         <Alert status="warning" style="lighter">
-          <div className="space-y-1">
-            <div className="text-sm font-medium">
+          <div className="min-w-0 space-y-1">
+            <div className="break-words text-sm font-medium">
               {t(
                 'auth.acl.deps.unknown.title',
                 'Some declared dependencies do not match any known permission:',
               )}
             </div>
-            <ul className="space-y-1 text-sm font-mono text-xs text-muted-foreground">
+            <ul className="space-y-1 font-mono text-xs text-muted-foreground">
               {diagnostics.unknownReferences.map((row) => (
-                <li key={row.feature} data-testid={`unknown-${row.feature}`}>
+                <li key={row.feature} className="break-words" data-testid={`unknown-${row.feature}`}>
                   {row.feature} → {row.missing.join(', ')}
                 </li>
               ))}

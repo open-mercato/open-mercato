@@ -1,12 +1,17 @@
 import { buildIndexDoc, upsertIndexRow, markDeleted, reindexSearchTokensForRecord } from '../../query_index/lib/indexer'
+import { upsertIndexBatch } from '../../query_index/lib/batch'
 import { resolveTenantEncryptionService } from '@open-mercato/shared/lib/encryption/customFieldValues'
-import type { AggregateSearchOptions } from '../lib/document'
+import { encryptIndexDocForStorage } from '@open-mercato/shared/lib/encryption/indexDoc'
+import { buildIndexDocument, type AggregateSearchOptions } from '../lib/document'
 import { registerSearchModuleConfigs } from '@open-mercato/shared/modules/search'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { recordIndexerError } from '@open-mercato/shared/lib/indexers/error-log'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { getEntityIds, registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
 import handleDeleteOne from '../subscribers/delete_one'
+import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import { setSearchTokenStorageModeForTests } from '@open-mercato/shared/lib/search/storageMode'
+import type { KmsService } from '@open-mercato/shared/lib/encryption/kms'
 
 jest.mock('@open-mercato/shared/lib/indexers/error-log', () => ({
   recordIndexerError: jest.fn(async () => undefined),
@@ -46,6 +51,7 @@ type TableData = {
 }
 
 function createFakeKysely(data: TableData) {
+  setSearchTokenStorageModeForTests('legacy_v1')
   const inserts: any[] = []
   const updates: any[] = []
   const deletes: any[] = []
@@ -181,6 +187,128 @@ describe('Indexer', () => {
     expect(doc!.search_text).toContain('b')
   })
 
+  test('excludes CRM lookup digests from the document and aggregate, including values added by encryption', async () => {
+    const fake = createFakeKysely({
+      baseTable: 'customer_entities',
+      baseRows: [{ id: '1', display_name: 'Visible Name', primary_email_hash: 'persisted-digest' }],
+      cfValues: [],
+    })
+    const encryptEntityPayload = jest.fn(async (_entityId: string, payload: Record<string, unknown>) => ({
+      ...payload,
+      primary_email_hash: 'generated-digest',
+    }))
+    resolveEncryptionMock.mockReturnValue({ isEnabled: () => true, encryptEntityPayload })
+
+    const doc = await buildIndexDoc(
+      { getKysely: () => fake.db } as unknown as Parameters<typeof buildIndexDoc>[0],
+      { entityType: 'customers:customer_entity', recordId: '1', organizationId: 'org1', tenantId: 't1' },
+    )
+
+    expect(encryptEntityPayload).toHaveBeenCalled()
+    expect(doc).not.toHaveProperty('primary_email_hash')
+    expect(doc?.search_text).toBe('Visible Name')
+  })
+
+  test('customer document builders keep the phone digest private', async () => {
+    const digest = 'v2:private-lookup'
+    const row = { id: '1', display_name: 'Name', primary_phone_digits_hash: digest }
+    const fake = createFakeKysely({ baseTable: 'customer_entities', baseRows: [row], cfValues: [] })
+    const em = { getKysely: () => fake.db } as unknown as Parameters<typeof buildIndexDoc>[0]
+
+    const incremental = await buildIndexDoc(em, {
+      entityType: 'customers:customer_entity',
+      recordId: '1',
+    })
+    expect(incremental).toMatchObject({ id: '1', search_text: 'Name' })
+    expect(incremental).not.toHaveProperty('primary_phone_digits_hash')
+
+    const batch = buildIndexDocument(row, [], {}, { entityType: 'customers:customer_person_profile' })
+    expect(batch).toMatchObject({ id: '1', search_text: 'Name' })
+    expect(batch).not.toHaveProperty('primary_phone_digits_hash')
+  })
+
+  test.each(['event', 'batch'] as const)('filters the final JSON document on the %s path', async (path) => {
+    const encryptionToggle = process.env.TENANT_DATA_ENCRYPTION
+    const configuredBlocklist = process.env.OM_SEARCH_FIELD_BLOCKLIST
+    process.env.TENANT_DATA_ENCRYPTION = 'yes'
+    process.env.OM_SEARCH_FIELD_BLOCKLIST = 'private_note,example:todo@description'
+    try {
+      const entityType = 'example:todo'
+      const tenantId = 'tenant1'
+      const organizationId = 'org1'
+      const row = {
+        id: '1',
+        tenant_id: tenantId,
+        organization_id: organizationId,
+        title: 'Visible title',
+        description: 'A presenter field',
+        password_hash: 'synthetic digest',
+        private_note: 'synthetic note',
+        lookup_value: 'legacy plaintext fixture',
+        'cf:secret_label': 'Custom value',
+        'l10n:pl:secret_label': 'Translated value',
+      }
+      const fake = createFakeKysely({ baseTable: 'todos', baseRows: [row], cfValues: [] })
+      const em = { getKysely: () => fake.db } as unknown as EntityManager
+      const dek = { tenantId, key: Buffer.alloc(32, 7).toString('base64'), fetchedAt: Date.now() }
+      const service = new TenantDataEncryptionService({
+        execute: async () => [{
+          entity_id: entityType,
+          tenant_id: tenantId,
+          organization_id: organizationId,
+          fields_json: [{ field: 'lookup_value', hashField: 'lookup_value_hash' }],
+        }],
+      } as unknown as EntityManager, {
+        kms: {
+          isHealthy: () => true,
+          getTenantDek: async () => dek,
+          createTenantDek: async () => dek,
+        },
+        isolatedKeyCache: true,
+      })
+      const encrypt = jest.spyOn(service, 'encryptEntityPayload')
+      resolveEncryptionMock.mockReturnValue(service)
+
+      if (path === 'event') {
+        await upsertIndexRow(em, { entityType, recordId: row.id, tenantId, organizationId, deferSearchTokens: true })
+      } else {
+        await upsertIndexBatch(fake.db, entityType, [row], { tenantId, organizationId }, {
+          encryptDoc: (type, doc, scope) => encryptIndexDocForStorage(type, doc, scope, service),
+        })
+      }
+
+      const encrypted = await encrypt.mock.results[0].value
+      expect(encrypted).toHaveProperty('lookup_value_hash', expect.any(String))
+      const insert = fake.inserts.find((entry) => entry.table === 'entity_indexes')
+      const payload = path === 'event' ? insert?.payload : insert?.payload[0]
+      expect(payload).toBeDefined()
+      const stored = JSON.parse(payload.doc.toOperationNode().parameters[0].value)
+      expect(stored).toMatchObject({
+        id: row.id,
+        organization_id: organizationId,
+        tenant_id: tenantId,
+        title: row.title,
+        description: row.description,
+        lookup_value: encrypted.lookup_value,
+        'cf:secret_label': row['cf:secret_label'],
+        'l10n:pl:secret_label': row['l10n:pl:secret_label'],
+      })
+      expect(stored.lookup_value).not.toBe(row.lookup_value)
+      expect(stored).not.toHaveProperty('password_hash')
+      expect(stored).not.toHaveProperty('private_note')
+      expect(stored).not.toHaveProperty('lookup_value_hash')
+      if (path === 'event') {
+        expect(insert.merge.doc).toBe(payload.doc)
+        expect(fake.deletes).toEqual([])
+      }
+    } finally {
+      if (encryptionToggle === undefined) delete process.env.TENANT_DATA_ENCRYPTION
+      else process.env.TENANT_DATA_ENCRYPTION = encryptionToggle
+      if (configuredBlocklist === undefined) delete process.env.OM_SEARCH_FIELD_BLOCKLIST
+      else process.env.OM_SEARCH_FIELD_BLOCKLIST = configuredBlocklist
+    }
+  })
+
   test('buildIndexDoc preserves a singleton value as an array for multi custom fields', async () => {
     const fake = createFakeKysely({
       baseTable: 'todos',
@@ -306,6 +434,51 @@ describe('Indexer', () => {
     expect(fake.inserts.filter((entry) => entry.table === 'entity_indexes')).toHaveLength(0)
     expect(fake.updates.filter((entry) => entry.table === 'entity_indexes')).toHaveLength(0)
     expect(fake.deletes.filter((entry) => entry.table === 'entity_indexes')).toHaveLength(0)
+  })
+
+  describe('with a real encryption service and no tenant key', () => {
+    const originalEnv = { ...process.env }
+    const unhealthyKms: KmsService = {
+      isHealthy: () => false,
+      getTenantDek: async () => null,
+      createTenantDek: async () => null,
+      getCachedTenantDek: () => null,
+    }
+    const mapEm = {
+      execute: async (_sql: string, params: unknown[]) => [
+        { entity_id: params[0], tenant_id: null, organization_id: null, fields_json: [{ field: 'title' }] },
+      ],
+      getComparator: () => undefined,
+      getMetadata: () => undefined,
+    }
+
+    beforeEach(() => {
+      process.env.TENANT_DATA_ENCRYPTION = 'yes'
+      delete process.env.OM_ENCRYPTION_UNAVAILABLE_POLICY
+      delete process.env.OM_KMS_DRIVER
+      resolveEncryptionMock.mockReturnValue(
+        new TenantDataEncryptionService(mapEm as never, { kms: unhealthyKms, isolatedKeyCache: true }),
+      )
+    })
+
+    afterAll(() => {
+      process.env = { ...originalEnv }
+    })
+
+    test('upsertIndexRow writes no row under reject and never a plaintext document', async () => {
+      const fake = createFakeKysely({
+        baseTable: 'todos',
+        baseRows: [{ id: '1', title: 'Sensitive', organization_id: 'org1', tenant_id: 't1' }],
+        cfValues: [],
+      })
+      const em: any = { getKysely: () => fake.db }
+      await expect(
+        upsertIndexRow(em, { entityType: 'example:todo', recordId: '1', organizationId: 'org1', tenantId: 't1' }),
+      ).rejects.toMatchObject({ status: 503, code: 'ENCRYPTION_UNAVAILABLE' })
+      expect(fake.inserts.filter((entry) => entry.table === 'entity_indexes')).toHaveLength(0)
+      expect(fake.updates.filter((entry) => entry.table === 'entity_indexes')).toHaveLength(0)
+      expect(JSON.stringify(fake.inserts)).not.toContain('Sensitive')
+    })
   })
 
   test('buildIndexDoc surfaces an aggregate-search-field failure instead of skipping encryption', async () => {
@@ -577,6 +750,23 @@ describe('Indexer', () => {
     expect(del.table).toBe('entity_indexes')
   })
 
+  test('markDeleted deletes entity_indexes before search_tokens when given a shared transaction', async () => {
+    const fake = createFakeKysely({
+      baseTable: 'todos',
+      baseRows: [],
+      cfValues: [],
+      indexRows: [{ entity_type: 'example:todo', entity_id: '1', organization_id: 'org1', deleted_at: null }],
+    })
+    const em: any = { getKysely: () => fake.db }
+    await markDeleted(em, {
+      entityType: 'example:todo',
+      recordId: '1',
+      organizationId: 'org1',
+      trx: fake.db,
+    })
+    expect(fake.deletes.map((entry) => entry.table)).toEqual(['entity_indexes', 'search_tokens'])
+  })
+
   test('delete subscriber preserves the projection for retry when token cleanup fails', async () => {
     const failure = new Error('token cleanup unavailable')
     const fake = createFakeKysely({
@@ -623,7 +813,7 @@ describe('Indexer', () => {
       expect(fake.deletes.map((entry) => entry.table)).toEqual(['search_tokens', 'search_tokens', 'entity_indexes'])
       expect(emitEvent).toHaveBeenCalledWith('search.delete_record', {
         entityId: 'example:todo', recordId: '1', organizationId: 'org1', tenantId: 't1',
-      })
+      }, { organizationId: null, tenantId: null })
     } finally {
       registerEntityIds(previousEntityIds)
     }
@@ -683,5 +873,188 @@ describe('Indexer', () => {
     expect(fake.transactions).toHaveLength(0)
     expect(fake.deletes.some((entry) => entry.table === 'search_tokens')).toBe(true)
     expect(fake.deletes.some((entry) => entry.table === 'entity_indexes')).toBe(true)
+  })
+
+  test('M6: reindexSearchTokensForRecord wraps custom_field_defs in SAVEPOINT om_search_token_cf_defs and rolls back on SQL error without aborting trx', async () => {
+    const rawSql: string[] = []
+    const makeTrx = (failCfDefs: boolean) => {
+      const fake = createFakeKysely({
+        baseTable: 'todos',
+        baseRows: [],
+        cfValues: [],
+        cfDefs: [{ key: 'bio', kind: 'multiline', config_json: { encrypted: true }, organization_id: 'org1', tenant_id: 't1', deleted_at: null, updated_at: null }],
+      })
+      const originalSelectFrom = fake.db.selectFrom.bind(fake.db)
+      fake.db.isTransaction = true
+      fake.db.getExecutor = () => ({
+        transformQuery: (node: unknown) => node,
+        compileQuery: (node: any) => {
+          const fragments = Array.isArray(node?.sqlFragments) ? node.sqlFragments.join('') : ''
+          return { sql: fragments, parameters: [] }
+        },
+        executeQuery: async (compiled: { sql: string }) => {
+          if (compiled.sql) rawSql.push(compiled.sql)
+          return { rows: [] }
+        },
+      })
+      fake.db.selectFrom = (table: any) => {
+        const chain = originalSelectFrom(table)
+        if (String(table) === 'custom_field_defs' && failCfDefs) {
+          chain.execute = async () => {
+            throw Object.assign(new Error('column custom_field_defs.config_json does not exist'), { code: '42703' })
+          }
+        }
+        return chain
+      }
+      return fake
+    }
+
+    // Success path: SAVEPOINT -> RELEASE SAVEPOINT
+    const okFake = makeTrx(false)
+    await reindexSearchTokensForRecord({ getKysely: () => okFake.db } as unknown as EntityManager, {
+      entityType: 'example:todo',
+      recordId: '1',
+      organizationId: 'org1',
+      tenantId: 't1',
+      doc: { title: 'alpha', 'cf:bio': 'secret text' },
+      trx: okFake.db,
+    })
+    expect(rawSql).toEqual([
+      'SAVEPOINT om_search_token_cf_defs',
+      'RELEASE SAVEPOINT om_search_token_cf_defs',
+    ])
+
+    // Error path: SAVEPOINT -> ROLLBACK TO SAVEPOINT -> RELEASE SAVEPOINT, fails closed without throwing
+    rawSql.length = 0
+    const errFake = makeTrx(true)
+    await expect(reindexSearchTokensForRecord({ getKysely: () => errFake.db } as unknown as EntityManager, {
+      entityType: 'example:todo',
+      recordId: '1',
+      organizationId: 'org1',
+      tenantId: 't1',
+      doc: { title: 'alpha', 'cf:bio': 'secret text' },
+      trx: errFake.db,
+    })).resolves.toBeUndefined()
+    expect(rawSql).toEqual([
+      'SAVEPOINT om_search_token_cf_defs',
+      'ROLLBACK TO SAVEPOINT om_search_token_cf_defs',
+      'RELEASE SAVEPOINT om_search_token_cf_defs',
+    ])
+  })
+
+  test('M6: reindexSearchTokensForRecord passes trx and encryption to search-token gates for SAVEPOINT isolation', async () => {
+    const rawSql: string[] = []
+    const fake = createFakeKysely({ baseTable: 'todos', baseRows: [], cfValues: [] })
+    fake.db.isTransaction = true
+    fake.db.getExecutor = () => ({
+      transformQuery: (node: unknown) => node,
+      compileQuery: (node: any) => ({
+        sql: Array.isArray(node?.sqlFragments) ? node.sqlFragments.join('') : '',
+        parameters: [],
+      }),
+      executeQuery: async (compiled: { sql: string }) => {
+        if (compiled.sql) rawSql.push(compiled.sql)
+        return { rows: [] }
+      },
+    })
+    const em = { getKysely: () => fake.db } as unknown as EntityManager
+    const gateSpy = jest.fn(async (ctx: any) => {
+      // Verify the gate queryEngine received the caller's trx executor (not outer db)
+      expect(ctx.queryEngine).toBeDefined()
+      return false
+    })
+    registerSearchModuleConfigs([{
+      entities: [{ entityId: 'example:gated_todo', shouldIndex: gateSpy }],
+    }])
+    try {
+      await reindexSearchTokensForRecord(em, {
+        entityType: 'example:gated_todo',
+        recordId: '1',
+        organizationId: 'org1',
+        tenantId: 't1',
+        doc: { title: 'alpha' },
+        trx: fake.db,
+      })
+      expect(gateSpy).toHaveBeenCalledTimes(1)
+      expect(rawSql).toEqual([
+        'SAVEPOINT om_search_token_gate',
+        'ROLLBACK TO SAVEPOINT om_search_token_gate',
+        'RELEASE SAVEPOINT om_search_token_gate',
+      ])
+    } finally {
+      registerSearchModuleConfigs([])
+    }
+  })
+
+  test('Low: reindexSearchTokensForRecord forwards em to encryption.getEncryptedFieldNames', async () => {
+    const fake = createFakeKysely({ baseTable: 'todos', baseRows: [], cfValues: [] })
+    const em = { getKysely: () => fake.db } as unknown as EntityManager
+    const getEncryptedFieldNames = jest.fn(async () => ['status'])
+    resolveEncryptionMock.mockReturnValue({
+      isEnabled: () => true,
+      getEncryptedFieldNames,
+      decryptEntityPayload: async (_e: string, doc: Record<string, unknown>) => doc,
+    })
+
+    await reindexSearchTokensForRecord(em, {
+      entityType: 'example:todo',
+      recordId: '1',
+      organizationId: 'org1',
+      tenantId: 't1',
+      doc: { title: 'alpha', status: 'active' },
+      searchTokenDoc: { title: 'alpha', status: 'active' },
+    })
+
+    expect(getEncryptedFieldNames).toHaveBeenCalledWith(
+      'example:todo',
+      't1',
+      'org1',
+      { ignoreRuntimeHealth: true, em },
+    )
+  })
+
+  test('H1: upsertIndexBatch preserves org-scoped custom_field_defs (encrypted & multiline) via batchOrgIds', async () => {
+    const prevPartials = process.env.OM_SEARCH_ENABLE_PARTIAL
+    const prevLongText = process.env.OM_SEARCH_LONG_TEXT_PARTIALS
+    process.env.OM_SEARCH_ENABLE_PARTIAL = 'true'
+    process.env.OM_SEARCH_LONG_TEXT_PARTIALS = 'false'
+    const fake = createFakeKysely({
+      baseTable: 'todos',
+      baseRows: [],
+      cfValues: [
+        { record_id: '1', field_key: 'org_notes', value_text: 'superlongtoken', value_multiline: null, value_int: null, value_float: null, value_bool: null, organization_id: 'org-1', tenant_id: 't1' },
+      ],
+      cfDefs: [
+        {
+          key: 'org_notes',
+          kind: 'multiline',
+          config_json: { encrypted: true },
+          organization_id: 'org-1',
+          tenant_id: 't1',
+          deleted_at: null,
+          updated_at: null,
+        },
+      ],
+    })
+    try {
+      await upsertIndexBatch(
+        fake.db,
+        'example:todo',
+        [{ id: '1', title: 'alpha', organization_id: 'org-1', tenant_id: 't1' }],
+        { tenantId: 't1' },
+      )
+
+      const tokenInsert = fake.inserts.find((entry) => entry.table === 'search_tokens')
+      expect(tokenInsert).toBeDefined()
+      const cfRows = (tokenInsert.payload as Array<{ field: string; token_hash: string }>).filter((r) => r.field === 'cf:org_notes')
+      // Because the org-scoped `kind: 'multiline'` definition is now retained via `organizationIds: batchOrgIds`
+      // and `OM_SEARCH_LONG_TEXT_PARTIALS=false`, only the exact token (1 row) is written instead of partial prefixes.
+      expect(cfRows).toHaveLength(1)
+    } finally {
+      if (prevPartials === undefined) delete process.env.OM_SEARCH_ENABLE_PARTIAL
+      else process.env.OM_SEARCH_ENABLE_PARTIAL = prevPartials
+      if (prevLongText === undefined) delete process.env.OM_SEARCH_LONG_TEXT_PARTIALS
+      else process.env.OM_SEARCH_LONG_TEXT_PARTIALS = prevLongText
+    }
   })
 })

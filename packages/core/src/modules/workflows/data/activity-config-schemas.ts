@@ -171,6 +171,7 @@ export type InvokeAgentCallSettings = z.infer<typeof invokeAgentCallSettingsSche
 export const invokeAgentConfigSchema = z.object({
   agentId: z.string().min(1),
   input: z.record(z.string(), z.any()).default({}),
+  inputFromWorkflowContext: z.literal(true).optional(),
   onResult: z.union([
     z.object({
       autoApproveThreshold: z.number().min(0).max(1),

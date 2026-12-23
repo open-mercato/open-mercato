@@ -7,6 +7,7 @@ import {
   type CompiledQuery,
 } from 'kysely'
 import { encryptWithAesGcm, generateDek } from '@open-mercato/shared/lib/encryption/aes'
+import { setSearchTokenStorageModeForTests } from '@open-mercato/shared/lib/search/storageMode'
 import {
   buildSearchTokenRows,
   replaceSearchTokensForBatch,
@@ -54,9 +55,11 @@ describe('audit logs stay out of the search token index (#6182)', () => {
 
   beforeEach(() => {
     process.env.OM_SEARCH_ENABLED = 'true'
+    setSearchTokenStorageModeForTests('legacy_v1')
   })
 
   afterEach(() => {
+    setSearchTokenStorageModeForTests(null)
     if (originalEnabled === undefined) delete process.env.OM_SEARCH_ENABLED
     else process.env.OM_SEARCH_ENABLED = originalEnabled
   })
@@ -85,7 +88,7 @@ describe('audit logs stay out of the search token index (#6182)', () => {
     expect(statements).toHaveLength(1)
     expect(statements[0].sql).toBe(
       'delete from "search_tokens" where "entity_type" = $1 and "entity_id" = $2'
-      + ' and organization_id is not distinct from $3 and tenant_id is not distinct from $4',
+      + ' and "organization_id" = $3 and "tenant_id" = $4',
     )
     expect(statements[0].parameters).toEqual([entityType, 'log-1', 'org-1', 'tenant-1'])
     await db.destroy()
@@ -135,7 +138,7 @@ describe('audit logs stay out of the search token index (#6182)', () => {
     expect(statements).toHaveLength(1)
     expect(statements[0].sql).toBe(
       'delete from "search_tokens" where "entity_type" = $1'
-      + ' and organization_id is not distinct from $2 and tenant_id is not distinct from $3'
+      + ' and "organization_id" = $2 and "tenant_id" = $3'
       + ' and "entity_id" in ($4, $5)',
     )
     expect(statements[0].parameters).toEqual([entityType, 'org-1', 'tenant-1', 'log-1', 'log-2'])
@@ -155,12 +158,19 @@ describe('audit logs stay out of the search token index (#6182)', () => {
 
     expect(statements).toHaveLength(payloads.length)
     for (const [index, payload] of payloads.entries()) {
-      expect(statements[index].parameters).toEqual([
-        payload.entityType, payload.organizationId, payload.tenantId, 'same-id',
-      ])
-      expect(statements[index].sql).toContain('organization_id is not distinct from $2')
-      expect(statements[index].sql).toContain('tenant_id is not distinct from $3')
-      expect(statements[index].sql).toContain('"entity_id" in ($4)')
+      if (payload.organizationId === null && payload.tenantId === null) {
+        expect(statements[index].parameters).toEqual([payload.entityType, 'same-id'])
+        expect(statements[index].sql).toContain('"organization_id" is null')
+        expect(statements[index].sql).toContain('"tenant_id" is null')
+        expect(statements[index].sql).toContain('"entity_id" in ($2)')
+      } else {
+        expect(statements[index].parameters).toEqual([
+          payload.entityType, payload.organizationId, payload.tenantId, 'same-id',
+        ])
+        expect(statements[index].sql).toContain('"organization_id" = $2')
+        expect(statements[index].sql).toContain('"tenant_id" = $3')
+        expect(statements[index].sql).toContain('"entity_id" in ($4)')
+      }
     }
     await db.destroy()
   })

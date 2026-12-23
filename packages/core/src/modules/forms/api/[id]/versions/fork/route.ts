@@ -59,11 +59,14 @@ export async function POST(req: Request) {
       operation: 'create',
       request: req,
       payload: scoped as Record<string, unknown>,
-      run: async () => {
+      run: async (modifiedPayload) => {
+        const commandInput = modifiedPayload
+          ? formVersionForkDraftCommandSchema.parse({ ...input, ...modifiedPayload, formId, organizationId, tenantId })
+          : input
         const commandBus = ctx.container.resolve('commandBus') as CommandBus
         const { result, logEntry } = await commandBus.execute<FormVersionForkDraftCommandInput, { versionId: string }>(
           'forms.form_version.fork_draft',
-          { input, ctx },
+          { input: commandInput, ctx },
         )
         const response = NextResponse.json({ versionId: result?.versionId ?? null }, { status: 201 })
         return attachOperationMetadata(response, logEntry, FORM_VERSION_RESOURCE_KIND, result?.versionId ?? null)

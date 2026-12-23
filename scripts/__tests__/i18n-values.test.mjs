@@ -79,3 +79,18 @@ test('compareLocale counts missing keys and does not double-count them as identi
   assert.equal(result.identical, 0)
   assert.equal(result.identicalSignificant, 0)
 })
+
+test('locale-specific equivalents require the reviewed English value and never exempt blanks', () => {
+  const en = { label: 'Status nazwy', brand: 'Product brand', greeting: 'Hello world' }
+  const result = compareLocale(en, { ...en, greeting: '   ' }, {
+    equivalents: { label: en.label, brand: 'Old brand', greeting: en.greeting },
+  })
+  assert.deepEqual(result.identicalKeys, ['brand'])
+  assert.deepEqual(result.emptyKeys, ['greeting'])
+})
+
+test('strict mode flags short English UI labels while preserving recognized acronyms and exact equivalents', () => {
+  const source = { save: 'Save', undo: 'Undo', name: 'Name', edit: 'Edit', allCaps: 'SAVE', api: 'API', brand: 'Acme' }
+  const report = compareLocale(source, source, { strict: true, equivalents: { brand: 'Acme' } })
+  assert.deepEqual(report.shortKeys, ['save', 'undo', 'name', 'edit', 'allCaps'])
+})

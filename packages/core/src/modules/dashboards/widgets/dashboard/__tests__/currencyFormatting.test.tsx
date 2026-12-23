@@ -4,10 +4,10 @@
 import * as React from 'react'
 import { render, screen, waitFor } from '@testing-library/react'
 import type { DashboardWidgetComponentProps } from '@open-mercato/shared/modules/dashboard/widgets'
-import RevenueKpiWidget from '../revenue-kpi/widget.client'
-import { DEFAULT_SETTINGS as REVENUE_SETTINGS } from '../revenue-kpi/config'
-import TopCustomersWidget from '../top-customers/widget.client'
-import { DEFAULT_SETTINGS as TOP_CUSTOMERS_SETTINGS } from '../top-customers/config'
+import RevenueKpiWidget from '../../../../sales/widgets/dashboard/revenue-kpi/widget.client'
+import { DEFAULT_SETTINGS as REVENUE_SETTINGS } from '../../../../sales/widgets/dashboard/revenue-kpi/config'
+import TopCustomersWidget from '../../../../sales/widgets/dashboard/top-customers/widget.client'
+import { DEFAULT_SETTINGS as TOP_CUSTOMERS_SETTINGS } from '../../../../sales/widgets/dashboard/top-customers/config'
 
 const fetchWidgetDataMock = jest.fn()
 
@@ -31,6 +31,7 @@ jest.mock('@open-mercato/ui/backend/date-range', () => ({
   InlineDateRangeSelect: () => null,
   getComparisonLabelKey: () => ({ key: 'comparison', fallback: 'Previous period' }),
   isValidDateRangePreset: () => true,
+  resolveDateRange: () => ({ start: new Date('2026-10-01T00:00:00.000Z'), end: new Date('2026-10-31T23:59:59.999Z') }),
 }))
 
 jest.mock('@open-mercato/ui/backend/charts', () => {

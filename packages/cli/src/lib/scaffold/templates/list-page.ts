@@ -20,7 +20,7 @@ import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuarde
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 {{dateImport}}{{filterTypeImport}}{{statusImports}}
 type {{entityPascal}}Row = {
   id: string
@@ -82,7 +82,7 @@ export default function {{entityPascal}}ListPage() {
         setTotalIsCapped(result.totalIsCapped === true)
       } catch (error) {
         if (cancelled) return
-        getTelemetryRuntime()?.reportError(error, { module: '{{moduleId}}', code: '{{moduleId}}.list_load_failed' })
+        reportTelemetryError(error, { module: '{{moduleId}}', code: '{{moduleId}}.list_load_failed' })
         setLoadError(t('{{moduleId}}.list.loadError', 'Failed to load {{moduleTitleLower}}'))
       } finally {
         if (!cancelled) setIsLoading(false)

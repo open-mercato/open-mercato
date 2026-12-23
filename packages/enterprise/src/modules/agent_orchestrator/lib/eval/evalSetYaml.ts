@@ -15,9 +15,11 @@ export const EVAL_SET_YAML_MAX_ALIAS_COUNT = 0
 
 const FILE_KEY_ORDER = ['format', 'formatVersion', 'agentId', 'label', 'assertions', 'cases'] as const
 const ASSERTION_KEY_ORDER = ['key', 'scorerKey', 'type', 'severity', 'title', 'config'] as const
-const CASE_KEY_ORDER = ['key', 'name', 'input', 'expected', 'assertions', 'fixtures'] as const
+const CASE_KEY_ORDER = ['key', 'updatedAt', 'name', 'input', 'expected', 'assertions', 'fixtures', 'mocks'] as const
 const CASE_REF_KEY_ORDER = ['key', 'configOverride', 'disabled'] as const
 const FIXTURE_KEY_ORDER = ['tools', 'model'] as const
+const CASE_MOCKS_KEY_ORDER = ['match', 'tools'] as const
+const TOOL_MOCK_KEY_ORDER = ['id', 'tool', 'match', 'args', 'output', 'error', 'required'] as const
 
 type TextOptions = { maxBytes?: number; format?: EvalSetTextFormat | 'auto' }
 
@@ -63,10 +65,22 @@ function orderedCaseRef(entry: Record<string, unknown>): Record<string, unknown>
   return ordered(entry, CASE_REF_KEY_ORDER, new Set(['configOverride']))
 }
 
+function orderedToolMock(entry: Record<string, unknown>): Record<string, unknown> {
+  return ordered(entry, TOOL_MOCK_KEY_ORDER, new Set(['args', 'output']))
+}
+
+function orderedCaseMocks(entry: unknown): unknown {
+  if (!isPlainObject(entry)) return entry
+  return ordered(entry, CASE_MOCKS_KEY_ORDER, new Set(), {
+    tools: mapEach(orderedToolMock),
+  })
+}
+
 function orderedCase(entry: Record<string, unknown>): Record<string, unknown> {
   return ordered(entry, CASE_KEY_ORDER, new Set(['input', 'expected']), {
     assertions: mapEach(orderedCaseRef),
     fixtures: (fixtures) => (isPlainObject(fixtures) ? ordered(fixtures, FIXTURE_KEY_ORDER, new Set()) : fixtures),
+    mocks: orderedCaseMocks,
   })
 }
 

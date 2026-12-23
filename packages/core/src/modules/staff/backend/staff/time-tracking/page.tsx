@@ -37,6 +37,7 @@ import { Page, PageBody, PageHeader } from '@open-mercato/ui/backend/Page'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Progress } from '@open-mercato/ui/primitives/progress'
 import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
+import { formatDisplayTime } from '@open-mercato/ui/primitives/date-format'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
 import {
   Select,
@@ -108,6 +109,7 @@ type MyWorkProject = {
   myMinutes: number
   totalMinutes: number
   hourlyRate?: number | null
+  hourlyRateExact?: string | null
   currencyCode?: string | null
   budget: {
     kind: 'hours' | 'amount'
@@ -168,15 +170,7 @@ const EMPTY_PAYLOAD: MyWorkPayload = {
 
 function formatClockRange(entry: MyWorkEntry, locale?: string): string | null {
   if (!entry.startedAt || !entry.endedAt) return null
-  const format = (iso: string) => {
-    const parsed = new Date(iso)
-    if (Number.isNaN(parsed.getTime())) return ''
-    try {
-      return new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit', hour12: false }).format(parsed)
-    } catch {
-      return ''
-    }
-  }
+  const format = (iso: string) => formatDisplayTime(iso, locale) ?? ''
   const start = format(entry.startedAt)
   const end = format(entry.endedAt)
   return start && end ? `${start} – ${end}` : null
@@ -263,10 +257,11 @@ export default function TimeTrackingMyWorkPage() {
   // server fault as an empty account.
   const load = React.useCallback(async () => {
     try {
-      const result = await readApiResultOrThrow<MyWorkPayload>(MY_WORK_ENDPOINT, undefined, {
-        errorMessage: loadError,
-        fallback: EMPTY_PAYLOAD,
-      })
+      const result = await readApiResultOrThrow<MyWorkPayload>(
+        `${MY_WORK_ENDPOINT}?timeZone=${encodeURIComponent(Intl.DateTimeFormat().resolvedOptions().timeZone)}`,
+        undefined,
+        { errorMessage: loadError, fallback: EMPTY_PAYLOAD },
+      )
       setData({ ...EMPTY_PAYLOAD, ...result })
       setLoadState('ready')
     } catch (error) {
@@ -764,9 +759,9 @@ export default function TimeTrackingMyWorkPage() {
                           <p className="text-xs text-muted-foreground">
                             {[
                               project.customerName,
-                              project.hourlyRate != null && project.currencyCode
+                              (project.hourlyRateExact ?? project.hourlyRate) != null && project.currencyCode
                                 ? t('staff.time_tracking.myWork.projects.rate', '{rate}/h', {
-                                    rate: formatCurrency(project.hourlyRate, project.currencyCode) ?? '',
+                                    rate: formatCurrency(project.hourlyRateExact ?? project.hourlyRate, project.currencyCode) ?? '',
                                   })
                                 : null,
                             ]

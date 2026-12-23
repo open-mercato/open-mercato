@@ -4,11 +4,11 @@ import * as React from 'react'
 import { z } from 'zod'
 import { useQueryClient } from '@tanstack/react-query'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
-import { flashMutationError } from '../../lib/flashMutationError'
+import { flashMutationError, resolveWmsErrorCodeMessage } from '../../lib/flashMutationError'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { ComboboxInput } from '@open-mercato/ui/backend/inputs/ComboboxInput'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
-import { raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
+import { normalizeCrudServerError, raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { Button } from '@open-mercato/ui/primitives/button'
 import {
   Dialog,
@@ -31,13 +31,17 @@ import {
   resolveLocationLabel,
   resolveWarehouseLabel,
 } from './inventoryMutationLoaders'
+import { StagingLocationMissingHint, useStagingLocationsMissing } from './StagingLocationMissingHint'
 import type { WmsInventoryMutationAccess } from './useWmsInventoryMutationAccess'
+import { todayInZone } from '@open-mercato/ui/primitives/date-format'
 
 type CreateAsnDialogProps = {
   open: boolean
   onOpenChange: (open: boolean) => void
   access: WmsInventoryMutationAccess
   onCreated?: (asnId: string) => void
+  /** Button that opened the dialog. Focus returns here on close. */
+  openerRef?: React.RefObject<HTMLButtonElement | null>
 }
 
 type LineDraft = {
@@ -68,7 +72,13 @@ const EMPTY_LINE: LineDraft = {
   targetStagingLocationId: '',
 }
 
-export function CreateAsnDialog({ open, onOpenChange, access, onCreated }: CreateAsnDialogProps) {
+export function CreateAsnDialog({
+  open,
+  onOpenChange,
+  access,
+  onCreated,
+  openerRef,
+}: CreateAsnDialogProps) {
   const t = useT()
   const queryClient = useQueryClient()
   const formRef = React.useRef<HTMLFormElement>(null)
@@ -90,6 +100,16 @@ export function CreateAsnDialog({ open, onOpenChange, access, onCreated }: Creat
   const [fieldErrors, setFieldErrors] = React.useState<Record<string, string>>({})
   const [submitting, setSubmitting] = React.useState(false)
   const [labelCache, setLabelCache] = React.useState<Record<string, string>>({})
+  const stagingLocationsMissing = useStagingLocationsMissing(warehouseId, open)
+
+  const clearFieldError = React.useCallback((key: string) => {
+    setFieldErrors((current) => {
+      if (!(key in current)) return current
+      const next = { ...current }
+      delete next[key]
+      return next
+    })
+  }, [])
 
   const closeDialog = React.useCallback(() => {
     if (submitting) return
@@ -99,7 +119,7 @@ export function CreateAsnDialog({ open, onOpenChange, access, onCreated }: Creat
   React.useEffect(() => {
     if (!open) return
     setWarehouseId('')
-    setExpectedAt(new Date().toISOString().slice(0, 10))
+    setExpectedAt(todayInZone())
     setReferenceNumber('')
     setNotes('')
     setLines([{ ...EMPTY_LINE }])
@@ -201,7 +221,19 @@ export function CreateAsnDialog({ open, onOpenChange, access, onCreated }: Creat
         closeDialog()
         if (asnId) onCreated?.(asnId)
       } catch (error) {
-        flashMutationError(error, t('wms.backend.asns.create.errors.submit', 'Failed to create ASN.'), t)
+        const { fieldErrors: serverErrors } = normalizeCrudServerError(error)
+        const stagingErrors = Object.entries(serverErrors ?? {}).filter(([field]) =>
+          /^lines\.\d+\.targetStagingLocationId$/.test(field),
+        )
+        if (stagingErrors.length > 0) {
+          setFieldErrors(Object.fromEntries(stagingErrors.map(([field, code]) => [
+            field,
+            resolveWmsErrorCodeMessage({ error: code }, t) ??
+              t('wms.backend.asns.create.errors.stagingUnavailable', 'This staging location is no longer available.'),
+          ])))
+        } else {
+          flashMutationError(error, t('wms.backend.asns.create.errors.submit', 'Failed to create ASN.'), t)
+        }
       } finally {
         setSubmitting(false)
       }
@@ -224,22 +256,26 @@ export function CreateAsnDialog({ open, onOpenChange, access, onCreated }: Creat
 
   const handleKeyDown = React.useCallback(
     (event: React.KeyboardEvent<HTMLDivElement>) => {
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        closeDialog()
-        return
-      }
       if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
         event.preventDefault()
         if (!submitting) void handleSubmit()
       }
     },
-    [closeDialog, handleSubmit, submitting],
+    [handleSubmit, submitting],
   )
 
   return (
     <Dialog open={open} onOpenChange={(next) => (next ? onOpenChange(true) : closeDialog())}>
-      <DialogContent className="max-w-xl gap-0 overflow-hidden p-0" onKeyDown={handleKeyDown}>
+      <DialogContent
+        className="max-w-xl gap-0 overflow-hidden p-0"
+        onKeyDown={handleKeyDown}
+        onCloseAutoFocus={(event) => {
+          const opener = openerRef?.current
+          if (!opener) return
+          event.preventDefault()
+          opener.focus()
+        }}
+      >
         <div className="border-b px-6 py-4 pr-12">
           <DialogHeader className="space-y-1 text-left">
             <DialogTitle>{t('wms.backend.asns.create.dialog.title', 'Create ASN')}</DialogTitle>
@@ -261,7 +297,16 @@ export function CreateAsnDialog({ open, onOpenChange, access, onCreated }: Creat
             >
               <ComboboxInput
                 value={warehouseId}
-                onChange={setWarehouseId}
+                onChange={(next) => {
+                  if (next === warehouseId) return
+                  setWarehouseId(next)
+                  setLines((current) => current.map((line) => ({ ...line, targetStagingLocationId: '' })))
+                  setFieldErrors((current) => Object.fromEntries(
+                    Object.entries(current).filter(([field]) =>
+                      field !== 'warehouseId' && !field.endsWith('.targetStagingLocationId'),
+                    ),
+                  ))
+                }}
                 loadSuggestions={async (query) => loadWarehouseOptions(query)}
                 resolveLabel={resolveOptionLabel}
                 placeholder={t('wms.backend.asns.create.form.warehousePlaceholder', 'Select warehouse')}
@@ -279,7 +324,10 @@ export function CreateAsnDialog({ open, onOpenChange, access, onCreated }: Creat
                 <Input
                   type="date"
                   value={expectedAt}
-                  onChange={(event) => setExpectedAt(event.target.value)}
+                  onChange={(event) => {
+                    setExpectedAt(event.target.value)
+                    clearFieldError('expectedAt')
+                  }}
                   disabled={submitting}
                 />
               </FormField>
@@ -289,7 +337,10 @@ export function CreateAsnDialog({ open, onOpenChange, access, onCreated }: Creat
               >
                 <Input
                   value={referenceNumber}
-                  onChange={(event) => setReferenceNumber(event.target.value)}
+                  onChange={(event) => {
+                    setReferenceNumber(event.target.value)
+                    clearFieldError('referenceNumber')
+                  }}
                   disabled={submitting}
                   placeholder={t('wms.backend.asns.create.form.referencePlaceholder', 'PO / ASN ref')}
                 />
@@ -299,7 +350,10 @@ export function CreateAsnDialog({ open, onOpenChange, access, onCreated }: Creat
             <FormField label={t('wms.backend.asns.create.form.notes', 'Notes')} error={fieldErrors.notes}>
               <Textarea
                 value={notes}
-                onChange={(event) => setNotes(event.target.value)}
+                onChange={(event) => {
+                  setNotes(event.target.value)
+                  clearFieldError('notes')
+                }}
                 disabled={submitting}
                 rows={2}
               />
@@ -336,6 +390,7 @@ export function CreateAsnDialog({ open, onOpenChange, access, onCreated }: Creat
                             itemIndex === index ? { ...item, catalogVariantId: next.trim() } : item,
                           ),
                         )
+                        clearFieldError(`lines.${index}.catalogVariantId`)
                       }}
                       loadSuggestions={async (query) => loadCatalogVariantOptions(query)}
                       resolveLabel={resolveOptionLabel}
@@ -366,6 +421,7 @@ export function CreateAsnDialog({ open, onOpenChange, access, onCreated }: Creat
                               : item,
                           ),
                         )
+                        clearFieldError(`lines.${index}.expectedQty`)
                       }}
                       disabled={submitting}
                     />
@@ -376,8 +432,14 @@ export function CreateAsnDialog({ open, onOpenChange, access, onCreated }: Creat
                     className="sm:col-span-3"
                   >
                     <ComboboxInput
+                      key={warehouseId}
                       value={line.targetStagingLocationId}
                       onChange={(next) => {
+                        setFieldErrors((current) => {
+                          const nextErrors = { ...current }
+                          delete nextErrors[`lines.${index}.targetStagingLocationId`]
+                          return nextErrors
+                        })
                         setLines((current) =>
                           current.map((item, itemIndex) =>
                             itemIndex === index
@@ -400,6 +462,7 @@ export function CreateAsnDialog({ open, onOpenChange, access, onCreated }: Creat
                   </FormField>
                 </div>
               ))}
+              {stagingLocationsMissing ? <StagingLocationMissingHint /> : null}
               {fieldErrors.lines ? (
                 <p className="text-sm text-status-error-text">{fieldErrors.lines}</p>
               ) : null}

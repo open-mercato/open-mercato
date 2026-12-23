@@ -72,9 +72,10 @@ function makeCtx(em: ReturnType<typeof makeEm>, de: ReturnType<typeof makeDataEn
   return {
     container: {
       resolve: (token: string) => {
+        if (token === 'rbacService') return { loadAcl: async () => ({ isSuperAdmin: true }) }
         if (token === 'em') return em
         if (token === 'dataEngine') return de
-        if (token === 'kmsService') return { isHealthy: () => false }
+        if (token === 'tenantEncryptionService') return { requireWriteDek: async () => null }
         throw new Error(`[internal] Unexpected DI token: ${token}`)
       },
     },
@@ -119,7 +120,7 @@ describe('directory tenant commands — global query-index scope (#4906)', () =>
     await handler.execute({ name: 'Acme' }, makeCtx(makeEm(), de))
 
     const identifiers = lastEmittedIdentifiers()
-    expect(identifiers).toEqual({ id: TENANT_ID, organizationId: null, tenantId: null })
+    expect(identifiers).toEqual({ id: expect.stringMatching(/^[0-9a-f-]{36}$/), organizationId: null, tenantId: null })
     expect(resolveScopeForEmittedIdentifiers(identifiers)).toEqual({ organizationId: null, tenantId: null })
   })
 

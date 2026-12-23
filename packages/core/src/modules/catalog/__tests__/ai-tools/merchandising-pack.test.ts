@@ -17,6 +17,11 @@ const findOneWithDecryptionMock = jest.fn()
 const loadCustomFieldValuesMock = jest.fn()
 const loadCustomFieldDefinitionIndexMock = jest.fn()
 
+jest.mock('@open-mercato/core/modules/directory/utils/aiToolScope', () => ({
+  ...jest.requireActual('@open-mercato/core/modules/directory/utils/aiToolScope'),
+  resolveAiToolScope: require('./shared').resolveFixtureAiToolScope,
+}))
+
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: (...args: unknown[]) => findWithDecryptionMock(...args),
   findOneWithDecryption: (...args: unknown[]) => findOneWithDecryptionMock(...args),
@@ -65,10 +70,22 @@ function makeCtxWithSearch(overrides: {
   const queryEngine = {
     query: jest.fn().mockResolvedValue({ items: [], total: 0 }),
   }
+  const attachmentService = { describeScoped: jest.fn().mockResolvedValue(undefined) }
+  const userFeatures = ['catalog.products.view', 'catalog.categories.view', 'catalog.settings.manage']
+  const rbacService = {
+    loadAcl: jest.fn().mockResolvedValue({ isSuperAdmin: false, organizations: null, features: userFeatures }),
+    loadOrganizationAcls: jest.fn(async (_userId: string, _tenantId: string, orgIds: readonly string[] | null) => {
+      const targets = orgIds ?? ['org-1']
+      return new Map(targets.map((orgId) => [orgId, { isSuperAdmin: false, organizations: null, features: userFeatures }]))
+    }),
+    getEffectiveFeatures: jest.fn().mockResolvedValue(userFeatures),
+  }
   const container = {
     resolve: jest.fn((name: string) => {
       if (name === 'em') return em
+      if (name === 'attachmentService') return attachmentService
       if (name === 'queryEngine') return queryEngine
+      if (name === 'rbacService') return rbacService
       if (name === 'searchService') {
         if (overrides.searchService === null) throw new Error('no searchService')
         return overrides.searchService ?? { search: jest.fn().mockResolvedValue([]) }
@@ -85,7 +102,7 @@ function makeCtxWithSearch(overrides: {
     organizationId: 'org-1',
     userId: 'user-1',
     container: container as any,
-    userFeatures: ['catalog.products.view', 'catalog.categories.view', 'catalog.settings.manage'],
+    userFeatures,
     isSuperAdmin: false,
     em,
     queryEngine,
@@ -139,12 +156,34 @@ describe('catalog.search_products', () => {
     const result = (await tool.handler({ q: 'alpha' }, ctx as any)) as Record<string, unknown>
     expect(search).toHaveBeenCalledWith('alpha', expect.objectContaining({
       tenantId: 'tenant-1',
-      organizationId: 'org-1',
+      organizationIds: ['org-1'],
       entityTypes: ['catalog:catalog_product'],
+      accessSubject: {
+        kind: 'principal',
+        userId: 'user-1',
+        tenantId: 'tenant-1',
+        apiKeyId: null,
+        requiredFeatures: ['catalog.products.view'],
+        effectiveOrganizationId: 'org-1',
+      },
     }))
     expect(result.source).toBe('search_service')
     const items = result.items as Array<Record<string, unknown>>
     expect(items.map((entry) => entry.id)).toEqual(['p1'])
+  })
+
+  it('builds an api key access subject for key-authenticated calls', async () => {
+    const search = jest.fn().mockResolvedValue([])
+    const ctx = makeCtxWithSearch({ searchService: { search } })
+    ;(ctx as Record<string, unknown>).principalApiKeyId = 'key-1'
+    ;(ctx as Record<string, unknown>).apiKeyUserId = 'user-1'
+    await tool.handler({ q: 'alpha' }, ctx as any)
+    expect(search).toHaveBeenCalledWith('alpha', expect.objectContaining({
+      accessSubject: expect.objectContaining({
+        apiKeyId: 'key-1',
+        requiredFeatures: ['catalog.products.view'],
+      }),
+    }))
   })
 
   it('routes to the query engine when q is empty', async () => {
@@ -171,26 +210,31 @@ describe('catalog.search_products', () => {
     const [entityType, queryArg] = ctx.queryEngine.query.mock.calls[0]
     expect(entityType).toBe('catalog:catalog_product')
     expect(queryArg.tenantId).toBe('tenant-1')
-    expect(queryArg.organizationId).toBe('org-1')
+    expect(queryArg.organizationIds).toEqual(['org-1'])
     expect(result.source).toBe('query_engine')
   })
 
-  it('forwards tenantId to findWithDecryption so hydration is tenant-scoped', async () => {
-    // Post-PR #1593: cross-tenant isolation on the query-engine path is
-    // enforced at two layers (queryEngine.query scope + findWithDecryption
-    // tenantId filter). The tool itself no longer filters in-process —
-    // verify the tenantId is correctly threaded into findWithDecryption.
-    const ctx = makeCtxWithSearch({ searchService: { search: jest.fn() } })
+  it('passes the same organization allowlist to search, query, and hydration without a selection', async () => {
+    const search = jest.fn().mockResolvedValue([
+      { entityId: 'catalog:catalog_product', recordId: 'p1', score: 1, source: 'fulltext' },
+    ])
+    const ctx = {
+      ...makeCtxWithSearch({ searchService: { search } }),
+      organizationId: null,
+      allowedOrganizationIds: ['org-1'],
+    }
     ctx.queryEngine.query.mockResolvedValue({ items: [{ id: 'p1' }], total: 1 })
     findWithDecryptionMock.mockResolvedValue([
-      { id: 'p1', tenantId: 'tenant-1', organizationId: 'org-1', title: 'Alpha', productType: 'simple', createdAt: new Date(), updatedAt: new Date() },
+      { id: 'p1', tenantId: 'tenant-1', organizationId: 'org-1', title: 'Sample', productType: 'simple' },
     ])
-    const result = (await tool.handler({}, ctx as any)) as Record<string, unknown>
-    const items = result.items as Array<Record<string, unknown>>
-    expect(items.map((entry) => entry.id)).toEqual(['p1'])
-    // findWithDecryption receives { tenantId, id: { $in: [...] }, deletedAt: null }
-    const whereArg = findWithDecryptionMock.mock.calls[0][2]
-    expect(whereArg.tenantId).toBe('tenant-1')
+    const result = await tool.handler({ q: 'sample' }, ctx as any)
+    const isolation = { tenantId: 'tenant-1', organizationIds: ['org-1'] }
+    expect(search).toHaveBeenCalledWith('sample', expect.objectContaining(isolation))
+    expect(ctx.queryEngine.query).toHaveBeenCalledWith('catalog:catalog_product', expect.objectContaining(isolation))
+    expect(findWithDecryptionMock.mock.calls[0][2]).toMatchObject({
+      tenantId: 'tenant-1', organizationId: { $in: ['org-1'] },
+    })
+    expect(result).toMatchObject({ items: [expect.objectContaining({ id: 'p1' })], total: 1 })
   })
 
   it('returns empty short-circuit when the search service yields zero hits', async () => {
@@ -322,6 +366,9 @@ describe('catalog.get_product_media', () => {
       {
         id: 'att-1',
         tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        entityId: 'catalog:catalog_product',
+        recordId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
         fileName: 'hero.jpg',
         mimeType: 'image/jpeg',
         fileSize: 1024,
@@ -459,5 +506,43 @@ describe('catalog.list_price_kinds (D18)', () => {
     const ctx = makeCtxWithSearch()
     const noTenant = { ...ctx, tenantId: null }
     await expect(tool.handler({}, noTenant as any)).rejects.toThrow(/Tenant context is required/)
+  })
+})
+
+describe('catalog.pricing.view enforcement in merchandising tools (#11670)', () => {
+  it('blocks priceMin/priceMax filtering in catalog.search_products without querying prices', async () => {
+    findWithDecryptionMock.mockReset()
+    const tool = findTool('catalog.search_products')
+    const ctx = makeCtxWithSearch()
+    const result = (await tool.handler({ priceMin: 10, priceMax: 50 }, ctx as any)) as Record<string, unknown>
+    expect(result.items).toEqual([])
+    expect(result.total).toBe(0)
+    expect(findWithDecryptionMock).not.toHaveBeenCalled()
+  })
+
+  it('omits bundle prices without querying prices in catalog.get_product_bundle', async () => {
+    findOneWithDecryptionMock.mockReset()
+    findWithDecryptionMock.mockReset()
+    loadCustomFieldValuesMock.mockReset()
+    loadCustomFieldDefinitionIndexMock.mockReset()
+    const productId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+    findOneWithDecryptionMock.mockResolvedValue({
+      id: productId,
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      title: 'Widget',
+      productType: 'simple',
+      isActive: true,
+    })
+    findWithDecryptionMock.mockResolvedValue([])
+    loadCustomFieldValuesMock.mockResolvedValue({})
+    loadCustomFieldDefinitionIndexMock.mockResolvedValue(new Map())
+    const tool = findTool('catalog.get_product_bundle')
+    const ctx = makeCtxWithSearch()
+    const result = (await tool.handler({ productId }, ctx as any)) as Record<string, unknown>
+    expect(result.found).toBe(true)
+    expect(result.prices).toEqual({ all: [], best: null })
+    expect(findWithDecryptionMock).toHaveBeenCalledTimes(5)
+    expect(findWithDecryptionMock.mock.calls.some(([, entity]) => entity?.name === 'CatalogProductPrice')).toBe(false)
   })
 })

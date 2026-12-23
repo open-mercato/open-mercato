@@ -1,13 +1,16 @@
-// @ts-nocheck
-
+import { randomUUID } from 'crypto'
 import { registerCommand, type CommandHandler } from '@open-mercato/shared/lib/commands'
-import { LockMode } from '@mikro-orm/core'
+import { LockMode, type OptionalProps, type RequiredEntityData } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, forbidden, isUniqueViolation, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { loadCustomFieldValues } from '@open-mercato/shared/lib/crud/custom-fields'
-import { normalizeCustomFieldResponse } from '@open-mercato/shared/lib/custom-fields/normalize'
-import { setRecordCustomFields } from '@open-mercato/core/modules/entities/lib/helpers'
+import { loadSnapshotCustomFields } from '../lib/snapshotCustomFields'
+import {
+  normalizeCustomFieldResponse,
+  normalizeCustomFieldValues,
+} from '@open-mercato/shared/lib/custom-fields/normalize'
+import { setRecordCustomFields, setRecordCustomFieldsBatch } from '@open-mercato/core/modules/entities/lib/helpers'
+import { CustomFieldValue } from '@open-mercato/core/modules/entities/data/entities'
 import { E } from '#generated/entities.ids.generated'
 import {
   SalesInvoice,
@@ -16,6 +19,7 @@ import {
   SalesPayment,
   SalesPaymentAllocation,
   SalesPaymentMethod,
+  SalesPaymentOperationKey,
 } from '../data/entities'
 import {
   paymentCreateSchema,
@@ -44,8 +48,24 @@ import {
   type DecimalValue,
 } from '@open-mercato/shared/lib/decimal'
 import { resolveDictionaryEntryValue } from '../lib/dictionaries'
+import {
+  PAYMENT_OPERATION_KEY_INDEX,
+  findPaymentOperationKey,
+  isPaymentOperationKeyViolation,
+  relinkPaymentOperationKey,
+  resolvePaymentOperationKeyReplay,
+  retirePaymentOperationKeys,
+} from '../lib/paymentOperationKeys'
 import { PAYMENT_EXACT_AMOUNT_FIELDS } from '../lib/exactAmountFields'
 import { assertOrderCanBeCancelled, isCancelledOrderStatus } from '../lib/orderCancellationGuard'
+import {
+  applyOrderStatusTransitionState,
+  emitOrderLifecycleEventsForTransition,
+  notifyStaffOfCreatedOrder,
+  type OrderStatusTransition,
+} from '../lib/orderLifecycleEvents'
+import { assertRecurringOrderStatusAllowed } from '../lib/recurringOrderGuard'
+import { hasRecurringPeriods } from '../lib/recurrenceStore'
 import { resolveRedoSnapshot } from '@open-mercato/shared/lib/commands/redo'
 import { invalidateCrudCache } from '@open-mercato/shared/lib/crud/cache'
 import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
@@ -56,6 +76,9 @@ import { resolveNotificationService } from '../../notifications/lib/notification
 import { buildFeatureNotificationFromType } from '../../notifications/lib/notificationBuilder'
 import { notificationTypes } from '../notifications'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { createMoney, resolveCurrency, type Currency } from '@open-mercato/shared/lib/money'
+import { moneyToColumns } from '@open-mercato/shared/lib/db/moneyColumns'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('sales')
 
@@ -67,15 +90,18 @@ export type PaymentAllocationSnapshot = {
   amountExact?: string
   currencyCode: string
   metadata: Record<string, unknown> | null
+  customFields?: Record<string, unknown> | null
 }
 
 export type PaymentSnapshot = {
   id: string
+  createdAt?: string
   orderId: string | null
   organizationId: string
   tenantId: string
   paymentMethodId: string | null
   paymentReference: string | null
+  operationKey?: string | null
   statusEntryId: string | null
   status: string | null
   amount: number
@@ -100,6 +126,12 @@ type PaymentUndoPayload = {
   orderPaymentMethodCodeBefore?: string | null
 }
 
+type SalesPaymentWithTimestampDefaults = SalesPayment & {
+  [OptionalProps]?: 'createdAt' | 'updatedAt'
+}
+
+type PaymentCustomFields = Parameters<typeof setRecordCustomFields>[1]['values']
+
 function toExactDecimal(value: unknown): DecimalValue {
   return parseDecimal(value) ?? toDecimal(0)
 }
@@ -122,8 +154,34 @@ const toNumber = (value: unknown): number => {
   return 0
 }
 
-const normalizeCustomFieldsInput = (input: unknown): Record<string, unknown> =>
-  input && typeof input === 'object' && !Array.isArray(input) ? (input as Record<string, unknown>) : {}
+const normalizeCustomFieldsInput = (input: unknown): PaymentCustomFields =>
+  input && typeof input === 'object' && !Array.isArray(input) ? (input as PaymentCustomFields) : {}
+
+function readLegacyId(record: object, key: 'order_id' | 'invoice_id' | 'custom_field_set_id'): string | null {
+  const value: unknown = Reflect.get(record, key)
+  return typeof value === 'string' ? value : null
+}
+
+// Mirrors setRecordCustomFields' own tenant reconciliation (entities/lib/helpers.ts):
+// a purge of a record's custom field values must not reach across tenants, while still
+// reconciling instance-global (NULL tenant) rows the way every reader does.
+const tenantReconciliationFilter = (tenantId: string | null | undefined) => ({
+  $or: [{ tenantId }, { tenantId: null }],
+})
+
+async function purgeRecordCustomFieldValues(
+  em: EntityManager,
+  entityId: string,
+  recordIds: string[],
+  tenantId: string | null | undefined,
+): Promise<void> {
+  if (!recordIds.length) return
+  await em.nativeDelete(CustomFieldValue, {
+    entityId,
+    recordId: { $in: recordIds },
+    ...tenantReconciliationFilter(tenantId),
+  })
+}
 
 const paymentCrudEvents: CrudEventsConfig = {
   module: 'sales',
@@ -158,57 +216,73 @@ export async function loadPaymentSnapshot(em: EntityManager, id: string, scope?:
     scope,
   )
   if (!payment) return null
-  const allocations: PaymentAllocationSnapshot[] = Array.from(payment.allocations ?? []).map((allocation) => ({
-    id: allocation.id,
-    orderId:
-      typeof allocation.order === 'string'
-        ? allocation.order
-        : allocation.order?.id ?? (allocation as any).order_id ?? null,
-    invoiceId:
-      typeof allocation.invoice === 'string'
-        ? allocation.invoice
-        : allocation.invoice?.id ?? (allocation as any).invoice_id ?? null,
-    amount: toNumber(allocation.amount),
-    amountExact: toNumericString(allocation.amount) ?? '0',
-    currencyCode: allocation.currencyCode,
-    metadata: allocation.metadata ? cloneJson(allocation.metadata) : null,
-  }))
-  const customFieldValues = await loadCustomFieldValues({
-    em,
-    entityId: E.sales.sales_payment,
-    recordIds: [payment.id],
-    tenantIdByRecord: { [payment.id]: payment.tenantId ?? null },
-    organizationIdByRecord: { [payment.id]: payment.organizationId ?? null },
+  return (await buildPaymentSnapshots(em, [payment]))[0]
+}
+
+export async function buildPaymentSnapshots(em: EntityManager, payments: SalesPayment[]): Promise<PaymentSnapshot[]> {
+  const entries = payments.map((payment) => ({ payment, allocationEntities: Array.from(payment.allocations ?? []) }))
+  const allocationRows = entries.flatMap(({ payment, allocationEntities }) =>
+    allocationEntities.map(({ id }) => ({ id, tenantId: payment.tenantId, organizationId: payment.organizationId })),
+  )
+  const allocationCustomFieldValues = await loadSnapshotCustomFields(em, E.sales.sales_payment_allocation, allocationRows)
+  const customFieldValues = await loadSnapshotCustomFields(em, E.sales.sales_payment, payments)
+  return entries.map(({ payment, allocationEntities }) => {
+    const allocations: PaymentAllocationSnapshot[] = allocationEntities.map((allocation) => {
+      const normalizedAllocationCustomFields = normalizeCustomFieldResponse(allocationCustomFieldValues[allocation.id])
+      return {
+        id: allocation.id,
+        orderId:
+          typeof allocation.order === 'string'
+            ? allocation.order
+            : allocation.order?.id ?? readLegacyId(allocation, 'order_id'),
+        invoiceId:
+          typeof allocation.invoice === 'string'
+            ? allocation.invoice
+            : allocation.invoice?.id ?? readLegacyId(allocation, 'invoice_id'),
+        amount: toNumber(allocation.amount),
+        amountExact: toNumericString(allocation.amount) ?? '0',
+        currencyCode: allocation.currencyCode,
+        metadata: allocation.metadata ? cloneJson(allocation.metadata) : null,
+        customFields:
+          normalizedAllocationCustomFields && Object.keys(normalizedAllocationCustomFields).length
+            ? normalizedAllocationCustomFields
+            : null,
+      }
+    })
+    const customFields = customFieldValues[payment.id]
+    const normalizedCustomFields =
+      customFields && Object.keys(customFields).length ? customFields : null
+    return {
+      id: payment.id,
+      createdAt: payment.createdAt?.toISOString(),
+      orderId: typeof payment.order === 'string' ? payment.order : payment.order?.id ?? null,
+      organizationId: payment.organizationId,
+      tenantId: payment.tenantId,
+      paymentMethodId:
+        typeof payment.paymentMethod === 'string'
+          ? payment.paymentMethod
+          : payment.paymentMethod?.id ?? null,
+      paymentReference: payment.paymentReference ?? null,
+      // Only keyed payments carry the field, so an unkeyed snapshot stays equal to one
+      // logged before the key existed (the order-graph undo compares them).
+      ...(payment.operationKey ? { operationKey: payment.operationKey } : {}),
+      statusEntryId: payment.statusEntryId ?? null,
+      status: payment.status ?? null,
+      amount: toNumber(payment.amount),
+      amountExact: toNumericString(payment.amount) ?? '0',
+      currencyCode: payment.currencyCode,
+      capturedAmount: toNumber(payment.capturedAmount),
+      capturedAmountExact: toNumericString(payment.capturedAmount) ?? '0',
+      refundedAmount: toNumber(payment.refundedAmount),
+      refundedAmountExact: toNumericString(payment.refundedAmount) ?? '0',
+      receivedAt: payment.receivedAt ? payment.receivedAt.toISOString() : null,
+      capturedAt: payment.capturedAt ? payment.capturedAt.toISOString() : null,
+      metadata: payment.metadata ? cloneJson(payment.metadata) : null,
+      customFields: normalizedCustomFields,
+      customFieldSetId: payment.customFieldSetId ?? readLegacyId(payment, 'custom_field_set_id'),
+      allocations,
+    }
   })
-  const customFields = customFieldValues[payment.id]
-  const normalizedCustomFields =
-    customFields && Object.keys(customFields).length ? customFields : null
-  return {
-    id: payment.id,
-    orderId: typeof payment.order === 'string' ? payment.order : payment.order?.id ?? null,
-    organizationId: payment.organizationId,
-    tenantId: payment.tenantId,
-    paymentMethodId:
-      typeof payment.paymentMethod === 'string'
-        ? payment.paymentMethod
-        : payment.paymentMethod?.id ?? null,
-    paymentReference: payment.paymentReference ?? null,
-    statusEntryId: payment.statusEntryId ?? null,
-    status: payment.status ?? null,
-    amount: toNumber(payment.amount),
-    amountExact: toNumericString(payment.amount) ?? '0',
-    currencyCode: payment.currencyCode,
-    capturedAmount: toNumber(payment.capturedAmount),
-    capturedAmountExact: toNumericString(payment.capturedAmount) ?? '0',
-    refundedAmount: toNumber(payment.refundedAmount),
-    refundedAmountExact: toNumericString(payment.refundedAmount) ?? '0',
-    receivedAt: payment.receivedAt ? payment.receivedAt.toISOString() : null,
-    capturedAt: payment.capturedAt ? payment.capturedAt.toISOString() : null,
-    metadata: payment.metadata ? cloneJson(payment.metadata) : null,
-    customFields: normalizedCustomFields,
-    customFieldSetId: (payment as any).customFieldSetId ?? (payment as any).custom_field_set_id ?? null,
-    allocations,
-  }
 }
 
 export async function restorePaymentSnapshot(em: EntityManager, snapshot: PaymentSnapshot): Promise<void> {
@@ -216,34 +290,43 @@ export async function restorePaymentSnapshot(em: EntityManager, snapshot: Paymen
   const methodRef = snapshot.paymentMethodId
     ? em.getReference(SalesPaymentMethod, snapshot.paymentMethodId)
     : null
-  const entity =
-    (await findOneWithDecryption(em, SalesPayment, { id: snapshot.id }, {}, { tenantId: snapshot.tenantId, organizationId: snapshot.organizationId })) ??
-    em.create(SalesPayment, {
-      id: snapshot.id,
-      createdAt: new Date(),
-      organizationId: snapshot.organizationId,
-      tenantId: snapshot.tenantId,
-    })
-  entity.order = orderRef
-  entity.paymentMethod = methodRef
-  entity.organizationId = snapshot.organizationId
-  entity.tenantId = snapshot.tenantId
-  entity.paymentReference = snapshot.paymentReference
-  entity.statusEntryId = snapshot.statusEntryId
-  entity.status = snapshot.status
-  entity.amount = exactAmountString(snapshot.amountExact, snapshot.amount) ?? '0'
-  entity.currencyCode = snapshot.currencyCode
-  entity.capturedAmount = exactAmountString(snapshot.capturedAmountExact, snapshot.capturedAmount) ?? '0'
-  entity.refundedAmount = exactAmountString(snapshot.refundedAmountExact, snapshot.refundedAmount) ?? '0'
-  entity.receivedAt = snapshot.receivedAt ? new Date(snapshot.receivedAt) : null
-  entity.capturedAt = snapshot.capturedAt ? new Date(snapshot.capturedAt) : null
-  entity.metadata = snapshot.metadata ? cloneJson(snapshot.metadata) : null
-  entity.customFieldSetId =
-    (snapshot as any).customFieldSetId ?? (snapshot as any).custom_field_set_id ?? null
-  entity.updatedAt = new Date()
+  const existing = await findOneWithDecryption(em, SalesPayment, { id: snapshot.id }, {}, { tenantId: snapshot.tenantId, organizationId: snapshot.organizationId })
+  const restoredAt = new Date()
+  const values = {
+    order: orderRef,
+    paymentMethod: methodRef,
+    organizationId: snapshot.organizationId,
+    tenantId: snapshot.tenantId,
+    paymentReference: snapshot.paymentReference,
+    // Snapshots written before the key existed carry no field: leave the column as it is.
+    ...(snapshot.operationKey !== undefined ? { operationKey: snapshot.operationKey } : {}),
+    statusEntryId: snapshot.statusEntryId,
+    status: snapshot.status,
+    amount: exactAmountString(snapshot.amountExact, snapshot.amount) ?? '0',
+    currencyCode: snapshot.currencyCode,
+    capturedAmount: exactAmountString(snapshot.capturedAmountExact, snapshot.capturedAmount) ?? '0',
+    refundedAmount: exactAmountString(snapshot.refundedAmountExact, snapshot.refundedAmount) ?? '0',
+    receivedAt: snapshot.receivedAt ? new Date(snapshot.receivedAt) : null,
+    capturedAt: snapshot.capturedAt ? new Date(snapshot.capturedAt) : null,
+    metadata: snapshot.metadata ? cloneJson(snapshot.metadata) : null,
+    customFieldSetId: snapshot.customFieldSetId ?? readLegacyId(snapshot, 'custom_field_set_id'),
+    updatedAt: restoredAt,
+  } satisfies RequiredEntityData<SalesPaymentWithTimestampDefaults>
+  const entity = existing
+    ? Object.assign(existing, values)
+    : em.create<SalesPaymentWithTimestampDefaults>(SalesPayment, { id: snapshot.id, createdAt: snapshot.createdAt ? new Date(snapshot.createdAt) : restoredAt, ...values })
   await em.flush()
+  if (entity.operationKey && snapshot.orderId) {
+    await relinkPaymentOperationKey(em, {
+      tenantId: snapshot.tenantId,
+      organizationId: snapshot.organizationId,
+      orderId: snapshot.orderId,
+      operationKey: entity.operationKey,
+      paymentId: entity.id,
+    })
+  }
 
-  if ((snapshot as any).customFields !== undefined) {
+  if (snapshot.customFields !== undefined) {
     await setRecordCustomFields(em, {
       entityId: E.sales.sales_payment,
       recordId: entity.id,
@@ -251,14 +334,21 @@ export async function restorePaymentSnapshot(em: EntityManager, snapshot: Paymen
       tenantId: entity.tenantId,
       values:
         snapshot.customFields && typeof snapshot.customFields === 'object'
-          ? normalizeCustomFieldResponse(snapshot.customFields as Record<string, unknown>) ?? {}
+          ? normalizeCustomFieldsInput(normalizeCustomFieldResponse(snapshot.customFields))
           : {},
     })
   }
 
   const existingAllocations = await findWithDecryption(em, SalesPaymentAllocation, { payment: entity }, {}, { tenantId: snapshot.tenantId, organizationId: snapshot.organizationId })
+  await purgeRecordCustomFieldValues(
+    em,
+    E.sales.sales_payment_allocation,
+    existingAllocations.map((allocation) => allocation.id),
+    snapshot.tenantId,
+  )
   existingAllocations.forEach((allocation) => em.remove(allocation))
-  snapshot.allocations.forEach((allocation) => {
+  const allocationCustomFieldEntries: Array<{ recordId: string; values: PaymentCustomFields }> = []
+  for (const allocation of snapshot.allocations) {
     const order =
       allocation.orderId && typeof allocation.orderId === 'string'
         ? em.getReference(SalesOrder, allocation.orderId)
@@ -268,6 +358,7 @@ export async function restorePaymentSnapshot(em: EntityManager, snapshot: Paymen
         ? em.getReference(SalesInvoice, allocation.invoiceId)
         : null
     const newAllocation = em.create(SalesPaymentAllocation, {
+      id: allocation.id ?? randomUUID(),
       payment: entity,
       order,
       invoice,
@@ -278,7 +369,24 @@ export async function restorePaymentSnapshot(em: EntityManager, snapshot: Paymen
       metadata: allocation.metadata ? cloneJson(allocation.metadata) : null,
     })
     em.persist(newAllocation)
-  })
+    const allocationCustomFields = allocation.customFields
+    if (allocationCustomFields && typeof allocationCustomFields === 'object' && Object.keys(allocationCustomFields).length) {
+      allocationCustomFieldEntries.push({
+        recordId: newAllocation.id,
+        values: normalizeCustomFieldsInput(normalizeCustomFieldValues(allocationCustomFields)),
+      })
+    }
+  }
+  // ONE definition lookup and ONE flush for every restored allocation's custom
+  // fields, instead of N (#10904 review / #10912).
+  if (allocationCustomFieldEntries.length) {
+    await setRecordCustomFieldsBatch(em, {
+      entityId: E.sales.sales_payment_allocation,
+      organizationId: snapshot.organizationId,
+      tenantId: snapshot.tenantId,
+      items: allocationCustomFieldEntries,
+    })
+  }
   em.persist(entity)
 }
 
@@ -289,11 +397,14 @@ export function paymentCountsTowardOrderBalance(payment: Pick<SalesPayment, 'sta
   return !NON_SETTLING_PAYMENT_STATUSES.has(status)
 }
 
+type OrderPaymentTotals = { paidTotalAmount: number; refundedTotalAmount: number; outstandingAmount: number }
+type ExactOrderPaymentTotals = OrderPaymentTotals & Record<`${keyof OrderPaymentTotals}Exact`, string>
+
 export async function recomputeOrderPaymentTotals(
   em: EntityManager,
   order: SalesOrder,
   options?: { lock?: boolean }
-): Promise<{ paidTotalAmount: number; refundedTotalAmount: number; outstandingAmount: number }> {
+): Promise<OrderPaymentTotals> {
   const orderId = order.id
   const scope = { organizationId: order.organizationId, tenantId: order.tenantId }
 
@@ -360,23 +471,23 @@ export async function recomputeOrderPaymentTotals(
   order.paidTotalAmount = decimalToString(paidTotal)
   order.refundedTotalAmount = decimalToString(refundedTotal)
   order.outstandingAmount = decimalToString(outstanding)
-  return {
+  const totals = {
     paidTotalAmount: decimalToNumber(paidTotal),
     paidTotalAmountExact: decimalToString(paidTotal),
     refundedTotalAmount: decimalToNumber(refundedTotal),
     refundedTotalAmountExact: decimalToString(refundedTotal),
     outstandingAmount: decimalToNumber(outstanding),
     outstandingAmountExact: decimalToString(outstanding),
-  }
+  } satisfies ExactOrderPaymentTotals
+  return totals
 }
 
-type OrderPaymentTotals = { paidTotalAmount: number; refundedTotalAmount: number; outstandingAmount: number }
 type PaymentScope = { tenantId: string; organizationId: string }
 type OrderIdSource = string | null | undefined | ReadonlyArray<string | null | undefined>
 
 const resolveRefId = (ref: unknown): string | null => {
   if (typeof ref === 'string') return ref.length > 0 ? ref : null
-  if (ref && typeof ref === 'object' && typeof (ref as { id?: unknown }).id === 'string') return (ref as { id: string }).id
+  if (ref && typeof ref === 'object' && 'id' in ref && typeof ref.id === 'string') return ref.id
   return null
 }
 
@@ -489,9 +600,71 @@ async function restorePaymentWithOrderProjections(
   })
 }
 
+type Translate = (key: string, fallback: string) => string
+
+type OperationKeyRequest = PaymentScope & { orderId: string; operationKey: string; amount: string; currencyCode: string }
+
+type OperationKeyCurrency = { currency: Currency | null; failure?: unknown }
+
+// Resolved before the transaction opens: a lookup while the order row lock is held
+// would need a second pooled connection per waiting create. Only a fresh create
+// needs it, so the outcome is kept and acted on there.
+async function resolveOperationKeyCurrency(
+  container: Parameters<typeof resolveCurrency>[0],
+  scope: PaymentScope,
+  currencyCode: string,
+): Promise<OperationKeyCurrency> {
+  try {
+    return { currency: await resolveCurrency(container, { ...scope, code: currencyCode }) }
+  } catch (error) {
+    // A lookup that failed (it carries a cause) may succeed on a retry; an unknown or
+    // inactive currency will not.
+    const failed = Boolean(error && typeof error === 'object' && (error as { cause?: unknown }).cause !== undefined)
+    return failed ? { currency: null, failure: error } : { currency: null }
+  }
+}
+
+function assertOperationKeyCurrency(resolved: OperationKeyCurrency | null, translate: Translate): Currency {
+  if (resolved?.currency) return resolved.currency
+  if (resolved?.failure !== undefined) throw resolved.failure
+  throw new CrudHttpError(400, {
+    error: translate('sales.payments.operation_key_currency_unresolved', 'The payment currency is not configured for this organization.'),
+    code: 'payment_operation_key_currency_unresolved',
+  })
+}
+
+function operationKeyConflict(request: OperationKeyRequest, translate: Translate): CrudHttpError {
+  const conflict = new CrudHttpError(409, {
+    error: translate('sales.payments.operation_key_conflict', 'This operation key was already used for a payment with a different amount or currency.'),
+    code: 'payment_operation_key_conflict',
+  })
+  reportTelemetryError(conflict, {
+    module: 'sales',
+    code: 'sales.payment_operation_key_conflict',
+    attributes: { tenantId: request.tenantId, organizationId: request.organizationId, orderId: request.orderId },
+  })
+  return conflict
+}
+
+function answerRecordedOperationKey(
+  recorded: SalesPaymentOperationKey,
+  request: OperationKeyRequest,
+  translate: Translate,
+): string {
+  const replay = resolvePaymentOperationKeyReplay(recorded, request)
+  if (replay === 'duplicate' && recorded.paymentId) return recorded.paymentId
+  if (replay === 'retired') {
+    throw new CrudHttpError(409, {
+      error: translate('sales.payments.operation_key_retired', 'This operation key belongs to a payment that was removed and cannot be used again.'),
+      code: 'payment_operation_key_retired',
+    })
+  }
+  throw operationKeyConflict(request, translate)
+}
+
 const createPaymentCommand: CommandHandler<
   PaymentCreateInput,
-  { paymentId: string; orderTotals?: { paidTotalAmount: number; refundedTotalAmount: number; outstandingAmount: number }; orderPaymentMethodIdBefore?: string | null; orderPaymentMethodCodeBefore?: string | null }
+  { paymentId: string; orderTotals?: { paidTotalAmount: number; refundedTotalAmount: number; outstandingAmount: number }; orderPaymentMethodIdBefore?: string | null; orderPaymentMethodCodeBefore?: string | null; duplicate?: boolean }
 > = {
   id: 'sales.payments.create',
   async execute(rawInput, ctx) {
@@ -500,22 +673,42 @@ const createPaymentCommand: CommandHandler<
     ensureOrganizationScope(ctx, input.organizationId)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const { translate } = await resolveTranslations()
-    if (!input.orderId) {
+    const { orderId } = input
+    if (!orderId) {
       throw new CrudHttpError(400, { error: translate('sales.payments.order_required', 'Order is required for payments.') })
     }
 
     const scope: PaymentScope = { tenantId: input.tenantId, organizationId: input.organizationId }
     const allocationInputs = resolveAllocationInputs(input.allocations, rawInput)
-    const { payment, order, totals, lockedOrders, orderPaymentMethodIdBefore, orderPaymentMethodCodeBefore } = await em.transactional(async (tx) => {
+    const operationKey = input.operationKey ?? null
+    const operationKeyRequest: OperationKeyRequest | null = operationKey
+      ? {
+          ...scope,
+          orderId,
+          operationKey,
+          amount: exactAmountString(input.amountExact, input.amount) ?? '0',
+          currencyCode: input.currencyCode,
+        }
+      : null
+    const operationKeyCurrency = operationKey
+      ? await resolveOperationKeyCurrency(ctx.container, scope, input.currencyCode)
+      : null
+    let statusTransition = null as OrderStatusTransition | null
+    let createdNotificationOrder = null as SalesOrder | null
+    const committed = await em.transactional(async (tx) => {
       const order = assertFound(
-        await findOneWithDecryption(tx, SalesOrder, { id: input.orderId }, {}, scope),
+        await findOneWithDecryption(tx, SalesOrder, { id: orderId }, {}, scope),
         'sales.payments.order_not_found'
       )
       ensureSameScope(order, input.organizationId, input.tenantId)
-      const status = await resolveDictionaryEntryValue(tx, input.statusEntryId ?? null, scope)
-      if (input.statusEntryId && !status) {
-        throw new CrudHttpError(400, { error: translate('sales.documents.detail.statusInvalid', 'Selected status could not be found.') })
+      const resolvePaymentStatus = async () => {
+        const resolved = await resolveDictionaryEntryValue(tx, input.statusEntryId ?? null, scope)
+        if (input.statusEntryId && !resolved) {
+          throw new CrudHttpError(400, { error: translate('sales.documents.detail.statusInvalid', 'Selected status could not be found.') })
+        }
+        return resolved
       }
+      const unkeyedStatus = operationKeyRequest ? null : await resolvePaymentStatus()
       const lockedOrders = await lockOrdersForPaymentProjection(
         tx,
         collectAffectedOrderIds(order.id, allocationInputs.map((allocation) => allocation.orderId)),
@@ -525,11 +718,23 @@ const createPaymentCommand: CommandHandler<
       if (order.deletedAt) {
         throw notFound('sales.payments.order_not_found')
       }
+      if (operationKeyRequest) {
+        // A fast path only: the two unique indexes are the guard.
+        const recorded = await findPaymentOperationKey(tx, { ...scope, orderId: order.id, operationKey: operationKeyRequest.operationKey })
+        if (recorded) return { recordedPaymentId: answerRecordedOperationKey(recorded, operationKeyRequest, translate) }
+      }
+      const status = operationKeyRequest ? await resolvePaymentStatus() : unkeyedStatus
       // Guard the parent order's aggregate version (Gap A): a payment mutation
       // recalculates the order totals, so a stale parent must 409 before we touch it.
       await enforceSalesDocumentOptimisticLock(ctx, order, SALES_RESOURCE_KIND_ORDER)
+      if (input.documentStatusEntryId) {
+        const requestedStatus = await resolveDictionaryEntryValue(tx, input.documentStatusEntryId, { tenantId: input.tenantId })
+        if (requestedStatus !== (order.status ?? null)) {
+          await assertRecurringOrderStatusAllowed(tx, order, requestedStatus)
+        }
+      }
       if (input.documentStatusEntryId && !isCancelledOrderStatus(order.status)) {
-        const requestedOrderStatus = await resolveDictionaryEntryValue(tx, input.documentStatusEntryId, { tenantId: input.tenantId })
+        const requestedOrderStatus = await resolveDictionaryEntryValue(tx, input.documentStatusEntryId, { tenantId: input.tenantId, organizationId: input.organizationId })
         if (isCancelledOrderStatus(requestedOrderStatus)) {
           await assertOrderCanBeCancelled(tx, order, {
             payment: {
@@ -550,7 +755,8 @@ const createPaymentCommand: CommandHandler<
           error: translate('sales.payments.currency_mismatch', 'Payment currency must match the order currency.'),
         })
       }
-      let paymentMethod = null
+      const ledgerCurrency = operationKeyRequest ? assertOperationKeyCurrency(operationKeyCurrency, translate) : null
+      let paymentMethod: SalesPaymentMethod | null = null
       if (input.paymentMethodId) {
         const method = await findOneWithDecryption(tx, SalesPaymentMethod, { id: input.paymentMethodId, ...scope, deletedAt: null }, {}, scope)
         if (!method) {
@@ -561,26 +767,30 @@ const createPaymentCommand: CommandHandler<
       }
       const orderPaymentMethodIdBefore = order.paymentMethodId ?? null
       const orderPaymentMethodCodeBefore = order.paymentMethodCode ?? null
-      if (paymentMethod && !order.paymentMethodId) {
+      if (paymentMethod && !order.paymentMethodId && !(await hasRecurringPeriods(tx, order))) {
         order.paymentMethodId = paymentMethod.id
         order.paymentMethodCode = paymentMethod.code ?? null
         order.updatedAt = new Date()
         tx.persist(order)
       }
       if (input.documentStatusEntryId !== undefined) {
-        const orderStatus = await resolveDictionaryEntryValue(tx, input.documentStatusEntryId ?? null, { tenantId: input.tenantId })
+        const orderStatus = await resolveDictionaryEntryValue(tx, input.documentStatusEntryId ?? null, { tenantId: input.tenantId, organizationId: input.organizationId })
         if (input.documentStatusEntryId && !orderStatus) {
           throw new CrudHttpError(400, {
             error: translate('sales.documents.detail.statusInvalid', 'Selected status could not be found.'),
           })
         }
+        statusTransition = { order, previousStatus: order.status ?? null }
         order.statusEntryId = input.documentStatusEntryId ?? null
         order.status = orderStatus
+        if (applyOrderStatusTransitionState(order, { previousStatus: statusTransition.previousStatus, nextStatus: orderStatus }).notifyCreated) {
+          createdNotificationOrder = order
+        }
         order.updatedAt = new Date()
         tx.persist(order)
       }
       if (input.lineStatusEntryId !== undefined) {
-        const lineStatus = await resolveDictionaryEntryValue(tx, input.lineStatusEntryId ?? null, { tenantId: input.tenantId })
+        const lineStatus = await resolveDictionaryEntryValue(tx, input.lineStatusEntryId ?? null, { tenantId: input.tenantId, organizationId: input.organizationId })
         if (input.lineStatusEntryId && !lineStatus) {
           throw new CrudHttpError(400, {
             error: translate('sales.documents.detail.statusInvalid', 'Selected status could not be found.'),
@@ -594,12 +804,13 @@ const createPaymentCommand: CommandHandler<
         })
         orderLines.forEach((line) => tx.persist(line))
       }
-      const payment = tx.create(SalesPayment, {
+      const payment = tx.create<SalesPaymentWithTimestampDefaults>(SalesPayment, {
         organizationId: input.organizationId,
         tenantId: input.tenantId,
         order,
         paymentMethod,
         paymentReference: input.paymentReference ?? null,
+        operationKey,
         statusEntryId: input.statusEntryId ?? null,
         status,
         amount: exactAmountString(input.amountExact, input.amount) ?? '0',
@@ -615,16 +826,18 @@ const createPaymentCommand: CommandHandler<
         ? allocationInputs
         : [
             {
-              orderId: input.orderId,
+              orderId,
               invoiceId: null,
               amount: input.amount,
               amountExact: input.amountExact,
               currencyCode: input.currencyCode,
               metadata: null,
+              customFields: undefined,
             },
           ]
       const orderCache = new Map<string, SalesOrder>([[order.id, order]])
       const invoiceCache = new Map<string, SalesInvoice>()
+      const allocationCustomFieldEntries: Array<{ recordId: string; values: PaymentCustomFields }> = []
       for (const allocation of allocations) {
         let allocationOrder: SalesOrder | null = null
         if (allocation.orderId) {
@@ -663,6 +876,7 @@ const createPaymentCommand: CommandHandler<
           }
         }
         const entity = tx.create(SalesPaymentAllocation, {
+          id: randomUUID(),
           payment,
           order: allocationOrder,
           invoice: allocationInvoice,
@@ -673,6 +887,23 @@ const createPaymentCommand: CommandHandler<
           metadata: allocation.metadata ? cloneJson(allocation.metadata) : null,
         })
         tx.persist(entity)
+        const rawAllocationCustomFields = allocation.customFields
+        if (rawAllocationCustomFields !== undefined && rawAllocationCustomFields !== null) {
+          allocationCustomFieldEntries.push({
+            recordId: entity.id,
+            values: normalizeCustomFieldsInput(normalizeCustomFieldValues(normalizeCustomFieldsInput(rawAllocationCustomFields))),
+          })
+        }
+      }
+      // ONE definition lookup and ONE flush for every allocation's custom fields,
+      // instead of N (#10904 review / #10912).
+      if (allocationCustomFieldEntries.length) {
+        await setRecordCustomFieldsBatch(tx, {
+          entityId: E.sales.sales_payment_allocation,
+          organizationId: input.organizationId,
+          tenantId: input.tenantId,
+          items: allocationCustomFieldEntries,
+        })
       }
       tx.persist(payment)
       if (input.customFields !== undefined) {
@@ -687,11 +918,43 @@ const createPaymentCommand: CommandHandler<
           values: normalizeCustomFieldsInput(input.customFields),
         })
       }
+      if (operationKeyRequest && ledgerCurrency) {
+        if (!payment.id) await tx.flush()
+        tx.persist(
+          tx.create(SalesPaymentOperationKey, {
+            tenantId: input.tenantId,
+            organizationId: input.organizationId,
+            orderId: order.id,
+            operationKey: operationKeyRequest.operationKey,
+            paymentId: payment.id,
+            originalPaymentId: payment.id,
+            amount: moneyToColumns(createMoney(operationKeyRequest.amount, ledgerCurrency)),
+          }),
+        )
+      }
       const orderTotals = await recomputeLockedOrders(tx, lockedOrders)
       const totals = orderTotals.get(order.id)
       return { payment, order, totals, lockedOrders, orderPaymentMethodIdBefore, orderPaymentMethodCodeBefore }
+    }).catch(async (err: unknown) => {
+      // Nothing committed: a status change made inside the rolled-back transaction must never emit.
+      statusTransition = null
+      if (!operationKeyRequest || !isPaymentOperationKeyViolation(err)) throw err
+      const fresh = (ctx.container.resolve('em') as EntityManager).fork()
+      const recorded = await findPaymentOperationKey(fresh, { ...scope, orderId: operationKeyRequest.orderId, operationKey: operationKeyRequest.operationKey })
+      if (recorded) return { recordedPaymentId: answerRecordedOperationKey(recorded, operationKeyRequest, translate) }
+      // The order already holds a payment with this key that sales.payments.update moved
+      // here from the order that recorded it; this order has no ledger row of its own.
+      if (isUniqueViolation(err, PAYMENT_OPERATION_KEY_INDEX)) throw operationKeyConflict(operationKeyRequest, translate)
+      throw err
     })
+    if ('recordedPaymentId' in committed && typeof committed.recordedPaymentId === 'string') {
+      statusTransition = null
+      return { paymentId: committed.recordedPaymentId, duplicate: true }
+    }
+    const { payment, order, totals, lockedOrders, orderPaymentMethodIdBefore, orderPaymentMethodCodeBefore } = committed
 
+    if (statusTransition) await emitOrderLifecycleEventsForTransition(statusTransition)
+    if (statusTransition && createdNotificationOrder) await notifyStaffOfCreatedOrder(ctx, createdNotificationOrder)
     await invalidateOrderCaches(ctx.container, lockedOrders.values(), ctx.auth?.tenantId ?? null)
 
     const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
@@ -744,11 +1007,14 @@ const createPaymentCommand: CommandHandler<
     return { paymentId: payment.id, orderTotals: totals, orderPaymentMethodIdBefore, orderPaymentMethodCodeBefore }
   },
   captureAfter: async (_input, result, ctx) => {
+    if (result?.duplicate) return null
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const scope = ctx.auth?.tenantId ? { tenantId: ctx.auth.tenantId, organizationId: ctx.auth?.orgId ?? null } : undefined
     return result?.paymentId ? loadPaymentSnapshot(em, result.paymentId, scope) : null
   },
   buildLog: async ({ result, snapshots }) => {
+    // A replay created nothing: an audit entry would carry an undo that deletes the original payment.
+    if (result?.duplicate) return { skipLog: true }
     const after = snapshots.after as PaymentSnapshot | undefined
     if (!after) return null
     const { translate } = await resolveTranslations()
@@ -774,12 +1040,23 @@ const createPaymentCommand: CommandHandler<
       const existing = await findOneWithDecryption(tx, SalesPayment, { id: after.id }, {}, scope)
       if (!existing) return null
       const lockedOrders = await lockPaymentOrders(tx, existing, [resolveRefId(existing.order), snapshotOrderIds(after)], scope)
+      if (existing.operationKey) await retirePaymentOperationKeys(tx, { ...scope, paymentIds: [existing.id] })
       const allocations = await findWithDecryption(tx, SalesPaymentAllocation, { payment: existing }, {}, scope)
+      await purgeRecordCustomFieldValues(
+        tx,
+        E.sales.sales_payment_allocation,
+        allocations.map((allocation) => allocation.id),
+        existing.tenantId,
+      )
       allocations.forEach((allocation) => tx.remove(allocation))
       tx.remove(existing)
       await tx.flush()
       const primaryOrder = after.orderId ? lockedOrders.get(after.orderId.toLowerCase()) : undefined
-      if (primaryOrder && 'orderPaymentMethodIdBefore' in (payload ?? {})) {
+      if (
+        primaryOrder &&
+        'orderPaymentMethodIdBefore' in (payload ?? {}) &&
+        !(await hasRecurringPeriods(tx, primaryOrder))
+      ) {
         primaryOrder.paymentMethodId = payload.orderPaymentMethodIdBefore ?? null
         primaryOrder.paymentMethodCode = payload.orderPaymentMethodCodeBefore ?? null
         primaryOrder.updatedAt = new Date()
@@ -803,6 +1080,7 @@ const createPaymentCommand: CommandHandler<
       beforeRecompute: async (tx, locked) => {
         const order = primaryOrderId ? locked.get(primaryOrderId) : undefined
         if (!order || !after.paymentMethodId || order.paymentMethodId) return
+        if (await hasRecurringPeriods(tx, order)) return
         const method = await findOneWithDecryption(
           tx,
           SalesPaymentMethod,
@@ -877,7 +1155,7 @@ const updatePaymentCommand: CommandHandler<
       'sales.payments.not_found'
     )
     ensureSameScope(payment, resolvedOrganizationId, resolvedTenantId)
-    const previousOrder = payment.order as SalesOrder | null
+    const previousOrder = payment.order
     const previousOrderId = resolveRefId(previousOrder)
     if (input.documentStatusEntryId) {
       await enforceSalesDocumentOptimisticLock(ctx, previousOrder, SALES_RESOURCE_KIND_ORDER)
@@ -885,13 +1163,13 @@ const updatePaymentCommand: CommandHandler<
         input.orderId && input.orderId !== previousOrder?.id
           ? await findOneWithDecryption(em, SalesOrder, { id: input.orderId }, {}, { tenantId: resolvedTenantId, organizationId: resolvedOrganizationId })
           : previousOrder
-      const requestedOrderStatus = await resolveDictionaryEntryValue(em, input.documentStatusEntryId, { tenantId: resolvedTenantId })
+      const requestedOrderStatus = await resolveDictionaryEntryValue(em, input.documentStatusEntryId, { tenantId: resolvedTenantId, organizationId: resolvedOrganizationId })
       if (targetOrder && !isCancelledOrderStatus(targetOrder.status) && isCancelledOrderStatus(requestedOrderStatus)) {
         await assertOrderCanBeCancelled(em, targetOrder, {
           payment: {
             id: payment.id,
             status: input.statusEntryId !== undefined
-              ? await resolveDictionaryEntryValue(em, input.statusEntryId ?? null, { tenantId: resolvedTenantId })
+              ? await resolveDictionaryEntryValue(em, input.statusEntryId ?? null, { tenantId: resolvedTenantId, organizationId: resolvedOrganizationId })
               : payment.status ?? null,
             amount: input.amount !== undefined ? input.amount : payment.amount,
             capturedAmount: input.capturedAmount !== undefined ? input.capturedAmount : payment.capturedAmount,
@@ -904,6 +1182,8 @@ const updatePaymentCommand: CommandHandler<
     // allocations rebuild in one transaction so a mid-write failure cannot
     // leave the payment and its allocations partially committed (#2336).
     const scope: PaymentScope = { tenantId: payment.tenantId, organizationId: payment.organizationId }
+    let statusTransition = null as OrderStatusTransition | null
+    let createdNotificationOrder = null as SalesOrder | null
     const { lockedOrders, orderTotals } = await em.transactional(async (tx) => {
       const lockedOrders = await lockPaymentOrders(
         tx,
@@ -957,24 +1237,32 @@ const updatePaymentCommand: CommandHandler<
           payment.paymentMethod = method
         }
       }
-      const currentOrder = payment.order as SalesOrder | null
+      const currentOrder = payment.order
       if ((input.documentStatusEntryId !== undefined || input.lineStatusEntryId !== undefined) && !currentOrder) {
         throw new CrudHttpError(400, { error: translate('sales.payments.order_required', 'Order is required for payments.') })
       }
       if (currentOrder && input.documentStatusEntryId !== undefined) {
-        const orderStatus = await resolveDictionaryEntryValue(tx, input.documentStatusEntryId ?? null, { tenantId: resolvedTenantId })
+        const orderStatus = await resolveDictionaryEntryValue(tx, input.documentStatusEntryId ?? null, { tenantId: resolvedTenantId, organizationId: resolvedOrganizationId })
         if (input.documentStatusEntryId && !orderStatus) {
           throw new CrudHttpError(400, {
             error: translate('sales.documents.detail.statusInvalid', 'Selected status could not be found.'),
           })
         }
+        const lockedOrderStatus = lockedOrders.get(currentOrder.id)?.status ?? currentOrder.status ?? null
+        if (orderStatus !== lockedOrderStatus) {
+          await assertRecurringOrderStatusAllowed(tx, currentOrder, orderStatus)
+        }
+        statusTransition = { order: currentOrder, previousStatus: lockedOrderStatus }
         currentOrder.statusEntryId = input.documentStatusEntryId ?? null
         currentOrder.status = orderStatus
+        if (applyOrderStatusTransitionState(currentOrder, { previousStatus: lockedOrderStatus, nextStatus: orderStatus }).notifyCreated) {
+          createdNotificationOrder = currentOrder
+        }
         currentOrder.updatedAt = new Date()
         tx.persist(currentOrder)
       }
       if (currentOrder && input.lineStatusEntryId !== undefined) {
-        const lineStatus = await resolveDictionaryEntryValue(tx, input.lineStatusEntryId ?? null, { tenantId: resolvedTenantId })
+        const lineStatus = await resolveDictionaryEntryValue(tx, input.lineStatusEntryId ?? null, { tenantId: resolvedTenantId, organizationId: resolvedOrganizationId })
         if (input.lineStatusEntryId && !lineStatus) {
           throw new CrudHttpError(400, {
             error: translate('sales.documents.detail.statusInvalid', 'Selected status could not be found.'),
@@ -1031,6 +1319,12 @@ const updatePaymentCommand: CommandHandler<
 
       if (input.allocations !== undefined) {
         const existingAllocations = await findWithDecryption(tx, SalesPaymentAllocation, { payment }, {}, { tenantId: payment.tenantId, organizationId: payment.organizationId })
+        await purgeRecordCustomFieldValues(
+          tx,
+          E.sales.sales_payment_allocation,
+          existingAllocations.map((allocation) => allocation.id),
+          payment.tenantId,
+        )
         existingAllocations.forEach((allocation) => tx.remove(allocation))
         const allocationInputs = resolveAllocationInputs(input.allocations, rawInput)
         const paymentOrderId =
@@ -1038,6 +1332,7 @@ const updatePaymentCommand: CommandHandler<
         const orderCache = new Map<string, SalesOrder>()
         if (currentOrder) orderCache.set(currentOrder.id, currentOrder)
         const invoiceCache = new Map<string, SalesInvoice>()
+        const allocationCustomFieldEntries: Array<{ recordId: string; values: PaymentCustomFields }> = []
         for (const allocation of allocationInputs) {
           const orderId = allocation.orderId ?? paymentOrderId
           let order: SalesOrder | null = null
@@ -1077,6 +1372,7 @@ const updatePaymentCommand: CommandHandler<
             }
           }
           const entity = tx.create(SalesPaymentAllocation, {
+            id: randomUUID(),
             payment,
             order,
             invoice,
@@ -1085,6 +1381,36 @@ const updatePaymentCommand: CommandHandler<
             amount: exactAmountString(allocation.amountExact, allocation.amount) ?? '0',
             currencyCode: allocation.currencyCode,
             metadata: allocation.metadata ? cloneJson(allocation.metadata) : null,
+          })
+          tx.persist(entity)
+          const rawAllocationCustomFields = allocation.customFields
+          if (rawAllocationCustomFields !== undefined && rawAllocationCustomFields !== null) {
+            allocationCustomFieldEntries.push({
+              recordId: entity.id,
+              values: normalizeCustomFieldsInput(normalizeCustomFieldValues(normalizeCustomFieldsInput(rawAllocationCustomFields))),
+            })
+          }
+        }
+        // ONE definition lookup and ONE flush for every allocation's custom
+        // fields, instead of N (#10904 review / #10912).
+        if (allocationCustomFieldEntries.length) {
+          await setRecordCustomFieldsBatch(tx, {
+            entityId: E.sales.sales_payment_allocation,
+            organizationId: payment.organizationId,
+            tenantId: payment.tenantId,
+            items: allocationCustomFieldEntries,
+          })
+        }
+        if (!allocationInputs.length && currentOrder) {
+          const entity = tx.create(SalesPaymentAllocation, {
+            payment,
+            order: currentOrder,
+            invoice: null,
+            organizationId: payment.organizationId,
+            tenantId: payment.tenantId,
+            amount: toNumericString(payment.amount) ?? '0',
+            currencyCode: payment.currencyCode,
+            metadata: null,
           })
           tx.persist(entity)
         }
@@ -1121,6 +1447,8 @@ const updatePaymentCommand: CommandHandler<
       }
       return { lockedOrders, orderTotals }
     })
+    if (statusTransition) await emitOrderLifecycleEventsForTransition(statusTransition)
+    if (statusTransition && createdNotificationOrder) await notifyStaffOfCreatedOrder(ctx, createdNotificationOrder)
     await invalidateOrderCaches(ctx.container, lockedOrders.values(), ctx.auth?.tenantId ?? null)
 
     const nextOrderId = resolveRefId(payment.order)
@@ -1194,22 +1522,23 @@ const deletePaymentCommand: CommandHandler<
     return snapshot ? { before: snapshot } : {}
   },
   async execute(rawInput, ctx) {
-    const input = withExactAmounts(paymentUpdateSchema.parse(rawInput ?? {}), rawInput, PAYMENT_EXACT_AMOUNT_FIELDS)
-    ensureTenantScope(ctx, input.tenantId)
-    ensureOrganizationScope(ctx, input.organizationId)
+    const { id, tenantId, organizationId } = paymentUpdateSchema.parse(rawInput ?? {})
+    if (!tenantId || !organizationId) throw forbidden()
+    ensureTenantScope(ctx, tenantId)
+    ensureOrganizationScope(ctx, organizationId)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const payment = assertFound(
       await findOneWithDecryption(
         em,
         SalesPayment,
-        { id: input.id },
+        { id },
         { populate: ['order'] },
-        { tenantId: input.tenantId, organizationId: input.organizationId },
+        { tenantId, organizationId },
       ),
       'sales.payments.not_found'
     )
-    ensureSameScope(payment, input.organizationId, input.tenantId)
-    const order = payment.order as SalesOrder | null
+    ensureSameScope(payment, organizationId, tenantId)
+    const order = payment.order
     // Guard the parent order's aggregate version (Gap A): deleting a payment
     // recalculates the order totals, so a stale parent must 409 before mutating.
     await enforceSalesDocumentOptimisticLock(ctx, order, SALES_RESOURCE_KIND_ORDER)
@@ -1220,7 +1549,14 @@ const deletePaymentCommand: CommandHandler<
     // without their payment (#2336).
     const { allocations, lockedOrders, orderTotals } = await em.transactional(async (tx) => {
       const lockedOrders = await lockPaymentOrders(tx, payment, [primaryOrderId], scope)
+      if (payment.operationKey) await retirePaymentOperationKeys(tx, { ...scope, paymentIds: [payment.id] })
       const allocations = await findWithDecryption(tx, SalesPaymentAllocation, { payment }, {}, scope)
+      await purgeRecordCustomFieldValues(
+        tx,
+        E.sales.sales_payment_allocation,
+        allocations.map((allocation) => allocation.id),
+        payment.tenantId,
+      )
       allocations.forEach((allocation) => tx.remove(allocation))
       tx.remove(payment)
       const orderTotals = await recomputeLockedOrders(tx, lockedOrders)

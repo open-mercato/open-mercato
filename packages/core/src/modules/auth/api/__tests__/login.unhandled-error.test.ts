@@ -11,6 +11,8 @@ import { registerApiInterceptors } from '@open-mercato/shared/lib/crud/intercept
 const createRequestContainerMock = jest.fn()
 const loggerErrorMock = jest.fn()
 
+jest.mock('@open-mercato/telemetry', () => ({ reportError: jest.fn() }))
+
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({
     translate: (_key: string, fallback?: string) => fallback ?? '',

@@ -18,6 +18,7 @@ import ts from 'typescript-js'
 import type { PackageResolver, ModuleEntry } from '../../resolver'
 import { generateModuleRegistry, generateModuleRegistryApp, generateModuleRegistryCli } from '../module-registry'
 import { generateModuleDi } from '../module-di'
+import { generateModuleInstrumentation } from '../module-instrumentation'
 import { generateModuleEntities } from '../module-entities'
 import { generateEntityIds } from '../entity-ids'
 
@@ -202,6 +203,8 @@ function scaffoldFixture(): ModuleEntry[] {
   touchFile(pkgModulePath('orders', 'acl.ts'), "export const features = ['orders.view', 'orders.create', 'orders.edit', 'orders.delete']\n")
   touchFile(pkgModulePath('orders', 'setup.ts'), "export const setup = { defaultRoleFeatures: ['orders.view'] }\n")
   touchFile(pkgModulePath('orders', 'encryption.ts'), "export const defaultEncryptionMaps = [{ entityId: 'orders:sales_order', fields: [{ field: 'customer_email', hashField: 'customer_email_hash' }] }]\nexport default defaultEncryptionMaps\n")
+  touchFile(pkgModulePath('orders', 'data-exit.ts'), "export const dataExit = { exclude: { 'orders:order_cache': { reason: 'derived cache' } } }\nexport default dataExit\n")
+  touchFile(pkgModulePath('orders', 'privacy.ts'), "export const privacy = { dataClasses: [{ id: 'orders.orders', subjectKinds: ['customers:person'], tables: ['sales_orders'], handler: 'ordersPrivacyHandler', eraseMode: 'anonymize', identifierKinds: ['person_id'] }] }\nexport default privacy\n")
   touchFile(pkgModulePath('orders', 'di.ts'), 'export function register(container: any) {}\n')
   touchFile(pkgModulePath('orders', 'i18n', 'en.json'), JSON.stringify({ orders: { list: { title: 'Orders' } } }))
   touchFile(pkgModulePath('orders', 'i18n', 'pl.json'), JSON.stringify({ orders: { list: { title: 'Zamówienia' } } }))
@@ -268,6 +271,7 @@ describe('auto-generated header', () => {
     const resolver = createMockResolver(enabled)
     await generateModuleRegistry({ resolver, quiet: true })
     await generateModuleDi({ resolver, quiet: true })
+    await generateModuleInstrumentation({ resolver, quiet: true })
     await generateModuleEntities({ resolver, quiet: true })
     await generateEntityIds({ resolver, quiet: true })
 
@@ -290,6 +294,7 @@ describe('TypeScript syntax validity', () => {
     const resolver = createMockResolver(enabled)
     await generateModuleRegistry({ resolver, quiet: true })
     await generateModuleDi({ resolver, quiet: true })
+    await generateModuleInstrumentation({ resolver, quiet: true })
     await generateModuleEntities({ resolver, quiet: true })
     await generateEntityIds({ resolver, quiet: true })
 
@@ -347,6 +352,22 @@ describe('di.generated.ts', () => {
     const content = readGenerated('di.generated.ts')
 
     expect(content).toContain('.filter(Boolean)')
+  })
+})
+
+// ---------------------------------------------------------------------------
+// instrumentation-hooks.generated.ts
+// ---------------------------------------------------------------------------
+
+describe('instrumentation-hooks.generated.ts', () => {
+  it('exports an empty moduleInstrumentationHooks array with zero imports when no module provides instrumentation', async () => {
+    const enabled = scaffoldFixture()
+    const resolver = createMockResolver(enabled)
+    await generateModuleInstrumentation({ resolver, quiet: true })
+    const content = readGenerated('instrumentation-hooks.generated.ts')
+
+    expect(content).toContain('export const moduleInstrumentationHooks: ReadonlyArray<() => void | Promise<void>> = []')
+    expect(content).not.toContain('import ')
   })
 })
 
@@ -507,6 +528,18 @@ describe('modules.generated.ts', () => {
     expect(content).toContain('ENCRYPTION_orders_')
   })
 
+  it('modules include the inert data-exit declaration from data-exit.ts', () => {
+    expect(content).toContain('dataExit:')
+    expect(content).toContain('DATA_EXIT_orders_')
+    expect(content).not.toMatch(/DATA_EXIT_products_/)
+  })
+
+  it('modules include the inert privacy declaration from privacy.ts', () => {
+    expect(content).toContain('privacy:')
+    expect(content).toContain('PRIVACY_orders_')
+    expect(content).not.toMatch(/PRIVACY_products_/)
+  })
+
   it('modules include translation locale keys', () => {
     expect(content).toMatch(/['"]en['"]:/)
     expect(content).toMatch(/['"]pl['"]:/)
@@ -574,6 +607,43 @@ describe('frontend-routes.generated.ts', () => {
   it('contains orders frontend route with correct pattern', () => {
     expect(content).toContain('moduleId: "orders"')
     expect(content).toContain('resolvePageRouteMetadata("/",')
+  })
+
+  it('omits loadMetadata for frontend pages without a generateMetadata export', () => {
+    expect(content).not.toContain('loadMetadata')
+  })
+})
+
+describe('frontend-routes.generated.ts page generateMetadata', () => {
+  it('exposes a lazy loadMetadata only for frontend pages that export generateMetadata', async () => {
+    const enabled = scaffoldFixture()
+    touchFile(
+      pkgModulePath('orders', 'frontend', 'track', '[id]', 'page.tsx'),
+      "export async function generateMetadata() { return { title: 'Tracked' } }\nexport default function TrackPage() { return null }\n",
+    )
+    touchFile(
+      pkgModulePath('orders', 'frontend', 'aliased', 'page.tsx'),
+      "async function buildMetadata() { return { title: 'Aliased' } }\nexport { buildMetadata as generateMetadata }\nexport default function AliasedPage() { return null }\n",
+    )
+    touchFile(
+      pkgModulePath('orders', 'frontend', 'typed', 'page.tsx'),
+      "export type generateMetadata = () => void\nexport default function TypedPage() { return null }\n",
+    )
+    touchFile(
+      pkgModulePath('orders', 'backend', 'track', 'page.tsx'),
+      "export async function generateMetadata() { return { title: 'Backend' } }\nexport default function BackendTrackPage() { return null }\n",
+    )
+    const resolver = createMockResolver(enabled)
+    await generateModuleRegistry({ resolver, quiet: true })
+
+    const frontend = readGenerated('frontend-routes.generated.ts')
+    const backend = readGenerated('backend-routes.generated.ts')
+
+    expect(countMatches(frontend, /loadMetadata: async \(\) =>/g)).toBe(2)
+    expect(frontend).toContain('return (mod as any).generateMetadata')
+    expect(frontend).toContain('import("@open-mercato/core/modules/orders/frontend/track/[id]/page")')
+    expect(frontend).toContain('import("@open-mercato/core/modules/orders/frontend/aliased/page")')
+    expect(backend).not.toContain('loadMetadata')
   })
 })
 
@@ -1083,6 +1153,24 @@ describe('dashboard-widgets.generated.ts', () => {
     expect(content).toContain('source: "package"')
     expect(content).toContain('source: "app"')
     expect(content).toContain('loader: () =>')
+  })
+
+  it.each([
+    "export const dashboardWidgetKey = 'dashboards:revenue:widget'; export default {}",
+    "const key = 'dashboards:revenue:widget'; export { key as dashboardWidgetKey }; export default {}",
+  ])('keeps a relocated dashboard key in both registries with an app override (%s)', async (source) => {
+    const enabled = scaffoldFixture()
+    const resolver = createMockResolver(enabled)
+    touchFile(pkgModulePath('orders', 'widgets', 'dashboard', 'revenue', 'widget.ts'), source)
+    touchFile(appModulePath('orders', 'widgets', 'dashboard', 'revenue', 'widget.ts'), 'export default {}')
+    await generateModuleRegistry({ resolver, quiet: true })
+
+    for (const name of ['dashboard-widgets.generated.ts', 'modules.generated.ts']) {
+      const registry = readGenerated(name)
+      expect(registry).toContain('key: "dashboards:revenue:widget"')
+      expect(registry).not.toContain('key: "orders:revenue:widget"')
+      expect(registry).toContain('@/modules/orders/widgets/dashboard/revenue/widget')
+    }
   })
 })
 

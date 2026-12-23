@@ -3,6 +3,7 @@ import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { AGENT_ICON_NAMES } from './agentIcons'
 import { AGENT_TAG_MAX_LENGTH, AGENT_TAGS_MAX_COUNT } from './agentTags'
 import { isValidIntegrityPath } from '../lib/guardrails/integrity/paths'
+import { KPI_INDICATORS, KPI_STATISTICS, KPI_WINDOWS, VALUE_MODEL_KINDS } from '../lib/processes/kpis/indicators'
 import { aiAgentHttpCallSettingsSchema } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/agent-call-contract'
 
 /**
@@ -21,6 +22,10 @@ export const proposedActionSchema = z.object({
    * `notify` that emails ten thousand customers is not low risk, and a
    * `deleteDraft` is not high. Absent means `medium`, the conservative reading of
    * "nobody said".
+   *
+   * Model-authored, so UNTRUSTED: it can only raise the tier. The ceiling is
+   * checked against the server-side tier the owning module declares on its
+   * workflow-safe command (`resolveServerActionRisk`), undeclared meaning `high`.
    */
   risk: z.enum(['low', 'medium', 'high']).optional(),
 })
@@ -118,6 +123,24 @@ export type AgentResult<T = unknown> =
   | { kind: 'research'; data: T }
   | { kind: 'proposal'; proposal: AgentProposalPayload }
   | ({ kind: 'artifact' } & AgentArtifactPayload)
+  | AgentPendingResult
+
+/**
+ * The run was handed to an external hosted runtime and has not finished yet
+ * (run status `waiting_external`). Only `agentRuntime.run()` returns it, for an
+ * agent declared with `runtime: 'external'`; an agent's own result schema never
+ * produces it. `expiresAt` is an ISO-8601 instant: past it the expiry sweeper
+ * fails the run with `external_timeout`.
+ */
+export type AgentPendingResult = {
+  kind: 'pending'
+  runId: string
+  externalRunId: string
+  expiresAt: string
+}
+
+/** The settled result kinds — everything an agent can finish with. */
+export type AgentSettledResult<T = unknown> = Exclude<AgentResult<T>, AgentPendingResult>
 
 /**
  * What an agent is FOR. An AUTHORING fact declared on the agent definition —
@@ -208,9 +231,10 @@ export function normalizeAgentPrincipalDeclaration(
 
 /**
  * Trace-list filter facets (trace-eval overlay). `needs-review` is the union
- * facet the traces list tabs use: failed eval OR low confidence.
+ * facet the traces list tabs use: failed eval OR low confidence OR an integrity
+ * rule that asked for a human.
  */
-export const runFilterFacet = z.enum(['overridden', 'low-confidence', 'eval-fail', 'needs-review'])
+export const runFilterFacet = z.enum(['low-confidence', 'eval-fail', 'needs-review', 'not-applicable'])
 export type RunFilterFacet = z.infer<typeof runFilterFacet>
 
 /** Relative time windows for trace/metrics queries. */
@@ -257,6 +281,66 @@ export const normalizeRunIdPrefix = normalizeUuidPrefix
 /** The run-list spelling of the same uuid range (`GET /runs?idPrefix=`). */
 export const runIdPrefixRange = uuidPrefixRange
 
+export const runSourceSchema = z.enum(['runtime', 'eval'])
+export type RunSource = z.infer<typeof runSourceSchema>
+
+/** Run-level integrity outcome stamped on `agent_runs.integrity_outcome`. */
+export const runIntegrityOutcomeSchema = z.enum(['clean', 'repaired', 'flagged', 'not_applicable', 'needs_review'])
+
+export const RUN_REVIEW_NOTE_MAX_LENGTH = 500
+export const LOW_CONFIDENCE_REVIEW_THRESHOLD = 0.5
+export const runReviewDispositionSchema = z.enum(['acknowledged', 'escalated', 'false_positive'])
+export type RunReviewDisposition = z.infer<typeof runReviewDispositionSchema>
+
+/**
+ * Whether a trace run belongs to the `needs-review` or `not-applicable` review
+ * queues and is eligible for human review acknowledgement. Running traces stay
+ * ineligible until they reach a terminal state.
+ */
+export function isRunReviewEligible(input: {
+  status?: string | null
+  evalPassed?: boolean | null
+  confidence?: number | null
+  integrityOutcome?: string | null
+}): boolean {
+  if (input.status === 'running') return false
+  if (input.integrityOutcome === 'needs_review' || input.integrityOutcome === 'not_applicable') return true
+  if (input.evalPassed === false) return true
+  if (
+    typeof input.confidence === 'number' &&
+    Number.isFinite(input.confidence) &&
+    input.confidence < LOW_CONFIDENCE_REVIEW_THRESHOLD
+  ) {
+    return true
+  }
+  return false
+}
+
+/** Body schema for POST /runs/:id/review — human review acknowledgement for Traces queues. */
+export const acknowledgeRunReviewSchema = z.object({
+  disposition: runReviewDispositionSchema.default('acknowledged'),
+  note: z
+    .string()
+    .trim()
+    .max(RUN_REVIEW_NOTE_MAX_LENGTH)
+    .nullable()
+    .optional()
+    .transform((value) => (value && value.length > 0 ? value : null)),
+})
+export type AcknowledgeRunReviewInput = z.infer<typeof acknowledgeRunReviewSchema>
+
+const optionalBooleanQueryParam = z.preprocess(
+  (value) => {
+    if (typeof value === 'boolean') return value
+    if (typeof value === 'string') {
+      const parsed = parseBooleanToken(value)
+      return parsed === null ? value : parsed
+    }
+    return value
+  },
+  z.boolean().optional(),
+)
+
 /** Query schema for GET /runs (list + ?id= detail). */
 export const runListQuerySchema = z
   .object({
@@ -266,14 +350,28 @@ export const runListQuerySchema = z
     /** Run-id prefix search (see `runIdPrefixRange`); ignored when `id` is set. */
     idPrefix: runIdPrefixSchema.optional(),
     agentId: z.string().optional(),
-    status: z.enum(['running', 'ok', 'error', 'cancelled']).optional(),
+    /** Run origin (`runtime` for production traffic, `eval` for eval suite replays). */
+    source: runSourceSchema.optional(),
+    status: z.enum(['running', 'waiting_external', 'ok', 'error', 'cancelled']).optional(),
     resultKind: z.enum(['research', 'proposal', 'artifact']).optional(),
     /** The agent's DECLARED type (`agent_runs.agent_type`); runs without one never match. */
     agentType: agentTypeSchema.optional(),
     /** Only runs carrying the operator triage flag (`flagged_at` set). */
     flagged: z.coerce.boolean().optional(),
+    /** Include already-reviewed runs in the `needs-review` and `not-applicable` facets (default false). */
+    includeReviewed: optionalBooleanQueryParam,
     /** Only runs created strictly before this instant (ISO 8601) — the "previous run" lookup. */
     createdBefore: z.string().datetime({ offset: true }).optional(),
+    /** Only runs that belong to this workflow / process instance. */
+    workflowInstanceId: z.string().uuid().optional(),
+    /** The door the run came through (`agent_runs.entry_point`, e.g. `run_api`, `workflow`, `tool`). */
+    entryPoint: z.string().min(1).max(32).optional(),
+    /** Caller-supplied correlation id (`agent_runs.correlation_id`). */
+    correlationId: z.string().min(1).max(128).optional(),
+    /** The user that invoked the run (`agent_runs.invoker_user_id`). */
+    invokerUserId: z.string().uuid().optional(),
+    /** Run-level integrity outcome (`agent_runs.integrity_outcome`). */
+    integrityOutcome: runIntegrityOutcomeSchema.optional(),
     // Trace facets + window (trace-eval overlay).
     filter: runFilterFacet.optional(),
     window: runWindow.optional(),
@@ -414,23 +512,30 @@ export type ProposalListQuery = z.infer<typeof proposalListQuerySchema>
 // The real demo agent ships in area 05; this proposal result schema is the
 // single source for the example `deals.health_check` agent referenced by the
 // area-01 SDK doc and the throwaway smoke-test `ai-agents.ts`.
-// Tightened so object-mode generation always yields a usable proposal: a
-// REQUIRED confidence (drives the disposition threshold — a missing one would
-// fail-closed and always park) and a typed `set_stage` action with a non-empty
-// stage (the effector reads the chosen option's `actions[0].payload.stage`). With these
-// required, `generateObject` constrains the model to fill them.
+// Tightened so object-mode generation always yields a usable proposal: exactly
+// one option with a REQUIRED confidence (drives the disposition threshold — a
+// missing one would fail-closed and always park) and a typed `set_stage` action
+// with a non-empty stage (the effector reads the chosen option's
+// `actions[0].payload.stage`). With these required, `generateObject` constrains
+// the model to fill them.
 export const dealHealthCheckResult = z.object({
   kind: z.literal('proposal'),
   proposal: z.object({
-    actions: z
+    options: z
       .array(
         z.object({
-          type: z.literal('set_stage'),
-          payload: z.object({ stage: z.string().min(1) }),
+          actions: z
+            .array(
+              z.object({
+                type: z.literal('set_stage'),
+                payload: z.object({ stage: z.string().min(1) }),
+              }),
+            )
+            .min(1),
+          confidence: z.number().min(0).max(1),
         }),
       )
-      .min(1),
-    confidence: z.number().min(0).max(1),
+      .length(1),
     rationale: z.string().min(1),
   }),
 })
@@ -571,10 +676,10 @@ export type TraceManifestIngest = z.infer<typeof traceManifestIngestSchema>
 
 /** One execution-trace span. `externalSpanId` links children regardless of arrival order. */
 export const traceSpanIngestSchema = z.object({
-  externalSpanId: z.string().min(1),
+  externalSpanId: z.string().min(1).max(200),
   parentExternalSpanId: z.string().nullable().optional(),
   sequence: z.number().int().nonnegative(),
-  name: z.string().min(1),
+  name: z.string().min(1).max(200),
   kind: z.enum(['llm', 'tool', 'system']),
   startedAt: z.string().datetime(),
   endedAt: z.string().datetime().nullable().optional(),
@@ -614,7 +719,6 @@ export const traceIngestSchema = z.object({
   input: z.unknown().optional(),
   output: z.unknown().optional(),
   outputSummary: z.unknown().optional(),
-  contextRouting: z.unknown().optional(),
   spans: z.array(traceSpanIngestSchema).optional(),
   manifest: traceManifestIngestSchema.optional(),
 }).superRefine((value, ctx) => {
@@ -756,7 +860,7 @@ export const EVAL_CASE_EXPORT_VERSION = 1 as const
 
 export type EvalCaseExportItem = {
   id: string
-  sourceType: 'correction' | 'golden_run' | 'file'
+  sourceType: 'correction' | 'golden_run' | 'file' | 'manual'
   agentDefinitionId: string
   processType: string | null
   input: unknown
@@ -782,7 +886,7 @@ export const evalCaseExportQuerySchema = z
 export type EvalCaseExportQuery = z.infer<typeof evalCaseExportQuerySchema>
 
 export const evalCaseStatusSchema = z.enum(['draft', 'approved', 'archived'])
-export const evalCaseSourceTypeSchema = z.enum(['correction', 'golden_run', 'file'])
+export const evalCaseSourceTypeSchema = z.enum(['correction', 'golden_run', 'file', 'manual'])
 
 /**
  * Query schema for the read-only GET /eval-cases list. The route projects
@@ -819,10 +923,7 @@ export type EvalAssertionSeverity = z.infer<typeof evalAssertionSeverity>
 export const evalAssertionCreateSchema = z.object({
   key: z.string().min(1).max(100),
   /**
-   * Registry scorer to run. OPTIONAL for backward compatibility: an existing
-   * client that only sends `key` keeps working, because the route falls back to
-   * `key` — the pre-column resolution rule. New clients should send it explicitly,
-   * since it is what allows several assertions to share one scorer.
+   * Registry scorer to run. Separate from `key` so several assertions can share one scorer.
    *
    * Config is NOT validated here: `evalAssertionUpdateSchema` derives from this
    * object via `.partial()`, and Zod v4 rejects composition over refined schemas
@@ -830,7 +931,7 @@ export const evalAssertionCreateSchema = z.object({
    * runs in the route through `parseScorerConfig`, which also yields a far better
    * 422 body than a refinement could.
    */
-  scorerKey: z.string().min(1).max(100).optional(),
+  scorerKey: z.string().min(1).max(100),
   title: z.string().min(1).max(200),
   description: z.string().max(4000).optional(),
   appliesTo: z.string().min(1).max(100).default('*'),
@@ -988,6 +1089,12 @@ export const guardrailCheckListQuerySchema = z
     phase: guardrailPhase.optional(),
     kind: guardrailKind.optional(),
     result: guardrailResult.optional(),
+    ruleId: z.string().min(1).max(100).optional(),
+    outcome: z.string().min(1).max(32).optional(),
+    holdsAutoApproval: z.preprocess(
+      (value) => (typeof value === 'string' ? (value.trim() === '' ? undefined : parseBooleanToken(value) ?? value) : value),
+      z.boolean().optional(),
+    ),
     sortField: z.string().optional(),
     sortDir: z.enum(['asc', 'desc']).optional(),
   })
@@ -998,7 +1105,8 @@ export type GuardrailCheckListQuery = z.infer<typeof guardrailCheckListQuerySche
 /**
  * The `metrics` jsonb shape stored on an AgentMetricRollup row — the same KPIs
  * the /agents/:id/metrics endpoint computes live, precomputed per window. Null
- * rates mean "no denominator" (e.g. no evaluated runs) rather than zero.
+ * rates mean "no denominator" (e.g. no evaluated runs) rather than zero. A stored
+ * row that does not parse is treated as no fresh rollup and live-computed.
  */
 export const agentMetricRollupMetricsSchema = z.object({
   totalRuns: z.number().int().nonnegative(),
@@ -1007,16 +1115,18 @@ export const agentMetricRollupMetricsSchema = z.object({
   overrides: z.number().int().nonnegative(),
   overrideRate: z.number().min(0).max(1).nullable(),
   avgLatencyMs: z.number().nonnegative().nullable(),
-  costMinorTotal: z.number().nonnegative(),
+  /** Null when runs in the window span multiple currencies; see `costMinorByCurrency`. */
+  costMinorTotal: z.number().nonnegative().nullable(),
+  /** Per-ISO-currency minor-unit spend totals (never sums across distinct currencies). */
+  costMinorByCurrency: z.record(z.string(), z.number().nonnegative()),
+  /** Unambiguous ISO currency code when all priced runs share one currency; else null. */
+  currency: z.string().length(3).nullable(),
   disposedProposals: z.number().int().nonnegative(),
   approveUnchangedRate: z.number().min(0).max(1).nullable(),
-  // Additive observability keys (UX data-honesty pass). Optional so rollup rows
-  // written before the upgrade still parse for the original KPIs — readers MUST
-  // treat a missing key as "no fresh rollup for that metric" and live-compute.
-  errorRuns: z.number().int().nonnegative().optional(),
-  errorRate: z.number().min(0).max(1).nullable().optional(),
-  p95LatencyMs: z.number().nonnegative().nullable().optional(),
-  evalPassedRuns: z.number().int().nonnegative().optional(),
+  errorRuns: z.number().int().nonnegative(),
+  errorRate: z.number().min(0).max(1).nullable(),
+  p95LatencyMs: z.number().nonnegative().nullable(),
+  evalPassedRuns: z.number().int().nonnegative(),
 })
 export type AgentMetricRollupMetrics = z.infer<typeof agentMetricRollupMetricsSchema>
 
@@ -1194,6 +1304,8 @@ export const citableSourceSchema = z.object({
   sourceRef: z.string().min(1),
   locator: z.string().min(1),
   score: z.number(),
+  /** Redacted candidate text held in memory for `evidence_quote` (`fromCitableSources`); never persisted to `agent_context_bundles`. */
+  text: z.string().optional(),
 })
 export type CitableSource = z.infer<typeof citableSourceSchema>
 
@@ -1261,8 +1373,66 @@ const integrityOnViolationWithoutRepair = z.enum(['drop', 'flag', 'block'])
 export const integrityNormalizeMode = z.enum(['exact', 'ws', 'nfkc_ws'])
 export type IntegrityNormalizeMode = z.infer<typeof integrityNormalizeMode>
 
+/**
+ * Optional, human-facing metadata every integrity rule may carry: a short name
+ * and a sentence on what it protects. Shown in the agent workspace; part of the
+ * declaration, so it is covered by the integrity set version like any field.
+ */
+const integrityRuleDisplayShape = {
+  label: z.string().trim().min(1).max(120).optional(),
+  description: z.string().trim().min(1).max(600).optional(),
+}
+
+export const evidenceQuoteToolResultSourceSchema = z
+  .object({
+    /** Tool names whose successful results supply candidate source text (`a__b` ≡ `a.b`). */
+    tools: z.array(z.string().min(1).max(200)).min(1),
+    /** Optional path into each tool result to candidate records (e.g. `items[*]`). Omit when reading from the tool result root. */
+    items: integrityPathSchema.optional(),
+    /** Optional path to the text field (relative to each `items` record, or from the tool result root when `items` is omitted). Omit when the addressed node is already a string. */
+    text: integrityPathSchema.optional(),
+    /** Optional binding from an output item field to a key field on each candidate record. */
+    match: z
+      .object({
+        itemPath: integrityPathSchema,
+        resultPath: integrityPathSchema,
+      })
+      .strict()
+      .optional(),
+    /** Include in-process `delegate_agent` sub-run tool calls (native runner). */
+    includeSubRuns: z.boolean().default(false),
+  })
+  .strict()
+  .superRefine((source, ctx) => {
+    if (source.match && !source.text) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['text'],
+        message: 'Declare text path when match is set on fromToolResult',
+      })
+    }
+  })
+export type EvidenceQuoteToolResultSource = z.infer<typeof evidenceQuoteToolResultSourceSchema>
+
+export const evidenceQuoteCitableSourcesSchema = z
+  .object({
+    /** Optional filter by context source kind (`entity` | `document` | `retrieval`). Omit to search all kinds. */
+    sourceKinds: z.array(contextSourceKind).min(1).optional(),
+    /** Optional binding from an output item field to `sourceRef` or `locator` on each `CitableSource`. */
+    match: z
+      .object({
+        itemPath: integrityPathSchema,
+        field: z.enum(['sourceRef', 'locator']).default('sourceRef'),
+      })
+      .strict()
+      .optional(),
+  })
+  .strict()
+export type EvidenceQuoteCitableSources = z.infer<typeof evidenceQuoteCitableSourcesSchema>
+
 export const evidenceQuoteRuleSchema = z.object({
   id: integrityRuleIdSchema,
+  ...integrityRuleDisplayShape,
   kind: z.literal('evidence_quote'),
   /** Items to check, relative to the result. */
   items: integrityPathSchema,
@@ -1270,10 +1440,12 @@ export const evidenceQuoteRuleSchema = z.object({
   quote: integrityPathSchema,
   /** Where recomputed offsets are written back, relative to each item. */
   offsets: z.object({ start: integrityPathSchema, end: integrityPathSchema }).strict().optional(),
-  /** The quoted source: a run-input path, or an item path naming the input field. */
+  /** The quoted source: a run-input path, an item path naming the input field, successful tool results, or context citable sources. */
   source: z.union([
     z.object({ input: integrityPathSchema }).strict(),
     z.object({ fromItem: integrityPathSchema }).strict(),
+    z.object({ fromToolResult: evidenceQuoteToolResultSourceSchema }).strict(),
+    z.object({ fromCitableSources: evidenceQuoteCitableSourcesSchema }).strict(),
   ]),
   normalize: integrityNormalizeMode.default('nfkc_ws'),
   caseInsensitive: z.boolean().default(false),
@@ -1286,6 +1458,7 @@ export const evidenceQuoteRuleSchema = z.object({
 
 export const referenceExistsRuleSchema = z.object({
   id: integrityRuleIdSchema,
+  ...integrityRuleDisplayShape,
   kind: z.literal('reference_exists'),
   /** The cited references (strings or `{ id, version }` objects), relative to the result. */
   ids: integrityPathSchema,
@@ -1307,6 +1480,7 @@ export const referenceExistsRuleSchema = z.object({
 
 export const toolConsultedRuleSchema = z.object({
   id: integrityRuleIdSchema,
+  ...integrityRuleDisplayShape,
   kind: z.literal('tool_consulted'),
   /** The cited values, relative to the result. */
   cites: integrityPathSchema,
@@ -1321,6 +1495,7 @@ export const toolConsultedRuleSchema = z.object({
 
 export const customIntegrityRuleSchema = z.object({
   id: integrityRuleIdSchema,
+  ...integrityRuleDisplayShape,
   kind: z.literal('custom'),
   /** Id passed to `registerIntegrityChecker`. */
   checker: z.string().min(1).max(200),
@@ -1362,6 +1537,8 @@ export const abstainOrReviewNotApplicableSchema = z
   .object({
     when: z.array(abstainOrReviewSignalSchema).min(1).max(20),
     set: abstainOrReviewSetSchema,
+    /** Opt-in: `review` emits `agent_orchestrator.run.review_requested` for the abstention; the run stays `not_applicable`. */
+    route: z.enum(['review']).optional(),
   })
   .strict()
 
@@ -1378,6 +1555,7 @@ export const abstainOrReviewNeedsReviewSchema = z
 
 export const abstainOrReviewRuleSchema = z.object({
   id: integrityRuleIdSchema,
+  ...integrityRuleDisplayShape,
   kind: z.literal('abstain_or_review'),
   notApplicable: abstainOrReviewNotApplicableSchema.optional(),
   needsReview: abstainOrReviewNeedsReviewSchema.optional(),
@@ -1488,7 +1666,7 @@ export const integrityEvidenceSchema = guardrailEvidenceSchema.extend({
   outcome: z.enum(['none', 'not_applicable', 'needs_review']).optional(),
   /** `abstain_or_review`: stable reason codes (signal names and rule ids), never input text. */
   reasons: z.array(z.string().min(1).max(200)).max(100).optional(),
-  /** `abstain_or_review` needs review: how the run is routed. */
+  /** `abstain_or_review`: how the run is routed (needs review, or an opted-in not applicable). */
   route: z.enum(['flag', 'review']).optional(),
 })
 export type IntegrityEvidence = z.infer<typeof integrityEvidenceSchema>
@@ -2009,6 +2187,50 @@ export const processSingleAgentSchema = z.object({
 })
 export type ProcessSingleAgent = z.infer<typeof processSingleAgentSchema>
 
+export const processKpiSchema = z
+  .object({
+    id: z.string().trim().min(1).max(64).regex(/^[a-z0-9_-]+$/i),
+    indicator: z.enum(KPI_INDICATORS),
+    target: z.number().finite().min(0),
+    warnAt: z.number().finite().min(0).nullable().optional(),
+    direction: z.enum(['min', 'max']).nullable().optional(),
+    statistic: z.enum(KPI_STATISTICS).nullable().optional(),
+    slaHours: z.number().finite().positive().max(24 * 365).nullable().optional(),
+    label: z.string().trim().max(120).nullable().optional(),
+  })
+export type ProcessKpiInput = z.infer<typeof processKpiSchema>
+
+export const processKpisSchema = z
+  .array(processKpiSchema)
+  .max(20)
+  .refine((kpis) => new Set(kpis.map((kpi) => kpi.id)).size === kpis.length, { message: 'agent_orchestrator.kpi.errors.duplicateId' })
+
+export const processValueModelSchema = z
+  .object({
+    kind: z.enum(VALUE_MODEL_KINDS),
+    amountMinor: z.number().int().min(0).max(1_000_000_000_000).nullable().optional(),
+    percent: z.number().finite().min(0).max(1000).nullable().optional(),
+    currency: z.string().trim().length(3).toUpperCase().nullable().optional(),
+    label: z.string().trim().max(120).nullable().optional(),
+  })
+  .refine((value) => value.kind !== 'fixed_per_case' || value.amountMinor != null, { message: 'agent_orchestrator.kpi.errors.amountRequired', path: ['amountMinor'] })
+  .refine((value) => value.kind !== 'percent_of_subject' || value.percent != null, { message: 'agent_orchestrator.kpi.errors.percentRequired', path: ['percent'] })
+
+export const processKpiQuerySchema = z.object({
+  window: z.enum(KPI_WINDOWS).default('30d'),
+})
+
+export const COST_STATS_GROUP_BY = ['agent', 'process', 'model', 'day'] as const
+export type CostStatsGroupBy = (typeof COST_STATS_GROUP_BY)[number]
+
+export const costStatsQuerySchema = z.object({
+  window: z.enum(KPI_WINDOWS).default('30d'),
+  groupBy: z.enum(COST_STATS_GROUP_BY).default('agent'),
+  agentId: z.string().min(1).max(200).optional(),
+  processDefinitionId: z.string().uuid().optional(),
+})
+export type CostStatsQuery = z.infer<typeof costStatsQuerySchema>
+
 const processDefinitionShape = {
   name: z.string().min(1).max(255),
   description: z.string().max(4000).nullable().optional(),
@@ -2023,8 +2245,6 @@ const processDefinitionShape = {
   inputDefaults: z.record(z.string(), z.unknown()).nullable().optional(),
   /** JSON-Schema restricted to the OUTCOME-compatible subset; compiled lazily at start time. */
   inputSchema: z.record(z.string(), z.unknown()).nullable().optional(),
-  /** JSON-Schema describing the business outcome a completed execution produces. */
-  outcomeSchema: z.record(z.string(), z.unknown()).nullable().optional(),
   /**
    * The least-privilege features the bound workflow executes with. Writable ONLY
    * for a workflow this definition generated — a hand-authored workflow owns its
@@ -2033,7 +2253,9 @@ const processDefinitionShape = {
   grantedFeatures: z.array(z.string().min(1).max(200)).max(200).optional(),
   triggers: processTriggersSchema.optional(),
   milestones: processMilestonesSchema.optional(),
-  uiMetadata: z.record(z.string(), z.unknown()).nullable().optional(),
+  goal: z.string().trim().max(2000).nullable().optional(),
+  kpis: processKpisSchema.optional(),
+  valueModel: processValueModelSchema.nullable().optional(),
   enabled: z.boolean().optional(),
 }
 
@@ -2105,6 +2327,10 @@ export const processSubjectSchema = z
     valueMinor: z.coerce.number().int().nullable().optional(),
     currency: z.string().length(3).nullable().optional(),
     fraud: z.coerce.boolean().nullable().optional(),
+    /** The execution waits on documents from the subject's party (`docs_requested` status). */
+    docsRequested: z.boolean().nullable().optional(),
+    /** The execution waits on an answer to an open question (`question_open` status). */
+    questionOpen: z.boolean().nullable().optional(),
     /** Non-filterable display extras (e.g. subjectParty, ownerLabel). */
     facets: z.record(z.string(), z.unknown()).nullable().optional(),
   })
@@ -2302,6 +2528,7 @@ export const evalSetExportVersionSchema = z.union([
 export const evalSetExportQuerySchema = z.object({
   agentDefinitionId: z.string().min(1).max(100),
   format: z.enum(EVAL_SET_TEXT_FORMATS).default('json'),
+  includeCaseVersions: queryBooleanSchema,
 })
 export type EvalSetExportQuery = z.infer<typeof evalSetExportQuerySchema>
 
@@ -2346,3 +2573,85 @@ export const evalCaseUpdateSchema = z
   .object({ id: z.string().uuid() })
   .merge(evalCaseCreateSchema.partial())
 export type EvalCaseUpdateInput = z.infer<typeof evalCaseUpdateSchema>
+
+// ── Model pricing (spec 2026-12-10 cost accounting) ──────────────────────────
+
+const priceDecimalSchema = z
+  .string()
+  .trim()
+  .regex(/^\d{1,6}(\.\d{1,9})?$/, 'agent_orchestrator.pricing.errors.invalidPrice')
+
+export const priceRuleSchema = z.object({
+  meter: z.enum(['input', 'cache_read', 'cache_write_5m', 'cache_write_1h', 'output', 'reasoning', 'input_audio', 'output_audio', 'request']),
+  usdPerMillion: priceDecimalSchema,
+  when: z
+    .object({
+      minPromptTokens: z.number().int().positive().max(100_000_000).optional(),
+      serviceTier: z.enum(['standard', 'batch', 'flex', 'priority']).optional(),
+      region: z.string().trim().min(1).max(64).optional(),
+    })
+    .optional(),
+})
+export type PriceRuleInput = z.infer<typeof priceRuleSchema>
+
+const pricingModelIdSchema = z.string().trim().min(1).max(256).regex(/^[A-Za-z0-9._:@/-]+$/, 'agent_orchestrator.pricing.errors.invalidModel')
+const pricingProviderIdSchema = z.string().trim().min(1).max(64).regex(/^[a-z0-9._-]+$/, 'agent_orchestrator.pricing.errors.invalidProvider')
+
+export const pricingOverrideCreateSchema = z
+  .object({
+    provider: pricingProviderIdSchema,
+    model: pricingModelIdSchema,
+    rules: z.array(priceRuleSchema).min(1).max(100),
+    effectiveFrom: z.string().datetime({ offset: true }).optional(),
+    contextWindow: z.number().int().positive().max(100_000_000).nullable().optional(),
+    notes: z.string().trim().max(2000).nullable().optional(),
+  })
+  .refine((value) => value.rules.some((rule) => rule.meter === 'input' && !rule.when), {
+    message: 'agent_orchestrator.pricing.errors.inputRequired',
+    path: ['rules'],
+  })
+  .refine((value) => value.rules.some((rule) => rule.meter === 'output' && !rule.when), {
+    message: 'agent_orchestrator.pricing.errors.outputRequired',
+    path: ['rules'],
+  })
+export type PricingOverrideCreateInput = z.infer<typeof pricingOverrideCreateSchema>
+
+export const pricingCatalogQuerySchema = z.object({
+  q: z.string().trim().max(200).optional(),
+  provider: pricingProviderIdSchema.optional(),
+  onlyAvailable: queryBooleanSchema,
+  onlyUsed: queryBooleanSchema,
+  refresh: queryBooleanSchema,
+  scope: z.enum(['tracked', 'all', 'available', 'used']).optional(),
+  model: pricingModelIdSchema.optional(),
+  page: z.coerce.number().int().min(1).optional(),
+  pageSize: z.coerce.number().int().min(1).max(100).optional(),
+})
+
+export const pricingWatchedModelSchema = z.object({
+  provider: pricingProviderIdSchema,
+  model: pricingModelIdSchema,
+})
+export type PricingWatchedModelInput = z.infer<typeof pricingWatchedModelSchema>
+
+export const PRICING_DISCREPANCY_STATUSES = ['open', 'accepted', 'dismissed', 'outdated'] as const
+export type PricingDiscrepancyStatus = (typeof PRICING_DISCREPANCY_STATUSES)[number]
+
+export const pricingDiscrepancyListQuerySchema = z.object({
+  status: z.enum([...PRICING_DISCREPANCY_STATUSES, 'all']).default('open'),
+  q: z.string().trim().max(200).optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(50),
+})
+
+export const PRICING_DISCREPANCY_REVIEW_STATUSES = ['accepted', 'dismissed'] as const
+export type PricingDiscrepancyReviewStatus = (typeof PRICING_DISCREPANCY_REVIEW_STATUSES)[number]
+
+export const pricingDiscrepancyUpdateSchema = z.object({
+  status: z.enum(['open', ...PRICING_DISCREPANCY_REVIEW_STATUSES]),
+  updatedAt: z.string().datetime({ offset: true }).optional(),
+})
+
+export const pricingHistoryQuerySchema = z.object({
+  provider: z.string().trim().min(1).max(64),
+  model: pricingModelIdSchema,
+})

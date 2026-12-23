@@ -6,6 +6,8 @@ import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
+import { resolveDateLocaleSettings } from '@open-mercato/shared/lib/date-locale/resolve'
+import { setClientDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-store'
 import { ScheduleActivityDialog } from '../ScheduleActivityDialog'
 import type { ScheduleActivityEditData } from '../schedule'
 import { calendarEventTypes } from '../../../calendar-event-types'
@@ -17,6 +19,8 @@ const setConflictMock = jest.fn()
 const apiCallOrThrowMock = apiCallOrThrow as jest.Mock
 const flashMock = flash as jest.Mock
 const mutationPayloadMock = jest.fn()
+const mutationOnSuccessMock = jest.fn()
+let mockDateTimeFieldsProps: React.ComponentProps<typeof import('../schedule/DateTimeFields').DateTimeFields> | null = null
 
 function createScheduleState(overrides: Record<string, unknown> = {}) {
   return {
@@ -40,8 +44,6 @@ function createScheduleState(overrides: Record<string, unknown> = {}) {
     setLocation: jest.fn(),
     reminderMinutes: 15,
     setReminderMinutes: jest.fn(),
-    visibility: 'team',
-    setVisibility: jest.fn(),
     participants: [],
     setParticipants: jest.fn(),
     linkedEntities: [],
@@ -92,9 +94,16 @@ jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({
 
 jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
   useGuardedMutation: () => ({
-    runMutation: async <T,>({ operation, mutationPayload }: { operation: () => Promise<T>; mutationPayload: unknown }) => {
+    runMutation: async <T,>({ operation, mutationPayload, onSuccess }: {
+      operation: () => Promise<T>
+      mutationPayload: unknown
+      onSuccess?: () => void | Promise<void>
+    }) => {
       mutationPayloadMock(mutationPayload)
-      return operation()
+      mutationOnSuccessMock(onSuccess)
+      const result = await operation()
+      await onSuccess?.()
+      return result
     },
     retryLastMutation: async () => true,
   }),
@@ -170,12 +179,19 @@ jest.mock('../schedule', () => ({
   resolveScheduleActivityType: jest.requireActual('../schedule/fieldConfig').resolveScheduleActivityType,
   FIELD_VISIBILITY: jest.requireActual('../schedule/fieldConfig').FIELD_VISIBILITY,
   getFieldLabel: (_activityType: string, _fieldId: string, _t: unknown, _labelKey: string, fallback: string) => fallback,
-  DateTimeFields: (props: unknown) => mockUseRealScheduleState
-    ? React.createElement(jest.requireActual('../schedule/DateTimeFields').DateTimeFields, props)
-    : null,
+  DateTimeFields: (props: React.ComponentProps<typeof import('../schedule/DateTimeFields').DateTimeFields>) => {
+    mockDateTimeFieldsProps = props
+    return mockUseRealScheduleState
+      ? React.createElement(jest.requireActual('../schedule/DateTimeFields').DateTimeFields, props)
+      : null
+  },
   ParticipantsField: () => null,
-  LocationField: () => null,
-  FooterFields: () => null,
+  LocationField: (props: unknown) => mockUseRealScheduleState
+    ? React.createElement(jest.requireActual('../schedule/LocationField').LocationField, props)
+    : null,
+  FooterFields: (props: unknown) => mockUseRealScheduleState
+    ? React.createElement(jest.requireActual('../schedule/FooterFields').FooterFields, props)
+    : null,
   LinkedEntitiesField: () => null,
 }))
 
@@ -195,6 +211,8 @@ describe('ScheduleActivityDialog', () => {
     apiCallOrThrowMock.mockReset()
     flashMock.mockReset()
     mutationPayloadMock.mockReset()
+    mutationOnSuccessMock.mockReset()
+    mockDateTimeFieldsProps = null
     setConflictMock.mockReset()
     mockScheduleState = createScheduleState()
     mockUseRealScheduleState = false
@@ -208,6 +226,226 @@ describe('ScheduleActivityDialog', () => {
   afterEach(() => {
     jest.useRealTimers()
     jest.restoreAllMocks()
+  })
+
+  it.each(['person', 'company'] as const)('preserves untouched nullable fields on a %s location edit (#8730)', async (entityType) => {
+    mockUseRealScheduleState = true
+    renderWithProviders(
+      <ScheduleActivityDialog
+        open
+        onClose={() => undefined}
+        entityId="owned-customer"
+        entityType={entityType}
+        editData={{
+          id: 'owned-activity', interactionType: 'meeting', title: 'Existing meeting',
+          scheduledAt: new Date(Date.now() + 60 * 86_400_000).toISOString(),
+          allDay: null, reminderMinutes: null, visibility: null, location: 'Original room',
+        }}
+      />,
+    )
+    fireEvent.change(screen.getByDisplayValue('Original room'), { target: { value: 'Another room' } })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^Update activity$/ })) })
+
+    expect(apiCallOrThrowMock).toHaveBeenCalledTimes(1)
+    const payload = JSON.parse(apiCallOrThrowMock.mock.calls[0][1].body) as Record<string, unknown>
+    expect(payload.location).toBe('Another room')
+    expect(payload).not.toHaveProperty('allDay')
+    expect(payload).not.toHaveProperty('reminderMinutes')
+    expect(payload).not.toHaveProperty('visibility')
+  })
+
+  it.each([null, 'Existing title'])('edits a composer task with title %s while preserving its historical schedule', async (title) => {
+    mockUseRealScheduleState = true
+    renderWithProviders(
+      <ScheduleActivityDialog open onClose={() => undefined} entityId="owned-customer" entityType="person"
+        editData={{ id: 'composer-task', interactionType: 'task', title,
+          body: 'Call customer\nDiscuss pricing', occurredAt: '2025-11-15T10:00:00.000Z', scheduledAt: null }} />,
+    )
+    expect(screen.getByPlaceholderText('Activity title...')).toHaveValue(title ?? 'Call customer')
+    const updateButton = screen.getByRole('button', { name: /^Update activity$/ })
+    expect(updateButton).toBeEnabled()
+    await act(async () => { fireEvent.click(updateButton) })
+    const payload = JSON.parse(apiCallOrThrowMock.mock.calls[0][1].body) as Record<string, unknown>
+    expect(payload.title).toBe(title ?? 'Call customer')
+    expect(payload.body).toBe('Call customer\nDiscuss pricing')
+    expect(payload).not.toHaveProperty('status')
+    expect(payload).not.toHaveProperty('scheduledAt')
+    expect(payload).not.toHaveProperty('occurredAt')
+  })
+
+  it.each([null, '2025-11-15T10:00:23.456Z'])('preserves the untouched schedule %s on a reminder-only edit', async (scheduledAt) => {
+    mockUseRealScheduleState = true
+    renderWithProviders(
+      <ScheduleActivityDialog open onClose={() => undefined} entityId="owned-customer" entityType="company"
+        editData={{
+          id: 'owned-activity', title: 'Historical meeting', interactionType: 'meeting',
+          occurredAt: '2025-11-15T10:00:00.000Z', scheduledAt, reminderMinutes: 15, visibility: 'public',
+        }} />,
+    )
+    fireEvent.change(screen.getByDisplayValue('15 min before'), { target: { value: '30' } })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^Update activity$/ })) })
+
+    const payload = JSON.parse(apiCallOrThrowMock.mock.calls[0][1].body) as Record<string, unknown>
+    expect(payload.reminderMinutes).toBe(30)
+    expect(payload).not.toHaveProperty('scheduledAt')
+    expect(payload).not.toHaveProperty('date')
+    expect(payload).not.toHaveProperty('time')
+    expect(payload).not.toHaveProperty('occurredAt')
+    expect(payload).not.toHaveProperty('visibility')
+  })
+
+  it.each(['date', 'startTime', 'allDay'] as const)('saves an explicitly changed %s on a historical meeting', async (field) => {
+    mockUseRealScheduleState = true
+    renderWithProviders(
+      <ScheduleActivityDialog open onClose={() => undefined} entityId="owned-customer" entityType="company"
+        editData={{
+          id: 'owned-activity', title: 'Historical meeting', interactionType: 'meeting',
+          occurredAt: '2025-11-15T10:00:00.000Z', scheduledAt: null,
+        }} />,
+    )
+    await act(async () => {
+      if (field === 'date') mockDateTimeFieldsProps?.setDate('2025-11-17')
+      else if (field === 'startTime') mockDateTimeFieldsProps?.setStartTime('16:45')
+      else mockDateTimeFieldsProps?.setAllDay(true)
+    })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^Update activity$/ })) })
+
+    const payload = JSON.parse(apiCallOrThrowMock.mock.calls[0][1].body) as Record<string, unknown>
+    expect(payload.scheduledAt).toBe(new Date(`${payload.date}T${payload.time}:00`).toISOString())
+    if (field === 'date') expect(payload.date).toBe('2025-11-17')
+    if (field === 'startTime') expect(payload.time).toBe('16:45')
+    if (field === 'allDay') expect(payload.time).toBe('00:00')
+    expect(payload).not.toHaveProperty('occurredAt')
+  })
+
+  it('submits deliberately changed nullable controls on edit', async () => {
+    mockUseRealScheduleState = true
+    renderWithProviders(
+      <ScheduleActivityDialog open onClose={() => undefined} entityId="owned-customer" entityType="person"
+        editData={{ id: 'owned-activity', title: 'Existing meeting', interactionType: 'meeting', allDay: null, reminderMinutes: null, visibility: 'public' }} />,
+    )
+    fireEvent.click(screen.getByRole('checkbox', { name: 'All day' }))
+    fireEvent.change(screen.getByDisplayValue('15 min before'), { target: { value: '60' } })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^Update activity$/ })) })
+    const payload = JSON.parse(apiCallOrThrowMock.mock.calls[0][1].body) as Record<string, unknown>
+    expect(payload).toMatchObject({ allDay: true, reminderMinutes: 60 })
+    expect(payload).not.toHaveProperty('visibility')
+  })
+
+  it.each([
+    { description: 'Original&#x20;', expectedBody: undefined, expectedFormat: undefined },
+    { description: 'Edited \\&#x20; then a space&#x20;', expectedBody: 'Edited \\&#x20; then a space&#x20;', expectedFormat: 'markdown' },
+    { description: '', expectedBody: null, expectedFormat: null },
+  ])('preserves note metadata when reselecting its type and editing the description to $description', async ({ description, expectedBody, expectedFormat }) => {
+    mockScheduleState = createScheduleState({ activityType: 'note', title: 'Existing note', description })
+    apiCallOrThrowMock.mockResolvedValue({ ok: true })
+    renderWithProviders(
+      <ScheduleActivityDialog
+        open
+        onClose={jest.fn()}
+        entityId="11111111-1111-4111-8111-111111111111"
+        editData={{ id: 'note-id', interactionType: 'note', body: 'Original&#x20;', scheduledAt: null, visibility: null }}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /^Note$/ }))
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^Update activity$/ })) })
+
+    const init = apiCallOrThrowMock.mock.calls[0][1] as { method: string; body: string }
+    const payload = JSON.parse(init.body) as Record<string, unknown>
+    expect(payload.body).toBe(expectedBody)
+    expect(payload.bodyFormat).toBe(expectedFormat)
+    expect(payload).not.toHaveProperty('scheduledAt')
+    expect(payload).not.toHaveProperty('visibility')
+    expect(payload).not.toHaveProperty('dealId')
+    expect(payload).not.toHaveProperty('linkedEntities')
+  })
+
+  it.each(['keyboard', 'button'] as const)(
+    'ignores another shortcut while a %s save is pending despite an advisory conflict',
+    async (firstActivation) => {
+      mockScheduleState = createScheduleState({ conflict: 'Overlaps with: Weekly planning' })
+      let completeSave = () => {}
+      apiCallOrThrowMock.mockReturnValueOnce(new Promise<void>((resolve) => { completeSave = resolve }))
+      const onClose = jest.fn()
+      renderWithProviders(<ScheduleActivityDialog open onClose={onClose} entityId="person-1" entityType="person" />)
+
+      const dialog = screen.getByRole('dialog')
+      const saveButton = screen.getByRole('button', { name: 'Save activity' })
+      expect(screen.getByText('Calendar conflict')).toBeVisible()
+
+      act(() => {
+        if (firstActivation === 'button') fireEvent.click(saveButton)
+        else fireEvent.keyDown(dialog, { key: 'Enter', ctrlKey: true })
+        fireEvent.keyDown(dialog, { key: 'Enter', ctrlKey: true })
+      })
+      const launches = apiCallOrThrowMock.mock.calls.length
+      await act(async () => { completeSave() })
+
+      expect(launches).toBe(1)
+      expect(onClose).toHaveBeenCalledTimes(1)
+    },
+  )
+
+  it('allows a deliberate retry after a failed save', async () => {
+    apiCallOrThrowMock.mockRejectedValueOnce(new Error('save failed')).mockResolvedValueOnce({ ok: true })
+    const onClose = jest.fn()
+    renderWithProviders(<ScheduleActivityDialog open onClose={onClose} entityId="person-1" entityType="person" />)
+
+    const dialog = screen.getByRole('dialog')
+    await act(async () => { fireEvent.keyDown(dialog, { key: 'Enter', metaKey: true }) })
+    expect(onClose).not.toHaveBeenCalled()
+
+    await act(async () => { fireEvent.keyDown(dialog, { key: 'Enter', metaKey: true }) })
+    expect(apiCallOrThrowMock).toHaveBeenCalledTimes(2)
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('refreshes once after a direct save', async () => {
+    apiCallOrThrowMock.mockResolvedValue({ ok: true })
+    const onActivityCreated = jest.fn()
+    renderWithProviders(
+      <ScheduleActivityDialog open onClose={jest.fn()} entityId="person-1" entityType="person" onActivityCreated={onActivityCreated} />,
+    )
+
+    await act(async () => { fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Enter', metaKey: true }) })
+    await act(async () => { jest.advanceTimersByTime(50) })
+
+    expect(onActivityCreated).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['closes the unchanged dialog and refreshes', null],
+    ['keeps an edited dialog open and still refreshes', 'title'],
+    ['keeps a call open when its phone number changed and still refreshes', 'phone'],
+  ] as const)('%s when the conflict UI later retries a rejected save successfully', async (_label, editedBeforeRetry) => {
+    if (editedBeforeRetry === 'phone') {
+      mockScheduleState = createScheduleState({ activityType: 'call', title: 'Follow-up call' })
+    }
+    apiCallOrThrowMock.mockRejectedValueOnce(new Error('[internal] blocked by a mutation guard'))
+    const onActivityCreated = jest.fn()
+    const onClose = jest.fn()
+    const dialog = () => (
+      <ScheduleActivityDialog open onClose={onClose} entityId="person-1" entityType="person" onActivityCreated={onActivityCreated} />
+    )
+    const { rerender } = renderWithProviders(dialog())
+    await act(async () => { fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Enter', metaKey: true }) })
+    await act(async () => { jest.advanceTimersByTime(50) })
+    expect(onActivityCreated).not.toHaveBeenCalled()
+    expect(onClose).not.toHaveBeenCalled()
+    const replayOnSuccess = mutationOnSuccessMock.mock.calls.at(-1)?.[0] as (() => void | Promise<void>) | undefined
+    if (editedBeforeRetry === 'title') {
+      mockScheduleState = createScheduleState({ title: 'Quarterly review with finance' })
+      await act(async () => { rerender(dialog()) })
+    }
+    if (editedBeforeRetry === 'phone') {
+      fireEvent.change(screen.getByLabelText('Phone number'), { target: { value: '+1 212 555 1234' } })
+    }
+
+    await act(async () => { await replayOnSuccess?.() })
+
+    expect(onClose).toHaveBeenCalledTimes(editedBeforeRetry ? 0 : 1)
+    expect(onActivityCreated).toHaveBeenCalledTimes(1)
   })
 
   describe('custom activity edits (#8026)', () => {
@@ -403,22 +641,63 @@ describe('ScheduleActivityDialog', () => {
     expect(requestUrl.searchParams.get('excludeId')).toBe('11111111-1111-4111-8111-111111111111')
   })
 
-  it('passes the selected local timezone offset when checking conflicts', async () => {
-    jest.spyOn(Date.prototype, 'getTimezoneOffset').mockReturnValue(-120)
+  describe('configured display zone (the zone the activity cards render in)', () => {
+    function lastSavedPayload() {
+      const requestInit = apiCallOrThrowMock.mock.calls.at(-1)?.[1] as { body?: string } | undefined
+      return JSON.parse(String(requestInit?.body ?? '{}')) as Record<string, unknown>
+    }
 
-    renderWithProviders(
-      <ScheduleActivityDialog
-        open
-        onClose={() => undefined}
-        entityId="person-1"
-        entityType="person"
-      />,
-    )
+    beforeEach(() => {
+      setClientDateLocaleSettings(resolveDateLocaleSettings({ tenant: { timeZone: 'Europe/Warsaw' }, env: {} }))
+      mockScheduleState = createScheduleState({ date: '2026-06-12', startTime: '10:00' })
+    })
 
-    await flushConflictCheck()
+    afterEach(() => setClientDateLocaleSettings(null))
 
-    const requestUrl = new URL(String(readApiResultOrThrowMock.mock.calls.at(-1)?.[0] ?? ''), 'http://localhost')
-    expect(requestUrl.searchParams.get('timezoneOffsetMinutes')).toBe('120')
+    it('sends the configured zone offset with the conflict check, whatever the device zone', async () => {
+      jest.spyOn(Date.prototype, 'getTimezoneOffset').mockReturnValue(300)
+      renderWithProviders(<ScheduleActivityDialog open onClose={() => undefined} entityId="person-1" entityType="person" />)
+
+      await flushConflictCheck()
+
+      const requestUrl = new URL(String(readApiResultOrThrowMock.mock.calls.at(-1)?.[0] ?? ''), 'http://localhost')
+      expect(requestUrl.searchParams.get('timezoneOffsetMinutes')).toBe('120')
+    })
+
+    it('names conflicts on the configured clock', async () => {
+      readApiResultOrThrowMock.mockResolvedValue({
+        ok: true,
+        result: {
+          hasConflicts: true,
+          conflicts: [
+            {
+              id: 'c-1',
+              title: 'Standup',
+              startTime: '08:00',
+              endTime: '08:30',
+              startsAt: '2026-06-12T08:00:00.000Z',
+              endsAt: '2026-06-12T08:30:00.000Z',
+              type: 'meeting',
+            },
+          ],
+        },
+      })
+      renderWithProviders(<ScheduleActivityDialog open onClose={() => undefined} entityId="person-1" entityType="person" />)
+
+      await flushConflictCheck()
+      await waitFor(() => expect(setConflictMock).toHaveBeenCalledWith(expect.stringMatching(/10:00.*10:30.*Standup/)))
+    })
+
+    it('saves the typed time as that wall clock in the configured zone', async () => {
+      renderWithProviders(<ScheduleActivityDialog open onClose={() => undefined} entityId="person-1" entityType="person" />)
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: /^Save activity$/ }))
+      })
+
+      expect(apiCallOrThrowMock).toHaveBeenCalled()
+      expect(lastSavedPayload().scheduledAt).toBe('2026-06-12T08:00:00.000Z')
+    })
   })
 
   describe('conflict warning envelope unwrap (#8047)', () => {
@@ -518,6 +797,53 @@ describe('ScheduleActivityDialog', () => {
     ).not.toThrow()
 
     expect(screen.getByText('Update activity')).toBeInTheDocument()
+  })
+
+  it('preserves a completed historical note schedule and visibility on a title-only edit', async () => {
+    mockUseRealScheduleState = true
+    renderWithProviders(
+      <ScheduleActivityDialog
+        open
+        onClose={() => undefined}
+        entityId="person-1"
+        entityType="person"
+        editData={{
+          id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+          interactionType: 'note',
+          title: 'Historical note',
+          status: 'done',
+          scheduledAt: null,
+          occurredAt: '2026-11-10T13:00:00.000Z',
+          visibility: null,
+          body: 'Keep this body',
+        }}
+      />,
+    )
+    fireEvent.change(screen.getByDisplayValue('Historical note'), { target: { value: 'Renamed historical note' } })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^Update activity$/ })) })
+    const payload = JSON.parse(apiCallOrThrowMock.mock.calls[0][1].body) as Record<string, unknown>
+    expect(payload).toMatchObject({ title: 'Renamed historical note' })
+    for (const field of ['body', 'bodyFormat', 'scheduledAt', 'date', 'time', 'visibility', 'occurredAt', 'status']) {
+      expect(payload).not.toHaveProperty(field)
+    }
+  })
+
+  it('keeps visibility read-only when editing an existing public note', async () => {
+    mockUseRealScheduleState = true
+    renderWithProviders(
+      <ScheduleActivityDialog
+        open
+        onClose={() => undefined}
+        entityId="person-1"
+        entityType="person"
+        editData={{ id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', interactionType: 'note', title: 'Historical note', visibility: 'public' }}
+      />,
+    )
+    expect(screen.queryByText('Visibility')).not.toBeInTheDocument()
+    expect(screen.queryByDisplayValue('Public')).not.toBeInTheDocument()
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^Update activity$/ })) })
+    const payload = JSON.parse(apiCallOrThrowMock.mock.calls[0][1].body) as Record<string, unknown>
+    expect(payload).not.toHaveProperty('visibility')
   })
 
   describe('undated backlog task (regression #5941)', () => {
@@ -761,8 +1087,14 @@ describe('ScheduleActivityDialog', () => {
       expect(payload).not.toHaveProperty('occurredAt')
     })
 
-    it('still creates a new activity as planned', async () => {
-      mockScheduleState = createScheduleState({ activityType: 'meeting' as const, title: 'Kick-off' })
+    it.each([
+      ['meeting', 'Save activity'],
+      ['call', 'Log call'],
+      ['task', 'Save task'],
+      ['email', 'Send email'],
+      ['note', 'Save note'],
+    ] as const)('creates a planned %s without a visibility control or payload field', async (interactionType, saveLabel) => {
+      mockUseRealScheduleState = true
 
       renderWithProviders(
         <ScheduleActivityDialog
@@ -770,16 +1102,19 @@ describe('ScheduleActivityDialog', () => {
           onClose={() => undefined}
           entityId="person-1"
           entityType="person"
+          editData={{ title: 'Follow up', interactionType }}
         />,
       )
 
+      expect(screen.queryByText('Visibility')).not.toBeInTheDocument()
       await act(async () => {
-        fireEvent.click(screen.getByRole('button', { name: /^Save activity$/ }))
+        fireEvent.click(screen.getByRole('button', { name: saveLabel }))
       })
 
       const { method, payload } = lastSavedRequest()
       expect(method).toBe('POST')
-      expect(payload.status).toBe('planned')
+      expect(payload).toMatchObject({ status: 'planned', interactionType })
+      expect(payload).not.toHaveProperty('visibility')
     })
   })
 
@@ -1071,5 +1406,36 @@ describe('ScheduleActivityDialog', () => {
     )
 
     expect(screen.getByText('Save note')).toBeInTheDocument()
+  })
+
+  it('includes organizationId in the POST payload when scheduling on a child-organization record (#11959)', async () => {
+    const childOrgId = '22222222-2222-4222-8222-222222222222'
+    mockScheduleState = createScheduleState({
+      activityType: 'task' as const,
+      title: 'Child org follow-up',
+    })
+
+    renderWithProviders(
+      <ScheduleActivityDialog
+        open
+        onClose={() => undefined}
+        entityId="11111111-1111-4111-8111-111111111111"
+        dealId="33333333-3333-4333-8333-333333333333"
+        organizationId={childOrgId}
+        entityType="person"
+      />,
+    )
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /^Save task$/ }))
+    })
+
+    const postCall = apiCallOrThrowMock.mock.calls.find(
+      ([url, init]) => url === '/api/customers/interactions' && (init as RequestInit | undefined)?.method === 'POST',
+    )
+    expect(postCall).toBeDefined()
+    const body = JSON.parse(String((postCall![1] as RequestInit).body)) as Record<string, unknown>
+    expect(body.organizationId).toBe(childOrgId)
+    expect(body.dealId).toBe('33333333-3333-4333-8333-333333333333')
   })
 })

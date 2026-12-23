@@ -132,6 +132,26 @@ describe('PhoneNumberField', () => {
   })
 })
 
+describe('PhoneNumberField external label', () => {
+  it('names the number input by the element a host points it at', () => {
+    render(
+      <div>
+        <span id="phone-label">Primary phone</span>
+        <PhoneFieldHarness ariaLabelledBy="phone-label" placeholder="+00 000 000 000" />
+      </div>,
+    )
+
+    expect(screen.getByRole('textbox', { name: 'Primary phone' })).toHaveAttribute('aria-labelledby', 'phone-label')
+    expect(screen.getByRole('combobox', { name: 'Country code' })).toBeInTheDocument()
+  })
+
+  it('adds no label reference when the host supplies none', () => {
+    render(<PhoneFieldHarness />)
+
+    expect(screen.getByRole('textbox')).not.toHaveAttribute('aria-labelledby')
+  })
+})
+
 describe('PhoneNumberField country dictionary', () => {
   it('exposes a complete, well-formed geographic dictionary', () => {
     expect(PHONE_COUNTRIES.length).toBeGreaterThan(200)
@@ -279,5 +299,27 @@ describe('PhoneNumberField source options', () => {
     fireEvent.change(screen.getByRole('textbox'), { target: { value: '212 555 1234' } })
     fireEvent.blur(screen.getByRole('textbox'))
     expect(screen.getByTestId('value')).toHaveTextContent('+1 212 555 1234')
+  })
+})
+
+describe('PhoneNumberField surface tokens', () => {
+  it('uses bg-control on the enabled wrapper and keeps the inner country trigger transparent', () => {
+    const { container } = render(<PhoneFieldHarness />)
+
+    const wrapper = container.querySelector('[data-slot="phone-input-wrapper"]')
+    expect(wrapper).toHaveClass('bg-control')
+    expect(wrapper).not.toHaveClass('bg-background')
+
+    const trigger = screen.getByRole('combobox', { name: 'Country code' })
+    expect(trigger).toHaveClass('bg-transparent')
+    expect(trigger).not.toHaveClass('bg-control')
+  })
+
+  it('uses bg-bg-disabled without bg-control on the disabled wrapper', () => {
+    const { container } = render(<PhoneFieldHarness disabled />)
+
+    const wrapper = container.querySelector('[data-slot="phone-input-wrapper"]')
+    expect(wrapper).toHaveClass('bg-bg-disabled')
+    expect(wrapper).not.toHaveClass('bg-control')
   })
 })

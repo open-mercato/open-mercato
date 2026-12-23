@@ -8,12 +8,14 @@ import { join } from 'node:path'
 import { createDerivedKeyKmsService } from '@open-mercato/shared/lib/encryption/kms'
 import { readMaintenanceBatches, writeMaintenanceRow, verifyMaintenanceBatch } from '@open-mercato/core/modules/entities/lib/rotation-maintenance'
 import type { RotationKeyProviders } from '@open-mercato/shared/lib/encryption/rotationProtection'
+import { rotateUnmappedStores } from '@open-mercato/core/modules/entities/lib/rotate-unmapped-stores'
 import { rotateCustomEntityDocuments } from '@open-mercato/core/modules/entities/lib/rotate-custom-entity-documents'
 import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { createConfiguredRotationProtection } from '../runtime'
 import { generateX25519Identity, identityToRecipient } from '../../engine/crypto'
-import { encryptWithAesGcm, decryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
+import { encryptWithAesGcm, decryptWithAesGcm, generateDek } from '@open-mercato/shared/lib/encryption/aes'
 import { EncryptionMap } from '@open-mercato/core/modules/entities/data/entities'
+import { ENCRYPTED_CREDENTIALS_BLOB_KEY } from '@open-mercato/shared/lib/encryption/integrationCredentialsEnvelope'
 import * as moduleRegistry from '@open-mercato/shared/modules/registry'
 import { registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
 import { canonicalRotationTimestamp, createPostgresRotationDataset, UnmappedRotationEntityError } from '../postgres-dataset'
@@ -53,7 +55,14 @@ native('native PostgreSQL persisted verification', () => {
     }
     await client.query('INSERT INTO encryption_maps VALUES($1,$2,$3,NULL,$4,true,NULL)', [randomUUID(), 'test:record', tenantId, JSON.stringify([{ field: 'secret' }])])
     directory = await mkdtemp(join(tmpdir(), 'native-rotation-'))
-    registerEntityIds({ fixture: { FixtureRecord: 'test:record' } })
+    registerEntityIds({
+      fixture: { FixtureRecord: 'test:record' },
+      onboarding: { onboarding_request: 'onboarding:onboarding_request' },
+      integrations: { integration_credentials: 'integrations:integration_credentials' },
+      customer_accounts: { customer_user_session: 'customer_accounts:customer_user_session' },
+      auth: { consent_subject: 'auth:consent_subject' },
+      audit_logs: { access_log: 'audit_logs:access_log' },
+    })
   })
   afterEach(async () => {
     await client?.end()
@@ -80,7 +89,14 @@ native('native PostgreSQL persisted verification', () => {
         return (await connection.query(query.replace(/\?/g, () => `$${++parameter}`), parameters)).rows
       },
       find: async (entity: { name: string }) => entity.name === 'EncryptionMap' ? maps : (await connection.query('SELECT id,entity_id AS "entityId",tenant_id AS "tenantId",organization_id AS "organizationId",key,kind,config_json AS "configJson",is_active AS "isActive",updated_at AS "updatedAt",deleted_at AS "deletedAt" FROM custom_field_defs ORDER BY id')).rows,
-      getMetadata: () => ({ getAll: () => [{ className: 'FixtureRecord', tableName: 'fixture_records', schema: 'public', primaryKeys: ['id'], properties: { id: { name: 'id', fieldNames: ['id'] }, secret: { name: 'secret', fieldNames: ['secret'] } } }] }),
+      getMetadata: () => ({ getAll: () => [
+        { className: 'FixtureRecord', tableName: 'fixture_records', schema: 'public', primaryKeys: ['id'], properties: { id: { name: 'id', fieldNames: ['id'] }, secret: { name: 'secret', fieldNames: ['secret'] } } },
+        { className: 'IntegrationCredentials', tableName: 'integration_credentials', schema: 'public', primaryKeys: ['id'], properties: { id: { name: 'id', fieldNames: ['id'] }, credentials: { name: 'credentials', fieldNames: ['credentials'] } } },
+        { className: 'OnboardingRequest', tableName: 'onboarding_requests', schema: 'public', primaryKeys: ['id'], properties: { id: { name: 'id', fieldNames: ['id'] }, firstName: { name: 'firstName', fieldNames: ['first_name'] } } },
+        { className: 'ConsentSubject', tableName: 'consent_subjects', schema: 'public', primaryKeys: ['id'], properties: { id: { name: 'id', fieldNames: ['id'] }, tenantId: { name: 'tenantId', fieldNames: ['tenant_id'] }, subjectSalt: { name: 'subjectSalt', fieldNames: ['subject_salt'] } } },
+        { className: 'CustomerUserSession', tableName: 'customer_user_sessions', schema: 'public', primaryKeys: ['id'], properties: { id: { name: 'id', fieldNames: ['id'] }, ipAddress: { name: 'ipAddress', fieldNames: ['ip_address'] }, userAgent: { name: 'userAgent', fieldNames: ['user_agent'] } } },
+        { className: 'AccessLog', tableName: 'access_logs', schema: 'public', primaryKeys: ['id'], properties: { id: { name: 'id', fieldNames: ['id'] }, resourceId: { name: 'resourceId', fieldNames: ['resource_id'] }, contextJson: { name: 'contextJson', fieldNames: ['context_json'] } } },
+      ] }),
       getConnection: () => ({ close: async () => { await connection.end() }, execute: async (query: string, parameters: unknown[]) => {
         let parameter = 0
         return (await connection.query(query.replace(/\?/g, () => `$${++parameter}`), parameters)).rows
@@ -100,6 +116,182 @@ native('native PostgreSQL persisted verification', () => {
   const store = () => new RotationArtifactStore(join(directory, 'baseline'), {
     seal: async (bytes) => Buffer.from(encryptWithAesGcm(Buffer.from(bytes).toString('base64'), encryption).raw),
     open: async (bytes) => Buffer.from(decryptWithAesGcm(Buffer.from(bytes).toString(), encryption)!, 'base64'),
+  })
+
+  test('independently verifies organization-less audit ciphertext with active same-tenant organization maps', async () => {
+    await client.query(`DELETE FROM fixture_records;
+      CREATE TABLE access_logs(id uuid PRIMARY KEY, tenant_id uuid, organization_id uuid, resource_id text, context_json jsonb);`)
+    const id = randomUUID()
+    const organization = randomUUID()
+    const context = '{"exact":9007199254740993}'
+    const resource = 'synthetic audit resource'
+    const sealed = (key: string) => [encryptWithAesGcm(resource, key).raw, JSON.stringify(encryptWithAesGcm(context, key).raw)]
+    await client.query('INSERT INTO encryption_maps VALUES($1,$2,$3,$4,$5,true,NULL)', [
+      randomUUID(), 'audit_logs:access_log', tenantId, organization, JSON.stringify([{ field: 'resource_id' }, { field: 'contextJson' }]),
+    ])
+    await client.query('INSERT INTO access_logs VALUES($1,$2,NULL,$3,$4),($5,$2,NULL,$6,$7)', [
+      id, tenantId, ...sealed(source), randomUUID(), 'legacy plaintext', '{"legacy":true}',
+    ])
+    const reader = await dataset()
+    const artifacts = store()
+    const prepared = await prepareRotationVerification(reader, artifacts)
+    await expect(verifyRotationData(prepared, reader, artifacts)).rejects.toThrow()
+    await client.query('UPDATE access_logs SET resource_id=$2,context_json=$3 WHERE id=$1', [id, ...sealed(target)])
+    await expect(verifyRotationData(prepared, reader, artifacts)).resolves.toMatchObject({ status: 'passed', comparedRows: '2' })
+    await client.query('UPDATE access_logs SET resource_id=$2,context_json=$3 WHERE id=$1', [id, resource, context])
+    await expect(verifyRotationData(prepared, reader, artifacts)).rejects.toThrow('ROTATION_DATA_MISMATCH')
+  })
+  test('rotates standalone values with scoped writes and verifies the target key independently', async () => {
+    await client.query(`
+      CREATE TABLE custom_field_values(id uuid PRIMARY KEY, tenant_id uuid, organization_id uuid, value_text text, value_multiline text);
+      CREATE TABLE api_keys(id uuid PRIMARY KEY, tenant_id uuid, organization_id uuid, session_secret_encrypted text);
+      CREATE TABLE module_configs(id uuid PRIMARY KEY, tenant_id uuid, organization_id uuid, module_id text, name text, value_json json);
+    `)
+    const otherTenant = randomUUID()
+    const envelope = encryptWithAesGcm('fixture value', source).raw
+    await client.query('INSERT INTO custom_field_values VALUES ($1,$2,NULL,$3,$3), ($4,$5,NULL,$3,NULL)', [randomUUID(), tenantId, envelope, randomUUID(), otherTenant])
+    await client.query('INSERT INTO api_keys VALUES ($1,$2,NULL,$3)', [randomUUID(), tenantId, envelope])
+    await client.query('INSERT INTO module_configs VALUES ($1,$2,NULL,$3,$4,$5)', [
+      randomUUID(), tenantId, 'agent_orchestrator', 'web_search',
+      `{"adapterOptions":{"example":{"credential":${JSON.stringify(envelope)},"precision":9007199254740993}}}`,
+    ])
+    const unrelated = JSON.stringify({ fixture: 'x'.repeat(1024 * 1024 + 128) })
+    const unrelatedIds = [randomUUID(), randomUUID()]
+    await client.query('INSERT INTO module_configs VALUES ($1,$2,NULL,$3,$4,$5),($6,$2,NULL,$7,$8,$5)', [
+      unrelatedIds[0], tenantId, 'unrelated_module', 'web_search', unrelated,
+      unrelatedIds[1], 'agent_orchestrator', 'unrelated_setting',
+    ])
+    const context = await inputContext()
+    const options = {
+      scope: { tenantId, organizationId: null },
+      connection: context.entityManager.getConnection(),
+      previousKey: async () => source,
+      targetKey: async () => target,
+      beforeBatch: async () => {},
+    }
+    const reader = await dataset()
+    const artifacts = store()
+    const verification = await prepareRotationVerification(reader, artifacts)
+    await expect(rotateUnmappedStores({ ...options, dryRun: true })).resolves.toBe(3)
+    const preview = await client.query('SELECT value_text FROM custom_field_values WHERE tenant_id = $1', [tenantId])
+    expect(preview.rows[0].value_text).toBe(envelope)
+    await rotate()
+    await expect(rotateUnmappedStores({ ...options, dryRun: false })).resolves.toBe(3)
+    await expect(rotateUnmappedStores({ ...options, dryRun: false })).resolves.toBe(0)
+    await expect(verifyRotationData(verification, reader, artifacts)).resolves.toMatchObject({ status: 'passed', comparedRows: '22' })
+    const unrelatedAfter = await client.query('SELECT value_json::text AS value FROM module_configs WHERE id = ANY($1::uuid[])', [unrelatedIds])
+    expect(unrelatedAfter.rows).toHaveLength(2)
+    expect(unrelatedAfter.rows.every(row => row.value === unrelated)).toBe(true)
+    const unaffected = await client.query('SELECT value_text FROM custom_field_values WHERE tenant_id = $1', [otherTenant])
+    expect(unaffected.rows[0].value_text).toBe(envelope)
+    await client.query('UPDATE api_keys SET session_secret_encrypted=$1 WHERE tenant_id=$2', [envelope, tenantId])
+    const targetOnly = await dataset()
+    await expect((async () => { for await (const _row of targetOnly.targetRows()) {} })()).rejects.toThrow('ROTATION_DATA_MISMATCH')
+  })
+
+  test('verifies a tenant table without an organization column under the target key', async () => {
+    await client.query('CREATE TABLE consent_subjects(id uuid PRIMARY KEY, user_id uuid, tenant_id uuid, subject_salt text)')
+    const [organizationA, organizationB] = [randomUUID(), randomUUID()]
+    for (const organizationId of [organizationA, organizationB]) {
+      await client.query('INSERT INTO encryption_maps VALUES($1,$2,$3,$4,$5,true,NULL)', [randomUUID(), 'auth:consent_subject', tenantId, organizationId, JSON.stringify([{ field: 'subject_salt' }])])
+    }
+    await client.query('INSERT INTO consent_subjects VALUES ($1,$2,$3,$4)', [randomUUID(), randomUUID(), tenantId, encryptWithAesGcm('synthetic salt', source).raw])
+    await client.query('INSERT INTO fixture_records VALUES($1,$2,$3,$4,$5,$6,NULL)', [randomUUID(), tenantId, organizationA, encryptWithAesGcm('org-scoped', source).value, '1.0', JSON.stringify({ org: true })])
+    const orgReader = await createPostgresRotationDataset({
+      context: { ...await inputContext(), organizationId: organizationA },
+      providers: {
+        previousKms: { isHealthy: () => true, getTenantDek: async () => ({ tenantId, key: source, fetchedAt: 0 }), createTenantDek: async () => null },
+        kms: { isHealthy: () => true, getTenantDek: async () => ({ tenantId, key: target, fetchedAt: 0 }), createTenantDek: async () => null },
+      },
+      backupDigest: 'a'.repeat(64),
+      provider: 'test-pinned',
+    })
+    const orgArtifacts = new RotationArtifactStore(join(directory, 'org-baseline'), {
+      seal: async (bytes) => Buffer.from(encryptWithAesGcm(Buffer.from(bytes).toString('base64'), encryption).raw),
+      open: async (bytes) => {
+        const opened = decryptWithAesGcm(bytes.toString('utf8'), encryption)
+        if (opened === null) throw new Error('tampered')
+        return Buffer.from(opened, 'base64')
+      },
+    })
+    const orgPrepared = await prepareRotationVerification(orgReader, orgArtifacts)
+    await client.query('UPDATE fixture_records SET secret=$1 WHERE organization_id=$2', [encryptWithAesGcm('org-scoped', target).value, organizationA])
+    await expect(verifyRotationData(orgPrepared, orgReader, orgArtifacts)).resolves.toMatchObject({ status: 'passed', comparedRows: '1' })
+    await client.query('UPDATE fixture_records SET secret=$1 WHERE organization_id=$2', [encryptWithAesGcm('org-scoped', source).value, organizationA])
+
+    const reader = await dataset()
+    const artifacts = store()
+    const prepared = await prepareRotationVerification(reader, artifacts)
+    await rotate()
+    await expect(verifyRotationData(prepared, reader, artifacts)).rejects.toThrow('ROTATION_DATA_MISMATCH')
+    await client.query('UPDATE consent_subjects SET subject_salt=$1', [encryptWithAesGcm('synthetic salt', target).raw])
+    await expect(verifyRotationData(prepared, reader, artifacts)).resolves.toMatchObject({ status: 'passed', comparedRows: '21' })
+    await client.query('UPDATE consent_subjects SET subject_salt=$1', [encryptWithAesGcm('tampered salt', target).raw])
+    await expect(verifyRotationData(prepared, reader, artifacts)).rejects.toThrow('ROTATION_DATA_MISMATCH')
+  })
+
+  test('includes tenantless system records in unscoped protected rotation and requires the target system key', async () => {
+    await client.query('CREATE TABLE onboarding_requests(id uuid PRIMARY KEY, tenant_id uuid, organization_id uuid, first_name text)')
+    const systemId = 'system:onboarding:onboarding_request'
+    const systemSource = generateDek()
+    const systemTarget = generateDek()
+    const old = encryptWithAesGcm('system fixture', systemSource).raw
+    await client.query('INSERT INTO onboarding_requests VALUES ($1,NULL,NULL,$2)', [randomUUID(), old])
+    const reader = await createPostgresRotationDataset({
+      context: {
+        ...await inputContext(),
+        tenantId: null,
+        systemRotationMaps: [{ entityId: 'onboarding:onboarding_request', keyScope: 'system', fields: [{ field: 'first_name' }] }],
+      },
+      providers: {
+        previousKms: { isHealthy: () => true, getTenantDek: async id => ({ tenantId: id, key: id === systemId ? systemSource : source, fetchedAt: 0 }), createTenantDek: async () => null },
+        kms: { isHealthy: () => true, getTenantDek: async id => ({ tenantId: id, key: id === systemId ? systemTarget : target, fetchedAt: 0 }), createTenantDek: async () => null },
+      },
+      backupDigest: 'a'.repeat(64),
+      provider: 'test-pinned',
+    })
+    const artifacts = store()
+    const prepared = await prepareRotationVerification(reader, artifacts)
+    await rotate()
+    await expect(verifyRotationData(prepared, reader, artifacts)).rejects.toThrow('ROTATION_DATA_MISMATCH')
+    await client.query('UPDATE onboarding_requests SET first_name=$1', [encryptWithAesGcm('system fixture', systemTarget).raw])
+    await expect(verifyRotationData(prepared, reader, artifacts)).resolves.toMatchObject({ status: 'passed', comparedRows: '20' })
+  })
+
+  test('excludes stock non-ORM coverage and requires the target key for the inner credential blob', async () => {
+    await client.query('CREATE TABLE integration_credentials(id uuid PRIMARY KEY, tenant_id uuid, organization_id uuid, credentials json)')
+    await client.query('CREATE TABLE customer_user_sessions(id uuid PRIMARY KEY, ip_address text, user_agent text)')
+    for (const [entityId, fields, deletedAt] of [
+      ['integrations:integration_credentials', ['credentials'], null],
+      ['vector:vector_search', ['payload', 'links'], new Date()],
+      ['customer_accounts:customer_user_session', ['ip_address', 'user_agent'], null],
+    ] as const) {
+      await client.query('INSERT INTO encryption_maps VALUES($1,$2,$3,NULL,$4,true,$5)', [
+        randomUUID(), entityId, tenantId, JSON.stringify(fields.map(field => ({ field }))), deletedAt,
+      ])
+    }
+
+    const plaintext = '{"synthetic":9007199254740993}'
+    const wrapper = (innerKey: string) => JSON.stringify({
+      [ENCRYPTED_CREDENTIALS_BLOB_KEY]: encryptWithAesGcm(plaintext, innerKey).value,
+    })
+    const oldWrapper = wrapper(source)
+    await client.query('INSERT INTO integration_credentials VALUES ($1,$2,NULL,$3),($4,$2,NULL,$5)', [
+      randomUUID(), tenantId, oldWrapper, randomUUID(), JSON.stringify(encryptWithAesGcm(oldWrapper, target).value),
+    ])
+    const data = await dataset()
+    const artifacts = store()
+    const prepared = await prepareRotationVerification(data, artifacts)
+    await rotate()
+    await client.query('UPDATE integration_credentials SET credentials=$1', [
+      JSON.stringify(encryptWithAesGcm(oldWrapper, target).value),
+    ])
+    await expect(verifyRotationData(prepared, data, artifacts)).rejects.toThrow('ROTATION_DATA_MISMATCH')
+
+    await client.query('UPDATE integration_credentials SET credentials=$1', [
+      JSON.stringify(encryptWithAesGcm(wrapper(target), target).value),
+    ])
+    await expect(verifyRotationData(prepared, data, artifacts)).resolves.toMatchObject({ status: 'passed', comparedRows: '21' })
   })
   test('refuses lossy float output before the protected mutation callback', async () => {
     await client.query('SET extra_float_digits=0')
@@ -610,6 +802,47 @@ native('native PostgreSQL persisted verification', () => {
     try { await expect(dataset()).rejects.toThrow('ROTATION_WRITER_PRIVILEGES_PRESENT') }
     finally { await client.query(`DROP OWNED BY "${role}"; DROP ROLE "${role}"`) }
   })
+  test('allows another superuser login role without tripping the writer fence', async () => {
+    const superRole = `super_${randomUUID().replaceAll('-', '')}`
+    const groupRole = `writer_group_${randomUUID().replaceAll('-', '')}`
+    await client.query(`CREATE ROLE "${superRole}" LOGIN SUPERUSER; CREATE ROLE "${groupRole}" NOLOGIN; GRANT UPDATE ON fixture_records TO "${groupRole}"`)
+    try {
+      const checks = await client.query<{ group_member: boolean; write_all_exists: boolean; write_all_member: boolean }>(`
+        SELECT
+          pg_has_role($1, $2, 'MEMBER') AS group_member,
+          EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'pg_write_all_data') AS write_all_exists,
+          CASE WHEN EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'pg_write_all_data')
+            THEN pg_has_role($1, 'pg_write_all_data', 'MEMBER')
+            ELSE false
+          END AS write_all_member
+      `, [superRole, groupRole])
+      expect(checks.rows[0]?.group_member).toBe(true)
+      if (checks.rows[0]?.write_all_exists) expect(checks.rows[0]?.write_all_member).toBe(true)
+      await expect(dataset()).resolves.toBeDefined()
+    } finally {
+      await client.query(`DROP OWNED BY "${groupRole}"; DROP ROLE "${groupRole}"; DROP OWNED BY "${superRole}"; DROP ROLE "${superRole}"`)
+    }
+  })
+  test('rejects a non-superuser login role inheriting writer privileges via a non-login role', async () => {
+    const groupRole = `writer_group_${randomUUID().replaceAll('-', '')}`
+    const memberRole = `writer_member_${randomUUID().replaceAll('-', '')}`
+    await client.query(`CREATE ROLE "${groupRole}" NOLOGIN; GRANT UPDATE ON fixture_records TO "${groupRole}"; CREATE ROLE "${memberRole}" LOGIN; GRANT "${groupRole}" TO "${memberRole}"`)
+    try {
+      await expect(dataset()).rejects.toThrow('ROTATION_WRITER_PRIVILEGES_PRESENT')
+    } finally {
+      await client.query(`DROP OWNED BY "${memberRole}"; DROP ROLE "${memberRole}"; DROP OWNED BY "${groupRole}"; DROP ROLE "${groupRole}"`)
+    }
+    const writeAll = await client.query("SELECT 1 FROM pg_roles WHERE rolname = 'pg_write_all_data'")
+    if (writeAll.rows.length) {
+      const allDataMember = `all_data_member_${randomUUID().replaceAll('-', '')}`
+      await client.query(`CREATE ROLE "${allDataMember}" LOGIN; GRANT pg_write_all_data TO "${allDataMember}"`)
+      try {
+        await expect(dataset()).rejects.toThrow('ROTATION_WRITER_PRIVILEGES_PRESENT')
+      } finally {
+        await client.query(`DROP OWNED BY "${allDataMember}"; DROP ROLE "${allDataMember}"`)
+      }
+    }
+  })
   test('RLS and FORCE RLS hidden rows cannot certify an identical empty subset', async () => {
     const role = `reader_${randomUUID().replaceAll('-', '')}`
     const password = randomBytes(24).toString('hex')
@@ -848,4 +1081,63 @@ native('native PostgreSQL persisted verification', () => {
 test('timestamp canonicalization preserves microseconds and timezone equivalence', () => {
   expect(canonicalRotationTimestamp('2026-01-02 03:04:05.123456+01')).toBe('2026-01-02T02:04:05.123456Z')
   expect(canonicalRotationTimestamp(new Date('2026-01-02T03:04:05.123Z'))).toBe('2026-01-02T03:04:05.123000Z')
+})
+
+describe('assertFence SQL superuser exclusion', () => {
+  const runFenceWithMock = async (writerRows: Array<{ rolname: string }>) => {
+    registerEntityIds({ fixture: { FixtureRecord: 'test:record' } })
+    const ddlQueries: string[] = []
+    const writerQueries: string[] = []
+    const execute = async (sql: string) => {
+      if (sql.includes('pg_catalog.current_schemas(true)')) return [{ first: true, utf8: true }]
+      if (sql.includes("current_setting('DateStyle')")) return [{ date_style: 'ISO, MDY', extra_float_digits: '1' }]
+      if (sql.includes('SELECT rolsuper AS superuser')) return [{ visible: true, superuser: true }]
+      if (sql.includes('datconnlimit::text')) return [{ connection_limit: '0' }]
+      if (sql.includes("name='statement_timeout'")) return [{ statement_ms: '900000', lock_ms: '30000' }]
+      if (sql.includes('FROM encryption_maps m')) return [{ count: '1', bytes: '100' }]
+      if (sql.includes('to_regclass(?)::text AS present')) return [{ present: null }]
+      if (sql.includes("has_database_privilege(r.oid,current_database(),'CREATE')")) {
+        ddlQueries.push(sql)
+        return []
+      }
+      if (sql.includes('to_regclass(?)::text AS name')) return [{ name: 'public.fixture_records' }]
+      if (sql.includes("has_table_privilege(r.oid, ?::regclass")) {
+        writerQueries.push(sql)
+        return writerRows
+      }
+      if (sql.includes("relkind='r'")) return [{ supported: false }]
+      return []
+    }
+    const entityManager = {
+      execute,
+      find: async () => [{ id: 'map-1', entityId: 'test:record', tenantId, organizationId: null, fieldsJson: [{ field: 'secret' }], isActive: true, deletedAt: null }],
+      getMetadata: () => ({ getAll: () => [{ className: 'FixtureRecord', tableName: 'fixture_records', schema: 'public', primaryKeys: ['id'], properties: { id: { name: 'id', fieldNames: ['id'] }, secret: { name: 'secret', fieldNames: ['secret'] } } }] }),
+      getConnection: () => ({ execute }),
+    } as unknown as EntityManager
+    const result = await createPostgresRotationDataset({
+      context: { entityManager, tenantId, organizationId: null, systemScopedEntityIds: [] },
+      providers: { kms: createDerivedKeyKmsService(targetSecret), previousKms: createDerivedKeyKmsService(sourceSecret) },
+      backupDigest: 'digest',
+      provider: 'test',
+    }).catch((error: unknown) => error)
+    return { result, ddlQueries, writerQueries }
+  }
+
+  test('excludes superuser login roles from the writer-privilege membership subquery just like the DDL fence', async () => {
+    const { result, ddlQueries, writerQueries } = await runFenceWithMock([])
+    expect(ddlQueries).toHaveLength(1)
+    expect(writerQueries).toHaveLength(3)
+    const superuserFilter = /EXISTS\s*\(\s*SELECT 1 FROM pg_roles l WHERE l\.rolcanlogin AND NOT l\.rolsuper AND l\.rolname <> current_user AND pg_has_role\(l\.oid,\s*r\.oid,\s*'MEMBER'\)\s*\)/
+    expect(ddlQueries[0]).toMatch(superuserFilter)
+    for (const writerQuery of writerQueries) expect(writerQuery).toMatch(superuserFilter)
+    expect(result).toBeInstanceOf(Error)
+    expect((result as Error).message).toContain('ROTATION_RELATION_UNSUPPORTED')
+  })
+
+  test('still throws ROTATION_WRITER_PRIVILEGES_PRESENT when the writer fence finds a matching role', async () => {
+    const { result, writerQueries } = await runFenceWithMock([{ rolname: 'writer_role' }])
+    expect(writerQueries).toHaveLength(1)
+    expect(result).toBeInstanceOf(Error)
+    expect((result as Error).message).toContain('ROTATION_WRITER_PRIVILEGES_PRESENT')
+  })
 })

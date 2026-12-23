@@ -3,8 +3,10 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveRequestOrganizationId } from '../../../../../lib/requestOrganization'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { revokeAgentDelegationGrantSchema } from '../../../../../data/validators'
 import type {
@@ -45,7 +47,7 @@ type RouteContext = { params: Promise<{ id: string }> }
 export async function POST(req: Request, ctx: RouteContext) {
   const auth = await getAuthFromRequest(req)
   if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  if (!auth.tenantId || !auth.orgId || !auth.sub) {
+  if (!auth.tenantId || !auth.sub) {
     return NextResponse.json({ error: 'Tenant context required' }, { status: 400 })
   }
 
@@ -64,6 +66,10 @@ export async function POST(req: Request, ctx: RouteContext) {
   }
 
   const container = await createRequestContainer()
+  const organizationId = await resolveRequestOrganizationId({ req, auth, container })
+  if (!organizationId) {
+    return NextResponse.json({ error: 'Tenant context required' }, { status: 400 })
+  }
   const commandBus = container.resolve('commandBus') as CommandBus
 
   const commandCtx: CommandRuntimeContext = {
@@ -71,18 +77,18 @@ export async function POST(req: Request, ctx: RouteContext) {
     auth: {
       sub: auth.sub,
       tenantId: auth.tenantId,
-      orgId: auth.orgId,
+      orgId: organizationId,
     } as CommandRuntimeContext['auth'],
     organizationScope: null,
-    selectedOrganizationId: auth.orgId,
-    organizationIds: [auth.orgId],
+    selectedOrganizationId: organizationId,
+    organizationIds: [organizationId],
     request: req,
   }
 
   const input: RevokeGrantCommandInput = {
     grantId: id,
     tenantId: auth.tenantId,
-    organizationId: auth.orgId,
+    organizationId,
     userId: auth.sub,
     expectedUpdatedAt: parsed.data.expectedUpdatedAt,
   }
@@ -96,6 +102,10 @@ export async function POST(req: Request, ctx: RouteContext) {
   } catch (err) {
     if (isCrudHttpError(err)) {
       return NextResponse.json(err.body, { status: err.status })
+    }
+    const interceptorRejection = getCommandInterceptorHttpRejection(err)
+    if (interceptorRejection) {
+      return NextResponse.json(interceptorRejection.body, { status: interceptorRejection.status })
     }
     throw err
   }

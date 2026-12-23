@@ -1,4 +1,5 @@
 import type { AwilixContainer } from 'awilix'
+import { runWithRequestScopeContainer } from '../di/request-scope'
 import type { OrganizationScope } from '../auth/principal-service'
 import {
   bridgeLegacyGuard,
@@ -7,6 +8,7 @@ import {
 } from './mutation-guard-registry'
 import { getAllMutationGuardInstances } from './mutation-guard-store'
 import { createLogger } from '../logger'
+import { getTelemetryRuntime } from '../telemetry/runtime'
 
 const logger = createLogger('shared').child({ component: 'crud' })
 
@@ -28,6 +30,8 @@ export type RouteMutationGuardOperation = 'create' | 'update' | 'delete' | 'cust
 
 export type RouteMutationGuardAuth = {
   userId: string
+  /** Authenticated subject to use for RBAC when the callback actor represents a different user. */
+  featurePrincipalId?: string
   tenantId: string
   organizationId?: string | null
   organizationScope?: OrganizationScope | null
@@ -69,7 +73,7 @@ export type RouteMutationGuardPassed = {
    * failures are caught and logged so a committed write still succeeds — call
    * this only after the mutation has committed.
    */
-  runAfterSuccess: () => Promise<void>
+  runAfterSuccess: (resourceId?: string, legacyResourceId?: string) => Promise<void>
 }
 
 export type RouteMutationGuardResult = RouteMutationGuardBlocked | RouteMutationGuardPassed
@@ -101,7 +105,7 @@ async function resolveRouteUserFeatures(
   try {
     const rbac = container.resolve('rbacService') as RbacServiceLike | undefined
     if (rbac?.getGrantedFeatures) {
-      return await rbac.getGrantedFeatures(auth.userId, {
+      return await rbac.getGrantedFeatures(auth.featurePrincipalId ?? auth.userId, {
         tenantId: auth.tenantId,
         organizationId: auth.organizationId ?? null,
       })
@@ -120,33 +124,41 @@ async function resolveRouteUserFeatures(
  */
 export async function runRouteMutationGuards(params: {
   container: AwilixContainer
-  req: Request
+  req: Pick<Request, 'method' | 'headers'>
   auth: RouteMutationGuardAuth
   input: RouteMutationGuardInput
+  /** Original operation for routes migrating from the legacy, four-operation DI contract. */
+  legacyOperation?: RouteMutationGuardOperation
+  /** Original pre-write resource ID for routes whose registry guard targets a different resource. */
+  legacyValidationResourceId?: string
 }): Promise<RouteMutationGuardResult> {
   const { container, req, auth, input } = params
   const operation = toRegistryMutationOperation(input.operation)
 
   const allGuards: MutationGuard[] = [...getAllMutationGuardInstances()]
-  const legacyGuard = bridgeLegacyGuard(container, auth.organizationScope)
+  const legacyGuard = bridgeLegacyGuard(
+    container, auth.organizationScope, params.legacyOperation, params.legacyValidationResourceId,
+  )
   if (legacyGuard) allGuards.push(legacyGuard)
 
   const userFeatures = await resolveRouteUserFeatures(container, auth)
 
-  const guardResult = await runMutationGuards(
-    allGuards,
-    {
-      tenantId: auth.tenantId,
-      organizationId: auth.organizationId ?? null,
-      userId: auth.userId,
-      resourceKind: input.resourceKind,
-      resourceId: input.resourceId ?? null,
-      operation,
-      requestMethod: req.method,
-      requestHeaders: req.headers,
-      mutationPayload: input.mutationPayload ?? null,
-    },
-    { userFeatures },
+  const guardResult = await runWithRequestScopeContainer(container, () =>
+    runMutationGuards(
+      allGuards,
+      {
+        tenantId: auth.tenantId,
+        organizationId: auth.organizationId ?? null,
+        userId: auth.userId,
+        resourceKind: input.resourceKind,
+        resourceId: input.resourceId ?? null,
+        operation,
+        requestMethod: req.method,
+        requestHeaders: req.headers,
+        mutationPayload: input.mutationPayload ?? null,
+      },
+      { userFeatures },
+    ),
   )
 
   if (!guardResult.ok) {
@@ -163,21 +175,32 @@ export async function runRouteMutationGuards(params: {
   return {
     ok: true,
     modifiedPayload: guardResult.modifiedPayload,
-    runAfterSuccess: async () => {
+    runAfterSuccess: async (resourceId = input.resourceId ?? '', legacyResourceId) => {
       for (const { guard, metadata } of guardResult.afterSuccessCallbacks) {
         try {
-          await guard.afterSuccess!({
-            tenantId: auth.tenantId,
-            organizationId: auth.organizationId ?? null,
-            userId: auth.userId,
-            resourceKind: input.resourceKind,
-            resourceId: input.resourceId ?? '',
-            operation,
-            requestMethod: req.method,
-            requestHeaders: req.headers,
-            metadata,
-          })
+          await runWithRequestScopeContainer(container, () =>
+            guard.afterSuccess!({
+              tenantId: auth.tenantId,
+              organizationId: auth.organizationId ?? null,
+              userId: auth.userId,
+              resourceKind: input.resourceKind,
+              resourceId: guard === legacyGuard ? legacyResourceId ?? resourceId : resourceId,
+              operation,
+              requestMethod: req.method,
+              requestHeaders: req.headers,
+              metadata,
+            }),
+          )
         } catch (error) {
+          try {
+            getTelemetryRuntime()?.reportError(error, {
+              module: 'shared',
+              code: 'shared.route_mutation_guard_after_success_failed',
+              attributes: { guardId: guard.id },
+            })
+          } catch (telemetryError) {
+            logger.error('Mutation guard error reporting failed', { guardId: guard.id, err: telemetryError })
+          }
           logger.error('Mutation guard afterSuccess failed', { guardId: guard.id, err: error })
         }
       }

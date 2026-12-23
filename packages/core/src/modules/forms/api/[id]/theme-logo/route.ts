@@ -29,6 +29,7 @@ import { buildAttachmentFileUrl } from '@open-mercato/core/modules/attachments/l
 import { Attachment, AttachmentPartition } from '@open-mercato/core/modules/attachments/data/entities'
 import { Form } from '../../../data/entities'
 import { buildFormsRouteContext, handleRouteError, jsonError } from '../../helpers'
+import { resolveDetailTenantScope } from '@open-mercato/shared/lib/crud/detailTenantScope'
 
 export const metadata = {
   POST: { requireAuth: true, requireFeatures: ['forms.design'] },
@@ -56,17 +57,21 @@ export async function POST(
   context: { params: { id: string } | Promise<{ id: string }> },
 ) {
   try {
-    const { ctx, organizationId, tenantId, translate } = await buildFormsRouteContext(req)
+    const { ctx, organizationId, translate } = await buildFormsRouteContext(req)
     const em = ctx.container.resolve('em') as EntityManager
     const params = await Promise.resolve(context.params)
     const formId = String(params.id)
 
     // Ownership: the form must exist within the caller's scope.
-    const form = await em.findOne(Form, {
-      id: formId,
-      ...(organizationId ? { organizationId } : {}),
-      ...(tenantId ? { tenantId } : {}),
-    })
+    const tenantScope = resolveDetailTenantScope(
+      {
+        id: formId,
+        ...(organizationId ? { organizationId } : {}),
+      },
+      ctx.auth,
+    )
+    if (!tenantScope.allowed) return jsonError(404, 'forms.errors.not_found')
+    const form = await em.findOne(Form, tenantScope.where)
     if (!form) return jsonError(404, 'forms.errors.not_found')
 
     if (!ctx.container.hasRegistration('attachmentService')) {

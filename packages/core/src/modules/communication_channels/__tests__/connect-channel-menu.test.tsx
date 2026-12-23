@@ -59,9 +59,10 @@ beforeEach(() => {
 })
 
 describe('ConnectChannelMenu (#5595)', () => {
-  it('renders nothing when no channel provider injects a connect control', async () => {
-    const { container } = await renderMenu([])
-    expect(container).toBeEmptyDOMElement()
+  it('shows an empty state when no channel provider injects a connect control', async () => {
+    await renderMenu([])
+    expect(screen.getByText('No channel connection options are available')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /connect channel/i })).not.toBeInTheDocument()
   })
 
   it('collapses every injected provider control behind one trigger instead of a widening button row', async () => {
@@ -198,8 +199,10 @@ describe('profile page connect header (#5595)', () => {
   )
 
   it('routes the connect spot through the menu instead of dropping it into the header', () => {
+    const header = pageSource.slice(pageSource.indexOf('<header'), pageSource.indexOf('</header>'))
     expect(pageSource).toContain('<ConnectChannelMenu')
-    expect(pageSource).not.toContain('<InjectionSpot')
+    expect(header).not.toContain('<InjectionSpot')
+    expect(pageSource).not.toContain('profile:communication-channels:connect')
   })
 
   it('spaces the header so the title and the connect trigger never collide', () => {

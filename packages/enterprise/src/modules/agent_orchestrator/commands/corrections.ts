@@ -1,3 +1,4 @@
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -9,11 +10,18 @@ import {
   enforceRecordGoneIsConflict,
 } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { AgentRun, AgentEvalCase } from '../data/entities'
 import { correctionAction } from '../data/validators'
 import { draftEvalCase, recordCorrection } from '../lib/trace/correctionService'
 import { canonicalInputKey } from '../lib/eval/canonicalInputKey'
 import { emitAgentOrchestratorEvent } from '../events'
+import {
+  AGENT_CORRELATION_KEY,
+  PROPOSAL_CORRELATION_KEY,
+  RUN_CORRELATION_KEY,
+  WORKFLOW_INSTANCE_CORRELATION_KEY,
+} from '../lib/identity/runActionCorrelation'
 
 const EVAL_CASE_RESOURCE = 'agent_orchestrator.eval_case'
 
@@ -40,6 +48,27 @@ export type CreateCorrectionCommandResult = { correctionId: string; evalCaseId: 
 
 const createCorrectionCommand: CommandHandler<CreateCorrectionCommandInput, CreateCorrectionCommandResult> = {
   id: 'agent_orchestrator.corrections.create',
+  async buildLog({ input, result }) {
+    const correlation: Record<string, string> = {
+      [PROPOSAL_CORRELATION_KEY]: input.proposalId,
+      [AGENT_CORRELATION_KEY]: input.agentDefinitionId,
+    }
+    if (input.agentRunId) correlation[RUN_CORRELATION_KEY] = input.agentRunId
+    if (input.workflowInstanceId) correlation[WORKFLOW_INSTANCE_CORRELATION_KEY] = input.workflowInstanceId
+    const { translate } = await resolveTranslations()
+    return {
+      actionLabel: translate('agent_orchestrator.audit.corrections.create', 'Record correction'),
+      replayable: false,
+      tenantId: input.tenantId,
+      organizationId: input.organizationId,
+      actorUserId: input.correctedByUserId,
+      resourceKind: 'agent_orchestrator.correction',
+      resourceId: result.correctionId,
+      relatedResourceKind: EVAL_CASE_RESOURCE,
+      relatedResourceId: result.evalCaseId,
+      context: { action: input.action, correlation },
+    }
+  },
   async execute(rawInput, ctx) {
     const input = createCorrectionCommandSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
@@ -89,7 +118,7 @@ const createCorrectionCommand: CommandHandler<CreateCorrectionCommandInput, Crea
         tenantId: input.tenantId,
         organizationId: input.organizationId,
       },
-      { persistent: true },
+      { persistent: true, ...organizationEventScope(input) },
     )
     await emitAgentOrchestratorEvent(
       'agent_orchestrator.eval_case.created',
@@ -101,7 +130,7 @@ const createCorrectionCommand: CommandHandler<CreateCorrectionCommandInput, Crea
         tenantId: input.tenantId,
         organizationId: input.organizationId,
       },
-      { persistent: true },
+      { persistent: true, ...organizationEventScope(input) },
     )
 
     return result
@@ -177,7 +206,7 @@ const createEvalCaseFromRunCommand: CommandHandler<
         tenantId: input.tenantId,
         organizationId: input.organizationId,
       },
-      { persistent: true },
+      { persistent: true, ...organizationEventScope(input) },
     )
 
     return { evalCaseId: evalCase.id, status: evalCase.status, created: true }
@@ -202,10 +231,10 @@ const approveEvalCaseCommand: CommandHandler<ApproveEvalCaseCommandInput, Approv
     const em = (ctx.container.resolve('em') as EntityManager).fork()
 
     // Decrypt the input so the match key is recomputed over PLAINTEXT — the same
-    // basis `evaluateRun` uses to golden-match a live run. Legacy/pre-feature
-    // rows carry a null `input_key` (and an edited input can drift), so an
-    // "Approved" case could silently be unmatchable; recomputing on approve
-    // guarantees an approved case is always match-eligible against its input.
+    // basis `evaluateRun` uses to golden-match a live run. Every write path now
+    // stamps `input_key`, but rows written before it did carry a null key that no
+    // migration can compute (the input is encrypted), so approve still recomputes
+    // it to guarantee an approved case is always match-eligible against its input.
     const evalCase = await findOneWithDecryption(
       em,
       AgentEvalCase,
@@ -273,7 +302,7 @@ const approveEvalCaseCommand: CommandHandler<ApproveEvalCaseCommandInput, Approv
         tenantId: evalCase.tenantId,
         organizationId: evalCase.organizationId,
       },
-      { persistent: true },
+      { persistent: true, ...organizationEventScope(evalCase) },
     )
 
     return { evalCaseId: evalCase.id, status: evalCase.status, updatedAt: evalCase.updatedAt.toISOString() }

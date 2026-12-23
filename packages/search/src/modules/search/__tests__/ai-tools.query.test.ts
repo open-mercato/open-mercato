@@ -8,20 +8,24 @@ import { aiTools } from '../ai-tools'
 const queryTool = aiTools.find((t) => t.name === 'search_query')
 if (!queryTool) throw new Error('search_query tool not found in aiTools — was it renamed?')
 
-function makeOrgScopeResolver(options: { aclOrganizations: string[] | null; isSuperAdmin?: boolean; knownOrgIds?: string[] }) {
+function makeOrgScopeResolver(options: { aclOrganizations: string[] | null; isSuperAdmin?: boolean; knownOrgIds?: string[]; descendants?: Record<string, string[]> }) {
   const em = {
     find: jest.fn(async (_entity: unknown, filter: { id?: { $in: string[] } }) => {
       const ids = filter?.id?.$in ?? []
       const known = new Set(options.knownOrgIds ?? ['org-1', 'org-2', 'org-3'])
-      return ids.filter((id) => known.has(id)).map((id) => ({ id, descendantIds: [] }))
+      return ids.filter((id) => known.has(id)).map((id) => ({ id, descendantIds: options.descendants?.[id] ?? [] }))
     }),
   }
+  const acl = {
+    isSuperAdmin: options.isSuperAdmin ?? false,
+    features: ['catalog.products.view'],
+    organizations: options.aclOrganizations,
+  }
   const rbacService = {
-    loadAcl: jest.fn(async () => ({
-      isSuperAdmin: options.isSuperAdmin ?? false,
-      features: [],
-      organizations: options.aclOrganizations,
-    })),
+    loadAcl: jest.fn(async () => acl),
+    loadOrganizationAcls: jest.fn(async (_user, _tenant, ids: string[] | null) =>
+      new Map((ids ?? [null]).map((id) => [id, acl])),
+    ),
   }
   return { em, rbacService }
 }
@@ -33,9 +37,11 @@ function makeCtx(overrides: {
   organizationId?: string | null
   orgScope?: { em: unknown; rbacService: unknown }
   apiKeyId?: string | null
+  principalApiKeyId?: string | null
+  apiKeyUserId?: string | null
 } = {}) {
   const mockSearch = jest.fn().mockResolvedValue([
-    { entityId: 'catalog:product', recordId: 'c1', score: 0.8, source: 'fulltext', presenter: { title: 'Widget' } },
+    { entityId: 'catalog:product', recordId: 'c1', organizationId: overrides.organizationId === null ? (overrides.isSuperAdmin ? null : 'org-2') : 'org-1', score: 0.8, source: 'fulltext', presenter: { title: 'Widget' } },
   ])
   const searchIndexer = {
     getEntityConfig: (entityId: string) =>
@@ -49,6 +55,8 @@ function makeCtx(overrides: {
     userFeatures: overrides.userFeatures ?? ['search.global', 'catalog.products.view'],
     isSuperAdmin: overrides.isSuperAdmin ?? false,
     apiKeyId: overrides.apiKeyId ?? null,
+    ...(overrides.principalApiKeyId ? { principalApiKeyId: overrides.principalApiKeyId } : {}),
+    ...(overrides.apiKeyUserId ? { apiKeyUserId: overrides.apiKeyUserId } : {}),
     container: {
       resolve: (name: string) => {
         if (name === 'searchIndexer') return searchIndexer
@@ -59,7 +67,7 @@ function makeCtx(overrides: {
         }
         if (name === 'rbacService') {
           if (overrides.orgScope) return overrides.orgScope.rbacService
-          throw new Error('rbacService not mocked')
+          return { loadAcl: async () => ({ isSuperAdmin: overrides.isSuperAdmin ?? false, features: ['catalog.products.view'], organizations: null }) }
         }
         throw new Error(`unexpected resolve ${name}`)
       },
@@ -154,13 +162,65 @@ describe('search_query tool', () => {
       expect(viewer.auth).not.toHaveProperty('userId')
     })
 
-    it('uses the re-validated organization, not the raw context organization', async () => {
+    it('runs a session-key caller as the key together with its verified user', async () => {
+      const orgScope = makeOrgScopeResolver({ aclOrganizations: null })
+      const { ctx, mockSearch } = makeCtx({
+        orgScope,
+        principalApiKeyId: 'session-key-1',
+        apiKeyUserId: 'session-user-1',
+      })
+
+      await queryTool.handler({ query: 'widget' }, ctx)
+
+      expect(mockSearch.mock.calls[0][1].viewer.auth).toMatchObject({
+        sub: 'api_key:session-key-1',
+        isApiKey: true,
+        keyId: 'session-key-1',
+        userId: 'session-user-1',
+      })
+    })
+
+    it('ignores a verified user that comes without a key principal', async () => {
+      const orgScope = makeOrgScopeResolver({ aclOrganizations: null })
+      const { ctx, mockSearch } = makeCtx({ orgScope, apiKeyId: 'key-1', apiKeyUserId: 'session-user-1' })
+
+      await queryTool.handler({ query: 'widget' }, ctx)
+
+      const viewer = mockSearch.mock.calls[0][1].viewer
+      expect(viewer.auth).toMatchObject({ sub: 'api_key:key-1', isApiKey: true, keyId: 'key-1' })
+      expect(viewer.auth).not.toHaveProperty('userId')
+    })
+
+    it('keeps the actor organization separate from the re-validated search allowlist', async () => {
       const orgScope = makeOrgScopeResolver({ aclOrganizations: ['org-2'] })
       const { ctx, mockSearch } = makeCtx({ organizationId: 'org-9', orgScope })
 
       await queryTool.handler({ query: 'widget' }, ctx)
 
-      expect(mockSearch.mock.calls[0][1].viewer.auth.orgId).toBeNull()
+      const options = mockSearch.mock.calls[0][1]
+      expect(options.organizationId).toBeUndefined()
+      expect(options.organizationIds).toEqual(['org-2'])
+      expect(options.viewer.auth.orgId).toBe('org-9')
     })
   })
+})
+
+it('search_query uses the resolved descendants of the selected organization', async () => {
+  const orgScope = makeOrgScopeResolver({
+    aclOrganizations: null,
+    descendants: { 'org-1': ['org-2'] },
+  })
+  const { ctx, mockSearch } = makeCtx({ orgScope })
+  mockSearch.mockResolvedValue([
+    { entityId: 'catalog:product', recordId: 'child', organizationId: 'org-2', score: 1, source: 'tokens' },
+    { entityId: 'catalog:product', recordId: 'unrelated', organizationId: 'org-3', score: 1, source: 'tokens' },
+  ])
+
+  await expect(queryTool.handler({ query: 'widget' }, ctx)).resolves.toMatchObject({
+    totalResults: 1, results: [{ recordId: 'child' }],
+  })
+  expect(mockSearch).toHaveBeenCalledWith('widget', expect.objectContaining({
+    tenantId: 'tenant-1', organizationIds: ['org-1', 'org-2'],
+  }))
+  expect(mockSearch.mock.calls[0][1].organizationId).toBeUndefined()
 })

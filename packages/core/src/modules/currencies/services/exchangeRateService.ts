@@ -1,5 +1,7 @@
 import type { EntityManager } from '@mikro-orm/core'
 import type { FilterQuery } from '@mikro-orm/core'
+import type { EntityManager as PostgreSqlEntityManager } from '@mikro-orm/postgresql'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { ExchangeRate } from '../data/entities'
 import { RateFetchingService } from './rateFetchingService'
 import type { RateType } from './providers/base'
@@ -25,6 +27,18 @@ export interface GetRatesParams {
   date: Date
   scope: { tenantId: string; organizationId: string }
   options?: RateSelectionOptions
+}
+
+export interface GetStoredRatesForOrganizationsParams {
+  tenantId: string
+  requests: Array<{
+    organizationId: string
+    pairs: Array<{ fromCurrencyCode: string; toCurrencyCode: string }>
+  }>
+  date: Date
+  maxDaysBack?: number
+  provider?: string
+  rateType?: RateType
 }
 
 export interface RateResult {
@@ -103,6 +117,110 @@ export class ExchangeRateService {
       }
     }
 
+    return results
+  }
+
+  /**
+   * Batched, read-only counterpart of `getRates` with `autoFetch: false` for several
+   * organizations at once. Every organization resolves each pair from its own stored rates
+   * only — the most recent day between `date` and `maxDaysBack` days earlier (default 30),
+   * matched on exact UTC days and with the same `provider` / `rateType` selection as
+   * `getRate` — so a rate stored in one organization is never used for another. All organizations, pairs and days are read in one statement,
+   * decrypted bound to the tenant only: each row keeps its own organization's key scope.
+   *
+   * Returns organizationId → `FROM/TO` → result; a pair without a stored rate has
+   * `rates: []` and `actualDate: null`.
+   */
+  async getStoredRatesForOrganizations(
+    params: GetStoredRatesForOrganizationsParams,
+  ): Promise<Map<string, Map<string, RateResult>>> {
+    const { tenantId, requests, date } = params
+    this.validateDate(date)
+    const selection = this.normalizeOptions({
+      maxDaysBack: params.maxDaysBack,
+      autoFetch: false,
+      provider: params.provider,
+      rateType: params.rateType,
+    })
+    const { maxDaysBack } = selection
+
+    const requested = new Map<string, Map<string, { fromCode: string; toCode: string; error?: Error }>>()
+    const fromCodes = new Set<string>()
+    const toCodes = new Set<string>()
+    for (const { organizationId, pairs } of requests) {
+      const organizationPairs = requested.get(organizationId) ?? new Map<string, { fromCode: string; toCode: string; error?: Error }>()
+      for (const pair of pairs) {
+        const fromCode = pair.fromCurrencyCode.toUpperCase().trim()
+        const toCode = pair.toCurrencyCode.toUpperCase().trim()
+        try {
+          this.validateCurrencyCodes(fromCode, toCode)
+        } catch (err) {
+          organizationPairs.set(`${fromCode}/${toCode}`, {
+            fromCode,
+            toCode,
+            error: err instanceof Error ? err : new Error(String(err)),
+          })
+          continue
+        }
+        organizationPairs.set(`${fromCode}/${toCode}`, { fromCode, toCode })
+        fromCodes.add(fromCode)
+        toCodes.add(toCode)
+      }
+      requested.set(organizationId, organizationPairs)
+    }
+
+    const days = Array.from({ length: maxDaysBack + 1 }, (_, offset) => this.subtractDays(date, offset))
+    const where: FilterQuery<ExchangeRate> = {
+      tenantId,
+      organizationId: { $in: Array.from(requested.keys()) },
+      fromCurrencyCode: { $in: Array.from(fromCodes) },
+      toCurrencyCode: { $in: Array.from(toCodes) },
+      date: { $in: days },
+      deletedAt: null,
+      isActive: true,
+      ...this.rateSelectionFilter(selection),
+    }
+    const rows = fromCodes.size === 0
+      ? []
+      : this.keepSelectedRates(
+        await findWithDecryption(
+          this.em as PostgreSqlEntityManager,
+          ExchangeRate,
+          where,
+          undefined,
+          { tenantId, organizationId: null },
+        ),
+        selection,
+      )
+
+    const latestByKey = new Map<string, { day: number; rates: ExchangeRate[] }>()
+    for (const row of rows) {
+      const key = `${row.organizationId}|${row.fromCurrencyCode}/${row.toCurrencyCode}`
+      const day = new Date(row.date).getTime()
+      const current = latestByKey.get(key)
+      if (!current || day > current.day) {
+        latestByKey.set(key, { day, rates: [row] })
+      } else if (day === current.day) {
+        current.rates.push(row)
+      }
+    }
+
+    const results = new Map<string, Map<string, RateResult>>()
+    for (const [organizationId, organizationPairs] of requested) {
+      const organizationResults = new Map<string, RateResult>()
+      for (const [pairKey, { fromCode, toCode, error }] of organizationPairs) {
+        const latest = error ? undefined : latestByKey.get(`${organizationId}|${pairKey}`)
+        organizationResults.set(pairKey, {
+          rates: latest?.rates ?? [],
+          fromCurrencyCode: fromCode,
+          toCurrencyCode: toCode,
+          requestedDate: date,
+          actualDate: latest ? new Date(latest.day) : null,
+          ...(error ? { error } : {}),
+        })
+      }
+      results.set(organizationId, organizationResults)
+    }
     return results
   }
 
@@ -213,15 +331,32 @@ export class ExchangeRateService {
       date: normalizedDate,
       deletedAt: null,
       isActive: true,
+      ...this.rateSelectionFilter(selection),
     }
+    const rates = await this.em.find(ExchangeRate, where)
+    return this.keepSelectedRates(rates, selection)
+  }
+
+  /** Stored-rate predicates for the selected provider and rate type (shared by single-org and batched reads). */
+  private rateSelectionFilter(
+    selection: Pick<RateSelectionOptions, 'provider' | 'rateType'>,
+  ): { source?: string | { $nin: string[] }; type?: RateType } {
+    const filter: { source?: string | { $nin: string[] }; type?: RateType } = {}
     if (selection.provider) {
-      where.source = selection.provider
+      filter.source = selection.provider
     } else {
       const explicitProviders = this.rateFetchingService.getProviderSources('explicit')
-      if (explicitProviders.length > 0) where.source = { $nin: explicitProviders }
+      if (explicitProviders.length > 0) filter.source = { $nin: explicitProviders }
     }
-    if (selection.rateType) where.type = selection.rateType
-    const rates = await this.em.find(ExchangeRate, where)
+    if (selection.rateType) filter.type = selection.rateType
+    return filter
+  }
+
+  /** Drops stored rows the selected provider does not accept, such as NBP averages without a publication reference. */
+  private keepSelectedRates(
+    rates: ExchangeRate[],
+    selection: Pick<RateSelectionOptions, 'provider' | 'rateType'>,
+  ): ExchangeRate[] {
     return selection.provider === NBP_AVERAGE_PROVIDER_SOURCE
       ? rates.filter((rate) => typeof rate.externalReference === 'string' && rate.externalReference.trim().length > 0)
       : rates

@@ -51,7 +51,7 @@ Two operational notes: OpenCode reads the key **once at startup** — after a DB
 
 - Rebuild and recreate the OpenCode service and app so both use the same `OPENCODE_PASSWORD`. Keep the OpenCode listener internal to the trust boundary. If an unauthenticated agent listener was reachable, review its logs and rotate the MCP integration key and any provider credentials exposed to that runtime.
 - Recreate LocalStack from the updated full-app Compose file. The host mapping now uses loopback. Services in the same Compose network can continue to use the internal endpoint.
-- Production bootstrap skips the sample portal accounts by default. To seed them in a dedicated demo installation, supply `OM_INIT_PORTAL_DEMO_PASSWORD` with a unique random secret of at least 24 characters and at most 72 UTF-8 bytes. Production rejects the public example credentials and omits them from the admin demo-account view. Disable or reset previously seeded demo accounts and revoke their existing portal sessions.
+- Fresh production Compose, Railway, and standalone-template boots run `yarn mercato init --no-examples --no-demo-users`, creating only the requested bootstrap operator and required module defaults (no module example data, sample portal accounts, or derived `admin@`/`employee@` demo accounts). Existing deployments are not modified automatically; audit and disable or remove previously seeded example portal or demo staff accounts and revoke their active sessions. To opt into demo data in a dedicated local or demo installation, run `yarn mercato init` (or `yarn initialize`) without `--no-examples --no-demo-users`; when `NODE_ENV=production`, also supply `OM_INIT_PORTAL_DEMO_PASSWORD` with a unique random secret of at least 24 characters and at most 72 UTF-8 bytes to seed sample portal accounts (production rejects the public example credentials and omits them from the admin demo-account view).
 - The bundled Traefik HTTPS routers send a host-scoped HSTS policy. On deployments that terminate TLS elsewhere, configure HSTS at that proxy.
 
 ## Quick Start
@@ -152,6 +152,8 @@ Copy `.env.example` to `.env` and adjust as needed:
 cp .env.example .env
 ```
 
+`TENANT_DATA_ENCRYPTION_FALLBACK_KEY` stays empty in the copy. On a fresh, empty database `yarn mercato init` generates a key into `apps/mercato/.env`; keep it, because data encrypted with it is unreadable without it. The production-style `docker-compose.fullapp.yml` never generates a key and refuses to start without one: set the key (for example `openssl rand -hex 32`) or `VAULT_ADDR` and `VAULT_TOKEN` first.
+
 The infra stack (`starters/docker/compose.infra.yml`) publishes Postgres, Redis,
 Meilisearch, OpenCode, Keycloak, LocalStack and Verdaccio on `127.0.0.1` only.
 They use dev-default credentials, and on Linux Docker-published ports bypass
@@ -238,7 +240,7 @@ Windows users who develop through Docker can run any monorepo command using the 
 2. Keep it running. All `docker:*` exec commands route into the running container.
 3. When done: `yarn docker:dev:down`
 
-> **Note:** There is no `docker:dev:greenfield` command. The native `yarn dev:greenfield` runs build → generate → initialize → dev as a startup sequence. In Docker, `yarn docker:dev:up` already does all of this automatically via the container entrypoint (`docker/scripts/dev-entrypoint.sh`). There is nothing extra to run.
+For host development, `yarn setup` prepares the environment and starts the app. For the fully containerized workflow, `yarn docker:dev:up` handles startup through `docker/scripts/dev-entrypoint.sh`.
 
 ### Command Reference
 
@@ -373,9 +375,8 @@ docker exec -it mercato-redis redis-cli
 **Image builds fail with TLS/certificate errors (corporate proxy):**
 Your network intercepts HTTPS with a corporate root CA that containers do not
 trust. Drop the CA as a PEM file into `docker/certs/` — both the app and
-opencode image builds pick it up. See `docker/certs/README.md`; the Windows
-launcher (`starters/docker/windows/start-windows.bat`) detects and repairs this
-automatically.
+opencode image builds pick it up. The starter used by `yarn setup` can detect
+and provision the corporate CA. See `docker/certs/README.md`.
 
 ## Production storage privilege smoke test
 

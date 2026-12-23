@@ -3,7 +3,9 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveRequestOrganizationId } from '../../../lib/requestOrganization'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { TRACE_CAPTURE_LEVELS, traceCapturePolicySchema } from '../../../data/validators'
 import {
@@ -24,10 +26,11 @@ import { agentOrchestratorTag } from '../../openapi'
  * Read/write the tenant's trace capture policy: how much of each model call
  * (nothing, metadata, or full content) agent runs record.
  *
- * Reading uses the trace view gate. Writing needs `agents.manage` AND
- * `trace.view_content` because it decides whether prompts and responses are
- * retained; the handler re-checks both so the rule holds even if the metadata
- * guard is relaxed. The write goes through an undoable command, and its
+ * Reading uses the trace view gate; `canWrite` tells the page whether to offer
+ * the form. Writing needs `agents.manage` AND `trace.view_content` in every
+ * organization of the tenant because it decides whether prompts and responses
+ * are retained tenant-wide; the handler and the command re-check both so the
+ * rule holds even if the metadata guard is relaxed. The write goes through an undoable command, and its
  * `updatedAt` is the optimistic-lock version of the tenant's config row.
  */
 
@@ -49,7 +52,8 @@ export async function GET(req: Request) {
 
   const container = await createRequestContainer()
   const { policy, source, updatedAt } = await readTraceCapturePolicy(container, auth.tenantId ?? null)
-  return NextResponse.json({ policy, source, ...deploymentLevels(), updatedAt })
+  const canWrite = await hasTraceCaptureWriteAccess(container, auth, auth.tenantId ?? null)
+  return NextResponse.json({ policy, source, ...deploymentLevels(), updatedAt, canWrite })
 }
 
 export async function PUT(req: Request) {
@@ -63,10 +67,8 @@ export async function PUT(req: Request) {
   }
 
   const container = await createRequestContainer()
-  const allowed = await hasTraceCaptureWriteAccess(container, auth, {
-    tenantId: auth.tenantId,
-    organizationId: auth.orgId ?? null,
-  })
+  const organizationId = await resolveRequestOrganizationId({ req, auth, container })
+  const allowed = await hasTraceCaptureWriteAccess(container, auth, auth.tenantId)
   if (!allowed) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
   let body: unknown
@@ -87,10 +89,10 @@ export async function PUT(req: Request) {
   const commandBus = container.resolve('commandBus') as CommandBus
   const commandCtx: CommandRuntimeContext = {
     container,
-    auth,
+    auth: { ...auth, orgId: organizationId },
     organizationScope: null,
-    selectedOrganizationId: auth.orgId ?? null,
-    organizationIds: auth.orgId ? [auth.orgId] : null,
+    selectedOrganizationId: organizationId,
+    organizationIds: organizationId ? [organizationId] : null,
     request: req,
   }
 
@@ -105,6 +107,10 @@ export async function PUT(req: Request) {
     return NextResponse.json({ ...result, ...deploymentLevels() })
   } catch (err) {
     if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+    const interceptorRejection = getCommandInterceptorHttpRejection(err)
+    if (interceptorRejection) {
+      return NextResponse.json(interceptorRejection.body, { status: interceptorRejection.status })
+    }
     throw err
   }
 }
@@ -128,6 +134,7 @@ const settingsResponseSchema = z.object({
   deploymentDefault: captureLevelSchema,
   deploymentCeiling: captureLevelSchema,
   updatedAt: z.string().nullable(),
+  canWrite: z.boolean().optional(),
 })
 
 const conflictSchema = z.object({
@@ -154,14 +161,14 @@ export const openApi: OpenApiRouteDoc = {
     PUT: {
       summary: 'Save the tenant trace capture policy',
       description:
-        'Writes the tenant-scoped policy through the undoable agent_orchestrator.traceCapturePolicy.update command. The complete object is required. Send the x-om-ext-optimistic-lock-expected-updated-at header with the updatedAt from GET to reject a stale save with 409. Requires agent_orchestrator.agents.manage and agent_orchestrator.trace.view_content.',
+        'Writes the tenant-scoped policy through the undoable agent_orchestrator.traceCapturePolicy.update command. The complete object is required. Send the x-om-ext-optimistic-lock-expected-updated-at header with the updatedAt from GET to reject a stale save with 409. Requires agent_orchestrator.agents.manage and agent_orchestrator.trace.view_content in every organization of the tenant (or super admin).',
       responses: [{ status: 200, description: 'Saved policy', schema: settingsResponseSchema }],
       errors: [
         { status: 400, description: 'Invalid policy or missing tenant', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
         {
           status: 403,
-          description: 'Missing agent_orchestrator.agents.manage or agent_orchestrator.trace.view_content',
+          description: 'Missing agent_orchestrator.agents.manage or agent_orchestrator.trace.view_content in some organization of the tenant',
           schema: errorSchema,
         },
         { status: 409, description: 'The policy changed since it was read', schema: conflictSchema },

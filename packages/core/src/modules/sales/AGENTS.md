@@ -50,7 +50,7 @@ const calcService = container.resolve('salesCalculationService')
 
 - Dispatches `sales.line.calculate.*` / `sales.document.calculate.*` events
 - Register line/totals calculators or override via DI
-- **Not yet wired:** no code here calls catalog's `selectBestPrice`/`catalogPricingService` — lines are priced directly, not resolved from `CatalogProductPrice`. Out of scope for the pricing-engine spec; future wiring routes through `catalogPricingService` — never reimplement pricing inline.
+- **Catalog prices:** `lib/buyerPrice.ts` (`GET /api/sales/buyer-price`) only suggests the customer's price in the line dialog, through `catalogBuyerPricingService`. Saved lines keep the submitted price. Never reimplement price selection here.
 
 ## Data Model Constraints
 

@@ -7,10 +7,12 @@ import {
   PopoverTrigger,
 } from '@open-mercato/ui/primitives/popover'
 import { Button } from '@open-mercato/ui/primitives/button'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { todayInZone } from '@open-mercato/ui/primitives/date-format'
 import { translateWithFallback } from '@open-mercato/shared/lib/i18n/translate'
 import { ChipButton } from './ChipButton'
 import { FilterPopoverShell } from './FilterPopoverShell'
+import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
 
 export type CloseDateRange = {
   from: string | null
@@ -28,9 +30,16 @@ function ymd(date: Date): string {
   return date.toISOString().slice(0, 10)
 }
 
+function todayAsUtcDay(): Date {
+  return new Date(`${todayInZone()}T00:00:00.000Z`)
+}
+
+function formatCalendarDay(value: string, formatLocale: string): string {
+  return new Intl.DateTimeFormat(formatLocale, { month: 'short', day: '2-digit', timeZone: 'UTC' }).format(new Date(value))
+}
+
 function startOfMonth(): Date {
-  const d = new Date()
-  d.setUTCHours(0, 0, 0, 0)
+  const d = todayAsUtcDay()
   d.setUTCDate(1)
   return d
 }
@@ -43,8 +52,7 @@ function endOfMonth(): Date {
 }
 
 function startOfQuarter(): Date {
-  const d = new Date()
-  d.setUTCHours(0, 0, 0, 0)
+  const d = todayAsUtcDay()
   d.setUTCDate(1)
   const m = d.getUTCMonth()
   d.setUTCMonth(m - (m % 3))
@@ -59,8 +67,7 @@ function endOfQuarter(): Date {
 }
 
 function buildPresetRange(key: PresetKey): CloseDateRange {
-  const now = new Date()
-  now.setUTCHours(0, 0, 0, 0)
+  const now = todayAsUtcDay()
   switch (key) {
     case 'next-30': {
       const to = new Date(now)
@@ -88,6 +95,8 @@ function buildPresetRange(key: PresetKey): CloseDateRange {
 
 export function CloseDateFilterPopover({ value, onApply }: CloseDateFilterPopoverProps): React.ReactElement {
   const t = useT()
+  const locale = useLocale()
+  const formatLocale = useDateLocaleSettings().locale ?? locale
   const [open, setOpen] = React.useState(false)
   const [draft, setDraft] = React.useState<CloseDateRange>(value)
 
@@ -96,26 +105,26 @@ export function CloseDateFilterPopover({ value, onApply }: CloseDateFilterPopove
   }, [open, value])
 
   const isActive = !!(value.from || value.to)
-  const chipLabel = translateWithFallback(t, 'customers.deals.kanban.filter.close', 'Close')
+  const chipLabel = translateWithFallback(t, 'customers.deals.kanban.filter.closeDate', 'Close')
   const chipValue = React.useMemo(() => {
     // Show "Any" (not "Next 90 days") when no filter is applied — the previous label was a
     // preset name, which read like the filter was already active and confused operators.
     if (!isActive) return translateWithFallback(t, 'customers.deals.kanban.filter.any', 'Any')
     if (value.from && value.to) {
-      const f = new Date(value.from).toLocaleDateString(undefined, { month: 'short', day: '2-digit' })
-      const tt = new Date(value.to).toLocaleDateString(undefined, { month: 'short', day: '2-digit' })
+      const f = formatCalendarDay(value.from, formatLocale)
+      const tt = formatCalendarDay(value.to, formatLocale)
       return `${f} – ${tt}`
     }
     if (value.from && !value.to)
       return translateWithFallback(t, 'customers.deals.kanban.filter.from', 'From {date}', {
-        date: new Date(value.from).toLocaleDateString(undefined, { month: 'short', day: '2-digit' }),
+        date: formatCalendarDay(value.from, formatLocale),
       })
     if (!value.from && value.to)
       return translateWithFallback(t, 'customers.deals.kanban.filter.until', 'Until {date}', {
-        date: new Date(value.to).toLocaleDateString(undefined, { month: 'short', day: '2-digit' }),
+        date: formatCalendarDay(value.to, formatLocale),
       })
     return ''
-  }, [value.from, value.to, isActive, t])
+  }, [value.from, value.to, isActive, formatLocale, t])
 
   const applyPreset = (key: PresetKey) => setDraft(buildPresetRange(key))
 
@@ -139,7 +148,7 @@ export function CloseDateFilterPopover({ value, onApply }: CloseDateFilterPopove
 
   const hasDraft = !!(draft.from || draft.to)
   const footerLeft = (
-    <div className="flex items-center gap-3">
+    <div className="flex flex-col items-start gap-1">
       <span>
         {hasDraft
           ? translateWithFallback(t, 'customers.deals.kanban.filter.dateRange.applied', 'Range set')
@@ -212,7 +221,7 @@ export function CloseDateFilterPopover({ value, onApply }: CloseDateFilterPopove
               />
             </label>
             <label className="flex flex-col gap-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-              {translateWithFallback(t, 'customers.deals.kanban.filter.toLabel', 'To')}
+              {translateWithFallback(t, 'customers.deals.kanban.filter.to', 'To')}
               <input
                 type="date"
                 value={draft.to ?? ''}

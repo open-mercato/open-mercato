@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from 'react'
-import type { TranslateFn } from '@open-mercato/shared/lib/i18n/context'
+import { useOptionalLocale, type TranslateFn } from '@open-mercato/shared/lib/i18n/context'
 import type { VersionHistoryEntry } from './types'
 import { getVersionHistoryActionLabel, getVersionHistoryStatusLabel } from './labels'
 import {
@@ -17,6 +17,7 @@ export type VersionHistoryDetailProps = {
 }
 
 export function VersionHistoryDetail({ entry, t }: VersionHistoryDetailProps) {
+  const locale = useOptionalLocale()
   const noneLabel = t('audit_logs.common.none')
   const statusLabel = getVersionHistoryStatusLabel(entry.executionState, t)
   const actionLabel = getVersionHistoryActionLabel(entry, t)
@@ -50,7 +51,7 @@ export function VersionHistoryDetail({ entry, t }: VersionHistoryDetailProps) {
             <dt className="text-xs uppercase tracking-wide text-muted-foreground">
               {t('audit_logs.version_history.detail.date')}
             </dt>
-            <dd className="break-words text-sm">{formatDate(entry.createdAt)}</dd>
+            <dd className="break-words text-sm">{formatDate(entry.createdAt, locale)}</dd>
           </div>
           <div>
             <dt className="text-xs uppercase tracking-wide text-muted-foreground">
@@ -67,7 +68,7 @@ export function VersionHistoryDetail({ entry, t }: VersionHistoryDetailProps) {
         </dl>
       </section>
 
-      <ChangedFieldsTable changeRows={changeRows} noneLabel={noneLabel} t={t} />
+      <ChangedFieldsTable changeRows={changeRows} noneLabel={noneLabel} t={t} resourceKind={entry.resourceKind} />
 
       {hasContext ? (
         <section>

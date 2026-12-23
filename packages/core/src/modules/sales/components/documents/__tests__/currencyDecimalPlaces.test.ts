@@ -26,6 +26,19 @@ describe('loadCurrencyDecimalPlaces', () => {
     )
   })
 
+  it('uses only precision returned for the requested tenant and organization', async () => {
+    const home = { tenantId: 'tenant', organizationId: 'home' }
+    const order = { tenantId: 'tenant', organizationId: 'order' }
+    mockApiCall.mockResolvedValue({ ok: true, result: { items: [{ code: 'PLN', decimalPlaces: 2, ...home }] } })
+    await expect(loadCurrencyDecimalPlaces('PLN', home)).resolves.toBe(2)
+    await expect(loadCurrencyDecimalPlaces('PLN', order)).resolves.toBeNull()
+    mockApiCall.mockResolvedValue({ ok: true, result: { items: [{ code: 'PLN', decimalPlaces: 4, ...order }] } })
+    await expect(loadCurrencyDecimalPlaces('PLN', order)).resolves.toBe(4)
+    await expect(loadCurrencyDecimalPlaces('PLN', { ...order, tenantId: 'other' })).resolves.toBeNull()
+    mockApiCall.mockResolvedValue({ ok: false, result: null })
+    await expect(loadCurrencyDecimalPlaces('PLN', order)).resolves.toBeNull()
+  })
+
   it('returns null without a request for an empty code', async () => {
     await expect(loadCurrencyDecimalPlaces(null)).resolves.toBeNull()
     await expect(loadCurrencyDecimalPlaces('  ')).resolves.toBeNull()

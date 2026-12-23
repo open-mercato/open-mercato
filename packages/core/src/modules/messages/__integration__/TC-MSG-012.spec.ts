@@ -7,6 +7,8 @@ import {
 } from '@open-mercato/core/modules/core/__integration__/helpers/sseEventCollector'
 import { deleteMessageIfExists, decodeJwtSubject } from './helpers'
 
+export const integrationMeta = { dependsOnModules: ['events'] }
+
 async function hasMessagesSentEvent(
   page: Page,
   recipientUserId: string,

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { withAdvisoryXactLock } from '@open-mercato/shared/lib/db/advisoryLock'
@@ -5,6 +6,8 @@ import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/
 import { CommunicationChannel } from '../data/entities'
 import type { ChannelAdapter } from './adapter'
 import { channelConnectionLockKey } from './channel-restore'
+import { syncState } from './channel-state-write'
+import { bumpChannelLifecycleGeneration } from './lifecycle-generation'
 import { isUniqueViolation } from './pg-errors'
 
 /**
@@ -32,6 +35,39 @@ export class MailboxAlreadyConnectedError extends Error {
   }
 }
 
+/**
+ * Thrown when an OAuth connect or reconnect returns a provider account subject
+ * that does not match the bound channel's immutable provider subject.
+ */
+export class ChannelSubjectMismatchError extends Error {
+  constructor(message = 'Authorized provider account does not match the target channel') {
+    super(message)
+    this.name = 'ChannelSubjectMismatchError'
+  }
+}
+
+/**
+ * Thrown when a reconnect targets a channel that no longer exists or fails
+ * ownership, provider, or organization binding checks.
+ */
+export class ReconnectTargetInvalidError extends Error {
+  constructor(message = 'Reconnect target channel is invalid or unavailable') {
+    super(message)
+    this.name = 'ReconnectTargetInvalidError'
+  }
+}
+
+function normalizeProviderSubject(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
+function readStoredProviderSubject(channelState: Record<string, unknown> | null | undefined): string | null {
+  if (!channelState || typeof channelState !== 'object') return null
+  return normalizeProviderSubject(channelState.providerSubject)
+}
+
 export interface CreateConnectedChannelRowArgs {
   em: EntityManager
   adapter: Pick<ChannelAdapter, 'channelType' | 'capabilities'>
@@ -39,6 +75,13 @@ export interface CreateConnectedChannelRowArgs {
   displayName: string
   externalIdentifier: string | null
   credentialsRefId: string | null
+  /**
+   * Stores the credentials of the row this connect resolved to and returns the
+   * `credentialsRef` for it (`null` on failure). Called after the target row is
+   * known, so one channel never writes another's credentials. Overrides
+   * `credentialsRefId`.
+   */
+  persistCredentials?: (target: { channelId: string; organizationId: string | null; em: EntityManager }) => Promise<string | null>
   /** Connecting user, or `null` for a tenant-wide channel (push: FCM/APNs/Expo). */
   userId: string | null
   scope: { tenantId: string; organizationId: string | null }
@@ -53,6 +96,23 @@ export interface CreateConnectedChannelRowArgs {
    * and organization is adopted when no row matches the identifier.
    */
   adoptUnidentifiedChannel?: boolean
+  /**
+   * Cursor the adapter read at connect time. Stored only when credentials are
+   * available and the row has no `channelState`; an existing cursor wins.
+   */
+  initialChannelState?: Record<string, unknown>
+  /**
+   * Immutable provider-issued subject (e.g. OIDC `sub`) persisted in
+   * `channelState.providerSubject` so reconnects and re-authorizations match
+   * by provider subject rather than display email alone.
+   */
+  providerSubject?: string | null
+  /**
+   * Optional channel id bound server-side to an OAuth reconnect flow. When set,
+   * the flow MUST update this exact owned row and reject any subject mismatch
+   * before persisting credentials.
+   */
+  reconnectChannelId?: string | null
 }
 
 /**
@@ -89,8 +149,9 @@ export async function createConnectedChannelRow(
 }
 
 async function connectChannelRow(args: CreateConnectedChannelRowArgs): Promise<CommunicationChannel> {
-  const { em, adapter, providerKey, displayName, externalIdentifier, credentialsRefId, userId, scope } = args
-  const credentialsAvailable = credentialsRefId !== null
+  const { em, adapter, providerKey, displayName, externalIdentifier, userId, scope } = args
+  const resolveCredentialsRef = async (channelId: string, organizationId: string | null) =>
+    args.persistCredentials ? args.persistCredentials({ channelId, organizationId, em }) : args.credentialsRefId
 
   // A tenant-wide push channel (FCM/APNs/Expo, `user_id = NULL`) is a mailbox-less channel keyed on
   // (tenant, provider, channel_type='push', user_id NULL), enforced by
@@ -103,6 +164,8 @@ async function connectChannelRow(args: CreateConnectedChannelRowArgs): Promise<C
   // with that index.
   const isTenantWidePush = adapter.channelType === 'push' && userId === null
   const effectiveExternalIdentifier = isTenantWidePush ? null : externalIdentifier
+  const incomingProviderSubject = isTenantWidePush ? null : normalizeProviderSubject(args.providerSubject)
+  const reconnectChannelId = isTenantWidePush ? null : (args.reconnectChannelId ?? null)
   const pollIntervalSeconds =
     args.pollIntervalSeconds !== undefined
       ? args.pollIntervalSeconds
@@ -122,12 +185,13 @@ async function connectChannelRow(args: CreateConnectedChannelRowArgs): Promise<C
     const userChannels = (await findWithDecryption(
       em,
       CommunicationChannel,
-      { tenantId: scope.tenantId, userId, deletedAt: null },
+      { tenantId: scope.tenantId, userId, channelType: adapter.channelType, deletedAt: null },
       undefined,
       dscope,
     )) as CommunicationChannel[]
     const conflict = userChannels.find(
       (existing) =>
+        (existing.channelType ?? adapter.channelType) === adapter.channelType &&
         existing.providerKey !== providerKey &&
         typeof existing.externalIdentifier === 'string' &&
         existing.externalIdentifier.toLowerCase() === normalized,
@@ -172,42 +236,149 @@ async function connectChannelRow(args: CreateConnectedChannelRowArgs): Promise<C
   // subscription. Backed by the partial unique indexes
   // `communication_channels_user_provider_external_uq` (mailbox) and
   // `communication_channels_tenant_push_provider_uq` (tenant push).
-  const applyConnectionState = (target: CommunicationChannel): void => {
+  const applyConnectionState = (target: CommunicationChannel, credentialsRefId: string | null): void => {
+    const credentialsAvailable = credentialsRefId !== null
     target.channelType = adapter.channelType
     target.displayName = displayName
     target.externalIdentifier = effectiveExternalIdentifier ?? null
-    target.credentialsRef = credentialsRefId
     target.capabilities = adapter.capabilities as unknown as Record<string, unknown>
-    target.isActive = credentialsAvailable
     target.pollIntervalSeconds = pollIntervalSeconds
-    target.status = credentialsAvailable ? 'connected' : 'requires_reauth'
     target.lastError = credentialsAvailable ? null : 'credentials_persist_failed'
     target.connectedAt = new Date()
+    bumpChannelLifecycleGeneration(
+      target,
+      {
+        credentialsRef: credentialsRefId,
+        isActive: credentialsAvailable,
+        status: credentialsAvailable ? 'connected' : 'requires_reauth',
+      },
+      { force: true },
+    )
+    if (credentialsAvailable && args.initialChannelState && Object.keys(syncState(target.channelState)).length === 0) {
+      target.channelState = { ...target.channelState, ...args.initialChannelState }
+    }
+    if (incomingProviderSubject) {
+      target.channelState = { ...(target.channelState ?? {}), providerSubject: incomingProviderSubject }
+    }
+  }
+
+  // Server-bound reconnect: validate target ownership, provider, organization,
+  // and provider subject BEFORE persisting credentials so a wrong account can
+  // never overwrite an existing channel or its tokens.
+  if (reconnectChannelId) {
+    const target = await findOneWithDecryption(
+      em,
+      CommunicationChannel,
+      {
+        id: reconnectChannelId,
+        tenantId: scope.tenantId,
+        deletedAt: null,
+      },
+      undefined,
+      dscope,
+    )
+    if (
+      !target ||
+      target.userId !== userId ||
+      target.providerKey !== providerKey ||
+      (target.organizationId ?? null) !== (scope.organizationId ?? null)
+    ) {
+      throw new ReconnectTargetInvalidError()
+    }
+    const storedSubject = readStoredProviderSubject(target.channelState)
+    if (storedSubject) {
+      if (!incomingProviderSubject || incomingProviderSubject !== storedSubject) {
+        throw new ChannelSubjectMismatchError()
+      }
+    } else if (target.externalIdentifier) {
+      if (
+        !effectiveExternalIdentifier ||
+        target.externalIdentifier.toLowerCase() !== effectiveExternalIdentifier.toLowerCase()
+      ) {
+        throw new ChannelSubjectMismatchError()
+      }
+    }
+    applyConnectionState(target, await resolveCredentialsRef(target.id, target.organizationId ?? null))
+    await em.flush()
+    return target
+  }
+
+  // Provider-subject reuse: when an immutable provider subject is supplied,
+  // match an existing row for this (tenant, user, provider) by subject first
+  // so re-authorizing the same account reuses its exact channel even across
+  // email changes, and refuse to match a different subject by display email alone.
+  if (incomingProviderSubject && !isTenantWidePush) {
+    const providerRows = (await findWithDecryption(
+      em,
+      CommunicationChannel,
+      {
+        tenantId: scope.tenantId,
+        userId,
+        providerKey,
+        deletedAt: null,
+      },
+      undefined,
+      dscope,
+    )) as CommunicationChannel[]
+    const subjectMatch = providerRows.find(
+      (row) => readStoredProviderSubject(row.channelState) === incomingProviderSubject,
+    )
+    if (subjectMatch) {
+      applyConnectionState(
+        subjectMatch,
+        await resolveCredentialsRef(subjectMatch.id, subjectMatch.organizationId ?? null),
+      )
+      await em.flush()
+      return subjectMatch
+    }
+    if (effectiveExternalIdentifier) {
+      const normalizedEmail = effectiveExternalIdentifier.toLowerCase()
+      const emailCollisionWithDifferentSubject = providerRows.find((row) => {
+        const storedSubject = readStoredProviderSubject(row.channelState)
+        return (
+          storedSubject !== null &&
+          storedSubject !== incomingProviderSubject &&
+          typeof row.externalIdentifier === 'string' &&
+          row.externalIdentifier.toLowerCase() === normalizedEmail
+        )
+      })
+      if (emailCollisionWithDifferentSubject) {
+        throw new ChannelSubjectMismatchError()
+      }
+    }
   }
 
   if (dedupeFilter) {
     const existing = await findOneWithDecryption(em, CommunicationChannel, dedupeFilter, undefined, dscope)
     if (existing) {
-      applyConnectionState(existing)
+      const storedSubject = readStoredProviderSubject(existing.channelState)
+      if (storedSubject && incomingProviderSubject !== storedSubject) {
+        throw new ChannelSubjectMismatchError()
+      }
+      applyConnectionState(existing, await resolveCredentialsRef(existing.id, existing.organizationId ?? null))
       await em.flush()
       return existing
     }
   }
 
   if (args.adoptUnidentifiedChannel && effectiveExternalIdentifier && !isTenantWidePush) {
-    const unidentified = (await findWithDecryption(
+    const unidentified = ((await findWithDecryption(
       em,
       CommunicationChannel,
       { ...dscope, userId, providerKey, externalIdentifier: null, deletedAt: null },
       { orderBy: { createdAt: 'desc' } },
       dscope,
-    )) as CommunicationChannel[]
+    )) as CommunicationChannel[]).filter((row) => {
+      const storedSubject = readStoredProviderSubject(row.channelState)
+      return !storedSubject || storedSubject === incomingProviderSubject
+    })
     const [adopted, ...superseded] = unidentified
     if (adopted) {
-      if (!credentialsAvailable) return adopted
+      const adoptedRef = await resolveCredentialsRef(adopted.id, adopted.organizationId ?? null)
+      if (adoptedRef === null) return adopted
 
-      // Per-user credentials are stored once per provider, so every older
-      // identifier-less row is a duplicate of the adopted one. Left active, a
+      // An identifier-less row cannot be told apart from the adopted one, so
+      // every older one is treated as its duplicate. Left active, a
       // stuck `requires_reauth` duplicate would keep its reauth banner forever.
       const inheritsPrimary = superseded.some((duplicate) => duplicate.isPrimary)
       // Postgres checks the partial `communication_channels_one_primary_per_user_uq`
@@ -219,14 +390,16 @@ async function connectChannelRow(args: CreateConnectedChannelRowArgs): Promise<C
         [
           () => {
             for (const duplicate of superseded) {
-              duplicate.isActive = false
               duplicate.isPrimary = false
-              duplicate.status = 'disconnected'
               duplicate.lastError = 'superseded_by_reconnect'
+              bumpChannelLifecycleGeneration(duplicate, {
+                isActive: false,
+                status: 'disconnected',
+              })
             }
           },
           () => {
-            applyConnectionState(adopted)
+            applyConnectionState(adopted, adoptedRef)
             if (inheritsPrimary) adopted.isPrimary = true
           },
         ],
@@ -236,13 +409,13 @@ async function connectChannelRow(args: CreateConnectedChannelRowArgs): Promise<C
     }
   }
 
-  // Identifier-less reconnect: credentials are stored once per (provider, owner,
-  // organization), so a live identifier-less row of this provider in this
-  // organization already holds this connection. Heal the newest one instead of
+  // Identifier-less reconnect: without an identifier there is one connection per
+  // (provider, owner, organization), so a live identifier-less row of this
+  // provider in this organization already holds it. Heal the newest one instead of
   // inserting a second live row next to it — this is also what makes a reconnect
   // that waited behind a delete undo heal the restored row.
   if (!effectiveExternalIdentifier && !isTenantWidePush) {
-    const [current] = (await findWithDecryption(
+    const [candidate] = (await findWithDecryption(
       em,
       CommunicationChannel,
       {
@@ -256,14 +429,29 @@ async function connectChannelRow(args: CreateConnectedChannelRowArgs): Promise<C
       { orderBy: { createdAt: 'desc' }, limit: 1 },
       dscope,
     )) as CommunicationChannel[]
+    const storedSubject = candidate ? readStoredProviderSubject(candidate.channelState) : null
+    const current = candidate && (!storedSubject || storedSubject === incomingProviderSubject) ? candidate : undefined
     if (current) {
-      applyConnectionState(current)
+      applyConnectionState(current, await resolveCredentialsRef(current.id, current.organizationId ?? null))
       await em.flush()
       return current
     }
   }
 
+  const channelId = randomUUID()
+  const credentialsRefId = await resolveCredentialsRef(channelId, scope.organizationId ?? null)
+  const credentialsAvailable = credentialsRefId !== null
+  const initialState: Record<string, unknown> | undefined =
+    credentialsAvailable && args.initialChannelState
+      ? {
+          ...args.initialChannelState,
+          ...(incomingProviderSubject ? { providerSubject: incomingProviderSubject } : {}),
+        }
+      : incomingProviderSubject
+        ? { providerSubject: incomingProviderSubject }
+        : undefined
   const channel = em.create(CommunicationChannel, {
+    id: channelId,
     providerKey,
     channelType: adapter.channelType,
     displayName,
@@ -279,6 +467,7 @@ async function connectChannelRow(args: CreateConnectedChannelRowArgs): Promise<C
     tenantId: scope.tenantId,
     organizationId: scope.organizationId ?? null,
     connectedAt: new Date(),
+    ...(initialState ? { channelState: initialState } : {}),
   })
   em.persist(channel)
   await em.flush()

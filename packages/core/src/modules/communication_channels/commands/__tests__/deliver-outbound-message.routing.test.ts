@@ -38,6 +38,7 @@ import { convertOutboundForGmail } from '../../../../../../channel-gmail/src/mod
 import { convertOutboundForEmail } from '../../../../../../channel-imap/src/modules/channel_imap/lib/convert-outbound'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { CredentialsEncryptionUnavailableError } from '../../../integrations/lib/credentials-service'
 import { Message } from '../../../messages/data/entities'
 import {
   ChannelThreadMapping,
@@ -71,6 +72,11 @@ type TestEntityManager = {
   create(entity: new () => object, data: Record<string, unknown>): object
   persist(record: object): void
   flush(): Promise<void>
+  begin(): Promise<void>
+  commit(): Promise<void>
+  rollback(): Promise<void>
+  execute(sql: string, params?: unknown[]): Promise<unknown[]>
+  getConnection(): { execute(sql: string, params?: unknown[]): Promise<unknown[]> }
 }
 
 function makeAdapter(providerKey: string) {
@@ -199,6 +205,17 @@ function makeFixture(options: {
     }),
     persist: jest.fn(),
     flush: jest.fn(async () => undefined),
+    begin: jest.fn(async () => undefined),
+    commit: jest.fn(async () => undefined),
+    rollback: jest.fn(async () => undefined),
+    execute: jest.fn(async (sql: string) =>
+      sql.includes('SELECT delivery_status') ? [{ delivery_status: 'pending' }] : [{ id: link.id }],
+    ),
+    getConnection: () => ({
+      execute: jest.fn(async (sql: string) =>
+        sql.includes('SELECT delivery_status') ? [{ delivery_status: 'pending' }] : [{ id: link.id }],
+      ),
+    }),
   }
   const originalAdapter = makeAdapter(originalChannel.providerKey)
   const selectedAdapter = makeAdapter(selectedChannel.providerKey)
@@ -216,7 +233,11 @@ function makeFixture(options: {
       resolve: (name: string) => {
         if (name === 'em') return em
         if (name === 'channelAdapterRegistry') return { get: registryGet }
-        if (name === 'integrationCredentialsService') return { resolve: resolveCredentials }
+        if (name === 'integrationCredentialsService') return {
+          resolve: resolveCredentials,
+          resolveById: (_rowId: string, integrationId: string, credentialsScope: { userId?: string | null }) =>
+            resolveCredentials(integrationId, credentialsScope),
+        }
         if (name === 'integrationLogService') return { error: jest.fn() }
         throw new Error(`[internal] Unexpected dependency: ${name}`)
       },
@@ -251,6 +272,22 @@ describe('deliverOutboundMessageCommand selected mailbox routing', () => {
     mockFindOne.mockReset()
     mockFindMany.mockReset()
     mockEmit.mockClear()
+  })
+
+  it('leaves delivery pending when the mailbox encryption key is unavailable', async () => {
+    const fixture = makeFixture({ organizationId: ORGANIZATION_ID })
+    const unavailable = new CredentialsEncryptionUnavailableError(TENANT_ID, 'no-dek')
+    fixture.resolveCredentials.mockRejectedValueOnce(unavailable)
+
+    await expect(deliverOutboundMessageCommand.execute(
+      { messageId: MESSAGE_ID, scope: fixture.scope },
+      fixture.ctx,
+    )).rejects.toBe(unavailable)
+
+    expect(fixture.selectedAdapter.sendMessage).not.toHaveBeenCalled()
+    expect(fixture.originalAdapter.sendMessage).not.toHaveBeenCalled()
+    expect(fixture.link.deliveryStatus).toBe('pending')
+    expect(mockEmit).not.toHaveBeenCalled()
   })
 
   it.each([ORGANIZATION_ID, null])(

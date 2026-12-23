@@ -5,8 +5,10 @@ import { APP_VERSION } from '@open-mercato/shared/lib/version'
 import type { EnqueueOptions } from '@open-mercato/queue'
 import type { OtelExportJobPayload } from '../../queue'
 import type { OtelExportSettings } from '../../../data/validators'
+import { isActiveAgentRunStatus } from '../../../data/entities'
 import {
   isExportEnabledFor,
+  isOtelExportDeploymentEndpointUsable,
   readOtelExportSettings,
   resolveContentExportMode,
   resolveOtelExportDeployment,
@@ -22,7 +24,7 @@ import {
   type OtelExportDestinationResult,
   type OtelExportDestinationScope,
 } from './exportDestination'
-import { recordOtelExportHealth } from './exportHealth'
+import { recordOtelExportOutcome, type OtelExportScope } from './exportHealth'
 import type { RunExportBundle } from './loadRunExportBundle'
 import { loadRunExportContent, type RunExportContent } from './loadRunExportContent'
 import { mapAgentRunToOtlp } from './mapAgentRunToOtlp'
@@ -154,6 +156,10 @@ export type EnqueueOtelExportForRunEventDeps = {
   env?: EnvLike
 }
 
+function canEnqueueOtelExport(settings: OtelExportSettings, deployment: OtelExportDeploymentConfig): boolean {
+  return settings.enabled && (settings.destination === 'integration' || isOtelExportDeploymentEndpointUsable(deployment))
+}
+
 async function readRunEventGate(
   payload: unknown,
   container: OtelExportContainer,
@@ -165,7 +171,7 @@ async function readRunEventGate(
     const event = readRunEventPayload(payload)
     if (!event) return null
     const { settings } = await readOtelExportSettings(container, event.tenantId)
-    if (!settings.enabled) return null
+    if (!canEnqueueOtelExport(settings, deployment)) return null
     if (event.agentId && settings.agentAllowlist && !settings.agentAllowlist.includes(event.agentId)) return null
     return { runId: event.runId, tenantId: event.tenantId, delayMs: deployment.delayMs }
   } catch (error) {
@@ -198,7 +204,7 @@ async function enqueueBestEffort(
 
 /**
  * Subscriber gate for `run.completed` / `run.ingested`: deployment switch
- * (env only) → tenant settings (+ agent allowlist when the event names the
+ * (env only) → tenant settings and destination (+ agent allowlist when the event names the
  * agent) → enqueue `{ runId, attempt: 0 }` delayed by the deployment delay.
  * The run source is only on the row, so the worker re-checks the full gate.
  * Best-effort: a failed enqueue is reported, never rethrown, so the event's
@@ -212,6 +218,83 @@ export async function enqueueOtelExportForRunEvent(
   const gate = await readRunEventGate(payload, container, deps.env ?? process.env)
   if (!gate) return false
   return enqueueBestEffort({ runId: gate.runId, attempt: 0 }, gate.delayMs, gate.tenantId, deps.enqueue)
+}
+
+export type DisposedProposalScope = {
+  proposalId: string
+  tenantId: string
+  organizationId: string
+}
+
+export type DisposedProposalRun = {
+  runId: string
+  agentId: string
+  runStatus: string
+  runCreatedAt: Date
+  runCompletedAt: Date | null
+}
+
+export type EnqueueOtelExportForDisposedProposalDeps = EnqueueOtelExportForRunEventDeps & {
+  findProposalRun: (scope: DisposedProposalScope) => Promise<DisposedProposalRun | null>
+  now?: () => number
+}
+
+/**
+ * Whether the run's first export is still pending. A running run is exported
+ * when it completes. A terminal run is exported no earlier than
+ * `completedAt + delayMs`; a terminal run without `completedAt` (an ingest
+ * whose spans carry no end) was exported from `run.ingested`, so its creation
+ * time anchors the window instead.
+ */
+function isFirstExportPending(run: DisposedProposalRun, delayMs: number, nowMs: number): boolean {
+  if (isActiveAgentRunStatus(run.runStatus)) return true
+  const exportAnchor = run.runCompletedAt ?? run.runCreatedAt
+  return nowMs < exportAnchor.getTime() + delayMs
+}
+
+function readDisposedProposalScope(payload: unknown): DisposedProposalScope | null {
+  if (!payload || typeof payload !== 'object') return null
+  const record = payload as Record<string, unknown>
+  const { proposalId, tenantId, organizationId } = record
+  if (typeof proposalId !== 'string' || proposalId === '') return null
+  if (typeof tenantId !== 'string' || tenantId === '') return null
+  if (typeof organizationId !== 'string' || organizationId === '') return null
+  return { proposalId, tenantId, organizationId }
+}
+
+/**
+ * Re-export trigger for a proposal decision. A human decision usually lands
+ * long after the run was exported, so this re-exports the proposal's run
+ * (looked up tenant and organization scoped), whose export now carries the
+ * `om.proposal.disposition` span. A decision made while the run's first
+ * export is still pending (an auto-approval right after the run, or a quick
+ * human verdict) is skipped: that export already carries it. Ids are
+ * deterministic, so the repeated run spans merge. Same gate and best-effort
+ * semantics as {@link enqueueOtelExportForRunEvent}.
+ */
+export async function enqueueOtelExportForDisposedProposal(
+  payload: unknown,
+  container: OtelExportContainer,
+  deps: EnqueueOtelExportForDisposedProposalDeps,
+): Promise<boolean> {
+  let runEvent: { id: string; tenantId: string; agentId: string } | null = null
+  try {
+    const deployment = resolveOtelExportDeployment(deps.env ?? process.env)
+    if (!deployment.enabled) return false
+    const scope = readDisposedProposalScope(payload)
+    if (!scope) return false
+    const run = await deps.findProposalRun(scope)
+    if (!run) return false
+    if (isFirstExportPending(run, deployment.delayMs, (deps.now ?? Date.now)())) return false
+    runEvent = { id: run.runId, tenantId: scope.tenantId, agentId: run.agentId }
+  } catch (error) {
+    logger.warn('otel export disposed-proposal gate failed', {
+      error: error instanceof Error ? error.message : String(error),
+    })
+    reportExportError(error, OTEL_EXPORT_ERROR_CODES.enqueueFailed, {})
+    return false
+  }
+  return enqueueOtelExportForRunEvent(runEvent, container, deps)
 }
 
 export type FinishedProcessScope = {
@@ -260,7 +343,7 @@ export async function enqueueOtelExportForFinishedProcess(
     const scope = readFinishedProcessScope(payload)
     if (!scope) return false
     const { settings } = await readOtelExportSettings(container, scope.tenantId)
-    if (!settings.enabled) return false
+    if (!canEnqueueOtelExport(settings, deployment)) return false
     const runId = await deps.findLatestTopLevelRunId({
       ...scope,
       sources: deployment.sources,
@@ -348,13 +431,30 @@ async function postAllChunks(
   return null
 }
 
+type OtelExportJobTarget = { scope: OtelExportScope; destinationId: string | null }
+
+function recordJobOutcome(
+  deps: ProcessOtelExportJobDeps,
+  job: OtelExportJobPayload,
+  target: OtelExportJobTarget,
+  outcome: { outcome: 'success' } | { outcome: 'error'; errorCode: string },
+): Promise<void> {
+  return recordOtelExportOutcome(deps.container, {
+    ...outcome,
+    scope: target.scope,
+    agentRunId: job.runId,
+    destinationId: target.destinationId,
+    attempts: job.attempt + 1,
+  })
+}
+
 async function handleUnexpectedJobFailure(
   error: unknown,
   job: OtelExportJobPayload,
-  tenantId: string | null,
+  target: OtelExportJobTarget | null,
   deps: ProcessOtelExportJobDeps,
 ): Promise<OtelExportJobOutcome> {
-  const attributes = { runId: job.runId, tenantId: tenantId ?? undefined, attempt: job.attempt }
+  const attributes = { runId: job.runId, tenantId: target?.scope.tenantId, attempt: job.attempt }
   logger.warn('otel export job failed unexpectedly', {
     ...attributes,
     error: error instanceof Error ? error.message : String(error),
@@ -371,9 +471,9 @@ async function handleUnexpectedJobFailure(
   if (job.attempt + 1 >= OTEL_EXPORT_MAX_ATTEMPTS) {
     reportExportError(new Error('[internal] otel export failed'), OTEL_EXPORT_ERROR_CODES.failed, attributes)
   }
-  if (tenantId) {
+  if (target) {
     try {
-      await recordOtelExportHealth(deps.container, tenantId, { outcome: 'error', errorCode: 'unexpected' })
+      await recordJobOutcome(deps, job, target, { outcome: 'error', errorCode: 'unexpected' })
     } catch (healthError) {
       logger.warn('could not record the otel export health', {
         runId: job.runId,
@@ -412,11 +512,12 @@ export async function processOtelExportJob(
   const job = readJobPayload(payload)
   if (!job) return 'invalid_payload'
 
-  let tenantId: string | null = null
+  let target: OtelExportJobTarget | null = null
   try {
     const bundle = await deps.loadBundle(job.runId)
     if (!bundle) return 'missing_run'
-    tenantId = bundle.run.tenantId
+    const tenantId = bundle.run.tenantId
+    target = { scope: { tenantId, organizationId: bundle.run.organizationId }, destinationId: null }
     const { settings } = await readOtelExportSettings(deps.container, tenantId)
     const enabled = isExportEnabledFor({
       deployment,
@@ -425,6 +526,7 @@ export async function processOtelExportJob(
       runSource: bundle.run.source,
     })
     if (!enabled) return 'not_enabled'
+    target = { ...target, destinationId: settings.destination }
 
     const resolveDestination: ResolveOtelExportJobDestination =
       deps.resolveDestination ??
@@ -438,17 +540,17 @@ export async function processOtelExportJob(
       const attributes = { tenantId, runId: job.runId, attempt: job.attempt, errorCode: destination.error }
       logger.warn('otel export destination unavailable', attributes)
       reportExportError(new Error('[internal] otel export destination unavailable'), OTEL_EXPORT_ERROR_CODES.rejected, attributes)
-      await recordOtelExportHealth(deps.container, tenantId, { outcome: 'error', errorCode: destination.error })
+      await recordJobOutcome(deps, job, target, { outcome: 'error', errorCode: destination.error })
       return 'destination_unavailable'
     }
 
-    const mode = resolveContentExportMode({ deployment, tenant: settings, runCapture: bundle.manifest?.['om.capture'] })
+    const mode = resolveContentExportMode({ deployment, tenant: settings, runCapture: { level: bundle.run.captureLevel } })
     const loadContent: LoadOtelExportContent =
       deps.loadContent ?? ((target, contentMode) => loadRunExportContent(deps.container, target, { mode: contentMode }))
     const content = mode === 'full' ? await loadContent(bundle, mode) : null
     const failure = await postAllChunks(bundle, content, deployment, destination, settings.exportUserIds, env, deps.post)
     if (!failure) {
-      await recordOtelExportHealth(deps.container, tenantId, { outcome: 'success' })
+      await recordJobOutcome(deps, job, target, { outcome: 'success' })
       return 'exported'
     }
 
@@ -462,9 +564,9 @@ export async function processOtelExportJob(
     const code = failure.outcome === 'retry' ? OTEL_EXPORT_ERROR_CODES.failed : OTEL_EXPORT_ERROR_CODES.rejected
     logger.warn('otel export gave up', attributes)
     reportExportError(new Error(`[internal] otel export ${failure.outcome === 'retry' ? 'failed' : 'rejected'}`), code, attributes)
-    await recordOtelExportHealth(deps.container, tenantId, { outcome: 'error', errorCode })
+    await recordJobOutcome(deps, job, target, { outcome: 'error', errorCode })
     return failure.outcome === 'retry' ? 'failed' : 'rejected'
   } catch (error) {
-    return handleUnexpectedJobFailure(error, job, tenantId, deps)
+    return handleUnexpectedJobFailure(error, job, target, deps)
   }
 }

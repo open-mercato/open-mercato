@@ -28,6 +28,14 @@
 // (an instant read back in UTC, which names the NEXT day east of UTC).
 process.env.TZ ||= 'America/New_York'
 
+// Give every suite a tenant data encryption key, like a fresh install generates one. Under the
+// default `OM_ENCRYPTION_UNAVAILABLE_POLICY=reject` a keyless process refuses every write to an
+// encrypted field, so suites that boot a container would otherwise fail on their first mapped write.
+// The key turns a `VAULT_ADDR` test into Vault+fallback mode: a test that needs Vault-only or keyless
+// behaviour deletes BOTH `TENANT_DATA_ENCRYPTION_FALLBACK_KEY` and `TENANT_DATA_ENCRYPTION_KEY`
+// (setting the policy alone does not undo a key). Set here for the same reason as `TZ`.
+process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY ||= 'jest-tenant-data-encryption-test-key-not-for-production'
+
 module.exports = {
   // TEMPORARY (TypeScript 7 migration): redirect `import ts from 'typescript'`
   // in test code to the JS-based `typescript-js` alias — native TS 7 drops the

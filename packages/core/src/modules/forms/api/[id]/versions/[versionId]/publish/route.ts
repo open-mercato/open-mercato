@@ -64,12 +64,15 @@ export async function POST(req: Request) {
       operation: 'custom',
       request: req,
       payload: scoped as Record<string, unknown>,
-      run: async () => {
+      run: async (modifiedPayload) => {
+        const commandInput = modifiedPayload
+          ? formVersionPublishCommandSchema.parse({ ...input, ...modifiedPayload, formId, versionId, organizationId, tenantId })
+          : input
         const commandBus = ctx.container.resolve('commandBus') as CommandBus
         const { result, logEntry } = await commandBus.execute<
           FormVersionPublishCommandInput,
           { versionId: string; versionNumber: number; updatedAt: string }
-        >('forms.form_version.publish', { input, ctx })
+        >('forms.form_version.publish', { input: commandInput, ctx })
         const response = NextResponse.json({
           versionId: result?.versionId ?? versionId,
           versionNumber: result?.versionNumber ?? null,

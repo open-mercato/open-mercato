@@ -16,6 +16,8 @@ import {
   seedSystemEmailChannel,
 } from '@open-mercato/core/helpers/integration/communicationChannelsFixtures'
 
+export const integrationMeta = { dependsOnModules: ['audit_logs'] }
+
 type ReassignLog = { id: string; undoToken: string | null; executionState: string; commandId?: string }
 
 const REASSIGN_COMMAND_ID = 'communication_channels.conversation.reassign'

@@ -112,7 +112,8 @@ describe('evaluateAbstainOrReview', () => {
       holdsAutoApproval: true,
     })
     expect((outcome.output as Envelope).data).toMatchObject({ needsHumanReview: true, reviewReasons: ['confidence_below'] })
-    expect(outcome.reviewRequest).toEqual({ ruleId: 'abstain', route: 'flag', reasons: ['confidence_below'] })
+    expect(outcome.reviewRequest).toEqual({ ruleId: 'abstain', route: 'flag', reasons: ['confidence_below'], kind: 'needs_review' })
+    expect(outcome.failureReport).toBeUndefined()
     expect(integrityEvidenceSchema.safeParse(outcome.check.evidence).success).toBe(true)
   })
 
@@ -128,7 +129,7 @@ describe('evaluateAbstainOrReview', () => {
       needsReview: { when: [{ signal: 'retrieval_empty' }], route: 'review' },
     } as Partial<IntegrityRuleInput>)
     const outcome = evaluateAbstainOrReview(context(envelope(['x'])), rule)
-    expect(outcome.reviewRequest).toEqual({ ruleId: 'abstain', route: 'review', reasons: ['retrieval_empty'] })
+    expect(outcome.reviewRequest).toEqual({ ruleId: 'abstain', route: 'review', reasons: ['retrieval_empty'], kind: 'needs_review' })
     expect(outcome.changed).toBe(false)
   })
 
@@ -256,7 +257,12 @@ describe('runOutputPipeline with abstain_or_review', () => {
     expect(result.changed).toBe(true)
     expect(result.changedCheckIndexes).toEqual([1, 2])
     expect(result.verdict.checks[2].evidence).toMatchObject({ outcome: 'needs_review', holdsAutoApproval: true, route: 'review' })
-    expect(result.reviewRequest).toEqual({ ruleId: 'abstain', route: 'review', reasons: ['integrity_dropped_all', 'quotes'] })
+    expect(result.reviewRequest).toEqual({
+      ruleId: 'abstain',
+      route: 'review',
+      reasons: ['integrity_dropped_all', 'quotes'],
+      kind: 'needs_review',
+    })
   })
 
   it('hands every earlier check, grounding and tool scope included, to the rule', async () => {
@@ -306,9 +312,141 @@ describe('runOutputPipeline with abstain_or_review', () => {
     expect(result.finalOutput).toBe(rawObject)
     expect(result.changed).toBe(false)
     expect(result.reviewRequest).toBeUndefined()
+    expect(result.failureReport).toBeUndefined()
     const abstainCheck = result.verdict.checks.find((entry) => entry.kind === 'abstain_or_review')
     expect(abstainCheck?.result).toBe('warn')
     expect(abstainCheck?.evidence).toMatchObject({ outcome: 'needs_review', shadow: true })
     expect(abstainCheck?.evidence?.holdsAutoApproval).toBeUndefined()
+  })
+})
+
+describe('abstain_or_review not-applicable routing', () => {
+  it('stays quiet by default: a not-applicable outcome asks for no review', () => {
+    const outcome = evaluateAbstainOrReview(context(envelope([], { confidence: 0.9 })), abstainRule())
+    expect(outcome.reviewRequest).toBeUndefined()
+    expect(outcome.check.evidence?.route).toBeUndefined()
+  })
+
+  it('routes an opted-in not-applicable outcome to review while keeping it not_applicable', () => {
+    const rule = abstainRule({
+      notApplicable: {
+        when: [{ signal: 'output_empty', path: 'data.findings' }],
+        set: { 'data.overall': 'not_applicable' },
+        route: 'review',
+      },
+    } as Partial<IntegrityRuleInput>)
+    const outcome = evaluateAbstainOrReview(context(envelope([], { confidence: 0.9 })), rule)
+    expect(outcome.check.result).toBe('pass')
+    expect(outcome.check.evidence).toMatchObject({ outcome: 'not_applicable', route: 'review', reasons: ['output_empty'] })
+    expect(outcome.check.evidence?.holdsAutoApproval).toBeUndefined()
+    expect((outcome.output as Envelope).data.overall).toBe('not_applicable')
+    expect(outcome.reviewRequest).toEqual({ ruleId: 'abstain', route: 'review', reasons: ['output_empty'], kind: 'not_applicable' })
+    expect(integrityEvidenceSchema.safeParse(outcome.check.evidence).success).toBe(true)
+  })
+
+  it('accepts only the review route on the not-applicable branch', () => {
+    const parse = (route: string) =>
+      integrityRuleSchema.safeParse({
+        id: 'abstain',
+        kind: 'abstain_or_review',
+        notApplicable: { when: [{ signal: 'retrieval_empty' }], route },
+      }).success
+    expect(parse('review')).toBe(true)
+    expect(parse('flag')).toBe(false)
+  })
+})
+
+describe('abstain_or_review failures are not abstentions', () => {
+  const toolRule = () =>
+    abstainRule({
+      notApplicable: {
+        when: [{ signal: 'tool_returned_empty', tool: 'acme.retrieve_rules' }],
+        set: { 'data.overall': 'not_applicable' },
+      },
+    } as Partial<IntegrityRuleInput>)
+
+  it('keeps a genuinely empty tool result not applicable', () => {
+    const outcome = evaluateAbstainOrReview(
+      context(envelope(['x'], { confidence: 0.9 }), { toolCalls: [{ toolName: 'acme.retrieve_rules', args: {}, result: { items: [] } }] }),
+      toolRule(),
+    )
+    expect(outcome.check.evidence?.outcome).toBe('not_applicable')
+    expect(outcome.failureReport).toBeUndefined()
+  })
+
+  it('escalates a failed tool call to needs review with the needsReview set and reasons', () => {
+    const outcome = evaluateAbstainOrReview(
+      context(envelope(['x'], { confidence: 0.9 }), {
+        toolCalls: [
+          { toolName: 'acme.retrieve_rules', args: {}, result: null, error: 'forbidden' },
+          { toolName: 'acme.retrieve_rules', args: {}, result: [] },
+        ],
+      }),
+      toolRule(),
+    )
+    expect(outcome.check.result).toBe('warn')
+    expect(outcome.check.evidence).toMatchObject({
+      outcome: 'needs_review',
+      reasons: ['tool_failed', 'tool_returned_empty'],
+      route: 'flag',
+      holdsAutoApproval: true,
+    })
+    expect((outcome.output as Envelope).data).toMatchObject({
+      needsHumanReview: true,
+      reviewReasons: ['tool_failed', 'tool_returned_empty'],
+    })
+    expect((outcome.output as Envelope).data.overall).toBeUndefined()
+    expect(outcome.reviewRequest).toMatchObject({ route: 'flag', kind: 'needs_review' })
+    expect(outcome.failureReport).toEqual({ ruleId: 'abstain', failures: ['tool_failed'] })
+  })
+
+  it('escalates a failed retrieval and routes it on the flag route when no needsReview is declared', () => {
+    const rule = abstainRule({
+      notApplicable: { when: [{ signal: 'retrieval_empty' }], route: 'review' },
+      needsReview: undefined,
+    } as Partial<IntegrityRuleInput>)
+    const output = envelope(['x'])
+    const failed = evaluateAbstainOrReview(context(output, { retrievalFailed: true }), rule)
+    expect(failed.check.evidence).toMatchObject({ outcome: 'needs_review', reasons: ['retrieval_failed', 'retrieval_empty'], route: 'flag' })
+    expect(failed.changed).toBe(false)
+    expect(failed.reviewRequest).toMatchObject({ route: 'flag', kind: 'needs_review' })
+    expect(failed.failureReport).toEqual({ ruleId: 'abstain', failures: ['retrieval_failed'] })
+    const empty = evaluateAbstainOrReview(context(output), rule)
+    expect(empty.check.evidence?.outcome).toBe('not_applicable')
+    expect(empty.reviewRequest).toMatchObject({ route: 'review', kind: 'not_applicable' })
+  })
+
+  it('uses the needsReview route for an escalated failure', () => {
+    const rule = abstainRule({
+      notApplicable: { when: [{ signal: 'retrieval_empty' }] },
+      needsReview: { when: [{ signal: 'output_flag', path: 'data.needsHumanReview' }], route: 'review' },
+    } as Partial<IntegrityRuleInput>)
+    const outcome = evaluateAbstainOrReview(context(envelope(['x']), { retrievalFailed: true }), rule)
+    expect(outcome.reviewRequest).toMatchObject({ route: 'review', kind: 'needs_review' })
+  })
+
+  it('reports a failure behind a fired needsReview signal too', () => {
+    const rule = reviewOnly([{ signal: 'tool_returned_empty', tool: 'acme.retrieve_rules' }])
+    const outcome = evaluateAbstainOrReview(
+      context(envelope(['x']), { toolCalls: [{ toolName: 'acme.retrieve_rules', args: {}, result: null, error: 'timeout' }] }),
+      rule,
+    )
+    expect(outcome.check.evidence?.reasons).toEqual(['tool_returned_empty'])
+    expect(outcome.failureReport).toEqual({ ruleId: 'abstain', failures: ['tool_failed'] })
+  })
+
+  it('carries the failure report through the pipeline, never under shadow mode', async () => {
+    const abstain = integrityRuleSchema.parse({
+      id: 'abstain',
+      kind: 'abstain_or_review',
+      notApplicable: { when: [{ signal: 'retrieval_empty' }], set: { 'data.overall': 'not_applicable' } },
+    })
+    const rawObject = envelope(['deliver within 30 days'])
+    const args = buildArgs({ rawObject, retrievalFailed: true, entry: { schema, integrity: [abstain] } })
+    const enforced = await runOutputPipeline(args)
+    expect(enforced.failureReport).toEqual({ ruleId: 'abstain', failures: ['retrieval_failed'] })
+    expect(enforced.verdict.checks.find((entry) => entry.kind === 'abstain_or_review')?.result).toBe('warn')
+    const shadow = await runOutputPipeline({ ...args, shadow: true })
+    expect(shadow.failureReport).toBeUndefined()
   })
 })

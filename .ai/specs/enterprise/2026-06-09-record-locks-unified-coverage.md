@@ -295,6 +295,7 @@ Sales is command-pattern, not `CrudForm`. The order/quote aggregate version is a
 | Config dialogs | `api/channels|payment-methods|shipping-methods|tax-rates/route.ts`; `components/*Settings.tsx` | `sales:sales_channel`/`…payment_method`/`…shipping_method` | enable on CRUD route | enabled; status enums exempt |
 
 Extend coverage guard for `sales`; integration TC-LOCK-SALES-{order,quote,payment,shipment,channel}.
+`TC-LOCK-SALES-line-retry` covers draft retention, override permissions, and a single persisted line after an authorized order or quote retry against the current parent version.
 
 ### Phase 4 — Catalog
 
@@ -625,6 +626,15 @@ The coverage test must not treat a bare reference to `buildOptimisticLockHeader(
 - **Compliant, conditional on Phase 0 + Phase 6b/7 coverage guards.** Approved for phased implementation **provided Phase 0 (guard cooperation + fail-safe tests + AppShell context transport) ships first** and the all-sites claim is not made until Phase 6b/7 covers workspace command/raw-helper sites.
 
 ## Migration & Backward Compatibility
+
+### Record-lock target authorization security exception (PR #12984)
+
+The removal of lock-only read access narrows a protected authorization contract. The previous behavior itself permits lock/conflict disclosure and denial of service to actors without target read access, so retaining it through a bridge would preserve the vulnerability. Only the Emergency Security Exception can waive steps 1–3; the dated [pending exception record](../../../upgrade-notes/security-exceptions/2026-12-17-record-lock-target-read-authorization.md) and [client/operator migration fragment](../../../upgrade-notes/unreleased/2026-12-15-record-lock-target-read-authorization.md) document the exact surface and migration. **A named human core-member acknowledgment is still pending. No agent sign-off, native approval or waiver is implied.**
+
+Actor and recipient decisions combine confirmed same-tenant principal, organization visibility, wildcard-aware target features, scoped target existence and the canonical shared record-read hook. Missing optional row providers preserve the other checks; registered provider failure denies. Each delivery uses a fresh decision cache so queued revocation takes effect. Actual published host keys include `business_rules.ruleSet` (`RuleSet`, `business_rules.view`), `data_sync.schedule` (`SyncSchedule`, `data_sync.configure`), `staff.teamMember` and `staff.teamRole` (`staff.view`), and both `staff.leaveRequest` and `staff.leave_request`. Leave managers use `staff.leave_requests.manage`; self-service readers with the existing send/view grants must own the request's member in the same tenant/organization. Genuinely unknown keys still deny.
+
+Required regression coverage includes real hook deny/terms and queued revocation, positive/negative acquire/validate/recipient checks for existing hosts, same/cross tenant and organization, staff own-versus-other requests, multi-recipient statement counts at publication and delivery, and Sales narrow-role/All-organizations filtering. The three fresh managed headless QA rounds must retain raw logs, screenshots and exact source heads; historical rounds are not counted again.
+
 Per `BACKWARD_COMPATIBILITY.md`, the command seam touches a STABLE shared helper surface and must be additive.
 - **Do not change `enforceCommandOptimisticLock(input): void`.** It remains exported, synchronous, and behaviorally identical for existing callers. No hidden `Promise` return, no required container parameter, and no silent un-awaited enterprise work.
 - **Additive new helper/service.** Add a new async DI-aware command guard runner (final exported name during implementation) and optional DI key `commandOptimisticLockGuardService`. Migrated platform call sites opt into it explicitly with `await`; external callers can keep using the legacy OSS helper.
@@ -632,6 +642,16 @@ Per `BACKWARD_COMPATIBILITY.md`, the command seam touches a STABLE shared helper
 - **New DI key (additive):** `commandOptimisticLockGuardService` (optional; absent by default). Documented in RELEASE_NOTES.md when implemented.
 - **OSS-only build unaffected.** record_locks lives in `@open-mercato/enterprise`; with it absent, nothing registers the service and migrated async-seam calls run only the OSS compare.
 - **Deprecation protocol:** N/A for this spec as written (no surface deprecated). If a future release wants to deprecate direct `enforceCommandOptimisticLock` usage in internal code, it must add `@deprecated` JSDoc, bridge for at least one minor, and document in RELEASE_NOTES.md.
+
+### Target read authorization
+
+Record Locks uses the target resource's read grant and checks that the target is visible in the caller's tenant and organization. It checks acquisition and heartbeat before reading or modifying lock state. An unavailable target produces the same acquire response whether the record is absent, unrecognized or outside the caller's read access. A heartbeat without current read access returns no expiry and leaves the lock untouched.
+
+Validation checks the same target policy before consulting lock or conflict history. Missing and unreadable records receive a generic HTTP 404 with `record_not_found`. The endpoint still returns HTTP 403 for a denied request scope. Authorized requests preserve their existing response contract. `TC-LOCK-VALIDATE-read-access.spec.ts` covers permitted and denied reads and the missing-record response.
+
+Field-bearing notifications require a fresh target-read decision for each recipient during queued delivery. A current or recently released lock identifies a potential recipient. The recipient's current grants and record visibility determine whether the subscriber can persist the notification. Notification IDs, successful API responses and the OSS version check retain their existing contracts.
+
+When scoped audit history is found through the authorized tenant-level lookup, the service confirms the audit entry's organization before checking recipient access and emitting the notification. Mocked regressions cover readable targets, revoked access, and an audit entry whose exact organization cannot be confirmed.
 
 ## Implementation Status
 - **Phases 0–7 landed** in the working tree (branch `feat/2187-record-locks-unified-coverage`; implementation ledger `.ai/runs/2026-06-09-record-locks-IMPL-ledger.md`). Phase 0 (floor-chaining CRUD decorator + async command seam + DI registration + AppShell context transport + `surfaceRecordConflict` deferral + fail-safe tests); Phase 1 CRM v2; Phases 2–6 per-module rollout; Phase 6b command/raw-helper sweep; Phase 7 cross-cutting delete sweep + coverage matrix + the `record-locks-coverage.test.ts` entity decision-map guard + TC-LOCK-OSS-026 realignment.
@@ -642,10 +662,38 @@ Per `BACKWARD_COMPATIBILITY.md`, the command seam touches a STABLE shared helper
 - **Scope note — command-layer enrichment is floor-parity today (intentional, per S5/H5).** The enterprise `commandOptimisticLockGuardService` is registered and the async seam (`enforceCommandOptimisticLockWithGuards`) is wired at every migrated command site, but `recordLockService.resolveExpectedVersion` currently returns the client-supplied `updated_at` token — i.e. the command layer runs the **OSS `updated_at` floor** (the authoritative write-time gate, H5) and is fully covered by it, but does **not** yet add pessimistic-lock / action-log conflict *enrichment* at the command layer the way the CRUD layer does via `validateMutation`. This is **not** a regression (every command site is at least as protected as OSS; H6 holds) and is consistent with H5 (the pessimistic lock is advisory; the optimistic write-time check is authoritative). Richer command-layer (action-log–based) detection is a deliberate **future extension** — the DI seam exists precisely so it can be added without touching call sites. Flagged by the cross-model jury (Codex) and confirmed acceptable by the Claude fresh-reviewer.
 
 ## Changelog
+
+### 2026-12-17 — PR12984 independent authorization repair
+
+- Restored canonical row-level read checks and live host aliases, including staff own-request policy. Added pending security-exception record and explicit client/operator migration; named human acknowledgment remains outstanding.
+### 2026-12-02 (Record Locks retry, shipment, and presentation regressions)
+
+- Sales line and shipment saves keep an unsaved draft through a conflict. After checking scope, permission to view the document, and the incoming audit action, the conflict preflight can return the exact reviewed parent version in the existing optimistic-lock header. Keep my changes uses that version once. A later write still returns 409 and preserves the draft. Shipment saves share the parent order session so the shipping adjustment and parent refresh finish before the next line edit.
+- The active conflict remains actionable across a widget remount on the current screen. Sales conflict rows use the document-history labels and show named line items, quantities, and amounts. The conflict toast uses the active locale.
+- The Record Locks settings page now submits through the backend mutation guard, with its retry callback in the injection context.
+- Coverage includes `TC-LOCK-CRM-keep-mine-floor`, `TC-LOCK-SALES-line-retry`, `TC-LOCK-SALES-shipment`, and `TC-LOCK-SALES-quote-session`, plus unit coverage for the settings guard and the conflict dialog.
+
 ### 2026-11-27 (deal stage conflict retry, #10242)
 
 - The merge dialog retries the guarded action that reported the conflict through the active record-lock session. A conflict from a form still resubmits that form. After a successful stage retry, the deal header reloads the saved stage.
 - The browser regression checks the stage-only payload and `accept_mine` resolution with the deal form expanded and collapsed. The server-side acceptance of a verified retry carrying a stale `updated_at` is tracked in [PR #10489](https://github.com/open-mercato/open-mercato/pull/10489).
+
+### 2026-11-26 (validation target read authorization — #10603)
+- Reused the target read policy for validation before the service consults record-lock state. Added route and API coverage for the authorization boundary.
+
+### 2026-11-25 (target read authorization — #8674)
+- Added read checks for lock acquisition and renewal and for field-bearing notification delivery. Isolated regression tests cover scoped and wildcard grants, denied acquisition under either strategy, renewal after revocation and queued recipient reauthorization.
+
+### 2026-11-25 (command snapshot conflict details, #3651)
+- The fallback diff compares nested action-log snapshots at the field level and matches a flat form value to an unambiguous incoming snapshot path when a recorded diff is unavailable.
+- The merge dialog shows the original, incoming, and submitted values with readable field labels. Existing explicit action-log change maps still take precedence.
+
+### 2026-11-23 (Keep my changes vs the OSS floor)
+- **Gap.** "Keep my changes" could never save. The retried write still carries the `updated_at` the page loaded (the host builds that header, e.g. `useDealPipeline` and CrudForm's `optimisticLockUpdatedAt`), the widget's resolution headers sit in an outer header scope and cannot replace it, and the CRUD decorator returned the floor's 409 `optimistic_lock_conflict` before record_locks saw the resolution. The User Story "gets a merge dialog (accept incoming / keep mine)" was only half delivered.
+- **Decision: a server-verified keep-mine retry may pass the floor.** When the floor answers `optimistic_lock_conflict`, the decorator asks `RecordLockService.canKeepMineOverrideStaleVersion`. It answers yes only for an `accept_mine` or `merged` resolution with a conflict id of a conflict on the same record, raised for the requesting user, still pending or already resolved by that user with the same choice, when the user may override incoming changes, the latest action log is still the conflict's `incomingActionLogId`, and the record's current `updated_at` (the floor's `currentUpdatedAt`) is no later than that incoming action log's `createdAt`. The last check binds the override to the row version, not only to the action log: a write that leaves no action log (a worker or a direct SQL update) advances `updated_at` past the incoming change and keeps the 409. A missing or unreadable current version also keeps it. Then the enrichment runs and resolves the conflict as before; if it throws, the floor's 409 stands. A failing check is reported (`record_locks.keep_mine_floor_check_failed`) and keeps the 409.
+- **Why this keeps S5.** H1 and H2 are unchanged: a tokenless or widget-less write carries no conflict id and still hits the floor. The override is bounded by state the server holds, never by a client version, and a third write after the conflict keeps the 409, whether or not it left an action log. This also makes explicit what was accidental before: the `accept_mine` branch of `validateMutation` skips the action-log diff, so only the floor caught such a third write.
+- **Why not store the version on the conflict.** The conflict is usually raised by `POST /api/record_locks/validate`, where the resource's optimistic-lock reader may not be registered yet (`makeCrudRoute` registers it when its route module loads). Comparing the floor's own reading with the incoming action log needs no reader and no schema change.
+- **Coverage.** `recordLockKeepMineFloor.test.ts` (service rule, including a version newer than the incoming change and a missing version), `crudMutationGuardService.failsafe.test.ts` (decorator: verified with the floor's current version, unverified, failing check reported, other floor codes, throwing enrichment, enrichment conflict) and `TC-LOCK-CRM-keep-mine-floor` (API keep mine with the loaded version saves, a third write still blocks it, a write without an action log still blocks it, and the deal details form saves through the dialog).
 
 ### 2026-10-28 (staff time-tracking task drawer — exempt; #8045, #8101)
 - **Decision: `staff:StaffTimeTask` and `staff:StaffTimeTaskComment` are exempt (OSS `updated_at` floor only).** The task drawer has no presence mount and saves each property on its own (time-tracking consulting-suite spec, Phase 3: "properties saved on blur"; the mockup's drawer has no Save action). Its guarded writes used to pass `resourceKind`/`resourceId`, so the `backend-mutation:global` widget took a lock after every save that nothing refreshed or released, and whose base never moved with the user's own saves.
@@ -698,3 +746,8 @@ Per `BACKWARD_COMPATIBILITY.md`, the command seam touches a STABLE shared helper
 ### 2026-06-09
 - Initial specification. Open Questions resolved at the time: single-guard via DI seam (Q1, later replaced by the layered async-seam plan above), full Phase-1 experience (Q2), guard Deal form + command endpoints (Q3), customers-first Phase 2+ ordering (Q4).
 - Tracking issue: #2187 (CRM ↔ enterprise record-locking). Related: #2232 (command-level pessimistic locking seam), SPEC-ENT-003 (record-locking module), SPEC-035 (mutation-guard mechanism), `2026-05-25/28/29` OSS optimistic-locking specs.
+
+
+### Authorization repair review, 2026-12-17
+
+Delivery uses a fresh canonical row decision and recipient-specific canonical field projection. Changed-row payloads include the original source field key; historical labelled-only or unmappable nested keys are suppressed when a field hook governs the target. Only the actual current typed record is projected; formatted/historical values never replace policy context. Under a governing field provider, change rows show only the safe current scalar and an unavailable incoming value; hidden/complex fields and uncertain historical data are suppressed. Host policy coverage includes resource-type aliases and inherited dictionaries. Ambiguous staff membership falls back to the canonical single-owner lookup. Interaction recipient batches load per-viewer bounded conversation grants, shared channels and the scoped target once, then use the existing email visibility row predicate and independent row-provider decisions. Governing native SQL probes distinguish fixed shared authorization work from required per-principal provider queries. The dated human security exception remains pending.

@@ -7,8 +7,11 @@ import {
 } from '@open-mercato/core/modules/dictionaries/lib/utils'
 import { runWithCacheTenant } from '@open-mercato/cache'
 import type { CacheStrategy } from '@open-mercato/cache'
-import { buildRecordTag } from '@open-mercato/shared/lib/crud/cache'
+import { buildRecordTag, isCrudCacheEnabled } from '@open-mercato/shared/lib/crud/cache'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import {
   backfillDealLossReasonDictionary as backfillDealLossReasonDictionaryFromCustomers,
   type BackfillDealLossReasonDictionaryResult as CustomersBackfillDealLossReasonDictionaryResult,
@@ -137,37 +140,62 @@ export async function resolveDictionaryEntryValue(
 // few status / fulfillment / payment entry ids are re-resolved for EVERY order, so a bulk import
 // re-reads them per order — a measured N+1 that dominates once the aggregate write itself is cheap.
 // The value is non-PII config, tenant-scoped via `runWithCacheTenant` and short-TTL'd. It is tagged with
-// the platform CRUD record tag for `dictionaries.entry`, so the command bus's own `invalidateCrudCache`
-// (fired on every entry create/update/delete) drops this entry on edit — the 60s TTL is only a backstop.
+// generic and Sales dictionary resource tags so entry commands evict the value when it changes.
 // Callers pass the (soft-resolved) cache; `undefined` reads straight through.
 const DICTIONARY_ENTRY_VALUE_CACHE_TTL_MS = 60_000
 const DICTIONARY_ENTRY_RESOURCE_KIND = 'dictionaries.entry'
-const dictionaryEntryValueCacheKey = (entryId: string): string => `sales:dictionary-entry-value:${entryId}`
-const dictionaryEntryValueCacheTags = (entryId: string, tenantId: string): string[] => [
-  buildRecordTag(DICTIONARY_ENTRY_RESOURCE_KIND, tenantId, entryId),
-]
+const dictionaryEntryValueCacheKey = (entryId: string, organizationId?: string): string =>
+  organizationId ? `sales:dictionary-entry-value:${organizationId}:${entryId}` : `sales:dictionary-entry-value:${entryId}`
+const salesDictionaryResourceKinds = Object.values(DEFINITIONS).map(({ resourceKind }) => resourceKind)
+const dictionaryEntryValueCacheTags = (entryId: string, tenantId: string, organizationId?: string): string[] => [
+  DICTIONARY_ENTRY_RESOURCE_KIND,
+  ...(organizationId === undefined ? [] : salesDictionaryResourceKinds),
+].map((resourceKind) => buildRecordTag(resourceKind, tenantId, entryId))
 
 export async function resolveCachedDictionaryEntryValue(
   em: EntityManager,
   entryId: string | null | undefined,
-  scope: { tenantId: string },
+  scope: { tenantId: string; organizationId?: string },
   cache: CacheStrategy | undefined
 ): Promise<string | null> {
   if (!entryId) return null
   if (!cache) return resolveDictionaryEntryValue(em, entryId, scope)
   return runWithCacheTenant(scope.tenantId, async () => {
-    const cacheKey = dictionaryEntryValueCacheKey(entryId)
+    const cacheKey = dictionaryEntryValueCacheKey(entryId, scope.organizationId)
     const cached = await cache.get(cacheKey)
     if (typeof cached === 'string') return cached
     const value = await resolveDictionaryEntryValue(em, entryId, scope)
     if (value != null) {
       await cache.set(cacheKey, value, {
         ttl: DICTIONARY_ENTRY_VALUE_CACHE_TTL_MS,
-        tags: dictionaryEntryValueCacheTags(entryId, scope.tenantId),
+        tags: dictionaryEntryValueCacheTags(entryId, scope.tenantId, scope.organizationId),
       })
     }
     return value
   })
+}
+
+export async function resolveSalesStatusValue(
+  em: EntityManager,
+  entryId: string | null | undefined,
+  scope: { tenantId: string; organizationId: string },
+  cache?: CacheStrategy,
+): Promise<string | null> {
+  const value = await resolveCachedDictionaryEntryValue(em, entryId, scope, cache && isCrudCacheEnabled() ? cache : undefined)
+  return requireSalesStatusValue(entryId, value)
+}
+
+export async function requireSalesStatusValue(
+  entryId: string | null | undefined,
+  value: string | null,
+): Promise<string | null> {
+  if (entryId && !value) {
+    const { translate } = await resolveTranslations()
+    throw new CrudHttpError(400, {
+      error: translate('sales.documents.detail.statusInvalid', 'Selected status could not be found.'),
+    })
+  }
+  return value
 }
 
 export { normalizeDictionaryValue, sanitizeDictionaryColor, sanitizeDictionaryIcon }
@@ -176,12 +204,19 @@ export { normalizeDictionaryValue, sanitizeDictionaryColor, sanitizeDictionaryIc
  * @deprecated Since 0.10.0, removal no earlier than 0.12.0. The deal loss-reason dictionary is
  * owned by `customers`; import `backfillDealLossReasonDictionary` from
  * `@open-mercato/core/modules/customers/lib/dealLossReasons`.
+ * earliest-removal=0.12.0
  */
-export const backfillDealLossReasonDictionary = backfillDealLossReasonDictionaryFromCustomers
+export const backfillDealLossReasonDictionary: typeof backfillDealLossReasonDictionaryFromCustomers = async (em, scope) => {
+  if (hasEnabledModulesRegistry() && !isModuleEnabled('customers')) {
+    throw new Error('[internal] Customers must be enabled to backfill deal loss reasons.')
+  }
+  return backfillDealLossReasonDictionaryFromCustomers(em, scope)
+}
 
 /**
  * @deprecated Since 0.10.0, removal no earlier than 0.12.0. Import
  * `BackfillDealLossReasonDictionaryResult` from `@open-mercato/core/modules/customers/lib/dealLossReasons`.
+ * earliest-removal=0.12.0
  */
 export type BackfillDealLossReasonDictionaryResult = CustomersBackfillDealLossReasonDictionaryResult
 
@@ -272,13 +307,15 @@ async function ensureSalesDictionaryEntry(
     normalizedValue,
   })
   if (existing) {
+    // Only fill styling the entry does not have yet: re-seeding (`mercato seed:defaults`,
+    // `mercato sales seed-statuses`) must not revert colors and icons a tenant set.
     let changed = false
-    if (color !== undefined && existing.color !== color) {
-      existing.color = color ?? null
+    if (color && !existing.color) {
+      existing.color = color
       changed = true
     }
-    if (icon !== undefined && existing.icon !== icon) {
-      existing.icon = icon ?? null
+    if (icon && !existing.icon) {
+      existing.icon = icon
       changed = true
     }
     if (changed) {

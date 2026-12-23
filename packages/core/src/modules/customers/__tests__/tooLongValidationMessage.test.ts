@@ -7,6 +7,7 @@ import {
   personUpdateSchema,
   companyUpdateSchema,
 } from '../data/validators'
+import { RELATIONSHIP_HEALTH_MAX_LENGTH } from '../lib/relationshipHealthConstants'
 import {
   createPersonFormSchema,
   createPersonEditSchema,
@@ -140,6 +141,18 @@ describe('length limits surface a localizable message key (#7552)', () => {
         taxId: longText(COMPANY_TAX_ID_MAX_LENGTH + 1),
       })
       expectTooLongKey(result, 'taxId', COMPANY_TAX_ID_TOO_LONG_MESSAGE_KEY)
+    })
+
+    it.each([
+      ['person', personUpdateSchema],
+      ['company', companyUpdateSchema],
+    ])('keeps the dedicated relationshipHealth message key for a too long %s value', (_entity, schema) => {
+      const result = schema.safeParse({
+        id: ENTITY_ID,
+        ...scope,
+        relationshipHealth: longText(RELATIONSHIP_HEALTH_MAX_LENGTH + 1),
+      })
+      expectTooLongKey(result, 'relationshipHealth', 'customers.relationshipHealth.tooLong')
     })
 
     it('still accepts values at the limit (no acceptance change)', () => {

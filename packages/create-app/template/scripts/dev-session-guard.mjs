@@ -198,11 +198,15 @@ function createHandle({ lockDirectory, owner, ownsLock, role }) {
 
   return {
     token: owner.token,
+    ownsLock,
     workspaceRoot: owner.workspaceRoot,
     owner,
     childEnv: {
       OM_DEV_SESSION_TOKEN: owner.token,
       OM_DEV_SESSION_WORKSPACE_ROOT: owner.workspaceRoot,
+    },
+    retainProcess(pid) {
+      if (!trackedMembers.has(pid)) trackPid(pid, 'shutdown-descendant')
     },
     registerChild(child, childRole = 'managed-child') {
       const pid = child?.pid
@@ -286,7 +290,7 @@ export function acquireDevSession({
 
       const liveMember = findLiveMember(lockDirectory, owner)
       if (liveMember) {
-        throw new DevSessionConflictError(owner ?? liveMember, canonicalWorkspaceRoot)
+        throw new DevSessionConflictError({ ...owner, ...liveMember }, canonicalWorkspaceRoot)
       }
 
       if (!owner) {

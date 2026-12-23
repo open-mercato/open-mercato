@@ -9,6 +9,8 @@ import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { LoadingMessage, ErrorMessage, RecordNotFoundState } from '@open-mercato/ui/backend/detail'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
+import { resolveDisplayTimeZone } from '@open-mercato/ui/primitives/date-locale-settings'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import {
@@ -18,7 +20,6 @@ import {
   AlertTriangle,
   CheckCheck,
   Loader2,
-  ExternalLink,
   RefreshCw,
   Users,
   Languages,
@@ -28,11 +29,14 @@ import type { ProposalTranslationEntry } from '../../../../data/entities'
 import type { ProposalDetail, ActionDetail, DiscrepancyDetail, EmailDetail } from '../../../../components/proposals/types'
 import { ActionCard, ConfidenceBadge, useActionTypeLabels, useDiscrepancyDescriptions } from '../../../../components/proposals/ActionCard'
 import { CategoryBadge, CATEGORY_CONFIG, ALL_CATEGORIES, useCategoryLabels } from '../../../../components/proposals/CategoryBadge'
-import { hasContactNameIssue } from '../../../../lib/contactValidation'
+import { getActionBlockReason } from '../../../../lib/actionEligibility'
+import { useExecutionMessage } from '../../../../components/proposals/useExecutionMessage'
+import { ReplyReview } from '../../../../components/proposals/ReplyReview'
 import { EditActionDialog } from '../../../../components/proposals/EditActionDialog'
 
 function EmailThreadViewer({ email }: { email: EmailDetail | null }) {
   const t = useT()
+  const locale = useLocale()
   if (!email) return null
 
   const messages = email.threadMessages || []
@@ -51,7 +55,7 @@ function EmailThreadViewer({ email }: { email: EmailDetail | null }) {
                 <div className="text-xs text-muted-foreground truncate">{msg.from?.email}</div>
               </div>
               <span className="text-xs text-muted-foreground whitespace-nowrap">
-                {msg.date ? new Date(msg.date).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : ''}
+                {msg.date ? new Date(msg.date).toLocaleString(locale, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: resolveDisplayTimeZone() }) : ''}
               </span>
             </div>
             <div className="text-sm whitespace-pre-wrap text-foreground/80">{msg.body}</div>
@@ -164,6 +168,7 @@ export default function ProposalDetailPage({ params }: { params?: { id?: string 
     contextId: 'inbox-ops-proposal-detail',
   })
   const actionTypeLabels = useActionTypeLabels()
+  const executionMessage = useExecutionMessage()
   const resolveDiscrepancyDescription = useDiscrepancyDescriptions()
   const [editingAction, setEditingAction] = React.useState<ActionDetail | null>(null)
   const [sendingReplyId, setSendingReplyId] = React.useState<string | null>(null)
@@ -173,37 +178,24 @@ export default function ProposalDetailPage({ params }: { params?: { id?: string 
   const [showTranslation, setShowTranslation] = React.useState(false)
 
   const handleEditAction = React.useCallback((action: ActionDetail) => {
+    const source = new URLSearchParams({ fromInboxProposal: action.proposalId, fromInboxAction: action.id })
     if (action.actionType === 'create_order' || action.actionType === 'create_quote') {
+      // Sales can only reserve an eligible action. Correct discrepancies on
+      // the proposal first so that saving re-runs matching and validation.
+      if (action.status !== 'processing' && getActionBlockReason(action, discrepancies)) {
+        setEditingAction(action)
+        return
+      }
       const kind = action.actionType === 'create_order' ? 'order' : 'quote'
-      try {
-        sessionStorage.setItem(
-          'inbox_ops.orderDraft',
-          JSON.stringify({
-            actionId: action.id,
-            proposalId: action.proposalId,
-            payload: action.payload,
-          }),
-        )
-      } catch { /* sessionStorage unavailable */ }
-      router.push(`/backend/sales/documents/create?kind=${kind}&fromInboxAction=${encodeURIComponent(action.id)}`)
+      router.push(`/backend/sales/documents/create?kind=${kind}&${source}`)
       return
     }
     if (action.actionType === 'create_product') {
-      try {
-        sessionStorage.setItem(
-          'inbox_ops.productDraft',
-          JSON.stringify({
-            actionId: action.id,
-            proposalId: action.proposalId,
-            payload: action.payload,
-          }),
-        )
-      } catch { /* sessionStorage unavailable */ }
-      router.push(`/backend/catalog/products/create?fromInboxAction=${encodeURIComponent(action.id)}`)
+      router.push(`/backend/catalog/products/create?${source}`)
       return
     }
     setEditingAction(action)
-  }, [router])
+  }, [router, discrepancies])
 
   const handleTranslate = React.useCallback(async () => {
     if (!proposalId) return
@@ -273,21 +265,27 @@ export default function ProposalDetailPage({ params }: { params?: { id?: string 
 
   const handleAcceptAction = React.useCallback(async (actionId: string) => {
     setIsProcessing(true)
-    const result = await runMutation({
-      operation: () => apiCall<{ ok: boolean; error?: string }>(
-        `/api/inbox_ops/proposals/${proposalId}/actions/${actionId}/accept`,
-        { method: 'POST' },
-      ),
-      context: {},
-    })
-    if (result?.ok && result.result?.ok) {
-      flash(t('inbox_ops.flash.action_executed', 'Action executed'), 'success')
+    try {
+      const result = await runMutation({
+        operation: () => apiCall<{ ok: boolean; error?: string; warning?: string }>(
+          `/api/inbox_ops/proposals/${proposalId}/actions/${actionId}/accept`,
+          { method: 'POST' },
+        ),
+        context: {},
+      })
+      if (result?.ok && result.result?.ok) {
+        if (result.result.warning) flash(executionMessage(result.result.warning), 'warning')
+        else flash(t('inbox_ops.flash.action_executed', 'Action executed'), 'success')
+      } else {
+        flash(executionMessage(result?.result?.error), 'error')
+      }
+    } catch {
+      flash(t('inbox_ops.flash.action_execute_failed', 'Failed to execute action'), 'error')
+    } finally {
       await loadData()
-    } else {
-      flash(result?.result?.error || t('inbox_ops.flash.action_execute_failed', 'Failed to execute action'), 'error')
+      setIsProcessing(false)
     }
-    setIsProcessing(false)
-  }, [proposalId, loadData, t, runMutation])
+  }, [proposalId, loadData, t, runMutation, executionMessage])
 
   const handleRejectAction = React.useCallback(async (actionId: string) => {
     setIsProcessing(true)
@@ -305,18 +303,16 @@ export default function ProposalDetailPage({ params }: { params?: { id?: string 
       flash(t('inbox_ops.flash.action_reject_failed', 'Failed to reject action'), 'error')
     }
     setIsProcessing(false)
-  }, [proposalId, loadData, runMutation])
+  }, [proposalId, loadData, runMutation, t])
 
   const handleAcceptAll = React.useCallback(async () => {
     const pendingActions = actions.filter((a) => a.status === 'pending')
-    const pendingCount = pendingActions.length
-    const nameIssueCount = pendingActions.filter((a) => hasContactNameIssue(a)).length
-
-    const confirmText = nameIssueCount > 0
-      ? t('inbox_ops.action.accept_all_confirm_with_skip', 'Execute {count} pending actions? {skipCount} contact actions will be skipped due to missing names.')
-        .replace('{count}', String(pendingCount))
-        .replace('{skipCount}', String(nameIssueCount))
-      : t('inbox_ops.action.accept_all_confirm', 'Execute {count} pending actions?').replace('{count}', String(pendingCount))
+    const blocked = pendingActions.filter((action) => getActionBlockReason(action, discrepancies)).length
+    const confirmText = blocked > 0
+      ? t('inbox_ops.action.bulk_review', 'Execute eligible actions? {count} are ready now. {blocked} are blocked and will run only if their issues are resolved.')
+        .replace('{count}', String(pendingActions.length - blocked))
+        .replace('{blocked}', String(blocked))
+      : t('inbox_ops.action.accept_all_confirm', 'Execute {count} pending actions?').replace('{count}', String(pendingActions.length))
 
     const confirmed = await confirm({
       title: t('inbox_ops.action.accept_all', 'Accept All'),
@@ -325,27 +321,32 @@ export default function ProposalDetailPage({ params }: { params?: { id?: string 
     if (!confirmed) return
 
     setIsProcessing(true)
-    const result = await runMutation({
-      operation: () => apiCall<{ ok: boolean; succeeded: number; failed: number }>(
-        `/api/inbox_ops/proposals/${proposalId}/accept-all`,
-        { method: 'POST' },
-      ),
-      context: {},
-    })
-    if (result?.ok && result.result?.ok) {
-      const msg = result.result.failed > 0
-        ? t('inbox_ops.flash.accept_all_partial', '{succeeded} actions executed, {failed} failed')
-          .replace('{succeeded}', String(result.result.succeeded))
-          .replace('{failed}', String(result.result.failed))
-        : t('inbox_ops.flash.accept_all_success', '{succeeded} actions executed')
-          .replace('{succeeded}', String(result.result.succeeded))
-      flash(msg, 'success')
-      await loadData()
-    } else {
+    try {
+      const result = await runMutation({
+        operation: () => apiCall<{ ok: boolean; succeeded: number; failed: number; untouched?: number }>(
+          `/api/inbox_ops/proposals/${proposalId}/accept-all`,
+          { method: 'POST' },
+        ),
+        context: {},
+      })
+      const counts = result?.result
+      if (typeof counts?.succeeded !== 'number' || typeof counts.failed !== 'number') {
+        flash(t('inbox_ops.flash.accept_all_failed', 'Failed to accept all actions'), 'error')
+        return
+      }
+      const untouched = counts.untouched ?? Math.max(0, pendingActions.length - counts.succeeded - counts.failed)
+      const msg = t('inbox_ops.flash.bulk_result', '{succeeded} executed, {failed} failed, {untouched} untouched')
+        .replace('{succeeded}', String(counts.succeeded))
+        .replace('{failed}', String(counts.failed))
+        .replace('{untouched}', String(untouched))
+      flash(msg, counts.failed || untouched || !counts.ok ? 'warning' : 'success')
+    } catch {
       flash(t('inbox_ops.flash.accept_all_failed', 'Failed to accept all actions'), 'error')
+    } finally {
+      await loadData()
+      setIsProcessing(false)
     }
-    setIsProcessing(false)
-  }, [proposalId, actions, confirm, t, loadData, runMutation])
+  }, [proposalId, actions, discrepancies, confirm, t, loadData, runMutation])
 
   const handleRejectAll = React.useCallback(async () => {
     const confirmed = await confirm({
@@ -384,25 +385,30 @@ export default function ProposalDetailPage({ params }: { params?: { id?: string 
       await loadData()
     }
     setIsProcessing(false)
-  }, [email, loadData, runMutation])
+  }, [email, loadData, runMutation, t])
 
   const handleSendReply = React.useCallback(async (actionId: string) => {
     setSendingReplyId(actionId)
-    const result = await runMutation({
-      operation: () => apiCall<{ ok: boolean; error?: string }>(
-        `/api/inbox_ops/proposals/${proposalId}/replies/${actionId}/send`,
-        { method: 'POST' },
-      ),
-      context: {},
-    })
-    if (result?.ok && result.result?.ok) {
-      flash(t('inbox_ops.reply.sent_success', 'Reply sent successfully'), 'success')
+    try {
+      const result = await runMutation({
+        operation: () => apiCall<{ ok: boolean; error?: string }>(
+          `/api/inbox_ops/proposals/${proposalId}/replies/${actionId}/send`,
+          { method: 'POST' },
+        ),
+        context: {},
+      })
+      if (result?.ok && result.result?.ok) {
+        flash(t('inbox_ops.reply.sent_success', 'Reply sent successfully'), 'success')
+      } else {
+        flash(executionMessage(result?.result?.error, t('inbox_ops.flash.send_reply_failed', 'Failed to send reply')), 'error')
+      }
+    } catch {
+      flash(t('inbox_ops.flash.send_reply_failed', 'Failed to send reply'), 'error')
+    } finally {
       await loadData()
-    } else {
-      flash(result?.result?.error || t('inbox_ops.flash.send_reply_failed', 'Failed to send reply'), 'error')
+      setSendingReplyId(null)
     }
-    setSendingReplyId(null)
-  }, [proposalId, t, loadData, runMutation])
+  }, [proposalId, t, loadData, runMutation, executionMessage])
 
   if (isLoading) {
     return (
@@ -462,12 +468,12 @@ export default function ProposalDetailPage({ params }: { params?: { id?: string 
           <div className="min-w-0 flex-1">
             <h1 className="text-base md:text-lg font-semibold truncate">{email?.subject || t('inbox_ops.proposal', 'Proposal')}</h1>
             <p className="text-xs text-muted-foreground truncate">
-              {email?.forwardedByName || email?.forwardedByAddress} · {email?.receivedAt && new Date(email.receivedAt).toLocaleString()}
+              {email?.forwardedByName || email?.forwardedByAddress} · {formatDisplayDateTime(email?.receivedAt, locale)}
             </p>
           </div>
         </div>
         <div className="flex items-center gap-2 flex-shrink-0">
-          {pendingActions.length > 0 && (
+          {(pendingActions.length > 0 || (!actions.length && proposal?.status === 'pending')) && (
             <Button
               type="button"
               variant="outline"
@@ -642,25 +648,7 @@ export default function ProposalDetailPage({ params }: { params?: { id?: string 
                             resolveDiscrepancyDescription={resolveDiscrepancyDescription}
                           />
                           {action.actionType === 'draft_reply' && (action.status === 'executed' || action.status === 'accepted') && (
-                            <div className="mt-2 pl-7">
-                              <Button
-                                type="button"
-                                size="sm"
-                                variant="outline"
-                                className="h-11 md:h-9"
-                                disabled={sendingReplyId === action.id}
-                                onClick={() => handleSendReply(action.id)}
-                              >
-                                {sendingReplyId === action.id ? (
-                                  <Loader2 className="h-4 w-4 animate-spin mr-1" />
-                                ) : (
-                                  <ExternalLink className="h-4 w-4 mr-1" />
-                                )}
-                                {sendingReplyId === action.id
-                                  ? t('inbox_ops.reply.sending', 'Sending...')
-                                  : t('inbox_ops.reply.send', 'Send Reply')}
-                              </Button>
-                            </div>
+                            <ReplyReview action={action} sending={sendingReplyId === action.id} onSend={handleSendReply} />
                           )}
                         </div>
                       ))}

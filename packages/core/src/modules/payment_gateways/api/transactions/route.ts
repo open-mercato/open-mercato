@@ -1,7 +1,9 @@
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { NextResponse } from 'next/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { GatewayTransaction } from '../../data/entities'
 import { listTransactionsQuerySchema } from '../../data/validators'
 import { paymentGatewaysTag } from '../openapi'
@@ -38,12 +40,17 @@ export async function GET(req: Request) {
 
   const { page, pageSize, search, providerKey, status, sortField = 'createdAt', sortDir = 'desc' } = parsed.data
   const offset = (page - 1) * pageSize
-  const { resolve } = await createRequestContainer()
-  const em = resolve('em') as EntityManager
+  const container = await createRequestContainer()
+  const organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
+  if (!organizationId) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('api.errors.unauthorized', 'Unauthorized') }, { status: 401 })
+  }
+  const em = container.resolve('em') as EntityManager
   const qb = em.createQueryBuilder(GatewayTransaction, 'gt')
 
   qb.where({
-    organizationId: auth.orgId,
+    organizationId,
     tenantId: auth.tenantId,
     deletedAt: null,
   })

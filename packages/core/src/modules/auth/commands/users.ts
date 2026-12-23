@@ -1,3 +1,4 @@
+import { getPasswordHasher } from '@open-mercato/shared/lib/auth/passwordHasher'
 import type { CommandHandler, CommandReplayAuthorizationArgs, CommandUndoLogEntry } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import {
@@ -56,10 +57,14 @@ import { getSecurityEmailBaseUrl } from '@open-mercato/shared/lib/url'
 import { generateAuthToken, hashAuthToken } from '@open-mercato/core/modules/auth/lib/tokenHash'
 import { normalizeDisplayNameInput } from '@open-mercato/core/modules/auth/lib/displayName'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
+import type { MessagesClearChannelInboxStatesService } from '../../messages/lib/channelInboxRecipient'
 import {
   assertActorCanAssignUserDestination,
   assertActorCanAccessUserTarget,
   assertActorCanGrantAcl,
+  createCurrentGrantChecks,
   assertActorCanGrantRoleTokens,
   assertActorCanModifySuperAdminUserTarget,
   resolveUserDestinationRoles,
@@ -77,6 +82,7 @@ import {
   requireTransactionalReplayEntityManager,
 } from '@open-mercato/core/modules/auth/lib/commandReplay'
 import { lockUserRoleWriterAuthorizationState } from '@open-mercato/core/modules/auth/lib/authorizationStateLocks'
+import { userTimeZoneSchema } from '@open-mercato/shared/lib/date-locale/validation'
 import { PROFILE_PASSWORD_PROOF, type ProfilePasswordProof } from '@open-mercato/core/modules/auth/lib/profilePasswordProof'
 
 const logger = createLogger('auth').child({ component: 'users-commands' })
@@ -107,6 +113,7 @@ type SerializedUser = {
   roles: string[]
   name: string | null
   isConfirmed: boolean
+  timezone?: string | null
   custom?: Record<string, unknown>
 }
 
@@ -125,6 +132,7 @@ type UserUndoSnapshot = {
   passwordHash?: string | null
   name: string | null
   isConfirmed: boolean
+  timezone?: string | null
   roles: string[]
   acls: UserAclSnapshot[]
   custom?: Record<string, unknown>
@@ -210,6 +218,7 @@ const updateSchema = z.object({
   organizationId: z.string().uuid().optional(),
   roles: z.array(z.string()).optional(),
   isConfirmed: z.boolean().optional(),
+  timezone: userTimeZoneSchema,
 })
 
 export const userCrudEvents: CrudEventsConfig = {
@@ -343,8 +352,7 @@ const createUserCommand: CommandHandler<Record<string, unknown>, CreateUserResul
 
     let passwordHash: string | null = null
     if (parsed.password) {
-      const { hash } = await import('bcryptjs')
-      passwordHash = await hash(parsed.password, 10)
+      passwordHash = await getPasswordHasher().hash(parsed.password)
     }
 
     const de = (ctx.container.resolve('dataEngine') as DataEngine)
@@ -480,6 +488,11 @@ const createUserCommand: CommandHandler<Record<string, unknown>, CreateUserResul
           logEntry,
         })
         const current = await findOneWithDecryption(em, User, { id: userId, deletedAt: null }, {}, { tenantId: null, organizationId: null })
+        if (current) {
+          await assertCommandActorCanManageCurrentUser(
+            ctx, em, { id: userId, deletedAt: null }, { requireBoundRbac: true },
+          )
+        }
         const floorTenantId = current?.tenantId ? String(current.tenantId) : (snapshot?.tenantId ?? null)
 
         // Undoing a create hard-deletes the user, so it can strip a tenant's last active
@@ -537,7 +550,7 @@ const createUserCommand: CommandHandler<Record<string, unknown>, CreateUserResul
       indexer: userCrudIndexer,
     })
 
-    await invalidateUserCache(ctx, userId)
+    await invalidateUserCache(ctx, userId, snapshot?.tenantId ?? null)
   },
   // Restores the original stable id (#2506). The after-snapshot deliberately
   // carries no `passwordHash` (see buildLog), so a redone account comes back
@@ -571,6 +584,7 @@ const createUserCommand: CommandHandler<Record<string, unknown>, CreateUserResul
           if ('passwordHash' in after) user.passwordHash = after.passwordHash ?? null
           user.name = after.name ?? null
           user.isConfirmed = after.isConfirmed
+          user.timezone = after.timezone ?? null
           await em.flush()
         } else {
           user = await de.createOrmEntity({
@@ -584,6 +598,7 @@ const createUserCommand: CommandHandler<Record<string, unknown>, CreateUserResul
               passwordHash: after.passwordHash ?? null,
               name: after.name ?? null,
               isConfirmed: after.isConfirmed,
+              timezone: after.timezone ?? null,
             },
           })
         }
@@ -627,7 +642,7 @@ const createUserCommand: CommandHandler<Record<string, unknown>, CreateUserResul
       indexer: userCrudIndexer,
     })
 
-    await invalidateUserCache(ctx, after.id)
+    await invalidateUserCache(ctx, after.id, after.tenantId ?? null)
 
     return { user }
   },
@@ -765,8 +780,7 @@ const updateUserCommand: CommandHandler<Record<string, unknown>, User> = {
     let hashed: string | null = null
     let emailHash: string | null = null
     if (parsed.password) {
-      const { hash } = await import('bcryptjs')
-      hashed = await hash(parsed.password, 10)
+      hashed = await getPasswordHasher().hash(parsed.password)
     }
     if (parsed.email !== undefined) {
       emailHash = computeEmailHash(parsed.email)
@@ -809,6 +823,15 @@ const updateUserCommand: CommandHandler<Record<string, unknown>, User> = {
             ...protectedRoleIds,
           ],
         })
+        if (
+          parsed.email !== undefined
+          || parsed.password !== undefined
+          || parsed.isConfirmed !== undefined
+          || Array.isArray(parsed.roles)
+          || destinationChanged
+        ) {
+          await assertCommandActorCanManageCurrentUser(ctx, em, updateWhere as FilterQuery<User>)
+        }
         await enforceProtectedRoleFloor(
           em,
           userTenantId,
@@ -874,6 +897,9 @@ const updateUserCommand: CommandHandler<Record<string, unknown>, User> = {
               if (parsed.isConfirmed !== undefined) {
                 entity.isConfirmed = parsed.isConfirmed
               }
+              if (parsed.timezone !== undefined) {
+                entity.timezone = parsed.timezone
+              }
               if (hashed) entity.passwordHash = hashed
             },
           })
@@ -887,8 +913,8 @@ const updateUserCommand: CommandHandler<Record<string, unknown>, User> = {
         if (hashed || emailChanged || parsed.isConfirmed === false) {
           await em.nativeDelete(Session, { user: parsed.id })
         }
-        if (emailChanged) {
-          await em.nativeDelete(PasswordReset, { user: parsed.id, usedAt: null })
+        if (hashed || emailChanged) {
+          await em.nativeDelete(PasswordReset, { user: String(user.id), usedAt: null })
         }
 
         if (Array.isArray(parsed.roles)) {
@@ -945,7 +971,11 @@ const updateUserCommand: CommandHandler<Record<string, unknown>, User> = {
         changedBy,
         changedById: actorId,
         at: new Date().toISOString(),
-      }, { persistent: true }).catch(() => undefined)
+      }, {
+        persistent: true,
+        tenantId: identifiers.tenantId,
+        organizationId: identifiers.organizationId,
+      }).catch(() => undefined)
     }
 
     if (Array.isArray(parsed.roles) && rolesBefore) {
@@ -956,7 +986,7 @@ const updateUserCommand: CommandHandler<Record<string, unknown>, User> = {
       }
     }
 
-    await invalidateUserCache(ctx, parsed.id)
+    await invalidateUserCache(ctx, parsed.id, user.tenantId ? String(user.tenantId) : null)
 
     return user
   },
@@ -986,7 +1016,7 @@ const updateUserCommand: CommandHandler<Record<string, unknown>, User> = {
     )
     const afterSnapshots = captureUserSnapshots(result, afterRoles, undefined, afterCustom)
     const after = afterSnapshots.view
-    const changes = buildChanges(before ?? null, after as Record<string, unknown>, ['email', 'organizationId', 'tenantId', 'name', 'isConfirmed'])
+    const changes = buildChanges(before ?? null, after as Record<string, unknown>, ['email', 'organizationId', 'tenantId', 'name', 'isConfirmed', 'timezone'])
     if (before && !arrayEquals(before.roles, afterRoles)) {
       changes.roles = { from: before.roles, to: afterRoles }
     }
@@ -1044,6 +1074,16 @@ const updateUserCommand: CommandHandler<Record<string, unknown>, User> = {
           logEntry,
         })
         const current = await findOneWithDecryption(em, User, { id: userId, deletedAt: null }, {}, { tenantId: null, organizationId: null })
+        if (current && (
+          'email' in replayInput
+          || 'isConfirmed' in replayInput
+          || 'organizationId' in replayInput
+          || Array.isArray(replayInput.roles)
+        )) {
+          await assertCommandActorCanManageCurrentUser(
+            ctx, em, { id: userId, deletedAt: null }, { requireBoundRbac: true },
+          )
+        }
         const currentTenantId = current?.tenantId ? String(current.tenantId) : null
 
         await enforceProtectedRoleFloor(
@@ -1075,6 +1115,7 @@ const updateUserCommand: CommandHandler<Record<string, unknown>, User> = {
             }
             if ('name' in replayInput) entity.name = before.name ?? null
             if ('isConfirmed' in replayInput) entity.isConfirmed = before.isConfirmed
+            if ('timezone' in replayInput) entity.timezone = before.timezone ?? null
           },
         })
         if (updated && emailChanged) {
@@ -1114,7 +1155,7 @@ const updateUserCommand: CommandHandler<Record<string, unknown>, User> = {
       indexer: userCrudIndexer,
     })
 
-    await invalidateUserCache(ctx, userId)
+    await invalidateUserCache(ctx, userId, before.tenantId ?? null)
   },
   redo: ({ input, ctx, logEntry }) => updateUserCommand.execute(
     input,
@@ -1183,6 +1224,7 @@ const deleteUserCommand: CommandHandler<{ body?: Record<string, unknown>; query?
           userIds: [id],
           roleIds: protectedRoleIds,
         })
+        await assertCommandActorCanManageCurrentUser(ctx, em, deleteWhere as FilterQuery<User>)
         await enforceProtectedRoleFloor(
           em,
           userTenantId,
@@ -1221,7 +1263,7 @@ const deleteUserCommand: CommandHandler<{ body?: Record<string, unknown>; query?
       indexer: userCrudIndexer,
     })
 
-    await invalidateUserCache(ctx, id)
+    await invalidateUserCache(ctx, id, user.tenantId ? String(user.tenantId) : null)
 
     return user
   },
@@ -1261,17 +1303,20 @@ const deleteUserCommand: CommandHandler<{ body?: Record<string, unknown>; query?
           ctx,
           logEntry,
         })
+        const emailHash = computeEmailHash(before.email)
         user = await findOneWithDecryption(em, User, { id: before.id }, {}, { tenantId: null, organizationId: null })
         if (user) {
           if (user.deletedAt) {
             user.deletedAt = null
           }
           user.email = before.email
+          user.emailHash = emailHash
           user.organizationId = before.organizationId ?? null
           user.tenantId = before.tenantId ?? null
           user.passwordHash = before.passwordHash ?? null
           user.name = before.name ?? null
           user.isConfirmed = before.isConfirmed
+          user.timezone = before.timezone ?? null
           await em.flush()
         } else {
           user = await de.createOrmEntity({
@@ -1279,11 +1324,13 @@ const deleteUserCommand: CommandHandler<{ body?: Record<string, unknown>; query?
             data: {
               id: before.id,
               email: before.email,
+              emailHash,
               organizationId: before.organizationId ?? null,
               tenantId: before.tenantId ?? null,
               passwordHash: before.passwordHash ?? null,
               name: before.name ?? null,
               isConfirmed: before.isConfirmed,
+              timezone: before.timezone ?? null,
             },
           })
         }
@@ -1311,7 +1358,7 @@ const deleteUserCommand: CommandHandler<{ body?: Record<string, unknown>; query?
       },
     ], { transaction: true })
 
-    await invalidateUserCache(ctx, before.id)
+    await invalidateUserCache(ctx, before.id, before.tenantId ?? null)
   },
   redo: ({ input, ctx, logEntry }) => deleteUserCommand.execute(
     input,
@@ -1344,8 +1391,10 @@ function normalizeUserReplaySnapshot(snapshot: UserUndoSnapshot): UserUndoSnapsh
   // in `action_logs`), so comparing it against a live snapshot that still carries
   // the hash would report every password-bearing account as changed and refuse
   // the replay.
+  // Snapshots recorded before `timezone` existed carry no key; an unset zone is `null` either way.
   return withoutPasswordHash({
     ...snapshot,
+    timezone: snapshot.timezone ?? null,
     roles: [...snapshot.roles].sort((left, right) => left.localeCompare(right)),
     acls: normalizeUserAclSnapshots(snapshot.acls),
   }) as UserUndoSnapshot
@@ -1358,6 +1407,7 @@ function toUserUpdateReplayState(snapshot: UserUndoSnapshot): SerializedUser {
     tenantId: snapshot.tenantId,
     roles: [...snapshot.roles].sort((left, right) => left.localeCompare(right)),
     name: snapshot.name,
+    timezone: snapshot.timezone ?? null,
     isConfirmed: snapshot.isConfirmed,
     ...(snapshot.custom && Object.keys(snapshot.custom).length ? { custom: snapshot.custom } : {}),
   }
@@ -1384,6 +1434,7 @@ function deriveUserUpdateReplayInput(
     input.organizationId = after.organizationId
   }
   if (before.name !== after.name) input.name = after.name
+  if ((before.timezone ?? null) !== (after.timezone ?? null)) input.timezone = after.timezone ?? null
   if (before.isConfirmed !== after.isConfirmed) input.isConfirmed = after.isConfirmed
   if (!arrayEquals(before.roles, after.roles)) input.roles = after.roles
   return input
@@ -1395,7 +1446,7 @@ function isSelfProfileReplay(
   userId: string,
 ): boolean {
   if (!ctx.auth?.sub || ctx.auth.sub !== userId) return false
-  const allowedKeys = new Set(['id', 'email', 'password'])
+  const allowedKeys = new Set(['id', 'email', 'password', 'timezone'])
   return Object.keys(input).every((key) => allowedKeys.has(key) || input[key] === undefined)
 }
 
@@ -1803,6 +1854,7 @@ function serializeUser(user: User, roles: string[], custom?: Record<string, unkn
     roles,
     name: user.name ? String(user.name) : null,
     isConfirmed: Boolean(user.isConfirmed),
+    timezone: user.timezone ?? null,
   }
   if (custom && Object.keys(custom).length) payload.custom = custom
   return payload
@@ -1824,10 +1876,55 @@ function captureUserSnapshots(
       passwordHash: user.passwordHash ? String(user.passwordHash) : null,
       name: user.name ? String(user.name) : null,
       isConfirmed: Boolean(user.isConfirmed),
+      timezone: user.timezone ?? null,
       roles: [...roles],
       acls,
       ...(custom && Object.keys(custom).length ? { custom } : {}),
     },
+  }
+}
+
+async function assertCommandActorCanManageCurrentUser(
+  ctx: CommandRuntimeContext,
+  em: EntityManager,
+  where: FilterQuery<User>,
+  options?: { requireBoundRbac: boolean },
+): Promise<void> {
+  if (!ctx.auth || ctx.systemActor === true) return
+  const target = await findOneWithDecryption(
+    em, User, where, { refresh: true }, { tenantId: null, organizationId: null },
+  )
+  if (!target) {
+    const { translate } = await resolveTranslations()
+    throw new CrudHttpError(404, { error: translate('auth.users.errors.notFound', 'User not found') })
+  }
+  if (ctx.auth.sub === String(target.id)) return
+
+  const tenantId = target.tenantId ? String(target.tenantId) : null
+  const organizationId = target.organizationId ? String(target.organizationId) : null
+  const rbacService = ctx.container.resolve<RbacService>('rbacService')
+  const grantChecks = createCurrentGrantChecks({
+    em,
+    rbacService,
+    actorUserId: ctx.auth.sub,
+    tenantId,
+    organizationId,
+    requireBoundRbac: options?.requireBoundRbac,
+  })
+  const roles = await resolveUserDestinationRoles({
+    em,
+    targetUserId: String(target.id),
+    destinationTenantId: tenantId,
+    roleTokens: undefined,
+  })
+  await grantChecks.assertRoles(roles)
+  for (const acl of await loadUserAclSnapshots(em, String(target.id))) {
+    await grantChecks.assertAcl({
+      tenantId: acl.tenantId,
+      features: acl.features,
+      isSuperAdmin: acl.isSuperAdmin,
+      organizations: acl.organizations,
+    })
   }
 }
 
@@ -1872,7 +1969,11 @@ async function loadUserCustomSnapshot(
   })
 }
 
-async function invalidateUserCache(ctx: CommandRuntimeContext, userId: string) {
+async function invalidateUserCache(
+  ctx: CommandRuntimeContext,
+  userId: string,
+  tenantId?: string | null,
+) {
   try {
     const rbacService = ctx.container.resolve('rbacService') as { invalidateUserCache: (uid: string) => Promise<void> }
     await rbacService.invalidateUserCache(userId)
@@ -1885,6 +1986,37 @@ async function invalidateUserCache(ctx: CommandRuntimeContext, userId: string) {
     if (cache?.deleteByTags) await cache.deleteByTags([`rbac:user:${userId}`])
   } catch {
     // cache not available
+  }
+
+  const effectiveTenantId = tenantId ?? ctx.auth?.tenantId ?? null
+  if (!effectiveTenantId) return
+  try {
+    const clearChannelInboxStates = tryResolve<MessagesClearChannelInboxStatesService>(
+      ctx.container,
+      'messagesClearChannelInboxStates',
+    )
+    if (!clearChannelInboxStates) return
+    // Fork a clean EM so post-commit cross-module pruning stays isolated from user command mutations.
+    const em = (ctx.container.resolve('em') as EntityManager).fork()
+    await clearChannelInboxStates.pruneForTenant(em, ctx.container, effectiveTenantId, userId)
+  } catch (err) {
+    logger.warn('Failed to prune channel inbox states after user change', {
+      tenantId: effectiveTenantId,
+      userId,
+      err,
+    })
+    try {
+      getTelemetryRuntime()?.reportError(err, {
+        module: 'auth',
+        code: 'auth.user_channel_inbox_state_prune_failed',
+        attributes: {
+          tenantId: effectiveTenantId,
+          userId,
+        },
+      })
+    } catch (reportErr) {
+      logger.warn('Failed to report user channel inbox state prune error', { err: reportErr })
+    }
   }
 }
 

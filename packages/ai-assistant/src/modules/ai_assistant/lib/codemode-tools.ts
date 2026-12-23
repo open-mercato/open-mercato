@@ -32,6 +32,7 @@ import {
   incrementToolCallCount,
 } from './session-memory'
 import { fetchWithTimeout, resolveTimeoutMs } from '@open-mercato/shared/lib/http/fetchWithTimeout'
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 
 const logger = createLogger('ai_assistant').child({ component: 'codemode' })
 
@@ -50,9 +51,13 @@ let cachedCodeModeSpec: Record<string, unknown> | null = null
 
 /**
  * Cached TypeScript type stubs for common CRUD endpoints.
- * Generated once at startup from the OpenAPI spec.
+ * Keyed by the enabled module set and the OpenAPI paths.
  */
-let cachedCommonTypes: string | null = null
+let cachedCommonTypes: {
+  moduleKey: string
+  paths: unknown
+  text: string
+} | null = null
 
 export const CODE_MODE_REQUIRED_FEATURES = ['ai_assistant.view'] as const
 
@@ -287,17 +292,19 @@ function generatePlaceholder(type: string, format?: string): unknown {
  * Common CRUD endpoints to pre-generate types for.
  * These are the endpoints the agent uses most and where debug spirals happen.
  */
-const COMMON_ENDPOINTS: Array<{ path: string; method: string; typeName: string }> = [
-  { path: '/api/sales/quotes', method: 'post', typeName: 'CreateQuote' },
-  { path: '/api/sales/orders', method: 'post', typeName: 'CreateOrder' },
-  { path: '/api/sales/invoices', method: 'post', typeName: 'CreateInvoice' },
-  { path: '/api/customers/companies', method: 'post', typeName: 'CreateCompany' },
-  { path: '/api/customers/people', method: 'post', typeName: 'CreatePerson' },
-  { path: '/api/customers/deals', method: 'post', typeName: 'CreateDeal' },
-  { path: '/api/catalog/products', method: 'post', typeName: 'CreateProduct' },
-  { path: '/api/customers/companies', method: 'put', typeName: 'UpdateCompany' },
-  { path: '/api/customers/people', method: 'put', typeName: 'UpdatePerson' },
-  { path: '/api/sales/quotes', method: 'put', typeName: 'UpdateQuote' },
+type CommonExampleModule = 'catalog' | 'customers' | 'sales'
+
+const COMMON_ENDPOINTS: Array<{ moduleId: CommonExampleModule; path: string; method: string; typeName: string }> = [
+  { moduleId: 'sales', path: '/api/sales/quotes', method: 'post', typeName: 'CreateQuote' },
+  { moduleId: 'sales', path: '/api/sales/orders', method: 'post', typeName: 'CreateOrder' },
+  { moduleId: 'sales', path: '/api/sales/invoices', method: 'post', typeName: 'CreateInvoice' },
+  { moduleId: 'customers', path: '/api/customers/companies', method: 'post', typeName: 'CreateCompany' },
+  { moduleId: 'customers', path: '/api/customers/people', method: 'post', typeName: 'CreatePerson' },
+  { moduleId: 'customers', path: '/api/customers/deals', method: 'post', typeName: 'CreateDeal' },
+  { moduleId: 'catalog', path: '/api/catalog/products', method: 'post', typeName: 'CreateProduct' },
+  { moduleId: 'customers', path: '/api/customers/companies', method: 'put', typeName: 'UpdateCompany' },
+  { moduleId: 'customers', path: '/api/customers/people', method: 'put', typeName: 'UpdatePerson' },
+  { moduleId: 'sales', path: '/api/sales/quotes', method: 'put', typeName: 'UpdateQuote' },
 ]
 
 /**
@@ -306,18 +313,25 @@ const COMMON_ENDPOINTS: Array<{ path: string; method: string; typeName: string }
  * so the LLM sees the correct payload shape without needing to call describeEndpoint.
  */
 async function generateCommonTypes(): Promise<string> {
-  if (cachedCommonTypes) return cachedCommonTypes
-
   const rawSpec = await getRawOpenApiSpec()
-  if (!rawSpec?.paths) {
-    cachedCommonTypes = ''
-    return ''
+  if (!rawSpec?.paths) return ''
+
+  const registryAvailable = hasEnabledModulesRegistry()
+  const enabledModules: Record<CommonExampleModule, boolean> = {
+    catalog: !registryAvailable || isModuleEnabled('catalog'),
+    customers: !registryAvailable || isModuleEnabled('customers'),
+    sales: !registryAvailable || isModuleEnabled('sales'),
+  }
+  const moduleKey = JSON.stringify(enabledModules)
+  if (cachedCommonTypes?.moduleKey === moduleKey && cachedCommonTypes.paths === rawSpec.paths) {
+    return cachedCommonTypes.text
   }
 
   const paths = rawSpec.paths as Record<string, Record<string, unknown>>
   const typeLines: string[] = ['Available types for api.request() body:\n']
 
-  for (const { path, method, typeName } of COMMON_ENDPOINTS) {
+  for (const { moduleId, path, method, typeName } of COMMON_ENDPOINTS) {
+    if (!enabledModules[moduleId]) continue
     const pathObj = paths[path] as Record<string, unknown> | undefined
     if (!pathObj) continue
 
@@ -335,14 +349,10 @@ async function generateCommonTypes(): Promise<string> {
     if (typeStr) typeLines.push(typeStr)
   }
 
-  if (typeLines.length <= 1) {
-    cachedCommonTypes = ''
-    return ''
-  }
-
-  cachedCommonTypes = typeLines.join('\n')
+  const text = typeLines.length > 1 ? typeLines.join('\n') : ''
+  cachedCommonTypes = { moduleKey, paths: rawSpec.paths, text }
   logger.debug('Generated common type stubs', { count: typeLines.length - 1 })
-  return cachedCommonTypes
+  return text
 }
 
 /**
@@ -594,12 +604,12 @@ function registerSearchTool(): void {
       isMutation: false,
       description: `Query the OpenAPI spec and entity schemas. READ-ONLY, no side effects.
 Globals: spec.findEndpoints(keyword), spec.describeEndpoint(path, method), spec.describeEntity(keyword), spec.paths, spec.entitySchemas.
-Use BEFORE execute to learn endpoint schemas for CREATE/UPDATE. Skip for common paths (companies, people, orders, quotes, products).`,
+Use BEFORE execute to learn endpoint schemas for CREATE/UPDATE. Use the request types already listed by execute when they cover the operation.`,
       inputSchema: z.object({
         code: z
           .string()
           .describe(
-            'An async arrow function that queries spec, e.g. async () => spec.paths["/api/customers/companies"]'
+            'An async arrow function that queries spec, e.g. async () => spec.findEndpoints("companies")'
           ),
       }),
       requiredFeatures: [...CODE_MODE_REQUIRED_FEATURES],
@@ -701,7 +711,7 @@ RULES: For FIND/LIST → GET only (1 call). For UPDATE → PUT to collection pat
         code: z
           .string()
           .describe(
-            'Async arrow function. For reads: async () => api.request({ method: "GET", path: "/api/customers/companies" }). For updates: async () => api.request({ method: "PUT", path: "/api/customers/companies", body: { id: "<uuid>", name: "New Name" } }). id goes in BODY not URL.'
+            'Async arrow function that calls api.request with a documented path. Use GET for reads. For updates, use PUT on the collection path with the record id in the request body.'
           ),
       }),
       requiredFeatures: [...CODE_MODE_REQUIRED_FEATURES],

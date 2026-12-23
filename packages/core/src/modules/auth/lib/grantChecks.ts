@@ -2,6 +2,7 @@ import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { badRequest, CrudHttpError, forbidden } from '@open-mercato/shared/lib/crud/errors'
 import { hasFeature } from '@open-mercato/shared/security/features'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { runWithSealedReadsKept } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { TranslateParams } from '@open-mercato/shared/lib/i18n/context'
 import { Role, RoleAcl, User, UserAcl, UserRole } from '@open-mercato/core/modules/auth/data/entities'
@@ -88,7 +89,7 @@ export async function resolveUserDestinationRoles(input: UserDestinationRolesInp
   const links = await findWithDecryption(
     input.em,
     UserRole,
-    { user: input.targetUserId as unknown as User } as FilterQuery<UserRole>,
+    { user: input.targetUserId as unknown as User, deletedAt: null } as FilterQuery<UserRole>,
     { populate: ['role'] },
     { tenantId: null, organizationId: null },
   )
@@ -96,7 +97,7 @@ export async function resolveUserDestinationRoles(input: UserDestinationRolesInp
   for (const link of links) {
     const linkedRole = (link as { role?: Role | string | null }).role
     if (linkedRole && typeof linkedRole === 'object') {
-      roles.push(linkedRole)
+      if (!linkedRole.deletedAt) roles.push(linkedRole)
       continue
     }
     if (typeof linkedRole === 'string') {
@@ -170,11 +171,36 @@ export async function throwUserDestinationOrganizationNotFound(status: 400 | 404
   })
 }
 
+export function createCurrentGrantChecks(context: GrantCheckContext) {
+  const aclByTenant = new Map<string | null, Promise<ActorAcl>>()
+  function loadForTenant(input: GrantCheckContext): Promise<ActorAcl> {
+    const tenantId = normalizeNullableString(input.tenantId)
+    const cached = aclByTenant.get(tenantId)
+    if (cached) return cached
+    const acl = loadActorAcl({ ...context, tenantId })
+    aclByTenant.set(tenantId, acl)
+    return acl
+  }
+
+  return {
+    assertRoles: (roles: Role[]) => assertGrantRoles({ ...context, roles }, loadForTenant),
+    assertAcl: (input: Pick<FeatureGrantCheckInput, 'tenantId' | 'features' | 'isSuperAdmin' | 'organizations'>) =>
+      assertGrantAcl({ ...context, ...input }, loadForTenant),
+  }
+}
+
 export async function assertActorCanGrantRoles(input: RoleGrantCheckInput): Promise<void> {
+  return assertGrantRoles(input, loadActorAcl)
+}
+
+async function assertGrantRoles(
+  input: RoleGrantCheckInput,
+  loadAcl: typeof loadActorAcl,
+): Promise<void> {
   if (!input.roles.length) return
 
   const tenantId = normalizeNullableString(input.tenantId)
-  const actorAcl = await loadActorAcl({ ...input, tenantId })
+  const actorAcl = await loadAcl({ ...input, tenantId })
   if (actorAcl.isSuperAdmin) return
 
   if (!tenantId) {
@@ -211,7 +237,14 @@ export async function assertActorCanGrantRoles(input: RoleGrantCheckInput): Prom
 }
 
 export async function assertActorCanGrantAcl(input: FeatureGrantCheckInput): Promise<void> {
-  const actorAcl = await loadActorAcl(input)
+  return assertGrantAcl(input, loadActorAcl)
+}
+
+async function assertGrantAcl(
+  input: FeatureGrantCheckInput,
+  loadAcl: typeof loadActorAcl,
+): Promise<void> {
+  const actorAcl = await loadAcl(input)
   if (actorAcl.isSuperAdmin) return
 
   const tenantId = normalizeNullableString(input.tenantId)
@@ -359,11 +392,15 @@ async function resolveActorIsSuperAdmin(input: GrantCheckContext & { actorIsSupe
  * whose `tenantId` is absent, so no mutation reaches either case.
  */
 export async function isUserEffectivelySuperAdmin(em: EntityManager, userId: string): Promise<boolean> {
+  return runWithSealedReadsKept(() => isUserEffectivelySuperAdminWithSealedReads(em, userId), { driverOutage: true })
+}
+
+async function isUserEffectivelySuperAdminWithSealedReads(em: EntityManager, userId: string): Promise<boolean> {
   const target = await findOneWithDecryption(
     em,
     User,
     { id: userId } as FilterQuery<User>,
-    {},
+    { disableIdentityMap: true },
     { tenantId: null, organizationId: null },
   )
   const tenantId = normalizeNullableString((target as { tenantId?: string | null } | null)?.tenantId)

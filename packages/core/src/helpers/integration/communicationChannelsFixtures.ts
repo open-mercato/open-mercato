@@ -100,6 +100,14 @@ export async function seedConnectedChannel(
      */
     providerFlavor?: 'email' | 'chat';
     /**
+     * Connect a tenant-wide shared channel (`user_id = NULL`) instead of a personal
+     * mailbox owned by the caller. Inbound messages on a shared channel have no
+     * default assignee, so the conversation is genuinely unassigned and no
+     * `message_recipients` row is written — the shape #6106's inbox list targets.
+     * A personal channel routes every inbound message to its owner.
+     */
+    shared?: boolean;
+    /**
      * Relabel the connected stub channel's `provider_key`. Provider packages own
      * routes that filter on their own key, and a real channel for those providers
      * cannot be connected in CI (the Discord adapter validates its bot token
@@ -311,12 +319,14 @@ export async function purgeSeededInboundMessage(
   token: string | null,
   channelId: string | null,
   seeded: { channelLinkId: string; messageId: string; conversationId: string } | null,
+  options: { verify?: boolean } = {},
 ): Promise<void> {
   if (!token || !channelId || !seeded) return;
-  await apiRequest(request, 'POST', TEST_SEED_PATH, {
+  const response = await apiRequest(request, 'POST', TEST_SEED_PATH, {
     token,
     data: { action: 'purge-inbound', channelId, ...seeded },
   }).catch(() => undefined);
+  if (options.verify) expect.soft(response?.status(), `purge inbound message ${seeded.messageId}`).toBe(200);
 }
 
 /**
@@ -414,10 +424,6 @@ export async function ingestInboundEmailMessage(
     token,
     data: { action: 'ingest-inbound', senderIdentifier: senderAddress, ...rest },
   });
-  expect(
-    response.status(),
-    'POST /api/communication_channels/test-seed (ingest-inbound, email) should return 201',
-  ).toBe(201);
   const body = await readJsonSafe<{
     status?: string;
     messageId?: string | null;
@@ -425,6 +431,10 @@ export async function ingestInboundEmailMessage(
     channelLinkId?: string | null;
     channelType?: string | null;
   }>(response);
+  expect(
+    response.status(),
+    'POST /api/communication_channels/test-seed (ingest-inbound, email) should report successful ingest',
+  ).toBe(body?.status === 'skipped' ? 200 : 201);
   return {
     status: body?.status ?? 'unknown',
     messageId: body?.messageId ?? null,
@@ -478,19 +488,101 @@ export async function inspectMessageChannelLinks(
 }
 
 /**
- * Best-effort delete of a seeded channel via the owner-scoped DELETE route.
+ * Delete a seeded personal or shared channel through its corresponding DELETE route.
  * Safe to call with a null id in `finally`.
  */
 export async function deleteChannelIfExists(
   request: APIRequestContext,
   token: string | null,
   channelId: string | null,
+  options: { shared?: boolean; verify?: boolean } = {},
 ): Promise<void> {
   if (!token || !channelId) return;
-  await apiRequest(
+  const path = options.shared ? '/api/communication_channels/admin/channels' : '/api/communication_channels/channels';
+  const response = await apiRequest(
     request,
     'DELETE',
-    `/api/communication_channels/channels/${encodeURIComponent(channelId)}`,
+    `${path}/${encodeURIComponent(channelId)}`,
     { token },
   ).catch(() => undefined);
+  if (options.verify) expect.soft(response?.status(), `delete channel ${channelId}`).toBe(204);
+}
+
+export type SystemEmailDeliveryState = {
+  id: string;
+  status: 'pending' | 'sent' | 'failed';
+  attempts: number;
+  providerKey: string | null;
+  lastError: string | null;
+  sentAt: string | null;
+  hasContent: boolean;
+};
+
+/**
+ * Queue a system email through the queued delivery path (`OM_SYSTEM_EMAIL_DELIVERY=queued`) for the
+ * caller's tenant and return the delivery row id. Put a test-seed failure marker
+ * (`[test-seed:fail-transient-once]`, `[test-seed:fail-permanent]`) in `subject` to drive retries.
+ */
+export async function queueSystemEmail(
+  request: APIRequestContext,
+  token: string,
+  input: { to: string; subject: string; text: string },
+): Promise<string> {
+  const response = await apiRequest(request, 'POST', TEST_SEED_PATH, {
+    token,
+    data: { action: 'queue-system-email', ...input },
+  });
+  expect(
+    response.status(),
+    'POST /api/communication_channels/test-seed (queue-system-email) should return 201',
+  ).toBe(201);
+  const body = await readJsonSafe<{ deliveryId?: string }>(response);
+  return expectId(body?.deliveryId, 'queue-system-email response should include deliveryId');
+}
+
+export async function inspectSystemEmailDelivery(
+  request: APIRequestContext,
+  token: string,
+  deliveryId: string,
+): Promise<SystemEmailDeliveryState> {
+  const response = await apiRequest(request, 'POST', TEST_SEED_PATH, {
+    token,
+    data: { action: 'inspect-system-email-delivery', deliveryId },
+  });
+  expect(
+    response.status(),
+    'POST /api/communication_channels/test-seed (inspect-system-email-delivery) should return 200',
+  ).toBe(200);
+  const body = await readJsonSafe<SystemEmailDeliveryState>(response);
+  if (!body) throw new Error('[internal] inspect-system-email-delivery returned no body');
+  return body;
+}
+
+export async function waitForSystemEmailDeliveryStatus(
+  request: APIRequestContext,
+  token: string,
+  deliveryId: string,
+  status: SystemEmailDeliveryState['status'],
+  options: { timeoutMs?: number; intervalMs?: number } = {},
+): Promise<SystemEmailDeliveryState> {
+  const timeoutMs = options.timeoutMs ?? 30_000;
+  const intervalMs = options.intervalMs ?? 500;
+  const deadline = Date.now() + timeoutMs;
+  let last = await inspectSystemEmailDelivery(request, token, deliveryId);
+  while (last.status !== status && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+    last = await inspectSystemEmailDelivery(request, token, deliveryId);
+  }
+  if (last.status !== status) {
+    throw new Error(
+      `Timed out waiting for system email delivery ${deliveryId} to reach '${status}'. Last state: ${JSON.stringify(last)}`,
+    );
+  }
+  return last;
+}
+
+export async function listInboxSubjects(request: APIRequestContext, token: string): Promise<string[]> {
+  const response = await apiRequest(request, 'GET', '/api/messages?folder=inbox&pageSize=50', { token })
+  const body = (await response.json()) as { items?: Array<{ subject?: string }> }
+  return (body.items ?? []).map((message) => message.subject ?? '')
 }

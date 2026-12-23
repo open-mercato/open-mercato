@@ -5,7 +5,9 @@
 import * as React from 'react'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
-import { DashboardScreen } from '../DashboardScreen'
+import type { DashboardWidgetComponentProps } from '@open-mercato/shared/modules/dashboard/widgets'
+import { mergeBlockRequest, useBlockQueryScope } from '../blockQuery'
+import { DashboardScreenLegacy } from '../legacy/DashboardScreenLegacy'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { getDashboardWidgets, loadDashboardWidgetModule } from '../widgetRegistry'
 
@@ -13,6 +15,10 @@ jest.setTimeout(20000)
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCall: jest.fn(),
+  withScopedApiRequestHeaders: (headers: Record<string, string>, operation: () => Promise<unknown>) => {
+    mockHeaders.push(headers)
+    return operation()
+  },
 }))
 
 jest.mock('../widgetRegistry', () => ({
@@ -20,7 +26,13 @@ jest.mock('../widgetRegistry', () => ({
   loadDashboardWidgetModule: jest.fn(),
 }))
 
+const mockHeaders: Array<Record<string, string>> = []
 let mockOrganizationScopeVersion = 0
+
+jest.mock('@open-mercato/shared/lib/frontend/organizationEvents', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/frontend/organizationEvents'),
+  getCurrentOrganizationScopeVersion: () => mockOrganizationScopeVersion,
+}))
 
 jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
   useOrganizationScopeVersion: () => mockOrganizationScopeVersion,
@@ -46,7 +58,9 @@ function successfulApiCall<T>(result: T) {
 }
 
 const dict = {
+  'api.errors.serviceUnavailable': 'Service temporarily unavailable. Please try again in a moment.',
   'dashboard.loadError': 'Failed to load dashboard',
+  'dashboard.retry': 'Retry',
   'dashboard.widget.loadError': 'Unable to load widget.',
   'dashboard.empty.noWidgets.title': 'No dashboard widgets yet',
   'dashboard.empty.noWidgets.description': 'Dashboard widgets will appear here after you add a module.',
@@ -117,6 +131,7 @@ function MockWidget() {
 describe('DashboardScreen', () => {
   beforeEach(() => {
     jest.resetAllMocks()
+    mockHeaders.length = 0
     mockOrganizationScopeVersion = 0
     ;(getDashboardWidgets as jest.Mock).mockReturnValue([{ key: 'foo.loader', loader: jest.fn() }])
     ;(loadDashboardWidgetModule as jest.Mock).mockResolvedValue({
@@ -134,11 +149,51 @@ describe('DashboardScreen', () => {
       response: createMockResponse(200),
     })
 
-    renderWithProviders(<DashboardScreen />, { dict })
+    renderWithProviders(<DashboardScreenLegacy />, { dict })
 
     // Wait for the layout to load first
     expect(await screen.findByText('Widget Foo')).toBeInTheDocument()
     // Then wait for the widget module to load
+    expect(await screen.findByText('Widget body')).toBeInTheDocument()
+  })
+
+  it('keeps distinct CRM block filters and the saved view range on the legacy page', async () => {
+    const filters = [{ dimension: 'owner', operator: 'in', values: ['user-1'] }]
+    const dateRange = { preset: 'custom', from: '2026-07-01', to: '2026-07-31', compare: 'none' }
+    const items = ['open', 'won'].map((outcome, order) => ({
+      ...widgetResponse.layout.items[0], id: outcome, order,
+      query: {
+        entityType: 'customers:deals',
+        dateField: 'expectedCloseAt',
+        filters: [{ filterId: 'closureOutcome', operator: 'in', values: [outcome] }],
+      },
+    }))
+    ;(apiCall as jest.Mock).mockResolvedValue(successfulApiCall({
+      ...widgetResponse, layout: { items, preferences: { dateRange, filters } },
+    }))
+    function Metric({ layout, context }: DashboardWidgetComponentProps) {
+      const scope = useBlockQueryScope()
+      const request = { entityType: 'customers:deals', dateRange: { ...context.dateRange, field: 'createdAt' } }
+      return <output data-testid={layout.id}>{JSON.stringify(scope ? mergeBlockRequest(request, scope) : request)}</output>
+    }
+    ;(loadDashboardWidgetModule as jest.Mock).mockResolvedValue({ Widget: Metric })
+    renderWithProviders(<DashboardScreenLegacy />, { dict })
+    for (const item of items) {
+      expect(JSON.parse((await screen.findByTestId(item.id)).textContent ?? '{}')).toMatchObject({
+        dateRange: { ...dateRange, field: 'expectedCloseAt' }, viewFilters: filters, fieldFilters: item.query.filters,
+      })
+    }
+  })
+
+  it('shows a translated notice alongside readable widgets when part of the layout is unavailable', async () => {
+    jest.mocked(apiCall).mockResolvedValue(successfulApiCall({
+      ...widgetResponse,
+      meta: { degraded: true },
+    }))
+
+    renderWithProviders(<DashboardScreenLegacy />, { dict })
+
+    expect(await screen.findByText(dict['api.errors.serviceUnavailable'])).toBeInTheDocument()
     expect(await screen.findByText('Widget body')).toBeInTheDocument()
   })
 
@@ -150,20 +205,38 @@ describe('DashboardScreen', () => {
       response: createMockResponse(200),
     })
 
-    const { rerender } = renderWithProviders(<DashboardScreen />, { dict })
+    const { rerender } = renderWithProviders(<DashboardScreenLegacy />, { dict })
 
     expect(await screen.findByText('Widget body')).toBeInTheDocument()
     expect(apiCall).toHaveBeenCalledTimes(1)
 
     mockOrganizationScopeVersion = 1
-    rerender(<DashboardScreen />)
+    rerender(<DashboardScreenLegacy />)
 
     await waitFor(() => {
       expect(apiCall).toHaveBeenCalledTimes(2)
     })
   })
 
-  it('does not replace optimistic layout changes with a reload started while saves are pending', async () => {
+  it('sends the loaded version and preserves v2 metadata through a legacy whole-layout save', async () => {
+    const item = { ...widgetResponse.layout.items[0], height: 'lg', accent: 'info', query: { entityType: 'sales:orders', dateField: 'placedAt' } }
+    const version = '2026-07-07T01:00:00.000Z'
+    const updated = '2026-07-07T02:00:00.000Z'
+    ;(apiCall as jest.Mock).mockImplementation(async (_url: string, options?: RequestInit) => options?.method
+      ? successfulApiCall({ updatedAt: updated })
+      : successfulApiCall({ ...widgetResponse, updatedAt: version, layout: { items: [item] }, widgets: [...widgetResponse.widgets, secondWidget], allowedWidgetIds: ['foo', 'bar'] }))
+    renderWithProviders(<DashboardScreenLegacy />, { dict })
+    fireEvent.click(await screen.findByRole('button', { name: 'Customize' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Widget Bar' }))
+    await waitFor(() => expect(mockHeaders).toHaveLength(1))
+    expect(mockHeaders[0]).toEqual({ 'x-om-ext-optimistic-lock-expected-updated-at': version })
+    const [, options] = (apiCall as jest.Mock).mock.calls.find(([, request]) => request?.method === 'PUT')
+    expect(JSON.parse(options.body).items[0]).toMatchObject(item)
+    fireEvent.click(screen.getAllByRole('button', { name: 'dashboard.widget.remove' })[0])
+    await waitFor(() => expect(mockHeaders[1]).toEqual({ 'x-om-ext-optimistic-lock-expected-updated-at': updated }))
+  })
+
+  it('drops queued writes and optimistic changes when switching organizations during a save', async () => {
     const firstSave = deferred<unknown>()
     const staleReload = deferred<unknown>()
     let getCount = 0
@@ -194,7 +267,7 @@ describe('DashboardScreen', () => {
         : staleReload.promise
     })
 
-    const { rerender } = renderWithProviders(<DashboardScreen />, { dict })
+    const { rerender } = renderWithProviders(<DashboardScreenLegacy />, { dict })
 
     fireEvent.click(await screen.findByRole('button', { name: 'Customize' }))
     fireEvent.click(screen.getByRole('button', { name: 'Widget Foo' }))
@@ -202,7 +275,7 @@ describe('DashboardScreen', () => {
     await waitFor(() => expect(putCount).toBe(1))
 
     mockOrganizationScopeVersion = 1
-    rerender(<DashboardScreen />)
+    rerender(<DashboardScreenLegacy />)
     await waitFor(() => expect(getCount).toBe(2))
 
     await act(async () => {
@@ -210,12 +283,13 @@ describe('DashboardScreen', () => {
     })
 
     expect(await screen.findByText('Widget Foo')).toBeInTheDocument()
-    expect(screen.getByText('Widget Bar')).toBeInTheDocument()
+    expect(screen.queryByText('Widget Bar')).not.toBeInTheDocument()
 
     await act(async () => {
       firstSave.resolve(successfulApiCall(null))
     })
-    await waitFor(() => expect(putCount).toBe(2))
+    expect(putCount).toBe(1)
+    expect(screen.queryByText('Widget Bar')).not.toBeInTheDocument()
   })
 
   it('shows an error when the layout request fails', async () => {
@@ -227,7 +301,7 @@ describe('DashboardScreen', () => {
       response: createMockResponse(500),
     })
 
-    renderWithProviders(<DashboardScreen />, { dict })
+    renderWithProviders(<DashboardScreenLegacy />, { dict })
 
     await waitFor(() => {
       expect(screen.getByText('Failed to load dashboard')).toBeInTheDocument()
@@ -237,22 +311,48 @@ describe('DashboardScreen', () => {
   })
 
   it('shows an informational empty state when no dashboard widgets are registered', async () => {
-    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {})
     ;(getDashboardWidgets as jest.Mock).mockReturnValue([])
-    ;(apiCall as jest.Mock).mockResolvedValue({
-      ok: false,
-      status: 500,
-      result: null,
-      response: createMockResponse(500),
-    })
+    ;(apiCall as jest.Mock).mockResolvedValue(successfulApiCall({
+      layout: { items: [] },
+      widgets: [],
+      allowedWidgetIds: [],
+      canConfigure: false,
+      context: null,
+    }))
 
-    renderWithProviders(<DashboardScreen />, { dict })
+    renderWithProviders(<DashboardScreenLegacy />, { dict })
 
     expect(await screen.findByText('No dashboard widgets yet')).toBeInTheDocument()
     expect(screen.getByText('Dashboard widgets will appear here after you add a module.')).toBeInTheDocument()
     expect(screen.queryByText('Failed to load dashboard')).not.toBeInTheDocument()
+  })
 
-    errorSpy.mockRestore()
+  it.each([500, 503])('offers retry after a cold layout request fails with %s and the client registry is empty', async (status) => {
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {})
+    jest.mocked(getDashboardWidgets).mockReturnValue([])
+    jest.mocked(apiCall)
+      .mockResolvedValueOnce({
+        ok: false,
+        status,
+        result: null,
+        response: createMockResponse(status),
+      })
+      .mockResolvedValue(successfulApiCall(widgetResponse))
+
+    try {
+      renderWithProviders(<DashboardScreenLegacy />, { dict })
+
+      expect(await screen.findByText('Failed to load dashboard')).toBeInTheDocument()
+      expect(screen.queryByText('No dashboard widgets yet')).not.toBeInTheDocument()
+
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+
+      expect(await screen.findByText('Widget body')).toBeInTheDocument()
+      expect(screen.queryByText('Failed to load dashboard')).not.toBeInTheDocument()
+      expect(apiCall).toHaveBeenCalledTimes(2)
+    } finally {
+      errorSpy.mockRestore()
+    }
   })
 
   it('shows a widget load error when the registered module cannot be found', async () => {
@@ -264,7 +364,7 @@ describe('DashboardScreen', () => {
     })
     ;(loadDashboardWidgetModule as jest.Mock).mockResolvedValue(null)
 
-    renderWithProviders(<DashboardScreen />, { dict })
+    renderWithProviders(<DashboardScreenLegacy />, { dict })
 
     expect(await screen.findByText('Widget Foo')).toBeInTheDocument()
     expect(await screen.findByText('Unable to load widget.')).toBeInTheDocument()

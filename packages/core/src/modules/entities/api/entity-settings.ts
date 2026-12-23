@@ -77,6 +77,8 @@ export async function PUT(req: Request) {
     mutationPayload: parsed.data as unknown as Record<string, unknown>,
   })
   if (guard.blockedResponse) return guard.blockedResponse
+  const guarded = guard.modifiedPayload ? putBodySchema.safeParse(guard.modifiedPayload) : parsed
+  if (!guarded.success) return NextResponse.json({ error: 'Validation failed', details: guarded.error.flatten() }, { status: 400 })
 
   const ifMatchHeader = req.headers.get('If-Match') || req.headers.get('x-om-ext-optimistic-lock-expected-updated-at')
   const expectedUpdatedAt = ifMatchHeader || parsed.data.expectedUpdatedAt
@@ -99,7 +101,7 @@ export async function PUT(req: Request) {
   const updatedRecord = await moduleConfigService.setValue(
     CONFIG_MODULE,
     NEW_ENTITIES_RESTRICTED_KEY,
-    parsed.data.newEntitiesRestrictedByDefault,
+    guarded.data.newEntitiesRestrictedByDefault,
     { tenantId: auth.tenantId ?? null },
   )
 
@@ -107,7 +109,7 @@ export async function PUT(req: Request) {
 
   return NextResponse.json({
     ok: true,
-    newEntitiesRestrictedByDefault: parsed.data.newEntitiesRestrictedByDefault,
+    newEntitiesRestrictedByDefault: guarded.data.newEntitiesRestrictedByDefault,
     updatedAt: updatedRecord ? updatedRecord.updatedAt : null,
   })
 }

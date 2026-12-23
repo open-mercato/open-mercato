@@ -7,7 +7,7 @@ import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWith
 
 const apiCallMock = jest.fn()
 const portalContextState: { tenant: any } = { tenant: { tenantId: 't-1', organizationId: 'o-1', organizationName: 'Acme', loading: false, error: null } }
-const searchParamsState: { token: string | null } = { token: 'reset-token-123' }
+const searchParamsState: { token: string | null; mode: string | null } = { token: 'reset-token-123', mode: null }
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCall: (...args: unknown[]) => apiCallMock(...args),
@@ -26,7 +26,13 @@ jest.mock('@open-mercato/ui/backend/injection/spotIds', () => ({
 }))
 
 jest.mock('next/navigation', () => ({
-  useSearchParams: () => ({ get: (key: string) => (key === 'token' ? searchParamsState.token : null) }),
+  useSearchParams: () => ({
+    get: (key: string) => {
+      if (key === 'token') return searchParamsState.token
+      if (key === 'mode') return searchParamsState.mode
+      return null
+    },
+  }),
 }))
 
 import PortalResetPasswordPage from '../frontend/[orgSlug]/portal/reset-password/page'
@@ -37,6 +43,7 @@ describe('PortalResetPasswordPage', () => {
     jest.clearAllMocks()
     portalContextState.tenant = { tenantId: 't-1', organizationId: 'o-1', organizationName: 'Acme', loading: false, error: null }
     searchParamsState.token = 'reset-token-123'
+    searchParamsState.mode = null
   })
 
   const fillForm = (
@@ -81,16 +88,55 @@ describe('PortalResetPasswordPage', () => {
   })
 
   it('submits the password chosen on the verification page along with the token', async () => {
-    apiCallMock.mockResolvedValueOnce({ ok: true, status: 200, result: { ok: true } })
-    const { getByLabelText, getByRole, findByRole } = renderWithProviders(<PortalVerifyPage params={{ orgSlug: 'acme' }} />)
+    apiCallMock.mockResolvedValueOnce({ ok: true, status: 200, result: { ok: true, passwordSet: true } })
+    const { getByLabelText, getByRole, findByRole, findByText } = renderWithProviders(<PortalVerifyPage params={{ orgSlug: 'acme' }} />)
     expect(apiCallMock).not.toHaveBeenCalled()
     fillForm(getByLabelText, 'pw12345678', 'pw12345678')
     fireEvent.click(getByRole('button', { name: 'Verify email and set password' }))
 
     await findByRole('heading', { name: 'Email verified' })
+    await findByText('You can now sign in with your new password.')
     expect(apiCallMock).toHaveBeenCalledWith(
       '/api/customer_accounts/email/verify',
       expect.objectContaining({ body: JSON.stringify({ token: 'reset-token-123', password: 'pw12345678' }) }),
+    )
+  })
+
+  it.each([
+    { result: { ok: true, passwordSet: false }, hasPasswordOutcome: true },
+    { result: { ok: true }, hasPasswordOutcome: false },
+  ])('only confirms a new password with an affirmative server outcome ($result)', async ({ result, hasPasswordOutcome }) => {
+    apiCallMock.mockResolvedValueOnce({ ok: true, status: 200, result })
+    const { getByLabelText, getByRole, findByRole, queryByText } = renderWithProviders(<PortalVerifyPage params={{ orgSlug: 'acme' }} />)
+    fillForm(getByLabelText, 'pw12345678', 'pw12345678')
+    fireEvent.click(getByRole('button', { name: 'Verify email and set password' }))
+
+    await findByRole('heading', { name: 'Email verified' })
+    expect(queryByText('You can now sign in with your new password.')).toBeNull()
+    expect(Boolean(queryByText(/no new password was set/i))).toBe(hasPasswordOutcome)
+  })
+
+  it.each([
+    { result: { ok: true, passwordSet: false }, label: 'new server outcome' },
+    { result: { ok: true }, label: 'legacy server response' },
+  ])('verifies an admin email-change token without rendering or requiring password fields when mode=email-change ($label)', async ({ result }) => {
+    searchParamsState.mode = 'email-change'
+    apiCallMock.mockResolvedValueOnce({ ok: true, status: 200, result })
+    const { queryByLabelText, getByRole, findByRole, findByText, queryByText } = renderWithProviders(<PortalVerifyPage params={{ orgSlug: 'acme' }} />)
+    expect(apiCallMock).not.toHaveBeenCalled()
+    expect(queryByLabelText('New Password')).toBeNull()
+    expect(queryByLabelText('Confirm New Password')).toBeNull()
+
+    await act(async () => {
+      fireEvent.click(getByRole('button', { name: 'Verify email address' }))
+    })
+
+    await findByRole('heading', { name: 'Email verified' })
+    await findByText(/existing password has not changed/i)
+    expect(queryByText('You can now sign in with your new password.')).toBeNull()
+    expect(apiCallMock).toHaveBeenCalledWith(
+      '/api/customer_accounts/email/verify',
+      expect.objectContaining({ body: JSON.stringify({ token: 'reset-token-123' }) }),
     )
   })
 
@@ -151,4 +197,22 @@ describe('PortalResetPasswordPage', () => {
     await findByText(/at least 8 characters/i)
     expect(apiCallMock).not.toHaveBeenCalled()
   })
+
+  it('distinguishes password validation from an expired reset token and permits retry', async () => {
+    apiCallMock
+      .mockResolvedValueOnce({ ok: false, status: 400, result: { ok: false, error: 'Validation failed' } })
+      .mockResolvedValueOnce({ ok: true, status: 200, result: { ok: true } })
+    const { getByLabelText, getByRole, findByText, queryByText } = renderWithProviders(<PortalResetPasswordPage params={{ orgSlug: 'acme' }} />)
+    fillForm(getByLabelText, 'longpassword', 'longpassword')
+    await act(async () => { fireEvent.click(getByRole('button', { name: 'Reset Password' })) })
+    await findByText(/check the password requirements/i)
+    expect(queryByText(/invalid or expired reset token/i)).toBeNull()
+    fillForm(getByLabelText, 'Compliant-Password-123!', 'Compliant-Password-123!')
+    await act(async () => { fireEvent.click(getByRole('button', { name: 'Reset Password' })) })
+    await findByText(/password reset complete/i)
+    expect(apiCallMock).toHaveBeenLastCalledWith('/api/customer_accounts/password/reset-confirm', expect.objectContaining({
+      body: JSON.stringify({ token: 'reset-token-123', password: 'Compliant-Password-123!' }),
+    }))
+  })
+
 })

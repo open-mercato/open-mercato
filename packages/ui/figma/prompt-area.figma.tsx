@@ -7,7 +7,7 @@ figma.connect(PromptArea, 'https://www.figma.com/design/qCq9z6q1if0mpoRstV5OEA/D
   imports: ["import React from 'react'", "import { useT } from '@open-mercato/shared/lib/i18n/context'", "import { PromptArea } from '@open-mercato/ui/primitives/prompt-area'"],
   variant: { '📂 Add File': 'Off', '🌠 Add Image': 'Off' },
   props: { compact: figma.enum('📱 Mobile', { Off: false, On: true }) },
-  example: ({ compact }) => {
+  example: function PromptAreaExample({ compact }) {
     const t = useT()
     const [value, setValue] = React.useState('')
     const [draft, setDraft] = React.useState('')

@@ -1,11 +1,13 @@
 /** @jest-environment node */
 import { signJwt } from '@open-mercato/shared/lib/auth/jwt'
 
+const refreshFromSessionToken = jest.fn()
 const deleteSessionById = jest.fn()
 const deleteSessionByToken = jest.fn()
+const deleteSessionByTokenWithResult = jest.fn().mockResolvedValue(true)
 const containerResolve = jest.fn((name: string) => {
   if (name === 'authService') {
-    return { deleteSessionById, deleteSessionByToken }
+    return { deleteSessionById, deleteSessionByToken, deleteSessionByTokenWithResult, refreshFromSessionToken }
   }
   return null
 })
@@ -43,13 +45,18 @@ beforeAll(() => {
 
 const sessionId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 const userId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+const logoutEventOptions = {
+  persistent: true,
+  tenantId: 'tttttttt-tttt-4ttt-8ttt-tttttttttttt',
+  organizationId: 'oooooooo-oooo-4ooo-8ooo-oooooooooooo',
+}
 
 function buildAuthToken(overrides: Record<string, unknown> = {}): string {
   return signJwt({
     sub: userId,
     sid: sessionId,
-    tenantId: 'tttttttt-tttt-4ttt-8ttt-tttttttttttt',
-    orgId: 'oooooooo-oooo-4ooo-8ooo-oooooooooooo',
+    tenantId: logoutEventOptions.tenantId,
+    orgId: logoutEventOptions.organizationId,
     email: 'user@example.test',
     roles: ['admin'],
     ...overrides,
@@ -65,6 +72,7 @@ function buildCookieHeader(parts: Record<string, string>): string {
 describe('POST /api/auth/logout — session revocation', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    refreshFromSessionToken.mockResolvedValue(null)
   })
 
   it('revokes the session referenced by the auth_token JWT sid claim', async () => {
@@ -97,7 +105,7 @@ describe('POST /api/auth/logout — session revocation', () => {
       id: userId,
       sessionId,
       sessionRevoked: true,
-    }), { persistent: true })
+    }), logoutEventOptions)
   })
 
   it('prefers bearer credentials over an unrelated auth cookie, like staff authentication', async () => {
@@ -106,12 +114,21 @@ describe('POST /api/auth/logout — session revocation', () => {
       method: 'POST',
       headers: {
         authorization: `Bearer ${buildAuthToken()}`,
-        cookie: buildCookieHeader({ auth_token: buildAuthToken({ sid: cookieSessionId }) }),
+        cookie: buildCookieHeader({ auth_token: buildAuthToken({
+          sid: cookieSessionId,
+          tenantId: 'different-tenant',
+          orgId: 'different-organization',
+        }) }),
       },
     }))
 
     expect(deleteSessionById).toHaveBeenCalledTimes(1)
     expect(deleteSessionById).toHaveBeenCalledWith(sessionId)
+    expect(mockEmitAuthEvent).toHaveBeenCalledWith(
+      'auth.logout',
+      expect.objectContaining({ id: userId, sessionId }),
+      logoutEventOptions,
+    )
   })
 
   it.each([
@@ -307,6 +324,7 @@ describe('POST /api/auth/logout — session revocation', () => {
 describe('POST /api/auth/logout — auth.logout event', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    refreshFromSessionToken.mockResolvedValue(null)
   })
 
   it('emits auth.logout with the identity carried by the auth_token', async () => {
@@ -324,7 +342,69 @@ describe('POST /api/auth/logout — auth.logout event', () => {
       sessionId,
       sessionRevoked: true,
       at: expect.any(String),
-    }, { persistent: true })
+    }, logoutEventOptions)
+  })
+
+  it.each(['missing', 'expired', 'invalid'])('emits for a valid refresh session with a %s access token', async (accessState) => {
+    refreshFromSessionToken.mockResolvedValueOnce({
+      user: { id: userId, tenantId: 'refresh-tenant', organizationId: 'refresh-org' },
+      session: { id: sessionId },
+    })
+    const accessToken = accessState === 'expired'
+      ? buildAuthToken({ sub: 'expired-user', exp: Math.floor(Date.now() / 1000) - 60 })
+      : accessState === 'invalid' ? 'not-a-valid-jwt' : null
+    await POST(new Request('http://localhost/api/auth/logout', {
+      method: 'POST',
+      headers: { cookie: buildCookieHeader({ session_token: 'remember-me-token', ...(accessToken ? { auth_token: accessToken } : {}) }) },
+    }))
+
+    expect(refreshFromSessionToken).toHaveBeenCalledWith('remember-me-token')
+    expect(deleteSessionByTokenWithResult).toHaveBeenCalledWith('remember-me-token')
+    expect(mockEmitAuthEvent).toHaveBeenCalledTimes(1)
+    expect(mockEmitAuthEvent).toHaveBeenCalledWith('auth.logout', {
+      id: userId, tenantId: 'refresh-tenant', organizationId: 'refresh-org', sessionId,
+      sessionRevoked: true, at: expect.any(String),
+    }, { persistent: true, tenantId: 'refresh-tenant', organizationId: 'refresh-org' })
+    expect(refreshFromSessionToken.mock.invocationCallOrder[0]).toBeLessThan(deleteSessionByTokenWithResult.mock.invocationCallOrder[0])
+  })
+
+  it('keeps verified access identity authoritative when both cookies are present', async () => {
+    await POST(new Request('http://localhost/api/auth/logout', {
+      method: 'POST',
+      headers: { cookie: buildCookieHeader({ auth_token: buildAuthToken(), session_token: 'remember-me-token' }) },
+    }))
+    expect(refreshFromSessionToken).not.toHaveBeenCalled()
+    expect(mockEmitAuthEvent).toHaveBeenCalledTimes(1)
+    expect(mockEmitAuthEvent).toHaveBeenCalledWith('auth.logout', expect.objectContaining({ id: userId, sessionId }), logoutEventOptions)
+  })
+
+  it('reports a refresh-only revocation failure without emitting a logout event', async () => {
+    refreshFromSessionToken.mockResolvedValueOnce({
+      user: { id: userId, tenantId: 'refresh-tenant', organizationId: 'refresh-org' },
+      session: { id: sessionId },
+    })
+    const failure = new Error('[internal] revocation failed')
+    deleteSessionByTokenWithResult.mockRejectedValueOnce(failure)
+
+    const response = await POST(new Request('http://localhost/api/auth/logout', {
+      method: 'POST', headers: { cookie: buildCookieHeader({ session_token: 'remember-me-token' }) },
+    }))
+
+    expect(response.status).toBe(303)
+    expect(response.headers.get('set-cookie')).toContain('session_token=;')
+    expect(mockEmitAuthEvent).not.toHaveBeenCalled()
+    expect(mockReportError).toHaveBeenCalledWith(failure, { module: 'auth', code: 'auth.logout_revoke_failed' })
+  })
+
+  it('still revokes the refresh token if identity lookup fails', async () => {
+    const failure = new Error('[internal] identity lookup failed')
+    refreshFromSessionToken.mockRejectedValueOnce(failure)
+    await POST(new Request('http://localhost/api/auth/logout', {
+      method: 'POST', headers: { cookie: buildCookieHeader({ session_token: 'remember-me-token' }) },
+    }))
+    expect(deleteSessionByToken).toHaveBeenCalledWith('remember-me-token')
+    expect(mockEmitAuthEvent).not.toHaveBeenCalled()
+    expect(mockReportError).toHaveBeenCalledWith(failure, { module: 'auth', code: 'auth.logout_identity_failed' })
   })
 
   it('reports sessionRevoked false when server-side revocation failed', async () => {
@@ -338,7 +418,7 @@ describe('POST /api/auth/logout — auth.logout event', () => {
     expect(mockEmitAuthEvent).toHaveBeenCalledWith(
       'auth.logout',
       expect.objectContaining({ id: userId, sessionRevoked: false }),
-      { persistent: true },
+      logoutEventOptions,
     )
     expect(res.headers.get('set-cookie') ?? '').toContain('auth_token=;')
   })
@@ -360,7 +440,7 @@ describe('POST /api/auth/logout — auth.logout event', () => {
     expect(mockEmitAuthEvent).toHaveBeenCalledWith(
       'auth.logout',
       expect.objectContaining({ id: userId, sessionId: null }),
-      { persistent: true },
+      logoutEventOptions,
     )
   })
 

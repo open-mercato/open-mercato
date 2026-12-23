@@ -31,7 +31,7 @@ describe('catalog.products.update', () => {
     jest.resetModules()
   })
 
-  it('flushes product changes before syncing offers/categories/tags', async () => {
+  it('flushes product changes before syncing relations and writes custom fields before commit', async () => {
     let updateCommand: unknown
     jest.isolateModules(() => {
       require('../products')
@@ -89,7 +89,9 @@ describe('catalog.products.update', () => {
         events.push('flush')
       }),
       begin: jest.fn().mockResolvedValue(undefined),
-      commit: jest.fn().mockResolvedValue(undefined),
+      commit: jest.fn().mockImplementation(async () => {
+        events.push('commit')
+      }),
       rollback: jest.fn().mockResolvedValue(undefined),
       fork: jest.fn(),
     }
@@ -97,6 +99,9 @@ describe('catalog.products.update', () => {
 
     const dataEngine = {
       markOrmEntityChange: jest.fn(),
+      setCustomFields: jest.fn().mockImplementation(async () => {
+        events.push('setCustomFields')
+      }),
     }
 
     const container = {
@@ -130,6 +135,7 @@ describe('catalog.products.update', () => {
         offers: [],
         categoryIds: [],
         tags: [],
+        cf_label: 'New label',
       },
       ctx
     )
@@ -142,8 +148,25 @@ describe('catalog.products.update', () => {
     expect(firstFind).toBeGreaterThan(-1)
     expect(firstFlush).toBeLessThan(firstFind)
     expect(firstFlush).toBeLessThan(firstFindWithDecryption)
-    expect(events).toContain(`find:${CatalogOffer.name}`)
+    const offerLookup = findWithDecryption.mock.calls.find(([, entity]) => entity.name === CatalogOffer.name)
+    expect(offerLookup).toEqual([
+      em,
+      expect.any(Function),
+      { product: record.id, tenantId: record.tenantId, organizationId: record.organizationId },
+      {},
+      expect.objectContaining({ tenantId: record.tenantId, organizationId: record.organizationId }),
+    ])
     expect(events).toContain(`find:${CatalogProductCategoryAssignment.name}`)
+    expect(dataEngine.setCustomFields).toHaveBeenCalledWith({
+      entityId: 'catalog:catalog_product',
+      recordId: record.id,
+      tenantId: record.tenantId,
+      organizationId: record.organizationId,
+      values: { label: 'New label' },
+      transactionalEm: em,
+      notify: false,
+    })
+    expect(events.indexOf('setCustomFields')).toBeLessThan(events.indexOf('commit'))
   })
 
   it('looks up an inline option schema template on the forked em, not the em with pending scalar changes', async () => {

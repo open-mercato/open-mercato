@@ -1,6 +1,6 @@
 import type { CacheStrategy, CacheEntry, CacheGetOptions, CacheSetOptions, CacheValue } from '@open-mercato/cache-provider-kit'
 import { CacheDependencyUnavailableError } from '@open-mercato/cache-provider-kit/errors'
-import { getRedisUrlOrThrow, REDIS_WIRE_PROTOCOL } from '@open-mercato/cache-provider-kit/redisConnection'
+import { getRedisUrlOrThrow, prefixRedisKey, REDIS_WIRE_PROTOCOL } from '@open-mercato/cache-provider-kit/redisConnection'
 import type { RedisProtocolVersion } from '@open-mercato/cache-provider-kit/redisConnection'
 import { matchCacheKeyPattern } from '@open-mercato/cache-provider-kit/patterns'
 import { decodeCacheText, encodeCacheText, resolveCacheCodecConfig } from '@open-mercato/cache-provider-kit/codec'
@@ -223,8 +223,8 @@ async function releaseRedisEntry(key: string, entry: RedisRegistryEntry): Promis
 export function createRedisStrategy(redisUrl?: string, options?: { defaultTtl?: number } & CacheCodecOptions): CacheStrategy {
   const defaultTtl = options?.defaultTtl
   const codec = resolveCacheCodecConfig(options)
-  const keyPrefix = 'cache:'
-  const tagPrefix = 'tag:'
+  const keyPrefix = prefixRedisKey('cache:')
+  const tagPrefix = prefixRedisKey('tag:')
   const connectionUrl = redisUrl || getRedisUrlOrThrow('CACHE')
   const registryEntry = retainRedisEntry(connectionUrl)
   let redis: RedisClient | null = registryEntry.client ?? null

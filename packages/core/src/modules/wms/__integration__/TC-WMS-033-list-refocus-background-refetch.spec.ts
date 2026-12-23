@@ -34,7 +34,7 @@ export const integrationMeta = {
   dependsOnModules: ['wms', 'catalog'],
 }
 
-const LOADING_TEXT = /Loading data/i
+const LOADING_TEXT = /Loading (data|table)/i
 
 async function createWmsActor(request: APIRequestContext) {
   const bootstrapToken = await getAuthToken(request, 'admin')
@@ -206,8 +206,10 @@ test.describe('TC-WMS-033: WMS list pages avoid loading flash on background refe
 
       await actor.login(page)
       await ensureEnglishLocale(page)
-      await page.goto('/backend/wms/asns')
-      await waitForWmsMutationAccess(page)
+      await Promise.all([
+        waitForWmsMutationAccess(page),
+        page.goto('/backend/wms/asns'),
+      ])
 
       const asnRow = page.getByRole('link', { name: asnRef })
       await expect(asnRow).toBeVisible({ timeout: 15_000 })
@@ -233,14 +235,15 @@ test.describe('TC-WMS-033: WMS list pages avoid loading flash on background refe
       await expect(asnRow).toBeVisible()
 
       // Changing the search query key creates a brand-new React Query cache entry
-      // (search is part of the queryKey), so the page unmounts the DataTable section
-      // and shows its own page-level loading message instead of DataTable's internal
-      // "Loading data..." row — assert on that initial-loading feedback instead.
+      // (search is part of the queryKey) with `placeholderData: keepPreviousData`,
+      // so the DataTable section and search input stay mounted while DataTable shows
+      // its internal "Loading data..." row instead of unmounting the page section.
       const searchHit = gate.arm()
       const searchInput = page.getByPlaceholder(/search asns/i)
       await fillControlledInput(searchInput, asnRef)
       await searchHit
-      await expect(page.getByText(/Loading ASNs/i)).toBeVisible()
+      await expect(searchInput).toHaveValue(asnRef)
+      await expect(page.getByText(LOADING_TEXT)).toBeVisible()
       gate.release()
       await expect(asnRow).toBeVisible({ timeout: 10_000 })
     } finally {
@@ -294,8 +297,10 @@ test.describe('TC-WMS-033: WMS list pages avoid loading flash on background refe
 
       await actor.login(page)
       await ensureEnglishLocale(page)
-      await page.goto('/backend/wms/lots')
-      await waitForWmsMutationAccess(page)
+      await Promise.all([
+        waitForWmsMutationAccess(page),
+        page.goto('/backend/wms/lots'),
+      ])
 
       const lotRow = page.getByRole('link', { name: lotNumber })
       await expect(lotRow).toBeVisible({ timeout: 15_000 })
@@ -442,8 +447,10 @@ test.describe('TC-WMS-033: WMS list pages avoid loading flash on background refe
 
       await actor.login(page)
       await ensureEnglishLocale(page)
-      await page.goto('/backend/wms/putaway')
-      await waitForWmsMutationAccess(page)
+      await Promise.all([
+        waitForWmsMutationAccess(page),
+        page.goto('/backend/wms/putaway'),
+      ])
 
       const putawayRow = page.getByRole('row').filter({ hasText: stagingCode }).first()
       await expect(putawayRow).toBeVisible({ timeout: 15_000 })
@@ -455,7 +462,7 @@ test.describe('TC-WMS-033: WMS list pages avoid loading flash on background refe
 
       const putawayDialog = page.getByRole('dialog').filter({ hasText: /Complete putaway/i }).first()
       await expect(putawayDialog).toBeVisible()
-      await selectLocationComboboxOption(page, putawayDialog, 'Select destination bin', binCode)
+      await selectLocationComboboxOption(page, putawayDialog, 'Select destination location', binCode)
 
       // The dialog's own submit handler `await`s `invalidateQueries(['wms-putaway-queue'])`
       // before closing — that invalidation is the GET this test observes, so the gate

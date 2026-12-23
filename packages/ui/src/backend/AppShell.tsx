@@ -29,11 +29,13 @@ import { LastOperationBanner } from './operations/LastOperationBanner'
 import { RecordConflictBanner } from './conflicts/RecordConflictBanner'
 import { dismissRecordConflict } from './conflicts/store'
 import { ProgressTopBar } from './progress/ProgressTopBar'
-import { UpgradeActionBanner } from './upgrades/UpgradeActionBanner'
 import { PartialIndexBanner } from './indexes/PartialIndexBanner'
 import { OrganizationScopeBoundary } from './OrganizationScopeBoundary'
+import { ClientBulkOperationSwitchGuard } from './ClientBulkOperationSwitchGuard'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { slugifySidebarId } from '@open-mercato/shared/modules/navigation/sidebarPreferences'
+import type { BackendChromeBrand } from '@open-mercato/shared/modules/navigation/backendChrome'
+import { projectTenantBrandingToChromeBrand } from '@open-mercato/shared/lib/branding/projection'
 import { readVersionedPreference, writeVersionedPreference } from '@open-mercato/shared/lib/browser/versionedPreference'
 import { cloneSidebarGroups } from './sidebar/customization-helpers'
 import type { SectionNavGroup } from './section-page/types'
@@ -55,6 +57,7 @@ import { AiDockProvider } from '../ai/AiDock'
 import { AiChatSessionsProvider } from '../ai/AiChatSessions'
 import { AiAssistantLauncher } from '../ai/AiAssistantLauncher'
 import { BackendChromeProvider, useBackendChrome } from './BackendChromeProvider'
+import { APP_SHELL_SUBHEADER_SLOT_ID } from './appShellSlots'
 import {
   BACKEND_LAYOUT_FOOTER_INJECTION_SPOT_ID,
   BACKEND_LAYOUT_TOP_INJECTION_SPOT_ID,
@@ -97,7 +100,14 @@ export type ShellLogo = {
 export type AppShellProps = {
   productName?: string
   logo?: ShellLogo
+  /**
+   * Authoritative SSR-resolved tenant branding identity (pass explicit `null` when
+   * the server resolved no tenant identity so cached or delayed nav responses never
+   * overwrite SSR state). Omit (`undefined`) only for callers that rely on nav fallback.
+   */
+  initialBrand?: BackendChromeBrand | null
   email?: string
+  /** @deprecated Register the optional upgrade_actions module in the app instead. Removal is planned for v0.12 or later. earliest-removal=0.12.0 */
   canManageUpgradeActions?: boolean
   groups: {
     id?: string
@@ -188,26 +198,34 @@ function resolveInjectedMenuLabel(
 
 function shouldBypassLogoOptimization(src?: string | null): boolean {
   const value = src ?? ''
-  return /^https?:\/\//.test(value) || /^\/api\/attachments\/(?:image|file)\//.test(value)
+  return (
+    /^https?:\/\//.test(value)
+    || /^data:image\//.test(value)
+    || /^\/api\/attachments\/(?:image|file)\//.test(value)
+    || /^\/api\/branding_profiles\/logo\//.test(value)
+  )
 }
 
-function ShellBrandLogo({
+function renderSingleShellLogoImage({
   logo,
   brandName,
   unoptimized,
-  compact = false,
-  mobile = false,
+  compact,
+  mobile,
+  extraClassName = '',
 }: {
   logo?: ShellLogo
   brandName: string
   unoptimized?: boolean
-  compact?: boolean
-  mobile?: boolean
+  compact: boolean
+  mobile: boolean
+  extraClassName?: string
 }) {
   const src = logo?.src ?? '/open-mercato.svg'
   const alt = logo?.alt ?? brandName
   const isCustomLogo = Boolean(logo?.src)
   const preserveAspectRatio = Boolean(logo?.preserveAspectRatio)
+  const suffix = extraClassName ? ` ${extraClassName}` : ''
   if (!isCustomLogo || !preserveAspectRatio) {
     return (
       <Image
@@ -215,7 +233,7 @@ function ShellBrandLogo({
         alt={alt}
         width={mobile ? 28 : 40}
         height={mobile ? 28 : 40}
-        className={`${mobile ? 'rounded' : 'rounded-full'} shrink-0 object-cover`}
+        className={`${mobile ? 'rounded' : 'rounded-full'} shrink-0 object-cover${suffix}`}
         unoptimized={unoptimized ? true : undefined}
       />
     )
@@ -223,7 +241,7 @@ function ShellBrandLogo({
 
   const width = compact ? 40 : mobile ? 96 : 120
   const height = mobile ? 28 : 40
-  const className = compact
+  const baseClassName = compact
     ? 'h-10 max-w-10 w-auto shrink-0 object-contain'
     : mobile
       ? 'h-7 max-w-24 w-auto shrink-0 object-contain'
@@ -235,10 +253,56 @@ function ShellBrandLogo({
       alt={alt}
       width={width}
       height={height}
-      className={className}
+      className={`${baseClassName}${suffix}`}
       unoptimized={unoptimized ? true : undefined}
     />
   )
+}
+
+function ShellBrandLogo({
+  logo,
+  darkLogo,
+  brandName,
+  unoptimized,
+  compact = false,
+  mobile = false,
+}: {
+  logo?: ShellLogo
+  darkLogo?: ShellLogo
+  brandName: string
+  unoptimized?: boolean
+  compact?: boolean
+  mobile?: boolean
+}) {
+  if (darkLogo?.src) {
+    return (
+      <>
+        {renderSingleShellLogoImage({
+          logo,
+          brandName,
+          unoptimized,
+          compact,
+          mobile,
+          extraClassName: 'dark:hidden',
+        })}
+        {renderSingleShellLogoImage({
+          logo: darkLogo,
+          brandName,
+          unoptimized,
+          compact,
+          mobile,
+          extraClassName: 'hidden dark:block',
+        })}
+      </>
+    )
+  }
+  return renderSingleShellLogoImage({
+    logo,
+    brandName,
+    unoptimized,
+    compact,
+    mobile,
+  })
 }
 
 function mergeSidebarItemsWithInjected(
@@ -358,10 +422,10 @@ function mergeSectionGroupsWithInjected(
     const mergedItems = mergeMenuItems(
       section.items.map((item) => ({ id: item.id, item })),
       sectionItems,
-    ).flatMap((item) => {
+    ).flatMap((item, index) => {
       if (item.source === 'built-in') {
         const original = section.items.find((entry) => entry.id === item.id)
-        return original ? [original] : []
+        return original ? [{ ...original, order: index }] : []
       }
       if (!item.href) return []
       const label = resolveInjectedMenuLabel(item, t)
@@ -370,6 +434,7 @@ function mergeSectionGroupsWithInjected(
         label,
         href: item.href,
         icon: resolveInjectedIcon(item.icon) ?? undefined,
+        order: index,
       }]
     })
     return {
@@ -385,7 +450,7 @@ function mergeSectionGroupsWithInjected(
     const label = first.groupLabelKey
       ? t(first.groupLabelKey, first.groupLabel ?? sectionId)
       : (first.groupLabel ?? sectionId)
-    const items = sectionItems.flatMap((item) => {
+    const items = sectionItems.flatMap((item, index) => {
       if (!item.href) return []
       const itemLabel = resolveInjectedMenuLabel(item, t)
       return [{
@@ -393,10 +458,11 @@ function mergeSectionGroupsWithInjected(
         label: itemLabel,
         href: item.href,
         icon: resolveInjectedIcon(item.icon) ?? undefined,
+        order: index,
       }]
     })
     if (items.length === 0) continue
-    nextSections.push({ id: sectionId, label, items })
+    nextSections.push({ id: sectionId, label, order: 999, items })
   }
 
   return nextSections
@@ -586,7 +652,7 @@ export function AppShell(props: AppShellProps) {
   )
 }
 
-function AppShellBody({ productName, logo, email, canManageUpgradeActions = false, groups, rightHeaderSlot, children, sidebarCollapsedDefault = false, currentTitle, breadcrumb, version, settingsSectionTitle, settingsPathPrefixes = [], settingsSections, profileSections, profileSectionTitle, profilePathPrefixes = [], mobileSidebarSlot, hideFooter = false, progressCompletedAutoHideMs }: AppShellProps) {
+function AppShellBody({ productName, logo, initialBrand, email, canManageUpgradeActions, groups, rightHeaderSlot, children, sidebarCollapsedDefault = false, currentTitle, breadcrumb, version, settingsSectionTitle, settingsPathPrefixes = [], settingsSections, profileSections, profileSectionTitle, profilePathPrefixes = [], mobileSidebarSlot, hideFooter = false, progressCompletedAutoHideMs }: AppShellProps) {
   const pathname = usePathname()
   const searchParams = useSearchParams()
   const t = useT()
@@ -607,11 +673,46 @@ function AppShellBody({ productName, logo, email, canManageUpgradeActions = fals
   useEventBridge() // SSE DOM Event Bridge — singleton SSE connection for real-time server events
   const resolvedProductName = productName ?? t('appShell.productName')
   const brandStyle = useBrandStyle()
-  const resolvedLogo = brandStyle?.logo ? { src: brandStyle.logo, preserveAspectRatio: true } : chromePayload?.brand?.logo?.src ? chromePayload.brand.logo : logo
-  const resolvedBrandName = chromePayload?.brand?.logo?.src
-    ? chromePayload.brand.name ?? resolvedProductName
-    : resolvedProductName
-  const resolvedLogoBypassesOptimization = shouldBypassLogoOptimization(resolvedLogo?.src)
+  const hasAuthoritativeSsrBrand = initialBrand !== undefined
+  const navTenantBrand = React.useMemo(
+    () => (hasAuthoritativeSsrBrand ? null : projectTenantBrandingToChromeBrand(chromePayload?.tenantBranding)),
+    [hasAuthoritativeSsrBrand, chromePayload?.tenantBranding],
+  )
+  const tenantIdentity = hasAuthoritativeSsrBrand ? initialBrand : navTenantBrand
+  const usingTenantLogo = !brandStyle?.logo && Boolean(tenantIdentity?.logo?.src)
+  const tenantLogoName = tenantIdentity?.name || resolvedProductName
+  const tenantLogoAlt = t('appShell.brandLogoAlt', tenantLogoName, { productName: tenantLogoName })
+  const resolvedLogo: ShellLogo | undefined = brandStyle?.logo
+    ? { src: brandStyle.logo, preserveAspectRatio: true }
+    : tenantIdentity?.logo?.src
+      ? {
+          ...tenantIdentity.logo,
+          alt: tenantIdentity.logo.alt ?? tenantLogoAlt,
+          preserveAspectRatio: tenantIdentity.logo.preserveAspectRatio ?? true,
+        }
+      : chromePayload?.brand?.logo?.src
+        ? chromePayload.brand.logo
+        : logo
+  const resolvedDarkLogo: ShellLogo | undefined = brandStyle?.logo
+    ? undefined
+    : tenantIdentity?.logo?.src && tenantIdentity.darkLogo?.src
+      ? {
+          ...tenantIdentity.darkLogo,
+          alt: tenantIdentity.darkLogo.alt ?? tenantLogoAlt,
+          preserveAspectRatio: tenantIdentity.darkLogo.preserveAspectRatio ?? true,
+        }
+      : !tenantIdentity?.logo?.src && chromePayload?.brand?.logo?.src && chromePayload.brand.darkLogo?.src
+        ? chromePayload.brand.darkLogo
+        : undefined
+  const resolvedBrandName = tenantIdentity?.name
+    ? tenantIdentity.name
+    : chromePayload?.brand?.logo?.src
+      ? chromePayload.brand.name ?? resolvedProductName
+      : resolvedProductName
+  const resolvedLogoBypassesOptimization =
+    usingTenantLogo
+    || shouldBypassLogoOptimization(resolvedLogo?.src)
+    || shouldBypassLogoOptimization(resolvedDarkLogo?.src)
   const [mobileOpen, setMobileOpen] = React.useState(false)
   // When the mobile drawer opens on a settings/profile route, it follows the
   // section sidebar by default. Set to 'main' to force-show the main nav even
@@ -762,6 +863,11 @@ function AppShellBody({ productName, logo, email, canManageUpgradeActions = fals
     [pathname, searchParams],
   )
 
+  const layoutTopInjectionContext = React.useMemo(
+    () => canManageUpgradeActions === false ? { ...injectionContext, canManageUpgradeActions } : injectionContext,
+    [canManageUpgradeActions, injectionContext],
+  )
+
   // AppShell-owned transport for the current detail record (Phase 0 / S2).
   // Detail pages publish here; the merged context feeds the global
   // `backend:record:current` mount so the record_locks widget can resolve the
@@ -780,8 +886,11 @@ function AppShellBody({ productName, logo, email, canManageUpgradeActions = fals
   const isOnSettingsPath = React.useMemo(() => {
     if (!pathname) return false
     if (pathname === '/backend/settings') return true
-    return resolvedSettingsPathPrefixes.some((prefix) => pathname.startsWith(prefix))
-  }, [pathname, resolvedSettingsPathPrefixes])
+    if (resolvedSettingsPathPrefixes.some((prefix) => pathname.startsWith(prefix))) return true
+    return settingsSidebarInjectedMenuItems.some(
+      (item) => typeof item.href === 'string' && item.href.length > 0 && (pathname === item.href || pathname.startsWith(`${item.href}/`)),
+    )
+  }, [pathname, resolvedSettingsPathPrefixes, settingsSidebarInjectedMenuItems])
 
   const isOnProfilePath = React.useMemo(() => {
     if (!pathname) return false
@@ -835,7 +944,7 @@ function AppShellBody({ productName, logo, email, canManageUpgradeActions = fals
 
   const asideWidth = effectiveCollapsed ? '80px' : expandedSidebarWidth
   // Use min-h-svh so the border extends with tall content; no overflow so sticky bottom works
-  const asideClassesBase = `border-r bg-background py-4`;
+  const asideClassesBase = `border-r bg-sidebar py-4`;
 
   // Persist collapse state to localStorage and cookie. Both writes can throw in
   // private/incognito mode (storage blocked) or when cookies are disabled —
@@ -922,10 +1031,10 @@ function AppShellBody({ productName, logo, email, canManageUpgradeActions = fals
           <div className={`mb-2 ${blockPadding}`}>
             <Link
               href="/backend"
-              className={`flex items-center gap-3 rounded-xl transition-colors hover:bg-muted ${compact ? 'p-2 justify-center' : 'p-3'}`}
+              className={`flex items-center gap-3 rounded-xl transition-colors hover:bg-sidebar-accent/70 ${compact ? 'p-2 justify-center' : 'p-3'}`}
               aria-label={t('appShell.goToDashboard')}
             >
-              <ShellBrandLogo logo={resolvedLogo} brandName={resolvedBrandName} compact={compact} unoptimized={resolvedLogoBypassesOptimization} />
+              <ShellBrandLogo logo={resolvedLogo} darkLogo={resolvedDarkLogo} brandName={resolvedBrandName} compact={compact} unoptimized={resolvedLogoBypassesOptimization} />
               {!compact && <span className="truncate text-sm font-medium text-foreground">{resolvedBrandName}</span>}
             </Link>
           </div>
@@ -946,20 +1055,21 @@ function AppShellBody({ productName, logo, email, canManageUpgradeActions = fals
           <nav className="flex flex-col gap-2">
           {sortedSections.map((section, sectionIndex) => {
             const sectionNavQueryActive = hideSearch ? false : navQueryActive
+            const sectionLabel = section.labelKey ? t(section.labelKey, section.label) : section.label
+            const sectionMatches = sectionNavQueryActive && matchesQuery(sectionLabel)
             const matchesItemQuery = (item: typeof section.items[number]): boolean => {
               if (!sectionNavQueryActive) return true
               const label = item.labelKey ? t(item.labelKey, item.label) : item.label
               if (matchesQuery(label)) return true
               return Array.isArray(item.children) && item.children.some(matchesItemQuery)
             }
-            const visibleItems = sectionNavQueryActive
+            const visibleItems = sectionNavQueryActive && !sectionMatches
               ? section.items.filter(matchesItemQuery)
               : section.items
             if (visibleItems.length === 0) return null
             const sortedItems = [...visibleItems].sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
-            const sectionLabel = section.labelKey ? t(section.labelKey, section.label) : section.label
             const sectionKey = `settings:${section.id}`
-            const open = openGroups[sectionKey] !== false
+            const open = sectionNavQueryActive ? true : openGroups[sectionKey] !== false
             const sortSectionItems = (items: typeof section.items = []) =>
               [...items].sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
             const filterChildren = (children: typeof section.items | undefined) => {
@@ -971,10 +1081,19 @@ function AppShellBody({ productName, logo, email, canManageUpgradeActions = fals
             const renderSectionItem = (item: (typeof section.items)[number], depth = 0): React.ReactNode => {
               const label = item.labelKey ? t(item.labelKey, item.label) : item.label
               const childItems = sortSectionItems(filterChildren(item.children))
-              const isOnItemBranch = !!pathname && (
-                pathname === item.href ||
-                pathname.startsWith(`${item.href}/`)
-              )
+              const hasMoreSpecificSibling =
+                depth === 0 &&
+                !!pathname &&
+                sortedItems.some(
+                  (sibling) =>
+                    sibling.id !== item.id &&
+                    sibling.href.length > item.href.length &&
+                    (pathname === sibling.href || pathname.startsWith(`${sibling.href}/`)),
+                )
+              const isOnItemBranch =
+                !!pathname &&
+                !hasMoreSpecificSibling &&
+                (pathname === item.href || pathname.startsWith(`${item.href}/`))
               const hasActiveChild = !!(pathname && childItems.some((child) => (
                 pathname === child.href ||
                 pathname.startsWith(`${child.href}/`)
@@ -995,8 +1114,8 @@ function AppShellBody({ productName, logo, email, canManageUpgradeActions = fals
                     href={item.href}
                     className={`relative text-sm font-medium rounded-lg inline-flex items-center ${base} ${
                       isActive
-                        ? 'bg-muted text-foreground'
-                        : 'text-muted-foreground hover:bg-muted'
+                        ? 'bg-sidebar-accent text-sidebar-accent-foreground shadow-xs'
+                        : 'text-muted-foreground hover:bg-sidebar-accent/70'
                     }`}
                     style={spacingStyle}
                     title={compact ? label : undefined}
@@ -1032,7 +1151,7 @@ function AppShellBody({ productName, logo, email, canManageUpgradeActions = fals
                   <Button
                     variant="muted"
                     onClick={() => toggleGroup(sectionKey)}
-                    className="w-full px-1 justify-between flex text-xs font-medium uppercase tracking-wider text-muted-foreground/70 py-1"
+                    className="w-full px-1 justify-between flex text-xs font-medium uppercase tracking-wider text-muted-foreground py-1"
                     aria-expanded={open}
                   >
                     <span>{sectionLabel}</span>
@@ -1064,10 +1183,10 @@ function AppShellBody({ productName, logo, email, canManageUpgradeActions = fals
             <div className="mb-2">
               <Link
                 href="/backend"
-                className={`flex items-center gap-3 rounded-xl transition-colors hover:bg-muted ${compact ? 'p-2 justify-center' : 'p-3'}`}
+                className={`flex items-center gap-3 rounded-xl transition-colors hover:bg-sidebar-accent/70 ${compact ? 'p-2 justify-center' : 'p-3'}`}
                 aria-label={t('appShell.goToDashboard')}
               >
-                <ShellBrandLogo logo={resolvedLogo} brandName={resolvedBrandName} compact={compact} unoptimized={resolvedLogoBypassesOptimization} />
+                <ShellBrandLogo logo={resolvedLogo} darkLogo={resolvedDarkLogo} brandName={resolvedBrandName} compact={compact} unoptimized={resolvedLogoBypassesOptimization} />
                 {!compact && <span className="truncate text-sm font-medium text-foreground">{resolvedBrandName}</span>}
               </Link>
             </div>
@@ -1093,18 +1212,20 @@ function AppShellBody({ productName, logo, email, canManageUpgradeActions = fals
       )
     }
 
-    if (!forceMainOnly && sidebarMode === 'settings' && resolvedSettingsSections && resolvedSettingsSections.length > 0) {
+    if (!forceMainOnly && sidebarMode === 'settings') {
       const mergedSettingsSections = mergeSectionGroupsWithInjected(
-        resolvedSettingsSections,
+        resolvedSettingsSections ?? [],
         settingsSidebarInjectedMenuItems,
         t,
       )
-      return renderSectionSidebar(
-        mergedSettingsSections,
-        settingsSectionTitle ?? t('backend.nav.settings', 'Settings'),
-        compact,
-        hideHeader
-      )
+      if (mergedSettingsSections.length > 0) {
+        return renderSectionSidebar(
+          mergedSettingsSections,
+          settingsSectionTitle ?? t('backend.nav.settings', 'Settings'),
+          compact,
+          hideHeader
+        )
+      }
     }
 
     if (!forceMainOnly && sidebarMode === 'profile' && resolvedProfileSections && resolvedProfileSections.length > 0) {
@@ -1130,10 +1251,10 @@ function AppShellBody({ productName, logo, email, canManageUpgradeActions = fals
           <div className={`mb-2 ${blockPadding}`}>
             <Link
               href="/backend"
-              className={`flex items-center gap-3 rounded-xl transition-colors hover:bg-muted ${compact ? 'p-2 justify-center' : 'p-3'}`}
+              className={`flex items-center gap-3 rounded-xl transition-colors hover:bg-sidebar-accent/70 ${compact ? 'p-2 justify-center' : 'p-3'}`}
               aria-label={t('appShell.goToDashboard')}
             >
-              <ShellBrandLogo logo={resolvedLogo} brandName={resolvedBrandName} compact={compact} unoptimized={resolvedLogoBypassesOptimization} />
+              <ShellBrandLogo logo={resolvedLogo} darkLogo={resolvedDarkLogo} brandName={resolvedBrandName} compact={compact} unoptimized={resolvedLogoBypassesOptimization} />
               {!compact && <span className="truncate text-sm font-medium text-foreground">{resolvedBrandName}</span>}
             </Link>
           </div>
@@ -1196,10 +1317,11 @@ function AppShellBody({ productName, logo, email, canManageUpgradeActions = fals
                     ) : null}
                     {mainGroups.map((g, gi) => {
                       const groupId = resolveGroupKey(g)
+                      const groupMatches = navQueryActive && matchesQuery(g.name)
                       const open = navQueryActive ? true : openGroups[groupId] !== false
                       const visibleItems = g.items.filter((item) => {
                         if (item.hidden === true) return false
-                        if (!navQueryActive) return true
+                        if (!navQueryActive || groupMatches) return true
                         if (matchesQuery(item.title)) return true
                         const itemChildren = (item.children ?? []).filter((c) => c.hidden !== true)
                         return itemChildren.some((c) => matchesQuery(c.title))
@@ -1215,7 +1337,7 @@ function AppShellBody({ productName, logo, email, canManageUpgradeActions = fals
                             <Button
                               variant="muted"
                               onClick={() => toggleGroup(groupId)}
-                              className="w-full px-1 justify-between flex text-xs font-medium uppercase tracking-wider text-muted-foreground/70 py-1"
+                              className="w-full px-1 justify-between flex text-xs font-medium uppercase tracking-wider text-muted-foreground py-1"
                               aria-expanded={open}
                             >
                               <span>{g.name}</span>
@@ -1241,7 +1363,7 @@ function AppShellBody({ productName, logo, email, canManageUpgradeActions = fals
                                     <Link
                                       href={i.href}
                                       className={`relative text-sm font-medium rounded-lg inline-flex items-center ${base} ${
-                                        isParentActive ? 'bg-muted text-foreground' : 'text-muted-foreground hover:bg-muted'
+                                        isParentActive ? 'bg-sidebar-accent text-sidebar-accent-foreground shadow-xs' : 'text-muted-foreground hover:bg-sidebar-accent/70'
                                       } ${i.enabled === false ? 'pointer-events-none opacity-50' : ''}`}
                                       aria-disabled={i.enabled === false}
                                       title={compact ? i.title : undefined}
@@ -1275,7 +1397,7 @@ function AppShellBody({ productName, logo, email, canManageUpgradeActions = fals
                                               key={c.href}
                                               href={c.href}
                                               className={`relative text-sm font-medium rounded-lg inline-flex items-center ${childBase} ${
-                                                childActive ? 'bg-muted text-foreground' : 'text-muted-foreground hover:bg-muted'
+                                                childActive ? 'bg-sidebar-accent text-sidebar-accent-foreground shadow-xs' : 'text-muted-foreground hover:bg-sidebar-accent/70'
                                               } ${c.enabled === false ? 'pointer-events-none opacity-50' : ''}`}
                                               aria-disabled={c.enabled === false}
                                               title={compact ? c.title : undefined}
@@ -1313,7 +1435,7 @@ function AppShellBody({ productName, logo, email, canManageUpgradeActions = fals
               )
             })()}
         </div>
-        <div className={`sticky bottom-0 bg-background pb-1 ${injectionWrapper}`} data-sidebar-injection-wrapper="true">
+        <div className={`sticky bottom-0 bg-sidebar pb-1 ${injectionWrapper}`} data-sidebar-injection-wrapper="true">
           {shouldRenderSidebarInjectionSpots ? (
             <InjectionSpot
               spotId={BACKEND_SIDEBAR_NAV_FOOTER_INJECTION_SPOT_ID}
@@ -1480,7 +1602,7 @@ function AppShellBody({ productName, logo, email, canManageUpgradeActions = fals
                   ? t('ui.sidebar.chevron.scrollTop', 'Scroll to top')
                   : t('ui.sidebar.chevron.scrollBottom', 'Scroll to bottom')
               }
-              className="pointer-events-auto text-muted-foreground/70 hover:text-foreground"
+              className="pointer-events-auto text-muted-foreground hover:text-foreground"
               onClick={() => handleSidebarChevronScroll(sidebarScrollState === 'up' ? 'top' : 'bottom')}
             >
               <span
@@ -1513,8 +1635,9 @@ function AppShellBody({ productName, logo, email, canManageUpgradeActions = fals
         </aside>
       ) : null}
 
-      <div className="flex min-h-svh flex-col min-w-0">
-        <header className="sticky top-0 z-sticky border-b bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/80 px-3 sm:px-4 lg:px-6 py-3 flex items-center justify-between gap-2 sm:gap-3">
+      <div className="flex min-h-svh flex-col min-w-0 bg-canvas">
+        <div className="sticky top-0 z-sticky flex max-h-svh flex-col" data-testid="appshell-sticky-top">
+          <header className="relative z-10 shrink-0 border-b bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/80 px-3 sm:px-4 lg:px-6 py-3 flex items-center justify-between gap-2 sm:gap-3">
           <div
             data-testid="backend-chrome-ready"
             data-ready={isChromeReady ? 'true' : 'false'}
@@ -1554,8 +1677,9 @@ function AppShellBody({ productName, logo, email, canManageUpgradeActions = fals
                           </Link>
                         </BreadcrumbLink>
                       ) : (
-                        <BreadcrumbPage aria-label={home.label}>
+                        <BreadcrumbPage>
                           <Home className="size-4" aria-hidden="true" />
+                          <span className="sr-only">{home.label}</span>
                         </BreadcrumbPage>
                       )}
                     </BreadcrumbItem>
@@ -1613,23 +1737,30 @@ function AppShellBody({ productName, logo, email, canManageUpgradeActions = fals
               <span className="opacity-80">{email || t('appShell.userFallback')}</span>
             )}
           </div>
-        </header>
-        <ProgressTopBar t={t} className="sticky top-0 z-sticky" completedAutoHideMs={progressCompletedAutoHideMs} />
+          </header>
+          <div id={APP_SHELL_SUBHEADER_SLOT_ID} data-slot="app-shell-subheader" className="shrink-0 empty:hidden" />
+          <div
+            data-testid="appshell-conflict-banner-slot"
+            className="pointer-events-none shrink-0 mx-auto w-full max-w-screen-2xl px-4 lg:px-6 pt-3 empty:hidden"
+          >
+            <RecordConflictBanner />
+          </div>
+          <ProgressTopBar t={t} completedAutoHideMs={progressCompletedAutoHideMs} />
+          <ClientBulkOperationSwitchGuard />
+        </div>
         <main id="main-content" tabIndex={-1} className="flex-1 p-4 lg:p-6 mx-auto w-full max-w-screen-2xl">
           <InjectionSpot spotId={BACKEND_NAV_BADGES_INJECTION_SPOT_ID} context={injectionContext} />
-          <InjectionSpot spotId={BACKEND_LAYOUT_TOP_INJECTION_SPOT_ID} context={injectionContext} />
+          <InjectionSpot spotId={BACKEND_LAYOUT_TOP_INJECTION_SPOT_ID} context={layoutTopInjectionContext} />
           <FlashMessages />
           <PartialIndexBanner />
-          {canManageUpgradeActions ? <UpgradeActionBanner /> : null}
           <LastOperationBanner />
-          <RecordConflictBanner />
           <InjectionSpot spotId={BACKEND_RECORD_CURRENT_INJECTION_SPOT_ID} context={recordInjectionContext} />
           <InjectionSpot
             spotId={LEGACY_GLOBAL_MUTATION_INJECTION_SPOT_ID}
             context={injectionContext}
           />
           <div id="om-top-banners" className="mb-3 space-y-2 empty:hidden" />
-          <OrganizationScopeBoundary active={isOnSettingsPath}>
+          <OrganizationScopeBoundary active>
             <BackendRecordInjectionContextProvider setCurrentRecordInjectionContext={setCurrentRecordInjectionContext}>
               {children}
             </BackendRecordInjectionContextProvider>
@@ -1659,10 +1790,10 @@ function AppShellBody({ productName, logo, email, canManageUpgradeActions = fals
       {mobileOpen && (
         <div className="lg:hidden fixed inset-0 z-modal">
           <div className="absolute inset-0 bg-black/50 backdrop-blur-sm" onClick={() => setMobileOpen(false)} aria-hidden="true" />
-          <aside className="absolute left-0 top-0 flex h-full w-[280px] max-w-[85vw] flex-col bg-background border-r shadow-lg overflow-hidden">
+          <aside className="absolute left-0 top-0 flex h-full w-[280px] max-w-[85vw] flex-col bg-sidebar border-r shadow-lg overflow-hidden">
             <div className="shrink-0 flex items-center justify-between gap-2 border-b px-4 py-3">
               <Link href="/backend" className="flex items-center gap-2 min-w-0 text-sm font-semibold" onClick={() => setMobileOpen(false)} aria-label={t('appShell.goToDashboard')}>
-                <ShellBrandLogo logo={resolvedLogo} brandName={resolvedBrandName} mobile unoptimized={resolvedLogoBypassesOptimization} />
+                <ShellBrandLogo logo={resolvedLogo} darkLogo={resolvedDarkLogo} brandName={resolvedBrandName} mobile unoptimized={resolvedLogoBypassesOptimization} />
                 <span className="truncate">{resolvedBrandName}</span>
               </Link>
               <IconButton variant="ghost" size="sm" onClick={() => setMobileOpen(false)} aria-label={t('appShell.closeMenu')}>

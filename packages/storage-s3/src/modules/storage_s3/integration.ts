@@ -23,10 +23,9 @@ export const integration: IntegrationDefinition = {
         type: 'select',
         required: false,
         helpText:
-          'Choose how the AWS SDK should authenticate. For production deployments, prefer IAM roles (IRSA/instance profile) when available.',
+          'Tenant S3 integrations authenticate with explicit IAM access keys.',
         options: [
           { value: 'access_keys', label: 'Access keys' },
-          { value: 'ambient', label: 'Credentials provided by AWS (STS / IRSA / instance profile)' },
         ],
       },
       {
@@ -37,7 +36,6 @@ export const integration: IntegrationDefinition = {
         placeholder: 'AKIAIOSFODNN7EXAMPLE',
         helpText:
           'AWS IAM access key ID, or the equivalent key for your S3-compatible provider.',
-        visibleWhen: { field: 'authMode', equals: 'access_keys' },
       },
       {
         key: 'secretAccessKey',
@@ -46,7 +44,6 @@ export const integration: IntegrationDefinition = {
         required: true,
         helpText:
           'AWS IAM secret access key, or the equivalent secret for your S3-compatible provider.',
-        visibleWhen: { field: 'authMode', equals: 'access_keys' },
       },
       {
         key: 'sessionToken',
@@ -55,7 +52,6 @@ export const integration: IntegrationDefinition = {
         required: false,
         helpText:
           'Optional AWS session token when using temporary credentials (e.g. from STS).',
-        visibleWhen: { field: 'authMode', equals: 'access_keys' },
       },
       {
         key: 'region',
