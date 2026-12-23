@@ -389,4 +389,28 @@ describe('executeTool other channels are unchanged by external options', () => {
     })
     expect(handler.mock.calls[0][1]).not.toHaveProperty('externalScope')
   })
+
+  it('honors per-tool resolved direct mode on external-runtime even when global default is approval', async () => {
+    registerTool({
+      name: 'customers.external_write',
+      requiredFeatures: ['customers.people.manage'],
+      isMutation: true,
+      external: { expose: true, allowMutation: true, subjectArg: 'personId' },
+    })
+    const allowed = await executeTool('customers.external_write', {}, buildContext(), {
+      channel: 'external-runtime',
+      mutationMode: 'direct',
+      explicitDirectMode: true,
+      externalScope: SCOPE,
+    })
+    expect(allowed.success).toBe(true)
+
+    const revoked = await executeTool('customers.external_write', {}, buildContext(), {
+      channel: 'external-runtime',
+      mutationMode: 'approval',
+      explicitDirectMode: false,
+      externalScope: SCOPE,
+    })
+    expect(revoked).toMatchObject({ success: false, errorCode: 'MUTATION_REQUIRES_APPROVAL' })
+  })
 })
