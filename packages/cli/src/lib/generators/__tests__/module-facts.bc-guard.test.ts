@@ -216,7 +216,10 @@ describe('module-facts BC resolve guard (T2)', () => {
     // modules; measured ~2,453,204 bytes markdown / ~2,650,000 bytes directory
     // markdown — keeping ~15% headroom).
     expect(markdownBytes).toBeLessThan(2_850_000)
-    expect(directoryMarkdownBytes).toBeLessThan(3_100_000)
+    // Directory markdown cap re-measured on the 105-module merged tree carrying
+    // recent additive modules plus `inbox_ops` inbound-attachment surfaces:
+    // measured 3,111,076 bytes — keeping ~15% headroom at 3,580,000.
+    expect(directoryMarkdownBytes).toBeLessThan(3_580_000)
   })
 
   it('keeps every shipped directory section resumable and every advertised subsection anchor exact', () => {
