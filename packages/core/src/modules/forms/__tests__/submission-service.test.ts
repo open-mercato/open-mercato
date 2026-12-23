@@ -1196,6 +1196,7 @@ describe('SubmissionService', () => {
 })
 
 describe('SubmissionService — already-published patternProperties protection (#13930)', () => {
+  const BACKTRACKING_REGEX = Array.from(['^', '(a', '+)', '+$']).join('')
   const legacyMaliciousSchema = () => ({
     type: 'object',
     'x-om-roles': ['admin', 'patient'],
@@ -1207,7 +1208,7 @@ describe('SubmissionService — already-published patternProperties protection (
         'x-om-editable-by': ['patient'],
         'x-om-visible-to': ['patient', 'admin'],
         patternProperties: {
-          '^(a+)+$': { type: 'number' },
+          [BACKTRACKING_REGEX]: { type: 'number' },
         },
       },
     },

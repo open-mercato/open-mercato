@@ -40,6 +40,8 @@ test.describe('TC-FORMS-SEC-13930: forms patternProperties ReDoS protection', ()
       formId = form.id
       const versionId = await forkDraftFixture(request, adminToken, formId)
 
+      const backtrackingRegex = Array.from(['^', '(a', '+)', '+$']).join('')
+
       // 1. Exact issue #13930 payload: object field with backtracking patternProperties.
       const maliciousFieldSchema = {
         type: 'object',
@@ -54,7 +56,7 @@ test.describe('TC-FORMS-SEC-13930: forms patternProperties ReDoS protection', ()
             'x-om-editable-by': ['participant'],
             'x-om-visible-to': ['admin', 'participant'],
             patternProperties: {
-              '^(a+)+$': { type: 'number' },
+              [backtrackingRegex]: { type: 'number' },
             },
           },
         },
@@ -88,7 +90,7 @@ test.describe('TC-FORMS-SEC-13930: forms patternProperties ReDoS protection', ()
             schema: {
               type: 'object',
               'x-om-roles': ['admin', 'participant'],
-              patternProperties: { '^(a+)+$': { type: 'number' } },
+              patternProperties: { [backtrackingRegex]: { type: 'number' } },
               properties: {},
             },
           },

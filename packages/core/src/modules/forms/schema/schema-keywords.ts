@@ -257,6 +257,17 @@ function walkInvalidPatterns(
     }
   }
 
+  const omPattern = node['x-om-pattern']
+  if (omPattern !== undefined) {
+    const omPatternPath = [...path, 'x-om-pattern']
+    if (typeof omPattern !== 'string' || omPattern.length === 0 || !testLinearRegex(omPattern, '').ok) {
+      return {
+        path: omPatternPath,
+        message: `Schema node at "${omPatternPath.join('.')}" has an invalid or unbounded regular expression pattern.`,
+      }
+    }
+  }
+
   const properties = node.properties
   if (isPlainObject(properties)) {
     for (const [fieldKey, child] of Object.entries(properties)) {

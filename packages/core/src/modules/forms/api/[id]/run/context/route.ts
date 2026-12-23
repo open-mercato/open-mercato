@@ -143,7 +143,7 @@ const getMethodDoc: OpenApiMethodDoc = {
     { status: 400, description: 'Missing tenant or organization context', schema: errorSchema },
     { status: 401, description: 'Unauthenticated', schema: errorSchema },
     { status: 404, description: 'Form or version not found', schema: errorSchema },
-    { status: 422, description: 'Form not active or unpublished', schema: errorSchema },
+    { status: 422, description: 'Form not active, unpublished, or schema invalid', schema: errorSchema },
   ],
 }
 

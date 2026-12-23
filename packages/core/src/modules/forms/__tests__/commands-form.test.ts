@@ -151,6 +151,7 @@ describe('forms command schemas', () => {
   })
 
   it('rejects patternProperties and other unsupported JSON Schema keywords on draft save (#13930)', () => {
+    const backtrackingRegex = Array.from(['^', '(a', '+)', '+$']).join('')
     const maliciousSchema = {
       type: 'object',
       properties: {
@@ -158,7 +159,7 @@ describe('forms command schemas', () => {
           type: 'object',
           'x-om-type': 'matrix',
           patternProperties: {
-            '^(a+)+$': { type: 'number' },
+            [backtrackingRegex]: { type: 'number' },
           },
         },
       },

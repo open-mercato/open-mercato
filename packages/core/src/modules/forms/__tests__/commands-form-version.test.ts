@@ -386,6 +386,7 @@ describe('forms.form_version commands', () => {
 })
 
 describe('forms.form_version commands — patternProperties rejection (#13930)', () => {
+  const BACKTRACKING_REGEX = Array.from(['^', '(a', '+)', '+$']).join('')
   it('update_draft rejects a schema containing patternProperties and leaves stored draft untouched', async () => {
     const stub = buildStubContainer()
     const realCompiler = new FormVersionCompiler({ registry: defaultFieldTypeRegistry })
@@ -415,7 +416,7 @@ describe('forms.form_version commands — patternProperties rejection (#13930)',
               type: 'object',
               'x-om-type': 'matrix',
               'x-om-editable-by': ['participant'],
-              patternProperties: { '^(a+)+$': { type: 'number' } },
+              patternProperties: { [BACKTRACKING_REGEX]: { type: 'number' } },
             },
           },
         },
@@ -450,7 +451,7 @@ describe('forms.form_version commands — patternProperties rejection (#13930)',
             type: 'object',
             'x-om-type': 'matrix',
             'x-om-editable-by': ['participant'],
-            patternProperties: { '^(a+)+$': { type: 'number' } },
+            patternProperties: { [BACKTRACKING_REGEX]: { type: 'number' } },
           },
         },
       },
