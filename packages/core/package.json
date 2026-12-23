@@ -117,6 +117,10 @@
       "types": "./src/modules/query_index/index.ts",
       "default": "./dist/modules/query_index/index.js"
     },
+    "./modules/query_index/lib/purge-indexed-records": {
+      "types": "./src/modules/query_index/lib/purge-indexed-records.ts",
+      "default": "./dist/modules/query_index/lib/purge-indexed-records.js"
+    },
     "./modules/audit_logs": {
       "types": "./src/modules/audit_logs/index.ts",
       "default": "./dist/modules/audit_logs/index.js"

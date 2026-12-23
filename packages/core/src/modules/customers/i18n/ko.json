@@ -1237,6 +1237,7 @@
   "customers.deals.create.fields.datePlaceholder": "날짜 선택",
   "customers.deals.create.fields.expectedCloseAt": "예상 종료일",
   "customers.deals.create.fields.probability": "성사 확률",
+  "customers.deals.create.fields.required": "필수",
   "customers.deals.create.fields.title": "거래명",
   "customers.deals.create.fields.valueAmount": "거래 금액",
   "customers.deals.create.noOpenStages": "이 파이프라인에는 진행 중인 단계가 없습니다. 거래가 단계 없이 저장됩니다.",
