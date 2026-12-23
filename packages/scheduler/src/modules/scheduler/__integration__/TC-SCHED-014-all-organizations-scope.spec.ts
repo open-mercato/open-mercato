@@ -377,14 +377,23 @@ test.describe('TC-SCHED-014: Scheduled jobs list under All organizations (#14172
       expect(forcedAllNames).toContain(schedAName)
       expect(forcedAllNames).not.toContain(schedBName)
 
-      const forgedOrgBNames = await listScheduleNames(
+      const forgedOrgBResponse = await apiRequestWithSelectedOrg(
         request,
-        restrictedToken,
-        orgBId,
-        `search=${encodeURIComponent(stamp)}&scopeType=organization&pageSize=50`,
+        'GET',
+        `${SCHEDULER_JOBS_PATH}?search=${encodeURIComponent(stamp)}&scopeType=organization&pageSize=50`,
+        {
+          token: restrictedToken,
+          selectedOrgId: orgBId,
+        },
       )
-      expect(forgedOrgBNames).toContain(schedAName)
-      expect(forgedOrgBNames).not.toContain(schedBName)
+      expect(
+        forgedOrgBResponse.status(),
+        'forged unauthorized selected-org cookie should be rejected with 422',
+      ).toBe(422)
+      const forgedOrgBBody = await readJsonSafe<{ code?: string; items?: SchedulerJob[] }>(forgedOrgBResponse)
+      expect(forgedOrgBBody?.code).toBe('organization_selection_invalid')
+      expect(forgedOrgBBody?.items).toBeUndefined()
+      expect(forgedOrgBResponse.headers()['set-cookie'] ?? '').toContain('om_selected_org=;')
 
       // Browser negative controls
       await setAuthSessionCookies(page, restrictedToken)
