@@ -312,7 +312,7 @@ export const REPO_WIDE_GUARDS = [
       },
       {
         path: 'src/modules/__tests__/setup-integration-presets.test.ts',
-        scans: 'every packages/*/src/modules/*/setup.ts and apps/*/src/modules/*/setup.ts — verifies env-preset providers wire through applyIntegrationPresets rather than onTenantCreated or seedDefaults (#14068)',
+        scans: 'every module setup.ts under packages/ and apps/ — environment preset providers must stay wired through applyIntegrationPresets rather than onTenantCreated or seedDefaults (#13871)',
       },
     ],
   },
