@@ -37,8 +37,8 @@ Eliminate the Next.js Edge Runtime static analysis warning (`process.stdout` / `
 
 ### Phase 1: Fix pretty transport and add regression tests
 
-- [ ] 1.1 Update `resolveStream()` and `emit()` in `packages/shared/src/lib/logger/transport.pretty.ts`
-- [ ] 1.2 Add regression tests in `packages/shared/src/lib/logger/__tests__/logger.test.ts`
+- [x] 1.1 Update `resolveStream()` and `emit()` in `packages/shared/src/lib/logger/transport.pretty.ts` — 83d2767dc7e
+- [x] 1.2 Add regression tests in `packages/shared/src/lib/logger/__tests__/logger.test.ts` — 83d2767dc7e
 
 ### Phase 2: Validation
 
