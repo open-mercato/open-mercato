@@ -325,7 +325,7 @@ export function organizationIdsFromScope(
     : null
   if (filterIds === null) {
     if (scope.allowedIds === null) return null
-    return fallbackOrganizationId ? [fallbackOrganizationId] : null
+    return fallbackOrganizationId ? [fallbackOrganizationId] : Array.from(new Set(scope.allowedIds))
   }
   if (filterIds.length > 0) return Array.from(new Set(filterIds))
   if (!fallbackOrganizationId) return []
