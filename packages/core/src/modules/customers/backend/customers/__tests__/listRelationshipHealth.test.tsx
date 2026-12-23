@@ -93,7 +93,7 @@ jest.mock('@open-mercato/ui/backend/utils/customFieldDefs', () => ({
   useCustomFieldDefinitionsPayload: () => ({ data: mockDefinitions }),
 }))
 jest.mock('@open-mercato/ui/backend/utils/useCurrentUserId', () => ({ useCurrentUserId: () => '' }))
-jest.mock('../../../components/detail/assignableStaff', () => ({
+jest.mock('@open-mercato/core/modules/customers/lib/assignableStaff', () => ({
   ensureCurrentUserFilterOption: (options: unknown[]) => options,
   fetchAssignableStaffMembers: async () => [],
   mapAssignableStaffToFilterOptions: () => [],
