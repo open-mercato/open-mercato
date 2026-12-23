@@ -68,7 +68,7 @@ Prevent `search_tokens` (and `entity_indexes.doc.search_text`) from indexing unw
 
 ### Phase 2: Query index tokenizer & aggregate guards
 
-- [ ] 2.1 Enforce `tokenExcluded`, JSON guards + `jsonTokenPaths`, and decimal filtering in `search-tokens.ts` and `document.ts`
+- [x] 2.1 Enforce `tokenExcluded`, JSON guards + `jsonTokenPaths`, and decimal filtering in `search-tokens.ts` and `document.ts` — f6929230bcd
 
 ### Phase 3: Module search configurations & docs
 
