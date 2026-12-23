@@ -71,31 +71,37 @@ function isLeadingEnvAppUrlToken(
   return parsed.ok && parsed.path === 'env.APP_URL' && parsed.transforms.length === 0
 }
 
-function decodeIteratively(value: string): string[] {
+function decodeIteratively(value: string): { forms: string[]; stabilized: boolean } {
   const forms = [value]
   let current = value
-  for (let i = 0; i < MAX_DECODE_PASSES; i += 1) {
+  for (let pass = 0; pass < MAX_DECODE_PASSES; pass += 1) {
     let decoded: string
     try {
       decoded = decodeURIComponent(current)
     } catch {
-      decoded = current.replace(/%([0-9a-fA-F]{2})/g, (_m, hex: string) =>
+      decoded = current.replace(/%([0-9a-fA-F]{2})/g, (_match, hex: string) =>
         String.fromCharCode(parseInt(hex, 16)),
       )
     }
-    if (decoded === current) break
+    if (decoded === current) {
+      return { forms, stabilized: true }
+    }
     forms.push(decoded)
     current = decoded
   }
-  return forms
+  return { forms, stabilized: false }
 }
 
 function isDotSegment(segment: string): boolean {
-  return decodeIteratively(segment).some((form) => form === '.' || form === '..')
+  const { forms, stabilized } = decodeIteratively(segment)
+  if (!stabilized) return true
+  return forms.some((form) => form === '.' || form === '..')
 }
 
 function isUnsafePathPlaceholderValue(rawValue: string): boolean {
-  for (const form of decodeIteratively(rawValue)) {
+  const { forms, stabilized } = decodeIteratively(rawValue)
+  if (!stabilized) return true
+  for (const form of forms) {
     if (CONTROL_CHAR_PATTERN.test(form)) return true
     if (form === '.' || form === '..') return true
     if (
@@ -134,18 +140,18 @@ function splitUrlSections(parts: TemplatePart[]): {
 
     let text = part.text
     if (section === 'path') {
-      const qIdx = text.indexOf('?')
-      const hIdx = text.indexOf('#')
-      if (qIdx !== -1 && (hIdx === -1 || qIdx < hIdx)) {
-        if (qIdx > 0) pathParts.push({ kind: 'literal', text: text.slice(0, qIdx) })
+      const queryIndex = text.indexOf('?')
+      const hashIndex = text.indexOf('#')
+      if (queryIndex !== -1 && (hashIndex === -1 || queryIndex < hashIndex)) {
+        if (queryIndex > 0) pathParts.push({ kind: 'literal', text: text.slice(0, queryIndex) })
         section = 'query'
         hasQuery = true
-        text = text.slice(qIdx + 1)
-      } else if (hIdx !== -1) {
-        if (hIdx > 0) pathParts.push({ kind: 'literal', text: text.slice(0, hIdx) })
+        text = text.slice(queryIndex + 1)
+      } else if (hashIndex !== -1) {
+        if (hashIndex > 0) pathParts.push({ kind: 'literal', text: text.slice(0, hashIndex) })
         section = 'fragment'
         hasFragment = true
-        text = text.slice(hIdx + 1)
+        text = text.slice(hashIndex + 1)
       } else {
         if (text.length > 0) pathParts.push({ kind: 'literal', text })
         continue
@@ -153,12 +159,12 @@ function splitUrlSections(parts: TemplatePart[]): {
     }
 
     if (section === 'query') {
-      const hIdx = text.indexOf('#')
-      if (hIdx !== -1) {
-        if (hIdx > 0) queryParts.push({ kind: 'literal', text: text.slice(0, hIdx) })
+      const hashIndex = text.indexOf('#')
+      if (hashIndex !== -1) {
+        if (hashIndex > 0) queryParts.push({ kind: 'literal', text: text.slice(0, hashIndex) })
         section = 'fragment'
         hasFragment = true
-        text = text.slice(hIdx + 1)
+        text = text.slice(hashIndex + 1)
       } else {
         if (text.length > 0) queryParts.push({ kind: 'literal', text })
         continue
@@ -181,10 +187,10 @@ function splitPathPartsIntoSegments(pathParts: TemplatePart[]): TemplatePart[][]
       continue
     }
     const chunks = part.text.split('/')
-    for (let i = 0; i < chunks.length; i += 1) {
-      if (i > 0) segments.push([])
-      if (chunks[i].length > 0) {
-        segments[segments.length - 1].push({ kind: 'literal', text: chunks[i] })
+    for (let chunkIndex = 0; chunkIndex < chunks.length; chunkIndex += 1) {
+      if (chunkIndex > 0) segments.push([])
+      if (chunks[chunkIndex].length > 0) {
+        segments[segments.length - 1].push({ kind: 'literal', text: chunks[chunkIndex] })
       }
     }
   }
@@ -447,12 +453,15 @@ export function resolveTemplatedCallApiUrl(
     // Check that every static segment in the template (when no static dot-segments were present)
     // matches the final path segment (normalizing each literal segment through URL encoding so
     // non-ASCII or space literals still match WHATWG URL canonicalization).
-    const templateHasStaticDotSegments = literalSegmentCheck.some((s) => isDotSegment(s.text))
+    const templateHasStaticDotSegments = literalSegmentCheck.some((segment) => isDotSegment(segment.text))
     if (!templateHasStaticDotSegments) {
       const normalizedTemplateSegments = resolvedPath.replace(/\/{2,}/g, '/').split('/')
-      for (let i = 0; i < normalizedTemplateSegments.length; i += 1) {
-        const expectedSeg = new URL(`/${normalizedTemplateSegments[i]}`, 'http://example.invalid').pathname.slice(1)
-        if (actualNormalizedSegments[i] !== expectedSeg) {
+      for (let segmentIndex = 0; segmentIndex < normalizedTemplateSegments.length; segmentIndex += 1) {
+        const expectedSeg = new URL(
+          `/${normalizedTemplateSegments[segmentIndex]}`,
+          'http://example.invalid',
+        ).pathname.slice(1)
+        if (actualNormalizedSegments[segmentIndex] !== expectedSeg) {
           return { ok: false, code: 'pathPrefixMismatch' }
         }
       }

@@ -1339,6 +1339,20 @@ describe('executeCallApi', () => {
       expect(result.success).toBe(true)
       const [requestedUrl] = mockFetch.mock.calls[0] as any
       expect(requestedUrl).toBe('https://shop.example.com/store/api/catalog/products?search=..&tag=')
+
+      const relativePathResult = await runCallApiActivity(
+        '/api/catalog/products/{{context.productId}}',
+        { productId: 'prod-42' },
+      )
+      expect(relativePathResult.success).toBe(true)
+      expect((mockFetch.mock.calls[1] as any)[0]).toBe('https://shop.example.com/store/api/catalog/products/prod-42')
+
+      const absolutePathResult = await runCallApiActivity(
+        'https://shop.example.com/store/api/catalog/products/{{context.productId}}',
+        { productId: 'prod-43' },
+      )
+      expect(absolutePathResult.success).toBe(true)
+      expect((mockFetch.mock.calls[2] as any)[0]).toBe('https://shop.example.com/store/api/catalog/products/prod-43')
     })
 
     it.each([
@@ -1352,6 +1366,7 @@ describe('executeCallApi', () => {
       ['percent-encoded dot then literal dot', '%2e.'],
       ['percent-encoded single dot', '%2e'],
       ['double percent-encoded double dot', '%252e%252e'],
+      ['deeply nested percent-encoded double dot', '%25252525252e%25252525252e'],
       ['encoded traversal path', '%2e%2e%2f%2e%2e%2fauth%2fusers'],
       ['encoded slash injection', 'prod%2f..%2fauth'],
       ['backslash traversal', '..\\..\\auth\\users'],

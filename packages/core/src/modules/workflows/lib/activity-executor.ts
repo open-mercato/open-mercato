@@ -1996,7 +1996,8 @@ export async function executeCallApi(
 
   // 1. Validate raw endpoint presence, then interpolate non-endpoint fields once
   //    and resolve/encode the endpoint template with traversal guards (#13908).
-  const rawConfig = config && typeof config === 'object' ? (config as Record<string, any>) : {}
+  const rawConfig: Record<string, unknown> =
+    config && typeof config === 'object' ? (config as Record<string, unknown>) : {}
   const rawEndpoint = rawConfig.endpoint
   if (typeof rawEndpoint !== 'string' || !rawEndpoint) {
     throw new Error('CALL_API requires "endpoint" field')
