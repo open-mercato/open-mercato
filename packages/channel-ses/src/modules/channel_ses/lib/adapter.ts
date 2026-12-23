@@ -94,6 +94,7 @@ class SesChannelAdapter implements ChannelAdapter {
         externalMessageId: '',
         status: 'failed',
         error: `[internal] ${SES_SERVER_IDENTITY_DISABLED_MESSAGE}`,
+        transient: false,
       }
     }
 
@@ -103,6 +104,7 @@ class SesChannelAdapter implements ChannelAdapter {
         externalMessageId: '',
         status: 'failed',
         error: `[internal] Amazon SES credentials invalid: ${parsedCredentials.error.issues[0]?.message ?? 'unknown validation error'}`,
+        transient: false,
       }
     }
     const credentials = parsedCredentials.data

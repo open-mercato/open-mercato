@@ -45,6 +45,7 @@
   "communication_channels.errors.pollNowDisconnected": "Der Kanal ist getrennt. Verbinden Sie ihn erneut, um den Abruf fortzusetzen.",
   "communication_channels.errors.pollNowPushDriven": "Der Kanal ist Push-gesteuert — Abrufen ist nicht anwendbar. Eingehende Nachrichten kommen über die Push-Verbindung des Anbieters.",
   "communication_channels.errors.pollNowRequiresReauth": "Der Kanal muss erneut authentifiziert werden. Verbinden Sie ihn unter Profil → Kommunikationskanäle erneut.",
+  "communication_channels.errors.providerTenantScoped": "Dieser Anbieter ist mandantenweit und kann nicht über einen persönlichen Kanal verwendet werden.",
   "communication_channels.errors.reactionFailed": "Reaktion fehlgeschlagen",
   "communication_channels.errors.reactionNotFound": "Reaktion nicht gefunden",
   "communication_channels.errors.reactionUnavailable": "Für diese Nachricht sind keine Kanalreaktionen verfügbar.",

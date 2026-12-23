@@ -45,6 +45,7 @@
   "communication_channels.errors.pollNowDisconnected": "El canal está desconectado. Vuelve a conectarlo para reanudar la consulta de mensajes.",
   "communication_channels.errors.pollNowPushDriven": "El canal funciona con push — el sondeo no aplica. Los mensajes entrantes llegan por la conexión push del proveedor.",
   "communication_channels.errors.pollNowRequiresReauth": "El canal requiere autenticación de nuevo. Vuelve a conectarlo en Perfil → Canales de comunicación.",
+  "communication_channels.errors.providerTenantScoped": "Este proveedor es a nivel de inquilino y no puede utilizarse mediante un canal personal.",
   "communication_channels.errors.reactionFailed": "La reacción falló",
   "communication_channels.errors.reactionNotFound": "Reacción no encontrada",
   "communication_channels.errors.reactionUnavailable": "Este mensaje no admite reacciones del canal.",

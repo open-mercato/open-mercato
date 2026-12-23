@@ -719,10 +719,14 @@ async function resolveSendableChannel(
     adapterRegistry = null
   }
   if (adapterRegistry?.get(providerKey)?.channelScope === 'tenant') {
+    const { t } = await resolveTranslations()
     return {
       ok: false,
       status: 403,
-      error: 'This provider is tenant-scoped and cannot be used through a personal channel.',
+      error: t(
+        'communication_channels.errors.providerTenantScoped',
+        'This provider is tenant-scoped and cannot be used through a personal channel.',
+      ),
       code: 'provider_is_tenant_scoped',
     }
   }

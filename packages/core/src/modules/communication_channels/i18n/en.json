@@ -45,6 +45,7 @@
   "communication_channels.errors.pollNowDisconnected": "Channel is disconnected — reconnect to resume polling",
   "communication_channels.errors.pollNowPushDriven": "Channel is push-driven — polling does not apply. Inbound messages arrive through the provider push connection.",
   "communication_channels.errors.pollNowRequiresReauth": "Channel needs reauthentication — reconnect from /backend/profile/communication-channels",
+  "communication_channels.errors.providerTenantScoped": "This provider is tenant-scoped and cannot be used through a personal channel.",
   "communication_channels.errors.reactionFailed": "Reaction failed",
   "communication_channels.errors.reactionNotFound": "Reaction not found",
   "communication_channels.errors.reactionUnavailable": "This message is not available for channel reactions.",

@@ -198,6 +198,7 @@ describe('SesChannelAdapter', () => {
     })
 
     expect(result.status).toBe('failed')
+    expect(result.transient).toBe(false)
     expect(result.error).toContain('OM_CHANNEL_SES_ALLOW_SERVER_IDENTITY=true')
     expect(SESv2ClientMock).not.toHaveBeenCalled()
     expect(createTransportMock).not.toHaveBeenCalled()
@@ -213,6 +214,7 @@ describe('SesChannelAdapter', () => {
     })
 
     expect(result.status).toBe('failed')
+    expect(result.transient).toBe(false)
     expect(result.error).toContain('Amazon SES credentials invalid')
     expect(SESv2ClientMock).not.toHaveBeenCalled()
     expect(sendMailMock).not.toHaveBeenCalled()

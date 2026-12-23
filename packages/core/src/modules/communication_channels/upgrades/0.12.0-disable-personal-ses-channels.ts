@@ -21,11 +21,13 @@ export default defineUpgradeAction({
         deletedAt: null,
         $or: [
           { isActive: true },
+          { isPrimary: true },
           { status: { $ne: 'disconnected' } },
         ],
       },
       {
         isActive: false,
+        isPrimary: false,
         status: 'disconnected',
         lastError: DISABLED_PERSONAL_SES_CHANNEL_ERROR,
         updatedAt: new Date(),
