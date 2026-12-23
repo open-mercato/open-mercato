@@ -343,3 +343,143 @@ describe('tie-break determinism (TC-PROM-064)', () => {
     expect(first.lines.map((l) => l.lineId)).toEqual(['line-a'])
   })
 })
+
+describe('fractional quantities never discount more than line quantity (#13922)', () => {
+  const unitBenefit = (type: string, extra: Record<string, unknown> = {}) =>
+    benefit(type, 'unit', {
+      productId: null,
+      limitToCategoryId: null,
+      selector: 'cart_order',
+      maxQuantity: null,
+      maxLines: null,
+      quantityStep: null,
+      nthPosition: null,
+      ...extra,
+    })
+
+  it.each([
+    ['0.5', 0],
+    ['0.99999999999999999', 0],
+    ['1', 1],
+    ['1.0001', 1],
+    ['2.5', 2],
+    ['0', 0],
+    ['-1.5', 0],
+  ])('product_discount under applies_to: unit floors quantity %s to %i whole unit(s)', (qty, expectedUnits) => {
+    const result = selectUnits(
+      unitBenefit('product_discount', { maxQuantity: 2 }),
+      context({ items: [item({ lineId: 'line-a', productId: 'p1', quantity: qty })] }),
+    )
+    if (expectedUnits === 0) {
+      expect(result).toEqual({ lines: [], totalQuantity: 0 })
+      return
+    }
+    expect(result.lines).toEqual([
+      expect.objectContaining({
+        lineId: 'line-a',
+        lineQuantity: Number(qty),
+        appliedQuantity: expectedUnits,
+      }),
+    ])
+    expect(result.totalQuantity).toBe(expectedUnits)
+  })
+
+  it.each([
+    ['buy_x_get_y', { rewardProductId: 'p1', rewardVariantId: null }],
+    ['tiered_discount', { tiers: [] }],
+  ])('%s under applies_to: unit floors fractional quantities 0.5, 1, 1.0001, 2.5', (type, extra) => {
+    const cases: Array<[string, number]> = [
+      ['0.5', 0],
+      ['1', 1],
+      ['1.0001', 1],
+      ['2.5', 2],
+    ]
+    for (const [qty, expectedUnits] of cases) {
+      const result = selectUnits(
+        unitBenefit(type, extra),
+        context({ items: [item({ lineId: 'line-a', productId: 'p1', quantity: qty })] }),
+      )
+      expect(result.totalQuantity).toBe(expectedUnits)
+      if (expectedUnits === 0) {
+        expect(result.lines).toEqual([])
+      } else {
+        expect(result.lines[0].appliedQuantity).toBe(expectedUnits)
+        expect(result.lines[0].appliedQuantity).toBeLessThanOrEqual(result.lines[0].lineQuantity)
+      }
+    }
+  })
+
+  it('nth selector under applies_to: unit never selects a phantom fractional unit', () => {
+    const nth = (pos: number) => unitBenefit('product_discount', { selector: 'nth', nthPosition: pos })
+
+    expect(selectUnits(nth(1), context({ items: [item({ quantity: '0.5' })] }))).toEqual({
+      lines: [],
+      totalQuantity: 0,
+    })
+    expect(selectUnits(nth(1), context({ items: [item({ quantity: '1.0001' })] })).lines).toEqual([
+      expect.objectContaining({ lineQuantity: 1.0001, appliedQuantity: 1 }),
+    ])
+    expect(selectUnits(nth(2), context({ items: [item({ quantity: '1.0001' })] }))).toEqual({
+      lines: [],
+      totalQuantity: 0,
+    })
+    expect(selectUnits(nth(2), context({ items: [item({ quantity: '2.5' })] })).lines).toEqual([
+      expect.objectContaining({ lineQuantity: 2.5, appliedQuantity: 1 }),
+    ])
+    expect(selectUnits(nth(3), context({ items: [item({ quantity: '2.5' })] }))).toEqual({
+      lines: [],
+      totalQuantity: 0,
+    })
+    const mixed = [
+      item({ lineId: 'line-sub-unit', productId: 'p1', quantity: '0.5', unitPriceNet: '1.00' }),
+      item({ lineId: 'line-real', productId: 'p1', quantity: '2.5', unitPriceNet: '10.00' }),
+    ]
+    expect(selectUnits(nth(1), context({ items: mixed })).lines).toEqual([
+      expect.objectContaining({ lineId: 'line-real', lineQuantity: 2.5, appliedQuantity: 1 }),
+    ])
+  })
+
+  it('quantityStep respects floored whole-unit count', () => {
+    const b = unitBenefit('product_discount', { quantityStep: 2 })
+    expect(selectUnits(b, context({ items: [item({ quantity: '1.5' })] }))).toEqual({
+      lines: [],
+      totalQuantity: 0,
+    })
+    expect(selectUnits(b, context({ items: [item({ quantity: '2.5' })] })).totalQuantity).toBe(2)
+  })
+
+  it('applies_to: line keeps fractional weight/length quantities unchanged and omits non-positive lines', () => {
+    const lineBenefit = benefit('product_discount', 'line', {
+      productId: null,
+      limitToCategoryId: null,
+      selector: 'cart_order',
+      maxQuantity: null,
+      maxLines: null,
+      quantityStep: null,
+      nthPosition: null,
+    })
+    for (const qty of ['0.5', '1', '1.0001', '2.5']) {
+      const result = selectUnits(lineBenefit, context({ items: [item({ quantity: qty })] }))
+      expect(result.lines).toEqual([
+        expect.objectContaining({ lineQuantity: Number(qty), appliedQuantity: Number(qty) }),
+      ])
+    }
+    expect(selectUnits(lineBenefit, context({ items: [item({ quantity: '0' }), item({ lineId: 'neg', quantity: '-2' })] }))).toEqual({
+      lines: [],
+      totalQuantity: 0,
+    })
+    const lineNth = benefit('product_discount', 'line', {
+      productId: null,
+      limitToCategoryId: null,
+      selector: 'nth',
+      maxQuantity: null,
+      maxLines: null,
+      quantityStep: null,
+      nthPosition: 1,
+    })
+    expect(selectUnits(lineNth, context({ items: [item({ quantity: '0' })] }))).toEqual({
+      lines: [],
+      totalQuantity: 0,
+    })
+  })
+})

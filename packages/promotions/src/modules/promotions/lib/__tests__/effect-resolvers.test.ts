@@ -320,6 +320,187 @@ describe('buy_x_get_y', () => {
   })
 })
 
+describe('fractional quantities across unit-supporting benefit types (#13922)', () => {
+  const unitPriceNet = '100.00'
+  const unitPriceGross = '123.00'
+
+  it.each([
+    ['0.5', null, null, null],
+    ['1', 1, '-50.00', '-61.50'],
+    ['1.0001', 1, '-50.00', '-61.50'],
+    ['2.5', 2, '-100.00', '-123.00'],
+  ])('product_discount (50%% per unit, maxQuantity 2) for qty %s', (qty, expectedUnits, expectedNet, expectedGross) => {
+    const b = benefit('product_discount', 'unit', {
+      productId: null,
+      limitToCategoryId: null,
+      discountType: 'percentage',
+      value: '50',
+      maxDiscount: null,
+      labels,
+      selector: 'cart_order',
+      maxQuantity: 2,
+      maxLines: null,
+      quantityStep: null,
+      nthPosition: null,
+    })
+    const items = [item({ lineId: 'line-a', productId: 'p1', quantity: qty, unitPriceNet, unitPriceGross })]
+    const effects = resolveEffects([b], context({ items }), 'promo-1') as LineDiscountEffect[]
+    if (expectedUnits === null) {
+      expect(effects).toEqual([])
+      return
+    }
+    expect(effects).toHaveLength(1)
+    expect(effects[0]).toMatchObject({
+      type: 'LINE_DISCOUNT',
+      appliesTo: 'unit',
+      lineQuantity: Number(qty),
+      appliedQuantity: expectedUnits,
+      amountNet: expectedNet,
+      amountGross: expectedGross,
+    })
+  })
+
+  it.each([
+    ['0.5', '-25.00', '-30.75'],
+    ['1', '-50.00', '-61.50'],
+    ['1.0001', '-50.01', '-61.51'],
+    ['2.5', '-125.00', '-153.75'],
+  ])('product_discount (50%% per line control) keeps fractional qty %s proportional', (qty, expectedNet, expectedGross) => {
+    const b = benefit('product_discount', 'line', {
+      productId: null,
+      limitToCategoryId: null,
+      discountType: 'percentage',
+      value: '50',
+      maxDiscount: null,
+      labels,
+      selector: 'cart_order',
+      maxQuantity: null,
+      maxLines: null,
+      quantityStep: null,
+      nthPosition: null,
+    })
+    const items = [item({ lineId: 'line-a', productId: 'p1', quantity: qty, unitPriceNet, unitPriceGross })]
+    const [effect] = resolveEffects([b], context({ items }), 'promo-1') as LineDiscountEffect[]
+    expect(effect).toMatchObject({
+      type: 'LINE_DISCOUNT',
+      appliesTo: 'line',
+      lineQuantity: Number(qty),
+      appliedQuantity: Number(qty),
+      amountNet: expectedNet,
+      amountGross: expectedGross,
+    })
+  })
+
+  it.each([
+    ['0.5', null, null, null],
+    ['1', 1, '-50.00', '-50.00'],
+    ['1.0001', 1, '-50.00', '-50.00'],
+    ['2.5', 2, '-100.00', '-100.00'],
+  ])('product_discount (fixed 50 per unit) for qty %s', (qty, expectedUnits, expectedNet, expectedGross) => {
+    const b = benefit('product_discount', 'unit', {
+      productId: null,
+      limitToCategoryId: null,
+      discountType: 'fixed',
+      value: '50',
+      maxDiscount: null,
+      labels,
+      selector: 'cart_order',
+      maxQuantity: null,
+      maxLines: null,
+      quantityStep: null,
+      nthPosition: null,
+    })
+    const items = [item({ lineId: 'line-a', productId: 'p1', quantity: qty, unitPriceNet, unitPriceGross })]
+    const effects = resolveEffects([b], context({ items }), 'promo-1') as LineDiscountEffect[]
+    if (expectedUnits === null) {
+      expect(effects).toEqual([])
+      return
+    }
+    expect(effects).toHaveLength(1)
+    expect(effects[0]).toMatchObject({
+      appliedQuantity: expectedUnits,
+      amountNet: expectedNet,
+      amountGross: expectedGross,
+    })
+  })
+
+  it.each([
+    ['0.5', null, null, null],
+    ['1', 1, '-50.00', '-61.50'],
+    ['1.0001', 1, '-50.00', '-61.50'],
+    ['2.5', 2, '-100.00', '-123.00'],
+  ])('buy_x_get_y (50%% off reward, applies_to: unit) for reward qty %s', (qty, expectedUnits, expectedNet, expectedGross) => {
+    const b = benefit('buy_x_get_y', 'unit', {
+      triggerProductId: 'trigger-product',
+      triggerCategoryId: null,
+      triggerQuantity: 2,
+      rewardProductId: 'reward-product',
+      rewardVariantId: null,
+      rewardQuantity: 2,
+      discountType: 'percentage',
+      value: '50',
+      maxApplications: null,
+      maxDiscount: null,
+      labels,
+      selector: 'cart_order',
+      maxQuantity: null,
+      maxLines: null,
+      quantityStep: null,
+      nthPosition: null,
+    })
+    const items = [
+      item({ lineId: 'line-trigger', productId: 'trigger-product', quantity: '4' }),
+      item({ lineId: 'line-reward', productId: 'reward-product', quantity: qty, unitPriceNet, unitPriceGross }),
+    ]
+    const effects = resolveEffects([b], context({ items }), 'promo-1') as LineDiscountEffect[]
+    if (expectedUnits === null) {
+      expect(effects).toEqual([])
+      return
+    }
+    expect(effects).toHaveLength(1)
+    expect(effects[0]).toMatchObject({
+      targetLineId: 'line-reward',
+      lineQuantity: Number(qty),
+      appliedQuantity: expectedUnits,
+      amountNet: expectedNet,
+      amountGross: expectedGross,
+    })
+  })
+
+  it.each([
+    ['0.5', null, null, null],
+    ['1', 1, '-50.00', '-61.50'],
+    ['1.0001', 1, '-50.00', '-61.50'],
+    ['2.5', 2, '-100.00', '-123.00'],
+  ])('tiered_discount (50%% off, applies_to: unit) for qty %s', (qty, expectedUnits, expectedNet, expectedGross) => {
+    const b = benefit('tiered_discount', 'unit', {
+      limitToCategoryId: null,
+      tiers: [{ threshold: '10', discountType: 'percentage', value: '50' }],
+      maxDiscount: null,
+      labels,
+      selector: 'cart_order',
+      maxQuantity: null,
+      maxLines: null,
+      quantityStep: null,
+      nthPosition: null,
+    })
+    const items = [item({ lineId: 'line-a', productId: 'p1', quantity: qty, unitPriceNet, unitPriceGross })]
+    const effects = resolveEffects([b], context({ items }), 'promo-1') as LineDiscountEffect[]
+    if (expectedUnits === null) {
+      expect(effects).toEqual([])
+      return
+    }
+    expect(effects).toHaveLength(1)
+    expect(effects[0]).toMatchObject({
+      targetLineId: 'line-a',
+      lineQuantity: Number(qty),
+      appliedQuantity: expectedUnits,
+      amountNet: expectedNet,
+      amountGross: expectedGross,
+    })
+  })
+})
+
 describe('tiered_discount', () => {
   it('picks the highest qualifying tier under applies_to: order', () => {
     const b = benefit('tiered_discount', 'order', {

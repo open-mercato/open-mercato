@@ -1,4 +1,10 @@
-import { compareDecimals, parseDecimal } from '@open-mercato/shared/lib/decimal'
+import {
+  compareDecimals,
+  decimalToString,
+  parseDecimal,
+  roundDecimal,
+  subtractDecimals,
+} from '@open-mercato/shared/lib/decimal'
 import type { EnrichedEvaluateItem, EvaluationContext, NormalizedBenefit, UnitSelection } from './types'
 
 // Step 2.3a — `selectUnits(benefit, context)` (SPEC-055 §Evaluation Engine Data Flow Pass 3,
@@ -121,6 +127,17 @@ function compareLineCandidates(a: LineCandidate, b: LineCandidate, selector: Qua
   return 0
 }
 
+function floorNonNegativeQuantity(rawQuantity: string): number {
+  const parsed = parseDecimal(rawQuantity)
+  if (parsed === null || parsed.lte(0)) return 0
+  // `roundDecimal` uses ROUND_HALF_UP (half away from zero). If rounding moved upward,
+  // subtracting 1 gives the exact integer floor without float coercion, so values like
+  // '0.99999999999999999' floor to 0 rather than 1 and '1.0001' floors to 1.
+  const rounded = roundDecimal(parsed, 0)
+  const floored = rounded.gt(parsed) ? subtractDecimals(rounded, 1) : rounded
+  return Number(decimalToString(floored))
+}
+
 function selectUnitsForLineTarget(
   qualifyingItems: EnrichedEvaluateItem[],
   allItems: EnrichedEvaluateItem[],
@@ -138,6 +155,7 @@ function selectUnitsForLineTarget(
     const picked = position >= 1 ? ordered[position - 1] : undefined
     if (!picked) return { lines: [], totalQuantity: 0 }
     const quantity = Number(picked.item.quantity)
+    if (!Number.isFinite(quantity) || quantity <= 0) return { lines: [], totalQuantity: 0 }
     return {
       lines: [
         {
@@ -164,6 +182,7 @@ function selectUnitsForLineTarget(
 
   for (const candidate of ordered) {
     const quantity = Number(candidate.item.quantity)
+    if (!Number.isFinite(quantity) || quantity <= 0) continue
     if (quantity <= remainingQuantityBudget && remainingLineBudget >= 1) {
       lines.push({
         lineId: candidate.item.lineId,
@@ -193,9 +212,9 @@ function buildUnitCandidates(qualifyingItems: EnrichedEvaluateItem[], allItems: 
   const indexByItem = buildIndexByItem(allItems)
   const candidates: UnitCandidate[] = []
   for (const item of qualifyingItems) {
-    const quantity = Number(item.quantity)
+    const wholeUnits = floorNonNegativeQuantity(item.quantity)
     const sourceIndex = indexByItem.get(item) ?? 0
-    for (let unitIndex = 0; unitIndex < quantity; unitIndex += 1) {
+    for (let unitIndex = 0; unitIndex < wholeUnits; unitIndex += 1) {
       candidates.push({ item, sourceIndex, unitIndex })
     }
   }
@@ -263,19 +282,22 @@ function selectUnitsForUnitTarget(
     const position = cap.nthPosition ?? 0
     const picked = position >= 1 ? ordered[position - 1] : undefined
     if (!picked) return { lines: [], totalQuantity: 0 }
+    const lineQuantity = Number(picked.item.quantity)
+    const appliedQuantity = Math.min(1, floorNonNegativeQuantity(picked.item.quantity))
+    if (appliedQuantity <= 0) return { lines: [], totalQuantity: 0 }
     return {
       lines: [
         {
           lineId: picked.item.lineId,
           productId: picked.item.productId,
           variantId: picked.item.variantId,
-          lineQuantity: Number(picked.item.quantity),
-          appliedQuantity: 1,
+          lineQuantity,
+          appliedQuantity,
           unitPriceNet: picked.item.unitPriceNet,
           unitPriceGross: picked.item.unitPriceGross,
         },
       ],
-      totalQuantity: 1,
+      totalQuantity: appliedQuantity,
     }
   }
 
