@@ -38,8 +38,9 @@ export function ClaimStageProgress({ status }: ClaimStageProgressProps) {
     <div className="border-t border-border bg-muted/30 px-8 py-3">
       <ol className="flex flex-wrap items-center gap-2">
         {stages.map((label, index) => {
-          const completed = index < currentIndex
-          const active = index === currentIndex
+          const isFinalStage = currentIndex === stages.length - 1
+          const completed = index < currentIndex || (isFinalStage && index === currentIndex)
+          const active = index === currentIndex && !completed
           return (
             <li key={label} className="flex min-w-0 items-center gap-2">
               {index > 0 ? <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" /> : null}
