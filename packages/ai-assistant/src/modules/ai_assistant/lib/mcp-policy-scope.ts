@@ -78,7 +78,7 @@ export async function resolveMcpPolicyRequestScope(params: {
   if (isExplicitlyEmptyOrganizationScope(scope)) {
     throw forbidden(
       translate(
-        'directory.errors.organizationAccessDenied',
+        'ai_assistant.mcpPolicies.errors.organizationAccessDenied',
         'Access to the requested organization scope is denied.',
       ),
     )
