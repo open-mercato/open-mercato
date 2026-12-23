@@ -62,5 +62,5 @@ Remove all application reads, writes, API, OpenAPI, UI, validator, fixture, and 
 
 ### Phase 3: Validation & Review
 
-- [ ] 3.1 Run deprecation check, upgrade-notes check, and validation gate
+- [x] 3.1 Run deprecation check, upgrade-notes check, and validation gate — verified
 - [ ] 3.2 Finalize PR labels, run om-auto-review-pr, and mark ready
