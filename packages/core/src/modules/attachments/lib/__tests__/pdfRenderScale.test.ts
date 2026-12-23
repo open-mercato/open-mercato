@@ -30,7 +30,12 @@ function mockPdfWithPage(baseWidth: number, baseHeight: number) {
     getPage: async () => ({
       cleanup: () => undefined,
       streamTextContent: () => ({
-        getReader: () => ({ read: async () => ({ done: true }) }),
+        getReader: () => {
+          let done = false
+          return {
+            read: async () => (done ? { done: true, value: undefined } : ((done = true), { done: false, value: { items: [] } })),
+          }
+        },
       }),
       getViewport: ({ scale }: { scale: number }) => ({ width: baseWidth * scale, height: baseHeight * scale }),
       render: () => ({ promise: Promise.resolve() }),
