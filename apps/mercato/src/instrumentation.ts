@@ -5,6 +5,7 @@ export async function register(): Promise<void> {
   // Refuse to serve traffic in production with a missing, placeholder, or too-short JWT signing
   // secret: those tokens are forgeable by anyone who has read the published compose files. Skipped
   // during `next build`, which has no need to sign anything and runs where secrets may be absent.
+  // Refuse to serve traffic when tenant data encryption is on without a key source.
   if (
     process.env.NEXT_RUNTIME === 'nodejs'
     && process.env.NEXT_PHASE !== 'phase-production-build'
@@ -12,6 +13,10 @@ export async function register(): Promise<void> {
     const { assertJwtSecretPolicy } = await import('@open-mercato/shared/lib/auth/jwt')
     try {
       assertJwtSecretPolicy()
+      const { assertEncryptionKeyPolicy } = await import('@open-mercato/shared/lib/encryption/keyPolicy')
+      assertEncryptionKeyPolicy()
+      const { assertTenantEncryptionKeyConfigured } = await import('@open-mercato/shared/lib/encryption/keyRequirement')
+      assertTenantEncryptionKeyConfigured()
     } catch (err) {
       // Next.js reports a throwing instrumentation hook as an unhandled rejection and then leaves
       // the process running, answering 500s — an orchestrator would read that container as healthy
@@ -89,16 +94,36 @@ export async function register(): Promise<void> {
       nodeProcess.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`)
       nodeProcess.exit(1)
     }
-    const { enabledModuleIds } = await import('@/.mercato/generated/enabled-module-ids.generated')
-    if (enabledModuleIds.includes('maintenance')) {
-      await import('@open-mercato/enterprise/modules/maintenance/di')
+    const { moduleInstrumentationHooks } = await import('@/.mercato/generated/instrumentation-hooks.generated')
+    for (const hook of moduleInstrumentationHooks) {
+      await hook()
     }
 
-    if (parseBooleanWithDefault(process.env.OM_PROCESS_CONTAINER_ROOT ?? process.env.OM_REQUEST_CONTAINER_MEMO, false)) {
-      const { bootstrap } = await import('./bootstrap-api')
-      bootstrap()
-      const { initializeProcessContainer } = await import('@open-mercato/shared/lib/di/container')
-      await initializeProcessContainer()
+    const processContainerEnabled = parseBooleanWithDefault(process.env.OM_PROCESS_CONTAINER_ROOT ?? process.env.OM_REQUEST_CONTAINER_MEMO, false)
+    const passwordScheduleConfigured = process.env.OM_PASSWORD_VERIFY_SCHEDULE !== undefined
+    if (processContainerEnabled || passwordScheduleConfigured) {
+      try {
+        const { bootstrap } = await import('./bootstrap-api')
+        bootstrap()
+        const { initializeProcessContainer, createRequestContainer } = await import('@open-mercato/shared/lib/di/container')
+        if (processContainerEnabled) await initializeProcessContainer()
+        if (passwordScheduleConfigured) {
+          const readinessContainer = await createRequestContainer()
+          try {
+            const { getPasswordHasher } = await import('@open-mercato/shared/lib/auth/passwordHasher')
+            const hasher = getPasswordHasher()
+            if (!hasher.prepare) throw new Error('[internal] Configured password verification schedule requires startup preparation support')
+            await hasher.prepare()
+          } finally {
+            await readinessContainer.dispose()
+          }
+        }
+      } catch (error) {
+        if (!passwordScheduleConfigured) throw error
+        const nodeProcess = process
+        nodeProcess.stderr.write('[internal] Password verification startup preparation failed; check configuration and adapter readiness.\n')
+        nodeProcess.exit(1)
+      }
     }
 
     // Log-only Vault capability check for the vault+env-fallback mode (D58/D68): web server only,
@@ -106,6 +131,9 @@ export async function register(): Promise<void> {
     // starts after a delay so the server bundle load does not push its requests past their deadline.
     const { startVaultCapabilityCheck, VAULT_CAPABILITY_CHECK_START_DELAY_MS } = await import('@open-mercato/shared/lib/encryption/kms')
     void startVaultCapabilityCheck({ startDelayMs: VAULT_CAPABILITY_CHECK_START_DELAY_MS })
+
+    const { emitEnterpriseGdprStartupNoticeOnce } = await import('@open-mercato/shared/lib/enterprise/gdpr-warning-server')
+    emitEnterpriseGdprStartupNoticeOnce({ env: process.env })
   }
 
 }

@@ -5,7 +5,7 @@ import { runInNewContext } from 'node:vm'
 
 function initializeHarness(runtimePath, functionName, { args = [], setupMode = false, greenfield = false, existingUsers = true } = {}) {
   const source = readFileSync(new URL(runtimePath, import.meta.url), 'utf8')
-  const declaration = source.match(/^const reinstall = .+$/m)?.[0]
+  const declaration = source.match(/^const reinstall(?:Args)? = .+$/gm)?.join('\n')
   assert.ok(declaration)
   const start = source.indexOf(`async function ${functionName}()`)
   const end = source.indexOf('\nasync function ', start + 1)
@@ -17,7 +17,10 @@ function initializeHarness(runtimePath, functionName, { args = [], setupMode = f
     const command = Array.from(commandArgs)
     commands.push(command)
     if (command[0] !== 'initialize') return
-    if (command.includes('--reinstall')) data.users = []
+    if (command.includes('--reinstall')) {
+      if (!command.includes('--yes')) throw new Error('Reinstall requires --yes without a TTY')
+      data.users = []
+    }
     if (data.users.length > 0 && !command.includes('--skip-if-initialized')) throw new Error('Initialization aborted: existing users')
     if (data.users.length === 0) data.users.push('new-user')
   }
@@ -46,26 +49,26 @@ function initializeHarness(runtimePath, functionName, { args = [], setupMode = f
 
 for (const runtimePath of ['../dev.mjs', '../../packages/create-app/template/scripts/dev.mjs']) {
   for (const functionName of ['runGreenfieldDev', 'runClassicGreenfieldDev']) {
-    test(`${runtimePath} ${functionName} retains the established automatic reinstall default`, async () => {
+    test(`${runtimePath} ${functionName} does not infer consent for greenfield`, async () => {
       const fixture = initializeHarness(runtimePath, functionName, { args: ['--greenfield'], greenfield: true })
-      await fixture.run()
+      await assert.rejects(fixture.run(), /Reinstall requires --yes/)
       assert.deepEqual(fixture.commands.find((command) => command[0] === 'initialize'), ['initialize', '--', '--reinstall'])
-      assert.deepEqual(fixture.data.users, ['new-user'])
-      assert.deepEqual(fixture.launches, ['watch', 'monorepo-app'])
+      assert.deepEqual(fixture.data.users, ['existing-user'])
+      assert.deepEqual(fixture.launches, [])
     })
 
     test(`${runtimePath} ${functionName} forwards explicitly requested reinstall`, async () => {
-      const fixture = initializeHarness(runtimePath, functionName, { args: ['--greenfield', '--reinstall'], greenfield: true })
+      const fixture = initializeHarness(runtimePath, functionName, { args: ['--greenfield', '--yes'], greenfield: true })
       await fixture.run()
-      assert.deepEqual(fixture.commands.find((command) => command[0] === 'initialize'), ['initialize', '--', '--reinstall'])
+      assert.deepEqual(fixture.commands.find((command) => command[0] === 'initialize'), ['initialize', '--', '--reinstall', '--yes'])
       assert.deepEqual(fixture.data.users, ['new-user'])
       assert.deepEqual(fixture.launches, ['watch', 'monorepo-app'])
     })
 
     test(`${runtimePath} ${functionName} initializes an empty database through the same reinstall path`, async () => {
-      const fixture = initializeHarness(runtimePath, functionName, { args: ['--greenfield'], greenfield: true, existingUsers: false })
+      const fixture = initializeHarness(runtimePath, functionName, { args: ['--greenfield', '--yes'], greenfield: true, existingUsers: false })
       await fixture.run()
-      assert.deepEqual(fixture.commands.find((command) => command[0] === 'initialize'), ['initialize', '--', '--reinstall'])
+      assert.deepEqual(fixture.commands.find((command) => command[0] === 'initialize'), ['initialize', '--', '--reinstall', '--yes'])
       assert.deepEqual(fixture.data.users, ['new-user'])
       assert.deepEqual(fixture.launches, ['watch', 'monorepo-app'])
     })
@@ -80,10 +83,19 @@ for (const runtimePath of ['../dev.mjs', '../../packages/create-app/template/scr
       assert.deepEqual(fixture.launches, ['standalone-app'])
     })
 
-    test(`${runtimePath} ${functionName} retains explicitly requested setup reinstall`, async () => {
+    test(`${runtimePath} ${functionName} leaves approval to the CLI and does not migrate before approval`, async () => {
       const fixture = initializeHarness(runtimePath, functionName, { args: ['--setup', '--reinstall'], setupMode: true })
-      await fixture.run()
+      await assert.rejects(fixture.run(), /Reinstall requires --yes/)
       assert.deepEqual(fixture.commands.find((command) => command[0] === 'initialize'), ['initialize', '--reinstall'])
+      assert.equal(fixture.commands.some((command) => command[0] === 'db:migrate'), false)
+      assert.deepEqual(fixture.data.users, ['existing-user'])
+      assert.deepEqual(fixture.launches, [])
+    })
+
+    test(`${runtimePath} ${functionName} retains explicitly requested setup reinstall`, async () => {
+      const fixture = initializeHarness(runtimePath, functionName, { args: ['--setup', '--reinstall', '--yes'], setupMode: true })
+      await fixture.run()
+      assert.deepEqual(fixture.commands.find((command) => command[0] === 'initialize'), ['initialize', '--reinstall', '--yes'])
       assert.deepEqual(fixture.data.users, ['new-user'])
       assert.deepEqual(fixture.launches, ['standalone-app'])
     })

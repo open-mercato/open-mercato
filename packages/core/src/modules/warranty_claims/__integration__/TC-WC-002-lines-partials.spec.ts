@@ -102,6 +102,14 @@ test.describe('TC-WC-002: warranty claim line partial approvals', () => {
       const [line] = await listClaimLines(request, token, partialClaimId!)
       expect(line?.id, 'created claim should have a line').toBeTruthy()
 
+      const invalidAdjustments = await updateClaimLine(
+        request,
+        token,
+        { id: line.id, claimId: partialClaimId, restockingFee: 5, coreCreditAmount: 10 },
+        line.updatedAt,
+      )
+      expect(invalidAdjustments.status(), 'warranty claims reject return-only adjustments').toBe(400)
+
       const partialApprove = await updateClaimLine(
         request,
         token,
@@ -111,8 +119,6 @@ test.describe('TC-WC-002: warranty claim line partial approvals', () => {
           qtyApproved: 3,
           lineStatus: 'approved',
           creditAmount: 100,
-          restockingFee: 5,
-          coreCreditAmount: 10,
           disposition: 'credit',
         },
         line.updatedAt,
@@ -125,10 +131,7 @@ test.describe('TC-WC-002: warranty claim line partial approvals', () => {
 
       const rolledUp = await expectClaimStatus(request, token, partialClaimId!, 'draft')
       expect(numeric(rolledUp.totalClaimedAmount), 'claimed total should sum line credit amounts').toBe(100)
-      // LINE-05: restocking fee and core credit are return-family adjustments. This is a
-      // `warranty` claim, so the approved total settles on the credit amount alone and must
-      // NOT become 100 - 5 + 10 = 105.
-      expect(numeric(rolledUp.totalApprovedAmount), 'warranty approved total should ignore restock/core adjustments').toBe(100)
+      expect(numeric(rolledUp.totalApprovedAmount), 'warranty approval uses the credit alone').toBe(100)
 
       const invalidApprove = await updateClaimLine(
         request,

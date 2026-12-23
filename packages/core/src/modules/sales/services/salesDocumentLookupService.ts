@@ -1,6 +1,14 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { SalesOrder, SalesOrderLine, SalesQuote, SalesQuoteLine } from '../data/entities'
+import {
+  SalesOrder,
+  SalesOrderLine,
+  SalesQuote,
+  SalesQuoteLine,
+  type SalesDocumentCreationKeyKind,
+  type SalesDocumentCreationKeyState,
+} from '../data/entities'
+import { findDocumentCreationKey } from '../lib/paymentOperationKeys'
 import { findPaymentOperationKey } from '../lib/paymentOperationKeys'
 import { resolveStatusEntryIdByValue } from '../lib/statusHelpers'
 import { SALES_DOCUMENT_AMOUNT_FIELDS, type SalesDocumentAmountField } from '../lib/types'
@@ -48,6 +56,17 @@ export type SalesLookupDocument = {
  */
 export type SalesPaymentOperationKeyLookup = { paymentId: string; state: 'live' | 'removed' }
 
+/**
+ * A document creation key read from the never-deleted ledger (checkout spec §3.3 and §7.2,
+ * "Document creation key"). `document` is the live document only while the key is `created`;
+ * it is null for `removed` and `retired`, and when a `created` row's document cannot be loaded.
+ */
+export type SalesDocumentCreationKeyLookup = {
+  documentKind: SalesDocumentCreationKeyKind
+  state: SalesDocumentCreationKeyState
+  document: SalesLookupDocument | null
+}
+
 /** Read-only `sales` reads for checkout (checkout spec §3.3, DI key `salesDocumentLookupService`). */
 export type SalesDocumentLookupService = {
   resolveOrderStatusEntryId(
@@ -62,6 +81,9 @@ export type SalesDocumentLookupService = {
   findPaymentByOperationKey(
     params: SalesDocumentLookupScope & { orderId: string; operationKey: string },
   ): Promise<SalesPaymentOperationKeyLookup | null>
+  findDocumentByCreationKey(
+    params: SalesDocumentLookupScope & { creationKey: string },
+  ): Promise<SalesDocumentCreationKeyLookup | null>
 }
 
 function requireScope(params: Partial<SalesDocumentLookupScope> | null | undefined): SalesDocumentLookupScope {
@@ -238,6 +260,18 @@ export function createSalesDocumentLookupService(deps: { em: EntityManager }): S
       )
       if (!entry) return null
       return { paymentId: entry.originalPaymentId, state: entry.paymentId ? 'live' : 'removed' }
+    },
+
+    async findDocumentByCreationKey(params) {
+      const scope = requireScope(params)
+      const creationKey = trimmedOrEmpty(params.creationKey)
+      if (!creationKey) return null
+      const entry = await findDocumentCreationKey(deps.em, { ...scope, creationKey }, { disableIdentityMap: true })
+      if (!entry) return null
+      const document = entry.state === 'created' && entry.documentId
+        ? await loadSalesLookupDocument(deps.em, entry.documentKind, entry.documentId, scope)
+        : null
+      return { documentKind: entry.documentKind, state: entry.state, document }
     },
   }
 }

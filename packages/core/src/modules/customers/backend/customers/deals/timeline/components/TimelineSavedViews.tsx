@@ -25,6 +25,7 @@ import {
   validateDealTimelineSavedViewForSave,
   type DealTimelineSavedView,
 } from '../../../../../lib/dealsTimelineSavedView'
+import type { DealStatusVocabulary } from '../../../../../lib/dealStatus'
 
 const logger = createLogger('customers').child({ component: 'TimelineSavedViews' })
 
@@ -74,6 +75,7 @@ export function timelineSavedViewSignature(view: DealTimelineSavedView): string 
 }
 
 export type TimelineSavedViewsProps = {
+  vocabulary?: DealStatusVocabulary
   currentView: DealTimelineSavedView
   onApply: (view: DealTimelineSavedView) => void
 }
@@ -87,7 +89,7 @@ export function TimelineSavedViews(props: TimelineSavedViewsProps): React.ReactE
   return perspectivesEnabled === true ? <TimelineSavedViewsContent {...props} /> : null
 }
 
-function TimelineSavedViewsContent({ currentView, onApply }: TimelineSavedViewsProps): React.ReactElement {
+function TimelineSavedViewsContent({ currentView, onApply, vocabulary }: TimelineSavedViewsProps): React.ReactElement {
   const t = useT()
   const queryClient = useQueryClient()
   const scopeVersion = useOrganizationScopeVersion()
@@ -204,7 +206,7 @@ function TimelineSavedViewsContent({ currentView, onApply }: TimelineSavedViewsP
     if (!isTimelineScopeCurrent(scopeVersion)) return
     const name = newName.trim()
     if (!name) return
-    const check = validateDealTimelineSavedViewForSave(currentView)
+    const check = validateDealTimelineSavedViewForSave(currentView, vocabulary)
     if (!check.ok) {
       setNameError(
         check.field === 'search'
@@ -230,7 +232,7 @@ function TimelineSavedViewsContent({ currentView, onApply }: TimelineSavedViewsP
     setSaving(true)
     setNameError(null)
     try {
-      const call = await save({ name, settings: buildDealTimelinePerspectiveSettings(currentView) })
+      const call = await save({ name, settings: buildDealTimelinePerspectiveSettings(currentView, vocabulary) })
       if (!isTimelineScopeCurrent(scopeVersion)) return
       const created = call.result?.perspective
       if (created?.id) setApplied({ id: created.id, signature: currentSignature })
@@ -244,7 +246,7 @@ function TimelineSavedViewsContent({ currentView, onApply }: TimelineSavedViewsP
     } finally {
       if (isTimelineScopeCurrent(scopeVersion)) setSaving(false)
     }
-  }, [currentSignature, currentView, duplicateMessage, handleWriteError, newName, reload, save, scopeVersion, t])
+  }, [currentSignature, currentView, duplicateMessage, handleWriteError, newName, reload, save, scopeVersion, t, vocabulary])
 
   const handleRename = React.useCallback(
     async (perspective: PerspectiveRecord) => {
@@ -332,7 +334,7 @@ function TimelineSavedViewsContent({ currentView, onApply }: TimelineSavedViewsP
 
   const handleActivate = React.useCallback(
     (perspective: PerspectiveRecord) => {
-      const parsed = parseDealTimelineSavedView(perspective.settings)
+      const parsed = parseDealTimelineSavedView(perspective.settings, vocabulary)
       if (parsed.droppedFields.length) {
         logger.warn('Timeline saved view had invalid fields; defaults applied', {
           perspectiveId: perspective.id,
@@ -342,7 +344,7 @@ function TimelineSavedViewsContent({ currentView, onApply }: TimelineSavedViewsP
       setApplied({ id: perspective.id, signature: timelineSavedViewSignature(parsed.view) })
       onApply(parsed.view)
     },
-    [onApply],
+    [onApply, vocabulary],
   )
 
   return (

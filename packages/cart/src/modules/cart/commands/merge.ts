@@ -12,6 +12,10 @@ import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { compareDecimals } from '@open-mercato/shared/lib/decimal'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { E } from '#generated/entities.ids.generated'
 
 import { CatalogProduct } from '@open-mercato/core/modules/catalog/data/entities'
@@ -33,6 +37,8 @@ import { CartLineMutationLockTimeoutError, withCartLineMutationLock } from '../l
 import { recordBasketMutationActivity } from '../lib/cartActivity'
 import { resolveCustomerSessionUserId } from '../lib/customerSession'
 import { assertCartCurrencyUnchanged, resolveCartCurrencyDecimalPlaces } from '../lib/exactPricing'
+import { releaseCartCodeReservations } from '../lib/sweepers'
+import type { CartCodeServiceLike } from '../lib/sweepers'
 import { emitCartEvent } from '../events'
 import { loadCartRepriceLines, prepareCartReprice } from './cart'
 import type { CartRepriceInput, CartRepricePlan, CartRepriceResult } from './cart'
@@ -388,8 +394,10 @@ function buildMergeOutcome(
         // §6a.2 whole-cart pass (trigger 2) to resolve, same as any other line's.
         flagState: sourceLine.flagState ?? null,
         configuration: sourceLine.configuration ?? null,
-        addedByActorType: 'merge' as const,
-        addedByActorId: null,
+        // Preserved rather than reset so line attribution survives a merge unchanged
+        // (assisted-selling §6.7: a rep/ai_agent/buyer line keeps its original actor).
+        addedByActorType: sourceLine.addedByActorType,
+        addedByActorId: sourceLine.addedByActorId ?? null,
         metadata: sourceLine.metadata ?? null,
       })
       nextLineNumber += 1
@@ -454,6 +462,24 @@ function assertMergeableCartStates(sessionCart: Cart, guestCart: Cart): void {
     (guestCart.status !== 'active' && guestCart.status !== 'abandoned')
   ) {
     throw notFound('[internal] cart not found')
+  }
+}
+
+const mergeLogger = createLogger('cart').child({ component: 'merge' })
+
+/**
+ * §12 (rev 10.1 — V9): the absorbed cart of a committed merge releases its code reservations by `cartId`.
+ * It never passes through the sweeps. Best effort: an unregistered `promotionCodeService` skips the release,
+ * and a failure is logged and reported and never fails the merge (promotions' TTL sweep is the safety net).
+ */
+async function releaseAbsorbedCartCodes(ctx: CommandRuntimeContext, em: EntityManager, absorbedCart: Cart): Promise<void> {
+  try {
+    const codeService = tryResolve<CartCodeServiceLike>(ctx.container, 'promotionCodeService')
+    if (!codeService) return
+    await releaseCartCodeReservations(em, codeService, absorbedCart, 'cart.merge')
+  } catch (error) {
+    mergeLogger.warn('cart.merge could not release the absorbed cart code reservations', { cartId: absorbedCart.id, err: error })
+    reportTelemetryError(error, { module: 'cart', code: 'cart.code_reservation_release_failed' })
   }
 }
 
@@ -688,6 +714,7 @@ const mergeCartCommand: CommandHandler<CartMergeInput, CartMergeResult> = {
     )
     if (!locked.decision || !locked.reprice) throw new Error('[internal] cart.merge finished without a merge decision')
     const { strategy, survivorCart, absorbedCart, outcome, newLines, mergeLog } = locked.decision
+    await releaseAbsorbedCartCodes(ctx, em, absorbedCart)
 
     const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
     // The SURVIVOR cart's own `cart.cart.updated` + indexing fires from the re-price's side
@@ -714,19 +741,23 @@ const mergeCartCommand: CommandHandler<CartMergeInput, CartMergeResult> = {
     await emitCartEvent('cart.cart.merged', {
       sourceCartId: absorbedCart.id,
       targetCartId: survivorCart.id,
+      tenantId: survivorCart.tenantId,
+      organizationId: survivorCart.organizationId,
       kind: 'basket',
       mergeLogId: mergeLog.id,
       strategy,
       proposalCartId: null,
       customerId: survivorCart.customerId ?? null,
       customerUserId: survivorCart.customerUserId ?? null,
-    })
+    }, { persistent: true, ...organizationEventScope(survivorCart) })
     if (strategy === 'replace') {
       await emitCartEvent('cart.cart.adopted', {
         cartId: survivorCart.id,
+        tenantId: survivorCart.tenantId,
+        organizationId: survivorCart.organizationId,
         customerId: survivorCart.customerId ?? null,
         customerUserId: survivorCart.customerUserId ?? null,
-      })
+      }, { persistent: true, ...organizationEventScope(survivorCart) })
     }
 
     await locked.reprice.emitSideEffects()

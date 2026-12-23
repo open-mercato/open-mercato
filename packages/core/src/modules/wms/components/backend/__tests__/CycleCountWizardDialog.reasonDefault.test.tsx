@@ -17,7 +17,10 @@ const UUID_USER = '99999999-9999-4999-8999-999999999999'
 
 const REASON_PLACEHOLDER = 'Optional — leave empty to record “Cycle count”'
 
-const mockT = (_key: string, fallback: string) => fallback ?? _key
+const mockT = jest.fn((key: string, fallback: string, vars?: Record<string, string | number>) =>
+  (fallback ?? key).replace(/\{(\w+)\}/g, (match, name: string) =>
+    vars && name in vars ? String(vars[name]) : match,
+  ))
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
   useT: () => mockT,
 }))
@@ -88,6 +91,7 @@ jest.mock('../inventoryMutationLoaders', () => {
     loadAssigneeOptions: jest.fn(async () => ({ options: [], canListUsers: true })),
     loadCatalogVariantOptions: jest.fn(async () => []),
     loadLotOptionsForBalanceLocation: jest.fn(async () => []),
+    loadInventoryProfileForVariant: jest.fn(async () => null),
     resolveWarehouseLabel: jest.fn(async () => null),
     resolveZoneLabel: jest.fn(async () => null),
     resolveLocationLabel: jest.fn(async () => null),
@@ -115,8 +119,14 @@ const access = {
   canRelease: true,
 } as unknown as React.ComponentProps<typeof CycleCountWizardDialog>['access']
 
-async function advanceToReviewStep(countedQuantity = '0'): Promise<HTMLTextAreaElement> {
+async function advanceToReviewStep(countedQuantity = '0', assigneeId?: string): Promise<HTMLTextAreaElement> {
   render(<CycleCountWizardDialog open onOpenChange={jest.fn()} access={access} />)
+
+  if (assigneeId) {
+    fireEvent.change(await screen.findByPlaceholderText('Select assignee'), {
+      target: { value: assigneeId },
+    })
+  }
 
   fireEvent.change(screen.getByPlaceholderText('Select warehouse'), {
     target: { value: UUID_WAREHOUSE },
@@ -262,5 +272,136 @@ describe('CycleCountWizardDialog reason field (issue #11174)', () => {
     } finally {
       loadOnHand.mockResolvedValue('0')
     }
+  })
+})
+
+describe('CycleCountWizardDialog success flash (issue #11692)', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+    ;(fetchCycleCountOnHand as jest.Mock).mockResolvedValue('0')
+  })
+
+  async function commitAndReadSuccessFlash(): Promise<string> {
+    fireEvent.click(screen.getByRole('button', { name: 'Commit & count next' }))
+    await waitFor(() =>
+      expect((flash as jest.Mock).mock.calls.some(([, kind]) => kind === 'success')).toBe(true),
+    )
+    return String((flash as jest.Mock).mock.calls.find(([, kind]) => kind === 'success')?.[0])
+  }
+
+  it('shows the adjustment the server recorded when it differs from the loaded variance', async () => {
+    ;(apiCall as jest.Mock).mockResolvedValue({
+      ok: true,
+      result: { ok: true, adjustmentDelta: '-4', movementId: 'movement-1' },
+      response: { ok: true, status: 200 },
+    })
+    await advanceToReviewStep()
+
+    expect(await commitAndReadSuccessFlash()).toBe('Cycle count posted (-4)')
+  })
+
+  it('falls back to the loaded variance when the response has no adjustment', async () => {
+    ;(fetchCycleCountOnHand as jest.Mock).mockResolvedValue('2')
+    ;(apiCall as jest.Mock).mockResolvedValue({
+      ok: true,
+      result: { ok: true },
+      response: { ok: true, status: 200 },
+    })
+    await advanceToReviewStep()
+
+    expect(await commitAndReadSuccessFlash()).toBe('Cycle count posted (-2)')
+  })
+})
+
+describe('CycleCountWizardDialog reference id per posted line (issue #11344)', () => {
+  const commit = () => fireEvent.click(screen.getByRole('button', { name: 'Commit & count next' }))
+  const postedReferenceIds = () =>
+    (apiCall as jest.Mock).mock.calls
+      .filter(([url]) => url === '/api/wms/inventory/cycle-count')
+      .map(([, init]) => (JSON.parse((init as { body: string }).body) as { referenceId?: string }).referenceId)
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    ;(apiCall as jest.Mock).mockResolvedValue({
+      ok: true,
+      result: { ok: true, adjustmentDelta: '0', movementId: null },
+      response: { ok: true, status: 200 },
+    })
+  })
+
+  it('keeps the reference id across a failed post and sends a new one for the next line', async () => {
+    ;(apiCall as jest.Mock).mockRejectedValueOnce(new Error('network'))
+    await advanceToReviewStep()
+    commit()
+    await waitFor(() => expect(postedReferenceIds()).toHaveLength(1))
+    await waitFor(() =>
+      expect((screen.getByRole('button', { name: 'Commit & count next' }) as HTMLButtonElement).disabled).toBe(false),
+    )
+    commit()
+    await waitFor(() => expect(postedReferenceIds()).toHaveLength(2))
+
+    await screen.findByPlaceholderText('Select lot (optional)')
+    fireEvent.change(screen.getByPlaceholderText('Search variant or SKU'), { target: { value: UUID_VARIANT } })
+    fireEvent.change(screen.getByPlaceholderText('Select location'), { target: { value: UUID_LOCATION } })
+    await waitFor(() =>
+      expect((screen.getByRole('button', { name: 'Review variances' }) as HTMLButtonElement).disabled).toBe(false),
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Review variances' }))
+    await screen.findByPlaceholderText(REASON_PLACEHOLDER)
+    commit()
+    await waitFor(() => expect(postedReferenceIds()).toHaveLength(3))
+
+    const [failed, retried, nextLine] = postedReferenceIds()
+    expect(retried).toBe(failed)
+    expect(nextLine).not.toBe(retried)
+  })
+})
+
+describe('CycleCountWizardDialog success flash (issue #11344)', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+  })
+
+  it('reports the server adjustmentDelta from a replay, not the preview variance', async () => {
+    ;(apiCall as jest.Mock).mockResolvedValue({
+      ok: true,
+      result: { ok: true, adjustmentDelta: '2', movementId: 'movement-replayed' },
+      response: { ok: true, status: 200 },
+    })
+
+    await advanceToReviewStep('5')
+    fireEvent.click(screen.getByRole('button', { name: 'Commit & count next' }))
+
+    await waitFor(() =>
+      expect(mockT).toHaveBeenCalledWith(
+        'wms.backend.inventory.cycleCount.flash.success',
+        'Cycle count posted ({delta})',
+        { delta: '+2' },
+      ),
+    )
+    expect(flash).toHaveBeenCalledWith('Cycle count posted (+2)', 'success')
+  })
+})
+
+describe('CycleCountWizardDialog performedBy', () => {
+  const UUID_ASSIGNEE = '88888888-8888-4888-8888-888888888888'
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    ;(apiCall as jest.Mock).mockResolvedValue({
+      ok: true,
+      result: { ok: true, adjustmentDelta: '0', movementId: null },
+      response: { ok: true, status: 200 },
+    })
+  })
+
+  it('AC-1: posts the signed-in user as performedBy and keeps a different assignee only in the setup metadata', async () => {
+    await advanceToReviewStep('0', UUID_ASSIGNEE)
+    fireEvent.click(screen.getByRole('button', { name: 'Commit & count next' }))
+
+    await waitFor(() => expect(postedPayloads()).toHaveLength(1))
+    const payload = postedPayload()
+    expect(payload.performedBy).toBe(UUID_USER)
+    expect((payload.metadata as { setup?: { assigneeId?: string } } | undefined)?.setup?.assigneeId).toBe(UUID_ASSIGNEE)
   })
 })

@@ -14,6 +14,13 @@ import {
   type DisconnectChannelResult,
 } from '../../../../../commands/disconnect-channel'
 import { CommunicationChannel } from '../../../../../data/entities'
+import { channelOrgScopeWhereFromFilter } from '../../../../../lib/access-control'
+import {
+  buildChannelCommandOrgContext,
+  isOutOfScopeOrglessPersonalChannel,
+  resolveChannelRequestOrgScope,
+  withScopedAuthOrg,
+} from '../../../../../lib/request-org-scope'
 import { validateRouteMutationGuard } from '../../../../../lib/route-mutation-guard'
 
 export const metadata = {
@@ -41,22 +48,26 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
     return NextResponse.json({ error: translate('api.errors.unauthorized', 'Unauthorized') }, { status: 401 })
   }
 
-  const organizationId = auth.orgId ?? null
   const container = await createRequestContainer()
-  const scope = { tenantId: auth.tenantId, organizationId }
+  const orgScope = await resolveChannelRequestOrgScope({ container, auth, request: req })
+  if (!orgScope.ok) return orgScope.response
+  if (orgScope.isEmpty) return channelNotFound()
+  const { orgFilter, organizationId } = orgScope
   const channel = await findOneWithDecryption(
     container.resolve<EntityManager>('em').fork(),
     CommunicationChannel,
-    { id, ...scope, userId: auth.sub, deletedAt: null },
-    { fields: ['id'] },
-    scope,
+    { id, tenantId: auth.tenantId, ...channelOrgScopeWhereFromFilter(orgFilter), userId: auth.sub, deletedAt: null },
+    { fields: ['id', 'organizationId', 'channelType', 'userId'] },
+    { tenantId: auth.tenantId, organizationId },
   )
-  if (!channel) return channelNotFound()
+  if (!channel || isOutOfScopeOrglessPersonalChannel(channel, orgScope)) return channelNotFound()
+  const channelOrgId = (channel as { organizationId?: string | null }).organizationId ?? null
+  const scope = { tenantId: auth.tenantId, organizationId: channelOrgId }
 
   const guard = await validateRouteMutationGuard({
     container,
     req,
-    auth,
+    auth: withScopedAuthOrg(auth, channelOrgId),
     input: {
       resourceKind: 'communication_channels.channel',
       resourceId: id,
@@ -76,9 +87,7 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
         ctx: {
           container,
           auth,
-          organizationScope: null,
-          selectedOrganizationId: organizationId,
-          organizationIds: organizationId ? [organizationId] : null,
+          ...buildChannelCommandOrgContext(orgScope, channelOrgId ?? organizationId),
         },
       },
     )
@@ -116,10 +125,12 @@ export const openApi = {
       summary: 'Disconnect the signed-in user’s channel and retain imported mail',
       responses: [
         { status: 204, description: 'Channel disconnected or already disconnected' },
-        { status: 400, description: 'Invalid channel ID' },
+        { status: 400, description: 'Invalid channel ID or organization scope' },
         { status: 401, description: 'Unauthorized' },
         { status: 404, description: 'Channel not found or not owned by the caller' },
       ],
     },
   },
 }
+
+export default POST

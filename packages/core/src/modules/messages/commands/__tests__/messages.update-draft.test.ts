@@ -180,7 +180,7 @@ describe('messages.messages.update_draft command send transition', () => {
     expect(emitMessagesEventMock).toHaveBeenCalledWith(
       'messages.message.sent',
       expect.objectContaining({ messageId }),
-      { persistent: true },
+      { persistent: true, tenantId, organizationId },
     )
   })
 
@@ -212,7 +212,7 @@ describe('messages.messages.update_draft command send transition', () => {
     expect(emitMessagesEventMock).toHaveBeenCalledWith(
       'messages.message.sent',
       expect.objectContaining({ messageId, sendViaEmail: false }),
-      { persistent: true },
+      { persistent: true, tenantId, organizationId },
     )
   })
 
@@ -326,7 +326,7 @@ describe('messages.messages.update_draft command send transition', () => {
         tenantId,
         organizationId,
       }),
-      { persistent: true },
+      { persistent: true, tenantId, organizationId },
     )
     expect(emFork.flush.mock.invocationCallOrder[0]).toBeLessThan(
       emitMessagesEventMock.mock.invocationCallOrder[0],
@@ -500,7 +500,7 @@ describe('messages.messages.update_draft command send transition', () => {
         sendViaEmail: true,
         externalEmail: 'external@example.com',
       }),
-      { persistent: true },
+      { persistent: true, tenantId, organizationId },
     )
   })
 
@@ -522,7 +522,7 @@ describe('messages.messages.update_draft command send transition', () => {
         messageId,
         sendViaEmail: false,
       }),
-      { persistent: true },
+      { persistent: true, tenantId, organizationId },
     )
   })
 })

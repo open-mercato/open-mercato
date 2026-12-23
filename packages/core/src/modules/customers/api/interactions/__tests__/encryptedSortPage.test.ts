@@ -1,4 +1,4 @@
-import { matchesDecryptedSearch, resolveEncryptedSearchMaxRows, resolveEncryptedSortPage } from '../encryptedSortPage'
+import { matchesDecryptedActor, matchesDecryptedSearch, resolveEncryptedSearchMaxRows, resolveEncryptedSortPage } from '../encryptedSortPage'
 
 const namesById: Record<string, string> = {
   '1': 'cipher-a', '2': 'cipher-b', '3': 'cipher-c', '4': 'cipher-d', '5': 'cipher-e',
@@ -172,4 +172,12 @@ describe('resolveEncryptedSearchMaxRows', () => {
     process.env.OM_ENCRYPTED_SEARCH_MAX_ROWS = 'nonsense'
     expect(resolveEncryptedSearchMaxRows()).toBe(5000)
   })
+})
+
+test('matches internal participants in decrypted JSON text and decoded JSONB', () => {
+  const participants = [{ userId: 'ACTOR' }]
+  expect(matchesDecryptedActor({ participants: JSON.stringify(participants) }, 'actor')).toBe(true)
+  expect(matchesDecryptedActor({ participants }, 'actor')).toBe(true)
+  expect(matchesDecryptedActor({ participants: '[invalid' }, 'actor')).toBe(false)
+  expect(matchesDecryptedActor({ participants: '[{"email":"actor"}]' }, 'actor')).toBe(false)
 })

@@ -1,4 +1,5 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import type { CustomEntityPrivacyPolicy } from '@open-mercato/shared/modules/entities'
 import { CustomEntity } from '../data/entities'
 
 export type UpsertEntityOptions = {
@@ -8,6 +9,7 @@ export type UpsertEntityOptions = {
   tenantId?: string | null
   showInSidebar?: boolean
   accessRestricted?: boolean
+  privacyPolicy?: CustomEntityPrivacyPolicy | null
   labelField?: string | null
   defaultEditor?: string | null
   isActive?: boolean
@@ -17,6 +19,13 @@ export type UpsertEntityOptions = {
 
 export type UpsertCustomEntityResult = 'created' | 'updated' | 'unchanged'
 
+function privacyPolicyEqual(
+  left: CustomEntityPrivacyPolicy | null | undefined,
+  right: CustomEntityPrivacyPolicy | null | undefined,
+): boolean {
+  return JSON.stringify(left ?? null) === JSON.stringify(right ?? null)
+}
+
 /**
  * Ensure a logical (virtual) entity exists in the DB. If present, updates label/description.
  * Use from module code (e.g., during CLI install/seed or module bootstrap).
@@ -25,6 +34,7 @@ export type UpsertCustomEntityResult = 'created' | 'updated' | 'unchanged'
  */
 export async function upsertCustomEntity(em: EntityManager, entityId: string, opts: UpsertEntityOptions): Promise<UpsertCustomEntityResult> {
   const where: any = { entityId, organizationId: opts.organizationId ?? null, tenantId: opts.tenantId ?? null }
+  const hasExplicitPrivacyPolicy = opts.privacyPolicy !== undefined
   const desired = {
     label: opts.label,
     description: opts.description ?? null,
@@ -33,6 +43,7 @@ export async function upsertCustomEntity(em: EntityManager, entityId: string, op
     accessRestricted: !!opts.accessRestricted,
     labelField: opts.labelField ?? null,
     defaultEditor: opts.defaultEditor ?? null,
+    ...(hasExplicitPrivacyPolicy ? { privacyPolicyJson: opts.privacyPolicy ?? null } : {}),
   }
   const dryRun = opts.dryRun === true
   const createOnly = opts.createOnly === true
@@ -45,6 +56,9 @@ export async function upsertCustomEntity(em: EntityManager, entityId: string, op
     ent.accessRestricted = desired.accessRestricted
     ent.labelField = desired.labelField
     ent.defaultEditor = desired.defaultEditor
+    if (hasExplicitPrivacyPolicy && ent.privacyPolicyJson == null) {
+      ent.privacyPolicyJson = opts.privacyPolicy ?? null
+    }
     ent.updatedAt = new Date()
     if (ent.deletedAt) ent.deletedAt = null
   }
@@ -57,6 +71,7 @@ export async function upsertCustomEntity(em: EntityManager, entityId: string, op
     if ((ent.accessRestricted ?? false) !== desired.accessRestricted) return true
     if ((ent.labelField ?? null) !== desired.labelField) return true
     if ((ent.defaultEditor ?? null) !== desired.defaultEditor) return true
+    if (hasExplicitPrivacyPolicy && ent.privacyPolicyJson == null && !privacyPolicyEqual(ent.privacyPolicyJson, opts.privacyPolicy)) return true
     if (ent.deletedAt != null) return true
     return false
   }

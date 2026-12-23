@@ -43,6 +43,7 @@ import {
 } from './CompletePutawayTaskDialog'
 import {
   canShowPutawayCompleteAction,
+  canShowPutawayStartAction,
   formatAgingLabel,
   mapPutawayQueueSortDir,
   mapPutawayQueueSortField,
@@ -316,15 +317,14 @@ function ScopedPutawayQueue({ scopeVersion }: { scopeVersion: number }) {
 
   const handleStart = React.useCallback(
     async (row: PutawayTaskRow) => {
-      if (!access.organizationId || !access.tenantId) return
+      const body: Record<string, unknown> = {}
+      if (access.organizationId) body.organizationId = access.organizationId
+      if (access.tenantId) body.tenantId = access.tenantId
       try {
         const result = await postTaskAction(
           row.id,
           'start',
-          {
-            organizationId: access.organizationId,
-            tenantId: access.tenantId,
-          },
+          body,
           resolveRowUpdatedAt(row),
         )
         if (result === 'conflict') return
@@ -333,7 +333,7 @@ function ScopedPutawayQueue({ scopeVersion }: { scopeVersion: number }) {
         flashMutationError(error, t('wms.backend.putaway.errors.action', 'Failed to update putaway task.'), t)
       }
     },
-    [access, postTaskAction, resolveRowUpdatedAt, t],
+    [access.organizationId, access.tenantId, postTaskAction, resolveRowUpdatedAt, t],
   )
 
   const handleCancel = React.useCallback(
@@ -486,12 +486,17 @@ function ScopedPutawayQueue({ scopeVersion }: { scopeVersion: number }) {
       if (status !== 'open' && status !== 'in_progress') return null
 
       const isAssignee = Boolean(access.userId && row.assigned_to === access.userId)
+      const canStart = canShowPutawayStartAction({
+        canManagePutaway: access.canManagePutaway,
+        canAdjustInventory: access.canAdjust,
+        isAssignee,
+      })
       const canComplete = canShowPutawayCompleteAction({
         canManagePutaway: access.canManagePutaway,
         canAdjustInventory: access.canAdjust,
         isAssignee,
       })
-      if (!access.canManagePutaway && !canComplete) return null
+      if (!access.canManagePutaway && !canStart && !canComplete) return null
 
       const items = []
       if (access.canManagePutaway) {
@@ -507,13 +512,13 @@ function ScopedPutawayQueue({ scopeVersion }: { scopeVersion: number }) {
             onSelect: () => void handleAssignSelf(row),
           })
         }
-        if (status === 'open') {
-          items.push({
-            id: 'start',
-            label: t('wms.backend.putaway.actions.start', 'Start'),
-            onSelect: () => void handleStart(row),
-          })
-        }
+      }
+      if (status === 'open' && canStart) {
+        items.push({
+          id: 'start',
+          label: t('wms.backend.putaway.actions.start', 'Start'),
+          onSelect: () => void handleStart(row),
+        })
       }
       if (canComplete) {
         items.push({
@@ -622,39 +627,41 @@ function ScopedPutawayQueue({ scopeVersion }: { scopeVersion: number }) {
               </Select>
             </div>
 
-            <DataTable
-              embedded
-              columns={columns}
-              data={tasksQuery.data.items}
-              isLoading={tasksQuery.isLoading || (tasksQuery.isPlaceholderData && tasksQuery.isFetching)}
-              entityId={E.wms.putaway_task}
-              sortable
-              manualSorting
-              sorting={sorting}
-              onSortingChange={(next) => {
-                setSorting(next)
-                setPage(1)
-              }}
-              rowActions={rowActions}
-              pagination={{
-                page,
-                pageSize: 50,
-                total: tasksQuery.data.total,
-                totalPages: tasksQuery.data.totalPages,
-                totalIsCapped: tasksQuery.data?.totalIsCapped === true,
-                onPageChange: setPage,
-              }}
-              perspective={{ tableId: extensionPoints.hosts.putawayTasksTable.tableId }}
-              emptyState={
-                <EmptyState
-                  title={t('wms.backend.putaway.empty.title', 'No putaway tasks')}
-                  description={t(
-                    'wms.backend.putaway.empty.description',
-                    'Tasks appear after ASN lines are received with QC pass.',
-                  )}
-                />
-              }
-            />
+            <div className="min-w-0 overflow-x-auto" data-testid="putaway-tasks-table-scroll">
+              <DataTable
+                embedded
+                columns={columns}
+                data={tasksQuery.data.items}
+                isLoading={tasksQuery.isLoading || (tasksQuery.isPlaceholderData && tasksQuery.isFetching)}
+                entityId={E.wms.putaway_task}
+                sortable
+                manualSorting
+                sorting={sorting}
+                onSortingChange={(next) => {
+                  setSorting(next)
+                  setPage(1)
+                }}
+                rowActions={rowActions}
+                pagination={{
+                  page,
+                  pageSize: 50,
+                  total: tasksQuery.data.total,
+                  totalPages: tasksQuery.data.totalPages,
+                  totalIsCapped: tasksQuery.data?.totalIsCapped === true,
+                  onPageChange: setPage,
+                }}
+                perspective={{ tableId: extensionPoints.hosts.putawayTasksTable.tableId }}
+                emptyState={
+                  <EmptyState
+                    title={t('wms.backend.putaway.empty.title', 'No putaway tasks')}
+                    description={t(
+                      'wms.backend.putaway.empty.description',
+                      'Tasks appear after ASN lines are received with QC pass.',
+                    )}
+                  />
+                }
+              />
+            </div>
           </section>
         ) : null}
       </PageBody>
@@ -671,7 +678,7 @@ function ScopedPutawayQueue({ scopeVersion }: { scopeVersion: number }) {
           onSuccess={() => void refreshTasks()}
         />
       ) : null}
-      {access.canAdjust ? (
+      {access.canManagePutaway || access.canAdjust ? (
         <CompletePutawayTaskDialog
           open={completeOpen}
           onOpenChange={setCompleteOpen}

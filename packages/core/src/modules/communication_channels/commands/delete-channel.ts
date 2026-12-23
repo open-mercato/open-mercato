@@ -1,3 +1,4 @@
+import { assertOptimisticLock } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
@@ -5,6 +6,7 @@ import { registerCommand } from '@open-mercato/shared/lib/commands'
 import { extractUndoPayload as extractSharedUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CommunicationChannel } from '../data/entities'
+import { clearChannelInboxStatesForChannel } from '../lib/clear-channel-inbox-states'
 import {
   captureChannelRestoreRecord,
   parseChannelRestoreRecord,
@@ -14,11 +16,13 @@ import {
 import { pushUnregister } from './push-unregister'
 import { emitCommunicationChannelsEvent } from '../events'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { bumpChannelLifecycleGeneration } from '../lib/lifecycle-generation'
 
 const logger = createLogger('communication_channels').child({ component: 'delete-channel' })
 
 const deleteChannelSchema = z.object({
   channelId: z.string().uuid(),
+  expectedUpdatedAt: z.string().nullable().optional(),
   userId: z.string().uuid(),
   scope: z.object({
     tenantId: z.string().uuid(),
@@ -95,6 +99,13 @@ const deleteChannelCommand: CommandHandler<DeleteChannelInput, DeleteChannelResu
       return { status: 'not_owner', reason: 'channel is not owned by the current user' }
     }
 
+    assertOptimisticLock({
+      resourceKind: 'communication_channels.channel',
+      resourceId: channel.id,
+      expected: input.expectedUpdatedAt ?? null,
+      current: channel.updatedAt ?? null,
+    })
+
     // Tear down provider-side push delivery before the soft-delete, while
     // credentials are still resolvable. Best-effort — failures are logged inside
     // pushUnregister and never re-raised.
@@ -115,9 +126,16 @@ const deleteChannelCommand: CommandHandler<DeleteChannelInput, DeleteChannelResu
     }
 
     const restoreRecord = await captureChannelRestoreRecord(em, channel)
-    channel.deletedAt = new Date()
     channel.isPrimary = false
+    bumpChannelLifecycleGeneration(channel, { deletedAt: new Date() })
     await em.flush()
+
+    await clearChannelInboxStatesForChannel(ctx, em, {
+      channelId: channel.id,
+      tenantId: input.scope.tenantId,
+      organizationId: input.scope.organizationId ?? null,
+      channelOrganizationId: channel.organizationId ?? input.scope.organizationId ?? null,
+    })
 
     // Emit AFTER flush so subscribers observe the committed soft-delete.
     // Lifecycle parity with `disconnect` (which emits `channel.disconnected`) so
@@ -159,7 +177,21 @@ const deleteChannelCommand: CommandHandler<DeleteChannelInput, DeleteChannelResu
     const snapshot = extractSnapshotFromLog(logEntry)
     if (!snapshot || !snapshot.tenantId) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    await restoreDeletedChannel(em, { ...snapshot, tenantId: snapshot.tenantId })
+    const restored = await restoreDeletedChannel(em, { ...snapshot, tenantId: snapshot.tenantId })
+    if (restored) {
+      await emitCommunicationChannelsEvent(
+        'communication_channels.channel.connected',
+        {
+          channelId: restored.id,
+          providerKey: restored.providerKey,
+          channelType: restored.channelType,
+          userId: restored.userId ?? null,
+          tenantId: restored.tenantId,
+          organizationId: restored.organizationId ?? null,
+        },
+        { persistent: true },
+      )
+    }
   },
 }
 

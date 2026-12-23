@@ -126,8 +126,8 @@ export const enabledModules: ModuleEntry[] = [
   { id: 'currencies', from: '@open-mercato/core' },
   { id: 'finance_previews', from: '@app' },
   { id: 'ledger', from: '@open-mercato/ledger' },
-  { id: 'sales_invoices_gl_posting', from: '@open-mercato/ledger' },
-  { id: 'journal_entry_line_dimensions', from: '@open-mercato/ledger' },
+  { id: 'ledger_invoices', from: '@open-mercato/ledger' },
+  { id: 'ledger_dimensions', from: '@open-mercato/ledger' },
   { id: 'planner', from: '@open-mercato/core' },
   { id: 'resources', from: '@open-mercato/core' },
   { id: 'staff', from: '@open-mercato/core' },
@@ -142,6 +142,9 @@ export const enabledModules: ModuleEntry[] = [
   // (Slack, WhatsApp, Email) to the unified Messages inbox. Provider packages
   // (channel-slack, channel-whatsapp, future email providers) register adapters here.
   { id: 'communication_channels', from: '@open-mercato/core' },
+  // Provider-neutral Calendar Sync Hub (MIT OSS) — bidirectional calendar sync,
+  // privacy redaction, CRM promotion, and calendar-provider.v1 registry.
+  { id: 'calendar_sync', from: '@open-mercato/calendar-sync' },
   // Push notification rails — `push` delivery strategy + delivery log + send-push worker.
   // Fans out to `devices` tokens and sends through the `communication_channels` hub.
   { id: 'push_notifications', from: '@open-mercato/core' },
@@ -257,6 +260,10 @@ if (parseBooleanWithDefault(process.env.OM_ENABLE_STORAGE_S3, false)) {
   enabledModules.push({ id: 'storage_s3', from: '@open-mercato/storage-s3' })
 }
 
+if (parseBooleanWithDefault(process.env.OM_ENABLE_PRODUCT_CONFIGURATOR, false)) {
+  enabledModules.push({ id: 'product_configurator', from: '@open-mercato/product-configurator' })
+}
+
 const enterpriseModulesEnabled = parseBooleanWithDefault(process.env.OM_ENABLE_ENTERPRISE_MODULES, false)
 const enterpriseSsoEnabled = parseBooleanWithDefault(process.env.OM_ENABLE_ENTERPRISE_MODULES_SSO, false)
 const enterpriseSecurityEnabled = parseBooleanWithDefault(process.env.OM_ENABLE_ENTERPRISE_MODULES_SECURITY, false)
@@ -293,6 +300,10 @@ if (enterpriseModulesEnabled && enterpriseAgentsEnabled) {
   enabledModules.push({ id: 'agent_examples', from: '@app' })
 }
 
+if (enterpriseModulesEnabled && enterpriseAgentsEnabled && parseBooleanWithDefault(process.env.OM_ENABLE_ENTERPRISE_MODULES_ELEVENLABS, false)) {
+  enabledModules.push({ id: 'elevenlabs', from: '@open-mercato/enterprise-elevenlabs' })
+}
+
 if (enterpriseModulesEnabled && parseBooleanWithDefault(process.env.OM_ENABLE_ENTERPRISE_MODULES_BACKUPS, false)) {
   enabledModules.push({ id: 'backups', from: '@open-mercato/enterprise' })
 }
@@ -307,4 +318,9 @@ if (enterpriseModulesEnabled && parseBooleanWithDefault(process.env.OM_ENABLE_EN
 
 if (enterpriseModulesEnabled && parseBooleanWithDefault(process.env.OM_ENABLE_ENTERPRISE_MODULES_ENCRYPTION_KEYS, true)) {
   enabledModules.push({ id: 'encryption_keys', from: '@open-mercato/enterprise' })
+}
+
+if (enterpriseModulesEnabled) {
+  // Enterprise Google Calendar provider for the OSS calendar_sync hub.
+  enabledModules.push({ id: 'channel_google_calendar', from: '@open-mercato/enterprise-channel-google-calendar' })
 }

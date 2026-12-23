@@ -149,21 +149,34 @@ export async function GET(req: Request) {
       : new Map()
 
     const service = container.resolve('catalogOmnibusService') as CatalogOmnibusService
-    const block = await service.resolveOmnibusBlock(
+    const config = await service.getConfig({ tenantId, organizationId })
+    const channelConfig = query.channelId ? config?.channels[query.channelId] : undefined
+    const previewConfig = config ? {
+      ...config,
+      defaultPresentedPriceKindId: query.priceKindId,
+      channels: query.channelId && channelConfig ? {
+        ...config.channels,
+        [query.channelId]: { ...channelConfig, presentedPriceKindId: query.priceKindId },
+      } : config.channels,
+    } : null
+    const [block] = await service.resolveOmnibusBlocks(
       em,
-      {
-        tenantId,
-        organizationId,
-        productId,
-        variantId: query.variantId ?? null,
-        offerId: query.offerId ?? null,
-        channelId: query.channelId ?? null,
-        priceKindId: query.priceKindId,
-        currencyCode: query.currencyCode,
-        isStorefront: false,
-      },
-      presentedPrice ? presentedEntries.get(presentedPrice.id) ?? null : null,
-      priceKind.isPromotion === true,
+      [{
+        context: {
+          tenantId,
+          organizationId,
+          productId,
+          variantId: query.variantId ?? null,
+          offerId: query.offerId ?? null,
+          channelId: query.channelId ?? null,
+          priceKindId: query.priceKindId,
+          currencyCode: query.currencyCode,
+          isStorefront: false,
+        },
+        presentedEntry: presentedPrice ? presentedEntries.get(presentedPrice.id) ?? null : null,
+        priceKindIsPromotion: priceKind.isPromotion === true,
+      }],
+      { scope: { tenantId, organizationId }, value: previewConfig },
     )
     return NextResponse.json(serializeCatalogOmnibusBlock(block))
   } catch (err) {

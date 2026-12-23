@@ -27,7 +27,7 @@ import { buildPortalUrlPattern } from '../../../../lib/portalUrl'
 type UserDetail = {
   id: string
   tenantId?: string
-  organizationId?: string
+  organizationId?: string | null
   displayName: string
   email: string
   emailVerifiedAt: string | null
@@ -57,15 +57,25 @@ function ResetPasswordDialog({
   onOpenChange,
   userId,
   onRunMutation,
+  triggerRef,
 }: {
   open: boolean
   onOpenChange: (next: boolean) => void
   userId: string
   onRunMutation: <T>(operation: () => Promise<T>) => Promise<T>
+  triggerRef?: React.RefObject<HTMLButtonElement | null>
 }) {
   const t = useT()
   const [newPassword, setNewPassword] = React.useState('')
   const [isSubmitting, setIsSubmitting] = React.useState(false)
+  const wasOpenRef = React.useRef(false)
+
+  React.useEffect(() => {
+    if (wasOpenRef.current && !open && triggerRef?.current) {
+      triggerRef.current.focus()
+    }
+    wasOpenRef.current = open
+  }, [open, triggerRef])
 
   const handleSubmit = React.useCallback(async (event: React.FormEvent) => {
     event.preventDefault()
@@ -110,7 +120,15 @@ function ResetPasswordDialog({
 
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!next) setNewPassword(''); onOpenChange(next) }}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent
+        className="sm:max-w-md"
+        onCloseAutoFocus={(event) => {
+          if (triggerRef?.current) {
+            event.preventDefault()
+            triggerRef.current.focus()
+          }
+        }}
+      >
         <DialogHeader>
           <DialogTitle>{t('customer_accounts.admin.detail.resetPassword.title', 'Reset Password')}</DialogTitle>
         </DialogHeader>
@@ -145,10 +163,197 @@ function ResetPasswordDialog({
   )
 }
 
+function ChangeEmailDialog({
+  open,
+  onOpenChange,
+  userId,
+  currentEmail,
+  updatedAt,
+  onRunMutation,
+  onSuccess,
+  triggerRef,
+}: {
+  open: boolean
+  onOpenChange: (next: boolean) => void
+  userId: string
+  currentEmail: string
+  updatedAt: string | null
+  onRunMutation: <T>(operation: () => Promise<T>, mutationPayload?: Record<string, unknown>) => Promise<T>
+  onSuccess: (next: { email: string; updatedAt: string | null }) => void
+  triggerRef?: React.RefObject<HTMLButtonElement | null>
+}) {
+  const t = useT()
+  const [newEmail, setNewEmail] = React.useState('')
+  const [formError, setFormError] = React.useState<string | null>(null)
+  const [isSubmitting, setIsSubmitting] = React.useState(false)
+  const wasOpenRef = React.useRef(false)
+
+  React.useEffect(() => {
+    if (wasOpenRef.current && !open && triggerRef?.current) {
+      triggerRef.current.focus()
+    }
+    wasOpenRef.current = open
+  }, [open, triggerRef])
+
+  const handleClose = React.useCallback((next: boolean) => {
+    if (!next) {
+      setNewEmail('')
+      setFormError(null)
+    }
+    onOpenChange(next)
+  }, [onOpenChange])
+
+  const handleSubmit = React.useCallback(async (event: React.FormEvent) => {
+    event.preventDefault()
+    const trimmed = newEmail.trim()
+    if (!trimmed) {
+      const msg = t('customer_accounts.admin.detail.changeEmail.error.required', 'New email address is required')
+      setFormError(msg)
+      flash(msg, 'error')
+      return
+    }
+    if (trimmed.toLowerCase() === currentEmail.toLowerCase().trim()) {
+      const msg = t('customer_accounts.admin.detail.changeEmail.error.unchanged', 'New email address must be different from the current email address')
+      setFormError(msg)
+      flash(msg, 'error')
+      return
+    }
+    setFormError(null)
+    setIsSubmitting(true)
+    try {
+      await onRunMutation(async () => {
+        const call = await withScopedApiRequestHeaders(
+          buildOptimisticLockHeader(updatedAt),
+          () => apiCall<{ ok: boolean; email?: string; updatedAt?: string | null; code?: string; error?: string }>(
+            `/api/customer_accounts/admin/users/${encodeURIComponent(userId)}/change-email`,
+            {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ email: trimmed }),
+            },
+          ),
+        )
+        if (!call.ok) {
+          const code = call.result?.code
+          if (code !== 'customer_accounts.email_taken' && code !== 'customer_accounts.user_anonymized') {
+            if (surfaceRecordConflict({ status: call.status, body: call.result }, t)) {
+              handleClose(false)
+              return
+            }
+          }
+          const message = call.result?.error || t('customer_accounts.admin.detail.changeEmail.error.save', 'Failed to change sign-in email')
+          setFormError(message)
+          flash(message, 'error')
+          return
+        }
+        flash(
+          t(
+            'customer_accounts.admin.detail.changeEmail.flash.success',
+            'Sign-in email updated. Verification link sent to the new address.',
+          ),
+          'success',
+        )
+        onSuccess({
+          email: call.result?.email ?? trimmed.toLowerCase(),
+          updatedAt: call.result?.updatedAt ?? updatedAt,
+        })
+        handleClose(false)
+      }, { id: userId })
+    } catch (err) {
+      const message = err instanceof Error ? err.message : t('customer_accounts.admin.detail.changeEmail.error.save', 'Failed to change sign-in email')
+      setFormError(message)
+      flash(message, 'error')
+    } finally {
+      setIsSubmitting(false)
+    }
+  }, [currentEmail, handleClose, newEmail, onRunMutation, onSuccess, t, updatedAt, userId])
+
+  const handleKeyDown = React.useCallback((event: React.KeyboardEvent) => {
+    if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+      event.preventDefault()
+      const form = (event.target as HTMLElement).closest('form')
+      if (form) form.requestSubmit()
+    } else if (event.key === 'Escape') {
+      event.preventDefault()
+      handleClose(false)
+    }
+  }, [handleClose])
+
+  return (
+    <Dialog open={open} onOpenChange={handleClose}>
+      <DialogContent
+        className="sm:max-w-md"
+        onCloseAutoFocus={(event) => {
+          if (triggerRef?.current) {
+            event.preventDefault()
+            triggerRef.current.focus()
+          }
+        }}
+      >
+        <DialogHeader>
+          <DialogTitle>{t('customer_accounts.admin.detail.changeEmail.title', 'Change sign-in email')}</DialogTitle>
+        </DialogHeader>
+        <form onSubmit={(event) => { void handleSubmit(event) }} onKeyDown={handleKeyDown} className="space-y-4">
+          <p className="text-sm text-muted-foreground">
+            {t(
+              'customer_accounts.admin.detail.changeEmail.description',
+              'All active sessions will be signed out and the user must verify the new email address before signing in again. A notice will also be sent to the current address.',
+            )}
+          </p>
+          <div className="space-y-1 text-sm">
+            <span className="text-muted-foreground">
+              {t('customer_accounts.admin.detail.changeEmail.fields.currentEmail', 'Current email')}:{' '}
+            </span>
+            <span className="font-medium">{currentEmail}</span>
+          </div>
+          <div className="space-y-2">
+            <label className="text-sm font-medium" htmlFor="change-email-input">
+              {t('customer_accounts.admin.detail.changeEmail.fields.newEmail', 'New email address')}
+            </label>
+            <Input
+              id="change-email-input"
+              type="email"
+              required
+              value={newEmail}
+              onChange={(event) => {
+                setNewEmail(event.target.value)
+                if (formError) setFormError(null)
+              }}
+              placeholder={t('customer_accounts.admin.detail.changeEmail.fields.placeholder', 'new.address@example.com')}
+              autoComplete="email"
+            />
+          </div>
+          {formError && (
+            <p className="text-sm text-destructive" role="alert">
+              {formError}
+            </p>
+          )}
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="outline" onClick={() => handleClose(false)}>
+              {t('customer_accounts.admin.detail.changeEmail.actions.cancel', 'Cancel')}
+            </Button>
+            <Button type="submit" disabled={isSubmitting}>
+              {isSubmitting
+                ? t('customer_accounts.admin.detail.changeEmail.actions.submitting', 'Updating...')
+                : t('customer_accounts.admin.detail.changeEmail.actions.submit', 'Change sign-in email')}
+            </Button>
+          </div>
+        </form>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
 export type PortalUserDetailPageClientProps = {
   params?: { id?: string }
   portalOrigin: string
   canManage?: boolean
+}
+
+type RoleOptionsState = {
+  organizationId: string | null
+  status: 'loading' | 'ready' | 'error'
+  items: Array<{ id: string; name: string }>
 }
 
 export function PortalUserDetailPageClient({ params, portalOrigin, canManage: serverCanManage }: PortalUserDetailPageClientProps) {
@@ -162,6 +367,8 @@ export function PortalUserDetailPageClient({ params, portalOrigin, canManage: se
   const canManage = serverCanManage === undefined
     ? hasChromeManageGrant
     : serverCanManage && (!chromeHasGrants || hasChromeManageGrant)
+  const canViewPeople = chromeHasGrants && hasFeature(backendChromePayload?.grantedFeatures, 'customers.people.view')
+  const canViewCompanies = chromeHasGrants && hasFeature(backendChromePayload?.grantedFeatures, 'customers.companies.view')
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const [data, setData] = React.useState<UserDetail | null>(null)
   const [isLoading, setIsLoading] = React.useState(true)
@@ -170,9 +377,13 @@ export function PortalUserDetailPageClient({ params, portalOrigin, canManage: se
   const [isSaving, setIsSaving] = React.useState(false)
   const [editActive, setEditActive] = React.useState<boolean | null>(null)
   const [editDisplayName, setEditDisplayName] = React.useState('')
-  const [availableRoles, setAvailableRoles] = React.useState<Array<{ id: string; name: string }>>([])
+  const [roleOptionsState, setRoleOptionsState] = React.useState<RoleOptionsState>({ organizationId: null, status: 'loading', items: [] })
+  const [roleOptionsReloadKey, setRoleOptionsReloadKey] = React.useState(0)
   const [selectedRoleIds, setSelectedRoleIds] = React.useState<string[]>([])
   const [resetPasswordOpen, setResetPasswordOpen] = React.useState(false)
+  const [changeEmailOpen, setChangeEmailOpen] = React.useState(false)
+  const changeEmailTriggerRef = React.useRef<HTMLButtonElement | null>(null)
+  const resetPasswordTriggerRef = React.useRef<HTMLButtonElement | null>(null)
   const [isVerifying, setIsVerifying] = React.useState(false)
   const [editPersonEntityId, setEditPersonEntityId] = React.useState<string | null>(null)
   const [editCustomerEntityId, setEditCustomerEntityId] = React.useState<string | null>(null)
@@ -244,51 +455,85 @@ export function PortalUserDetailPageClient({ params, portalOrigin, canManage: se
     return () => { cancelled = true }
   }, [id, t])
 
+  const userOrganizationId = data?.organizationId ?? null
+
   React.useEffect(() => {
-    if (!canManage) return
+    if (!canManage || !userOrganizationId) return
     let cancelled = false
+    // Key the options to the organization they were loaded for, so options of a
+    // previously opened organization are never offered for another one.
+    setRoleOptionsState({ organizationId: userOrganizationId, status: 'loading', items: [] })
     async function loadRoles() {
       try {
+        const query = new URLSearchParams({ pageSize: '100', organizationId: userOrganizationId! })
         const call = await apiCall<{ items?: Array<{ id: string; name: string }> }>(
-          '/api/customer_accounts/admin/roles?pageSize=100',
+          `/api/customer_accounts/admin/roles?${query.toString()}`,
         )
-        if (cancelled || !call.ok) return
+        if (cancelled) return
+        if (!call.ok) {
+          setRoleOptionsState({ organizationId: userOrganizationId, status: 'error', items: [] })
+          return
+        }
         const items = Array.isArray(call.result?.items) ? call.result!.items : []
-        setAvailableRoles(
-          items.filter((item) => typeof item?.id === 'string' && typeof item?.name === 'string'),
-        )
+        setRoleOptionsState({
+          organizationId: userOrganizationId,
+          status: 'ready',
+          items: items.filter((item) => typeof item?.id === 'string' && typeof item?.name === 'string'),
+        })
       } catch {
-        // silently ignore role loading failures
+        if (!cancelled) setRoleOptionsState({ organizationId: userOrganizationId, status: 'error', items: [] })
       }
     }
     loadRoles()
     return () => { cancelled = true }
-  }, [canManage])
+  }, [canManage, userOrganizationId, roleOptionsReloadKey])
+
+  const roleOptionsStatus: RoleOptionsState['status'] =
+    roleOptionsState.organizationId === userOrganizationId ? roleOptionsState.status : 'loading'
+  const availableRoles = roleOptionsStatus === 'ready' ? roleOptionsState.items : []
+
+  const personEntityId = data?.personEntityId ?? null
+  const customerEntityId = data?.customerEntityId ?? null
 
   React.useEffect(() => {
-    if (!data) return
+    if (!personEntityId || !canViewPeople) {
+      setPersonName(null)
+      return
+    }
     let cancelled = false
     async function loadPersonName() {
-      if (!data!.personEntityId) return
       try {
-        const call = await apiCall<{ person?: { id?: string; displayName?: string | null } }>(`/api/customers/people/${encodeURIComponent(data!.personEntityId)}`)
+        const call = await apiCall<{ person?: { id?: string; displayName?: string | null } }>(
+          `/api/customers/people/${encodeURIComponent(personEntityId!)}`,
+        )
         if (!cancelled && call.ok && call.result?.person) {
           setPersonName(call.result.person.displayName || call.result.person.id || null)
         }
       } catch { /* ignore */ }
     }
+    void loadPersonName()
+    return () => { cancelled = true }
+  }, [canViewPeople, personEntityId])
+
+  React.useEffect(() => {
+    if (!customerEntityId || !canViewCompanies) {
+      setCompanyName(null)
+      return
+    }
+    let cancelled = false
     async function loadCompanyName() {
-      if (!data!.customerEntityId) return
       try {
-        const call = await apiCall<{ company?: { id?: string; displayName?: string | null } }>(`/api/customers/companies/${encodeURIComponent(data!.customerEntityId)}`)
+        const call = await apiCall<{ company?: { id?: string; displayName?: string | null } }>(
+          `/api/customers/companies/${encodeURIComponent(customerEntityId!)}`,
+        )
         if (!cancelled && call.ok && call.result?.company) {
           setCompanyName(call.result.company.displayName || call.result.company.id || null)
         }
       } catch { /* ignore */ }
     }
-    void Promise.all([loadPersonName(), loadCompanyName()])
+    void loadCompanyName()
     return () => { cancelled = true }
-  }, [data])
+  }, [canViewCompanies, customerEntityId])
 
   const handleSearchPeople = React.useCallback(async (query: string) => {
     setPersonSearchQuery(query)
@@ -520,6 +765,7 @@ export function PortalUserDetailPageClient({ params, portalOrigin, canManage: se
   }
 
   const visibleRoles = canManage ? availableRoles : data.roles
+  const visibleRolesStatus: RoleOptionsState['status'] = canManage ? roleOptionsStatus : 'ready'
 
   return (
     <>
@@ -751,7 +997,25 @@ export function PortalUserDetailPageClient({ params, portalOrigin, canManage: se
                   </Button>
                 )
               })}
-              {visibleRoles.length === 0 && (
+              {visibleRolesStatus === 'loading' && (
+                <span className="text-sm text-muted-foreground">
+                  {t('customer_accounts.admin.detail.rolesLoading', 'Loading roles...')}
+                </span>
+              )}
+              {visibleRolesStatus === 'error' && (
+                <span className="flex items-center gap-2 text-sm text-destructive" role="alert">
+                  {t('customer_accounts.admin.detail.rolesLoadError', 'Failed to load roles.')}
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setRoleOptionsReloadKey((key) => key + 1)}
+                  >
+                    {t('customer_accounts.admin.detail.actions.retry', 'Retry')}
+                  </Button>
+                </span>
+              )}
+              {visibleRolesStatus === 'ready' && visibleRoles.length === 0 && (
                 <span className="text-sm text-muted-foreground">
                   {t('customer_accounts.admin.detail.noRolesAvailable', 'No roles available')}
                 </span>
@@ -776,7 +1040,10 @@ export function PortalUserDetailPageClient({ params, portalOrigin, canManage: se
             <h2 className="text-sm font-semibold">{t('customer_accounts.admin.detail.sections.security', 'Security')}</h2>
           </div>
           <div className="flex flex-wrap gap-2">
-            <Button type="button" variant="outline" onClick={() => setResetPasswordOpen(true)}>
+            <Button ref={changeEmailTriggerRef} type="button" variant="outline" onClick={() => setChangeEmailOpen(true)}>
+              {t('customer_accounts.admin.detail.changeEmail.actions.open', 'Change sign-in email')}
+            </Button>
+            <Button ref={resetPasswordTriggerRef} type="button" variant="outline" onClick={() => setResetPasswordOpen(true)}>
               {t('customer_accounts.admin.detail.resetPassword.actions.open', 'Reset Password')}
             </Button>
             <Button
@@ -862,12 +1129,33 @@ export function PortalUserDetailPageClient({ params, portalOrigin, canManage: se
       </div>
 
       {canManage && (
-        <ResetPasswordDialog
-          open={resetPasswordOpen}
-          onOpenChange={setResetPasswordOpen}
-          userId={id!}
-          onRunMutation={runMutationWithContext}
-        />
+        <>
+          <ResetPasswordDialog
+            open={resetPasswordOpen}
+            onOpenChange={setResetPasswordOpen}
+            userId={id!}
+            onRunMutation={runMutationWithContext}
+            triggerRef={resetPasswordTriggerRef}
+          />
+          <ChangeEmailDialog
+            open={changeEmailOpen}
+            onOpenChange={setChangeEmailOpen}
+            userId={id!}
+            currentEmail={data.email}
+            updatedAt={data.updatedAt}
+            onRunMutation={runMutationWithContext}
+            triggerRef={changeEmailTriggerRef}
+            onSuccess={({ email, updatedAt }) => {
+              setData((prev) => prev ? {
+                ...prev,
+                email,
+                emailVerifiedAt: null,
+                sessions: [],
+                updatedAt,
+              } : prev)
+            }}
+          />
+        </>
       )}
       <InjectionSpot
         spotId="customer_accounts.portal-user.detail:sections"

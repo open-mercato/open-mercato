@@ -394,4 +394,113 @@ describe('AuditLogsActions row controls', () => {
     await waitFor(() => expect(onRefresh).toHaveBeenCalledTimes(1))
     expect(apiCallOrThrow).toHaveBeenCalledTimes(1)
   })
+
+  it('hides undo and redo controls, shows "Undo history removed", and skips stripped rows for header undo and latest redo', async () => {
+    const items: ActionLogItem[] = [
+      {
+        ...baseItem,
+        id: 'log-done-stripped',
+        actionLabel: 'Stripped done action',
+        executionState: 'done',
+        undoToken: 'stale-token-should-be-ignored',
+        strippedAt: '2026-12-10T12:00:00.000Z',
+        createdAt: '2026-12-10T11:00:00.000Z',
+        updatedAt: '2026-12-10T11:00:00.000Z',
+      },
+      {
+        ...baseItem,
+        id: 'log-undone-stripped',
+        actionLabel: 'Stripped undone action',
+        executionState: 'undone',
+        undoToken: null,
+        strippedAt: '2026-12-10T12:05:00.000Z',
+        createdAt: '2026-12-10T10:30:00.000Z',
+        updatedAt: '2026-12-10T11:30:00.000Z',
+      },
+      {
+        ...baseItem,
+        id: 'log-done-active',
+        actionLabel: 'Active done action',
+        executionState: 'done',
+        undoToken: 'active-undo-token',
+        strippedAt: null,
+        createdAt: '2026-12-10T10:00:00.000Z',
+        updatedAt: '2026-12-10T10:00:00.000Z',
+      },
+      {
+        ...baseItem,
+        id: 'log-undone-active',
+        actionLabel: 'Active undone action',
+        executionState: 'undone',
+        undoToken: null,
+        strippedAt: null,
+        createdAt: '2026-12-10T09:00:00.000Z',
+        updatedAt: '2026-12-10T10:00:00.000Z',
+      },
+    ]
+    ;(apiCallOrThrow as jest.Mock).mockResolvedValue({ ok: true })
+    const onRefresh = jest.fn().mockResolvedValue(undefined)
+    renderWithProviders(<AuditLogsActions items={items} onRefresh={onRefresh} />, {
+      dict: {
+        'audit_logs.actions.undo': 'Undo last',
+        'audit_logs.actions.undo_record': 'Undo row',
+        'audit_logs.actions.redo_record': 'Redo row',
+        'audit_logs.actions.history_stripped': 'Undo history removed',
+      },
+    })
+
+    const strippedDoneRow = (await screen.findByText('Stripped done action')).closest('tr')!
+    const strippedUndoneRow = screen.getByText('Stripped undone action').closest('tr')!
+    const activeDoneRow = screen.getByText('Active done action').closest('tr')!
+    const activeUndoneRow = screen.getByText('Active undone action').closest('tr')!
+
+    expect(within(strippedDoneRow).getByText('Undo history removed')).toBeInTheDocument()
+    expect(within(strippedDoneRow).queryByRole('button', { name: 'Undo row' })).not.toBeInTheDocument()
+    expect(within(strippedDoneRow).queryByRole('button', { name: 'Redo row' })).not.toBeInTheDocument()
+
+    expect(within(strippedUndoneRow).getByText('Undo history removed')).toBeInTheDocument()
+    expect(within(strippedUndoneRow).queryByRole('button', { name: 'Undo row' })).not.toBeInTheDocument()
+    expect(within(strippedUndoneRow).queryByRole('button', { name: 'Redo row' })).not.toBeInTheDocument()
+
+    // Active rows stay eligible (not masked by newer stripped rows)
+    expect(within(activeDoneRow).getByRole('button', { name: 'Undo row' })).toBeEnabled()
+    expect(within(activeUndoneRow).getByRole('button', { name: 'Redo row' })).toBeEnabled()
+
+    // Header Undo button targets active-undo-token, NOT the stripped row
+    fireEvent.click(screen.getByRole('button', { name: 'Undo last' }))
+    await waitFor(() => expect(apiCallOrThrow).toHaveBeenCalledWith(
+      '/api/audit_logs/audit-logs/actions/undo',
+      expect.objectContaining({ method: 'POST', body: JSON.stringify({ undoToken: 'active-undo-token' }) }),
+      expect.anything(),
+    ))
+    await waitFor(() => expect(onRefresh).toHaveBeenCalledTimes(1))
+
+    // Clicking a stripped row still opens the details dialog
+    fireEvent.click(await screen.findByText('Stripped done action'))
+    expect(await screen.findByTestId('action-log-details-dialog')).toHaveTextContent('log-done-stripped')
+  })
+
+  it('renders translated key-valued actionLabel in the action cell and undo tooltip (#11909)', async () => {
+    renderWithProviders(
+      <AuditLogsActions
+        items={[{
+          ...baseItem,
+          commandId: 'workflows.tasks.complete',
+          actionLabel: 'workflows.tasks.complete',
+          snapshotAfter: { name: 'Task A' },
+        }]}
+        onRefresh={jest.fn()}
+      />,
+      {
+        locale: 'pl',
+        dict: {
+          ...polish,
+          'workflows.tasks.complete': 'Zakończ zadanie',
+        },
+      },
+    )
+
+    expect(await screen.findByText('Zakończ zadanie')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Cofnij: Zakończ zadanie · Task A' })).toBeInTheDocument()
+  })
 })

@@ -1,4 +1,7 @@
 import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { InboxDiscrepancy } from '../../../../../data/entities'
+import { resolveCustomerEntityIdByEmail } from '../../../../../lib/executionHelpers'
 import type { ZodError } from 'zod'
 import { NextResponse } from 'next/server'
 import { LockMode } from '@mikro-orm/core'
@@ -10,6 +13,7 @@ import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-muta
 import { actionEditSchema, validateActionPayloadForType } from '../../../../../data/validators'
 import { emitInboxOpsEvent } from '../../../../../events'
 import { resolveCache, invalidateCountsCache } from '../../../../../lib/cache'
+import { normalizeContactActionPayload } from '../../../../../lib/contactValidation'
 import {
   resolveRequestContext,
   resolveActionAndProposal,
@@ -64,7 +68,26 @@ export async function PATCH(req: Request) {
         throw err
       }
 
-      let mergedPayload = { ...action.payload as Record<string, unknown>, ...parsed.data.payload }
+      const mergePayload = (payload: Record<string, unknown>) => {
+        const merged = { ...action.payload as Record<string, unknown>, ...payload }
+        if (action.actionType === 'update_shipment') {
+          if (merged.shipmentId === '') delete merged.shipmentId
+          if (merged.shipmentNumber === '') delete merged.shipmentNumber
+        }
+        if (action.actionType === 'update_order' || action.actionType === 'update_shipment') {
+          if (merged.orderId === '') delete merged.orderId
+        }
+        if (action.actionType === 'create_order' || action.actionType === 'create_quote') {
+          if (merged.customerEmail === '') delete merged.customerEmail
+          if (merged.customerEmail !== action.payload.customerEmail || merged.customerName !== action.payload.customerName) {
+            delete merged.customerEntityId
+            delete merged.billingAddressId
+            delete merged.shippingAddressId
+          }
+        }
+        return normalizeContactActionPayload(action.actionType, merged)
+      }
+      let mergedPayload = mergePayload(parsed.data.payload)
       const { getInboxAction } = await import('@/.mercato/generated/inbox-actions.generated')
       const definition = getInboxAction(action.actionType)
       const validatePayload = (payload: Record<string, unknown>) => {
@@ -95,13 +118,37 @@ export async function PATCH(req: Request) {
       if (guardResult.modifiedPayload) {
         const updated = actionEditSchema.safeParse(guardResult.modifiedPayload)
         if (!updated.success) return invalidPayloadResponse(updated.error)
-        mergedPayload = { ...action.payload as Record<string, unknown>, ...updated.data.payload }
+        mergedPayload = mergePayload(updated.data.payload)
         payloadError = validatePayload(mergedPayload)
         if (payloadError) return payloadError
       }
 
+      const recipientChanged = action.actionType === 'draft_reply' && action.payload.to !== mergedPayload.to
       action.payload = mergedPayload
       await em.flush()
+      if (recipientChanged && typeof mergedPayload.to === 'string') {
+        const to = mergedPayload.to.trim().toLowerCase()
+        const contactId = await resolveCustomerEntityIdByEmail({ ...ctx, em }, to)
+        const errors = await findWithDecryption(
+          em, InboxDiscrepancy,
+          { ...ctx.scope, proposalId: action.proposalId, actionId: action.id, type: 'unknown_contact', resolved: false, deletedAt: null },
+          undefined, ctx.scope,
+        )
+        for (const error of errors) error.resolved = true
+        action.matchedEntityId = contactId
+        action.matchedEntityType = null
+        if (!contactId) {
+          em.persist(em.create(InboxDiscrepancy, {
+            ...ctx.scope, proposalId: action.proposalId, actionId: action.id, type: 'unknown_contact',
+            severity: 'error', description: 'inbox_ops.discrepancy.desc.draft_reply_no_contact', foundValue: to,
+          }))
+        }
+        await em.flush()
+      } else if (action.actionType === 'create_order' || action.actionType === 'create_quote') {
+        const { revalidateOrder } = await import('../../../../../lib/revalidateOrder')
+        await revalidateOrder(em, action, ctx.scope, ctx.container, { edited: true })
+        await em.flush()
+      }
       return { action, guardResult }
     })
     if (result instanceof Response) return result

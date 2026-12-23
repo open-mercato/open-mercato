@@ -36,15 +36,17 @@ The agent **never writes domain data**: it returns a typed result (`research`, `
 1. **Propose-only.** A file agent may declare ONLY read-only tools. The loader
    (`lib/sdk/defineAgent.ts` C8 check) **rejects the agent at load** if it lists a tool that is
    `isMutation: true` **or unknown** (fail-closed). Never give it a write/mutation tool.
-2. **Tool source.** A `// @ref <defineAiTool id>` tool MUST resolve to a tool built in a
-   **package** (`packages/**`, compiled to dist). **Never** reference a `defineAiTool` authored
-   in an **app module** (`apps/mercato/src/modules/**`) — the standalone MCP server imports the
-   compiled tools via plain Node ESM and one failed app-module import drops **all** tools
-   (the orchestrator's own `submit_outcome` included), so no file agent can run. If the agent
-   needs app-local logic, use a **local sandboxed tool** (`tools/*.ts` with `run(args)`, run via
-   `run_skill_script`) instead. A **local** tool is NOT listed in `AGENT.md` `tools:` — it
-   auto-registers under the synthetic `__agent_tools__` skill; listing it there makes the load
-   gate reject it as an unknown tool. Only `@ref` package tools belong in `tools:`.
+2. **Tool source.** A `// @ref <defineAiTool id>` tool may resolve to a tool built in a
+   **package** (`packages/**`, compiled to dist) **or** in an **app module**
+   (`apps/<app>/src/modules/**`). An app-module `defineAiTool` referenced via `@ref` MUST be
+   **Node-safe** (no UI/browser or Next.js imports), **read-only** (`isMutation: false`), and
+   declare explicit **`requiredFeatures`** (ACL-gated). The standalone MCP loader compiles and
+   imports each module entry in isolation, so a broken app module is logged and skipped without
+   dropping other tools (such as `submit_outcome`). For logic that does not need server or DB
+   access, use a **local sandboxed tool** (`tools/*.ts` with `run(args)`, run in `isolated-vm`
+   via `run_skill_script`) as an alternative. A **local** tool is NOT listed in `AGENT.md`
+   `tools:` — it auto-registers under the synthetic `__agent_tools__` skill; listing it there
+   makes the load gate reject it as an unknown tool. Only `@ref` tools belong in `tools:`.
    - **Web egress:** for public web access, list the built-in read-only tools
      `agent_orchestrator.web_search` / `agent_orchestrator.web_fetch` in `tools:` (example:
      `agent_examples/agents/deal_web_researcher`). They are ACL-gated behind the default-off
@@ -87,15 +89,16 @@ The agent **never writes domain data**: it returns a typed result (`research`, `
 Pin three things (one agent = one job):
 1. **Decision** it proposes (e.g. "next pipeline stage for a deal").
 2. **Inputs/data** it needs and **how it gets them** — inline in the run input, a read-only
-   `@ref` package tool, or a local sandboxed tool. There is no run-input schema file: the input
+   `@ref` tool (from a package or a qualifying app module), or a local sandboxed tool. There is no run-input schema file: the input
    is free-form JSON, so name the fields you expect in the AGENT.md body (and ship a `SAMPLE.json`).
 3. **Outcome shape** (`resultKind`) — `research` (returns `data`), `proposal` (returns `{ options[], rationale? }` with ranked options, each carrying `id`, `label`, `actions`, and optional `confidence`/`rationale`), or `artifact` (produces files in `agent_run_artifacts`; fixed envelope with no JSON block in `OUTCOME.md`).
 
 Then pick:
 - **Where it lives.** `apps/mercato/src/modules/<module>/agents/<id>/` (app module — like the
   shipped `agent_examples`) OR `packages/<pkg>/src/modules/<module>/agents/<id>/` (package).
-  Reminder: package location is required if you `@ref` a real read-tool; app-module agents must
-  use a local sandboxed tool.
+  An app-module `defineAiTool` referenced via `@ref` must be Node-safe, read-only
+  (`isMutation: false`), and declare `requiredFeatures`; for logic without server/DB access, use
+  a local sandboxed tool.
 - **Agent id** (dotted, e.g. `deals.health_check_file`) and **folder name** (snake/underscore,
   e.g. `deals_health_check`).
 - **Provider/model** (e.g. `anthropic` / `claude-sonnet-4-5` — use a model id your
@@ -208,8 +211,8 @@ file-plane envelope (`{ artifacts[], summary? }`) is fixed and runs on the OpenC
 - **Sub-agent:** `sub-agents/<id>/AGENT.md` + `OUTCOME.md` — `kind: research` only, no `subAgents`.
   Same required AGENT.md frontmatter (`id`/`label`/`description`) as a primary; the parent's
   `subAgents: [<id>]` must equal the sub-agent's frontmatter `id`.
-- **Tool:** `tools/<name>.ts` = either `// @ref <package defineAiTool id>` (read-only, ACL-gated,
-  listed in `AGENT.md` `tools:`) OR a sandboxed local tool exporting `run(args)` (a pure function
+- **Tool:** `tools/<name>.ts` = either `// @ref <defineAiTool id>` (read-only, ACL-gated,
+  listed in `AGENT.md` `tools:`; app-module tools must also be Node-safe) OR a sandboxed local tool exporting `run(args)` (a pure function
   of `args`; do NOT list it in `tools:` — see Hard gate 2). The agent invokes a local tool by
   calling the `run_skill_script` MCP tool (OpenCode id
   `open-mercato_agent_orchestrator_run_skill_script`) with
@@ -270,7 +273,7 @@ read tool, one `research` with no tools):
 - files written under `agents/<id>/`,
 - `yarn generate` clean, agent in the manifest, no load-gate warning,
 - a dry-run in the Playground returns a schema-valid outcome.
-If the load gate skips the agent, re-read Hard gates 1–2 (mutation/unknown/app-module tool).
+If the load gate skips the agent, re-read Hard gates 1–2 (mutation/unknown tool, or an app-module tool that failed to compile/import).
 
 ## Reference (authoritative, do not template from memory)
 

@@ -12,6 +12,8 @@ import { getPgSessionConfig } from '@open-mercato/shared/lib/db/session'
 import { afterDatabaseMigrate, beforeDatabaseMigrate, resolveDatabaseConnectionUrl, runWithDatabaseExecutionContext, shouldRecoverDatabaseMigrationReindex } from '@open-mercato/shared/lib/db/runtime'
 import type { PackageResolver, ModuleEntry } from '../resolver'
 import { quotePostgresIdentifier } from './identifiers'
+import { createInitTranslator } from '../init-i18n'
+import { inspectDatabaseResetTarget, printDatabaseResetTarget } from './reset-target'
 import { preserveUnconstrainedNumericSnapshots } from './numeric-snapshots'
 import {
   checkEncryptionMapBackfills,
@@ -27,6 +29,9 @@ import {
   type AppliedMigration,
 } from './migration-reindex'
 import { grantNewModuleRoleFeaturesAfterMigrate, isAutoGrantModuleRoleFeaturesEnabled } from './module-role-features'
+import { RENAMED_MODULES } from '@open-mercato/shared/lib/modules/renamed-modules'
+import { createCliMaintenanceClient } from './maintenance-client'
+import { reconcileRenamedModules, selectApplicableRenames } from './renamed-modules-reconcile'
 
 const QUIET_MODE = process.env.OM_CLI_QUIET === '1' || process.env.MERCATO_QUIET === '1'
 const PROGRESS_EMOJI = ''
@@ -464,6 +469,7 @@ async function migrateModules(resolver: PackageResolver, _options: DbOptions): P
 
   await beforeDatabaseMigrate()
   try {
+    await reconcileRenamedModuleState(modules)
     for (const entry of ordered) {
       const modId = entry.id
       const sanitizedModId = sanitizeModuleId(modId)
@@ -568,6 +574,27 @@ async function migrateModules(resolver: PackageResolver, _options: DbOptions): P
   await applyNewModuleDefaultRoleFeatures(modules, resolver)
 }
 
+async function reconcileRenamedModuleState(modules: ModuleEntry[]): Promise<void> {
+  const enabledModuleIds = modules.map((entry) => entry.id)
+  if (selectApplicableRenames(enabledModuleIds, RENAMED_MODULES).length === 0) return
+  const client = await createCliMaintenanceClient(getClientUrl(), { pinned: true })
+  await client.connect()
+  try {
+    await reconcileRenamedModules(
+      { query: (sql, params) => client.query(sql, params) },
+      {
+        enabledModuleIds,
+        log: (message) => {
+          if (!QUIET_MODE) console.log(message)
+        },
+        warn: (message) => console.warn(message),
+      },
+    )
+  } finally {
+    await client.end()
+  }
+}
+
 async function countActiveTenants(): Promise<number> {
   const { Client } = await import('pg')
   const client = new Client({ connectionString: getClientUrl(), ssl: getSslConfig(), ...getPgSessionConfig(), connectionTimeoutMillis: 5000 })
@@ -655,24 +682,13 @@ export async function dischargeQueryIndexReindexRequests(
   }
 }
 
-export async function dbGreenfield(resolver: PackageResolver, options: GreenfieldOptions): Promise<void> {
-  if (!options.yes) {
-    console.error('This command will DELETE all data. Use --yes to confirm.')
-    process.exit(1)
-  }
-
-  if (resolveQueueSelection().mode === 'npm') {
-    throw new Error('[internal] Greenfield setup is unavailable with active npm queue routes. Drain and reconcile those routes before switching to Local or BullMQ.')
-  }
-
+function cleanGreenfieldMigrationFiles(resolver: PackageResolver, modules: ModuleEntry[]): void {
   console.log('Cleaning up migrations and snapshots for greenfield setup...')
 
-  const modules = resolver.loadEnabledModules()
-  const ordered = sortModules(modules)
   const results: string[] = []
   const outputDir = resolver.getOutputDir()
 
-  for (const entry of ordered) {
+  for (const entry of modules) {
     const modId = entry.id
     const migrationsPath = getMigrationsPath(entry, resolver)
 
@@ -722,78 +738,60 @@ export async function dbGreenfield(resolver: PackageResolver, options: Greenfiel
   }
 
   console.log(results.join('\n'))
+}
 
-  // Drop per-module MikroORM migration tables to ensure clean slate
-  console.log('Dropping per-module migration tables...')
-  try {
-    const { Client } = await import('pg')
-    const client = new Client({ connectionString: getClientUrl(), ssl: getSslConfig(), ...getPgSessionConfig() })
-    await client.connect()
-    try {
-      await client.query('BEGIN')
-      for (const entry of ordered) {
-        const modId = entry.id
-        const sanitizedModId = sanitizeModuleId(modId)
-        const tableName = `mikro_orm_migrations_${sanitizedModId}`
-        validateTableName(tableName)
-        await client.query(`DROP TABLE IF EXISTS "${tableName}"`)
-        console.log(`   ${modId}: dropped table ${tableName}`)
-      }
-      await client.query('COMMIT')
-    } catch (e) {
-      await client.query('ROLLBACK')
-      throw e
-    } finally {
-      try {
-        await client.end()
-      } catch { }
-    }
-  } catch (e) {
-    console.error('Failed to drop migration tables:', (e as any)?.message || e)
-    throw e
+export async function dbGreenfield(resolver: PackageResolver, options: GreenfieldOptions): Promise<void> {
+  if (resolveQueueSelection().mode === 'npm') {
+    throw new Error('[internal] Greenfield setup is unavailable with active npm queue routes. Drain and reconcile those routes before switching to Local or BullMQ.')
   }
 
-  // Drop all existing user tables to ensure fresh CREATE-only migrations
-  console.log('Dropping ALL public tables for true greenfield...')
+  const databaseUrl = getClientUrl()
+  const { Client } = await import('pg')
+  const client = new Client({ connectionString: databaseUrl, ssl: getSslConfig(), ...getPgSessionConfig(), connectionTimeoutMillis: 5000 })
   try {
-    const { Client } = await import('pg')
-    const client = new Client({ connectionString: getClientUrl(), ssl: getSslConfig(), ...getPgSessionConfig() })
     await client.connect()
-    try {
-      const res = await client.query(`SELECT tablename FROM pg_tables WHERE schemaname = current_schema()`)
-      const tables: string[] = (res.rows || []).map((r: any) => String(r.tablename))
-      if (tables.length) {
-        await client.query('BEGIN')
-        try {
+    const { database, schema, tables } = await inspectDatabaseResetTarget(client)
+    printDatabaseResetTarget(databaseUrl, database, schema, tables.length)
+    if (!options.yes) {
+      console.error(createInitTranslator(process.env)('cli.reset.greenfieldRequiresYes'))
+      process.exitCode = 1
+      return
+    }
+
+    const ordered = sortModules(resolver.loadEnabledModules())
+    cleanGreenfieldMigrationFiles(resolver, ordered)
+    if (schema !== null && tables.length > 0) {
+      const qualifiedTable = (table: string) => `${quotePostgresIdentifier(schema)}.${quotePostgresIdentifier(table)}`
+      const migrationTables = new Set(ordered.map((entry) => `mikro_orm_migrations_${sanitizeModuleId(entry.id)}`))
+      const userTables = tables.filter((table) => !migrationTables.has(table))
+      await client.query('BEGIN')
+      try {
+        for (const table of tables) {
+          if (migrationTables.has(table)) await client.query(`DROP TABLE IF EXISTS ${qualifiedTable(table)}`)
+        }
+        if (userTables.length > 0) {
           await client.query("SET session_replication_role = 'replica'")
-          for (const t of tables) {
-            await client.query(`DROP TABLE IF EXISTS ${quotePostgresIdentifier(t)} CASCADE`)
+          for (const table of userTables) {
+            await client.query(`DROP TABLE IF EXISTS ${qualifiedTable(table)} CASCADE`)
           }
           await client.query("SET session_replication_role = 'origin'")
-          await client.query('COMMIT')
-          console.log(`   Dropped ${tables.length} tables.`)
-        } catch (e) {
-          await client.query('ROLLBACK')
-          throw e
         }
-      } else {
-        console.log('   No tables found to drop.')
+        await client.query('COMMIT')
+        console.log(`   Dropped ${tables.length} tables.`)
+      } catch (error) {
+        await client.query('ROLLBACK')
+        throw error
       }
-    } finally {
-      try {
-        await client.end()
-      } catch { }
+    } else {
+      console.log('   No tables found to drop.')
     }
-  } catch (e) {
-    console.error('Failed to drop public tables:', (e as any)?.message || e)
-    throw e
+  } finally {
+    try { await client.end() } catch {}
   }
 
-  // Generate fresh migrations for all modules
   console.log('Generating fresh migrations for all modules...')
   await dbGenerate(resolver)
 
-  // Apply migrations
   console.log('Applying migrations...')
   await dbMigrate(resolver)
 

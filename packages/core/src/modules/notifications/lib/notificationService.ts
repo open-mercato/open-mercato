@@ -23,7 +23,6 @@ import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/
 import {
   buildNotificationEntity,
   emitNotificationCreated,
-  emitNotificationCreatedBatch,
   type NotificationContentInput,
   type NotificationTenantContext,
 } from './notificationFactory'
@@ -237,13 +236,18 @@ async function emitNotificationSseEvents(
   }
 }
 
+type NotificationWrite = {
+  notification: Notification
+  refreshed: boolean
+}
+
 async function createOrRefreshNotification(
   em: EntityManager,
   input: NotificationContentInput,
   recipientUserId: string,
   ctx: NotificationTenantContext,
   channels: string[] | null,
-): Promise<Notification> {
+): Promise<NotificationWrite> {
   if (input.groupKey && input.groupKey.trim().length > 0) {
     const orgScope = normalizeOrgScope(ctx.organizationId) ?? 'global'
     const lockKey = `notifications:${ctx.tenantId}:${orgScope}:${recipientUserId}:${input.type}:${input.groupKey}`
@@ -267,11 +271,11 @@ async function createOrRefreshNotification(
 
     if (existing) {
       applyNotificationContent(existing, input, recipientUserId, ctx, channels)
-      return existing
+      return { notification: existing, refreshed: true }
     }
   }
 
-  return buildNotificationEntity(em, input, recipientUserId, ctx, channels)
+  return { notification: buildNotificationEntity(em, input, recipientUserId, ctx, channels), refreshed: false }
 }
 
 export interface NotificationServiceContext {
@@ -442,22 +446,30 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
     return resolved
   }
 
+  const publishBatch = async (writes: NotificationWrite[], ctx: NotificationServiceContext): Promise<Notification[]> => {
+    const notifications = writes.map(({ notification }) => notification)
+    await invalidateNotificationCache(container, ctx, 'created')
+    for (const { notification, refreshed } of writes) {
+      await emitNotificationCreated(eventBus, notification, ctx, refreshed)
+    }
+    await emitNotificationSseEvents(eventBus, notifications, ctx)
+    return notifications
+  }
+
   return {
     async create(input, ctx) {
       const { recipientUserId, ...content } = input
       const channels = await resolveChannelsFor(content, recipientUserId, ctx)
       const writeEm = rootEm.fork()
-      const notification = await writeEm.transactional(async (tx) => {
+      const { notification, refreshed } = await writeEm.transactional(async (tx) => {
         await assertNotificationRecipientsInScope(tx, [recipientUserId], ctx)
-        const entity = await createOrRefreshNotification(tx, content, recipientUserId, ctx, channels)
+        const write = await createOrRefreshNotification(tx, content, recipientUserId, ctx, channels)
         await tx.flush()
-        return entity
+        return write
       })
 
       await invalidateNotificationCache(container, ctx, 'created')
-      // Always emit the domain event (drives the deliver subscriber → push/email/…). Only bump the
-      // live in-app bell when this notification is actually visible in-app.
-      await emitNotificationCreated(eventBus, notification, ctx)
+      await emitNotificationCreated(eventBus, notification, ctx, refreshed)
       if (isInAppVisible(notification.channels, notification.expiresAt)) {
         await eventBus.emit(NOTIFICATION_SSE_EVENTS.CREATED, {
           tenantId: notification.tenantId,
@@ -477,7 +489,7 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
       const recipientUserIds = Array.from(new Set(input.recipientUserIds))
       if (options?.skipExistingGroup) recipientUserIds.sort((left, right) => left.localeCompare(right))
       const { recipientUserIds: _recipientUserIds, ...content } = input
-      const notifications: Notification[] = []
+      const writes: NotificationWrite[] = []
       const resolved = await resolveChannelsForRecipients(content, recipientUserIds, ctx)
       const writeEm = rootEm.fork()
 
@@ -497,18 +509,13 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
             })
             if (existing) continue
           }
-          const notification = await createOrRefreshNotification(tx, content, recipientUserId, ctx, channels)
-          notifications.push(notification)
+          writes.push(await createOrRefreshNotification(tx, content, recipientUserId, ctx, channels))
         }
         await tx.flush()
       })
 
-      if (options?.skipExistingGroup && notifications.length === 0) return []
-      await invalidateNotificationCache(container, ctx, 'created')
-      await emitNotificationCreatedBatch(eventBus, notifications, ctx)
-      await emitNotificationSseEvents(eventBus, notifications, ctx)
-
-      return notifications
+      if (options?.skipExistingGroup && writes.length === 0) return []
+      return publishBatch(writes, ctx)
     },
 
     async createForRole(input, ctx) {
@@ -534,24 +541,19 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
       }
 
       const { roleId: _roleId, ...content } = input
-      const notifications: Notification[] = []
+      const writes: NotificationWrite[] = []
       const uniqueRecipientUserIds = Array.from(new Set(recipientUserIds))
       const resolved = await resolveChannelsForRecipients(content, uniqueRecipientUserIds, ctx)
       const writeEm = rootEm.fork()
 
       await writeEm.transactional(async (tx) => {
         for (const { recipientUserId, channels } of resolved) {
-          const notification = await createOrRefreshNotification(tx, content, recipientUserId, ctx, channels)
-          notifications.push(notification)
+          writes.push(await createOrRefreshNotification(tx, content, recipientUserId, ctx, channels))
         }
         await tx.flush()
       })
 
-      await invalidateNotificationCache(container, ctx, 'created')
-      await emitNotificationCreatedBatch(eventBus, notifications, ctx)
-      await emitNotificationSseEvents(eventBus, notifications, ctx)
-
-      return notifications
+      return publishBatch(writes, ctx)
     },
 
     async createForFeature(input, ctx) {
@@ -632,24 +634,19 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
         additionalRequiredFeatures: _additionalRequiredFeatures,
         ...content
       } = input
-      const notifications: Notification[] = []
+      const writes: NotificationWrite[] = []
       const uniqueRecipientUserIds = Array.from(new Set(authorizedRecipientUserIds))
       const resolved = await resolveChannelsForRecipients(content, uniqueRecipientUserIds, ctx)
       const writeEm = rootEm.fork()
 
       await writeEm.transactional(async (tx) => {
         for (const { recipientUserId, channels } of resolved) {
-          const notification = await createOrRefreshNotification(tx, content, recipientUserId, ctx, channels)
-          notifications.push(notification)
+          writes.push(await createOrRefreshNotification(tx, content, recipientUserId, ctx, channels))
         }
         await tx.flush()
       })
 
-      await invalidateNotificationCache(container, ctx, 'created')
-      await emitNotificationCreatedBatch(eventBus, notifications, ctx)
-      await emitNotificationSseEvents(eventBus, notifications, ctx)
-
-      return notifications
+      return publishBatch(writes, ctx)
     },
 
     async markAsRead(notificationId, ctx) {
@@ -1143,12 +1140,21 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
 }
 
 /**
- * Helper to create notification service from a DI container.
- * Use this in API routes and commands to avoid DI resolution issues.
+ * Prefer the scoped service while supporting containers without the module or command bus.
  */
 export function resolveNotificationService(container: {
   resolve: (name: string) => unknown
 }): NotificationService {
+  try {
+    const registered = container.resolve('notificationService') as NotificationService | undefined
+    if (registered) return registered
+  } catch (error) {
+    const missingDependency = error instanceof Error
+      && error.name === 'AwilixResolutionError'
+      && /^Could not resolve '(notificationService|commandBus)'\./.test(error.message)
+    if (!missingDependency) throw error
+  }
+
   const em = container.resolve('em') as EntityManager
   const eventBus = container.resolve('eventBus') as { emit: (event: string, payload: unknown, options?: ReturnType<typeof organizationEventScope>) => Promise<void> }
 
