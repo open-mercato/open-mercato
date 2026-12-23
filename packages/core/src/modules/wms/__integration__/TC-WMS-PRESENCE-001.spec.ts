@@ -48,7 +48,9 @@ test.describe('TC-WMS-PRESENCE-001: wms.sales-order-inventory presence guard fre
         request,
         superadminToken,
         'wms_integration_sales_order_inventory',
-        true,
+        'Sales Order Inventory Reservation',
+        'Allows WMS to reserve and release inventory from sales order lifecycle events.',
+        'wms',
       )
 
       actor = await createFreshOrgActor(request, {
