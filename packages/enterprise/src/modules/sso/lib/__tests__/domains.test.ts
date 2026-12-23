@@ -46,6 +46,17 @@ describe('domains', () => {
       expect(typeof result.error).toBe('string')
       expect(result.error!.length).toBeGreaterThan(0)
     })
+
+    test.each([
+      '11111111-1111-4111-8111-111111111111.local',
+      'tenant.local',
+      'agent.internal',
+      'sub.agent.internal',
+    ])('rejects reserved internal domain %s (#13873)', (domain) => {
+      const result = validateDomain(domain)
+      expect(result.valid).toBe(false)
+      expect(result.errorKey).toBe('sso.errors.domain.reserved')
+    })
   })
 
   describe('normalizeDomain', () => {

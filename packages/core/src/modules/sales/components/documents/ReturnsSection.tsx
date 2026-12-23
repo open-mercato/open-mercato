@@ -43,6 +43,7 @@ type SalesReturnsSectionProps = {
   currencyCode?: string | null
   documentUpdatedAt?: string | null
   recurrenceLocked?: boolean
+  onDocumentChanged?: () => Promise<void>
 }
 
 // One date formatter for this page rather than three with incompatible semantics.
@@ -93,7 +94,7 @@ export async function collectCompleteSalesPages(
   return collected.items
 }
 
-export function SalesReturnsSection({ orderId, currencyCode, documentUpdatedAt, recurrenceLocked = false }: SalesReturnsSectionProps) {
+export function SalesReturnsSection({ orderId, currencyCode, documentUpdatedAt, recurrenceLocked = false, onDocumentChanged }: SalesReturnsSectionProps) {
   const t = useT()
   const locale = useLocale()
   const { organizationId, tenantId } = useOrganizationScopeDetail()
@@ -293,15 +294,19 @@ export function SalesReturnsSection({ orderId, currencyCode, documentUpdatedAt, 
             }),
         )
         if (result.ok) {
-          emitSalesDocumentTotalsRefresh({ documentId: orderId, kind: 'order' })
+          if (onDocumentChanged) await onDocumentChanged()
           await loadReturns()
+          emitSalesDocumentTotalsRefresh({ documentId: orderId, kind: 'order' })
         }
       } catch (err) {
-        if (handleSectionMutationError(err, t, () => void loadReturns())) return
+        if (handleSectionMutationError(err, t, () => {
+          void loadReturns()
+          void onDocumentChanged?.()
+        })) return
         flash(t('sales.returns.errors.delete', 'Failed to delete return.'), 'error')
       }
     },
-    [confirm, loadReturns, orderId, organizationId, tenantId, t],
+    [confirm, loadReturns, onDocumentChanged, orderId, organizationId, tenantId, t],
   )
 
   const recurrenceLockedMessage = t(
@@ -309,58 +314,45 @@ export function SalesReturnsSection({ orderId, currencyCode, documentUpdatedAt, 
     'Returns cannot change an invoiced recurring order. Issue a credit memo to refund the customer.',
   )
 
-  if (loading) return <LoadingMessage label={t('sales.returns.loading', 'Loading returns…')} />
-  if (error) {
-    return (
-      <ErrorMessage
-        label={error}
-        action={(
-          <Button type="button" variant="outline" size="sm" onClick={() => void loadReturns()}>
-            {t('common.retry', 'Retry')}
-          </Button>
-        )}
+  const handleDialogSaved = React.useCallback(async () => {
+    if (onDocumentChanged) await onDocumentChanged()
+    await loadReturns()
+    emitSalesDocumentTotalsRefresh({ documentId: orderId, kind: 'order' })
+  }, [loadReturns, onDocumentChanged, orderId])
+
+  const content = loading ? (
+    <LoadingMessage label={t('sales.returns.loading', 'Loading returns…')} />
+  ) : error ? (
+    <ErrorMessage
+      label={error}
+      action={(
+        <Button type="button" variant="outline" size="sm" onClick={() => void loadReturns()}>
+          {t('common.retry', 'Retry')}
+        </Button>
+      )}
+    />
+  ) : !rows.length ? (
+    <div className="space-y-4">
+      {recurrenceLocked ? (
+        <Alert status="warning" style="lighter" data-testid="sales-returns-recurrence-locked">
+          <AlertDescription>{recurrenceLockedMessage}</AlertDescription>
+        </Alert>
+      ) : null}
+      <TabEmptyState
+        title={emptyState.title}
+        description={recurrenceLocked ? undefined : emptyState.description}
+        action={
+          recurrenceLocked
+            ? undefined
+            : {
+                label: t('sales.returns.create', 'Create return'),
+                icon: <Plus className="mr-2 h-4 w-4" aria-hidden />,
+                onClick: () => setDialogOpen(true),
+              }
+        }
       />
-    )
-  }
-
-  if (!rows.length) {
-    return (
-      <div className="space-y-4">
-        {recurrenceLocked ? (
-          <Alert status="warning" style="lighter" data-testid="sales-returns-recurrence-locked">
-            <AlertDescription>{recurrenceLockedMessage}</AlertDescription>
-          </Alert>
-        ) : null}
-        <TabEmptyState
-          title={emptyState.title}
-          description={recurrenceLocked ? undefined : emptyState.description}
-          action={
-            recurrenceLocked
-              ? undefined
-              : {
-                  label: t('sales.returns.create', 'Create return'),
-                  icon: <Plus className="mr-2 h-4 w-4" aria-hidden />,
-                  onClick: () => setDialogOpen(true),
-                }
-          }
-        />
-        <ReturnDialog
-          open={dialogOpen}
-          orderId={orderId}
-          lines={lines}
-          documentUpdatedAt={documentUpdatedAt}
-          recurrenceLocked={recurrenceLocked}
-          onClose={() => setDialogOpen(false)}
-          onSaved={async () => {
-            emitSalesDocumentTotalsRefresh({ documentId: orderId, kind: 'order' })
-            await loadReturns()
-          }}
-        />
-      </div>
-    )
-  }
-
-  return (
+    </div>
+  ) : (
     <div className="space-y-4">
       {recurrenceLocked ? (
         <Alert status="warning" style="lighter" data-testid="sales-returns-recurrence-locked">
@@ -425,7 +417,12 @@ export function SalesReturnsSection({ orderId, currencyCode, documentUpdatedAt, 
           ))}
         </div>
       </div>
+    </div>
+  )
 
+  return (
+    <>
+      {content}
       <ReturnDialog
         open={dialogOpen}
         orderId={orderId}
@@ -433,10 +430,7 @@ export function SalesReturnsSection({ orderId, currencyCode, documentUpdatedAt, 
         documentUpdatedAt={documentUpdatedAt}
         recurrenceLocked={recurrenceLocked}
         onClose={() => setDialogOpen(false)}
-        onSaved={async () => {
-          emitSalesDocumentTotalsRefresh({ documentId: orderId, kind: 'order' })
-          await loadReturns()
-        }}
+        onSaved={handleDialogSaved}
       />
 
       <ReturnEditDialog
@@ -448,13 +442,12 @@ export function SalesReturnsSection({ orderId, currencyCode, documentUpdatedAt, 
         onClose={() => setEditRecord(null)}
         onSaved={async () => {
           setEditRecord(null)
-          emitSalesDocumentTotalsRefresh({ documentId: orderId, kind: 'order' })
-          await loadReturns()
+          await handleDialogSaved()
         }}
       />
 
       {ConfirmDialogElement}
-    </div>
+    </>
   )
 }
 

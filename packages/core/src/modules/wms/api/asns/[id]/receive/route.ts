@@ -34,6 +34,7 @@ export async function POST(request: Request, routeContext: { params: { id: strin
     request: scopedRequest,
     routePath: `wms/asns/${parsedParams.id}/receive`,
     inputSchema: asnReceiveLineSchema,
+    stampAuthenticatedActor: true,
     commandId: 'wms.asns.receive-line',
     describeResource: (input) => ({
       resourceKind: 'wms.asn',
@@ -76,7 +77,7 @@ export const openApi: OpenApiRouteDoc = {
     POST: {
       summary: 'Receive ASN line',
       description:
-        'Receives a line against an ASN with QC outcome. Both outcomes require absolute targetReceivedQty. An optional idempotencyKey identifies the client attempt; attemptReplayed confirms that the same attempt already committed.',
+        'Receives a line against an ASN with QC outcome. Both outcomes require absolute targetReceivedQty. An optional idempotencyKey identifies the client attempt; attemptReplayed confirms that the same attempt already committed. Audit attribution uses the authenticated staff user or API key. The request still requires `performedBy` for compatibility.',
       requestBody: { contentType: 'application/json', schema: asnReceiveLineSchema },
       responses: [{ status: 200, description: 'ASN line received', schema: successSchema }],
       errors: [

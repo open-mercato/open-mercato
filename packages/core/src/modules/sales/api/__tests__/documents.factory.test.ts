@@ -625,5 +625,52 @@ describe('buildDocumentCrudOptions', () => {
         }),
       )
     })
+
+    it('attaches exact lineSubtotalNet and lineSubtotalGross on single-document reads and skips external orders (#5494)', async () => {
+      const options = buildDocumentCrudOptions(orderBinding)
+      const id = '11111111-1111-4111-8111-111111111111'
+      const tenantId = '22222222-2222-4222-8222-222222222222'
+      const organizationId = '33333333-3333-4333-8333-333333333333'
+      const em = {
+        getKysely: () => periodQuery,
+        find: jest.fn(async (entity: { name?: string }) => {
+          if (entity.name === 'SalesOrderLine') {
+            return [{ id: 'line-1', totalNetAmount: '100.0000', totalGrossAmount: '123.0000' }]
+          }
+          return []
+        }),
+      }
+      const currencyPrecisionService = {
+        getCurrency: jest.fn(async ({ code }: { code: string }) => ({ code, decimalPlaces: 2, symbol: '$' })),
+        getDecimalPlaces: jest.fn(async () => 2),
+      }
+      const ctx = {
+        query: options.list.schema.parse({ id }),
+        auth: { sub: 'user-1', tenantId, orgId: organizationId },
+        selectedOrganizationId: organizationId,
+        container: {
+          resolve: (token: string) => {
+            if (token === 'em') return em
+            if (token === 'currencyPrecisionService') return currencyPrecisionService
+            return { userHasAllFeatures: jest.fn(async () => true) }
+          },
+        },
+      }
+
+      const computedPayload = {
+        items: [{ id, tenantId, organizationId, currencyCode: 'USD', totalsMode: 'computed' }] as Array<Record<string, unknown>>,
+      }
+      await options.hooks.afterList(computedPayload, ctx as never)
+      expect(computedPayload.items[0].lineSubtotalNet).toEqual({ amount: '100', currencyCode: 'USD' })
+      expect(computedPayload.items[0].lineSubtotalGross).toEqual({ amount: '123', currencyCode: 'USD' })
+
+      em.find.mockClear()
+      const externalPayload = {
+        items: [{ id, tenantId, organizationId, currencyCode: 'USD', totalsMode: 'external' }] as Array<Record<string, unknown>>,
+      }
+      await options.hooks.afterList(externalPayload, ctx as never)
+      expect(externalPayload.items[0].lineSubtotalNet).toBeUndefined()
+      expect(externalPayload.items[0].lineSubtotalGross).toBeUndefined()
+    })
   })
 })

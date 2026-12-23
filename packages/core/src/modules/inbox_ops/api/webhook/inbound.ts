@@ -37,12 +37,23 @@ const MAX_PAYLOAD_SIZE = resolveWebhookBodyLimitBytes(
   2 * 1024 * 1024,
 )
 const REPLAY_WINDOW_MS = 5 * 60 * 1000 // 5 minutes
+const MAX_RECIPIENTS = 1000
 
 function isTimestampFresh(timestamp: string): boolean {
   if (!timestamp) return false
   const timestampMs = parseInt(timestamp, 10) * 1000
   if (isNaN(timestampMs)) return false
   return Math.abs(Date.now() - timestampMs) <= REPLAY_WINDOW_MS
+}
+
+const HMAC_HEX_PATTERN = /^[0-9a-fA-F]{64}$/
+
+function extractHmacHex(signature: string): string | null {
+  if (!signature) return null
+  const received = signature.startsWith('sha256=')
+    ? signature.slice('sha256='.length)
+    : signature
+  return HMAC_HEX_PATTERN.test(received) ? received : null
 }
 
 function verifyHmacSignature(
@@ -55,22 +66,17 @@ function verifyHmacSignature(
 
   if (!isTimestampFresh(timestamp)) return false
 
+  const received = extractHmacHex(signature)
+  if (!received) return false
+
   const expected = createHmac('sha256', secret)
     .update(`${timestamp}.${payload}`)
     .digest('hex')
-  const received = signature.startsWith('sha256=')
-    ? signature.slice('sha256='.length)
-    : signature
 
-  try {
-    if (received.length !== expected.length) return false
-    return timingSafeEqual(
-      Buffer.from(received, 'hex'),
-      Buffer.from(expected, 'hex'),
-    )
-  } catch {
-    return false
-  }
+  return timingSafeEqual(
+    Buffer.from(received, 'hex'),
+    Buffer.from(expected, 'hex'),
+  )
 }
 
 // True when the signature verifies against ANY of the candidate secrets. Used
@@ -145,14 +151,14 @@ async function fetchResendEmail(emailId: string): Promise<{
   }
 }
 
-type VerifiedPayload =
-  | { kind: 'custom'; payload: Record<string, unknown>; signature: string; timestamp: string }
-  | { kind: 'resend'; emailFields: Awaited<ReturnType<typeof fetchResendEmail>>; to: string[] }
+type AuthenticatedWebhook =
+  | { kind: 'custom'; signature: string; timestamp: string }
+  | { kind: 'resend' }
 
-async function verifyAndParse(req: Request, rawBody: string): Promise<
-  | { ok: true; data: VerifiedPayload }
+function authenticateWebhookHeaders(req: Request, rawBody: string):
+  | { ok: true; data: AuthenticatedWebhook }
   | { ok: false; response: NextResponse }
-> {
+{
   const customSig = req.headers.get('x-webhook-signature')
   const svixId = req.headers.get('svix-id')
 
@@ -164,19 +170,13 @@ async function verifyAndParse(req: Request, rawBody: string): Promise<
     }
     const timestamp = req.headers.get('x-webhook-timestamp') || ''
     // Cheap, secret-independent gate first: reject replayed/stale requests
-    // before parsing. The HMAC itself is verified later, against the secret
-    // bound to the resolved inbox (see the POST handler), so a holder of the
+    // before rate limiting or parsing. The HMAC itself is verified later,
+    // against the secret bound to the resolved inbox, so a holder of the
     // global secret cannot inject into a tenant that owns its own secret.
     if (!isTimestampFresh(timestamp)) {
       return { ok: false, response: NextResponse.json({ error: 'Invalid signature' }, { status: 400 }) }
     }
-    let payload: Record<string, unknown>
-    try {
-      payload = JSON.parse(rawBody)
-    } catch {
-      return { ok: false, response: NextResponse.json({ error: 'Invalid JSON' }, { status: 400 }) }
-    }
-    return { ok: true, data: { kind: 'custom', payload, signature: customSig, timestamp } }
+    return { ok: true, data: { kind: 'custom', signature: customSig, timestamp } }
   }
 
   if (svixId) {
@@ -193,25 +193,22 @@ async function verifyAndParse(req: Request, rawBody: string): Promise<
     if (!verifySvixSignature(rawBody, headers, signingSecret)) {
       return { ok: false, response: NextResponse.json({ error: 'Invalid signature' }, { status: 400 }) }
     }
-    let envelope: { type?: string; data?: { email_id?: string; from?: string; to?: string[] } }
-    try {
-      envelope = JSON.parse(rawBody)
-    } catch {
-      return { ok: false, response: NextResponse.json({ error: 'Invalid JSON' }, { status: 400 }) }
-    }
-    if (envelope.type !== 'email.received') {
-      return { ok: false, response: NextResponse.json({ ok: true }) }
-    }
-    const emailId = envelope.data?.email_id
-    if (!emailId) {
-      return { ok: false, response: NextResponse.json({ error: 'Missing email_id in Resend payload' }, { status: 400 }) }
-    }
-    const emailFields = await fetchResendEmail(emailId)
-    const to = [...(envelope.data?.to ?? []), ...(emailFields.to ?? [])]
-    return { ok: true, data: { kind: 'resend', emailFields, to } }
+    return { ok: true, data: { kind: 'resend' } }
   }
 
   return { ok: false, response: NextResponse.json({ error: 'Missing signature headers' }, { status: 400 }) }
+}
+
+function parseJsonObject(rawBody: string): Record<string, unknown> | null {
+  try {
+    const parsed: unknown = JSON.parse(rawBody)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return null
+    }
+    return parsed as Record<string, unknown>
+  } catch {
+    return null
+  }
 }
 
 export async function POST(req: Request) {
@@ -232,48 +229,9 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: 'Bad request' }, { status: 400 })
   }
 
-  const verified = await verifyAndParse(req, rawBody)
+  const verified = authenticateWebhookHeaders(req, rawBody)
   if (!verified.ok) {
     return verified.response
-  }
-
-  let emailInput: Parameters<typeof parseInboundEmail>[0]
-
-  if (verified.data.kind === 'custom') {
-    const payload = verified.data.payload
-    emailInput = {
-      from: payload.from as string | undefined,
-      to: payload.to as string | string[] | undefined,
-      subject: payload.subject as string | undefined,
-      text: payload.text as string | undefined,
-      html: payload.html as string | undefined,
-      messageId: payload.messageId as string | undefined,
-      replyTo: payload.replyTo as string | undefined,
-      inReplyTo: payload.inReplyTo as string | undefined,
-      references: payload.references as string | string[] | undefined,
-    }
-  } else {
-    const { emailFields, to } = verified.data
-    emailInput = {
-      from: emailFields.from,
-      to,
-      subject: emailFields.subject,
-      text: emailFields.text,
-      html: emailFields.html,
-      messageId: emailFields.messageId,
-      replyTo: emailFields.replyTo,
-      inReplyTo: emailFields.inReplyTo,
-      references: emailFields.references,
-    }
-  }
-
-  const recipients = [...new Set(parseAddressListField(emailInput.to).map(({ email }) => email))]
-  if (recipients.length === 0) {
-    return NextResponse.json({ error: 'Missing recipient address' }, { status: 400 })
-  }
-
-  if (recipients.length > 1000) {
-    return NextResponse.json({ error: 'Too many recipients' }, { status: 400 })
   }
 
   const container = await createRequestContainer()
@@ -286,6 +244,8 @@ export async function POST(req: Request) {
     // bucket instead of waving the request through.
   }
 
+  // Enforce the admission rate limit before parsing JSON or recipient headers,
+  // so throttled requests are rejected without spending CPU on payload parsing.
   const globalSecret = process.env.INBOX_OPS_WEBHOOK_SECRET || ''
   let admissionBucketKey = 'webhook:resend'
   if (verified.data.kind === 'custom') {
@@ -308,6 +268,66 @@ export async function POST(req: Request) {
   if (!admissionRateCheck.allowed) {
     return rateLimitedResponse(admissionRateCheck.retryAfterSeconds)
   }
+
+  let emailInput: Parameters<typeof parseInboundEmail>[0]
+
+  if (verified.data.kind === 'custom') {
+    if (!extractHmacHex(verified.data.signature)) {
+      return NextResponse.json({ error: 'Invalid signature' }, { status: 400 })
+    }
+    const payload = parseJsonObject(rawBody)
+    if (!payload) {
+      return NextResponse.json({ error: 'Invalid JSON' }, { status: 400 })
+    }
+    emailInput = {
+      from: payload.from as string | undefined,
+      to: payload.to as string | string[] | undefined,
+      subject: payload.subject as string | undefined,
+      text: payload.text as string | undefined,
+      html: payload.html as string | undefined,
+      messageId: payload.messageId as string | undefined,
+      replyTo: payload.replyTo as string | undefined,
+      inReplyTo: payload.inReplyTo as string | undefined,
+      references: payload.references as string | string[] | undefined,
+    }
+  } else {
+    const rawEnvelope = parseJsonObject(rawBody)
+    if (!rawEnvelope) {
+      return NextResponse.json({ error: 'Invalid JSON' }, { status: 400 })
+    }
+    const envelope = rawEnvelope as { type?: string; data?: { email_id?: string; from?: string; to?: string[] } }
+    if (envelope.type !== 'email.received') {
+      return NextResponse.json({ ok: true })
+    }
+    const emailId = envelope.data?.email_id
+    if (!emailId) {
+      return NextResponse.json({ error: 'Missing email_id in Resend payload' }, { status: 400 })
+    }
+    const emailFields = await fetchResendEmail(emailId)
+    const to = [...(envelope.data?.to ?? []), ...(emailFields.to ?? [])]
+    emailInput = {
+      from: emailFields.from,
+      to,
+      subject: emailFields.subject,
+      text: emailFields.text,
+      html: emailFields.html,
+      messageId: emailFields.messageId,
+      replyTo: emailFields.replyTo,
+      inReplyTo: emailFields.inReplyTo,
+      references: emailFields.references,
+    }
+  }
+
+  const parsedRecipients = parseAddressListField(emailInput.to, { maxItems: MAX_RECIPIENTS + 1 })
+  if (parsedRecipients.length === 0) {
+    return NextResponse.json({ error: 'Missing recipient address' }, { status: 400 })
+  }
+
+  if (parsedRecipients.length > MAX_RECIPIENTS) {
+    return NextResponse.json({ error: 'Too many recipients' }, { status: 400 })
+  }
+
+  const recipients = [...new Set(parsedRecipients.map(({ email }) => email))]
 
   const em = (container.resolve('em') as EntityManager).fork()
 

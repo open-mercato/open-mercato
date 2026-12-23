@@ -26,6 +26,17 @@ export interface CustomerKyselyDb {
     deleted_at: Date | string | null
     transitioned_at: Date | string | null
   }
+  customer_deal_line_items: {
+    id: string
+    deal_id: string
+    organization_id: string
+    tenant_id: string
+    deleted_at: Date | string | null
+    position: number
+    line_total_amount: string
+    line_total_currency_code: string
+    line_total_currency_decimal_places: number
+  }
   customer_entities: {
     id: string
     organization_id: string

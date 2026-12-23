@@ -11,6 +11,7 @@ import {
   type MessageScope,
 } from './routeHelpers'
 import { EXTERNAL_CONVERSATION_SOURCE_ENTITY_TYPE } from './channelThreadAccess'
+import { resolveTechnicalSenderMessageIds } from './technicalSender'
 
 type AuditEntry = Parameters<ActionLogRedactionProvider['loadContext']>[3][number]
 
@@ -35,10 +36,17 @@ async function loadReadableEntries(
       em,
       Message,
       { id: { $in: ids }, tenantId, organizationId, deletedAt: null },
-      { fields: ['id', 'tenantId', 'organizationId', 'senderUserId', 'visibility', 'isDraft', 'threadId', 'sourceEntityType'] },
+      { fields: ['id', 'tenantId', 'organizationId', 'senderUserId', 'visibility', 'isDraft', 'threadId', 'sourceEntityType', 'idempotencyKey'] },
       { tenantId, organizationId },
     )
-    const recipientIds = messages.filter((message) => message.senderUserId !== userId && !message.isDraft)
+    const technicalSenderIds = await resolveTechnicalSenderMessageIds(
+      caller.container,
+      em,
+      scope,
+      messages.filter((message) => message.senderUserId === userId),
+    )
+    const isAuthor = (message: Message) => message.senderUserId === userId && !technicalSenderIds.has(message.id)
+    const recipientIds = messages.filter((message) => !isAuthor(message) && !message.isDraft)
       .map((message) => message.id)
     const recipients = recipientIds.length === 0 ? [] : await findWithDecryption(
       em,
@@ -51,7 +59,7 @@ async function loadReadableEntries(
 
     for (const message of messages) {
       const entries = entriesByMessageId.get(message.id) ?? []
-      if (message.senderUserId === userId) {
+      if (isAuthor(message)) {
         for (const entry of entries) readable.add(entry)
         continue
       }
