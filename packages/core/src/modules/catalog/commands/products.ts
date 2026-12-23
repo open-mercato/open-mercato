@@ -41,6 +41,7 @@ import { withAtomicFlush } from "@open-mercato/shared/lib/commands/flush";
 import { assertCatalogDeletionStockSafe } from "../lib/catalogDeleteStock";
 import { resolveRedoSnapshot, restoreCreatedRow } from "@open-mercato/shared/lib/commands/redo";
 import { E } from "#generated/entities.ids.generated";
+import { slugify } from "@open-mercato/shared/lib/slugify";
 import { slugifyTagLabel } from "@open-mercato/shared/lib/utils";
 import { parseObjectLike } from "@open-mercato/shared/lib/json/parseObjectLike";
 import {
@@ -473,11 +474,7 @@ async function resolveScopedTaxRate(
 }
 
 function slugifyCode(input: string): string {
-  return input
-    .toLowerCase()
-    .trim()
-    .replace(/[^a-z0-9\-]+/g, "-")
-    .replace(/(?:^-+|-+$)/g, "");
+  return slugify(input);
 }
 
 function normalizeCatalogOptionSchema(
