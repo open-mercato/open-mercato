@@ -43,8 +43,8 @@ Remove the deprecated, unrendered `badge` field from `SearchResultPresenter` (`@
 
 ### Phase 2: Module search configs and i18n
 
-- [ ] 2.1 Remove `badge` from module `search.ts` presenters and update module search tests
-- [ ] 2.2 Add missing `search.entityType.*` keys, remove newly unused `*.search.badge.*` keys, and update i18n baseline
+- [x] 2.1 Remove `badge` from module `search.ts` presenters and update module search tests — bad221e4546
+- [x] 2.2 Add missing `search.entityType.*` keys, remove newly unused `*.search.badge.*` keys, and update i18n baseline — 7ec689d4bb8
 
 ### Phase 3: Docs, spec, and upgrade note
 
