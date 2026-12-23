@@ -90,7 +90,7 @@ const loginIpRateLimitConfig = readEndpointRateLimitConfig('LOGIN_IP', {
   points: 20, duration: 60, blockDuration: 60, keyPrefix: 'login-ip',
 })
 const loginAccountRateLimitConfig = readEndpointRateLimitConfig('LOGIN_ACCOUNT', {
-  points: 15, duration: 300, blockDuration: 60, keyPrefix: 'login-account',
+  points: 15, duration: 300, keyPrefix: 'login-account',
 })
 const LOGIN_BODY_MAX_BYTES = 16 * 1024
 

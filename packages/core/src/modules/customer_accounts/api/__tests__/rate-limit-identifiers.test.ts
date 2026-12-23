@@ -9,10 +9,10 @@ const signupIpConfig: RateLimitConfig = { points: 10, duration: 60, blockDuratio
 const signupCompoundConfig: RateLimitConfig = { points: 3, duration: 60, blockDuration: 120, keyPrefix: 'customer-signup' }
 const passwordResetIpConfig: RateLimitConfig = { points: 10, duration: 60, blockDuration: 120, keyPrefix: 'customer-password-reset-ip' }
 const passwordResetCompoundConfig: RateLimitConfig = { points: 3, duration: 60, blockDuration: 120, keyPrefix: 'customer-password-reset' }
-const passwordResetRecipientConfig: RateLimitConfig = { points: 5, duration: 3600, blockDuration: 300, keyPrefix: 'customer-password-reset-recipient' }
+const passwordResetRecipientConfig: RateLimitConfig = { points: 5, duration: 3600, keyPrefix: 'customer-password-reset-recipient' }
 const magicLinkIpConfig: RateLimitConfig = { points: 10, duration: 60, blockDuration: 120, keyPrefix: 'customer-magic-link-ip' }
 const magicLinkCompoundConfig: RateLimitConfig = { points: 3, duration: 60, blockDuration: 120, keyPrefix: 'customer-magic-link' }
-const magicLinkRecipientConfig: RateLimitConfig = { points: 5, duration: 3600, blockDuration: 300, keyPrefix: 'customer-magic-link-recipient' }
+const magicLinkRecipientConfig: RateLimitConfig = { points: 5, duration: 3600, keyPrefix: 'customer-magic-link-recipient' }
 
 jest.mock('@open-mercato/core/modules/customer_accounts/lib/rateLimiter', () => ({
   checkAuthRateLimit: (...args: unknown[]) => mockCheckAuthRateLimit(...args),

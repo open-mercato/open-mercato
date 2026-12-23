@@ -37,7 +37,7 @@ const resetIpRateLimitConfig = readEndpointRateLimitConfig('RESET_IP', {
   points: 10, duration: 60, blockDuration: 60, keyPrefix: 'reset-ip',
 })
 const resetRecipientRateLimitConfig = readEndpointRateLimitConfig('RESET_RECIPIENT', {
-  points: 5, duration: 3600, blockDuration: 300, keyPrefix: 'reset-recipient',
+  points: 5, duration: 3600, keyPrefix: 'reset-recipient',
 })
 
 // validation via requestPasswordResetSchema

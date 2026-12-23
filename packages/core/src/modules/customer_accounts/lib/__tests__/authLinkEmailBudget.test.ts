@@ -1,5 +1,5 @@
 /** @jest-environment node */
-import { createHash } from 'node:crypto'
+import { hashForLookup } from '@open-mercato/shared/lib/encryption/aes'
 import { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
 import type { RateLimitGlobalConfig } from '@open-mercato/shared/lib/ratelimit/types'
 import {
@@ -18,7 +18,13 @@ describe('consumeCustomerAuthLinkEmailBudget', () => {
   const originalEnv = process.env
 
   beforeEach(() => {
-    process.env = { ...originalEnv, OM_INTEGRATION_TEST: 'false', RATE_LIMIT_ENABLED: 'true', RATE_LIMIT_STRATEGY: 'memory' }
+    process.env = {
+      ...originalEnv,
+      OM_INTEGRATION_TEST: 'false',
+      RATE_LIMIT_ENABLED: 'true',
+      RATE_LIMIT_STRATEGY: 'memory',
+      OM_RATE_LIMIT_PROVIDER: undefined,
+    }
   })
 
   afterEach(() => {
@@ -28,7 +34,7 @@ describe('consumeCustomerAuthLinkEmailBudget', () => {
   it.each([
     ['password-reset', customerPasswordResetEmailBudgetConfig] as const,
     ['magic-link', customerMagicLinkEmailBudgetConfig] as const,
-  ])('caps repeated %s emails per normalized recipient and isolates other recipients', async (kind, config) => {
+  ])('caps repeated %s emails per tenant+recipient and isolates other recipients and tenants', async (kind, config) => {
     const service = new RateLimiterService({
       enabled: true,
       strategy: 'memory',
@@ -51,6 +57,11 @@ describe('consumeCustomerAuthLinkEmailBudget', () => {
         email: 'other@example.com',
         tenantId: 'tenant-1',
       })).toBe(true)
+      expect(await consumeCustomerAuthLinkEmailBudget(container, kind, {
+        email: 'buyer@example.com',
+        tenantId: 'tenant-2',
+      })).toBe(true)
+      expect(config.blockDuration).toBeUndefined()
     } finally {
       await service.destroy()
     }
@@ -84,8 +95,8 @@ describe('consumeCustomerAuthLinkEmailBudget', () => {
     }
   })
 
-  it('hashes the recipient address and fails closed on degraded shared limiter', async () => {
-    const expectedHash = createHash('sha256').update('buyer@example.com').digest('hex')
+  it('uses keyed tenant+email hash and fails closed on degraded shared limiter', async () => {
+    const expectedKey = `tenant-1:${hashForLookup('buyer@example.com')}`
     const consume = jest.fn()
       .mockResolvedValueOnce({ allowed: true, remainingPoints: 4, msBeforeNext: 0, consumedPoints: 1 })
       .mockResolvedValueOnce({ allowed: true, remainingPoints: 5, msBeforeNext: 0, consumedPoints: 0, degraded: true })
@@ -94,7 +105,7 @@ describe('consumeCustomerAuthLinkEmailBudget', () => {
       email: ' Buyer@Example.COM ',
       tenantId: 'tenant-1',
     })).toBe(true)
-    expect(consume).toHaveBeenCalledWith(expectedHash, expect.objectContaining({
+    expect(consume).toHaveBeenCalledWith(expectedKey, expect.objectContaining({
       keyPrefix: customerMagicLinkEmailBudgetConfig.keyPrefix,
       requireShared: true,
     }))
@@ -122,5 +133,14 @@ describe('consumeCustomerAuthLinkEmailBudget', () => {
     } finally {
       await service.destroy()
     }
+  })
+
+  it('throws when OM_RATE_LIMIT_PROVIDER is configured and rateLimiterService is unregistered', async () => {
+    process.env.OM_RATE_LIMIT_PROVIDER = 'open-mercato/upstash'
+
+    await expect(consumeCustomerAuthLinkEmailBudget(containerFor(null), 'password-reset', {
+      email: 'buyer@example.com',
+      tenantId: 'tenant-1',
+    })).rejects.toThrow('budget is unavailable')
   })
 })

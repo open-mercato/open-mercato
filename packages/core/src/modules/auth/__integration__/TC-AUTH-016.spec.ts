@@ -192,6 +192,18 @@ test.describe('TC-AUTH-016: Rate Limiting on Authentication Endpoints', () => {
     expect(blocked.headers()['x-ratelimit-limit']).toBe('5');
     expect(blocked.headers()['x-ratelimit-remaining']).toBe('0');
     expect(blocked.headers()['retry-after']).toBeDefined();
+
+    // A distinct /64 prefix for the same email is still allowed (proves /64 prefix isolation rather than global fallback)
+    const distinctSubnet = await postForm(request, '/api/auth/login', {
+      email,
+      password: 'wrong-password',
+    }, {
+      headers: {
+        'x-om-test-rate-limit': 'on',
+        'x-forwarded-for': `2001:db8:${subnetTag}:2::1`,
+      },
+    });
+    expect(distinctSubnet.status()).toBe(401);
   });
 
   test('login rate limit — IPv4-mapped IPv6 shares the IPv4 bucket (#13907)', async ({ request }) => {

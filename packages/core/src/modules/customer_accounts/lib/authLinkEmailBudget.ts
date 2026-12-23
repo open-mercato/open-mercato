@@ -1,5 +1,5 @@
-import { createHash } from 'node:crypto'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
+import { hashForLookup } from '@open-mercato/shared/lib/encryption/aes'
 import { readEndpointRateLimitConfig, readRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
 import {
   resolveRateLimiterService,
@@ -36,11 +36,12 @@ function shouldBypassAuthEmailBudgetInOptInIntegrationTest(
 }
 
 /**
- * Consume the per-recipient outbound email budget for portal password-reset and
- * magic-link workers, following the `startEmailBudget` defense-in-depth pattern.
+ * Consume the per-tenant, per-recipient outbound email budget for portal password-reset
+ * and magic-link workers, following the `startEmailBudget` defense-in-depth pattern.
  *
  * Returns `true` when delivery is allowed, `false` when the recipient budget is exhausted,
- * and throws when a required shared backing store is degraded or unavailable.
+ * and throws when a required shared backing store or configured external provider is
+ * degraded or unavailable.
  */
 export async function consumeCustomerAuthLinkEmailBudget(
   container: RateLimiterContainer | null | undefined,
@@ -51,22 +52,24 @@ export async function consumeCustomerAuthLinkEmailBudget(
     return true
   }
   const rateLimiter = resolveRateLimiterService({ container: container ?? null })
-  let requireShared = rateLimiter?.sharedEnabled === true
-  if (!requireShared) {
-    const globalConfig = readRateLimitConfig()
-    requireShared = !globalConfig.providerId && globalConfig.enabled && globalConfig.strategy === 'redis'
-  }
   if (!rateLimiter) {
-    if (requireShared) {
+    const globalConfig = readRateLimitConfig()
+    if (globalConfig.enabled && (globalConfig.strategy === 'redis' || Boolean(globalConfig.providerId))) {
       throw new Error(`[internal] Customer ${kind} email budget is unavailable`)
     }
     return true
   }
+  let requireShared = rateLimiter.sharedEnabled === true
+  if (!requireShared) {
+    const globalConfig = readRateLimitConfig()
+    requireShared = !globalConfig.providerId && globalConfig.enabled && globalConfig.strategy === 'redis'
+  }
   const config = kind === 'password-reset'
     ? customerPasswordResetEmailBudgetConfig
     : customerMagicLinkEmailBudgetConfig
-  const recipientHash = createHash('sha256').update(scope.email.trim().toLowerCase()).digest('hex')
-  const result = await rateLimiter.consume(recipientHash, {
+  const recipientHash = hashForLookup(scope.email)
+  const budgetKey = scope.tenantId ? `${scope.tenantId}:${recipientHash}` : recipientHash
+  const result = await rateLimiter.consume(budgetKey, {
     ...config,
     requireShared,
   })

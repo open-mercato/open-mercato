@@ -246,6 +246,25 @@ When using `redis` strategy, the service reads `REDIS_URL` (already used by cach
 | `RATE_LIMIT_RESET_VALIDATE_POINTS` | `10` | Max reset-token checks per IP per window |
 | `RATE_LIMIT_RESET_VALIDATE_DURATION` | `300` | Window in seconds |
 
+**Per-account & per-recipient layer** (keyed on hashed email, independent of client IP; `blockDuration` is omitted by default so exhausted buckets stay blocked for the remainder of `duration`):
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `RATE_LIMIT_LOGIN_ACCOUNT_POINTS` | `15` | Max staff sign-in attempts per account across distinct IPs/prefixes per window (bypassed for returning browsers carrying a valid signed `om_rl_client` cookie) |
+| `RATE_LIMIT_LOGIN_ACCOUNT_DURATION` | `300` | Window in seconds |
+| `RATE_LIMIT_RESET_RECIPIENT_POINTS` | `5` | Max HTTP staff password reset requests per recipient per window |
+| `RATE_LIMIT_RESET_RECIPIENT_DURATION` | `3600` | Window in seconds |
+| `RATE_LIMIT_RESET_EMAIL_RECIPIENT_POINTS` | `5` | Defense-in-depth staff reset outbound email budget per recipient per window (keep aligned when raising `RATE_LIMIT_RESET_RECIPIENT_POINTS`) |
+| `RATE_LIMIT_RESET_EMAIL_RECIPIENT_DURATION` | `3600` | Window in seconds |
+| `RATE_LIMIT_CUSTOMER_PASSWORD_RESET_RECIPIENT_POINTS` | `5` | Max HTTP portal password reset requests per recipient per window |
+| `RATE_LIMIT_CUSTOMER_PASSWORD_RESET_RECIPIENT_DURATION` | `3600` | Window in seconds |
+| `RATE_LIMIT_CUSTOMER_PASSWORD_RESET_EMAIL_RECIPIENT_POINTS` | `5` | Defense-in-depth portal password reset outbound email budget per tenant+recipient per window (keep aligned with `RATE_LIMIT_CUSTOMER_PASSWORD_RESET_RECIPIENT_POINTS`) |
+| `RATE_LIMIT_CUSTOMER_PASSWORD_RESET_EMAIL_RECIPIENT_DURATION` | `3600` | Window in seconds |
+| `RATE_LIMIT_CUSTOMER_MAGIC_LINK_RECIPIENT_POINTS` | `5` | Max HTTP portal magic-link requests per recipient per window |
+| `RATE_LIMIT_CUSTOMER_MAGIC_LINK_RECIPIENT_DURATION` | `3600` | Window in seconds |
+| `RATE_LIMIT_CUSTOMER_MAGIC_LINK_EMAIL_RECIPIENT_POINTS` | `5` | Defense-in-depth portal magic-link outbound email budget per tenant+recipient per window (keep aligned with `RATE_LIMIT_CUSTOMER_MAGIC_LINK_RECIPIENT_POINTS`) |
+| `RATE_LIMIT_CUSTOMER_MAGIC_LINK_EMAIL_RECIPIENT_DURATION` | `3600` | Window in seconds |
+
 **Attachment uploads:**
 
 | Variable | Default | Description |

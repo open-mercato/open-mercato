@@ -550,6 +550,8 @@ describe('POST /api/auth/reset', () => {
           duration: 3600,
         }),
       }))
+      const callArg = mockCheckAuthRateLimit.mock.calls[0]?.[0] as { accountConfig?: { blockDuration?: number } }
+      expect(callArg.accountConfig?.blockDuration).toBeUndefined()
     })
 
     test('skips token minting and email delivery when the per-recipient email budget is exhausted (#13907)', async () => {

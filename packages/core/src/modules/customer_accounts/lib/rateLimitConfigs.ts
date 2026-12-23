@@ -25,7 +25,7 @@ export const customerPasswordResetIpRateLimitConfig = readEndpointRateLimitConfi
 })
 
 export const customerPasswordResetRecipientRateLimitConfig = readEndpointRateLimitConfig('CUSTOMER_PASSWORD_RESET_RECIPIENT', {
-  points: 5, duration: 3600, blockDuration: 300, keyPrefix: 'customer-password-reset-recipient',
+  points: 5, duration: 3600, keyPrefix: 'customer-password-reset-recipient',
 })
 
 export const customerMagicLinkRateLimitConfig = readEndpointRateLimitConfig('CUSTOMER_MAGIC_LINK', {
@@ -37,7 +37,7 @@ export const customerMagicLinkIpRateLimitConfig = readEndpointRateLimitConfig('C
 })
 
 export const customerMagicLinkRecipientRateLimitConfig = readEndpointRateLimitConfig('CUSTOMER_MAGIC_LINK_RECIPIENT', {
-  points: 5, duration: 3600, blockDuration: 300, keyPrefix: 'customer-magic-link-recipient',
+  points: 5, duration: 3600, keyPrefix: 'customer-magic-link-recipient',
 })
 
 // Staff- and portal-facing customer invitation endpoints

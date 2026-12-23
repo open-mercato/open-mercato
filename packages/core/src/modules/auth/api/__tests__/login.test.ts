@@ -1252,7 +1252,7 @@ describeWithRedis('POST /api/auth/login with a real shared Redis limiter', () =>
           mockSharedService.delete(`${proxyIp}:${accountHash}`, { ...compoundConfig, requireShared: true }),
           mockSharedService.delete(`${RATE_LIMIT_FALLBACK_KEY}:${accountHash}`, { ...compoundConfig, requireShared: true }),
           mockSharedService.delete(accountHash, {
-            ...readEndpointRateLimitConfig('LOGIN_ACCOUNT', { points: 15, duration: 300, blockDuration: 60, keyPrefix: 'login-account' }),
+            ...readEndpointRateLimitConfig('LOGIN_ACCOUNT', { points: 15, duration: 300, keyPrefix: 'login-account' }),
             requireShared: true,
           }),
         ])
@@ -1507,7 +1507,8 @@ describe('POST /api/auth/login — direct-mode lockout protection (issue #10695)
     })
     expect(distributedBlocked.status).toBe(429)
     expect(distributedBlocked.headers.get('X-RateLimit-Limit')).toBe('15')
-    expect(distributedBlocked.headers.get('Retry-After')).toBeTruthy()
+    // Must stay blocked for the remainder of the 300s window rather than shortening TTL via blockDuration < duration
+    expect(Number(distributedBlocked.headers.get('Retry-After'))).toBeGreaterThan(60)
     expect(authServiceMock.verifyPassword).not.toHaveBeenCalled()
 
     // A different staff account from that same new /64 prefix is unaffected

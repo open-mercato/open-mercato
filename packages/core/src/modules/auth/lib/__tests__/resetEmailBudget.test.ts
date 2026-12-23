@@ -1,7 +1,7 @@
 /** @jest-environment node */
-import { createHash } from 'node:crypto'
 import { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
 import type { RateLimitGlobalConfig } from '@open-mercato/shared/lib/ratelimit/types'
+import { computeEmailHash } from '@open-mercato/core/modules/auth/lib/emailHash'
 import {
   consumeStaffResetEmailBudget,
   staffResetEmailBudgetConfig,
@@ -17,7 +17,13 @@ describe('consumeStaffResetEmailBudget', () => {
   const originalEnv = process.env
 
   beforeEach(() => {
-    process.env = { ...originalEnv, OM_INTEGRATION_TEST: 'false', RATE_LIMIT_ENABLED: 'true', RATE_LIMIT_STRATEGY: 'memory' }
+    process.env = {
+      ...originalEnv,
+      OM_INTEGRATION_TEST: 'false',
+      RATE_LIMIT_ENABLED: 'true',
+      RATE_LIMIT_STRATEGY: 'memory',
+      OM_RATE_LIMIT_PROVIDER: undefined,
+    }
   })
 
   afterEach(() => {
@@ -43,9 +49,9 @@ describe('consumeStaffResetEmailBudget', () => {
     }
   })
 
-  it('hashes the recipient email before storing rate-limit keys', async () => {
+  it('uses keyed computeEmailHash before storing rate-limit keys', async () => {
     const consume = jest.fn().mockResolvedValue({ allowed: true, remainingPoints: 4, msBeforeNext: 0, consumedPoints: 1 })
-    const expectedHash = createHash('sha256').update('staff@example.com').digest('hex')
+    const expectedHash = computeEmailHash('staff@example.com')
 
     expect(await consumeStaffResetEmailBudget(containerFor({ consume, sharedEnabled: false }), {
       email: ' Staff@Example.COM ',
@@ -55,6 +61,7 @@ describe('consumeStaffResetEmailBudget', () => {
       keyPrefix: staffResetEmailBudgetConfig.keyPrefix,
       requireShared: false,
     }))
+    expect(staffResetEmailBudgetConfig.blockDuration).toBeUndefined()
   })
 
   it('throws when the limiter reports a degraded shared store', async () => {
@@ -89,7 +96,15 @@ describe('consumeStaffResetEmailBudget', () => {
     }
   })
 
-  it('returns true when no rate limiter service is registered in non-shared mode', async () => {
+  it('throws when OM_RATE_LIMIT_PROVIDER is configured and rateLimiterService is unregistered', async () => {
+    process.env.OM_RATE_LIMIT_PROVIDER = 'open-mercato/upstash'
+
+    await expect(consumeStaffResetEmailBudget(containerFor(null), {
+      email: 'staff@example.com',
+    })).rejects.toThrow('budget is unavailable')
+  })
+
+  it('returns true when no rate limiter service is registered in non-shared memory mode', async () => {
     expect(await consumeStaffResetEmailBudget(containerFor(null), { email: 'staff@example.com' })).toBe(true)
   })
 })
