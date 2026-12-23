@@ -48,6 +48,8 @@ Remove the deprecated `@open-mercato/scheduler-trigger-bullmq` and `@open-mercat
 
 ## Progress
 
+PR: #14128
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Remove deprecated compatibility packages and legacy aliases
