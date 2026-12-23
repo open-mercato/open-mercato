@@ -1051,7 +1051,12 @@ async function routeAdmittedRequest(
 }
 
 function applyDatabaseUsageNoStoreHeaders(pathname: string, response: Response): Response {
-  if (pathname === '/api/database_usage' || pathname.startsWith('/api/database_usage/')) {
+  if (
+    pathname === '/api/database_usage'
+    || pathname.startsWith('/api/database_usage/')
+    || pathname === '/api/apm'
+    || pathname.startsWith('/api/apm/')
+  ) {
     response.headers.set('Cache-Control', 'private, no-store')
   }
   return response

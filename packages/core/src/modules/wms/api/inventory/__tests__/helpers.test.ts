@@ -5,6 +5,7 @@ const selectedOrganizationId = '22222222-2222-4222-8222-222222222222'
 const allowedOrganizationId = '33333333-3333-4333-8333-333333333333'
 const disallowedOrganizationId = '44444444-4444-4444-8444-444444444444'
 const userId = '55555555-5555-4555-8555-555555555555'
+const keyId = '88888888-8888-4888-8888-888888888888'
 
 const commandBusExecuteMock = jest.fn()
 const runRouteMutationGuardsMock = jest.fn()
@@ -49,8 +50,27 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   })),
 }))
 
+jest.mock('../../../lib/scanResolve', () => ({
+  resolveScanReceiveCommandInput: async (_em: unknown, input: { performedBy: string }) => ({
+    ...input,
+    targetStagingLocationId: locationId,
+  }),
+  resolveScanPutawayCommandInput: async (_em: unknown, input: { taskId: string; performedBy: string }) => ({
+    ...input,
+    id: input.taskId,
+    targetLocationId: locationId,
+  }),
+}))
+
 import { z } from 'zod'
 import { executeWmsCustomPostRoute } from '../helpers'
+import { POST as inventoryReceive } from '../receive/route'
+import { POST as inventoryAdjust } from '../adjust/route'
+import { POST as inventoryMove } from '../move/route'
+import { POST as asnReceive } from '../../asns/[id]/receive/route'
+import { POST as putawayComplete } from '../../putaway-tasks/[id]/complete/route'
+import { POST as scanReceive } from '../../scan/receive/route'
+import { POST as scanPutaway } from '../../scan/putaway/route'
 
 const inputSchema = z.object({
   organizationId: z.string().uuid(),
@@ -59,9 +79,33 @@ const inputSchema = z.object({
 })
 
 const warehouseId = '66666666-6666-4666-8666-666666666666'
+const locationId = '99999999-9999-4999-8999-999999999999'
+const targetLocationId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+const catalogVariantId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+const recordId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+const lineId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
+const inventory = { warehouseId, catalogVariantId, referenceId: recordId }
+const receipt = { ...inventory, locationId, quantity: 1, referenceType: 'manual' }
+const asnLine = { lineId, qcStatus: 'passed', receivedQty: 1, targetReceivedQty: 1 }
+const putaway = { confirmedQuantity: 1 }
 
-function postRequest(body: Record<string, unknown>): Request {
-  return new Request('http://localhost/api/wms/inventory/receive', {
+const actorRoutes = [
+  { route: 'inventory/receive', post: inventoryReceive, command: 'wms.inventory.receive', payload: receipt },
+  { route: 'inventory/adjust', post: inventoryAdjust, command: 'wms.inventory.adjust',
+    payload: { ...inventory, locationId, delta: 1, reason: 'Stock correction' } },
+  { route: 'inventory/move', post: inventoryMove, command: 'wms.inventory.move',
+    payload: { ...inventory, fromLocationId: locationId, toLocationId: targetLocationId, quantity: 1, reason: 'Restock' } },
+  { route: `asns/${recordId}/receive`, post: asnReceive, command: 'wms.asns.receive-line', payload: asnLine },
+  { route: `putaway-tasks/${recordId}/complete`, post: putawayComplete, command: 'wms.putaway-tasks.complete',
+    payload: { ...putaway, targetLocationId } },
+  { route: 'scan/receive', post: scanReceive, command: 'wms.asns.receive-line',
+    payload: { ...asnLine, asnId: recordId, locationCode: 'STAGING' } },
+  { route: 'scan/putaway', post: scanPutaway, command: 'wms.putaway-tasks.complete',
+    payload: { ...putaway, taskId: recordId, targetLocationCode: 'STORAGE' } },
+]
+
+function postRequest(body: Record<string, unknown>, route = 'inventory/receive'): Request {
+  return new Request(`http://localhost/api/wms/${route}`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body),
@@ -86,7 +130,7 @@ async function runRoute(
   })
 }
 
-describe('executeWmsCustomPostRoute organization scoping', () => {
+describe('WMS custom POST routes', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     getAuthFromRequestMock.mockResolvedValue({
@@ -104,6 +148,7 @@ describe('executeWmsCustomPostRoute organization scoping', () => {
       ok: true,
       runAfterSuccess: jest.fn(async () => undefined),
     })
+    userHasAllFeaturesMock.mockResolvedValue(true)
     commandBusExecuteMock.mockResolvedValue({ result: { movementId: warehouseId }, logEntry: null })
     runCustomRouteAfterInterceptorsMock.mockImplementation(
       async ({ response }: { response: { statusCode: number; body: unknown } }) => ({
@@ -189,6 +234,70 @@ describe('executeWmsCustomPostRoute organization scoping', () => {
         }),
       }),
     )
+  })
+
+  it.each(actorRoutes)('$route attributes a user-bound API key write to the key', async (route) => {
+    getAuthFromRequestMock.mockResolvedValue({
+      sub: `api_key:${keyId}`,
+      isApiKey: true,
+      keyId,
+      userId,
+      tenantId,
+      orgId: selectedOrganizationId,
+    })
+    const request = postRequest({
+      ...route.payload,
+      tenantId,
+      organizationId: selectedOrganizationId,
+      performedBy: userId,
+    }, route.route)
+
+    const response = await route.post(request, { params: { id: recordId } })
+
+    expect(response.status).toBe(200)
+    expect(runRouteMutationGuardsMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        input: expect.objectContaining({
+          mutationPayload: expect.objectContaining({ performedBy: keyId }),
+        }),
+      }),
+    )
+    expect(commandBusExecuteMock).toHaveBeenCalledWith(
+      route.command,
+      expect.objectContaining({ input: expect.objectContaining({ performedBy: keyId }) }),
+    )
+  })
+
+  it('keeps staff attribution when a mutation guard normalizes the receipt', async () => {
+    const runAfterSuccess = jest.fn(async () => undefined)
+    runRouteMutationGuardsMock.mockImplementationOnce(async ({ input }) => {
+      const { performedBy, ...payload } = input.mutationPayload
+      expect(performedBy).toBe(userId)
+      return {
+        ok: true,
+        modifiedPayload: { ...payload, reason: 'Delivery accepted' },
+        runAfterSuccess,
+      }
+    })
+
+    const response = await inventoryReceive(postRequest({ ...receipt, performedBy: userId }))
+
+    expect(response.status).toBe(200)
+    expect(commandBusExecuteMock).toHaveBeenCalledWith(
+      'wms.inventory.receive',
+      expect.objectContaining({
+        input: expect.objectContaining({ performedBy: userId, reason: 'Delivery accepted' }),
+      }),
+    )
+    expect(runAfterSuccess).toHaveBeenCalledTimes(1)
+  })
+
+  it('preserves request validation for the legacy performedBy field', async () => {
+    const response = await inventoryReceive(postRequest(receipt))
+
+    expect(response.status).toBe(400)
+    expect(runRouteMutationGuardsMock).not.toHaveBeenCalled()
+    expect(commandBusExecuteMock).not.toHaveBeenCalled()
   })
 
   it('enforces requiredFeatureSets with OR semantics before schema parsing, guards, or command execution', async () => {
