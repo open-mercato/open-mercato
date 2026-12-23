@@ -193,6 +193,7 @@ export async function findAdminScopedCustomerUser({
   requiredFeatures,
   mutation = false,
   includeDeleted = false,
+  includePendingDeletionCleanup = false,
 }: {
   container: AwilixContainer
   auth: NonNullable<AuthContext>
@@ -202,6 +203,7 @@ export async function findAdminScopedCustomerUser({
   requiredFeatures: string[]
   mutation?: boolean
   includeDeleted?: boolean
+  includePendingDeletionCleanup?: boolean
 }): Promise<AdminScopedCustomerUserLookup> {
   const notFound = (): AdminScopedCustomerUserLookup => ({
     ok: false,
@@ -234,13 +236,27 @@ export async function findAdminScopedCustomerUser({
     if (organizationScope.filterIds.length === 0) return notFound()
     where.organizationId = { $in: organizationScope.filterIds }
   }
-  const user = await findOneWithDecryption(
+  let user = await findOneWithDecryption(
     em,
     CustomerUser,
     where,
     undefined,
     { tenantId: auth.tenantId, organizationId: auth.orgId },
   )
+  if (!user && includePendingDeletionCleanup && !includeDeleted) {
+    const pendingWhere: FilterQuery<CustomerUser> = {
+      ...where,
+      deletedAt: { $ne: null },
+      deletionCleanupPendingAt: { $ne: null },
+    }
+    user = await findOneWithDecryption(
+      em,
+      CustomerUser,
+      pendingWhere,
+      undefined,
+      { tenantId: auth.tenantId, organizationId: auth.orgId },
+    )
+  }
   if (!user) return notFound()
 
   const hasRouteFeatureScope = (getRouteFeatureContext(request)?.requireFeatures?.length ?? 0) > 0

@@ -12,6 +12,8 @@ const spanishTranslations: Record<string, string> = {
 const mockGetAuthFromRequest = jest.fn()
 const mockChangePassword = jest.fn()
 const mockExecute = jest.fn()
+const mockConsume = jest.fn()
+const mockReset = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: (...args: unknown[]) => mockGetAuthFromRequest(...args),
@@ -27,6 +29,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: async () => {
     const container = {
       resolve: (name: string) => {
+        if (name === 'rateLimiterService') return { consume: mockConsume, delete: mockReset }
         if (name === 'passwordService') return { changePassword: mockChangePassword }
         if (name === 'commandBus') return { execute: mockExecute }
         throw new Error(`[internal] Unexpected dependency: ${name}`)
@@ -50,6 +53,7 @@ describe('PUT /api/security/profile/password', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     mockGetAuthFromRequest.mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' })
+    mockConsume.mockResolvedValue({ allowed: true })
     mockExecute.mockImplementation(async (commandId: string, options: { input: unknown; ctx: never }) => {
       const handler = commandRegistry.get(commandId)
       if (!handler) throw new Error(`[internal] Missing command: ${commandId}`)
@@ -66,6 +70,24 @@ describe('PUT /api/security/profile/password', () => {
     expect(await response.json()).toEqual({ error: 'No autorizado' })
     expect(mockExecute).not.toHaveBeenCalled()
     expect(mockChangePassword).not.toHaveBeenCalled()
+    expect(mockConsume).not.toHaveBeenCalled()
+  })
+
+  test.each([
+    { actorTenantId: 'home-tenant', expectedKey: 'home-tenant:user-1' },
+    { actorTenantId: null, expectedKey: 'global:user-1' },
+  ])('uses the staff bucket for the authenticated actor ($expectedKey)', async ({ actorTenantId, expectedKey }) => {
+    mockGetAuthFromRequest.mockResolvedValue({ sub: 'user-1', tenantId: 'selected-tenant', actorTenantId })
+    mockConsume.mockResolvedValue({ allowed: false, remainingPoints: 0, msBeforeNext: 42_000 })
+
+    const response = await PUT(buildRequest({ currentPassword: 'CurrentPass1!', newPassword: 'StrongPass2!' }))
+
+    expect(response.status).toBe(429)
+    expect(response.headers.get('Retry-After')).toBe('42')
+    expect(mockConsume).toHaveBeenCalledWith(expectedKey, expect.objectContaining({ keyPrefix: 'staff-current-password' }))
+    expect(mockExecute).not.toHaveBeenCalled()
+    expect(mockChangePassword).not.toHaveBeenCalled()
+    expect(mockReset).not.toHaveBeenCalled()
   })
 
   test('answers a wrong current password with a localized 400 field error', async () => {
@@ -81,6 +103,7 @@ describe('PUT /api/security/profile/password', () => {
       issues: [{ path: ['currentPassword'], message: 'La contraseña actual es incorrecta.' }],
     })
     expect(mockChangePassword).toHaveBeenCalledWith('user-1', 'WrongPass1!', 'StrongPass2!', undefined)
+    expect(mockReset).not.toHaveBeenCalled()
   })
 
   test('localizes the schema password policy rejection before the command runs', async () => {
@@ -95,6 +118,7 @@ describe('PUT /api/security/profile/password', () => {
     expect(newPasswordMessages.length).toBeGreaterThan(0)
     expect(newPasswordMessages.every((message) => message === 'La contraseña no cumple los requisitos.')).toBe(true)
     expect(mockExecute).not.toHaveBeenCalled()
+    expect(mockConsume).not.toHaveBeenCalled()
   })
 
   test('changes the password when the current password is correct', async () => {
@@ -105,5 +129,6 @@ describe('PUT /api/security/profile/password', () => {
     expect(response.status).toBe(200)
     expect(await response.json()).toEqual({ ok: true })
     expect(mockChangePassword).toHaveBeenCalledWith('user-1', 'CurrentPass1!', 'StrongPass2!', undefined)
+    expect(mockReset).toHaveBeenCalledWith(...mockConsume.mock.calls[0])
   })
 })

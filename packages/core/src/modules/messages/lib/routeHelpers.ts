@@ -14,6 +14,7 @@ import {
   resolveActorFeatures,
   resolveMessageChannelThreadAccess,
 } from './channelThreadAccess'
+import { isTechnicalSenderMessage } from './technicalSender'
 
 export function hasOrganizationAccess(
   scopeOrganizationId: string | null,
@@ -153,17 +154,21 @@ export type MessageReadAccess = {
 export async function resolveMessageReadAccess(
   ctx: ChannelThreadCallerContext,
   scope: MessageScope,
-  message: Pick<Message, 'id' | 'senderUserId' | 'visibility' | 'threadId' | 'sourceEntityType'>,
+  message: Pick<Message, 'id' | 'senderUserId' | 'visibility' | 'threadId' | 'sourceEntityType'> & {
+    idempotencyKey?: string | null
+  },
   preloaded?: { recipient: MessageRecipient | null },
 ): Promise<MessageReadAccess> {
+  const em = ctx.container.resolve('em') as EntityManager
   const recipient = preloaded
     ? preloaded.recipient
-    : await (ctx.container.resolve('em') as EntityManager).findOne(MessageRecipient, {
+    : await em.findOne(MessageRecipient, {
         messageId: message.id,
         recipientUserId: scope.userId,
         deletedAt: null,
       })
   const isSender = message.senderUserId === scope.userId
+    && !(await isTechnicalSenderMessage(ctx.container, em, scope, message))
   const hasChannelThreadAccess = await hasChannelThreadReadAccess(ctx, scope, message)
   const isParticipant = isSender || Boolean(recipient)
   return {

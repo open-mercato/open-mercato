@@ -200,7 +200,7 @@ describe('GET /api/customers/deals/[id] caching', () => {
 
     const [key, value, opts] = cache.set.mock.calls[0]
     expect(key).toBe(
-      `customers:deal:detail:v2:tenant=${tenantId}:org=${organizationId}:deal=${dealId}:scope=filter:${organizationId}:view=full:include=none:related=111`,
+      `customers:deal:detail:v3:tenant=${tenantId}:org=${organizationId}:deal=${dealId}:scope=filter:${organizationId}:view=full:include=none:related=111`,
     )
     // The request-specific viewer block is never cached.
     expect(value).not.toHaveProperty('viewer')
@@ -265,7 +265,7 @@ describe('GET /api/customers/deals/[id] caching', () => {
     const [key, value] = cache.set.mock.calls[0]
     expect(value.deal.dealType).toBe('Expansion,Renewal')
     expect(key).toBe(
-      `customers:deal:detail:v2:tenant=${tenantId}:org=${organizationId}:deal=${dealId}:scope=filter:${organizationId}:view=lite:include=stages:related=111`,
+      `customers:deal:detail:v3:tenant=${tenantId}:org=${organizationId}:deal=${dealId}:scope=filter:${organizationId}:view=lite:include=stages:related=111`,
     )
   })
 
