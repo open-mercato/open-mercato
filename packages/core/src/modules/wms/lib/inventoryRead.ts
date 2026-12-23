@@ -132,7 +132,6 @@ export async function loadInventoryBalances(
       tenantId: scope.tenantId,
       deletedAt: null,
     },
-    // Populate location so isBalanceLocationReservable can exclude staging/dock.
     { populate: ['location', 'lot'] },
     scope,
   )
