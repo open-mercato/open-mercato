@@ -13,10 +13,10 @@ import {
   withScopedAuthOrg,
 } from '../../../lib/request-org-scope'
 import {
-  MAX_SEND_AS_USER_HTML_BODY_CHARS,
-  MAX_SEND_AS_USER_PLAIN_BODY_CHARS,
-  sendAsUser,
-} from '../../../lib/send-as-user'
+  MAX_OUTBOUND_EMAIL_HTML_BODY_CHARS,
+  MAX_OUTBOUND_EMAIL_PLAIN_BODY_CHARS,
+} from '../../../lib/email-mime'
+import { sendAsUser } from '../../../lib/send-as-user'
 import { validateRouteMutationGuard } from '../../../lib/route-mutation-guard'
 import { outboundAttachmentRefSchema } from '../../../lib/outbound-attachments'
 
@@ -39,8 +39,8 @@ const bodySchema = z.object({
   // outbound MIME assembler also sanitizes these, but fail fast at the edge.
   subject: z.string().min(1).max(500).regex(/^[^\r\n]*$/),
   body: z.object({
-    plain: z.string().max(MAX_SEND_AS_USER_PLAIN_BODY_CHARS).optional(),
-    html: z.string().max(MAX_SEND_AS_USER_HTML_BODY_CHARS).optional(),
+    plain: z.string().max(MAX_OUTBOUND_EMAIL_PLAIN_BODY_CHARS).optional(),
+    html: z.string().max(MAX_OUTBOUND_EMAIL_HTML_BODY_CHARS).optional(),
   }),
   inReplyTo: z.string().min(1).max(500).regex(/^[^\r\n]*$/).optional(),
   references: z.array(z.string().min(1).max(500).regex(/^[^\r\n]*$/)).optional(),

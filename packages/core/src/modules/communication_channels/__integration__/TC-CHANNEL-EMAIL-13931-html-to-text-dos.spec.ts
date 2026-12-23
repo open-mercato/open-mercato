@@ -19,7 +19,7 @@ import { getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integrat
 
 export const integrationMeta = {
   description: 'Regression coverage for #13931 (linear-time HTML-to-text conversion and outbound HTML body caps)',
-  dependsOnModules: ['communication_channels', 'customers'],
+  dependsOnModules: ['communication_channels', 'customers', 'messages'],
 }
 
 const DUMMY_CHANNEL_ID = '00000000-0000-4000-8000-000000000000'
@@ -132,6 +132,7 @@ test.describe('TC-CHANNEL-EMAIL-13931: HTML-to-text linear conversion and outbou
     let roleId: string | null = null
     let personId: string | null = null
     let channelId: string | null = null
+    const createdMessageIds: string[] = []
 
     try {
       adminToken = await getAuthToken(request, 'admin')
@@ -207,6 +208,23 @@ test.describe('TC-CHANNEL-EMAIL-13931: HTML-to-text linear conversion and outbou
       expect(ltElapsedMs, '32 KB unmatched < request should complete in linear time').toBeLessThan(5_000)
       const ltJson = await readJsonSafe<{ messageId?: string }>(ltResp)
       expect(ltJson?.messageId).toBeTruthy()
+      if (ltJson?.messageId) createdMessageIds.push(ltJson.messageId)
+
+      // 1b. HTML <= 100 KB whose converted plaintext exceeds 50 KB returns clean 422 (not 500)
+      const overPlainStart = Date.now()
+      const overPlainResp = await apiRequest(request, 'POST', emailPath, {
+        token: userToken,
+        data: {
+          userChannelId: channelId,
+          to: ['target@example.com'],
+          subject: `TC-13931 over plain cap ${stamp}`,
+          body: '<'.repeat(60_000),
+          bodyFormat: 'html',
+          visibility: 'private',
+        },
+      })
+      expect(overPlainResp.status()).toBe(422)
+      expect(Date.now() - overPlainStart).toBeLessThan(5_000)
 
       // 2. Nested '<<<...>>>' payload
       const nestedStart = Date.now()
@@ -226,6 +244,7 @@ test.describe('TC-CHANNEL-EMAIL-13931: HTML-to-text linear conversion and outbou
       expect(nestedElapsedMs).toBeLessThan(5_000)
       const nestedJson = await readJsonSafe<{ messageId?: string }>(nestedResp)
       expect(nestedJson?.messageId).toBeTruthy()
+      if (nestedJson?.messageId) createdMessageIds.push(nestedJson.messageId)
 
       // 3. Adversarial stripTagBlocks payload (many unterminated </script tails)
       const scriptStart = Date.now()
@@ -245,6 +264,7 @@ test.describe('TC-CHANNEL-EMAIL-13931: HTML-to-text linear conversion and outbou
       expect(scriptElapsedMs).toBeLessThan(5_000)
       const scriptJson = await readJsonSafe<{ messageId?: string }>(scriptResp)
       expect(scriptJson?.messageId).toBeTruthy()
+      if (scriptJson?.messageId) createdMessageIds.push(scriptJson.messageId)
 
       // 4. Normal HTML email control on CRM compose route
       const normalResp = await apiRequest(request, 'POST', emailPath, {
@@ -261,6 +281,7 @@ test.describe('TC-CHANNEL-EMAIL-13931: HTML-to-text linear conversion and outbou
       expect(normalResp.status()).toBe(200)
       const normalJson = await readJsonSafe<{ messageId?: string }>(normalResp)
       expect(normalJson?.messageId).toBeTruthy()
+      if (normalJson?.messageId) createdMessageIds.push(normalJson.messageId)
 
       // 5. Direct send-as-user HTML control
       const directResp = await apiRequest(request, 'POST', '/api/communication_channels/send-as-user', {
@@ -275,6 +296,7 @@ test.describe('TC-CHANNEL-EMAIL-13931: HTML-to-text linear conversion and outbou
       expect(directResp.status()).toBe(202)
       const directJson = await readJsonSafe<{ messageId?: string }>(directResp)
       expect(directJson?.messageId).toBeTruthy()
+      if (directJson?.messageId) createdMessageIds.push(directJson.messageId)
 
       // Verify decrypted plaintext bodies via the messages API
       expect(await readMessageBody(request, userToken, ltJson!.messageId!)).toBe('<'.repeat(32_000))
@@ -283,6 +305,15 @@ test.describe('TC-CHANNEL-EMAIL-13931: HTML-to-text linear conversion and outbou
       expect(await readMessageBody(request, userToken, normalJson!.messageId!)).toBe('Hello world\nLine 2\n\n&team')
       expect(await readMessageBody(request, userToken, directJson!.messageId!)).toBe('Direct HTML')
     } finally {
+      if (userToken) {
+        for (const messageId of createdMessageIds) {
+          try {
+            await apiRequest(request, 'DELETE', `/api/messages/${messageId}`, { token: userToken })
+          } catch {
+            // Best-effort cleanup
+          }
+        }
+      }
       await deleteChannelIfExists(request, userToken, channelId)
       if (adminToken) {
         await deleteEntityIfExists(request, adminToken, '/api/customers/people', personId)

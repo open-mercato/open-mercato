@@ -13,6 +13,9 @@ const logger = createLogger('communication_channels').child({ component: 'email-
  */
 const TOTAL_INBOUND_ATTACHMENTS_MAX_BYTES = EMAIL_MAX_ATTACHMENT_BYTES * 2
 
+export const MAX_OUTBOUND_EMAIL_PLAIN_BODY_CHARS = 50_000
+export const MAX_OUTBOUND_EMAIL_HTML_BODY_CHARS = 100_000
+
 /**
  * Shared email MIME helpers for the email channel providers (Gmail, IMAP).
  * Outbound assembly, inbound parsing, header/address normalization,
