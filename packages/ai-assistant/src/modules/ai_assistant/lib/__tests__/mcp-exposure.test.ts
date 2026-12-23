@@ -2,6 +2,7 @@ import {
   assertValidMcpExposureConfig,
   buildDirectMutationModeWarning,
   collectMcpExposureWarnings,
+  describeMcpExposureConfig,
   findMcpExposureConfigError,
   inspectMcpListCallerBreadth,
   listExposedMutationToolNames,
@@ -439,5 +440,38 @@ describe('inspectMcpListCallerBreadth', () => {
       isSuperAdmin: false,
       hasWildcard: false,
     })
+  })
+})
+
+describe('characterization: scalar mutationMode baseline', () => {
+  it('governs all mutation tools uniformly from scalar config and exposes description fields', () => {
+    const tools: McpExposableTool[] = [
+      tool('customers.list_people'),
+      tool('staff.start_timer', { isMutation: true }),
+      tool('catalog.update_product', { isMutation: true }),
+      tool('execute', { isMutation: true, mcp: { approvalMode: 'refuse', explicitDirectOnly: true } }),
+    ]
+
+    const approvalCfg = resolveMcpExposureConfig({ OM_MCP_MUTATION_MODE: 'approval' })
+    expect(isToolExposed(tools[1], approvalCfg)).toBe(true)
+    expect(isToolExposed(tools[2], approvalCfg)).toBe(true)
+    expect(isToolExposed(tools[3], approvalCfg)).toBe(false)
+    expect(describeMcpExposureConfig(approvalCfg, tools)).toMatchObject({
+      allowlist: null,
+      denylist: '',
+      mutationMode: 'approval',
+      includeAgentTools: true,
+      exposedToolCount: 3,
+    })
+
+    const denyCfg = resolveMcpExposureConfig({ OM_MCP_MUTATION_MODE: 'deny' })
+    expect(isToolExposed(tools[0], denyCfg)).toBe(true)
+    expect(isToolExposed(tools[1], denyCfg)).toBe(false)
+    expect(isToolExposed(tools[2], denyCfg)).toBe(false)
+    expect(isToolExposed(tools[3], denyCfg)).toBe(false)
+
+    const directCfg = resolveMcpExposureConfig({ OM_MCP_MUTATION_MODE: 'direct' })
+    expect(isToolExposed(tools[3], directCfg)).toBe(true)
+    expect(describeMcpExposureConfig(directCfg, tools).exposedToolCount).toBe(4)
   })
 })

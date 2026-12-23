@@ -3,6 +3,7 @@ import type { AwilixContainer } from 'awilix'
 import {
   checkAgentAndFeatures,
   checkAttachmentScope,
+  checkRawToolExposure,
   checkRecordVersion,
   checkStatusAndExpiry,
   checkToolFeatures,
@@ -11,6 +12,7 @@ import {
   runPendingActionRechecks,
   type PendingActionAuthContext,
 } from '../pending-action-recheck'
+import { resolveMcpExposureConfig } from '../mcp-exposure'
 import type { AiAgentDefinition } from '../ai-agent-definition'
 import type { AiToolDefinition } from '../types'
 import type { AiPendingAction } from '../../data/entities'
@@ -439,6 +441,19 @@ describe('pending-action-recheck guards', () => {
         now: new Date('2026-04-18T12:00:00.000Z'),
       })
       expect(result).toMatchObject({ ok: false, code: 'expired' })
+    })
+  })
+
+  describe('characterization: checkRawToolExposure scalar baseline', () => {
+    it('allows mutation tool under approval/direct scalar config and rejects under deny', () => {
+      const approvalCfg = resolveMcpExposureConfig({ OM_MCP_MUTATION_MODE: 'approval' })
+      const denyCfg = resolveMcpExposureConfig({ OM_MCP_MUTATION_MODE: 'deny' })
+      expect(checkRawToolExposure(makeTool(), makeAction(), approvalCfg)).toEqual({ ok: true })
+      expect(checkRawToolExposure(makeTool(), makeAction(), denyCfg)).toMatchObject({
+        ok: false,
+        status: 403,
+        code: 'tool_not_exposed',
+      })
     })
   })
 })
