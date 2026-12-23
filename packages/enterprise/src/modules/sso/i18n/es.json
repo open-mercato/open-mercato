@@ -176,6 +176,7 @@
   "sso.errors.domain.empty": "El dominio no puede estar vacío.",
   "sso.errors.domain.invalidFormat": "Dominio no válido «{domain}»: solo se aceptan nombres de host DNS.",
   "sso.errors.domain.missingDot": "El dominio «{domain}» debe incluir al menos un punto (p. ej., example.com).",
+  "sso.errors.domain.reserved": "El dominio «{domain}» está reservado para uso interno del sistema.",
   "sso.errors.domain.tooLong": "El dominio supera la longitud máxima de 253 caracteres.",
   "sso.errors.domainChallengeMissing": "Cree un registro de verificación para este dominio antes de comprobar el DNS.",
   "sso.errors.domainClaimNotFound": "No existe una reclamación verificada para este dominio.",

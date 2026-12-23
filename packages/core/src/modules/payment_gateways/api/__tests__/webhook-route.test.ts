@@ -97,6 +97,21 @@ describe('payment gateway webhook route security', () => {
     expect(findWithDecryption).not.toHaveBeenCalled()
   })
 
+  test('fails open when the rate limiter throws during webhook ingestion', async () => {
+    const request = createMockRequest('{"session":"sess_1"}', { 'x-forwarded-for': '203.0.113.9' })
+    ;(getWebhookHandler as jest.Mock).mockReturnValue({
+      handler: jest.fn(),
+      readSessionIdHint: jest.fn(() => 'sess_1'),
+    })
+    mockRateLimiterService.consume.mockRejectedValueOnce(new Error('redis down'))
+    ;(findWithDecryption as jest.Mock).mockResolvedValueOnce([])
+
+    const response = await POST(request, { params: { provider: 'stripe' } })
+
+    expect(response.status).toBe(401)
+    expect(findWithDecryption).toHaveBeenCalled()
+  })
+
   test('rejects an oversized declared body before verification', async () => {
     const handler = jest.fn()
     ;(getWebhookHandler as jest.Mock).mockReturnValue({

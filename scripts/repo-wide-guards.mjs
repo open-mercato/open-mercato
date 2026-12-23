@@ -314,6 +314,10 @@ export const REPO_WIDE_GUARDS = [
         path: 'src/lib/retention/__tests__/schedule-uuid-guard.test.ts',
         scans: 'every apps/* and packages/* source file — forbids new local stableScheduleUuid or stableUuidFromString declarations outside packages/shared/src/lib/retention/schedule.ts (#11210)',
       },
+      {
+        path: 'src/modules/__tests__/setup-integration-presets.test.ts',
+        scans: 'every module setup.ts under packages/ and apps/ — environment preset providers must stay wired through applyIntegrationPresets rather than onTenantCreated or seedDefaults (#13871)',
+      },
     ],
   },
   {

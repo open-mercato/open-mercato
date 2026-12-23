@@ -53,6 +53,7 @@
   "communication_channels.errors.selectOrganizationToConnect": "Wybierz organizację, aby połączyć kanał",
   "communication_channels.errors.sendAdapterUnavailable": "Dostawca tego kanału jest niedostępny.",
   "communication_channels.errors.sendBodyRequired": "Podaj treść wiadomości w polu body.plain lub body.html.",
+  "communication_channels.errors.sendBodyTooLong": "Treść wiadomości przekracza maksymalną długość {max} znaków.",
   "communication_channels.errors.sendDisconnected": "Ten kanał jest rozłączony i nie może wysyłać wiadomości.",
   "communication_channels.errors.sendNotConnected": "Kanał ma status „{status}” i nie jest połączony.",
   "communication_channels.errors.sendOwnChannel": "Możesz wysyłać wiadomości tylko przez własne kanały.",

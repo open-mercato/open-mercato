@@ -77,7 +77,7 @@ describe('storefront-ui tokens contract (spec §2)', () => {
       } while (depth > 0)
       return new Map(Array.from(withoutComments.slice(open, index).matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g), (match) => [match[1], match[2].trim()]))
     }
-    const intentional = new Set(['--focus-ring-outer'])
+    const intentional = new Set(['--focus-ring-outer', '--bg-disabled', '--text-disabled', '--border-disabled'])
     for (const selector of [':root', '.dark']) {
       const admin = parse(adminCss, selector)
       const drift: string[] = []

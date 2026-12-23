@@ -30,6 +30,7 @@
     "test:integration:ephemeral": "yarn mercato test:integration",
     "test:integration:ephemeral:start": "yarn mercato test:ephemeral",
     "test:integration:ephemeral:start:verbose": "yarn mercato test:ephemeral --verbose",
+    "audit:auth-routes": "yarn mercato generate audit-auth-routes",
     "generate": "yarn mercato generate",
     "install-skills": "node ./scripts/install-skills.mjs",
     "framework:context": "node ./scripts/framework-context.mjs",

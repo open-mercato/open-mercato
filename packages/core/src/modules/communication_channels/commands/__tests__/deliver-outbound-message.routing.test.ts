@@ -1,6 +1,6 @@
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: jest.fn(),
-  findWithDecryption: jest.fn(),
+  findWithDecryption: jest.fn(async () => []),
 }))
 
 jest.mock('../../events', () => ({
@@ -77,6 +77,8 @@ type TestEntityManager = {
   rollback(): Promise<void>
   execute(sql: string, params?: unknown[]): Promise<unknown[]>
   getConnection(): { execute(sql: string, params?: unknown[]): Promise<unknown[]> }
+  nativeUpdate(): Promise<number>
+  count(): Promise<number>
 }
 
 function makeAdapter(providerKey: string) {
@@ -157,6 +159,7 @@ function makeFixture(options: {
   const link = Object.assign(new MessageChannelLink(), {
     id: 'reply-link',
     messageId: message.id,
+    externalParticipantId: null,
     externalConversationId: selectedMapping.externalConversationId,
     providerKey: selectedChannel.providerKey,
     channelType: selectedChannel.channelType,
@@ -216,6 +219,8 @@ function makeFixture(options: {
         sql.includes('SELECT delivery_status') ? [{ delivery_status: 'pending' }] : [{ id: link.id }],
       ),
     }),
+    nativeUpdate: jest.fn(async () => 0),
+    count: jest.fn(async () => 0),
   }
   const originalAdapter = makeAdapter(originalChannel.providerKey)
   const selectedAdapter = makeAdapter(selectedChannel.providerKey)
@@ -330,7 +335,7 @@ describe('deliverOutboundMessageCommand selected mailbox routing', () => {
       }), { persistent: true })
       const linkReads = mockFindOne.mock.calls.filter((call) => call[1] === MessageChannelLink)
       expect(linkReads).toHaveLength(1)
-      expect(linkReads[0][2]).toEqual({ messageId: MESSAGE_ID, ...fixture.scope })
+      expect(linkReads[0][2]).toEqual({ messageId: MESSAGE_ID, externalParticipantId: null, ...fixture.scope })
       expect(linkReads[0][4]).toEqual(fixture.scope)
       const mappingRead = mockFindOne.mock.calls.find((call) => call[1] === ChannelThreadMapping)
       expect(mappingRead?.[2]).toEqual({

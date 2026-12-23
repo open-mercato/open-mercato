@@ -9,6 +9,7 @@ import { Message } from '../../../messages/data/entities'
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: jest.fn(),
+  findWithDecryption: jest.fn(async () => []),
 }))
 
 jest.mock('../../events', () => ({
@@ -80,6 +81,8 @@ describe('deliver-outbound-message suppression enforcement', () => {
       find: jest.fn(async () => []),
       flush: jest.fn(async () => {}),
       execute: jest.fn(async () => [{ id: LINK_ID }]),
+      nativeUpdate: jest.fn(async () => 0),
+      count: jest.fn(async () => 0),
       persist: jest.fn(),
       create: jest.fn((_e: unknown, data: Record<string, unknown>) => data),
     }
