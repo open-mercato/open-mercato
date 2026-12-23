@@ -29,6 +29,7 @@ jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
 
 jest.mock('../optimisticLock', () => ({
   handleSectionMutationError: (...args: any[]) => mockHandleSectionMutationError(...args),
+  salesDocumentMutationVersion: ({ updatedAt }: { updatedAt?: string | null }) => updatedAt,
 }))
 
 jest.mock('@open-mercato/core/modules/sales/lib/returnQuantity', () => ({
@@ -110,7 +111,11 @@ describe('ReturnDialog error surfacing', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     mockHandleSectionMutationError.mockReturnValue(false)
-    mockRunMutation.mockImplementation(async (config: any) => config.operation())
+    mockRunMutation.mockImplementation(async (config: any) => {
+      const result = await config.operation()
+      await config.onSuccess?.()
+      return result
+    })
   })
 
   it('surfaces the server error reason instead of the generic fallback', async () => {
@@ -136,16 +141,34 @@ describe('ReturnDialog error surfacing', () => {
     expect(mockFlash).toHaveBeenCalledWith(GENERIC_FALLBACK, 'error')
   })
 
-  it('defers to the optimistic-lock handler without flashing a create error', async () => {
+  it('defers to the optimistic-lock handler without flashing a create error or closing prematurely', async () => {
     mockHandleSectionMutationError.mockReturnValue(true)
     mockApiCallOrThrow.mockRejectedValue(
       Object.assign(new Error('conflict'), { status: 409 }),
     )
+    const onClose = jest.fn()
+    const onSaved = jest.fn().mockResolvedValue(undefined)
 
-    renderDialog()
+    render(
+      <ReturnDialog
+        open
+        orderId="order-1"
+        lines={baseLines}
+        documentUpdatedAt={null}
+        onClose={onClose}
+        onSaved={onSaved}
+      />,
+    )
     enterQuantityAndSubmit()
 
-    await waitFor(() => expect(mockHandleSectionMutationError).toHaveBeenCalled())
+    await waitFor(() => expect(mockHandleSectionMutationError).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 409 }),
+      expect.any(Function),
+      expect.any(Function),
+      { eagerRefresh: false },
+    ))
+    expect(onClose).not.toHaveBeenCalled()
+    expect(onSaved).not.toHaveBeenCalled()
     expect(mockFlash).not.toHaveBeenCalledWith(SERVER_MESSAGE, 'error')
     expect(mockFlash).not.toHaveBeenCalledWith(GENERIC_FALLBACK, 'error')
   })
