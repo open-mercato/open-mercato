@@ -12,6 +12,7 @@ import {
 } from '@open-mercato/shared/lib/auth/passwordHasher'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
 import { hashForLookup } from '@open-mercato/shared/lib/encryption/aes'
 import { getCustomerAuthFromRequest } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
 import {
@@ -57,6 +58,7 @@ const NEW_PASSWORD = 'Updated4!Fixture'
 const RESET_PASSWORD = 'Recovery5!Fixture'
 
 describeWithPostgres('customer password changes retire outstanding reset links', () => {
+  const rateLimiter = new RateLimiterService({ enabled: true, strategy: 'memory', keyPrefix: 'test', trustProxyDepth: 0 })
   let postgres: StartedTestContainer | undefined
   let orm: MikroORM<PostgreSqlDriver, EntityManager>
 
@@ -93,6 +95,7 @@ describeWithPostgres('customer password changes retire outstanding reset links',
 
   afterAll(async () => {
     setPasswordHasher(null)
+    await rateLimiter.destroy()
     await orm?.close(true)
     await postgres?.stop()
   })
@@ -100,6 +103,7 @@ describeWithPostgres('customer password changes retire outstanding reset links',
   function buildContainer(em: EntityManager) {
     const services: Record<string, unknown> = {
       em,
+      rateLimiterService: rateLimiter,
       customerUserService: new CustomerUserService(em),
       customerSessionService: new CustomerSessionService(em),
       customerTokenService: new CustomerTokenService(em),
@@ -353,6 +357,51 @@ describeWithPostgres('customer password changes retire outstanding reset links',
 
     expect(await linkIsActive(link)).toBe(true)
     await expect(passwordMatches(user, OLD_PASSWORD)).resolves.toBe(true)
+  })
+
+  it('denies repeated portal password attempts with the real limiter while keeping credentials, sessions and other customers intact', async () => {
+    const tenantId = randomUUID()
+    const user = await createCustomer(tenantId)
+    const other = await createCustomer(tenantId)
+    const link = await issueResetLink(user)
+    const otherLink = await issueResetLink(other)
+    const sessionEm = orm.em.fork()
+    const now = new Date()
+    const expiresAt = new Date(now.getTime() + 60 * 60 * 1000)
+    const userSession = sessionEm.create(CustomerUserSession, {
+      user: sessionEm.getReference(CustomerUser, user.id),
+      tokenHash: hashToken(generateSecureToken()),
+      expiresAt,
+      createdAt: now,
+    })
+    const otherSession = sessionEm.create(CustomerUserSession, {
+      user: sessionEm.getReference(CustomerUser, other.id),
+      tokenHash: hashToken(generateSecureToken()),
+      expiresAt,
+      createdAt: now,
+    })
+    await sessionEm.persist([userSession, otherSession]).flush()
+
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      expect((await portalChange(user, 'Wrong7!Fixture', NEW_PASSWORD)).status).toBe(400)
+    }
+
+    const denied = await portalChange(user, OLD_PASSWORD, NEW_PASSWORD)
+    expect(denied.status).toBe(429)
+    expect(Number(denied.headers.get('Retry-After'))).toBeGreaterThan(0)
+    await expect(passwordMatches(user, OLD_PASSWORD)).resolves.toBe(true)
+    await expect(passwordMatches(user, NEW_PASSWORD)).resolves.toBe(false)
+    expect(await orm.em.fork().count(CustomerUserSession, { id: userSession.id, deletedAt: null })).toBe(1)
+    expect(await linkIsActive(link)).toBe(true)
+
+    expect((await portalChange(other, OLD_PASSWORD, NEW_PASSWORD)).status).toBe(200)
+    await expect(passwordMatches(other, NEW_PASSWORD)).resolves.toBe(true)
+    expect(await orm.em.fork().count(CustomerUserSession, { id: otherSession.id, deletedAt: null })).toBe(0)
+    expect(await linkIsActive(otherLink)).toBe(false)
+
+    await expect(passwordMatches(user, OLD_PASSWORD)).resolves.toBe(true)
+    expect(await orm.em.fork().count(CustomerUserSession, { id: userSession.id, deletedAt: null })).toBe(1)
+    expect(await linkIsActive(link)).toBe(true)
   })
 
   it('serializes a redemption and a portal password change on the user row while another link is live', async () => {

@@ -3,6 +3,7 @@ import type {
   SearchStrategyId,
   SearchOptions,
   SearchResult,
+  SearchResultPresenter,
   IndexableRecord,
 } from '../types'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
@@ -17,6 +18,17 @@ import type {
   ListDocumentIdsOptions,
   IndexStats,
 } from '../fulltext/types'
+
+function projectPresenter(
+  presenter: SearchResultPresenter | null | undefined,
+): SearchResultPresenter | undefined {
+  if (!presenter) return undefined
+  return {
+    title: presenter.title,
+    ...(presenter.subtitle != null ? { subtitle: presenter.subtitle } : {}),
+    ...(presenter.icon != null ? { icon: presenter.icon } : {}),
+  }
+}
 
 /**
  * FullTextSearchStrategy provides full-text fuzzy search using a pluggable driver.
@@ -247,7 +259,7 @@ export class FullTextSearchStrategy implements SearchStrategy {
       score: hit.score,
       source: this.id,
       organizationId: hit.organizationId ?? null,
-      presenter: hit.presenter,
+      presenter: projectPresenter(hit.presenter),
       url: hit.url,
       links: hit.links,
       metadata: hit.metadata,

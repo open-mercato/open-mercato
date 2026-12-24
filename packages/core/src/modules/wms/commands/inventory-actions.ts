@@ -26,7 +26,11 @@ import { organizationEventScope } from '@open-mercato/shared/lib/events/organiza
 import { randomUUID } from 'crypto'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
-import { withRequiredFeatures } from './featureGuard'
+import {
+  assertRecordCommandFeatures,
+  resolveInputFeatureScope,
+  withRequiredFeatures,
+} from './featureGuard'
 import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { LockMode } from '@mikro-orm/core'
@@ -614,6 +618,12 @@ async function persistMovementWithIdempotency(
   }
 }
 
+const RESERVATION_FEATURES = [['wms.manage_reservations']] as const
+const ADJUST_FEATURES = [['wms.adjust_inventory'], ['wms.import']] as const
+const RECEIVE_FEATURES = [['wms.receive_inventory']] as const
+const MOVE_FEATURES = [['wms.adjust_inventory']] as const
+const CYCLE_COUNT_FEATURES = [['wms.cycle_count']] as const
+
 const reserveInventoryCommand: CommandHandler<InventoryReservationCreateInput, ReservationCommandResult> = {
   id: 'wms.inventory.reserve',
   // See "WMS Inventory Mutation Commands — Undo Policy" at top of file.
@@ -679,6 +689,8 @@ const releaseInventoryReservationCommand: CommandHandler<InventoryReservationRel
     const em = resolveEm(ctx)
     const result = await resolveReservationService(ctx).releaseInTransaction(em, ctx, input, {
       rejectSourceTypes: ['checkout'],
+      authorizeReservation: (reservation) =>
+        assertRecordCommandFeatures(ctx, reservation, RESERVATION_FEATURES),
     })
     if (result.alreadyReleased) {
       throw new CrudHttpError(409, { error: 'invalid_reservation_state' })
@@ -728,6 +740,7 @@ const allocateInventoryReservationCommand: CommandHandler<InventoryReservationAl
     const result = await runInTransaction(em, async (trx) => {
       const scope = resolveScope(ctx, input)
       const reservation = await requireReservation(trx, ctx, input.reservationId, scope, true)
+      await assertRecordCommandFeatures(ctx, reservation, RESERVATION_FEATURES)
       if (reservation.sourceType === 'checkout') {
         throw new CrudHttpError(400, { error: 'checkout_reservation_is_system_only' })
       }
@@ -1642,14 +1655,10 @@ const cycleCountInventoryCommand: CommandHandler<InventoryCycleCountInput, { adj
     }),
 }
 
-registerCommand(withRequiredFeatures(reserveInventoryCommand, [['wms.manage_reservations']]))
-registerCommand(withRequiredFeatures(releaseInventoryReservationCommand, [['wms.manage_reservations']]))
-registerCommand(withRequiredFeatures(allocateInventoryReservationCommand, [['wms.manage_reservations']]))
-registerCommand(withRequiredFeatures(adjustInventoryCommand, [['wms.adjust_inventory'], ['wms.import']]))
-registerCommand(withRequiredFeatures(receiveInventoryCommand, [['wms.receive_inventory']]))
-registerCommand(withRequiredFeatures(moveInventoryCommand, [['wms.adjust_inventory']]))
-registerCommand(withRequiredFeatures(
-  cycleCountInventoryCommand,
-  [['wms.cycle_count']],
-  (input, ctx) => resolveScope(ctx, input),
-))
+registerCommand(withRequiredFeatures(reserveInventoryCommand, RESERVATION_FEATURES, resolveInputFeatureScope))
+registerCommand(withRequiredFeatures(releaseInventoryReservationCommand, RESERVATION_FEATURES, resolveInputFeatureScope))
+registerCommand(withRequiredFeatures(allocateInventoryReservationCommand, RESERVATION_FEATURES, resolveInputFeatureScope))
+registerCommand(withRequiredFeatures(adjustInventoryCommand, ADJUST_FEATURES, resolveInputFeatureScope))
+registerCommand(withRequiredFeatures(receiveInventoryCommand, RECEIVE_FEATURES, resolveInputFeatureScope))
+registerCommand(withRequiredFeatures(moveInventoryCommand, MOVE_FEATURES, resolveInputFeatureScope))
+registerCommand(withRequiredFeatures(cycleCountInventoryCommand, CYCLE_COUNT_FEATURES, resolveInputFeatureScope))

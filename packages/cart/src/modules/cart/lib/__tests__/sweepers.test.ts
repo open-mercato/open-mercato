@@ -37,6 +37,7 @@ import { emitCartEvent } from '../../events'
 import {
   purgeExpiredCarts,
   releaseCartCodeReservations,
+  resolveAwaitingApprovalStaleCutoff,
   releaseStaleCartLocks,
   sweepAbandonedCarts,
   sweepExpiredCarts,
@@ -72,6 +73,8 @@ function makeCart(overrides: Partial<Cart> = {}): Cart {
     checkoutSessionId: null,
     checkoutAttempt: null,
     proposedToCartId: null,
+    approvalId: null,
+    awaitingApprovalSince: null,
     updatedAt: NOW,
     ...overrides,
   } as Cart
@@ -1202,5 +1205,166 @@ describe('sweepExpiredProposals', () => {
     await sweepExpiredProposals(em as never, { tenantId: TENANT }, NOW)
 
     expect(emitMock.mock.calls[0][1]).toMatchObject({ authoredByActorType: null, authoredByActorId: null, lineCount: 0 })
+  })
+})
+
+describe('approval in the sweeps (§9a.4, §9a.5, K5, I10)', () => {
+  const HOUR_MS = 60 * 60 * 1000
+  const DAY = 24 * HOUR_MS
+  const INACTIVE = new Date(NOW.getTime() - 25 * HOUR_MS)
+
+  function approvalServiceStub() {
+    return { withdrawApproval: jest.fn(async () => ({})) }
+  }
+
+  it('computes the stale cutoff as expiry days plus 24 h, default 14', () => {
+    expect(resolveAwaitingApprovalStaleCutoff(NOW)).toEqual(new Date(NOW.getTime() - 15 * DAY))
+    expect(resolveAwaitingApprovalStaleCutoff(NOW, 3)).toEqual(new Date(NOW.getTime() - 4 * DAY))
+    expect(resolveAwaitingApprovalStaleCutoff(NOW, 0)).toEqual(new Date(NOW.getTime() - 15 * DAY))
+  })
+
+  it('mark-abandoned skips a basket whose approval flag is fresh', async () => {
+    const waiting = makeCart({ id: 'waiting', lastActivityAt: INACTIVE, approvalId: 'approval-1', awaitingApprovalSince: new Date(NOW.getTime() - 2 * DAY) })
+    const em = makeEm([waiting])
+
+    const result = await sweepAbandonedCarts(em as never, { tenantId: TENANT }, NOW)
+
+    expect(result).toEqual({ transitioned: 0 })
+    expect(waiting.status).toBe('active')
+    expect(emitMock).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['the default 14 days', undefined, 15 * DAY + HOUR_MS, 15 * DAY - HOUR_MS],
+    ['a tenant expiry of 3 days', 3, 4 * DAY + HOUR_MS, 4 * DAY - HOUR_MS],
+  ])('mark-abandoned abandons and clears a stale flag with %s', async (_label, approvalExpiryDays, staleAge, freshAge) => {
+    const stale = makeCart({ id: 'stale', lastActivityAt: INACTIVE, approvalId: 'approval-1', awaitingApprovalSince: new Date(NOW.getTime() - staleAge) })
+    const fresh = makeCart({ id: 'fresh', lastActivityAt: INACTIVE, approvalId: 'approval-2', awaitingApprovalSince: new Date(NOW.getTime() - freshAge) })
+    const em = makeEm([stale, fresh])
+
+    const result = await sweepAbandonedCarts(em as never, { tenantId: TENANT }, NOW, { approvalExpiryDays })
+
+    expect(result).toEqual({ transitioned: 1 })
+    expect(stale).toMatchObject({ status: 'abandoned', awaitingApprovalSince: null, approvalId: 'approval-1' })
+    expect(fresh.status).toBe('active')
+  })
+
+  it('mark-abandoned never abandons a basket whose flag is set between its read and its update', async () => {
+    const racing = makeCart({ id: 'racing', lastActivityAt: INACTIVE })
+    const em = makeEm([racing])
+    const originalFind = em.find.getMockImplementation()!
+    em.find.mockImplementationOnce(async (...args: Parameters<typeof originalFind>) => {
+      const result = await originalFind(...args)
+      racing.approvalId = 'approval-new'
+      racing.awaitingApprovalSince = new Date(NOW.getTime() - 1000)
+      return result
+    })
+
+    const result = await sweepAbandonedCarts(em as never, { tenantId: TENANT }, NOW)
+
+    expect(result).toEqual({ transitioned: 0 })
+    expect(racing.status).toBe('active')
+    expect(racing.awaitingApprovalSince).toEqual(new Date(NOW.getTime() - 1000))
+    expect(emitMock).not.toHaveBeenCalled()
+  })
+
+  it('expire withdraws a pending approval with cart_expired and clears the flag', async () => {
+    const cart = makeCart({ id: 'expiring', expiresAt: new Date(NOW.getTime() - 1000), approvalId: 'approval-1', awaitingApprovalSince: new Date(NOW.getTime() - DAY) })
+    const plain = makeCart({ id: 'plain', expiresAt: new Date(NOW.getTime() - 1000) })
+    const em = makeEm([cart, plain])
+    const approvalService = approvalServiceStub()
+
+    const result = await sweepExpiredCarts(em as never, { tenantId: TENANT }, NOW, { approvalService })
+
+    expect(result).toEqual({ transitioned: 2 })
+    expect(approvalService.withdrawApproval).toHaveBeenCalledTimes(1)
+    expect(approvalService.withdrawApproval).toHaveBeenCalledWith({
+      scope: { tenantId: TENANT, organizationId: ORG },
+      approvalId: 'approval-1',
+      actor: { actorType: 'system', reason: 'cart_expired' },
+    })
+    expect(cart).toMatchObject({ status: 'expired', awaitingApprovalSince: null })
+  })
+
+  it('expire reports a failed withdrawal and still sweeps and emits the rest', async () => {
+    const reportError = jest.fn()
+    const unregister = registerTelemetryRuntime({
+      canUseGlobalTracePropagation: () => false,
+      captureTraceContext: () => ({}),
+      continueTrace: (_carrier, _name, operation) => operation(),
+      recordHttpDuration: () => undefined,
+      reportError,
+      shutdown: async () => undefined,
+    })
+    try {
+      const failing = makeCart({ id: 'a-failing', expiresAt: new Date(NOW.getTime() - 1000), approvalId: 'approval-f', awaitingApprovalSince: NOW })
+      const next = makeCart({ id: 'b-next', expiresAt: new Date(NOW.getTime() - 1000), approvalId: 'approval-n', awaitingApprovalSince: NOW })
+      const em = makeEm([failing, next])
+      const failure = new Error('approval store down')
+      const approvalService = {
+        withdrawApproval: jest.fn(async ({ approvalId }: { approvalId: string }) => {
+          if (approvalId === 'approval-f') throw failure
+          return {}
+        }),
+      }
+
+      const result = await sweepExpiredCarts(em as never, { tenantId: TENANT }, NOW, { approvalService })
+
+      expect(result).toEqual({ transitioned: 2 })
+      expect(reportError).toHaveBeenCalledWith(failure, { module: 'cart', code: 'cart.approval_withdraw_failed' })
+      expect(failing.awaitingApprovalSince).toEqual(NOW)
+      expect(next.awaitingApprovalSince).toBeNull()
+      expect(emitMock.mock.calls.filter(([eventId]) => eventId === 'cart.cart.expired')).toHaveLength(2)
+    } finally {
+      unregister()
+    }
+  })
+
+  it('expire withdraws nothing without options.approvalService', async () => {
+    const cart = makeCart({ id: 'expiring', expiresAt: new Date(NOW.getTime() - 1000), approvalId: 'approval-1', awaitingApprovalSince: NOW })
+    const em = makeEm([cart])
+
+    await sweepExpiredCarts(em as never, { tenantId: TENANT }, NOW)
+
+    expect(cart).toMatchObject({ status: 'expired', awaitingApprovalSince: NOW })
+  })
+
+  it('purge withdraws with cart_purged before it deletes a basket with an approval', async () => {
+    const old = makeCart({ id: 'old', status: 'expired', resolvedAt: new Date(NOW.getTime() - 91 * DAY), approvalId: 'approval-old' })
+    const em = makeEm([old])
+    const approvalService = approvalServiceStub()
+
+    const result = await purgeExpiredCarts(em as never, { tenantId: TENANT }, NOW, { approvalService })
+
+    expect(result).toEqual({ transitioned: 1 })
+    expect(approvalService.withdrawApproval).toHaveBeenCalledWith({
+      scope: { tenantId: TENANT, organizationId: ORG },
+      approvalId: 'approval-old',
+      actor: { actorType: 'system', reason: 'cart_purged' },
+    })
+    expect(approvalService.withdrawApproval.mock.invocationCallOrder[0]).toBeLessThan(em.nativeDelete.mock.invocationCallOrder[0])
+  })
+
+  it('purge counts an already-settled approval as settled and deletes without a withdrawal option', async () => {
+    const settled = makeCart({ id: 'settled', status: 'expired', resolvedAt: new Date(NOW.getTime() - 91 * DAY), approvalId: 'approval-s' })
+    const em = makeEm([settled])
+    const approvalService = {
+      withdrawApproval: jest.fn(async () => Promise.reject({ name: 'CustomerPurchaseApprovalServiceError', code: 'approval_not_pending' })),
+    }
+    await expect(purgeExpiredCarts(em as never, { tenantId: TENANT }, NOW, { approvalService })).resolves.toEqual({ transitioned: 1 })
+
+    const plain = makeCart({ id: 'plain-old', status: 'expired', resolvedAt: new Date(NOW.getTime() - 91 * DAY), approvalId: 'approval-p' })
+    await expect(purgeExpiredCarts(makeEm([plain]) as never, { tenantId: TENANT }, NOW)).resolves.toEqual({ transitioned: 1 })
+  })
+
+  it('the proposal sweep ignores the approval service', async () => {
+    const proposal = makeCart({ id: 'proposal-apr', kind: 'proposal', proposedToCartId: 'target', expiresAt: new Date(NOW.getTime() - 1000), approvalId: 'approval-x' })
+    const em = makeEm([proposal])
+    const approvalService = approvalServiceStub()
+
+    await sweepExpiredProposals(em as never, { tenantId: TENANT }, NOW, { approvalService })
+
+    expect(proposal.status).toBe('expired')
+    expect(approvalService.withdrawApproval).not.toHaveBeenCalled()
   })
 })

@@ -135,6 +135,8 @@ export const dataExit: DataExitModuleDeclaration = {
           context_json: [...ACCESS_LOG_CONTEXT_ALLOWED_PATHS],
         },
       },
+      'audit_logs:command_recovery_namespace': { allowFields: [] },
+      'audit_logs:command_recovery_operation': { allowFields: [] },
     },
   },
 }

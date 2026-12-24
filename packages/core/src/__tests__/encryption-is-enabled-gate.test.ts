@@ -8,6 +8,7 @@ const OPS_CLI = 'ops CLI aborts when the key provider is unhealthy instead of wr
 const LEGACY_SERVICE = 'fallback for an encryption service without getReadDeks(); services that resolve read keys follow the key cache'
 
 const isEnabledAllowlist = new Map<string, string>([
+  ['packages/core/src/modules/audit_logs/services/commandOperationLedger.ts', 'Recovery evidence writers abort when encryption is disabled, requireServiceWriteDek before encrypting, and reject unchanged or missing ciphertext; no plaintext fallback'],
   ['packages/core/src/modules/auth/cli.ts', OPS_CLI],
   ['packages/core/src/modules/entities/cli.ts', OPS_CLI],
   ['packages/core/src/modules/entities/lib/rotate-custom-entity-documents.ts', OPS_CLI],

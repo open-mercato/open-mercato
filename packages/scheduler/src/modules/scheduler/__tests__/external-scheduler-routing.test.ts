@@ -157,7 +157,7 @@ describe('Phase 3: Scheduler external queue qualification', () => {
     await resetSchedulerTriggerProviderRuntimeForTests()
     const bullmqReg = makeTriggerRegistration({
       id: 'open-mercato/bullmq',
-      packageName: '@open-mercato/scheduler-trigger-bullmq',
+      packageName: '@open-mercato/scheduler-provider-bullmq',
       activeClock: false,
       executionTransport: 'baseline-only',
     })
@@ -171,7 +171,7 @@ describe('Phase 3: Scheduler external queue qualification', () => {
     await resetSchedulerTriggerProviderRuntimeForTests()
     const pgReg = makeTriggerRegistration({
       id: 'open-mercato/postgres',
-      packageName: '@open-mercato/scheduler-trigger-postgres',
+      packageName: '@open-mercato/scheduler-provider-postgres',
       activeClock: true,
       executionTransport: 'routed-queue',
     })

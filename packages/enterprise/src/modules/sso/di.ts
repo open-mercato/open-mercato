@@ -1,6 +1,7 @@
 import { defineProcessDiRegistrar, asScopedService } from '@open-mercato/shared/lib/di/process-registrar'
 import { asClass, asFunction, asValue } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import type { ScimRouteAuthenticator } from '@open-mercato/shared/modules/api-auth'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { SsoProviderRegistry } from './lib/registry'
 import { OidcProvider } from './lib/oidc-provider'
@@ -33,6 +34,30 @@ export function register(container: AppContainer) {
     hrdService: asClass(HrdService).scoped(),
     scimTokenService: asClass(ScimTokenService).scoped(),
     scimService: asClass(ScimService).scoped(),
+    scimRouteAuthenticator: asScopedService<ScimRouteAuthenticator>((scope) => async (req) => {
+      const { resolveScimContext } = await import('./api/scim/context')
+      try {
+        const result = await resolveScimContext(req, { container: scope })
+        if (result.ok && (typeof result.scope.tenantId !== 'string' || result.scope.tenantId.trim().length === 0)) {
+          const [{ buildScimError, scimJson }, { resolveTranslations }] = await Promise.all([
+            import('./lib/scim-response'),
+            import('@open-mercato/shared/lib/i18n/server'),
+          ])
+          const { translate } = await resolveTranslations()
+          return {
+            ok: false as const,
+            response: scimJson(
+              buildScimError(503, translate('api.errors.serviceUnavailable', 'Service temporarily unavailable')),
+              503,
+            ),
+          }
+        }
+        return result
+      } catch (error) {
+        const { handleScimApiError } = await import('./api/error-handler')
+        return { ok: false as const, response: handleScimApiError(error, 'SCIM route authentication') }
+      }
+    }),
     ssoActorPrivacyHandler: asScopedService((scope) =>
       createActorPrivacyHandler(scope.resolve<EntityManager>('em')),
     ),
