@@ -12,8 +12,11 @@ import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { emailHashLookupValues } from '@open-mercato/core/modules/auth/lib/emailHash'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
+import { createLogger } from '@open-mercato/shared/lib/logger'
 import { readHybridMcpFile, writeHybridMcpFile } from './hybrid-mcp-file'
 import { getUserRoleIds } from './user-role-ids'
+
+const logger = createLogger('ai_assistant')
 
 export const DEFAULT_MCP_KEY_NAME = '__mcp_server__'
 export const DEFAULT_MCP_KEY_OWNER_EMAIL = 'superadmin@acme.com'
@@ -46,13 +49,12 @@ async function readSecretFile(filePath: string): Promise<string | null> {
 async function writeSecretFile(filePath: string, secret: string): Promise<void> {
   await fs.mkdir(dirname(filePath), { recursive: true })
   const tmpPath = `${filePath}.tmp`
-  // World-readable on purpose: the file lives in a dedicated named volume
-  // mounted only into this stack's containers, and the consumer (the OpenCode
-  // container) runs as a non-root user that cannot read a root-owned 0600
-  // file. The volume boundary, not the file mode, is the security boundary.
-  await fs.writeFile(tmpPath, `${secret}\n`, { mode: 0o644 })
+  // Owner-only 0600: both `app` and `mcp` run as matching UIDs (user: "0" in
+  // shipped compose.fullapp*.yml; custom non-root deployments should run them
+  // under matching UIDs). The non-root OpenCode container is gone.
+  await fs.writeFile(tmpPath, `${secret}\n`, { mode: 0o600 })
   await fs.rename(tmpPath, filePath)
-  await fs.chmod(filePath, 0o644)
+  await fs.chmod(filePath, 0o600)
 }
 
 /**
@@ -72,6 +74,20 @@ export async function ensureMcpApiKey(options: EnsureMcpApiKeyOptions): Promise<
     ? await findApiKeyBySecret(options.em, existingSecret)
     : null
   if (!hybrid && existingKey?.name === keyName) {
+    // Best-effort tighten existing writable secret files (e.g., upgraded from
+    // legacy 0644 volumes) without rejecting a valid key on read-only or
+    // other-owner mounts (EROFS/EPERM).
+    try {
+      await fs.chmod(options.filePath, 0o600)
+    } catch (error) {
+      logger.warn(
+        {
+          filePath: options.filePath,
+          error: error instanceof Error ? error.message : String(error),
+        },
+        'Could not tighten existing MCP API key file permissions to 0600; continuing with valid key',
+      )
+    }
     return { status: 'valid', keyId: existingKey.id, keyPrefix: existingKey.keyPrefix }
   }
 
