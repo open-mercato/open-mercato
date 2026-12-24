@@ -53,20 +53,16 @@ import { AI_AGENT_RUN_DISPATCHER_DI_KEY } from '@open-mercato/ai-assistant/modul
 import { warnIfAgentInvokeEnforcementDisabled } from './lib/access/agentInvokeAccess'
 import { warnIfAgentIntegrityShadowMode } from './lib/guardrails/integrity/integritySets'
 import { GuardrailService } from './lib/guardrails/guardrailService'
-import { DbAgentRunSessionStore } from './lib/runtime/agentRunSessionStore'
 import { deleteArtifactBytes } from './lib/runtime/artifactFileStore'
 import { deleteArtifact } from './lib/trace/artifactStore'
 import {
   AGENT_ARTIFACT_DATA_EXIT_SERVICE_DI_KEY,
   createAgentArtifactDataExitService,
 } from './lib/runtime/artifactDataExitService'
-import { createMcpToolObservationBinder } from './lib/runtime/mcpToolObservationBinder'
 import {
   AGENT_EXTERNAL_TOOL_GATEWAY_DI_KEY,
   createAgentExternalToolGateway,
 } from './lib/runtime/externalToolGateway'
-import { MCP_TOOL_EXECUTION_OBSERVER_DI_KEY } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/mcp-tool-execution-observer'
-import { AgentWorkspaceManager } from './lib/runtime/agentWorkspaceManager'
 import { DispositionServiceImpl } from './lib/disposition/dispositionService'
 import { AgentWorkflowBridgeService } from './lib/runtime/invokeAgentForWorkflow'
 import {
@@ -182,20 +178,10 @@ function registerLegacy(container: AppContainer) {
     // Phase 1 runtime guardrails: deterministic output schema + tool-scope
     // backstop checks. Pure/stateless aside from the container it persists through.
     guardrailService: asScopedService((container) => (asFunction(() => new GuardrailService(container)).scoped()).resolve(container)),
-    // Cross-process correlation store for OpenCode file-agent runs. Built from
-    // each process's own container (app + the separate mcp:serve-http process),
-    // both backed by the same DB — the in-process Map seam does not work because
-    // the runner and the submit_outcome MCP tool run in different processes.
-    agentRunSessionStore: asScopedService((container) => (asFunction(() => new DbAgentRunSessionStore(container)).scoped()).resolve(container)),
-    [MCP_TOOL_EXECUTION_OBSERVER_DI_KEY]: asScopedService((scope) => createMcpToolObservationBinder(scope)),
     // External runtime tool channel (ElevenLabs spec, Phase 1 step 5): runs an
     // allow-listed, externally exposed tool for a `waiting_external` run as the
     // run's agent principal, with idempotent replay and a tool span per call.
     [AGENT_EXTERNAL_TOOL_GATEWAY_DI_KEY]: asScopedService((scope) => createAgentExternalToolGateway(scope)),
-    // File plane (#12): per-run sandbox lifecycle + serialized container lease.
-    // SINGLETON so the concurrency semaphore (OM_OPENCODE_POOL_SIZE, default 1) is
-    // process-wide — every tool-enabled OpenCode run shares the one shared container.
-    agentWorkspaceManager: asFunction(() => new AgentWorkspaceManager()).singleton(),
     // Context overlay (Phase 1): hybrid TDCR resolver. Resolves the per-capability
     // ContextModule (code-first registry, fails closed), reads the mandatory floor
     // via the queryEngine (org-scoped query_index), packs under a token budget, and
@@ -274,17 +260,6 @@ function registerLegacy(container: AppContainer) {
   })
 }
 
-const WORKSPACE_MANAGER_KEY = Symbol.for('@open-mercato/agent-orchestrator/workspace-manager')
-type WorkspaceManagerGlobals = typeof globalThis & {
-  [WORKSPACE_MANAGER_KEY]?: AgentWorkspaceManager
-}
-
 export const register = defineProcessDiRegistrar((container: AppContainer) => {
   registerLegacy(container)
-  container.register({
-    agentWorkspaceManager: asFunction(() => {
-      const globals = globalThis as WorkspaceManagerGlobals
-      return globals[WORKSPACE_MANAGER_KEY] ??= new AgentWorkspaceManager()
-    }).singleton(),
-  })
 }, { legacy: registerLegacy })
