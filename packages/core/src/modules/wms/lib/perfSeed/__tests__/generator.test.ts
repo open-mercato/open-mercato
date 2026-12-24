@@ -371,6 +371,10 @@ describe('wms perfSeed generator', () => {
     expect(plan.targets.putawayTasks).toBe(8)
     expect(plan.putawayTasks.length).toBe(8)
     expect(plan.counts.wms_putaway_tasks).toBe(8)
+    expect(plan.counts.wms_inventory_lots).toBe(30)
+    expect(new Set(plan.variants.map((v) => v.trackingMode))).toEqual(
+      new Set(['standard', 'lot_expiry', 'lot_only', 'serial']),
+    )
     expect(new Set(plan.putawayTasks.map((t) => t.status)).size).toBeGreaterThan(1)
   })
 

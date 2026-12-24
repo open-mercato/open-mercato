@@ -470,18 +470,36 @@ function buildTopology(
   return { warehouses, activeWarehouseIndices, hotWarehouseIndices, zones, locations }
 }
 
+// Interleaved 20-slot cycle: 12 standard (6 fifo, 6 lifo = 60%), 4 lot_expiry (fefo = 20%),
+// 2 lot_only (1 fifo, 1 lifo = 10%), 2 serial (fifo = 10%).
+// Slot 0 stays standard so 1-product linked pools default to standard, while every 10-product
+// small-scale slice (e.g. XS --scale 0.05) still represents all four tracking modes and emits lots.
+const TRACKING_MODE_CYCLE: readonly { trackingMode: TrackingMode; strategy: InventoryStrategy }[] = [
+  { trackingMode: 'standard', strategy: 'fifo' },
+  { trackingMode: 'standard', strategy: 'lifo' },
+  { trackingMode: 'lot_expiry', strategy: 'fefo' },
+  { trackingMode: 'standard', strategy: 'fifo' },
+  { trackingMode: 'lot_only', strategy: 'fifo' },
+  { trackingMode: 'standard', strategy: 'lifo' },
+  { trackingMode: 'lot_expiry', strategy: 'fefo' },
+  { trackingMode: 'standard', strategy: 'fifo' },
+  { trackingMode: 'serial', strategy: 'fifo' },
+  { trackingMode: 'standard', strategy: 'lifo' },
+  { trackingMode: 'standard', strategy: 'fifo' },
+  { trackingMode: 'standard', strategy: 'lifo' },
+  { trackingMode: 'lot_expiry', strategy: 'fefo' },
+  { trackingMode: 'standard', strategy: 'fifo' },
+  { trackingMode: 'lot_only', strategy: 'lifo' },
+  { trackingMode: 'standard', strategy: 'lifo' },
+  { trackingMode: 'lot_expiry', strategy: 'fefo' },
+  { trackingMode: 'standard', strategy: 'fifo' },
+  { trackingMode: 'serial', strategy: 'fifo' },
+  { trackingMode: 'standard', strategy: 'lifo' },
+]
+
 function trackingForSlot(slot: number): { trackingMode: TrackingMode; strategy: InventoryStrategy } {
-  const mod = ((slot % 20) + 20) % 20
-  if (mod < 12) {
-    return { trackingMode: 'standard', strategy: mod % 2 === 0 ? 'fifo' : 'lifo' }
-  }
-  if (mod < 16) {
-    return { trackingMode: 'lot_expiry', strategy: 'fefo' }
-  }
-  if (mod < 18) {
-    return { trackingMode: 'lot_only', strategy: mod === 16 ? 'fifo' : 'lifo' }
-  }
-  return { trackingMode: 'serial', strategy: 'fifo' }
+  const mod = ((slot % TRACKING_MODE_CYCLE.length) + TRACKING_MODE_CYCLE.length) % TRACKING_MODE_CYCLE.length
+  return TRACKING_MODE_CYCLE[mod]
 }
 
 function buildVariantsAndProfiles(

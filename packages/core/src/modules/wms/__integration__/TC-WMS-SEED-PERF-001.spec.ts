@@ -143,6 +143,8 @@ test.describe('TC-WMS-SEED-PERF-001: mercato wms seed-perf', () => {
       expect(manifest.tenantId).toBe(tenantId);
       expect(manifest.organizationId).toBe(organizationId);
       expect(manifest.counts.wms_warehouses).toBeGreaterThanOrEqual(1);
+      expect(manifest.counts.wms_inventory_lots).toBe(30);
+      expect(manifest.counts.wms_putaway_tasks).toBe(8);
       expect(manifest.counts.wms_inventory_balances).toBeGreaterThan(0);
       expect(manifest.counts.wms_inventory_movements).toBeGreaterThan(0);
 

@@ -124,6 +124,7 @@ describe('wms perfSeed run orchestrator', () => {
     const joined = lines.join('\n')
     expect(joined).toContain('wms_asns: 4')
     expect(joined).toContain('wms_putaway_tasks: 8')
+    expect(joined).toContain('wms_inventory_lots: 30')
   })
 
   it('returns exit code 4 on advisory lock contention', async () => {
