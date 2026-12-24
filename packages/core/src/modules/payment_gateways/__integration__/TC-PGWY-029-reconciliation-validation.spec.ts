@@ -186,8 +186,9 @@ test.describe('TC-PGWY-029: Capture reconciliation amount validation', () => {
 
       const plRefInput = page.getByLabel(/Identyfikator zwrotu u dostawcy/)
       const plAmountInput = page.getByLabel(/Dokładna kwota/)
+      const plAmountField = page.locator('[data-crud-field-id="refundAmount"]')
       const plTimeInput = page.getByLabel(/Czas ostatecznego rozliczenia/)
-      const plCheckbox = page.getByRole('checkbox')
+      const plCheckbox = page.getByRole('checkbox', { name: /Sprawdzono/ })
       const plSubmitButton = page.getByRole('button', { name: 'Zapisz potwierdzony zwrot' })
 
       await plRefInput.fill(`ZWROT-${randomUUID().slice(0, 8)}`)
@@ -197,7 +198,7 @@ test.describe('TC-PGWY-029: Capture reconciliation amount validation', () => {
       for (const invalidAmount of ['abc', '12,5,0']) {
         await plAmountInput.fill(invalidAmount)
         await plSubmitButton.click()
-        await expect(page.getByText('Kwota musi być prawidłową liczbą dziesiętną w obsługiwanym zakresie')).toBeVisible()
+        await expect(plAmountField).toContainText('Kwota musi być prawidłową liczbą dziesiętną w obsługiwanym zakresie')
         await expect(page.getByText('Nie można zapisać dowodu zwrotu.')).toHaveCount(0)
       }
 
@@ -218,8 +219,9 @@ test.describe('TC-PGWY-029: Capture reconciliation amount validation', () => {
 
       const enRefInput = page.getByLabel(/Provider refund reference/)
       const enAmountInput = page.getByLabel(/Exact amount/)
+      const enAmountField = page.locator('[data-crud-field-id="refundAmount"]')
       const enTimeInput = page.getByLabel(/Final settlement time/)
-      const enCheckbox = page.getByRole('checkbox')
+      const enCheckbox = page.getByRole('checkbox', { name: /verified/i })
       const enSubmitButton = page.getByRole('button', { name: 'Record confirmed refund' })
 
       await enRefInput.fill(`REF-${randomUUID().slice(0, 8)}`)
@@ -228,7 +230,7 @@ test.describe('TC-PGWY-029: Capture reconciliation amount validation', () => {
 
       await enAmountInput.fill('abc')
       await enSubmitButton.click()
-      await expect(page.getByText('Amount must be a valid decimal number within the supported range')).toBeVisible()
+      await expect(enAmountField).toContainText('Amount must be a valid decimal number within the supported range')
       await expect(page.getByText('Could not record the refund evidence.')).toHaveCount(0)
 
       await enAmountInput.fill('50.00')
