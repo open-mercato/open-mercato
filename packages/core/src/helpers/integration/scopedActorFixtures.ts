@@ -116,8 +116,7 @@ export async function createMinimalRoleUser(
 
     await deleteUserIfExists(request, superadminToken, currentUserId);
     await deleteRoleIfExists(request, superadminToken, currentRoleId);
-    await deleteOrganizationIfExists(request, superadminToken, currentOtherOrgId);
-    await deleteOrganizationIfExists(request, superadminToken, currentFreshOrgId);
+    await deleteOrganizationIfExists(request, superadminToken, currentOtherOrgId ?? currentFreshOrgId);
   };
 
   try {
