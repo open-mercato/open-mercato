@@ -79,9 +79,7 @@ describe('GET /api/ai_assistant/health', () => {
         url: 'http://meili.internal:7700',
       },
     })
-    expect(body).not.toHaveProperty('opencode')
-    expect(body).not.toHaveProperty('mcp')
-    expect(body).not.toHaveProperty('url')
+    expect(Object.keys(body).sort()).toEqual(['healthy', 'mcpHealth', 'mcpUrl', 'search', 'status'])
   })
 
   it('returns 200 with healthy: true when MCP is unreachable and awaits false fulltext availability', async () => {
