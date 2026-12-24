@@ -25,6 +25,7 @@ import { conflict, CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { GatewayPaymentOperation, GatewaySessionInitialization, GatewayTransaction } from '../data/entities'
 import { canApplyManualAction, isValidTransition, resolveImpliedCaptureStatus, type ManualGatewayAction } from './status-machine'
 import { emitPaymentGatewayEvent } from '../events'
+import { mergeSanitizedWebhookMetadata } from './metadata-sanitizer'
 import { readGatewayMetadata, readWebhookLog } from './transaction-fields'
 import { reconcileSessionAmountWithOrder, resolvePaymentGatewayTranslator } from './order-amount-reconciliation'
 import { RECONCILIATION_KEY, readReconciliation, reconciliationResponse, storeReconciliationState } from './reconciliation'
@@ -952,11 +953,19 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
           locked.unifiedStatus = update.unifiedStatus
           alignCapturedAmountWithStatus(locked, update.unifiedStatus)
         }
+<<<<<<< HEAD
         if (update.providerStatus) {
           locked.gatewayStatus = update.providerStatus
         }
         if (update.providerData) {
           locked.gatewayMetadata = { ...readGatewayMetadata(locked.gatewayMetadata), ...update.providerData }
+=======
+        if (applies || !recoverableFailure) {
+          if (update.providerStatus) locked.gatewayStatus = update.providerStatus
+          if (update.providerData) {
+            locked.gatewayMetadata = mergeSanitizedWebhookMetadata(locked.gatewayMetadata, update.providerData)
+          }
+>>>>>>> 4b96a55b92 (fix(payment_gateways): redact buyer PII and secrets from transaction metadata (#13911) (#14181))
         }
         if (update.webhookEvent) {
           const webhookLog = readWebhookLog(locked.webhookLog)

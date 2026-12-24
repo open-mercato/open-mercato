@@ -343,13 +343,13 @@ describe('payment gateway service — status writers evaluate the locked committ
       await harness.service.syncTransactionStatus('txn_1', {
         unifiedStatus: 'captured',
         providerStatus: 'succeeded',
-        providerData: { webhookMarker: true },
+        providerData: { eventId: 'evt_1' },
         webhookEvent: { eventType: 'payment.captured', idempotencyKey: 'evt_1', processed: true },
       }, scope)
 
       expect(emit).not.toHaveBeenCalled()
       expect(committed.unifiedStatus).toBe('captured')
-      expect(committed.gatewayMetadata).toEqual({ webhookMarker: true })
+      expect(committed.gatewayMetadata).toEqual({ eventId: 'evt_1' })
       expect(committed.webhookLog).toHaveLength(1)
       expect(harness.txFlush).toHaveBeenCalledTimes(1)
       expect(harness.integrationLogService.write).toHaveBeenCalledWith(
@@ -364,6 +364,122 @@ describe('payment gateway service — status writers evaluate the locked committ
         options?.lockMode === LockMode.PESSIMISTIC_WRITE && targetEm === harness.forkEm
       ))).toHaveLength(1)
     })
+<<<<<<< HEAD
+=======
+
+    it('reconciles a provider-confirmed capture from a retryable failure once', async () => {
+      const committed = makeRow('failed')
+      committed.gatewayStatus = 'payment.attempt_failed'
+      committed.gatewayMetadata = { status: 'awaiting_new_method' }
+      const harness = buildHarness({ committed, callerCopy: makeRow('failed') })
+      harness.adapter.mapStatus.mockReturnValue('pending')
+
+      await harness.service.syncTransactionStatus('txn_1', { unifiedStatus: 'captured' }, scope)
+      await harness.service.syncTransactionStatus('txn_1', { unifiedStatus: 'captured' }, scope)
+
+      expect(committed).toMatchObject({ unifiedStatus: 'captured', capturedAmount: '100' })
+      expect(harness.adapter.mapStatus).toHaveBeenCalledWith('awaiting_new_method', 'payment.attempt_failed')
+      expect(emit).toHaveBeenCalledTimes(1)
+      expect(emit.mock.calls[0][0]).toBe('payment_gateways.payment.captured')
+      expect(emit.mock.calls[0][1]).toMatchObject({ previousStatus: 'failed' })
+    })
+
+    it.each(['failed', 'cancelled', 'expired'] as const)('records a provider-confirmed capture after a %s payment', async (status) => {
+      const committed = makeRow(status)
+      const harness = buildHarness({ committed, callerCopy: makeRow(status) })
+      const update = {
+        unifiedStatus: 'captured' as const,
+        webhookEvent: { eventType: 'payment.captured', idempotencyKey: 'evt_late', processed: true },
+      }
+
+      await harness.service.syncTransactionStatus('txn_1', update, scope)
+      await harness.service.syncTransactionStatus('txn_1', update, scope)
+
+      expect(committed.unifiedStatus).toBe('captured')
+      expect(emit).toHaveBeenCalledTimes(1)
+      expect(emit.mock.calls[0][0]).toBe('payment_gateways.payment.captured')
+    })
+
+    it('never persists buyer PII or client_secret in syncTransactionStatus and scrubs legacy PII while preserving clientSession', async () => {
+      const committed = makeRow('pending')
+      committed.gatewayMetadata = {
+        paymentIntentId: 'pi_1',
+        clientSession: { type: 'embedded', rendererKey: 'stripe', payload: { clientSecret: 'pi_1_secret' } },
+        billing_details: { email: 'legacy@example.com' },
+        client_secret: 'pi_1_secret_legacy',
+      }
+      const harness = buildHarness({ committed, callerCopy: makeRow('pending') })
+
+      await harness.service.syncTransactionStatus('txn_1', {
+        unifiedStatus: 'captured',
+        providerStatus: 'payment_intent.succeeded',
+        providerData: {
+          id: 'pi_1',
+          object: 'payment_intent',
+          status: 'succeeded',
+          amount: 10000,
+          client_secret: 'pi_1_secret_webhook',
+          billing_details: { name: 'Buyer', email: 'buyer@example.com', phone: '+15550100' },
+          receipt_email: 'buyer@example.com',
+        },
+        webhookEvent: { eventType: 'payment_intent.succeeded', idempotencyKey: 'evt_safe', processed: true },
+      }, scope)
+
+      expect(committed.gatewayMetadata).toEqual({
+        paymentIntentId: 'pi_1',
+        clientSession: { type: 'embedded', rendererKey: 'stripe', payload: { clientSecret: 'pi_1_secret' } },
+        id: 'pi_1',
+        object: 'payment_intent',
+        status: 'succeeded',
+        amount: 10000,
+      })
+      expect(committed.gatewayMetadata).not.toHaveProperty('billing_details')
+      expect(committed.gatewayMetadata).not.toHaveProperty('receipt_email')
+      expect(committed.gatewayMetadata).not.toHaveProperty('client_secret')
+    })
+
+    it.each(['failed', 'cancelled', 'expired'] as const)('requires a processed webhook to record a refund from %s', async (status) => {
+      const committed = makeRow(status)
+      const harness = buildHarness({ committed, callerCopy: makeRow(status) })
+      const update = { unifiedStatus: 'refunded' as const }
+
+      await harness.service.syncTransactionStatus('txn_1', update, scope)
+      await harness.service.syncTransactionStatus('txn_1', {
+        ...update,
+        webhookEvent: { eventType: 'payment.refunded', idempotencyKey: 'evt_unprocessed', processed: false },
+      }, scope)
+
+      expect(committed.unifiedStatus).toBe(status)
+      expect(emit).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      ['failed', 'error', 'payment_gateways.webhook_capture_not_applied'],
+      ['cancelled', 'error', 'payment_gateways.webhook_capture_not_applied'],
+      ['expired', 'error', 'payment_gateways.webhook_capture_not_applied'],
+      ['partially_refunded', 'warn', undefined],
+      ['refunded', 'warn', undefined],
+    ] as const)('logs an unapplied capture on a %s payment at %s level', async (status, level, code) => {
+      const committed = makeRow(status)
+      committed.gatewayStatus = 'payment.failed'
+      committed.gatewayMetadata = { status: 'declined' }
+      const harness = buildHarness({ committed, callerCopy: makeRow(status) })
+      harness.adapter.mapStatus.mockReturnValue('failed')
+
+      await harness.service.syncTransactionStatus('txn_1', { unifiedStatus: 'captured' }, scope)
+
+      expect(committed.unifiedStatus).toBe(status)
+      expect(emit).not.toHaveBeenCalled()
+      expect(harness.integrationLogService.write).toHaveBeenCalledWith(
+        expect.objectContaining({
+          level,
+          code,
+          payload: expect.objectContaining({ previousStatus: status, nextStatus: 'captured' }),
+        }),
+        scope,
+      )
+    })
+>>>>>>> 4b96a55b92 (fix(payment_gateways): redact buyer PII and secrets from transaction metadata (#13911) (#14181))
   })
 
   describe('manual completion', () => {
