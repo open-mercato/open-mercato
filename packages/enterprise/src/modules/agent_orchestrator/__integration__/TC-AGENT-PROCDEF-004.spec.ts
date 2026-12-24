@@ -1,6 +1,12 @@
+import { randomUUID } from 'node:crypto'
 import { expect, test, type APIRequestContext } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import {
+  buildMinimalDefinitionPayload,
+  createWorkflowDefinitionFixture,
+  deleteWorkflowDefinitionIfExists,
+} from '@open-mercato/core/helpers/integration/workflowsFixtures'
 
 /**
  * TC-AGENT-PROCDEF-004 — milestones: the declared, ordered business VOCABULARY
@@ -55,6 +61,15 @@ async function deleteDefinitionIfExists(
   )
 }
 
+async function createBoundWorkflow(
+  request: APIRequestContext,
+  token: string,
+): Promise<{ workflowId: string; definitionId: string }> {
+  const workflow = buildMinimalDefinitionPayload(Date.now(), `-procdef-004-${randomUUID()}`)
+  const definitionId = await createWorkflowDefinitionFixture(request, token, workflow)
+  return { workflowId: workflow.workflowId, definitionId }
+}
+
 test.describe('TC-AGENT-PROCDEF-004: milestones', () => {
   test('a milestone key nothing emits stays saveable', async ({ request }) => {
     // The drift diagnostic is a WARNING surfaced in the editor's Problems
@@ -62,11 +77,14 @@ test.describe('TC-AGENT-PROCDEF-004: milestones', () => {
     // step meant to announce the stage has not been authored yet.
     const token = await getAuthToken(request, 'admin')
     let id: string | null = null
+    let workflowDefinitionId: string | null = null
     try {
+      const workflow = await createBoundWorkflow(request, token)
+      workflowDefinitionId = workflow.definitionId
       id = await createDefinition(request, token, {
         name: `TC-PROCDEF-004 drift ${Date.now()}`,
         workflowMode: 'workflow',
-        workflowId: 'tc-procdef-004-workflow',
+        workflowId: workflow.workflowId,
         triggers: [{ kind: 'manual' }],
         milestones: [{ key: 'nothing_emits_this', label: 'Reported', order: 0 }],
       })
@@ -74,17 +92,21 @@ test.describe('TC-AGENT-PROCDEF-004: milestones', () => {
       expect(stored.milestones?.[0]?.key).toBe('nothing_emits_this')
     } finally {
       await deleteDefinitionIfExists(request, token, id)
+      await deleteWorkflowDefinitionIfExists(request, token, workflowDefinitionId)
     }
   })
 
   test('a milestone carries NO stepId — it is not an alias for a step', async ({ request }) => {
     const token = await getAuthToken(request, 'admin')
     let id: string | null = null
+    let workflowDefinitionId: string | null = null
     try {
+      const workflow = await createBoundWorkflow(request, token)
+      workflowDefinitionId = workflow.definitionId
       id = await createDefinition(request, token, {
         name: `TC-PROCDEF-004 shape ${Date.now()}`,
         workflowMode: 'workflow',
-        workflowId: 'tc-procdef-004-workflow',
+        workflowId: workflow.workflowId,
         triggers: [{ kind: 'manual' }],
         // A caller still sending the retired field gets it dropped, not stored:
         // binding a stage to one step is what made "the stage after the parallel
@@ -96,6 +118,7 @@ test.describe('TC-AGENT-PROCDEF-004: milestones', () => {
       expect(stored.milestones?.[0] as Record<string, unknown>).not.toHaveProperty('stepId')
     } finally {
       await deleteDefinitionIfExists(request, token, id)
+      await deleteWorkflowDefinitionIfExists(request, token, workflowDefinitionId)
     }
   })
 
@@ -127,11 +150,16 @@ test.describe('TC-AGENT-PROCDEF-004: milestones', () => {
     const token = await getAuthToken(request, 'admin')
     const name = `TC-PROCDEF-004 reorder ${Date.now()}`
     let id: string | null = null
+    let workflowDefinitionId: string | null = null
+    let workflowId = ''
     try {
+      const workflow = await createBoundWorkflow(request, token)
+      workflowDefinitionId = workflow.definitionId
+      workflowId = workflow.workflowId
       id = await createDefinition(request, token, {
         name,
         workflowMode: 'workflow',
-        workflowId: 'tc-procdef-004-workflow',
+        workflowId,
         triggers: [{ kind: 'manual' }],
         milestones: [
           { key: 'reported', label: 'Reported', order: 0 },
@@ -148,7 +176,7 @@ test.describe('TC-AGENT-PROCDEF-004: milestones', () => {
           id,
           name,
           workflowMode: 'workflow',
-          workflowId: 'tc-procdef-004-workflow',
+          workflowId,
           milestones: [
             { key: 'paid', label: 'Paid', order: 0 },
             { key: 'reported', label: 'Reported', order: 1 },
@@ -163,6 +191,7 @@ test.describe('TC-AGENT-PROCDEF-004: milestones', () => {
       expect((after.milestones ?? []).map((one) => one.order)).toEqual([0, 1, 2])
     } finally {
       await deleteDefinitionIfExists(request, token, id)
+      await deleteWorkflowDefinitionIfExists(request, token, workflowDefinitionId)
     }
   })
 })
