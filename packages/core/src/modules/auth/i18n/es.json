@@ -580,6 +580,18 @@
   "auth.resetPassword": "Restablecer contraseña",
   "auth.roles.admin": "Administrador",
   "auth.roles.employee": "Empleado",
+<<<<<<< HEAD
+=======
+  "auth.roles.errors.nameChangeBlockedByAssignments": "No se puede cambiar el nombre del rol mientras tenga usuarios asignados",
+  "auth.roles.errors.nameExists": "Ya existe un rol con este nombre",
+  "auth.roles.errors.nameReserved": "El nombre del rol está reservado",
+  "auth.roles.errors.notFound": "Rol no encontrado",
+  "auth.roles.errors.rolesNotFound": "Rol(es) no encontrado(s): {roles}",
+  "auth.roles.errors.seededRoleSlotOccupied": "El espacio de rol predeterminado ya está ocupado en este inquilino",
+  "auth.roles.errors.seededRoleTenantMoveBlocked": "Los roles predeterminados del sistema no se pueden mover a otro inquilino",
+  "auth.roles.errors.superAdminTargetProtected": "Solo los superadministradores pueden modificar roles de superadministrador.",
+  "auth.roles.errors.tenantMoveBlockedByAssignments": "No se puede mover el rol a otro inquilino mientras tenga usuarios asignados",
+>>>>>>> 7d781c4ca5 (fix(auth): reserve module-declared role names and bind role sync to seeded roles (#13885) (#14187))
   "auth.roles.flash.created": "Rol creado",
   "auth.roles.flash.deleted": "Rol eliminado",
   "auth.roles.flash.updated": "Rol guardado",
