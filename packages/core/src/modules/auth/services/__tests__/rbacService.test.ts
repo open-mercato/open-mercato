@@ -1957,7 +1957,7 @@ describe('RbacService', () => {
       })
 
       it('ignores a malformed cached grant snapshot', async () => {
-        await cache.set(`rbac:feature-organizations:${baseUser.id}:tenant-1`, { kind: 'roles', roleGrants: 'invalid' })
+        await cache.set(`rbac:feature-organizations:scoped-admin-v2:${baseUser.id}:tenant-1`, { kind: 'roles', roleGrants: 'invalid' })
 
         const access = await service.resolveFeatureOrganizationAccess(
           baseUser.id!,
@@ -1966,6 +1966,66 @@ describe('RbacService', () => {
         )
 
         expect(access.filterOrganizationIds(organizations)).toEqual(['org-1'])
+      })
+
+      it('reuses the shared cache across fresh request-scoped RbacService instances with zero DB queries (#13872)', async () => {
+        const first = await service.resolveFeatureOrganizationAccess(
+          baseUser.id!,
+          ['eudr.risk.view'],
+          { tenantId: 'tenant-1' },
+        )
+        expect(first.filterOrganizationIds(organizations)).toEqual(['org-1'])
+
+        const freshService = new RbacService(em as unknown as EntityManager, cache)
+        const findCallsBefore = em.find.mock.calls.length
+        const findOneCallsBefore = em.findOne.mock.calls.length
+
+        const second = await freshService.resolveFeatureOrganizationAccess(
+          baseUser.id!,
+          ['eudr.risk.view'],
+          { tenantId: 'tenant-1' },
+        )
+
+        expect(em.find.mock.calls.length).toBe(findCallsBefore)
+        expect(em.findOne.mock.calls.length).toBe(findOneCallsBefore)
+        expect(second.filterOrganizationIds(organizations)).toEqual(['org-1'])
+      })
+
+      it('evicts cached cross-tenant global super-admin grants when the home tenant cache is invalidated (#13872)', async () => {
+        let superAdminActive = true
+        const superRole: Partial<Role> = { id: 'role-global-super' }
+        em.findOne.mockImplementation(async (entity: unknown, where: { id?: string } | undefined) => {
+          if (entity === User && where?.id === baseUser.id) return baseUser
+          return null
+        })
+        em.find.mockImplementation(async (entity: unknown) => {
+          if (entity === UserRole) return [{ role: superRole }]
+          if (entity === RoleAcl) {
+            return superAdminActive
+              ? [{ role: superRole, isSuperAdmin: true, featuresJson: ['*'], organizationsJson: null }]
+              : []
+          }
+          return []
+        })
+
+        const before = await service.resolveFeatureOrganizationAccess(
+          baseUser.id!,
+          ['eudr.risk.view'],
+          { tenantId: 'tenant-foreign' },
+        )
+        expect(before.unrestricted).toBe(true)
+
+        superAdminActive = false
+        await service.invalidateTenantCache(baseUser.tenantId!)
+
+        const freshService = new RbacService(em as unknown as EntityManager, cache)
+        const after = await freshService.resolveFeatureOrganizationAccess(
+          baseUser.id!,
+          ['eudr.risk.view'],
+          { tenantId: 'tenant-foreign' },
+        )
+        expect(after.unrestricted).toBe(false)
+        expect(after.filterOrganizationIds(organizations)).toEqual([])
       })
     })
   })
