@@ -42,7 +42,6 @@ describe('apiKeysPrivacyHandler', () => {
         sessionTokenHash: 'sha256-session-token-hash',
         sessionToken: 'legacy-session-token',
         sessionSecretEncrypted: 'aes-gcm-secret-blob',
-        opencodeSessionId: 'oc-session-secret',
         lastUsedAt: new Date('2026-12-01T12:00:00.000Z'),
         expiresAt: new Date('2026-12-01T14:00:00.000Z'),
         createdAt: new Date('2026-12-01T10:00:00.000Z'),

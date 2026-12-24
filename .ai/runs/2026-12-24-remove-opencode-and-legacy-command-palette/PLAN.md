@@ -34,8 +34,8 @@
 | 3 | 3.7 | Add integration coverage for removed 404 routes, live health API, and Settings UI | inline | done | 70f3734fe5c |
 | 4 | 4.1 | Delete shared opencode-provider and opencode-tool-parts modules and clean comments | inline | done | 6dcae0ca90c |
 | 4 | 4.2 | Remove opencode_session_id from data_exit subjectErasureService raw SQL and tests | inline | done | 0f049c78943 |
-| 4 | 4.3 | Remove OpenCode session binding helpers and test from api_keys service | inline | done | pending |
-| 4 | 4.4 | Hard-drop api_keys.opencode_session_id column, index, references, and migration | inline | todo | — |
+| 4 | 4.3 | Remove OpenCode session binding helpers and test from api_keys service | inline | done | 94b9e8672a9 |
+| 4 | 4.4 | Hard-drop api_keys.opencode_session_id column, index, references, and migration | inline | done | pending |
 | 4 | 4.5 | Clean stale OpenCode and submit_outcome comments in core workflows | inline | todo | — |
 | 5 | 5.1 | Update CLI agent-files generator to drop OpenCode output and gate artifact/files | inline | todo | — |
 | 5 | 5.2 | Update CLI agent-files tests and enterprise FileAgentDescriptor test literals | inline | todo | — |
