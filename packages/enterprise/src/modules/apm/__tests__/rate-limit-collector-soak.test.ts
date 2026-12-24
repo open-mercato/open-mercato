@@ -527,5 +527,60 @@ describe('Enterprise APM Phase 2: HLL, SipHash, key normalization, Space-Saving 
       expect(estimatePayloadBytes(level2Written[0]!)).toBeGreaterThan(0)
       expect(countPayloadEvents(level2Written[0]!)).toBeGreaterThanOrEqual(6)
     })
+
+    it('preserves compressed IPv6 with trailing :suffix, canonicalizes IPv6 leading zeros, and conserves __tail__ when remainingBudget <= 1', () => {
+      // Compressed IPv6 with trailing :suffix must NOT strip leading 2001: hextet as provider prefix
+      const v6WithSuffix = normalizeClientKey('2001:db8::1:store-1')
+      expect(v6WithSuffix).toEqual({
+        canonicalKey: 'ip:2001:db8::1',
+        clientKind: 'ip',
+        normalizedIp: '2001:db8::1',
+        ipVersion: 6,
+      })
+      const v6LeadingZeros = normalizeClientKey('2001:0db8:0000:0000::0001')
+      expect(v6LeadingZeros.canonicalKey).toBe('ip:2001:db8::1')
+      expect(formatClientHint('ip', v6LeadingZeros.normalizedIp, v6LeadingZeros.ipVersion, 'masked')).toBe('2001:db8:0::/48')
+
+      // Budget edge: maxRows = 32 with 31 buckets -> remainingBudget === 1 -> single conserved __tail__ row
+      const key = buildResolvedRateLimitHashKey('budget-edge-key-0123456789abcdef', 'env')
+      const tightConfig = loadApmConfig({
+        OM_APM_RL_MAX_BUCKETS: '32',
+        OM_APM_RL_MAX_ROWS_PER_FLUSH: '32',
+        OM_APM_RL_TOP_OFFENDERS: '25',
+      })
+      const agg1 = new RateLimitOverrunAggregator(tightConfig, key)
+      for (let i = 0; i < 31; i += 1) {
+        agg1.record({
+          outcome: 'limited_429',
+          source: 'store',
+          policyKey: `p_${i}`,
+          route: `/api/r/${i}`,
+          method: 'GET',
+          clientKey: `203.0.113.${i + 1}`,
+        })
+      }
+      const res1 = agg1.serializeSealedWindow(agg1.rotate(), new Date().toISOString(), 'inst-tight', false)
+      expect(res1.rlBuckets.length).toBe(31)
+      expect(res1.rlOffenders.length).toBe(1)
+      expect(res1.rlOffenders[0]?.clientHash).toBe(RL_TAIL_OFFENDER_SENTINEL)
+      expect(res1.rlOffenders[0]?.limited429Count).toBe(31)
+
+      // Budget edge: 35 distinct buckets >= maxRows (32) -> remainingBudget === 0 -> accounts rlShedRows
+      const agg0 = new RateLimitOverrunAggregator(tightConfig, key)
+      for (let i = 0; i < 35; i += 1) {
+        agg0.record({
+          outcome: 'limited_429',
+          source: 'store',
+          policyKey: `p_${i}`,
+          route: `/api/r/${i}`,
+          method: 'GET',
+          clientKey: `203.0.113.${i + 1}`,
+        })
+      }
+      const res0 = agg0.serializeSealedWindow(agg0.rotate(), new Date().toISOString(), 'inst-tight', false)
+      expect(res0.rlBuckets.length).toBe(32)
+      expect(res0.rlOffenders.length).toBe(0)
+      expect(res0.rlShedRows).toBeGreaterThan(0)
+    })
   })
 })

@@ -76,7 +76,7 @@ async function seedRateLimitScenario(
   scenario: 'under_attack' | 'elevated' | 'normal',
   tenantIds: { primary: string; secondary: string },
 ): Promise<void> {
-  const config = loadApmConfig({
+  const env = {
     NODE_ENV: 'development',
     OM_ENABLE_ENTERPRISE_MODULES: 'true',
     OM_ENABLE_ENTERPRISE_MODULES_APM: 'true',
@@ -87,8 +87,9 @@ async function seedRateLimitScenario(
     OM_APM_ALLOW_SHARED_PG_CLUSTER: 'true',
     OM_APM_AUTO_MIGRATE: 'true',
     DATABASE_URL: appDbUrl,
-  })
-  const storage = createPostgresApmStorage({ config })
+  }
+  const config = loadApmConfig(env)
+  const storage = createPostgresApmStorage({ config, env })
 
   try {
     await storage.migrate()
@@ -281,6 +282,7 @@ test.describe('TC-APM-003: Enterprise APM Rate Limits & Attacks API and RBAC', (
         request,
         superadminToken,
         `tc-apm-003-key-${randomBytes(3).toString('hex')}`,
+        [nonSuperadmin.roleId],
       )
       apiKeyId = apiKey.id
       const apiKeyRes = await request.get('/api/apm/rate-limits?range=24h', {
@@ -330,7 +332,6 @@ test.describe('TC-APM-003: Enterprise APM Rate Limits & Attacks API and RBAC', (
         const payload = JSON.parse(rawText) as {
           configured: boolean
           collectionEnabled: boolean
-          rlEnabled: boolean
           schemaReady: boolean
           status: { level: string; patterns: string[] }
           kpis: { total429: number; totalFailClosed503: number }
@@ -338,7 +339,6 @@ test.describe('TC-APM-003: Enterprise APM Rate Limits & Attacks API and RBAC', (
         }
         expect(typeof payload.configured).toBe('boolean')
         expect(typeof payload.collectionEnabled).toBe('boolean')
-        expect(typeof payload.rlEnabled).toBe('boolean')
         expect(typeof payload.schemaReady).toBe('boolean')
         expect(typeof payload.status.level).toBe('string')
         expect(Array.isArray(payload.status.patterns)).toBe(true)
@@ -366,13 +366,16 @@ test.describe('TC-APM-003: Enterprise APM Rate Limits & Attacks API and RBAC', (
     })
 
     await login(page, 'superadmin')
+    const overviewResponsePromise = page.waitForResponse(
+      (res) => new URL(res.url()).pathname === '/api/apm/overview',
+    )
     const rlResponsePromise = page.waitForResponse(
       (res) => new URL(res.url()).pathname === '/api/apm/rate-limits',
     )
     await page.goto('/backend/config/performance-monitoring?tab=rate-limits', {
       waitUntil: 'domcontentloaded',
     })
-    await rlResponsePromise
+    await Promise.all([overviewResponsePromise, rlResponsePromise])
 
     await expect(page.getByRole('heading', { name: /Performance Monitoring/i })).toBeVisible()
     const rateLimitsTab = page.getByRole('radio', { name: /Rate Limits & Attacks/i })
@@ -380,11 +383,9 @@ test.describe('TC-APM-003: Enterprise APM Rate Limits & Attacks API and RBAC', (
     await expect(rateLimitsTab).toBeVisible()
     await expect(overviewTab).toBeVisible()
 
-    const overviewResponsePromise = page.waitForResponse(
-      (res) => new URL(res.url()).pathname === '/api/apm/overview',
-    )
     await overviewTab.click()
-    await overviewResponsePromise
+    await expect(page).not.toHaveURL(/tab=rate-limits/)
+    await expect(overviewTab).toHaveAttribute('aria-checked', 'true')
 
     expect(pageErrors).toEqual([])
     const hydrationErrors = consoleErrors.filter((line) => /hydration|mismatch/i.test(line))
@@ -416,11 +417,6 @@ test.describe('TC-APM-003: Isolated external APM DB scenarios (attack, filters, 
     let disabledInstance: IsolatedAppInstance | null = null
 
     try {
-      await seedRateLimitScenario(throwawayDb.dbUrl, basePgUrl!, 'under_attack', {
-        primary: primaryTenantId,
-        secondary: secondaryTenantId,
-      })
-
       activeInstance = await startIsolatedAppInstance({
         env: {
           OM_ENABLE_ENTERPRISE_MODULES: 'true',
@@ -434,6 +430,12 @@ test.describe('TC-APM-003: Isolated external APM DB scenarios (attack, filters, 
           OM_APM_RL_HASH_KEY: 'tc-apm-003-test-hash-key-32bytes-minimum!',
           OM_APM_TENANT_ATTRIBUTION: 'health',
         },
+      })
+
+      // Seed after app startup so recentBucketIso is always fresh inside the live 5m window
+      await seedRateLimitScenario(throwawayDb.dbUrl, basePgUrl!, 'under_attack', {
+        primary: primaryTenantId,
+        secondary: secondaryTenantId,
       })
 
       // 1. Verify under_attack API payload + zero raw IPs + drill filters + overview advisory summary
@@ -454,7 +456,7 @@ test.describe('TC-APM-003: Isolated external APM DB scenarios (attack, filters, 
       }
       expect(attackData.schemaReady).toBe(true)
       expect(attackData.status.level).toBe('under_attack')
-      expect(attackData.status.patterns).toContain('auth_abuse')
+      expect(attackData.status.patterns).toContain('auth_targeting')
       expect(attackData.status.patterns).toContain('store_degradation')
       expect(attackData.kpis.total429).toBeGreaterThanOrEqual(720)
       expect(attackData.kpis.totalFailClosed503).toBe(9)
@@ -501,11 +503,11 @@ test.describe('TC-APM-003: Isolated external APM DB scenarios (attack, filters, 
       })
       await overviewFetch
 
-      const viewDetailsBtn = page.getByRole('button', { name: /View details/i })
-      await expect(viewDetailsBtn).toBeVisible()
+      const inspectTabBtn = page.getByRole('button', { name: /Inspect Rate Limits/i })
+      await expect(inspectTabBtn).toBeVisible()
 
       const rlTabFetch = page.waitForResponse((res) => new URL(res.url()).pathname === '/api/apm/rate-limits')
-      await viewDetailsBtn.click()
+      await inspectTabBtn.click()
       await rlTabFetch
 
       await expect(page.getByRole('heading', { name: /Under attack/i })).toBeVisible()
@@ -570,10 +572,6 @@ test.describe('TC-APM-003: Isolated external APM DB scenarios (attack, filters, 
       // 4. Verify elevated & normal states against fresh throwaway rows
       const elevatedDb = await createThrowawayApmDb(basePgUrl!)
       try {
-        await seedRateLimitScenario(elevatedDb.dbUrl, basePgUrl!, 'elevated', {
-          primary: primaryTenantId,
-          secondary: secondaryTenantId,
-        })
         const elevatedApp = await startIsolatedAppInstance({
           env: {
             OM_ENABLE_ENTERPRISE_MODULES: 'true',
@@ -588,6 +586,10 @@ test.describe('TC-APM-003: Isolated external APM DB scenarios (attack, filters, 
           },
         })
         try {
+          await seedRateLimitScenario(elevatedDb.dbUrl, basePgUrl!, 'elevated', {
+            primary: primaryTenantId,
+            secondary: secondaryTenantId,
+          })
           const elevRes = await request.get(`${elevatedApp.baseUrl}/api/apm/rate-limits?range=24h`, {
             headers: { Authorization: `Bearer ${superadminToken}` },
           })
@@ -603,10 +605,6 @@ test.describe('TC-APM-003: Isolated external APM DB scenarios (attack, filters, 
 
       const normalDb = await createThrowawayApmDb(basePgUrl!)
       try {
-        await seedRateLimitScenario(normalDb.dbUrl, basePgUrl!, 'normal', {
-          primary: primaryTenantId,
-          secondary: secondaryTenantId,
-        })
         const normalApp = await startIsolatedAppInstance({
           env: {
             OM_ENABLE_ENTERPRISE_MODULES: 'true',
@@ -621,6 +619,10 @@ test.describe('TC-APM-003: Isolated external APM DB scenarios (attack, filters, 
           },
         })
         try {
+          await seedRateLimitScenario(normalDb.dbUrl, basePgUrl!, 'normal', {
+            primary: primaryTenantId,
+            secondary: secondaryTenantId,
+          })
           const normRes = await request.get(`${normalApp.baseUrl}/api/apm/rate-limits?range=24h`, {
             headers: { Authorization: `Bearer ${superadminToken}` },
           })

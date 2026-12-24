@@ -103,10 +103,41 @@ function normalizeIpCandidate(raw: string): { ip: string; version: 4 | 6 } | nul
     }
   }
   const version = isIP(lower)
-  if (version === 4 || version === 6) {
-    return { ip: lower, version }
+  if (version === 4) {
+    return { ip: lower, version: 4 }
+  }
+  if (version === 6) {
+    const hextets = expandIpv6ToHextets(lower)
+    return { ip: hextets ? compressIpv6Hextets(hextets) : lower, version: 6 }
   }
   return null
+}
+
+function compressIpv6Hextets(hextets: string[]): string {
+  // RFC 5952 longest run of >=2 zero hextets
+  let bestStart = -1
+  let bestLen = 0
+  let curStart = -1
+  let curLen = 0
+  for (let i = 0; i < hextets.length; i += 1) {
+    if (hextets[i] === '0') {
+      if (curStart === -1) curStart = i
+      curLen += 1
+      if (curLen > bestLen) {
+        bestStart = curStart
+        bestLen = curLen
+      }
+    } else {
+      curStart = -1
+      curLen = 0
+    }
+  }
+  if (bestLen < 2) {
+    return hextets.join(':')
+  }
+  const left = hextets.slice(0, bestStart).join(':')
+  const right = hextets.slice(bestStart + bestLen).join(':')
+  return `${left}::${right}`
 }
 
 function tryExtractIpFromStructuredKey(raw: string): { ip: string; version: 4 | 6 } | null {
@@ -162,6 +193,16 @@ function tryExtractIpFromStructuredKey(raw: string): { ip: string; version: 4 | 
     if (parsed) return parsed
   }
 
+  // Strip single trailing :<storeId> / :<suffix> when leading segment is an IP
+  // (must run BEFORE provider-prefix stripping so compressed IPv6 + :suffix like 2001:db8::1:store-1
+  // does not lose its leading 2001: hextet as a bogus provider prefix).
+  const lastColon = work.lastIndexOf(':')
+  if (lastColon > 0) {
+    const head = work.slice(0, lastColon)
+    const headParsed = normalizeIpCandidate(head)
+    if (headParsed) return headParsed
+  }
+
   // Strip leading <provider>: prefix (e.g. stripe:203.0.113.5 or autopay:2001:db8::1)
   const providerMatch = LEADING_PROVIDER_PREFIX_RE.exec(work)
   if (providerMatch && providerMatch[1]) {
@@ -169,19 +210,11 @@ function tryExtractIpFromStructuredKey(raw: string): { ip: string; version: 4 | 
     if (parsed) return parsed
     // Handle <provider>:<ip>:<storeId>
     const inner = providerMatch[1]
-    const lastColon = inner.lastIndexOf(':')
-    if (lastColon > 0) {
-      const headParsed = normalizeIpCandidate(inner.slice(0, lastColon))
+    const innerLastColon = inner.lastIndexOf(':')
+    if (innerLastColon > 0) {
+      const headParsed = normalizeIpCandidate(inner.slice(0, innerLastColon))
       if (headParsed) return headParsed
     }
-  }
-
-  // Strip single trailing :<storeId> / :<suffix> when leading segment is an IP
-  const lastColon = work.lastIndexOf(':')
-  if (lastColon > 0) {
-    const head = work.slice(0, lastColon)
-    const headParsed = normalizeIpCandidate(head)
-    if (headParsed) return headParsed
   }
 
   // Bracketed IPv6 with trailing suffix: [2001:db8::1]:store-1
@@ -215,7 +248,8 @@ function expandIpv6ToHextets(ip: string): string[] | null {
           out.push((((octets[2] ?? 0) << 8) | (octets[3] ?? 0)).toString(16))
         }
       } else if (part.length > 0) {
-        out.push(part)
+        const parsedHex = Number.parseInt(part, 16)
+        out.push(Number.isFinite(parsedHex) ? parsedHex.toString(16) : part)
       }
     }
     return out
@@ -310,10 +344,8 @@ export function normalizeClientKey(
   const lower = trimmed.toLowerCase()
 
   // Explicit non-IP classes first
-  if (lower === 'global' || lower === 'fallback' || lower === 'unknown' || clientKindHint === 'fallback') {
-    if (lower === 'global' || lower === 'fallback' || lower === 'unknown') {
-      return { canonicalKey: 'fallback:global', clientKind: 'fallback', normalizedIp: null }
-    }
+  if (lower === 'global' || lower === 'fallback' || lower === 'unknown') {
+    return { canonicalKey: 'fallback:global', clientKind: 'fallback', normalizedIp: null }
   }
   if (lower.startsWith('actor:')) {
     return { canonicalKey: lower, clientKind: 'user', normalizedIp: null }
@@ -642,6 +674,7 @@ export type SerializedRlWindow = {
   rlBuckets: ApmRlBucketInput[]
   rlOffenders: ApmRlOffenderInput[]
   rlOverflowHits: number
+  rlShedRows: number
 }
 
 export class RateLimitOverrunAggregator {
@@ -869,73 +902,76 @@ export class RateLimitOverrunAggregator {
     }
 
     const rlOffenders: ApmRlOffenderInput[] = []
+    let rlShedRows = 0
     const windowKey = sealed.windowKey
     const remainingBudget = Math.max(0, maxRows - rlBuckets.length)
 
-    if (windowKey && this.config.rlOffendersEnabled && sealed.offenders.size > 0 && remainingBudget > 0) {
+    if (windowKey && this.config.rlOffendersEnabled && sealed.offenders.size > 0) {
       const sorted = sealed.offenders.getAllSlotsDescending()
-      const maxOffenderSurvivors = Math.min(
-        this.config.rlTopOffenders,
-        remainingBudget > 1 ? remainingBudget - 1 : remainingBudget,
-      )
-      const keepLimit = sorted.length <= remainingBudget
-        ? Math.min(this.config.rlTopOffenders, sorted.length)
-        : maxOffenderSurvivors
+      if (remainingBudget === 0) {
+        // Bucket budget consumed all maxRows; account for shed offender rows explicitly
+        rlShedRows += Math.min(sorted.length, this.config.rlTopOffenders + 1)
+      } else {
+        const needsTail = sorted.length > remainingBudget || sorted.length > this.config.rlTopOffenders
+        const keepLimit = needsTail
+          ? Math.min(this.config.rlTopOffenders, Math.max(0, remainingBudget - 1))
+          : sorted.length
 
-      for (let i = 0; i < keepLimit; i += 1) {
-        const slot = sorted[i]
-        if (!slot) continue
-        const clientHash = hashSurvivingOffender(windowKey.secret, slot.canonicalKey)
-        const clientHint = formatClientHint(
-          slot.clientKind,
-          slot.normalizedIp,
-          slot.ipVersion,
-          this.config.rlClientHint,
-        )
-        rlOffenders.push({
-          bucketTs: bucketIso,
-          instanceId,
-          clientHash,
-          clientKind: slot.clientKind,
-          clientHint,
-          topRouteKey: slot.topRouteKey,
-          topPolicyKey: slot.topPolicyKey,
-          topSource: slot.topSource,
-          tenantId: slot.tenantId,
-          orgId: slot.orgId,
-          limited429Count: slot.limited429Count,
-          failClosed503Count: slot.failClosed503Count,
-          estError: slot.estError,
-          partial,
-        })
-      }
+        for (let i = 0; i < keepLimit; i += 1) {
+          const slot = sorted[i]
+          if (!slot) continue
+          const clientHash = hashSurvivingOffender(windowKey.secret, slot.canonicalKey)
+          const clientHint = formatClientHint(
+            slot.clientKind,
+            slot.normalizedIp,
+            slot.ipVersion,
+            this.config.rlClientHint,
+          )
+          rlOffenders.push({
+            bucketTs: bucketIso,
+            instanceId,
+            clientHash,
+            clientKind: slot.clientKind,
+            clientHint,
+            topRouteKey: slot.topRouteKey,
+            topPolicyKey: slot.topPolicyKey,
+            topSource: slot.topSource,
+            tenantId: slot.tenantId,
+            orgId: slot.orgId,
+            limited429Count: slot.limited429Count,
+            failClosed503Count: slot.failClosed503Count,
+            estError: slot.estError,
+            partial,
+          })
+        }
 
-      // Fold all remaining S - K (or budget-truncated) slots into '__tail__' with exact count conservation
-      let tail429 = 0
-      let tail503 = 0
-      for (let i = keepLimit; i < sorted.length; i += 1) {
-        const slot = sorted[i]
-        if (!slot) continue
-        tail429 += slot.limited429Count
-        tail503 += slot.failClosed503Count
-      }
-      if ((tail429 > 0 || tail503 > 0) && rlBuckets.length + rlOffenders.length < maxRows) {
-        rlOffenders.push({
-          bucketTs: bucketIso,
-          instanceId,
-          clientHash: RL_TAIL_OFFENDER_SENTINEL,
-          clientKind: 'other',
-          clientHint: null,
-          topRouteKey: RL_TAIL_OFFENDER_SENTINEL,
-          topPolicyKey: RL_TAIL_OFFENDER_SENTINEL,
-          topSource: 'store',
-          tenantId: RL_UNSCOPED_SENTINEL,
-          orgId: RL_UNSCOPED_SENTINEL,
-          limited429Count: tail429,
-          failClosed503Count: tail503,
-          estError: 0,
-          partial,
-        })
+        // Fold all remaining S - K (or budget-truncated) slots into '__tail__' with exact count conservation
+        let tail429 = 0
+        let tail503 = 0
+        for (let i = keepLimit; i < sorted.length; i += 1) {
+          const slot = sorted[i]
+          if (!slot) continue
+          tail429 += slot.limited429Count
+          tail503 += slot.failClosed503Count
+        }
+        if ((tail429 > 0 || tail503 > 0) && rlBuckets.length + rlOffenders.length < maxRows) {
+          rlOffenders.push({
+            bucketTs: bucketIso,
+            instanceId,
+            clientHash: RL_TAIL_OFFENDER_SENTINEL,
+            clientKind: 'other',
+            clientHint: null,
+            topRouteKey: RL_TAIL_OFFENDER_SENTINEL,
+            topPolicyKey: RL_TAIL_OFFENDER_SENTINEL,
+            topSource: 'store',
+            tenantId: RL_UNSCOPED_SENTINEL,
+            orgId: RL_UNSCOPED_SENTINEL,
+            limited429Count: tail429,
+            failClosed503Count: tail503,
+            estError: 0,
+            partial,
+          })
+        }
       }
     }
 
@@ -948,6 +984,7 @@ export class RateLimitOverrunAggregator {
       rlBuckets,
       rlOffenders,
       rlOverflowHits: overflowHits,
+      rlShedRows,
     }
   }
 

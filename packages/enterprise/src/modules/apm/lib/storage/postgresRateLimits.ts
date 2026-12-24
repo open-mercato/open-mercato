@@ -687,7 +687,12 @@ export async function queryOverviewRateLimits(
       : range === '6h' || range === '24h'
         ? 'apm_rl_buckets_5m'
         : 'apm_rl_buckets_1h'
-  const primaryOffenderTable = range === '7d' || range === '30d' ? 'apm_rl_offenders_1h' : 'apm_rl_offenders_1m'
+  const primaryOffenderTable =
+    range === '1h'
+      ? 'apm_rl_offenders_1m'
+      : range === '6h' || range === '24h'
+        ? 'apm_rl_offenders_5m'
+        : 'apm_rl_offenders_1h'
 
   try {
     // Query 1: Trailing 5m live buckets from _1m
@@ -708,7 +713,8 @@ export async function queryOverviewRateLimits(
            COALESCE(SUM(limited_429_count + fail_closed_503_count), 0)::int8 AS total_overruns,
            MIN(bucket_ts) AS min_ts
          FROM apm_rl_buckets_1m
-         WHERE bucket_ts >= $1::timestamptz AND bucket_ts < $2::timestamptz
+         WHERE (SELECT row_count FROM base_5m) = 0
+           AND bucket_ts >= $1::timestamptz AND bucket_ts < $2::timestamptz
        ),
        range_primary AS (
          SELECT
@@ -764,7 +770,13 @@ export async function queryOverviewRateLimits(
          SELECT client_hash, limited_429_count, fail_closed_503_count
          FROM apm_rl_offenders_1m
          WHERE $6::boolean = true
-           AND NOT EXISTS (SELECT 1 FROM off_primary LIMIT 1)
+           AND (
+             NOT EXISTS (SELECT 1 FROM off_primary LIMIT 1)
+             OR (
+               $7::boolean = true
+               AND bucket_ts >= COALESCE((SELECT offenders_1h_through FROM apm_rl_rollup_state WHERE id = 1), $3::timestamptz)
+             )
+           )
            AND bucket_ts >= $3::timestamptz AND bucket_ts <= $4::timestamptz
            AND client_hash <> '${RL_TAIL_OFFENDER_SENTINEL}'
        ),
@@ -800,6 +812,7 @@ export async function queryOverviewRateLimits(
         windowEndIso,
         primaryBucketTable !== 'apm_rl_buckets_1m',
         primaryOffenderTable !== 'apm_rl_offenders_1m',
+        primaryOffenderTable === 'apm_rl_offenders_1h',
       ],
     )
 
@@ -1100,7 +1113,8 @@ export async function queryRateLimitsData(
            COALESCE(SUM(limited_429_count + fail_closed_503_count), 0)::int8 AS total_overruns,
            MIN(bucket_ts) AS min_ts
          FROM apm_rl_buckets_1m
-         WHERE bucket_ts >= $3::timestamptz AND bucket_ts < $1::timestamptz
+         WHERE (SELECT row_count FROM base_5m) = 0
+           AND bucket_ts >= $3::timestamptz AND bucket_ts < $1::timestamptz
        ),
        comp_primary AS (
          SELECT
@@ -1117,6 +1131,7 @@ export async function queryRateLimitsData(
            COALESCE(SUM(breaker_open_seconds), 0)::int8 AS breaker_open_seconds
          FROM apm_completeness_1m
          WHERE $5::boolean = true
+           AND (SELECT rl_overflow_hits + rl_shed_rows + breaker_open_seconds FROM comp_primary) = 0
            AND bucket_ts >= $4::timestamptz AND bucket_ts <= $2::timestamptz
        )
        SELECT
@@ -1236,19 +1251,25 @@ async function queryDisjointOffenders(
 
   const params: unknown[] = []
   const unionParts: string[] = []
+  const hasFilters = Boolean(
+    filters && (filters.routeKey || filters.policyKey || filters.source || filters.tenantId),
+  )
 
-  for (const slice of slices) {
+  for (let i = 0; i < slices.length; i += 1) {
+    const slice = slices[i]
     const startIdx = params.length + 1
     params.push(new Date(slice.startMs).toISOString(), new Date(slice.endMs).toISOString())
     const f = buildOffenderFilterClause(filters, params.length + 1)
     params.push(...f.params)
+    const upperOp = i === slices.length - 1 && slice.endMs === toMs ? '<=' : '<'
+    const tailExclusion = hasFilters ? ` AND client_hash <> '${RL_TAIL_OFFENDER_SENTINEL}'` : ''
     unionParts.push(
       `SELECT
          bucket_ts, client_hash, client_kind, client_hint,
          top_route_key, top_policy_key, top_source, tenant_id, org_id,
          limited_429_count, fail_closed_503_count, est_error
        FROM ${slice.table}
-       WHERE bucket_ts >= $${startIdx}::timestamptz AND bucket_ts < $${startIdx + 1}::timestamptz${f.whereSql}`,
+       WHERE bucket_ts >= $${startIdx}::timestamptz AND bucket_ts ${upperOp} $${startIdx + 1}::timestamptz${tailExclusion}${f.whereSql}`,
     )
   }
 
@@ -1309,9 +1330,11 @@ async function queryDisjointOffenders(
        FROM tail_parts
        HAVING SUM(limited_429) > 0 OR SUM(fail_closed_503) > 0
      )
-     SELECT * FROM top_25
-     UNION ALL
-     SELECT * FROM tail_row
+     SELECT * FROM (
+       SELECT * FROM top_25
+       UNION ALL
+       SELECT * FROM tail_row
+     ) AS ordered_rows
      ORDER BY sort_group ASC, (limited_429 + fail_closed_503) DESC, client_hash ASC`,
     params,
   )

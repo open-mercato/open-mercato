@@ -759,6 +759,7 @@ export class ApmCollector {
       || mw.tenantOverflowHits > 0
       || mw.conflictDroppedCarry > 0
       || serializedRl.rlOverflowHits > 0
+      || serializedRl.rlShedRows > 0
       || mw.rlShedRowsCarry > 0
 
     const completeness: ApmCompletenessInput | null = hasCompleteness
@@ -772,7 +773,7 @@ export class ApmCollector {
           tenantOverflowHits: mw.tenantOverflowHits,
           conflictDroppedRows: mw.conflictDroppedCarry,
           rlOverflowHits: serializedRl.rlOverflowHits,
-          rlShedRows: mw.rlShedRowsCarry,
+          rlShedRows: mw.rlShedRowsCarry + serializedRl.rlShedRows,
         }
       : null
 

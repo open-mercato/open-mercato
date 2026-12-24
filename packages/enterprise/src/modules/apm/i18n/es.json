@@ -124,6 +124,7 @@
   "apm.rateLimits.kpi.multiTenantBadge": "Multi-inquilino",
   "apm.rateLimits.kpi.policiesCount": "{{count}} políticas",
   "apm.rateLimits.kpi.rateFooter": "Promedio ventana {{avg}}/min",
+  "apm.rateLimits.kpi.rateUnit": "/min",
   "apm.rateLimits.kpi.routesFooter": "Endpoints únicos que alcanzaron límites",
   "apm.rateLimits.kpi.tenantsFooter": "Inquilinos con solicitudes limitadas",
   "apm.rateLimits.kpi.tenantsHiddenFooter": "Inquilino único o atribución desactivada",

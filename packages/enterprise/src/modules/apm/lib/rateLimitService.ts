@@ -59,13 +59,21 @@ export async function getApmRateLimits(
     return buildUnconfiguredRateLimits(config)
   }
 
-  const filters = options.filters
+  // Strip tenantId filter when tenant attribution is opted out so callers cannot probe per-tenant rows
+  const filters: ApmRateLimitsFilters | undefined =
+    options.filters && config.tenantAttribution === 'off'
+      ? {
+          routeKey: options.filters.routeKey,
+          policyKey: options.filters.policyKey,
+          source: options.filters.source,
+        }
+      : options.filters
   const hasFilters = Boolean(
     filters?.routeKey || filters?.policyKey || filters?.tenantId || filters?.source,
   )
 
   const dbKeyHash = hashApmDbKey(config.databaseUrl ?? 'injected')
-  const collectionState = config.collectionEnabled ? 'enabled' : 'paused'
+  const collectionState = config.collectionEnabled && config.rlEnabled ? 'enabled' : 'paused'
   const cacheKey = `apm:v1:rate-limits:${dbKeyHash}:${options.range}:${collectionState}:${config.tenantAttribution}:${config.rlOffendersEnabled}:${config.rlClientHint}`
   const cache = !hasFilters ? tryResolve<CacheStrategy>(options.container, 'cache') : null
 

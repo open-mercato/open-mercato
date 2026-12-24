@@ -18,7 +18,7 @@ import type { ApmRange } from '../lib/storage/types'
 import { ApmOverviewPanel } from './ApmOverviewPanel'
 import { ApmSetupState } from './ApmSetupState'
 import { APM_RANGES, formatCompactNumber } from './apmFormatters'
-import { formatSpikeMultiplier, RL_STATUS_MAP } from './apmRateLimitFormatters'
+import { formatSpikeMultiplier, RL_PATTERN_VARIANT_MAP, RL_STATUS_MAP } from './apmRateLimitFormatters'
 
 type ApmTab = 'overview' | 'rate-limits'
 
@@ -195,16 +195,23 @@ export function ApmDashboardClient() {
       {rlAlertActive && rlSummary ? (
         <Alert status={rlSummary.level === 'under_attack' ? 'error' : 'warning'} style="lighter">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span>
-              <span className="font-medium">
-                {t(`apm.rateLimits.advisory.${rlSummary.level}`, rlSummary.level === 'under_attack' ? 'Active rate-limit attack detected:' : 'Elevated rate-limit activity:')}
-              </span>{' '}
-              {t('apm.rateLimits.advisory.detail', '{{rate}}/min (5m) · spike {{spike}} · {{total429}} blocked (429)', {
-                rate: formatCompactNumber(rlSummary.recent5mRatePerMin),
-                spike: formatSpikeMultiplier(rlSummary.spikeMultiplier),
-                total429: formatCompactNumber(rlSummary.total429),
-              })}
-            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <span>
+                <span className="font-medium">
+                  {t(`apm.rateLimits.advisory.${rlSummary.level}`, rlSummary.level === 'under_attack' ? 'Active rate-limit attack detected:' : 'Elevated rate-limit activity:')}
+                </span>{' '}
+                {t('apm.rateLimits.advisory.detail', '{{rate}}/min (5m) · spike {{spike}} · {{total429}} blocked (429)', {
+                  rate: formatCompactNumber(rlSummary.recent5mRatePerMin),
+                  spike: formatSpikeMultiplier(rlSummary.spikeMultiplier),
+                  total429: formatCompactNumber(rlSummary.total429),
+                })}
+              </span>
+              {rlSummary.patterns.map((pattern) => (
+                <StatusBadge key={pattern} variant={RL_PATTERN_VARIANT_MAP[pattern]}>
+                  {t(`apm.rateLimits.patterns.${pattern}`, pattern)}
+                </StatusBadge>
+              ))}
+            </div>
             <Button type="button" variant="outline" size="sm" onClick={() => handleTabChange('rate-limits')}>
               {t('apm.rateLimits.actions.inspectTab', 'Inspect Rate Limits')}
             </Button>

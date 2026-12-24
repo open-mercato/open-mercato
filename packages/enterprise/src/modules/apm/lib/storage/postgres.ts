@@ -373,6 +373,7 @@ export class PostgresApmStorage implements ApmStorage {
         query_timeout: boundedMs,
         ...getPgSessionConfig(this.env),
       })
+      client.on('error', () => undefined)
       let timedOut = false
       let timer: ReturnType<typeof setTimeout> | undefined
       const timeoutPromise = new Promise<never>((_resolve, reject) => {
@@ -1278,11 +1279,13 @@ $$`
             const rlState = await readRlRollupState(client)
             const rlPlan = planRlRollupWindows(rlState, this.config, nowMs)
             if (rlPlan.requiredDayStartsMs.length > 0) {
-              partitionsCreated += await this.ensurePartitionsForDays(
-                client,
-                rlPlan.requiredDayStartsMs,
-                RL_PARTITIONED_TABLES,
-              )
+              for (const spec of RL_PARTITIONED_TABLES) {
+                const retentionCutoff = todayStart - spec.retentionDays(this.config) * DAY_MS
+                const nonExpiredDays = rlPlan.requiredDayStartsMs.filter((dayStart) => dayStart >= retentionCutoff)
+                if (nonExpiredDays.length > 0) {
+                  partitionsCreated += await this.ensurePartitionsForDays(client, nonExpiredDays, [spec])
+                }
+              }
             }
             await client.query('BEGIN')
             try {

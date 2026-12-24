@@ -118,6 +118,7 @@ export async function resolveRateLimitHashKey(
     query_timeout: timeoutMs,
     ...getPgSessionConfig(env),
   })
+  client.on('error', () => undefined)
 
   let timedOut = false
   let aborted = false
@@ -206,6 +207,10 @@ export async function resolveRateLimitHashKey(
     if (options.signal) {
       options.signal.removeEventListener('abort', onAbort)
     }
-    destroyPgClientQuietly(client)
+    if (!timedOut && !aborted) {
+      await client.end().catch(() => undefined)
+    } else {
+      destroyPgClientQuietly(client)
+    }
   }
 }

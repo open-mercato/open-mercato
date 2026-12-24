@@ -11,6 +11,7 @@ import { ApmCollector } from './lib/collector'
 import { isApmCollectionEnabled, loadApmConfig, type ApmConfig } from './lib/config'
 import { ApmFlusher } from './lib/flusher'
 import {
+  buildResolvedRateLimitHashKey,
   resolveRateLimitHashKey,
   type ResolvedRateLimitHashKey,
 } from './lib/rateLimitHashKey'
@@ -208,7 +209,12 @@ export async function startApmRuntime(options: StartApmRuntimeOptions): Promise<
     }
   }
 
-  const collector = new ApmCollector({ config, role: options.role })
+  const envRlHashKey = config.rlHashKey?.trim() ?? ''
+  const initialRlHashKey: ResolvedRateLimitHashKey | null =
+    config.rlEnabled && !options.resolveRlHashKey && envRlHashKey.length >= 16
+      ? buildResolvedRateLimitHashKey(envRlHashKey, 'env')
+      : null
+  const collector = new ApmCollector({ config, role: options.role, initialRlHashKey })
   const sampler = new ApmRuntimeSampler({
     collector,
     intervalMs: options.samplerIntervalMs,
@@ -286,15 +292,16 @@ export async function startApmRuntime(options: StartApmRuntimeOptions): Promise<
         clearRlKeyRetryTimer()
         return
       }
-      rlKeyRetryStep = Math.min(rlKeyRetryStep + 1, retrySchedule.length - 1)
       scheduleRlKeyRetry()
+      rlKeyRetryStep = Math.min(rlKeyRetryStep + 1, retrySchedule.length - 1)
     } catch (error) {
       if (!stopped && !permanentlyDisabled) {
         logger.warn('APM rate-limit hash key resolution threw; will retry with backoff', {
           err: sanitizeApmError(error, 'apm_rl_hash_key_threw'),
         })
-        rlKeyRetryStep = Math.min(rlKeyRetryStep + 1, retrySchedule.length - 1)
+        safeReportLifecycleError(error, 'apm.rl_hash_key_threw')
         scheduleRlKeyRetry()
+        rlKeyRetryStep = Math.min(rlKeyRetryStep + 1, retrySchedule.length - 1)
       }
     } finally {
       rlKeyResolveInFlight = false

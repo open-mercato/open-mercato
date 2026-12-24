@@ -8,12 +8,13 @@ import ApmDashboardClient from '../../../components/ApmDashboardClient'
 
 export default async function PerformanceMonitoringPage() {
   const authResult = await authorizeApmServerPage()
+  if (!authResult.ok && authResult.reason === 'disabled') {
+    notFound()
+  }
+
   const { translate } = await resolveTranslations()
 
   if (!authResult.ok) {
-    if (authResult.reason === 'disabled') {
-      notFound()
-    }
     return (
       <Page>
         <PageBody>

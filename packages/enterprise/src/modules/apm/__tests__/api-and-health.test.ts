@@ -544,7 +544,7 @@ describe('Enterprise APM Phase 3: authorization, health, cache, and API contract
     expect(overview.health.status).toBe('no_traffic')
     expect(overview.warnings.clusterIdentityUnverified).toBe(true)
     expect(cacheSetCalls).toHaveLength(1)
-    expect(cacheSetCalls[0].key).toMatch(/^apm:v1:overview:[a-f0-9]+:24h:enabled:health$/)
+    expect(cacheSetCalls[0].key).toMatch(/^apm:v1:overview:[a-f0-9]+:24h:enabled:health:true:true$/)
     expect(cacheSetCalls[0].ttl).toBeLessThanOrEqual(5_000)
 
     const probe = await runApmProbe({
@@ -643,8 +643,8 @@ describe('Enterprise APM Phase 3: authorization, health, cache, and API contract
     expect(pausedRes.health.windowSlices[pausedRes.health.windowSlices.length - 1]).toBe('paused')
 
     // 3. Enabled pod during mixed rolling rollout is NOT clobbered by the paused pod's cache entry
-    const enabledKeys = Array.from(cacheStore.keys()).filter((k) => k.endsWith(':24h:enabled:health'))
-    const pausedKeys = Array.from(cacheStore.keys()).filter((k) => k.endsWith(':24h:paused:health'))
+    const enabledKeys = Array.from(cacheStore.keys()).filter((k) => k.endsWith(':24h:enabled:health:true:true'))
+    const pausedKeys = Array.from(cacheStore.keys()).filter((k) => k.endsWith(':24h:paused:health:true:true'))
     expect(enabledKeys).toHaveLength(1)
     expect(pausedKeys).toHaveLength(1)
 
@@ -788,7 +788,7 @@ describe('Enterprise APM Phase 3: authorization, health, cache, and API contract
     expect(withoutAttr.health.reasons).not.toContain('tenant_degraded')
     expect(withoutAttr.health.status).toBe('healthy')
 
-    const offKeys = Array.from(cacheStore.keys()).filter((k) => k.endsWith(':24h:enabled:off'))
+    const offKeys = Array.from(cacheStore.keys()).filter((k) => k.endsWith(':24h:enabled:off:true:true'))
     expect(offKeys).toHaveLength(1)
 
     // 3. Defense-in-depth: even if the off key holds a stale attribution-enabled payload, post-read strips it
@@ -1221,9 +1221,10 @@ describe('Enterprise APM Phase 3: authorization, health, cache, and API contract
       expect(filtered.offendersFilterScope).toBe('primary_match_only')
       expect(cacheStore.size).toBe(1)
 
-      // Post-read defense-in-depth across all 4 toggles on warm cache
+      // Post-read defense-in-depth across all toggles on warm cache
       const flipped = enforceRateLimitsRuntimeConfig(res1, {
         collectionEnabled: false,
+        rlEnabled: true,
         tenantAttribution: 'off',
         rlOffendersEnabled: false,
         rlClientHint: 'off',
@@ -1233,16 +1234,54 @@ describe('Enterprise APM Phase 3: authorization, health, cache, and API contract
       expect(flipped.topOffenders).toEqual([])
       expect(flipped.status.patterns).not.toContain('tenant_concentrated')
       expect(flipped.status.patterns).not.toContain('single_source_burst')
+      expect(flipped.status.patterns).not.toContain('distributed_attack')
+
+      const rlDisabled = enforceRateLimitsRuntimeConfig(res1, {
+        collectionEnabled: true,
+        rlEnabled: false,
+        tenantAttribution: 'health',
+        rlOffendersEnabled: true,
+        rlClientHint: 'masked',
+      })
+      expect(rlDisabled.collectionEnabled).toBe(false)
+      expect(rlDisabled.status.level).toBe('paused')
 
       const hintOff = enforceRateLimitsRuntimeConfig(res1, {
         collectionEnabled: true,
+        rlEnabled: true,
         tenantAttribution: 'health',
         rlOffendersEnabled: true,
         rlClientHint: 'off',
       })
       expect(hintOff.topOffenders[0]?.clientHint).toBeNull()
 
-      // Overview warm-cache config flips coerce rateLimits.level to paused & strip tenant_concentrated
+      // ?tenantId filter is stripped when OM_APM_TENANT_ATTRIBUTION=off so callers cannot probe per-tenant rows
+      const querySpy = jest.fn(async (_range: unknown, filters?: unknown) => makeSampleRlRaw({ schemaReady: true }))
+      const spyStorage = { ...fakeStorage, queryRateLimits: querySpy } as unknown as ApmStorage
+      await getApmRateLimits({
+        range: '24h',
+        filters: { tenantId: '11111111-1111-4111-8111-111111111111', routeKey: 'POST /auth/login' },
+        container: fakeContainer,
+        env: { ...baseEnv, OM_APM_TENANT_ATTRIBUTION: 'off' },
+        storage: spyStorage,
+      })
+      expect(querySpy).toHaveBeenCalledWith(
+        '24h',
+        { routeKey: 'POST /auth/login', policyKey: undefined, source: undefined },
+        expect.any(Number),
+      )
+
+      // OM_APM_RL_OFFENDERS_ENABLED=false suppresses distributed_attack false positives even with >=25 HLL clients
+      const offendersDisabledRes = await getApmRateLimits({
+        range: '24h',
+        container: fakeContainer,
+        env: { ...baseEnv, OM_APM_RL_OFFENDERS_ENABLED: 'false' },
+        storage: fakeStorage,
+      })
+      expect(offendersDisabledRes.status.patterns).not.toContain('distributed_attack')
+      expect(offendersDisabledRes.status.patterns).not.toContain('single_source_burst')
+
+      // Overview warm-cache config flips coerce rateLimits.level to paused & strip tenant_concentrated/offender patterns
       const ov1 = await getApmOverview({
         range: '24h',
         container: fakeContainer,
@@ -1252,7 +1291,7 @@ describe('Enterprise APM Phase 3: authorization, health, cache, and API contract
       expect(ov1.rateLimits?.level).toBe('under_attack')
       expect(ov1.rateLimits?.patterns).toContain('tenant_concentrated')
       const ovKeyPausedOff = Array.from(cacheStore.keys()).find((k) => k.startsWith('apm:v1:overview:'))!
-      cacheStore.set(ovKeyPausedOff.replace(':enabled:health', ':paused:off'), { val: ov1 })
+      cacheStore.set(ovKeyPausedOff.replace(':enabled:health:true:true', ':paused:off:true:false'), { val: ov1 })
       const ovFlipped = await getApmOverview({
         range: '24h',
         container: fakeContainer,
@@ -1262,6 +1301,7 @@ describe('Enterprise APM Phase 3: authorization, health, cache, and API contract
       expect(ovFlipped.rateLimits?.level).toBe('paused')
       expect(ovFlipped.rateLimits?.patterns).not.toContain('tenant_concentrated')
       expect(ovFlipped.rateLimits?.patterns).not.toContain('single_source_burst')
+      expect(ovFlipped.rateLimits?.patterns).not.toContain('distributed_attack')
 
       // schemaReady = false returns 200 migration-pending with <= 5s cache TTL
       schemaReadyFlag = false

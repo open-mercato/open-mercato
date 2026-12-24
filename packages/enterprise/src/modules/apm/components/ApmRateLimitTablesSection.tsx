@@ -115,8 +115,11 @@ export function ApmRateLimitTablesSection({
         key: 'tenantId',
         header: t('apm.rateLimits.tables.col.tenantOrg', 'Tenant / Org'),
         formatter: (_val, row) => {
-          if (row.tenantId === '__unscoped__' || row.tenantId === '__other__') {
+          if (row.tenantId === '__unscoped__') {
             return <span className="text-xs text-muted-foreground">{t('apm.tables.tenantUnscoped', 'Unscoped')}</span>
+          }
+          if (row.tenantId === '__other__') {
+            return <span className="text-xs text-muted-foreground">{t('apm.tables.tenantOther', 'Other tenants')}</span>
           }
           return <span className="text-xs">{row.tenantName ?? <span className="font-mono">{truncateTenantUuid(row.tenantId)}</span>}</span>
         },

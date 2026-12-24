@@ -124,6 +124,7 @@
   "apm.rateLimits.kpi.multiTenantBadge": "멀티 테넌트",
   "apm.rateLimits.kpi.policiesCount": "{{count}}개 정책",
   "apm.rateLimits.kpi.rateFooter": "기간 평균 {{avg}}/분",
+  "apm.rateLimits.kpi.rateUnit": "/분",
   "apm.rateLimits.kpi.routesFooter": "제한에 도달한 고유 엔드포인트",
   "apm.rateLimits.kpi.tenantsFooter": "속도 제한이 적용된 테넌트",
   "apm.rateLimits.kpi.tenantsHiddenFooter": "단일 테넌트 또는 귀속 비활성화",

@@ -185,7 +185,7 @@ export async function getApmOverview(options: GetApmOverviewOptions): Promise<Ap
 
   const dbKeyHash = hashApmDbKey(config.databaseUrl ?? 'injected')
   const collectionState = config.collectionEnabled ? 'enabled' : 'paused'
-  const cacheKey = `apm:v1:overview:${dbKeyHash}:${options.range}:${collectionState}:${config.tenantAttribution}`
+  const cacheKey = `apm:v1:overview:${dbKeyHash}:${options.range}:${collectionState}:${config.tenantAttribution}:${config.rlEnabled}:${config.rlOffendersEnabled}`
   const cache = tryResolve<CacheStrategy>(options.container, 'cache')
 
   if (cache) {
@@ -194,13 +194,21 @@ export async function getApmOverview(options: GetApmOverviewOptions): Promise<Ap
       if (cached && typeof cached === 'object' && cached.configured === true) {
         const withAttribution = enforceRuntimeTenantAttribution(cached, config.tenantAttribution)
         const withCollection = enforceRuntimeCollectionState(withAttribution, config.collectionEnabled)
-        if (!config.rlOffendersEnabled && withCollection.rateLimits) {
-          return {
-            ...withCollection,
-            rateLimits: {
-              ...withCollection.rateLimits,
-              patterns: withCollection.rateLimits.patterns.filter((p) => p !== 'single_source_burst'),
-            },
+        if (withCollection.rateLimits) {
+          let nextRl = withCollection.rateLimits
+          if (!config.rlEnabled) {
+            nextRl = { ...nextRl, level: 'paused' }
+          }
+          if (!config.rlOffendersEnabled) {
+            nextRl = {
+              ...nextRl,
+              patterns: nextRl.patterns.filter(
+                (p) => p !== 'single_source_burst' && p !== 'distributed_attack',
+              ),
+            }
+          }
+          if (nextRl !== withCollection.rateLimits) {
+            return { ...withCollection, rateLimits: nextRl }
           }
         }
         return withCollection

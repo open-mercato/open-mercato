@@ -756,6 +756,33 @@ describeLive('Enterprise APM live PostgreSQL storage, guards, and rollups', () =
     const config = loadApmConfig(env)
     const storage = createPostgresApmStorage({ config, env })
 
+    const mainSetupClient = new Client({ connectionString: TEST_APP_URL! })
+    await mainSetupClient.connect()
+    try {
+      await mainSetupClient.query(`
+        CREATE TABLE IF NOT EXISTS public.module_configs (
+          id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+          module_id text NOT NULL,
+          name text NOT NULL,
+          value_json json NULL,
+          organization_id uuid NULL,
+          tenant_id uuid NULL,
+          created_at timestamptz NOT NULL DEFAULT now(),
+          updated_at timestamptz NOT NULL DEFAULT now()
+        )
+      `)
+      await mainSetupClient.query(`
+        CREATE UNIQUE INDEX IF NOT EXISTS module_configs_global_unique
+        ON public.module_configs (module_id, name)
+        WHERE tenant_id IS NULL
+      `)
+      await mainSetupClient.query(
+        `DELETE FROM public.module_configs WHERE module_id = 'apm' AND name = 'rl_hash_key_v1' AND tenant_id IS NULL`,
+      )
+    } finally {
+      await mainSetupClient.end()
+    }
+
     try {
       await storage.verifyIsolation({ deferOnUnavailable: false })
       const mig = await storage.migrate({ mode: 'blocking' })
@@ -987,6 +1014,12 @@ describeLive('Enterprise APM live PostgreSQL storage, guards, and rollups', () =
       }
     } finally {
       await storage.close()
+      const mainCleanupClient = new Client({ connectionString: TEST_APP_URL! })
+      await mainCleanupClient.connect().catch(() => undefined)
+      await mainCleanupClient
+        .query(`DELETE FROM public.module_configs WHERE module_id = 'apm' AND name = 'rl_hash_key_v1' AND tenant_id IS NULL`)
+        .catch(() => undefined)
+      await mainCleanupClient.end().catch(() => undefined)
     }
   })
 })

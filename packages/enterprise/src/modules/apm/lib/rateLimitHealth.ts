@@ -148,7 +148,7 @@ function computePatterns(input: {
   if (input.rlOffendersEnabled && input.topOffenderSharePct >= 50 && input.totalOverruns >= 20) {
     patterns.push('single_source_burst')
   }
-  if (input.estimatedDistinctClients >= 25 && input.topOffenderSharePct < 15) {
+  if (input.rlOffendersEnabled && input.estimatedDistinctClients >= 25 && input.topOffenderSharePct < 15) {
     patterns.push('distributed_attack')
   }
   if (
@@ -330,13 +330,15 @@ export function buildUnconfiguredRateLimits(config: ApmConfig): ApmRateLimitsRes
 }
 
 export function buildSchemaPendingRateLimits(config: ApmConfig): ApmRateLimitsResponse {
+  const effectiveCollectionEnabled = config.collectionEnabled && config.rlEnabled
   return {
     ...buildUnconfiguredRateLimits(config),
     configured: true,
     schemaReady: false,
+    collectionEnabled: effectiveCollectionEnabled,
     status: {
-      level: config.collectionEnabled ? 'normal' : 'paused',
-      reasons: config.collectionEnabled ? ['migration_pending'] : ['collection_paused', 'migration_pending'],
+      level: effectiveCollectionEnabled ? 'normal' : 'paused',
+      reasons: effectiveCollectionEnabled ? ['migration_pending'] : ['collection_paused', 'migration_pending'],
       patterns: [],
       recent5mRatePerMin: 0,
       baselineRatePerMin: 0,
@@ -356,9 +358,10 @@ export function evaluateOverviewRateLimitsSummary(input: {
   mainHealthDegradedFailOpen: boolean
 } {
   const { raw, config, collectionEnabled, hideTenants } = input
+  const effectiveCollectionEnabled = collectionEnabled && config.rlEnabled
   const core = evaluateCoreStatus({
     configured: true,
-    collectionEnabled,
+    collectionEnabled: effectiveCollectionEnabled,
     config,
     live5mLimited429: raw.live5m.limited429,
     live5mFailClosed503: raw.live5m.failClosed503,
@@ -546,9 +549,10 @@ export function evaluateApmRateLimits(input: EvaluateApmRateLimitsInput): ApmRat
   const topNonTailOffender = topOffenders.find((o) => o.clientHash !== RL_TAIL_OFFENDER_SENTINEL)
   const topOffenderSharePct = topNonTailOffender?.sharePct ?? 0
 
+  const effectiveCollectionEnabled = config.collectionEnabled && config.rlEnabled
   const core = evaluateCoreStatus({
     configured: true,
-    collectionEnabled: config.collectionEnabled,
+    collectionEnabled: effectiveCollectionEnabled,
     config,
     live5mLimited429: raw.live5m.limited429,
     live5mFailClosed503: raw.live5m.failClosed503,
@@ -579,7 +583,7 @@ export function evaluateApmRateLimits(input: EvaluateApmRateLimitsInput): ApmRat
   return {
     configured: true,
     schemaReady: true,
-    collectionEnabled: config.collectionEnabled,
+    collectionEnabled: effectiveCollectionEnabled,
     offendersFilterScope: hasFilters ? 'primary_match_only' : 'all',
     status: {
       level: core.level,
@@ -623,13 +627,13 @@ export function evaluateApmRateLimits(input: EvaluateApmRateLimitsInput): ApmRat
  */
 export function enforceRateLimitsRuntimeConfig(
   response: ApmRateLimitsResponse,
-  config: Pick<ApmConfig, 'collectionEnabled' | 'tenantAttribution' | 'rlOffendersEnabled' | 'rlClientHint'>,
+  config: Pick<ApmConfig, 'collectionEnabled' | 'rlEnabled' | 'tenantAttribution' | 'rlOffendersEnabled' | 'rlClientHint'>,
 ): ApmRateLimitsResponse {
   if (!response.configured) return response
 
   let next = response
 
-  if (!config.collectionEnabled) {
+  if (!config.collectionEnabled || !config.rlEnabled) {
     const reasons = next.status.reasons.filter((r) => r !== 'collection_paused')
     next = {
       ...next,
@@ -671,7 +675,9 @@ export function enforceRateLimitsRuntimeConfig(
       ...next,
       status: {
         ...next.status,
-        patterns: next.status.patterns.filter((p) => p !== 'single_source_burst'),
+        patterns: next.status.patterns.filter(
+          (p) => p !== 'single_source_burst' && p !== 'distributed_attack',
+        ),
       },
       topOffenders: [],
     }

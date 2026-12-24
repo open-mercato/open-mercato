@@ -124,6 +124,7 @@
   "apm.rateLimits.kpi.multiTenantBadge": "Multi-tenant",
   "apm.rateLimits.kpi.policiesCount": "{{count}} policies",
   "apm.rateLimits.kpi.rateFooter": "Window avg {{avg}}/min",
+  "apm.rateLimits.kpi.rateUnit": "/min",
   "apm.rateLimits.kpi.routesFooter": "Unique endpoints hitting limits",
   "apm.rateLimits.kpi.tenantsFooter": "Tenants with rate-limited requests",
   "apm.rateLimits.kpi.tenantsHiddenFooter": "Single-tenant or attribution disabled",
