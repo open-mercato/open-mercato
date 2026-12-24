@@ -252,6 +252,7 @@ type DeleteCommand = {
 }
 
 let deleteCommand: DeleteCommand
+let createCommand: Pick<DeleteCommand, 'undo'>
 
 function variantDeleteLog(prices: Row[]): Row {
   return {
@@ -274,6 +275,7 @@ function variantDeleteLog(prices: Row[]): Row {
 beforeAll(() => {
   require('../variants')
   deleteCommand = registerCommand.mock.calls.find(([cmd]) => cmd.id === 'catalog.variants.delete')?.[0]
+  createCommand = registerCommand.mock.calls.find(([cmd]) => cmd.id === 'catalog.variants.create')?.[0]
 })
 
 beforeEach(() => {
@@ -283,6 +285,27 @@ beforeEach(() => {
     buildPriceRecord(FIRST_PRICE_ID),
     buildPriceRecord(SECOND_PRICE_ID, { channelId: '88888888-8888-4888-8888-888888888888', unitPriceGross: '15.0000' }),
   ])
+})
+
+it('rolls back variant creation undo before deleting prices when the stock guard refuses', async () => {
+  const harness = buildHarness({ variantExists: true })
+  const refusal = new CrudHttpError(409, { error: 'Variant still has stock', code: 'variant_has_stock' })
+  const guard = jest.fn().mockRejectedValue(refusal)
+  const resolve = (name: string) => name === 'catalogDeleteStockGuard' ? guard : harness.ctx.container.resolve(name)
+
+  await expect(createCommand.undo({
+    logEntry: { commandPayload: { undo: { after: VARIANT_RECORD } } },
+    ctx: { ...harness.ctx, container: { resolve } },
+  })).rejects.toBe(refusal)
+
+  expect(guard).toHaveBeenCalledWith(harness.em, 'variant', {
+    tenantId: TENANT_ID,
+    organizationId: ORG_ID,
+  }, [VARIANT_ID])
+  expect(guard.mock.invocationCallOrder[0]).toBeGreaterThan(harness.em.findOne.mock.invocationCallOrder[1])
+  expect(harness.em.rollback).toHaveBeenCalledTimes(1)
+  expect(harness.em.nativeDelete).not.toHaveBeenCalled()
+  expect(harness.em.remove).not.toHaveBeenCalled()
 })
 
 describe('catalog.variants.delete records omnibus price history', () => {

@@ -15,7 +15,7 @@ import { isReadProjectionAlwaysConsistent } from '@open-mercato/shared/lib/data/
 import { listEntityMergeParticipants } from '@open-mercato/shared/lib/entities/merge-participants'
 import { lockEntityReferences } from '@open-mercato/shared/lib/entities/reference-lock'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { decimalToString, parseDecimal } from '@open-mercato/shared/lib/decimal'
+import { compareDecimals, decimalToString, parseDecimal } from '@open-mercato/shared/lib/decimal'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -26,6 +26,8 @@ import {
   CustomerComment,
   CustomerDeal,
   CustomerDealCompanyLink,
+  CustomerDealLineCreateReceipt,
+  CustomerDealLineItem,
   CustomerDealPersonLink,
   CustomerDealStageTransition,
   CustomerEntity,
@@ -46,6 +48,9 @@ import {
   type DealMergeMovedRecords,
   type MovedRecord,
 } from '../lib/dealMergeEffects'
+import { dealChildScope, loadDealLineIndexEntries } from './dealLineRecords'
+import { applyDealValue, loadDealLineTotals, type DealLineTotals } from './dealValue'
+import { emitQueryIndexUpsertEvents, type QueryIndexEventEntry } from './shared'
 
 const logger = createLogger('customers').child({ component: 'deals.merge' })
 
@@ -90,6 +95,7 @@ function snapshotDeal(deal: CustomerDeal): Record<string, unknown> {
     pipelineStageId: deal.pipelineStageId ?? null,
     valueAmount: deal.valueAmount ?? null,
     valueCurrency: deal.valueCurrency ?? null,
+    valueMode: deal.valueMode,
     probability: deal.probability ?? null,
     expectedCloseAt: deal.expectedCloseAt ?? null,
     ownerUserId: deal.ownerUserId ?? null,
@@ -131,6 +137,20 @@ export function resolveDealMergeClosure(values: {
   const closureOutcome = dealMergeClosureOutcome(status)
   if (closureOutcome !== 'lost') return { status, closureOutcome, lossReasonId: null, lossNotes: null }
   return { status, closureOutcome, lossReasonId: values.lossReasonId, lossNotes: values.lossNotes }
+}
+
+async function resolveMergedLineTotals(
+  em: EntityManager,
+  survivor: CustomerDeal,
+  source: CustomerDeal,
+  bothHaveLinesMessage: string,
+): Promise<{ owner: CustomerDeal; totals: DealLineTotals }> {
+  const survivorTotals = await loadDealLineTotals(em, survivor)
+  const sourceTotals = await loadDealLineTotals(em, source)
+  if (survivorTotals.count > 0 && sourceTotals.count > 0) throw badRequest(bothHaveLinesMessage)
+  return sourceTotals.count > 0
+    ? { owner: source, totals: sourceTotals }
+    : { owner: survivor, totals: survivorTotals }
 }
 
 type LinkedEntityEntry = { id: string; type: string; label: string }
@@ -542,6 +562,8 @@ export const mergeDealsCommand: CommandHandler<DealMergeRequest, MergeResult> = 
       interactions: [],
     }
     let movedVersion: string | null = null
+    let mergedLines!: Awaited<ReturnType<typeof resolveMergedLineTotals>>
+    let movedLineEntries: QueryIndexEventEntry[] = []
 
     await withAtomicFlush(em, [
       async () => {
@@ -597,6 +619,12 @@ export const mergeDealsCommand: CommandHandler<DealMergeRequest, MergeResult> = 
         closure = resolveDealMergeClosure(parsed.values)
         stageLabel = await validateMergeReferences(em, parsed.values, closure, [survivor, source], scope, translate)
         moved = await collectMovedRecords(em, source.id, survivor.id, scope)
+        mergedLines = await resolveMergedLineTotals(
+          em,
+          survivor,
+          source,
+          translate('customers.deals.merge.errors.both_have_line_items'),
+        )
       },
       () => {
         survivor.title = parsed.values.title
@@ -606,8 +634,16 @@ export const mergeDealsCommand: CommandHandler<DealMergeRequest, MergeResult> = 
         survivor.pipelineId = parsed.values.pipelineId
         survivor.pipelineStageId = parsed.values.pipelineStageId
         const amount = parseDecimal(parsed.values.valueAmount)
-        survivor.valueAmount = amount ? decimalToString(amount) : null
-        survivor.valueCurrency = parsed.values.valueCurrency
+        const { owner, totals } = mergedLines
+        const keepsCalculatedValue = owner.valueMode === 'line_items'
+          && amount !== null
+          && compareDecimals(amount, totals.total?.amount ?? '0') === 0
+        applyDealValue(survivor, totals, {
+          valueCurrency: parsed.values.valueCurrency,
+          ...(keepsCalculatedValue
+            ? { valueMode: 'line_items' }
+            : { valueMode: 'manual', valueAmount: amount ? decimalToString(amount) : null }),
+        }, translate)
         survivor.probability = parsed.values.probability
         survivor.expectedCloseAt = parsed.values.expectedCloseAt
         survivor.ownerUserId = parsed.values.ownerUserId
@@ -653,6 +689,11 @@ export const mergeDealsCommand: CommandHandler<DealMergeRequest, MergeResult> = 
         const relinked = await rewriteInteractionLinkedEntities(em, source, survivor, scope)
         moved = { ...moved, interactions: mergeMovedRecords(moved.interactions, relinked) }
         movedVersion = await readDealMergeMovedVersion(em)
+      },
+      async () => {
+        movedLineEntries = await loadDealLineIndexEntries(em, source)
+        await em.nativeDelete(CustomerDealLineCreateReceipt, dealChildScope(source))
+        await em.nativeUpdate(CustomerDealLineItem, dealChildScope(source), { dealId: survivor.id, updatedAt: raw('now()') })
       },
       () => reconcileDealMergeTransitions(em, survivor, source),
       async () => {
@@ -716,6 +757,7 @@ export const mergeDealsCommand: CommandHandler<DealMergeRequest, MergeResult> = 
       indexer: dealIndexer,
       events: dealEvents,
     })
+    await emitQueryIndexUpsertEvents(ctx, movedLineEntries)
     const movedCount = moved.activities.length + moved.comments.length + moved.interactions.length
     const movedEffects = { ...scope, moved, movedVersion }
     let effectsQueued = false

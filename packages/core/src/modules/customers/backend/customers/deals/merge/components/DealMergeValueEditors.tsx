@@ -21,7 +21,7 @@ import { DealOwnerSelect, type DealOwnerOption } from '../../../../../components
 import { DealCurrencyField } from '../../../../../components/detail/create/DealCurrencyField'
 import { PipelineSelect } from '../../../../../components/detail/create/PipelineSelect'
 import { SuffixInput } from '../../../../../components/detail/create/SuffixInput'
-import { sanitizeAmount, sanitizeProbability } from '../../../../../components/detail/create/dealNumericInput'
+import { sanitizeAmount } from '../../../../../components/detail/create/dealNumericInput'
 import { isLostDealStatus } from '../../../../../lib/dealStatus'
 import type { DealMergeLookups } from './useDealMergeLookups'
 
@@ -82,7 +82,7 @@ export function ScalarCustomEditor({
         suffix="%"
         inputMode="numeric"
         value={value}
-        onChange={(event) => onChange(sanitizeProbability(event.target.value))}
+        onChange={(event) => onChange(event.target.value)}
         aria-label={ariaLabel}
       />
     )

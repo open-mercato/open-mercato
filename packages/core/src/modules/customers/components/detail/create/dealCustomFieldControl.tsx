@@ -3,6 +3,7 @@
 import * as React from 'react'
 import { format } from 'date-fns/format'
 import { parseISO } from 'date-fns/parseISO'
+import { useT, type TranslateFn } from '@open-mercato/shared/lib/i18n/context'
 import type { CrudField, CrudFieldOption } from '@open-mercato/ui/backend/CrudForm'
 import { Label } from '@open-mercato/ui/primitives/label'
 import { Input } from '@open-mercato/ui/primitives/input'
@@ -69,8 +70,75 @@ function useResolvedOptions(field: CrudField): CrudFieldOption[] {
   return loadedOptions
 }
 
-const ACCESSIBLE_CONTROL_SELECTOR =
-  'input:not([type="radio"]):not([type="hidden"]), textarea, select, [role="combobox"], [role="textbox"], [data-slot="date-picker-trigger"]'
+const PRIMARY_CONTROL_SELECTOR =
+  'input:not([type="radio"]):not([type="hidden"]), textarea, select, [role="combobox"], [role="textbox"], [role="spinbutton"], [role="checkbox"], [role="listbox"], [data-slot="date-picker-trigger"]'
+
+const DIRECT_ID_CONTROL_SELECTOR = `${PRIMARY_CONTROL_SELECTOR}, button`
+
+const ARIA_REQUIRED_ROLES = new Set([
+  'checkbox',
+  'combobox',
+  'gridcell',
+  'listbox',
+  'radiogroup',
+  'spinbutton',
+  'textbox',
+  'tree',
+  'treegrid',
+])
+
+function useOptionalTranslate(): TranslateFn | undefined {
+  try {
+    return useT()
+  } catch {
+    return undefined
+  }
+}
+
+function supportsAriaRequired(control: HTMLElement): boolean {
+  const role = control.getAttribute('role')
+  if (role) return ARIA_REQUIRED_ROLES.has(role)
+  const tag = control.tagName.toLowerCase()
+  if (tag === 'textarea' || tag === 'select') return true
+  if (tag === 'input') {
+    const type = (control.getAttribute('type') ?? 'text').toLowerCase()
+    return type !== 'button' && type !== 'submit' && type !== 'reset' && type !== 'image' && type !== 'hidden'
+  }
+  return false
+}
+
+function findElementById(container: HTMLElement, targetId: string): HTMLElement | null {
+  for (const candidate of Array.from(container.querySelectorAll<HTMLElement>('[id]'))) {
+    if (candidate.id === targetId) return candidate
+  }
+  return null
+}
+
+function resolveAccessibleControl(container: HTMLElement, targetId?: string): HTMLElement | null {
+  if (targetId) {
+    const byId = findElementById(container, targetId)
+    if (byId) {
+      if (byId.matches(DIRECT_ID_CONTROL_SELECTOR)) return byId
+      const nested =
+        byId.querySelector<HTMLElement>('[data-crud-focus-target]')
+        ?? byId.querySelector<HTMLElement>(PRIMARY_CONTROL_SELECTOR)
+      if (nested) return nested
+    }
+  }
+  return (
+    container.querySelector<HTMLElement>('[data-crud-focus-target]')
+    ?? container.querySelector<HTMLElement>(PRIMARY_CONTROL_SELECTOR)
+  )
+}
+
+function syncAttribute(element: HTMLElement, name: string, value: string | null) {
+  const current = element.getAttribute(name)
+  if (value === null) {
+    if (current !== null) element.removeAttribute(name)
+  } else if (current !== value) {
+    element.setAttribute(name, value)
+  }
+}
 
 function mergeAriaDescribedBy(existing: string | null, managedTokens: string[], activeTokens: string[]): string | null {
   const kept = (existing ?? '')
@@ -84,39 +152,110 @@ function useSyncControlAccessibility(
   containerRef: React.RefObject<HTMLDivElement | null>,
   options: {
     enabled: boolean
+    targetId?: string
     required?: boolean
     invalid?: boolean
+    requiredToken: string
+    hasRequiredDescription: boolean
     descriptionToken: string
     hasDescription: boolean
     errorToken: string
     skipInvalidAndDescribedBy?: boolean
   },
 ) {
-  const { enabled, required, invalid, descriptionToken, hasDescription, errorToken, skipInvalidAndDescribedBy } = options
+  const {
+    enabled,
+    targetId,
+    required,
+    invalid,
+    requiredToken,
+    hasRequiredDescription,
+    descriptionToken,
+    hasDescription,
+    errorToken,
+    skipInvalidAndDescribedBy,
+  } = options
+  const syncedControlRef = React.useRef<HTMLElement | null>(null)
+
   React.useLayoutEffect(() => {
-    if (!enabled) return
+    if (!enabled) {
+      syncedControlRef.current = null
+      return
+    }
     const container = containerRef.current
     if (!container) return
-    const control = container.querySelector<HTMLElement>(ACCESSIBLE_CONTROL_SELECTOR)
-    if (!control) return
 
-    if (required) control.setAttribute('aria-required', 'true')
-    else control.removeAttribute('aria-required')
+    const managedTokens = [
+      requiredToken,
+      descriptionToken,
+      ...(skipInvalidAndDescribedBy ? [] : [errorToken]),
+    ]
+    const activeTokens = [
+      hasRequiredDescription ? requiredToken : null,
+      hasDescription ? descriptionToken : null,
+      !skipInvalidAndDescribedBy && invalid ? errorToken : null,
+    ].filter((token): token is string => Boolean(token))
 
-    if (!skipInvalidAndDescribedBy) {
-      if (invalid) control.setAttribute('aria-invalid', 'true')
-      else control.removeAttribute('aria-invalid')
-
-      const managedTokens = [descriptionToken, errorToken]
-      const activeTokens = [
-        hasDescription ? descriptionToken : null,
-        invalid ? errorToken : null,
-      ].filter((token): token is string => Boolean(token))
-      const nextDescribedBy = mergeAriaDescribedBy(control.getAttribute('aria-describedby'), managedTokens, activeTokens)
-      if (nextDescribedBy) control.setAttribute('aria-describedby', nextDescribedBy)
-      else control.removeAttribute('aria-describedby')
+    const clearControl = (previous: HTMLElement) => {
+      if (supportsAriaRequired(previous)) {
+        syncAttribute(previous, 'aria-required', null)
+      }
+      if (!skipInvalidAndDescribedBy) {
+        syncAttribute(previous, 'aria-invalid', null)
+      }
+      const nextDescribedBy = mergeAriaDescribedBy(previous.getAttribute('aria-describedby'), managedTokens, [])
+      syncAttribute(previous, 'aria-describedby', nextDescribedBy)
     }
-  }, [containerRef, descriptionToken, enabled, errorToken, hasDescription, invalid, required, skipInvalidAndDescribedBy])
+
+    const applySync = () => {
+      const control = resolveAccessibleControl(container, targetId)
+      const previous = syncedControlRef.current
+      if (previous && previous !== control) {
+        clearControl(previous)
+      }
+      syncedControlRef.current = control
+      if (!control) return
+
+      if (supportsAriaRequired(control)) {
+        syncAttribute(control, 'aria-required', required ? 'true' : null)
+      }
+
+      if (!skipInvalidAndDescribedBy) {
+        syncAttribute(control, 'aria-invalid', invalid ? 'true' : null)
+      }
+
+      const nextDescribedBy = mergeAriaDescribedBy(control.getAttribute('aria-describedby'), managedTokens, activeTokens)
+      syncAttribute(control, 'aria-describedby', nextDescribedBy)
+    }
+
+    applySync()
+
+    if (typeof MutationObserver === 'undefined') return
+    const observer = new MutationObserver(() => {
+      applySync()
+    })
+    observer.observe(container, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['id', 'aria-describedby'],
+    })
+    return () => {
+      observer.disconnect()
+    }
+  }, [
+    containerRef,
+    descriptionToken,
+    enabled,
+    errorToken,
+    hasDescription,
+    hasRequiredDescription,
+    invalid,
+    required,
+    requiredToken,
+    skipInvalidAndDescribedBy,
+    targetId,
+  ])
 }
 
 function FieldShell({
@@ -124,6 +263,8 @@ function FieldShell({
   labelId,
   label,
   required,
+  requiredDescription,
+  requiredDescriptionId,
   description,
   descriptionId,
   error,
@@ -131,10 +272,12 @@ function FieldShell({
   controlRef,
   children,
 }: {
-  htmlFor: string
+  htmlFor?: string
   labelId: string
   label: string
   required?: boolean
+  requiredDescription?: string
+  requiredDescriptionId?: string
   description?: React.ReactNode
   descriptionId?: string
   error?: string
@@ -151,6 +294,9 @@ function FieldShell({
         </Label>
       ) : null}
       {controlRef ? <div ref={controlRef}>{children}</div> : children}
+      {requiredDescription && requiredDescriptionId ? (
+        <span id={requiredDescriptionId} className="sr-only">{requiredDescription}</span>
+      ) : null}
       {description ? <p id={descriptionId} className="text-xs text-muted-foreground">{description}</p> : null}
       {error ? <p id={errorId} className="text-xs text-status-error-text">{error}</p> : null}
     </div>
@@ -164,31 +310,42 @@ export function DealCustomFieldControl({
   error,
   disabled = false,
 }: DealCustomFieldControlProps) {
+  const t = useOptionalTranslate()
   const options = useResolvedOptions(field)
   const fieldId = React.useId()
   const labelId = `${fieldId}-label`
+  const requiredToken = `${fieldId}-required`
   const descriptionToken = `${fieldId}-description`
   const errorToken = `${fieldId}-error`
+  const hasLabel = field.label.trim().length > 0
   const hasDescription = Boolean(field.description)
-  const descriptionId = hasDescription ? descriptionToken : undefined
-  const errorId = error ? errorToken : undefined
-  const describedBy = [descriptionId, errorId].filter(Boolean).join(' ') || undefined
-  const ariaInvalid = error ? true : undefined
-  const ariaRequired = field.required ? true : undefined
-  const controlRef = React.useRef<HTMLDivElement>(null)
   const isCustomField = field.type === 'custom'
-  const syncDomControl = isCustomField
-    || field.type === 'date'
+  const isDateField =
+    field.type === 'date'
     || field.type === 'datepicker'
     || field.type === 'datetime'
     || field.type === 'datetime-local'
-    || field.type === 'tags'
+  const hasRequiredDescription = isDateField && Boolean(field.required)
+  const requiredDescriptionId = hasRequiredDescription ? requiredToken : undefined
+  const requiredDescription = hasRequiredDescription
+    ? (t ? t('customers.deals.create.fields.required', 'Required') : 'Required')
+    : undefined
+  const descriptionId = hasDescription ? descriptionToken : undefined
+  const errorId = error ? errorToken : undefined
+  const describedBy = [requiredDescriptionId, descriptionId, errorId].filter(Boolean).join(' ') || undefined
+  const ariaInvalid = error ? true : undefined
+  const ariaRequired = field.required || undefined
+  const controlRef = React.useRef<HTMLDivElement>(null)
   const rendersOwnError = isCustomField && Boolean(field.rendersOwnError)
+  const syncDomControl = isCustomField || isDateField || field.type === 'tags'
 
   useSyncControlAccessibility(controlRef, {
     enabled: syncDomControl,
+    targetId: isCustomField ? field.id : fieldId,
     required: field.required,
     invalid: Boolean(error),
+    requiredToken,
+    hasRequiredDescription,
     descriptionToken,
     hasDescription,
     errorToken,
@@ -199,7 +356,6 @@ export function DealCustomFieldControl({
     return (
       <div className="space-y-1">
         <CheckboxField
-          id={fieldId}
           label={field.label}
           description={field.description}
           checked={value === true}
@@ -223,13 +379,12 @@ export function DealCustomFieldControl({
         required={field.required}
         description={field.description}
         descriptionId={descriptionId}
-        error={field.rendersOwnError ? undefined : error}
-        errorId={field.rendersOwnError ? undefined : errorId}
+        error={rendersOwnError ? undefined : error}
+        errorId={rendersOwnError ? undefined : errorId}
         controlRef={controlRef}
       >
         {field.component({
           id: field.id,
-          labelId: field.label.trim().length > 0 ? labelId : undefined,
           value,
           error,
           setValue: onChange,
@@ -241,6 +396,7 @@ export function DealCustomFieldControl({
   }
 
   let control: React.ReactNode
+  let shellHtmlFor: string | undefined = fieldId
 
   switch (field.type) {
     case 'number':
@@ -276,9 +432,7 @@ export function DealCustomFieldControl({
           onChange={(date) => onChange(date ? format(date, 'yyyy-MM-dd') : undefined)}
           disabled={disabled}
           placeholder={field.placeholder}
-          required={field.required}
           aria-describedby={describedBy}
-          aria-invalid={ariaInvalid}
         />
       )
       break
@@ -292,9 +446,7 @@ export function DealCustomFieldControl({
           onChange={(date) => onChange(date ? date.toISOString() : undefined)}
           disabled={disabled}
           placeholder={field.placeholder}
-          required={field.required}
           aria-describedby={describedBy}
-          aria-invalid={ariaInvalid}
         />
       )
       break
@@ -326,14 +478,13 @@ export function DealCustomFieldControl({
       break
     case 'select': {
       if (field.multiple) {
+        shellHtmlFor = undefined
         const selected = toStringArray(value)
         control = (
           <div
             id={fieldId}
             role="group"
-            aria-labelledby={field.label.trim().length > 0 ? labelId : undefined}
-            aria-required={ariaRequired}
-            aria-invalid={ariaInvalid}
+            aria-labelledby={hasLabel ? labelId : undefined}
             aria-describedby={describedBy}
             className="flex flex-wrap gap-3"
           >
@@ -419,10 +570,12 @@ export function DealCustomFieldControl({
 
   return (
     <FieldShell
-      htmlFor={fieldId}
+      htmlFor={shellHtmlFor}
       labelId={labelId}
       label={field.label}
       required={field.required}
+      requiredDescription={requiredDescription}
+      requiredDescriptionId={requiredDescriptionId}
       description={field.description}
       descriptionId={descriptionId}
       error={error}

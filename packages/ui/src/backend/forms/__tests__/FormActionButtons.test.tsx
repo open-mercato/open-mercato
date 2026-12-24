@@ -1,61 +1,138 @@
-/**
- * @jest-environment jsdom
- */
-
+/** @jest-environment jsdom */
 import * as React from 'react'
 import { screen } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
+
+jest.mock('next/navigation', () => ({
+  usePathname: () => '/backend/customers/people/merge',
+  useSearchParams: () => new URLSearchParams(),
+}))
+jest.mock('../../injection/InjectionSpot', () => ({
+  __esModule: true,
+  InjectionSpot: () => null,
+}))
+
 import { FormActionButtons } from '../FormActionButtons'
+import { FormFooter } from '../FormFooter'
+import { FormHeader } from '../FormHeader'
 
-jest.mock('next/link', () => {
-  const React = require('react')
-  return React.forwardRef(
-    ({ children, href, ...rest }: { children: React.ReactNode; href?: string }, ref: React.ForwardedRef<HTMLAnchorElement>) => (
-      <a href={typeof href === 'string' ? href : href?.toString?.()} ref={ref} {...rest}>
-        {children}
-      </a>
-    ),
-  )
-})
+const dict = {
+  'ui.forms.actions.delete': 'Delete',
+  'ui.forms.actions.cancel': 'Cancel',
+  'ui.forms.actions.save': 'Save',
+  'ui.forms.status.saving': 'Saving...',
+  'ui.navigation.back': 'Back',
+}
 
-describe('FormActionButtons submit aria-describedby', () => {
-  it('forwards ariaDescribedBy to the submit button', () => {
+describe('FormActionButtons submit ariaDescribedBy', () => {
+  it('forwards ariaDescribedBy to the submit button and links its accessible description when disabled', () => {
     renderWithProviders(
-      <FormActionButtons submit={{ formId: 'f1', label: 'Merge', disabled: true, ariaDescribedBy: 'entity-merge-requirements' }} />,
+      <>
+        <div id="entity-merge-requirements">Resolve merge blockers before submitting.</div>
+        <FormActionButtons
+          submit={{
+            formId: 'merge-form',
+            label: 'Merge people',
+            disabled: true,
+            ariaDescribedBy: 'entity-merge-requirements',
+          }}
+        />
+      </>,
+      { dict },
     )
-    const button = screen.getByRole('button', { name: 'Merge' })
-    expect(button).toHaveAttribute('type', 'submit')
-    expect(button).toHaveAttribute('form', 'f1')
+
+    const button = screen.getByRole('button', { name: 'Merge people' })
     expect(button).toBeDisabled()
+    expect(button).toHaveAttribute('form', 'merge-form')
     expect(button).toHaveAttribute('aria-describedby', 'entity-merge-requirements')
+    expect(button).toHaveAccessibleDescription('Resolve merge blockers before submitting.')
   })
 
-  it("forwards the standard 'aria-describedby' alias to the submit button", () => {
-    renderWithProviders(<FormActionButtons submit={{ label: 'Merge', 'aria-describedby': 'hint-a hint-b' }} />)
-    expect(screen.getByRole('button', { name: 'Merge' })).toHaveAttribute('aria-describedby', 'hint-a hint-b')
-  })
-
-  it("prefers the standard 'aria-describedby' alias over ariaDescribedBy", () => {
-    renderWithProviders(
-      <FormActionButtons submit={{ label: 'Merge', ariaDescribedBy: 'camel', 'aria-describedby': 'standard' }} />,
+  it('forwards ariaDescribedBy when the submit button is pending or enabled', () => {
+    const { rerender } = renderWithProviders(
+      <FormActionButtons
+        submit={{
+          label: 'Merge companies',
+          pendingLabel: 'Merging...',
+          pending: true,
+          ariaDescribedBy: '  req-a req-b  ',
+        }}
+      />,
+      { dict },
     )
-    expect(screen.getByRole('button', { name: 'Merge' })).toHaveAttribute('aria-describedby', 'standard')
+
+    const pendingButton = screen.getByRole('button', { name: 'Merging...' })
+    expect(pendingButton).toBeDisabled()
+    expect(pendingButton).toHaveAttribute('aria-describedby', 'req-a req-b')
+
+    rerender(
+      <FormActionButtons
+        submit={{
+          label: 'Merge companies',
+          ariaDescribedBy: 'req-a req-b',
+        }}
+      />,
+    )
+
+    const enabledButton = screen.getByRole('button', { name: 'Merge companies' })
+    expect(enabledButton).toBeEnabled()
+    expect(enabledButton).toHaveAttribute('aria-describedby', 'req-a req-b')
   })
 
-  it('omits aria-describedby when neither prop is provided', () => {
-    renderWithProviders(<FormActionButtons submit={{ label: 'Merge' }} />)
-    expect(screen.getByRole('button', { name: 'Merge' })).not.toHaveAttribute('aria-describedby')
-  })
+  it.each([undefined, '', '   \t\n  '])(
+    'omits aria-describedby when submit.ariaDescribedBy is %j',
+    (ariaDescribedBy) => {
+      renderWithProviders(
+        <FormActionButtons
+          submit={{
+            label: 'Save',
+            ariaDescribedBy,
+          }}
+        />,
+        { dict },
+      )
 
-  it('omits aria-describedby when it is undefined (unblocked state)', () => {
-    renderWithProviders(<FormActionButtons submit={{ label: 'Merge', ariaDescribedBy: undefined }} />)
-    expect(screen.getByRole('button', { name: 'Merge' })).not.toHaveAttribute('aria-describedby')
-  })
+      const button = screen.getByRole('button', { name: 'Save' })
+      expect(button).not.toHaveAttribute('aria-describedby')
+    },
+  )
 
-  it('keeps aria-describedby on the submit button while pending', () => {
-    renderWithProviders(<FormActionButtons submit={{ label: 'Merge', pendingLabel: 'Merging', pending: true, ariaDescribedBy: 'why' }} />)
-    const button = screen.getByRole('button', { name: 'Merging' })
-    expect(button).toBeDisabled()
-    expect(button).toHaveAttribute('aria-describedby', 'why')
+  it('forwards submit.ariaDescribedBy unchanged through FormHeader and FormFooter', () => {
+    renderWithProviders(
+      <>
+        <FormHeader
+          mode="edit"
+          title="Merge"
+          actions={{
+            submit: {
+              formId: 'merge-form',
+              label: 'Header submit',
+              disabled: true,
+              ariaDescribedBy: 'merge-requirements-header',
+            },
+          }}
+        />
+        <FormFooter
+          actions={{
+            submit: {
+              formId: 'merge-form',
+              label: 'Footer submit',
+              disabled: true,
+              ariaDescribedBy: 'merge-requirements-footer',
+            },
+          }}
+        />
+      </>,
+      { dict },
+    )
+
+    expect(screen.getByRole('button', { name: 'Header submit' })).toHaveAttribute(
+      'aria-describedby',
+      'merge-requirements-header',
+    )
+    expect(screen.getByRole('button', { name: 'Footer submit' })).toHaveAttribute(
+      'aria-describedby',
+      'merge-requirements-footer',
+    )
   })
 })

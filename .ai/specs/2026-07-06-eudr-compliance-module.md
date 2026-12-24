@@ -355,6 +355,18 @@ Implemented on `feat/eudr-compliance-module` across five delivery batches (see C
 
 ## Changelog
 
+### 2026-12-23 — Local QA and workflow corrections
+
+- Verify risk list creation, edit and delete controls against `eudr.risk.manage`. The statement title should navigate only to the statement and only for statement managers.
+- Keep the statement title on assessment details and the filing status on submitted evidence readable as plain text for users with `eudr.statements.view` only. Link to the statement detail page only with `eudr.statements.manage`.
+- The statement detail page must respect `eudr.submissions.manage` and `eudr.risk.manage` for creation and edit links. Verify that an editor with only view access to evidence and risk can still read the missing-evidence reason, linked suppliers and risk history without seeing unavailable actions.
+- Use the same decimal field for new and existing plots. Accept comma and dot decimals, reject precision beyond four decimal places, and keep polygon areas computed. TC-EUDR-025 checks keyboard focus after dismissing or submitting the inline dialog, reads the saved 0.3 ha back from the API after typing `0,3`, and verifies the supplier filter label after remote search, clear and reapply.
+- A status transition requires a clean statement form. Reject incomplete upstream reference rows before saving. Keep the original assessment date and linked statement visible as decision metadata on edit.
+- Preserve unsaved evidence when adding a plot, restrict linking to compatible drafts, and prevent futile edits against filed statements. Scope searches to supplier snapshots or linked statement titles within the active organization scope.
+- Keep the existing review cutoff and statement status parameters. Use a single cutoff date, shareable status filters, compact lists, direct links to related records and an annual commodity table using the existing report values.
+- TC-EUDR-025 checks supplier and statement search on `GET /api/eudr/{plots,evidence-submissions,risk-assessments}` with identical labels in two organizations, a non-superadmin selecting the second organization and paginated plot results. Label matching stays in the database query. The tests also cover unsaved edits, incomplete references, the persisted draft from `GET /api/eudr/statements`, and embedded plot creation via `POST /api/eudr/plots`. Each test creates and removes its own fixtures.
+- Verify the overview queues, status link, inclusive review date, locked evidence and commodity totals against the JSON and CSV downloads from `GET /api/eudr/reports/annual`. These changes use the existing endpoints and schema.
+
 ### 2026-12-22 — Statement integrity (#13789)
 
 The operator workflow, document retention, assessment versions and filing history above supersede the earlier country-only and reference-only shortcuts. Apply the [upgrade steps](../../upgrade-notes/unreleased/2026-12-22-eudr-statement-integrity.md).

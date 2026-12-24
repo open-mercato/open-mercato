@@ -47,6 +47,7 @@ import {
   type DictionarySelectLabels,
 } from '@open-mercato/core/modules/dictionaries/components/DictionaryEntrySelect'
 import { ParentCompanySelectField } from './detail/ParentCompanySelectField'
+import { DetailReadOnly, useDetailReadOnly } from '@open-mercato/ui/backend/detail/DetailReadOnly'
 import {
   RELATIONSHIP_HEALTH_LEGACY_CF_KEY,
   RELATIONSHIP_HEALTH_MAX_LENGTH,
@@ -118,6 +119,7 @@ export type CustomerFormFieldOptions = {
   /** Adds the parent company picker. Callers that opt in on an edit form must pass `initialParentCompanyId` to `buildCompanyEditPayload`. */
   includeParentCompany?: boolean
   includeRelationshipTypes?: boolean
+  canManageDictionaries?: boolean
   /** Shows the assigned company types without the picker or remove controls, for users who cannot manage companies. */
   readOnlyRelationshipTypes?: boolean
 }
@@ -519,8 +521,8 @@ function createRelationshipHealthField(translate: Translator, company: boolean):
                 disabled={disabled}
               />
             </div>
-            {current ? (
-              <Button type="button" size="sm" variant="ghost" disabled={disabled} onClick={() => change(null)}>
+            {current && !disabled ? (
+              <Button type="button" size="sm" variant="ghost" onClick={() => change(null)}>
                 {translate('customers.people.detail.inline.clear')}
               </Button>
             ) : null}
@@ -530,19 +532,23 @@ function createRelationshipHealthField(translate: Translator, company: boolean):
               <p role="status" className="text-sm text-muted-foreground">
                 {translate('customers.relationshipHealth.clearPending')}
               </p>
-              <Button type="button" size="sm" variant="outline" disabled={disabled} onClick={() => change(null)}>
-                {translate('ui.forms.actions.cancel')}
-              </Button>
+              {!disabled ? (
+                <Button type="button" size="sm" variant="outline" onClick={() => change(null)}>
+                  {translate('ui.forms.actions.cancel')}
+                </Button>
+              ) : null}
             </div>
           ) : legacy && !current ? (
-            <RelationshipHealthLegacyAlert
-              native={current}
-              legacy={legacy}
-              promotable={legacyState?.promotable}
-              organizationId={organizationId}
-              disabled={disabled}
-              onChange={(next) => change(next, next === null)}
-            />
+            <DetailReadOnly readOnly={Boolean(disabled)}>
+              <RelationshipHealthLegacyAlert
+                native={current}
+                legacy={legacy}
+                promotable={legacyState?.promotable}
+                organizationId={organizationId}
+                disabled={disabled}
+                onChange={(next) => change(next, next === null)}
+              />
+            </DetailReadOnly>
           ) : null}
         </div>
       )
@@ -961,6 +967,7 @@ export const createPersonFormSchema = () =>
 
 export const createDisplayNameSection = (t: Translator) =>
   function DisplayNameSection({ values, setValue, errors }: CrudFormGroupComponentProps) {
+    const readOnly = useDetailReadOnly()
     const [editing, setEditing] = React.useState(false)
     const [manualOverride, setManualOverride] = React.useState(() => {
       const current = typeof values.displayName === 'string' ? values.displayName : ''
@@ -992,6 +999,7 @@ export const createDisplayNameSection = (t: Translator) =>
     const error = errors.displayName
 
     const toggleEditing = () => {
+      if (readOnly) return
       if (!editing && !manualOverride) {
         const target = derived || previewValue || ''
         setValue('displayName', target)
@@ -1001,11 +1009,13 @@ export const createDisplayNameSection = (t: Translator) =>
     }
 
     const handleChange = (event: React.ChangeEvent<HTMLInputElement>) => {
+      if (readOnly) return
       if (!manualOverride) setManualOverride(true)
       setValue('displayName', event.target.value)
     }
 
     const handleReset = () => {
+      if (readOnly) return
       setManualOverride(false)
       setEditing(false)
     }
@@ -1017,7 +1027,7 @@ export const createDisplayNameSection = (t: Translator) =>
             <div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
               {t('customers.people.form.displayNamePreview')}
             </div>
-            {editing ? (
+            {editing && !readOnly ? (
               <div className="mt-2 space-y-2">
                 <Input
                   value={currentValue}
@@ -1030,21 +1040,23 @@ export const createDisplayNameSection = (t: Translator) =>
               <div className="mt-1 break-words text-base font-medium">{previewValue || placeholder}</div>
             )}
           </div>
-          <Button type="button" variant="ghost" size="sm" onClick={toggleEditing}>
-            {editing ? (
-              <>
-                <Check className="mr-2 h-4 w-4" />
-                {t('customers.people.form.displayName.done')}
-              </>
-            ) : (
-              <>
-                <Pencil className="mr-2 h-4 w-4" />
-                {t('customers.people.form.displayName.edit')}
-              </>
-            )}
-          </Button>
+          {!readOnly ? (
+            <Button type="button" variant="ghost" size="sm" onClick={toggleEditing}>
+              {editing ? (
+                <>
+                  <Check className="mr-2 h-4 w-4" />
+                  {t('customers.people.form.displayName.done')}
+                </>
+              ) : (
+                <>
+                  <Pencil className="mr-2 h-4 w-4" />
+                  {t('customers.people.form.displayName.edit')}
+                </>
+              )}
+            </Button>
+          ) : null}
         </div>
-        {manualOverride ? (
+        {manualOverride && !readOnly ? (
           <div className="mt-3">
             <Button type="button" variant="ghost" size="sm" onClick={handleReset} disabled={!derived}>
               {t('customers.people.form.displayName.reset')}
@@ -1094,12 +1106,12 @@ function PersonDisplayNameInput({
         aria-invalid={error ? true : undefined}
         disabled={disabled}
       />
-      {isDerivedDisplayName(current, first, last) ? null : (
+      {disabled || isDerivedDisplayName(current, first, last) ? null : (
         <Button
           type="button"
           variant="ghost"
           size="sm"
-          disabled={disabled || !deriveDisplayName(first, last)}
+          disabled={!deriveDisplayName(first, last)}
           onClick={() => setValue(deriveDisplayName(first, last))}
         >
           {t('customers.people.form.displayName.reset')}
@@ -1450,12 +1462,13 @@ export const createCompanyFormSchema = (options?: Pick<CustomerFormFieldOptions,
 export const createCompanyFormFields = (t: Translator, options?: CustomerFormFieldOptions): CrudField[] => {
   const defaultCountryIso2 = options?.defaultCountryIso2
   const phoneCountries = options?.phoneCountries
+  const canManageDictionaries = options?.canManageDictionaries !== false
   const dictionaryFields: CrudField[] = companyDictionaryFieldDefinitions.map((definition) => ({
     id: definition.id,
     label: t(definition.labelKey),
     type: 'custom',
     layout: definition.layout ?? 'third',
-    component: ({ value, setValue, values, labelId }: CrudCustomFieldRenderProps) => (
+    component: ({ value, setValue, values, disabled, labelId }: CrudCustomFieldRenderProps) => (
       <DictionarySelectField
         ariaLabelledBy={labelId}
         organizationId={readRecordOrganizationId(values)}
@@ -1463,6 +1476,9 @@ export const createCompanyFormFields = (t: Translator, options?: CustomerFormFie
         value={typeof value === 'string' ? value : undefined}
         onChange={(next) => setValue(next)}
         labels={buildDictionaryLabels(t, definition)}
+        disabled={disabled}
+        allowInlineCreate={canManageDictionaries && !disabled}
+        showManage={canManageDictionaries && !disabled}
       />
     ),
   }))
@@ -1895,6 +1911,7 @@ const buildIndustryLabels = (t: Translator): DictionarySelectLabels => ({
 
 export const createCompanyEditFields = (t: Translator, options?: CustomerFormFieldOptions): CrudField[] => {
   const baseFields = createCompanyFormFields(t, options)
+  const canManageDictionaries = options?.canManageDictionaries !== false
   const industryLabels = buildIndustryLabels(t)
 
   return baseFields.map((field) => {
@@ -1904,7 +1921,7 @@ export const createCompanyEditFields = (t: Translator, options?: CustomerFormFie
         label: t('customers.companies.detail.fields.industry', 'Industry'),
         type: 'custom',
         layout: 'half',
-        component: ({ value, setValue, values, labelId }: CrudCustomFieldRenderProps) => (
+        component: ({ value, setValue, values, disabled, labelId }: CrudCustomFieldRenderProps) => (
           <DictionarySelectField
             ariaLabelledBy={labelId}
             organizationId={readRecordOrganizationId(values)}
@@ -1912,6 +1929,9 @@ export const createCompanyEditFields = (t: Translator, options?: CustomerFormFie
             value={typeof value === 'string' ? value : undefined}
             onChange={(next) => setValue(next)}
             labels={industryLabels}
+            disabled={disabled}
+            allowInlineCreate={canManageDictionaries && !disabled}
+            showManage={canManageDictionaries && !disabled}
           />
         ),
       } as CrudField

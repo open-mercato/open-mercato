@@ -44,6 +44,7 @@ function createKyselyStub() {
   chain.onConflict = jest.fn(() => chain)
   chain.returning = jest.fn(() => chain)
   chain.executeTakeFirst = jest.fn(async () => undefined)
+  chain.executeTakeFirstOrThrow = jest.fn(async () => ({ count: '0' }))
   chain.execute = jest.fn(async () => [])
   return {
     selectFrom: jest.fn(() => chain),

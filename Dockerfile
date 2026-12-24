@@ -33,8 +33,10 @@ FROM node:24-alpine AS builder
 # Module registration is generated at build time; keep OSS defaults disabled.
 ARG OM_ENABLE_ENTERPRISE_MODULES=false
 ARG OM_ENABLE_ENTERPRISE_MODULES_BACKUPS=false
+ARG OM_ENABLE_ENTERPRISE_MODULES_APM=false
 ENV OM_ENABLE_ENTERPRISE_MODULES=${OM_ENABLE_ENTERPRISE_MODULES} \
-    OM_ENABLE_ENTERPRISE_MODULES_BACKUPS=${OM_ENABLE_ENTERPRISE_MODULES_BACKUPS}
+    OM_ENABLE_ENTERPRISE_MODULES_BACKUPS=${OM_ENABLE_ENTERPRISE_MODULES_BACKUPS} \
+    OM_ENABLE_ENTERPRISE_MODULES_APM=${OM_ENABLE_ENTERPRISE_MODULES_APM}
 
 ARG NEXT_PUBLIC_DOCUMENTS_COLLAB_URL
 
@@ -86,6 +88,7 @@ COPY tsconfig.base.json tsconfig.json ./
 COPY apps/design/package.json ./apps/design/
 COPY apps/docs/package.json ./apps/docs/
 COPY apps/mercato/package.json ./apps/mercato/
+COPY apps/storefront/package.json ./apps/storefront/
 COPY packages/ai-assistant/package.json ./packages/ai-assistant/
 COPY packages/assisted-selling/package.json ./packages/assisted-selling/
 COPY packages/availability/package.json ./packages/availability/
@@ -115,10 +118,8 @@ COPY packages/enterprise-search-gcp-vertex-ai-search/package.json ./packages/ent
 COPY packages/vector-store-pgvector/package.json ./packages/vector-store-pgvector/
 COPY packages/vector-store-qdrant/package.json ./packages/vector-store-qdrant/
 COPY packages/scheduler-provider-bullmq/package.json ./packages/scheduler-provider-bullmq/
-COPY packages/scheduler-trigger-bullmq/package.json ./packages/scheduler-trigger-bullmq/
 COPY packages/scheduler-provider-local/package.json ./packages/scheduler-provider-local/
 COPY packages/scheduler-provider-postgres/package.json ./packages/scheduler-provider-postgres/
-COPY packages/scheduler-trigger-postgres/package.json ./packages/scheduler-trigger-postgres/
 COPY packages/event-transport-provider-postgres/package.json ./packages/event-transport-provider-postgres/
 COPY packages/event-transport-provider-nats/package.json ./packages/event-transport-provider-nats/
 COPY packages/carrier-inpost/package.json ./packages/carrier-inpost/
@@ -152,6 +153,7 @@ COPY packages/enterprise-cache-provider-aws-elasticache/package.json ./packages/
 COPY packages/enterprise-cache-provider-azure-managed-redis/package.json ./packages/enterprise-cache-provider-azure-managed-redis/
 COPY packages/enterprise-cache-provider-google-memorystore/package.json ./packages/enterprise-cache-provider-google-memorystore/
 COPY packages/enterprise-cache-provider-managed-kit/package.json ./packages/enterprise-cache-provider-managed-kit/
+COPY packages/enterprise-elevenlabs/package.json ./packages/enterprise-elevenlabs/
 COPY packages/enterprise-event-transport-kafka/package.json ./packages/enterprise-event-transport-kafka/
 COPY packages/enterprise-kafka-kit/package.json ./packages/enterprise-kafka-kit/
 COPY packages/enterprise-kms-driver-aws/package.json ./packages/enterprise-kms-driver-aws/
@@ -182,6 +184,7 @@ COPY packages/gateway-tpay/package.json ./packages/gateway-tpay/
 COPY packages/google-auth/package.json ./packages/google-auth/
 COPY packages/guided-tours/package.json ./packages/guided-tours/
 COPY packages/gus-regon/package.json ./packages/gus-regon/
+COPY packages/inbox-ops/package.json ./packages/inbox-ops/
 COPY packages/enterprise-ocr-provider-antigravity/package.json ./packages/enterprise-ocr-provider-antigravity/
 COPY packages/enterprise-ocr-provider-azure/package.json ./packages/enterprise-ocr-provider-azure/
 COPY packages/enterprise-ocr-provider-claude/package.json ./packages/enterprise-ocr-provider-claude/
@@ -274,8 +277,10 @@ FROM node:24-alpine AS dev-build
 # Module registration is generated at build time; keep OSS defaults disabled.
 ARG OM_ENABLE_ENTERPRISE_MODULES=false
 ARG OM_ENABLE_ENTERPRISE_MODULES_BACKUPS=false
+ARG OM_ENABLE_ENTERPRISE_MODULES_APM=false
 ENV OM_ENABLE_ENTERPRISE_MODULES=${OM_ENABLE_ENTERPRISE_MODULES} \
-    OM_ENABLE_ENTERPRISE_MODULES_BACKUPS=${OM_ENABLE_ENTERPRISE_MODULES_BACKUPS}
+    OM_ENABLE_ENTERPRISE_MODULES_BACKUPS=${OM_ENABLE_ENTERPRISE_MODULES_BACKUPS} \
+    OM_ENABLE_ENTERPRISE_MODULES_APM=${OM_ENABLE_ENTERPRISE_MODULES_APM}
 
 ENV NODE_ENV=development     NEXT_TELEMETRY_DISABLED=1     TURBO_CACHE_DIR=/app/node_modules/.cache/turbo
 
@@ -313,6 +318,7 @@ COPY tsconfig.base.json tsconfig.json ./
 COPY apps/design/package.json ./apps/design/
 COPY apps/docs/package.json ./apps/docs/
 COPY apps/mercato/package.json ./apps/mercato/
+COPY apps/storefront/package.json ./apps/storefront/
 COPY packages/ai-assistant/package.json ./packages/ai-assistant/
 COPY packages/assisted-selling/package.json ./packages/assisted-selling/
 COPY packages/availability/package.json ./packages/availability/
@@ -342,10 +348,8 @@ COPY packages/enterprise-search-gcp-vertex-ai-search/package.json ./packages/ent
 COPY packages/vector-store-pgvector/package.json ./packages/vector-store-pgvector/
 COPY packages/vector-store-qdrant/package.json ./packages/vector-store-qdrant/
 COPY packages/scheduler-provider-bullmq/package.json ./packages/scheduler-provider-bullmq/
-COPY packages/scheduler-trigger-bullmq/package.json ./packages/scheduler-trigger-bullmq/
 COPY packages/scheduler-provider-local/package.json ./packages/scheduler-provider-local/
 COPY packages/scheduler-provider-postgres/package.json ./packages/scheduler-provider-postgres/
-COPY packages/scheduler-trigger-postgres/package.json ./packages/scheduler-trigger-postgres/
 COPY packages/event-transport-provider-postgres/package.json ./packages/event-transport-provider-postgres/
 COPY packages/event-transport-provider-nats/package.json ./packages/event-transport-provider-nats/
 COPY packages/carrier-inpost/package.json ./packages/carrier-inpost/
@@ -379,6 +383,7 @@ COPY packages/enterprise-cache-provider-aws-elasticache/package.json ./packages/
 COPY packages/enterprise-cache-provider-azure-managed-redis/package.json ./packages/enterprise-cache-provider-azure-managed-redis/
 COPY packages/enterprise-cache-provider-google-memorystore/package.json ./packages/enterprise-cache-provider-google-memorystore/
 COPY packages/enterprise-cache-provider-managed-kit/package.json ./packages/enterprise-cache-provider-managed-kit/
+COPY packages/enterprise-elevenlabs/package.json ./packages/enterprise-elevenlabs/
 COPY packages/enterprise-event-transport-kafka/package.json ./packages/enterprise-event-transport-kafka/
 COPY packages/enterprise-kafka-kit/package.json ./packages/enterprise-kafka-kit/
 COPY packages/enterprise-kms-driver-aws/package.json ./packages/enterprise-kms-driver-aws/
@@ -409,6 +414,7 @@ COPY packages/gateway-tpay/package.json ./packages/gateway-tpay/
 COPY packages/google-auth/package.json ./packages/google-auth/
 COPY packages/guided-tours/package.json ./packages/guided-tours/
 COPY packages/gus-regon/package.json ./packages/gus-regon/
+COPY packages/inbox-ops/package.json ./packages/inbox-ops/
 COPY packages/enterprise-ocr-provider-antigravity/package.json ./packages/enterprise-ocr-provider-antigravity/
 COPY packages/enterprise-ocr-provider-azure/package.json ./packages/enterprise-ocr-provider-azure/
 COPY packages/enterprise-ocr-provider-claude/package.json ./packages/enterprise-ocr-provider-claude/
@@ -489,8 +495,10 @@ FROM recovery-tools AS dev
 # Module registration is generated at build time; keep OSS defaults disabled.
 ARG OM_ENABLE_ENTERPRISE_MODULES=false
 ARG OM_ENABLE_ENTERPRISE_MODULES_BACKUPS=false
+ARG OM_ENABLE_ENTERPRISE_MODULES_APM=false
 ENV OM_ENABLE_ENTERPRISE_MODULES=${OM_ENABLE_ENTERPRISE_MODULES} \
-    OM_ENABLE_ENTERPRISE_MODULES_BACKUPS=${OM_ENABLE_ENTERPRISE_MODULES_BACKUPS}
+    OM_ENABLE_ENTERPRISE_MODULES_BACKUPS=${OM_ENABLE_ENTERPRISE_MODULES_BACKUPS} \
+    OM_ENABLE_ENTERPRISE_MODULES_APM=${OM_ENABLE_ENTERPRISE_MODULES_APM}
 
 ENV NODE_ENV=development     NEXT_TELEMETRY_DISABLED=1     TURBO_CACHE_DIR=/app/node_modules/.cache/turbo
 
@@ -532,10 +540,8 @@ COPY --from=dev-build /app/packages/fulltext-meilisearch/dist /opt/prebuilt/dist
 COPY --from=dev-build /app/packages/vector-store-pgvector/dist /opt/prebuilt/dist/vector-store-pgvector
 COPY --from=dev-build /app/packages/vector-store-qdrant/dist /opt/prebuilt/dist/vector-store-qdrant
 COPY --from=dev-build /app/packages/scheduler-provider-bullmq/dist /opt/prebuilt/dist/scheduler-provider-bullmq
-COPY --from=dev-build /app/packages/scheduler-trigger-bullmq/dist /opt/prebuilt/dist/scheduler-trigger-bullmq
 COPY --from=dev-build /app/packages/scheduler-provider-local/dist /opt/prebuilt/dist/scheduler-provider-local
 COPY --from=dev-build /app/packages/scheduler-provider-postgres/dist /opt/prebuilt/dist/scheduler-provider-postgres
-COPY --from=dev-build /app/packages/scheduler-trigger-postgres/dist /opt/prebuilt/dist/scheduler-trigger-postgres
 COPY --from=dev-build /app/packages/content/dist /opt/prebuilt/dist/content
 COPY --from=dev-build /app/packages/checkout/dist /opt/prebuilt/dist/checkout
 COPY --from=dev-build /app/packages/assisted-selling/dist /opt/prebuilt/dist/assisted-selling
@@ -543,6 +549,7 @@ COPY --from=dev-build /app/packages/availability/dist /opt/prebuilt/dist/availab
 COPY --from=dev-build /app/packages/cart/dist /opt/prebuilt/dist/cart
 COPY --from=dev-build /app/packages/customer-groups/dist /opt/prebuilt/dist/customer-groups
 COPY --from=dev-build /app/packages/ecommerce/dist /opt/prebuilt/dist/ecommerce
+COPY --from=dev-build /app/packages/inbox-ops/dist /opt/prebuilt/dist/inbox-ops
 COPY --from=dev-build /app/packages/ledger/dist /opt/prebuilt/dist/ledger
 COPY --from=dev-build /app/packages/promotions/dist /opt/prebuilt/dist/promotions
 COPY --from=dev-build /app/packages/events/dist /opt/prebuilt/dist/events

@@ -163,6 +163,7 @@ export async function invalidateOrganizationScopeCacheForTenant(
 // dropped with the request object by the GC.
 const ORG_SCOPE_REQUEST_MEMO_SYMBOL = Symbol.for('@open-mercato/core/directory/orgScopeRequestMemo')
 const FEATURE_SCOPE_REQUEST_MEMO_SYMBOL = Symbol.for('@open-mercato/core/directory/featureScopeRequestMemo')
+const FEATURE_REJECTED_SCOPES_SYMBOL = Symbol.for('@open-mercato/core/directory/featureRejectedScopes')
 
 function getGlobalRequestWeakMap<V>(symbol: symbol): WeakMap<object, V> {
   const store = globalThis as Record<symbol, WeakMap<object, V> | undefined>
@@ -174,14 +175,29 @@ function getGlobalRequestWeakMap<V>(symbol: symbol): WeakMap<object, V> {
   return map
 }
 
-// Keep per-request WeakMaps on globalThis via Symbol.for so bindings written by
-// one bundled Next.js/Turbopack server chunk (e.g. DI `organizationScopeService`)
-// are visible to `resolveOrganizationScopeForRequest` in another chunk (e.g.
-// CRUD route handlers).
+function getGlobalWeakSet<T extends object>(symbol: symbol): WeakSet<T> {
+  const store = globalThis as Record<symbol, WeakSet<T> | undefined>
+  let set = store[symbol]
+  if (!set) {
+    set = new WeakSet<T>()
+    store[symbol] = set
+  }
+  return set
+}
+
+// Keep per-request WeakMaps/WeakSets on globalThis via Symbol.for so bindings
+// written by one bundled Next.js/Turbopack server chunk (e.g. DI
+// `organizationScopeService`) are visible to `resolveOrganizationScopeForRequest`
+// and `isSelectionRejectedByFeatureScope` in another chunk (e.g. route handlers).
 const orgScopeRequestMemo = getGlobalRequestWeakMap<Map<string, Promise<OrganizationScope>>>(
   ORG_SCOPE_REQUEST_MEMO_SYMBOL,
 )
 const aclErrorScopes = new WeakSet<OrganizationScope>()
+const featureRejectedScopes = getGlobalWeakSet<OrganizationScope>(FEATURE_REJECTED_SCOPES_SYMBOL)
+
+export function isSelectionRejectedByFeatureScope(scope: OrganizationScope | null | undefined): boolean {
+  return Boolean(scope && featureRejectedScopes.has(scope))
+}
 
 type BoundFeatureScope = {
   userId: string
@@ -506,6 +522,49 @@ function resolveOptionalScopeDependency<T>(container: AwilixContainer, name: str
   }
 }
 
+function narrowScopeToBoundFeatureScope(
+  scope: OrganizationScope,
+  boundFeatureScope: BoundFeatureScope | null,
+  rawSelected: string | null,
+): OrganizationScope {
+  if (!boundFeatureScope) return scope
+  if (scope.tenantId !== boundFeatureScope.scope.tenantId) return scope
+  const boundAllowedIds = boundFeatureScope.scope.allowedIds
+  if (!Array.isArray(boundAllowedIds)) return scope
+
+  const nextAllowedIds = intersectAllowedOrganizationIds(scope.allowedIds, boundAllowedIds)
+  const allowedSet = new Set(nextAllowedIds)
+  const normalizedRequestedSelection = normalizeOrganizationId(rawSelected)
+  const explicitConcreteSelection = normalizedRequestedSelection !== null
+    && !isAllOrganizationsSelection(normalizedRequestedSelection)
+      ? normalizedRequestedSelection
+      : null
+  const nextSelectedId = scope.selectedId && allowedSet.has(scope.selectedId) ? scope.selectedId : null
+  const rejectedByBaseScope = scope.selectionRejected === true
+    || (explicitConcreteSelection !== null && scope.selectedId !== explicitConcreteSelection)
+  const rejectedByFeatureScope = !rejectedByBaseScope
+    && explicitConcreteSelection !== null
+    && nextSelectedId !== explicitConcreteSelection
+  const selectionRejected = rejectedByBaseScope || rejectedByFeatureScope
+  const nextFilterIds = selectionRejected && explicitConcreteSelection !== null
+    ? []
+    : Array.isArray(scope.filterIds)
+      ? scope.filterIds.filter((id) => allowedSet.has(id))
+      : [...nextAllowedIds]
+
+  const nextScope: OrganizationScope = {
+    ...scope,
+    selectedId: nextSelectedId,
+    filterIds: nextFilterIds,
+    allowedIds: nextAllowedIds,
+    ...(selectionRejected ? { selectionRejected: true } : {}),
+  }
+  if (rejectedByFeatureScope) {
+    featureRejectedScopes.add(nextScope)
+  }
+  return nextScope
+}
+
 export async function resolveOrganizationScopeForRequest({
   container,
   auth,
@@ -548,12 +607,18 @@ export async function resolveOrganizationScopeForRequest({
       }
     }
     const fallbackSelected = normalizeOrganizationId(selectedId ?? auth.orgId ?? null)
-    return {
+    const fallbackTenantId = normalizeString(auth.tenantId)
+    const fallbackScope: OrganizationScope = {
       selectedId: fallbackSelected,
       filterIds: fallbackSelected ? [fallbackSelected] : null,
       allowedIds: fallbackSelected ? [fallbackSelected] : null,
-      tenantId: normalizeString(auth.tenantId),
+      tenantId: fallbackTenantId,
     }
+    return narrowScopeToBoundFeatureScope(
+      fallbackScope,
+      getFeatureScopeForRequest(request, auth.sub, fallbackTenantId),
+      rawSelected,
+    )
   }
 
   const actorTenantField = (auth as { actorTenantId?: string | null }).actorTenantId
@@ -605,10 +670,14 @@ export async function resolveOrganizationScopeForRequest({
       })
     : null
 
+  const boundFeatureScopeForSelected = getFeatureScopeForRequest(request, auth.sub, effectiveTenantId)
+
   const requestMemo = getRequestScopeMemo(request)
   if (requestMemo && cacheKey) {
     const memoized = requestMemo.get(cacheKey)
-    if (memoized) return memoized
+    if (memoized) {
+      return narrowScopeToBoundFeatureScope(await memoized, boundFeatureScopeForSelected, rawSelected)
+    }
   }
 
   const resolveScope = (): Promise<OrganizationScope> => runOnPrimary(async (): Promise<OrganizationScope> => {
@@ -658,10 +727,10 @@ export async function resolveOrganizationScopeForRequest({
   if (requestMemo && cacheKey) {
     const pending = resolveScope()
     requestMemo.set(cacheKey, pending)
-    return pending
+    return narrowScopeToBoundFeatureScope(await pending, boundFeatureScopeForSelected, rawSelected)
   }
 
-  return resolveScope()
+  return narrowScopeToBoundFeatureScope(await resolveScope(), boundFeatureScopeForSelected, rawSelected)
 }
 
 export type FeatureCheckContext = {
@@ -883,33 +952,51 @@ export async function resolveFeatureCheckContext({
   if (
     auth?.sub
     && request
-    && scope.selectedId === null
     && scope.tenantId
     && Array.isArray(requiredFeatures)
     && requiredFeatures.length > 0
   ) {
-    const em = container.resolve<EntityManager>('em')
-    const rbac = container.resolve<RbacService>('rbacService')
-    const approvedOrganizationIds = await resolveFeatureScopedOrganizationIds({
-      em,
-      rbac,
-      subject: auth.sub,
-      tenantId: scope.tenantId,
-      organizationIds: scope.filterIds ?? null,
-      requiredFeatures,
-      legacyFeatureSets,
-    })
-    if (approvedOrganizationIds) {
-      scope = {
-        ...scope,
-        selectedId: null,
-        filterIds: approvedOrganizationIds,
-        allowedIds: approvedOrganizationIds,
+    const em = resolveOptionalScopeDependency<EntityManager>(container, 'em')
+    const rbac = resolveOptionalScopeDependency<RbacService>(container, 'rbacService')
+    const hasEmptyAllowedScope = Array.isArray(scope.allowedIds) && scope.allowedIds.length === 0
+    if (em && rbac && typeof rbac.resolveFeatureOrganizationAccess === 'function' && !hasEmptyAllowedScope) {
+      const approvedOrganizationIds = await resolveFeatureScopedOrganizationIds({
+        em,
+        rbac,
+        subject: auth.sub,
         tenantId: scope.tenantId,
+        organizationIds: scope.allowedIds ?? null,
+        requiredFeatures,
+        legacyFeatureSets,
+      })
+      if (approvedOrganizationIds) {
+        const nextAllowedIds = intersectAllowedOrganizationIds(scope.allowedIds, approvedOrganizationIds)
+        const approvedSet = new Set(nextAllowedIds)
+        const selectedRejectedByFeature = scope.selectedId !== null && !approvedSet.has(scope.selectedId)
+        const rejectedOnlyByFeature = !scope.selectionRejected && selectedRejectedByFeature
+        const nextSelectedId = scope.selectedId && approvedSet.has(scope.selectedId) ? scope.selectedId : null
+        const nextFilterIds = selectedRejectedByFeature
+          ? []
+          : Array.isArray(scope.filterIds)
+            ? scope.filterIds.filter((id) => approvedSet.has(id))
+            : [...nextAllowedIds]
+        scope = {
+          ...scope,
+          selectedId: nextSelectedId,
+          filterIds: nextFilterIds,
+          allowedIds: nextAllowedIds,
+          tenantId: scope.tenantId,
+          ...(selectedRejectedByFeature ? { selectionRejected: true } : {}),
+        }
+        if (rejectedOnlyByFeature) {
+          featureRejectedScopes.add(scope)
+        }
+        if (!organizationId) organizationId = resolveFeatureCheckOrganizationId(scope, auth)
       }
-      if (!organizationId) organizationId = resolveFeatureCheckOrganizationId(scope, auth)
     }
-    bindFeatureScopeToRequest(request, { userId: auth.sub, scope, organizationId })
+    if (selectedId === undefined) {
+      bindFeatureScopeToRequest(request, { userId: auth.sub, scope, organizationId })
+    }
   }
 
   return { organizationId, scope, allowedOrganizationIds: scope.allowedIds ?? null }

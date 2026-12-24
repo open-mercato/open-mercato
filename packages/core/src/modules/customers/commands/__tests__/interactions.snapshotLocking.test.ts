@@ -249,6 +249,7 @@ describe('customers.interactions.update locked snapshots', () => {
     const makeContext = (commandIndex: number): CommandRuntimeContext => {
       const em = makeEm(commandIndex)
       const container = {
+        hasRegistration: (token: string) => ['em', 'actionLogService', 'dataEngine', 'eventBus', 'organizationHierarchyService', 'tenantEncryptionService'].includes(token),
         resolve: (token: string) => {
           if (token === 'em') return em
           if (token === 'actionLogService') return actionLogService

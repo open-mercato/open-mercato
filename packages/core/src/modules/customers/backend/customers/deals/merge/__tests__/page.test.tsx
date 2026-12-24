@@ -520,6 +520,21 @@ describe('DealMergeForm', () => {
     expect(onSubmit).not.toHaveBeenCalled()
   })
 
+  it('refuses a decimal custom probability instead of rewriting it', async () => {
+    const preview = buildPreview()
+    preview.left.fields.probability = 10
+    preview.right.fields.probability = 20
+    const { onSubmit } = renderForm({ preview })
+    const probabilityRow = row('probability')
+
+    fireEvent.click(within(probabilityRow).getByRole('button', { name: 'New value' }))
+    fireEvent.change(within(probabilityRow).getByRole('textbox'), { target: { value: '7.5' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Merge deals' }))
+
+    expect(await within(row('probability')).findByText('Probability must be a whole number between 0 and 100')).toBeTruthy()
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
   it('keeps field choices when the preview is refreshed and drops only resolved differences', () => {
     const props = {
       customFieldDefinitions: [],

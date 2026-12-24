@@ -54,6 +54,7 @@
   "communication_channels.errors.selectOrganizationToConnect": "Select an organization to connect a channel",
   "communication_channels.errors.sendAdapterUnavailable": "The provider for this channel is unavailable.",
   "communication_channels.errors.sendBodyRequired": "Either body.plain or body.html is required",
+  "communication_channels.errors.sendBodyTooLong": "Message body exceeds the maximum length of {max} characters.",
   "communication_channels.errors.sendDisconnected": "This channel is disconnected and cannot send messages.",
   "communication_channels.errors.sendNotConnected": "Channel is in status '{status}' (not connected)",
   "communication_channels.errors.sendOwnChannel": "You can only send through channels you own",

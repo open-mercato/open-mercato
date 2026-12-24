@@ -215,6 +215,28 @@ describe('SmtpChannelAdapter.sendMessage', () => {
     }))
   })
 
+  it('carries the temporarily refused recipients so the hub can retry them', async () => {
+    stubTransport({
+      async send() {
+        return {
+          messageId: '<partial@example.com>',
+          response: '250 OK',
+          accepted: ['one@example.com'],
+          rejected: ['two@example.com'],
+          rejectedTransient: ['two@example.com'],
+        }
+      },
+    })
+    const result = await getSmtpChannelAdapter().sendMessage({
+      credentials,
+      scope,
+      content: { text: 'Body' },
+      metadata: { to: 'one@example.com, two@example.com', subject: 'Welcome' },
+    })
+
+    expect(result.metadata).toEqual(expect.objectContaining({ rejectedTransient: ['two@example.com'] }))
+  })
+
   it('reports a fully accepted multi-recipient send as sent and carries the accepted list', async () => {
     stubTransport({
       async send() {
@@ -319,5 +341,57 @@ describe('SmtpChannelAdapter outbound-only surface', () => {
       to: ['someone@example.com'],
       subject: 'Welcome',
     }))
+  })
+})
+
+describe('SmtpChannelAdapter header sanitization', () => {
+  const originalEnv = process.env
+
+  beforeEach(() => {
+    process.env = { ...originalEnv }
+    delete process.env.SMTP_PASSWORD
+  })
+
+  afterEach(() => {
+    process.env = originalEnv
+    setSmtpTransport(null)
+  })
+
+  it('AC-1: strips CR/LF from caller-supplied from, replyTo and subject before they reach the SMTP transport', async () => {
+    const { sent } = stubTransport()
+    const adapter = getSmtpChannelAdapter()
+    const converted = await adapter.convertOutbound({
+      body: 'Body',
+      bodyFormat: 'text',
+      channelMetadata: {
+        to: 'recipient@example.com',
+        subject: 'Hello\r\nBcc: attacker@evil.example',
+        from: 'sender@example.com\r\nBcc: attacker@evil.example',
+        replyTo: 'reply@example.com\r\nX-Injected: 1',
+      },
+    })
+    expect(converted.metadata).toEqual(expect.objectContaining({
+      from: 'sender@example.com Bcc: attacker@evil.example',
+      replyTo: 'reply@example.com X-Injected: 1',
+      subject: 'Hello Bcc: attacker@evil.example',
+    }))
+
+    const result = await adapter.sendMessage({
+      credentials,
+      scope,
+      content: { text: 'Body' },
+      metadata: {
+        to: 'recipient@example.com',
+        subject: 'Hello\r\nBcc: attacker@evil.example',
+        from: 'sender@example.com\r\nBcc: attacker@evil.example',
+        replyTo: 'reply@example.com\r\nX-Injected: 1',
+      },
+    })
+
+    expect(result.status).toBe('sent')
+    const message = sent[0].message
+    for (const value of [message.from, message.replyTo, message.subject]) {
+      expect(value).not.toMatch(/[\r\n]/)
+    }
   })
 })

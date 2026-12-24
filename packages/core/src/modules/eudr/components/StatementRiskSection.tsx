@@ -2,10 +2,13 @@
 
 import * as React from 'react'
 import Link from 'next/link'
+import { useRouter } from 'next/navigation'
 import { AlertTriangle, ArrowRight, ShieldCheck } from 'lucide-react'
 import { resolveCountryName } from '@open-mercato/shared/lib/location/countries'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { useEudrPermissions } from './useEudrPermissions'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
+import { CollapsibleSection } from '@open-mercato/ui/backend/SectionHeader'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
@@ -90,6 +93,8 @@ export function StatementRiskSection({
 }: StatementRiskSectionProps) {
   const translate = useT()
   const locale = useLocale()
+  const router = useRouter()
+  const { canManageRisk } = useEudrPermissions()
   const [historyRows, setHistoryRows] = React.useState<RiskHistoryRow[]>([])
   const [historyLoading, setHistoryLoading] = React.useState(false)
   const [historyError, setHistoryError] = React.useState<string | null>(null)
@@ -129,7 +134,19 @@ export function StatementRiskSection({
     {
       accessorKey: 'assessedAt',
       header: translate('eudr.risk.history.columns.assessedAt'),
-      cell: ({ row }) => formatDate(row.original.assessedAt, translate('eudr.common.empty'), locale),
+      cell: ({ row }) => {
+        const date = formatDate(row.original.assessedAt, translate('eudr.common.empty'), locale)
+        if (!canManageRisk) return date
+        return (
+          <Link
+            href={`/backend/eudr/risk-assessments/${row.original.id}`}
+            className="font-medium hover:underline"
+            onClick={(event) => event.stopPropagation()}
+          >
+            {date}
+          </Link>
+        )
+      },
     },
     {
       accessorKey: 'conclusion',
@@ -149,21 +166,20 @@ export function StatementRiskSection({
         </StatusBadge>
       ),
     },
-  ], [locale, translate])
+  ], [canManageRisk, locale, translate])
 
   return (
-    <section className="space-y-4 rounded-lg border border-border bg-card p-4">
+    <section id="statement-risk" className="scroll-mt-20 space-y-3 rounded-lg border border-border bg-card p-4">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-        <div className="space-y-1">
-          <h2 className="text-lg font-semibold">{translate('eudr.risk.statementSection.title')}</h2>
-          <p className="text-sm text-muted-foreground">{translate('eudr.risk.statementSection.description')}</p>
-        </div>
-        <Button asChild>
-          <Link href={assessHref} onClick={onAssess}>
-            <ShieldCheck className="size-4" aria-hidden="true" />
-            {latestRisk ? translate('eudr.risk.statementSection.reassess') : translate('eudr.risk.statementSection.assess')}
-          </Link>
-        </Button>
+        <h2 className="text-base font-semibold">{translate('eudr.risk.statementSection.title')}</h2>
+        {canManageRisk ? (
+          <Button asChild type="button" size="sm" variant="outline">
+            <Link href={assessHref} onClick={onAssess}>
+              <ShieldCheck className="size-4" aria-hidden="true" />
+              {latestRisk ? translate('eudr.risk.statementSection.reassess') : translate('eudr.risk.statementSection.assess')}
+            </Link>
+          </Button>
+        ) : null}
       </div>
 
       {!latestRisk ? (
@@ -171,7 +187,7 @@ export function StatementRiskSection({
           size="sm"
           variant="subtle"
           title={translate('eudr.risk.statementSection.emptyTitle')}
-          description={translate('eudr.risk.statementSection.emptyDescription')}
+          description={canManageRisk ? translate('eudr.risk.statementSection.emptyDescription') : undefined}
         />
       ) : (
         <div className="space-y-3">
@@ -203,14 +219,10 @@ export function StatementRiskSection({
               ))}
             </div>
           ) : null}
-          {latestRiskId ? (
+          {canManageRisk && latestRiskId ? (
             <div className="flex flex-wrap items-center gap-3 text-sm">
               <Link href={`/backend/eudr/risk-assessments/${latestRiskId}`} className="inline-flex items-center gap-1 font-medium hover:underline">
                 {translate('eudr.risk.statementSection.viewAssessment')}
-                <ArrowRight className="size-3.5" aria-hidden="true" />
-              </Link>
-              <Link href={assessHref} onClick={onAssess} className="inline-flex items-center gap-1 font-medium hover:underline">
-                {translate('eudr.risk.statementSection.reassess')}
                 <ArrowRight className="size-3.5" aria-hidden="true" />
               </Link>
             </div>
@@ -218,23 +230,19 @@ export function StatementRiskSection({
         </div>
       )}
 
-      <DataTable<RiskHistoryRow>
-        title={translate('eudr.risk.history.title')}
-        titleHeadingLevel={2}
-        columns={historyColumns}
-        data={historyRows}
-        isLoading={historyLoading}
-        error={historyError}
-        emptyState={(
-          <EmptyState
-            size="sm"
-            variant="subtle"
-            title={translate('eudr.risk.history.empty')}
+      {historyRows.length > 0 || historyError ? (
+        <CollapsibleSection title={translate('eudr.risk.history.title')} defaultCollapsed={!historyError}>
+          <DataTable<RiskHistoryRow>
+            embedded
+            columns={historyColumns}
+            data={historyRows}
+            isLoading={historyLoading}
+            error={historyError}
+            perspective={{ tableId: 'eudr.statements.detail.risk_history' }}
+            onRowClick={canManageRisk ? (row) => router.push(`/backend/eudr/risk-assessments/${row.id}`) : undefined}
           />
-        )}
-        perspective={{ tableId: 'eudr.statements.detail.risk_history' }}
-        disableRowClick
-      />
+        </CollapsibleSection>
+      ) : null}
     </section>
   )
 }

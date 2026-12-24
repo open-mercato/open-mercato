@@ -3,7 +3,8 @@ import { CustomerUser } from '@open-mercato/core/modules/customer_accounts/data/
 
 const mockGetCustomerAuth = jest.fn()
 const mockRequireCustomerFeature = jest.fn()
-const mockEmFindOne = jest.fn()
+const mockFindOneWithDecryption = jest.fn()
+const mockEm = { findOne: jest.fn() }
 const mockSoftDelete = jest.fn()
 const mockRevokeAllUserSessions = jest.fn()
 const mockInvalidateUserCache = jest.fn()
@@ -11,7 +12,7 @@ const mockEmit = jest.fn(async () => undefined)
 
 const mockContainer = {
   resolve: jest.fn((token: string) => {
-    if (token === 'em') return { findOne: mockEmFindOne }
+    if (token === 'em') return mockEm
     if (token === 'customerRbacService') return { loadAcl: async () => ({ isPortalAdmin: true }), invalidateUserCache: mockInvalidateUserCache }
     if (token === 'customerUserService') return { softDelete: mockSoftDelete }
     if (token === 'customerSessionService') return { revokeAllUserSessions: mockRevokeAllUserSessions }
@@ -26,6 +27,10 @@ jest.mock('@open-mercato/core/modules/customer_accounts/lib/customerAuth', () =>
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => mockContainer),
+}))
+
+jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
+  findOneWithDecryption: (...args: unknown[]) => mockFindOneWithDecryption(...args),
 }))
 
 jest.mock('@open-mercato/core/modules/customer_accounts/events', () => ({
@@ -53,7 +58,7 @@ describe('portal DELETE /api/customer_accounts/portal/users/[id]', () => {
   })
 
   it('scopes the target lookup by tenant, organization, and company and passes scope to softDelete', async () => {
-    mockEmFindOne.mockResolvedValue({
+    mockFindOneWithDecryption.mockResolvedValue({
       id: TARGET_ID,
       email: 'member@example.com',
       tenantId: TENANT_ID,
@@ -68,13 +73,20 @@ describe('portal DELETE /api/customer_accounts/portal/users/[id]', () => {
 
     expect(res.status).toBe(200)
     await expect(res.json()).resolves.toEqual({ ok: true })
-    expect(mockEmFindOne).toHaveBeenCalledWith(CustomerUser, {
-      id: TARGET_ID,
-      customerEntityId: COMPANY_ID,
-      tenantId: TENANT_ID,
-      organizationId: ORG_ID,
-      deletedAt: null,
-    })
+    expect(mockFindOneWithDecryption).toHaveBeenCalledWith(
+      mockEm,
+      CustomerUser,
+      {
+        id: TARGET_ID,
+        customerEntityId: COMPANY_ID,
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        deletedAt: null,
+      },
+      undefined,
+      { tenantId: TENANT_ID, organizationId: ORG_ID },
+    )
+    expect(mockEm.findOne).not.toHaveBeenCalled()
     expect(mockSoftDelete).toHaveBeenCalledWith(TARGET_ID, {
       tenantId: TENANT_ID,
       organizationId: ORG_ID,
@@ -84,7 +96,7 @@ describe('portal DELETE /api/customer_accounts/portal/users/[id]', () => {
   })
 
   it('returns 404 without mutating when target user is outside tenant/organization/company scope', async () => {
-    mockEmFindOne.mockResolvedValue(null)
+    mockFindOneWithDecryption.mockResolvedValue(null)
 
     const res = await DELETE(
       new Request(`http://localhost/api/customer_accounts/portal/users/${TARGET_ID}`, { method: 'DELETE' }),

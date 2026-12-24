@@ -1,7 +1,9 @@
 {
   "notifications.categories.wms": "Magazyn",
+  "search.entityType.wms.asn": "Awizacja ASN",
   "search.entityType.wms.inventory_lot": "Partia zapasu",
   "search.entityType.wms.product_inventory_profile": "Profil zapasu",
+  "search.entityType.wms.putaway_task": "Zadanie rozlokowania",
   "search.entityType.wms.warehouse": "Magazyn",
   "search.entityType.wms.warehouse_location": "Lokalizacja",
   "wms.api.catalogVariantLabels.errors.tooManyIds": "Zbyt wiele identyfikatorów",
@@ -816,6 +818,7 @@
   "wms.backend.inventory.reserve.description": "Zablokuj towar z dostępnych zapasów. System przydzieli wg skonfigurowanej strategii rotacji.",
   "wms.backend.inventory.reserve.errors.failed": "Nie udało się zarezerwować towaru.",
   "wms.backend.inventory.reserve.errors.insufficientStock": "Niewystarczający stan dostępny do realizacji tej rezerwacji.",
+  "wms.backend.inventory.reserve.errors.lotNotFound": "Dla wybranego wariantu nie istnieje partia o tym numerze.",
   "wms.backend.inventory.reserve.errors.quantityInvalid": "Podaj dodatnią ilość.",
   "wms.backend.inventory.reserve.errors.serialRequired": "Wprowadź numer seryjny dla tego wariantu.",
   "wms.backend.inventory.reserve.errors.variantRequired": "Wybierz wariant.",

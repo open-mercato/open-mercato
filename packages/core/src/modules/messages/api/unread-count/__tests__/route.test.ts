@@ -64,7 +64,8 @@ describe('messages unread count statement boundary', () => {
     await expect((await GET(new Request('http://localhost/api/messages/unread-count'))).json()).resolves.toEqual({ unreadCount: 2 })
     expect(recorded).toHaveLength(1)
     expect(recorded[0].sql).not.toContain('message_channel_links')
-    expect(recorded[0].sql).not.toContain('is_draft')
+    expect(recorded[0].sql).not.toContain('union all')
+    expect(recorded[0].sql).toContain('"m"."is_draft" = $')
   })
 
   it('restricts organization-less scopes to organization-less messages', async () => {

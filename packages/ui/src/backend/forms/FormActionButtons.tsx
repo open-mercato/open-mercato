@@ -35,10 +35,8 @@ export type FormActionButtonsProps = {
     icon?: React.ComponentType<{ className?: string }>
     /** Keeps the submit disabled while the form is not ready (e.g. async field definitions still loading) */
     disabled?: boolean
-    /** Optional element ID(s) describing why submit is disabled or constrained */
+    /** Space-separated element IDs describing the submit button (e.g. disabled-state requirements) */
     ariaDescribedBy?: string
-    /** Alias for ariaDescribedBy using standard ARIA attribute naming */
-    'aria-describedby'?: string
   }
   /** When true, hides all buttons */
   hidden?: boolean
@@ -63,6 +61,7 @@ export function FormActionButtons({
   const resolvedCancelLabel = cancelLabel ?? t('ui.forms.actions.cancel')
   const resolvedSubmitLabel = submit?.label ?? t('ui.forms.actions.save')
   const resolvedPendingLabel = submit?.pendingLabel ?? t('ui.forms.status.saving')
+  const resolvedSubmitAriaDescribedBy = submit?.ariaDescribedBy?.trim() || undefined
   const SubmitIcon = submit?.icon ?? Save
 
   return (
@@ -93,7 +92,7 @@ export function FormActionButtons({
           type="submit"
           form={submit.formId}
           disabled={submit.pending || submit.disabled}
-          aria-describedby={submit['aria-describedby'] ?? submit.ariaDescribedBy}
+          aria-describedby={resolvedSubmitAriaDescribedBy}
         >
           {submit.pending ? <Loader2 className="size-4 mr-2 animate-spin" /> : <SubmitIcon className="size-4 mr-2" />}
           {submit.pending ? resolvedPendingLabel : resolvedSubmitLabel}

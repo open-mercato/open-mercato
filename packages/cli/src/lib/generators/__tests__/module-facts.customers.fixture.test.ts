@@ -20,7 +20,7 @@ describe('module-facts customers fixture (T1 anti-drift guard)', () => {
     expect(facts.module).toBe('customers')
     // +2: CRM email thread summary added `CustomerEmailThreadSummary` (the stored
     // AI summary) and `CustomerEmailThreadSummaryEpoch` (the per-tenant erasure epoch).
-    expect(facts.entities).toHaveLength(30)
+    expect(facts.entities).toHaveLength(32)
     expect(facts.entities).toContainEqual(expect.objectContaining({
       id: 'customers:customer_email_thread_summary',
       class: 'CustomerEmailThreadSummary',
@@ -36,6 +36,16 @@ describe('module-facts customers fixture (T1 anti-drift guard)', () => {
       class: 'CustomerCompanyIdentifier',
       table: 'customer_company_identifiers',
     }))
+    expect(facts.entities).toContainEqual(expect.objectContaining({
+      id: 'customers:customer_deal_line_item',
+      class: 'CustomerDealLineItem',
+      table: 'customer_deal_line_items',
+    }))
+    expect(facts.entities).toContainEqual(expect.objectContaining({
+      id: 'customers:customer_deal_line_create_receipt',
+      class: 'CustomerDealLineCreateReceipt',
+      table: 'customer_deal_line_create_receipts',
+    }))
     expect(facts.entities.every((entity) => entity.id.startsWith('customers:'))).toBe(true)
     expect(facts.entities[0]).toMatchObject({ id: 'customers:customer_entity' })
     for (const entity of facts.entities) {
@@ -45,32 +55,14 @@ describe('module-facts customers fixture (T1 anti-drift guard)', () => {
   })
 
   it('locks customers events, acl, search, and notification surfaces', () => {
-    // 50 since #5114 added `customers.person.company_assignment.detached` — the profile-only
-    // sibling of the person_company_link CRUD events. Bump deliberately: this guard exists to
-    // make an event-surface change visible, not to be silenced.
-    //
-    // 51 since the email conversation-share feature added
-    // `customers.email.conversation_visibility_changed` (audit trail for the
-    // owner-controlled share/un-share act), and 22 ACL features since it added
-    // `customers.email.share_conversation` (owner-scoped: it only ever lets you
-    // share your OWN conversation, so the existing `customers.*` admin wildcard
-    // grants no escalation).
-    //
-    // 52 since Deal merge added `customers.deal.merged` (lifecycle event emitted
-    // after two duplicate Deals are merged into a survivor; see
-    // .ai/specs/2026-11-24-deal-merge.md).
-    //
-    // 54 events and 25 ACL features since manual person/company merge added
-    // `customers.person.merged` and `customers.company.merged` plus the
-    // `customers.people.merge` and `customers.companies.merge` features; see
-    // .ai/specs/2026-12-01-crm-company-person-merge.md.
-    //
-    // 57 events since main added the `customers.company_identifier.*` CRUD events.
-    expect(facts.events).toHaveLength(57)
+    expect(facts.events).toHaveLength(60)
     expect(facts.events.map((event) => event.id)).toEqual(expect.arrayContaining([
       'customers.company_identifier.created',
       'customers.company_identifier.updated',
       'customers.company_identifier.deleted',
+      'customers.deal_line_item.created',
+      'customers.deal_line_item.updated',
+      'customers.deal_line_item.deleted',
     ]))
     // +1: CRM email thread summary added `customers.email.summarize` (generating a
     // summary; reading a stored one needs only `customers.interactions.view`).
@@ -89,6 +81,8 @@ describe('module-facts customers fixture (T1 anti-drift guard)', () => {
       'customers:customer_activity',
       'customers:customer_todo_link',
       'customers:customer_company_identifier',
+      'customers:customer_deal_line_item',
+      'customers:customer_deal_line_create_receipt',
       'customers:customer_email_thread_summary',
       'customers:customer_email_thread_summary_epoch',
       'customers:customer_entity',

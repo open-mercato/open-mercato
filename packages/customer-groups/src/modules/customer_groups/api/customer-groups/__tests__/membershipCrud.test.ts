@@ -6,19 +6,22 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
     translate: (_key: string, fallback?: string) => fallback ?? _key,
   }),
 }))
-const emitMock = jest.fn(async () => {})
+const emitMock = jest.fn(async (..._args: unknown[]) => {})
 jest.mock('../../../events', () => ({
-  emitCustomerGroupsEvent: (...args: unknown[]) => emitMock(...(args as [])),
+  emitCustomerGroupsEvent: (...args: unknown[]) => emitMock(...args),
 }))
 
 import type { CrudCtx, CrudFactoryOptions } from '@open-mercato/shared/lib/crud/factory'
 import { MetadataStorage, type EventArgs } from '@mikro-orm/core'
 import {
-  customerGroupMembershipCrud,
   actorUserIdFromContext,
   membershipUpdateEvents,
   toMembershipUniqueConflict,
-} from '../memberships/crud'
+  createCustomerGroupMembership,
+  updateCustomerGroupMembership,
+  deleteCustomerGroupMembership,
+} from '../../../commands/groupMemberships'
+import { customerGroupMembershipCrud } from '../memberships/crud'
 import { CustomerGroup, CustomerGroupMembership } from '../../../data/entities'
 
 type RawInput = Record<string, unknown>
@@ -66,16 +69,25 @@ function createFakeEm(
   const customerTablePresent = options.customerTablePresent ?? true
   const execute = jest.fn(async (sql: string, params: string[]) => {
     if (sql.includes('to_regclass')) return [{ present: customerTablePresent }]
+    if (sql.includes('from customer_groups')) return params.slice(1).map(() => ({ deleted_at: null }))
+    if (sql.includes('from customer_group_memberships')) return options.membership ? [{
+      group_id: options.membership.groupId, customer_id: options.membership.customerId, deleted_at: options.membership.deletedAt,
+    }] : []
     return visibleCustomerIds.has(params[0]) ? [{ organization_id: options.customerOrganizationId ?? null }] : []
   })
   const em = {
     getConnection: () => ({ execute }),
+    getTransactionContext: () => undefined,
+    create: jest.fn((_entity: unknown, fields: Partial<CustomerGroupMembership>) => makeMembership(fields)),
+    persist: jest.fn(),
+    assign: Object.assign,
     execute,
     count: jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
       if (entity === CustomerGroup) return liveGroupIds.has(String(where.id)) ? 1 : 0
       return 0
     }),
     findOne: jest.fn(async () => options.membership ?? null),
+    refresh: jest.fn(async (entity: unknown) => entity),
     flush: jest.fn(async () => {
       if (options.flushError) throw options.flushError
     }),
@@ -85,7 +97,7 @@ function createFakeEm(
 }
 
 function customerQueryCalls(em: ReturnType<typeof createFakeEm>) {
-  return em.execute.mock.calls.filter(([sql]) => !sql.includes('to_regclass'))
+  return em.execute.mock.calls.filter(([sql]) => sql.includes('from customer_entities'))
 }
 
 function createCtx(em: unknown): CrudCtx {
@@ -140,176 +152,90 @@ describe('customer group membership CRUD route', () => {
     expect(execute).toHaveBeenNthCalledWith(2, expect.stringContaining('from customer_group_memberships'), [TENANT_ID, MEMBERSHIP_ID], 'all', transaction)
   })
 
-  it('rejects a group that is not live in the caller tenant with a 400', async () => {
+  it('rejects a group that is not live in the caller tenant', async () => {
     const em = createFakeEm({ liveGroupIds: [] })
-
-    await expect(
-      opts.hooks!.beforeCreate!({ groupId: GROUP_ID, customerId: CUSTOMER_ID }, createCtx(em)),
-    ).rejects.toMatchObject({ status: 400, body: { error: 'The selected customer group does not exist.' } })
-    expect(em.count).toHaveBeenCalledWith(CustomerGroup, { id: GROUP_ID, tenantId: TENANT_ID, deletedAt: null })
+    await expect(createCustomerGroupMembership.execute({ groupId: GROUP_ID, customerId: CUSTOMER_ID }, createCtx(em)))
+      .rejects.toMatchObject({ status: 400 })
+    expect(em.persist).not.toHaveBeenCalled()
   })
 
-  it('accepts a live group of the caller tenant', async () => {
-    const em = createFakeEm()
-
-    await expect(
-      opts.hooks!.beforeCreate!({ groupId: GROUP_ID, customerId: CUSTOMER_ID }, createCtx(em)),
-    ).resolves.toBeUndefined()
+  it('logs and undoes membership creation, attributing it to the caller', async () => {
+    const actor = '88888888-8888-4888-8888-888888888888'
+    const membership = makeMembership()
+    const em = createFakeEm({ membership, customerOrganizationId: OTHER_GROUP_ID })
+    em.create.mockImplementation((_entity, fields) => Object.assign(membership, fields))
+    const ctx = { ...createCtx(em), auth: { ...createCtx(em).auth!, sub: actor } }
+    const input = { groupId: GROUP_ID, customerId: CUSTOMER_ID, assignedByUserId: OTHER_GROUP_ID, organizationId: GROUP_ID }
+    const result = await createCustomerGroupMembership.execute(input, ctx)
+    expect(membership).toMatchObject({ organizationId: OTHER_GROUP_ID, assignedByUserId: actor, deletedAt: null })
+    const log = await createCustomerGroupMembership.buildLog!({ input, result, ctx, snapshots: {} })
+    await createCustomerGroupMembership.undo!({ input, ctx, logEntry: { commandPayload: log?.payload } })
+    expect(membership.deletedAt).toBeInstanceOf(Date)
+    expect(emitMock.mock.calls.map(([id]) => id)).toEqual([
+      'customer_groups.membership.added', 'customer_groups.membership.removed',
+    ])
   })
 
-  it('rejects moving a membership to a group that is not live in the tenant', async () => {
-    const em = createFakeEm({ liveGroupIds: [GROUP_ID], membership: makeMembership() })
-
-    await expect(
-      opts.hooks!.beforeUpdate!({ id: MEMBERSHIP_ID, groupId: OTHER_GROUP_ID }, createCtx(em)),
-    ).rejects.toMatchObject({ status: 400 })
+  it('logs and undoes an update, restoring its window and attribution', async () => {
+    const validFrom = new Date('2026-01-02T00:00:00.000Z')
+    const membership = makeMembership({ validFrom, notes: 'Original' })
+    const em = createFakeEm({ membership })
+    const ctx = createCtx(em)
+    const input = { id: MEMBERSHIP_ID, validFrom: null, notes: 'Updated' }
+    const result = await updateCustomerGroupMembership.execute(input, ctx)
+    expect(membership).toMatchObject({ validFrom: null, notes: 'Updated' })
+    const log = await updateCustomerGroupMembership.buildLog!({ input, result, ctx, snapshots: {} })
+    await updateCustomerGroupMembership.undo!({ input, ctx, logEntry: { commandPayload: JSON.parse(JSON.stringify(log?.payload)) } })
+    expect(membership).toMatchObject({ validFrom, notes: 'Original' })
   })
 
-  it('emits customer_groups.membership.added after create', async () => {
-    await opts.hooks!.afterCreate!(makeMembership(), { ...createCtx(createFakeEm()), input: {} })
-
-    expect(emitMock).toHaveBeenCalledWith(
-      'customer_groups.membership.added',
-      { id: MEMBERSHIP_ID, tenantId: TENANT_ID, organizationId: null, groupId: GROUP_ID, customerId: CUSTOMER_ID },
-      { persistent: true, tenantId: TENANT_ID, organizationId: null },
-    )
+  it('logs and undoes removal while refreshing the membership index', async () => {
+    const membership = makeMembership()
+    const em = createFakeEm({ membership })
+    const markOrmEntityChange = jest.fn()
+    const ctx = {
+      ...createCtx(em),
+      container: { resolve: (name: string) => name === 'em' ? em : name === 'dataEngine' ? { markOrmEntityChange } : undefined },
+    } as unknown as CrudCtx
+    const input = { id: MEMBERSHIP_ID }
+    const result = await deleteCustomerGroupMembership.execute(input, ctx)
+    expect(membership.deletedAt).toBeInstanceOf(Date)
+    const log = await deleteCustomerGroupMembership.buildLog!({ input, result, ctx, snapshots: {} })
+    await deleteCustomerGroupMembership.undo!({ input, ctx, logEntry: { commandPayload: log?.payload } })
+    expect(membership.deletedAt).toBeNull()
+    expect(markOrmEntityChange.mock.calls.map(([mark]) => [mark.action, mark.indexer.entityType])).toEqual([
+      ['deleted', 'customer_groups:customer_group_membership'], ['created', 'customer_groups:customer_group_membership'],
+    ])
   })
 
-  it('emits customer_groups.membership.removed after delete with the removed row ids', async () => {
-    const em = createFakeEm({ membership: makeMembership({ deletedAt: new Date() }) })
-
-    await opts.hooks!.afterDelete!(MEMBERSHIP_ID, createCtx(em))
-
-    expect(em.findOne).toHaveBeenCalledWith(CustomerGroupMembership, { id: MEMBERSHIP_ID, tenantId: TENANT_ID })
-    expect(emitMock).toHaveBeenCalledWith(
-      'customer_groups.membership.removed',
-      { id: MEMBERSHIP_ID, tenantId: TENANT_ID, organizationId: null, groupId: GROUP_ID, customerId: CUSTOMER_ID },
-      { persistent: true, tenantId: TENANT_ID, organizationId: null },
-    )
+  it('takes the shared customer locks of both customers before the group and membership row locks', async () => {
+    const otherCustomer = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+    const em = createFakeEm({
+      membership: makeMembership(), visibleCustomerIds: [CUSTOMER_ID, otherCustomer], customerOrganizationId: OTHER_GROUP_ID,
+    })
+    await updateCustomerGroupMembership.execute({ id: MEMBERSHIP_ID, customerId: otherCustomer }, createCtx(em))
+    const statements = em.execute.mock.calls.map(([sql, params]) => ({ sql, params: JSON.stringify(params) }))
+    const customerLocks = statements.flatMap(({ sql }, index) => (sql.includes('pg_advisory_xact_lock') ? [index] : []))
+    const lockedKeys = customerLocks.map((index) => statements[index].params).join()
+    expect(lockedKeys).toContain(CUSTOMER_ID)
+    expect(lockedKeys).toContain(otherCustomer)
+    const firstRowLock = statements.findIndex(({ sql }) => sql.includes('from customer_groups') || sql.includes('from customer_group_memberships'))
+    expect(firstRowLock).toBeGreaterThan(Math.max(...customerLocks))
   })
 
-  describe('update events', () => {
-    const OTHER_CUSTOMER_ID = '99999999-9999-4999-8999-999999999999'
-
-    async function runUpdate(entity: CustomerGroupMembership, input: RawInput) {
-      const ctx = createCtx(createFakeEm())
-      await opts.update!.applyToEntity(entity, { id: MEMBERSHIP_ID, ...input }, ctx)
-      await opts.hooks!.afterUpdate!(entity, { ...ctx, input: { id: MEMBERSHIP_ID, ...input } })
-    }
-
-    it('emits removed for the old group and added for the new one when a membership moves group', async () => {
-      await runUpdate(makeMembership(), { groupId: OTHER_GROUP_ID })
-
-      expect(emitMock.mock.calls.map((call) => (call as unknown[])[0])).toEqual([
-        'customer_groups.membership.removed',
-        'customer_groups.membership.added',
-      ])
-      expect(emitMock).toHaveBeenNthCalledWith(
-        1,
-        'customer_groups.membership.removed',
-        { id: MEMBERSHIP_ID, tenantId: TENANT_ID, organizationId: null, groupId: GROUP_ID, customerId: CUSTOMER_ID },
-        { persistent: true, tenantId: TENANT_ID, organizationId: null },
-      )
-      expect(emitMock).toHaveBeenNthCalledWith(
-        2,
-        'customer_groups.membership.added',
-        { id: MEMBERSHIP_ID, tenantId: TENANT_ID, organizationId: null, groupId: OTHER_GROUP_ID, customerId: CUSTOMER_ID },
-        { persistent: true, tenantId: TENANT_ID, organizationId: null },
-      )
-    })
-
-    it('emits removed for the old customer and added for the new one when a membership moves customer', async () => {
-      await runUpdate(makeMembership(), { customerId: OTHER_CUSTOMER_ID })
-
-      expect(emitMock).toHaveBeenCalledTimes(2)
-      expect(emitMock).toHaveBeenCalledWith(
-        'customer_groups.membership.removed',
-        expect.objectContaining({ customerId: CUSTOMER_ID, groupId: GROUP_ID }),
-        expect.anything(),
-      )
-      expect(emitMock).toHaveBeenCalledWith(
-        'customer_groups.membership.added',
-        expect.objectContaining({ customerId: OTHER_CUSTOMER_ID, groupId: GROUP_ID }),
-        expect.anything(),
-      )
-    })
-
-    it('emits added when a renewal makes an expired membership valid again', async () => {
-      await runUpdate(makeMembership({ validUntil: new Date('2020-01-01T00:00:00.000Z') }), { validUntil: null })
-
-      expect(emitMock).toHaveBeenCalledTimes(1)
-      expect(emitMock).toHaveBeenCalledWith(
-        'customer_groups.membership.added',
-        { id: MEMBERSHIP_ID, tenantId: TENANT_ID, organizationId: null, groupId: GROUP_ID, customerId: CUSTOMER_ID },
-        { persistent: true, tenantId: TENANT_ID, organizationId: null },
-      )
-    })
-
-    it('emits added when a not-yet-started membership is moved to start now', async () => {
-      await runUpdate(makeMembership({ validFrom: new Date('2999-01-01T00:00:00.000Z') }), { validFrom: null })
-
-      expect(emitMock).toHaveBeenCalledTimes(1)
-      expect(emitMock).toHaveBeenCalledWith('customer_groups.membership.added', expect.anything(), expect.anything())
-    })
-
-    it('emits nothing when an already-valid membership only changes notes or its window', async () => {
-      await runUpdate(makeMembership(), { notes: 'VIP', validUntil: '2999-01-01T00:00:00.000Z' })
-
-      expect(emitMock).not.toHaveBeenCalled()
-    })
-
-    it('emits nothing when a renewal still leaves the membership expired', async () => {
-      await runUpdate(makeMembership({ validUntil: new Date('2020-01-01T00:00:00.000Z') }), {
-        validUntil: '2021-01-01T00:00:00.000Z',
-      })
-
-      expect(emitMock).not.toHaveBeenCalled()
-    })
+  it('refuses the write when a merge moved the membership to another customer before the lock', async () => {
+    const membership = makeMembership()
+    const em = createFakeEm({ membership })
+    em.refresh.mockImplementation(async (entity) => Object.assign(entity as object, { customerId: OTHER_GROUP_ID }))
+    await expect(updateCustomerGroupMembership.execute({ id: MEMBERSHIP_ID, notes: 'Updated' }, createCtx(em)))
+      .rejects.toMatchObject({ status: 409, body: { code: 'customer_reference_changed' } })
+    expect(em.flush).not.toHaveBeenCalled()
   })
 
-  describe('assigned_by_user_id attribution', () => {
-    const ACTOR_ID = '66666666-6666-4666-8666-666666666666'
-    const SPOOFED_ID = '77777777-7777-4777-8777-777777777777'
-
-    function ctxWithAuth(auth: Record<string, unknown>): CrudCtx {
-      return { ...createCtx(createFakeEm()), auth: { tenantId: TENANT_ID, orgId: null, ...auth } } as unknown as CrudCtx
-    }
-
-    it('records the session user on create and ignores a body-supplied value', () => {
-      const data = opts.create!.mapToEntity(
-        { groupId: GROUP_ID, customerId: CUSTOMER_ID, assignedByUserId: SPOOFED_ID },
-        ctxWithAuth({ sub: ACTOR_ID }),
-      ) as Record<string, unknown>
-
-      expect(data.assignedByUserId).toBe(ACTOR_ID)
-    })
-
-    it('records null for an API-key caller', () => {
-      expect(actorUserIdFromContext(ctxWithAuth({ sub: 'api_key:abc', isApiKey: true }))).toBeNull()
-    })
-
-    it('keeps the original attribution when an update only renews the validity window', async () => {
-      const entity = makeMembership({ assignedByUserId: ACTOR_ID })
-
-      await opts.update!.applyToEntity(
-        entity,
-        { id: MEMBERSHIP_ID, validUntil: null, assignedByUserId: SPOOFED_ID },
-        ctxWithAuth({ sub: SPOOFED_ID }),
-      )
-
-      expect(entity.assignedByUserId).toBe(ACTOR_ID)
-    })
-
-    it('re-attributes the membership to the session user when it moves to another group', async () => {
-      const entity = makeMembership({ assignedByUserId: ACTOR_ID })
-      const mover = '88888888-8888-4888-8888-888888888888'
-
-      await opts.update!.applyToEntity(entity, { id: MEMBERSHIP_ID, groupId: OTHER_GROUP_ID }, ctxWithAuth({ sub: mover }))
-
-      expect(entity.groupId).toBe(OTHER_GROUP_ID)
-      expect(entity.assignedByUserId).toBe(mover)
-    })
+  it('records null for an API-key caller', () => {
+    expect(actorUserIdFromContext({ ...createCtx(null), auth: { ...createCtx(null).auth!, sub: 'api_key:example', isApiKey: true } })).toBeNull()
   })
+
   describe('customer organization scope', () => {
     const ORG_A = '99999999-9999-4999-8999-999999999999'
 
@@ -321,9 +247,9 @@ describe('customer group membership CRUD route', () => {
       const em = createFakeEm({ visibleCustomerIds: [] })
 
       await expect(
-        opts.hooks!.beforeCreate!({ groupId: GROUP_ID, customerId: CUSTOMER_ID }, scopedCtx(em, [ORG_A])),
+        createCustomerGroupMembership.execute({ groupId: GROUP_ID, customerId: CUSTOMER_ID }, scopedCtx(em, [ORG_A])),
       ).rejects.toMatchObject({ status: 400, body: { error: 'The selected customer does not exist.' } })
-      const [sql, params] = customerQueryCalls(em)[0]
+      const [sql, params] = customerQueryCalls(em).at(-1)!
       expect(sql).toContain('from customer_entities where id = ? and tenant_id = ? and deleted_at is null')
       expect(sql).toContain('organization_id in (?)')
       expect(params).toEqual([CUSTOMER_ID, TENANT_ID, ORG_A])
@@ -332,7 +258,7 @@ describe('customer group membership CRUD route', () => {
     it('does not filter by organization for an unrestricted caller', async () => {
       const em = createFakeEm()
 
-      await opts.hooks!.beforeCreate!({ groupId: GROUP_ID, customerId: CUSTOMER_ID }, scopedCtx(em, null))
+      await createCustomerGroupMembership.execute({ groupId: GROUP_ID, customerId: CUSTOMER_ID }, scopedCtx(em, null))
 
       const [sql, params] = customerQueryCalls(em)[0]
       expect(sql).not.toContain('organization_id in')
@@ -343,7 +269,7 @@ describe('customer group membership CRUD route', () => {
       const em = createFakeEm()
 
       await expect(
-        opts.hooks!.beforeCreate!({ groupId: GROUP_ID, customerId: CUSTOMER_ID }, scopedCtx(em, [])),
+        createCustomerGroupMembership.execute({ groupId: GROUP_ID, customerId: CUSTOMER_ID }, scopedCtx(em, [])),
       ).rejects.toMatchObject({ status: 400 })
       expect(em.execute).not.toHaveBeenCalled()
     })
@@ -352,7 +278,7 @@ describe('customer group membership CRUD route', () => {
       const em = createFakeEm({ membership: makeMembership(), visibleCustomerIds: [] })
 
       await expect(
-        opts.hooks!.beforeUpdate!({ id: MEMBERSHIP_ID, validUntil: null }, scopedCtx(em, [ORG_A])),
+        updateCustomerGroupMembership.execute({ id: MEMBERSHIP_ID, validUntil: null }, scopedCtx(em, [ORG_A])),
       ).rejects.toMatchObject({ status: 404 })
     })
 
@@ -361,14 +287,14 @@ describe('customer group membership CRUD route', () => {
       const em = createFakeEm({ membership: makeMembership(), visibleCustomerIds: [CUSTOMER_ID] })
 
       await expect(
-        opts.hooks!.beforeUpdate!({ id: MEMBERSHIP_ID, customerId: otherCustomer }, scopedCtx(em, [ORG_A])),
+        updateCustomerGroupMembership.execute({ id: MEMBERSHIP_ID, customerId: otherCustomer }, scopedCtx(em, [ORG_A])),
       ).rejects.toMatchObject({ status: 400 })
     })
 
     it('returns 404 when deleting a membership whose customer is outside the caller organizations', async () => {
       const em = createFakeEm({ membership: makeMembership(), visibleCustomerIds: [] })
 
-      await expect(opts.hooks!.beforeDelete!(MEMBERSHIP_ID, scopedCtx(em, [ORG_A]))).rejects.toMatchObject({
+      await expect(deleteCustomerGroupMembership.execute({ id: MEMBERSHIP_ID }, scopedCtx(em, [ORG_A]))).rejects.toMatchObject({
         status: 404,
       })
     })
@@ -451,115 +377,12 @@ describe('customer group membership CRUD route', () => {
       })
     })
   })
-  describe('membership organization follows the customer', () => {
-    const CUSTOMER_ORG = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
-    const SELECTED_ORG = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
-    const SPOOFED_ORG = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
-
-    function selectedOrgCtx(em: unknown): CrudCtx {
-      return { ...createCtx(em), selectedOrganizationId: SELECTED_ORG } as unknown as CrudCtx
-    }
-
-    it('records the customer organization on create, not the selected or body-supplied one', async () => {
-      const em = createFakeEm({ customerOrganizationId: CUSTOMER_ORG })
-      const ctx = selectedOrgCtx(em)
-      const input = { groupId: GROUP_ID, customerId: CUSTOMER_ID, organizationId: SPOOFED_ORG }
-
-      await opts.hooks!.beforeCreate!(input, ctx)
-      const data = opts.create!.mapToEntity(input, ctx) as Record<string, unknown>
-
-      expect(data.organizationId).toBe(CUSTOMER_ORG)
-      const [sql] = customerQueryCalls(em)[0]
-      expect(sql).toContain('select organization_id from customer_entities')
-    })
-
-    it('moves the organization with the customer when a membership is reassigned', async () => {
-      const otherCustomer = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
-      const entity = makeMembership({ organizationId: SELECTED_ORG })
-      const em = createFakeEm({
-        membership: makeMembership(),
-        visibleCustomerIds: [CUSTOMER_ID, otherCustomer],
-        customerOrganizationId: CUSTOMER_ORG,
-      })
-      const ctx = selectedOrgCtx(em)
-      const input = { id: MEMBERSHIP_ID, customerId: otherCustomer }
-
-      await opts.hooks!.beforeUpdate!(input, ctx)
-      await opts.update!.applyToEntity(entity, input, ctx)
-
-      expect(entity.customerId).toBe(otherCustomer)
-      expect(entity.organizationId).toBe(CUSTOMER_ORG)
-    })
-
-    it('refuses an update when the loaded membership differs from the one that passed authorization', async () => {
-      const authorized = makeMembership({ organizationId: SELECTED_ORG })
-      const movedCustomer = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
-      const reloaded = makeMembership({ customerId: movedCustomer, organizationId: CUSTOMER_ORG })
-      const em = createFakeEm({ membership: authorized, customerOrganizationId: SELECTED_ORG })
-      const ctx = selectedOrgCtx(em)
-      const input = { id: MEMBERSHIP_ID, notes: 'Updated note' }
-
-      await opts.hooks!.beforeUpdate!(input, ctx)
-      await expect(opts.update!.applyToEntity(reloaded, input, ctx)).rejects.toMatchObject({
-        status: 404,
-        body: { error: 'Customer group membership not found.' },
-      })
-      expect(reloaded.notes).toBeNull()
-      expect(em.flush).not.toHaveBeenCalled()
-    })
-
-    it('keeps the stored organization on an update that does not move the customer', async () => {
-      const entity = makeMembership({ organizationId: CUSTOMER_ORG })
-      const em = createFakeEm({ membership: makeMembership(), customerOrganizationId: SELECTED_ORG })
-      const ctx = selectedOrgCtx(em)
-      const input = { id: MEMBERSHIP_ID, notes: 'VIP', organizationId: SPOOFED_ORG }
-
-      await opts.hooks!.beforeUpdate!(input, ctx)
-      await opts.update!.applyToEntity(entity, input, ctx)
-
-      expect(entity.organizationId).toBe(CUSTOMER_ORG)
-    })
-
-    it('treats the customer as missing when the customers table does not exist', async () => {
-      const em = createFakeEm({ customerTablePresent: false })
-
-      await expect(
-        opts.hooks!.beforeCreate!({ groupId: GROUP_ID, customerId: CUSTOMER_ID }, createCtx(em)),
-      ).rejects.toMatchObject({ status: 400, body: { error: 'The selected customer does not exist.' } })
-      expect(customerQueryCalls(em)).toHaveLength(0)
-    })
-  })
-
-  describe('unique collisions', () => {
-    const MEMBERSHIP_UNIQUE_VIOLATION = Object.assign(new Error('duplicate key value violates unique constraint'), {
-      code: '23505',
-      constraint: 'customer_group_memberships_active_unique',
-    })
-
-    it('flushes inside the update and maps a concurrent duplicate membership to a 409', async () => {
-      const em = createFakeEm({ flushError: MEMBERSHIP_UNIQUE_VIOLATION })
-
-      await expect(
-        opts.update!.applyToEntity(makeMembership(), { id: MEMBERSHIP_ID, groupId: OTHER_GROUP_ID }, createCtx(em)),
-      ).rejects.toMatchObject({ status: 409, body: { error: 'This customer is already a member of this group.' } })
-      expect(em.flush).toHaveBeenCalledTimes(1)
-    })
-
-    it('rethrows an unrelated flush failure unchanged', async () => {
-      const failure = new Error('connection lost')
-      const em = createFakeEm({ flushError: failure })
-
-      await expect(
-        opts.update!.applyToEntity(makeMembership(), { id: MEMBERSHIP_ID, notes: 'x' }, createCtx(em)),
-      ).rejects.toBe(failure)
-    })
-
-    it('maps only the membership index', () => {
-      const translate = (_key: string, fallback?: string) => fallback ?? _key
-      expect(toMembershipUniqueConflict(MEMBERSHIP_UNIQUE_VIOLATION, translate)).toMatchObject({ status: 409 })
-      const other = Object.assign(new Error('dup'), { code: '23505', constraint: 'something_else' })
-      expect(toMembershipUniqueConflict(other, translate)).toBe(other)
-    })
+  it('maps a concurrent duplicate membership to a conflict', async () => {
+    const error = Object.assign(new Error('duplicate key'), { code: '23505', constraint: 'customer_group_memberships_active_unique' })
+    const em = createFakeEm({ membership: makeMembership(), flushError: error })
+    await expect(updateCustomerGroupMembership.execute({ id: MEMBERSHIP_ID, notes: 'Updated' }, createCtx(em)))
+      .rejects.toMatchObject({ status: 409 })
+    expect(toMembershipUniqueConflict(new Error('other'), (key) => key)).toMatchObject({ message: 'other' })
   })
 
   describe('validity window on update', () => {
@@ -567,7 +390,7 @@ describe('customer group membership CRUD route', () => {
       const em = createFakeEm({ membership: makeMembership({ validFrom: new Date('2026-06-01T00:00:00.000Z') }) })
 
       await expect(
-        opts.hooks!.beforeUpdate!({ id: MEMBERSHIP_ID, validUntil: '2026-01-01T00:00:00.000Z' }, createCtx(em)),
+        updateCustomerGroupMembership.execute({ id: MEMBERSHIP_ID, validUntil: '2026-01-01T00:00:00.000Z' }, createCtx(em)),
       ).rejects.toMatchObject({ status: 400, body: { error: 'Valid until must be on or after valid from.' } })
     })
 
@@ -575,7 +398,7 @@ describe('customer group membership CRUD route', () => {
       const em = createFakeEm({ membership: makeMembership({ validUntil: new Date('2026-01-01T00:00:00.000Z') }) })
 
       await expect(
-        opts.hooks!.beforeUpdate!({ id: MEMBERSHIP_ID, validFrom: '2026-06-01T00:00:00.000Z' }, createCtx(em)),
+        updateCustomerGroupMembership.execute({ id: MEMBERSHIP_ID, validFrom: '2026-06-01T00:00:00.000Z' }, createCtx(em)),
       ).rejects.toMatchObject({ status: 400 })
     })
 
@@ -583,18 +406,18 @@ describe('customer group membership CRUD route', () => {
       const em = createFakeEm({ membership: makeMembership({ validFrom: new Date('2026-06-01T00:00:00.000Z') }) })
 
       await expect(
-        opts.hooks!.beforeUpdate!(
+        updateCustomerGroupMembership.execute(
           { id: MEMBERSHIP_ID, validFrom: null, validUntil: '2026-01-01T00:00:00.000Z' },
           createCtx(em),
         ),
-      ).resolves.toBeUndefined()
+      ).resolves.toMatchObject({ id: MEMBERSHIP_ID })
       await expect(
-        opts.hooks!.beforeUpdate!({ id: MEMBERSHIP_ID, validUntil: '2026-07-01T00:00:00.000Z' }, createCtx(em)),
-      ).resolves.toBeUndefined()
+        updateCustomerGroupMembership.execute({ id: MEMBERSHIP_ID, validUntil: '2026-07-01T00:00:00.000Z' }, createCtx(em)),
+      ).resolves.toMatchObject({ id: MEMBERSHIP_ID })
     })
   })
 
-  describe('hook validation matches the persisted payload', () => {
+  describe('server-owned fields and customer scope', () => {
     const ORG_A = '99999999-9999-4999-8999-999999999999'
 
     it('still runs the scope check on create when the body carries an invalid assignedByUserId', async () => {
@@ -602,7 +425,7 @@ describe('customer group membership CRUD route', () => {
       const ctx = { ...createCtx(em), organizationIds: [ORG_A] } as unknown as CrudCtx
 
       await expect(
-        opts.hooks!.beforeCreate!({ groupId: GROUP_ID, customerId: CUSTOMER_ID, assignedByUserId: 'not-a-uuid' }, ctx),
+        createCustomerGroupMembership.execute({ groupId: GROUP_ID, customerId: CUSTOMER_ID, assignedByUserId: 'not-a-uuid' }, ctx),
       ).rejects.toMatchObject({ status: 400 })
       expect(em.execute).toHaveBeenCalled()
     })
@@ -612,14 +435,14 @@ describe('customer group membership CRUD route', () => {
       const ctx = { ...createCtx(em), organizationIds: [ORG_A] } as unknown as CrudCtx
 
       await expect(
-        opts.hooks!.beforeUpdate!({ id: MEMBERSHIP_ID, notes: 'x', assignedByUserId: 'not-a-uuid' }, ctx),
+        updateCustomerGroupMembership.execute({ id: MEMBERSHIP_ID, notes: 'x', assignedByUserId: 'not-a-uuid' }, ctx),
       ).rejects.toMatchObject({ status: 404 })
     })
 
     it('checks an existing membership against its customer including soft-deleted customer rows', async () => {
       const em = createFakeEm({ membership: makeMembership() })
 
-      await opts.hooks!.beforeDelete!(MEMBERSHIP_ID, createCtx(em))
+      await deleteCustomerGroupMembership.execute({ id: MEMBERSHIP_ID }, createCtx(em))
 
       const [sql] = customerQueryCalls(em)[0]
       expect(sql).not.toContain('deleted_at')

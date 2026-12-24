@@ -669,4 +669,56 @@ describe('catalog.products.update', () => {
       expect.arrayContaining(['catalog.offer']),
     )
   })
+
+  it('rejects 32,000-dash legacy metadata option titles before acquiring the row lock (#13925)', async () => {
+    let updateCommand: any
+    jest.isolateModules(() => {
+      require('../products')
+      updateCommand = registerCommand.mock.calls.find(([cmd]) => cmd.id === 'catalog.products.update')?.[0]
+    })
+    expect(updateCommand).toBeDefined()
+
+    const em = {
+      findOne: jest.fn(),
+      fork: jest.fn(),
+    }
+    em.fork.mockReturnValue(em)
+    const dataEngine = { markOrmEntityChange: jest.fn(), setCustomFields: jest.fn() }
+    const ctx = {
+      container: {
+        resolve: jest.fn((token: string) => {
+          if (token === 'em') return em
+          if (token === 'dataEngine') return dataEngine
+          return undefined
+        }),
+      },
+      auth: {
+        sub: 'user-1',
+        tenantId: '33333333-3333-4333-8333-333333333333',
+        orgId: '22222222-2222-4222-8222-222222222222',
+      },
+      organizationScope: null,
+      selectedOrganizationId: null,
+      organizationIds: null,
+    }
+
+    const start = performance.now()
+    await expect(
+      updateCommand.execute(
+        {
+          id: '11111111-1111-4111-8111-111111111111',
+          metadata: {
+            option_schema: [{ title: `a${'-'.repeat(32_000)}a`, values: [] }],
+          },
+        },
+        ctx,
+      ),
+    ).rejects.toMatchObject({
+      issues: expect.arrayContaining([
+        expect.objectContaining({ path: ['metadata', 'option_schema', 0, 'title'] }),
+      ]),
+    })
+    expect(performance.now() - start).toBeLessThan(100)
+    expect(em.findOne).not.toHaveBeenCalled()
+  })
 })

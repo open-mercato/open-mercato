@@ -18,6 +18,7 @@ import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { runWithSealedReadsKept } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { CustomerSessionService } from './customerSessionService'
 import { CustomerTokenService } from './customerTokenService'
+import { DELETION_CLEANUP_LEASE_MS, erasedEmailForCustomerUser } from '../lib/deletionCleanup'
 import { lockCustomerForPasswordChange } from '../lib/lockCustomerForPasswordChange'
 import { lockStoredPortalUserReferences } from '../lib/customer-reference-lock'
 
@@ -390,9 +391,11 @@ export class CustomerUserService {
   async softDelete(
     userId: string,
     scope?: { tenantId: string; organizationId: string | null },
+    options?: { deletedBy?: string | null },
   ): Promise<void> {
+    const deletionCleanup = { deletedBy: options?.deletedBy ?? null }
     if (scope) {
-      await this.anonymize(userId, scope)
+      await this.anonymize(userId, scope, undefined, { deletionCleanup })
       return
     }
     const existing = await this.em.findOne(
@@ -401,16 +404,22 @@ export class CustomerUserService {
       { fields: ['id', 'tenantId', 'organizationId'] },
     )
     if (!existing) return
-    await this.anonymize(userId, {
-      tenantId: existing.tenantId,
-      organizationId: existing.organizationId,
-    })
+    await this.anonymize(
+      userId,
+      {
+        tenantId: existing.tenantId,
+        organizationId: existing.organizationId,
+      },
+      undefined,
+      { deletionCleanup },
+    )
   }
 
   async anonymize(
     userId: string,
     scope: { tenantId: string; organizationId?: string | null },
     ownerTx?: EntityManager,
+    options?: { deletionCleanup?: { deletedBy?: string | null } },
   ): Promise<boolean> {
     const baseWhere: FilterQuery<CustomerUser> = { id: userId, tenantId: scope.tenantId }
     if (scope.organizationId) baseWhere.organizationId = scope.organizationId
@@ -446,7 +455,7 @@ export class CustomerUserService {
         await tx.nativeDelete(CustomerUserInvitation, invWhere)
       }
 
-      const placeholderEmail = `erased+${user.id}@erased.invalid`
+      const placeholderEmail = erasedEmailForCustomerUser(user.id)
       user.email = placeholderEmail
       user.emailHash = hashForLookup(placeholderEmail)
       user.passwordHash = null
@@ -458,6 +467,12 @@ export class CustomerUserService {
       user.anonymizedAt = now
       user.failedLoginAttempts = 0
       user.lockedUntil = null
+      if (options?.deletionCleanup) {
+        user.deletionCleanupPendingAt = user.deletionCleanupPendingAt ?? now
+        user.deletionCleanupDeletedBy = options.deletionCleanup.deletedBy ?? user.deletionCleanupDeletedBy ?? null
+        user.deletionCleanupNextAttemptAt = new Date(now.getTime() + DELETION_CLEANUP_LEASE_MS)
+        user.deletionCleanupAttempts = 0
+      }
       await tx.flush()
       return true
     }

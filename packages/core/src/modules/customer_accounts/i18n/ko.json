@@ -443,8 +443,6 @@
   "customer_accounts.portal_ai_assistant.sheet.title": "포털 AI 어시스턴트",
   "customer_accounts.portal_ai_assistant.trigger.ariaLabel": "포털 AI 어시스턴트 열기",
   "customer_accounts.portal_ai_assistant.trigger.label": "AI에게 질문",
-  "customer_accounts.search.badge.customerRole": "고객 역할",
-  "customer_accounts.search.badge.customerUser": "고객 사용자",
   "customer_accounts.settings.back": "고객 사용자",
   "customer_accounts.settings.demo_credentials.email": "이메일",
   "customer_accounts.settings.demo_credentials.no_role": "할당된 역할 없음",

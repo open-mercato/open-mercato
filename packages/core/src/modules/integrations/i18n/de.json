@@ -27,6 +27,7 @@
   "integrations.detail.credentials.unreadable.sealedWhileDisabled": "Die gespeicherten Zugangsdaten wurden verschlüsselt gespeichert, die Verschlüsselung ist jetzt deaktiviert. Bitten Sie Ihren Systembetreiber, sie wieder zu aktivieren. Eine erneute Eingabe speichert sie unverschlüsselt.",
   "integrations.detail.credentials.unreadable.undecryptable": "Die gespeicherten Zugangsdaten können mit keinem verfügbaren Schlüssel geöffnet werden. Geben Sie alle Geheimnisse erneut ein und speichern Sie den vollständigen Satz.",
   "integrations.detail.credentials.validation.boolean": "Select a valid value.",
+  "integrations.detail.credentials.validation.email": "{field} muss eine gültige E-Mail-Adresse sein.",
   "integrations.detail.credentials.validation.option": "Select one of the available options.",
   "integrations.detail.credentials.validation.required": "{field} is required.",
   "integrations.detail.credentials.validation.text": "Enter a valid value.",

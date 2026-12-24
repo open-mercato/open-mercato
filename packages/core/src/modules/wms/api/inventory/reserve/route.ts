@@ -13,6 +13,7 @@ export async function POST(request: Request) {
     routePath: 'wms/inventory/reserve',
     inputSchema: inventoryReservationCreateSchema,
     commandId: 'wms.inventory.reserve',
+    requiredFeatureSets: [['wms.manage_reservations']],
     describeResource: (input) => ({
       resourceKind: 'wms.inventory',
       resourceId: `${input.warehouseId}:${input.catalogVariantId}`,

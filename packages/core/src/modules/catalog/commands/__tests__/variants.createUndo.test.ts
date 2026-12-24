@@ -126,6 +126,7 @@ jest.mock('@open-mercato/core/modules/sales/data/entities', () => ({
 jest.mock('../shared', () => ({
   cloneJson: (value: unknown) => (value == null ? value : JSON.parse(JSON.stringify(value))),
   commandActorScope: () => ({ tenantId: TENANT_ID, organizationId: ORG_ID }),
+  commandScopeWhere: jest.requireActual('../shared').commandScopeWhere,
   ensureOrganizationScope: jest.fn(),
   ensureTenantScope: jest.fn(),
   emitCatalogQueryIndexEvent: jest.fn().mockResolvedValue(undefined),

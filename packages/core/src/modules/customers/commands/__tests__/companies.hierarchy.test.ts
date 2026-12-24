@@ -160,7 +160,7 @@ function fixture(store = new CompanyStore()) {
     },
   }
   const ctx = {
-    container: { resolve: (key: string) => services[key] },
+    container: { hasRegistration: (key: string) => Object.hasOwn(services, key), resolve: (key: string) => services[key] },
     auth: { sub: 'actor', tenantId, orgId: organizationId },
     selectedOrganizationId: organizationId, organizationScope: null, organizationIds: null,
   } as unknown as CommandRuntimeContext

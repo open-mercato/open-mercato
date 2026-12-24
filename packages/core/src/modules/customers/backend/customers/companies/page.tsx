@@ -71,7 +71,7 @@ import {
   ensureCurrentUserFilterOption,
   fetchAssignableStaffMembers,
   mapAssignableStaffToFilterOptions,
-} from '../../../components/detail/assignableStaff'
+} from '@open-mercato/core/modules/customers/lib/assignableStaff'
 import { CollectionPreviewCell, normalizeCollectionLabels } from '../../../components/list/CollectionPreviewCell'
 import {
   appendCustomerListSortParams,

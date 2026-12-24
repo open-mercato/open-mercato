@@ -443,8 +443,6 @@
   "customer_accounts.portal_ai_assistant.sheet.title": "Portal AI assistant",
   "customer_accounts.portal_ai_assistant.trigger.ariaLabel": "Open portal AI assistant",
   "customer_accounts.portal_ai_assistant.trigger.label": "Ask AI",
-  "customer_accounts.search.badge.customerRole": "Customer role",
-  "customer_accounts.search.badge.customerUser": "Customer user",
   "customer_accounts.settings.back": "Customer Users",
   "customer_accounts.settings.demo_credentials.email": "Email",
   "customer_accounts.settings.demo_credentials.no_role": "No role assigned",

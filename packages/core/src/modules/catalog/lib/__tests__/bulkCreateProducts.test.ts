@@ -9,7 +9,7 @@ jest.mock('@open-mercato/shared/lib/redis/connection', () => ({
 import type { AwilixContainer } from 'awilix'
 import { createCatalogProductsWithProgress } from '../bulkCreateProducts'
 import { encodePriorKeyRows } from '../bulkCreateCheckpoint'
-import type { ProductBulkCreateRow } from '../../data/validators'
+import { productCreateSchema, type ProductBulkCreateRow } from '../../data/validators'
 
 const ORG = 'org-1'
 const TENANT = 'tenant-1'
@@ -547,4 +547,45 @@ describe('createCatalogProductsWithProgress', () => {
       expect(mocks.markCancelled).not.toHaveBeenCalled()
     },
   )
+
+  it('records command_failed for a row rejected by productCreateSchema legacy optionSchema bounds without aborting valid rows', async () => {
+    const validOrgId = '22222222-2222-4222-8222-222222222222'
+    const validTenantId = '33333333-3333-4333-8333-333333333333'
+    const items: Row[] = [
+      row('Valid Legacy', {
+        metadata: { optionSchema: [{ title: 'Color', values: [{ label: 'Dark Blue' }] }] },
+      }),
+      row('Oversized Legacy', {
+        metadata: { option_schema: [{ title: `a${'-'.repeat(32_000)}a`, values: [] }] },
+      }),
+    ]
+    const execute = jest.fn().mockImplementation(async (_id: string, { input }: { input: Record<string, unknown> }) => {
+      productCreateSchema.parse(input)
+      return { result: { productId: `created-${input.title}` } }
+    })
+    const mocks = buildContainer({ execute })
+
+    const summary = await createCatalogProductsWithProgress({
+      container: mocks.container,
+      progressJobId: 'job-1',
+      items,
+      scope: { organizationId: validOrgId, tenantId: validTenantId },
+    })
+
+    expect(summary.createdCount).toBe(1)
+    expect(summary.failedCount).toBe(1)
+    expect(summary.createdIds).toEqual(['created-Valid Legacy'])
+    expect(summary.failedItems).toHaveLength(1)
+    expect(summary.failedItems[0]).toMatchObject({
+      index: 1,
+      title: 'Oversized Legacy',
+      code: 'command_failed',
+    })
+    expect(summary.failedItems[0]?.message).toContain('Option title must be at most 255 characters.')
+    expect(mocks.completeJob).toHaveBeenCalledWith(
+      'job-1',
+      { resultSummary: summary },
+      expect.objectContaining({ tenantId: validTenantId, organizationId: validOrgId }),
+    )
+  })
 })

@@ -1,7 +1,14 @@
 import { z } from 'zod'
 import { isValidPhoneNumber } from '@open-mercato/shared/lib/phone'
 import { isAllowedMeetingEntryPointUri, isAllowedMeetingUrl, MEETING_ENTRY_POINT_TYPES } from '@open-mercato/shared/lib/url/meetingEntryPoint'
-import { nonNegativeDecimalStringSchema, withDecimalCaps } from '@open-mercato/shared/lib/decimal'
+import {
+  compareDecimals,
+  countDecimalPlaces,
+  positiveDecimalStringSchema,
+  nonNegativeDecimalStringSchema,
+  withDecimalCaps,
+} from '@open-mercato/shared/lib/decimal'
+import { moneyInputSchema as moneyValueSchema } from '@open-mercato/shared/lib/money'
 import { COORDINATE_RANGES } from '@open-mercato/shared/lib/location/coordinates'
 import { dictionaryEntrySortModeSchema } from '@open-mercato/core/modules/dictionaries/lib/entrySort'
 import { addressCustomValuesSchema } from '@open-mercato/core/modules/entities/lib/addressCustomValuesSchema'
@@ -15,6 +22,7 @@ import {
   COMPANY_RELATIONSHIP_TYPE_MAX_RAW,
   normalizeCompanyRelationshipToken,
 } from '../lib/companyRelationshipTypeConstants'
+import { DEAL_LINE_DECIMAL_PLACES, DEAL_LINE_MAX_QUANTITY, isDealLineAmount } from '../lib/dealLineCalculator'
 import { DEAL_TYPE_MAX_LENGTH } from '../lib/dealTypeConstants'
 import { RELATIONSHIP_HEALTH_MAX_LENGTH } from '../lib/relationshipHealthConstants'
 import { COMPANY_IDENTIFIER_TYPE_PATTERN, isCompanyIdentifierCountry } from '../lib/companyIdentifierTypes'
@@ -273,6 +281,8 @@ const dealTypeSchema = z.preprocess(
     .optional(),
 )
 
+export const dealValueModeSchema = z.enum(['manual', 'line_items'])
+
 // Every field below whose `CustomerDeal` column is `nullable: true` accepts
 // `null`, meaning "clear it". `customers.deals.update` was already written for
 // that (`if (parsed.x !== undefined) record.x = parsed.x ?? null`); only the
@@ -293,6 +303,7 @@ export const dealCreateSchema = scopedSchema.extend({
   pipelineStageId: uuid().optional().nullable(),
   valueAmount: moneyInputSchema(z.coerce.number().min(0)).optional().nullable(),
   valueCurrency: z.string().min(3).max(3).optional().nullable(),
+  valueMode: dealValueModeSchema.optional(),
   probability: z.number().min(0).max(100).optional().nullable(),
   expectedCloseAt: z.coerce.date().optional().nullable(),
   ownerUserId: uuid().optional().nullable(),
@@ -318,6 +329,59 @@ export const dealReopenSchema = z.strictObject({
 })
 
 export type DealReopenInput = z.infer<typeof dealReopenSchema>
+
+const dealLineAmountSchema = moneyValueSchema.refine(({ amount }) => isDealLineAmount(amount), {
+  path: ['amount'], message: 'customers.deals.lineItems.errors.amount',
+})
+const hasDealLinePrecision = (value: string) => countDecimalPlaces(value) <= DEAL_LINE_DECIMAL_PLACES
+
+const dealLineFieldsSchema = z.strictObject({
+  name: z.string().trim().min(1).max(200),
+  sku: clearableStringSchema(100),
+  quantity: positiveDecimalStringSchema.refine(
+    (value) => hasDealLinePrecision(value) && compareDecimals(value, DEAL_LINE_MAX_QUANTITY) <= 0,
+    { message: 'customers.deals.lineItems.errors.quantity' },
+  ),
+  unitPrice: dealLineAmountSchema,
+  discountType: z.enum(['none', 'percent', 'fixed']).optional(),
+  discountPercent: nonNegativeDecimalStringSchema.refine(
+    (value) => hasDealLinePrecision(value) && compareDecimals(value, 100) <= 0,
+    { message: 'customers.deals.lineItems.errors.discountPercent' },
+  ).nullable().optional(),
+  discountAmount: dealLineAmountSchema.nullable().optional(),
+  position: z.number().int().min(0).max(1_000_000).optional(),
+  source: clearableStringSchema(100),
+  productId: uuid().nullable().optional(),
+  variantId: uuid().nullable().optional(),
+})
+const dealVersionSchema = z.string().datetime({ offset: true })
+
+export const dealLineCreateSchema = dealLineFieldsSchema.extend({
+  dealId: uuid(),
+  clientMutationId: uuid().toLowerCase(),
+  expectedDealUpdatedAt: dealVersionSchema.optional(),
+  valueMode: z.literal('line_items').optional(),
+})
+export const dealLineUpdateSchema = dealLineFieldsSchema.partial().extend({
+  id: uuid(),
+  expectedDealUpdatedAt: dealVersionSchema.optional(),
+}).refine(({ id: _id, expectedDealUpdatedAt: _version, ...changes }) => Object.keys(changes).length > 0)
+export const dealLineDeleteSchema = z.strictObject({
+  id: uuid(),
+  expectedDealUpdatedAt: dealVersionSchema.optional(),
+})
+export const dealLineListSchema = z.object({
+  dealId: uuid().optional(),
+  id: uuid().optional(),
+  page: z.coerce.number().int().positive().default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(50),
+  sortField: z.string().optional(),
+  sortDir: z.enum(['asc', 'desc']).optional(),
+}).refine(({ dealId, id }) => Boolean(dealId || id))
+
+export type DealLineCreateInput = z.infer<typeof dealLineCreateSchema>
+export type DealLineUpdateInput = z.infer<typeof dealLineUpdateSchema>
+export type DealLineDeleteInput = z.infer<typeof dealLineDeleteSchema>
 
 // Bulk update schemas — used by `api/deals/bulk-update-{owner,stage}/route.ts`. Kept here
 // so all deal-write contracts live next to `dealCreateSchema` / `dealUpdateSchema`.
@@ -486,6 +550,17 @@ export const addressUpdateSchema = z
     id: uuid(),
   })
   .merge(addressCreateSchema.partial())
+
+export const ADDRESS_OWNER_CHANGED_ERROR_CODE = 'customers.address_owner_changed'
+
+/**
+ * Command-only input: `expectedEntityId` makes the update fail with a 409 carrying
+ * `ADDRESS_OWNER_CHANGED_ERROR_CODE` when the address no longer belongs to that customer
+ * at the moment it is written. The HTTP route parses `addressUpdateSchema`, which drops it.
+ */
+export const addressUpdateCommandSchema = addressUpdateSchema.extend({
+  expectedEntityId: uuid().optional(),
+})
 
 export const tagCreateSchema = scopedSchema.extend({
   slug: z
@@ -949,6 +1024,7 @@ export type CommentCreateInput = z.infer<typeof commentCreateSchema>
 export type CommentUpdateInput = z.infer<typeof commentUpdateSchema>
 export type AddressCreateInput = z.infer<typeof addressCreateSchema>
 export type AddressUpdateInput = z.infer<typeof addressUpdateSchema>
+export type AddressUpdateCommandInput = z.infer<typeof addressUpdateCommandSchema>
 export type TagCreateInput = z.infer<typeof tagCreateSchema>
 export type TagUpdateInput = z.infer<typeof tagUpdateSchema>
 export type TagAssignmentInput = z.infer<typeof tagAssignmentSchema>

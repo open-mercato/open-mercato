@@ -38,16 +38,17 @@ const mockEm: Record<string, unknown> = {
   nativeDelete: mockEmNativeDelete,
 }
 
+const mockServiceFactories = new Map<string, () => unknown>([
+  ['commandBus', () => new CommandBus()],
+  ['rbacService', () => mockRbac],
+  ['em', () => mockEm],
+  ['customerRbacService', () => ({ invalidateUserCache: mockInvalidateUserCache })],
+  ['customerUserService', () => ({ softDelete: mockSoftDelete })],
+  ['customerSessionService', () => ({ revokeAllUserSessions: mockRevokeAllUserSessions })],
+])
 const mockContainer = {
-  resolve: jest.fn((token: string) => {
-    if (token === 'commandBus') return new CommandBus()
-    if (token === 'rbacService') return mockRbac
-    if (token === 'em') return mockEm
-    if (token === 'customerRbacService') return { invalidateUserCache: mockInvalidateUserCache }
-    if (token === 'customerUserService') return { softDelete: mockSoftDelete }
-    if (token === 'customerSessionService') return { revokeAllUserSessions: mockRevokeAllUserSessions }
-    return null
-  }),
+  hasRegistration: (token: string) => mockServiceFactories.has(token),
+  resolve: jest.fn((token: string) => mockServiceFactories.get(token)?.() ?? null),
 }
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
@@ -195,7 +196,7 @@ describe('admin customer-user detail routes — target organization scope', () =
 
     expect(res.status).toBe(200)
     await expect(res.json()).resolves.toEqual({ ok: true })
-    expect(mockSoftDelete).toHaveBeenCalledWith(userId, { tenantId, organizationId: orgId })
+    expect(mockSoftDelete).toHaveBeenCalledWith(userId, { tenantId, organizationId: orgId }, { deletedBy: adminId })
     expect(mockRevokeAllUserSessions).toHaveBeenCalledWith(userId)
     expect(mockInvalidateUserCache).toHaveBeenCalledWith(userId)
     expect(mockEmit).toHaveBeenCalledWith('customer_accounts.user.deleted', {
@@ -204,7 +205,7 @@ describe('admin customer-user detail routes — target organization scope', () =
       tenantId,
       organizationId: orgId,
       deletedBy: adminId,
-    }, { tenantId, organizationId: orgId })
+    }, { tenantId, organizationId: orgId, persistent: true })
   })
 
   it('returns 404 without querying users when the caller has no accessible organization', async () => {
@@ -268,7 +269,7 @@ describe('admin customer-user detail routes — target organization scope', () =
     const res = await DELETE(buildMethodRequest('DELETE'), { params: { id: userId } })
 
     expect(res.status).toBe(200)
-    expect(mockSoftDelete).toHaveBeenCalledWith(userId, { tenantId, organizationId: foreignOrgId })
+    expect(mockSoftDelete).toHaveBeenCalledWith(userId, { tenantId, organizationId: foreignOrgId }, { deletedBy: adminId })
     expect(mockRevokeAllUserSessions).toHaveBeenCalledWith(userId)
   })
 

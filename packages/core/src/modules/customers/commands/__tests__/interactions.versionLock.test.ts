@@ -216,6 +216,7 @@ function createHarness(options: HarnessOptions = {}) {
       headers: token ? { [OPTIMISTIC_LOCK_HEADER_NAME]: token } : {},
     }),
     container: {
+      hasRegistration: () => false,
       resolve: (key: string) => {
         if (key === 'em') return em
         if (key === 'actionLogService') return actionLogService

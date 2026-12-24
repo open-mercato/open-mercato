@@ -254,6 +254,16 @@ When using `redis` strategy, the service reads `REDIS_URL` (already used by cach
 | `RATE_LIMIT_ATTACHMENTS_UPLOAD_DURATION` | `60` | Window in seconds |
 | `RATE_LIMIT_ATTACHMENTS_UPLOAD_BLOCK_DURATION` | &mdash; | Optional block duration after exceeding limit |
 
+**Sudo step-up verification (enterprise `security` module):**
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `RATE_LIMIT_SUDO_VERIFY_POINTS` | `10` | Max `POST /api/security/sudo/verify` attempts per tenant+user per window |
+| `RATE_LIMIT_SUDO_VERIFY_DURATION` | `60` | Window in seconds |
+| `RATE_LIMIT_SUDO_VERIFY_BLOCK_DURATION` | `300` | Block duration after exceeding the limit |
+
+The bucket is keyed on the authenticated principal, not the client IP, and a successful verification resets it. Exhausted buckets return HTTP 429 with `Retry-After`; an unavailable limiter fails open.
+
 **AI agent tools:**
 
 | Variable | Default | Description |
@@ -264,6 +274,16 @@ When using `redis` strategy, the service reads `REDIS_URL` (already used by cach
 
 
 Warranty portal attachment uploads and replacements (`POST`/`PUT /api/warranty_claims/portal/attachments`) also use `RATE_LIMIT_ATTACHMENTS_UPLOAD_{POINTS,DURATION,BLOCK_DURATION}`. Their buckets are scoped to the authenticated tenant and customer-user principal, with a separate `portal:` namespace from staff uploads. The check runs before multipart parsing and OCR; exhausted buckets return HTTP 429 with `Retry-After`. The existing attachment limiter availability policy applies.
+
+**Inbound webhooks:**
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `RATE_LIMIT_WEBHOOKS_INBOUND_POINTS` | `60` | Max `POST /api/webhooks/inbound/[endpointId]` requests per bucket per window |
+| `RATE_LIMIT_WEBHOOKS_INBOUND_DURATION` | `60` | Window in seconds |
+| `RATE_LIMIT_WEBHOOKS_INBOUND_BLOCK_DURATION` | `0` | Optional extra block duration in seconds (`0` keeps the normal window) |
+
+Inbound webhook limits are enforced before reading the body or verifying signatures, keyed by `<endpointId>:ip:<clientIp>` when a trusted proxy supplies an IP or `<endpointId>:global` otherwise.
 
 **Future:**
 
@@ -488,7 +508,7 @@ The repo-wide rule (decided in [#5083](https://github.com/open-mercato/open-merc
 | `POST /api/agent_orchestrator/otel-export/test` | `packages/enterprise/src/modules/agent_orchestrator/api/otel-export/test/route.ts` | `fail-closed` (`broken` → `503`, `degraded` → `503`) | Skip (`absent`) | Sends outbound network test span. |
 | Generic `metadata.rateLimit` routes (`dispatcher.ts`) | `packages/core/src/api/dispatcher.ts` | `fail-open` | Skip | Default automatic IP-based dispatcher protection. |
 
-> **Note on active refactors:** Open PR #13659 (`#4184`) consolidates several IP rate-limit preambles into a shared `enforceIpRateLimit` helper in `packages/shared/src/lib/ratelimit/helpers.ts` (including adding `try/catch` fail-open guards on payment and shipping webhooks). Open PR #13169 (`#10973`) makes inbound webhook limits configurable. Neither changes the posture decisions recorded above.
+> **Note on active refactors:** Open PR #13659 (`#4184`) consolidates several IP rate-limit preambles into a shared `enforceIpRateLimit` helper in `packages/shared/src/lib/ratelimit/helpers.ts` (including adding `try/catch` fail-open guards on payment and shipping webhooks). It does not change the posture decisions recorded above.
 
 ## Testing
 

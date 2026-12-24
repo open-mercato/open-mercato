@@ -61,10 +61,22 @@ import {
   createAgentArtifactDataExitService,
 } from './lib/runtime/artifactDataExitService'
 import { createMcpToolObservationBinder } from './lib/runtime/mcpToolObservationBinder'
+import {
+  AGENT_EXTERNAL_TOOL_GATEWAY_DI_KEY,
+  createAgentExternalToolGateway,
+} from './lib/runtime/externalToolGateway'
 import { MCP_TOOL_EXECUTION_OBSERVER_DI_KEY } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/mcp-tool-execution-observer'
 import { AgentWorkspaceManager } from './lib/runtime/agentWorkspaceManager'
 import { DispositionServiceImpl } from './lib/disposition/dispositionService'
 import { AgentWorkflowBridgeService } from './lib/runtime/invokeAgentForWorkflow'
+import {
+  AGENT_EXTERNAL_RUN_SERVICE_DI_KEY,
+  createAgentExternalRunService,
+} from './lib/runtime/agentExternalRunService'
+import {
+  AGENT_RUNTIME_RUNNER_REGISTRY_DI_KEY,
+  agentRuntimeRunnerRegistry,
+} from './lib/runtime/runnerRegistry'
 import { ContextResolverImpl } from './lib/context/contextResolver'
 import { DocumentIngestServiceImpl } from './lib/context/documentIngest'
 import { resolveDefaultOcrProvider } from './lib/context/documentOcrProvider'
@@ -176,6 +188,10 @@ function registerLegacy(container: AppContainer) {
     // the runner and the submit_outcome MCP tool run in different processes.
     agentRunSessionStore: asScopedService((container) => (asFunction(() => new DbAgentRunSessionStore(container)).scoped()).resolve(container)),
     [MCP_TOOL_EXECUTION_OBSERVER_DI_KEY]: asScopedService((scope) => createMcpToolObservationBinder(scope)),
+    // External runtime tool channel (ElevenLabs spec, Phase 1 step 5): runs an
+    // allow-listed, externally exposed tool for a `waiting_external` run as the
+    // run's agent principal, with idempotent replay and a tool span per call.
+    [AGENT_EXTERNAL_TOOL_GATEWAY_DI_KEY]: asScopedService((scope) => createAgentExternalToolGateway(scope)),
     // File plane (#12): per-run sandbox lifecycle + serialized container lease.
     // SINGLETON so the concurrency semaphore (OM_OPENCODE_POOL_SIZE, default 1) is
     // process-wide — every tool-enabled OpenCode run shares the one shared container.
@@ -214,6 +230,8 @@ function registerLegacy(container: AppContainer) {
           dispositionService,
         }),
     ).proxy().scoped()).resolve(container)),
+    [AGENT_RUNTIME_RUNNER_REGISTRY_DI_KEY]: asValue(agentRuntimeRunnerRegistry),
+    [AGENT_EXTERNAL_RUN_SERVICE_DI_KEY]: asScopedService((scope) => createAgentExternalRunService(scope)),
     agentOrchestratorPrivacyHandler: asScopedService((scope) =>
       createAgentOrchestratorPrivacyHandler(scope.resolve<EntityManager>('em'), {
         workflowPrivacyService:

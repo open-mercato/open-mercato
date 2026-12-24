@@ -17,6 +17,11 @@ import { FormFooter, FormHeader } from '@open-mercato/ui/backend/forms'
 import { ErrorMessage } from '@open-mercato/ui/backend/detail'
 import type { CrudField } from '@open-mercato/ui/backend/CrudForm'
 import { DealCustomFieldControl } from '../../../../../components/detail/create/dealCustomFieldControl'
+import {
+  DEAL_PROBABILITY_INVALID_MESSAGE_KEY,
+  isValidDealProbabilityInput,
+  parseDealProbability,
+} from '../../../../../components/detail/create/dealNumericInput'
 import type { DealOwnerOption } from '../../../../../components/detail/DealOwnerSelect'
 import { isWonDealStatus } from '../../../../../lib/dealStatus'
 import { resolveDealMergeShortcut } from './dealMergeShortcuts'
@@ -205,13 +210,6 @@ function closureOutcomeFor(status: string): 'won' | 'lost' | null {
   return null
 }
 
-function parseOptionalNumber(value: string): number | null {
-  const trimmed = value.trim()
-  if (!trimmed) return null
-  const parsed = Number(trimmed)
-  return Number.isFinite(parsed) ? parsed : null
-}
-
 function parseOptionalDecimal(value: string): string | null {
   const parsed = parseDecimal(value.trim())
   return parsed && !isNegativeDecimal(parsed) ? decimalToString(parsed) : null
@@ -220,7 +218,7 @@ function parseOptionalDecimal(value: string): string | null {
 function scalarCustomResult(field: string, raw: string): unknown {
   const trimmed = raw.trim()
   if (field === 'valueAmount') return parseOptionalDecimal(raw)
-  if (field === 'probability') return parseOptionalNumber(raw)
+  if (field === 'probability') return parseDealProbability(raw) ?? null
   if (field === 'valueCurrency') return trimmed ? trimmed.toUpperCase() : null
   if (field === 'title') return trimmed
   if (field === 'description') return raw.length ? raw : null
@@ -520,6 +518,9 @@ export function DealMergeForm({
         if (field === 'title' && !values[field]) errors[field] = requiredMessage
         if (field === 'valueAmount' && values[field] === null && asText(customValues[field]).trim()) {
           errors[field] = t('customers.deals.merge.errors.invalid_amount', 'Enter a valid amount of zero or more.')
+        }
+        if (field === 'probability' && !isValidDealProbabilityInput(asText(customValues[field]))) {
+          errors[field] = t(DEAL_PROBABILITY_INVALID_MESSAGE_KEY, 'Probability must be a whole number between 0 and 100')
         }
       } else {
         values[field] = resolveSide(field, preview.left.fields[field], preview.right.fields[field])

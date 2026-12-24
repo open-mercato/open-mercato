@@ -9,7 +9,8 @@ import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/
 import type { IntegrationLogService } from '../../../../integrations/lib/log-service'
 import { GatewayPaymentOperation, GatewayTransaction } from '../../../data/entities'
 import { readPaymentOperationReconciliation } from '../../../lib/payment-operation-idempotency'
-import { readGatewayMetadata, readWebhookLog } from '../../../lib/transaction-fields'
+import { sanitizeGatewayMetadataForResponse } from '../../../lib/metadata-sanitizer'
+import { readWebhookLog } from '../../../lib/transaction-fields'
 import { readTransactionMoney } from '../../../lib/transaction-money'
 import { paymentGatewaysTag } from '../../openapi'
 
@@ -116,7 +117,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
       amount: transaction.amount,
       currencyCode: transaction.currencyCode,
       ...paymentMoney,
-      gatewayMetadata: transaction.gatewayMetadata == null ? null : readGatewayMetadata(transaction.gatewayMetadata),
+      gatewayMetadata: sanitizeGatewayMetadataForResponse(transaction.gatewayMetadata),
       webhookLog: readWebhookLog(transaction.webhookLog),
       lastWebhookAt: toIsoString(transaction.lastWebhookAt),
       lastPolledAt: toIsoString(transaction.lastPolledAt),

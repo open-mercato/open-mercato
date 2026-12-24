@@ -102,6 +102,7 @@ export type QueuedCrudSideEffect = {
   events?: CrudEventsConfig<unknown>
   indexer?: CrudIndexerConfig<unknown>
   explicitIndexerEntityType?: string
+  suppress?: BulkImportSuppression
 }
 
 type SideEffectEntityIdentity = {
@@ -240,6 +241,8 @@ export interface DataEngine {
    * Used by command-write recovery so marks are never left stranded in a request
    * engine after a post-commit failure and can be replayed once on reconciliation.
    */
+  snapshotPendingOrmEntityChanges?(): readonly QueuedCrudSideEffect[]
+  transferPendingOrmEntityChanges?(entries: readonly QueuedCrudSideEffect[]): void
   drainPendingOrmEntityChanges?(): QueuedCrudSideEffect[]
 
   /**
@@ -261,6 +264,8 @@ export interface DataEngine {
    * obligation was discharged by nobody. Optional for the same reason as the setter.
    */
   hasIndexedDefaultEntityClass?(): boolean
+
+  createSafeRecoveryScope?(em: EntityManager, container: AwilixContainer): DataEngine
 
   createCommandTransactionScope?(
     em: EntityManager,
@@ -306,6 +311,7 @@ export function assertCustomEntityStorageEntityId(em: EntityManager, entityId: s
 export class DefaultDataEngine implements DataEngine {
   private deferredNotifications: Array<(suppress: BulkImportSuppression | undefined, failures: unknown[]) => Promise<void>> | null = null
   private commandEffectsDiscarded = false
+  private safeRecoveryCapture = false
   private pendingSideEffects = new Map<string, QueuedCrudSideEffect>()
   private defaultIndexer: DefaultCrudIndexerConfig | null = null
   private indexedDefaultEntityClass = false
@@ -327,6 +333,14 @@ export class DefaultDataEngine implements DataEngine {
 
   hasIndexedDefaultEntityClass(): boolean {
     return this.indexedDefaultEntityClass
+  }
+
+  createSafeRecoveryScope(em: EntityManager, container: AwilixContainer): DataEngine {
+    if (this.pendingSideEffects.size) throw new Error('[internal] Safe recovery requires an unshared empty engine scope')
+    const engine = new DefaultDataEngine(em, container)
+    engine.defaultIndexer = this.defaultIndexer
+    engine.safeRecoveryCapture = true
+    return engine
   }
 
   createCommandTransactionScope(em: EntityManager, container: AwilixContainer): CommandTransactionDataEngine {
@@ -424,6 +438,7 @@ export class DefaultDataEngine implements DataEngine {
     tenantId: string | null
   }): Promise<void> {
     if (this.commandEffectsDiscarded) return
+    if (this.safeRecoveryCapture) throw new Error('[internal] Safe recovery custom-field signals require an admitted materializer')
     if (this.deferredNotifications) {
       this.deferredNotifications.push(async (suppress) => {
         if (!suppress?.skipEvents) await this.emitCustomFieldUpdate(input)
@@ -841,6 +856,12 @@ export class DefaultDataEngine implements DataEngine {
     suppress?: OrmSideEffectOptions
   }): Promise<void> {
     if (this.commandEffectsDiscarded) return
+    if (this.safeRecoveryCapture) {
+      this.markOrmEntityChange(opts)
+      const entry = this.pendingSideEffects.get(this.buildSideEffectKey(opts.action, opts.identifiers))
+      if (entry && opts.suppress) entry.suppress = { ...opts.suppress }
+      return
+    }
     if (this.deferredNotifications) {
       this.deferredNotifications.push(async (suppress) => this.emitOrmEntityEvent({
         ...opts,
@@ -1069,6 +1090,18 @@ export class DefaultDataEngine implements DataEngine {
     await this.flushPendingOrmEntityChanges(suppress)
   }
 
+  snapshotPendingOrmEntityChanges(): readonly QueuedCrudSideEffect[] {
+    return Array.from(this.pendingSideEffects.values())
+  }
+
+  transferPendingOrmEntityChanges(entries: readonly QueuedCrudSideEffect[]): void {
+    for (const entry of entries) {
+      const key = this.buildSideEffectKey(entry.action, entry.identifiers)
+      if (this.pendingSideEffects.get(key) !== entry) throw new Error('[internal] Command effect ownership changed before durable transfer')
+    }
+    for (const entry of entries) this.pendingSideEffects.delete(this.buildSideEffectKey(entry.action, entry.identifiers))
+  }
+
   drainPendingOrmEntityChanges(): QueuedCrudSideEffect[] {
     if (!this.pendingSideEffects.size) return []
     const entries = Array.from(this.pendingSideEffects.values())
@@ -1082,7 +1115,7 @@ export class DefaultDataEngine implements DataEngine {
   }
 
   private async flushPendingOrmEntityChanges(suppress?: OrmSideEffectOptions, failures?: unknown[]): Promise<void> {
-    if (this.commandEffectsDiscarded || !this.pendingSideEffects.size) return
+    if (this.commandEffectsDiscarded || !this.pendingSideEffects.size || this.safeRecoveryCapture) return
     const entries = Array.from(this.pendingSideEffects.values())
     this.pendingSideEffects.clear()
     if (this.deferredNotifications) {

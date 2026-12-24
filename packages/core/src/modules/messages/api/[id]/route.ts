@@ -9,21 +9,29 @@ import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { User } from '../../../auth/data/entities'
-import { Message, MessageObject, MessageRecipient } from '../../data/entities'
+import { Message, MessageExternalParticipant, MessageObject, MessageRecipient } from '../../data/entities'
 import { updateDraftSchema } from '../../data/validators'
 import { buildResolvedMessageActions } from '../../lib/actions'
 import { ensureChannelInboxRecipient } from '../../lib/channelInboxRecipient'
 import { MESSAGE_OPTIMISTIC_LOCK_RESOURCE_KIND } from '../../lib/constants'
 import { getMessageTypeOrDefault } from '../../lib/message-types-registry'
-import { resolveMessageObjectPresentation, resolveMessageViewerFeatures } from '../../lib/objectPresentation'
+import {
+  resolveMessageObjectPresentationWithVisibility,
+  resolveMessageViewerFeatures,
+} from '../../lib/objectPresentation'
 import { attachOperationMetadataHeader } from '../../lib/operationMetadata'
 import {
+  buildValidationFieldErrors,
   canPostToChannelThread,
   canUseMessageEmailFeature,
   hasOrganizationAccess,
+  refuseUnsupportedSchedule,
   resolveMessageContext,
   resolveMessageReadAccess,
 } from '../../lib/routeHelpers'
+import { isTechnicalSenderMessage, resolveTechnicalSenderMessageIds } from '../../lib/technicalSender'
+import { validateMessageSender } from '../../lib/composeSenderDelegation'
+import { getMessageAttachments } from '../../lib/attachments'
 import { resolveUserFeatures, runMessageMutationGuardAfterSuccess, runMessageMutationGuards } from '../guards'
 import {
   errorResponseSchema,
@@ -86,9 +94,14 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
 
   const objects = await em.find(MessageObject, { messageId: params.id })
   const grantedFeatures = await resolveMessageViewerFeatures(ctx.container, scope)
-  const objectPreviews = await Promise.all(objects.map((item) => resolveMessageObjectPresentation(
+  const objectPreviews = await Promise.all(objects.map((item) => resolveMessageObjectPresentationWithVisibility(
     item, scope, ctx.container, grantedFeatures, { loadPreview: true, allowRecordAuthorization: !!ctx.auth && !ctx.auth.isApiKey },
   )))
+  const visibleObjectIds = new Set(
+    objects
+      .filter((_, index) => objectPreviews[index]?.visible)
+      .map((item) => item.id),
+  )
   const allRecipients = await em.find(MessageRecipient, { messageId: params.id, deletedAt: null })
 
   const threadMessages = await findWithDecryption(
@@ -123,8 +136,15 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
   // Same polarity as the direct-read gate above — an absent visibility is
   // internal by the messages module's own convention, so only an explicitly
   // public message is shown to a non-participant.
+  const threadTechnicalSenderIds = await resolveTechnicalSenderMessageIds(
+    ctx.container,
+    em,
+    scope,
+    threadMessages.filter((threadMessage) => threadMessage.senderUserId === scope.userId),
+  )
   const isThreadMessageParticipant = (threadMessage: { id: string; senderUserId?: string | null }) => (
-    threadMessage.senderUserId === scope.userId || visibleRecipientMessageIds.has(threadMessage.id)
+    (threadMessage.senderUserId === scope.userId && !threadTechnicalSenderIds.has(threadMessage.id))
+    || visibleRecipientMessageIds.has(threadMessage.id)
   )
   const actorVisibleThreadMessages = hasChannelThreadAccess
     ? threadMessages.filter((threadMessage) => (
@@ -175,7 +195,10 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
   const senderEmail = senderUser?.email ?? null
 
   const messageType = getMessageTypeOrDefault(message.type)
-  const resolvedActionData = buildResolvedMessageActions(message, objects)
+  const resolvedActionData = buildResolvedMessageActions(message, objects, {
+    visibleObjectIds,
+    omitDisallowedMessageCommands: true,
+  })
 
   if (autoMarkRead) {
     const commandBus = ctx.container.resolve('commandBus') as CommandBus
@@ -197,12 +220,27 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
     })
   }
 
+  const externalParticipants = await findWithDecryption(
+    em,
+    MessageExternalParticipant,
+    {
+      messageId: message.id,
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId ?? null,
+    },
+    { orderBy: { createdAt: 'asc' } },
+    { tenantId: scope.tenantId, organizationId: scope.organizationId },
+  )
+
   const detail: Record<string, unknown> = {
     id: message.id,
     updatedAt: message.updatedAt ?? null,
     type: message.type,
     isDraft: message.isDraft,
-    canEditDraft: message.isDraft && message.senderUserId === scope.userId,
+    status: message.status,
+    scheduledAt: message.scheduledAt ? message.scheduledAt.toISOString() : null,
+    senderChannelId: readAccess.isSender ? message.senderChannelId ?? null : null,
+    canEditDraft: message.isDraft && message.status !== 'releasing' && readAccess.isSender,
     canArchive: Boolean(recipient),
     isArchived: recipient?.status === 'archived',
     visibility: message.visibility,
@@ -210,6 +248,20 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
     sourceEntityId: message.sourceEntityId,
     externalEmail: message.externalEmail,
     externalName: message.externalName,
+    emailSendSeparately: message.emailSendSeparately ?? false,
+    canResendFailed: readAccess.isSender && !message.isDraft,
+    // Blind copies stay with the author: other thread viewers must not learn who was copied.
+    externalParticipants: externalParticipants
+      .filter((participant) => participant.role !== 'bcc' || readAccess.isSender)
+      .map((participant) => ({
+      id: participant.id,
+      role: participant.role,
+      email: participant.email,
+      name: participant.name ?? null,
+      deliveryStatus: participant.deliveryStatus ?? null,
+      deliveryError: participant.deliveryError ?? null,
+      sentAt: participant.sentAt ? participant.sentAt.toISOString() : null,
+    })),
     typeDefinition: {
       labelKey: messageType.labelKey,
       icon: messageType.icon,
@@ -250,7 +302,8 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
       actionRequired: item.actionRequired,
       actionType: item.actionType,
       actionLabel: item.actionLabel,
-      ...objectPreviews[index],
+      snapshot: objectPreviews[index]?.snapshot ?? null,
+      preview: objectPreviews[index]?.preview ?? null,
     })),
     thread: actorVisibleThreadMessages.map((threadMessage) => {
       const sender = threadSenderMap.get(threadMessage.senderUserId)
@@ -304,7 +357,11 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
   if (!parsed.success) {
     const { translate } = await resolveTranslations()
     return Response.json(
-      { error: translate('messages.errors.invalidComposePayload', 'Invalid message payload'), details: parsed.error.issues },
+      {
+        error: translate('messages.errors.invalidComposePayload', 'Invalid message payload'),
+        details: parsed.error.issues,
+        fieldErrors: buildValidationFieldErrors(parsed.error),
+      },
       { status: 400 },
     )
   }
@@ -326,7 +383,10 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
     return Response.json({ error: 'Access denied' }, { status: 403 })
   }
 
-  if (message.senderUserId !== scope.userId) {
+  if (
+    message.senderUserId !== scope.userId
+    || await isTechnicalSenderMessage(ctx.container, em, scope, message)
+  ) {
     return Response.json({ error: 'Access denied' }, { status: 403 })
   }
 
@@ -334,7 +394,14 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
     return Response.json({ error: 'Only draft messages can be edited' }, { status: 409 })
   }
 
-  if (input.isDraft === false && input.senderChannelId && !(await canUseMessageEmailFeature(ctx, scope))) {
+  if (input.scheduledAt) {
+    const scheduleRefusal = await refuseUnsupportedSchedule(ctx.container, message.organizationId)
+    if (scheduleRefusal) return scheduleRefusal
+  }
+
+  const finalVisibility = input.visibility !== undefined ? input.visibility : message.visibility
+  const senderChannelId = input.senderChannelId ?? message.senderChannelId ?? null
+  if (input.isDraft === false && senderChannelId && !(await canUseMessageEmailFeature(ctx, scope))) {
     const { t } = await resolveTranslations()
     const error = t('messages.errors.senderUnavailable', 'Sending from your own mailbox is not available.')
     return Response.json({ error, fieldErrors: { senderChannelId: error } }, { status: 403 })
@@ -342,11 +409,29 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
 
   if (
     input.isDraft === false &&
-    input.senderChannelId &&
+    senderChannelId &&
     !(await canPostToChannelThread(ctx, scope, message.threadId ?? message.id))
   ) {
     const { t } = await resolveTranslations()
     return Response.json({ error: t('messages.errors.accessDenied', 'Access denied') }, { status: 403 })
+  }
+  if (senderChannelId && (input.isDraft === false || input.scheduledAt instanceof Date)) {
+    const senderCheck = await validateMessageSender(
+      ctx.container,
+      { userId: scope.userId, tenantId: scope.tenantId, organizationId: scope.organizationId ?? null },
+      {
+        senderChannelId,
+        visibility: finalVisibility,
+        externalEmails: input.externalEmails
+          ?? (input.externalEmail ? [input.externalEmail] : message.externalEmail ? [message.externalEmail] : []),
+        attachmentIds: input.attachmentIds
+          ?? (await getMessageAttachments(em, message.id, message.organizationId ?? null, message.tenantId)).map((attachment) => attachment.id),
+        objects: input.objects,
+      },
+    )
+    if (!senderCheck.ok) {
+      return Response.json({ error: senderCheck.error, fieldErrors: senderCheck.fieldErrors }, { status: senderCheck.status })
+    }
   }
 
   const guardResult = await runMessageMutationGuards(
@@ -463,9 +548,10 @@ export async function DELETE(req: Request, { params }: { params: { id: string } 
   }
 
   const isSender = message.senderUserId === scope.userId
-  // Only look the recipient row up when the actor is not the sender: deleting one's own
-  // message is the common path, and the lookup is a decryption-aware query.
-  const isRecipient = isSender
+    && !(await isTechnicalSenderMessage(ctx.container, em, scope, message))
+  // Only look the recipient row up when the actor is not the author and the message
+  // has been sent: unsent drafts are author-only (#13912).
+  const isRecipient = isSender || message.isDraft
     ? false
     : Boolean(
       (await findOneWithDecryption(
@@ -593,8 +679,9 @@ export const openApi: OpenApiRouteDoc = {
         { status: 400, description: 'Invalid message payload', schema: errorResponseSchema },
         { status: 403, description: 'Access denied', schema: draftErrorResponseSchema },
         { status: 404, description: 'Message or sender mailbox not found', schema: draftErrorResponseSchema },
+        { status: 400, description: 'Payload failed validation (e.g. scheduledAt in the past, too far ahead or not a whole minute)', schema: draftErrorResponseSchema },
         { status: 409, description: 'Draft is already sent, changed concurrently, or the sender mailbox is unavailable', schema: draftErrorResponseSchema },
-        { status: 422, description: 'Sender mailbox or message payload is unavailable for delivery', schema: draftErrorResponseSchema },
+        { status: 422, description: 'Sender mailbox or message payload is unavailable for delivery, or scheduledAt given while scheduling is unavailable', schema: draftErrorResponseSchema },
         { status: 429, description: 'External email rate or recipient budget exceeded', schema: errorResponseSchema },
         { status: 503, description: 'External email budget or mailbox delivery is temporarily unavailable', schema: draftErrorResponseSchema },
       ],

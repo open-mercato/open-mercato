@@ -54,6 +54,7 @@
   "communication_channels.errors.selectOrganizationToConnect": "Wählen Sie eine Organisation aus, um einen Kanal zu verbinden",
   "communication_channels.errors.sendAdapterUnavailable": "Der Anbieter dieses Kanals ist nicht verfügbar.",
   "communication_channels.errors.sendBodyRequired": "Geben Sie den Nachrichtentext in body.plain oder body.html an.",
+  "communication_channels.errors.sendBodyTooLong": "Der Nachrichtentext überschreitet die maximale Länge von {max} Zeichen.",
   "communication_channels.errors.sendDisconnected": "Dieser Kanal ist getrennt und kann keine Nachrichten senden.",
   "communication_channels.errors.sendNotConnected": "Der Kanal hat den Status „{status}“ und ist nicht verbunden.",
   "communication_channels.errors.sendOwnChannel": "Sie können Nachrichten nur über Ihre eigenen Kanäle senden.",

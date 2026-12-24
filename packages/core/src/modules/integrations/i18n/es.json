@@ -27,6 +27,7 @@
   "integrations.detail.credentials.unreadable.sealedWhileDisabled": "Las credenciales se guardaron cifradas y el cifrado está ahora desactivado. Pida al operador del sistema que lo vuelva a activar. Si las introduce de nuevo, se guardarán sin cifrar.",
   "integrations.detail.credentials.unreadable.undecryptable": "Las credenciales guardadas no se pueden abrir con ninguna clave de cifrado disponible. Introduzca de nuevo todos los secretos y guarde el conjunto completo.",
   "integrations.detail.credentials.validation.boolean": "Select a valid value.",
+  "integrations.detail.credentials.validation.email": "{field} debe ser una dirección de correo electrónico válida.",
   "integrations.detail.credentials.validation.option": "Select one of the available options.",
   "integrations.detail.credentials.validation.required": "{field} is required.",
   "integrations.detail.credentials.validation.text": "Enter a valid value.",

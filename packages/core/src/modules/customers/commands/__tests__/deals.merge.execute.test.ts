@@ -8,6 +8,8 @@ const reportError = jest.fn()
 const enqueue = jest.fn<Promise<void>, unknown[]>(async () => {})
 const hasDealMergeEffectsConsumer = jest.fn(() => true)
 const isReadProjectionAlwaysConsistent = jest.fn(() => false)
+const loadDealLineTotals = jest.fn()
+const emitQueryIndexUpsertEvents = jest.fn<Promise<void>, unknown[]>(async () => {})
 const MOVED_VERSION = '2026-11-26T10:00:00.123456Z'
 
 jest.mock('@open-mercato/shared/lib/data/consistency', () => ({
@@ -18,6 +20,16 @@ jest.mock('../../lib/dealMergeEffects', () => ({
   ...jest.requireActual('../../lib/dealMergeEffects'),
   enqueueDealMergeEffects: (payload: unknown) => enqueue(payload),
   hasDealMergeEffectsConsumer: () => hasDealMergeEffectsConsumer(),
+}))
+
+jest.mock('../dealValue', () => ({
+  ...jest.requireActual('../dealValue'),
+  loadDealLineTotals: (...args: unknown[]) => loadDealLineTotals(...args),
+}))
+
+jest.mock('../shared', () => ({
+  ...jest.requireActual('../shared'),
+  emitQueryIndexUpsertEvents: (...args: unknown[]) => emitQueryIndexUpsertEvents(...args),
 }))
 
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
@@ -72,6 +84,7 @@ import { DictionaryEntry } from '@open-mercato/core/modules/dictionaries/data/en
 import {
   CustomerDeal,
   CustomerDealCompanyLink,
+  CustomerDealLineItem,
   CustomerDealPersonLink,
   CustomerDealStageTransition,
   CustomerEntity,
@@ -80,6 +93,7 @@ import {
   CustomerPipelineStage,
 } from '../../data/entities'
 import { mergeDealsCommand } from '../deal-merge'
+import { NO_DEAL_LINES } from '../dealValue'
 
 const tenantId = '11111111-1111-4111-8111-111111111111'
 const organizationId = '22222222-2222-4222-8222-222222222222'
@@ -111,6 +125,8 @@ function makeDeal(id: string, overrides: Record<string, unknown> = {}): Row {
     pipelineStageId: null,
     valueAmount: null,
     valueCurrency: null,
+    valueMode: 'manual',
+    calculatedValue: null,
     probability: null,
     expectedCloseAt: null,
     ownerUserId: null,
@@ -143,6 +159,7 @@ type HarnessOptions = {
   commentRows?: Row[]
   interactionRows?: Row[]
   linkedRows?: Row[]
+  lineRows?: Array<Row & { dealId: string }>
 }
 
 function createHarness(options: HarnessOptions = {}) {
@@ -213,6 +230,7 @@ function createHarness(options: HarnessOptions = {}) {
         const ids = inIds(where, 'id')
         return entities.filter((entity) => ids.includes(entity.id) && entity.kind === where.kind)
       }
+      if (ctor === CustomerDealLineItem) return (options.lineRows ?? []).filter((row) => row.dealId === where.dealId)
       const dealIds = inIds(where, 'deal')
       if (ctor === CustomerDealPersonLink) return live(personLinks).filter((row) => dealIds.includes(dealIdOf(row)))
       if (ctor === CustomerDealCompanyLink) return live(companyLinks).filter((row) => dealIds.includes(dealIdOf(row)))
@@ -357,6 +375,67 @@ describe('customers.deals.merge execute', () => {
     resetEntityMergeParticipantsForTests()
     emitCustomersEvent.mockImplementation(async () => {})
     findInteractionUserInScope.mockResolvedValue({ id: 'owner' })
+    loadDealLineTotals.mockResolvedValue(NO_DEAL_LINES)
+  })
+
+  describe('line items', () => {
+    const lineId = '99999999-9999-4999-8999-999999999991'
+    const lineTotals = { count: 1, nextPosition: 1, total: { amount: '250.5', currencyCode: 'USD', currencyDecimalPlaces: 2 } }
+    const linesOn = (...dealIds: string[]) => loadDealLineTotals.mockImplementation(
+      async (_em: unknown, deal: Row) => (dealIds.includes(deal.id) ? lineTotals : NO_DEAL_LINES),
+    )
+
+    it('moves the source lines and keeps the calculated value when it is the chosen amount', async () => {
+      linesOn(sourceId)
+      const harness = createHarness({
+        source: { valueMode: 'line_items', valueAmount: '250.5', valueCurrency: 'USD' },
+        lineRows: [{ id: lineId, dealId: sourceId }],
+      })
+
+      await mergeDealsCommand.execute(buildInput({}, { valueAmount: '250.50' }), harness.ctx)
+
+      expect(harness.nativeUpdates).toContainEqual({
+        where: { tenantId, organizationId, dealId: sourceId },
+        data: { dealId: survivorId, updatedAt: expect.anything() },
+      })
+      expect(harness.survivor).toMatchObject({ valueMode: 'line_items', valueAmount: '250.5', valueCurrency: 'USD' })
+      expect(harness.survivor.calculatedValue).not.toBeNull()
+      expect(emitQueryIndexUpsertEvents).toHaveBeenCalledWith(harness.ctx, [expect.objectContaining({ recordId: lineId })])
+      expect(harness.violations).toEqual([])
+    })
+
+    it('switches the survivor to a manual value when another amount is chosen', async () => {
+      linesOn(survivorId)
+      const harness = createHarness({ survivor: { valueMode: 'line_items', valueAmount: '250.5', valueCurrency: 'USD' } })
+
+      await mergeDealsCommand.execute(buildInput({}, { valueAmount: 900 }), harness.ctx)
+
+      expect(harness.survivor).toMatchObject({ valueMode: 'manual', valueAmount: '900' })
+      expect(harness.survivor.calculatedValue).not.toBeNull()
+    })
+
+    it('refuses to merge when both deals have line items', async () => {
+      linesOn(survivorId, sourceId)
+      const harness = createHarness()
+
+      await expect(mergeDealsCommand.execute(buildInput(), harness.ctx)).rejects.toMatchObject({
+        status: 400,
+        body: { error: 'customers.deals.merge.errors.both_have_line_items' },
+      })
+      expect(harness.em.rollback).toHaveBeenCalled()
+      expect(harness.nativeUpdates).toEqual([])
+    })
+
+    it('refuses a currency that differs from the line items', async () => {
+      linesOn(sourceId)
+      const harness = createHarness()
+
+      await expect(mergeDealsCommand.execute(buildInput({}, { valueCurrency: 'EUR' }), harness.ctx)).rejects.toMatchObject({
+        status: 400,
+        body: { code: 'DEAL_LINES_CURRENCY_MISMATCH' },
+      })
+      expect(harness.em.rollback).toHaveBeenCalled()
+    })
   })
 
   it('persists survivor scalars before any later query in the transaction', async () => {
@@ -581,7 +660,7 @@ describe('customers.deals.merge execute', () => {
       ['customers:customer_interaction', 'int-1'],
       ['customers:customer_interaction', 'int-2'],
     ]))
-    expect(harness.nativeUpdates).toHaveLength(3)
+    expect(harness.nativeUpdates).toHaveLength(4)
     for (const { where } of harness.nativeUpdates) {
       expect(where).toEqual(expect.objectContaining({ tenantId, organizationId }))
     }
@@ -591,11 +670,12 @@ describe('customers.deals.merge execute', () => {
     const harness = createHarness()
     await mergeDealsCommand.execute(buildInput(), harness.ctx)
 
-    expect(harness.nativeUpdates).toHaveLength(3)
-    const [activityMove, commentMove, interactionMove] = harness.nativeUpdates
+    expect(harness.nativeUpdates).toHaveLength(4)
+    const [activityMove, commentMove, interactionMove, lineItemMove] = harness.nativeUpdates
     expect(activityMove.data).toEqual(expect.objectContaining({ deal: survivorId }))
     expect(commentMove.data).toEqual(expect.objectContaining({ deal: survivorId }))
     expect(interactionMove.data).toEqual(expect.objectContaining({ dealId: survivorId }))
+    expect(lineItemMove.data).toEqual(expect.objectContaining({ dealId: survivorId }))
     for (const { data } of harness.nativeUpdates) {
       expect(RawQueryFragment.getKnownFragment(data.updatedAt)?.sql).toBe('now()')
     }

@@ -4,6 +4,7 @@ import {
   fetchOrderAddresses,
   fetchRates,
   createShipment,
+  fetchCarrierShipments,
 } from '../hooks/shipmentApi'
 
 const chance = new Chance()
@@ -314,5 +315,76 @@ describe('createShipment', () => {
     expect(body.receiverPhone).toBe('200000002')
     expect(body.receiverEmail).toBe('receiver@example.com')
     expect(body.targetPoint).toBe('KRA010')
+  })
+})
+
+describe('fetchCarrierShipments', () => {
+  afterEach(() => jest.clearAllMocks())
+
+  it('fetches scoped carrier shipments with orderId and pagination params', async () => {
+    const orderId = chance.guid()
+    const item = {
+      id: chance.guid(),
+      orderId,
+      providerKey: 'mock_carrier',
+      carrierShipmentId: 'carrier-ref-1',
+      trackingNumber: 'TRACK-001',
+      status: 'label_created',
+      createdAt: '2026-11-20T10:00:00.000Z',
+      updatedAt: '2026-11-20T10:05:00.000Z',
+    }
+    mockApiCall.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      result: { items: [item], total: 1, page: 2, pageSize: 10, totalPages: 1 },
+    } as any)
+
+    const result = await fetchCarrierShipments({ orderId, page: 2, pageSize: 10 })
+
+    expect(mockApiCall).toHaveBeenCalledWith(
+      `/api/shipping-carriers/shipments?orderId=${orderId}&page=2&pageSize=10`,
+      undefined,
+      { fallback: null },
+    )
+    expect(result).toEqual({
+      ok: true,
+      items: [item],
+      total: 1,
+      page: 2,
+      pageSize: 10,
+      totalPages: 1,
+    })
+  })
+
+  it('returns error on non-ok response or malformed payload', async () => {
+    const orderId = chance.guid()
+    mockApiCall.mockResolvedValueOnce({
+      ok: false,
+      status: 500,
+      result: { error: 'Server error' },
+    } as any)
+
+    const failed = await fetchCarrierShipments({ orderId })
+    expect(failed).toEqual({ ok: false, status: 500, error: 'Server error' })
+
+    mockApiCall.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      result: { unexpected: true },
+    } as any)
+    const malformed = await fetchCarrierShipments({ orderId })
+    expect(malformed.ok).toBe(false)
+  })
+
+  it('marks aborted requests cleanly without throwing', async () => {
+    const orderId = chance.guid()
+    const controller = new AbortController()
+    controller.abort()
+    const abortError = new Error('aborted')
+    abortError.name = 'AbortError'
+    mockApiCall.mockRejectedValueOnce(abortError)
+
+    const result = await fetchCarrierShipments({ orderId, signal: controller.signal })
+    expect(result).toEqual({ ok: false, aborted: true, error: '' })
   })
 })

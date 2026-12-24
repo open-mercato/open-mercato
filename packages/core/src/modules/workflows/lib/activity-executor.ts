@@ -56,6 +56,11 @@ import {
   isDryRunRefusal,
 } from './dry-run'
 import {
+  resolveConcreteCallApiUrl,
+  resolveTemplatedCallApiUrl,
+  type CallApiEndpointResolution,
+} from './call-api-endpoint'
+import {
   applyTransforms,
   parseInterpolationToken,
   type WorkflowInterpolationMode,
@@ -972,9 +977,12 @@ async function executeActivityByType(
   context: ActivityContext,
   signal?: AbortSignal
 ): Promise<any> {
-  const interpolatedConfig = activity.activityType === 'INVOKE_AGENT'
-    ? await interpolateInvokeAgentConfig(activity, context)
-    : interpolateActivityConfig(activity.config, context, activity.activityType, activity.activityName)
+  const interpolatedConfig =
+    activity.activityType === 'INVOKE_AGENT'
+      ? await interpolateInvokeAgentConfig(activity, context)
+      : activity.activityType === 'CALL_API'
+        ? activity.config
+        : interpolateActivityConfig(activity.config, context, activity.activityType, activity.activityName)
 
   const entry = getActivityType(activity.activityType)
   if (!entry) {
@@ -1986,24 +1994,27 @@ export async function executeCallApi(
 ): Promise<any> {
   assertTrustedEventTriggerIdentity(context.workflowInstance)
 
-  // 1. Interpolate variables in config (including {{workflow.*}}, {{context.*}}, allowlisted {{env.*}}, {{now}})
-  const interpolatedConfig = interpolateActivityConfig(config, context, 'CALL_API')
+  // 1. Validate raw endpoint presence, then interpolate non-endpoint fields once
+  //    and resolve/encode the endpoint template with traversal guards (#13908).
+  const rawConfig: Record<string, unknown> =
+    config && typeof config === 'object' ? (config as Record<string, unknown>) : {}
+  const rawEndpoint = rawConfig.endpoint
+  if (typeof rawEndpoint !== 'string' || !rawEndpoint) {
+    throw new Error('CALL_API requires "endpoint" field')
+  }
+
+  const { endpoint: _ignoredRawEndpoint, ...restRawConfig } = rawConfig
+  const interpolatedConfig = interpolateActivityConfig(restRawConfig, context, 'CALL_API')
 
   const {
-    endpoint,
     method = 'GET',
     headers = {},
     body,
     validateTenantMatch = true,
   } = interpolatedConfig
 
-
-  if (!endpoint) {
-    throw new Error('CALL_API requires "endpoint" field')
-  }
-
-  // 2. Build full URL (prepend APP_URL for relative paths)
-  const requestUrl = await resolveCallApiUrl(endpoint)
+  // 2. Interpolate endpoint safely and build full URL (prepend APP_URL for relative paths)
+  const requestUrl = await resolveCallApiEndpointTemplate(rawEndpoint, context)
 
   // 3. Soft-resolve the API Keys-owned one-time credential issuer from the active container.
   //    A missing registration takes the translated API Keys-unavailable refusal; a present
@@ -2289,58 +2300,77 @@ function createAppUrlNotHttpError(appUrl: string): Promise<Error> {
   )
 }
 
+async function unwrapCallApiEndpointResolution(resolution: CallApiEndpointResolution): Promise<URL> {
+  if (resolution.ok) return resolution.url
+  switch (resolution.code) {
+    case 'appUrlNotHttp':
+      throw await createAppUrlNotHttpError(resolution.appUrl)
+    case 'endpointCredentials':
+      throw await createCallApiError(
+        'workflows.errors.callApi.endpointCredentials',
+        'SSRF Prevention: CALL_API endpoint must not contain credentials',
+      )
+    case 'originMismatch':
+      throw await createCallApiError(
+        'workflows.errors.callApi.originMismatch',
+        'SSRF Prevention: CALL_API endpoint origin ({endpointOrigin}) does not match APP_URL origin ({appUrlOrigin})',
+        { endpointOrigin: resolution.endpointOrigin, appUrlOrigin: resolution.appUrlOrigin },
+      )
+    case 'invalidUrl':
+      throw new CallApiRefusalError(`Invalid endpoint URL: ${resolution.endpoint}`)
+    case 'apiPathOnly':
+      throw new CallApiRefusalError(`CALL_API only supports /api/* paths, got: ${resolution.endpoint}`)
+    case 'endpointMustDeclareStaticPath':
+      throw await createCallApiError(
+        'workflows.errors.callApi.endpointMustDeclareStaticPath',
+        'CALL_API endpoint must declare a static /api/* route prefix before any interpolated values',
+      )
+    case 'unsafeInterpolatedSegment':
+      throw await createCallApiError(
+        'workflows.errors.callApi.unsafeInterpolatedSegment',
+        'CALL_API refused an interpolated endpoint value that could alter the request path or query',
+      )
+    case 'pathPrefixMismatch':
+      throw await createCallApiError(
+        'workflows.errors.callApi.pathPrefixMismatch',
+        'CALL_API refused an endpoint whose resolved path escaped the configured route template',
+      )
+  }
+}
+
 /**
- * Resolve a CALL_API endpoint to the URL the one-time API key may be sent to
+ * Interpolate a CALL_API endpoint template with URL-part-aware encoding and
+ * traversal guards, then validate origin and `/api/` prefix against APP_URL.
+ */
+async function resolveCallApiEndpointTemplate(
+  endpointTemplate: string,
+  context: ActivityContext,
+): Promise<URL> {
+  const appUrl = process.env.APP_URL || 'http://localhost:3000'
+  const strict = context.interpolationMode === 'strict'
+  let resolution: CallApiEndpointResolution
+  try {
+    resolution = resolveTemplatedCallApiUrl(endpointTemplate, appUrl, (rawToken) =>
+      interpolateToken(rawToken, context.workflowContext, context.workflowInstance, strict),
+    )
+  } catch (error) {
+    if (error instanceof WorkflowInterpolationError) {
+      throw new ActivityExecutionError(error.message, 'CALL_API', undefined, { token: error.token })
+    }
+    throw error
+  }
+  return unwrapCallApiEndpointResolution(resolution)
+}
+
+/**
+ * Resolve a concrete CALL_API endpoint to the URL the one-time API key may be sent to
  * (SSRF prevention). Relative paths are joined to APP_URL; relative and absolute
  * endpoints must both resolve to APP_URL's exact origin (scheme, host and port)
  * and to a path under APP_URL's `/api/`.
  */
 async function resolveCallApiUrl(endpoint: string): Promise<URL> {
   const appUrl = process.env.APP_URL || 'http://localhost:3000'
-
-  let appUrlObj: URL
-  try {
-    appUrlObj = new URL(appUrl)
-  } catch {
-    throw await createAppUrlNotHttpError(appUrl)
-  }
-
-  let target: URL
-  try {
-    target = endpoint.startsWith('/')
-      ? new URL(`${appUrl.replace(/\/+$/, '')}${endpoint}`)
-      : new URL(endpoint)
-  } catch {
-    throw new CallApiRefusalError(`Invalid endpoint URL: ${endpoint}`)
-  }
-
-  if (appUrlObj.protocol !== 'http:' && appUrlObj.protocol !== 'https:') {
-    throw await createAppUrlNotHttpError(appUrl)
-  }
-
-  target.pathname = target.pathname.replace(/\/{2,}/g, '/')
-
-  if (target.username || target.password) {
-    throw await createCallApiError(
-      'workflows.errors.callApi.endpointCredentials',
-      'SSRF Prevention: CALL_API endpoint must not contain credentials',
-    )
-  }
-
-  if (target.origin !== appUrlObj.origin) {
-    throw await createCallApiError(
-      'workflows.errors.callApi.originMismatch',
-      'SSRF Prevention: CALL_API endpoint origin ({endpointOrigin}) does not match APP_URL origin ({appUrlOrigin})',
-      { endpointOrigin: target.origin, appUrlOrigin: appUrlObj.origin },
-    )
-  }
-
-  const apiPathPrefix = `${appUrlObj.pathname.replace(/\/+$/, '')}/api/`
-  if (!target.pathname.startsWith(apiPathPrefix)) {
-    throw new CallApiRefusalError(`CALL_API only supports /api/* paths, got: ${endpoint}`)
-  }
-
-  return target
+  return unwrapCallApiEndpointResolution(resolveConcreteCallApiUrl(endpoint, appUrl))
 }
 
 /**

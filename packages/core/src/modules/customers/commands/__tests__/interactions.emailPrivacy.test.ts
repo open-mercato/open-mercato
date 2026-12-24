@@ -159,6 +159,7 @@ function createHarness(interaction = createInteraction(), authOverrides: Record<
     organizationScope: null,
     organizationIds: [ORGANIZATION_ID],
     container: {
+      hasRegistration: (token: string) => ['em', 'dataEngine', 'eventBus', 'organizationHierarchyService', 'rbacService', 'commandBus', 'tenantEncryptionService', 'crudMutationGuardService', 'featureTogglesService'].includes(token),
       resolve: (token: string) => {
         if (token === 'em') return em
         if (token === 'dataEngine') return dataEngine

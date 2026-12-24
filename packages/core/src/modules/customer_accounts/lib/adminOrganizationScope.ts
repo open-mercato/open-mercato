@@ -3,6 +3,7 @@ import { z } from 'zod'
 import type { AwilixContainer } from 'awilix'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { getRouteFeatureContext } from '@open-mercato/shared/lib/access/routeContext'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import {
   isExplicitlyEmptyOrganizationScope,
@@ -87,7 +88,8 @@ export async function resolveAdminTargetOrganization({
 
   const activeOrganizationId = resolveActiveOrganizationId(auth)
   if (!organizationIdSchema.safeParse(requested).success) return organizationNotFound()
-  if (requested === activeOrganizationId) return { ok: true, organizationId: requested }
+  const hasRouteFeatureScope = (getRouteFeatureContext(request)?.requireFeatures?.length ?? 0) > 0
+  if (requested === activeOrganizationId && !hasRouteFeatureScope) return { ok: true, organizationId: requested }
 
   const scope = await resolveOrganizationScopeForRequest({
     container,
@@ -191,6 +193,7 @@ export async function findAdminScopedCustomerUser({
   requiredFeatures,
   mutation = false,
   includeDeleted = false,
+  includePendingDeletionCleanup = false,
 }: {
   container: AwilixContainer
   auth: NonNullable<AuthContext>
@@ -200,6 +203,7 @@ export async function findAdminScopedCustomerUser({
   requiredFeatures: string[]
   mutation?: boolean
   includeDeleted?: boolean
+  includePendingDeletionCleanup?: boolean
 }): Promise<AdminScopedCustomerUserLookup> {
   const notFound = (): AdminScopedCustomerUserLookup => ({
     ok: false,
@@ -232,16 +236,31 @@ export async function findAdminScopedCustomerUser({
     if (organizationScope.filterIds.length === 0) return notFound()
     where.organizationId = { $in: organizationScope.filterIds }
   }
-  const user = await findOneWithDecryption(
+  let user = await findOneWithDecryption(
     em,
     CustomerUser,
     where,
     undefined,
     { tenantId: auth.tenantId, organizationId: auth.orgId },
   )
+  if (!user && includePendingDeletionCleanup && !includeDeleted) {
+    const pendingWhere: FilterQuery<CustomerUser> = {
+      ...where,
+      deletedAt: { $ne: null },
+      deletionCleanupPendingAt: { $ne: null },
+    }
+    user = await findOneWithDecryption(
+      em,
+      CustomerUser,
+      pendingWhere,
+      undefined,
+      { tenantId: auth.tenantId, organizationId: auth.orgId },
+    )
+  }
   if (!user) return notFound()
 
-  if (user.organizationId !== auth.orgId) {
+  const hasRouteFeatureScope = (getRouteFeatureContext(request)?.requireFeatures?.length ?? 0) > 0
+  if (user.organizationId !== auth.orgId || hasRouteFeatureScope) {
     const rbacService = container.resolve('rbacService') as RbacService
     const hasTargetAccess = await rbacService.userHasAllFeatures(auth.sub, requiredFeatures, {
       tenantId: user.tenantId,

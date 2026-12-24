@@ -2,7 +2,14 @@ import type { ZodTypeAny } from 'zod'
 
 export type OpenApiHttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
 
-export type OpenApiSecurityScheme = 'bearerAuth'
+export type OpenApiSecurityScheme =
+  | 'bearerAuth'
+  | 'customerBearerAuth'
+  | 'customerCookieAuth'
+  | 'scimBearerAuth'
+  | (string & {})
+
+export type OpenApiSecuritySchemeObject = Record<string, unknown>
 
 export type OpenApiCodeSample = {
   lang: string
@@ -49,6 +56,7 @@ export type OpenApiRouteDoc = {
   summary?: string
   description?: string
   pathParams?: ZodTypeAny
+  securitySchemes?: Record<string, OpenApiSecuritySchemeObject>
   methods: Partial<Record<OpenApiHttpMethod, OpenApiMethodDoc>>
 }
 

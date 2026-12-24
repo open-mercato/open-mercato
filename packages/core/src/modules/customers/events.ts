@@ -51,6 +51,9 @@ const events = [
   { id: 'customers.deal.created', label: 'Deal Created', entity: 'deal', category: 'crud' },
   { id: 'customers.deal.updated', label: 'Deal Updated', entity: 'deal', category: 'crud' },
   { id: 'customers.deal.deleted', label: 'Deal Deleted', entity: 'deal', category: 'crud' },
+  { id: 'customers.deal_line_item.created', label: 'Deal Line Item Created', entity: 'deal_line_item', category: 'crud' },
+  { id: 'customers.deal_line_item.updated', label: 'Deal Line Item Updated', entity: 'deal_line_item', category: 'crud' },
+  { id: 'customers.deal_line_item.deleted', label: 'Deal Line Item Deleted', entity: 'deal_line_item', category: 'crud' },
   { id: 'customers.deal.won', label: 'Deal Won', entity: 'deal', category: 'lifecycle', payloadSchema: dealClosurePayloadSchema },
   { id: 'customers.deal.lost', label: 'Deal Lost', entity: 'deal', category: 'lifecycle', payloadSchema: dealClosurePayloadSchema },
   { id: 'customers.person.merged', label: 'People Merged', entity: 'person', category: 'lifecycle', payloadSchema: dealMergedPayloadSchema, clientBroadcast: true },
@@ -119,8 +122,8 @@ const events = [
   { id: 'customers.person.company_assignment.detached', label: 'Legacy Company Assignment Detached', entity: 'person_company_link', category: 'lifecycle', clientBroadcast: true },
 
   // ── Email integration (2026-05-27) ────────────────────────────────────────
-  { id: 'customers.email.linked', label: 'Email Linked To Person', entity: 'email_link', category: 'lifecycle', clientBroadcast: true },
-  { id: 'customers.email.visibility_changed', label: 'Email Visibility Changed', entity: 'email_link', category: 'lifecycle', clientBroadcast: true },
+  { id: 'customers.email.linked', label: 'Email Linked To Person', entity: 'email_link', category: 'lifecycle', clientBroadcast: true, clientPayloadFields: ['tenantId', 'organizationId', 'refreshId'] },
+  { id: 'customers.email.visibility_changed', label: 'Email Visibility Changed', entity: 'email_link', category: 'lifecycle', clientBroadcast: true, clientPayloadFields: ['tenantId', 'organizationId', 'refreshId'] },
   // Audit only, deliberately NOT clientBroadcast: the payload names a Person and
   // a mailbox owner with no recipient hint, so the SSE bridge would fan it out to
   // the whole tenant/org audience — telling every connected client that user X had

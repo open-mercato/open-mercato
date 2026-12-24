@@ -42,16 +42,17 @@ const mockCustomerUserService = {
 }
 const mockCustomerSessionService = { revokeAllUserSessions: jest.fn(async () => undefined) }
 
+const mockServiceFactories = new Map<string, () => unknown>([
+  ['em', () => mockEm],
+  ['commandBus', () => new CommandBus()],
+  ['rbacService', () => mockRbacService],
+  ['customerRbacService', () => mockCustomerRbacService],
+  ['customerUserService', () => mockCustomerUserService],
+  ['customerSessionService', () => mockCustomerSessionService],
+])
 const mockContainer = {
-  resolve: jest.fn((token: string) => {
-    if (token === 'em') return mockEm
-    if (token === 'commandBus') return new CommandBus()
-    if (token === 'rbacService') return mockRbacService
-    if (token === 'customerRbacService') return mockCustomerRbacService
-    if (token === 'customerUserService') return mockCustomerUserService
-    if (token === 'customerSessionService') return mockCustomerSessionService
-    return null
-  }),
+  hasRegistration: (token: string) => mockServiceFactories.has(token),
+  resolve: jest.fn((token: string) => mockServiceFactories.get(token)?.() ?? null),
 }
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
