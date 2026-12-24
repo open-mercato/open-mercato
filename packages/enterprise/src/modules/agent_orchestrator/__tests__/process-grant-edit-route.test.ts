@@ -14,12 +14,15 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: (...args: unknown[]) => createRequestContainerMock(...args),
 }))
 
+const resolveOrganizationScopeForRequestMock = jest.fn(async () => ({
+  selectedId: '22222222-2222-4222-8222-222222222222',
+  filterIds: ['22222222-2222-4222-8222-222222222222'],
+  allowedIds: ['22222222-2222-4222-8222-222222222222'],
+}))
+
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
-  resolveOrganizationScopeForRequest: jest.fn(async () => ({
-    selectedId: '22222222-2222-4222-8222-222222222222',
-    filterIds: ['22222222-2222-4222-8222-222222222222'],
-    allowedIds: ['22222222-2222-4222-8222-222222222222'],
-  })),
+  resolveOrganizationScopeForRequest: (...args: unknown[]) =>
+    resolveOrganizationScopeForRequestMock(...(args as [])),
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
@@ -48,6 +51,7 @@ import {
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
 const ORG_ID = '22222222-2222-4222-8222-222222222222'
+const SECONDARY_ORG_ID = '66666666-6666-4666-8666-666666666666'
 const PROCESS_ID = '33333333-3333-4333-8333-333333333333'
 const ADMIN_ID = '44444444-4444-4444-8444-444444444444'
 const MANAGER_ID = '55555555-5555-4555-8555-555555555555'
@@ -58,17 +62,35 @@ const SWAPPED_AGENT = { agentId: 'support.ticket_triage', onResult: { alwaysAsk:
 function setupHarness(options: {
   actorUserId: string
   actorFeatures: string[]
+  homeOrgId?: string
+  selectedOrgId?: string
+  entityOrgId?: string
+  workflowAuthoringAvailable?: boolean
   existingWorkflow?: Record<string, unknown> | null
   processEnabled?: boolean
+  processWorkflowMode?: 'single_agent' | 'workflow'
 }) {
+  const homeOrgId = options.homeOrgId ?? ORG_ID
+  const selectedOrgId = options.selectedOrgId ?? ORG_ID
+  const entityOrgId = options.entityOrgId ?? selectedOrgId
+
+  resolveOrganizationScopeForRequestMock.mockResolvedValue({
+    selectedId: selectedOrgId,
+    filterIds: Array.from(new Set([selectedOrgId, entityOrgId])),
+    allowedIds: Array.from(new Set([homeOrgId, selectedOrgId, entityOrgId])),
+  })
+
   const processRow = {
     id: PROCESS_ID,
     tenantId: TENANT_ID,
-    organizationId: ORG_ID,
+    organizationId: entityOrgId,
     name: 'Deal health process',
     description: null as string | null,
-    workflowMode: 'single_agent' as const,
-    workflowId: generatedWorkflowId(PROCESS_ID),
+    workflowMode: (options.processWorkflowMode ?? 'single_agent') as 'single_agent' | 'workflow',
+    workflowId:
+      options.processWorkflowMode === 'workflow'
+        ? 'hand_authored_wf'
+        : generatedWorkflowId(PROCESS_ID),
     milestones: [] as Array<{ key: string; label: string; order: number }>,
     triggers: [] as unknown[],
     enabled: options.processEnabled ?? true,
@@ -123,10 +145,10 @@ function setupHarness(options: {
     loadAcl: jest.fn(async () => ({
       isSuperAdmin: false,
       features: [...held],
-      organizations: [ORG_ID],
+      organizations: Array.from(new Set([homeOrgId, selectedOrgId, entityOrgId])),
     })),
     userHasAllFeatures: jest.fn(async (_userId: string, features: string[]) =>
-      features.every((f) => held.has('*') || held.has(f)),
+      features.every((feature) => held.has('*') || held.has(feature)),
     ),
     getGrantedFeatures: jest.fn(async () => [...held]),
   }
@@ -141,14 +163,14 @@ function setupHarness(options: {
   getAuthFromRequestMock.mockResolvedValue({
     sub: options.actorUserId,
     tenantId: TENANT_ID,
-    orgId: ORG_ID,
+    orgId: homeOrgId,
     roles: [],
   })
 
   const services: Record<string, unknown> = {
     em,
     rbacService,
-    workflowDefinitionAuthoring,
+    ...(options.workflowAuthoringAvailable === false ? {} : { workflowDefinitionAuthoring }),
     dataEngine: {
       createOrmEntity,
       updateOrmEntity,
@@ -170,7 +192,7 @@ function setupHarness(options: {
     },
   })
 
-  return { processRow, upsertOwnedDefinition, createOrmEntity, persistFlush }
+  return { processRow, rbacService, upsertOwnedDefinition, createOrmEntity, persistFlush }
 }
 
 beforeEach(() => {
@@ -351,6 +373,220 @@ describe('PUT/POST /api/agent_orchestrator/processes — single-agent grant edit
     expect(res.status).toBe(403)
     await expect(res.json()).resolves.toMatchObject({ code: 'WORKFLOW_GRANT_FEATURE_REQUIRED' })
     expect(createOrmEntity).not.toHaveBeenCalled()
+    expect(upsertOwnedDefinition).not.toHaveBeenCalled()
+  })
+
+  it('evaluates RBAC against the target entity org when a non-superadmin selects a non-home org or edits a child-org process', async () => {
+    const { rbacService, upsertOwnedDefinition } = setupHarness({
+      actorUserId: MANAGER_ID,
+      actorFeatures: [
+        'agent_orchestrator.processes.manage',
+        'workflows.definitions.grant_features',
+        ...GRANTED_FEATURES,
+      ],
+      homeOrgId: ORG_ID,
+      selectedOrgId: SECONDARY_ORG_ID,
+      entityOrgId: SECONDARY_ORG_ID,
+    })
+
+    const res = await PUT(
+      new NextRequest('http://localhost/api/agent_orchestrator/processes', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          id: PROCESS_ID,
+          name: 'Secondary org swap',
+          workflowMode: 'single_agent',
+          singleAgent: SWAPPED_AGENT,
+          grantedFeatures: GRANTED_FEATURES,
+        }),
+      }),
+    )
+
+    expect(res.status).toBe(200)
+    expect(rbacService.userHasAllFeatures).toHaveBeenCalledWith(
+      MANAGER_ID,
+      ['workflows.definitions.grant_features'],
+      { tenantId: TENANT_ID, organizationId: SECONDARY_ORG_ID },
+    )
+    expect(upsertOwnedDefinition).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ organizationId: SECONDARY_ORG_ID }),
+    )
+  })
+
+  it('rejects clearing a grant by a non-author (403 AUTHOR_REQUIRED) and allows it for the original author with grant_features', async () => {
+    const nonAuthor = setupHarness({
+      actorUserId: MANAGER_ID,
+      actorFeatures: [
+        'agent_orchestrator.processes.manage',
+        'workflows.definitions.grant_features',
+        ...GRANTED_FEATURES,
+      ],
+    })
+    const nonAuthorRes = await PUT(
+      new NextRequest('http://localhost/api/agent_orchestrator/processes', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          id: PROCESS_ID,
+          name: 'Cleared by non-author',
+          workflowMode: 'single_agent',
+          singleAgent: ORIGINAL_AGENT,
+          grantedFeatures: [],
+        }),
+      }),
+    )
+    expect(nonAuthorRes.status).toBe(403)
+    await expect(nonAuthorRes.json()).resolves.toMatchObject({ code: 'WORKFLOW_EXECUTION_AUTHOR_REQUIRED' })
+    expect(nonAuthor.processRow.name).toBe('Deal health process')
+    expect(nonAuthor.upsertOwnedDefinition).not.toHaveBeenCalled()
+
+    const author = setupHarness({
+      actorUserId: ADMIN_ID,
+      actorFeatures: ['agent_orchestrator.processes.manage', 'workflows.definitions.grant_features'],
+    })
+    const authorRes = await PUT(
+      new NextRequest('http://localhost/api/agent_orchestrator/processes', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          id: PROCESS_ID,
+          name: 'Cleared by author',
+          workflowMode: 'single_agent',
+          singleAgent: ORIGINAL_AGENT,
+          grantedFeatures: [],
+        }),
+      }),
+    )
+    expect(authorRes.status).toBe(200)
+    expect(author.upsertOwnedDefinition).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ grantedFeatures: [] }),
+    )
+  })
+
+  it('blocks re-enabling a disabled granted process without grant authority while permitting disabling', async () => {
+    const disabled = setupHarness({
+      actorUserId: MANAGER_ID,
+      actorFeatures: ['agent_orchestrator.processes.manage'],
+      processEnabled: false,
+    })
+    const reEnableRes = await PUT(
+      new NextRequest('http://localhost/api/agent_orchestrator/processes', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          id: PROCESS_ID,
+          name: 'Deal health process',
+          workflowMode: 'single_agent',
+          singleAgent: ORIGINAL_AGENT,
+          grantedFeatures: GRANTED_FEATURES,
+          enabled: true,
+        }),
+      }),
+    )
+    expect(reEnableRes.status).toBe(403)
+    await expect(reEnableRes.json()).resolves.toMatchObject({ code: 'WORKFLOW_GRANT_FEATURE_REQUIRED' })
+    expect(disabled.processRow.enabled).toBe(false)
+    expect(disabled.upsertOwnedDefinition).not.toHaveBeenCalled()
+
+    const enabled = setupHarness({
+      actorUserId: MANAGER_ID,
+      actorFeatures: ['agent_orchestrator.processes.manage'],
+      processEnabled: true,
+    })
+    const disableRes = await PUT(
+      new NextRequest('http://localhost/api/agent_orchestrator/processes', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          id: PROCESS_ID,
+          name: 'Deal health process',
+          workflowMode: 'single_agent',
+          singleAgent: ORIGINAL_AGENT,
+          grantedFeatures: GRANTED_FEATURES,
+          enabled: false,
+        }),
+      }),
+    )
+    expect(disableRes.status).toBe(200)
+    expect(enabled.processRow.enabled).toBe(false)
+  })
+
+  it('blocks editing milestones on a granted single-agent process without grant authority', async () => {
+    const { processRow, upsertOwnedDefinition, persistFlush } = setupHarness({
+      actorUserId: MANAGER_ID,
+      actorFeatures: ['agent_orchestrator.processes.manage'],
+    })
+    const res = await PUT(
+      new NextRequest('http://localhost/api/agent_orchestrator/processes', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          id: PROCESS_ID,
+          name: 'Deal health process',
+          workflowMode: 'single_agent',
+          singleAgent: ORIGINAL_AGENT,
+          grantedFeatures: GRANTED_FEATURES,
+          milestones: [{ key: 'escalated', label: 'Escalated', order: 1 }],
+        }),
+      }),
+    )
+    expect(res.status).toBe(403)
+    await expect(res.json()).resolves.toMatchObject({ code: 'WORKFLOW_GRANT_FEATURE_REQUIRED' })
+    expect(processRow.milestones).toEqual([])
+    expect(persistFlush).not.toHaveBeenCalled()
+    expect(upsertOwnedDefinition).not.toHaveBeenCalled()
+  })
+
+  it('fails closed with 503 and leaves ProcessDefinition untouched when workflowDefinitionAuthoring is unavailable', async () => {
+    const { processRow, persistFlush } = setupHarness({
+      actorUserId: MANAGER_ID,
+      actorFeatures: ['agent_orchestrator.processes.manage'],
+      workflowAuthoringAvailable: false,
+    })
+    const res = await PUT(
+      new NextRequest('http://localhost/api/agent_orchestrator/processes', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          id: PROCESS_ID,
+          name: 'Should not persist',
+          workflowMode: 'single_agent',
+          singleAgent: SWAPPED_AGENT,
+          grantedFeatures: GRANTED_FEATURES,
+        }),
+      }),
+    )
+    expect(res.status).toBe(503)
+    expect(processRow.name).toBe('Deal health process')
+    expect(persistFlush).not.toHaveBeenCalled()
+  })
+
+  it('still enforces grant authorization when switching workflowMode back from workflow to single_agent with a swapped agent', async () => {
+    const { processRow, upsertOwnedDefinition, persistFlush } = setupHarness({
+      actorUserId: MANAGER_ID,
+      actorFeatures: ['agent_orchestrator.processes.manage'],
+      processWorkflowMode: 'workflow',
+    })
+    const res = await PUT(
+      new NextRequest('http://localhost/api/agent_orchestrator/processes', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          id: PROCESS_ID,
+          name: 'Switch back and swap',
+          workflowMode: 'single_agent',
+          singleAgent: SWAPPED_AGENT,
+          grantedFeatures: GRANTED_FEATURES,
+        }),
+      }),
+    )
+    expect(res.status).toBe(403)
+    await expect(res.json()).resolves.toMatchObject({ code: 'WORKFLOW_GRANT_FEATURE_REQUIRED' })
+    expect(processRow.workflowMode).toBe('workflow')
+    expect(persistFlush).not.toHaveBeenCalled()
     expect(upsertOwnedDefinition).not.toHaveBeenCalled()
   })
 })

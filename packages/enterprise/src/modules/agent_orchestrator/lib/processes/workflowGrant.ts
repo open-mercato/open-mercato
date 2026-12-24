@@ -1,5 +1,7 @@
 import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { ExistingWorkflowDefinitionSnapshot } from './materializeAgentWorkflow'
 
 const logger = createLogger('agent_orchestrator').child({ component: 'process-workflow-grant' })
@@ -32,6 +34,11 @@ export type ProcessWorkflowGrantFailure = {
   body: { error: string; code?: string; details?: { missingFeatures: string[] } }
 }
 
+export type ProcessWorkflowGrantScope = {
+  tenantId: string
+  organizationId: string
+}
+
 type RbacServiceLike = {
   userHasAllFeatures: (
     userId: string,
@@ -48,14 +55,36 @@ type WorkflowExecutionDefinitionLike = {
   steps: readonly { stepId: string; _editorPosition?: unknown; metadata?: unknown }[]
 }
 
-function normalizeGrant(features: string[] | null | undefined): string[] {
-  if (!Array.isArray(features)) return []
-  return [...new Set(features.map((value) => value.trim()).filter(Boolean))].sort((x, y) => x.localeCompare(y))
+function reportGrantAuthError(error: unknown, code: string): void {
+  try {
+    getTelemetryRuntime()?.reportError(error, {
+      module: 'agent_orchestrator',
+      code,
+    })
+  } catch {
+    // Telemetry failures must never prevent a fail-closed authorization refusal.
+  }
 }
 
-function sameGrant(a: string[], b: string[]): boolean {
-  const left = normalizeGrant(a)
-  const right = normalizeGrant(b)
+async function translatedError(key: string, fallback: string): Promise<string> {
+  try {
+    const { translate } = await resolveTranslations()
+    return translate(key, fallback)
+  } catch {
+    return fallback
+  }
+}
+
+function normalizeGrant(features: string[] | null | undefined): string[] {
+  if (!Array.isArray(features)) return []
+  return [...new Set(features.map((value) => value.trim()).filter(Boolean))].sort((left, right) =>
+    left.localeCompare(right),
+  )
+}
+
+function sameGrant(first: string[], second: string[]): boolean {
+  const left = normalizeGrant(first)
+  const right = normalizeGrant(second)
   return left.length === right.length && left.every((value, index) => value === right[index])
 }
 
@@ -68,17 +97,25 @@ function asWorkflowExecutionDefinition(value: unknown): WorkflowExecutionDefinit
 
 export async function authorizeProcessWorkflowGrant(
   ctx: CrudCtx,
-  params: { requested: string[]; current: string[] },
+  params: { requested: string[]; current: string[]; scope?: ProcessWorkflowGrantScope },
 ): Promise<ProcessWorkflowGrantFailure | null> {
   // Asking for exactly what is already granted is not a privilege change, so an
   // ordinary metadata save of a granted definition never demands the gate.
   if (sameGrant(params.requested, params.current)) return null
 
   const userId = ctx.auth?.sub ?? null
-  const tenantId = ctx.auth?.tenantId ?? null
-  const organizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
+  const tenantId = params.scope?.tenantId ?? ctx.auth?.tenantId ?? null
+  const organizationId = params.scope?.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
   if (!userId) {
-    return { status: 403, body: { error: 'An execution grant requires an authenticated author.' } }
+    return {
+      status: 403,
+      body: {
+        error: await translatedError(
+          'agent_orchestrator.errors.workflowGrantAuthorRequired',
+          'An execution grant requires an authenticated author.',
+        ),
+      },
+    }
   }
 
   let rbacService: RbacServiceLike
@@ -92,9 +129,15 @@ export async function authorizeProcessWorkflowGrant(
     logger.warn('workflow grant authorisation unavailable; refusing the grant', {
       error: error instanceof Error ? error.message : String(error),
     })
+    reportGrantAuthError(error, 'agent_orchestrator.workflow_grant_auth_unavailable')
     return {
       status: 503,
-      body: { error: 'Execution grants cannot be authorised right now — the workflows module is unavailable.' },
+      body: {
+        error: await translatedError(
+          'agent_orchestrator.errors.workflowGrantAuthUnavailable',
+          'Execution grants cannot be authorized right now — the workflows module is unavailable.',
+        ),
+      },
     }
   }
 
@@ -120,6 +163,9 @@ export async function authorizeProcessWorkflowGrant(
  *  - non-authors cannot change execution or clear a grant without an authorised
  *    grant (`WORKFLOW_EXECUTION_AUTHOR_REQUIRED`), and
  *  - pure metadata edits (e.g. renaming the process) remain allowed.
+ *
+ * When `scope` is provided (the target entity's tenant/organization), RBAC is
+ * evaluated in that target scope rather than the caller's selected/home org.
  */
 export async function authorizeProcessWorkflowEdit(
   ctx: CrudCtx,
@@ -131,20 +177,30 @@ export async function authorizeProcessWorkflowEdit(
       metadata?: Record<string, unknown> | null
       enabled: boolean
     }
+    scope?: ProcessWorkflowGrantScope
   },
 ): Promise<ProcessWorkflowGrantFailure | null> {
   if (!params.existingWorkflow) {
     return authorizeProcessWorkflowGrant(ctx, {
       requested: params.requested,
       current: [],
+      scope: params.scope,
     })
   }
 
   const userId = ctx.auth?.sub ?? null
-  const tenantId = ctx.auth?.tenantId ?? null
-  const organizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
+  const tenantId = params.scope?.tenantId ?? ctx.auth?.tenantId ?? null
+  const organizationId = params.scope?.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
   if (!userId || !tenantId || !organizationId) {
-    return { status: 403, body: { error: 'An execution grant requires an authenticated author.' } }
+    return {
+      status: 403,
+      body: {
+        error: await translatedError(
+          'agent_orchestrator.errors.workflowGrantAuthorRequired',
+          'An execution grant requires an authenticated author.',
+        ),
+      },
+    }
   }
 
   let authorizeEdit: typeof import('@open-mercato/core/modules/workflows/lib/definition-grant').authorizeWorkflowDefinitionEdit
@@ -169,9 +225,15 @@ export async function authorizeProcessWorkflowEdit(
     logger.warn('workflow edit authorisation unavailable; refusing the edit', {
       error: error instanceof Error ? error.message : String(error),
     })
+    reportGrantAuthError(error, 'agent_orchestrator.workflow_edit_auth_unavailable')
     return {
       status: 503,
-      body: { error: 'Execution grants cannot be authorised right now — the workflows module is unavailable.' },
+      body: {
+        error: await translatedError(
+          'agent_orchestrator.errors.workflowGrantAuthUnavailable',
+          'Execution grants cannot be authorized right now — the workflows module is unavailable.',
+        ),
+      },
     }
   }
 
@@ -204,9 +266,15 @@ export async function authorizeProcessWorkflowEdit(
     logger.warn('rbacService unavailable; refusing workflow edit authorisation', {
       error: error instanceof Error ? error.message : String(error),
     })
+    reportGrantAuthError(error, 'agent_orchestrator.workflow_edit_rbac_unavailable')
     return {
       status: 503,
-      body: { error: 'Execution grants cannot be authorised right now — the workflows module is unavailable.' },
+      body: {
+        error: await translatedError(
+          'agent_orchestrator.errors.workflowGrantAuthUnavailable',
+          'Execution grants cannot be authorized right now — the workflows module is unavailable.',
+        ),
+      },
     }
   }
 

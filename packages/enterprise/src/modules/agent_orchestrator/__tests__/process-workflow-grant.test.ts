@@ -385,6 +385,36 @@ describe('authorizeProcessWorkflowEdit', () => {
     expect(failure?.status).toBe(503)
   })
 
+  it('evaluates RBAC in the explicit target scope rather than the caller home or selected org', async () => {
+    const { ctx, rbacService } = makeCtx({
+      userId: 'manager-1',
+      tenantId: 'tenant-1',
+      orgId: 'home-org',
+      held: [GRANT_FEATURE, 'customers.people.view', 'sales.orders.view'],
+    })
+    const failure = await authorizeProcessWorkflowEdit(ctx, {
+      requested: ['customers.people.view', 'sales.orders.view'],
+      scope: { tenantId: 'tenant-1', organizationId: 'child-org' },
+      existingWorkflow,
+      nextWorkflow: {
+        definition: buildSingleAgentWorkflow({ singleAgent: SWAPPED_AGENT }),
+        metadata: GENERATED_WORKFLOW_METADATA,
+        enabled: true,
+      },
+    })
+    expect(failure).toBeNull()
+    expect(rbacService.userHasAllFeatures).toHaveBeenCalledWith(
+      'manager-1',
+      [GRANT_FEATURE],
+      { tenantId: 'tenant-1', organizationId: 'child-org' },
+    )
+    expect(rbacService.userHasAllFeatures).toHaveBeenCalledWith(
+      'manager-1',
+      ['customers.people.view', 'sales.orders.view'],
+      { tenantId: 'tenant-1', organizationId: 'child-org' },
+    )
+  })
+
   it('delegates to grant-change checks when there is no existing workflow yet', async () => {
     const { ctx } = makeCtx({ userId: 'manager-1', held: [] })
     const failure = await authorizeProcessWorkflowEdit(ctx, {

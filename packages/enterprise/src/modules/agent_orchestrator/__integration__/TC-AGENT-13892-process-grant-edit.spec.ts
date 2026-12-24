@@ -9,6 +9,7 @@ import {
   setRoleAclFeatures,
 } from '@open-mercato/core/helpers/integration/authFixtures'
 import { expectId, getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { createMultiOrgAdmin } from '@open-mercato/core/helpers/integration/scopedActorFixtures'
 
 /**
  * TC-AGENT-13892 — Editing a single-agent process enforces workflow execution
@@ -367,6 +368,71 @@ test('TC-AGENT-13892: single-agent process edits enforce workflow grant and auth
         },
       })
       expect(ungrantedRenameRes.status()).toBe(200)
+
+      // 9. Non-superadmin selectedOrg !== homeOrg: grant edit rules enforce in the selected organization.
+      const multiOrgManager = await createMultiOrgAdmin(request, {
+        label: 'proc-grant-multiorg',
+        features: processFeatures,
+      })
+      let secondaryProcessId: string | null = null
+      try {
+        expect(multiOrgManager.otherOrgId, 'multi-org actor has a secondary org').toBeTruthy()
+        const superadminSecondaryHeaders = multiOrgManager.selectedOrgHeaders
+        const createdInSecondary = await apiRequest(request, 'POST', PROCESSES_PATH, {
+          token: superadmin,
+          headers: superadminSecondaryHeaders,
+          data: {
+            name: `TC-13892 secondary org ${stamp}`,
+            workflowMode: 'single_agent',
+            singleAgent: ORIGINAL_AGENT,
+            grantedFeatures: GRANTED_FEATURES,
+            triggers: [{ kind: 'manual' }],
+            enabled: true,
+          },
+        })
+        expect(createdInSecondary.status(), 'superadmin creates granted process in secondary org').toBe(201)
+        secondaryProcessId = expectId(
+          (await readJsonSafe<{ id?: string }>(createdInSecondary))?.id,
+          'secondary org process id',
+        )
+
+        const secondarySwapRes = await apiRequest(request, 'PUT', PROCESSES_PATH, {
+          token: multiOrgManager.token,
+          headers: multiOrgManager.selectedOrgHeaders,
+          data: {
+            id: secondaryProcessId,
+            name: `TC-13892 secondary swap ${stamp}`,
+            workflowMode: 'single_agent',
+            singleAgent: SWAPPED_AGENT,
+            grantedFeatures: GRANTED_FEATURES,
+          },
+        })
+        expect(secondarySwapRes.status(), 'non-superadmin cannot swap agent in selected non-home org').toBe(403)
+        expect(await readJsonSafe(secondarySwapRes)).toMatchObject({ code: 'WORKFLOW_GRANT_FEATURE_REQUIRED' })
+
+        const secondaryRenameRes = await apiRequest(request, 'PUT', PROCESSES_PATH, {
+          token: multiOrgManager.token,
+          headers: multiOrgManager.selectedOrgHeaders,
+          data: {
+            id: secondaryProcessId,
+            name: `TC-13892 secondary renamed ${stamp}`,
+            workflowMode: 'single_agent',
+            singleAgent: ORIGINAL_AGENT,
+            grantedFeatures: GRANTED_FEATURES,
+          },
+        })
+        expect(secondaryRenameRes.status(), 'non-superadmin can rename granted process in selected non-home org').toBe(200)
+      } finally {
+        if (secondaryProcessId) {
+          await apiRequest(
+            request,
+            'DELETE',
+            `${PROCESSES_PATH}?id=${encodeURIComponent(secondaryProcessId)}`,
+            { token: superadmin, headers: multiOrgManager.selectedOrgHeaders },
+          ).catch(() => undefined)
+        }
+        await multiOrgManager.cleanup()
+      }
     } finally {
       for (const id of processIds) {
         await apiRequest(request, 'DELETE', `${PROCESSES_PATH}?id=${encodeURIComponent(id)}`, { token: admin }).catch(

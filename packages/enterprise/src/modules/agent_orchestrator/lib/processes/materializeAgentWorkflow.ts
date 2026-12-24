@@ -1,6 +1,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { ProcessSingleAgent } from '../../data/validators'
 
 const logger = createLogger('agent_orchestrator').child({ component: 'materialize-agent-workflow' })
@@ -331,6 +332,15 @@ export async function readOwnedWorkflowSnapshot(
       workflowId: params.workflowId,
       error: error instanceof Error ? error.message : String(error),
     })
+    try {
+      getTelemetryRuntime()?.reportError(error, {
+        module: 'agent_orchestrator',
+        code: 'agent_orchestrator.workflow_snapshot_lookup_failed',
+        attributes: { workflowId: params.workflowId },
+      })
+    } catch {
+      // Never let telemetry reporting interfere with fail-closed authorization.
+    }
     return { ok: false, reason: 'workflows_unavailable' }
   }
 }
