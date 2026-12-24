@@ -8,6 +8,7 @@ import { Tenant, Organization } from '@open-mercato/core/modules/directory/data/
 import { rebuildHierarchyForTenant } from '@open-mercato/core/modules/directory/lib/hierarchy'
 import { isOrganizationSlugConflict, organizationSlugFilter } from '@open-mercato/core/modules/directory/lib/organizationSlug'
 import { normalizeTenantId } from './tenantAccess'
+import { normalizeSeededRoleKey } from './reservedRoles'
 import { computeEmailHash, emailHashLookupValues } from '@open-mercato/core/modules/auth/lib/emailHash'
 import { getDefaultEncryptionMaps, type Module } from '@open-mercato/shared/modules/registry'
 import type { ModuleEncryptionMap } from '@open-mercato/shared/modules/encryption'
@@ -47,10 +48,47 @@ async function ensureRolesInContext(
   roleNames: string[],
   tenantId: string,
 ) {
+  const seenKeys = new Set<string>()
   for (const name of roleNames) {
-    const existing = await findOneWithDecryption(em, Role, { name, tenantId }, {}, { tenantId, organizationId: null })
-    if (existing) continue
-    em.persist(em.create(Role, { name, tenantId, minActiveHolders: name === 'admin' ? 1 : 0, createdAt: new Date() }))
+    const seededKey = normalizeSeededRoleKey(name)
+    if (!seededKey || seenKeys.has(seededKey)) continue
+    seenKeys.add(seededKey)
+    const trimmedName = name.trim()
+
+    const existingSeeded = await findOneWithDecryption(
+      em,
+      Role,
+      { seededKey, tenantId, deletedAt: null },
+      {},
+      { tenantId, organizationId: null },
+    )
+    if (existingSeeded) continue
+
+    const existingByName = await findOneWithDecryption(
+      em,
+      Role,
+      { name: trimmedName, tenantId },
+      {},
+      { tenantId, organizationId: null },
+    )
+    if (existingByName) {
+      // Never adopt a pre-existing unseeded or soft-deleted role row by name.
+      // Binding an arbitrary custom role to a seeded key would grant it automatic module features.
+      logger.warn('Skipped seeding role because an existing non-seeded role occupies that name', {
+        tenantId,
+        roleName: trimmedName,
+        existingRoleId: existingByName.id,
+      })
+      continue
+    }
+
+    em.persist(em.create(Role, {
+      name: trimmedName,
+      tenantId,
+      seededKey,
+      minActiveHolders: seededKey === 'admin' ? 1 : 0,
+      createdAt: new Date(),
+    }))
   }
 }
 
@@ -66,22 +104,33 @@ export async function ensureRoles(em: EntityManager, options: EnsureRolesOptions
   })
 }
 
-async function findRoleByName(
+async function findSeededRole(
   em: EntityManager,
-  name: string,
+  roleName: string,
   tenantId: string | null,
 ): Promise<Role | null> {
   const normalizedTenant = normalizeTenantId(tenantId ?? null) ?? null
-  return findOneWithDecryption(em, Role, { name, tenantId: normalizedTenant }, {}, { tenantId: normalizedTenant, organizationId: null })
+  const seededKey = normalizeSeededRoleKey(roleName)
+  if (!normalizedTenant || !seededKey) return null
+  const role = await findOneWithDecryption(
+    em,
+    Role,
+    { seededKey, tenantId: normalizedTenant, deletedAt: null },
+    {},
+    { tenantId: normalizedTenant, organizationId: null },
+  )
+  if (!role) return null
+  if (normalizeSeededRoleKey(role.seededKey) !== seededKey) return null
+  return role
 }
 
-async function findRoleByNameOrFail(
+async function findSeededRoleOrFail(
   em: EntityManager,
-  name: string,
+  roleName: string,
   tenantId: string | null,
 ): Promise<Role> {
-  const role = await findRoleByName(em, name, tenantId)
-  if (!role) throw new Error(`ROLE_NOT_FOUND:${name}`)
+  const role = await findSeededRole(em, roleName, tenantId)
+  if (!role) throw new Error(`ROLE_NOT_FOUND:${roleName}`)
   return role
 }
 
@@ -370,7 +419,7 @@ export async function setupInitialTenant(
 
       const requiredRoleSet = new Set([...roleNames, ...primaryRoles])
       const requiredRoles = await Promise.all(
-        Array.from(requiredRoleSet).map((roleName) => findRoleByNameOrFail(tem, roleName, roleTenantId)),
+        Array.from(requiredRoleSet).map((roleName) => findSeededRoleOrFail(tem, roleName, roleTenantId)),
       )
       await lockUserRoleWriterAuthorizationState(tem, {
         userIds: [String(existingUser.id)],
@@ -383,10 +432,10 @@ export async function setupInitialTenant(
         { populate: ['role'] },
         { tenantId: roleTenantId, organizationId: null },
       )
+      const currentRoleIds = new Set(links.map((link) => String(link.role.id)))
       const currentRoles = new Set(links.map((link) => link.role.name))
       for (const role of requiredRoles) {
-        const roleName = role.name
-        if (!currentRoles.has(roleName)) {
+        if (!currentRoleIds.has(String(role.id))) {
           tem.persist(tem.create(UserRole, { user: existingUser, role, createdAt: new Date() }))
         }
       }
@@ -506,7 +555,7 @@ export async function setupInitialTenant(
           await tem.flush()
           if (base.isDemo) demoUserIds.push(user.id)
           const assignedRoles = await Promise.all(
-            base.roles.map((roleName) => findRoleByNameOrFail(tem, roleName, roleTenantId)),
+            base.roles.map((roleName) => findSeededRoleOrFail(tem, roleName, roleTenantId)),
           )
           await lockUserRoleWriterAuthorizationState(tem, {
             userIds: [String(user.id)],
@@ -736,9 +785,9 @@ export async function syncDefaultRoleAcls(
   const includeSuperadminRole = options.includeSuperadminRole ?? true
   const includeCustomRoles = options.includeCustomRoles ?? true
   const roleTenantId = normalizeTenantId(tenantId) ?? null
-  const superadminRole = includeSuperadminRole ? await findRoleByName(em, 'superadmin', roleTenantId) : null
-  const adminRole = await findRoleByName(em, 'admin', roleTenantId)
-  const employeeRole = await findRoleByName(em, 'employee', roleTenantId)
+  const superadminRole = includeSuperadminRole ? await findSeededRole(em, 'superadmin', roleTenantId) : null
+  const adminRole = await findSeededRole(em, 'admin', roleTenantId)
+  const employeeRole = await findSeededRole(em, 'employee', roleTenantId)
 
   const mergedFeatures = options.precomputedFeatures ?? mergeDefaultRoleFeatures(modules)
   const { superadmin: superadminFeatures, admin: adminFeatures, employee: employeeFeatures, custom: customRoleFeatures } = mergedFeatures
@@ -776,7 +825,7 @@ export async function syncDefaultRoleAcls(
   // after seedDefaults to pick them up.
   if (includeCustomRoles) {
     for (const [roleName, features] of customRoleFeatures) {
-      const role = await findRoleByName(em, roleName, roleTenantId)
+      const role = await findSeededRole(em, roleName, roleTenantId)
       if (role) {
         if (await syncRoleAclFor(em, role, tenantId, features)) {
           modified = true
@@ -818,7 +867,7 @@ export async function syncCustomRoleAcls(
   let seeded = 0
   let modified = false
   for (const [roleName, features] of customRoleFeatures) {
-    const role = await findRoleByName(em, roleName, roleTenantId)
+    const role = await findSeededRole(em, roleName, roleTenantId)
     if (role) {
       if (await syncRoleAclFor(em, role, tenantId, features)) {
         modified = true
