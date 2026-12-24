@@ -206,6 +206,7 @@ export type CreateApiKeyInput = {
   expiresAt?: Date | null
   createdBy?: string | null
   sessionUserId?: string | null
+  actingUserId?: string | null
 }
 
 export type ApiKeyWithSecret = {
@@ -258,6 +259,7 @@ export async function createApiKey(
       rolesJson: roleIds,
       createdBy: input.createdBy ?? null,
       sessionUserId: input.sessionUserId ?? null,
+      actingUserId: input.actingUserId ?? null,
       expiresAt: input.expiresAt ?? null,
       createdAt: new Date(),
     })

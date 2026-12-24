@@ -1093,4 +1093,110 @@ describe('resolveApiKeyAuth caching + lastUsedAt debounce', () => {
     if (deleted) expect(auth?.roles).not.toContain('privileged')
   })
 
+  describe('actingUserId-bound keys (#13909)', () => {
+    it('authenticates an actingUserId key without session-key org coupling or role-only superadmin', async () => {
+      const { Role, RoleAcl, User } = await import('@open-mercato/core/modules/auth/data/entities')
+      const { Tenant } = await import('@open-mercato/core/modules/directory/data/entities')
+      const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+      const record = {
+        id: 'key-acting-1',
+        name: '__workflow_inst-1__',
+        tenantId: 'tenant-1',
+        organizationId: null,
+        rolesJson: ['role-super'],
+        sessionTokenHash: null,
+        sessionUserId: null,
+        actingUserId: 'acting-user-1',
+        createdBy: null,
+        expiresAt: null,
+        lastUsedAt: null,
+      }
+      findApiKeyBySecret.mockResolvedValue(record)
+      emFind.mockImplementation(async (entity: unknown) => {
+        if (entity === Role) return [{ id: 'role-super', name: 'superadmin', deletedAt: null }]
+        if (entity === RoleAcl) return [{ isSuperAdmin: true, organizationsJson: null }]
+        return []
+      })
+      emFindOne.mockImplementation(async (entity: unknown, where: Record<string, unknown>) => {
+        if (entity === Tenant && where.id === 'tenant-1') return { id: 'tenant-1' }
+        if (entity === User && where.id === 'acting-user-1') {
+          return { id: 'acting-user-1', tenantId: 'tenant-1', organizationId: 'org-other', isConfirmed: false }
+        }
+        return null
+      })
+
+      const auth = await getAuthFromRequest(buildRequest('acting-super-secret'))
+
+      expect(auth).toMatchObject({
+        sub: 'api_key:key-acting-1',
+        tenantId: 'tenant-1',
+        orgId: null,
+        isApiKey: true,
+        isSuperAdmin: false,
+        roles: ['superadmin'],
+      })
+      expect(auth?.userId).toBeUndefined()
+      expect(emFind.mock.calls.some(([entity]) => entity === RoleAcl)).toBe(false)
+    })
+
+    it('bypasses the regular API-key cache so deleting the acting user denies immediately', async () => {
+      const { User } = await import('@open-mercato/core/modules/auth/data/entities')
+      const { Organization, Tenant } = await import('@open-mercato/core/modules/directory/data/entities')
+      const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+      let actingUserAlive = true
+      findApiKeyBySecret.mockResolvedValue({
+        id: 'key-acting-live',
+        name: '__workflow_inst-live__',
+        tenantId: 'tenant-1',
+        organizationId: 'org-2',
+        rolesJson: [],
+        sessionUserId: null,
+        actingUserId: 'acting-user-live',
+        createdBy: null,
+        expiresAt: null,
+        lastUsedAt: null,
+      })
+      emFindOne.mockImplementation(async (entity: unknown, where: Record<string, unknown>) => {
+        if (entity === Tenant && where.id === 'tenant-1') return { id: 'tenant-1' }
+        if (entity === Organization && where.id === 'org-2') return { id: 'org-2', tenant: { id: 'tenant-1' } }
+        if (entity === User && where.id === 'acting-user-live') {
+          return actingUserAlive ? { id: 'acting-user-live', tenantId: 'tenant-1', organizationId: 'org-1' } : null
+        }
+        return null
+      })
+
+      await expect(getAuthFromRequest(buildRequest('acting-live-secret'))).resolves.toMatchObject({
+        sub: 'api_key:key-acting-live',
+        tenantId: 'tenant-1',
+        orgId: 'org-2',
+      })
+      actingUserAlive = false
+      await expect(getAuthFromRequest(buildRequest('acting-live-secret'))).resolves.toBeNull()
+      expect(findApiKeyBySecret).toHaveBeenCalledTimes(2)
+    })
+
+    it.each([
+      { label: 'blank actingUserId', patch: { actingUserId: '   ', sessionUserId: null } },
+      { label: 'missing tenantId', patch: { actingUserId: 'acting-1', tenantId: null, sessionUserId: null } },
+      { label: 'conflicting sessionUserId and actingUserId', patch: { actingUserId: 'acting-1', sessionUserId: 'session-2' } },
+    ])('fails closed for $label', async ({ patch }) => {
+      const { Tenant } = await import('@open-mercato/core/modules/directory/data/entities')
+      const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+      findApiKeyBySecret.mockResolvedValue({
+        id: 'key-acting-bad',
+        name: '__workflow_inst-bad__',
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        rolesJson: [],
+        createdBy: null,
+        expiresAt: null,
+        lastUsedAt: null,
+        ...patch,
+      })
+      emFindOne.mockImplementation(async (entity: unknown) => (entity === Tenant ? { id: 'tenant-1' } : null))
+
+      await expect(getAuthFromRequest(buildRequest(`acting-bad-${patch.actingUserId ?? 'none'}`))).resolves.toBeNull()
+    })
+  })
+
 })

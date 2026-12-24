@@ -32,7 +32,11 @@ jest.mock('../../../auth/lib/executionPrincipal', () => ({
   resolveExecutionPrincipalUserId: (...args: unknown[]) => resolvePrincipalMock(...(args as [])),
 }))
 
-import { resolveCallApiRoleIds, resolveWorkflowPrincipalUserId } from '../activity-executor'
+import {
+  resolveCallApiPrincipal,
+  resolveCallApiRoleIds,
+  resolveWorkflowPrincipalUserId,
+} from '../activity-executor'
 import {
   findOneWithDecryption,
   findWithDecryption,
@@ -361,5 +365,82 @@ describe('a definition declaring grantedFeatures outranks both the initiator and
         metadata: null,
       }),
     ).toBe(AUTHOR_ID)
+  })
+})
+
+describe('resolveCallApiPrincipal', () => {
+  test('returns the initiator actingUserId alongside active roles', async () => {
+    setupCommonStubs({
+      authorRoleIds: ['role-admin'],
+      initiatorRoleIds: ['role-low-priv'],
+    })
+
+    await expect(
+      resolveCallApiPrincipal({}, {
+        id: 'inst-1',
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        definitionId: DEFINITION_ID,
+        metadata: { initiatedBy: INITIATOR_ID },
+      }),
+    ).resolves.toEqual({
+      roleIds: ['role-low-priv'],
+      actingUserId: INITIATOR_ID,
+    })
+  })
+
+  test('returns null actingUserId when initiator has no active roles', async () => {
+    setupCommonStubs({ initiatorRoleIds: [], authorRoleIds: ['role-admin'] })
+
+    await expect(
+      resolveCallApiPrincipal({}, {
+        id: 'inst-2',
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        definitionId: DEFINITION_ID,
+        metadata: { initiatedBy: INITIATOR_ID },
+      }),
+    ).resolves.toEqual({
+      roleIds: [],
+      actingUserId: null,
+    })
+  })
+
+  test('returns the definition author actingUserId for legacy instances without initiator', async () => {
+    setupCommonStubs({ authorRoleIds: ['role-admin'] })
+
+    await expect(
+      resolveCallApiPrincipal({}, {
+        id: 'inst-3',
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        definitionId: DEFINITION_ID,
+        metadata: null,
+      }),
+    ).resolves.toEqual({
+      roleIds: ['role-admin'],
+      actingUserId: AUTHOR_ID,
+    })
+  })
+
+  test('leaves actingUserId null for definitions declaring their own execution grant', async () => {
+    setupCommonStubs({
+      grantedFeatures: ['customers.deals.view'],
+      initiatorRoleIds: ['role-admin'],
+      principalRoleIds: ['role-granted'],
+    })
+
+    await expect(
+      resolveCallApiPrincipal({}, {
+        id: 'inst-granted',
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        definitionId: DEFINITION_ID,
+        metadata: { initiatedBy: INITIATOR_ID },
+      }),
+    ).resolves.toEqual({
+      roleIds: ['role-granted'],
+      actingUserId: null,
+    })
   })
 })
