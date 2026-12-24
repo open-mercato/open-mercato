@@ -19,12 +19,19 @@ export function extractPartitionCandidatesFromStoragePath(keyOrPrefix: string | 
   if (typeof keyOrPrefix !== 'string') return []
   const normalized = keyOrPrefix.trim().replace(/\\/g, '/')
   if (!normalized) return []
-  const segments = normalized.split('/').filter(Boolean)
+  const segments = normalized
+    .split('/')
+    .map((segment) => segment.trim())
+    .filter(Boolean)
   if (segments.length === 0) return []
 
-  const scopeIndex = segments.findIndex(
-    (segment, index) => segment.startsWith('org_') && segments[index + 1]?.startsWith('tenant_'),
-  )
+  let scopeIndex = -1
+  for (let index = segments.length - 2; index >= 0; index -= 1) {
+    if (segments[index].startsWith('org_') && segments[index + 1]?.startsWith('tenant_')) {
+      scopeIndex = index
+      break
+    }
+  }
   if (scopeIndex > 0) {
     return segments.slice(0, scopeIndex)
   }

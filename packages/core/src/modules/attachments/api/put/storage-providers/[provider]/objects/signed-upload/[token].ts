@@ -5,6 +5,7 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { resolveStorageProvider } from '@open-mercato/shared/lib/storage/storage-host'
 import {
   isPublicStorageKey,
@@ -78,7 +79,13 @@ export async function PUT(req: Request, ctx: RouteContext) {
       key: reservation.storagePath,
     })
   ) {
-    await quotaService.release(reservation.id, reservation.leaseToken).catch(() => undefined)
+    await quotaService.release(reservation.id, reservation.leaseToken).catch((error: unknown) => {
+      getTelemetryRuntime()?.reportError(error, {
+        module: 'attachments',
+        code: 'attachments.signed_upload_quota_release_failed',
+        attributes: { tenantId: reservation.tenantId, reservationId: reservation.id },
+      })
+    })
     return createReservedPartitionDeniedResponse(t)
   }
 
