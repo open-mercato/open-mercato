@@ -51,7 +51,7 @@ async function writeSecretFile(filePath: string, secret: string): Promise<void> 
   const tmpPath = `${filePath}.tmp`
   // Owner-only 0600: both `app` and `mcp` run as matching UIDs (user: "0" in
   // shipped compose.fullapp*.yml; custom non-root deployments should run them
-  // under matching UIDs). The non-root OpenCode container is gone.
+  // under matching UIDs). Only the `app` and `mcp` processes read this file.
   await fs.writeFile(tmpPath, `${secret}\n`, { mode: 0o600 })
   await fs.rename(tmpPath, filePath)
   await fs.chmod(filePath, 0o600)
