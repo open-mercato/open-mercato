@@ -197,7 +197,7 @@ New keys under `agent_orchestrator.definitions.*` in `i18n/{en,es,de,pl}.json`: 
 
 - **`AgentRegistryEntry.runtime`** union gains `'native'` (additive); `'in-process'` remains accepted and dispatches identically (documented alias); `'opencode'` enters the deprecation protocol: bridge minor version (dispatches to the still-present runner + logs a deprecation warning once per process), `@deprecated` JSDoc, RELEASE_NOTES entry with the removal version, then removal.
 - **File agents**: manifest regeneration flips descriptors to `native`; a manifest generated before the flip still loads (loader maps `opencode` → bridge). `docker/opencode/` emission stops in the same release the bridge starts; the committed `docker/opencode/agents|skills` artifacts and compose services are deleted at decommission.
-- **MCP tools**: `submit_outcome` deprecated with the bridge (no native caller); `load_skill`/`run_skill_script` gain the runContext fallback and *remain* (they still serve MCP clients); `delegate_agent` unchanged.
+- **MCP tools**: `submit_outcome` was removed in Phase 6 (`.ai/specs/2026-12-24-remove-opencode-and-legacy-command-palette.md`); `load_skill` and `run_skill_script` remain as in-process native runtime tools resolving active agent identity via `runContext` AsyncLocalStorage (they do not serve external MCP clients directly — calling them outside an active native run returns an error); `delegate_agent` unchanged.
 - **DB**: additive migrations for the two new tables; `agent_run_sessions` dropped only in the decommission migration after verifying zero rows in the bridge window.
 - **Stored `agent_runs.runtime` values**: new in-process runs persist `'native'` going forward; historical rows keep `'in-process'`. Runs-list filters, rollups, and dashboards MUST treat the two labels as one cohort (a shared `NATIVE_RUNTIME_VALUES` constant used by the runs route filter + metric rollup service); RELEASE_NOTES documents the label change.
 - **No API removals**; `/agents` response gains fields additively. Playground/bridge callers are runtime-agnostic already (verified: dispatch fully encapsulated).
@@ -320,6 +320,10 @@ Root; `packages/enterprise/src/modules/agent_orchestrator/AGENTS.md`; `packages/
 **Compliant after independent review** — a fresh-context adversarial review (2026-07-07) verified 14/14 spot-checked code claims and surfaced 1 Critical + 2 High + 4 Medium findings, all resolved by revision in this document (see Changelog). Ready for `om-pre-implement-spec`, pending the two Ask First sign-offs flagged inline (ai-assistant object-mode change; generator output change).
 
 ## Changelog
+
+### 2026-12-24 — Phase 6 implemented (OpenCode decommission)
+
+- **Executed via `.ai/specs/2026-12-24-remove-opencode-and-legacy-command-palette.md`** (single-stage breaking removal of the OpenCode sidecar runtime and Legacy Command Palette): deleted `openCodeAgentRunner.ts`, `agentRunSessionStore.ts`, `openCodeMcpTools.ts`, `submit_outcome`, `docker/opencode/`, OpenCode Compose/starter/CI plumbing, and the `OM_AGENT_FILE_AGENT_RUNTIME=opencode` bridge; hard-dropped `agent_run_sessions` (with `encryption_maps` soft-delete cleanup) and `api_keys.opencode_session_id`; stopped emitting `docker/opencode/` artifacts from `agent-files.ts` and gated file-agent `kind: artifact` / `files.enabled` at generation and load/dispatch time; preserved `agent_run_artifacts`, `sandbox.ts` (`isolated-vm`), external MCP servers + Code Mode, `rewriteOpenCodeToolNames()`, and read-only historical `runReasoningTokens('opencode')`.
 
 ### 2026-11-17 — Provider-native structured output for file agents (#9648 A-2)
 
