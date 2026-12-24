@@ -30,6 +30,7 @@ import {
   removeGeneratedWorkflow,
 } from '../../lib/processes/materializeAgentWorkflow'
 import { authorizeProcessWorkflowGrant } from '../../lib/processes/workflowGrant'
+import { authorizeProcessWorkflowStart } from '../../lib/processes/workflowStart'
 import { syncProcessSchedule } from '../../lib/tasks/schedule'
 import {
   computeProcessKpiSummaries,
@@ -89,7 +90,7 @@ async function bindWorkflowAndSchedule(
   input: {
     /** The grant the bound workflow already carries, so a no-op change needs no gate. */
     currentGrantedFeatures?: string[]
-    workflowMode: 'single_agent' | 'workflow'
+    workflowMode?: 'single_agent' | 'workflow'
     /**
      * NOT stored on the definition: the generated workflow is the source of
      * truth for it, and a second copy here is how the two drift. It travels on
@@ -111,7 +112,8 @@ async function bindWorkflowAndSchedule(
   })
   if (grantFailure) throw new CrudHttpError(grantFailure.status, grantFailure.body)
 
-  if (input.workflowMode === 'single_agent') {
+  const workflowMode = input.workflowMode ?? entity.workflowMode
+  if (workflowMode === 'single_agent') {
     const singleAgent = input.singleAgent
     if (!singleAgent) {
       throw new CrudHttpError(400, { error: 'Single-agent process requires an agent' })
@@ -137,6 +139,11 @@ async function bindWorkflowAndSchedule(
             : 'A workflow with the generated id already exists and is owned by someone else.',
       })
     }
+  }
+
+  if (entity.workflowId) {
+    const startFailure = await authorizeProcessWorkflowStart(ctx, entity.workflowId)
+    if (startFailure) throw new CrudHttpError(startFailure.status, startFailure.body)
   }
 
   await syncProcessSchedule(ctx.container, entity)

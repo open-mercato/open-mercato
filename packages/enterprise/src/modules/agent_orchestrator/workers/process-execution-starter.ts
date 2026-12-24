@@ -60,12 +60,20 @@ type ProcessExecutionJobPayload = {
 
 /**
  * The human the execution acts on behalf of — only a MANUAL entry has one. A
- * schedule or event entry has no delegator, so the workflow runs purely under its
- * own execution principal with no on-behalf-of attribution.
+ * schedule or event entry has no delegator, so the workflow is stamped with a
+ * non-user `process:<executionId>` marker instead of falling back to the
+ * definition author's roles.
  */
 function parseTriggeredByUser(triggeredBy: ProcessInstance['triggeredBy']): string | null {
   if (!triggeredBy || triggeredBy.kind !== 'manual') return null
   return triggeredBy.ref ?? null
+}
+
+function resolveProcessInitiatedBy(
+  triggeredBy: ProcessInstance['triggeredBy'],
+  executionId: string,
+): string {
+  return parseTriggeredByUser(triggeredBy) ?? `process:${executionId}`
 }
 
 function tryResolveWorkflowExecutor(
@@ -195,7 +203,7 @@ export default async function handle(job: QueuedJob<ProcessExecutionJobPayload>,
     }, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }, scope)
     if (!execution) return null
 
-    const initiatedBy = parseTriggeredByUser(execution.triggeredBy)
+    const initiatedBy = resolveProcessInitiatedBy(execution.triggeredBy, execution.id)
     if (execution.workflowInstanceId) {
       if (!execution.startEventPublishedAt) return null
       return { instanceId: execution.workflowInstanceId, initiatedBy }
@@ -219,7 +227,7 @@ export default async function handle(job: QueuedJob<ProcessExecutionJobPayload>,
         workflowId: definition.workflowId,
         initialContext: (execution.input ?? {}) as Record<string, unknown>,
         correlationKey: `process_execution:${execution.id}`,
-        ...(initiatedBy ? { metadata: { initiatedBy } } : {}),
+        metadata: { initiatedBy },
         deferLifecycleEventsUntilCommit: true,
         ...scope,
       }, container)
@@ -246,6 +254,6 @@ export default async function handle(job: QueuedJob<ProcessExecutionJobPayload>,
   if (!workflowExecutor) throw new Error('[internal] Cannot advance linked process without the workflow executor')
   await workflowExecutor.executeWorkflow(em.fork(), container, start.instanceId, {
     initialExecutionOnly: true,
-    ...(start.initiatedBy ? { userId: start.initiatedBy } : {}),
+    userId: start.initiatedBy,
   })
 }

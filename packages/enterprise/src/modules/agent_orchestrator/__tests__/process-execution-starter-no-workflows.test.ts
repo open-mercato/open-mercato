@@ -117,12 +117,13 @@ describe('process-execution-starter without the workflows module (#9188)', () =>
       expect.objectContaining({
         workflowId: 'wf-1',
         correlationKey: 'process_execution:exec-1',
+        metadata: { initiatedBy: 'process:exec-1' },
         deferLifecycleEventsUntilCommit: true,
       }),
       container,
     )
     expect(workflowExecutor.executeWorkflow).toHaveBeenCalledWith(
-      expect.anything(), container, 'instance-1', { initialExecutionOnly: true },
+      expect.anything(), container, 'instance-1', { initialExecutionOnly: true, userId: 'process:exec-1' },
     )
     expect(execution.workflowInstanceId).toBe('instance-1')
     expect(execution).toMatchObject({ currentStage: 'start' })

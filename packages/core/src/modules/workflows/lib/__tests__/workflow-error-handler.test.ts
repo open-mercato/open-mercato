@@ -263,6 +263,7 @@ describe('workflow-level error handler — execution', () => {
           contextSnapshot: { orderId: 'ord-1' },
         },
         metadata: expect.objectContaining({
+          initiatedBy: `error-handler:${testInstanceId}`,
           errorHandler: { depth: 1, forInstanceId: testInstanceId, forStepId: 'risky' },
         }),
         tenantId: testTenantId,
@@ -272,6 +273,43 @@ describe('workflow-level error handler — execution', () => {
     )
     expect(executeWorkflowSpy).toHaveBeenCalledWith(em, container, handlerInstanceId)
     expect(createdEvents(em).map((event) => event.eventType)).toContain('ERROR_HANDLER_STARTED')
+
+    startWorkflowSpy.mockRestore()
+    executeWorkflowSpy.mockRestore()
+  })
+
+  test('inherits the failed instance initiator when the parent recorded one', async () => {
+    const definition = makeDefinition({ workflowId: 'oops-handler' })
+    const instance = makeInstance({ metadata: { initiatedBy: 'starter-user' } })
+    const em = makeEm(definition, instance)
+    const container = { resolve: jest.fn() } as unknown as jest.Mocked<AwilixContainer>
+
+    const startWorkflowSpy = jest
+      .spyOn(workflowExecutor, 'startWorkflow')
+      .mockResolvedValue({ id: handlerInstanceId } as WorkflowInstance)
+    const executeWorkflowSpy = jest
+      .spyOn(workflowExecutor, 'executeWorkflow')
+      .mockResolvedValue({ status: 'COMPLETED', events: [], executionTime: 0 } as never)
+
+    await runWorkflowErrorHandler(em, container, {
+      kind: 'workflow_error_handler',
+      workflowInstanceId: testInstanceId,
+      handlerWorkflowId: 'oops-handler',
+      failedStepId: 'risky',
+      error: 'boom',
+      contextSnapshot: { orderId: 'ord-1' },
+      depth: 1,
+      tenantId: testTenantId,
+      organizationId: testOrgId,
+    })
+
+    expect(startWorkflowSpy).toHaveBeenCalledWith(
+      em,
+      expect.objectContaining({
+        metadata: expect.objectContaining({ initiatedBy: 'starter-user' }),
+      }),
+      container,
+    )
 
     startWorkflowSpy.mockRestore()
     executeWorkflowSpy.mockRestore()
