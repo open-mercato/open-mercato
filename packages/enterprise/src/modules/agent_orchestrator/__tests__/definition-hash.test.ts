@@ -186,7 +186,8 @@ describe('file agent definition hash', () => {
       label: 'File agent',
       description: 'File agent.',
       instructions: 'inform',
-      runtime: 'opencode',
+      runtime: 'native',
+      definitionSource: 'file',
       sourceFiles: sourceFiles.map((file) => ({ ...file, tokens: 1 })),
     }
     const resolved = resolveAgentDefinitionHash(entry)

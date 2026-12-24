@@ -117,56 +117,34 @@ describe('deriveRuntimeIndicators', () => {
   const byId = (payload: AiRuntimeHealthPayload | null, fetchFailed = false) =>
     Object.fromEntries(deriveRuntimeIndicators(payload, fetchFailed).map((row) => [row.id, row]))
 
-  it('separates a healthy MCP server from an OpenCode that cannot see it', () => {
-    // Different faults, different fixes — one amber dot for both would send the
-    // operator to the wrong place.
+  it('reports healthy MCP server with tool count detail', () => {
     const rows = byId({
       status: 'ok',
-      opencode: { healthy: true, version: '1.1.21' },
       mcpHealth: { healthy: true, tools: 12 },
-      mcp: { 'open-mercato': { status: 'failed', error: 'connection refused' } },
     })
+    expect(Object.keys(rows)).toEqual(['mcp'])
     expect(rows.mcp.state).toBe('ok')
-    expect(rows.opencode.state).toBe('ok')
-    expect(rows.opencodeMcp.state).toBe('down')
-    expect(rows.opencodeMcp.detail).toBe('open-mercato')
+    expect(rows.mcp.detail).toBe('12')
   })
 
-  it('reads a top-level error as the OpenCode probe failing', () => {
-    const rows = byId({ status: 'error', message: 'OpenCode not reachable', mcpHealth: { healthy: true } })
-    expect(rows.opencode.state).toBe('down')
-    expect(rows.mcp.state).toBe('ok')
+  it('reports MCP as down when mcpHealth is unhealthy', () => {
+    const rows = byId({ status: 'ok', mcpHealth: { healthy: false } })
+    expect(rows.mcp.state).toBe('down')
   })
 
-  it('calls a partially-connected binding degraded, not down', () => {
-    const rows = byId({
-      status: 'ok',
-      mcp: { 'open-mercato': { status: 'connected' }, other: { status: 'failed' } },
-    })
-    expect(rows.opencodeMcp.state).toBe('degraded')
-  })
-
-  it('reports every runtime indicator as unknown when the fetch produced nothing', () => {
+  it('reports mcp indicator as unknown when the fetch produced nothing', () => {
     const rows = byId(null)
-    expect([rows.mcp.state, rows.opencode.state, rows.opencodeMcp.state]).toEqual([
-      'unknown',
-      'unknown',
-      'unknown',
-    ])
+    expect(rows.mcp.state).toBe('unknown')
   })
 
   it('reports error, not unknown, when the runtime health call itself failed', () => {
     const rows = byId(null, true)
-    expect([rows.mcp.state, rows.opencode.state, rows.opencodeMcp.state]).toEqual([
-      'error',
-      'error',
-      'error',
-    ])
+    expect(rows.mcp.state).toBe('error')
   })
 
-  it('does not invent a verdict for a binding the payload never mentioned', () => {
-    const rows = byId({ status: 'ok', opencode: { healthy: true, version: '1' } })
-    expect(rows.opencodeMcp.state).toBe('unknown')
+  it('reports unknown when mcpHealth is omitted from the payload', () => {
+    const rows = byId({ status: 'ok' })
+    expect(rows.mcp.state).toBe('unknown')
   })
 })
 
@@ -175,9 +153,7 @@ describe('rollupHealth', () => {
     expect(
       rollupHealth([
         { id: 'webSearch', state: 'ok', detail: null },
-        { id: 'mcp', state: 'ok', detail: null },
-        { id: 'opencode', state: 'down', detail: null },
-        { id: 'opencodeMcp', state: 'ok', detail: null },
+        { id: 'mcp', state: 'down', detail: null },
       ]),
     ).toBe('down')
   })
@@ -187,7 +163,7 @@ describe('rollupHealth', () => {
     expect(
       rollupHealth([
         { id: 'mcp', state: 'unknown', detail: null },
-        { id: 'opencode', state: 'degraded', detail: null },
+        { id: 'webSearch', state: 'degraded', detail: null },
       ]),
     ).toBe('degraded')
     // Pins the SEVERITY entry: a state missing from the map would make every

@@ -1,10 +1,10 @@
 /**
- * Regression test for the bug where file-defined (OpenCode) agents never appeared
+ * Regression test for the bug where file-defined agents never appeared
  * in the Agents registry: `ensureAgentsLoaded()` short-circuited on
- * `registry.size > 0`, but in-process agents populate that registry first via
+ * `registry.size > 0`, but code agents populate that registry first via
  * `ai-agents.ts` import side-effects (e.g. the global AiAssistantLauncher hitting
  * `loadAgentRegistry()` on every backoffice page). The early return then starved
- * `loadFileAgents()`, so `runtime: 'opencode'` agents were never registered.
+ * `loadFileAgents()`, so file-defined agents were never registered.
  *
  * This test reproduces the condition (registry pre-populated) and asserts the
  * file agent still loads — now on the native runtime (spec Phase 3).
@@ -32,19 +32,19 @@ jest.mock('../lib/sdk/outcomeSchema', () => ({
 jest.mock('../lib/runtime/fileAgentSkills', () => ({
   registerAgentSkills: jest.fn(),
 }))
-// The committed manifest, replaced with a single opencode descriptor (no tools).
+// The committed manifest, replaced with a single file-agent descriptor (no tools).
 jest.mock('../generated/file-agents.generated', () => ({
   fileAgentDescriptors: [
     {
-      id: 'demo.opencode_agent',
+      id: 'demo.file_agent',
       moduleId: 'agent_examples',
       resultKind: 'research',
       outcomeSchema: { type: 'object', properties: {} },
       tools: [],
       skills: [],
       subAgents: [],
-      label: 'Demo OpenCode Agent',
-      description: 'A file-defined agent that runs on OpenCode.',
+      label: 'Demo File Agent',
+      description: 'A file-defined agent that runs on the native runtime.',
       instructions: 'Be helpful.',
       provider: 'anthropic',
       model: 'claude-sonnet-4-5',
@@ -84,15 +84,15 @@ test('ensureAgentsLoaded registers file agents even when the registry was alread
   await ensureAgentsLoaded()
 
   const entries = listAgentEntries()
-  const fileAgent = entries.find((entry) => entry.id === 'demo.opencode_agent')
+  const fileAgent = entries.find((entry) => entry.id === 'demo.file_agent')
   expect(fileAgent).toBeDefined()
-  // Phase 3: file agents run on the native runtime and stay marked as file-defined.
+  // File agents run on the native runtime and stay marked as file-defined.
   expect(fileAgent?.runtime).toBe('native')
   expect(fileAgent?.definitionSource).toBe('file')
   // ...with a read-only ai-assistant definition — the native propose-only gate.
   expect(registerRuntimeAiAgents).toHaveBeenCalledWith([
     expect.objectContaining({
-      id: 'demo.opencode_agent',
+      id: 'demo.file_agent',
       readOnly: true,
       mutationPolicy: 'read-only',
       executionMode: 'object',
@@ -100,6 +100,6 @@ test('ensureAgentsLoaded registers file agents even when the registry was alread
   ])
   // Code and file agents coexist in the same registry.
   expect(entries.map((entry) => entry.id)).toEqual(
-    expect.arrayContaining(['demo.in_process_agent', 'demo.opencode_agent']),
+    expect.arrayContaining(['demo.in_process_agent', 'demo.file_agent']),
   )
 })

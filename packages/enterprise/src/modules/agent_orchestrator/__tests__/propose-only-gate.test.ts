@@ -21,6 +21,9 @@ jest.mock('@open-mercato/ai-assistant/modules/ai_assistant/lib/tool-registry', (
 // module's own ai-agents.ts; that still leaves room for our file agents.
 jest.mock('@open-mercato/ai-assistant/modules/ai_assistant/lib/agent-registry', () => ({
   loadAgentRegistry: () => Promise.reject(new Error('skip aggregator in test')),
+  registerRuntimeAiAgents: jest.fn(async (definitions: Array<{ id: string }>) =>
+    definitions.map((definition) => definition.id),
+  ),
 }))
 
 const readOnlySchema = {

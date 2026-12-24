@@ -110,8 +110,6 @@ describe('agent_orchestrator data-exit GDPR return declaration & owner enumerati
       'agent_orchestrator:process_definition',
       'agent_orchestrator:process_instance',
     ])
-    // Credential table agent_run_sessions stays policy-exempt (never projected).
-    expect(declaredEntities).not.toContain('agent_orchestrator:agent_run_session')
     expect(validated.gdprReturn?.externalObjects?.map((source) => [source.id, source.kind])).toEqual([
       ['agent_orchestrator.run_artifacts', 'artifact'],
     ])

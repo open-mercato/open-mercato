@@ -7,7 +7,6 @@ import type { AgentRunnerStartCtx, AgentRunnerStartResult } from '../lib/runtime
 
 const registeredEntries = new Map<string, AgentRegistryEntry>()
 const nativeRun = jest.fn(async () => ({ kind: 'research', data: { via: 'native' } }))
-const openCodeRun = jest.fn(async () => ({ kind: 'research', data: { via: 'opencode' } }))
 const settleExternalRunOutput = jest.fn()
 const commands: Array<{ id: string; input: Record<string, unknown> }> = []
 
@@ -18,9 +17,6 @@ jest.mock('../lib/sdk/defineAgent', () => ({
 jest.mock('../lib/runtime/nativeAgentRunner', () => ({
   NativeAgentRunner: jest.fn().mockImplementation(() => ({ run: nativeRun })),
   DEFAULT_CONTEXT_TOKEN_BUDGET: 0,
-}))
-jest.mock('../lib/runtime/openCodeAgentRunner', () => ({
-  OpenCodeAgentRunner: jest.fn().mockImplementation(() => ({ run: openCodeRun })),
 }))
 jest.mock('../lib/access/agentInvokeAccess', () => ({
   enforceAgentInvocable: jest.fn(async () => undefined),

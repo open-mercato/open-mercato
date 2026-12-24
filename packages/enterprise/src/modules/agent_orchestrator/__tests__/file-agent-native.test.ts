@@ -2,12 +2,9 @@ import { z } from 'zod'
 import { resolveAgentEffectiveTools, type AgentRegistryEntry } from '../lib/sdk/defineAgent'
 import { clearAgentSkills, registerAgentSkills } from '../lib/runtime/fileAgentSkills'
 import {
-  FILE_AGENT_RUNTIME_ENV,
   attachStrictModelSchema,
   buildFileAgentAiDefinition,
   extractOutcomeProse,
-  resetFileAgentRuntimeWarningForTests,
-  resolveFileAgentRuntime,
   rewriteOpenCodeToolNames,
 } from '../lib/sdk/fileAgentNative'
 
@@ -23,7 +20,7 @@ function fileEntry(overrides: Partial<AgentRegistryEntry> = {}): AgentRegistryEn
     label: 'Deal health check',
     description: 'Assess a deal.',
     instructions: 'Assess the deal. Search with `open-mercato_agent_orchestrator_web_search` first.',
-    runtime: 'opencode',
+    runtime: 'native',
     definitionSource: 'file',
     outcomeSchema: { type: 'object', properties: { stage: { type: 'string' } } },
     sourceFiles: [
@@ -37,32 +34,6 @@ function fileEntry(overrides: Partial<AgentRegistryEntry> = {}): AgentRegistryEn
     ...overrides,
   }
 }
-
-describe('resolveFileAgentRuntime', () => {
-  const original = process.env[FILE_AGENT_RUNTIME_ENV]
-
-  afterEach(() => {
-    if (original === undefined) delete process.env[FILE_AGENT_RUNTIME_ENV]
-    else process.env[FILE_AGENT_RUNTIME_ENV] = original
-    resetFileAgentRuntimeWarningForTests()
-  })
-
-  it('runs file agents natively by default', () => {
-    delete process.env[FILE_AGENT_RUNTIME_ENV]
-    expect(resolveFileAgentRuntime(fileEntry())).toBe('native')
-  })
-
-  it('keeps file-plane and artifact agents on OpenCode, which owns the sandbox', () => {
-    delete process.env[FILE_AGENT_RUNTIME_ENV]
-    expect(resolveFileAgentRuntime(fileEntry({ files: { enabled: true } }))).toBe('opencode')
-    expect(resolveFileAgentRuntime(fileEntry({ resultKind: 'artifact' }))).toBe('opencode')
-  })
-
-  it('routes every file agent back to OpenCode through the deprecation bridge', () => {
-    process.env[FILE_AGENT_RUNTIME_ENV] = 'opencode'
-    expect(resolveFileAgentRuntime(fileEntry())).toBe('opencode')
-  })
-})
 
 describe('buildFileAgentAiDefinition', () => {
   it('is read-only, so the AI runtime strips every mutation tool (the propose-only gate on native)', () => {

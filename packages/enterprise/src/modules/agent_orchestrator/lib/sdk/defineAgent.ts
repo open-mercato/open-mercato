@@ -356,7 +356,11 @@ function resolveDefinedAgentRuntime(
   if (input.externalRunner !== undefined) {
     throw new Error(`[internal] agent "${input.id}" declares externalRunner without runtime 'external'`)
   }
-  if (input.runtime !== undefined && input.runtime !== 'native') {
+  if (
+    input.runtime !== undefined &&
+    input.runtime !== 'native' &&
+    (input.runtime as string) !== 'in-process'
+  ) {
     throw new Error(`[internal] agent "${input.id}" declares unsupported runtime "${String(input.runtime)}"`)
   }
   return { runtime: 'native' }

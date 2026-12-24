@@ -1,5 +1,8 @@
 jest.mock('@open-mercato/ai-assistant/modules/ai_assistant/lib/agent-registry', () => ({
   loadAgentRegistry: jest.fn(async () => {}),
+  registerRuntimeAiAgents: jest.fn(async (definitions: Array<{ id: string }>) =>
+    definitions.map((definition) => definition.id),
+  ),
 }))
 jest.mock('@open-mercato/ai-assistant/modules/ai_assistant/lib/tool-loader', () => ({
   loadAllModuleTools: jest.fn(async () => {}),

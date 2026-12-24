@@ -99,7 +99,7 @@ const agentId = 'agent-1'
 const linkedRun: RunFixture = { id: 'run-1', agentId, workflowInstanceId, stepId: 'review', invocationId }
 
 describe('traceIngestSchema bounds', () => {
-  const base = { runtime: 'opencode', externalRunId: 'run-1', agentId: 'agent-1' }
+  const base = { runtime: 'external', externalRunId: 'run-1', agentId: 'agent-1' }
 
   it('accepts confidence inside 0-1 and rejects values outside', () => {
     for (const confidence of [0, 0.5, 1]) {
@@ -217,7 +217,7 @@ describe('agent_orchestrator.trace.ingest command wiring', () => {
   }
 
   it('ingests a trace for an organization of the verified tenant', async () => {
-    const payload = { runtime: 'opencode', externalRunId: 'run-1', agentId: 'agent-1' }
+    const payload = { runtime: 'external', externalRunId: 'run-1', agentId: 'agent-1' }
     const { result } = await executeIngest({
       organization: { id: organizationId },
       workflowExecutor: makeReader(),
@@ -232,7 +232,7 @@ describe('agent_orchestrator.trace.ingest command wiring', () => {
       executeIngest({
         organization: null,
         workflowExecutor: makeReader(),
-        payload: { runtime: 'opencode', externalRunId: 'run-1', agentId: 'agent-1' },
+        payload: { runtime: 'external', externalRunId: 'run-1', agentId: 'agent-1' },
       }),
     ).rejects.toBeInstanceOf(CrudHttpError)
     expect(ingestTrace).not.toHaveBeenCalled()
@@ -246,7 +246,7 @@ describe('agent_orchestrator.trace.ingest command wiring', () => {
         run: linkedRun,
         systemActor: true,
         payload: {
-          runtime: 'opencode',
+          runtime: 'external',
           externalRunId: 'run-1',
           agentId: 'agent-1',
           workflowInstanceId,
@@ -261,32 +261,16 @@ describe('agent_orchestrator.trace.ingest command wiring', () => {
     await expect(executeIngest({
       organization: { id: organizationId },
       workflowExecutor: makeReader(),
-      payload: { runtime: 'opencode', externalRunId: 'run-1', agentId },
+      payload: { runtime: 'external', externalRunId: 'run-1', agentId },
       authority: { source: 'webhook', ...scope, organizationId: workflowInstanceId },
     })).rejects.toMatchObject({ status: 401 })
     expect(organizationQueries).toHaveLength(0)
     expect(ingestTrace).not.toHaveBeenCalled()
   })
 
-  it('allows trusted parallel OpenCode capture only for its persisted run without correlation fields', async () => {
-    const workflowExecutor = makeReader(false)
-    const options = {
-      organization: { id: organizationId },
-      workflowExecutor,
-      payload: { runtime: 'opencode', externalRunId: 'run-1', agentId },
-      run: { ...linkedRun, invocationId: null },
-      authority: { source: 'opencode' as const, ...scope, runId: linkedRun.id },
-    }
-    await expect(executeIngest(options)).resolves.toMatchObject({ result: { runId: linkedRun.id } })
-    await expect(executeIngest({ ...options, run: { ...linkedRun, id: 'run-2' } })).rejects.toMatchObject({ status: 422 })
-    await expect(executeIngest({ ...options, payload: { ...options.payload, workflowInstanceId } }))
-      .rejects.toMatchObject({ status: 422 })
-    expect(workflowExecutor.hasWorkflowStepReference).not.toHaveBeenCalled()
-  })
-
   it('enqueues live llm_judge for runtime runs and skips eval-replay runs', async () => {
     process.env.OM_AGENT_LLM_JUDGE_SAMPLE_RATE = '1'
-    const payload = { runtime: 'opencode', externalRunId: 'run-1', agentId }
+    const payload = { runtime: 'external', externalRunId: 'run-1', agentId }
 
     await executeIngest({
       organization: { id: organizationId },

@@ -1,7 +1,7 @@
 /**
- * B-3: when the ai-assistant registry does not accept a native file agent, the
- * loader moves it back to OpenCode. A governed agent whose declarations OpenCode
- * cannot enforce must be removed instead, never silently downgraded.
+ * When the ai-assistant registry does not accept a native file agent, the
+ * loader evicts it cleanly (including its skills and rubrics), never leaving
+ * a colliding or unaccepted file agent registered.
  */
 process.env.OM_AGENT_TOOL_ACL_MODE = 'intersect'
 
@@ -66,21 +66,15 @@ beforeAll(async () => {
   await ensureAgentsLoaded()
 })
 
-test('a governed agent OpenCode cannot enforce is removed when it cannot run natively', () => {
-  expect(getAgentEntry('fallback.untrusted')).toBeUndefined()
-  expect(listAgentEntries().map((entry) => entry.id)).not.toContain('fallback.untrusted')
+test('governed and plain file agents rejected by the AI registry are evicted fail-closed', () => {
+  for (const id of ['fallback.untrusted', 'fallback.integrity_only', 'fallback.env_intersect', 'fallback.plain']) {
+    expect(getAgentEntry(id)).toBeUndefined()
+    expect(listAgentEntries().map((entry) => entry.id)).not.toContain(id)
+  }
 })
 
-test('a removed agent leaves no registered skills behind', () => {
-  expect(registerAgentSkills).toHaveBeenCalledWith('fallback.untrusted', [])
-})
-
-test('a principal without toolAcl inherits OM_AGENT_TOOL_ACL_MODE=intersect, which OpenCode cannot enforce', () => {
-  expect(getAgentEntry('fallback.env_intersect')).toBeUndefined()
-})
-
-test('an agent whose governance OpenCode honours falls back to OpenCode as before', () => {
-  expect(getAgentEntry('fallback.integrity_only')?.runtime).toBe('opencode')
-  expect(getAgentEntry('fallback.integrity_only')?.integrity).toHaveLength(1)
-  expect(getAgentEntry('fallback.plain')?.runtime).toBe('opencode')
+test('evicted file agents leave no registered skills behind', () => {
+  for (const id of ['fallback.untrusted', 'fallback.integrity_only', 'fallback.env_intersect', 'fallback.plain']) {
+    expect(registerAgentSkills).toHaveBeenCalledWith(id, [])
+  }
 })

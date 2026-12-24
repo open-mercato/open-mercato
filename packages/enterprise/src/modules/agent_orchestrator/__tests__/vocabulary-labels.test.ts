@@ -48,7 +48,7 @@ describe('enum label maps (consistency pass Area 4)', () => {
     const FAMILIES = [
       ['agent_orchestrator.agents.list.autonomy.', ['auto', 'gated', 'review']],
       ['agent_orchestrator.agents.list.status.', ['good', 'new', 'poor', 'watch']],
-      ['agent_orchestrator.agents.list.runtime.', ['external', 'native', 'opencode']],
+      ['agent_orchestrator.agents.list.runtime.', ['external', 'native']],
       ['agent_orchestrator.agentDetail.outcome.', ['applied', 'failed', 'overridden', 'pending']],
       ['agent_orchestrator.disposition.', ['approved', 'auto_approved', 'edited', 'pending', 'rejected']],
     ] as const
