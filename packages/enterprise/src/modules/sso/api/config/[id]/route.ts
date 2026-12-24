@@ -96,7 +96,12 @@ export const openApi: OpenApiRouteDoc = {
         { status: 400, description: 'Invalid input' },
         { status: 401, description: 'Unauthorized' },
         { status: 404, description: 'Config not found' },
+<<<<<<< HEAD
         { status: 409, description: 'Conflict — JIT and SCIM are mutually exclusive' },
+=======
+        { status: 409, description: 'Configuration changed since it was loaded, or JIT and SCIM are both enabled' },
+        { status: 422, description: 'Client secret must be re-entered when changing issuer or client ID while a secret is stored' },
+>>>>>>> 2436dfa1be (fix(sso): require fresh client secret when issuer or client ID changes (#13905) (#14240))
       ],
     },
     DELETE: {
