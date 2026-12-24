@@ -44,7 +44,7 @@ import {
   type EncryptedCustomFieldKeysResolver,
 } from './lib/encrypted-custom-field-resolver'
 import { reportSearchError } from './lib/debug'
-import { isReadReplicaEligible, runOutsideReadRouting } from '@open-mercato/shared/lib/db/read-routing'
+import { runOutsideReadRouting } from '@open-mercato/shared/lib/db/read-routing'
 import { resolveRegisteredEntityTableName } from '@open-mercato/shared/lib/query/engine'
 import {
   ACCESS_SCOPE_FIELD_HOOK_DI_KEY,
@@ -71,24 +71,17 @@ function assertKyselyEntityManager(em: unknown): KyselyEntityManager {
 }
 
 function resolveReadKysely<Database>(em: KyselyEntityManager): Kysely<Database> {
-  return isReadReplicaEligible() ? em.getKysely<Database>({ type: 'read' }) : em.getKysely<Database>()
+  return em.getKysely<Database>({ type: 'read' })
 }
 
 function createLazyEncryptionMapResolver(em: KyselyEntityManager): (entityId: EntityId) => Promise<EncryptionMapEntry[]> {
-  let resolver: ((entityId: EntityId) => Promise<EncryptionMapEntry[]>) | undefined
-  return (entityId) => {
+  return (entityId) =>
     // Encryption maps always read from the primary without pinning a read-replica scope.
-    resolver ??= createEncryptionMapResolver(runOutsideReadRouting(() => em.getKysely<EncryptionMapsDatabase>()))
-    return resolver(entityId)
-  }
+    createEncryptionMapResolver(runOutsideReadRouting(() => em.getKysely<EncryptionMapsDatabase>()))(entityId)
 }
 
 function createLazyEncryptedCustomFieldKeysResolver(em: KyselyEntityManager): EncryptedCustomFieldKeysResolver {
-  let resolver: EncryptedCustomFieldKeysResolver | undefined
-  return (...args) => {
-    resolver ??= createEncryptedCustomFieldKeysResolver(em.getKysely<CustomFieldDefinitionsDatabase>())
-    return resolver(...args)
-  }
+  return (...args) => createEncryptedCustomFieldKeysResolver(em.getKysely<CustomFieldDefinitionsDatabase>())(...args)
 }
 
 const FULLTEXT_DRIVER_KEY = '__omSearchFulltextDriver__'

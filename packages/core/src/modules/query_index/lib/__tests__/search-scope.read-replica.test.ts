@@ -1,6 +1,8 @@
 import type { Kysely } from 'kysely'
+import * as mikroModule from '@open-mercato/shared/lib/db/mikro'
 import {
   isReadReplicaEligible,
+  markPrimarySticky,
   registerReadReplicaRouter,
   runReadWithFallback,
   tagReplicaFailure,
@@ -93,5 +95,38 @@ describe('filterQueryIndexSearchRecords read-replica fallback', () => {
     expect(replica.execute).toHaveBeenCalledTimes(1)
     expect(primary.execute).toHaveBeenCalledTimes(1)
     expect(resolveDb).toHaveBeenCalledTimes(2)
+  })
+
+  test('uses type:read on fallback retry when db is omitted so the scope is not pinned sticky', async () => {
+    registerReadReplicaRouter({ allowsSource: () => true, replicaAvailability: () => 'available' })
+    const replicaError = Object.assign(new Error('canceling statement due to conflict with recovery'), { code: '40001' })
+    tagReplicaFailure(replicaError, 'replica:0')
+
+    const replica = createStorageDbMock(async () => {
+      throw replicaError
+    })
+    const primary = createStorageDbMock(async () => [
+      { entity_type: 'custom:widget', entity_id: 'rec-1', tenant_id: 'tenant-1', organization_id: 'org-1' },
+    ])
+    const getKysely = jest.fn((opts?: { type?: 'read' | 'write' }) => {
+      if (opts?.type === 'read') {
+        return isReadReplicaEligible() ? replica.db : primary.db
+      }
+      markPrimarySticky()
+      return primary.db
+    })
+    jest.spyOn(mikroModule, 'getOrm').mockResolvedValue({ em: { getKysely } } as never)
+
+    const allowed = await withReadReplica(async () => {
+      const result = await filterQueryIndexSearchRecords(undefined, CUSTOM_SCOPE, CANDIDATES)
+      expect(isReadReplicaEligible()).toBe(true)
+      return result
+    }, { source: 'api' })
+
+    expect(allowed).toEqual(CANDIDATES)
+    expect(replica.execute).toHaveBeenCalledTimes(1)
+    expect(primary.execute).toHaveBeenCalledTimes(1)
+    expect(getKysely).toHaveBeenNthCalledWith(1, { type: 'read' })
+    expect(getKysely).toHaveBeenNthCalledWith(2, { type: 'read' })
   })
 })

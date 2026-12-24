@@ -1,7 +1,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { sql, type Kysely, type RawBuilder } from 'kysely'
 import { listEntityMetadata } from '@open-mercato/shared/lib/db/entityMetadata'
-import { isReadReplicaEligible, runOutsideReadRouting, runReadWithFallback } from '@open-mercato/shared/lib/db/read-routing'
+import { runOutsideReadRouting, runReadWithFallback } from '@open-mercato/shared/lib/db/read-routing'
 import { getEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
 import { resolveQueryIndexSourceMetadata } from './subscriber-scope'
 import { listTenantGlobalEntityTypes } from './tenant-global'
@@ -156,10 +156,7 @@ export async function filterQueryIndexSearchRecords<RecordType extends SearchRec
       ? await queryRows(db)
       : await runReadWithFallback(async () => {
           const em = (await (await import('@open-mercato/shared/lib/db/mikro')).getOrm()).em
-          const source = isReadReplicaEligible()
-            ? em.getKysely<CustomStorageDatabase>({ type: 'read' })
-            : em.getKysely<CustomStorageDatabase>()
-          return queryRows(source)
+          return queryRows(em.getKysely<CustomStorageDatabase>({ type: 'read' }))
         })
   const identities = new Set(rows.map((row) => JSON.stringify([row.entity_type, row.entity_id, row.tenant_id, row.organization_id])))
   return records.filter((record) => known.has(record.entityId) || identities.has(JSON.stringify([record.entityId, record.recordId, record.tenantId, record.organizationId ?? null])))
