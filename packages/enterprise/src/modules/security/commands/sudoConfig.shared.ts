@@ -11,7 +11,7 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveIsSuperAdmin } from '@open-mercato/core/modules/auth/lib/tenantAccess'
 import { SudoChallengeConfig, type ChallengeMethod } from '../data/entities'
 import { resolveAllowedFeatureOrganizationIds } from '../lib/feature-organization-scope'
-import { sudoConfigMutationCriteria, type SudoAuthScope } from '../lib/sudo-config-scope'
+import type { SudoAuthScope } from '../lib/sudo-config-scope'
 
 const SUDO_MANAGE_FEATURE_SETS = [['security.sudo.manage']] as const
 
@@ -114,12 +114,9 @@ export function parseSudoConfigCommandInput<T>(schema: ZodType<T>, input: unknow
 }
 
 export async function captureSudoConfigBeforeWrite(ctx: CommandRuntimeContext, id: string) {
-  const where = sudoConfigMutationCriteria(id, await resolveSudoWriteScope(ctx))
-  const notFound = () => new CrudHttpError(404, { error: 'Sudo configuration not found' })
-  if (!where) throw notFound()
-  const em = ctx.container.resolve<EntityManager>('em')
-  const config = await em.findOne(SudoChallengeConfig, where)
-  if (!config) throw notFound()
+  const service = ctx.container.resolve<SudoChallengeService>('sudoChallengeService')
+  const config = await service.findWritableConfig(id, await resolveSudoWriteScope(ctx))
+  if (!config) throw new CrudHttpError(404, { error: 'Sudo configuration not found' })
   return { before: captureSudoConfigSnapshot(config) }
 }
 

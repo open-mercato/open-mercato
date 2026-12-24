@@ -1,6 +1,6 @@
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
-import { EnforcementScope } from '../../data/entities'
+import { EnforcementAudience, EnforcementScope } from '../../data/entities'
 import '../createEnforcementPolicy'
 import '../updateEnforcementPolicy'
 import '../deleteEnforcementPolicy'
@@ -18,28 +18,30 @@ function buildContext(opts: {
   const em = {
     find: jest.fn(async () => (organizations ?? []).map((id) => ({ id, ancestorIds: [] }))),
   }
+  const resolveFeatureOrganizationAccess = jest.fn(async (_userId: string, required: readonly string[]) => (
+    organizations === null
+      ? {
+          unrestricted: true,
+          filterOrganizationIds: (candidates: readonly { id: string }[]) =>
+            candidates.map((candidate) => candidate.id),
+        }
+      : {
+          unrestricted: false,
+          filterOrganizationIds: (candidates: readonly { id: string }[]) =>
+            candidates
+              .filter((candidate) => organizations.includes(candidate.id))
+              .map((candidate) => candidate.id),
+        }
+  ))
   return {
     auth: opts.auth,
+    resolveFeatureOrganizationAccess,
     container: {
       resolve: (name: string) => {
         if (name === 'rbacService') {
           return {
             loadAcl: async () => ({ isSuperAdmin: opts.aclIsSuperAdmin === true }),
-            resolveFeatureOrganizationAccess: async () => (
-              organizations === null
-                ? {
-                    unrestricted: true,
-                    filterOrganizationIds: (candidates: readonly { id: string }[]) =>
-                      candidates.map((candidate) => candidate.id),
-                  }
-                : {
-                    unrestricted: false,
-                    filterOrganizationIds: (candidates: readonly { id: string }[]) =>
-                      candidates
-                        .filter((candidate) => organizations.includes(candidate.id))
-                        .map((candidate) => candidate.id),
-                  }
-            ),
+            resolveFeatureOrganizationAccess,
           }
         }
         if (name === 'em') return em
@@ -490,5 +492,38 @@ describe('security enforcement commands', () => {
       status: 400,
     })
     expect(deletePolicy).not.toHaveBeenCalled()
+  })
+
+  test.each(['create', 'update', 'delete'] as const)('%s command propagates restricted allowedOrganizationIds and queries portal feature sets for portal policies', async (action) => {
+    const handler = commandRegistry.get(`security.enforcement.${action}`)
+    const service = jest.fn().mockResolvedValue({ id: policyId })
+    const orgB = '66666666-6666-4666-8666-666666666666'
+    const tenantId = '11111111-1111-4111-8111-111111111111'
+    const context = buildContext({
+      auth: { sub: 'portal-admin', tenantId, orgId: orgB, isSuperAdmin: false },
+      featureOrganizations: [orgB],
+      existingPolicy: { id: policyId, audience: EnforcementAudience.PORTAL },
+      createPolicy: service,
+      updatePolicy: service,
+      deletePolicy: service,
+    })
+    const input = action === 'create'
+      ? { audience: EnforcementAudience.PORTAL, scope: EnforcementScope.ORGANISATION, tenantId, organizationId: orgB, isEnforced: false }
+      : action === 'update'
+        ? { id: policyId, data: { isEnforced: true } }
+        : { id: policyId }
+
+    await handler!.execute(input, context)
+
+    expect(service).toHaveBeenCalledTimes(1)
+    expect(service.mock.calls[0].at(-1)).toEqual({
+      tenantId,
+      organizationId: null,
+      isSuperAdmin: false,
+      allowedOrganizationIds: [orgB],
+    })
+    const resolveMock = (context as unknown as { resolveFeatureOrganizationAccess: jest.Mock }).resolveFeatureOrganizationAccess
+    expect(resolveMock).toHaveBeenCalledWith('portal-admin', ['security.admin.manage'], { tenantId })
+    expect(resolveMock).toHaveBeenCalledWith('portal-admin', ['security.portal_mfa.manage'], { tenantId })
   })
 })

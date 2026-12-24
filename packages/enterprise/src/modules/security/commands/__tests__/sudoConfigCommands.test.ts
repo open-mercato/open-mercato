@@ -454,12 +454,12 @@ describe('sudo config commands through the command bus', () => {
     expect(logs.log).not.toHaveBeenCalled()
   })
 
-  test('delete command rejects missing ctx.auth.sub with 401 before touching persistence', async () => {
-    const { ctx, em, logs, service } = buildBusContext('security.sudo.config.delete', { id: configId })
+  test.each(writeCommands)('$commandId rejects missing ctx.auth.sub with 401 before touching persistence', async ({ commandId, input }) => {
+    const { ctx, em, logs, service } = buildBusContext(commandId, input)
     ctx.auth = { sub: '', tenantId, orgId: null }
 
-    await expect(new CommandBus().execute('security.sudo.config.delete', {
-      input: { id: configId },
+    await expect(new CommandBus().execute(commandId, {
+      input,
       ctx,
       skipCacheInvalidation: true,
     })).rejects.toMatchObject({ status: 401 })
