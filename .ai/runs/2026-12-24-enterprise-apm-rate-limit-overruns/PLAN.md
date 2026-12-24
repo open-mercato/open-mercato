@@ -20,7 +20,7 @@ Branch: `feat/enterprise-apm-rate-limit-overruns`
 | 3 | 3.3 | Extract Overview panel and add lazy Rate Limits & Attacks UI tab | inline | done | fc6b8b51bee |
 | 3 | 3.4 | Add 5-locale i18n, env examples, upgrade note, and Phase 4 capability delta | inline | done | dbe96bd8b98 |
 | 3 | 3.5 | Add TC-APM-003 Playwright integration tests | inline | done | 8c3fe3271c |
-| 3 | 3.5-gate-fix | Remove generic type arg on pg Client.query in rateLimitHashKey for app typecheck | inline | done | HEAD |
+| 3 | 3.5-gate-fix | Remove generic type arg on pg Client.query in rateLimitHashKey for app typecheck | inline | done | e6baa104ab |
 
 ## Goal
 
