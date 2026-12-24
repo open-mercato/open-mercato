@@ -4,10 +4,16 @@
 import * as React from 'react'
 import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
+import { registerTelemetryErrorReporter } from '@open-mercato/shared/lib/telemetry/runtime'
 import { updateCrud } from '@open-mercato/ui/backend/utils/crud'
 import EditEudrEvidenceSubmissionPage from '../page'
 
 const apiCallMock = jest.fn()
+let mockGrantedFeatures: string[] = []
+
+jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
+  useBackendChrome: () => ({ isReady: true, payload: { grantedFeatures: mockGrantedFeatures } }),
+}))
 
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ push: jest.fn() }),
@@ -67,8 +73,8 @@ jest.mock('@open-mercato/ui/backend/CrudForm', () => ({
 }))
 
 jest.mock('@open-mercato/core/modules/attachments/fields/attachment', () => ({
-  AttachmentInput: ({ onUploaded }: { onUploaded?: () => void }) => (
-    <button type="button" data-testid="mock-upload" onClick={() => onUploaded?.()}>
+  AttachmentInput: ({ onUploaded, disabled }: { onUploaded?: () => void; disabled?: boolean }) => (
+    <button type="button" data-testid="mock-upload" disabled={disabled} onClick={() => onUploaded?.()}>
       upload
     </button>
   ),
@@ -116,8 +122,62 @@ function submissionRecord(updatedAt: string) {
 
 describe('EditEudrEvidenceSubmissionPage optimistic-lock snapshot', () => {
   beforeEach(() => {
+    mockGrantedFeatures = ['eudr.*']
     apiCallMock.mockReset()
     crudFormPropsCapture.current = null
+  })
+
+  it.each([
+    ['submitted', true],
+    ['available', true],
+    ['draft', false],
+    ['inaccessible', true],
+  ])('respects the linked statement state %s for both evidence and attachments', async (status, readOnly) => {
+    apiCallMock
+      .mockResolvedValueOnce({ ok: true, result: { items: [{ ...submissionRecord(STALE_UPDATED_AT), statementId: 'stmt-1' }] } })
+      .mockResolvedValueOnce(status === 'inaccessible'
+        ? { ok: false, status: 403 }
+        : { ok: true, result: { items: [{ id: 'stmt-1', status, commodity: 'cocoa' }] } })
+
+    renderWithProviders(<EditEudrEvidenceSubmissionPage params={{ id: 'sub-1' }} />)
+
+    const upload = await screen.findByTestId('mock-upload')
+    expect(upload).toHaveProperty('disabled', readOnly)
+    expect(crudFormPropsCapture.current?.readOnly).toBe(readOnly)
+    expect(crudFormPropsCapture.current?.deleteVisible).toBe(!readOnly)
+    if (status === 'available' || status === 'submitted') {
+      expect(screen.getByRole('link', { name: /eudr.statements.list.actions.view/ })).toHaveAttribute('href', '/backend/eudr/statements/stmt-1')
+    }
+  })
+
+  it('reports a failed statement lookup and keeps the submission read-only', async () => {
+    const failure = new TypeError('Failed to fetch')
+    apiCallMock
+      .mockResolvedValueOnce({ ok: true, result: { items: [{ ...submissionRecord(STALE_UPDATED_AT), statementId: 'stmt-1' }] } })
+      .mockRejectedValueOnce(failure)
+    const report = jest.fn()
+    const unregister = registerTelemetryErrorReporter(report)
+    try {
+      renderWithProviders(<EditEudrEvidenceSubmissionPage params={{ id: 'sub-1' }} />)
+      expect(await screen.findByTestId('mock-upload')).toBeDisabled()
+      expect(crudFormPropsCapture.current?.readOnly).toBe(true)
+      expect(report).toHaveBeenCalledTimes(1)
+      expect(report).toHaveBeenCalledWith(failure, { module: 'eudr', code: 'eudr.submission_statements_load_failed' })
+    } finally {
+      unregister()
+    }
+  })
+
+  it('shows the filed status without a statement link for a submission manager with statement view only', async () => {
+    mockGrantedFeatures = ['eudr.submissions.manage', 'eudr.statements.view']
+    apiCallMock
+      .mockResolvedValueOnce({ ok: true, result: { items: [{ ...submissionRecord(STALE_UPDATED_AT), statementId: 'stmt-1' }] } })
+      .mockResolvedValueOnce({ ok: true, result: { items: [{ id: 'stmt-1', status: 'available', commodity: 'cocoa' }] } })
+
+    renderWithProviders(<EditEudrEvidenceSubmissionPage params={{ id: 'sub-1' }} />)
+    expect((await screen.findByText('eudr.statementStatus.available')).closest('a')).toBeNull()
+    expect(screen.queryByRole('link', { name: /eudr.statements.list.actions.view/ })).not.toBeInTheDocument()
+    expect(crudFormPropsCapture.current?.readOnly).toBe(true)
   })
 
   it('refreshes the lock snapshot after an attachment upload without remounting the form', async () => {

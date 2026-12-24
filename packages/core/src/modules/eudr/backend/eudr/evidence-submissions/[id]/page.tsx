@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { CrudForm, type CrudField, type CrudFormGroup } from '@open-mercato/ui/backend/CrudForm'
@@ -10,6 +11,8 @@ import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { ErrorMessage, LoadingMessage, RecordNotFoundState } from '@open-mercato/ui/backend/detail'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
+import { Alert } from '@open-mercato/ui/primitives/alert'
+import { loadSubmissionStatements } from '../../../../lib/load-submission-statements'
 import { Textarea } from '@open-mercato/ui/primitives/textarea'
 import { AttachmentInput } from '@open-mercato/core/modules/attachments/fields/attachment'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
@@ -26,7 +29,8 @@ import {
   type CompanySnapshot,
   translateEudrCrudError,
 } from '../../../../components/formConfig'
-import type { EudrCommodity, EudrSubmissionStatus } from '../../../../data/validators'
+import { useEudrPermissions } from '../../../../components/useEudrPermissions'
+import type { EudrCommodity, EudrSubmissionStatus, EudrStatementStatus } from '../../../../data/validators'
 
 type EvidenceSubmissionRecord = {
   id: string
@@ -131,7 +135,9 @@ function EvidenceAdvancedFields({
   values,
   setValue,
   translate,
+  readOnly,
 }: {
+  readOnly: boolean
   values: Record<string, unknown>
   setValue: (id: string, value: unknown) => void
   translate: ReturnType<typeof useT>
@@ -148,6 +154,7 @@ function EvidenceAdvancedFields({
         </label>
         <Textarea
           id="eudr-evidence-geolocation"
+          readOnly={readOnly}
           rows={8}
           value={typeof values.geolocation === 'string' ? values.geolocation : ''}
           onChange={(event) => setValue('geolocation', event.target.value)}
@@ -161,11 +168,14 @@ export default function EditEudrEvidenceSubmissionPage({ params }: { params?: { 
   const translate = useT()
   const locale = useLocale()
   const router = useRouter()
+  const { canManageStatements } = useEudrPermissions()
   const submissionId = React.useMemo(() => getRouteId(params), [params])
   const [record, setRecord] = React.useState<EvidenceSubmissionRecord | null>(null)
   const [lockUpdatedAt, setLockUpdatedAt] = React.useState<string | null>(null)
   const [loading, setLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
+  const [statementStatus, setStatementStatus] = React.useState<EudrStatementStatus | null>(null)
+  const readOnly = Boolean(record?.statementId && statementStatus !== 'draft')
   const [notFound, setNotFound] = React.useState(false)
 
   React.useEffect(() => {
@@ -196,6 +206,10 @@ export default function EditEudrEvidenceSubmissionPage({ params }: { params?: { 
           setRecord(null)
           return
         }
+        const { statementId } = items[0]
+        const linked = statementId ? (await loadSubmissionStatements([statementId])).get(statementId) : null
+        if (cancelled) return
+        setStatementStatus(linked?.status ?? null)
         setRecord(items[0])
         setLockUpdatedAt(items[0].updatedAt ?? null)
       } catch {
@@ -240,8 +254,9 @@ export default function EditEudrEvidenceSubmissionPage({ params }: { params?: { 
       label: translate('eudr.evidenceSubmissions.form.supplier'),
       type: 'custom',
       required: true,
-      component: ({ id, value, setValue, setFormValue }) => (
+      component: ({ id, value, setValue, setFormValue, disabled }) => (
         <CompanySelectField
+          disabled={disabled}
           id={id}
           value={typeof value === 'string' ? value : null}
           onChange={(nextValue) => setValue(nextValue ?? '')}
@@ -264,8 +279,9 @@ export default function EditEudrEvidenceSubmissionPage({ params }: { params?: { 
       layout: 'half',
       label: translate('eudr.evidenceSubmissions.form.productMapping'),
       type: 'custom',
-      component: ({ id, value, setValue }) => (
+      component: ({ id, value, setValue, disabled }) => (
         <MappingSelectField
+          disabled={disabled}
           id={id}
           value={typeof value === 'string' ? value : null}
           onChange={(nextValue) => setValue(nextValue ?? '')}
@@ -280,8 +296,10 @@ export default function EditEudrEvidenceSubmissionPage({ params }: { params?: { 
       layout: 'half',
       label: translate('eudr.evidenceSubmissions.form.statement'),
       type: 'custom',
-      component: ({ id, value, setValue }) => (
+      component: ({ id, value, setValue, values, disabled }) => (
         <StatementSelectField
+          disabled={disabled}
+          draftCommodity={typeof values?.commodity === 'string' ? values.commodity : ''}
           id={id}
           value={typeof value === 'string' ? value : null}
           onChange={(nextValue) => setValue(nextValue ?? '')}
@@ -295,8 +313,11 @@ export default function EditEudrEvidenceSubmissionPage({ params }: { params?: { 
       id: 'plotIds',
       label: translate('eudr.evidenceSubmissions.form.plots'),
       type: 'custom',
-      component: ({ id, value, setValue, values }) => (
+      component: ({ id, value, setValue, values, disabled }) => (
         <PlotMultiSelectField
+          disabled={disabled}
+          supplierSnapshot={isCompanySnapshot(values?.supplierSnapshot) ? values.supplierSnapshot : null}
+          originCountry={typeof values?.originCountry === 'string' ? values.originCountry : undefined}
           id={id}
           value={stringArray(value)}
           onChange={(nextValue) => setValue(nextValue)}
@@ -394,7 +415,7 @@ export default function EditEudrEvidenceSubmissionPage({ params }: { params?: { 
       column: 1,
       bare: true,
       component: ({ values, setValue }) => (
-        <EvidenceAdvancedFields values={values} setValue={setValue} translate={translate} />
+        <EvidenceAdvancedFields readOnly={readOnly} values={values} setValue={setValue} translate={translate} />
       ),
     },
     {
@@ -413,7 +434,7 @@ export default function EditEudrEvidenceSubmissionPage({ params }: { params?: { 
         'notes',
       ],
     },
-  ], [translate])
+  ], [translate, readOnly])
 
   const initialValues = React.useMemo<EvidenceSubmissionFormValues | null>(() => {
     if (!record) return null
@@ -483,8 +504,25 @@ export default function EditEudrEvidenceSubmissionPage({ params }: { params?: { 
             {translate('eudr.warnings.harvestBeforeCutoff')}
           </div>
         ) : null}
+        {readOnly ? (
+          <Alert status="information" style="lighter">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              {translate(statementStatus ? 'eudr.evidenceSubmissions.form.filed' : 'eudr.evidenceSubmissions.form.unavailableStatement')}
+              {statementStatus && record?.statementId && canManageStatements ? (
+                <Link className="font-medium underline underline-offset-4" href={`/backend/eudr/statements/${record.statementId}`}>
+                  {translate('eudr.statements.list.actions.view')} · {translate(`eudr.statementStatus.${statementStatus}`)}
+                </Link>
+              ) : statementStatus ? (
+                <span className="font-medium">{translate(`eudr.statementStatus.${statementStatus}`)}</span>
+              ) : null}
+            </div>
+          </Alert>
+        ) : null}
         <CrudForm<EvidenceSubmissionFormValues>
-          title={translate('eudr.evidenceSubmissions.edit.title')}
+          readOnly={readOnly}
+          readOnlyDisplay="fields"
+          deleteVisible={!readOnly}
+          title={translate(readOnly ? 'eudr.evidenceSubmissions.form.viewTitle' : 'eudr.evidenceSubmissions.edit.title')}
           titleHeadingLevel={1}
           backHref="/backend/eudr/evidence-submissions"
           cancelHref="/backend/eudr/evidence-submissions"
@@ -545,6 +583,7 @@ export default function EditEudrEvidenceSubmissionPage({ params }: { params?: { 
         <div className="rounded-lg border bg-card px-4 py-3 space-y-3">
           <h3 className="text-sm font-semibold">{translate('eudr.evidenceSubmissions.form.documents')}</h3>
           <AttachmentInput
+            disabled={readOnly}
             entityId="eudr:eudr_evidence_submission"
             recordId={record.id}
             onUploaded={() => { void refreshLockSnapshot() }}
