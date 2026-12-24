@@ -13,7 +13,6 @@ import {
 } from '@open-mercato/core/helpers/integration/generalFixtures'
 import {
   createCrudFixture,
-  ensureRoleFeatures,
   fetchBalancesAtLocation,
   toNumber,
 } from './helpers/wmsFixtures'
@@ -30,30 +29,13 @@ export const integrationMeta = {
 
 test.describe('TC-WMS-11687 adjust dialog opened from a lot', () => {
   test('adjusts the newly selected variant without the lot that resolves late', async ({ page, request }) => {
-    test.slow()
-
     const adminToken = await getAuthToken(request, 'admin')
-    const superadminToken = await getAuthToken(request, 'superadmin')
     const scope = getTokenScope(adminToken)
     const suffix = randomUUID().slice(0, 8)
     const lotNumber = `ADJLOT-${suffix}`
     const otherVariantSku = `TCADJ-B-${suffix}`
     const warehouseName = `TC-WMS-11687 Warehouse ${suffix}`
     const locationCode = `ADJ-BIN-${suffix}`
-
-    const restoreAdminAcl = await ensureRoleFeatures(
-      request,
-      superadminToken,
-      scope.tenantId,
-      'admin',
-      [
-        'wms.view',
-        'wms.manage_warehouses',
-        'wms.manage_locations',
-        'wms.manage_inventory',
-        'wms.adjust_inventory',
-      ],
-    )
 
     let productId: string | null = null
     let warehouseId: string | null = null
@@ -145,13 +127,14 @@ test.describe('TC-WMS-11687 adjust dialog opened from a lot', () => {
       })
       await selectLocationComboboxOption(page, adjustDialog, 'Select location', locationCode)
       await selectDialogOption(adjustDialog, page, 'Correction', { fieldLabel: 'Reason' })
-      await expect(adjustDialog.getByPlaceholder('Select lot (optional)', { exact: true })).toHaveValue('')
+      await expect(adjustDialog.getByPlaceholder('Select lot (optional)', { exact: true })).toHaveValue('', {
+        timeout: 5_000,
+      })
 
       const adjustResponse = page.waitForResponse(
         (received) =>
           received.request().method() === 'POST' &&
           new URL(received.url()).pathname === '/api/wms/inventory/adjust',
-        { timeout: 35_000 },
       )
       await adjustDialog.getByRole('button', { name: 'Save adjustment', exact: true }).click()
       const response = await adjustResponse
@@ -166,28 +149,24 @@ test.describe('TC-WMS-11687 adjust dialog opened from a lot', () => {
       expect(toNumber(adjustedBalance?.quantity_on_hand)).toBe(requestBody.delta)
     } finally {
       releaseLotLookup()
-      try {
-        if (postedAdjustment) {
-          const reversalOutcome = await apiRequest(request, 'POST', '/api/wms/inventory/adjust', {
-            token: adminToken,
-            data: {
-              ...postedAdjustment,
-              delta: -Number(postedAdjustment.delta),
-              referenceId: randomUUID(),
-            },
-          }).then(
-            (reversal) => (reversal.ok() ? 'reversed' : `HTTP ${reversal.status()}`),
-            (error: unknown) => String(error),
-          )
-          expect.soft(reversalOutcome, 'Cleanup must return the adjusted stock to zero').toBe('reversed')
-        }
-        await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/lots', lotId)
-        await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/locations', locationId)
-        await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/warehouses', warehouseId)
-        await deleteCatalogProductIfExists(request, adminToken, productId)
-      } finally {
-        await restoreAdminAcl()
+      if (postedAdjustment) {
+        const reversalOutcome = await apiRequest(request, 'POST', '/api/wms/inventory/adjust', {
+          token: adminToken,
+          data: {
+            ...postedAdjustment,
+            delta: -Number(postedAdjustment.delta),
+            referenceId: randomUUID(),
+          },
+        }).then(
+          (reversal) => (reversal.ok() ? 'reversed' : `HTTP ${reversal.status()}`),
+          (error: unknown) => String(error),
+        )
+        expect.soft(reversalOutcome, 'Cleanup must return the adjusted stock to zero').toBe('reversed')
       }
+      await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/lots', lotId)
+      await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/locations', locationId)
+      await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/warehouses', warehouseId)
+      await deleteCatalogProductIfExists(request, adminToken, productId)
     }
   })
 })
