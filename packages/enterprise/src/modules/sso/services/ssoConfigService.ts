@@ -6,7 +6,16 @@ import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern
 import { SsoConfig, ScimToken } from '../data/entities'
 import type { SsoConfigAdminCreateInput, SsoConfigAdminUpdateInput, SsoConfigListQuery } from '../data/validators'
 import { emitSsoEvent } from '../events'
+<<<<<<< HEAD
 import { validateDomain, normalizeDomain, uniqueDomains, checkDomainLimit } from '../lib/domains'
+=======
+import { validateDomain, normalizeDomain, uniqueDomains, checkDomainLimit, MAX_DOMAINS_PER_CONFIG, type DomainValidationResult } from '../lib/domains'
+import {
+  normalizeClientIdForComparison,
+  normalizeIssuerForComparison,
+  requiresClientSecretReentry,
+} from '../lib/config-identity'
+>>>>>>> 2436dfa1be (fix(sso): require fresh client secret when issuer or client ID changes (#13905) (#14240))
 import type { SsoProviderRegistry } from '../lib/registry'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
@@ -175,7 +184,111 @@ export class SsoConfigService {
       config.clientSecretEnc = encrypted.clientSecretEnc as string
     }
 
+<<<<<<< HEAD
     await this.em.flush()
+=======
+      const config = tx.create(SsoConfig, {
+        name: input.name,
+        tenantId: tenId,
+        organizationId: orgId,
+        protocol: input.protocol,
+        issuer: input.issuer,
+        clientId: input.clientId,
+        clientSecretEnc: encrypted.clientSecretEnc as string,
+        allowedDomains: domains,
+        jitEnabled: input.jitEnabled,
+        autoLinkByEmail: input.autoLinkByEmail,
+        isActive: false,
+        ssoRequired: false,
+        appRoleMappings: input.appRoleMappings ?? {},
+        mfaAssuranceAcrValues: normalizeAssuranceValues(input.mfaAssuranceAcrValues),
+        mfaAssuranceAmrValues: normalizeAssuranceValues(input.mfaAssuranceAmrValues),
+        authorizationUserId: scope.actorUserId,
+      } as RequiredEntityData<SsoConfig>)
+
+      await tx.persist(config).flush()
+
+      return this.toPublic(config)
+    })
+
+    void emitSsoEvent('sso.config.created', {
+      id: result.id,
+      tenantId: result.tenantId,
+      organizationId: result.organizationId,
+    }, organizationEventScope(result)).catch(reportSsoEventFailure)
+
+    return result
+  }
+
+  async update(scope: SsoAdminScope, id: string, input: SsoConfigAdminUpdateInput, context?: SsoConfigWriteContext): Promise<SsoConfigPublic> {
+    const result = await this.em.transactional(async (tx) => {
+      const config = await this.resolveConfig(scope, id, tx, true)
+      await this.authorizeConfiguration(tx, {
+        ...config,
+        appRoleMappings: input.appRoleMappings ?? config.appRoleMappings,
+      } as SsoConfig, scope)
+      await enforceConfigVersion(config, context)
+
+      if (input.jitEnabled === true && await tx.count(ScimToken, { ssoConfigId: id, isActive: true }) > 0) {
+        throw new SsoConfigError('Cannot enable JIT provisioning while SCIM directory sync is active. Revoke all SCIM tokens first.', 409, { key: 'sso.errors.jitBlockedByScim' })
+      }
+
+      const hasStoredSecret = typeof config.clientSecretEnc === 'string' && config.clientSecretEnc.length > 0
+      const hasNewClientSecret = typeof input.clientSecret === 'string' && input.clientSecret.trim().length > 0
+
+      if (requiresClientSecretReentry({
+        hasStoredSecret,
+        currentIssuer: config.issuer,
+        currentClientId: config.clientId,
+        nextIssuer: input.issuer,
+        nextClientId: input.clientId,
+      }) && !hasNewClientSecret) {
+        throw new SsoConfigError(
+          'Re-enter the client secret when changing the issuer URL or client ID.',
+          422,
+          { key: 'sso.errors.clientSecretRequiredOnIdentityChange' },
+        )
+      }
+
+      if (input.clientSecret !== undefined && !hasNewClientSecret) {
+        throw new SsoConfigError(
+          'Client secret cannot be blank.',
+          422,
+          { key: 'sso.errors.clientSecretEmpty' },
+        )
+      }
+
+      const issuerChanged = input.issuer !== undefined
+        && normalizeIssuerForComparison(input.issuer) !== normalizeIssuerForComparison(config.issuer)
+      const clientIdChanged = input.clientId !== undefined
+        && normalizeClientIdForComparison(input.clientId) !== normalizeClientIdForComparison(config.clientId)
+
+      config.authorizationUserId = scope.actorUserId
+      if (input.name !== undefined) config.name = input.name
+      if (input.protocol !== undefined) config.protocol = input.protocol
+      if (input.issuer !== undefined && issuerChanged) config.issuer = input.issuer.trim()
+      if (input.clientId !== undefined && clientIdChanged) config.clientId = input.clientId
+      if (input.jitEnabled !== undefined) config.jitEnabled = input.jitEnabled
+      if (input.autoLinkByEmail !== undefined) config.autoLinkByEmail = input.autoLinkByEmail
+      if (input.appRoleMappings !== undefined) config.appRoleMappings = input.appRoleMappings
+      if (input.mfaAssuranceAcrValues !== undefined) config.mfaAssuranceAcrValues = normalizeAssuranceValues(input.mfaAssuranceAcrValues)
+      if (input.mfaAssuranceAmrValues !== undefined) config.mfaAssuranceAmrValues = normalizeAssuranceValues(input.mfaAssuranceAmrValues)
+
+      if (input.clientSecret !== undefined) {
+        const encrypted = await this.tenantEncryptionService.encryptEntityPayload(
+          'SsoConfig',
+          { clientSecretEnc: input.clientSecret },
+          config.tenantId,
+          config.organizationId,
+        )
+        config.clientSecretEnc = encrypted.clientSecretEnc as string
+      }
+
+      await tx.flush()
+
+      return this.toPublic(config)
+    })
+>>>>>>> 2436dfa1be (fix(sso): require fresh client secret when issuer or client ID changes (#13905) (#14240))
 
     void emitSsoEvent('sso.config.updated', {
       id: config.id,
