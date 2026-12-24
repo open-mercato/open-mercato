@@ -320,11 +320,13 @@ describe('SSO config detail page error surfacing', () => {
     expect(screen.getByTestId('sso-client-secret-reentry-notice')).toBeTruthy()
     const secretInput = screen.getByLabelText('Client Secret') as HTMLInputElement
     expect(secretInput.required).toBe(true)
+    expect(secretInput.getAttribute('autocomplete')).toBe('new-password')
 
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
     expect(screen.getByTestId('sso-general-save-error').textContent).toBe(
       'Re-enter the client secret when changing the issuer URL or client ID.',
     )
+    expect(secretInput.getAttribute('aria-invalid')).toBe('true')
     expect(apiCallOrThrowMock).not.toHaveBeenCalled()
 
     // Reverting back to the normalized original issuer clears the re-entry requirement

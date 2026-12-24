@@ -671,13 +671,14 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
                   ) : (
                     <PasswordInput
                       id="sso-config-client-secret"
+                      autoComplete="new-password"
                       value={newClientSecret}
                       onChange={(e) => {
                         setNewClientSecret(e.target.value)
                         setSaveError(null)
                       }}
                       required={requiresSecretReentry}
-                      aria-invalid={requiresSecretReentry && Boolean(saveError) && newClientSecret.trim().length === 0}
+                      aria-invalid={Boolean(saveError) && newClientSecret.trim().length === 0 && (requiresSecretReentry || newClientSecret.length > 0)}
                       aria-describedby={requiresSecretReentry ? 'sso-client-secret-reentry-notice' : (config.hasClientSecret ? 'sso-client-secret-hint' : undefined)}
                       placeholder={requiresSecretReentry
                         ? t('sso.admin.field.secretReentryPlaceholder', 'Re-enter client secret to save issuer or client ID changes')
