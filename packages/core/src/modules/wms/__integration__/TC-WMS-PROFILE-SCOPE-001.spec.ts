@@ -157,7 +157,7 @@ test.describe('TC-WMS-PROFILE-SCOPE-001: inventory profile variant must belong t
     }
   })
 
-  test('configuration dialog shows the translated mismatch error and saves nothing', async ({ page, request }) => {
+  test('configuration dialog offers only the variants of the selected product', async ({ page, request }) => {
     test.slow()
     let token: string | null = null
     const fixtures: CatalogFixtures = { productIds: [], variantIds: [], profileIds: [] }
@@ -175,18 +175,34 @@ test.describe('TC-WMS-PROFILE-SCOPE-001: inventory profile variant must belong t
       const dialog = page.getByRole('dialog').filter({ hasText: 'Create inventory profile' })
       await expect(dialog).toBeVisible({ timeout: 15_000 })
 
+      const variantInput = dialog.locator('[data-crud-field-id="catalogVariantId"] input').first()
+      await expect(variantInput).toBeDisabled()
+
       await pickComboboxOption(page, dialog, 'catalogProductId', pairA.title)
+      await expect(variantInput).toBeEnabled()
+      const otherProductLookup = page.waitForResponse((response) => {
+        const url = new URL(response.url())
+        return url.pathname === '/api/wms/catalog-variant-labels' && url.searchParams.get('search') === pairB.variantSku
+      })
+      await variantInput.click()
+      await variantInput.fill(pairB.variantSku)
+      const lookupResponse = await otherProductLookup
+      expect(new URL(lookupResponse.url()).searchParams.get('productId')).toBe(pairA.productId)
+      expect((await readJsonSafe<{ items?: unknown[] }>(lookupResponse))?.items).toEqual([])
+      await pickComboboxOption(page, dialog, 'catalogVariantId', pairA.variantSku)
+
+      await pickComboboxOption(page, dialog, 'catalogProductId', pairB.title)
+      await expect(variantInput).toHaveValue('')
       await pickComboboxOption(page, dialog, 'catalogVariantId', pairB.variantSku)
 
       const saveResponse = page.waitForResponse(
         (response) => response.url().includes('/api/wms/inventory-profiles') && response.request().method() === 'POST',
       )
       await dialog.getByRole('button', { name: 'Save', exact: true }).click()
-      expect((await saveResponse).status()).toBe(422)
-
-      await expect(page.getByText(MISMATCH_MESSAGE).first()).toBeVisible({ timeout: 10_000 })
-      await expect(dialog).toBeVisible()
-      expect(await listProfilesForVariant(request, token, pairB.variantId)).toHaveLength(0)
+      expect((await saveResponse).ok()).toBeTruthy()
+      await expect(dialog).toBeHidden({ timeout: 10_000 })
+      expect(await listProfilesForVariant(request, token, pairB.variantId)).toHaveLength(1)
+      expect(await listProfilesForVariant(request, token, pairA.variantId)).toHaveLength(0)
     } finally {
       await cleanupFixtures(request, token, fixtures)
     }

@@ -8,6 +8,7 @@ import {
 } from '../listLabelLookup'
 
 const VARIANT_A = '33333333-3333-4333-8333-333333333333'
+const PRODUCT_A = '55555555-5555-4555-8555-555555555555'
 const VARIANT_B = '44444444-4444-4444-8444-444444444444'
 
 describe('catalog variant label query', () => {
@@ -46,6 +47,23 @@ describe('catalog variant label query', () => {
 
     const many = parseCatalogVariantLabelsQuery(new URLSearchParams({ ids: `${VARIANT_A},${VARIANT_B}` }))
     expect(buildCatalogVariantLabelFilters(many)).toEqual({ id: { $in: [VARIANT_A, VARIANT_B] } })
+  })
+
+  it('limits the variants to one product and combines that with the search term', () => {
+    const query = parseCatalogVariantLabelsQuery(new URLSearchParams({ productId: PRODUCT_A, search: 'red' }))
+
+    expect(buildCatalogVariantLabelFilters(query)).toEqual({
+      product_id: { $eq: PRODUCT_A },
+      $or: [
+        { name: { $ilike: '%red%' } },
+        { sku: { $ilike: '%red%' } },
+        { barcode: { $ilike: '%red%' } },
+      ],
+    })
+  })
+
+  it('rejects a product id that is not a uuid', () => {
+    expect(() => parseCatalogVariantLabelsQuery(new URLSearchParams({ productId: 'nope' }))).toThrow(z.ZodError)
   })
 
   it('rejects more than 100 ids', () => {

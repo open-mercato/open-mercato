@@ -81,8 +81,8 @@ export async function loadWarehouseOptions(query?: string, organizationId?: stri
 // label=SKU so that fillCombobox helpers searching by SKU can match the dropdown button text
 // and so that input.value after selection equals the SKU typed by the user/test.
 // description=name provides human-readable context beneath the SKU in the dropdown.
-export async function loadCatalogVariantOptions(query?: string): Promise<CatalogVariantOption[]> {
-  const params = buildQuery({ page: 1, pageSize: 25, search: query?.trim() || undefined })
+export async function loadCatalogVariantOptions(query?: string, productId?: string): Promise<CatalogVariantOption[]> {
+  const params = buildQuery({ page: 1, pageSize: 25, search: query?.trim() || undefined, productId })
   const call = await apiCall<PagedResponse<{ id?: string | null; name?: string | null; sku?: string | null }>>(
     `${CATALOG_VARIANT_LABELS_ENDPOINT}?${params}`,
   )

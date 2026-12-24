@@ -66,6 +66,7 @@ export const catalogVariantLabelsQuerySchema = z.object({
   pageSize: z.coerce.number().int().min(1).max(100).default(25),
   id: uuidSchema.optional(),
   ids: z.union([z.string(), z.array(z.string())]).optional(),
+  productId: uuidSchema.optional(),
   search: z.string().max(200).optional(),
 })
 
@@ -73,6 +74,7 @@ export type CatalogVariantLabelQuery = {
   page: number
   pageSize: number
   ids: string[]
+  productId?: string
   search: string
 }
 
@@ -110,16 +112,20 @@ export function parseCatalogVariantLabelsQuery(searchParams: URLSearchParams): C
     page: parsed.page,
     pageSize: parsed.pageSize,
     ids,
+    productId: parsed.productId,
     search: sanitizeSearchTerm(parsed.search),
   }
 }
 
-export function buildCatalogVariantLabelFilters(query: Pick<CatalogVariantLabelQuery, 'ids' | 'search'>): Record<string, unknown> {
+export function buildCatalogVariantLabelFilters(query: Pick<CatalogVariantLabelQuery, 'ids' | 'productId' | 'search'>): Record<string, unknown> {
   const filters: Record<string, unknown> = {}
   if (query.ids.length === 1) {
     filters.id = { $eq: query.ids[0] }
   } else if (query.ids.length > 1) {
     filters.id = { $in: query.ids }
+  }
+  if (query.productId) {
+    filters.product_id = { $eq: query.productId }
   }
   if (query.search) {
     const like = `%${escapeLikePattern(query.search)}%`
