@@ -9,6 +9,7 @@ module.exports = {
   rootDir: '.',
   moduleFileExtensions: ['ts', 'tsx', 'js', 'jsx', 'json'],
   moduleNameMapper: {
+    '^@open-mercato/(?:core|inbox-ops)/modules/inbox_ops/(.*)$': '<rootDir>/../inbox-ops/src/modules/inbox_ops/$1',
     '\\.(png|svg)$': '<rootDir>/jest.mocks/image.js',
     '^#generated/entities\\.ids\\.generated$': '<rootDir>/jest.mocks/entities.ids.generated.js',
     '^#generated/(.*)$': '<rootDir>/generated/$1',
