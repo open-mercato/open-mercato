@@ -82,7 +82,7 @@ API/command/record/status/event/UI changes/guards = `umes`; app persistence = `m
 |`module-data`|Search/analytics/event/notification/message/worker/progress/cache/CLI|scaffold + contracts|
 |`umes`|Fields/entity extensions/links/enrichers/injection/interceptors/guards/subscribers/DOM/widgets/toggles/overrides|`om-system-extension` + extensions. Choices: `mechanism-selector` + [`extension-branches`](.ai/skills/om-system-extension/references/extension-branches.md)|
 |`integration`|Provider/credentials/health/webhook/files/client/reconciliation/package|`om-integration-builder` + integrations|
-|`ai-workflow`|Agent/tool/MCP/OpenCode/Code Mode/orchestrator/AI file or content drafting/attachment/override|`om-create-ai-agent` + AI/workflows; MCP/OpenCode loads `surface-selector` + `ai_assistant` facts|
+|`ai-workflow`|Agent/tool/MCP/Code Mode/orchestrator/AI file or content drafting/attachment/override|`om-create-ai-agent` + AI/workflows; MCP/Code Mode loads `surface-selector` + `ai_assistant` facts|
 |`ai-workflow`|Workflow/activity/user task/idempotency/output/progress|`om-build-workflow` + AI/workflows|
 |`testing`|REQUEST says test/coverage/prove, or verify by exercising API/browser/screen sizes/keyboard/screen-reader—not a fix's implicit regression duty or review/audit/config check|MUST read `.ai/guides/testing-debugging.md` + external `om-integration-tests` for integration/E2E/app tests|
 |`debugging`|Reproduce/root-cause/minimal fix/regression oracle|`om-troubleshooter` + testing/debugging|

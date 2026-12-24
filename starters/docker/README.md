@@ -14,7 +14,7 @@ Compose files for every containerized way to run Open Mercato, plus the hardened
 
 | File | Stack | Used by |
 |------|-------|---------|
-| `compose.infra.yml` | OpenCode + postgres/redis/meilisearch (published ports); app + MCP run on the **host** | The default [hybrid starter](../hybrid/), `yarn infra:up` |
+| `compose.infra.yml` | postgres/redis/meilisearch (published ports); app + MCP run on the **host** | The default [hybrid starter](../hybrid/), `yarn infra:up` |
 | `compose.fullapp.dev.yml` | Everything containerized, app in watch mode (dev bind mounts, keycloak, file-watch limits) | `yarn docker:dev:up`, the Windows launcher |
 | `compose.fullapp.yml` | Everything containerized, production build | `yarn docker:up` |
 | `compose.fullapp.traefik.yml` | Traefik overlay (ports 80/443, ACME) — layer with `-f` on top of a fullapp file | Self-hosted deployments |
@@ -52,4 +52,4 @@ One-command fully containerized stack for clean or locked-down Windows machines 
 - `check-windows.bat` — read-only machine preflight (run this first on corporate machines)
 - `stop-windows.bat` — stop the stack (data preserved)
 
-Image/config details for the app and OpenCode containers live in [`../../docker/README.md`](../../docker/README.md) (Dockerfiles and entrypoints stayed in `docker/`).
+Image/config details for the app container live in [`../../docker/README.md`](../../docker/README.md) (Dockerfiles and entrypoints stayed in `docker/`).

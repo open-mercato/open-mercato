@@ -73,7 +73,7 @@ Each LLM span carries `om.content.export_status`:
 | `over_budget` | The 4 MiB run budget was exhausted. |
 | `not_captured` | The span has no stored content. |
 
-Every artifact read for export is recorded in the content access log, like a manual read through the run page, including reads dropped for budget. Tool call arguments and results are exported only for tool spans that carry a `gen_ai.tool.call.id` matching the LLM content. Native runs record that id on every tool span; OpenCode runs do not record it yet, so their tool spans export no content. The `otel:export --dry-run` backfill maps runs without content and never prints it.
+Every artifact read for export is recorded in the content access log, like a manual read through the run page, including reads dropped for budget. Tool call arguments and results are exported for tool spans that carry a `gen_ai.tool.call.id` matching the LLM content (native runs record that id on every tool span). The `otel:export --dry-run` backfill maps runs without content and never prints it.
 
 ## Protobuf
 
@@ -230,4 +230,4 @@ yarn test:integration:ephemeral:start
 
 ## Not included yet
 
-Live streaming, tool call content for OpenCode runs (no call id is recorded yet), and export of chat or copilot runs are not part of this release.
+Live streaming and export of chat or copilot runs are not part of this release.

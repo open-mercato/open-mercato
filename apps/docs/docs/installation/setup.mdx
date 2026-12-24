@@ -268,7 +268,6 @@ The `starters/docker/compose.fullapp.dev.yml` file orchestrates five services:
 | **postgres** | `pgvector/pgvector:pg17-trixie` | PostgreSQL 17 with pgvector |
 | **redis** | `redis:7-alpine` | Caching and event persistence |
 | **meilisearch** | `getmeili/meilisearch:v1.11` | Full-text search |
-| **opencode** | Custom | Claude Code integration (optional) |
 
 The app container:
 - **Mounts your source code** from the host into `/app`
@@ -681,7 +680,6 @@ The `starters/docker/compose.fullapp.yml` stack includes:
 - **postgres** - PostgreSQL 17 with pgvector extension
 - **redis** - Redis 7 for caching and event persistence
 - **meilisearch** - Meilisearch v1.11 for full-text search
-- **opencode** - Claude Code integration (optional)
 
 Services communicate via a dedicated Docker network (`mercato-network-fullapp`) and use health checks to ensure proper startup order.
 

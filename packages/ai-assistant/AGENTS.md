@@ -16,14 +16,13 @@
 ## Ask First
 
 - Use `AskUserQuestion` before any AI operation that creates, updates, or deletes data.
-- Ask before changing OpenCode Docker configuration, MCP authentication, provider/model resolution precedence, or session-token semantics.
+- Ask before changing MCP authentication, provider/model resolution precedence, or session-token semantics.
 - Ask before widening tool allowlists, relaxing mutation policies, or exposing new data surfaces to an agent.
 
 ## Never
 
 - Never leave `requiredFeatures` empty for tools that access tenant data.
 - Never bypass endpoint-level RBAC in Code Mode or MCP tool execution.
-- Never call the OpenCode HTTP API directly from chat flows; use the module handlers.
 - Never log credentials, session tokens, API keys, prompt secrets, or raw tenant data.
 - Never cache MCP server instances across requests or skip per-tool ACL checks.
 
@@ -54,15 +53,13 @@ Before editing this module — and especially before writing or reviewing a new 
 
 ## Use This Module To...
 
-- Add AI-powered assistance capabilities to Open Mercato
-- Expose module tools to an AI agent via MCP (Model Context Protocol)
-- Enable dynamic API discovery so the agent can call any endpoint without hardcoded tools
-- Build the Raycast-style Command Palette UI (Cmd+K) for user interaction
+- Build typed AI agents (`ai-agents.ts`) and tool packs (`defineAiTool`) with the unified AI framework and mutation approval gate
+- Expose module tools and Code Mode (`search` + `execute`) to external MCP clients (Claude Code, Cursor, custom integrations) via MCP HTTP/dev/stdio servers
+- Enable dynamic API discovery in Code Mode so external MCP clients can explore and call endpoints through RBAC-checked sandboxes
 
-1. **OpenCode Agent** — AI backend that processes natural language and executes tools
-2. **MCP HTTP Server** — Exposes tools to OpenCode via HTTP on port 3001
-3. **Code Mode Tools** — 2 meta-tools (`search` + `execute`) where the AI writes JavaScript that runs in a `node:vm` sandbox
-4. **Command Palette UI** — Raycast-style frontend interface
+1. **Unified Agent Runtime** — `POST /api/ai_assistant/ai/chat`, `POST /api/ai_assistant/ai/run-object`, `<AiChat>`, `<AiAssistantLauncher>` (`Cmd/Ctrl+L`)
+2. **MCP HTTP / Dev / Stdio Servers** — Exposes platform tools and Code Mode to external MCP clients (HTTP on port 3001)
+3. **Code Mode Tools** — 2 meta-tools (`search` + `execute`) where external MCP clients run JavaScript in an `isolated-vm` sandbox
 
 ## Common Tasks
 
@@ -93,12 +90,6 @@ registerMcpTool({
 - MUST use `moduleId` matching the module's `id` field
 - Code Mode `api.request()` MUST enforce endpoint-level RBAC before fetch and fail closed for undocumented or featureless mutation endpoints
 
-### Modify OpenCode Configuration
-
-1. Edit `docker/opencode/opencode.json`
-2. Rebuild the container: `docker-compose build opencode`
-3. Restart: `docker-compose up -d opencode`
-
 ### Add New API Endpoints to Discovery
 
 APIs are automatically available via the Code Mode `search` tool (reads the OpenAPI spec at runtime). To add new endpoints:
@@ -107,20 +98,10 @@ APIs are automatically available via the Code Mode `search` tool (reads the Open
 2. Regenerate the OpenAPI spec (`yarn generate`)
 3. Restart the MCP server — the `search` tool's `spec.paths` will include the new endpoint
 
-### Debug Tool Calls
+### Debug Agent Runs and Tool Calls
 
-1. Open Command Palette (Cmd+K)
-2. Click "Debug" in the footer to toggle the debug panel
-3. Inspect tool calls, results, and errors in real time
-
-### Test Session Persistence
-
-1. Open browser console (F12)
-2. Open AI Assistant (Cmd+K)
-3. Send: "find customer Taylor"
-4. Verify console shows `Done event` with a sessionId
-5. Send: "find his related companies"
-6. Verify: `willContinue: true` and the AI references Taylor correctly
+1. Open `/backend/config/ai-assistant/playground` (or `/backend/config/ai-assistant/runs`)
+2. Pick an agent, send a prompt, and inspect the loop trace, tool calls, results, and token usage in the debug panel
 
 ### How to Add a New AI Agent
 
@@ -372,10 +353,10 @@ Process-wide defaults (Phase 0 of spec
 
 | Variable | Purpose |
 |----------|---------|
-| `OM_AI_PROVIDER` | Optional. Names the registered provider id to prefer when multiple are configured. Provider-only preferences can fall through when unconfigured; when paired with `OM_AI_MODEL`, the named provider must be configured. Built-in ids: `anthropic`, `google`, `openai`, `deepinfra`, `atlas-cloud`, `groq`, `together`, `fireworks`, `azure`, `litellm`, `ollama`, `openrouter`, `lm-studio`, `cheaperinference`. The legacy `OPENCODE_PROVIDER` env is read as a backward-compatibility fallback. |
-| `OM_AI_MODEL` | Optional. Process-wide model id used when neither caller override, `OM_AI_<MODULE>_MODEL`, nor `agentDefaultModel` applies. Slash-qualified ids (e.g. `openai/gpt-5-mini`) consume the provider axis at the same step — DeepInfra ids that already contain slashes (`meta-llama/Llama-3.3-70B-Instruct-Turbo`) stay intact via the registry-membership guard. The legacy `OPENCODE_MODEL` env is read as a backward-compatibility fallback. |
+| `OM_AI_PROVIDER` | Optional. Names the registered provider id to prefer when multiple are configured. Provider-only preferences can fall through when unconfigured; when paired with `OM_AI_MODEL`, the named provider must be configured. Built-in ids: `anthropic`, `google`, `openai`, `deepinfra`, `atlas-cloud`, `groq`, `together`, `fireworks`, `azure`, `litellm`, `ollama`, `openrouter`, `lm-studio`, `cheaperinference`. |
+| `OM_AI_MODEL` | Optional. Process-wide model id used when neither caller override, `OM_AI_<MODULE>_MODEL`, nor `agentDefaultModel` applies. Slash-qualified ids (e.g. `openai/gpt-5-mini`) consume the provider axis at the same step — DeepInfra ids that already contain slashes (`meta-llama/Llama-3.3-70B-Instruct-Turbo`) stay intact via the registry-membership guard. |
 
-`OM_AI_*` are the canonical names; the legacy `OPENCODE_PROVIDER` / `OPENCODE_MODEL` envs stay bound to the OpenCode Code Mode stack and are also honored here as backward-compatibility fallbacks — see "Coexistence with OpenCode Code Mode" below.
+`OM_AI_PROVIDER` / `OM_AI_MODEL` are the canonical process-wide provider and model variables.
 
 Per-module overrides (Phase 1 of the same spec — agent-default provider + per-call provider override are wired through `AiAgentDefinition.defaultProvider` and `runAiAgentText({ providerOverride })`):
 
@@ -424,64 +405,12 @@ The new table `ai_tenant_model_allowlists` ships in `Migration20260512090000_ai_
 
 When modifying this stack, follow these constraints:
 
-```
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                           AI ASSISTANT MODULE                                │
-├─────────────────────────────────────────────────────────────────────────────┤
-│                                                                              │
-│  ┌─────────────────────────────────────────────────────────────────────┐    │
-│  │                    Frontend (Command Palette)                        │    │
-│  │  • Raycast-style dialog (Cmd+K)                                     │    │
-│  │  • Phase-based navigation (idle → routing → chatting → executing)   │    │
-│  │  • "Agent is working..." indicator                                   │    │
-│  │  • Debug panel for tool calls                                        │    │
-│  └─────────────────────────────────────────────────────────────────────┘    │
-│                                    │                                         │
-│                                    ▼                                         │
-│  ┌─────────────────────────────────────────────────────────────────────┐    │
-│  │                      POST /api/chat (SSE)                             │    │
-│  │  • Receives user message                                             │    │
-│  │  • Emits 'thinking' event immediately                                │    │
-│  │  • Calls OpenCode → waits for response                               │    │
-│  │  • Emits 'text' and 'done' events                                    │    │
-│  │  • Maintains session ID for conversation context                     │    │
-│  └─────────────────────────────────────────────────────────────────────┘    │
-│                                    │                                         │
-│                                    ▼                                         │
-│  ┌─────────────────────────────────────────────────────────────────────┐    │
-│  │                    OpenCode Client                                   │    │
-│  │  • handleOpenCodeMessage() - Send message, get response              │    │
-│  │  • extractTextFromResponse() - Parse response text                   │    │
-│  │  • Session management (create, resume)                               │    │
-│  └─────────────────────────────────────────────────────────────────────┘    │
-│                                    │                                         │
-│                                    ▼                                         │
-│  ┌─────────────────────────────────────────────────────────────────────┐    │
-│  │                OpenCode Server (Docker :4096)                        │    │
-│  │  • Go-based AI agent in headless mode                                │    │
-│  │  • Connects to MCP server for tools                                  │    │
-│  │  • Executes multi-step tool workflows                                │    │
-│  │  • Uses Anthropic Claude as LLM                                      │    │
-│  └─────────────────────────────────────────────────────────────────────┘    │
-│                                    │                                         │
-│                                    ▼                                         │
-│  ┌─────────────────────────────────────────────────────────────────────┐    │
-│  │                    MCP HTTP Server (:3001)                           │    │
-│  │  • Exposes 3 tools: context_whoami + Code Mode (search, execute)    │    │
-│  │  • search: AI writes JS to query OpenAPI spec + entity schemas      │    │
-│  │  • execute: AI writes JS to make API calls via api.request()        │    │
-│  │  • Authentication via x-api-key header                               │    │
-│  └─────────────────────────────────────────────────────────────────────┘    │
-│                                                                              │
-└─────────────────────────────────────────────────────────────────────────────┘
-```
+- **In-app AI runtime**: `<AiChat>` / `<AiAssistantLauncher>` (`@open-mercato/ui/ai`) → `POST /api/ai_assistant/ai/chat` or `POST /api/ai_assistant/ai/run-object` → `agent-runtime.ts` (policy, model factory, mutation approval gate via `prepareMutation`, typed `defineAiTool` packs).
+- **External MCP servers**: `mcp:serve-http` (port 3001), `mcp:dev`, `mcp:serve` → stateless per-request MCP server instance exposing Code Mode (`search` + `execute` in `isolated-vm`) and registered MCP tools with per-call ACL checks.
 
 **MUST rules for architecture changes:**
-- MUST NOT bypass the MCP server layer — all AI tool access goes through MCP
-- MUST NOT call OpenCode directly from the frontend — always route through `POST /api/chat`
-- MUST keep the MCP server stateless per request — create a fresh server instance for each HTTP request
-- MUST emit SSE events in order: `thinking` first, then `text`/`tool-call`/`tool-result`, then `done` last
-- MUST include `sessionId` in the `done` event so the frontend can persist conversation context
+- MUST keep the MCP HTTP server stateless per request — create a fresh server instance for each HTTP request
+- MUST enforce RBAC and `prepareMutation` approval contracts on all mutation-capable tools
 
 ## Directory Structure
 
@@ -492,80 +421,34 @@ packages/ai-assistant/
 │   ├── di.ts                       # Dependency injection setup
 │   ├── types.ts                    # Shared TypeScript types
 │   │
-│   ├── modules/ai_assistant/
-│   │   ├── index.ts                # Module exports
-│   │   ├── acl.ts                  # Permission definitions
-│   │   ├── cli.ts                  # CLI commands (mcp:serve, mcp:serve-http, mcp:ensure-api-key)
-│   │   ├── di.ts                   # Module DI container
-│   │   │
-│   │   ├── lib/
-│   │   │   ├── opencode-client.ts      # OpenCode server client
-│   │   │   ├── opencode-handlers.ts    # Request handlers for OpenCode
-│   │   │   ├── codemode-tools.ts       # Code Mode search + execute tools
-│   │   │   ├── sandbox.ts             # node:vm sandbox executor
-│   │   │   ├── truncate.ts            # Response size limiter
-│   │   │   ├── api-endpoint-index.ts   # OpenAPI endpoint parsing + raw spec cache for Code Mode
-│   │   │   ├── http-server.ts          # MCP HTTP server implementation
-│   │   │   ├── mcp-server.ts           # MCP stdio server implementation
-│   │   │   ├── tool-registry.ts        # Global tool registration
-│   │   │   ├── tool-executor.ts        # Tool execution logic
-│   │   │   ├── tool-loader.ts          # Discovers tools from modules
-│   │   │   ├── mcp-tool-adapter.ts     # Converts MCP tools to AI SDK format
-│   │   │   └── types.ts                # Module-specific types
-│   │   │
-│   │   ├── frontend/components/
-│   │   │   └── AiAssistantSettingsPageClient.tsx  # Settings page
-│   │   │
-│   │   └── backend/config/ai-assistant/
-│   │       └── page.tsx            # Settings page route
-│   │
-│   └── frontend/
-│       ├── index.ts                # Frontend exports
-│       ├── types.ts                # Frontend TypeScript types
-│       ├── constants.ts            # UI constants
+│   └── modules/ai_assistant/
+│       ├── index.ts                # Module exports
+│       ├── acl.ts                  # Permission definitions
+│       ├── cli.ts                  # CLI commands (mcp:serve, mcp:serve-http, mcp:dev, mcp:ensure-api-key)
+│       ├── di.ts                   # Module DI container
 │       │
-│       ├── hooks/
-│       │   ├── useCommandPalette.ts # Main command palette state/logic
-│       │   ├── useMcpTools.ts       # Tool fetching and execution
-│       │   ├── useRecentTools.ts    # Recent tools tracking
-│       │   ├── useRecentActions.ts  # Recent actions tracking
-│       │   └── usePageContext.ts    # Page context detection
+│       ├── lib/
+│       │   ├── agent-runtime.ts        # Unified agent runtime (chat + object)
+│       │   ├── model-factory.ts        # Multi-provider model factory
+│       │   ├── mcp-health.ts           # MCP server health probe helper
+│       │   ├── codemode-tools.ts       # Code Mode search + execute tools
+│       │   ├── sandbox.ts              # isolated-vm sandbox executor
+│       │   ├── truncate.ts             # Response size limiter
+│       │   ├── api-endpoint-index.ts   # OpenAPI endpoint parsing + raw spec cache for Code Mode
+│       │   ├── http-server.ts          # MCP HTTP server implementation
+│       │   ├── mcp-dev-server.ts       # MCP dev server implementation
+│       │   ├── mcp-server.ts           # MCP stdio server implementation
+│       │   ├── tool-registry.ts        # Global tool registration
+│       │   ├── tool-executor.ts        # Tool execution logic
+│       │   ├── tool-loader.ts          # Discovers tools from modules
+│       │   ├── mcp-tool-adapter.ts     # Converts MCP tools to AI SDK format
+│       │   └── types.ts                # Module-specific types
 │       │
-│       └── components/CommandPalette/
-│           ├── CommandPalette.tsx       # Main component
-│           ├── CommandPaletteProvider.tsx # Context provider
-│           ├── CommandHeader.tsx        # Back button + phase info
-│           ├── CommandFooter.tsx        # Connection status + debug toggle
-│           ├── CommandInput.tsx         # Search input
-│           ├── ToolChatPage.tsx         # Chat UI with thinking indicator
-│           ├── ToolCallConfirmation.tsx # Tool execution confirmation
-│           ├── MessageBubble.tsx        # Chat message display
-│           ├── DebugPanel.tsx           # Debug events viewer
-│           └── ...
-```
-
-## Rules for Working with OpenCode
-
-OpenCode is a Go-based AI agent running in headless mode inside Docker.
-
-When you need to interact with OpenCode, follow these rules:
-- Use `handleOpenCodeMessage()` from `lib/opencode-handlers.ts` — never call the OpenCode HTTP API directly
-- Use `extractTextFromResponse()` to parse response parts — never manually iterate response arrays
-- Always pass `sessionId` when continuing a conversation — omitting it creates a new session
-
-**Configuration** (`opencode.json` in Docker):
-```json
-{
-  "mcp": {
-    "open-mercato": {
-      "type": "sse",
-      "url": "http://host.docker.internal:3001/mcp",
-      "headers": {
-        "x-api-key": "omk_xxx..."
-      }
-    }
-  }
-}
+│       ├── frontend/components/
+│       │   └── AiAssistantSettingsPageClient.tsx  # Settings page
+│       │
+│       └── backend/config/ai-assistant/
+│           └── page.tsx            # Settings page route
 ```
 
 ## Rules for Code Mode Tools
@@ -607,8 +490,7 @@ Resolution order (highest precedence first):
 4. `OM_AI_MODEL` env (Phase 0 of spec
    `2026-04-27-ai-agents-provider-model-baseurl-overrides`). Plain id
    uses the resolved provider; slash-qualified id (`openai/gpt-5-mini`)
-   consumes the provider axis at the same step. Legacy `OPENCODE_MODEL` is
-   read as a backward-compatibility fallback.
+   consumes the provider axis at the same step.
 5. The configured provider's own default (`llmProvider.defaultModel`).
 
 The provider axis is resolved through `llmProviderRegistry.resolveFirstConfigured`. Phase 1 generalizes the seed walk so every model-axis source contributes a slash hint and plain-provider sources sit between them (highest priority first):
@@ -619,8 +501,8 @@ The provider axis is resolved through `llmProviderRegistry.resolveFirstConfigure
 4. `OM_AI_<MODULE>_PROVIDER` env (legacy `<MODULE>_AI_PROVIDER`) (Phase 1).
 5. Slash-prefix from `agentDefaultModel` (Phase 1).
 6. `agentDefaultProvider` — `AiAgentDefinition.defaultProvider` (Phase 1).
-7. Slash-prefix from `OM_AI_MODEL` (legacy `OPENCODE_MODEL`) (Phase 0).
-8. `OM_AI_PROVIDER` (legacy `OPENCODE_PROVIDER`) env (Phase 0).
+7. Slash-prefix from `OM_AI_MODEL` (Phase 0).
+8. `OM_AI_PROVIDER` env (Phase 0).
 
 Provider-only preferences can fall through when the named provider is registered but unconfigured. Provider/model pairs are atomic: slash-qualified model ids and same-source provider/model settings fail closed when their provider is unconfigured, instead of sending a provider-specific model id to a different provider.
 
@@ -647,141 +529,27 @@ Before ANY operation that modifies data (CREATE, UPDATE, DELETE):
 - Only the `AskUserQuestion` tool actually waits for user input
 - Without it, the AI may proceed without real confirmation
 
-## Rules for the Chat Flow
-
-Follow this sequence when modifying the chat pipeline — MUST NOT reorder these steps:
-
-```
-User types in Command Palette
-        │
-        ▼
-POST /api/chat { messages, sessionId }
-        │
-        ├── Emit SSE: { type: 'thinking' }
-        │
-        ▼
-handleOpenCodeMessage({ message, sessionId })
-        │
-        ├── Create/resume OpenCode session
-        ├── Send message to OpenCode
-        ├── OpenCode may call MCP tools
-        ├── Wait for response
-        │
-        ▼
-extractTextFromResponse(result)
-        │
-        ├── Emit SSE: { type: 'text', content: '...' }
-        ├── Emit SSE: { type: 'done', sessionId: '...' }
-        │
-        ▼
-Frontend displays response
-```
-
-## Rules for Session Management
-
-When you need to understand or modify sessions, follow these rules:
-
-- MUST use `opencodeSessionIdRef` (React ref) alongside `opencodeSessionId` (state) — refs avoid stale closures in callbacks
-- MUST return `sessionId` in the `done` SSE event — the frontend depends on this to persist context
-- MUST NOT use `Promise.race` for SSE completion — wait only on the SSE event promise (see bug fix below)
-
-```typescript
-// First message creates a session
-const result1 = await handleOpenCodeMessage({
-  message: "Search for customers"
-})
-// result1.sessionId = "ses_abc123"
-
-// Subsequent messages reuse the session
-const result2 = await handleOpenCodeMessage({
-  message: "Now filter by New York",
-  sessionId: "ses_abc123"  // Continues conversation
-})
-```
-
 ## API Routes
 
 | Route | Method | When to use / MUST rules |
 |-------|--------|--------------------------|
-| `/api/chat` | POST | Use for all AI chat interactions. MUST stream SSE events. MUST include sessionId in done event. |
-| `/api/tools` | GET | Use to list all available tools. Returns tools filtered by user permissions. |
-| `/api/tools/execute` | POST | Use to execute a specific tool directly (bypassing chat). MUST validate permissions. |
-| `/api/settings` | GET/PUT/DELETE | Use to read/write AI provider configuration. GET requires `ai_assistant.view`; PUT/DELETE require `ai_assistant.settings.manage`. |
+| `/api/ai_assistant/ai/chat` | POST | Streaming chat with typed AI agents (rate-limited via `checkAiChatRateLimit`). |
+| `/api/ai_assistant/ai/run-object` | POST | Structured-output agent execution. |
+| `/api/ai_assistant/health` | GET | AI assistant readiness + MCP server health (`mcpHealth`). |
+| `/api/ai_assistant/tools` | GET | List available MCP tools filtered by user permissions. |
+| `/api/ai_assistant/tools/execute` | POST | Execute a specific MCP tool directly. MUST validate permissions. |
+| `/api/ai_assistant/settings` | GET/PUT/DELETE | Read/write AI provider configuration. GET requires `ai_assistant.view`; PUT/DELETE require `ai_assistant.settings.manage`. |
 
-### Rules for the Chat API
-
-**Request format**:
-```typescript
-{
-  messages: Array<{ role: 'user' | 'assistant'; content: string }>
-  sessionId?: string  // Optional, for continuing conversation
-}
-```
-
-**SSE event types — MUST emit in this order**:
-```typescript
-type ChatSSEEvent =
-  | { type: 'thinking' }                              // Emit first — agent is processing
-  | { type: 'text'; content: string }                 // Response text
-  | { type: 'tool-call'; id: string; toolName: string; args: unknown }
-  | { type: 'tool-result'; id: string; toolName: string; result: unknown }
-  | { type: 'done'; sessionId?: string }              // Emit last — include session ID
-  | { type: 'error'; error: string }                  // Emit on error
-```
-
-## Rules for Frontend State
-
-Use phases instead of pages when working with the command palette:
-
-```typescript
-type PalettePhase =
-  | 'idle'       // Empty, waiting for input
-  | 'routing'    // Analyzing intent (fast)
-  | 'chatting'   // Conversational mode
-  | 'confirming' // Waiting for tool confirmation
-  | 'executing'  // Tool running
-
-interface CommandPaletteContextValue {
-  state: {
-    isOpen: boolean
-    phase: PalettePhase
-    inputValue: string
-    isLoading: boolean
-    isStreaming: boolean
-    connectionStatus: ConnectionStatus
-  }
-  isThinking: boolean  // OpenCode is processing
-
-  // Actions
-  handleSubmit: (query: string) => Promise<void>
-  sendAgenticMessage: (content: string) => Promise<void>
-  approveToolCall: (id: string) => Promise<void>
-  rejectToolCall: (id: string) => void
-
-  // Debug
-  debugEvents: DebugEvent[]
-  showDebug: boolean
-  setShowDebug: (show: boolean) => void
-}
-```
-
-**MUST rules for frontend state:**
-- MUST transition phases in order: `idle` -> `routing` -> `chatting`/`confirming`/`executing` -> `idle`
-- MUST use ref + state pattern for sessionId (see Session Management below)
-- MUST NOT reset `debugEvents` when a new message is sent — append only
-
-## Running the Stack
-
-Dev modes (**hybrid** default): [`.ai/docs/opencode-runtime.md`](../../.ai/docs/opencode-runtime.md).
+## Running the MCP Stack
 
 ### Choose an MCP Server Mode
 
-| Feature | Dev (`mcp:dev`) — when to use | Production (`mcp:serve`) — when to use |
-|---------|-------------------------------|----------------------------------------|
+| Feature | Dev (`mcp:dev`) — when to use | Production (`mcp:serve-http`) — when to use |
+|---------|-------------------------------|---------------------------------------------|
 | Auth | API key only | API key + session tokens |
 | Permission check | Once at startup | Per tool call |
 | Session tokens | Not required | Required |
-| Use case | Use for Claude Code, MCP Inspector, local testing | Use for web-based AI chat |
+| Use case | Use for Claude Code, MCP Inspector, local testing | External MCP HTTP clients acting for users |
 
 #### Start the Dev Server (`yarn mcp:dev`)
 
@@ -807,58 +575,22 @@ Configure via `.mcp.json`:
 }
 ```
 
-#### Start the Production Server (`yarn mcp:serve`)
+#### Start the HTTP Server (`yarn mcp:serve-http`)
 
-Use for web-based AI chat. Requires two-tier auth: server API key + user session tokens.
+Requires two-tier auth: server API key + per-user session tokens.
 
 ```bash
 # Host mode: requires a valid omk_ key in MCP_SERVER_API_KEY (.env).
-# The containerized fullapp stacks skip this entirely — their mcp service
+# The containerized fullapp stacks skip this — their mcp service
 # self-provisions a key via `mercato ai_assistant mcp:ensure-api-key`.
-yarn mcp:serve
+yarn mercato ai_assistant mcp:serve-http --port 3001
 ```
 
-### Start the Full Stack
-
-1. Start the MCP server:
-   ```bash
-   # For development/Claude Code:
-   yarn mcp:dev
-
-   # For production/web chat:
-   yarn mcp:serve
-   ```
-
-2. Start OpenCode (Docker):
-   ```bash
-   docker start mercato-opencode
-   # Or: docker compose --project-directory . -f starters/docker/compose.infra.yml up -d opencode
-   ```
-
-3. Verify connectivity:
-   ```bash
-   # MCP health
-   curl http://localhost:3001/health
-   # {"status":"ok","mode":"development","tools":10}
-
-   # OpenCode health
-   curl http://localhost:4096/global/health
-   # {"healthy":true,"version":"1.1.21"}
-
-   # OpenCode MCP connection
-   curl http://localhost:4096/mcp
-   # {"open-mercato":{"status":"connected"}}
-   ```
-
-4. Start Next.js:
-   ```bash
-   yarn dev
-   ```
-
-5. Verify end-to-end:
-   - Open browser, press Cmd+K
-   - Type: "What tools do you have?"
-   - Confirm you see "Agent is working..." then a response listing tools
+Verify connectivity:
+```bash
+curl http://localhost:3001/health
+# {"status":"ok","mode":"development","tools":10}
+```
 
 ## Permissions (ACL)
 
@@ -893,38 +625,6 @@ Guide: [`moderation.mdx`](../../apps/docs/docs/framework/ai-assistant/moderation
 - Enforced surfaces (`untrustedInput`) fail **closed**; opt-in surfaces fail **open**.
 - Flagged categories are audit-only — never send them to the client.
 - The audit write is best-effort and MUST NOT block the rejection.
-
-## Rules for the OpenCode Client
-
-Located in `lib/opencode-client.ts`. Use these methods when interacting with OpenCode:
-
-```typescript
-class OpenCodeClient {
-  health(): Promise<OpenCodeHealth>
-  mcpStatus(): Promise<OpenCodeMcpStatus>
-  createSession(): Promise<OpenCodeSession>
-  getSession(id: string): Promise<OpenCodeSession>
-  sendMessage(sessionId: string, message: string): Promise<OpenCodeMessage>
-}
-
-// Use this factory — never construct OpenCodeClient directly
-function createOpenCodeClient(config?: Partial<OpenCodeClientConfig>): OpenCodeClient
-```
-
-## Rules for OpenCode Handlers
-
-Located in `lib/opencode-handlers.ts`. Use these when processing chat requests:
-
-```typescript
-// Use for all chat API requests — handles session create/resume automatically
-async function handleOpenCodeMessage(options: {
-  message: string
-  sessionId?: string
-}): Promise<OpenCodeTestResponse>
-
-// Use to extract displayable text from OpenCode response parts
-function extractTextFromResponse(result: OpenCodeMessage): string
-```
 
 ## Rules for Code Mode Internals
 
@@ -964,170 +664,15 @@ simplifyRequestBodySchema(schema): { required, properties } | null
 
 The module deliberately **does not** call `searchService.bulkIndex(...)` on boot — it has no live reader, and on a large OpenAPI surface (~600 operations) the fan-out triggered the embedding storm fixed by #1876.
 
-## Docker Configuration
-
-MUST keep port 4096 for OpenCode, MUST mount `opencode.json` at `/root/.opencode/opencode.json`, and MUST use `host.docker.internal` (not `localhost`) for Docker→host calls. File-defined agents generate into `docker/opencode/{agents,skills}/`; after editing any `agents/<id>/` file run `yarn generate` and **restart** OpenCode.
-
-Compose structure, the `opencode.json` MCP block, container paths, propose-only: [`.ai/docs/opencode-runtime.md`](../../.ai/docs/opencode-runtime.md).
-
-## Rules for the Debug Panel
-
-Toggle with "Debug" button in Command Palette footer. Use this for inspecting tool calls.
-
-### Debug Event Types
-
-```typescript
-type DebugEventType =
-  | 'thinking'    // Agent started processing
-  | 'tool-call'   // Tool called
-  | 'tool-result' // Tool result
-  | 'text'        // Text response
-  | 'error'       // Error occurred
-  | 'done'        // Complete
-  | 'message'     // Chat message
-  | 'connection'  // Connection status change
-```
-
-When adding new debug events, MUST use one of the existing types above or add to this enum first.
-
----
-
-## When Debugging Session Issues, Follow These Steps
-
-### Step 1: Understand the Session Flow
-
-```
-Frontend (useCommandPalette.ts)
-    ↓ sessionId in request body
-Backend (route.ts)
-    ↓ sessionId passed to handler
-OpenCode Handler (opencode-handlers.ts)
-    ↓ client.getSession(sessionId) or createSession()
-OpenCode Client (opencode-client.ts)
-    ↓ GET /session/{id} or POST /session
-OpenCode Server (Docker :4096)
-    → Maintains conversation context
-```
-
-### Step 2: Trace the Session ID Flow
-
-1. **First message**: No sessionId -> `startAgenticChat()` creates new session
-2. **OpenCode responds**: SSE stream emits `{ type: 'done', sessionId: 'ses_xxx' }`
-3. **Frontend stores**: `opencodeSessionIdRef.current = sessionId`
-4. **Subsequent messages**: `sendAgenticMessage()` includes sessionId in request body
-5. **Backend receives**: Uses existing session instead of creating new one
-
-### Step 3: Check for the React Ref vs State Problem
-
-**Problem**: Using `useState` alone for sessionId causes stale closure issues in callbacks.
-
-```typescript
-// BAD: Stale closure - callback captures initial null value
-const [sessionId, setSessionId] = useState<string | null>(null)
-const handleSubmit = useCallback(async (query) => {
-  if (sessionId) {  // Always null in closure!
-    await continueSession(query)
-  }
-}, [sessionId])  // Even with dependency, timing issues persist
-```
-
-**Use this pattern instead** — both state (for React reactivity) AND ref (for callbacks):
-
-```typescript
-// GOOD: Ref always has current value
-const [opencodeSessionId, setOpencodeSessionId] = useState<string | null>(null)
-const opencodeSessionIdRef = useRef<string | null>(null)
-
-const updateOpencodeSessionId = useCallback((id: string | null) => {
-  opencodeSessionIdRef.current = id  // Update ref first
-  setOpencodeSessionId(id)           // Then state for React
-}, [])
-
-const handleSubmit = useCallback(async (query) => {
-  if (opencodeSessionIdRef.current) {  // Ref has latest value!
-    await continueSession(query)
-  }
-}, [])  // No dependency needed - ref is always current
-```
-
-### Step 4: Check for the SSE Completion Bug
-
-**Problem**: `done` event with sessionId was never emitted to frontend.
-
-**Root Cause**: `Promise.race()` resolved when the HTTP call completed, BEFORE the SSE handler received `session.status: idle`:
-
-```typescript
-// BUG: sendPromise resolves before SSE emits session.status: idle
-await Promise.race([eventPromise, sendPromise.catch(err => Promise.reject(err))])
-```
-
-**Use this pattern instead** — only wait for SSE completion:
-
-```typescript
-// FIXED: SSE determines completion, not HTTP response
-client.sendMessage(session.id, message, { model }).catch((err) => {
-  console.error('[OpenCode] Send error (SSE should handle):', err)
-})
-await eventPromise  // Only SSE determines completion
-```
-
-### Step 5: Understand the OpenCode SSE Event Sequence
-
-OpenCode emits events via Server-Sent Events. Completion follows this order:
-
-1. `session.status: busy` — Processing started
-2. `message.part.updated` — Text chunks, tool calls, tool results
-3. `message.updated` — Message completed (with tokens, timing)
-4. `session.status: idle` — Processing complete, triggers `done` event
-
-**Key insight**: The `session.status: idle` event triggers `done`, not HTTP completion.
-
-### Step 6: Add Diagnostic Logging
-
-When tracing session issues, add these logs:
-
-```typescript
-// Frontend: useCommandPalette.ts
-console.log('[handleSubmit] DIAGNOSTIC - Session check:', {
-  refValue: opencodeSessionIdRef.current,
-  willContinue: !!opencodeSessionIdRef.current,
-})
-
-// Backend: route.ts
-console.log('[AI Chat] DIAGNOSTIC - Request received:', {
-  hasSessionId: !!sessionId,
-  sessionId: sessionId ? sessionId.substring(0, 20) + '...' : null,
-})
-```
-
-**Verify these checkpoints**:
-1. First message: `refValue: null, willContinue: false`
-2. After first response: Look for `Done event` with sessionId
-3. Second message: `refValue: 'ses_xxx', willContinue: true`
-4. Backend: `hasSessionId: true`
-
-### Common Session Problems
-
-| Symptom | Likely Cause | Fix |
-|---------|--------------|-----|
-| Second message loses context | sessionId not stored | Check `done` event has sessionId |
-| `refValue: null` on second message | Stale closure | Use ref pattern (see Step 3) |
-| Backend `hasSessionId: false` | Request serialization issue | Check JSON.stringify includes sessionId |
-| `done` event never emitted | Promise.race bug | See Step 4 above |
-| Multiple `session-authorized` events | Creating new session each time | sessionId not passed to backend |
-
 ## Troubleshooting
 
 | Symptom | Likely Cause | Fix |
 |---------|--------------|-----|
-| "Agent is working..." forever | OpenCode not responding | Run `curl http://localhost:4096/global/health` |
 | "MCP connection failed" | MCP server not running | Start with `yarn mercato ai_assistant mcp:serve-http --port 3001` |
-| Empty response | OpenCode not connected to MCP | Run `curl http://localhost:4096/mcp` |
-| "Unauthorized" error | Missing/invalid API key | Check x-api-key in opencode.json |
-| Tools not found | Endpoint not in OpenAPI | Regenerate OpenAPI spec |
-| Context lost between messages | Session ID not persisted | See "When Debugging Session Issues" above |
-| "Session expired" errors | Session token TTL exceeded | Close and reopen chat (creates new 2-hour token) |
-| Tools fail with UNAUTHORIZED | Missing _sessionToken | Verify AI is passing token in tool args |
+| "Unauthorized" error | Missing/invalid API key | Check `x-api-key` header / `MCP_SERVER_API_KEY` |
+| Tools not found | Endpoint not in OpenAPI | Regenerate OpenAPI spec (`yarn generate`) |
+| "Session expired" errors | Session token TTL exceeded | Mint a fresh session token via `/api/ai_assistant/session-key` |
+| Tools fail with UNAUTHORIZED | Missing `_sessionToken` | Verify MCP client passes `_sessionToken` in tool args |
 
 ---
 
@@ -1135,7 +680,7 @@ console.log('[AI Chat] DIAGNOSTIC - Request received:', {
 
 ### Tier 1: Server-Level Authentication
 
-Use this tier to validate that requests come from an authorized AI agent (e.g., OpenCode).
+Use this tier to validate that requests come from an authorized external MCP client.
 
 ```
 Request → Check x-api-key header → Validate against the api_keys table (findApiKeyBySecret)
@@ -1145,8 +690,7 @@ Request → Check x-api-key header → Validate against the api_keys table (find
 |--------|------------|
 | **Header** | MUST use `x-api-key` — no other header name |
 | **Value** | MUST be a valid, non-expired `omk_` API-key secret from the `api_keys` table |
-| **Delivery to OpenCode** | `MCP_SERVER_API_KEY` env var when set (wins); otherwise the file at `MCP_SERVER_API_KEY_FILE` — the containerized stacks' `mcp` service provisions it idempotently via `mercato ai_assistant mcp:ensure-api-key` into the shared `mcp_shared` volume |
-| **Configured In** | Generated into `opencode.jsonc` by `docker/opencode/entrypoint.sh` |
+| **Provisioning** | `MCP_SERVER_API_KEY` env var when set (wins); otherwise the file at `MCP_SERVER_API_KEY_FILE` — the containerized stacks' `mcp` service provisions it idempotently via `mercato ai_assistant mcp:ensure-api-key` (`0600` mode) into the `mcp_shared` volume |
 | **Validation** | Prefix-indexed lookup + bcrypt verification (`findApiKeyBySecret`) |
 | **Result** | Grants transport access only; tool calls fail closed (`UNAUTHORIZED`) without `_sessionToken` — no fallback (#5173) |
 
@@ -1164,12 +708,12 @@ Tool call → Extract _sessionToken → Lookup in DB → Load ACL → Check perm
 |--------|------------|
 | **Parameter** | MUST use `_sessionToken` in tool call args — injected automatically into schema |
 | **Format** | `sess_{32 hex chars}` (e.g., `sess_a1b2c3d4e5f6...`) |
-| **TTL** | Chat issues 120-minute tokens (`ttlMinutes: 120` in `api/chat/route.ts`) — MUST NOT extend beyond this; `createSessionApiKey` defaults to 30 minutes when `ttlMinutes` is omitted |
+| **TTL** | `createSessionApiKey` defaults to 30 minutes when `ttlMinutes` is omitted (session-key endpoint issues up to 120-minute tokens) |
 | **Storage** | `api_keys` table |
 | **Lookup** | MUST use `findApiKeyBySessionToken()` — never query directly |
 | **ACL** | MUST use `rbacService.loadAcl()` — never bypass |
 
-See `api/chat/route.ts`, `lib/http-server.ts`, and core `api_keys/services/apiKeyService.ts` for issuance and resolution.
+See `api/session-key/route.ts`, `lib/http-server.ts`, and core `api_keys/services/apiKeyService.ts` for issuance and resolution.
 
 ---
 
@@ -1287,41 +831,6 @@ MUST check permissions AFTER loading ACL — never skip this step even for tools
 
 ---
 
-## Rules for SSE Events
-
-### Use These Event Types
-
-```typescript
-// packages/ai-assistant/src/modules/ai_assistant/lib/opencode-handlers.ts
-export type OpenCodeStreamEvent =
-  | { type: 'thinking' }
-  | { type: 'text'; content: string }
-  | { type: 'tool-call'; id: string; toolName: string; args: unknown }
-  | { type: 'tool-result'; id: string; result: unknown }
-  | { type: 'question'; question: OpenCodeQuestion }
-  | { type: 'metadata'; model?: string; provider?: string; tokens?: { input: number; output: number }; durationMs?: number }
-  | { type: 'debug'; partType: string; data: unknown }
-  | { type: 'done'; sessionId: string }
-  | { type: 'error'; error: string }
-```
-
-### Additional Chat API Events
-
-| Event | Emitted By | When to use |
-|-------|------------|-------------|
-| `session-authorized` | `chat/route.ts` | Emit when a new session token is created for a new chat |
-
-### Debug Events (partType values)
-
-| partType | When emitted |
-|----------|--------------|
-| `question-asked` | When OpenCode asks a confirmation question |
-| `message-completed` | When assistant message finishes with token counts |
-| `step-start` | When an agentic step begins |
-| `step-finish` | When an agentic step completes |
-
----
-
 ## Rules for the MCP HTTP Server
 
 ### Enforce the Stateless Request Model
@@ -1415,17 +924,14 @@ Agents that need multi-step tool loops configure the `loop` block on `AiAgentDef
 
 ### 2026-11-12 - HTTP MCP server requires a per-user session token, no fallback (#5173)
 
-`createMcpServerForRequest`'s tool handler returns `UNAUTHORIZED` without `_sessionToken` — no fallback; `McpServerConfig`/`mcp:serve-http` carry no such field/flag. Operator access uses stdio `mcp:serve` (`OPEN_MERCATO_API_KEY`/`--user <id>`; `--allow-unauthenticated-superadmin`=DEV/TEST ONLY), not chat. See `BACKWARD_COMPATIBILITY.md`, `UPGRADE_NOTES.md`, spec `2026-11-14-mcp-http-session-required-no-fallback.md`. Tests: `lib/__tests__/http-server-auth-boundary.test.ts`.
+`createMcpServerForRequest`'s tool handler returns `UNAUTHORIZED` without `_sessionToken` — no fallback; `McpServerConfig`/`mcp:serve-http` carry no such field/flag. Operator access uses stdio `mcp:serve` (`OPEN_MERCATO_API_KEY`/`--user <id>`; `--allow-unauthenticated-superadmin`=DEV/TEST ONLY). See `BACKWARD_COMPATIBILITY.md`, `UPGRADE_NOTES.md`, spec `2026-11-14-mcp-http-session-required-no-fallback.md`. Tests: `lib/__tests__/http-server-auth-boundary.test.ts`.
 
 ### 2026-07-07 - Containerized MCP server + file-based key delivery
 
 **What changed**:
 - New CLI command `mercato ai_assistant mcp:ensure-api-key --file <path> [--name] [--email] [--rotate]` (`cli.ts` + `lib/mcp-ensure-api-key.ts`): idempotently ensures a valid `__mcp_server__` API key exists (anchored on the plaintext secret file — the DB stores only bcrypt hashes) and rotates it when the file secret no longer resolves. The key is created with `createdBy` = the superadmin user (resolved via the encrypted-email-aware `$or` emailHash lookup) so header-only MCP calls get an ACL context; stale-key cleanup is scoped to the owner's tenant. The secret is never printed or logged.
-- The fullapp compose stacks gain a dedicated `mcp` service (port 3001) that reuses the app image, waits for the app over HTTP, provisions the key into the shared `mcp_shared` volume (world-readable inside the volume — the OpenCode container reads it as a non-root user; the volume boundary is the security boundary), then runs `mcp:serve-http`.
-- `docker/opencode/entrypoint.sh` gains a file fallback: when `MCP_SERVER_API_KEY` is empty and `MCP_SERVER_API_KEY_FILE` is set, it waits for MCP `/health` before reading the file; on timeout or read failure it starts headerless (old degraded behavior) with loud warnings instead of crash-looping.
-- `GET /api/ai_assistant/settings` `mcpKeyConfigured` now also validates a file-delivered key against the `api_keys` table (existence alone would go stale across DB resets).
-
-**Backward compatibility**: additive. With `MCP_SERVER_API_KEY_FILE` unset the OpenCode entrypoint behaves byte-for-byte as before; host-MCP mode (`yarn mcp:serve` + `MCP_SERVER_API_KEY`) is unchanged. Spec: `.ai/specs/2026-07-07-windows-one-command-agentic-dev-environment.md`.
+- The fullapp compose stacks run a dedicated `mcp` service (port 3001) that reuses the app image, waits for the app over HTTP, provisions the key into the `mcp_shared` volume (`0600` mode), then runs `mcp:serve-http`.
+- `GET /api/ai_assistant/settings` `mcpKeyConfigured` validates a file-delivered key against the `api_keys` table (existence alone would go stale across DB resets).
 
 ### 2026-08-05 - @app module entries are compiled, not raw TS
 
@@ -1443,7 +949,7 @@ Agents that need multi-step tool loops configure the `loop` block on `AiAgentDef
 ### 2026-06-11 - Rate-limit AI chat dispatch routes (#2975)
 
 **What changed**:
-- Both AI chat dispatch handlers — `POST /api/ai_assistant/ai/chat` (`api/ai/chat/route.ts`) and the legacy `POST /api/chat` (`api/chat/route.ts`) — now consult a per-user/per-tenant rate limit before running the LLM agent loop, per-turn DB reads/writes, and (legacy) the ephemeral `api_keys` insert.
+- `POST /api/ai_assistant/ai/chat` (`api/ai/chat/route.ts`) consults a per-user/per-tenant rate limit before running the LLM agent loop and per-turn DB reads/writes.
 - Added `lib/rate-limit.ts` exporting `checkAiChatRateLimit({ req, container, userId, tenantId })`. It resolves the already-registered `rateLimiterService` from the request DI container (NOT a static `@open-mercato/core` import — core is not a dependency of this package), builds an additive `RATE_LIMIT_AI_CHAT_*` bucket via `readEndpointRateLimitConfig`, keys on `userId:tenantId`, and returns a typed 429 on breach.
 - **Fail-open**, mirroring auth's `checkAuthRateLimit`: when the limiter service is unavailable (unregistered, null, throws) the request proceeds unthrottled. No response shape, DI key, route, or event-id change.
 
@@ -1460,7 +966,7 @@ The global `RATE_LIMIT_ENABLED` kill switch (auto-off under `OM_INTEGRATION_TEST
 
 **Files**:
 - Added `lib/rate-limit.ts` + `lib/__tests__/rate-limit.test.ts`.
-- `api/ai/chat/route.ts`, `api/chat/route.ts` — call the gate near the top of the POST handler (legacy route reuses the request container resolved for the answerQuestion ownership re-check).
+- `api/ai/chat/route.ts` — calls the gate near the top of the POST handler.
 
 ### 2026-06-11 - Harden latent MCP server-config module (#2672)
 
@@ -1505,9 +1011,7 @@ MCP HTTP / stdio / dev servers no longer index API endpoints into search at star
 ### 2026-05-08 - Phase 3 call-site cleanup (spec 2026-04-27-ai-agents-provider-model-baseurl-overrides)
 
 **What changed**:
-- `agent-runtime.ts` `resolveAgentModel` fully migrated to `createModelFactory`. The inline fallback resolver (which ignored `AI_DEFAULT_PROVIDER`, `agentDefaultProvider`, `providerOverride`, `baseUrlOverride`) is removed. A throwaway `createContainer()` is used when no Awilix container is provided, keeping the function signature unchanged.
-- `api/route/route.ts` no-config fallback now delegates to `createModelFactory` instead of a manual `llmProviderRegistry.resolveFirstConfigured` call, ensuring `AI_DEFAULT_PROVIDER` / `AI_DEFAULT_MODEL` / all registered preset providers are honored in the routing path.
-- `inbox_ops/lib/llmProvider.ts` received a doc-comment explaining why `OPENCODE_PROVIDER` / `OPENCODE_MODEL` remain at the bottom of the resolution chain (BC isolation from the new `AI_DEFAULT_*` envs per spec R1 mitigation).
+- `agent-runtime.ts` `resolveAgentModel` fully migrated to `createModelFactory`. The inline fallback resolver is removed. A throwaway `createContainer()` is used when no Awilix container is provided, keeping the function signature unchanged.
 - `customers/ai-agents.ts` and `catalog/ai-agents.ts` removed duplicate local `AiAgentDefinition` / `AiAgentPageContextInput` type declarations; both now import from `@open-mercato/ai-assistant/modules/ai_assistant/lib/ai-agent-definition`.
 
 ### 2026-02-22 - Code Mode Tools (search + execute)
@@ -1516,46 +1020,19 @@ MCP HTTP / stdio / dev servers no longer index API endpoints into search at star
 
 **What changed**:
 - Added `search` tool: AI writes JavaScript to query the OpenAPI spec + entity schemas via a `spec` global
-- Added `execute` tool: AI writes JavaScript to make API calls via `api.request()` in a `node:vm` sandbox
-- Removed `find_api`, `call_api`, `discover_schema` tools (files kept but no longer imported)
-- Removed auto-discovered module AI tools from `ai-tools.generated.ts`
+- Added `execute` tool: AI writes JavaScript to make API calls via `api.request()` in an `isolated-vm` sandbox
+- Removed `find_api`, `call_api`, `discover_schema` tools
 - Token savings: from ~10+ tool schemas to exactly 2, with fixed footprint regardless of API surface growth
 
-**Files created**: `lib/codemode-tools.ts` (the two tool definitions), `lib/sandbox.ts` (`node:vm` executor), `lib/truncate.ts` (40K-char response limiter) — all three described under "Rules for Code Mode Internals" above.
+**Files created**: `lib/codemode-tools.ts` (the two tool definitions), `lib/sandbox.ts`, `lib/truncate.ts` (40K-char response limiter) — all three described under "Rules for Code Mode Internals" above.
 
 **Files modified**: `lib/api-endpoint-index.ts` (raw spec caching), `lib/tool-loader.ts`, `lib/http-server.ts`, `lib/mcp-server.ts`. The superseded `lib/api-discovery-tools.ts` and `lib/entity-graph-tools.ts` were later deleted in #1876.
-
-### 2026-01-17 - Session Persistence Fix
-
-**Lesson learned:** Never use `Promise.race` for SSE completion — the HTTP response resolves before SSE can emit the `done` event. Always await only the SSE event promise.
-
-**Lesson learned:** Always use React refs alongside state for values accessed in callbacks — `useState` alone causes stale closures.
-
-**Bug fixed**: Chat context lost between messages (AI asked "Who is 'his'?" instead of remembering Taylor).
-
-**Root causes**:
-1. **Promise.race bug**: `handleOpenCodeMessageStreaming` used `Promise.race([eventPromise, sendPromise])` which resolved when HTTP completed, before SSE could emit `done` event with sessionId.
-2. **React stale closure**: `handleSubmit` callback captured initial `null` sessionId value.
-
-**Fixes applied**:
-- `lib/opencode-handlers.ts`: removed `Promise.race`, await only the SSE eventPromise
-- `src/frontend/hooks/useCommandPalette.ts`: added `opencodeSessionIdRef` alongside state to avoid stale closures
-
-### 2026-01 - OpenCode Integration
-
-**Lesson learned:** When replacing an AI backend, preserve the session management contract — the frontend depends on `sessionId` in `done` events regardless of the underlying AI engine.
-
-Replaced the Vercel AI SDK with OpenCode: the chat API routes to OpenCode, session management carries conversation context, and OpenCode reaches tools through the MCP server. Current shape: "Rules for the Chat Flow" and "Rules for Session Management" above; see git history for per-file detail.
-
-### 2026-01 - API Discovery Tools / Hybrid Tool Discovery (superseded)
-
-**Lesson learned:** Exposing hundreds of individual tools overwhelms the AI context — use meta-tools the agent can search. Superseded by Code Mode (2026-02-22); the tools and files these entries described (`api_discover`, `api_schema`, `lib/api-discovery-tools.ts`, `lib/entity-graph-tools.ts`) were deleted in #1876. See git history for the detail.
 
 ---
 
 ## Upgrading / Operator rollout notes
 
-This section captures what existing deployments need to know when picking up the **AI Framework Unification** release (#1593, spec [`2026-04-11-unified-ai-tooling-and-subagents`](../../.ai/specs/implemented/2026-04-11-unified-ai-tooling-and-subagents.md)). All changes are additive; no runtime contract was renamed or removed.
+This section captures what existing deployments need to know when picking up the **AI Framework Unification** release (#1593, spec [`2026-04-11-unified-ai-tooling-and-subagents`](../../.ai/specs/implemented/2026-04-11-unified-ai-tooling-and-subagents.md)).
 
 ### New environment variables
 
@@ -1593,33 +1070,6 @@ This section captures what existing deployments need to know when picking up the
 - Both are feature-gated behind `ai_assistant.settings.manage` (standard ACL feature). Operators who don't want the settings UI exposed can remove that feature from role grants — the UI hides itself and the runtime falls back to agent defaults.
 - Prompt overrides are versioned with safe additive merge rules (see Step 5.3 of the spec).
 - Mutation-policy overrides can NEVER escalate an agent's `mutationPolicy` above what the agent definition declares — the runtime re-checks on every confirm call and refuses at the pending-action gate.
-
-### Backward-compatibility posture
-
-- `packages/core/src/modules/inbox_ops/lib/llmProvider.ts` keeps its public API. The implementation now delegates to `createModelFactory(container)` (see **Model Resolution** above), so callers don't change.
-- No existing event IDs, API routes, widget injection spot IDs, DI service names, ACL feature IDs, notification type IDs, CLI commands, or generated file contracts were renamed or removed.
-- New routes are namespaced under `/api/ai_assistant/ai/...` and `/api/ai/actions/:id/...`; they do not collide with the existing OpenCode Code Mode routes.
-
-### Coexistence with OpenCode Code Mode
-
-The AI framework unification **does not replace OpenCode Code Mode.** Both stacks run side-by-side and can be enabled independently per tenant and per agent.
-
-| Surface | OpenCode Code Mode (unchanged) | New AI Framework |
-|---------|--------------------------------|------------------|
-| Chat entrypoint | `POST /api/chat` (SSE, OpenCode in Docker) | `POST /api/ai_assistant/ai/chat?agent=<module>.<agent>` (typed agent dispatcher) |
-| Tool discovery | `/api/tools`, `/api/tools/execute` (2 meta-tools: `search` + `execute`) | Typed tool packs (`search.*`, `attachments.*`, `meta.*`, customers, catalog) registered via `defineAiTool()` |
-| CLI | `mcp:serve`, `mcp:serve-http`, `mcp:dev` | (none — the dispatcher is an HTTP route, not an MCP process) |
-| UI | Raycast-style Command Palette (`Cmd+K`) | `<AiChat>` component, playground page, agent settings page |
-| Mutation approvals | N/A (tool call → tool result) | `ai_pending_actions` + approval cards (`mutation-preview-card` / `field-diff-card` / `confirmation-card` / `mutation-result-card`) |
-| Demo | General-purpose chat | D18 `catalog.merchandising_assistant` on `/backend/catalog/catalog/products` |
-
-Operators who don't want the new surfaces can:
-
-- remove `ai_assistant.settings.manage` from role grants to hide the settings UI, **or**
-- omit individual agents from a tenant via the mutation-policy override table (see Step 5.4), **or**
-- simply not mount `<AiChat>` anywhere in custom UIs — the runtime does not activate until an agent is invoked.
-
-Tenants who want both keep OpenCode Code Mode for ad-hoc chat and Code-Mode-style exploration, and use the new framework for focused, mutation-capable agents (e.g., `customers.account_assistant`, `catalog.merchandising_assistant`) with the D16 pending-action contract.
 
 ### Operator QA checklist (D18 demo)
 
