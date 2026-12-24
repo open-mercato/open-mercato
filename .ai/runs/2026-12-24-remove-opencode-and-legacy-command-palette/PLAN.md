@@ -19,8 +19,8 @@
 | 1 | 1.5 | Update AiAssistantLauncher setup instructions to OM_AI_PROVIDER and text-xs | inline | done | 70b8450b6ef |
 | 2 | 2.1 | Delete OpenCode-exclusive runtime files and tests in agent_orchestrator | inline | done | 1fc6ca105cf |
 | 2 | 2.2 | Remove submit_outcome tool and OpenCode DI bindings from agent_orchestrator | inline | done | 1af295087ea |
-| 2 | 2.3 | Remove OpenCode dispatch and add fail-closed native file-agent and artifact guards | inline | done | pending |
-| 2 | 2.4 | Remove agentRunSessionStore fallback from activeAgent and webSearch guardrails | inline | todo | — |
+| 2 | 2.3 | Remove OpenCode dispatch and add fail-closed native file-agent and artifact guards | inline | done | 0c4ee8a67d7 |
+| 2 | 2.4 | Remove agentRunSessionStore fallback from activeAgent and webSearch guardrails | inline | done | pending |
 | 2 | 2.5 | Add AgentRuntimeUnsupportedError and clean trace, eval, event, and comment references | inline | todo | — |
 | 2 | 2.6 | Update agent_orchestrator health, UI, API routes, CLI, and i18n | inline | todo | — |
 | 2 | 2.7 | Hard-drop agent_run_sessions table, encryption_maps cleanup, privacy, and tableInventory | inline | todo | — |
