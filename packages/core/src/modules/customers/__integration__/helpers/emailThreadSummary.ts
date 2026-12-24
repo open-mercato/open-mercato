@@ -23,7 +23,6 @@ import { uniqueSuffix } from '@open-mercato/core/helpers/integration/customerAcc
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { expectId, getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
-import { useRaisedExternalEmailBudget } from '@open-mercato/core/modules/messages/__integration__/scheduledSendFixtures'
 import type { ScopedActor } from '@open-mercato/core/helpers/integration/scopedActorFixtures'
 import {
   deleteFakeLlmUsageInDb,
@@ -210,7 +209,6 @@ function loadSummaryRuntime(): Promise<SummaryRuntime> {
  * `EXTENDED_TEST_TIMEOUTS_MS` in the Playwright config.
  */
 export function bootstrapSummaryRuntimeBeforeAll(): void {
-  useRaisedExternalEmailBudget()
   test.beforeAll(async () => {
     await test.step('Bootstrap the application runtime for the summary route', async () => {
       const runtime = await loadSummaryRuntime()
