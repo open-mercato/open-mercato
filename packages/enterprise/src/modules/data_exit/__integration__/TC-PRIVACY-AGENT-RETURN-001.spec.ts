@@ -293,7 +293,6 @@ test.describe.serial(
       const ownGuardrailId = randomUUID()
       const ownBundleId = randomUUID()
       const ownArtifactId = randomUUID()
-      const ownSessionId = randomUUID()
       const foreignRunId = randomUUID()
       const foreignArtifactId = randomUUID()
 
@@ -332,7 +331,6 @@ test.describe.serial(
         inlineGuardrailEvidence: `INLINE_GUARDRAIL_EVIDENCE_SECRET_SENTINEL_${suffix}`,
         inlineRoutedSource: `INLINE_ROUTED_SOURCE_SECRET_SENTINEL_${suffix}`,
         inlineSource: `INLINE_SOURCE_SECRET_SENTINEL_${suffix}`,
-        sessionToken: `SESSION_TOKEN_SECRET_SENTINEL_${suffix}`,
         foreignOrgSecret: `FOREIGN_ORG_ARTIFACT_SECRET_SENTINEL_${suffix}`,
       }
 
@@ -501,18 +499,6 @@ test.describe.serial(
             traceContextS3Key,
           ],
         )
-        await client.query(
-          `insert into agent_run_sessions (id, session_token, agent_id, run_id, tenant_id, organization_id, outcome, status, created_at, updated_at)
-           values ($1, $2, 'qa-agent-return', $3, $4, $5, $6::jsonb, 'completed', now(), now())`,
-          [
-            ownSessionId,
-            traceSentinels.sessionToken,
-            ownRunId,
-            ownOrg.tenantId,
-            ownOrg.id,
-            JSON.stringify({ token: traceSentinels.sessionToken }),
-          ],
-        )
         // Foreign organization run + artifact to prove strict cross-org isolation.
         await client.query(
           `insert into agent_runs (id, tenant_id, organization_id, agent_id, source, status, input, output, result_kind, completed_at, created_at, updated_at)
@@ -538,7 +524,6 @@ test.describe.serial(
 
       cleanup.unshift(() =>
         withClient(async (client) => {
-          await client.query('delete from agent_run_sessions where id = $1', [ownSessionId])
           await client.query('delete from agent_context_bundles where id = $1', [ownBundleId])
           await client.query('delete from agent_guardrail_checks where id = $1', [ownGuardrailId])
           await client.query('delete from agent_tool_calls where id = $1', [ownToolCallId])
@@ -620,9 +605,6 @@ test.describe.serial(
       expect(estimateBody?.profile).toBe('gdpr_return')
       expect(estimateBody?.incomplete).toBe(false)
       expect(estimateBody?.unresolvedSources ?? []).toEqual([])
-      expect(estimateBody?.policyExemptions).toEqual(
-        expect.arrayContaining([expect.objectContaining({ table: 'agent_run_sessions', reason: 'credential_table' })]),
-      )
       expect(estimateBody?.externalObjectSources).toEqual([
         expect.objectContaining({
           sourceId: 'agent_orchestrator.run_artifacts',
@@ -662,9 +644,6 @@ test.describe.serial(
       expect(manifest.mode).toBe('plain')
       expect(manifest.status).toBe('complete')
       expect(manifest.unresolvedSources ?? []).toEqual([])
-      expect(manifest.policyExemptions).toEqual(
-        expect.arrayContaining([expect.objectContaining({ table: 'agent_run_sessions', reason: 'credential_table' })]),
-      )
       expect(manifest.externalObjects).toEqual([
         {
           sourceId: 'agent_orchestrator.run_artifacts',

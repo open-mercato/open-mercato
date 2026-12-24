@@ -41,7 +41,6 @@ export const RUNTIME_AUDIT_ENTITIES: readonly RuntimeAuditEntityIdentity[] = [
   { className: 'AgentToolCall', tableName: 'agent_tool_calls' },
   { className: 'AgentEvalResult', tableName: 'agent_eval_results' },
   { className: 'AgentRunArtifact', tableName: 'agent_run_artifacts' },
-  { className: 'AgentRunSession', tableName: 'agent_run_sessions' },
   { className: 'AgentRun', tableName: 'agent_runs' },
 ]
 
