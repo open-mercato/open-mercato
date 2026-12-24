@@ -61,22 +61,6 @@ async function loadOptionSchemaSnapshot(
   }
 }
 
-function applyOptionSchemaSnapshot(
-  record: CatalogOptionSchemaTemplate,
-  snapshot: OptionSchemaSnapshot,
-): void {
-  record.organizationId = snapshot.organizationId
-  record.tenantId = snapshot.tenantId
-  record.name = snapshot.name
-  record.code = snapshot.code
-  record.description = snapshot.description ?? null
-  record.schema = cloneJson(snapshot.schema)
-  record.metadata = snapshot.metadata ? cloneJson(snapshot.metadata) : null
-  record.isActive = snapshot.isActive
-  record.createdAt = new Date(snapshot.createdAt)
-  record.updatedAt = new Date(snapshot.updatedAt)
-}
-
 async function assertOptionSchemaCodeAvailable(
   em: EntityManager,
   scope: { code: string; organizationId: string; tenantId: string; excludeId?: string },
@@ -96,6 +80,22 @@ async function assertOptionSchemaCodeAvailable(
       )
     : translate('catalog.optionSchemas.errors.codeExists', 'Option schema code already exists.')
   throw new CrudHttpError(400, { error: message, fieldErrors: { code: message } })
+}
+
+function applyOptionSchemaSnapshot(
+  record: CatalogOptionSchemaTemplate,
+  snapshot: OptionSchemaSnapshot,
+): void {
+  record.organizationId = snapshot.organizationId
+  record.tenantId = snapshot.tenantId
+  record.name = snapshot.name
+  record.code = snapshot.code
+  record.description = snapshot.description ?? null
+  record.schema = cloneJson(snapshot.schema)
+  record.metadata = snapshot.metadata ? cloneJson(snapshot.metadata) : null
+  record.isActive = snapshot.isActive
+  record.createdAt = new Date(snapshot.createdAt)
+  record.updatedAt = new Date(snapshot.updatedAt)
 }
 
 const createOptionSchemaCommand: CommandHandler<

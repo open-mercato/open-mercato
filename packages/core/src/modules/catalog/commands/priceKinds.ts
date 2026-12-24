@@ -43,6 +43,15 @@ const PRICE_KIND_CHANGE_KEYS = [
   'isActive',
 ] as const satisfies readonly string[]
 
+async function throwCodeHeldByDeletedPriceKindError(): Promise<never> {
+  const { translate } = await resolveTranslations()
+  const message = translate(
+    'catalog.priceKinds.errors.codeHeldByDeleted',
+    'This code is still used by a deleted price kind. Choose a different code.',
+  )
+  throw new CrudHttpError(400, { error: message, fieldErrors: { code: message } })
+}
+
 async function loadPriceKindSnapshot(em: EntityManager, id: string): Promise<PriceKindSnapshot | null> {
   const record = await em.findOne(CatalogPriceKind, { id })
   if (!record) return null
@@ -59,15 +68,6 @@ async function loadPriceKindSnapshot(em: EntityManager, id: string): Promise<Pri
     createdAt: record.createdAt.toISOString(),
     updatedAt: record.updatedAt.toISOString(),
   }
-}
-
-async function throwCodeHeldByDeletedPriceKindError(): Promise<never> {
-  const { translate } = await resolveTranslations()
-  const message = translate(
-    'catalog.priceKinds.errors.codeHeldByDeleted',
-    'This code is still used by a deleted price kind. Choose a different code.',
-  )
-  throw new CrudHttpError(400, { error: message, fieldErrors: { code: message } })
 }
 
 const createPriceKindCommand: CommandHandler<PriceKindCreateInput, { priceKindId: string }> = {
