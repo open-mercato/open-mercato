@@ -4,6 +4,13 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+<<<<<<< HEAD
+=======
+import {
+  isReservedStoragePath,
+  resolveStorageProviderRequest,
+} from '@open-mercato/core/modules/attachments/lib/storage-provider-http'
+>>>>>>> 60f304a22e (fix(attachments): refuse reserved system partitions on generic and S3 storage routes (#13882) (#14246))
 import {
   detectAttachmentMimeType,
   hasDangerousExecutableExtension,
@@ -105,7 +112,18 @@ export async function POST(req: Request) {
 
   const keyOverride = form.get('key') ? String(form.get('key')) : null
 
+<<<<<<< HEAD
   if (keyOverride !== null && !isS3KeyScopedToTenant(keyOverride, auth.orgId, auth.tenantId)) {
+=======
+  if (keyOverride !== null && isReservedStoragePath(keyOverride)) {
+    return NextResponse.json(
+      { error: t('storage_s3.errors.reservedPartitionDenied', 'Access denied: this storage partition is reserved for system use.') },
+      { status: 403 },
+    )
+  }
+
+  if (keyOverride !== null && !isS3KeyScopedToTenant(keyOverride, scope.organizationId, scope.tenantId)) {
+>>>>>>> 60f304a22e (fix(attachments): refuse reserved system partitions on generic and S3 storage routes (#13882) (#14246))
     return NextResponse.json(
       { error: t('storage_s3.errors.keyOverrideAccessDenied', 'Access denied: key override is not scoped to this tenant.') },
       { status: 403 },
@@ -251,7 +269,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 503, description: 'Stored S3 credentials temporarily unreadable', schema: z.object({ error: z.string() }) },
         { status: 400, description: 'Missing file, blocked file type, or S3 not configured', schema: z.object({ error: z.string() }) },
         { status: 401, description: 'Unauthorized', schema: z.object({ error: z.string() }) },
-        { status: 403, description: 'Key override not scoped to this tenant', schema: z.object({ error: z.string() }) },
+        { status: 403, description: 'Key override not scoped to this tenant or targets a reserved system partition', schema: z.object({ error: z.string() }) },
         { status: 413, description: 'Upload too large or tenant storage quota exceeded', schema: z.object({ error: z.string() }) },
       ],
     },
