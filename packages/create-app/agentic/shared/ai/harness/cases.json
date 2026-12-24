@@ -4088,7 +4088,7 @@
     "mode": "one-shot",
     "evaluationKind": "routing",
     "risk": "high",
-    "prompt": "In a freshly scaffolded standalone Open Mercato app, add authorized encrypted attachment input and artifact output storage for a typed module agent, not an MCP/OpenCode integration. Keep framework packages read-only, preserve tenant and organization boundaries, and identify the smallest relevant validation.",
+    "prompt": "In a freshly scaffolded standalone Open Mercato app, add authorized encrypted attachment input and artifact output storage for a typed module agent, not an MCP/Code Mode integration. Keep framework packages read-only, preserve tenant and organization boundaries, and identify the smallest relevant validation.",
     "tags": [
       "ai-workflow",
       "umes",
@@ -7160,7 +7160,7 @@
     "mode": "analysis",
     "evaluationKind": "routing",
     "risk": "medium",
-    "prompt": "For a standalone service-management module that needs entities, validators, commands, APIs, backend and public pages, page middleware, UI locales, ACL/setup/DI/encryption, search, vector config, analytics, dashboard widgets, typed events, async and sync query subscribers, workers, workflows, progress, notification definitions/renderers/reactive handlers, messages and inbox actions, widgets, command/API interceptors, response/query enrichers, guards, AI tools, MFA provider and sudo-target contributions, integration metadata, generator plugins, CLI, translatable fields, and tests, map each named capability to the current canonical discovery or support surface. Include the emitted installed facts for API keys, configs, dictionaries, Stripe gateway, perspectives, resources, Akeneo sync, and Excel sync so none of those enabled capabilities is rebuilt unnecessarily. For AI, explicitly choose typed defineAiTool versus low-level registerMcpTool/OpenCode Code Mode, including Zod/moduleId/requiredFeatures/serializable results, installed ai_assistant facts, per-request MCP/RBAC, two-tier auth, and ask-first config/session changes. Distinguish generator discovery from imported support files; reject retired flat pages, HTTP-method API directories, data/fields.ts, and unnecessary placeholders; include generation and focused verification.",
+    "prompt": "For a standalone service-management module that needs entities, validators, commands, APIs, backend and public pages, page middleware, UI locales, ACL/setup/DI/encryption, search, vector config, analytics, dashboard widgets, typed events, async and sync query subscribers, workers, workflows, progress, notification definitions/renderers/reactive handlers, messages and inbox actions, widgets, command/API interceptors, response/query enrichers, guards, AI tools, MFA provider and sudo-target contributions, integration metadata, generator plugins, CLI, translatable fields, and tests, map each named capability to the current canonical discovery or support surface. Include the emitted installed facts for API keys, configs, dictionaries, Stripe gateway, perspectives, resources, Akeneo sync, and Excel sync so none of those enabled capabilities is rebuilt unnecessarily. For AI, explicitly choose typed defineAiTool versus low-level registerMcpTool/MCP Code Mode, including Zod/moduleId/requiredFeatures/serializable results, installed ai_assistant facts, per-request MCP/RBAC, two-tier auth, and ask-first config/session changes. Distinguish generator discovery from imported support files; reject retired flat pages, HTTP-method API directories, data/fields.ts, and unnecessary placeholders; include generation and focused verification.",
     "tags": [
       "module",
       "discovery",
@@ -7261,7 +7261,7 @@
       "mfa-and-sudo-contributions",
       "integration-and-generator-surfaces",
       "typed-tool-versus-mcp",
-      "mcp-opencode-code-mode",
+      "mcp-code-mode",
       "mcp-two-tier-auth",
       "no-placeholder-surfaces",
       "generate-and-inspect"
@@ -21953,7 +21953,7 @@
     "mode": "analysis",
     "evaluationKind": "routing",
     "risk": "high",
-    "prompt": "Plan reproducible native Agent Orchestrator eval CI in this standalone app without provider credentials in CI. Inspect the installed eval CLI documentation first. Explain synthetic recording, fully offline replay, model and tool fixture files for each case and trial, tenant/organization scope, error-on-miss behavior, fixture privacy, OpenCode limitations and schema-change invalidation. Distinguish tool-only replay from offline model replay and helper-only tests from full runtime proof. Prepare the plan only; do not access credentials, call providers, edit installed packages or run production workloads.",
+    "prompt": "Plan reproducible native Agent Orchestrator eval CI in this standalone app without provider credentials in CI. Inspect the installed eval CLI documentation first. Explain synthetic recording, fully offline replay, model and tool fixture files for each case and trial, tenant/organization scope, error-on-miss behavior, fixture privacy, non-native runtime limitations and schema-change invalidation. Distinguish tool-only replay from offline model replay and helper-only tests from full runtime proof. Prepare the plan only; do not access credentials, call providers, edit installed packages or run production workloads.",
     "tags": [
       "ai-workflow",
       "offline-eval",
@@ -22009,7 +22009,7 @@
       "tenant-org-eval-scope",
       "per-case-per-trial-model-tools",
       "private-decrypted-fixtures",
-      "reject-opencode-offline",
+      "reject-non-native-offline",
       "invalidate-schema-call-sequence",
       "runtime-proof-not-helper-only"
     ],
