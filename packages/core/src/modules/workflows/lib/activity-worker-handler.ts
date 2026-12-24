@@ -27,7 +27,8 @@ import { WORKFLOW_ERROR_CONTEXT_KEY, buildErrorContextEntry } from './error-rout
 import { EntityManager, LockMode } from '@mikro-orm/core'
 import type { EntityManager as PostgreSqlEntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
-import { WorkflowInstance, StepInstance } from '../data/entities'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { WorkflowInstance, StepInstance, WorkflowEvent } from '../data/entities'
 import type { StepInstanceStatus } from '../data/entities'
 import type { WorkflowIoContract } from '../data/validators'
 import { logWorkflowEvent } from './event-logger'
@@ -38,6 +39,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
 import { assertTrustedEventTriggerIdentity } from './event-trigger-identity'
+import { isSubWorkflowUuid } from './sub-workflow-labels'
 import { reportErrorSafely } from './report-error-safely'
 import {
   ExternalRuntimeNotDeferrableError,
@@ -824,6 +826,22 @@ export async function resumeParentAfterSubWorkflow(
   const { parentInstanceId, parentStepId, parentStepInstanceId, childInstanceId, childStatus, tenantId, organizationId } =
     payload
 
+  if (
+    !isSubWorkflowUuid(parentInstanceId) ||
+    !isSubWorkflowUuid(parentStepInstanceId) ||
+    !isSubWorkflowUuid(childInstanceId) ||
+    typeof parentStepId !== 'string' ||
+    parentStepId.trim().length === 0
+  ) {
+    logger.warn('resume_subworkflow_parent skipped — malformed parent or child identifiers', {
+      parentInstanceId,
+      parentStepId,
+      parentStepInstanceId,
+      childInstanceId,
+    })
+    return
+  }
+
   const parent = await em.findOne(WorkflowInstance, {
     id: parentInstanceId,
     tenantId,
@@ -848,22 +866,71 @@ export async function resumeParentAfterSubWorkflow(
     )
   }
 
+  // Verify that the waiting parent step is an active SUB_WORKFLOW step instance
+  // matching `parentStepInstanceId` and that it actually launched `childInstanceId`.
+  const activeStep = await findOneWithDecryption(
+    em as PostgreSqlEntityManager,
+    StepInstance,
+    {
+      id: parentStepInstanceId,
+      workflowInstanceId: parentInstanceId,
+      stepId: parentStepId,
+      stepType: 'SUB_WORKFLOW',
+      status: 'ACTIVE',
+      tenantId,
+      organizationId,
+    },
+    undefined,
+    { tenantId, organizationId },
+  )
+  if (!activeStep) {
+    logger.warn(
+      'resume_subworkflow_parent skipped — no matching active SUB_WORKFLOW step instance',
+      { parentInstanceId, parentStepId, parentStepInstanceId, childInstanceId },
+    )
+    return
+  }
+
+  const startedEvent = await findOneWithDecryption(
+    em as PostgreSqlEntityManager,
+    WorkflowEvent,
+    {
+      workflowInstanceId: parentInstanceId,
+      stepInstanceId: activeStep.id,
+      eventType: 'SUB_WORKFLOW_STARTED',
+      tenantId,
+      organizationId,
+    },
+    { orderBy: { occurredAt: 'DESC', id: 'DESC' } },
+    { tenantId, organizationId },
+  )
+  const expectedChildInstanceId =
+    typeof startedEvent?.eventData?.childInstanceId === 'string'
+      ? startedEvent.eventData.childInstanceId
+      : null
+  if (!expectedChildInstanceId || expectedChildInstanceId !== childInstanceId) {
+    logger.warn(
+      'resume_subworkflow_parent skipped — child instance does not match the sub-workflow started by this step',
+      {
+        parentInstanceId,
+        parentStepId,
+        parentStepInstanceId,
+        childInstanceId,
+        expectedChildInstanceId,
+      },
+    )
+    return
+  }
+
   const { completeWorkflow } = await import('./workflow-executor')
 
   const failParent = async (error: string): Promise<void> => {
-    const activeStep = await em.findOne(StepInstance, {
-      workflowInstanceId: parentInstanceId,
-      stepId: parentStepId,
-      status: 'ACTIVE',
-    })
-    if (activeStep) {
-      const now = new Date()
-      activeStep.status = 'FAILED'
-      activeStep.errorData = { error }
-      activeStep.exitedAt = now
-      activeStep.updatedAt = now
-      await em.flush()
-    }
+    const now = new Date()
+    activeStep.status = 'FAILED'
+    activeStep.errorData = { error }
+    activeStep.exitedAt = now
+    activeStep.updatedAt = now
+    await em.flush()
     await completeWorkflow(em, container, parentInstanceId, 'FAILED', { error })
   }
 
