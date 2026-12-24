@@ -11,8 +11,8 @@ Branch: `feat/enterprise-apm-rate-limit-overruns`
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
 | 2 | 2.1 | Extend APM config, storage types, and privacy declarations | inline | done | 545c16d9016 |
-| 2 | 2.2 | Implement 64-byte HLL, main-DB hash key resolver, and Space-Saving collector | inline | done | HEAD |
-| 2 | 2.3 | Wire collector metric exemption, flusher priority shedding, and bootstrap observer | inline | todo | — |
+| 2 | 2.2 | Implement 64-byte HLL, main-DB hash key resolver, and Space-Saving collector | inline | done | 8432bbe5ac3 |
+| 2 | 2.3 | Wire collector metric exemption, flusher priority shedding, and bootstrap observer | inline | done | HEAD |
 | 2 | 2.4 | Add migration 002 and external-PG RL storage writes, rollups, and queries | inline | todo | — |
 | 2 | 2.5 | Add Phase 2 soak, unit, and live-Postgres tests | inline | todo | — |
 | 3 | 3.1 | Implement attack health evaluator, RL query service, and additive overview summary | inline | todo | — |
