@@ -12,7 +12,15 @@ import {
   verifyApmIsolationGuards,
   type PgIdentityFingerprint,
 } from './guard'
-import { APM_SQL_MIGRATIONS } from './migrations'
+import { APM_SQL_MIGRATIONS, RL_MIGRATION_VERSION } from './migrations'
+import {
+  executeRlRollupsInTransaction,
+  isPgUndefinedSchemaError,
+  planRlRollupWindows,
+  queryOverviewRateLimits,
+  queryRateLimitsData,
+  readRlRollupState,
+} from './postgresRateLimits'
 import {
   isApmStartupFatalError,
   type ApmClusterIdentityStatus,
@@ -32,6 +40,8 @@ import {
   type ApmOverviewRawData,
   type ApmProbeResult,
   type ApmRange,
+  type ApmRateLimitsFilters,
+  type ApmRateLimitsRawData,
   type ApmSignalType,
   type ApmStorage,
   type ApmTenantHealthSummary,
@@ -92,6 +102,15 @@ const PARTITIONED_TABLES: readonly PartitionedTableSpec[] = [
   { name: 'apm_tenant_health_1h', retentionDays: () => 60 },
   { name: 'apm_completeness_1m', retentionDays: () => 14 },
   { name: 'apm_completeness_1h', retentionDays: () => 30 },
+]
+
+const RL_PARTITIONED_TABLES: readonly PartitionedTableSpec[] = [
+  { name: 'apm_rl_buckets_1m', retentionDays: () => 2 },
+  { name: 'apm_rl_buckets_5m', retentionDays: (c) => c.retention5mDays },
+  { name: 'apm_rl_buckets_1h', retentionDays: (c) => c.retention1hDays },
+  { name: 'apm_rl_offenders_1m', retentionDays: () => 2 },
+  { name: 'apm_rl_offenders_5m', retentionDays: (c) => c.rlOffenderRetentionDays },
+  { name: 'apm_rl_offenders_1h', retentionDays: (c) => Math.min(30, c.retention1hDays) },
 ]
 
 export function toFiniteNumber(value: unknown, fallback = 0): number {
@@ -246,6 +265,12 @@ export function normalizeCompletenessRow(row: Record<string, unknown> | undefine
     routeOverflowHits: toFiniteNumber(row?.route_overflow_hits),
     tenantOverflowHits: toFiniteNumber(row?.tenant_overflow_hits),
     conflictDroppedRows: toFiniteNumber(row?.conflict_dropped_rows),
+    ...(row && ('rl_overflow_hits' in row || 'rl_shed_rows' in row)
+      ? {
+          rlOverflowHits: toFiniteNumber(row.rl_overflow_hits),
+          rlShedRows: toFiniteNumber(row.rl_shed_rows),
+        }
+      : {}),
   }
 }
 
@@ -269,6 +294,7 @@ export class PostgresApmStorage implements ApmStorage {
   private clusterIdentity: ApmClusterIdentityStatus = 'unverifiable'
   private clusterIdentityVerified: boolean | null = null
   private migrated = false
+  private rlSchemaReady: boolean | null = null
   private readonly ensuredPartitionKeys = new Set<string>()
   private closed = false
 
@@ -458,6 +484,33 @@ $$`
     return true
   }
 
+  private async checkRlSchemaReady(
+    client: PgQueryClientLike,
+    options?: { forceRefresh?: boolean },
+  ): Promise<boolean> {
+    if (this.rlSchemaReady === true && !options?.forceRefresh) {
+      return true
+    }
+    try {
+      const res = await client.query(
+        'SELECT 1 FROM apm_schema_migrations WHERE version = $1',
+        [RL_MIGRATION_VERSION],
+      )
+      this.rlSchemaReady = res.rows.length > 0
+      return this.rlSchemaReady
+    } catch (error) {
+      if (isPgUndefinedSchemaError(error)) {
+        this.rlSchemaReady = false
+        return false
+      }
+      throw error
+    }
+  }
+
+  private getActivePartitionedTables(rlReady: boolean): readonly PartitionedTableSpec[] {
+    return rlReady ? [...PARTITIONED_TABLES, ...RL_PARTITIONED_TABLES] : PARTITIONED_TABLES
+  }
+
   private async ensurePartitionsForDays(client: PgQueryClientLike, dayStartsMs: readonly number[], tables: readonly PartitionedTableSpec[] = PARTITIONED_TABLES): Promise<number> {
     let created = 0
     for (const dayStart of dayStartsMs) {
@@ -502,12 +555,13 @@ $$`
     }
 
     // Pre-create daily partitions for yesterday through +3 days ahead (UTC)
+    this.rlSchemaReady = existing.has(RL_MIGRATION_VERSION) || appliedVersions.includes(RL_MIGRATION_VERSION)
     const todayStart = startOfUtcDayMs(Date.now())
     const days: number[] = []
     for (let offset = -1; offset <= PARTITION_HORIZON_DAYS; offset += 1) {
       days.push(todayStart + offset * DAY_MS)
     }
-    await this.ensurePartitionsForDays(client, days)
+    await this.ensurePartitionsForDays(client, days, this.getActivePartitionedTables(this.rlSchemaReady))
 
     return appliedVersions
   }
@@ -603,17 +657,23 @@ $$`
     }
 
     return this.withClient(async (client) => {
+      const rlReady = await this.checkRlSchemaReady(client)
       const daySet = new Set<number>()
       for (const row of payload.httpBuckets) daySet.add(startOfUtcDayMs(Date.parse(row.bucketTs)))
       for (const row of payload.signalBuckets) daySet.add(startOfUtcDayMs(Date.parse(row.bucketTs)))
       for (const row of payload.tenantHealthBuckets) daySet.add(startOfUtcDayMs(Date.parse(row.bucketTs)))
       if (payload.completeness) daySet.add(startOfUtcDayMs(Date.parse(payload.completeness.bucketTs)))
+      if (rlReady) {
+        for (const row of payload.rlBuckets ?? []) daySet.add(startOfUtcDayMs(Date.parse(row.bucketTs)))
+        for (const row of payload.rlOffenders ?? []) daySet.add(startOfUtcDayMs(Date.parse(row.bucketTs)))
+      }
 
-      const rawTables = PARTITIONED_TABLES.filter((t) =>
+      const rawTables = this.getActivePartitionedTables(rlReady).filter((t) =>
         t.name === 'apm_http_buckets_1m'
         || t.name === 'apm_signal_buckets_1m'
         || t.name === 'apm_tenant_health_raw_5m'
-        || t.name === 'apm_completeness_1m',
+        || t.name === 'apm_completeness_1m'
+        || (rlReady && (t.name === 'apm_rl_buckets_1m' || t.name === 'apm_rl_offenders_1m')),
       )
       if (daySet.size > 0) {
         await this.ensurePartitionsForDays(client, Array.from(daySet), rawTables)
@@ -706,26 +766,106 @@ $$`
         expectedRows += tenantRes.expected
         insertedRows += tenantRes.inserted
 
+        if (rlReady && payload.rlBuckets && payload.rlBuckets.length > 0) {
+          const rlBucketRes = await this.insertBatchedRows(
+            client,
+            payload.rlBuckets,
+            250,
+            'apm_rl_buckets_1m',
+            'bucket_ts, instance_id, bucket_key, route_key, module_id, policy_key, source, tenant_id, org_id, limited_429_count, fail_closed_503_count, fail_open_degraded_count, max_retry_after_sec, client_hll, partial',
+            'ON CONFLICT (bucket_ts, instance_id, bucket_key) DO NOTHING',
+            (row) => [
+              row.bucketTs,
+              row.instanceId,
+              row.bucketKey,
+              row.routeKey,
+              row.moduleId,
+              row.policyKey,
+              row.source,
+              row.tenantId,
+              row.orgId,
+              row.limited429Count,
+              row.failClosed503Count,
+              row.failOpenDegradedCount,
+              row.maxRetryAfterSec,
+              Buffer.from(row.clientHll),
+              row.partial,
+            ],
+          )
+          expectedRows += rlBucketRes.expected
+          insertedRows += rlBucketRes.inserted
+        }
+
+        if (rlReady && payload.rlOffenders && payload.rlOffenders.length > 0) {
+          const rlOffenderRes = await this.insertBatchedRows(
+            client,
+            payload.rlOffenders,
+            250,
+            'apm_rl_offenders_1m',
+            'bucket_ts, instance_id, client_hash, client_kind, client_hint, top_route_key, top_policy_key, top_source, tenant_id, org_id, limited_429_count, fail_closed_503_count, est_error, partial',
+            'ON CONFLICT (bucket_ts, instance_id, client_hash) DO NOTHING',
+            (row) => [
+              row.bucketTs,
+              row.instanceId,
+              row.clientHash,
+              row.clientKind,
+              row.clientHint,
+              row.topRouteKey,
+              row.topPolicyKey,
+              row.topSource,
+              row.tenantId,
+              row.orgId,
+              row.limited429Count,
+              row.failClosed503Count,
+              row.estError,
+              row.partial,
+            ],
+          )
+          expectedRows += rlOffenderRes.expected
+          insertedRows += rlOffenderRes.inserted
+        }
+
         if (payload.completeness) {
           const c = payload.completeness
           expectedRows += 1
-          const res = await client.query(
-            `INSERT INTO apm_completeness_1m (
-               bucket_ts, instance_id, dropped_events, flush_failures,
-               breaker_open_seconds, route_overflow_hits, tenant_overflow_hits, conflict_dropped_rows
-             ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
-             ON CONFLICT (bucket_ts, instance_id) DO NOTHING`,
-            [
-              c.bucketTs,
-              c.instanceId,
-              c.droppedEvents,
-              c.flushFailures,
-              c.breakerOpenSeconds,
-              c.routeOverflowHits,
-              c.tenantOverflowHits,
-              c.conflictDroppedRows,
-            ],
-          )
+          const res = rlReady
+            ? await client.query(
+                `INSERT INTO apm_completeness_1m (
+                   bucket_ts, instance_id, dropped_events, flush_failures,
+                   breaker_open_seconds, route_overflow_hits, tenant_overflow_hits, conflict_dropped_rows,
+                   rl_overflow_hits, rl_shed_rows
+                 ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+                 ON CONFLICT (bucket_ts, instance_id) DO NOTHING`,
+                [
+                  c.bucketTs,
+                  c.instanceId,
+                  c.droppedEvents,
+                  c.flushFailures,
+                  c.breakerOpenSeconds,
+                  c.routeOverflowHits,
+                  c.tenantOverflowHits,
+                  c.conflictDroppedRows,
+                  c.rlOverflowHits ?? 0,
+                  c.rlShedRows ?? 0,
+                ],
+              )
+            : await client.query(
+                `INSERT INTO apm_completeness_1m (
+                   bucket_ts, instance_id, dropped_events, flush_failures,
+                   breaker_open_seconds, route_overflow_hits, tenant_overflow_hits, conflict_dropped_rows
+                 ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+                 ON CONFLICT (bucket_ts, instance_id) DO NOTHING`,
+                [
+                  c.bucketTs,
+                  c.instanceId,
+                  c.droppedEvents,
+                  c.flushFailures,
+                  c.breakerOpenSeconds,
+                  c.routeOverflowHits,
+                  c.tenantOverflowHits,
+                  c.conflictDroppedRows,
+                ],
+              )
           insertedRows += res.rowCount ?? 0
         }
 
@@ -787,8 +927,13 @@ $$`
       return { lockAcquired: false, partitionsCreated: 0, partitionsDropped: 0 }
     }
 
+    const maintenanceTimeoutMs =
+      this.rlSchemaReady === false
+        ? Math.max(15_000, this.config.startupTimeoutMs)
+        : Math.max(25_000, this.config.startupTimeoutMs)
+
     return this.withDedicatedClient(
-      Math.max(15_000, this.config.startupTimeoutMs),
+      maintenanceTimeoutMs,
       'APM rollup maintenance',
       async (client) => {
         const lockRes = await client.query(
@@ -800,6 +945,7 @@ $$`
       }
 
       try {
+        const rlReady = await this.checkRlSchemaReady(client, { forceRefresh: this.rlSchemaReady !== true })
         const todayStart = startOfUtcDayMs(nowMs)
 
         // Compute exact UTC target-bucket aligned bounds so ON CONFLICT DO UPDATE SET
@@ -822,7 +968,11 @@ $$`
         for (let offset = 0; offset <= PARTITION_HORIZON_DAYS; offset += 1) {
           daySet.add(todayStart + offset * DAY_MS)
         }
-        const partitionsCreated = await this.ensurePartitionsForDays(client, Array.from(daySet))
+        let partitionsCreated = await this.ensurePartitionsForDays(
+          client,
+          Array.from(daySet),
+          this.getActivePartitionedTables(rlReady),
+        )
 
         // Rollups inside a single bounded transaction (10 s statement_timeout)
         await client.query('BEGIN')
@@ -1050,31 +1200,64 @@ $$`
           )
 
           // 7. Completeness 1m -> 1h (UTC hour-aligned)
-          await client.query(
-            `INSERT INTO apm_completeness_1h (
-               bucket_ts, dropped_events, flush_failures, breaker_open_seconds,
-               route_overflow_hits, tenant_overflow_hits, conflict_dropped_rows
-             )
-             SELECT
-               date_trunc('hour', bucket_ts AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AS bucket_1h,
-               SUM(dropped_events)::int4,
-               SUM(flush_failures)::int4,
-               SUM(breaker_open_seconds)::int4,
-               SUM(route_overflow_hits)::int4,
-               SUM(tenant_overflow_hits)::int4,
-               SUM(conflict_dropped_rows)::int4
-             FROM apm_completeness_1m
-             WHERE bucket_ts >= $1::timestamptz AND bucket_ts < $2::timestamptz
-             GROUP BY 1
-             ON CONFLICT (bucket_ts) DO UPDATE SET
-               dropped_events = EXCLUDED.dropped_events,
-               flush_failures = EXCLUDED.flush_failures,
-               breaker_open_seconds = EXCLUDED.breaker_open_seconds,
-               route_overflow_hits = EXCLUDED.route_overflow_hits,
-               tenant_overflow_hits = EXCLUDED.tenant_overflow_hits,
-               conflict_dropped_rows = EXCLUDED.conflict_dropped_rows`,
-            [oneHourFromIso, oneHourToIso],
-          )
+          if (rlReady) {
+            await client.query(
+              `INSERT INTO apm_completeness_1h (
+                 bucket_ts, dropped_events, flush_failures, breaker_open_seconds,
+                 route_overflow_hits, tenant_overflow_hits, conflict_dropped_rows,
+                 rl_overflow_hits, rl_shed_rows
+               )
+               SELECT
+                 date_trunc('hour', bucket_ts AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AS bucket_1h,
+                 SUM(dropped_events)::int4,
+                 SUM(flush_failures)::int4,
+                 SUM(breaker_open_seconds)::int4,
+                 SUM(route_overflow_hits)::int4,
+                 SUM(tenant_overflow_hits)::int4,
+                 SUM(conflict_dropped_rows)::int4,
+                 SUM(rl_overflow_hits)::int4,
+                 SUM(rl_shed_rows)::int4
+               FROM apm_completeness_1m
+               WHERE bucket_ts >= $1::timestamptz AND bucket_ts < $2::timestamptz
+               GROUP BY 1
+               ON CONFLICT (bucket_ts) DO UPDATE SET
+                 dropped_events = EXCLUDED.dropped_events,
+                 flush_failures = EXCLUDED.flush_failures,
+                 breaker_open_seconds = EXCLUDED.breaker_open_seconds,
+                 route_overflow_hits = EXCLUDED.route_overflow_hits,
+                 tenant_overflow_hits = EXCLUDED.tenant_overflow_hits,
+                 conflict_dropped_rows = EXCLUDED.conflict_dropped_rows,
+                 rl_overflow_hits = EXCLUDED.rl_overflow_hits,
+                 rl_shed_rows = EXCLUDED.rl_shed_rows`,
+              [oneHourFromIso, oneHourToIso],
+            )
+          } else {
+            await client.query(
+              `INSERT INTO apm_completeness_1h (
+                 bucket_ts, dropped_events, flush_failures, breaker_open_seconds,
+                 route_overflow_hits, tenant_overflow_hits, conflict_dropped_rows
+               )
+               SELECT
+                 date_trunc('hour', bucket_ts AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AS bucket_1h,
+                 SUM(dropped_events)::int4,
+                 SUM(flush_failures)::int4,
+                 SUM(breaker_open_seconds)::int4,
+                 SUM(route_overflow_hits)::int4,
+                 SUM(tenant_overflow_hits)::int4,
+                 SUM(conflict_dropped_rows)::int4
+               FROM apm_completeness_1m
+               WHERE bucket_ts >= $1::timestamptz AND bucket_ts < $2::timestamptz
+               GROUP BY 1
+               ON CONFLICT (bucket_ts) DO UPDATE SET
+                 dropped_events = EXCLUDED.dropped_events,
+                 flush_failures = EXCLUDED.flush_failures,
+                 breaker_open_seconds = EXCLUDED.breaker_open_seconds,
+                 route_overflow_hits = EXCLUDED.route_overflow_hits,
+                 tenant_overflow_hits = EXCLUDED.tenant_overflow_hits,
+                 conflict_dropped_rows = EXCLUDED.conflict_dropped_rows`,
+              [oneHourFromIso, oneHourToIso],
+            )
+          }
 
           // 8. Prune old heartbeats (> 7 days unseen)
           const heartbeatCutoffIso = new Date(nowMs - 7 * DAY_MS).toISOString()
@@ -1089,8 +1272,37 @@ $$`
           throw sanitizeApmError(error, 'APM rollup maintenance failed')
         }
 
+        // 8b. Isolated rate-limit rollup transaction (never rolls back core 001 rollups or skips partition pruning)
+        if (rlReady) {
+          try {
+            const rlState = await readRlRollupState(client)
+            const rlPlan = planRlRollupWindows(rlState, this.config, nowMs)
+            if (rlPlan.requiredDayStartsMs.length > 0) {
+              partitionsCreated += await this.ensurePartitionsForDays(
+                client,
+                rlPlan.requiredDayStartsMs,
+                RL_PARTITIONED_TABLES,
+              )
+            }
+            await client.query('BEGIN')
+            try {
+              await client.query(`SET LOCAL statement_timeout = '10000ms'`)
+              await executeRlRollupsInTransaction(client, rlPlan)
+              await client.query('COMMIT')
+            } catch (innerError) {
+              await client.query('ROLLBACK').catch(() => undefined)
+              throw innerError
+            }
+          } catch (rlError) {
+            logger.warn('APM rate-limit rollup transaction failed; core APM rollups preserved', {
+              err: sanitizeApmError(rlError, 'apm_rl_maintenance_failed'),
+            })
+            safeReportError(rlError, 'apm.rl_maintenance_failed')
+          }
+        }
+
         // 9. Drop expired daily partitions outside transaction lock contention
-        const partitionsDropped = await this.dropExpiredPartitions(client, todayStart)
+        const partitionsDropped = await this.dropExpiredPartitions(client, todayStart, rlReady)
 
         return { lockAcquired: true, partitionsCreated, partitionsDropped }
       } catch (error) {
@@ -1103,9 +1315,13 @@ $$`
     })
   }
 
-  private async dropExpiredPartitions(client: PgQueryClientLike, todayStartMs: number): Promise<number> {
+  private async dropExpiredPartitions(
+    client: PgQueryClientLike,
+    todayStartMs: number,
+    rlReady = false,
+  ): Promise<number> {
     let dropped = 0
-    for (const spec of PARTITIONED_TABLES) {
+    for (const spec of this.getActivePartitionedTables(rlReady)) {
       const retentionDays = spec.retentionDays(this.config)
       const cutoffDayStartMs = todayStartMs - retentionDays * DAY_MS
       const res = await client.query(
@@ -1285,7 +1501,8 @@ $$`
          LIMIT 200`,
         [heartbeatCutoffIso],
       )
-      const completenessPrimary = await this.queryCompleteness(client, primaryCompletenessTable, windowStartIso, windowEndIso)
+      const rlReady = await this.checkRlSchemaReady(client, { forceRefresh: this.rlSchemaReady !== true })
+      const completenessPrimary = await this.queryCompleteness(client, primaryCompletenessTable, windowStartIso, windowEndIso, rlReady)
 
       let tenantTable = primaryTenantTable
       let tenantHealth = tenantHealthPrimary
@@ -1304,9 +1521,13 @@ $$`
         && completeness.routeOverflowHits === 0
         && completeness.tenantOverflowHits === 0
         && completeness.conflictDroppedRows === 0
+        && (completeness.rlOverflowHits ?? 0) === 0
+        && (completeness.rlShedRows ?? 0) === 0
       ) {
-        completeness = await this.queryCompleteness(client, 'apm_completeness_1m', windowStartIso, windowEndIso)
+        completeness = await this.queryCompleteness(client, 'apm_completeness_1m', windowStartIso, windowEndIso, rlReady)
       }
+
+      const rateLimits = rlReady ? await queryOverviewRateLimits(client, range, nowMs) : undefined
 
       return {
         range,
@@ -1323,7 +1544,26 @@ $$`
         instances: normalizeInstanceRows(instancesRes.rows),
         completeness,
         usedColdStartFallback,
+        rateLimits,
       }
+    })
+  }
+
+  async queryRateLimits(
+    range: ApmRange,
+    filters?: ApmRateLimitsFilters,
+    nowMs = Date.now(),
+  ): Promise<ApmRateLimitsRawData> {
+    if (this.isolationState === 'unverified_pending_probe') {
+      await this.verifyIsolation({ deferOnUnavailable: true })
+    }
+    if (this.isolationState !== 'ready' && this.isolationState !== 'migration_pending') {
+      throw new Error(`[internal] APM storage unavailable (state: ${this.isolationState})`)
+    }
+
+    return this.withClient(async (client) => {
+      const rlReady = await this.checkRlSchemaReady(client, { forceRefresh: this.rlSchemaReady !== true })
+      return queryRateLimitsData(client, range, filters, nowMs, rlReady)
     })
   }
 
@@ -1618,9 +1858,9 @@ $$`
     table: string,
     fromIso: string,
     toIso: string,
+    includeRlColumns = true,
   ): Promise<ApmNormalizedCompletenessTotals> {
-    const res = await client.query(
-      `SELECT
+    const baseQuery = `SELECT
          COALESCE(SUM(dropped_events), 0) AS dropped_events,
          COALESCE(SUM(flush_failures), 0) AS flush_failures,
          COALESCE(SUM(breaker_open_seconds), 0) AS breaker_open_seconds,
@@ -1628,10 +1868,36 @@ $$`
          COALESCE(SUM(tenant_overflow_hits), 0) AS tenant_overflow_hits,
          COALESCE(SUM(conflict_dropped_rows), 0) AS conflict_dropped_rows
        FROM ${table}
-       WHERE bucket_ts >= $1::timestamptz AND bucket_ts <= $2::timestamptz`,
-      [fromIso, toIso],
-    )
-    return normalizeCompletenessRow(res.rows[0])
+       WHERE bucket_ts >= $1::timestamptz AND bucket_ts <= $2::timestamptz`
+
+    if (!includeRlColumns) {
+      const res = await client.query(baseQuery, [fromIso, toIso])
+      return normalizeCompletenessRow(res.rows[0])
+    }
+
+    try {
+      const res = await client.query(
+        `SELECT
+           COALESCE(SUM(dropped_events), 0) AS dropped_events,
+           COALESCE(SUM(flush_failures), 0) AS flush_failures,
+           COALESCE(SUM(breaker_open_seconds), 0) AS breaker_open_seconds,
+           COALESCE(SUM(route_overflow_hits), 0) AS route_overflow_hits,
+           COALESCE(SUM(tenant_overflow_hits), 0) AS tenant_overflow_hits,
+           COALESCE(SUM(conflict_dropped_rows), 0) AS conflict_dropped_rows,
+           COALESCE(SUM(rl_overflow_hits), 0) AS rl_overflow_hits,
+           COALESCE(SUM(rl_shed_rows), 0) AS rl_shed_rows
+         FROM ${table}
+         WHERE bucket_ts >= $1::timestamptz AND bucket_ts <= $2::timestamptz`,
+        [fromIso, toIso],
+      )
+      return normalizeCompletenessRow(res.rows[0])
+    } catch (error) {
+      if (isPgUndefinedSchemaError(error)) {
+        const res = await client.query(baseQuery, [fromIso, toIso])
+        return normalizeCompletenessRow(res.rows[0])
+      }
+      throw error
+    }
   }
 
   async close(): Promise<void> {
