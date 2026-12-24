@@ -15,8 +15,8 @@
 | 1 | 1.1 | Create compatibility record and add exemption pointer to BACKWARD_COMPATIBILITY.md | inline | done | a19a853c6dc |
 | 1 | 1.2 | Migrate inbox-ops llmProvider off opencode-provider | inline | done | 815c8fbc362 |
 | 1 | 1.3 | Migrate ai-assistant settings API route off opencode-provider | inline | done | c8ae565c9c3 |
-| 1 | 1.4 | Remove OPENCODE env fallbacks from model-factory, presets, and LLM adapters | inline | done | pending |
-| 1 | 1.5 | Update AiAssistantLauncher setup instructions to OM_AI_PROVIDER and text-xs | inline | todo | — |
+| 1 | 1.4 | Remove OPENCODE env fallbacks from model-factory, presets, and LLM adapters | inline | done | 037ee392f38 |
+| 1 | 1.5 | Update AiAssistantLauncher setup instructions to OM_AI_PROVIDER and text-xs | inline | done | pending |
 | 2 | 2.1 | Delete OpenCode-exclusive runtime files and tests in agent_orchestrator | inline | todo | — |
 | 2 | 2.2 | Remove submit_outcome tool and OpenCode DI bindings from agent_orchestrator | inline | todo | — |
 | 2 | 2.3 | Remove OpenCode dispatch and add fail-closed native file-agent and artifact guards | inline | todo | — |
