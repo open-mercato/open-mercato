@@ -158,15 +158,15 @@ export async function resolveRateLimitHashKey(
            ON CONFLICT (module_id, name) WHERE tenant_id IS NULL DO NOTHING`,
           [RL_HASH_KEY_MODULE_ID, RL_HASH_KEY_NAME, JSON.stringify(generatedHex)],
         )
-        const res = await client.query<{ value_json: unknown }>(
+        const res = (await client.query(
           `SELECT value_json
            FROM module_configs
            WHERE module_id = $1 AND name = $2 AND tenant_id IS NULL
            LIMIT 1`,
           [RL_HASH_KEY_MODULE_ID, RL_HASH_KEY_NAME],
-        )
+        )) as { rows?: Array<{ value_json?: unknown }> }
         await client.query('COMMIT')
-        const value = parseModuleConfigKeyValue(res.rows[0]?.value_json)
+        const value = parseModuleConfigKeyValue(res.rows?.[0]?.value_json)
         if (!value) {
           logger.warn('Main-DB APM rate-limit hash key row missing or malformed; skipping offender hashing')
           return null
