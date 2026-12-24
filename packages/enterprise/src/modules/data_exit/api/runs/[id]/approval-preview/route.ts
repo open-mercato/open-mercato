@@ -88,7 +88,7 @@ export const openApi: OpenApiRouteDoc = {
       responses: [{ status: 200, description: 'Fresh approval preview', schema: dataExitErasurePreviewResponseSchema }],
       errors: [
         { status: 401, description: 'Unauthorized', schema: dataExitErrorSchema },
-        { status: 403, description: 'Self-approval forbidden or missing mode/approval feature', schema: dataExitErrorSchema },
+        { status: 403, description: 'Self-approval forbidden, API-key approval forbidden, unknown requester, or missing mode/approval feature', schema: dataExitErrorSchema },
         { status: 404, description: 'Run not found', schema: dataExitErrorSchema },
         { status: 409, description: 'Run not pending approval', schema: dataExitErrorSchema },
         { status: 410, description: 'Approval window expired', schema: dataExitErrorSchema },

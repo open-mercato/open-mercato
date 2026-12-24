@@ -108,7 +108,7 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Invalid input', schema: dataExitErrorSchema },
         { status: 401, description: 'Unauthorized', schema: dataExitErrorSchema },
-        { status: 403, description: 'Self-rejection forbidden or missing permissions', schema: dataExitErrorSchema },
+        { status: 403, description: 'Self-rejection forbidden, API-key rejection forbidden, or missing permissions', schema: dataExitErrorSchema },
         { status: 404, description: 'Run not found', schema: dataExitErrorSchema },
         { status: 409, description: 'Run not pending approval', schema: dataExitErrorSchema },
       ],

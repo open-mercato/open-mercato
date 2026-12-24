@@ -3,6 +3,7 @@ import { asValue, createContainer } from 'awilix'
 import * as apiContextMod from '../lib/apiContext'
 import { approveErasureRun, rejectErasureRun } from '../lib/runStore'
 import { createDataExitSubjectErasureDelegate } from '../lib/subjectErasureDelegate'
+import * as subjectErasureServiceMod from '../lib/subjectErasureService'
 import { createDataExitSubjectErasureService } from '../lib/subjectErasureService'
 import { buildSubjectPrivacyRegistry } from '../lib/subjectRegistry'
 import { DataExitError } from '../lib/tableJsonExporter'
@@ -480,21 +481,21 @@ describe('two-person erasure approval security (#13876)', () => {
         keyId: API_KEY_ID,
         userId: REQUESTER_USER_ID,
       },
-      container: {} as any,
-      em: {} as any,
-      rbac: {} as any,
+      container: {} as unknown as apiContextMod.DataExitRequestContext['container'],
+      em: {} as unknown as EntityManager,
+      rbac: {} as unknown as apiContextMod.DataExitRequestContext['rbac'],
       access: { tenantId: TENANT_ID, isSuperAdmin: false, allowedOrganizationIds: [ORG_ID] },
       organizations: new Map(),
-    } as any
+    } as unknown as apiContextMod.DataExitRequestContext
 
     const humanCtx = {
       auth: { sub: APPROVER_USER_ID, tenantId: TENANT_ID, orgId: ORG_ID, isApiKey: false },
-      container: {} as any,
-      em: {} as any,
-      rbac: {} as any,
+      container: {} as unknown as apiContextMod.DataExitRequestContext['container'],
+      em: {} as unknown as EntityManager,
+      rbac: {} as unknown as apiContextMod.DataExitRequestContext['rbac'],
       access: { tenantId: TENANT_ID, isSuperAdmin: false, allowedOrganizationIds: [ORG_ID] },
       organizations: new Map(),
-    } as any
+    } as unknown as apiContextMod.DataExitRequestContext
 
     const resolveSpy = jest.spyOn(apiContextMod, 'resolveDataExitRequest')
     const loadRunSpy = jest.spyOn(apiContextMod, 'loadAccessibleRun')
@@ -520,18 +521,14 @@ describe('two-person erasure approval security (#13876)', () => {
       skippedCount: 0,
       items: [],
     })
-    const svcSpy = jest.spyOn(
-      // eslint-disable-next-line @typescript-eslint/no-require-imports
-      require('../lib/subjectErasureService'),
-      'createDataExitSubjectErasureService',
-    )
+    const svcSpy = jest.spyOn(subjectErasureServiceMod, 'createDataExitSubjectErasureService')
     svcSpy.mockReturnValue({
       submitErasure: submitMock,
       submitBatchErasure: batchSubmitMock,
       approvalPreview: jest.fn().mockRejectedValue(new DataExitError('approval_requester_unknown')),
       approveErasure: jest.fn().mockRejectedValue(new DataExitError('approval_requester_unknown')),
       rejectErasure: jest.fn(),
-    } as any)
+    } as unknown as ReturnType<typeof createDataExitSubjectErasureService>)
 
     const singleRes = await submitPost(
       new Request('http://localhost/api/data_exit/subjects/erasure', {
@@ -633,7 +630,7 @@ describe('two-person erasure approval security (#13876)', () => {
       erasurePolicy: 'strict',
       status: 'pending_approval',
       requestedByUserId: null,
-    } as any)
+    } as unknown as DataExitRun)
 
     const previewUnknownRes = await approvalPreviewPost(
       new Request(`http://localhost/api/data_exit/runs/${RUN_ID}/approval-preview`, { method: 'POST' }),

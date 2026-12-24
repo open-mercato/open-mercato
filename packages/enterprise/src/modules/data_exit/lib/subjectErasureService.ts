@@ -111,7 +111,15 @@ async function resolveRequesterUserId(
     const rawOwner = isSessionBound ? row.sessionUserId : (row.sessionUserId ?? row.createdBy)
     const owner = typeof rawOwner === 'string' ? rawOwner.trim() : ''
     return owner.length > 0 && !owner.startsWith(API_KEY_SUBJECT_PREFIX) ? owner : null
-  } catch {
+  } catch (error) {
+    try {
+      getTelemetryRuntime()?.reportError(error, {
+        module: 'data_exit',
+        code: 'data_exit.api_key_owner_lookup_failed',
+      })
+    } catch {
+      // Never let telemetry failures abort erasure submission
+    }
     return null
   }
 }
@@ -554,7 +562,7 @@ export function createDataExitSubjectErasureService(deps: DataExitSubjectErasure
       run: DataExitRun,
     ): Promise<SubjectErasurePreviewResult> {
       const now = nowFn()
-      if (isApiKeyOperator(operator)) {
+      if (isApiKeyOperator(operator) || !operator.actorUserId.trim()) {
         throw new DataExitError('api_key_approval_forbidden', 'API keys cannot approve erasure requests.')
       }
       if (!isErasureRunKind(run.kind)) throw new DataExitError('not_found')
@@ -609,7 +617,7 @@ export function createDataExitSubjectErasureService(deps: DataExitSubjectErasure
       run: DataExitRun,
       input: { freshPlanHash: string; confirmationText: string },
     ): Promise<{ runId: string; status: 'queued'; progressJobId: string | null }> {
-      if (isApiKeyOperator(operator)) {
+      if (isApiKeyOperator(operator) || !operator.actorUserId.trim()) {
         throw new DataExitError('api_key_approval_forbidden', 'API keys cannot approve erasure requests.')
       }
       const now = nowFn()
@@ -675,7 +683,7 @@ export function createDataExitSubjectErasureService(deps: DataExitSubjectErasure
       run: DataExitRun,
       input: { reasonCode?: DataExitErasureRejectReason },
     ): Promise<{ runId: string; status: 'cancelled' }> {
-      if (isApiKeyOperator(operator)) {
+      if (isApiKeyOperator(operator) || !operator.actorUserId.trim()) {
         throw new DataExitError('api_key_approval_forbidden', 'API keys cannot reject erasure requests.')
       }
       const now = nowFn()

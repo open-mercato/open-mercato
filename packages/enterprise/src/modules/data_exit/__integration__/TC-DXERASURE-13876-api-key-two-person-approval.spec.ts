@@ -377,6 +377,16 @@ test('TC-DXERASURE-13876: API-key single & batch erasure requests preserve owner
     )
     cleanup.unshift(() => cleanupRun(request, requester.token, legacyRunId))
 
+    // Control: session-submitted erasure still blocks same-person approval before nulling requester
+    const sessionControlSelfPreview = await apiRequest(
+      request,
+      'POST',
+      `/api/data_exit/runs/${legacyRunId}/approval-preview`,
+      { token: requester.token, data: {} },
+    )
+    expect(sessionControlSelfPreview.status()).toBe(403)
+    expect(await readJsonSafe(sessionControlSelfPreview)).toMatchObject({ code: 'self_approval_forbidden' })
+
     await withClient((client) =>
       client.query('update data_exit_runs set requested_by_user_id = null where id = $1', [legacyRunId]),
     )

@@ -589,8 +589,8 @@ describe('privacy API routes security and contracts', () => {
 
     // Service-level defense in depth also refuses API-key actors
     const service = createPrivacyRequestService({
-      container: { hasRegistration: () => false } as any,
-      em: {} as any,
+      container: { hasRegistration: () => false } as unknown as Parameters<typeof createPrivacyRequestService>[0]['container'],
+      em: {} as unknown as Parameters<typeof createPrivacyRequestService>[0]['em'],
     })
     await expect(
       service.approveLinkedRun({
