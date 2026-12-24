@@ -221,6 +221,13 @@ describe('sales provider secret sanitization (#13924)', () => {
       displayBadge: 'Card',
       providerSettings: { applicationFeePercent: 1.5 },
     })
+
+    // When settings is omitted (`undefined`), sanitized metadata.providerSettings is preserved
+    const preserved = mergeSanitizedProviderSettings('payment', 'stripe', existingMeta, undefined)
+    expect(preserved).toEqual({
+      displayBadge: 'Card',
+      providerSettings: { applicationFeePercent: 2.9 },
+    })
   })
 
   it('builds allowlisted payment and shipping method snapshots without copying raw metadata', () => {

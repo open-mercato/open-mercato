@@ -211,6 +211,25 @@ describe('sales method configuration commands strip provider secrets (#13924)', 
       ctx,
     )
     expect(existing.metadata).toEqual({ keepMe: true })
+
+    // Updating metadata.providerSettings without top-level providerSettings keeps sanitized settings
+    await handler.execute(
+      {
+        id: METHOD_ID,
+        metadata: {
+          keepMe: true,
+          providerSettings: {
+            secretKey: FAKE_SECRET_KEY,
+            feeFlat: 3.5,
+          },
+        },
+      },
+      ctx,
+    )
+    expect(existing.metadata).toEqual({
+      keepMe: true,
+      providerSettings: { feeFlat: 3.5 },
+    })
   })
 
   it('strips secrets on shipping method create and update and keeps non-secret rate rules', async () => {

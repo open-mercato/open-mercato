@@ -159,10 +159,10 @@ export function sanitizeMethodMetadata(
   const declaredSecrets = getDeclaredSecretSettingKeys(kind, providerKey)
   const out: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(metadata)) {
-    if (key === 'providerSettings') {
+    if (key === 'providerSettings' || key === 'provider_settings') {
       const sanitizedSettings = sanitizeProviderSettings(kind, providerKey, value)
       if (sanitizedSettings) {
-        out.providerSettings = sanitizedSettings
+        out[key] = sanitizedSettings
       }
       continue
     }
@@ -191,12 +191,14 @@ export function mergeSanitizedProviderSettings(
   settings: Record<string, unknown> | null | undefined,
 ): Record<string, unknown> | null {
   const sanitizedMeta = sanitizeMethodMetadata(kind, providerKey, metadata) ?? {}
-  // Always clear prior providerSettings on the base metadata so explicit clears
-  // (null / {} / secrets-only payloads) do not leave stale settings behind.
-  delete sanitizedMeta.providerSettings
-  const sanitizedSettings = sanitizeProviderSettings(kind, providerKey, settings)
-  if (sanitizedSettings) {
-    sanitizedMeta.providerSettings = sanitizedSettings
+  if (settings !== undefined) {
+    // Explicit write or clear (`null` / `{}` / secrets-only) replaces prior providerSettings.
+    delete sanitizedMeta.providerSettings
+    delete sanitizedMeta.provider_settings
+    const sanitizedSettings = sanitizeProviderSettings(kind, providerKey, settings)
+    if (sanitizedSettings) {
+      sanitizedMeta.providerSettings = sanitizedSettings
+    }
   }
   return Object.keys(sanitizedMeta).length > 0 ? sanitizedMeta : null
 }
@@ -207,7 +209,13 @@ export function readSanitizedProviderSettings(
   metadata: Record<string, unknown> | null | undefined,
 ): Record<string, unknown> | null {
   if (!isRecord(metadata)) return null
-  return sanitizeProviderSettings(kind, providerKey, metadata.providerSettings)
+  const raw =
+    isRecord(metadata.providerSettings)
+      ? metadata.providerSettings
+      : isRecord(metadata.provider_settings)
+        ? metadata.provider_settings
+        : null
+  return sanitizeProviderSettings(kind, providerKey, raw)
 }
 
 export type PaymentMethodSnapshotSource = {
@@ -296,16 +304,23 @@ export function sanitizeMethodSnapshot(
   if (!isRecord(snapshot)) return null
   const providerKey = typeof snapshot.providerKey === 'string' ? snapshot.providerKey : null
   const declaredSecrets = getDeclaredSecretSettingKeys(kind, providerKey)
-  const rawFromRoot = isRecord(snapshot.providerSettings) ? snapshot.providerSettings : null
-  const rawFromMetadata =
-    isRecord(snapshot.metadata) && isRecord(snapshot.metadata.providerSettings)
-      ? snapshot.metadata.providerSettings
+  const rawFromRoot = isRecord(snapshot.providerSettings)
+    ? snapshot.providerSettings
+    : isRecord(snapshot.provider_settings)
+      ? snapshot.provider_settings
       : null
+  const rawFromMetadata = isRecord(snapshot.metadata)
+    ? isRecord(snapshot.metadata.providerSettings)
+      ? snapshot.metadata.providerSettings
+      : isRecord(snapshot.metadata.provider_settings)
+        ? snapshot.metadata.provider_settings
+        : null
+    : null
   const sanitizedSettings = sanitizeProviderSettings(kind, providerKey, rawFromRoot ?? rawFromMetadata)
 
   const out: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(snapshot)) {
-    if (key === 'metadata' || key === 'providerSettings') continue
+    if (key === 'metadata' || key === 'providerSettings' || key === 'provider_settings') continue
     if (isSecretSettingKey(key, declaredSecrets)) continue
     if (isRecord(value)) {
       const hadKeys = Object.keys(value).length > 0

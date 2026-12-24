@@ -1582,7 +1582,11 @@ const updateShippingMethodCommand: CommandHandler<
       const settings =
         parsed.providerSettings !== undefined
           ? (parsed.providerSettings ?? null)
-          : readProviderSettings('shipping', nextProviderKey, record.metadata)
+          : parsed.metadata !== undefined &&
+              parsed.metadata !== null &&
+              'providerSettings' in parsed.metadata
+            ? undefined
+            : readProviderSettings('shipping', nextProviderKey, record.metadata)
       record.metadata = mergeProviderSettings('shipping', nextProviderKey, baseMeta, settings)
     }
     if (parsed.isActive !== undefined) record.isActive = parsed.isActive
@@ -1873,7 +1877,11 @@ const updatePaymentMethodCommand: CommandHandler<
       const settings =
         parsed.providerSettings !== undefined
           ? (parsed.providerSettings ?? null)
-          : readProviderSettings('payment', nextProviderKey, record.metadata)
+          : parsed.metadata !== undefined &&
+              parsed.metadata !== null &&
+              'providerSettings' in parsed.metadata
+            ? undefined
+            : readProviderSettings('payment', nextProviderKey, record.metadata)
       record.metadata = mergeProviderSettings('payment', nextProviderKey, baseMeta, settings)
     }
     if (parsed.isActive !== undefined) record.isActive = parsed.isActive

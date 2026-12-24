@@ -179,9 +179,9 @@ function sanitizeAuditMethodMetadata(value: unknown): Record<string, unknown> | 
   if (!isPlainRecord(value)) return null
   const out: Record<string, unknown> = {}
   for (const [key, child] of Object.entries(value)) {
-    if (key === 'providerSettings') {
+    if (key === 'providerSettings' || key === 'provider_settings') {
       const cleaned = sanitizeAuditProviderSettings(child)
-      if (cleaned) out.providerSettings = cleaned
+      if (cleaned) out[key] = cleaned
       continue
     }
     if (isProviderSecretKey(key)) continue
@@ -201,15 +201,22 @@ function sanitizeAuditMethodMetadata(value: unknown): Record<string, unknown> | 
 
 function sanitizeAuditMethodSnapshot(value: unknown): Record<string, unknown> | null {
   if (!isPlainRecord(value)) return null
-  const rawFromRoot = isPlainRecord(value.providerSettings) ? value.providerSettings : null
-  const rawFromMeta =
-    isPlainRecord(value.metadata) && isPlainRecord(value.metadata.providerSettings)
-      ? value.metadata.providerSettings
+  const rawFromRoot = isPlainRecord(value.providerSettings)
+    ? value.providerSettings
+    : isPlainRecord(value.provider_settings)
+      ? value.provider_settings
       : null
+  const rawFromMeta = isPlainRecord(value.metadata)
+    ? isPlainRecord(value.metadata.providerSettings)
+      ? value.metadata.providerSettings
+      : isPlainRecord(value.metadata.provider_settings)
+        ? value.metadata.provider_settings
+        : null
+    : null
   const sanitizedSettings = sanitizeAuditProviderSettings(rawFromRoot ?? rawFromMeta)
   const out: Record<string, unknown> = {}
   for (const [key, child] of Object.entries(value)) {
-    if (key === 'metadata' || key === 'providerSettings') continue
+    if (key === 'metadata' || key === 'providerSettings' || key === 'provider_settings') continue
     if (isProviderSecretKey(key)) continue
     if (isPlainRecord(child)) {
       const hadKeys = Object.keys(child).length > 0
