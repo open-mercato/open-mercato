@@ -257,6 +257,7 @@
   "attachments.storageProviders.errors.providerRequired": "스토리지 공급자가 필요합니다.",
   "attachments.storageProviders.errors.providerUnavailable": "스토리지 공급자 구성을 사용할 수 없습니다.",
   "attachments.storageProviders.errors.publicLinkExpired": "공개 링크가 만료되었습니다.",
+  "attachments.storageProviders.errors.reservedPartitionDenied": "액세스 거부됨: 이 스토리지 파티션은 시스템 전용으로 예약되어 있습니다.",
   "attachments.storageProviders.errors.uploadTokenInvalid": "업로드 토큰이 잘못되었거나 만료되었습니다.",
   "attachments.storageProviders.gcs.description": "Google Cloud Storage 버킷에 파일을 저장합니다.",
   "attachments.storageProviders.gcs.label": "Google Cloud 스토리지",

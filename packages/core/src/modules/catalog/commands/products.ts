@@ -3046,7 +3046,7 @@ const updateProductCommand = {
         offerEffects.push({ id: entry.id, action: entry.record ? "updated" : "created", custom: entry.custom, afterSuccess: entry.afterSuccess });
       }
     }
-    await commitOfferEffects(ctx, dataEngine, offerProductScope(record), offerEffects);
+    await commitOfferEffects(ctx, dataEngine, { tenantId: record.tenantId, organizationId: record.organizationId }, offerEffects);
     await emitProductCrudChange({
       dataEngine,
       action: "updated",
@@ -3229,7 +3229,7 @@ const updateProductCommand = {
       { transaction: true },
     );
     const dataEngine = ctx.container.resolve("dataEngine") as DataEngine;
-    await commitOfferEffects(ctx, dataEngine, offerProductScope(record), offerEffects);
+    await commitOfferEffects(ctx, dataEngine, { tenantId: record.tenantId, organizationId: record.organizationId }, offerEffects);
     const resetValues = buildCustomFieldResetMap(
       before.custom ?? undefined,
       payload?.after?.custom ?? undefined,

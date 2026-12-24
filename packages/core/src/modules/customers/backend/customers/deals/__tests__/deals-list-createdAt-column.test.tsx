@@ -87,7 +87,7 @@ jest.mock('../../../../components/detail/hooks/useCustomerDictionary', () => ({
   invalidateCustomerDictionary: jest.fn(async () => {}),
 }))
 
-jest.mock('../../../../components/detail/assignableStaff', () => ({
+jest.mock('@open-mercato/core/modules/customers/lib/assignableStaff', () => ({
   fetchAssignableStaffMembers: jest.fn(async () => []),
   mapAssignableStaffToFilterOptions: jest.fn(() => []),
   ensureCurrentUserFilterOption: jest.fn((options: unknown[]) => options),

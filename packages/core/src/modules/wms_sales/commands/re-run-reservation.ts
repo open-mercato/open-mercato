@@ -22,6 +22,7 @@ const reRunReservationHandler: CommandHandler<ReRunReservationInput, { ok: boole
       ensureOrganizationScope(ctx, input.organizationId)
     }
     const eventCtx = {
+      container: ctx.container,
       resolve: <T>(name: string) => ctx.container.resolve<T>(name),
     }
     const lifecyclePayload = {

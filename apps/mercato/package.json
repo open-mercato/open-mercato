@@ -76,6 +76,7 @@
     "@open-mercato/google-auth": "workspace:*",
     "@open-mercato/guided-tours": "workspace:*",
     "@open-mercato/gus-regon": "workspace:*",
+    "@open-mercato/inbox-ops": "workspace:*",
     "@open-mercato/kms-driver-vault": "workspace:*",
     "@open-mercato/ledger": "workspace:*",
     "@open-mercato/ocr-provider-openai": "workspace:*",

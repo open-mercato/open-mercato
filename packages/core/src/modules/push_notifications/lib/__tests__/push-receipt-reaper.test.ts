@@ -1,5 +1,7 @@
+import { asValue, createContainer, type AwilixContainer } from 'awilix'
 import { createHash } from 'node:crypto'
 import { PushNotificationDelivery } from '../../data/entities'
+import { CommandBus, commandRegistry, registerCommand, clearMemoryCommandOperationStore, type CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { checkPushReceipts } from '../push-receipt-reaper'
 
 // push-receipt-reaper → push-delivery → ./queue (bare `@open-mercato/queue`) + ../events. Neither is
@@ -124,6 +126,12 @@ function makeEm(
 
 type ReceiptOutcome = { ticketId: string; unregistered: boolean }
 
+const ownedContainers: AwilixContainer[] = []
+
+afterEach(async () => {
+  for (const container of ownedContainers.splice(0)) await container.dispose()
+})
+
 function makeResolve(options: {
   channelAdapterRegistry?: unknown
   checkReceipts?: (ids: string[], creds: unknown) => Promise<ReceiptOutcome[]>
@@ -134,38 +142,33 @@ function makeResolve(options: {
   const registry =
     options.channelAdapterRegistry ?? (adapter ? { get: () => adapter } : { get: () => undefined })
   const commandBus = options.commandBus ?? { execute: jest.fn(async () => undefined) }
-  return {
-    resolve: (name: string) => {
-      switch (name) {
-        case 'channelAdapterRegistry':
-          return registry
-        case 'commandBus':
-          return commandBus
-        case 'CommunicationChannel':
-          return 'CommunicationChannel'
-        case 'UserDevice':
-          return 'UserDevice'
-        case 'integrationCredentialsService':
-          return options.credentialsService
-        default:
-          return undefined
-      }
-    },
-    commandBus,
-  }
+  const container = createContainer()
+  ownedContainers.push(container)
+  container.register({
+    channelAdapterRegistry: asValue(registry),
+    commandBus: asValue(commandBus),
+    CommunicationChannel: asValue('CommunicationChannel'),
+    UserDevice: asValue('UserDevice'),
+    integrationCredentialsService: asValue(options.credentialsService),
+  })
+  return { resolve: container.resolve.bind(container), commandBus, container }
 }
 
 describe('checkPushReceipts', () => {
+  it('keeps the existing required argument count and optional clock position', () => {
+    expect(checkPushReceipts).toHaveLength(3)
+  })
+
   it('soft-deletes the device on a DeviceNotRegistered receipt via devices.deactivate and marks the row', async () => {
     const row = makeRow({ id: 'dead-1', userDeviceId: 'dev-dead' })
     const em = makeEm([row], { providerKey: 'expo', organizationId: 'org-1', userId: null, credentialsRef: null }, [
       makeDevice({ id: 'dev-dead' }),
     ])
-    const { resolve, commandBus } = makeResolve({
+    const { resolve, commandBus, container } = makeResolve({
       checkReceipts: async () => [{ ticketId: 'ticket-1', unregistered: true }],
     })
 
-    const result = await checkPushReceipts(em as never, { tenantId: TENANT }, resolve as never, NOW)
+    const result = await checkPushReceipts(em as never, { tenantId: TENANT }, resolve as never, NOW, container)
 
     expect(result).toEqual({ checked: 1, unregistered: 1 })
     expect(commandBus.execute).toHaveBeenCalledWith(
@@ -193,11 +196,11 @@ describe('checkPushReceipts', () => {
     const em = makeEm([row], { providerKey: 'expo', organizationId: 'org-1', userId: null, credentialsRef: null }, [
       makeDevice({ id: 'dev-versioned' }),
     ])
-    const { resolve, commandBus } = makeResolve({
+    const { resolve, commandBus, container } = makeResolve({
       checkReceipts: async () => [{ ticketId: 'ticket-1', unregistered: true }],
     })
 
-    await checkPushReceipts(em as never, { tenantId: TENANT }, resolve as never, NOW)
+    await checkPushReceipts(em as never, { tenantId: TENANT }, resolve as never, NOW, container)
 
     expect(commandBus.execute).toHaveBeenCalledWith(
       'devices.user_devices.deactivate',
@@ -218,11 +221,11 @@ describe('checkPushReceipts', () => {
     const em = makeEm([row], { providerKey: 'expo', organizationId: 'org-1', userId: null, credentialsRef: null }, [
       makeDevice({ id: 'dev-rotated', pushToken: ROTATED_TOKEN }),
     ])
-    const { resolve, commandBus } = makeResolve({
+    const { resolve, commandBus, container } = makeResolve({
       checkReceipts: async () => [{ ticketId: 'ticket-1', unregistered: true }],
     })
 
-    const result = await checkPushReceipts(em as never, { tenantId: TENANT }, resolve as never, NOW)
+    const result = await checkPushReceipts(em as never, { tenantId: TENANT }, resolve as never, NOW, container)
 
     expect(result).toEqual({ checked: 1, unregistered: 0 })
     expect(commandBus.execute).not.toHaveBeenCalled()
@@ -240,11 +243,11 @@ describe('checkPushReceipts', () => {
     const em = makeEm([row], { providerKey: 'expo', organizationId: 'org-1', userId: null, credentialsRef: null }, [
       makeDevice(device),
     ])
-    const { resolve, commandBus } = makeResolve({
+    const { resolve, commandBus, container } = makeResolve({
       checkReceipts: async () => [{ ticketId: 'ticket-1', unregistered: true }],
     })
 
-    expect(await checkPushReceipts(em as never, { tenantId: TENANT }, resolve as never, NOW)).toEqual({
+    expect(await checkPushReceipts(em as never, { tenantId: TENANT }, resolve as never, NOW, container)).toEqual({
       checked: 1,
       unregistered: 0,
     })
@@ -257,11 +260,11 @@ describe('checkPushReceipts', () => {
     const em = makeEm([row], { providerKey: 'expo', organizationId: 'org-1', userId: null, credentialsRef: null }, [
       makeDevice({ id: 'dev-gone', deletedAt: new Date('2026-07-01T11:50:00.000Z') }),
     ])
-    const { resolve, commandBus } = makeResolve({
+    const { resolve, commandBus, container } = makeResolve({
       checkReceipts: async () => [{ ticketId: 'ticket-1', unregistered: true }],
     })
 
-    const result = await checkPushReceipts(em as never, { tenantId: TENANT }, resolve as never, NOW)
+    const result = await checkPushReceipts(em as never, { tenantId: TENANT }, resolve as never, NOW, container)
 
     expect(result).toEqual({ checked: 1, unregistered: 0 })
     expect(commandBus.execute).not.toHaveBeenCalled()
@@ -273,11 +276,11 @@ describe('checkPushReceipts', () => {
     const em = makeEm([row], { providerKey: 'expo', organizationId: 'org-1', userId: null, credentialsRef: null }, [
       makeDevice({ id: 'dev-empty', pushToken: '' }),
     ])
-    const { resolve, commandBus } = makeResolve({
+    const { resolve, commandBus, container } = makeResolve({
       checkReceipts: async () => [{ ticketId: 'ticket-1', unregistered: true }],
     })
 
-    const result = await checkPushReceipts(em as never, { tenantId: TENANT }, resolve as never, NOW)
+    const result = await checkPushReceipts(em as never, { tenantId: TENANT }, resolve as never, NOW, container)
 
     expect(result).toEqual({ checked: 1, unregistered: 0 })
     expect(commandBus.execute).not.toHaveBeenCalled()
@@ -289,11 +292,11 @@ describe('checkPushReceipts', () => {
     const em = makeEm([first, second], { providerKey: 'expo', organizationId: 'org-1', userId: null, credentialsRef: null }, [
       makeDevice({ id: 'dev-dup' }),
     ])
-    const { resolve, commandBus } = makeResolve({
+    const { resolve, commandBus, container } = makeResolve({
       checkReceipts: async (ids) => ids.map((ticketId) => ({ ticketId, unregistered: true })),
     })
 
-    const result = await checkPushReceipts(em as never, { tenantId: TENANT }, resolve as never, NOW)
+    const result = await checkPushReceipts(em as never, { tenantId: TENANT }, resolve as never, NOW, container)
 
     expect(result).toEqual({ checked: 2, unregistered: 1 })
     expect(commandBus.execute).toHaveBeenCalledTimes(1)
@@ -330,11 +333,11 @@ describe('checkPushReceipts', () => {
     const em = makeEm([stale, current], { providerKey: 'expo', organizationId: 'org-1', userId: null, credentialsRef: null }, [
       makeDevice({ id: 'dev-mix' }),
     ])
-    const { resolve, commandBus } = makeResolve({
+    const { resolve, commandBus, container } = makeResolve({
       checkReceipts: async (ids) => ids.map((ticketId) => ({ ticketId, unregistered: true })),
     })
 
-    const result = await checkPushReceipts(em as never, { tenantId: TENANT }, resolve as never, NOW)
+    const result = await checkPushReceipts(em as never, { tenantId: TENANT }, resolve as never, NOW, container)
 
     expect(result).toEqual({ checked: 2, unregistered: 1 })
     expect(commandBus.execute).toHaveBeenCalledTimes(1)
@@ -348,11 +351,11 @@ describe('checkPushReceipts', () => {
       if (entity === 'UserDevice') throw new Error('db down')
       return baseFind ? baseFind(entity, where, options) : []
     })
-    const { resolve, commandBus } = makeResolve({
+    const { resolve, commandBus, container } = makeResolve({
       checkReceipts: async () => [{ ticketId: 'ticket-1', unregistered: true }],
     })
 
-    await expect(checkPushReceipts(em as never, { tenantId: TENANT }, resolve as never, NOW)).rejects.toThrow('db down')
+    await expect(checkPushReceipts(em as never, { tenantId: TENANT }, resolve as never, NOW, container)).rejects.toThrow('db down')
 
     expect(commandBus.execute).not.toHaveBeenCalled()
     expect(em.flush).not.toHaveBeenCalled()
@@ -362,11 +365,11 @@ describe('checkPushReceipts', () => {
   it('keeps the device on a transient receipt (MessageRateExceeded) but marks the row checked', async () => {
     const row = makeRow({ id: 'rate-1' })
     const em = makeEm([row], { providerKey: 'expo', organizationId: 'org-1', userId: null, credentialsRef: null })
-    const { resolve, commandBus } = makeResolve({
+    const { resolve, commandBus, container } = makeResolve({
       checkReceipts: async () => [{ ticketId: 'ticket-1', unregistered: false }],
     })
 
-    const result = await checkPushReceipts(em as never, { tenantId: TENANT }, resolve as never, NOW)
+    const result = await checkPushReceipts(em as never, { tenantId: TENANT }, resolve as never, NOW, container)
 
     expect(result).toEqual({ checked: 1, unregistered: 0 })
     expect(commandBus.execute).not.toHaveBeenCalled()
@@ -378,9 +381,9 @@ describe('checkPushReceipts', () => {
     const row = makeRow({ id: 'done-1', providerResponse: { externalMessageId: 'ticket-1', receiptChecked: true } })
     const em = makeEm([row], { providerKey: 'expo', organizationId: 'org-1', userId: null, credentialsRef: null })
     const checkReceipts = jest.fn(async () => [] as ReceiptOutcome[])
-    const { resolve } = makeResolve({ checkReceipts })
+    const { resolve, container } = makeResolve({ checkReceipts })
 
-    const result = await checkPushReceipts(em as never, { tenantId: TENANT }, resolve as never, NOW)
+    const result = await checkPushReceipts(em as never, { tenantId: TENANT }, resolve as never, NOW, container)
 
     expect(result).toEqual({ checked: 0, unregistered: 0 })
     expect(checkReceipts).not.toHaveBeenCalled()
@@ -390,9 +393,9 @@ describe('checkPushReceipts', () => {
     const row = makeRow({ id: 'fresh-1', sentAt: TOO_FRESH })
     const em = makeEm([row], { providerKey: 'expo', organizationId: 'org-1', userId: null, credentialsRef: null })
     const checkReceipts = jest.fn(async () => [] as ReceiptOutcome[])
-    const { resolve } = makeResolve({ checkReceipts })
+    const { resolve, container } = makeResolve({ checkReceipts })
 
-    const result = await checkPushReceipts(em as never, { tenantId: TENANT }, resolve as never, NOW)
+    const result = await checkPushReceipts(em as never, { tenantId: TENANT }, resolve as never, NOW, container)
 
     expect(result).toEqual({ checked: 0, unregistered: 0 })
     expect(checkReceipts).not.toHaveBeenCalled()
@@ -414,9 +417,9 @@ describe('checkPushReceipts', () => {
     const fresh = makeRow({ id: 'unchecked-1', sentAt: IN_WINDOW, providerResponse: providerResponse() })
     const em = makeEm([...backlog, fresh], { providerKey: 'expo', organizationId: 'org-1', userId: null, credentialsRef: null })
     const checkReceipts = jest.fn(async (ids: string[]) => ids.map((ticketId) => ({ ticketId, unregistered: false })))
-    const { resolve } = makeResolve({ checkReceipts })
+    const { resolve, container } = makeResolve({ checkReceipts })
 
-    const result = await checkPushReceipts(em as never, { tenantId: TENANT }, resolve as never, NOW)
+    const result = await checkPushReceipts(em as never, { tenantId: TENANT }, resolve as never, NOW, container)
 
     expect(result).toEqual({ checked: 1, unregistered: 0 })
     expect(checkReceipts).toHaveBeenCalledWith(['ticket-1'], expect.anything())
@@ -427,11 +430,79 @@ describe('checkPushReceipts', () => {
     const row = makeRow({ id: 'fcm-1', provider: 'fcm' })
     const em = makeEm([row], { providerKey: 'fcm', organizationId: 'org-1', userId: null, credentialsRef: null })
     // Registry returns a plain send-only adapter (no checkReceipts).
-    const { resolve } = makeResolve({ channelAdapterRegistry: { get: () => ({ sendMessage: jest.fn() }) } })
+    const { resolve, container } = makeResolve({ channelAdapterRegistry: { get: () => ({ sendMessage: jest.fn() }) } })
 
-    const result = await checkPushReceipts(em as never, { tenantId: TENANT }, resolve as never, NOW)
+    const result = await checkPushReceipts(em as never, { tenantId: TENANT }, resolve as never, NOW, container)
 
     expect(result).toEqual({ checked: 0, unregistered: 0 })
     expect(em.findOne).not.toHaveBeenCalled()
   })
+})
+
+
+it('forwards the receipt container and token generation through actual command admission', async () => {
+  const commandId = 'devices.user_devices.deactivate'
+  const previous = commandRegistry.get(commandId)
+  commandRegistry.unregister(commandId)
+  clearMemoryCommandOperationStore()
+  const row = makeRow({ id: 'actual-receipt', userDeviceId: 'device-1' })
+  const em = makeEm([row], { providerKey: 'expo', organizationId: 'org-1', userId: null, credentialsRef: null })
+  const context = makeResolve({ checkReceipts: async () => [{ ticketId: 'ticket-1', unregistered: true }] })
+  const seen: CommandRuntimeContext[] = []
+  const effect = jest.fn(async () => undefined)
+  context.container.register({ commandBus: asValue(new CommandBus()), em: asValue(em), dataEngine: asValue({ flushOrmEntityChanges: async () => undefined, drainPendingOrmEntityChanges: () => [] }) })
+  registerCommand({
+    id: commandId,
+    async execute(input: unknown, ctx: CommandRuntimeContext) {
+      expect(input).toMatchObject({ id: 'device-1', tenantId: TENANT, organizationId: 'org-1', expectedPushToken: { hash: createHash('sha256').update(CURRENT_TOKEN).digest('hex'), updatedAt: TOKEN_VERSION } })
+      seen.push(ctx)
+      await effect()
+      return {}
+    },
+  })
+  try {
+    await checkPushReceipts(em as never, { tenantId: TENANT }, context.resolve, NOW, context.container)
+    expect(effect).toHaveBeenCalledTimes(1)
+    expect(seen).toHaveLength(1)
+    expect(seen[0].container).toBe(context.container)
+    expect(seen[0]).toMatchObject({ auth: null, systemActor: true, tenantId: TENANT, selectedOrganizationId: 'org-1', organizationIds: ['org-1'] })
+    expect((row.providerResponse as Record<string, unknown>).receiptChecked).toBe(true)
+  } finally {
+    commandRegistry.unregister(commandId)
+    if (previous) registerCommand(previous)
+    clearMemoryCommandOperationStore()
+  }
+})
+
+it('preserves original 4-arg checkPushReceipts deactivation when container is omitted', async () => {
+  const commandId = 'devices.user_devices.deactivate'
+  const previous = commandRegistry.get(commandId)
+  commandRegistry.unregister(commandId)
+  clearMemoryCommandOperationStore()
+  const row = makeRow({ id: 'legacy-receipt', userDeviceId: 'device-1' })
+  const em = makeEm([row], { providerKey: 'expo', organizationId: 'org-1', userId: null, credentialsRef: null })
+  const context = makeResolve({ checkReceipts: async () => [{ ticketId: 'ticket-1', unregistered: true }] })
+  const seen: CommandRuntimeContext[] = []
+  const effect = jest.fn(async () => undefined)
+  context.container.register({ commandBus: asValue(new CommandBus()), em: asValue(em), dataEngine: asValue({ flushOrmEntityChanges: async () => undefined, drainPendingOrmEntityChanges: () => [] }) })
+  registerCommand({
+    id: commandId,
+    async execute(input: unknown, ctx: CommandRuntimeContext) {
+      expect(input).toMatchObject({ id: 'device-1', tenantId: TENANT, organizationId: 'org-1' })
+      seen.push(ctx)
+      await effect()
+      return {}
+    },
+  })
+  try {
+    await checkPushReceipts(em as never, { tenantId: TENANT }, context.resolve, NOW)
+    expect(effect).toHaveBeenCalledTimes(1)
+    expect(seen).toHaveLength(1)
+    expect(seen[0]).toMatchObject({ auth: null, systemActor: true, tenantId: TENANT, selectedOrganizationId: 'org-1', organizationIds: ['org-1'] })
+    expect((row.providerResponse as Record<string, unknown>).receiptChecked).toBe(true)
+  } finally {
+    commandRegistry.unregister(commandId)
+    if (previous) registerCommand(previous)
+    clearMemoryCommandOperationStore()
+  }
 })
