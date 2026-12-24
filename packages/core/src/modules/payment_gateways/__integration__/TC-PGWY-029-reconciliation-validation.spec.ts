@@ -189,7 +189,7 @@ test.describe('TC-PGWY-029: Capture reconciliation amount validation', () => {
       const plAmountField = page.locator('[data-crud-field-id="refundAmount"]')
       const plTimeInput = page.getByLabel(/Czas ostatecznego rozliczenia/)
       const plCheckbox = page.getByRole('checkbox', { name: /Sprawdzono/ })
-      const plSubmitButton = page.getByRole('button', { name: 'Zapisz potwierdzony zwrot' })
+      const plSubmitButton = page.locator('form').getByRole('button', { name: 'Zapisz potwierdzony zwrot' })
 
       await plRefInput.fill(`ZWROT-${randomUUID().slice(0, 8)}`)
       await plTimeInput.fill(confirmedAt)
@@ -222,7 +222,7 @@ test.describe('TC-PGWY-029: Capture reconciliation amount validation', () => {
       const enAmountField = page.locator('[data-crud-field-id="refundAmount"]')
       const enTimeInput = page.getByLabel(/Final settlement time/)
       const enCheckbox = page.getByRole('checkbox', { name: /verified/i })
-      const enSubmitButton = page.getByRole('button', { name: 'Record confirmed refund' })
+      const enSubmitButton = page.locator('form').getByRole('button', { name: 'Record confirmed refund' })
 
       await enRefInput.fill(`REF-${randomUUID().slice(0, 8)}`)
       await enTimeInput.fill(confirmedAt)

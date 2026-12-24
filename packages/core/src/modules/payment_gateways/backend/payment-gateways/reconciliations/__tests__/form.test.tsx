@@ -42,6 +42,10 @@ beforeEach(() => {
   })
 })
 
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
 async function showForm(localeDict: Record<string, string> = dictionary) {
   const view = renderWithProviders(<ReconciliationsPage />, {
     dict: {
@@ -52,14 +56,14 @@ async function showForm(localeDict: Record<string, string> = dictionary) {
     },
   })
   fireEvent.click(await screen.findByText(row.id))
-  const refundRefPattern = new RegExp(localeDict['payment_gateways.reconciliation.refundReference'])
+  const refundRefPattern = new RegExp(escapeRegExp(localeDict['payment_gateways.reconciliation.refundReference']))
   await screen.findByLabelText(refundRefPattern)
   return view
 }
 
 async function fillEvidence(localeDict: Record<string, string> = dictionary) {
-  fireEvent.change(screen.getByLabelText(new RegExp(localeDict['payment_gateways.reconciliation.refundReference'])), { target: { value: 'fixture-receipt' } })
-  fireEvent.change(screen.getByLabelText(new RegExp(localeDict['payment_gateways.reconciliation.confirmedAt'].replace(/[()]/g, '\\$&'))), { target: { value: new Date(Date.now() - 1000).toISOString() } })
+  fireEvent.change(screen.getByLabelText(new RegExp(escapeRegExp(localeDict['payment_gateways.reconciliation.refundReference']))), { target: { value: 'fixture-receipt' } })
+  fireEvent.change(screen.getByLabelText(new RegExp(escapeRegExp(localeDict['payment_gateways.reconciliation.confirmedAt']))), { target: { value: new Date(Date.now() - 1000).toISOString() } })
   fireEvent.click(screen.getByRole('checkbox'))
 }
 
