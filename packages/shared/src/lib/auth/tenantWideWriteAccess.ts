@@ -1,6 +1,5 @@
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+import { CrudHttpError } from '../crud/errors'
+import { resolveTranslations } from '../i18n/server'
 
 /**
  * Tenant-wide settings writes require the manage feature for every organization
@@ -11,7 +10,17 @@ import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacS
  * are also out of this check.
  */
 
-type RbacLike = Pick<RbacService, 'resolveFeatureOrganizationAccess'>
+type FeatureOrganizationAccess = {
+  unrestricted: boolean
+}
+
+type RbacLike = {
+  resolveFeatureOrganizationAccess: (
+    userId: string,
+    features: readonly string[],
+    input: { tenantId: string | null },
+  ) => Promise<FeatureOrganizationAccess>
+}
 
 export type TenantWideWriteAccessInput = {
   container: { resolve: <T = unknown>(name: string) => T }

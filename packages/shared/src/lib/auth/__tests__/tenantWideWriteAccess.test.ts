@@ -1,7 +1,7 @@
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError } from '../../crud/errors'
 import { requireTenantWideWriteAccess } from '../tenantWideWriteAccess'
 
-jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+jest.mock('../../i18n/server', () => ({
   resolveTranslations: jest.fn(async () => ({
     translate: (_key: string, fallback?: string) => fallback ?? _key,
   })),

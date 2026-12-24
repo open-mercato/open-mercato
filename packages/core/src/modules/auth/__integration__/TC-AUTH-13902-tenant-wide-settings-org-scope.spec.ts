@@ -24,6 +24,8 @@ export const integrationMeta = {
     'configs',
     'translations',
     'entities',
+    'record_locks',
+    'branding_profiles',
   ],
 }
 

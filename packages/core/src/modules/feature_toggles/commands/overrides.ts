@@ -21,7 +21,7 @@ import {
 import { isNotYetSavedVersion } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { getUniqueViolationConstraint } from '@open-mercato/shared/lib/db/pg-errors'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
-import { requireTenantWideWriteAccess } from '@open-mercato/core/modules/auth/lib/tenantWideWriteAccess'
+import { requireTenantWideWriteAccess } from '@open-mercato/shared/lib/auth/tenantWideWriteAccess'
 
 type OverrideSnapshot = {
   id: string | null
