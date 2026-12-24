@@ -34,7 +34,15 @@ async function translatedError(key: string, fallback: string): Promise<string> {
   try {
     const { translate } = await resolveTranslations()
     return translate(key, fallback)
-  } catch {
+  } catch (error) {
+    try {
+      getTelemetryRuntime()?.reportError(error, {
+        module: 'agent_orchestrator',
+        code: 'agent_orchestrator.workflow_start_translation_failed',
+      })
+    } catch {
+      // Telemetry failures must never prevent a fail-closed authorization refusal.
+    }
     return fallback
   }
 }
@@ -104,7 +112,7 @@ export async function authorizeProcessWorkflowStart(
     }
   }
 
-  const em = (ctx.container.resolve('em') as EntityManager).fork()
+  const em = ctx.container.resolve('em') as EntityManager
   const definition = await findWorkflowDefinition(em, {
     workflowId,
     tenantId,

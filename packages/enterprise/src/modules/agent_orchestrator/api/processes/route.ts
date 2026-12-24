@@ -108,6 +108,7 @@ async function authorizeProcessWrite(
     organizationId: string
     workflowMode: ProcessWorkflowMode
     workflowId: string | null
+    currentWorkflowId?: string | null
     singleAgent?: ProcessSingleAgent | null
     milestones?: ProcessDefinition['milestones']
     enabled: boolean
@@ -167,7 +168,8 @@ async function authorizeProcessWrite(
     return { resolvedGrantedFeatures: requestedGrant }
   }
 
-  if (input.workflowId) {
+  const bindingChanged = Boolean(input.workflowId) && input.workflowId !== (input.currentWorkflowId ?? null)
+  if (bindingChanged && input.workflowId) {
     const startFailure = await authorizeProcessWorkflowStart(ctx, input.workflowId)
     if (startFailure) throw new CrudHttpError(startFailure.status, startFailure.body)
   }
@@ -489,6 +491,7 @@ const crud = makeCrudRoute<
         organizationId: row.organizationId,
         workflowMode: binding.workflowMode,
         workflowId: binding.workflowId ?? row.workflowId,
+        currentWorkflowId: row.workflowId,
         singleAgent: input.singleAgent,
         milestones: nextMilestones,
         enabled: nextEnabled,

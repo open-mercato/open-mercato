@@ -20,7 +20,7 @@ function makeCtx(input: {
     selectedOrganizationId: 'org-1',
     container: {
       resolve: (token: string) => {
-        if (token === 'em') return { fork: () => ({}) }
+        if (token === 'em') return {}
         if (token !== 'rbacService') throw new Error(`unexpected resolve(${token})`)
         if (input.rbacAvailable === false) throw new Error('[internal] rbacService not registered')
         return {
