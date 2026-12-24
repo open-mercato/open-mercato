@@ -39,7 +39,7 @@
 | 4 | 4.5 | Clean stale OpenCode and submit_outcome comments in core workflows | inline | done | e5ec9ae8602 |
 | 5 | 5.1 | Update CLI agent-files generator to drop OpenCode output and gate artifact/files | inline | done | 15daf00cd18 |
 | 5 | 5.2 | Update CLI agent-files tests and enterprise FileAgentDescriptor test literals | inline | done | f239518dbd0 |
-| 5 | 5.3 | Rewrite agent_examples markdowns in app and template and run yarn generate | inline | done | pending |
+| 5 | 5.3 | Rewrite agent_examples markdowns in app and template and run yarn generate | inline | done | 771a3aa9eb4 |
 | 6 | 6.1 | Delete docker/opencode, dev-docker-availability, and opencode.jsonc test case | inline | todo | — |
 | 6 | 6.2 | Remove opencode service and env vars from starter and root Docker compose files | inline | todo | — |
 | 6 | 6.3 | Remove opencode service and agents profile from create-app template compose and infra | inline | todo | — |
