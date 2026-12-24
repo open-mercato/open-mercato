@@ -184,8 +184,33 @@ describe('messages.messages.update_draft command send transition', () => {
     )
   })
 
+<<<<<<< HEAD
   it('routes the saved content through the mailbox and marks the same draft sent', async () => {
     const { command, draft, emFork, ctx } = createHarness({
+=======
+  it('keeps an older draft editable until a stored action commandId is removed (#13916)', async () => {
+    const action = { id: 'ok', label: 'Got it', commandId: 'staff.leave-requests.accept', isTerminal: true }
+    const { command, draft, emFork, ctx } = createHarness(
+      { actionData: { actions: [action] } },
+      [{ recipientUserId, recipientType: 'to', deletedAt: null }],
+    )
+
+    await expect(command.execute(updateInput(), ctx)).rejects.toMatchObject({ status: 409 })
+    expect(draft.isDraft).toBe(true)
+    expect(draft.actionData).toEqual({ actions: [action] })
+    expect(emFork.flush).not.toHaveBeenCalled()
+    expect(emitMessagesEventMock).not.toHaveBeenCalled()
+
+    const linkOnlyAction = { id: 'ok', label: 'Got it', href: '/backend/messages', isTerminal: true }
+    await expect(command.execute(updateInput({ actionData: { actions: [linkOnlyAction] } }), ctx))
+      .resolves.toEqual({ ok: true, id: messageId })
+    expect(draft.isDraft).toBe(false)
+    expect(draft.actionData).toEqual({ actions: [linkOnlyAction] })
+  })
+
+  it('hands the sent draft to the mailbox after the flip', async () => {
+    const { command, draft, ctx } = createHarness({
+>>>>>>> 36555db4a7 (fix(messages): restrict action commands to message types and visible objects (#13916) (#14217))
       visibility: 'public',
       externalEmail: 'customer@example.com',
       bodyFormat: 'markdown',
