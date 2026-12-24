@@ -64,8 +64,9 @@ export async function GET(req: NextRequest, ctx?: { auth?: AuthContext | null })
   }
 
   try {
-    const mcpUrl = process.env.MCP_URL ?? `http://localhost:${process.env.MCP_DEV_PORT ?? '3001'}`
-    const meilisearchHost = process.env.MEILISEARCH_HOST ?? null
+    const mcpUrl =
+      process.env.MCP_URL?.trim() || `http://localhost:${process.env.MCP_DEV_PORT?.trim() || '3001'}`
+    const meilisearchHost = process.env.MEILISEARCH_HOST?.trim() || null
     const [mcpHealth, search] = await Promise.all([
       checkMcpHealth(mcpUrl),
       checkSearchHealth(meilisearchHost),

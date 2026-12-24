@@ -33,7 +33,6 @@
   "agent_examples.companyResearch.size.midMarket": "Mediana empresa",
   "agent_examples.companyResearch.size.small": "Pequeña empresa",
   "agent_examples.companyResearch.size.unknown": "Desconocido",
-  "agent_examples.companyResearch.tool.finalize": "Finalizando la evaluación",
   "agent_examples.companyResearch.tool.score": "Puntuando al cliente potencial",
   "agent_examples.companyResearch.tool.skill": "Cargando la guía de actuación",
   "agent_examples.companyResearch.tool.subagent": "Consultando al estimador de ingresos",

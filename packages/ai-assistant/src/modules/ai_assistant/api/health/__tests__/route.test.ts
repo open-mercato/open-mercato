@@ -110,6 +110,36 @@ describe('GET /api/ai_assistant/health', () => {
     })
   })
 
+  it('treats blank MCP_URL, MCP_DEV_PORT, and MEILISEARCH_HOST env values as unset', async () => {
+    process.env.MCP_URL = '   '
+    process.env.MCP_DEV_PORT = ''
+    process.env.MEILISEARCH_HOST = '  '
+    const dispose = jest.fn(async () => undefined)
+    const isStrategyAvailable = jest.fn(async () => false)
+    jest.mocked(createRequestContainer).mockResolvedValueOnce({
+      resolve: jest.fn(() => ({ isStrategyAvailable })),
+      dispose,
+    } as never)
+    jest.mocked(checkMcpHealth).mockResolvedValueOnce({ healthy: false })
+
+    const request = new NextRequest('https://app.example.test/api/ai_assistant/health')
+    const response = await GET(request)
+
+    expect(response.status).toBe(200)
+    expect(checkMcpHealth).toHaveBeenCalledWith('http://localhost:3001')
+    expect(await response.json()).toEqual({
+      status: 'ok',
+      healthy: true,
+      mcpUrl: 'http://localhost:3001',
+      mcpHealth: { healthy: false },
+      search: {
+        available: false,
+        driver: null,
+        url: null,
+      },
+    })
+  })
+
   it('keeps the health error envelope and reports a synthetic failure', async () => {
     const error = new Error('Synthetic health check diagnostic')
     const reportError = jest.fn()

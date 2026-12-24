@@ -282,6 +282,7 @@ describe('resolveExtractionProviderId — registry-backed resolution and loud fa
     'REQUESTY_API_KEY',
     'AZURE_OPENAI_API_KEY',
     'OLLAMA_BASE_URL',
+    'LM_STUDIO_API_KEY',
     'LM_STUDIO_BASE_URL',
     'LITELLM_BASE_URL',
   ] as const
@@ -325,6 +326,14 @@ describe('resolveExtractionProviderId — registry-backed resolution and loud fa
 
   it('throws loudly when no provider is configured', () => {
     expect(() => llmProvider.resolveExtractionProviderId()).toThrow(/OM_AI_PROVIDER/)
+  })
+
+  it('normalizes snake_case provider aliases in resolveExtractionProviderId and createStructuredModel', async () => {
+    process.env.OM_AI_PROVIDER = 'lm_studio'
+    process.env.LM_STUDIO_API_KEY = 'sk-lm-test'
+    expect(llmProvider.resolveExtractionProviderId()).toBe('lm-studio')
+    const model = await llmProvider.createStructuredModel('lm_studio', 'sk-lm-test', 'local-model')
+    expect(model).toBeDefined()
   })
 
   it('creates structured models through llmProviderRegistry for any registered provider', async () => {

@@ -6,6 +6,7 @@ import {
   type AiModelFactory,
 } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/model-factory'
 import { llmProviderRegistry } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/llm-registry'
+import { canonicalProviderId } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/model-allowlist'
 import { joinProviderModel } from '@open-mercato/shared/lib/ai/model-id'
 import { extractionOutputSchema } from '../data/validators'
 
@@ -29,7 +30,9 @@ function asAiModel(model: unknown): AiModel {
 export function resolveExtractionProviderId(): string {
   const explicit = (process.env.OM_AI_PROVIDER ?? '').trim().toLowerCase()
   if (explicit.length > 0) {
-    const provider = llmProviderRegistry.get(explicit)
+    const knownProviderIds = llmProviderRegistry.list().map((entry) => entry.id)
+    const canonical = canonicalProviderId(explicit, knownProviderIds) ?? explicit
+    const provider = llmProviderRegistry.get(canonical)
     if (!provider) {
       throw new Error(
         `OM_AI_PROVIDER="${explicit}" is not a registered LLM provider. ` +
@@ -63,7 +66,9 @@ export async function createStructuredModel(
   modelId: string,
 ): Promise<AiModel> {
   const normalized = providerId.trim().toLowerCase()
-  const provider = llmProviderRegistry.get(normalized)
+  const knownProviderIds = llmProviderRegistry.list().map((entry) => entry.id)
+  const canonical = canonicalProviderId(normalized, knownProviderIds) ?? normalized
+  const provider = llmProviderRegistry.get(canonical)
   if (!provider) {
     throw new Error(`Unsupported provider: ${providerId}`)
   }

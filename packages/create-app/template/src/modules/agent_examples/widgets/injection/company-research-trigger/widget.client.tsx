@@ -327,7 +327,7 @@ export default function CompanyResearchTriggerWidget({ context, data }: CompanyR
         return t('agent_examples.companyResearch.tool.score', 'Scoring the prospect')
       case 'load_skill':
         return t('agent_examples.companyResearch.tool.skill', 'Loading the playbook')
-      case 'task':
+      case 'delegate_agent':
         return t('agent_examples.companyResearch.tool.subagent', 'Consulting the revenue estimator')
       default:
         return tool

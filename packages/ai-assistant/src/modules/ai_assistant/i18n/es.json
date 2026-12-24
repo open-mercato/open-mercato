@@ -694,7 +694,7 @@
   "ai_assistant.settings.mcpConfigTitle": "Configuración del servidor MCP",
   "ai_assistant.settings.mcpKeyConfigured": "Clave de API MCP configurada",
   "ai_assistant.settings.mcpKeyMissing": "Clave de API MCP no configurada",
-  "ai_assistant.settings.mcpToolsCount": "{{count}} herramientas disponibles",
+  "ai_assistant.settings.mcpToolsCount": "herramientas",
   "ai_assistant.settings.mcpToolsTitle": "Herramientas MCP",
   "ai_assistant.settings.meilisearchNote": "Meilisearch potencia la búsqueda híbrida para herramientas de búsqueda de IA.",
   "ai_assistant.settings.modelColumn": "Modelo",

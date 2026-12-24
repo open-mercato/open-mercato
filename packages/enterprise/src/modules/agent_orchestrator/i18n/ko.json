@@ -1280,7 +1280,6 @@
   "agent_orchestrator.playground.connections.refresh": "연결 다시 확인",
   "agent_orchestrator.playground.connections.tools": "도구 {count}개",
   "agent_orchestrator.playground.connections.unknown": "상태 알 수 없음",
-  "agent_orchestrator.playground.connections.version": "버전 {version}",
   "agent_orchestrator.playground.error": "에이전트 실행에 실패했습니다.",
   "agent_orchestrator.playground.eval.actual": "실제",
   "agent_orchestrator.playground.eval.assertions": "이 실행의 검증 조건",

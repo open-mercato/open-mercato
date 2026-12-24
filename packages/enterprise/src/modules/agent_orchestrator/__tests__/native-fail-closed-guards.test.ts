@@ -67,9 +67,18 @@ describe('native fail-closed guards for artifact and file plane', () => {
       }),
     ).toThrow(/files\.enabled/i)
     expect(getAgentEntry('test.file_plane_blocked')).toBeUndefined()
+    expect(() =>
+      registerFileAgent({
+        ...baseEntry,
+        id: 'test.file_unsupported_runtime_blocked',
+        resultKind: 'research',
+        runtime: 'opencode' as unknown as AgentRegistryEntry['runtime'],
+      }),
+    ).toThrow(/unsupported runtime/i)
+    expect(getAgentEntry('test.file_unsupported_runtime_blocked')).toBeUndefined()
   })
 
-  it('rejects native artifact and files.enabled entries fail-closed in agentRuntime.run() with AgentRuntimeUnsupportedError', async () => {
+  it('rejects native artifact, files.enabled, and unsupported runtime entries fail-closed in agentRuntime.run() with AgentRuntimeUnsupportedError', async () => {
     const entryArtifact: AgentRegistryEntry = {
       id: 'test.runtime_artifact_guard',
       moduleId: 'test',
@@ -96,6 +105,15 @@ describe('native fail-closed guards for artifact and file plane', () => {
     registerFileAgent(entryFiles)
     entryFiles.files = { enabled: true }
 
+    const entryUnsupportedRuntime: AgentRegistryEntry = {
+      ...entryArtifact,
+      id: 'test.runtime_unknown_guard',
+      resultKind: 'research',
+      files: undefined,
+    }
+    registerFileAgent(entryUnsupportedRuntime)
+    entryUnsupportedRuntime.runtime = 'opencode' as unknown as AgentRegistryEntry['runtime']
+
     const runtime = new AgentRuntimeService({
       container: { resolve: jest.fn() } as never,
       commandBus: { execute: jest.fn() } as never,
@@ -112,6 +130,11 @@ describe('native fail-closed guards for artifact and file plane', () => {
     expect(filesErr).toBeInstanceOf(AgentRuntimeUnsupportedError)
     expect(isAgentRuntimeUnsupportedError(filesErr)).toBe(true)
     expect(filesErr.code).toBe('agent_runtime_unsupported')
+
+    const runtimeErr = await runtime.run('test.runtime_unknown_guard', {}, ctx).catch((err) => err)
+    expect(runtimeErr).toBeInstanceOf(AgentRuntimeUnsupportedError)
+    expect(isAgentRuntimeUnsupportedError(runtimeErr)).toBe(true)
+    expect(runtimeErr.code).toBe('agent_runtime_unsupported')
   })
 })
 

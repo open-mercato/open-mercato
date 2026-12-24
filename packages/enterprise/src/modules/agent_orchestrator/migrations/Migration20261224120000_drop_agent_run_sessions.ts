@@ -21,16 +21,13 @@ export class Migration20261224120000_drop_agent_run_sessions extends Migration {
 
   override down(): void {
     this.addSql(
-      `create table if not exists "agent_run_sessions" ("id" uuid not null default gen_random_uuid(), "session_token" varchar(100) not null, "agent_id" varchar(100) not null, "run_id" uuid null, "tenant_id" uuid not null, "organization_id" uuid not null, "outcome" jsonb null, "status" varchar(20) not null default 'pending', "expires_at" timestamptz null, "created_at" timestamptz not null, "updated_at" timestamptz not null, primary key ("id"));`,
+      `create table if not exists "agent_run_sessions" ("id" uuid not null default gen_random_uuid(), "session_token" varchar(100) not null, "agent_id" varchar(100) not null, "run_id" uuid null, "tenant_id" uuid not null, "organization_id" uuid not null, "outcome" jsonb null, "status" varchar(20) not null default 'pending', "expires_at" timestamptz null, "created_at" timestamptz not null, "updated_at" timestamptz not null, primary key ("id"), constraint "agent_run_sessions_session_token_unique" unique ("session_token"));`,
     )
     this.addSql(
-      `alter table "agent_run_sessions" add constraint "agent_run_sessions_session_token_unique" unique ("session_token");`,
+      `create index if not exists "agent_run_sessions_tenant_org_idx" on "agent_run_sessions" ("tenant_id", "organization_id");`,
     )
     this.addSql(
-      `create index "agent_run_sessions_tenant_org_idx" on "agent_run_sessions" ("tenant_id", "organization_id");`,
-    )
-    this.addSql(
-      `create index "agent_run_sessions_expires_at_idx" on "agent_run_sessions" ("expires_at") where "expires_at" is not null;`,
+      `create index if not exists "agent_run_sessions_expires_at_idx" on "agent_run_sessions" ("expires_at") where "expires_at" is not null;`,
     )
     this.addSql(
       buildEncryptionMapBackfillSql({

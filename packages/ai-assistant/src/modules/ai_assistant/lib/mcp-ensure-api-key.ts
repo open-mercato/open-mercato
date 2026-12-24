@@ -1,4 +1,5 @@
-import { promises as fs } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { constants, promises as fs } from 'node:fs'
 import { dirname } from 'node:path'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
@@ -48,13 +49,47 @@ async function readSecretFile(filePath: string): Promise<string | null> {
 
 async function writeSecretFile(filePath: string, secret: string): Promise<void> {
   await fs.mkdir(dirname(filePath), { recursive: true })
-  const tmpPath = `${filePath}.tmp`
+  const tmpPath = `${filePath}.${randomUUID()}.tmp`
   // Owner-only 0600: both `app` and `mcp` run as matching UIDs (user: "0" in
   // shipped compose.fullapp*.yml; custom non-root deployments should run them
   // under matching UIDs). Only the `app` and `mcp` processes read this file.
-  await fs.writeFile(tmpPath, `${secret}\n`, { mode: 0o600 })
-  await fs.rename(tmpPath, filePath)
-  await fs.chmod(filePath, 0o600)
+  const handle = await fs.open(tmpPath, 'wx', 0o600)
+  try {
+    try {
+      if (process.getuid) await handle.chmod(0o600)
+      await handle.writeFile(`${secret}\n`, 'utf8')
+    } finally {
+      await handle.close()
+    }
+    await fs.rename(tmpPath, filePath)
+  } finally {
+    await fs.rm(tmpPath, { force: true })
+  }
+}
+
+async function tightenSecretFilePermissions(filePath: string): Promise<void> {
+  if (!process.getuid) return
+  const entry = await fs.lstat(filePath)
+  if (!entry.isFile()) {
+    logger.warn('Refusing to chmod non-regular MCP API key path; continuing with valid key', {
+      filePath,
+    })
+    return
+  }
+  if ((entry.mode & 0o7777) === 0o600) return
+  const handle = await fs.open(filePath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  try {
+    const opened = await handle.stat()
+    if (opened.dev !== entry.dev || opened.ino !== entry.ino || !opened.isFile()) {
+      logger.warn('Refusing to chmod replaced MCP API key path; continuing with valid key', {
+        filePath,
+      })
+      return
+    }
+    await handle.chmod(0o600)
+  } finally {
+    await handle.close()
+  }
 }
 
 /**
@@ -78,14 +113,14 @@ export async function ensureMcpApiKey(options: EnsureMcpApiKeyOptions): Promise<
     // legacy 0644 volumes) without rejecting a valid key on read-only or
     // other-owner mounts (EROFS/EPERM).
     try {
-      await fs.chmod(options.filePath, 0o600)
+      await tightenSecretFilePermissions(options.filePath)
     } catch (error) {
       logger.warn(
+        'Could not tighten existing MCP API key file permissions to 0600; continuing with valid key',
         {
           filePath: options.filePath,
           error: error instanceof Error ? error.message : String(error),
         },
-        'Could not tighten existing MCP API key file permissions to 0600; continuing with valid key',
       )
     }
     return { status: 'valid', keyId: existingKey.id, keyPrefix: existingKey.keyPrefix }

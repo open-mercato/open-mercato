@@ -1280,7 +1280,6 @@
   "agent_orchestrator.playground.connections.refresh": "Volver a comprobar conexiones",
   "agent_orchestrator.playground.connections.tools": "{count} herramientas",
   "agent_orchestrator.playground.connections.unknown": "Estado desconocido",
-  "agent_orchestrator.playground.connections.version": "Versión {version}",
   "agent_orchestrator.playground.error": "La ejecución del agente falló.",
   "agent_orchestrator.playground.eval.actual": "Real",
   "agent_orchestrator.playground.eval.assertions": "Reglas aplicadas a esta ejecución",

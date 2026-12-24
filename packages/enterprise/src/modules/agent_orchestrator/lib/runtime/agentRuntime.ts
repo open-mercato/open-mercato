@@ -72,6 +72,11 @@ export class AgentRuntimeService {
     await enforceAgentInvocable(this.container, entry, ctx)
     if (entry.runtime === 'external') {
       assertExternalRunAllowed(agentId, entry.externalRunner, ctx)
+    } else if (entry.runtime !== 'native') {
+      throw new AgentRuntimeUnsupportedError(
+        agentId,
+        `runtime '${String(entry.runtime)}' is not supported; expected 'native' or 'external'`,
+      )
     } else if (entry.resultKind === 'artifact' || entry.files?.enabled) {
       throw new AgentRuntimeUnsupportedError(
         agentId,

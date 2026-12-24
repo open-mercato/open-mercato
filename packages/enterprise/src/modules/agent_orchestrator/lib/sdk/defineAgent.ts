@@ -487,6 +487,11 @@ export function registerFileAgent(entry: AgentRegistryEntry): void {
   if (registry.has(entry.id)) {
     throw new Error(`[internal] duplicate agent id "${entry.id}"`)
   }
+  if (entry.runtime !== 'native' && entry.runtime !== 'external') {
+    throw new Error(
+      `[internal] agent "${entry.id}" cannot register on unsupported runtime '${String(entry.runtime)}'; expected 'native' or 'external'`,
+    )
+  }
   if (entry.runtime !== 'external' && (entry.resultKind === 'artifact' || entry.files?.enabled)) {
     throw new Error(
       `[internal] agent "${entry.id}" cannot register on runtime '${entry.runtime}' with ${

@@ -33,7 +33,6 @@
   "agent_examples.companyResearch.size.midMarket": "Mid-market",
   "agent_examples.companyResearch.size.small": "Small",
   "agent_examples.companyResearch.size.unknown": "Unknown",
-  "agent_examples.companyResearch.tool.finalize": "Finalizing the assessment",
   "agent_examples.companyResearch.tool.score": "Scoring the prospect",
   "agent_examples.companyResearch.tool.skill": "Loading the playbook",
   "agent_examples.companyResearch.tool.subagent": "Consulting the revenue estimator",

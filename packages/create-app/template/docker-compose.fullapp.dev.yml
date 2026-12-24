@@ -221,8 +221,6 @@ services:
   # different entrypoint. It waits for the app over HTTP, provisions its own API
   # key into the shared volume, then serves Streamable HTTP MCP on :3001.
   mcp:
-    profiles:
-      - agents
     build:
       context: .
       target: dev

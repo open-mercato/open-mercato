@@ -188,27 +188,91 @@ describe('ensureMcpApiKey', () => {
     expect(mockedLoggerWarn).not.toHaveBeenCalled()
   })
 
-  it('logs a warning and still returns valid when chmod fails on non-hybrid reuse (e.g. read-only mount)', async () => {
+  it('logs a warning with message-first Logger.warn order and still returns valid when chmod fails on non-hybrid reuse (e.g. read-only mount)', async () => {
+    if (!process.getuid) return
     await fs.mkdir(join(workDir, 'shared'), { recursive: true })
     await fs.writeFile(filePath, 'omk_old1.secret\n')
+    await fs.chmod(filePath, 0o644)
     mockedFindApiKeyBySecret.mockResolvedValue({
       id: 'key-old',
       name: DEFAULT_MCP_KEY_NAME,
       keyPrefix: 'omk_old1.sec',
     })
-    const chmodSpy = jest
-      .spyOn(fs, 'chmod')
-      .mockRejectedValueOnce(Object.assign(new Error('EROFS: read-only file system'), { code: 'EROFS' }))
+    const realOpen = fs.open.bind(fs)
+    const openSpy = jest.spyOn(fs, 'open').mockImplementationOnce(async (...args) => {
+      const handle = await realOpen(...args)
+      jest
+        .spyOn(handle, 'chmod')
+        .mockRejectedValueOnce(Object.assign(new Error('EROFS: read-only file system'), { code: 'EROFS' }))
+      return handle
+    })
 
     try {
       const result = await ensureMcpApiKey({ em: createEm(), filePath })
       expect(result).toEqual({ status: 'valid', keyId: 'key-old', keyPrefix: 'omk_old1.sec' })
       expect(mockedLoggerWarn).toHaveBeenCalledWith(
-        expect.objectContaining({ filePath, error: expect.stringContaining('EROFS') }),
         expect.stringContaining('0600'),
+        expect.objectContaining({ filePath, error: expect.stringContaining('EROFS') }),
       )
     } finally {
-      chmodSpy.mockRestore()
+      openSpy.mockRestore()
+    }
+  })
+
+  it('skips chmod without warning when an existing non-hybrid secret file is already 0600', async () => {
+    if (!process.getuid) return
+    await fs.mkdir(join(workDir, 'shared'), { recursive: true })
+    await fs.writeFile(filePath, 'omk_old1.secret\n', { mode: 0o600 })
+    await fs.chmod(filePath, 0o600)
+    mockedFindApiKeyBySecret.mockResolvedValue({
+      id: 'key-old',
+      name: DEFAULT_MCP_KEY_NAME,
+      keyPrefix: 'omk_old1.sec',
+    })
+    const openSpy = jest.spyOn(fs, 'open')
+
+    try {
+      const result = await ensureMcpApiKey({ em: createEm(), filePath })
+      expect(result).toEqual({ status: 'valid', keyId: 'key-old', keyPrefix: 'omk_old1.sec' })
+      expect(openSpy).not.toHaveBeenCalled()
+      expect(mockedLoggerWarn).not.toHaveBeenCalled()
+    } finally {
+      openSpy.mockRestore()
+    }
+  })
+
+  it('does not follow a symlink when tightening permissions on non-hybrid reuse', async () => {
+    if (!process.getuid) return
+    await fs.mkdir(join(workDir, 'shared'), { recursive: true })
+    const targetPath = join(workDir, 'outside-secret')
+    await fs.writeFile(targetPath, 'omk_old1.secret\n')
+    await fs.chmod(targetPath, 0o644)
+    await fs.symlink(targetPath, filePath)
+    mockedFindApiKeyBySecret.mockResolvedValue({
+      id: 'key-old',
+      name: DEFAULT_MCP_KEY_NAME,
+      keyPrefix: 'omk_old1.sec',
+    })
+
+    const result = await ensureMcpApiKey({ em: createEm(), filePath })
+    expect(result).toEqual({ status: 'valid', keyId: 'key-old', keyPrefix: 'omk_old1.sec' })
+    expect((await fs.stat(targetPath)).mode & 0o777).toBe(0o644)
+    expect(mockedLoggerWarn).toHaveBeenCalledWith(
+      expect.stringContaining('non-regular'),
+      expect.objectContaining({ filePath }),
+    )
+  })
+
+  it('uses an exclusive 0600 temp file and cleans up when rename fails', async () => {
+    const renameSpy = jest
+      .spyOn(fs, 'rename')
+      .mockRejectedValueOnce(new Error('EXDEV: cross-device link'))
+    try {
+      await expect(ensureMcpApiKey({ em: createEm(), filePath })).rejects.toThrow(/EXDEV/)
+      const entries = await fs.readdir(join(workDir, 'shared'))
+      expect(entries).toEqual([])
+    } finally {
+      renameSpy.mockRestore()
     }
   })
 

@@ -89,7 +89,7 @@
         "empty": []
       },
       "app/agent_examples": {
-        "count": 42,
+        "count": 41,
         "identical": [
           "agent_examples.companyResearch.error.busy",
           "agent_examples.companyResearch.error.busyRetry",
@@ -122,7 +122,6 @@
           "agent_examples.companyResearch.size.midMarket",
           "agent_examples.companyResearch.size.small",
           "agent_examples.companyResearch.size.unknown",
-          "agent_examples.companyResearch.tool.finalize",
           "agent_examples.companyResearch.tool.score",
           "agent_examples.companyResearch.tool.skill",
           "agent_examples.companyResearch.tool.subagent",
@@ -4785,7 +4784,7 @@
         "empty": []
       },
       "app/agent_examples": {
-        "count": 42,
+        "count": 41,
         "identical": [
           "agent_examples.companyResearch.error.busy",
           "agent_examples.companyResearch.error.busyRetry",
@@ -4818,7 +4817,6 @@
           "agent_examples.companyResearch.size.midMarket",
           "agent_examples.companyResearch.size.small",
           "agent_examples.companyResearch.size.unknown",
-          "agent_examples.companyResearch.tool.finalize",
           "agent_examples.companyResearch.tool.score",
           "agent_examples.companyResearch.tool.skill",
           "agent_examples.companyResearch.tool.subagent",
@@ -8702,7 +8700,7 @@
         "empty": []
       },
       "enterprise/agent_orchestrator": {
-        "count": 63,
+        "count": 62,
         "identical": [
           "agent_orchestrator.agentDetail.config.governance",
           "agent_orchestrator.agentDetail.title",
@@ -8729,7 +8727,6 @@
           "agent_orchestrator.overview.trust.col.agent",
           "agent_orchestrator.overview.trust.col.status",
           "agent_orchestrator.playground.agentLabel",
-          "agent_orchestrator.playground.connections.version",
           "agent_orchestrator.process.list.col.status",
           "agent_orchestrator.processDefinitions.form.agent",
           "agent_orchestrator.processDefinitions.form.workflow",
@@ -9358,7 +9355,7 @@
         "empty": []
       },
       "app/agent_examples": {
-        "count": 42,
+        "count": 41,
         "identical": [
           "agent_examples.companyResearch.error.busy",
           "agent_examples.companyResearch.error.busyRetry",
@@ -9391,7 +9388,6 @@
           "agent_examples.companyResearch.size.midMarket",
           "agent_examples.companyResearch.size.small",
           "agent_examples.companyResearch.size.unknown",
-          "agent_examples.companyResearch.tool.finalize",
           "agent_examples.companyResearch.tool.score",
           "agent_examples.companyResearch.tool.skill",
           "agent_examples.companyResearch.tool.subagent",
