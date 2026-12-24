@@ -11,6 +11,8 @@ import { sendSystemEmail } from '@open-mercato/core/modules/communication_channe
 import { registerSystemEmailProviderConfigResolver } from '@open-mercato/core/modules/communication_channels/lib/system-email-provider-config'
 
 const mockRequestPasswordReset = jest.fn()
+const mockFindUsersByEmail = jest.fn()
+const mockFindUserByEmailAndTenant = jest.fn()
 const mockSendEmail = jest.fn()
 const mockCheckAuthRateLimit = jest.fn()
 const mockIsUserEffectivelySuperAdmin = jest.fn()
@@ -27,6 +29,8 @@ const mockContainer = {
     if (name === 'authService') {
       return {
         requestPasswordReset: mockRequestPasswordReset,
+        findUsersByEmail: mockFindUsersByEmail,
+        findUserByEmailAndTenant: mockFindUserByEmailAndTenant,
       }
     }
     return null
@@ -150,6 +154,10 @@ describe('POST /api/auth/reset', () => {
     mockCheckAuthRateLimit.mockResolvedValue({ error: null })
     mockConsumeStaffResetEmailBudget.mockResolvedValue(true)
     mockIsUserEffectivelySuperAdmin.mockResolvedValue(false)
+    mockFindUsersByEmail.mockReset()
+    mockFindUserByEmailAndTenant.mockReset()
+    mockFindUsersByEmail.mockResolvedValue([tenantUser])
+    mockFindUserByEmailAndTenant.mockResolvedValue(tenantUser)
     mockRequestPasswordReset.mockResolvedValue({
       user: {
         id: 'user-1',
@@ -333,11 +341,12 @@ describe('POST /api/auth/reset', () => {
   })
 
   test('does not emit auth.password.reset.requested for an unknown account', async () => {
-    mockRequestPasswordReset.mockResolvedValueOnce(null)
+    mockFindUsersByEmail.mockResolvedValueOnce([])
 
     const res = await runReset(makeResetRequest('https://app.example.com/api/auth/reset'))
 
     expect(res.status).toBe(200)
+    expect(mockRequestPasswordReset).not.toHaveBeenCalled()
     expect(mockEmitAuthEvent).not.toHaveBeenCalled()
   })
 
@@ -528,30 +537,28 @@ describe('POST /api/auth/reset', () => {
     })
 
     test.each([undefined, selectedTenantId])('responds generically when lookup yields no account (tenant=%s)', async (tenantId) => {
-      mockRequestPasswordReset.mockResolvedValueOnce(null)
+      if (tenantId) mockFindUserByEmailAndTenant.mockResolvedValueOnce(null)
+      else mockFindUsersByEmail.mockResolvedValueOnce([])
 
       const res = await runReset(makeResetRequest('https://app.example.com/api/auth/reset', {}, tenantId))
 
       expect(res.status).toBe(200)
       expect(await res.json()).toEqual({ ok: true })
+      expect(mockConsumeStaffResetEmailBudget).not.toHaveBeenCalled()
+      expect(mockRequestPasswordReset).not.toHaveBeenCalled()
       expect(mockSendEmail).not.toHaveBeenCalled()
       expect(mockEmitAuthEvent).not.toHaveBeenCalled()
       expect(mockCreateNotification).not.toHaveBeenCalled()
     })
 
-    test('passes per-recipient accountConfig to checkAuthRateLimit (#13907)', async () => {
+    test('does not apply a per-recipient HTTP accountConfig on reset requests (#13907)', async () => {
       await POST(makeResetRequest('https://app.example.com/api/auth/reset'))
 
       expect(mockCheckAuthRateLimit).toHaveBeenCalledWith(expect.objectContaining({
         compoundIdentifier: 'staff@example.com',
-        accountConfig: expect.objectContaining({
-          keyPrefix: 'reset-recipient',
-          points: 5,
-          duration: 3600,
-        }),
       }))
-      const callArg = mockCheckAuthRateLimit.mock.calls[0]?.[0] as { accountConfig?: { blockDuration?: number } }
-      expect(callArg.accountConfig?.blockDuration).toBeUndefined()
+      const callArg = mockCheckAuthRateLimit.mock.calls[0]?.[0] as { accountConfig?: unknown }
+      expect(callArg.accountConfig).toBeUndefined()
     })
 
     test('skips token minting and email delivery when the per-recipient email budget is exhausted (#13907)', async () => {
@@ -561,6 +568,7 @@ describe('POST /api/auth/reset', () => {
 
       expect(res.status).toBe(200)
       expect(await res.json()).toEqual({ ok: true })
+      expect(mockFindUsersByEmail).toHaveBeenCalledWith('staff@example.com')
       expect(mockConsumeStaffResetEmailBudget).toHaveBeenCalledWith(
         expect.objectContaining({ resolve: mockContainer.resolve }),
         { email: 'staff@example.com' },

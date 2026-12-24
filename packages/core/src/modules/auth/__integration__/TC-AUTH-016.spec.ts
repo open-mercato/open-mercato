@@ -275,25 +275,25 @@ test.describe('TC-AUTH-016: Rate Limiting on Authentication Endpoints', () => {
     expect(blocked.headers()['retry-after']).toBeDefined();
   });
 
-  test('password reset and magic-link per-recipient limits block repeated requests from rotating IPv6 /64 prefixes (#13907)', async ({ request }) => {
+  test('invalid password-reset probes cannot lock a recipient out of later recovery requests (#13907)', async ({ request }) => {
     test.skip(!authRateLimitingEnabled, 'Auth rate limiting is disabled in this runtime');
 
     const runTag = randomInt(0x1000, 0xffff).toString(16);
     const staffEmail = `ratelimit-reset-recip-${Date.now()}-${randomInt(10_000)}@test.invalid`;
 
-    // Staff password reset: 5 requests across 5 distinct /64 prefixes succeed, 6th hits 429
     for (let i = 1; i <= 5; i += 1) {
       const res = await postForm(request, '/api/auth/reset', {
         email: staffEmail,
+        tenantId: 'not-a-uuid',
       }, {
         headers: {
           'x-om-test-rate-limit': 'on',
           'x-forwarded-for': `2001:db8:${runTag}:${(0x100 + i).toString(16)}::1`,
         },
       });
-      expect(res.status()).toBe(200);
+      expect(res.status()).toBe(422);
     }
-    const staffResetBlocked = await postForm(request, '/api/auth/reset', {
+    const staffResetAfterInvalid = await postForm(request, '/api/auth/reset', {
       email: staffEmail,
     }, {
       headers: {
@@ -301,14 +301,12 @@ test.describe('TC-AUTH-016: Rate Limiting on Authentication Endpoints', () => {
         'x-forwarded-for': `2001:db8:${runTag}:106::1`,
       },
     });
-    expect(staffResetBlocked.status()).toBe(429);
-    expect(staffResetBlocked.headers()['x-ratelimit-limit']).toBe('5');
+    expect(staffResetAfterInvalid.status()).toBe(200);
 
-    // Portal password reset: 5 requests across 5 distinct /64 prefixes succeed, 6th hits 429
     const portalResetEmail = `ratelimit-portal-reset-${Date.now()}-${randomInt(10_000)}@test.invalid`;
     for (let i = 1; i <= 5; i += 1) {
       const res = await request.post('/api/customer_accounts/password/reset-request', {
-        data: { email: portalResetEmail },
+        data: { email: portalResetEmail, tenantId: 'not-a-uuid' },
         headers: {
           'x-om-test-rate-limit': 'on',
           'x-forwarded-for': `2001:db8:${runTag}:${(0x200 + i).toString(16)}::1`,
@@ -316,21 +314,19 @@ test.describe('TC-AUTH-016: Rate Limiting on Authentication Endpoints', () => {
       });
       expect(res.status()).toBe(200);
     }
-    const portalResetBlocked = await request.post('/api/customer_accounts/password/reset-request', {
+    const portalResetAfterInvalid = await request.post('/api/customer_accounts/password/reset-request', {
       data: { email: portalResetEmail },
       headers: {
         'x-om-test-rate-limit': 'on',
         'x-forwarded-for': `2001:db8:${runTag}:206::1`,
       },
     });
-    expect(portalResetBlocked.status()).toBe(429);
-    expect(portalResetBlocked.headers()['x-ratelimit-limit']).toBe('5');
+    expect(portalResetAfterInvalid.status()).toBe(200);
 
-    // Portal magic link: 5 requests across 5 distinct /64 prefixes succeed, 6th hits 429
     const portalMagicEmail = `ratelimit-portal-magic-${Date.now()}-${randomInt(10_000)}@test.invalid`;
     for (let i = 1; i <= 5; i += 1) {
       const res = await request.post('/api/customer_accounts/magic-link/request', {
-        data: { email: portalMagicEmail },
+        data: { email: portalMagicEmail, tenantId: 'not-a-uuid' },
         headers: {
           'x-om-test-rate-limit': 'on',
           'x-forwarded-for': `2001:db8:${runTag}:${(0x300 + i).toString(16)}::1`,
@@ -338,15 +334,14 @@ test.describe('TC-AUTH-016: Rate Limiting on Authentication Endpoints', () => {
       });
       expect(res.status()).toBe(200);
     }
-    const portalMagicBlocked = await request.post('/api/customer_accounts/magic-link/request', {
+    const portalMagicAfterInvalid = await request.post('/api/customer_accounts/magic-link/request', {
       data: { email: portalMagicEmail },
       headers: {
         'x-om-test-rate-limit': 'on',
         'x-forwarded-for': `2001:db8:${runTag}:306::1`,
       },
     });
-    expect(portalMagicBlocked.status()).toBe(429);
-    expect(portalMagicBlocked.headers()['x-ratelimit-limit']).toBe('5');
+    expect(portalMagicAfterInvalid.status()).toBe(200);
   });
 });
 

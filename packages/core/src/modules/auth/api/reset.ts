@@ -36,21 +36,30 @@ const resetRateLimitConfig = readEndpointRateLimitConfig('RESET', {
 const resetIpRateLimitConfig = readEndpointRateLimitConfig('RESET_IP', {
   points: 10, duration: 60, blockDuration: 60, keyPrefix: 'reset-ip',
 })
-const resetRecipientRateLimitConfig = readEndpointRateLimitConfig('RESET_RECIPIENT', {
-  points: 5, duration: 3600, keyPrefix: 'reset-recipient',
-})
-
 // validation via requestPasswordResetSchema
+
+async function findStaffResetTarget(
+  authService: AuthService,
+  email: string,
+  tenantId?: string,
+) {
+  if (tenantId) {
+    return authService.findUserByEmailAndTenant(email, tenantId)
+  }
+  const users = await authService.findUsersByEmail(email)
+  return users.length === 1 ? users[0] : null
+}
 
 export async function POST(req: Request) {
   const form = await req.formData()
   const email = String(form.get('email') ?? '')
-  // Rate limit — IP, compound IP+email, and per-recipient layers, all checked before validation and DB work
+  // Rate limit — IP and compound IP+email layers, checked before validation and DB work.
+  // Per-recipient outbound mail is capped later, after a real account is found, so invalid
+  // requests cannot lock a victim out of password reset.
   const { error: rateLimitError } = await checkAuthRateLimit({
     req,
     ipConfig: resetIpRateLimitConfig,
     compoundConfig: resetRateLimitConfig,
-    accountConfig: resetRecipientRateLimitConfig,
     compoundIdentifier: email,
     isolateByIdentifierWithoutTrustedIp: true,
   })
@@ -85,6 +94,9 @@ export async function POST(req: Request) {
         { kind: 'identity', tenantId: null, source: 'identity', operation: 'auth.reset' },
         () => runWithCacheTenant(null, () => runInOwnedRequestScope(async () => {
           const container = await createRequestContainer()
+          const authService = container.resolve<AuthService>('authService')
+          const user = await findStaffResetTarget(authService, requestedEmail, requestedTenantId)
+          if (!user) return null
           if (!bypassEmailBudget) {
             const allowed = await consumeStaffResetEmailBudget(container, { email: requestedEmail })
             if (!allowed) {
@@ -94,7 +106,7 @@ export async function POST(req: Request) {
               return null
             }
           }
-          return container.resolve<AuthService>('authService').requestPasswordReset(requestedEmail, requestedTenantId)
+          return authService.requestPasswordReset(requestedEmail, requestedTenantId)
         })),
       )
       if (!reset) return

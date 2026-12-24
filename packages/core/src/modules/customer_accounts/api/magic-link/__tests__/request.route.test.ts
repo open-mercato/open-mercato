@@ -14,7 +14,6 @@ jest.mock('@open-mercato/core/modules/customer_accounts/lib/rateLimiter', () => 
   checkAuthRateLimit: jest.fn(async () => ({ error: null })),
   customerMagicLinkRateLimitConfig: {},
   customerMagicLinkIpRateLimitConfig: {},
-  customerMagicLinkRecipientRateLimitConfig: { keyPrefix: 'customer-magic-link-recipient' },
 }))
 
 jest.mock('@open-mercato/core/modules/customer_accounts/lib/resolveTenantContext', () => {
@@ -55,7 +54,9 @@ describe('customer /api/customer_accounts/magic-link/request — account-indepen
     expect(await res.json()).toEqual({ ok: true })
     expect(checkAuthRateLimit).toHaveBeenCalledWith(expect.objectContaining({
       compoundIdentifier: 'buyer@example.com',
-      accountConfig: expect.objectContaining({ keyPrefix: 'customer-magic-link-recipient' }),
+    }))
+    expect(checkAuthRateLimit).toHaveBeenCalledWith(expect.not.objectContaining({
+      accountConfig: expect.anything(),
     }))
     expect(mockEnqueue).toHaveBeenCalledTimes(1)
     expect(mockEnqueue).toHaveBeenCalledWith({ email: 'buyer@example.com', tenantId, locale: 'en' })
@@ -68,7 +69,9 @@ describe('customer /api/customer_accounts/magic-link/request — account-indepen
     expect(await res.json()).toEqual({ ok: true })
     expect(checkAuthRateLimit).toHaveBeenCalledWith(expect.objectContaining({
       compoundIdentifier: 'nobody@example.com',
-      accountConfig: expect.objectContaining({ keyPrefix: 'customer-magic-link-recipient' }),
+    }))
+    expect(checkAuthRateLimit).toHaveBeenCalledWith(expect.not.objectContaining({
+      accountConfig: expect.anything(),
     }))
     expect(mockEnqueue).toHaveBeenCalledTimes(1)
     expect(mockEnqueue).toHaveBeenCalledWith({ email: 'nobody@example.com', tenantId, locale: 'en' })

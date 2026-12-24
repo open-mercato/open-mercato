@@ -16,7 +16,6 @@ import {
   checkAuthRateLimit,
   customerMagicLinkRateLimitConfig,
   customerMagicLinkIpRateLimitConfig,
-  customerMagicLinkRecipientRateLimitConfig,
 } from '@open-mercato/core/modules/customer_accounts/lib/rateLimiter'
 import { normalizeEmailFromBody } from '@open-mercato/core/modules/customer_accounts/lib/rateLimitIdentifier'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -40,7 +39,6 @@ export async function POST(req: Request) {
     req,
     ipConfig: customerMagicLinkIpRateLimitConfig,
     compoundConfig: customerMagicLinkRateLimitConfig,
-    accountConfig: customerMagicLinkRecipientRateLimitConfig,
     compoundIdentifier: rateLimitEmail,
     isolateByIdentifierWithoutTrustedIp: true,
   })
