@@ -8,9 +8,12 @@ import type { SudoConfigUpdateInput } from '../data/validators'
 import type { SudoChallengeService } from '../services/SudoChallengeService'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+import { resolveIsSuperAdmin } from '@open-mercato/core/modules/auth/lib/tenantAccess'
 import { SudoChallengeConfig, type ChallengeMethod } from '../data/entities'
+import { resolveAllowedFeatureOrganizationIds } from '../lib/feature-organization-scope'
 import { sudoConfigMutationCriteria, type SudoAuthScope } from '../lib/sudo-config-scope'
+
+const SUDO_MANAGE_FEATURE_SETS = [['security.sudo.manage']] as const
 
 export type SudoConfigUndoSnapshot = {
   id: string
@@ -82,17 +85,16 @@ export async function resolveSudoWriteScope(ctx: CommandRuntimeContext): Promise
   const scope = buildSudoAuthScopeFromAuth(ctx.auth)
   const userId = ctx.auth?.sub
   if (scope.isSuperAdmin || !scope.tenantId || !userId) return scope
-  const rbacService = ctx.container.resolve<RbacService>('rbacService')
-  const acl = await rbacService.loadAcl(userId, {
-    tenantId: scope.tenantId,
-    organizationId: scope.organizationId ?? null,
-  })
-  if (acl?.isSuperAdmin === true) return { ...scope, isSuperAdmin: true }
-  const organizations = Array.isArray(acl?.organizations)
-    ? acl.organizations.filter((value): value is string => typeof value === 'string' && value.length > 0)
-    : null
-  const unrestricted = organizations === null || organizations.includes('__all__')
-  return { ...scope, allowedOrganizationIds: unrestricted ? null : organizations }
+  if (await resolveIsSuperAdmin({ auth: ctx.auth, container: ctx.container })) {
+    return { ...scope, isSuperAdmin: true }
+  }
+  const allowedOrganizationIds = await resolveAllowedFeatureOrganizationIds(
+    ctx.container,
+    userId,
+    scope.tenantId,
+    SUDO_MANAGE_FEATURE_SETS,
+  )
+  return { ...scope, allowedOrganizationIds }
 }
 
 export function parseSudoConfigCommandInput<T>(schema: ZodType<T>, input: unknown): T {
