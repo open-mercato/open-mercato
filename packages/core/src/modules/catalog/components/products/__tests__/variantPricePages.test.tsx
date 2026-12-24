@@ -3,9 +3,10 @@
 import * as React from 'react'
 import { act, render, screen, waitFor } from '@testing-library/react'
 import type { CrudFormGroup } from '@open-mercato/ui/backend/CrudForm'
-import { apiCall, readApiResultOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
+import { apiCall, readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { createCrud, updateCrud, deleteCrud } from '@open-mercato/ui/backend/utils/crud'
-import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { OPTIMISTIC_LOCK_HEADER_NAME, OPTIMISTIC_LOCK_RESPONSE_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
+import type { CatalogPriceBatchRequest } from '../../../lib/priceBatchProtocol'
 import type { CrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
 import EditVariantPage from '../../../backend/catalog/products/[productId]/variants/[variantId]/page'
 import CreateVariantPage from '../../../backend/catalog/products/[productId]/variants/create/page'
@@ -16,6 +17,7 @@ type FormProps = {
   isLoading: boolean
   onSubmit: (values: VariantFormValues) => Promise<void>
   groups: CrudFormGroup[]
+  optimisticLockUpdatedAt?: string
 }
 
 let mockForm: FormProps | null = null
@@ -44,11 +46,25 @@ jest.mock('@open-mercato/ui/backend/utils/crud', () => ({
 }))
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCall: jest.fn(), readApiResultOrThrow: jest.fn(),
-  withScopedApiRequestHeaders: jest.fn((_headers: unknown, run: () => Promise<unknown>) => run()),
+  readScopedApiRequestHeaders: () => ({
+    'x-om-ext-optimistic-lock-expected-updated-at': '2026-11-19T10:00:00.000Z',
+    'x-contract-extension': 'keep',
+  }),
 }))
 jest.mock('@open-mercato/core/modules/catalog/components/PriceEditorOmnibusRow', () => ({ PriceEditorOmnibusRow: () => null }))
 
 const priceVersion = '2026-11-18T10:00:00.000Z'
+const savedVariantVersion = '2026-11-20T10:00:00.000Z'
+
+function priceRequests() {
+  return jest.mocked(readApiResultOrThrow).mock.calls
+    .filter(([url]) => url === '/api/catalog/prices/batch')
+    .map(([, init, options]) => ({
+      body: JSON.parse(String(init?.body)) as CatalogPriceBatchRequest,
+      headers: new Headers(init?.headers),
+      options,
+    }))
+}
 
 describe.each(['create', 'edit'] as const)('Variant %s price submission', (mode) => {
   beforeEach(() => {
@@ -57,16 +73,28 @@ describe.each(['create', 'edit'] as const)('Variant %s price submission', (mode)
     mockStoredPrice = '246.0000'
     mockLocale = 'en'
     jest.mocked(createCrud).mockResolvedValue({ result: { id: 'variant-1' } } as never)
-    jest.mocked(readApiResultOrThrow).mockResolvedValue({ items: [
+    jest.mocked(updateCrud).mockResolvedValue({
+      response: { headers: new Headers({ [OPTIMISTIC_LOCK_RESPONSE_HEADER_NAME]: savedVariantVersion }) },
+    } as never)
+    jest.mocked(readApiResultOrThrow).mockImplementation(async (url, init) => {
+      if (url === '/api/catalog/prices/batch') {
+        const { upserts = [], deletes = [] } = JSON.parse(String(init?.body)) as CatalogPriceBatchRequest
+        return { results: [
+          ...upserts.map((entry, index) => ({ index, action: entry.id ? 'update' : 'create', id: entry.id ?? `created-${index}`, ok: true, updatedAt: priceVersion })),
+          ...deletes.map(({ id }, index) => ({ index, action: 'delete', id, ok: true, updatedAt: null })),
+        ] }
+      }
+      return { items: [
       { id: 'retail', code: 'regular', title: 'Retail', currency_code: 'USD', display_mode: 'including-tax' },
       { id: 'wholesale', code: 'wholesale', title: 'Wholesale', currency_code: 'USD', display_mode: 'excluding-tax' },
-    ] })
+      ] }
+    })
     jest.mocked(apiCall).mockImplementation(async (url) => {
       const path = String(url)
       const items = path.includes('/catalog/variants?')
         ? [{ id: 'variant-1', product_id: 'product-1', name: 'Variant', tax_rate_id: 'archived-tax', tax_rate: 12, option_values: {}, updated_at: '2026-11-19T10:00:00.000Z' }]
         : path.includes('/catalog/prices?')
-          ? [{ id: 'price-1', price_kind_id: 'retail', unit_price_gross: mockStoredPrice, updated_at: priceVersion }]
+          ? [{ id: 'price-1', price_kind_id: 'retail', unit_price_gross: mockStoredPrice, updated_at: '2026-11-18 10:00:00+00' }]
           : path.includes('/catalog/products?') ? [{ id: 'product-1', title: 'Product' }] : []
       return { ok: true, result: { items } } as never
     })
@@ -98,10 +126,52 @@ describe.each(['create', 'edit'] as const)('Variant %s price submission', (mode)
       expect(amount).toHaveValue(displayed)
       expect(amount).toHaveAttribute('placeholder', locale === 'pl' ? '0,00' : '0.00')
       await act(async () => form.onSubmit({ ...form.initialValues, name: 'Variant' }))
-      expect(updateCrud).toHaveBeenCalledWith('catalog/prices', expect.objectContaining({
+      expect(priceRequests()[0]?.body.upserts).toEqual([expect.objectContaining({
         id: 'price-1',
+        expectedUpdatedAt: priceVersion,
         unitPriceGross: saved,
-      }))
+      })])
+    })
+
+    it('uses the committed variant version and only retries the failed price when the next save has the same draft', async () => {
+      const form = await loadForm()
+      jest.mocked(readApiResultOrThrow).mockResolvedValueOnce({
+        results: [
+          { index: 0, action: 'update', id: 'price-1', ok: false, status: 422, error: 'invalid_price' },
+          { index: 1, action: 'create', id: 'price-wholesale', ok: true, updatedAt: priceVersion },
+        ],
+      })
+      const values = {
+        ...form.initialValues,
+        name: 'Variant',
+        prices: {
+          ...form.initialValues.prices,
+          wholesale: { priceKindId: 'wholesale', amount: '17', displayMode: 'excluding-tax' as const },
+        },
+      }
+
+      await act(async () => {
+        await expect(form.onSubmit(values)).rejects.toMatchObject({
+          fieldErrors: { prices: 'catalog.prices.batch.rowsFailed' },
+        })
+      })
+      expect(mockForm?.optimisticLockUpdatedAt).toBe(savedVariantVersion)
+      await act(async () => { await mockForm!.onSubmit(values) })
+      expect(priceRequests()[1]?.body.upserts).toEqual([
+        expect.objectContaining({ id: 'price-1', expectedUpdatedAt: priceVersion }),
+      ])
+    })
+
+    it('blocks a duplicate price create if the batch acknowledgement was lost', async () => {
+      const form = await loadForm()
+      jest.mocked(readApiResultOrThrow).mockRejectedValueOnce(new TypeError('Network interrupted'))
+      const values = { ...form.initialValues, name: 'Variant' }
+      await act(async () => {
+        await expect(form.onSubmit(values)).rejects.toMatchObject({ message: 'catalog.prices.batch.reloadBeforeRetry' })
+        await expect(form.onSubmit(values)).rejects.toMatchObject({ message: 'catalog.prices.batch.reloadBeforeRetry' })
+      })
+      expect(updateCrud).toHaveBeenCalledTimes(1)
+      expect(priceRequests()).toHaveLength(1)
     })
 
     it('omits historical tax fields when saving a variant without a tax lookup provider', async () => {
@@ -138,13 +208,11 @@ describe.each(['create', 'edit'] as const)('Variant %s price submission', (mode)
           retail: { ...form.initialValues.prices.retail, amount: '189.00' },
         },
       }))
-      expect(updateCrud).toHaveBeenCalledWith('catalog/prices', expect.objectContaining({
+      expect(priceRequests()[0]?.body.upserts).toEqual([expect.objectContaining({
         id: 'price-public',
         unitPriceGross: '189',
         announce: false,
-      }))
-      expect(updateCrud).not.toHaveBeenCalledWith('catalog/prices', expect.objectContaining({ id: 'price-bulk' }))
-      expect(updateCrud).not.toHaveBeenCalledWith('catalog/prices', expect.objectContaining({ id: 'price-customer' }))
+      })])
     })
   }
 
@@ -163,13 +231,18 @@ describe.each(['create', 'edit'] as const)('Variant %s price submission', (mode)
         wholesale: { priceKindId: 'wholesale', amount, displayMode: 'excluding-tax' },
       },
     }))
-    const grossWriter = mode === 'edit' ? updateCrud : createCrud
-    expect(grossWriter).toHaveBeenCalledWith('catalog/prices', expect.objectContaining({ unitPriceGross: exact }))
-    expect(createCrud).toHaveBeenCalledWith('catalog/prices', expect.objectContaining({ unitPriceNet: exact }))
-    if (mode === 'edit') {
-      expect(updateCrud).toHaveBeenCalledWith('catalog/prices', expect.objectContaining({ announce: false }))
-      expect(withScopedApiRequestHeaders).toHaveBeenCalledWith(buildOptimisticLockHeader(priceVersion), expect.any(Function))
-    }
+    expect(priceRequests()).toHaveLength(1)
+    const [request] = priceRequests()
+    expect(request.body.upserts).toEqual([
+      expect.objectContaining({
+        unitPriceGross: exact,
+        ...(mode === 'edit' ? { id: 'price-1', expectedUpdatedAt: priceVersion, announce: false } : {}),
+      }),
+      expect.objectContaining({ unitPriceNet: exact }),
+    ])
+    expect(request.options).toMatchObject({ inheritScopedHeaders: false })
+    expect(request.headers.has(OPTIMISTIC_LOCK_HEADER_NAME)).toBe(false)
+    expect(request.headers.get('x-contract-extension')).toBe('keep')
   })
 
   it.each(['-1,50', '12,3,4', '1.234,56', 'abc'])('rejects %s before any writes and displays the error beside the field', async (amount) => {
@@ -198,9 +271,14 @@ describe.each(['create', 'edit'] as const)('Variant %s price submission', (mode)
       ...form.initialValues, name: 'Variant',
       prices: { retail: { ...form.initialValues.prices?.retail, priceKindId: 'retail', amount: '', displayMode: 'including-tax' } },
     }))
-    if (mode === 'edit') expect(deleteCrud).toHaveBeenCalledWith('catalog/prices', 'price-1')
-    expect(jest.mocked(createCrud).mock.calls.filter(([entity]) => entity === 'catalog/prices')).toEqual([])
-    expect(jest.mocked(updateCrud).mock.calls.filter(([entity]) => entity === 'catalog/prices')).toEqual([])
+    expect(deleteCrud).not.toHaveBeenCalled()
+    if (mode === 'edit') {
+      expect(priceRequests()[0]?.body).toEqual({
+        upserts: [], deletes: [{ id: 'price-1', expectedUpdatedAt: priceVersion }],
+      })
+    } else {
+      expect(priceRequests()).toEqual([])
+    }
   })
 
   it.each(['\uFEFFSKU-1', '\u2028SKU-1', 'SKU-1\u2029', 'SKU\u200B-1', 'SKU\u202E-1'])(

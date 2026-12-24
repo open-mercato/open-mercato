@@ -50,7 +50,7 @@ jest.mock('@open-mercato/ui/backend/CrudForm', () => ({
 jest.mock('@open-mercato/ui/backend/detail', () => ({
   ErrorMessage: ({ label }: { label: string }) => <div role="alert">{label}</div>,
 }))
-jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({ apiCall: jest.fn(), readApiResultOrThrow: jest.fn() }))
+jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({ apiCall: jest.fn(), readApiResultOrThrow: jest.fn(), readScopedApiRequestHeaders: () => ({}) }))
 jest.mock('@open-mercato/ui/backend/utils/crud', () => ({ createCrud: jest.fn() }))
 jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({ flash: jest.fn() }))
 jest.mock('@open-mercato/ui/backend/inputs/MarkdownField', () => ({ __esModule: true, default: () => null }))
@@ -68,7 +68,11 @@ describe('CreateCatalogProductPage media readiness', () => {
     jest.clearAllMocks()
     mockForm = null
     mockLookups = { taxRatesPath: '/api/sales/tax-rates', loading: false, error: null }
-    readApiResultMock.mockResolvedValue({ items: [] } as never)
+    readApiResultMock.mockImplementation(async (url, init) => {
+      if (url !== '/api/catalog/prices/batch') return { items: [] }
+      const { upserts } = JSON.parse(String(init?.body)) as { upserts: unknown[] }
+      return { results: upserts.map((_, index) => ({ index, action: 'create', id: `price-${index}`, ok: true, updatedAt: '2026-11-18T10:00:00.000Z' })) }
+    })
     createCrudMock.mockImplementation(async (resource) => ({
       result: { id: resource === 'catalog/products' ? 'product-1' : 'variant-1' },
     }) as never)
@@ -112,12 +116,15 @@ describe('CreateCatalogProductPage media readiness', () => {
       expect.objectContaining({ prices: { regular: { amount: '20' }, sale: { amount: '0' } } }),
     ])
     await act(async () => { await form.onSubmit(values) })
-    expect(createCrudMock).toHaveBeenCalledWith('catalog/prices', expect.objectContaining({
-      priceKindId: 'regular', unitPriceNet: '20',
-    }))
-    expect(createCrudMock).toHaveBeenCalledWith('catalog/prices', expect.objectContaining({
-      priceKindId: 'sale', unitPriceNet: '0',
-    }))
+    const priceCalls = readApiResultMock.mock.calls.filter(([url]) => url === '/api/catalog/prices/batch')
+    expect(priceCalls).toHaveLength(1)
+    expect(JSON.parse(String(priceCalls[0][1]?.body))).toEqual({
+      upserts: [
+        expect.objectContaining({ priceKindId: 'regular', unitPriceNet: '20' }),
+        expect.objectContaining({ priceKindId: 'sale', unitPriceNet: '0' }),
+      ],
+      deletes: [],
+    })
   })
 
   it('passes currencyCode to variant price inputs for 0- and 3-decimal placeholders', async () => {

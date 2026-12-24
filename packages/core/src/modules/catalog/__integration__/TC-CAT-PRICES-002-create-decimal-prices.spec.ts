@@ -40,6 +40,8 @@ type PriceRow = {
   variant_id?: string | null;
   price_kind_id?: string | null;
   unit_price_net?: number | string | null;
+  updated_at?: string;
+  updatedAt?: string;
 };
 
 function uniqueStamp(): string {
@@ -204,8 +206,14 @@ test.describe('TC-CAT-PRICES-002: product create form accepts decimal prices', (
     await fillPrice(await priceInput(page, regular!, 1), '49.5');
     await fillPrice(await priceInput(page, sale!, 1), '0.01');
 
+    const batchSaved = page.waitForResponse((response) =>
+      new URL(response.url()).pathname === `${PRICES_PATH}/batch` && response.request().method() === 'POST',
+    );
     const productId = await submitAndReadProductId(page);
     productIds.push(productId);
+    const batchResponse = await batchSaved;
+    expect(batchResponse.status()).toBe(200);
+    expect(batchResponse.request().postDataJSON().upserts).toHaveLength(4);
 
     const prices = await listProductPrices(request, token!, productId);
     expect(netAmountsFor(prices, regular!.id)).toEqual([39.99, 49.5]);
@@ -305,7 +313,36 @@ test.describe('TC-CAT-PRICES-002: product create form accepts decimal prices', (
     expect(netAmountsFor(prices, sale!.id)).toEqual([2.5]);
   });
 
-  test('variant edit page still updates an existing price to a decimal', async ({ page, request }) => {
+  test('creates an explicit variant and batches both prices', async ({ page, request }) => {
+    const stamp = uniqueStamp();
+    const productId = await createProductFixture(request, token!, {
+      title: `QA Decimal Variant Create ${stamp}`,
+      sku: `QA-DEC-VC-${stamp}`,
+    });
+    productIds.push(productId);
+
+    await login(page, 'admin');
+    await page.goto(`/backend/catalog/products/${productId}/variants/create`, { waitUntil: 'domcontentloaded' });
+    await page.getByRole('textbox', { name: 'e.g., Blue / Small' }).fill(`QA Variant ${stamp}`);
+    await page.getByRole('textbox', { name: 'Unique identifier' }).fill(`QA-DEC-VC-V-${stamp}`);
+    await fillPrice(page.getByLabel(regular!.title, { exact: true }), '13.41');
+    await fillPrice(page.getByLabel(sale!.title, { exact: true }), '10.05');
+
+    const batchSaved = page.waitForResponse((response) =>
+      new URL(response.url()).pathname === `${PRICES_PATH}/batch` && response.request().method() === 'POST',
+    );
+    await page.getByRole('button', { name: 'Create variant' }).last().click();
+    const batchResponse = await batchSaved;
+    expect(batchResponse.status()).toBe(200);
+    expect(batchResponse.request().postDataJSON().upserts).toHaveLength(2);
+    await expect(page).toHaveURL(new RegExp(`/backend/catalog/products/${productId}(?:[?#].*)?$`));
+
+    const prices = await listProductPrices(request, token!, productId);
+    expect(netAmountsFor(prices, regular!.id)).toEqual([13.41]);
+    expect(netAmountsFor(prices, sale!.id)).toEqual([10.05]);
+  });
+
+  test('variant edit saves a decimal and removes a price using their own versions', async ({ page, request }) => {
     const stamp = uniqueStamp();
     const productId = await createProductFixture(request, token!, {
       title: `QA Decimal Variant Edit ${stamp}`,
@@ -323,6 +360,12 @@ test.describe('TC-CAT-PRICES-002: product create form accepts decimal prices', (
       data: { productId, variantId, priceKindId: regular!.id, currencyCode: 'USD', unitPriceNet: 10 },
     });
     expect(seeded.ok(), `seed price should be created: ${seeded.status()}`).toBeTruthy();
+    const seededSale = await apiRequest(request, 'POST', PRICES_PATH, {
+      token: token!,
+      data: { productId, variantId, priceKindId: sale!.id, currencyCode: 'USD', unitPriceNet: 5 },
+    });
+    expect(seededSale.status(), 'sale price should be created').toBe(201);
+    const before = await listProductPrices(request, token!, productId);
 
     await login(page, 'admin');
     await page.goto(`/backend/catalog/products/${productId}/variants/${variantId}`, { waitUntil: 'domcontentloaded' });
@@ -335,12 +378,29 @@ test.describe('TC-CAT-PRICES-002: product create form accepts decimal prices', (
     await expect(input).toHaveValue(/^10(\.0+)?$/, { timeout: 20_000 });
     await input.fill('12.34');
     await expect(input).toHaveValue('12.34');
+    const saleInput = page.getByLabel(sale!.title, { exact: true });
+    await expect(saleInput).toHaveValue(/^5(\.0+)?$/);
+    await saleInput.clear();
+    await expect(saleInput).toHaveValue('');
+    const batchSaved = page.waitForResponse((response) =>
+      new URL(response.url()).pathname === `${PRICES_PATH}/batch` && response.request().method() === 'POST',
+    );
     await page.getByRole('button', { name: 'Save changes' }).last().click();
+    const batchResponse = await batchSaved;
+    expect(batchResponse.status()).toBe(200);
 
-    await expect
-      .poll(async () => netAmountsFor(await listProductPrices(request, token!, productId), regular!.id), {
-        timeout: 20_000,
-      })
-      .toEqual([12.34]);
+    const priorPrice = (kindId: string) => {
+      const row = before.find((price) => price.price_kind_id === kindId);
+      expect(row).toBeDefined();
+      const version = expectId(row!.updatedAt ?? row!.updated_at, 'seeded price version');
+      return { id: row!.id, expectedUpdatedAt: new Date(version).toISOString() };
+    };
+    expect(batchResponse.request().postDataJSON()).toMatchObject({
+      upserts: [priorPrice(regular!.id)],
+      deletes: [priorPrice(sale!.id)],
+    });
+    const after = await listProductPrices(request, token!, productId);
+    expect(netAmountsFor(after, regular!.id)).toEqual([12.34]);
+    expect(netAmountsFor(after, sale!.id)).toEqual([]);
   });
 });

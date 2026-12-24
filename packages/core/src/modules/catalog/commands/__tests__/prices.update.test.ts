@@ -1,4 +1,5 @@
-export {}
+import { LockMode } from '@mikro-orm/core'
+import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 
 const registerCommand = jest.fn()
 
@@ -118,6 +119,9 @@ function buildContext({ withSales = true, taxServiceFailure }: { withSales?: boo
     flush: jest.fn().mockResolvedValue(undefined),
   }
   const commandEm = {
+    begin: jest.fn().mockResolvedValue(undefined),
+    commit: jest.fn().mockResolvedValue(undefined),
+    rollback: jest.fn().mockResolvedValue(undefined),
     fork: jest.fn(() => historyEm),
     findOne: jest.fn(),
     create: jest.fn((_entity: unknown, data: Row) => ({ id: PRICE_ID, ...data })),
@@ -198,6 +202,64 @@ beforeAll(() => {
 
 beforeEach(() => {
   findOneWithDecryption.mockReset()
+})
+
+describe('catalog price batch update command', () => {
+  it('checks the version of the selected price under a write lock before mutation', async () => {
+    const record = buildPriceRecord()
+    findOneWithDecryption.mockResolvedValue(record)
+    const { ctx, commandEm } = buildContext()
+    const request = new Request('http://localhost/api/catalog/prices/batch', {
+      headers: { [OPTIMISTIC_LOCK_HEADER_NAME]: '2026-04-30T00:00:00.000Z' },
+    })
+    await expect(updateCommand().execute({ id: PRICE_ID, unitPriceNet: 111 }, {
+      ...ctx,
+      transactionalEm: commandEm,
+      request,
+    })).rejects.toMatchObject({
+      status: 409,
+      body: { code: 'optimistic_lock_conflict', currentUpdatedAt: '2026-05-01T00:00:00.000Z' },
+    })
+    expect(findOneWithDecryption).toHaveBeenLastCalledWith(
+      commandEm,
+      expect.anything(),
+      { id: PRICE_ID, organizationId: ORG_ID },
+      { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+      expect.anything(),
+    )
+    expect(record.unitPriceNet).toBe('100.0000')
+    expect(commandEm.flush).not.toHaveBeenCalled()
+  })
+})
+
+describe('versioned single-price commands', () => {
+  it.each(['update', 'delete'])('rechecks the %s request version after taking the write lock', async (action) => {
+    const record = buildPriceRecord()
+    findOneWithDecryption.mockResolvedValue(record)
+    const { ctx, commandEm } = buildContext()
+    const command = registerCommand.mock.calls
+      .map(([registered]) => registered as CommandHandlerLike)
+      .find((registered) => registered.id === 'catalog.prices.' + action)
+    if (!command) throw new Error('[internal] Price command was not registered')
+    const request = new Request('http://localhost/api/catalog/prices', {
+      method: action === 'update' ? 'PUT' : 'DELETE',
+      headers: { [OPTIMISTIC_LOCK_HEADER_NAME]: '2026-04-30T00:00:00.000Z' },
+    })
+    await expect(command.execute({ id: PRICE_ID, unitPriceNet: 111 }, { ...ctx, request })).rejects.toMatchObject({
+      status: 409,
+      body: { code: 'optimistic_lock_conflict', currentUpdatedAt: '2026-05-01T00:00:00.000Z' },
+    })
+    expect(commandEm.begin).toHaveBeenCalledTimes(1)
+    expect(findOneWithDecryption.mock.lastCall?.[3]).toMatchObject({
+      lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true,
+    })
+    expect(commandEm.begin.mock.invocationCallOrder[0]).toBeLessThan(findOneWithDecryption.mock.invocationCallOrder[0]!)
+    expect(commandEm.rollback).toHaveBeenCalledTimes(1)
+    expect(commandEm.commit).not.toHaveBeenCalled()
+    expect(commandEm.flush).not.toHaveBeenCalled()
+    expect(commandEm.remove).not.toHaveBeenCalled()
+    expect(record.unitPriceNet).toBe('100.0000')
+  })
 })
 
 describe('catalog price update resolves the amount to recalculate from', () => {

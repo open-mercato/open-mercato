@@ -1,7 +1,10 @@
 import { isDeepStrictEqual } from 'node:util'
 import { LockMode } from '@mikro-orm/core'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
-import type { CommandHandler } from '@open-mercato/shared/lib/commands'
+import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
+import { enforceCommandOptimisticLockWithGuards, readOptimisticLockExpected } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import { deferAfterTransactionCommit } from '@open-mercato/shared/lib/db/afterCommit'
 import { buildChanges, requireId, parseWithCustomFields, setCustomFieldsIfAny, emitCrudSideEffects, emitCrudUndoSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -44,6 +47,55 @@ import {
 import { calculatePriceUnitAmounts } from '../lib/priceUnitAmounts'
 import { resolveOmnibusCache } from '../lib/omnibusCache'
 import { priceCrudEvents, priceCrudIndexer } from './priceSideEffects'
+import { nextCatalogVersion } from '../lib/recordVersion'
+
+type PriceWriteResult = { priceId: string; updatedAt?: string }
+
+const versionedPriceAfterSnapshots = new WeakMap<PriceWriteResult, PriceSnapshot | null>()
+
+async function withPriceWriteManager<Result>(
+  ctx: CommandRuntimeContext,
+  label: string,
+  write: (em: EntityManager, locked: boolean) => Promise<Result>,
+): Promise<Result> {
+  if (ctx.transactionalEm) return write(ctx.transactionalEm, true)
+  const em = ctx.container.resolve<EntityManager>('em').fork()
+  if (!readOptimisticLockExpected(ctx.request)) return write(em, false)
+
+  let result!: Result
+  await withAtomicFlush(em, [async () => {
+    result = await write(em, true)
+  }], { transaction: true, label })
+  return result
+}
+
+async function emitPriceWriteEffects(
+  ctx: CommandRuntimeContext,
+  em: EntityManager,
+  locked: boolean,
+  options: Parameters<typeof emitCrudSideEffects<CatalogProductPrice>>[0],
+) {
+  const emit = () => emitCrudSideEffects(options)
+  if (locked && !ctx.transactionalEm) await deferAfterTransactionCommit(em, emit)
+  else await emit()
+}
+
+function priceWriteScopeWhere(ctx: CommandRuntimeContext): Record<string, unknown> {
+  const scope = commandScopeWhere(ctx)
+  if (ctx.transactionalEm && ctx.selectedOrganizationId) {
+    return { ...scope, organizationId: ctx.selectedOrganizationId }
+  }
+  return scope
+}
+
+async function assertPriceWriteVersion(ctx: CommandRuntimeContext, record: CatalogProductPrice) {
+  await enforceCommandOptimisticLockWithGuards(ctx.container, {
+    resourceKind: 'catalog.price',
+    resourceId: record.id,
+    current: record.updatedAt,
+    request: ctx.request,
+  })
+}
 
 type PriceSnapshot = {
   id: string
@@ -432,13 +484,19 @@ async function lockPriceForUndo(
   return record
 }
 
-const createPriceCommand: CommandHandler<PriceCreateInput, { priceId: string }> = {
+const createPriceCommand: CommandHandler<PriceCreateInput, PriceWriteResult> = {
   id: 'catalog.prices.create',
   async execute(rawInput, ctx) {
     const { parsed: parsedInput, custom } = parseWithCustomFields(priceCreateSchema, rawInput)
     const parsed = withExactAmounts(parsedInput, rawInput, PRICE_EXACT_AMOUNT_FIELDS)
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const actorScope = commandActorScope(ctx)
+    const em = ctx.transactionalEm ?? ctx.container.resolve<EntityManager>('em').fork()
+    await ctx.beforeTransactionalWrite?.(em, rawInput)
+    const actorScope = ctx.transactionalEm && ctx.selectedOrganizationId
+      ? {
+          tenantId: ctx.auth?.tenantId ?? ctx.organizationScope?.tenantId ?? null,
+          organizationId: ctx.selectedOrganizationId,
+        }
+      : commandActorScope(ctx)
     let variant: CatalogProductVariant | null = null
     let product: CatalogProduct | null = null
     if (parsed.variantId) {
@@ -552,6 +610,7 @@ const createPriceCommand: CommandHandler<PriceCreateInput, { priceId: string }> 
       organizationId: record.organizationId,
       tenantId: record.tenantId,
       values: custom,
+      ...(ctx.transactionalEm && { transactionalEm: em }),
     })
     const de = ctx.container.resolve('dataEngine') as DataEngine
     await emitCrudSideEffects({
@@ -564,15 +623,17 @@ const createPriceCommand: CommandHandler<PriceCreateInput, { priceId: string }> 
         tenantId: record.tenantId,
       },
       events: priceCrudEvents,
+      ...(ctx.transactionalEm && { indexer: priceCrudIndexer }),
     })
     await capturePriceHistoryEntry(em, priceHistoryInputFromRecord(record), 'create', {
       cache: resolveOmnibusCache(ctx.container),
+      ...(ctx.transactionalEm && { atomic: true }),
     })
-    return { priceId: record.id }
+    return { priceId: record.id, ...(ctx.transactionalEm && { updatedAt: record.updatedAt.toISOString() }) }
   },
   captureAfter: async (_input, result, ctx) => {
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    return loadPriceSnapshot(em, result.priceId)
+    const em = ctx.transactionalEm ?? ctx.container.resolve<EntityManager>('em').fork()
+    return loadPriceSnapshot(em, result.priceId, priceWriteScopeWhere(ctx))
   },
   buildLog: async ({ result, snapshots }) => {
     const after = snapshots.after as PriceSnapshot | undefined
@@ -656,31 +717,45 @@ const createPriceCommand: CommandHandler<PriceCreateInput, { priceId: string }> 
   }),
 }
 
-const updatePriceCommand: CommandHandler<PriceUpdateInput, { priceId: string }> = {
+const updatePriceCommand: CommandHandler<PriceUpdateInput, PriceWriteResult> = {
   id: 'catalog.prices.update',
+  prepareSnapshotInsideTransaction: true,
   async prepare(input, ctx) {
     const id = requireId(input, 'Price id is required')
-    const em = (ctx.container.resolve('em') as EntityManager)
-    const snapshot = await loadPriceSnapshot(em, id, commandScopeWhere(ctx), true)
+    const em = ctx.transactionalEm ?? ctx.container.resolve<EntityManager>('em')
+    const snapshot = await loadPriceSnapshot(em, id, ctx.transactionLifetime ? priceWriteScopeWhere(ctx) : commandScopeWhere(ctx), true)
     if (snapshot) {
       ensureTenantScope(ctx, snapshot.tenantId)
       ensureOrganizationScope(ctx, snapshot.organizationId)
     }
     return snapshot ? { before: snapshot } : {}
   },
-  async execute(rawInput, ctx) {
+  execute: (rawInput, ctx) => withPriceWriteManager(ctx, 'catalog.prices.update', async (em, locked) => {
     const { parsed: parsedInput, custom } = parseWithCustomFields(priceUpdateSchema, rawInput)
     const parsed = withExactAmounts(parsedInput, rawInput, PRICE_EXACT_AMOUNT_FIELDS)
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
     const record = await findOneWithDecryption(
       em,
       CatalogProductPrice,
-      { id: parsed.id, ...commandScopeWhere(ctx) },
-      { populate: ['priceKind', 'product'] },
+      { id: parsed.id, ...priceWriteScopeWhere(ctx) },
+      locked ? { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true } : { populate: ['priceKind', 'product'] },
       { tenantId: parsed.tenantId, organizationId: parsed.organizationId },
     )
     if (!record) throw new CrudHttpError(404, { error: 'Catalog price not found' })
+    await ctx.beforeTransactionalWrite?.(em, rawInput)
+    if (locked) {
+      await assertPriceWriteVersion(ctx, record)
+      await em.populate(record, ['priceKind', 'product'])
+    }
     const recordScope = { tenantId: record.tenantId, organizationId: record.organizationId }
+    const customInput = (rawInput as { customFields?: Record<string, unknown> }).customFields
+    const clearCustom = ctx.transactionalEm && customInput && Object.keys(customInput).length === 0 && !Object.keys(custom).length
+    const values = clearCustom
+      ? buildCustomFieldResetMap(undefined, await loadCustomFieldSnapshot(em, {
+          entityId: E.catalog.catalog_product_price,
+          recordId: record.id,
+          ...recordScope,
+        }))
+      : custom
     const currentVariantRef = record.variant
     let targetVariant: CatalogProductVariant | null = null
     if (typeof currentVariantRef === 'string') {
@@ -901,19 +976,20 @@ const updatePriceCommand: CommandHandler<PriceUpdateInput, { priceId: string }> 
     if (Object.prototype.hasOwnProperty.call(parsed, 'endsAt')) {
       record.endsAt = parsed.endsAt ?? null
     }
-    await em.flush()
-    if (custom && Object.keys(custom).length) {
-      await setCustomFieldsIfAny({
-        dataEngine: ctx.container.resolve('dataEngine'),
-        entityId: E.catalog.catalog_product_price,
-        recordId: record.id,
-        organizationId: record.organizationId,
-        tenantId: record.tenantId,
-        values: custom,
-      })
+    if (locked) {
+      record.updatedAt = nextCatalogVersion(record.updatedAt)
     }
+    await em.flush()
+    await setCustomFieldsIfAny({
+      dataEngine: ctx.container.resolve('dataEngine'),
+      entityId: E.catalog.catalog_product_price,
+      recordId: record.id,
+      ...recordScope,
+      values,
+      ...(locked && { transactionalEm: em }),
+    })
     const de = ctx.container.resolve('dataEngine') as DataEngine
-    await emitCrudSideEffects({
+    await emitPriceWriteEffects(ctx, em, locked, {
       dataEngine: de,
       action: 'updated',
       entity: record,
@@ -923,6 +999,7 @@ const updatePriceCommand: CommandHandler<PriceUpdateInput, { priceId: string }> 
         tenantId: record.tenantId,
       },
       events: priceCrudEvents,
+      ...(ctx.transactionalEm && { indexer: priceCrudIndexer }),
     })
     const historyAfter = priceHistoryInputFromRecord(record)
     if (hasPriceHistoryRelevantChange(historyBefore, historyAfter)) {
@@ -931,13 +1008,19 @@ const updatePriceCommand: CommandHandler<PriceUpdateInput, { priceId: string }> 
         cache: resolveOmnibusCache(ctx.container),
         invalidatePrices: [historyBefore],
         previous: historyBefore,
+        ...(locked && { atomic: true }),
       })
     }
-    return { priceId: record.id }
-  },
+    const result = { priceId: record.id, ...(ctx.transactionalEm && { updatedAt: record.updatedAt.toISOString() }) }
+    if (locked && !ctx.transactionalEm) {
+      versionedPriceAfterSnapshots.set(result, await loadPriceSnapshot(em, record.id, priceWriteScopeWhere(ctx)))
+    }
+    return result
+  }),
   captureAfter: async (_input, result, ctx) => {
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    return loadPriceSnapshot(em, result.priceId)
+    if (versionedPriceAfterSnapshots.has(result)) return versionedPriceAfterSnapshots.get(result)
+    const em = ctx.transactionalEm ?? ctx.container.resolve<EntityManager>('em').fork()
+    return loadPriceSnapshot(em, result.priceId, priceWriteScopeWhere(ctx))
   },
   buildLog: async ({ snapshots }) => {
     const before = snapshots.before as PriceSnapshot | undefined
@@ -979,7 +1062,7 @@ const updatePriceCommand: CommandHandler<PriceUpdateInput, { priceId: string }> 
       await throwPriceUndoError('undoStale')
     }
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    await em.transactional(async (tx) => {
+    const restoredPrice = await em.transactional(async (tx) => {
       const record = after
         ? await lockPriceForUndo(tx, after)
         : await tx.findOne(
@@ -988,8 +1071,18 @@ const updatePriceCommand: CommandHandler<PriceUpdateInput, { priceId: string }> 
             { lockMode: LockMode.PESSIMISTIC_WRITE },
           )
       if (!record) return throwPriceUndoError('undoRemoved')
+      const current = after ?? priceHistoryInputFromRecord(record)
+      if (before.productId !== current.productId || before.variantId !== current.variantId || before.offerId !== current.offerId) {
+        const { product, variant, offer } = await resolveSnapshotAssociations(tx, before)
+        record.product = product
+        record.variant = variant
+        record.offer = offer
+      }
+      const updatedAt = nextCatalogVersion(record.updatedAt)
       applyPriceSnapshot(tx, record, before)
+      record.updatedAt = updatedAt
       await tx.flush()
+      return record
     })
     await capturePriceHistoryEntry(em, before, 'undo', {
       announce: before.omnibusAnnounced,
@@ -998,13 +1091,14 @@ const updatePriceCommand: CommandHandler<PriceUpdateInput, { priceId: string }> 
       invalidatePrices: [after],
       previous: after,
     })
+    const dataEngine = ctx.container.resolve<DataEngine>('dataEngine')
     const resetValues = buildCustomFieldResetMap(
       before.custom ?? undefined,
       after?.custom ?? undefined
     )
     if (Object.keys(resetValues).length) {
       await setCustomFieldsIfAny({
-        dataEngine: ctx.container.resolve('dataEngine'),
+        dataEngine,
         entityId: E.catalog.catalog_product_price,
         recordId: before.id,
         organizationId: before.organizationId,
@@ -1012,6 +1106,14 @@ const updatePriceCommand: CommandHandler<PriceUpdateInput, { priceId: string }> 
         values: resetValues,
       })
     }
+    await emitCrudUndoSideEffects({
+      dataEngine,
+      action: 'updated',
+      entity: restoredPrice,
+      identifiers: { id: restoredPrice.id, organizationId: restoredPrice.organizationId, tenantId: restoredPrice.tenantId },
+      events: priceCrudEvents,
+      indexer: priceCrudIndexer,
+    })
   },
 }
 
@@ -1020,34 +1122,46 @@ const deletePriceCommand: CommandHandler<
   { priceId: string }
 > = {
   id: 'catalog.prices.delete',
+  prepareSnapshotInsideTransaction: true,
   async prepare(input, ctx) {
     const id = requireId(input, 'Price id is required')
-    const em = (ctx.container.resolve('em') as EntityManager)
-    const snapshot = await loadPriceSnapshot(em, id, commandScopeWhere(ctx), true)
+    const em = ctx.transactionalEm ?? ctx.container.resolve<EntityManager>('em')
+    const snapshot = await loadPriceSnapshot(em, id, ctx.transactionLifetime ? priceWriteScopeWhere(ctx) : commandScopeWhere(ctx), true)
     if (snapshot) {
       ensureTenantScope(ctx, snapshot.tenantId)
       ensureOrganizationScope(ctx, snapshot.organizationId)
     }
     return snapshot ? { before: snapshot } : {}
   },
-  async execute(input, ctx) {
+  execute: (input, ctx) => withPriceWriteManager(ctx, 'catalog.prices.delete', async (em, locked) => {
     const id = requireId(input, 'Price id is required')
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const record = await findOneWithDecryption(em, CatalogProductPrice, { id, ...commandScopeWhere(ctx) })
+    const record = await findOneWithDecryption(
+      em,
+      CatalogProductPrice,
+      { id, ...priceWriteScopeWhere(ctx) },
+      locked ? { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true } : undefined,
+    )
     if (!record) throw new CrudHttpError(404, { error: 'Catalog price not found' })
     ensureTenantScope(ctx, record.tenantId)
     ensureOrganizationScope(ctx, record.organizationId)
-    const { product } = await resolvePriceRecordAssociations(em, record)
+    await ctx.beforeTransactionalWrite?.(em, input)
+    if (locked) await assertPriceWriteVersion(ctx, record)
+    await resolvePriceRecordAssociations(em, record)
 
-    const baseEm = (ctx.container.resolve('em') as EntityManager)
-    const snapshot = await loadPriceSnapshot(baseEm, id)
+    const snapshotEm = locked ? em : ctx.container.resolve<EntityManager>('em')
+    const snapshot = await loadPriceSnapshot(snapshotEm, id, priceWriteScopeWhere(ctx))
 
     const deletedPrice = snapshot ?? priceHistoryInputFromRecord(record)
     em.remove(record)
     await em.flush()
-    await capturePriceHistoryEntry(em, deletedPrice, 'delete', { cache: resolveOmnibusCache(ctx.container) })
+    await capturePriceHistoryEntry(em, deletedPrice, 'delete', {
+      cache: resolveOmnibusCache(ctx.container),
+      ...(locked && { atomic: true }),
+    })
     if (snapshot?.custom && Object.keys(snapshot.custom).length) {
-      const resetValues = buildCustomFieldResetMap(snapshot.custom, undefined)
+      const resetValues = ctx.transactionalEm
+        ? buildCustomFieldResetMap(undefined, snapshot.custom)
+        : buildCustomFieldResetMap(snapshot.custom, undefined)
       if (Object.keys(resetValues).length) {
         await setCustomFieldsIfAny({
           dataEngine: ctx.container.resolve('dataEngine'),
@@ -1056,11 +1170,12 @@ const deletePriceCommand: CommandHandler<
           organizationId: snapshot.organizationId,
           tenantId: snapshot.tenantId,
           values: resetValues,
+          ...(locked && { transactionalEm: em }),
         })
       }
     }
     const de = ctx.container.resolve('dataEngine') as DataEngine
-    await emitCrudSideEffects({
+    await emitPriceWriteEffects(ctx, em, locked, {
       dataEngine: de,
       action: 'deleted',
       entity: record,
@@ -1073,7 +1188,7 @@ const deletePriceCommand: CommandHandler<
       indexer: priceCrudIndexer,
     })
     return { priceId: id }
-  },
+  }),
   buildLog: async ({ snapshots }) => {
     const before = snapshots.before as PriceSnapshot | undefined
     if (!before) return null

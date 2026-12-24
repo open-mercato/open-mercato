@@ -31,6 +31,7 @@ import { CATALOG_PRODUCT_AI_CATEGORIZE_MAX_PRODUCTS } from '../lib/aiCategorizat
 import { splitCustomFieldPayload } from '@open-mercato/shared/lib/crud/custom-fields'
 import { isNotYetSavedVersion } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { slugify } from '@open-mercato/shared/lib/slugify'
+import { CATALOG_PRICE_BATCH_MAX_ROWS } from '../lib/priceBatchProtocol'
 
 const uuid = () => z.string().uuid()
 
@@ -768,6 +769,60 @@ export const priceUpdateSchema = z
   })
   .superRefine(priceQuantityRangeRefinement)
   .superRefine(priceValidityWindowRefinement)
+
+const priceBatchVersion = z.iso.datetime({ offset: true })
+const priceBatchCustomFields = {
+  customFields: z.union([
+    z.record(z.string(), z.unknown()),
+    z.array(z.object({ key: z.string().trim().min(1), value: z.unknown() })),
+  ]).optional(),
+}
+
+export const priceBatchUpsertSchema = z.union([
+  z.object({ ...priceBatchCustomFields, id: uuid(), expectedUpdatedAt: priceBatchVersion }).passthrough(),
+  z.object({ ...priceBatchCustomFields, id: z.never().optional(), expectedUpdatedAt: z.never().optional() }).passthrough(),
+])
+
+export const priceBatchDeleteSchema = z.strictObject({ id: uuid(), expectedUpdatedAt: priceBatchVersion })
+
+export const priceBatchRequestSchema = z.strictObject({
+  upserts: z.array(z.unknown()).max(CATALOG_PRICE_BATCH_MAX_ROWS).optional(),
+  deletes: z.array(z.unknown()).max(CATALOG_PRICE_BATCH_MAX_ROWS).optional(),
+}).superRefine(({ upserts = [], deletes = [] }, ctx) => {
+  const count = upserts.length + deletes.length
+  if (count === 0 || count > CATALOG_PRICE_BATCH_MAX_ROWS) {
+    ctx.addIssue({ code: 'custom', message: 'catalog.prices.batch.errors.size' })
+  }
+  const seen = new Set<string>()
+  const idSchema = z.object({ id: uuid() })
+  for (const [collection, rows] of [['upserts', upserts], ['deletes', deletes]] as const) {
+    for (const [index, row] of rows.entries()) {
+      const parsed = idSchema.safeParse(row)
+      if (!parsed.success) continue
+      const normalized = parsed.data.id.toLowerCase()
+      if (seen.has(normalized)) {
+        ctx.addIssue({ code: 'custom', path: [collection, index, 'id'], message: 'catalog.prices.batch.errors.duplicate' })
+      }
+      seen.add(normalized)
+    }
+  }
+})
+
+const priceBatchFields = priceBaseSchema.omit({ tenantId: true, organizationId: true })
+
+export const priceBatchOpenApiRequestSchema = z.strictObject({
+  upserts: z.array(z.union([
+    priceBatchFields.extend({ ...priceBatchCustomFields, id: z.never().optional(), expectedUpdatedAt: z.never().optional() }).passthrough(),
+    priceBatchFields.partial().extend({
+      ...priceBatchCustomFields,
+      id: uuid(),
+      expectedUpdatedAt: priceBatchVersion,
+      announce: z.boolean().optional(),
+      customerGroupId: priceBaseSchema.shape.customerGroupId.nullable(),
+    }).passthrough(),
+  ])).max(CATALOG_PRICE_BATCH_MAX_ROWS).optional(),
+  deletes: z.array(priceBatchDeleteSchema).max(CATALOG_PRICE_BATCH_MAX_ROWS).optional(),
+})
 
 export const categoryCreateSchema = scoped.extend({
   name: z.string().trim().min(1).max(255),

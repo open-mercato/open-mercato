@@ -15,6 +15,7 @@ import {
 import { createCrud } from "@open-mercato/ui/backend/utils/crud";
 import { createCrudFormError } from "@open-mercato/ui/backend/utils/serverErrors";
 import { flash } from "@open-mercato/ui/backend/FlashMessages";
+import { createPriceBatchFormError, savePriceBatch } from "@open-mercato/core/modules/catalog/components/prices/savePriceBatch";
 import { TagsInput } from "@open-mercato/ui/backend/inputs/TagsInput";
 import MarkdownField from "@open-mercato/ui/backend/inputs/MarkdownField";
 import { Button } from "@open-mercato/ui/primitives/button";
@@ -787,6 +788,7 @@ function CreateProduct({ inboxDraft }: { inboxDraft: InboxFormDraft | null }) {
                 cleanupState.variantIds.push(variantId);
               }
 
+              const priceUpserts: Array<Record<string, unknown>> = [];
               for (const draft of priceRequests) {
                 const variantId = variantIdMap[draft.variantDraftId];
                 if (!variantId) continue;
@@ -809,8 +811,10 @@ function CreateProduct({ inboxDraft }: { inboxDraft: InboxFormDraft | null }) {
                 } else {
                   pricePayload.unitPriceNet = draft.amount;
                 }
-                await createCrud("catalog/prices", pricePayload);
+                priceUpserts.push(pricePayload);
               }
+              const priceFailures = await savePriceBatch({ upserts: priceUpserts }, t);
+              if (priceFailures.length) throw createPriceBatchFormError(priceFailures, t);
 
               const mediaTransfer = await transferDraftMedia({
                 entityId: E.catalog.catalog_product,
@@ -858,6 +862,11 @@ function CreateProduct({ inboxDraft }: { inboxDraft: InboxFormDraft | null }) {
                 cleanupState.variantIds,
               );
               await inboxDraft?.createFailed(err, rolledBack);
+              if (cleanupState.productId && !rolledBack) {
+                flash(t("catalog.prices.batch.productCleanupIncomplete"), "warning");
+                router.push(`/backend/catalog/products/${cleanupState.productId}#variants`);
+                return;
+              }
               throw err;
             }
           }}

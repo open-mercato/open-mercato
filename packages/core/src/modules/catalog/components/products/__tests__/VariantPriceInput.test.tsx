@@ -57,6 +57,21 @@ describe("VariantPriceInput", () => {
     expect(input.placeholder).toBe("0,00");
   });
 
+  it("reports clearing a saved amount that loaded after the input mounted", () => {
+    const onAmountChange = jest.fn();
+    const { rerender } = render(<VariantPriceInput amount="" locale="en" onAmountChange={onAmountChange} />);
+    const input = screen.getByRole<HTMLInputElement>("textbox");
+    rerender(<VariantPriceInput amount="5" locale="en" onAmountChange={onAmountChange} />);
+    expect(input.value).toBe("5.00");
+
+    input.focus();
+    fireEvent.input(input, { target: { value: "" } });
+    fireEvent.blur(input);
+
+    expect(onAmountChange).toHaveBeenLastCalledWith("");
+    expect(input.value).toBe("");
+  });
+
   it("displays saved prices and placeholders using the I18nProvider locale and currency precision", () => {
     const onAmountChange = jest.fn();
     const { rerender } = render(
