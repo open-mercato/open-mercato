@@ -596,4 +596,30 @@ describe('enricher-presence evaluator and runner integration', () => {
       expect(metric.labels).not.toHaveProperty('organization.id')
     }
   })
+
+  it('remains browser-safe when the cache tenant storage symbol is absent', async () => {
+    const cacheTenantKey = Symbol.for('@open-mercato/cache/tenant-context')
+    const globals = globalThis as Record<symbol, unknown>
+    const previousStorage = globals[cacheTenantKey]
+    delete globals[cacheTenantKey]
+    try {
+      const enricher = makeGuardedEntry({
+        id: 'test.browser-safe',
+        presenceGuard: { tables: ['carrier_shipments'] },
+      }).enricher
+      const cache = createMemoryCache()
+      const execute = jest.fn(async () => [{ t_0: false }])
+      const result = await evaluateEnricherPresence(
+        enricher,
+        createContext({ cache, execute }),
+        cache,
+      )
+      expect(result).toEqual({ shouldRun: false, reason: 'miss_empty' })
+      expect(cache.set).toHaveBeenCalledTimes(1)
+    } finally {
+      if (previousStorage !== undefined) {
+        globals[cacheTenantKey] = previousStorage
+      }
+    }
+  })
 })

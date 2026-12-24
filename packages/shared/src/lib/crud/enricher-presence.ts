@@ -6,11 +6,32 @@
  * generations, additive probe timeout bounds, and strict fail-open semantics.
  */
 
-import { runWithCacheTenant } from '@open-mercato/cache'
 import { createLogger } from '../logger'
 import { recordTelemetryMetric, reportTelemetryError } from '../telemetry/runtime'
 import { VALID_SQL_TABLE_NAME } from './enricher-registry'
 import type { EnricherContext, ResponseEnricher } from './response-enricher'
+
+// Shared symbol owned by `@open-mercato/cache/tenantContext`. Accessing it via
+// `globalThis` keeps this file free of Node-only / `@open-mercato/cache` runtime
+// imports because `enricher-runner` -> `query-extension-runner` is imported by
+// client components. On Node whenever `@open-mercato/cache` is loaded (every
+// real cache service), `tenantContext` initializes this slot with its
+// `AsyncLocalStorage<string | null>`.
+const CACHE_TENANT_STORAGE_KEY = Symbol.for('@open-mercato/cache/tenant-context')
+
+type CacheTenantStorageLike = {
+  run: <T>(tenantId: string | null, fn: () => T) => T
+}
+
+function runWithOptionalCacheTenant<T>(tenantId: string, fn: () => Promise<T>): Promise<T> {
+  const storage = (globalThis as Record<symbol, unknown>)[CACHE_TENANT_STORAGE_KEY] as
+    | CacheTenantStorageLike
+    | undefined
+  if (storage && typeof storage.run === 'function') {
+    return storage.run(tenantId, fn)
+  }
+  return fn()
+}
 
 const logger = createLogger('shared').child({ component: 'umes.presence' })
 
@@ -294,7 +315,7 @@ export async function evaluateEnricherPresence(
   )
 
   const evaluate = async (): Promise<PresenceEvaluationResult> =>
-    runWithCacheTenant(tenantId, async () => {
+    runWithOptionalCacheTenant(tenantId, async () => {
       // Step 1: Parallel cache reads across all declared tables (zero DB connection touches on hit).
       let cachedValues: unknown[]
       try {

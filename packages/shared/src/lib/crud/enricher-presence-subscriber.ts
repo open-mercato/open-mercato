@@ -9,7 +9,7 @@
 
 import type { ChangeSet, EventSubscriber, FlushEventArgs } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { runWithCacheTenant } from '@open-mercato/cache'
+import { runWithCacheTenant } from '@open-mercato/cache/tenantContext'
 import { deferAfterTransactionCommit } from '../db/afterCommit'
 import { getRequestScopeContainer } from '../di/request-scope'
 import { createLogger } from '../logger'
