@@ -1902,15 +1902,13 @@ export async function executeInvokeAgent(
 
   // Run the agent OUTSIDE the workflow transaction. Previously the agent ran
   // inline here, on the workflow's transactional EM: a failing statement aborted
-  // the whole workflow transaction ("current transaction is aborted, …") and,
-  // for cross-process OpenCode agents, the per-run api_key / session rows were
-  // written into the still-open transaction so the separate mcp:serve-http
-  // process could not see them to authenticate submit_outcome. Instead we enqueue
-  // a dedicated job and PARK the step on the proposal-ready signal: the
-  // workflow-invoke-agent worker runs the agent on its own connection (committed,
-  // cross-process visible) and resumes the parked step via sendSignal. user_task
-  // outcomes stay parked until agent_orchestrator's human dispose fires the same
-  // signal — identical to the prior park behavior.
+  // the whole workflow transaction ("current transaction is aborted, …") and
+  // long-running/external agents held the workflow transaction open. Instead we
+  // enqueue a dedicated job and PARK the step on the proposal-ready signal: the
+  // workflow-invoke-agent worker runs the agent on its own connection and
+  // resumes the parked step via sendSignal. user_task outcomes stay parked until
+  // agent_orchestrator's human dispose fires the same signal — identical to the
+  // prior park behavior.
   const queue = getInvokeAgentQueue()
   const job: WorkflowActivityJobInvokeAgent = {
     kind: 'invoke_agent',

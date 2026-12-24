@@ -443,9 +443,8 @@ async function awaitStepParkingCommit(em: EntityManager, instanceId: string): Pr
  * The step parked on `agent_orchestrator.proposal.ready` (committing the workflow
  * transaction) before this job runs, so the agent — and all of its own
  * bookkeeping writes — execute on this worker's independent connection. That is
- * what stops a failing or cross-process (OpenCode) agent run from aborting the
- * workflow transaction, and lets the separate mcp:serve-http process see the
- * committed per-run session rows it needs to authenticate submit_outcome.
+ * what stops a failing or long-running agent run from aborting or holding open
+ * the workflow transaction.
  *
  * Idempotency: the agent must run exactly once and only after the step parks.
  * The guard below enforces both, keyed on the STEP ATTEMPT the job was enqueued
