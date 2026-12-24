@@ -84,6 +84,34 @@ export function isAgentCallSettingsUnsupportedError(
   return (err as { code?: unknown }).code === AGENT_CALL_SETTINGS_UNSUPPORTED_CODE
 }
 
+export const AGENT_RUNTIME_UNSUPPORTED_CODE = 'agent_runtime_unsupported' as const
+
+/**
+ * The agent's declared contract (for example native `resultKind: 'artifact'` or
+ * `files.enabled`) cannot run on its target runtime. Refused fail-closed before
+ * any `AgentRun` row is created.
+ */
+export class AgentRuntimeUnsupportedError extends Error {
+  readonly code = AGENT_RUNTIME_UNSUPPORTED_CODE
+  readonly agentId: string
+  readonly reason: string
+  constructor(agentId: string, reason: string) {
+    super(`[internal] ${AGENT_RUNTIME_UNSUPPORTED_CODE}: agent "${agentId}" cannot run on this runtime: ${reason}`)
+    this.name = 'AgentRuntimeUnsupportedError'
+    this.agentId = agentId
+    this.reason = reason
+  }
+}
+
+/** Structural match, like {@link isAgentInvokeDeniedError}. */
+export function isAgentRuntimeUnsupportedError(
+  err: unknown,
+): err is { code: typeof AGENT_RUNTIME_UNSUPPORTED_CODE; agentId?: string; reason?: string } {
+  if (err instanceof AgentRuntimeUnsupportedError) return true
+  if (!err || typeof err !== 'object') return false
+  return (err as { code?: unknown }).code === AGENT_RUNTIME_UNSUPPORTED_CODE
+}
+
 /** Structural match, like {@link isAgentInvokeDeniedError}. */
 export function isAgentPrincipalMissingError(
   err: unknown,
