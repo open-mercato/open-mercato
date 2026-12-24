@@ -14,7 +14,7 @@ const COST_CENTERS = '/api/ledger_posting_rules/cost-centers';
 const RULES = '/api/ledger_posting_rules/default-account-posting-rules';
 const SETTINGS = '/api/ledger_posting_rules/settings';
 const PAGES = ['/backend/ledger_posting_rules/settings', '/backend/ledger_posting_rules/cost-centers', '/backend/ledger_posting_rules/default-account-posting-rules'];
-const PASSWORD = 'Valid1!Pass';
+const PASSWORD = 'QaValid1!Pass';
 
 async function loginAsUser(page: Page, email: string, password: string): Promise<void> {
   const form = new URLSearchParams();

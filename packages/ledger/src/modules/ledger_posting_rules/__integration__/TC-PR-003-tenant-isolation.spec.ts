@@ -27,9 +27,9 @@ async function createActor(
   cleanup.roles.push(roleId);
   await setRoleAclFeatures(request, superadminToken, { roleId, features: ['ledger_posting_rules.*'], organizations: [org.organizationId] });
   const email = `qa-pr-003-${randomUUID().slice(0, 8)}@acme.com`;
-  const userId = await createUserFixture(request, superadminToken, { email, password: 'Valid1!Pass', organizationId: org.organizationId, roles: [roleId] });
+  const userId = await createUserFixture(request, superadminToken, { email, password: 'QaValid1!Pass', organizationId: org.organizationId, roles: [roleId] });
   cleanup.users.push(userId);
-  return getAuthToken(request, email, 'Valid1!Pass');
+  return getAuthToken(request, email, 'QaValid1!Pass');
 }
 
 async function listIds(request: APIRequestContext, token: string, path: string, query = ''): Promise<string[]> {

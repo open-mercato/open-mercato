@@ -3,7 +3,7 @@ import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration
 import { login } from '@open-mercato/core/helpers/integration/auth';
 import { createPostingRulesOrg, deletePostingRulesOrg, type PostingRulesOrg } from './helpers/postingRulesFixtures';
 
-const BANNER_TITLE = 'Cost reclassification is not running yet';
+const BANNER_TITLE = 'Clearing account not configured';
 const PAGES = ['/backend/ledger_posting_rules/settings', '/backend/ledger_posting_rules/cost-centers', '/backend/ledger_posting_rules/default-account-posting-rules'];
 
 test.describe('TC-PR-006: unconfigured posting rules banner', () => {
