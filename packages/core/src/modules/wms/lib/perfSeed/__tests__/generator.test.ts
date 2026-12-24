@@ -366,6 +366,12 @@ describe('wms perfSeed generator', () => {
     expect(plan.warehouses[0].dockLocationIndices.length).toBeGreaterThanOrEqual(1)
     expect(plan.warehouses[0].stagingLocationIndices.length).toBeGreaterThanOrEqual(1)
     expect(plan.warehouses[0].storageLocationIndices.length).toBeGreaterThanOrEqual(4)
+    expect(plan.asns.length).toBe(4)
+    expect(plan.asns.some((a) => a.status === 'received' || a.status === 'closed')).toBe(true)
+    expect(plan.targets.putawayTasks).toBe(8)
+    expect(plan.putawayTasks.length).toBe(8)
+    expect(plan.counts.wms_putaway_tasks).toBe(8)
+    expect(new Set(plan.putawayTasks.map((t) => t.status)).size).toBeGreaterThan(1)
   })
 
   it('caps unique tables cleanly in linked mode when upstream pools are smaller than tier targets', () => {

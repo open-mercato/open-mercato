@@ -96,6 +96,36 @@ describe('wms perfSeed run orchestrator', () => {
     expect(joined).toContain('wms_inventory_balances: 600')
   })
 
+  it('outputs expected minimum putaway task count for XS --scale 0.05 --dry-run', async () => {
+    const lines: string[] = []
+    const errors: string[] = []
+    const createContainer = jest.fn()
+
+    const code = await runWmsPerfSeed(
+      [
+        '--tenant', TENANT_ID,
+        '--org', ORG_ID,
+        '--tier', 'XS',
+        '--scale', '0.05',
+        '--seed', '20261224',
+        '--anchor', '2026-12-24',
+        '--dry-run',
+      ],
+      {
+        createContainer,
+        writeLine: (line) => lines.push(line),
+        writeError: (line) => errors.push(line),
+      },
+    )
+
+    expect(code).toBe(SEED_PERF_EXIT.ok)
+    expect(errors).toEqual([])
+    expect(createContainer).not.toHaveBeenCalled()
+    const joined = lines.join('\n')
+    expect(joined).toContain('wms_asns: 4')
+    expect(joined).toContain('wms_putaway_tasks: 8')
+  })
+
   it('returns exit code 4 on advisory lock contention', async () => {
     const errors: string[] = []
     const container = createContainerWithMockDb([

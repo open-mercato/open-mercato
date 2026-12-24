@@ -819,16 +819,40 @@ function isLotReservableAtAnchor(lot: PlannedLot, anchorStartMs: number): boolea
   return true
 }
 
+// Interleaved 20-slot cycle: 9 closed (45%), 5 received (25%), 4 in_transit (20%), 2 draft (10%).
+// Spreading received/closed from index 0 ensures small-scale runs (e.g. XS --scale 0.05 -> 4 ASNs)
+// include received/closed ASNs with QC-passed lines to back putaway tasks.
+const ASN_STATUS_CYCLE: readonly AsnStatus[] = [
+  'closed',
+  'received',
+  'in_transit',
+  'draft',
+  'closed',
+  'received',
+  'closed',
+  'in_transit',
+  'closed',
+  'received',
+  'closed',
+  'in_transit',
+  'closed',
+  'draft',
+  'closed',
+  'received',
+  'closed',
+  'in_transit',
+  'received',
+  'closed',
+]
+
 function resolveAsnStatus(asnIndex: number): AsnStatus {
-  const slot = asnIndex % 20
-  if (slot < 2) return 'draft' // 10%
-  if (slot < 6) return 'in_transit' // 20%
-  if (slot < 11) return 'received' // 25%
-  return 'closed' // 45%
+  return ASN_STATUS_CYCLE[asnIndex % ASN_STATUS_CYCLE.length]
 }
 
 function resolvePutawayStatus(taskIndex: number): PutawayTaskStatus {
-  const slot = taskIndex % 100
+  // Bijection on 0..99 (gcd(37, 100) = 1) preserving 25% open / 15% in_progress / 52% done / 8% cancelled
+  // while mixing statuses even at small counts (e.g. 8 tasks at XS --scale 0.05).
+  const slot = (taskIndex * 37 + 50) % 100
   if (slot < 25) return 'open' // 25%
   if (slot < 40) return 'in_progress' // 15%
   if (slot < 92) return 'done' // 52%
