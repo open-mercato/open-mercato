@@ -46,8 +46,8 @@
 | 6 | 6.4 | Remove OpenCode and OM_HOST_GATEWAY plumbing from packages/starter and tests | inline | done | a5dfccab88d |
 | 6 | 6.5 | Tighten mcp-ensure-api-key file mode to 0o600 on write and reuse with tests | inline | done | ea87e80e801 |
 | 6 | 6.6 | Clean scripts/dev.mjs, restore loopback in dev-mcp.mjs, and run template:sync:fix | inline | done | b7d1cc7bf0b |
-| 6 | 6.7 | Remove Build opencode container step from GitHub Actions CI workflow | inline | done | pending |
-| 6 | 6.8 | Update scripts/__tests__ for removed OpenCode infra and loopback dev MCP host | inline | todo | — |
+| 6 | 6.7 | Remove Build opencode container step from GitHub Actions CI workflow | inline | done | ee82bbe462b |
+| 6 | 6.8 | Update scripts/__tests__ for removed OpenCode infra and loopback dev MCP host | inline | done | pending |
 | 7 | 7.1 | Remove agent_orchestrator opencode keys from scripts/i18n-baseline.json | inline | todo | — |
 | 7 | 7.2 | Relocate Azure Responses-API docs and delete opencode-runtime and Windows guide | inline | todo | — |
 | 7 | 7.3 | Rename om-create-opencode-agent skill to om-create-file-agent and clean skills | inline | todo | — |

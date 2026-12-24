@@ -14,7 +14,7 @@ const productionFiles = [
   'packages/create-app/template/docker-compose.fullapp.yml',
 ]
 const consumers = ['app', 'mcp', 'documents-collab']
-const cleanEnv = { PATH: process.env.PATH, POSTGRES_PASSWORD: randomBytes(32).toString('hex'), MEILISEARCH_MASTER_KEY: randomBytes(32).toString('hex'), OPENCODE_PASSWORD: randomBytes(32).toString('hex'), JWT_SECRET: randomBytes(32).toString('hex'), APP_URL: 'https://app.example.test' }
+const cleanEnv = { PATH: process.env.PATH, POSTGRES_PASSWORD: randomBytes(32).toString('hex'), MEILISEARCH_MASTER_KEY: randomBytes(32).toString('hex'), JWT_SECRET: randomBytes(32).toString('hex'), APP_URL: 'https://app.example.test' }
 const dockerAvailable = spawnSync('docker', ['compose', 'version'], { encoding: 'utf8', timeout: 10_000 }).status === 0
 const publishedDevelopmentKey = fs.readFileSync(path.join(root, 'starters/docker/compose.fullapp.dev.yml'), 'utf8')
   .match(/TENANT_DATA_ENCRYPTION_FALLBACK_KEY:\s*\$\{TENANT_DATA_ENCRYPTION_FALLBACK_KEY:-([^}]+)\}/)?.[1]

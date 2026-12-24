@@ -1369,7 +1369,7 @@ test('resolveStepScope triggers each specialized gate on its matching paths, mod
   assert.equal(check({ changedFiles: ['apps/mercato/next.config.ts'] }).runDocumentsBundles, true)
 
   assert.equal(check({ changedFiles: ['Dockerfile'] }).runDockerBuild, true)
-  assert.equal(check({ changedFiles: ['docker/opencode/Dockerfile'] }).runDockerBuild, true)
+  assert.equal(check({ changedFiles: ['docker/scripts/init-or-migrate.sh'] }).runDockerBuild, true)
   assert.equal(check({ changedFiles: ['apps/docs/Dockerfile'] }).runDockerBuild, true)
   assert.equal(check({ changedFiles: ['.dockerignore'] }).runDockerBuild, true)
   assert.equal(check({ changedFiles: ['turbo.json'] }).runDockerBuild, true)
