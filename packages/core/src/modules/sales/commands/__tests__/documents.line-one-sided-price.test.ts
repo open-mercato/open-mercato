@@ -74,7 +74,7 @@ function buildLine(overrides: Partial<PersistedLine> = {}): PersistedLine {
   }
 }
 
-function setWorld(lines: PersistedLine[]) {
+function setWorld(lines: PersistedLine[], document: Record<string, unknown> = {}) {
   mockWorld = {
     document: {
       id: documentId,
@@ -85,6 +85,7 @@ function setWorld(lines: PersistedLine[]) {
       paidTotalAmount: '0',
       refundedTotalAmount: '0',
       updatedAt: new Date('2026-09-17T00:00:00Z'),
+      ...document,
     },
     lines,
   }
@@ -164,6 +165,16 @@ async function upsert(
   } } as never, makeContext(documentKind, options.withTaxService) as never)
 }
 
+async function upsertMany(changes: Record<string, unknown>, options: { withTaxService: boolean }) {
+  const handler = commandRegistry.get('sales.orders.lines.upsert_many')!
+  await handler.execute({ body: {
+    orderId: documentId,
+    organizationId,
+    tenantId,
+    lines: [{ id: editedLineId, currencyCode: 'USD', quantity: 2, ...changes }],
+  } } as never, makeContext('order', options.withTaxService) as never)
+}
+
 function expectLine(
   line: Record<string, unknown> | undefined,
   expected: { unitNet: number; unitGross: number; totalNet: number; totalGross: number },
@@ -228,5 +239,77 @@ describe.each([
     setWorld([buildLine()])
     await upsert(documentKind, { quantity: 3 }, { withTaxService })
     expectLine(editedLine(), { unitNet: 10, unitGross: 12, totalNet: 30, totalGross: 36 })
+  })
+
+  it('does not multiply the unit net rounding by the quantity', async () => {
+    setWorld([buildLine({ taxRate: '23' })])
+    await upsert(documentKind, { unitPriceGross: 100, quantity: 1000 }, { withTaxService })
+    expect(Number(editedLine()!.unitPriceNet)).toBe(81.3008)
+    expect(Number(editedLine()!.unitPriceGross)).toBe(100)
+    expect(Number(editedLine()!.totalGrossAmount)).toBe(100000)
+  })
+
+  it.each([
+    ['unitPriceGross', { unitPriceGross: 12 }],
+    ['unitPriceNet', { unitPriceNet: 10.01 }],
+  ])('keeps the stored pair when the update sends back the stored %s', async (_field, echoed) => {
+    setWorld([buildLine({ unitPriceNet: '10.01' })])
+    await upsert(documentKind, { ...echoed, quantity: 3 }, { withTaxService })
+    expect(Number(editedLine()!.unitPriceNet)).toBe(10.01)
+    expect(Number(editedLine()!.unitPriceGross)).toBe(12)
+  })
+
+  it('derives net again when the stored gross comes with a new tax rate', async () => {
+    setWorld([buildLine()])
+    await upsert(documentKind, { unitPriceGross: 12, taxRate: 50 }, { withTaxService })
+    expectLine(editedLine(), { unitNet: 8, unitGross: 12, totalNet: 16, totalGross: 24 })
+  })
+})
+
+describe.each([true, false])('order line batch with a one-sided unit price, tax service: %s', (withTaxService) => {
+  it('does not multiply the unit net rounding by the quantity', async () => {
+    setWorld([buildLine({ taxRate: '23' })])
+    await upsertMany({ unitPriceGross: 100, quantity: 1000 }, { withTaxService })
+    expect(Number(editedLine()!.unitPriceNet)).toBe(81.3008)
+    expect(Number(editedLine()!.totalGrossAmount)).toBe(100000)
+  })
+
+  it('keeps the stored pair when the update sends back the stored gross', async () => {
+    setWorld([buildLine({ unitPriceNet: '10.01' })])
+    await upsertMany({ unitPriceGross: 12, quantity: 3 }, { withTaxService })
+    expect(Number(editedLine()!.unitPriceNet)).toBe(10.01)
+    expect(Number(editedLine()!.unitPriceGross)).toBe(12)
+  })
+})
+
+describe.each([true, false])('external order line with a one-sided unit price, tax service: %s', (withTaxService) => {
+  const externalLine = { taxAmount: 4, totalNetAmount: 20, totalGrossAmount: 24 }
+  const orderTotals = {
+    subtotalNetAmount: 20,
+    subtotalGrossAmount: 24,
+    discountTotalAmount: 0,
+    taxTotalAmount: 4,
+    grandTotalNetAmount: 20,
+    grandTotalGrossAmount: 24,
+  }
+
+  it('refuses a new line that has no unit net from the source', async () => {
+    setWorld([buildLine({ amountsMode: 'external' })], { totalsMode: 'external' })
+    await expect(
+      upsert(
+        'order',
+        { unitPriceGross: 12, taxRate: 20, ...externalLine, orderTotals },
+        { withTaxService, newLine: true },
+      ),
+    ).rejects.toMatchObject({ status: 400 })
+    expect(createdLines).toEqual([])
+  })
+
+  it('keeps the stored unit net when only the gross is sent', async () => {
+    setWorld([buildLine({ amountsMode: 'external' })], { totalsMode: 'external' })
+    await upsert('order', { unitPriceGross: 6, ...externalLine, orderTotals }, { withTaxService })
+    expect(Number(editedLine()!.unitPriceNet)).toBe(10)
+    expect(Number(editedLine()!.unitPriceGross)).toBe(6)
+    expect(Number(editedLine()!.discountAmount)).toBe(0)
   })
 })
