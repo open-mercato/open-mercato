@@ -134,8 +134,8 @@ async function seedRateLimitScenario(
         {
           bucketTs: baselineBucketIso,
           instanceId,
-          bucketKey: computeRlBucketKey('/api/auth/login', 'auth.login', 'store', tenantIds.primary, RL_UNSCOPED_SENTINEL),
-          routeKey: '/api/auth/login',
+          bucketKey: computeRlBucketKey('POST /auth/login', 'auth.login', 'store', tenantIds.primary, RL_UNSCOPED_SENTINEL),
+          routeKey: 'POST /auth/login',
           moduleId: 'auth',
           policyKey: 'auth.login',
           source: 'store',
@@ -173,8 +173,8 @@ async function seedRateLimitScenario(
         {
           bucketTs: recentBucketIso,
           instanceId,
-          bucketKey: computeRlBucketKey('/api/auth/login', 'auth.login', 'store', tenantIds.primary, RL_UNSCOPED_SENTINEL),
-          routeKey: '/api/auth/login',
+          bucketKey: computeRlBucketKey('POST /auth/login', 'auth.login', 'store', tenantIds.primary, RL_UNSCOPED_SENTINEL),
+          routeKey: 'POST /auth/login',
           moduleId: 'auth',
           policyKey: 'auth.login',
           source: 'store',
@@ -190,8 +190,8 @@ async function seedRateLimitScenario(
         {
           bucketTs: recentBucketIso,
           instanceId,
-          bucketKey: computeRlBucketKey('/api/catalog/products', 'api.catalog', 'admission', tenantIds.secondary, RL_UNSCOPED_SENTINEL),
-          routeKey: '/api/catalog/products',
+          bucketKey: computeRlBucketKey('GET /api/catalog/products', 'api.catalog', 'admission', tenantIds.secondary, RL_UNSCOPED_SENTINEL),
+          routeKey: 'GET /api/catalog/products',
           moduleId: 'catalog',
           policyKey: 'api.catalog',
           source: 'admission',
@@ -212,7 +212,7 @@ async function seedRateLimitScenario(
           clientHash: 'a1b2c3d4e5f60718',
           clientKind: 'ip',
           clientHint: null,
-          topRouteKey: '/api/auth/login',
+          topRouteKey: 'POST /auth/login',
           topPolicyKey: 'auth.login',
           topSource: 'store',
           tenantId: tenantIds.primary,
@@ -228,7 +228,7 @@ async function seedRateLimitScenario(
           clientHash: 'f0e1d2c3b4a59687',
           clientKind: 'api_key',
           clientHint: 'api_key:9687',
-          topRouteKey: '/api/catalog/products',
+          topRouteKey: 'GET /api/catalog/products',
           topPolicyKey: 'api.catalog',
           topSource: 'admission',
           tenantId: tenantIds.secondary,
@@ -306,10 +306,18 @@ test.describe('TC-APM-003: Enterprise APM Rate Limits & Attacks API and RBAC', (
       })
       expect(invalidTenant.status()).toBe(400)
 
-      const invalidRoute = await apiRequest(request, 'GET', '/api/apm/rate-limits?routeKey=no-leading-slash', {
+      const oversizedRoute = await apiRequest(
+        request,
+        'GET',
+        `/api/apm/rate-limits?routeKey=${'a'.repeat(257)}`,
+        { token: superadminToken },
+      )
+      expect(oversizedRoute.status()).toBe(400)
+
+      const blankRoute = await apiRequest(request, 'GET', '/api/apm/rate-limits?routeKey=%20%20', {
         token: superadminToken,
       })
-      expect(invalidRoute.status()).toBe(400)
+      expect(blankRoute.status()).toBe(400)
 
       const rlRes = await apiRequest(request, 'GET', '/api/apm/rate-limits?range=24h', {
         token: superadminToken,
@@ -455,7 +463,7 @@ test.describe('TC-APM-003: Isolated external APM DB scenarios (attack, filters, 
       expect(attackData.topOffenders.length).toBeGreaterThanOrEqual(2)
 
       const filteredRouteRes = await request.get(
-        `${activeInstance.baseUrl}/api/apm/rate-limits?range=24h&routeKey=%2Fapi%2Fauth%2Flogin&policyKey=auth.login&source=store&tenantId=${encodeURIComponent(primaryTenantId)}`,
+        `${activeInstance.baseUrl}/api/apm/rate-limits?range=24h&routeKey=${encodeURIComponent('POST /auth/login')}&policyKey=auth.login&source=store&tenantId=${encodeURIComponent(primaryTenantId)}`,
         { headers: { Authorization: `Bearer ${superadminToken}` } },
       )
       expect(filteredRouteRes.status()).toBe(200)
@@ -463,7 +471,7 @@ test.describe('TC-APM-003: Isolated external APM DB scenarios (attack, filters, 
         topRoutes: Array<{ routeKey: string }>
         kpis: { total429: number }
       }
-      expect(filteredData.topRoutes.every((r) => r.routeKey === '/api/auth/login')).toBe(true)
+      expect(filteredData.topRoutes.every((r) => r.routeKey === 'POST /auth/login')).toBe(true)
       expect(filteredData.kpis.total429).toBe(722)
 
       const overviewRes = await request.get(`${activeInstance.baseUrl}/api/apm/overview?range=24h`, {
@@ -508,13 +516,13 @@ test.describe('TC-APM-003: Isolated external APM DB scenarios (attack, filters, 
       await expect(page.getByRole('heading', { name: /Top Offenders/i })).toBeVisible()
       await expect(page.getByRole('heading', { name: /Affected Routes & Policies/i })).toBeVisible()
 
-      // Click <Button> cell drill trigger for /api/auth/login
+      // Click <Button> cell drill trigger for POST /auth/login
       const drillFetch = page.waitForResponse(
         (res) =>
           new URL(res.url()).pathname === '/api/apm/rate-limits'
-          && new URL(res.url()).searchParams.get('routeKey') === '/api/auth/login',
+          && new URL(res.url()).searchParams.get('routeKey') === 'POST /auth/login',
       )
-      await page.getByRole('button', { name: '/api/auth/login' }).first().click()
+      await page.getByRole('button', { name: 'POST /auth/login' }).first().click()
       await drillFetch
 
       const clearBtn = page.getByRole('button', { name: /Clear filters/i })

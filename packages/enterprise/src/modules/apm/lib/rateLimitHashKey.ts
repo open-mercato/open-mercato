@@ -3,7 +3,7 @@ import { Client } from 'pg'
 import { getPgSessionConfig } from '@open-mercato/shared/lib/db/session'
 import { getSslConfig } from '@open-mercato/shared/lib/db/ssl'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { withTelemetryTracingSuppressed } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError, withTelemetryTracingSuppressed } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { ApmConfig } from './config'
 import { sanitizeApmError } from './redact'
 import { destroyPgClientQuietly } from './storage/guard'
@@ -186,10 +186,19 @@ export async function resolveRateLimitHashKey(
   } catch (error) {
     if (!aborted) {
       const pgCode = (error as { code?: unknown } | null)?.code
+      const sanitized = sanitizeApmError(error, 'apm_rl_hash_key_resolve_failed')
       logger.warn('Failed to resolve APM rate-limit hash key from main DB; buckets continue without offenders/HLL until retry succeeds', {
         pgCode: typeof pgCode === 'string' ? pgCode : undefined,
-        err: sanitizeApmError(error, 'apm_rl_hash_key_resolve_failed'),
+        err: sanitized,
       })
+      try {
+        reportTelemetryError(sanitized, {
+          module: 'apm',
+          code: 'apm.rl_hash_key_resolve_failed',
+        })
+      } catch {
+        // Telemetry reporter failure must never break fail-open hash key resolution.
+      }
     }
     return null
   } finally {
