@@ -24,6 +24,11 @@ import {
 import { compensateWorkflow } from './compensation-handler'
 import { WORKFLOW_ENGINE_VERSION, isEngineVersionSupported } from './engine-version'
 import {
+  hasAnySubWorkflowParentLabel,
+  isSubWorkflowUuid,
+  readSubWorkflowParentLinkage,
+} from './sub-workflow-labels'
+import {
   WORKFLOW_ERROR_CONTEXT_KEY,
   buildErrorContextEntry,
 } from './error-routing'
@@ -40,6 +45,7 @@ import { resolveRunOutcome } from './run-outcome'
 import { collectRunOutcomeEvidence } from './run-outcome-evidence'
 import { findWorkflowDefinition, findDefinitionForInstance } from './find-definition'
 import { resolveWorkflowDefinitionExecutionUserId } from './definition-grant'
+import { reportErrorSafely } from './report-error-safely'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { emitWorkflowsEvent } from '../events'
 import { DRY_RUN_EVENT_TYPES } from './dry-run'
@@ -1472,7 +1478,7 @@ export async function completeWorkflow(
         // step — otherwise a parent parked on this child stays PAUSED forever.
         // From the parent's perspective the sub-workflow did not succeed, so this
         // mirrors the normal-path enqueue below but always signals FAILED.
-        await enqueueSubWorkflowParentResume(instance, 'FAILED')
+        await enqueueSubWorkflowParentResume(em, instance, 'FAILED')
         // Terminal signal for external projections: the run did not succeed,
         // regardless of whether compensation left it COMPENSATED or FAILED
         // (payload `status` carries the actual post-compensation status).
@@ -1540,32 +1546,85 @@ export async function completeWorkflow(
         : 'workflows.instance.cancelled'
   )
 
+<<<<<<< HEAD
   // If this instance is a child of a parked SUB_WORKFLOW step, enqueue a job to
   // resume the parent on the worker's own connection (never inline inside the
   // child's transaction — lock-ordering hazard). The worker guard skips the job
   // when the parent never parked (fully-synchronous fast path).
   if (status === 'COMPLETED' || status === 'FAILED') {
     await enqueueSubWorkflowParentResume(instance, status)
+=======
+    // If this instance is a child of a parked SUB_WORKFLOW step, enqueue a job to
+    // resume the parent on the worker's own connection (never inline inside the
+    // child's transaction — lock-ordering hazard). The worker guard skips the job
+    // when the parent never parked (fully-synchronous fast path).
+    await enqueueSubWorkflowParentResume(em, instance, status)
+>>>>>>> bbbff93801 (fix(workflows): prevent forged sub-workflow parent labels from resuming parent runs (#13906) (#14220))
   }
 }
 
 /**
  * Enqueue a `resume_subworkflow_parent` job when a terminating instance carries a
- * parent linkage. Best-effort: a queue hiccup must not undo the just-persisted
- * terminal status, so failures are logged rather than thrown. The small delay
- * lets the parent's PAUSED flush become visible before the worker runs.
+ * verified parent linkage. Best-effort: a queue hiccup must not undo the
+ * just-persisted terminal status, so failures are logged rather than thrown.
+ * The small delay lets the parent's PAUSED flush become visible before the worker runs.
  */
 async function enqueueSubWorkflowParentResume(
+  em: EntityManager,
   instance: WorkflowInstance,
   childStatus: 'COMPLETED' | 'FAILED'
 ): Promise<void> {
   const labels = instance.metadata?.labels
-  const parentInstanceId = labels?.parentInstanceId
-  const parentStepId = labels?.parentStepId
-  const parentStepInstanceId = labels?.parentStepInstanceId
-  if (!parentInstanceId || !parentStepId || !parentStepInstanceId) return
+  const linkage = readSubWorkflowParentLinkage(labels)
+  if (!linkage) {
+    if (hasAnySubWorkflowParentLabel(labels)) {
+      logger.warn('skipping parent-resume enqueue — incomplete or malformed sub-workflow parent labels', {
+        childInstanceId: instance.id,
+      })
+    }
+    return
+  }
+  const { parentInstanceId, parentStepId, parentStepInstanceId } = linkage
+
+  if (!isSubWorkflowUuid(instance.id)) {
+    logger.warn('skipping parent-resume enqueue — invalid child instance id', {
+      childInstanceId: instance.id,
+      parentInstanceId,
+    })
+    return
+  }
 
   try {
+    // Verify that the claimed parent step actually launched this child instance
+    // (defense in depth against forged or stale parent linkage labels).
+    const startedEvent = await findOneWithDecryption(
+      em as PostgreSqlEntityManager,
+      WorkflowEvent,
+      {
+        workflowInstanceId: parentInstanceId,
+        stepInstanceId: parentStepInstanceId,
+        eventType: 'SUB_WORKFLOW_STARTED',
+        tenantId: instance.tenantId,
+        organizationId: instance.organizationId,
+      },
+      { orderBy: { occurredAt: 'DESC', id: 'DESC' } },
+      { tenantId: instance.tenantId, organizationId: instance.organizationId },
+    )
+    const expectedChildInstanceId =
+      typeof startedEvent?.eventData?.childInstanceId === 'string'
+        ? startedEvent.eventData.childInstanceId
+        : null
+    if (!expectedChildInstanceId || expectedChildInstanceId !== instance.id) {
+      logger.warn('skipping parent-resume enqueue — child instance does not match parent SUB_WORKFLOW_STARTED event', {
+        childInstanceId: instance.id,
+        parentInstanceId,
+        parentStepId,
+        parentStepInstanceId,
+        expectedChildInstanceId,
+      })
+      return
+    }
+
     const { createModuleQueue } = await import('@open-mercato/queue')
     const { WORKFLOW_ACTIVITIES_QUEUE_NAME } = await import('./activity-queue-types')
     const { INVOKE_AGENT_ENQUEUE_DELAY_MS } = await import('./activity-executor')
@@ -1591,6 +1650,10 @@ async function enqueueSubWorkflowParentResume(
       childInstanceId: instance.id,
       parentInstanceId,
       error: error instanceof Error ? error.message : String(error),
+    })
+    reportErrorSafely(error, {
+      module: 'workflows',
+      code: 'workflows.sub_workflow_parent_resume_enqueue_failed',
     })
   }
 }
