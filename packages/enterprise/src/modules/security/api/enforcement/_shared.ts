@@ -7,9 +7,12 @@ import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/com
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { enforceTenantSelection, resolveIsSuperAdmin } from '@open-mercato/core/modules/auth/lib/tenantAccess'
-import { isUnrestrictedOrganizationScope } from '@open-mercato/shared/lib/auth/organizationAccess'
-import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { EnforcementAudience, EnforcementScope, type MfaEnforcementPolicy } from '../../data/entities'
+import {
+  canAccessFeatureOrganization,
+  enforcementFeatureSets,
+  hasUnrestrictedFeatureOrganizationAccess,
+} from '../../lib/feature-organization-scope'
 import type {
   EnforcementActorContext,
   MfaEnforcementServiceError,
@@ -34,18 +37,6 @@ function normalizeNullableString(value: unknown): string | null {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null
 }
 
-function normalizeOrganizationList(values: unknown): string[] | null {
-  if (values === null || values === undefined) return null
-  if (!Array.isArray(values)) return null
-  const result: string[] = []
-  for (const value of values) {
-    if (typeof value !== 'string') continue
-    const trimmed = value.trim()
-    if (trimmed) result.push(trimmed)
-  }
-  return result
-}
-
 export async function resolveActorContext(ctx: EnforcementRequestContext): Promise<EnforcementActorContext> {
   const isSuperAdmin = await resolveIsSuperAdmin({ auth: ctx.auth, container: ctx.container })
   return {
@@ -54,32 +45,38 @@ export async function resolveActorContext(ctx: EnforcementRequestContext): Promi
   }
 }
 
-async function loadActorOrganizationIds(ctx: EnforcementRequestContext): Promise<string[] | null> {
-  const rbacService = ctx.container.resolve<RbacService>('rbacService')
-  const acl = await rbacService.loadAcl(ctx.auth.sub, {
-    tenantId: normalizeNullableString(ctx.auth.tenantId),
-    organizationId: normalizeNullableString(ctx.auth.orgId),
-  })
-  const organizations = normalizeOrganizationList(acl?.organizations)
-  if (organizations === null || organizations.includes('__all__')) return null
-  return organizations
-}
-
 async function assertActorOwnsOrganization(
   ctx: EnforcementRequestContext,
+  tenantId: string,
   organizationId: string,
+  audience: EnforcementAudience,
 ): Promise<void> {
-  const organizations = await loadActorOrganizationIds(ctx)
-  if (organizations === null) return
-  if (!organizations.includes(organizationId)) {
+  const allowed = await canAccessFeatureOrganization(
+    ctx.container,
+    ctx.auth.sub,
+    tenantId,
+    organizationId,
+    enforcementFeatureSets(audience),
+  )
+  if (!allowed) {
     throw forbidden('Not authorized to target this organization.')
   }
 }
 
-async function assertActorHasTenantWideAuthority(ctx: EnforcementRequestContext): Promise<void> {
+async function assertActorHasTenantWideAuthority(
+  ctx: EnforcementRequestContext,
+  tenantId: string | null,
+  audience: EnforcementAudience,
+): Promise<void> {
   const isSuperAdmin = await resolveIsSuperAdmin({ auth: ctx.auth, container: ctx.container })
-  const allowedOrganizationIds = isSuperAdmin ? null : await loadActorOrganizationIds(ctx)
-  if (!isUnrestrictedOrganizationScope({ isSuperAdmin, allowedOrganizationIds })) {
+  if (isSuperAdmin) return
+  const unrestricted = await hasUnrestrictedFeatureOrganizationAccess(
+    ctx.container,
+    ctx.auth.sub,
+    tenantId ?? normalizeNullableString(ctx.auth.tenantId),
+    enforcementFeatureSets(audience),
+  )
+  if (!unrestricted) {
     throw forbidden('Tenant-wide security settings require access to all organizations.')
   }
 }
@@ -88,6 +85,7 @@ export async function assertActorOwnsEnforcementScope(
   ctx: EnforcementRequestContext,
   scope: EnforcementScope,
   scopeId: string | null | undefined,
+  audience: EnforcementAudience = EnforcementAudience.BACKOFFICE,
 ): Promise<void> {
   if (scope === EnforcementScope.PLATFORM) {
     const isSuperAdmin = await resolveIsSuperAdmin({ auth: ctx.auth, container: ctx.container })
@@ -98,8 +96,8 @@ export async function assertActorOwnsEnforcementScope(
   }
 
   if (scope === EnforcementScope.TENANT) {
-    await enforceTenantSelection({ auth: ctx.auth, container: ctx.container }, scopeId)
-    await assertActorHasTenantWideAuthority(ctx)
+    const resolvedTenantId = await enforceTenantSelection({ auth: ctx.auth, container: ctx.container }, scopeId)
+    await assertActorHasTenantWideAuthority(ctx, resolvedTenantId, audience)
     return
   }
 
@@ -116,7 +114,7 @@ export async function assertActorOwnsEnforcementScope(
 
   const isSuperAdmin = await resolveIsSuperAdmin({ auth: ctx.auth, container: ctx.container })
   if (isSuperAdmin) return
-  await assertActorOwnsOrganization(ctx, organizationId)
+  await assertActorOwnsOrganization(ctx, tenantId, organizationId, audience)
 }
 
 export async function resolveEnforcementContext(req: Request): Promise<EnforcementRequestContext | NextResponse> {

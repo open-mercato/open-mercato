@@ -8,7 +8,10 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { enforceTenantSelection, resolveIsSuperAdmin } from '@open-mercato/core/modules/auth/lib/tenantAccess'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
-import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+import {
+  canAccessFeatureOrganization,
+  resolveAllowedFeatureOrganizationIds,
+} from '../../lib/feature-organization-scope'
 import { isSudoRequiredError } from '../../lib/sudo-middleware'
 import type { MfaAdminService, MfaAdminServiceError } from '../../services/MfaAdminService'
 import { localizeSecurityApiBody, securityApiError } from '../i18n'
@@ -50,31 +53,10 @@ export async function resolveSecurityUsersContext(
   }
 }
 
+const SECURITY_ADMIN_FEATURE_SETS = [['security.admin.manage']] as const
+
 function normalizeNullableString(value: unknown): string | null {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null
-}
-
-function normalizeOrganizationList(values: unknown): string[] | null {
-  if (values === null || values === undefined) return null
-  if (!Array.isArray(values)) return null
-  const result: string[] = []
-  for (const value of values) {
-    if (typeof value !== 'string') continue
-    const trimmed = value.trim()
-    if (trimmed) result.push(trimmed)
-  }
-  return result
-}
-
-async function loadActorOrganizationIds(ctx: SecurityUsersRequestContext): Promise<string[] | null> {
-  const rbacService = ctx.container.resolve<RbacService>('rbacService')
-  const acl = await rbacService.loadAcl(ctx.auth.sub, {
-    tenantId: normalizeNullableString(ctx.auth.tenantId),
-    organizationId: normalizeNullableString(ctx.auth.orgId),
-  })
-  const organizations = normalizeOrganizationList(acl?.organizations)
-  if (organizations === null || organizations.includes('__all__')) return null
-  return organizations
 }
 
 export async function resolveActorAllowedOrganizationIds(
@@ -82,7 +64,12 @@ export async function resolveActorAllowedOrganizationIds(
   isSuperAdmin: boolean,
 ): Promise<string[] | null> {
   if (isSuperAdmin) return null
-  return loadActorOrganizationIds(ctx)
+  return resolveAllowedFeatureOrganizationIds(
+    ctx.container,
+    ctx.auth.sub,
+    normalizeNullableString(ctx.auth.tenantId),
+    SECURITY_ADMIN_FEATURE_SETS,
+  )
 }
 
 export async function assertActorCanAccessSecurityUserTarget(
@@ -110,12 +97,16 @@ export async function assertActorCanAccessSecurityUserTarget(
     throw new CrudHttpError(404, { error: 'User not found' })
   }
 
-  const organizations = await loadActorOrganizationIds(ctx)
-  if (organizations !== null) {
-    const targetOrganizationId = normalizeNullableString((target as { organizationId?: string | null }).organizationId)
-    if (!targetOrganizationId || !organizations.includes(targetOrganizationId)) {
-      throw forbidden('Not authorized to access this user.')
-    }
+  const targetOrganizationId = normalizeNullableString((target as { organizationId?: string | null }).organizationId)
+  const allowed = await canAccessFeatureOrganization(
+    ctx.container,
+    ctx.auth.sub,
+    actorTenantId,
+    targetOrganizationId,
+    SECURITY_ADMIN_FEATURE_SETS,
+  )
+  if (!allowed) {
+    throw forbidden('Not authorized to access this user.')
   }
 }
 
