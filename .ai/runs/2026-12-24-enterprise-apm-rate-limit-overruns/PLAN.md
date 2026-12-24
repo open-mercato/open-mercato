@@ -17,8 +17,8 @@ Branch: `feat/enterprise-apm-rate-limit-overruns`
 | 2 | 2.5 | Add Phase 2 soak, unit, and live-Postgres tests | inline | done | 7f6cd1b16ac |
 | 3 | 3.1 | Implement attack health evaluator, RL query service, and additive overview summary | inline | done | 876a3dc588c |
 | 3 | 3.2 | Add GET /api/apm/rate-limits route and API/health unit tests | inline | done | 39cda6c7a3f |
-| 3 | 3.3 | Extract Overview panel and add lazy Rate Limits & Attacks UI tab | inline | done | HEAD |
-| 3 | 3.4 | Add 5-locale i18n, env examples, upgrade note, and Phase 4 capability delta | inline | todo | — |
+| 3 | 3.3 | Extract Overview panel and add lazy Rate Limits & Attacks UI tab | inline | done | fc6b8b51bee |
+| 3 | 3.4 | Add 5-locale i18n, env examples, upgrade note, and Phase 4 capability delta | inline | done | HEAD |
 | 3 | 3.5 | Add TC-APM-003 Playwright integration tests | inline | todo | — |
 
 ## Goal
