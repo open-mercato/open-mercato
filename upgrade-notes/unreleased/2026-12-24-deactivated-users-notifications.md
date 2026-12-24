@@ -1,5 +1,5 @@
 ---
-kind: upgrade-note
+pr: 14306
 ---
 
 ## Deactivated staff accounts no longer receive notifications (#13980)
