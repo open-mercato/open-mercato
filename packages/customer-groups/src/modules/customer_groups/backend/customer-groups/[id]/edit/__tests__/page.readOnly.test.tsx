@@ -112,6 +112,7 @@ describe('customer group edit page — access', () => {
     render(<EditCustomerGroupPage params={{ id: GROUP_ID }} />)
     await waitFor(() => expect(crudFormPropsCapture.current?.isLoading).toBe(false))
     expect(crudFormPropsCapture.current?.readOnly).toBe(true)
+    expect(crudFormPropsCapture.current?.readOnlyDisplay).toBe('readable')
     expect(termsPropsCapture.current?.canManage).toBe(false)
     render(<>{crudFormPropsCapture.current?.readOnlyOverlay as React.ReactNode}</>)
     expect(
@@ -124,6 +125,42 @@ describe('customer group edit page — access', () => {
     render(<EditCustomerGroupPage params={{ id: GROUP_ID }} />)
     await waitFor(() => expect(crudFormPropsCapture.current?.isLoading).toBe(false))
     expect(crudFormPropsCapture.current?.readOnly).toBe(false)
+    expect(crudFormPropsCapture.current?.readOnlyDisplay).toBeUndefined()
     expect(termsPropsCapture.current?.canManage).toBe(true)
+  })
+
+  it('suppresses global 403 redirect on optional terms fetch so groups.view-only users still see the readable group form', async () => {
+    grantedFeatures = ['customer_groups.groups.view']
+    apiCallMock.mockImplementation(async (url: string) => {
+      if (url.includes('/terms')) return { ok: false, status: 403, result: null }
+      if (url.includes('isDefault=true')) return { ok: true, status: 200, result: { items: [] } }
+      return {
+        ok: true,
+        status: 200,
+        result: {
+          items: [
+            {
+              id: GROUP_ID,
+              code: 'wholesale',
+              name: 'Wholesale',
+              description: 'Full description',
+              kind: 'b2b',
+              priority: 100,
+              isActive: true,
+              updatedAt: '2026-09-29T00:00:00.000Z',
+            },
+          ],
+        },
+      }
+    })
+    render(<EditCustomerGroupPage params={{ id: GROUP_ID }} />)
+    await waitFor(() => expect(crudFormPropsCapture.current?.isLoading).toBe(false))
+    expect(apiCallMock).toHaveBeenCalledWith(
+      `/api/customer_groups/customer-groups/${GROUP_ID}/terms`,
+      { headers: { 'x-om-forbidden-redirect': '0' } },
+    )
+    expect(crudFormPropsCapture.current?.readOnly).toBe(true)
+    expect(crudFormPropsCapture.current?.readOnlyDisplay).toBe('readable')
+    expect(screen.queryByText('terms')).not.toBeInTheDocument()
   })
 })
