@@ -780,4 +780,81 @@ describe('feature_toggles.global commands', () => {
             expect(em.flush).toHaveBeenCalled()
         })
     })
+
+    describe('replay authorization (issue #13903)', () => {
+        const commandCases = [
+            { id: 'feature_toggles.global.create', hasDirectRedo: true },
+            { id: 'feature_toggles.global.update', hasDirectRedo: false },
+            { id: 'feature_toggles.global.delete', hasDirectRedo: false },
+        ] as const
+
+        it.each(commandCases)('$id rejects non-super-admin on undo and redo via authorizeReplay and direct handlers', async ({ id, hasDirectRedo }) => {
+            let cmd: CommandHandler<unknown, unknown> | undefined
+            jest.isolateModules(() => {
+                require('../global')
+                cmd = registerCommand.mock.calls.find(([registered]) => registered.id === id)?.[0]
+            })
+            expect(cmd).toBeDefined()
+            expect(cmd?.authorizeReplay).toBeDefined()
+            const command = cmd as CommandHandler<unknown, unknown>
+
+            const toggleId = '123e4567-e89b-12d3-a456-426614174000'
+            const snapshot = {
+                id: toggleId,
+                identifier: 'global_flag',
+                name: 'Global Flag',
+                description: null,
+                category: null,
+                type: 'boolean',
+                defaultValue: true,
+            }
+            const logEntry = {
+                resourceId: toggleId,
+                tenantId: 'tenant-a',
+                organizationId: 'org-a',
+                snapshotBefore: snapshot,
+                snapshotAfter: snapshot,
+                payload: { undo: { before: snapshot, after: snapshot } },
+            }
+            const em = {
+                fork: jest.fn().mockReturnThis(),
+                findOne: jest.fn().mockResolvedValue({ ...snapshot }),
+                create: jest.fn(),
+                persist: jest.fn(),
+                remove: jest.fn(),
+                flush: jest.fn().mockResolvedValue(undefined),
+            }
+            const container = { resolve: jest.fn(() => em) }
+            const tenantAdminCtx = {
+                container,
+                auth: { isSuperAdmin: false, tenantId: 'tenant-a', orgId: 'org-a', roles: ['superadmin'] },
+            } as unknown as CommandRuntimeContext
+
+            await expect(
+                Promise.resolve().then(() => command.authorizeReplay!({ operation: 'undo', input: {}, ctx: tenantAdminCtx, logEntry })),
+            ).rejects.toMatchObject({ status: 403 })
+            await expect(
+                Promise.resolve().then(() => command.authorizeReplay!({ operation: 'redo', input: {}, ctx: tenantAdminCtx, logEntry })),
+            ).rejects.toMatchObject({ status: 403 })
+            await expect(command.undo!({ input: {}, ctx: tenantAdminCtx, logEntry })).rejects.toMatchObject({ status: 403 })
+            if (hasDirectRedo) {
+                await expect(command.redo!({ input: {}, ctx: tenantAdminCtx, logEntry })).rejects.toMatchObject({ status: 403 })
+            }
+
+            expect(em.flush).not.toHaveBeenCalled()
+            expect(em.persist).not.toHaveBeenCalled()
+            expect(em.remove).not.toHaveBeenCalled()
+
+            const superAdminCtx = {
+                container,
+                auth: { isSuperAdmin: true, tenantId: 'tenant-a', orgId: 'org-a' },
+            } as unknown as CommandRuntimeContext
+            expect(() => command.authorizeReplay!({ operation: 'undo', input: {}, ctx: superAdminCtx, logEntry })).not.toThrow()
+            expect(() => command.authorizeReplay!({ operation: 'redo', input: {}, ctx: superAdminCtx, logEntry })).not.toThrow()
+
+            const systemActorCtx = { container, auth: null, systemActor: true } as unknown as CommandRuntimeContext
+            expect(() => command.authorizeReplay!({ operation: 'undo', input: {}, ctx: systemActorCtx, logEntry })).not.toThrow()
+            expect(() => command.authorizeReplay!({ operation: 'redo', input: {}, ctx: systemActorCtx, logEntry })).not.toThrow()
+        })
+    })
 })
