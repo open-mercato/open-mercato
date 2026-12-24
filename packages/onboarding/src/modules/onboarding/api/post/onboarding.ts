@@ -18,6 +18,7 @@ import { getSupportedLocales } from '@open-mercato/shared/lib/i18n/locale-set'
 import { createFallbackTranslator } from '@open-mercato/shared/lib/i18n/translate'
 import { getPasswordHasher } from '@open-mercato/shared/lib/auth/passwordHasher'
 import { onboardingStartSchema } from '@open-mercato/onboarding/modules/onboarding/data/validators'
+import { screenOnboardingJurisdiction } from '@open-mercato/onboarding/modules/onboarding/lib/jurisdiction-screening'
 import { OnboardingService } from '@open-mercato/onboarding/modules/onboarding/lib/service'
 import { resolveOnboardingLegalEntity, resolveOnboardingTermsSnapshot } from '@open-mercato/onboarding/modules/onboarding/lib/optionalLegalServices'
 import { renderOnboardingMarketingLabel } from '../../lib/marketing-label'
@@ -122,6 +123,17 @@ export async function POST(req: Request) {
       error: translate('onboarding.form.genericError', 'Please check the form and try again.'),
       fieldErrors,
     }, { status: 400 })
+  }
+
+  const screening = await screenOnboardingJurisdiction({
+    email: parsed.data.email,
+    phase: 'signup',
+  })
+  if (!screening.allowed) {
+    return NextResponse.json(
+      { ok: false, error: screening.message },
+      { status: screening.status, headers: screening.headers },
+    )
   }
 
   // An unauthenticated caller must not be able to tell whether the submitted address
@@ -323,11 +335,13 @@ const onboardingPostDoc: OpenApiMethodDoc = {
   ],
   errors: [
     { status: 400, description: 'Validation failed', schema: onboardingErrorSchema },
+    { status: 403, description: 'Signup blocked by operator jurisdiction screening policy', schema: onboardingErrorSchema },
     { status: 404, description: 'Self-service onboarding disabled', schema: onboardingErrorSchema },
     { status: 413, description: 'Request body exceeds 1 MiB', schema: publicRequestBodyTooLargeOkErrorSchema },
     { status: 429, description: 'Too many onboarding submissions from this IP', schema: rateLimitErrorSchema },
     { status: 500, description: 'Unexpected server error', schema: onboardingErrorSchema },
     { status: 502, description: 'Outbound email could not be queued for delivery', schema: onboardingErrorSchema },
+    { status: 503, description: 'Jurisdiction screening policy is misconfigured or unavailable', schema: onboardingErrorSchema },
   ],
 }
 

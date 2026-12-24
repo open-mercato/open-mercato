@@ -770,4 +770,207 @@ describe('storage-providers HTTP API routes', () => {
       )
     })
   })
+
+  describe('Reserved system partition refusal (#13882)', () => {
+    const dataExitKey = `data_exit/org_${ORG_ID}/tenant_${TENANT_ID}/data-exit-run-1-part-1.zip`
+    const prefixedDataExitKey = `prod/data_exit/org_${ORG_ID}/tenant_${TENANT_ID}/data-exit-run-1-part-1.zip`
+    const publicDataExitKey = `public/data_exit/org_${ORG_ID}/tenant_${TENANT_ID}/data-exit-run-1-part-1.zip`
+    const formLogosKey = `formLogos/org_${ORG_ID}/tenant_${TENANT_ID}/brand-logo.png`
+    const normalKey = `exports/org_${ORG_ID}/tenant_${TENANT_ID}/data_exit/report.txt`
+
+    beforeEach(() => {
+      remoteDriver.storeMap.set(dataExitKey, { buffer: Buffer.from('sensitive-export-zip'), contentType: 'application/zip' })
+      remoteDriver.storeMap.set(prefixedDataExitKey, { buffer: Buffer.from('sensitive-export-zip'), contentType: 'application/zip' })
+      remoteDriver.storeMap.set(publicDataExitKey, { buffer: Buffer.from('sensitive-export-zip'), contentType: 'application/zip' })
+      remoteDriver.storeMap.set(formLogosKey, { buffer: Buffer.from('logo-bytes'), contentType: 'image/png' })
+      remoteDriver.storeMap.set(normalKey, { buffer: Buffer.from('normal-export-file'), contentType: 'text/plain' })
+    })
+
+    it('refuses listing reserved partitions via namespace for both admin and superadmin', async () => {
+      for (const isSuperAdmin of [false, true]) {
+        mockGetAuthFromRequest.mockResolvedValue({
+          sub: 'user-1',
+          tenantId: TENANT_ID,
+          orgId: ORG_ID,
+          isSuperAdmin,
+        })
+        for (const ns of ['data_exit', 'DATA_EXIT', 'formLogos', 'formlogos']) {
+          const res = await listObjects(
+            new Request(`http://localhost/api/storage-providers/s3/objects?namespace=${encodeURIComponent(ns)}`),
+            { params: { provider: 's3' } },
+          )
+          expect(res.status).toBe(403)
+          await expect(res.json()).resolves.toMatchObject({ code: 'STORAGE_ACCESS_DENIED' })
+        }
+      }
+    })
+
+    it('refuses downloading reserved partitions via key or namespace', async () => {
+      for (const key of [dataExitKey, prefixedDataExitKey, publicDataExitKey, formLogosKey]) {
+        const res = await downloadObject(
+          new Request(`http://localhost/api/storage-providers/s3/objects/download?key=${encodeURIComponent(key)}`),
+          { params: { provider: 's3' } },
+        )
+        expect(res.status).toBe(403)
+        await expect(res.json()).resolves.toMatchObject({ code: 'STORAGE_ACCESS_DENIED' })
+      }
+
+      for (const ns of ['data_exit', 'formLogos']) {
+        const res = await downloadObject(
+          new Request(
+            `http://localhost/api/storage-providers/s3/objects/download?key=${encodeURIComponent(normalKey)}&namespace=${encodeURIComponent(ns)}`,
+          ),
+          { params: { provider: 's3' } },
+        )
+        expect(res.status).toBe(403)
+      }
+    })
+
+    it('refuses deleting reserved partitions via key or namespace and preserves the stored archive', async () => {
+      for (const payload of [
+        { key: dataExitKey },
+        { key: prefixedDataExitKey },
+        { key: formLogosKey },
+        { key: normalKey, namespace: 'data_exit' },
+        { key: normalKey, namespace: 'formLogos' },
+      ]) {
+        const res = await deleteObject(
+          new Request('http://localhost/api/storage-providers/s3/objects', {
+            method: 'DELETE',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(payload),
+          }),
+          { params: { provider: 's3' } },
+        )
+        expect(res.status).toBe(403)
+        await expect(res.json()).resolves.toMatchObject({ code: 'STORAGE_ACCESS_DENIED' })
+      }
+
+      expect(remoteDriver.storeMap.has(dataExitKey)).toBe(true)
+      expect(remoteDriver.storeMap.has(formLogosKey)).toBe(true)
+      expect(remoteDriver.storeMap.has(normalKey)).toBe(true)
+    })
+
+    it('refuses signed-url download and upload requests targeting reserved partitions via key or namespace', async () => {
+      const requests = [
+        { operation: 'download', key: dataExitKey },
+        { operation: 'download', key: prefixedDataExitKey },
+        { operation: 'download', key: formLogosKey },
+        { operation: 'download', key: normalKey, namespace: 'data_exit' },
+        { operation: 'upload', namespace: 'data_exit', fileName: 'archive.zip', size: 16 },
+        { operation: 'upload', namespace: 'formLogos', fileName: 'logo.png', size: 16 },
+      ]
+
+      for (const body of requests) {
+        const res = await postSignedUrl(
+          new Request('http://localhost/api/storage-providers/s3/objects/signed-url', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(body),
+          }),
+          { params: { provider: 's3' } },
+        )
+        expect(res.status).toBe(403)
+        await expect(res.json()).resolves.toMatchObject({ code: 'STORAGE_ACCESS_DENIED' })
+      }
+      expect(mockQuotaService.reserve).not.toHaveBeenCalled()
+    })
+
+    it('refuses uploads, public-url minting, public token reads, and signed-upload completion for reserved partitions', async () => {
+      for (const ns of ['data_exit', 'formLogos']) {
+        const form = new FormData()
+        form.append('namespace', ns)
+        form.append('file', new File([Buffer.from('payload')], 'file.txt', { type: 'text/plain' }))
+        const uploadRes = await postObject(
+          new Request('http://localhost/api/storage-providers/s3/objects', { method: 'POST', body: form }),
+          { params: { provider: 's3' } },
+        )
+        expect(uploadRes.status).toBe(403)
+      }
+
+      const pubUrlRes = await postPublicUrl(
+        new Request('http://localhost/api/storage-providers/s3/objects/public-url', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ key: publicDataExitKey }),
+        }),
+        { params: { provider: 's3' } },
+      )
+      expect(pubUrlRes.status).toBe(403)
+
+      const forgedPublicToken = signStoragePublicToken(
+        { p: 's3', k: publicDataExitKey, t: TENANT_ID, o: ORG_ID },
+        process.env,
+      )
+      const pubGetRes = await getPublicObject(
+        new Request(`http://localhost/api/storage-providers/public/${forgedPublicToken}/archive.zip`),
+        { params: { token: forgedPublicToken, slug: 'archive.zip' } },
+      )
+      expect(pubGetRes.status).toBe(403)
+
+      mockQuotaService.claimPendingByUploadTokenHash.mockResolvedValueOnce({
+        id: 'res-reserved',
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        reservedBytes: 32,
+        actualBytes: null,
+        status: 'storing',
+        source: 'storage_service',
+        storageDriver: 's3',
+        partitionCode: 'data_exit',
+        storagePath: dataExitKey,
+        leaseToken: 'lease-reserved',
+        uploadTokenHash: 'hash',
+        expiresAt: new Date(Date.now() + 60_000),
+      })
+      const putRes = await putSignedUpload(
+        new Request('http://localhost/api/storage-providers/s3/objects/signed-upload/tok', {
+          method: 'PUT',
+          headers: { 'content-type': 'application/octet-stream' },
+          body: Buffer.from('blocked'),
+        }),
+        { params: { provider: 's3', token: 'tok' } },
+      )
+      expect(putRes.status).toBe(403)
+      expect(mockQuotaService.release).toHaveBeenCalledWith('res-reserved', 'lease-reserved')
+    })
+
+    it('still allows non-reserved namespaces even when object subpaths contain data_exit', async () => {
+      const listRes = await listObjects(
+        new Request('http://localhost/api/storage-providers/s3/objects?namespace=exports&prefix=data_exit'),
+        { params: { provider: 's3' } },
+      )
+      expect(listRes.status).toBe(200)
+      const listed = await listRes.json()
+      expect(listed.files.map((f: { key: string }) => f.key)).toContain(normalKey)
+
+      const dlRes = await downloadObject(
+        new Request(`http://localhost/api/storage-providers/s3/objects/download?key=${encodeURIComponent(normalKey)}`),
+        { params: { provider: 's3' } },
+      )
+      expect(dlRes.status).toBe(200)
+      expect(await dlRes.text()).toBe('normal-export-file')
+
+      const signedRes = await postSignedUrl(
+        new Request('http://localhost/api/storage-providers/s3/objects/signed-url', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ operation: 'download', key: normalKey }),
+        }),
+        { params: { provider: 's3' } },
+      )
+      expect(signedRes.status).toBe(200)
+
+      const delRes = await deleteObject(
+        new Request('http://localhost/api/storage-providers/s3/objects', {
+          method: 'DELETE',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ key: normalKey }),
+        }),
+        { params: { provider: 's3' } },
+      )
+      expect(delRes.status).toBe(200)
+      expect(remoteDriver.storeMap.has(normalKey)).toBe(false)
+    })
+  })
 })

@@ -148,7 +148,7 @@ export async function createSecondTenantActor(
   await setRoleAclFeatures(request, superadminToken, {
     roleId,
     features,
-    organizations: [organizationId],
+    organizations: null,
   });
   const email = `qa-cgrp-${stamp}@test.invalid`;
   const password = 'QaValid1!Pass';

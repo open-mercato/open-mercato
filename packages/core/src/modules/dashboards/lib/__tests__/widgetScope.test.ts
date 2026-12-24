@@ -1,4 +1,5 @@
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { bindRouteFeatureContext } from '@open-mercato/shared/lib/access/routeContext'
 
 const TENANT_A = '11111111-1111-1111-1111-111111111111'
 const TENANT_B = '22222222-2222-2222-2222-222222222222'
@@ -17,6 +18,8 @@ const ORG_TABLE: OrgRow[] = [
 
 const getAuthFromRequest = jest.fn()
 const loadAcl = jest.fn()
+const userHasAllFeatures = jest.fn()
+let enableUserHasAllFeatures = false
 const em = {
   find: jest.fn(async (_entity: unknown, filter: Record<string, unknown>) => {
     const tenantId = filter.tenant as string
@@ -34,7 +37,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: async () => ({
     resolve: (name: string) => {
       if (name === 'em') return em
-      if (name === 'rbacService') return { loadAcl }
+      if (name === 'rbacService') return enableUserHasAllFeatures ? { loadAcl, userHasAllFeatures } : { loadAcl }
       throw new Error(`Unexpected container resolve: ${name}`)
     },
   }),
@@ -61,6 +64,8 @@ async function expectCrudError(promise: Promise<unknown>): Promise<{ status: num
 describe('resolveWidgetScope scope authorization', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    enableUserHasAllFeatures = false
+    userHasAllFeatures.mockResolvedValue(true)
     getAuthFromRequest.mockResolvedValue({
       sub: USER_A,
       tenantId: TENANT_A,
@@ -202,5 +207,29 @@ describe('resolveWidgetScope scope authorization', () => {
 
     expect(status).toBe(401)
     expect(em.find).not.toHaveBeenCalled()
+  })
+
+  it('rejects an explicit organizationId override when the route feature is only granted in another organization (#13872)', async () => {
+    enableUserHasAllFeatures = true
+    loadAcl.mockResolvedValue({ isSuperAdmin: false, organizations: [ORG_A1, ORG_A2] })
+    userHasAllFeatures.mockImplementation(async (_sub: string, _features: string[], scope: { organizationId?: string | null }) => (
+      scope.organizationId === ORG_A1
+    ))
+    const req = request()
+    bindRouteFeatureContext(req, {
+      requireFeatures: ['dashboards.view', 'customers.widgets.new-deals'],
+      effectiveOrganizationId: ORG_A1,
+    })
+
+    const { status } = await expectCrudError(
+      resolveWidgetScope(req, translate, { tenantId: null, organizationId: ORG_A2 }),
+    )
+
+    expect(status).toBe(403)
+    expect(userHasAllFeatures).toHaveBeenCalledWith(
+      USER_A,
+      ['dashboards.view', 'customers.widgets.new-deals'],
+      { tenantId: TENANT_A, organizationId: ORG_A2 },
+    )
   })
 })

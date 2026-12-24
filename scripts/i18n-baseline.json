@@ -984,22 +984,6 @@
         ],
         "empty": []
       },
-      "inbox_ops": {
-        "count": 8,
-        "identical": [
-          "inbox_ops.activity_type.email",
-          "inbox_ops.edit_dialog.email",
-          "inbox_ops.edit_dialog.status",
-          "inbox_ops.list.filters.status",
-          "inbox_ops.list.status",
-          "inbox_ops.log.status",
-          "inbox_ops.settings.status"
-        ],
-        "short": [
-          "inbox_ops.preview.sku"
-        ],
-        "empty": []
-      },
       "integrations": {
         "count": 6,
         "identical": [
@@ -1584,6 +1568,22 @@
           "gus_regon.fields.nip",
           "gus_regon.fields.regon",
           "gus_regon.lookup.nip.label"
+        ],
+        "empty": []
+      },
+      "inbox-ops/inbox_ops": {
+        "count": 8,
+        "identical": [
+          "inbox_ops.activity_type.email",
+          "inbox_ops.edit_dialog.email",
+          "inbox_ops.edit_dialog.status",
+          "inbox_ops.list.filters.status",
+          "inbox_ops.list.status",
+          "inbox_ops.log.status",
+          "inbox_ops.settings.status"
+        ],
+        "short": [
+          "inbox_ops.preview.sku"
         ],
         "empty": []
       },
@@ -3396,17 +3396,6 @@
         ],
         "empty": []
       },
-      "inbox_ops": {
-        "count": 3,
-        "identical": [
-          "inbox_ops.activity_type.email",
-          "inbox_ops.edit_dialog.email"
-        ],
-        "short": [
-          "inbox_ops.preview.sku"
-        ],
-        "empty": []
-      },
       "integrations": {
         "count": 15,
         "identical": [
@@ -4222,6 +4211,17 @@
           "gus_regon.fields.nip",
           "gus_regon.fields.regon",
           "gus_regon.lookup.nip.label"
+        ],
+        "empty": []
+      },
+      "inbox-ops/inbox_ops": {
+        "count": 3,
+        "identical": [
+          "inbox_ops.activity_type.email",
+          "inbox_ops.edit_dialog.email"
+        ],
+        "short": [
+          "inbox_ops.preview.sku"
         ],
         "empty": []
       },
@@ -7830,23 +7830,6 @@
         ],
         "empty": []
       },
-      "inbox_ops": {
-        "count": 9,
-        "identical": [
-          "inbox_ops.activity_type.meeting",
-          "inbox_ops.contact_type.person",
-          "inbox_ops.edit_dialog.status",
-          "inbox_ops.list.filters.status",
-          "inbox_ops.list.status",
-          "inbox_ops.log.status",
-          "inbox_ops.settings.status"
-        ],
-        "short": [
-          "inbox_ops.edit_dialog.name",
-          "inbox_ops.preview.sku"
-        ],
-        "empty": []
-      },
       "integrations": {
         "count": 17,
         "identical": [
@@ -9002,6 +8985,23 @@
           "gus_regon.fields.nip",
           "gus_regon.fields.regon",
           "gus_regon.lookup.nip.label"
+        ],
+        "empty": []
+      },
+      "inbox-ops/inbox_ops": {
+        "count": 9,
+        "identical": [
+          "inbox_ops.activity_type.meeting",
+          "inbox_ops.contact_type.person",
+          "inbox_ops.edit_dialog.status",
+          "inbox_ops.list.filters.status",
+          "inbox_ops.list.status",
+          "inbox_ops.log.status",
+          "inbox_ops.settings.status"
+        ],
+        "short": [
+          "inbox_ops.edit_dialog.name",
+          "inbox_ops.preview.sku"
         ],
         "empty": []
       },
@@ -11207,15 +11207,6 @@
         ],
         "empty": []
       },
-      "inbox_ops": {
-        "count": 2,
-        "identical": [],
-        "short": [
-          "inbox_ops.category.rfq",
-          "inbox_ops.preview.sku"
-        ],
-        "empty": []
-      },
       "messages": {
         "count": 3,
         "identical": [
@@ -12639,6 +12630,15 @@
           "gus_regon.fields.nip",
           "gus_regon.fields.regon",
           "gus_regon.lookup.nip.label"
+        ],
+        "empty": []
+      },
+      "inbox-ops/inbox_ops": {
+        "count": 2,
+        "identical": [],
+        "short": [
+          "inbox_ops.category.rfq",
+          "inbox_ops.preview.sku"
         ],
         "empty": []
       },

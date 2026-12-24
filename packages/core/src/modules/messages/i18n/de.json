@@ -145,6 +145,7 @@
   "messages.email.sentAt": "Gesendet",
   "messages.email.viewCta": "Nachricht anzeigen",
   "messages.errors.accessDenied": "Zugriff verweigert",
+  "messages.errors.actionCommandNotAllowed": "Aktionsbefehl ist nicht zulässig.",
   "messages.errors.actionFailed": "Aktion konnte nicht ausgeführt werden.",
   "messages.errors.actionLinkUnavailable": "Dieser Aktionslink ist nicht verfügbar.",
   "messages.errors.archiveSenderMessageUnsupported": "Du kannst von dir gesendete Nachrichten nicht archivieren.",

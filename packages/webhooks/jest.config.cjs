@@ -8,6 +8,7 @@ module.exports = {
   rootDir: '.',
   moduleFileExtensions: ['ts', 'tsx', 'js', 'jsx', 'json'],
   moduleNameMapper: {
+    '^@open-mercato/(?:core|inbox-ops)/modules/inbox_ops/(.*)$': '<rootDir>/../inbox-ops/src/modules/inbox_ops/$1',
     '^#generated/entities\\.ids\\.generated$': '<rootDir>/../core/jest.mocks/entities.ids.generated.js',
     '^#generated/(.*)$': '<rootDir>/../core/generated/$1',
     '^@open-mercato/cache$': '<rootDir>/../cache/src/index.ts',
