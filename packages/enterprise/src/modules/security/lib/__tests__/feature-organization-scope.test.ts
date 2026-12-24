@@ -1,6 +1,7 @@
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import {
   canAccessFeatureOrganization,
+  hasAnyFeatureOrganizationAccess,
   hasUnrestrictedFeatureOrganizationAccess,
   resolveAllowedFeatureOrganizationIds,
 } from '../feature-organization-scope'
@@ -103,5 +104,39 @@ describe('feature-organization-scope', () => {
       orgB,
       orgBChild,
     ])
+    await expect(hasAnyFeatureOrganizationAccess(container, 'user-1', tenantId, sets)).resolves.toBe(true)
+    await expect(hasAnyFeatureOrganizationAccess(container, 'user-1', tenantId, [['security.admin.manage']])).resolves.toBe(false)
+  })
+
+  test('verifies tenant ownership of non-null organizationId even for unrestricted callers while allowing orgless targets', async () => {
+    const em = {
+      findOne: jest.fn(async (_entity: unknown, where: { id: string; tenant: string }) => {
+        if (where.tenant === tenantId && where.id === orgA) return { id: orgA, ancestorIds: [] }
+        return null
+      }),
+    }
+    const rbacService = {
+      resolveFeatureOrganizationAccess: jest.fn(async () => ({
+        unrestricted: true,
+        filterOrganizationIds: (candidates: readonly { id: string }[]) => candidates.map((candidate) => candidate.id),
+      })),
+    }
+    const container = {
+      resolve: (name: string) => {
+        if (name === 'rbacService') return rbacService
+        if (name === 'em') return em
+        throw new Error(`Unexpected dependency: ${name}`)
+      },
+    }
+
+    await expect(
+      canAccessFeatureOrganization(container, 'user-1', tenantId, orgA, [['security.admin.manage']]),
+    ).resolves.toBe(true)
+    await expect(
+      canAccessFeatureOrganization(container, 'user-1', tenantId, orgB, [['security.admin.manage']]),
+    ).resolves.toBe(false)
+    await expect(
+      canAccessFeatureOrganization(container, 'user-1', tenantId, null, [['security.admin.manage']]),
+    ).resolves.toBe(true)
   })
 })

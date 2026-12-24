@@ -1,5 +1,6 @@
 import { enforceTenantSelection, resolveIsSuperAdmin } from '@open-mercato/core/modules/auth/lib/tenantAccess'
 import { EnforcementAudience, EnforcementScope } from '../../../data/entities'
+import { resolveEnforcementAudienceAccess } from '../_access'
 import { assertActorOwnsEnforcementScope, type EnforcementRequestContext } from '../_shared'
 
 jest.mock('@open-mercato/core/modules/auth/lib/tenantAccess', () => ({
@@ -66,6 +67,7 @@ function buildContext(
     },
   )
   const em = {
+    find: jest.fn(async () => organizations),
     findOne: jest.fn(async (_entity: unknown, where: { id?: string; tenant?: string }) => {
       if (where.tenant && where.tenant !== tenantId) return null
       return organizations.find((org) => org.id === where.id) ?? null
@@ -160,5 +162,29 @@ describe('assertActorOwnsEnforcementScope', () => {
     await expect(
       assertActorOwnsEnforcementScope(unrestrictedPortal, EnforcementScope.TENANT, tenantId, EnforcementAudience.BACKOFFICE),
     ).rejects.toMatchObject({ status: 403 })
+  })
+
+  test('resolveEnforcementAudienceAccess grants access when feature is held in a non-home organization', async () => {
+    const { context } = buildContext({ 'security.admin.manage': [orgB] })
+    context.auth.orgId = orgA
+
+    await expect(resolveEnforcementAudienceAccess(context)).resolves.toEqual({
+      backoffice: true,
+      portal: true,
+    })
+
+    const { context: portalOnly } = buildContext({ 'security.portal_mfa.manage': [orgB] })
+    portalOnly.auth.orgId = orgA
+
+    await expect(resolveEnforcementAudienceAccess(portalOnly)).resolves.toEqual({
+      backoffice: false,
+      portal: true,
+    })
+
+    const { context: noFeature } = buildContext({})
+    await expect(resolveEnforcementAudienceAccess(noFeature)).resolves.toEqual({
+      backoffice: false,
+      portal: false,
+    })
   })
 })

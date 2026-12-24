@@ -84,9 +84,14 @@ export function buildSudoAuthScopeFromAuth(auth: AuthContext | null | undefined)
 export async function resolveSudoWriteScope(ctx: CommandRuntimeContext): Promise<SudoAuthScope> {
   const scope = buildSudoAuthScopeFromAuth(ctx.auth)
   const userId = ctx.auth?.sub
-  if (scope.isSuperAdmin || !scope.tenantId || !userId) return scope
+  if (!userId) {
+    return { tenantId: scope.tenantId, organizationId: null, isSuperAdmin: false, allowedOrganizationIds: [] }
+  }
   if (await resolveIsSuperAdmin({ auth: ctx.auth, container: ctx.container })) {
     return { ...scope, isSuperAdmin: true }
+  }
+  if (!scope.tenantId) {
+    return { tenantId: null, organizationId: null, isSuperAdmin: false, allowedOrganizationIds: [] }
   }
   const allowedOrganizationIds = await resolveAllowedFeatureOrganizationIds(
     ctx.container,
@@ -94,7 +99,12 @@ export async function resolveSudoWriteScope(ctx: CommandRuntimeContext): Promise
     scope.tenantId,
     SUDO_MANAGE_FEATURE_SETS,
   )
-  return { ...scope, allowedOrganizationIds }
+  return {
+    tenantId: scope.tenantId,
+    organizationId: null,
+    isSuperAdmin: false,
+    allowedOrganizationIds,
+  }
 }
 
 export function parseSudoConfigCommandInput<T>(schema: ZodType<T>, input: unknown): T {

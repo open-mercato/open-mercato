@@ -47,6 +47,7 @@ test('TC-SEC-026: mixed org-restricted security role + unrestricted employee rol
   let orgBSecRoleId: string | null = null
   let unrestrictedSecRoleId: string | null = null
   let mixedAdminUserId: string | null = null
+  let homeOrgAGrantedOrgBUserId: string | null = null
   let unrestrictedAdminUserId: string | null = null
   let userInOrgAId: string | null = null
   let userInOrgBId: string | null = null
@@ -73,7 +74,7 @@ test('TC-SEC-026: mixed org-restricted security role + unrestricted employee rol
       organizations: null,
     })
 
-    // Mixed-role actor: org-B-limited security admin PLUS unrestricted seeded `employee` role.
+    // Mixed-role actor: home org B, org-B-limited security admin PLUS unrestricted seeded `employee` role.
     const mixedEmail = `qa-sec-13901-mixed-${stamp}@example.com`
     mixedAdminUserId = await createUserFixture(request, superadminToken, {
       email: mixedEmail,
@@ -82,7 +83,16 @@ test('TC-SEC-026: mixed org-restricted security role + unrestricted employee rol
       roles: ['employee', orgBSecRoleName],
     })
 
-    // Control actor: unrestricted security admin in org B.
+    // Cross-home-org actor: home org A, org-B-limited security admin PLUS unrestricted `employee` role.
+    const homeOrgAEmail = `qa-sec-13901-homea-grantb-${stamp}@example.com`
+    homeOrgAGrantedOrgBUserId = await createUserFixture(request, superadminToken, {
+      email: homeOrgAEmail,
+      password,
+      organizationId: orgAId,
+      roles: ['employee', orgBSecRoleName],
+    })
+
+    // Control actor: unrestricted non-superadmin security admin in home org B.
     const unrestrictedEmail = `qa-sec-13901-unrestricted-${stamp}@example.com`
     unrestrictedAdminUserId = await createUserFixture(request, superadminToken, {
       email: unrestrictedEmail,
@@ -105,6 +115,7 @@ test('TC-SEC-026: mixed org-restricted security role + unrestricted employee rol
     })
 
     const mixedSession = await loginViaApi(request, mixedEmail, password)
+    const homeOrgAGrantedOrgBSession = await loginViaApi(request, homeOrgAEmail, password)
     const unrestrictedSession = await loginViaApi(request, unrestrictedEmail, password)
 
     // 1. Enforcement policies: mixed-role actor denied tenant-wide and org-A; allowed org-B.
@@ -134,7 +145,7 @@ test('TC-SEC-026: mixed org-restricted security role + unrestricted employee rol
     })
     expect(mixedPromoteToTenant.status(), 'mixed-role org-B admin must not promote own policy to tenant scope').toBe(403)
 
-    // Control: unrestricted security admin creates tenant-wide & org-A policies; mixed-role actor cannot modify/delete them.
+    // Control: unrestricted non-superadmin (home org B) creates tenant-wide & org-A policies; mixed-role actor cannot modify/delete them.
     const unrestrictedTenantCreate = await apiRequest(request, 'POST', '/api/security/enforcement', {
       token: unrestrictedSession.token,
       data: { scope: 'tenant', tenantId, isEnforced: false },
@@ -147,7 +158,7 @@ test('TC-SEC-026: mixed org-restricted security role + unrestricted employee rol
       token: unrestrictedSession.token,
       data: { scope: 'organisation', tenantId, organizationId: orgAId, isEnforced: false },
     })
-    expect(unrestrictedOrgACreate.status()).toBe(201)
+    expect(unrestrictedOrgACreate.status(), 'unrestricted non-superadmin in org B may create org-A MFA policy').toBe(201)
     const orgAPolicyId = expectId((await readJsonSafe<{ id?: string }>(unrestrictedOrgACreate))?.id, 'org-A policy id')
     createdPolicyIds.push(orgAPolicyId)
 
@@ -163,6 +174,25 @@ test('TC-SEC-026: mixed org-restricted security role + unrestricted employee rol
       })
       expect(delRes.status(), `mixed-role org-B admin must not delete policy ${protectedPolicyId}`).toBe(403)
     }
+
+    // Delete shared-tenant policy right after testing to keep tenant state clean.
+    const unrestrictedTenantDelete = await apiRequest(request, 'DELETE', `/api/security/enforcement/${tenantPolicyId}`, {
+      token: unrestrictedSession.token,
+    })
+    expect(unrestrictedTenantDelete.status()).toBe(200)
+    createdPolicyIds.splice(createdPolicyIds.indexOf(tenantPolicyId), 1)
+
+    // Home org A + granted org B actor: denied org A & tenant, allowed org B.
+    const homeOrgATargetOrgA = await apiRequest(request, 'POST', '/api/security/enforcement', {
+      token: homeOrgAGrantedOrgBSession.token,
+      data: { scope: 'organisation', tenantId, organizationId: orgAId, isEnforced: false },
+    })
+    expect(homeOrgATargetOrgA.status()).toBe(403)
+    const homeOrgATargetOrgB = await apiRequest(request, 'PUT', `/api/security/enforcement/${orgBPolicyId}`, {
+      token: homeOrgAGrantedOrgBSession.token,
+      data: { isEnforced: false },
+    })
+    expect(homeOrgATargetOrgB.status(), 'admin with home org A and grant on org B may manage org B policy').toBe(200)
 
     // 2. Enforcement compliance: mixed-role actor denied tenant & org-A; allowed org-B; unrestricted allowed all.
     const mixedTenantCompliance = await apiRequest(
@@ -217,7 +247,7 @@ test('TC-SEC-026: mixed org-restricted security role + unrestricted employee rol
     expect(mixedOwnDelete.status()).toBe(200)
     createdPolicyIds.splice(createdPolicyIds.indexOf(orgBPolicyId), 1)
 
-    // 3. Sudo configs: mixed-role actor denied tenant-wide create/update/delete; allowed own-org; unrestricted allowed tenant-wide.
+    // 3. Sudo configs: mixed-role actor denied tenant-wide create/update/delete; allowed own-org; unrestricted allowed tenant-wide & org-A.
     const sudoTarget = `qa.issue13901.${stamp}`
     const mixedSudoToken1 = await obtainPasswordSudoToken(request, mixedSession.token, password, 'security.sudo.manage')
     const mixedTenantSudoCreate = await fetchJson<{ error?: string }>(request, 'POST', '/api/security/sudo/configs', {
@@ -267,6 +297,22 @@ test('TC-SEC-026: mixed org-restricted security role + unrestricted employee rol
     const tenantSudoConfigId = expectId(unrestrictedTenantSudoCreate.body.id, 'tenant sudo config id')
     createdSudoConfigIds.push(tenantSudoConfigId)
 
+    const unrestrictedSudoTokenOrgA = await obtainPasswordSudoToken(request, unrestrictedSession.token, password, 'security.sudo.manage')
+    const unrestrictedOrgASudoCreate = await fetchJson<{ id?: string }>(request, 'POST', '/api/security/sudo/configs', {
+      token: unrestrictedSession.token,
+      headers: { 'x-sudo-token': unrestrictedSudoTokenOrgA },
+      data: {
+        tenantId,
+        organizationId: orgAId,
+        targetIdentifier: sudoTarget,
+        isEnabled: true,
+        ttlSeconds: 300,
+        challengeMethod: 'password',
+      },
+    })
+    expect(unrestrictedOrgASudoCreate.status, 'unrestricted sudo admin in org B may create org-A sudo config').toBe(201)
+    createdSudoConfigIds.push(expectId(unrestrictedOrgASudoCreate.body.id, 'org-A sudo config id'))
+
     const tenantSudoDetail = await fetchJson<{ updatedAt: string }>(
       request,
       'GET',
@@ -306,7 +352,7 @@ test('TC-SEC-026: mixed org-restricted security role + unrestricted employee rol
     )
     expect(mixedTenantSudoDelete.status, 'mixed-role org-B admin must not delete tenant-wide sudo config').toBe(403)
 
-    // 4. Users MFA compliance, status, and reset: mixed-role actor restricted to org-B; unrestricted sees both orgs.
+    // 4. Users MFA compliance, status, and reset: mixed-role actor restricted to org-B; unrestricted sees & resets across orgs.
     const mixedUsersCompliance = await fetchJson<{ items: Array<{ userId: string }> }>(
       request,
       'GET',
@@ -361,6 +407,24 @@ test('TC-SEC-026: mixed org-restricted security role + unrestricted employee rol
       { token: unrestrictedSession.token },
     )
     expect(unrestrictedOrgAStatus.status, 'unrestricted security admin may inspect org-A user MFA status').toBe(200)
+
+    const unrestrictedResetSudoToken = await obtainPasswordSudoToken(
+      request,
+      unrestrictedSession.token,
+      password,
+      'security.admin.mfa.reset',
+    )
+    const unrestrictedOrgAReset = await fetchJson<{ ok?: boolean }>(
+      request,
+      'POST',
+      `/api/security/users/${userInOrgAId}/mfa/reset`,
+      {
+        token: unrestrictedSession.token,
+        headers: { 'x-sudo-token': unrestrictedResetSudoToken },
+        data: { reason: 'TC-SEC-026 unrestricted cross-org reset' },
+      },
+    )
+    expect(unrestrictedOrgAReset.status, 'unrestricted security admin in org B may reset org-A user MFA').toBe(200)
   } finally {
     for (const policyId of createdPolicyIds) {
       await apiRequest(request, 'DELETE', `/api/security/enforcement/${policyId}`, { token: superadminToken }).catch(() => undefined)
@@ -371,6 +435,7 @@ test('TC-SEC-026: mixed org-restricted security role + unrestricted employee rol
     await deleteUserIfExists(request, superadminToken, userInOrgAId)
     await deleteUserIfExists(request, superadminToken, userInOrgBId)
     await deleteUserIfExists(request, superadminToken, mixedAdminUserId)
+    await deleteUserIfExists(request, superadminToken, homeOrgAGrantedOrgBUserId)
     await deleteUserIfExists(request, superadminToken, unrestrictedAdminUserId)
     await deleteRoleIfExists(request, superadminToken, orgBSecRoleId)
     await deleteRoleIfExists(request, superadminToken, unrestrictedSecRoleId)

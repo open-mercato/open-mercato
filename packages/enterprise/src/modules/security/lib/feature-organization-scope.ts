@@ -2,6 +2,7 @@ import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { tryResolve, type SoftResolver } from '@open-mercato/shared/lib/di/tryResolve'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { EnforcementAudience } from '../data/constants'
 
 export type FeatureOrganizationCandidate = {
   id: string
@@ -22,6 +23,13 @@ export type FeatureOrganizationRbacService = {
 }
 
 export type FeatureSetList = readonly (readonly string[])[]
+
+export function enforcementFeatureSets(audience: EnforcementAudience): FeatureSetList {
+  if (audience === EnforcementAudience.PORTAL) {
+    return [['security.admin.manage'], ['security.portal_mfa.manage']]
+  }
+  return [['security.admin.manage']]
+}
 
 function normalizeId(value: unknown): string | null {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null
@@ -65,6 +73,16 @@ export async function hasUnrestrictedFeatureOrganizationAccess(
   return accessList.some((access) => access.unrestricted)
 }
 
+export async function hasAnyFeatureOrganizationAccess(
+  container: SoftResolver,
+  userId: string,
+  tenantId: string | null | undefined,
+  featureSets: FeatureSetList,
+): Promise<boolean> {
+  const allowed = await resolveAllowedFeatureOrganizationIds(container, userId, tenantId, featureSets)
+  return allowed === null || allowed.length > 0
+}
+
 export async function canAccessFeatureOrganization(
   container: SoftResolver,
   userId: string,
@@ -76,8 +94,9 @@ export async function canAccessFeatureOrganization(
   const normalizedOrganizationId = normalizeId(organizationId)
   const accessList = await resolveFeatureAccessList(container, userId, normalizedTenantId, featureSets)
   if (accessList.length === 0) return false
-  if (accessList.some((access) => access.unrestricted)) return true
-  if (!normalizedOrganizationId || !normalizedTenantId) return false
+  const isUnrestricted = accessList.some((access) => access.unrestricted)
+  if (!normalizedOrganizationId) return isUnrestricted
+  if (!normalizedTenantId) return false
 
   const em = tryResolve<EntityManager>(container, 'em') ?? null
   let candidate: FeatureOrganizationCandidate = { id: normalizedOrganizationId, ancestorIds: [] }
@@ -96,6 +115,7 @@ export async function canAccessFeatureOrganization(
     }
   }
 
+  if (isUnrestricted) return true
   return accessList.some((access) => access.filterOrganizationIds([candidate]).includes(candidate.id))
 }
 

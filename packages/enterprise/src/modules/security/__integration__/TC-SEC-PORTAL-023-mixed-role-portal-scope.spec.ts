@@ -128,9 +128,37 @@ test('TC-SEC-PORTAL-023: mixed org-restricted portal security role + unrestricte
       data: { audience: 'portal', scope: 'tenant', tenantId, isEnforced: false },
     })
     expect(unrestrictedTenantPortalPolicy.status()).toBe(201)
-    createdPolicyIds.push(
-      expectId((await readJsonSafe<{ id?: string }>(unrestrictedTenantPortalPolicy))?.id, 'tenant portal policy id'),
+    const tenantPortalPolicyId = expectId(
+      (await readJsonSafe<{ id?: string }>(unrestrictedTenantPortalPolicy))?.id,
+      'tenant portal policy id',
     )
+    createdPolicyIds.push(tenantPortalPolicyId)
+
+    const unrestrictedOrgAPortalPolicy = await apiRequest(request, 'POST', '/api/security/enforcement', {
+      token: unrestrictedSession.token,
+      data: { audience: 'portal', scope: 'organisation', tenantId, organizationId: orgA.organizationId, isEnforced: false },
+    })
+    expect(unrestrictedOrgAPortalPolicy.status()).toBe(201)
+    createdPolicyIds.push(
+      expectId((await readJsonSafe<{ id?: string }>(unrestrictedOrgAPortalPolicy))?.id, 'org-A portal policy id'),
+    )
+
+    const mixedUpdateTenantPortal = await apiRequest(request, 'PUT', `/api/security/enforcement/${tenantPortalPolicyId}`, {
+      token: mixedSession.token,
+      data: { isEnforced: true },
+    })
+    expect(mixedUpdateTenantPortal.status()).toBe(403)
+
+    const mixedDeleteTenantPortal = await apiRequest(request, 'DELETE', `/api/security/enforcement/${tenantPortalPolicyId}`, {
+      token: mixedSession.token,
+    })
+    expect(mixedDeleteTenantPortal.status()).toBe(403)
+
+    const cleanupTenantPortal = await apiRequest(request, 'DELETE', `/api/security/enforcement/${tenantPortalPolicyId}`, {
+      token: unrestrictedSession.token,
+    })
+    expect(cleanupTenantPortal.status()).toBe(200)
+    createdPolicyIds.splice(createdPolicyIds.indexOf(tenantPortalPolicyId), 1)
 
     // 2. Portal user scope: mixed-role actor gets 404 on org-A customer user status & reset; 200 on org-B; unrestricted gets 200 on org-A.
     const mixedOrgAStatus = await fetchJson<{ error?: string }>(

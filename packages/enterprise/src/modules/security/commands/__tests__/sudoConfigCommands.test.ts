@@ -421,16 +421,23 @@ describe('sudo config commands through the command bus', () => {
     const scope = serviceMethod === 'writeConfig' ? calls[0][1] : calls[0][calls[0].length - 1]
     expect(scope).toEqual({
       tenantId,
-      organizationId: orgId,
+      organizationId: null,
       isSuperAdmin: false,
       allowedOrganizationIds: [orgId],
     })
   })
 
   test.each(commands.slice(1))('$commandId restricts its pre-write snapshot to the authenticated scope', async ({ commandId, serviceMethod, input }) => {
-    const { ctx, em, logs, service } = buildBusContext(commandId, input)
+    const { ctx, em, logs, service, rbacService } = buildBusContext(commandId, input)
     const orgId = '33333333-3333-4333-8333-333333333333'
     ctx.auth = { sub: 'user-1', tenantId, orgId }
+    em.find.mockResolvedValue([{ id: orgId, ancestorIds: [] }])
+    rbacService.resolveFeatureOrganizationAccess.mockResolvedValue({
+      unrestricted: false,
+      filterOrganizationIds: (organizations) => organizations
+        .filter((organization) => organization.id === orgId)
+        .map((organization) => organization.id),
+    })
     em.findOne.mockResolvedValueOnce(null)
 
     await expect(new CommandBus().execute(commandId, { input, ctx, skipCacheInvalidation: true }))
@@ -441,10 +448,49 @@ describe('sudo config commands through the command bus', () => {
       deletedAt: null,
       tenantId,
       isDeveloperDefault: false,
-      $or: [{ organizationId: null }, { organizationId: orgId }],
+      $or: [{ organizationId: null }, { organizationId: { $in: [orgId] } }],
     }, { refresh: true })
     expect(service[serviceMethod]).not.toHaveBeenCalled()
     expect(logs.log).not.toHaveBeenCalled()
+  })
+
+  test('delete command rejects missing ctx.auth.sub with 401 before touching persistence', async () => {
+    const { ctx, em, logs, service } = buildBusContext('security.sudo.config.delete', { id: configId })
+    ctx.auth = { sub: '', tenantId, orgId: null }
+
+    await expect(new CommandBus().execute('security.sudo.config.delete', {
+      input: { id: configId },
+      ctx,
+      skipCacheInvalidation: true,
+    })).rejects.toMatchObject({ status: 401 })
+
+    expect(em.findOne).not.toHaveBeenCalled()
+    expect(service.writeConfig).not.toHaveBeenCalled()
+    expect(logs.log).not.toHaveBeenCalled()
+  })
+
+  test('unrestricted sudo admin with home orgB can write a sudo config for orgA', async () => {
+    const orgA = '44444444-4444-4444-8444-444444444444'
+    const orgB = '33333333-3333-4333-8333-333333333333'
+    const { ctx, record, service } = buildBusContext('security.sudo.config.update', {
+      id: configId,
+      data: { isEnabled: false },
+    })
+    record.organizationId = orgA
+    ctx.auth = { sub: 'user-1', tenantId, orgId: orgB }
+
+    await expect(new CommandBus().execute('security.sudo.config.update', {
+      input: { id: configId, data: { isEnabled: false } },
+      ctx,
+      skipCacheInvalidation: true,
+    })).resolves.toMatchObject({ result: { ok: true } })
+
+    expect(service.writeConfig).toHaveBeenCalledWith(
+      configId,
+      { tenantId, organizationId: null, isSuperAdmin: false, allowedOrganizationIds: null },
+      expect.anything(),
+      expect.anything(),
+    )
   })
 
   test.each(writeCommands)('$commandId denies restricted tenant-wide writes before locking or side effects even with an unrestricted companion role', async ({ commandId, input }) => {

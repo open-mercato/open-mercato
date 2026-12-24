@@ -10,10 +10,9 @@ import { enforceTenantSelection, resolveIsSuperAdmin } from '@open-mercato/core/
 import { EnforcementAudience, EnforcementScope, type MfaEnforcementPolicy } from '../../data/entities'
 import {
   canAccessFeatureOrganization,
+  enforcementFeatureSets,
   hasUnrestrictedFeatureOrganizationAccess,
-  type FeatureSetList,
 } from '../../lib/feature-organization-scope'
-import { PORTAL_MFA_POLICY_MANAGE_FEATURE, SECURITY_ADMIN_MANAGE_FEATURE } from './_access'
 import type {
   EnforcementActorContext,
   MfaEnforcementServiceError,
@@ -36,13 +35,6 @@ export type EnforcementRequestContext = {
 
 function normalizeNullableString(value: unknown): string | null {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null
-}
-
-function enforcementFeatureSets(audience: EnforcementAudience): FeatureSetList {
-  if (audience === EnforcementAudience.PORTAL) {
-    return [[SECURITY_ADMIN_MANAGE_FEATURE], [PORTAL_MFA_POLICY_MANAGE_FEATURE]]
-  }
-  return [[SECURITY_ADMIN_MANAGE_FEATURE]]
 }
 
 export async function resolveActorContext(ctx: EnforcementRequestContext): Promise<EnforcementActorContext> {

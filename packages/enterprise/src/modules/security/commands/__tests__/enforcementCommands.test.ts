@@ -8,17 +8,44 @@ import '../deleteEnforcementPolicy'
 function buildContext(opts: {
   auth: Record<string, unknown>
   aclIsSuperAdmin?: boolean
+  featureOrganizations?: string[] | null
+  existingPolicy?: { id: string; audience?: string } | null
   createPolicy?: jest.Mock
   updatePolicy?: jest.Mock
   deletePolicy?: jest.Mock
 }) {
+  const organizations = opts.featureOrganizations === undefined ? null : opts.featureOrganizations
+  const em = {
+    find: jest.fn(async () => (organizations ?? []).map((id) => ({ id, ancestorIds: [] }))),
+  }
   return {
     auth: opts.auth,
     container: {
       resolve: (name: string) => {
-        if (name === 'rbacService') return { loadAcl: async () => ({ isSuperAdmin: opts.aclIsSuperAdmin === true }) }
+        if (name === 'rbacService') {
+          return {
+            loadAcl: async () => ({ isSuperAdmin: opts.aclIsSuperAdmin === true }),
+            resolveFeatureOrganizationAccess: async () => (
+              organizations === null
+                ? {
+                    unrestricted: true,
+                    filterOrganizationIds: (candidates: readonly { id: string }[]) =>
+                      candidates.map((candidate) => candidate.id),
+                  }
+                : {
+                    unrestricted: false,
+                    filterOrganizationIds: (candidates: readonly { id: string }[]) =>
+                      candidates
+                        .filter((candidate) => organizations.includes(candidate.id))
+                        .map((candidate) => candidate.id),
+                  }
+            ),
+          }
+        }
+        if (name === 'em') return em
         if (name === 'mfaEnforcementService') {
           return {
+            getPolicyById: async () => opts.existingPolicy ?? null,
             ...(opts.createPolicy ? { createPolicy: opts.createPolicy } : {}),
             ...(opts.updatePolicy ? { updatePolicy: opts.updatePolicy } : {}),
             ...(opts.deletePolicy ? { deletePolicy: opts.deletePolicy } : {}),
@@ -86,8 +113,9 @@ describe('security enforcement commands', () => {
       'admin-1',
       {
         tenantId: '11111111-1111-4111-8111-111111111111',
-        organizationId: '22222222-2222-4222-8222-222222222222',
+        organizationId: null,
         isSuperAdmin: false,
+        allowedOrganizationIds: null,
       },
     )
   })
@@ -115,7 +143,7 @@ describe('security enforcement commands', () => {
     expect(createPolicy).toHaveBeenCalledWith(
       expect.any(Object),
       'admin-2',
-      { tenantId: '33333333-3333-4333-8333-333333333333', organizationId: null, isSuperAdmin: false },
+      { tenantId: '33333333-3333-4333-8333-333333333333', organizationId: null, isSuperAdmin: false, allowedOrganizationIds: null },
     )
   })
 
@@ -140,7 +168,7 @@ describe('security enforcement commands', () => {
     expect(createPolicy).toHaveBeenCalledWith(
       expect.any(Object),
       'root-1',
-      { tenantId: null, organizationId: null, isSuperAdmin: true },
+      { tenantId: null, organizationId: null, isSuperAdmin: true, allowedOrganizationIds: null },
     )
   })
 
@@ -219,8 +247,9 @@ describe('security enforcement commands', () => {
       'admin-1',
       {
         tenantId: '11111111-1111-4111-8111-111111111111',
-        organizationId: '22222222-2222-4222-8222-222222222222',
+        organizationId: null,
         isSuperAdmin: false,
+        allowedOrganizationIds: null,
       },
     )
   })
@@ -248,7 +277,7 @@ describe('security enforcement commands', () => {
       policyId,
       expect.any(Object),
       'admin-2',
-      { tenantId: '33333333-3333-4333-8333-333333333333', organizationId: null, isSuperAdmin: false },
+      { tenantId: '33333333-3333-4333-8333-333333333333', organizationId: null, isSuperAdmin: false, allowedOrganizationIds: null },
     )
   })
 
@@ -277,7 +306,7 @@ describe('security enforcement commands', () => {
       policyId,
       expect.any(Object),
       'root-1',
-      { tenantId: null, organizationId: null, isSuperAdmin: true },
+      { tenantId: null, organizationId: null, isSuperAdmin: true, allowedOrganizationIds: null },
     )
   })
 
@@ -358,8 +387,9 @@ describe('security enforcement commands', () => {
     expect(deletePolicy).toHaveBeenCalledTimes(1)
     expect(deletePolicy).toHaveBeenCalledWith(policyId, {
       tenantId: '11111111-1111-4111-8111-111111111111',
-      organizationId: '22222222-2222-4222-8222-222222222222',
+      organizationId: null,
       isSuperAdmin: false,
+      allowedOrganizationIds: null,
     })
   })
 
@@ -382,6 +412,7 @@ describe('security enforcement commands', () => {
       tenantId: '33333333-3333-4333-8333-333333333333',
       organizationId: null,
       isSuperAdmin: false,
+      allowedOrganizationIds: null,
     })
   })
 
@@ -402,6 +433,7 @@ describe('security enforcement commands', () => {
       tenantId: null,
       organizationId: null,
       isSuperAdmin: true,
+      allowedOrganizationIds: null,
     })
   })
 
