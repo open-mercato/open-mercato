@@ -6,6 +6,7 @@ import { dataExitErasureApproveSchema, dataExitRunIdSchema } from '../../../../d
 import {
   apiError,
   hasScopeFeatures,
+  isApiKeyAuth,
   loadAccessibleRun,
   requiredFeaturesForErasureMode,
   resolveDataExitRequest,
@@ -28,6 +29,9 @@ export async function POST(req: Request, route: RouteContext) {
   const resolved = await resolveDataExitRequest(req)
   if (!resolved.ok) return resolved.response
   const { ctx } = resolved
+  if (isApiKeyAuth(ctx.auth)) {
+    return apiError('api_key_approval_forbidden', 403, { errorCode: 'data_exit.erasure.api_key_approval_forbidden' })
+  }
 
   const parsed = dataExitErasureApproveSchema.safeParse(await readJsonSafe(req, {}))
   if (!parsed.success) {
@@ -81,6 +85,12 @@ export async function POST(req: Request, route: RouteContext) {
       return apiError('blocked', 422, { errorCode: 'data_exit.erasure.blocked', blockers: error.blockers })
     }
     if (error instanceof DataExitError) {
+      if (error.code === 'api_key_approval_forbidden') {
+        return apiError('api_key_approval_forbidden', 403, { errorCode: 'data_exit.erasure.api_key_approval_forbidden' })
+      }
+      if (error.code === 'approval_requester_unknown') {
+        return apiError('approval_requester_unknown', 403, { errorCode: 'data_exit.erasure.approval_requester_unknown' })
+      }
       if (error.code === 'self_approval_forbidden') {
         return apiError('self_approval_forbidden', 403, { errorCode: 'data_exit.erasure.self_approval_forbidden' })
       }

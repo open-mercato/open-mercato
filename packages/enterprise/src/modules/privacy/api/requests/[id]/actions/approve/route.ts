@@ -27,6 +27,9 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   ])
   if (!resolved.ok) return resolved.response
   const { ctx } = resolved
+  if (ctx.auth.isApiKey || ctx.actor.isApiKey || Boolean(ctx.auth.keyId) || ctx.auth.sub.startsWith('api_key:')) {
+    return privacyApiError('approval_forbidden', 403)
+  }
   const { id } = await context.params
 
   const jsonBody = await readStrictJsonBody(req)

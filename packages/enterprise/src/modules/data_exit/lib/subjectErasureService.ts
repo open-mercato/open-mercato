@@ -59,9 +59,61 @@ import { DataExitError } from './tableJsonExporter'
 export type DataExitSubjectOperator = {
   actorUserId: string
   isApiKey?: boolean
+  apiKeyOwnerUserId?: string | null
   tenantId: string
   organizationId: string | null
   via: 'ui' | 'api' | 'cli'
+}
+
+const API_KEY_SUBJECT_PREFIX = 'api_key:'
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+function isApiKeyOperator(operator: Pick<DataExitSubjectOperator, 'actorUserId' | 'isApiKey'>): boolean {
+  return operator.isApiKey === true || operator.actorUserId.startsWith(API_KEY_SUBJECT_PREFIX)
+}
+
+async function resolveRequesterUserId(
+  em: EntityManager,
+  operator: Pick<DataExitSubjectOperator, 'actorUserId' | 'isApiKey' | 'apiKeyOwnerUserId' | 'tenantId'>,
+): Promise<string | null> {
+  if (!isApiKeyOperator(operator)) {
+    const actorId = operator.actorUserId.trim()
+    return actorId.length > 0 ? actorId : null
+  }
+  if (operator.apiKeyOwnerUserId !== undefined) {
+    const owner = typeof operator.apiKeyOwnerUserId === 'string' ? operator.apiKeyOwnerUserId.trim() : ''
+    return owner.length > 0 && !owner.startsWith(API_KEY_SUBJECT_PREFIX) ? owner : null
+  }
+  const rawKeyId = operator.actorUserId.startsWith(API_KEY_SUBJECT_PREFIX)
+    ? operator.actorUserId.slice(API_KEY_SUBJECT_PREFIX.length).trim()
+    : ''
+  if (!UUID_RE.test(rawKeyId) || typeof em?.fork !== 'function') return null
+  try {
+    const forked = em.fork()
+    const connection = typeof forked?.getConnection === 'function' ? forked.getConnection() : null
+    if (!connection || typeof connection.execute !== 'function') return null
+    const rows = (await connection.execute(
+      'select session_user_id as "sessionUserId", session_token_hash as "sessionTokenHash", session_token as "sessionToken", created_by as "createdBy", tenant_id as "tenantId" from api_keys where id = ? and deleted_at is null limit 1',
+      [rawKeyId],
+    )) as Array<{
+      sessionUserId?: string | null
+      sessionTokenHash?: string | null
+      sessionToken?: string | null
+      createdBy?: string | null
+      tenantId?: string | null
+    }>
+    const row = rows[0]
+    if (!row) return null
+    if (row.tenantId !== null && row.tenantId !== undefined && row.tenantId !== operator.tenantId) {
+      return null
+    }
+    const isSessionBound = Boolean(row.sessionTokenHash) || Boolean(row.sessionToken)
+    const rawOwner = isSessionBound ? row.sessionUserId : (row.sessionUserId ?? row.createdBy)
+    const owner = typeof rawOwner === 'string' ? rawOwner.trim() : ''
+    return owner.length > 0 && !owner.startsWith(API_KEY_SUBJECT_PREFIX) ? owner : null
+  } catch {
+    return null
+  }
 }
 
 export class ErasureBlockedError extends DataExitError {
@@ -265,6 +317,7 @@ export function createDataExitSubjectErasureService(deps: DataExitSubjectErasure
       const approvalExpiresAt = requiresApproval
         ? new Date(now.getTime() + DATA_EXIT_ERASURE_APPROVAL_TTL_MS)
         : null
+      const requestedByUserId = await resolveRequesterUserId(deps.em, operator)
 
       const runInput = {
         tenantId: operator.tenantId,
@@ -276,7 +329,7 @@ export function createDataExitSubjectErasureService(deps: DataExitSubjectErasure
         planHash: freshPreview.planDigest,
         reasonCode: input.reasonCode ?? 'dsr_art17_request',
         ticketRef: input.ticketRef ?? null,
-        requestedByUserId: operator.isApiKey ? null : operator.actorUserId,
+        requestedByUserId,
         requiresApproval,
         approvalExpiresAt,
         now,
@@ -290,7 +343,7 @@ export function createDataExitSubjectErasureService(deps: DataExitSubjectErasure
           action: 'requested',
           tenantId: operator.tenantId,
           organizationId: operator.organizationId,
-          actorUserId: operator.isApiKey ? null : operator.actorUserId,
+          actorUserId: requestedByUserId,
           resourceId: run.id,
           mode: input.mode,
           policy,
@@ -413,6 +466,7 @@ export function createDataExitSubjectErasureService(deps: DataExitSubjectErasure
       }
 
       const requiresApproval = await isTwoPersonErasureApprovalRequired(deps.container, operator.tenantId)
+      const requestedByUserId = await resolveRequesterUserId(deps.em, operator)
       const items: BatchSubmitItemOutcome[] = []
       let queuedCount = 0
       let pendingApprovalCount = 0
@@ -468,7 +522,7 @@ export function createDataExitSubjectErasureService(deps: DataExitSubjectErasure
             planHash: fresh.planDigest,
             reasonCode: input.reasonCode ?? 'dsr_art17_request',
             ticketRef: input.ticketRef ?? null,
-            requestedByUserId: operator.isApiKey ? null : operator.actorUserId,
+            requestedByUserId,
             requiresApproval,
             approvalExpiresAt,
             now,
@@ -500,12 +554,22 @@ export function createDataExitSubjectErasureService(deps: DataExitSubjectErasure
       run: DataExitRun,
     ): Promise<SubjectErasurePreviewResult> {
       const now = nowFn()
+      if (isApiKeyOperator(operator)) {
+        throw new DataExitError('api_key_approval_forbidden', 'API keys cannot approve erasure requests.')
+      }
       if (!isErasureRunKind(run.kind)) throw new DataExitError('not_found')
       if (run.status !== 'pending_approval') throw new DataExitError('not_pending_approval')
       if (run.approvalExpiresAt && run.approvalExpiresAt.getTime() <= now.getTime()) {
         throw new DataExitError('approval_expired')
       }
-      if (run.requestedByUserId && run.requestedByUserId === operator.actorUserId) {
+      const requesterUserId = typeof run.requestedByUserId === 'string' ? run.requestedByUserId.trim() : ''
+      if (!requesterUserId) {
+        throw new DataExitError(
+          'approval_requester_unknown',
+          'Erasure request has no recorded requester and cannot be approved.',
+        )
+      }
+      if (requesterUserId === operator.actorUserId.trim()) {
         throw new DataExitError('self_approval_forbidden')
       }
 
@@ -545,6 +609,9 @@ export function createDataExitSubjectErasureService(deps: DataExitSubjectErasure
       run: DataExitRun,
       input: { freshPlanHash: string; confirmationText: string },
     ): Promise<{ runId: string; status: 'queued'; progressJobId: string | null }> {
+      if (isApiKeyOperator(operator)) {
+        throw new DataExitError('api_key_approval_forbidden', 'API keys cannot approve erasure requests.')
+      }
       const now = nowFn()
       const freshPreview = await this.approvalPreview(operator, run)
 
@@ -608,6 +675,9 @@ export function createDataExitSubjectErasureService(deps: DataExitSubjectErasure
       run: DataExitRun,
       input: { reasonCode?: DataExitErasureRejectReason },
     ): Promise<{ runId: string; status: 'cancelled' }> {
+      if (isApiKeyOperator(operator)) {
+        throw new DataExitError('api_key_approval_forbidden', 'API keys cannot reject erasure requests.')
+      }
       const now = nowFn()
       const updated = await rejectErasureRun(deps.em, run.id, {
         rejectorUserId: operator.actorUserId,
