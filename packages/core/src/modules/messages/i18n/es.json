@@ -111,6 +111,11 @@
   "messages.email.preview": "Recibiste un mensaje en Open Mercato",
   "messages.email.sentAt": "Enviado",
   "messages.email.viewCta": "Ver mensaje",
+<<<<<<< HEAD
+=======
+  "messages.errors.accessDenied": "Acceso denegado",
+  "messages.errors.actionCommandNotAllowed": "El comando de acción no está permitido.",
+>>>>>>> 36555db4a7 (fix(messages): restrict action commands to message types and visible objects (#13916) (#14217))
   "messages.errors.actionFailed": "No se pudo ejecutar la acción.",
   "messages.errors.actionLinkUnavailable": "Este enlace de acción no está disponible.",
   "messages.errors.archiveSenderMessageUnsupported": "No puedes archivar mensajes que enviaste.",
