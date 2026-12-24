@@ -16,6 +16,7 @@ import { readRateLimitEnabled } from './config'
 import {
   getRateLimitRequestTelemetryContext,
   markRateLimitRequestObserved,
+  markRateLimitUnavailableObserved,
 } from './telemetryContext'
 import type { RateLimitConfig } from './types'
 import type { RateLimiterService } from './service'
@@ -230,14 +231,18 @@ function emitStoreRateLimitTelemetry(emission: StoreTelemetryEmission): void {
     reason: emission.reason,
   })
   if (emission.markObserved) {
-    markRateLimitRequestObserved()
+    if (emission.outcome === 'fail_closed_503') {
+      markRateLimitUnavailableObserved()
+    } else if (emission.outcome === 'limited_429') {
+      markRateLimitRequestObserved()
+    }
   }
 }
 
 export function rateLimitUnavailableResponse(message = RATE_LIMIT_UNAVAILABLE_FALLBACK): NextResponse {
   if (isRateLimitTelemetryActive() && typeof recordTelemetryRateLimitEvent === 'function') {
     const ctx = getRateLimitRequestTelemetryContext()
-    if (!ctx?.skipApm && !ctx?.rateLimitObserved) {
+    if (!ctx?.skipApm && !ctx?.rateLimitUnavailableObserved) {
       recordTelemetryRateLimitEvent({
         outcome: 'fail_closed_503',
         source: 'store',
@@ -249,7 +254,7 @@ export function rateLimitUnavailableResponse(message = RATE_LIMIT_UNAVAILABLE_FA
         organizationId: ctx?.organizationId ?? null,
         reason: 'rate_limit_unavailable',
       })
-      markRateLimitRequestObserved()
+      markRateLimitUnavailableObserved()
     }
   }
   return buildRateLimitUnavailableResponse(message)

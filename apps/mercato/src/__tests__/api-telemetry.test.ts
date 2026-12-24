@@ -43,7 +43,15 @@ jest.mock('@/bootstrap', () => ({
 }))
 
 const mockResolveAuthFromRequestDetailed = jest.fn(async () => ({ auth: null, status: 'unauthenticated' as string }) as {
-  auth: { sub: string; tenantId?: string | null; orgId?: string | null; roles?: string[] } | null
+  auth: {
+    sub: string
+    tenantId?: string | null
+    orgId?: string | null
+    roles?: string[]
+    isApiKey?: boolean
+    keyId?: string
+    userId?: string
+  } | null
   status: string
   retryAfterMs?: number
 })
@@ -66,12 +74,13 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
   }),
 }))
 
+const mockResolveFeatureCheckContext = jest.fn(async () => ({
+  scope: { tenantId: 'tenant-1', selectedId: null as string | null },
+  organizationId: null as string | null,
+  allowedOrganizationIds: null as string[] | null,
+}))
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
-  resolveFeatureCheckContext: jest.fn(async () => ({
-    scope: { tenantId: 'tenant-1', selectedId: null },
-    organizationId: null,
-    allowedOrganizationIds: null,
-  })),
+  resolveFeatureCheckContext: (...args: unknown[]) => mockResolveFeatureCheckContext(...(args as [])),
 }))
 
 const mockGetCachedRateLimiterService = jest.fn(() => null as { trustProxyDepth: number } | null)
@@ -88,12 +97,15 @@ jest.mock('@open-mercato/shared/lib/ratelimit/helpers', () => {
   }
 })
 
+const actualRateLimitConfig = jest.requireActual('@open-mercato/shared/lib/ratelimit/config')
 const mockReadRateLimitEnabled = jest.fn(() => false)
+const mockReadRateLimitTrustProxyDepth = jest.fn(() => actualRateLimitConfig.readRateLimitTrustProxyDepth())
 jest.mock('@open-mercato/shared/lib/ratelimit/config', () => {
   const actual = jest.requireActual('@open-mercato/shared/lib/ratelimit/config')
   return {
     ...actual,
     readRateLimitEnabled: () => mockReadRateLimitEnabled(),
+    readRateLimitTrustProxyDepth: () => mockReadRateLimitTrustProxyDepth(),
   }
 })
 
@@ -157,6 +169,30 @@ const primitiveThrowingHandler = async () => {
 }
 const badRequestHandler = async () => new Response('bad', { status: 400 })
 const customRateLimitedHandler = async () => NextResponse.json({ error: 'custom limit' }, { status: 429 })
+const degradedThen429Handler = async () => {
+  const realHelpers = jest.requireActual('@open-mercato/shared/lib/ratelimit/helpers') as typeof import('@open-mercato/shared/lib/ratelimit/helpers')
+  const degradedService = {
+    strategyLabel: 'redis',
+    trustProxyDepth: 0,
+    sharedEnabled: false,
+    consume: async () => ({
+      allowed: true,
+      remainingPoints: 5,
+      msBeforeNext: 0,
+      consumedPoints: 0,
+      degraded: true,
+    }),
+  } as unknown as RateLimiterService
+  const unavailable = await realHelpers.checkRateLimit(
+    degradedService,
+    { points: 5, duration: 60, keyPrefix: 'degraded-before-429' },
+    '198.51.100.88',
+    'Too many',
+    { failClosed: true },
+  )
+  expect(unavailable?.status).toBe(503)
+  return NextResponse.json({ error: 'distinct custom 429' }, { status: 429 })
+}
 const crudErrorHandler = async () => {
   throw new CrudHttpError(409, { error: 'conflict' })
 }
@@ -195,6 +231,29 @@ function getMockedApiRoutes(): ApiRouteManifestEntry[] {
       path: '/tele/custom-429',
       methods: ['GET'],
       load: async () => ({ GET: customRateLimitedHandler, metadata: { GET: { requireAuth: true } } }),
+    },
+    {
+      moduleId: 'tele',
+      kind: 'route-file',
+      path: '/tele/degraded-then-429',
+      methods: ['GET'],
+      load: async () => ({ GET: degradedThen429Handler, metadata: { GET: { requireAuth: false } } }),
+    },
+    {
+      moduleId: 'tele',
+      kind: 'route-file',
+      path: '/tele/feature-limited',
+      methods: ['GET'],
+      load: async () => ({
+        GET: okHandler,
+        metadata: {
+          GET: {
+            requireAuth: true,
+            requireFeatures: ['tele.read'],
+            rateLimit: { points: 1, duration: 60, keyPrefix: 'tele-feature-limited' },
+          },
+        },
+      }),
     },
     {
       moduleId: 'tele',
@@ -275,7 +334,14 @@ function request(path: string, init?: RequestInit): NextRequest {
   return new NextRequest(`http://localhost/api${path}`, { method: 'GET', ...init })
 }
 
+const originalTrustProxyDepthEnv = process.env.RATE_LIMIT_TRUST_PROXY_DEPTH
+
 beforeEach(() => {
+  if (originalTrustProxyDepthEnv === undefined) {
+    delete process.env.RATE_LIMIT_TRUST_PROXY_DEPTH
+  } else {
+    process.env.RATE_LIMIT_TRUST_PROXY_DEPTH = originalTrustProxyDepthEnv
+  }
   mockReportError.mockReset()
   mockReportTelemetryError.mockReset()
   mockRecordHttpDuration.mockReset()
@@ -290,6 +356,12 @@ beforeEach(() => {
   })
   mockResolveAuthFromRequestDetailed.mockReset()
   mockResolveAuthFromRequestDetailed.mockResolvedValue({ auth: null, status: 'unauthenticated' })
+  mockResolveFeatureCheckContext.mockReset()
+  mockResolveFeatureCheckContext.mockResolvedValue({
+    scope: { tenantId: 'tenant-1', selectedId: null },
+    organizationId: null,
+    allowedOrganizationIds: null,
+  })
   mockUserHasAllFeatures.mockReset()
   mockUserHasAllFeatures.mockResolvedValue(false)
   mockGetCachedRateLimiterService.mockReset()
@@ -298,6 +370,8 @@ beforeEach(() => {
   mockCheckRateLimit.mockResolvedValue(null)
   mockReadRateLimitEnabled.mockReset()
   mockReadRateLimitEnabled.mockReturnValue(false)
+  mockReadRateLimitTrustProxyDepth.mockReset()
+  mockReadRateLimitTrustProxyDepth.mockImplementation(() => actualRateLimitConfig.readRateLimitTrustProxyDepth())
   mockReadSelectedRateLimitAdmissionProviderId.mockReset()
   mockReadSelectedRateLimitAdmissionProviderId.mockReturnValue(null)
   mockPrepareRateLimitAdmissionProvider.mockReset()
@@ -322,6 +396,11 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  if (originalTrustProxyDepthEnv === undefined) {
+    delete process.env.RATE_LIMIT_TRUST_PROXY_DEPTH
+  } else {
+    process.env.RATE_LIMIT_TRUST_PROXY_DEPTH = originalTrustProxyDepthEnv
+  }
   unregisterRequestGate('telemetry-test-gate')
   resetTelemetryObserversForTests()
   resetTelemetryRuntime()
@@ -1087,7 +1166,7 @@ describe('API dispatcher telemetry wiring', () => {
       const events: TelemetryRateLimitEvent[] = []
       registerTelemetryRateLimitObserver((event) => events.push(event))
 
-      mockGetCachedRateLimiterService.mockReturnValue({ trustProxyDepth: 1 })
+      process.env.RATE_LIMIT_TRUST_PROXY_DEPTH = '1'
       mockResolveAuthFromRequestDetailed.mockResolvedValueOnce({
         auth: {
           sub: 'user-2',
@@ -1103,6 +1182,7 @@ describe('API dispatcher telemetry wiring', () => {
         { params: Promise.resolve({ slug: ['tele', 'custom-429'] }) },
       )
       expect(res.status).toBe(429)
+      expect(mockGetCachedRateLimiterService).not.toHaveBeenCalled()
       expect(events).toHaveLength(1)
       expect(events[0]).toMatchObject({
         outcome: 'limited_429',
@@ -1134,6 +1214,7 @@ describe('API dispatcher telemetry wiring', () => {
         { params: Promise.resolve({ slug: ['tele', 'protected'] }) },
       )
       expect(resPrefix.status).toBe(429)
+      expect(mockGetCachedRateLimiterService).not.toHaveBeenCalled()
       expect(events).toHaveLength(1)
       expect(events[0]).toMatchObject({
         outcome: 'limited_429',
@@ -1148,9 +1229,9 @@ describe('API dispatcher telemetry wiring', () => {
       })
       expect(events[0].clientKey).not.toContain('super-secret-body')
 
-      // With trusted client IP configured, prefers clientIp
+      // With trusted client IP configured, prefers clientIp without initializing the limiter
       events.length = 0
-      mockGetCachedRateLimiterService.mockReturnValue({ trustProxyDepth: 1 })
+      process.env.RATE_LIMIT_TRUST_PROXY_DEPTH = '1'
       mockResolveAuthFromRequestDetailed.mockResolvedValueOnce({
         auth: null,
         status: 'error',
@@ -1166,6 +1247,7 @@ describe('API dispatcher telemetry wiring', () => {
         { params: Promise.resolve({ slug: ['tele', 'protected'] }) },
       )
       expect(resIp.status).toBe(429)
+      expect(mockGetCachedRateLimiterService).not.toHaveBeenCalled()
       expect(events).toHaveLength(1)
       expect(events[0]).toMatchObject({
         outcome: 'limited_429',
@@ -1203,11 +1285,242 @@ describe('API dispatcher telemetry wiring', () => {
       expect(events).toHaveLength(0)
     })
 
+    it('preserves original request-gate 429 response and headers with a cold/failing limiter and attribution errors', async () => {
+      const events: TelemetryRateLimitEvent[] = []
+      registerTelemetryRateLimitObserver((event) => events.push(event))
+
+      process.env.RATE_LIMIT_TRUST_PROXY_DEPTH = '1'
+      mockGetCachedRateLimiterService.mockImplementation(() => {
+        throw new Error('cold limiter provider init failed')
+      })
+
+      registerRequestGate({
+        id: 'telemetry-test-gate',
+        evaluate: () => ({
+          response: Response.json(
+            { error: 'Gate rejected' },
+            { status: 429, headers: { 'retry-after': '42', 'x-gate-marker': 'keep-me' } },
+          ),
+        }),
+      })
+
+      // 1. Dispatcher request-gate rejection never initializes the limiter and preserves response + headers.
+      const dispatcherRes = await GET(
+        request('/tele/ok', { headers: { 'x-forwarded-for': '203.0.113.50' } }),
+        { params: Promise.resolve({ slug: ['tele', 'ok'] }) },
+      )
+      expect(dispatcherRes.status).toBe(429)
+      expect(dispatcherRes.headers.get('retry-after')).toBe('42')
+      expect(dispatcherRes.headers.get('x-gate-marker')).toBe('keep-me')
+      expect(await dispatcherRes.json()).toEqual({ error: 'Gate rejected' })
+      expect(mockGetCachedRateLimiterService).not.toHaveBeenCalled()
+      expect(events).toHaveLength(1)
+      expect(events[0]).toMatchObject({
+        outcome: 'limited_429',
+        source: 'http_fallback',
+        route: '<admission>',
+        clientKey: '203.0.113.50',
+        clientKindHint: 'ip',
+      })
+
+      // 2. Direct POST /api/auth/login request-gate rejection also avoids lazy limiter init and preserves headers.
+      events.length = 0
+      const loginGateRes = await LOGIN_ROUTE_POST(
+        new NextRequest('http://localhost/api/auth/login', {
+          method: 'POST',
+          headers: { 'x-forwarded-for': '203.0.113.51' },
+        }),
+      )
+      expect(loginGateRes.status).toBe(429)
+      expect(loginGateRes.headers.get('retry-after')).toBe('42')
+      expect(loginGateRes.headers.get('x-gate-marker')).toBe('keep-me')
+      expect(await loginGateRes.json()).toEqual({ error: 'Gate rejected' })
+      expect(mockGetCachedRateLimiterService).not.toHaveBeenCalled()
+      expect(events).toHaveLength(1)
+      expect(events[0]).toMatchObject({
+        outcome: 'limited_429',
+        source: 'http_fallback',
+        policyKey: 'login_request_gate',
+        route: '/auth/login',
+        clientKey: '203.0.113.51',
+        clientKindHint: 'ip',
+      })
+
+      // 3. Even if telemetry attribution throws unexpectedly, the original 429 response and headers survive.
+      mockReadRateLimitTrustProxyDepth.mockImplementation(() => {
+        throw new Error('unexpected attribution failure')
+      })
+      const dispatcherThrowingRes = await GET(
+        request('/tele/ok', { headers: { 'x-forwarded-for': '203.0.113.52' } }),
+        { params: Promise.resolve({ slug: ['tele', 'ok'] }) },
+      )
+      expect(dispatcherThrowingRes.status).toBe(429)
+      expect(dispatcherThrowingRes.headers.get('retry-after')).toBe('42')
+      expect(dispatcherThrowingRes.headers.get('x-gate-marker')).toBe('keep-me')
+
+      const loginThrowingRes = await LOGIN_ROUTE_POST(
+        new NextRequest('http://localhost/api/auth/login', {
+          method: 'POST',
+          headers: { 'x-forwarded-for': '203.0.113.52' },
+        }),
+      )
+      expect(loginThrowingRes.status).toBe(429)
+      expect(loginThrowingRes.headers.get('retry-after')).toBe('42')
+      expect(loginThrowingRes.headers.get('x-gate-marker')).toBe('keep-me')
+    })
+
+    it('attributes feature-route rate limits and admission init failures to the verified effective organization', async () => {
+      const events: TelemetryRateLimitEvent[] = []
+      registerTelemetryRateLimitObserver((event) => events.push(event))
+
+      const tenantId = '11111111-1111-4111-8111-111111111111'
+      const homeOrgId = '22222222-2222-4222-8222-222222222222'
+      const selectedOrgId = '33333333-3333-4333-8333-333333333333'
+
+      mockResolveAuthFromRequestDetailed.mockResolvedValue({
+        auth: {
+          sub: 'user-multi-org',
+          tenantId,
+          orgId: homeOrgId,
+          roles: ['admin'],
+        },
+        status: 'authenticated',
+      })
+      mockUserHasAllFeatures.mockResolvedValue(true)
+      mockResolveFeatureCheckContext.mockResolvedValue({
+        scope: { tenantId, selectedId: selectedOrgId },
+        organizationId: selectedOrgId,
+        allowedOrganizationIds: [homeOrgId, selectedOrgId],
+      })
+
+      // 1. Rate-limited feature route attributes store 429 to selectedOrgId (not homeOrgId).
+      const realHelpers = jest.requireActual('@open-mercato/shared/lib/ratelimit/helpers') as typeof import('@open-mercato/shared/lib/ratelimit/helpers')
+      const service = new RateLimiterService({
+        enabled: true,
+        strategy: 'memory',
+        keyPrefix: 'rl-org-scope',
+        trustProxyDepth: 1,
+      })
+      mockGetCachedRateLimiterService.mockReturnValue(service)
+      mockCheckRateLimit.mockImplementation((...args: unknown[]) =>
+        (realHelpers.checkRateLimit as (...inner: unknown[]) => Promise<NextResponse | null>)(...args),
+      )
+
+      const first = await GET(
+        request('/tele/feature-limited', { headers: { 'x-forwarded-for': '203.0.113.90' } }),
+        { params: Promise.resolve({ slug: ['tele', 'feature-limited'] }) },
+      )
+      expect(first.status).toBe(200)
+
+      const second = await GET(
+        request('/tele/feature-limited', { headers: { 'x-forwarded-for': '203.0.113.90' } }),
+        { params: Promise.resolve({ slug: ['tele', 'feature-limited'] }) },
+      )
+      expect(second.status).toBe(429)
+      expect(events).toHaveLength(1)
+      expect(events[0]).toMatchObject({
+        outcome: 'limited_429',
+        source: 'store',
+        route: '/tele/feature-limited',
+        tenantId,
+        organizationId: selectedOrgId,
+      })
+
+      // 2. Admission provider initialization failure on the same feature route also uses selectedOrgId.
+      events.length = 0
+      mockReadRateLimitEnabled.mockReturnValueOnce(true)
+      mockReadSelectedRateLimitAdmissionProviderId.mockReturnValue('open-mercato/vercel-firewall')
+      mockPrepareRateLimitAdmissionProvider.mockRejectedValueOnce(new Error('provider init failed'))
+
+      const initFailRes = await GET(
+        request('/tele/feature-limited'),
+        { params: Promise.resolve({ slug: ['tele', 'feature-limited'] }) },
+      )
+      expect(initFailRes.status).toBe(503)
+      expect(events).toHaveLength(1)
+      expect(events[0]).toMatchObject({
+        outcome: 'fail_closed_503',
+        source: 'admission',
+        route: '/tele/feature-limited',
+        tenantId,
+        organizationId: selectedOrgId,
+        clientKey: `actor:${tenantId}:user-multi-org`,
+        clientKindHint: 'user',
+        reason: 'init_failed',
+      })
+    })
+
+    it('records api_key subject representation on admission provider init failure for API-key principals', async () => {
+      const events: TelemetryRateLimitEvent[] = []
+      registerTelemetryRateLimitObserver((event) => events.push(event))
+
+      const tenantId = '11111111-1111-4111-8111-111111111111'
+      const orgId = '22222222-2222-4222-8222-222222222222'
+      mockResolveAuthFromRequestDetailed.mockResolvedValueOnce({
+        auth: {
+          sub: 'api_key:key-verified-42',
+          isApiKey: true,
+          keyId: 'key-verified-42',
+          tenantId,
+          orgId,
+          roles: [],
+        },
+        status: 'authenticated',
+      })
+      mockReadRateLimitEnabled.mockReturnValueOnce(true)
+      mockReadSelectedRateLimitAdmissionProviderId.mockReturnValue('open-mercato/vercel-firewall')
+      mockPrepareRateLimitAdmissionProvider.mockRejectedValueOnce(new Error('provider init failed'))
+
+      const res = await GET(
+        request('/tele/protected'),
+        { params: Promise.resolve({ slug: ['tele', 'protected'] }) },
+      )
+      expect(res.status).toBe(503)
+      expect(events).toHaveLength(1)
+      expect(events[0]).toMatchObject({
+        outcome: 'fail_closed_503',
+        source: 'admission',
+        route: '/tele/protected',
+        tenantId,
+        organizationId: orgId,
+        clientKey: 'api_key:key-verified-42',
+        clientKindHint: 'api_key',
+        reason: 'init_failed',
+      })
+    })
+
+    it('still emits http_fallback limited_429 when a handler returns a distinct 429 after an earlier fail_closed_503 decision', async () => {
+      const events: TelemetryRateLimitEvent[] = []
+      registerTelemetryRateLimitObserver((event) => events.push(event))
+
+      process.env.RATE_LIMIT_TRUST_PROXY_DEPTH = '1'
+      const res = await GET(
+        request('/tele/degraded-then-429', { headers: { 'x-forwarded-for': '198.51.100.88' } }),
+        { params: Promise.resolve({ slug: ['tele', 'degraded-then-429'] }) },
+      )
+      expect(res.status).toBe(429)
+      expect(events).toHaveLength(2)
+      expect(events[0]).toMatchObject({
+        outcome: 'fail_closed_503',
+        source: 'store',
+        policyKey: 'degraded-before-429',
+        route: '/tele/degraded-then-429',
+      })
+      expect(events[1]).toMatchObject({
+        outcome: 'limited_429',
+        source: 'http_fallback',
+        policyKey: 'custom_429',
+        route: '/tele/degraded-then-429',
+        clientKey: '198.51.100.88',
+        clientKindHint: 'ip',
+      })
+    })
+
     it('attributes direct POST /api/auth/login request-gate 429 and login rate-limit 429 to POST /auth/login (module auth)', async () => {
       const events: TelemetryRateLimitEvent[] = []
       registerTelemetryRateLimitObserver((event) => events.push(event))
 
-      mockGetCachedRateLimiterService.mockReturnValue({ trustProxyDepth: 1 })
+      process.env.RATE_LIMIT_TRUST_PROXY_DEPTH = '1'
       registerRequestGate({
         id: 'telemetry-test-gate',
         evaluate: () => ({ response: Response.json({ error: 'Too many requests' }, { status: 429 }) }),
@@ -1220,6 +1533,7 @@ describe('API dispatcher telemetry wiring', () => {
         }),
       )
       expect(gateRes.status).toBe(429)
+      expect(mockGetCachedRateLimiterService).not.toHaveBeenCalled()
       expect(events).toHaveLength(1)
       expect(events[0]).toMatchObject({
         outcome: 'limited_429',

@@ -3,6 +3,11 @@ import path from 'node:path'
 import { RateLimiterRes } from '@open-mercato/rate-limit-provider-memory'
 import { runInOwnedRequestScope } from '../../di/request-scope'
 import {
+  registerLoggerExtension,
+  resetLoggerExtension,
+  type LoggerExtensionRecord,
+} from '../../logger'
+import {
   hasTelemetryRateLimitObserver,
   recordTelemetryRateLimitEvent,
   registerTelemetryMetricObserver,
@@ -14,6 +19,9 @@ import {
   type TelemetryRateLimitEvent,
   type TelemetryRuntime,
 } from '../../telemetry/runtime'
+import {
+  readRateLimitTrustProxyDepth,
+} from '../config'
 import {
   evaluateRateLimitAdmissionGuard,
   type RateLimitAdmissionProvider,
@@ -29,6 +37,7 @@ import { RateLimiterService } from '../service'
 import {
   getRateLimitRequestTelemetryContext,
   markRateLimitRequestObserved,
+  markRateLimitUnavailableObserved,
   setRateLimitRequestTelemetryContext,
 } from '../telemetryContext'
 
@@ -65,6 +74,7 @@ describe('OSS rate-limit telemetry observer seam', () => {
   })
 
   afterEach(() => {
+    resetLoggerExtension()
     resetTelemetryObserversForTests()
     resetTelemetryRuntime()
     process.env = originalEnv
@@ -223,6 +233,64 @@ describe('OSS rate-limit telemetry observer seam', () => {
       } finally {
         process.off('unhandledRejection', onUnhandled)
       }
+    })
+
+    it('emits only bounded fixed warnings without raw error or event data when observers throw or reject', async () => {
+      const logRecords: LoggerExtensionRecord[] = []
+      registerLoggerExtension({
+        emit(record) {
+          logRecords.push(record)
+        },
+      })
+
+      const sensitiveClientKey = '203.0.113.249'
+      const sensitiveApiKey = 'api_key:omk_deadbeef'
+      const sensitiveRoute = '/internal/secret-tenant-route'
+
+      registerTelemetryRateLimitObserver((event) => {
+        throw new Error(`sync boom leaking ${event.clientKey} on ${event.route}`)
+      })
+      recordTelemetryRateLimitEvent({
+        outcome: 'limited_429',
+        source: 'store',
+        policyKey: 'login-ip',
+        route: sensitiveRoute,
+        method: 'POST',
+        clientKey: sensitiveClientKey,
+        clientKindHint: 'ip',
+      })
+
+      registerTelemetryRateLimitObserver(async (event) => {
+        throw new Error(`async boom leaking ${event.clientKey} on ${event.route}`)
+      })
+      recordTelemetryRateLimitEvent({
+        outcome: 'fail_closed_503',
+        source: 'admission',
+        policyKey: 'api.write',
+        route: sensitiveRoute,
+        method: 'POST',
+        clientKey: sensitiveApiKey,
+        clientKindHint: 'api_key',
+      })
+
+      await new Promise((resolve) => setImmediate(resolve))
+
+      const warnRecords = logRecords.filter((record) => record.level === 'warn')
+      const throwRecord = warnRecords.find((record) => record.message === 'Telemetry rate-limit observer threw')
+      const rejectRecord = warnRecords.find((record) => record.message === 'Telemetry rate-limit observer rejected')
+
+      expect(throwRecord).toBeDefined()
+      expect(rejectRecord).toBeDefined()
+      expect(throwRecord?.fields).toEqual({ component: 'telemetry', outcome: 'limited_429', source: 'store' })
+      expect(rejectRecord?.fields).toEqual({ component: 'telemetry', outcome: 'fail_closed_503', source: 'admission' })
+
+      const serialized = JSON.stringify(warnRecords)
+      expect(serialized).not.toContain(sensitiveClientKey)
+      expect(serialized).not.toContain(sensitiveApiKey)
+      expect(serialized).not.toContain(sensitiveRoute)
+      expect(serialized).not.toContain('sync boom')
+      expect(serialized).not.toContain('async boom')
+      expect(serialized).not.toContain('"err"')
     })
   })
 
@@ -389,7 +457,8 @@ describe('OSS rate-limit telemetry observer seam', () => {
         })
         const first = rateLimitUnavailableResponse('Unavailable')
         expect(first.status).toBe(503)
-        expect(getRateLimitRequestTelemetryContext()?.rateLimitObserved).toBe(true)
+        expect(getRateLimitRequestTelemetryContext()?.rateLimitUnavailableObserved).toBe(true)
+        expect(getRateLimitRequestTelemetryContext()?.rateLimitObserved).toBe(false)
 
         // Second call in same scope is deduplicated
         const second = rateLimitUnavailableResponse('Unavailable again')
@@ -419,6 +488,62 @@ describe('OSS rate-limit telemetry observer seam', () => {
         rateLimitUnavailableResponse('Unavailable')
       })
       expect(events).toHaveLength(0)
+    })
+
+    it('tracks fail_closed_503 deduplication separately from limited_429 observation', async () => {
+      const events: TelemetryRateLimitEvent[] = []
+      registerTelemetryRateLimitObserver((event) => events.push(event))
+
+      const degradedService = {
+        strategyLabel: 'redis',
+        trustProxyDepth: 1,
+        sharedEnabled: false,
+        consume: jest.fn(async () => ({
+          allowed: true,
+          remainingPoints: 5,
+          msBeforeNext: 0,
+          consumedPoints: 0,
+          degraded: true,
+        })),
+      } as unknown as RateLimiterService
+
+      await runInOwnedRequestScope(async () => {
+        setRateLimitRequestTelemetryContext({
+          method: 'POST',
+          route: '/sales/orders',
+          moduleId: 'sales',
+          skipApm: false,
+          rateLimitObserved: false,
+          rateLimitUnavailableObserved: false,
+        })
+
+        const unavailableRes = await checkRateLimit(
+          degradedService,
+          { points: 5, duration: 60, keyPrefix: 'orders-create' },
+          '203.0.113.15',
+          'Too many',
+          { failClosed: true },
+        )
+        expect(unavailableRes?.status).toBe(503)
+        expect(getRateLimitRequestTelemetryContext()?.rateLimitUnavailableObserved).toBe(true)
+        expect(getRateLimitRequestTelemetryContext()?.rateLimitObserved).toBe(false)
+
+        // A follow-up rateLimitUnavailableResponse is deduplicated, while rateLimitObserved remains false.
+        rateLimitUnavailableResponse('Unavailable')
+        expect(events).toHaveLength(1)
+        expect(getRateLimitRequestTelemetryContext()?.rateLimitObserved).toBe(false)
+
+        markRateLimitUnavailableObserved()
+        expect(getRateLimitRequestTelemetryContext()?.rateLimitUnavailableObserved).toBe(true)
+        expect(getRateLimitRequestTelemetryContext()?.rateLimitObserved).toBe(false)
+      })
+    })
+
+    it('reads trustProxyDepth from environment without initializing a rate-limiter service', () => {
+      expect(readRateLimitTrustProxyDepth({})).toBe(0)
+      expect(readRateLimitTrustProxyDepth({ RATE_LIMIT_TRUST_PROXY_DEPTH: '2' })).toBe(2)
+      expect(readRateLimitTrustProxyDepth({ RATE_LIMIT_TRUST_PROXY_DEPTH: '-1' })).toBe(0)
+      expect(readRateLimitTrustProxyDepth({ RATE_LIMIT_TRUST_PROXY_DEPTH: 'invalid' })).toBe(0)
     })
   })
 
@@ -713,6 +838,86 @@ describe('OSS rate-limit telemetry observer seam', () => {
         policyKey: 'api.test',
         reason: 'timeout',
       })
+    })
+
+    it('uses canonical policy route pattern or <unscoped> fallback instead of raw dynamic pathname outside dispatcher', async () => {
+      const events: TelemetryRateLimitEvent[] = []
+      registerTelemetryRateLimitObserver((event) => events.push(event))
+
+      const wildcardProvider: RateLimitAdmissionProvider = {
+        id: 'open-mercato/vercel-firewall',
+        capabilities: {
+          consistency: 'regional',
+          supportsReset: false,
+          supportsDynamicThreshold: false,
+          supportsWeightedConsume: false,
+          supportsRequireShared: false,
+        },
+        getPolicy: (policyId) =>
+          policyId === 'orders.explicit'
+            ? {
+                policyId: 'orders.explicit',
+                identityScope: 'tenant',
+                failClosed: true,
+              }
+            : null,
+        matchRoutePolicy: ({ pathname }) =>
+          pathname.startsWith('/api/orders/')
+            ? {
+                policyId: 'orders.dynamic',
+                identityScope: 'tenant',
+                routes: [{ path: '/orders/*', methods: ['GET'] }],
+                failClosed: true,
+              }
+            : null,
+        check: jest.fn(async ({ policyId }) => ({
+          status: 'limited' as const,
+          providerId: 'open-mercato/vercel-firewall',
+          policyId,
+        })),
+      }
+
+      // 1. Route-matched dynamic path uses canonical matcher pattern, never the concrete ID segment.
+      const matchedReq = new Request('http://localhost/api/orders/ord_secret_12345/download', { method: 'GET' })
+      const matchedOutcome = await evaluateRateLimitAdmissionGuard(matchedReq, {
+        auth: { sub: 'u-1', tenantId: 't-1', orgId: 'o-1' },
+        provider: wildcardProvider,
+        translate: (_k, f) => f,
+      })
+      expect(matchedOutcome.action).toBe('reject')
+      expect(events).toHaveLength(1)
+      expect(events[0].route).toBe('/orders/*')
+      expect(events[0].route).not.toContain('ord_secret_12345')
+
+      // 2. Explicit policyId without matching route pattern falls back to <unscoped>, never concrete UUID.
+      events.length = 0
+      const explicitReq = new Request('http://localhost/api/customers/99999999-9999-4999-8999-999999999999/notes', {
+        method: 'POST',
+      })
+      const explicitOutcome = await evaluateRateLimitAdmissionGuard(explicitReq, {
+        policyId: 'orders.explicit',
+        auth: { sub: 'u-1', tenantId: 't-1', orgId: 'o-1' },
+        provider: wildcardProvider,
+        translate: (_k, f) => f,
+      })
+      expect(explicitOutcome.action).toBe('reject')
+      expect(events).toHaveLength(1)
+      expect(events[0].route).toBe('<unscoped>')
+      expect(events[0].route).not.toContain('99999999-9999-4999-8999-999999999999')
+
+      // 3. Unknown policyId on a dynamic path also falls back to <unscoped>.
+      events.length = 0
+      const missingReq = new Request('http://localhost/api/invoices/inv_private_777', { method: 'GET' })
+      const missingOutcome = await evaluateRateLimitAdmissionGuard(missingReq, {
+        policyId: 'invoices.missing',
+        auth: { sub: 'u-1', tenantId: 't-1', orgId: 'o-1' },
+        provider: wildcardProvider,
+        translate: (_k, f) => f,
+      })
+      expect(missingOutcome.action).toBe('reject')
+      expect(events).toHaveLength(1)
+      expect(events[0].route).toBe('<unscoped>')
+      expect(events[0].route).not.toContain('inv_private_777')
     })
   })
 

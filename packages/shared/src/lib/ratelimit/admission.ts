@@ -22,6 +22,7 @@ import {
 import {
   getRateLimitRequestTelemetryContext,
   markRateLimitRequestObserved,
+  markRateLimitUnavailableObserved,
 } from './telemetryContext'
 
 export const RATE_LIMIT_ADMISSION_PROVIDER_CONTRACT_VERSION = 1 as const
@@ -746,6 +747,8 @@ export async function evaluateRateLimitAdmissionGuard(
     ? provider.getPolicy(options.policyId)
     : provider.matchRoutePolicy({ method, pathname })
 
+  const routePattern = resolveAdmissionTelemetryRoutePattern(policy, method, pathname)
+
   if (!policy) {
     if (!options.policyId) {
       return { action: 'skip' }
@@ -758,7 +761,7 @@ export async function evaluateRateLimitAdmissionGuard(
     }
     return buildUnavailableOutcome(decision, true, options.translate, {
       method,
-      pathname,
+      routePattern: null,
       auth: options.auth,
       subject: null,
       deduped: false,
@@ -779,7 +782,7 @@ export async function evaluateRateLimitAdmissionGuard(
     }
     return buildUnavailableOutcome(decision, policy.failClosed !== false, options.translate, {
       method,
-      pathname,
+      routePattern,
       auth: options.auth,
       subject: null,
       deduped: false,
@@ -796,7 +799,7 @@ export async function evaluateRateLimitAdmissionGuard(
     }
     return buildUnavailableOutcome(decision, policy.failClosed !== false, options.translate, {
       method,
-      pathname,
+      routePattern,
       auth: options.auth,
       subject: null,
       deduped: false,
@@ -825,7 +828,7 @@ export async function evaluateRateLimitAdmissionGuard(
         policyKey: decision.policyId,
         providerId: decision.providerId,
         method,
-        pathname,
+        routePattern,
         auth: options.auth,
         subject,
         markObserved: true,
@@ -841,7 +844,7 @@ export async function evaluateRateLimitAdmissionGuard(
 
   return buildUnavailableOutcome(decision, policy.failClosed !== false, options.translate, {
     method,
-    pathname,
+    routePattern,
     auth: options.auth,
     subject,
     deduped: Boolean(previousCheck),
@@ -912,10 +915,27 @@ async function resolveTranslateFn(
 
 type AdmissionTelemetryContext = {
   method: string
-  pathname: string
+  routePattern: string | null
   auth: AuthContext
   subject: RateLimitAdmissionSubject | null
   deduped: boolean
+}
+
+function normalizeAdmissionRoutePattern(pattern: string): string {
+  const normalized = normalizeAdmissionPathname(pattern)
+  if (normalized.startsWith('/api/')) return normalized.slice(4)
+  if (normalized === '/api') return '/'
+  return normalized
+}
+
+function resolveAdmissionTelemetryRoutePattern(
+  policy: RateLimitAdmissionPolicyDefinition | null,
+  method: string,
+  pathname: string,
+): string | null {
+  if (!policy?.routes || policy.routes.length === 0) return null
+  const matched = policy.routes.find((matcher) => matchAdmissionRoute(matcher, method, pathname))
+  return matched ? normalizeAdmissionRoutePattern(matched.path) : null
 }
 
 function mapAdmissionSubjectToClientTelemetry(
@@ -938,7 +958,7 @@ function emitAdmissionRateLimitTelemetry(input: {
   policyKey: string
   providerId: string
   method: string
-  pathname: string
+  routePattern: string | null
   auth: AuthContext
   subject: RateLimitAdmissionSubject | null
   reason?: string
@@ -956,17 +976,21 @@ function emitAdmissionRateLimitTelemetry(input: {
     source: 'admission',
     policyKey: input.policyKey,
     providerId: input.providerId,
-    route: ctx?.route ?? input.pathname,
+    route: ctx?.route ?? input.routePattern ?? '<unscoped>',
     method: ctx?.method ?? input.method,
     moduleId: ctx?.moduleId,
     tenantId: ctx?.tenantId ?? input.subject?.tenantId ?? input.auth?.tenantId ?? null,
-    organizationId: ctx?.organizationId ?? input.auth?.orgId ?? null,
+    organizationId: ctx && ctx.organizationId !== undefined ? ctx.organizationId : (input.auth?.orgId ?? null),
     clientKey,
     clientKindHint,
     reason: input.reason,
   })
   if (input.markObserved) {
-    markRateLimitRequestObserved()
+    if (input.outcome === 'fail_closed_503') {
+      markRateLimitUnavailableObserved()
+    } else if (input.outcome === 'limited_429') {
+      markRateLimitRequestObserved()
+    }
   }
 }
 
@@ -1001,7 +1025,7 @@ async function buildUnavailableOutcome(
       policyKey: decision.policyId,
       providerId: decision.providerId,
       method: telemetryContext.method,
-      pathname: telemetryContext.pathname,
+      routePattern: telemetryContext.routePattern,
       auth: telemetryContext.auth,
       subject: telemetryContext.subject,
       reason: decision.reason,

@@ -4,9 +4,15 @@ export {
   setRateLimitRequestTelemetryContext,
   getRateLimitRequestTelemetryContext,
   markRateLimitRequestObserved,
+  markRateLimitUnavailableObserved,
 } from './telemetryContext'
 export type { RateLimitRequestTelemetryContext } from './telemetryContext'
-export { readRateLimitConfig, readRateLimitEnabled, readEndpointRateLimitConfig } from './config'
+export {
+  readRateLimitConfig,
+  readRateLimitEnabled,
+  readRateLimitTrustProxyDepth,
+  readEndpointRateLimitConfig,
+} from './config'
 export {
   checkRateLimit,
   enforceIpRateLimit,

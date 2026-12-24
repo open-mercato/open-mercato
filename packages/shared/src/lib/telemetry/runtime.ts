@@ -514,11 +514,11 @@ export function recordTelemetryRateLimitEvent(event: TelemetryRateLimitEvent): b
           source: event.source,
         },
       })
-    } catch (err) {
+    } catch {
       logThrottledObserverWarning(
         `rateLimitMetric:error:${event.source}`,
         'Telemetry rate-limit metric emission failed',
-        { outcome: event.outcome, source: event.source, err },
+        { outcome: event.outcome, source: event.source },
       )
     }
   }
@@ -527,19 +527,19 @@ export function recordTelemetryRateLimitEvent(event: TelemetryRateLimitEvent): b
     try {
       const result: unknown = observer(event)
       if (isThenable(result)) {
-        result.then(undefined, (err: unknown) => {
+        result.then(undefined, () => {
           logThrottledObserverWarning(
-            `rateLimitObserver:error:${event.source}`,
+            `rateLimitObserver:reject:${event.source}`,
             'Telemetry rate-limit observer rejected',
-            { outcome: event.outcome, source: event.source, err },
+            { outcome: event.outcome, source: event.source },
           )
         })
       }
-    } catch (err) {
+    } catch {
       logThrottledObserverWarning(
-        `rateLimitObserver:error:${event.source}`,
+        `rateLimitObserver:throw:${event.source}`,
         'Telemetry rate-limit observer threw',
-        { outcome: event.outcome, source: event.source, err },
+        { outcome: event.outcome, source: event.source },
       )
     }
   }

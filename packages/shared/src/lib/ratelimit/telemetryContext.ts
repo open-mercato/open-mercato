@@ -10,6 +10,7 @@ export type RateLimitRequestTelemetryContext = {
   organizationId?: string | null
   skipApm: boolean
   rateLimitObserved: boolean
+  rateLimitUnavailableObserved?: boolean
 }
 
 type RateLimitRequestTelemetryContextBox = {
@@ -22,6 +23,7 @@ function createDefaultContext(): RateLimitRequestTelemetryContext {
     route: '<unscoped>',
     skipApm: false,
     rateLimitObserved: false,
+    rateLimitUnavailableObserved: false,
   }
 }
 
@@ -45,6 +47,9 @@ export function setRateLimitRequestTelemetryContext(
   if ('organizationId' in patch) current.organizationId = patch.organizationId
   if (patch.skipApm !== undefined) current.skipApm = patch.skipApm
   if (patch.rateLimitObserved !== undefined) current.rateLimitObserved = patch.rateLimitObserved
+  if (patch.rateLimitUnavailableObserved !== undefined) {
+    current.rateLimitUnavailableObserved = patch.rateLimitUnavailableObserved
+  }
   box.value = current
   return current
 }
@@ -64,4 +69,17 @@ export function markRateLimitRequestObserved(): void {
     return
   }
   box.value.rateLimitObserved = true
+}
+
+export function markRateLimitUnavailableObserved(): void {
+  const box = getContextBox()
+  if (!box) return
+  if (!box.value) {
+    box.value = {
+      ...createDefaultContext(),
+      rateLimitUnavailableObserved: true,
+    }
+    return
+  }
+  box.value.rateLimitUnavailableObserved = true
 }

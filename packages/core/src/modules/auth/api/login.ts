@@ -182,6 +182,7 @@ export async function POST(req: Request) {
         moduleId: 'auth',
         skipApm: false,
         rateLimitObserved: false,
+        rateLimitUnavailableObserved: false,
       })
     }
     try {

@@ -27,6 +27,7 @@ import {
   recordTelemetryHttpDuration,
   recordTelemetryRateLimitEvent,
   reportTelemetryError,
+  type TelemetryRateLimitClientKindHint,
 } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   buildClearSessionCookieOptions,
@@ -49,9 +50,10 @@ import { checkRateLimit, getClientIp, RATE_LIMIT_ERROR_KEY, RATE_LIMIT_ERROR_FAL
 import {
   getRateLimitRequestTelemetryContext,
   markRateLimitRequestObserved,
+  markRateLimitUnavailableObserved,
   setRateLimitRequestTelemetryContext,
 } from '@open-mercato/shared/lib/ratelimit/telemetryContext'
-import { readRateLimitEnabled } from '@open-mercato/shared/lib/ratelimit/config'
+import { readRateLimitEnabled, readRateLimitTrustProxyDepth } from '@open-mercato/shared/lib/ratelimit/config'
 import {
   evaluateRateLimitAdmissionGuard,
   prepareRateLimitAdmissionProvider,
@@ -99,6 +101,34 @@ function extractSafeApiKeyPrefix(req: Request): string | null {
   if (!candidate) return null
   const match = SAFE_API_KEY_PREFIX_PATTERN.exec(candidate)
   return match ? match[1].toLowerCase() : null
+}
+
+function readTelemetryClientIp(req: Request): string | null {
+  const trustProxyDepth = typeof readRateLimitTrustProxyDepth === 'function'
+    ? readRateLimitTrustProxyDepth()
+    : 0
+  return getClientIp(req, trustProxyDepth)
+}
+
+function resolveAdmissionInitFailureClientTelemetry(
+  auth: AuthContext,
+): { clientKey: string; clientKindHint: TelemetryRateLimitClientKindHint } {
+  if (auth?.isApiKey === true) {
+    const keyId = typeof auth.keyId === 'string' ? auth.keyId.trim() : ''
+    if (keyId) {
+      return { clientKey: `api_key:${keyId}`, clientKindHint: 'api_key' }
+    }
+    return { clientKey: RATE_LIMIT_FALLBACK_KEY, clientKindHint: 'fallback' }
+  }
+  const userId = typeof auth?.userId === 'string' && auth.userId.trim().length > 0
+    ? auth.userId.trim()
+    : typeof auth?.sub === 'string'
+      ? auth.sub.trim()
+      : ''
+  if (userId) {
+    return { clientKey: `actor:${auth?.tenantId ?? 'instance'}:${userId}`, clientKindHint: 'user' }
+  }
+  return { clientKey: RATE_LIMIT_FALLBACK_KEY, clientKindHint: 'fallback' }
 }
 
 const warnedDeprecatedRequireRoles = new Set<string>()
@@ -611,6 +641,7 @@ async function dispatchRequest(
       route: UNMATCHED_ROUTE_LABEL,
       skipApm: false,
       rateLimitObserved: false,
+      rateLimitUnavailableObserved: false,
     })
   }
   let releaseAdmission: (() => void) | null = null
@@ -673,23 +704,29 @@ async function dispatchRequest(
         && isRateLimitTelemetryActive()
         && typeof recordTelemetryRateLimitEvent === 'function'
       ) {
-        const rlCtx = getRateLimitRequestTelemetryContext()
-        if (!rlCtx?.rateLimitObserved) {
-          const cachedLimiter = getCachedRateLimiterService()
-          const clientIp = cachedLimiter ? getClientIp(req, cachedLimiter.trustProxyDepth) : null
-          recordTelemetryRateLimitEvent({
+        try {
+          const rlCtx = getRateLimitRequestTelemetryContext()
+          if (!rlCtx?.rateLimitObserved) {
+            const clientIp = readTelemetryClientIp(req)
+            recordTelemetryRateLimitEvent({
+              outcome: 'limited_429',
+              source: 'http_fallback',
+              policyKey: 'custom_429',
+              route: durationRouteLabel ?? UNMATCHED_ROUTE_LABEL,
+              method,
+              moduleId: routeContext.moduleId ?? undefined,
+              tenantId: rlCtx?.tenantId ?? routeContext.tenantId,
+              organizationId: rlCtx?.organizationId ?? null,
+              clientKey: clientIp ?? RATE_LIMIT_FALLBACK_KEY,
+              clientKindHint: clientIp ? 'ip' : 'fallback',
+            })
+            markRateLimitRequestObserved()
+          }
+        } catch {
+          emitDiagnosticSafely(() => logger.warn('Failed to record rate-limit telemetry', {
             outcome: 'limited_429',
             source: 'http_fallback',
-            policyKey: 'custom_429',
-            route: durationRouteLabel ?? UNMATCHED_ROUTE_LABEL,
-            method,
-            moduleId: routeContext.moduleId ?? undefined,
-            tenantId: rlCtx?.tenantId ?? routeContext.tenantId,
-            organizationId: rlCtx?.organizationId ?? null,
-            clientKey: clientIp ?? RATE_LIMIT_FALLBACK_KEY,
-            clientKindHint: clientIp ? 'ip' : 'fallback',
-          })
-          markRateLimitRequestObserved()
+          }))
         }
       }
       if (durationRouteLabel !== null && durationStatus !== null) {
@@ -908,10 +945,11 @@ async function routeAdmittedRequest(
     : await resolveAuthFromRequestDetailed(req)
   const auth = authResolution.auth
   routeContext.tenantId = verifiedTenantId ?? auth?.tenantId ?? null
+  const initialOrganizationId = verifiedContext.customerAuth?.orgId ?? auth?.orgId ?? null
   if (isRateLimitTelemetryActive()) {
     setRateLimitRequestTelemetryContext({
       tenantId: routeContext.tenantId,
-      organizationId: auth?.orgId ?? null,
+      organizationId: initialOrganizationId,
     })
   }
   const sharedResolution = shareDispatcherAuthResolution(req, authResolution)
@@ -946,25 +984,31 @@ async function routeAdmittedRequest(
           && isRateLimitTelemetryActive()
           && typeof recordTelemetryRateLimitEvent === 'function'
         ) {
-          const cachedLimiter = getCachedRateLimiterService()
-          const clientIp = cachedLimiter ? getClientIp(req, cachedLimiter.trustProxyDepth) : null
-          const apiKeyPrefix = clientIp ? null : extractSafeApiKeyPrefix(req)
-          const clientKey = clientIp ?? apiKeyPrefix ?? RATE_LIMIT_FALLBACK_KEY
-          const clientKindHint = clientIp ? 'ip' : apiKeyPrefix ? 'api_key' : 'fallback'
-          recordTelemetryRateLimitEvent({
-            outcome: 'limited_429',
-            source: 'api_key_verify',
-            policyKey: 'api_key_verification',
-            route: match.route.path,
-            method,
-            moduleId: match.route.moduleId ?? undefined,
-            tenantId: routeContext.tenantId,
-            organizationId: auth?.orgId ?? null,
-            clientKey,
-            clientKindHint,
-            retryAfterSec,
-          })
-          markRateLimitRequestObserved()
+          try {
+            const clientIp = readTelemetryClientIp(req)
+            const apiKeyPrefix = clientIp ? null : extractSafeApiKeyPrefix(req)
+            const clientKey = clientIp ?? apiKeyPrefix ?? RATE_LIMIT_FALLBACK_KEY
+            const clientKindHint = clientIp ? 'ip' : apiKeyPrefix ? 'api_key' : 'fallback'
+            recordTelemetryRateLimitEvent({
+              outcome: 'limited_429',
+              source: 'api_key_verify',
+              policyKey: 'api_key_verification',
+              route: match.route.path,
+              method,
+              moduleId: match.route.moduleId ?? undefined,
+              tenantId: routeContext.tenantId,
+              organizationId: initialOrganizationId,
+              clientKey,
+              clientKindHint,
+              retryAfterSec,
+            })
+            markRateLimitRequestObserved()
+          } catch {
+            emitDiagnosticSafely(() => logger.warn('Failed to record rate-limit telemetry', {
+              outcome: 'limited_429',
+              source: 'api_key_verify',
+            }))
+          }
         }
         const response = retryAfterSec !== undefined
           ? NextResponse.json(
@@ -997,6 +1041,16 @@ async function routeAdmittedRequest(
       return response
     }
 
+    const resolvedOrganizationId = (methodMetadata?.requireFeatures?.length && !alternativeAuth)
+      ? (getRouteFeatureContext(req)?.effectiveOrganizationId ?? null)
+      : initialOrganizationId
+    if (isRateLimitTelemetryActive()) {
+      setRateLimitRequestTelemetryContext({
+        tenantId: routeContext.tenantId,
+        organizationId: resolvedOrganizationId,
+      })
+    }
+
     // Opt-in regional rate-limit admission guard (e.g. Enterprise Vercel Firewall SDK).
     // Deliberate ordering:
     //   1. Runs AFTER verified authentication and checkAuthorization (401/403/409 do not burn quota).
@@ -1022,21 +1076,29 @@ async function routeAdmittedRequest(
           && isRateLimitTelemetryActive()
           && typeof recordTelemetryRateLimitEvent === 'function'
         ) {
-          recordTelemetryRateLimitEvent({
-            outcome: 'fail_closed_503',
-            source: 'admission',
-            policyKey: methodMetadata?.rateLimitAdmissionPolicy ?? 'admission_init',
-            providerId: selectedAdmissionProviderId,
-            route: match.route.path,
-            method,
-            moduleId: match.route.moduleId ?? undefined,
-            tenantId: routeContext.tenantId,
-            organizationId: auth?.orgId ?? null,
-            clientKey: auth?.sub ? `actor:${auth.tenantId ?? 'instance'}:${auth.sub}` : RATE_LIMIT_FALLBACK_KEY,
-            clientKindHint: auth?.sub ? 'user' : 'fallback',
-            reason: 'init_failed',
-          })
-          markRateLimitRequestObserved()
+          try {
+            const { clientKey, clientKindHint } = resolveAdmissionInitFailureClientTelemetry(auth)
+            recordTelemetryRateLimitEvent({
+              outcome: 'fail_closed_503',
+              source: 'admission',
+              policyKey: methodMetadata?.rateLimitAdmissionPolicy ?? 'admission_init',
+              providerId: selectedAdmissionProviderId,
+              route: match.route.path,
+              method,
+              moduleId: match.route.moduleId ?? undefined,
+              tenantId: routeContext.tenantId,
+              organizationId: resolvedOrganizationId,
+              clientKey,
+              clientKindHint,
+              reason: 'init_failed',
+            })
+            markRateLimitUnavailableObserved()
+          } catch {
+            emitDiagnosticSafely(() => logger.warn('Failed to record rate-limit telemetry', {
+              outcome: 'fail_closed_503',
+              source: 'admission',
+            }))
+          }
         }
         const unavailableResponse = NextResponse.json(
           { error: t(RATE_LIMIT_UNAVAILABLE_KEY, RATE_LIMIT_UNAVAILABLE_FALLBACK) },
