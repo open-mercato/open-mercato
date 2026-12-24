@@ -1,6 +1,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { ProcessSingleAgent } from '../../data/validators'
 
 const logger = createLogger('agent_orchestrator').child({ component: 'materialize-agent-workflow' })
@@ -30,6 +31,22 @@ export const AGENT_WORKFLOW_OWNER_MODULE = 'agent_orchestrator'
 
 /** The step id the generated graph gives its agent node; stable, so milestones and traces can name it. */
 export const SINGLE_AGENT_STEP_ID = 'invoke_agent'
+
+/** Metadata attached to every generated single-agent workflow definition. */
+export const GENERATED_WORKFLOW_METADATA: Record<string, unknown> = {
+  category: 'Processes',
+  tags: ['agent'],
+}
+
+export type ExistingWorkflowDefinitionSnapshot = {
+  workflowId: string
+  definition?: unknown
+  metadata?: Record<string, unknown> | null
+  grantedFeatures?: string[] | null
+  enabled?: boolean
+  createdBy?: string | null
+  deletedAt?: Date | null
+}
 
 /**
  * The signal the human disposition path resumes on. Without it a proposal parked
@@ -140,10 +157,14 @@ type WorkflowDefinitionAuthoringLike = {
     em: EntityManager,
     params: { workflowId: string; ownerModule: string; ownerId: string; tenantId: string; organizationId: string },
   ) => Promise<boolean>
+  findOwnedDefinition?: (
+    em: EntityManager,
+    params: { workflowId: string; tenantId: string; organizationId: string },
+  ) => Promise<ExistingWorkflowDefinitionSnapshot | null>
   findDefinitionsByWorkflowIds?: (
     em: EntityManager,
     params: { workflowIds: string[]; tenantId: string; organizationId: string },
-  ) => Promise<Array<{ workflowId: string; definition?: unknown; grantedFeatures?: string[] | null }>>
+  ) => Promise<ExistingWorkflowDefinitionSnapshot[]>
 }
 
 /**
@@ -208,7 +229,7 @@ export async function materializeSingleAgentWorkflow(
       singleAgent: input.singleAgent,
       milestoneKeys: input.milestoneKeys,
     }),
-    metadata: { category: 'Processes', tags: ['agent'] },
+    metadata: GENERATED_WORKFLOW_METADATA,
     grantedFeatures: input.grantedFeatures ?? null,
     enabled: input.enabled ?? true,
     tenantId: input.tenantId,
@@ -262,6 +283,65 @@ export function readSingleAgentFromWorkflow(definitionData: unknown): ProcessSin
       record.outputMapping && typeof record.outputMapping === 'object'
         ? (record.outputMapping as Record<string, string>)
         : null,
+  }
+}
+
+export type OwnedWorkflowSnapshotResult =
+  | { ok: true; definition: ExistingWorkflowDefinitionSnapshot | null }
+  | { ok: false; reason: 'workflows_unavailable' }
+
+/**
+ * Reads the persisted workflow definition for write-path authorization.
+ *
+ * Unlike `readWorkflowFacts` (which fails soft so list/detail views still
+ * render), write authorization MUST fail closed when the workflows peer is
+ * unavailable or errors — pretending no prior definition existed would skip
+ * execution-change and grant re-authorization checks.
+ */
+export async function readOwnedWorkflowSnapshot(
+  container: AwilixContainer,
+  em: EntityManager,
+  params: { workflowId: string; tenantId: string; organizationId: string },
+): Promise<OwnedWorkflowSnapshotResult> {
+  const authoring = tryResolveAuthoring(container)
+  if (!authoring) {
+    logger.warn('workflows peer unavailable — cannot read existing workflow for authorization', {
+      workflowId: params.workflowId,
+    })
+    return { ok: false, reason: 'workflows_unavailable' }
+  }
+  try {
+    if (typeof authoring.findOwnedDefinition === 'function') {
+      const definition = await authoring.findOwnedDefinition(em, params)
+      return { ok: true, definition: definition ?? null }
+    }
+    if (typeof authoring.findDefinitionsByWorkflowIds === 'function') {
+      const rows = await authoring.findDefinitionsByWorkflowIds(em, {
+        workflowIds: [params.workflowId],
+        tenantId: params.tenantId,
+        organizationId: params.organizationId,
+      })
+      return { ok: true, definition: rows[0] ?? null }
+    }
+    logger.warn('workflows peer missing lookup methods — cannot read existing workflow for authorization', {
+      workflowId: params.workflowId,
+    })
+    return { ok: false, reason: 'workflows_unavailable' }
+  } catch (error) {
+    logger.warn('workflow definition lookup failed during authorization', {
+      workflowId: params.workflowId,
+      error: error instanceof Error ? error.message : String(error),
+    })
+    try {
+      getTelemetryRuntime()?.reportError(error, {
+        module: 'agent_orchestrator',
+        code: 'agent_orchestrator.workflow_snapshot_lookup_failed',
+        attributes: { workflowId: params.workflowId },
+      })
+    } catch {
+      // Never let telemetry reporting interfere with fail-closed authorization.
+    }
+    return { ok: false, reason: 'workflows_unavailable' }
   }
 }
 
