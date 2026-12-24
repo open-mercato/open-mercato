@@ -167,7 +167,6 @@ export default function CreateEudrRiskAssessmentPage() {
     },
     {
       id: 'criteria',
-      title: translate('eudr.riskAssessments.form.criteria'),
       column: 1,
       fields: [
         'criteria',
@@ -183,7 +182,6 @@ export default function CreateEudrRiskAssessmentPage() {
     },
     {
       id: 'notes',
-      title: translate('eudr.common.notes'),
       column: 2,
       fields: [
         'notes',
