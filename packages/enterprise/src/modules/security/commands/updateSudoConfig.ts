@@ -28,6 +28,7 @@ registerCommand({
   authorizeReplay: denySudoConfigReplay,
 
   async prepare(rawInput, ctx) {
+    if (!ctx.auth?.sub) throw new CrudHttpError(401, { error: 'Unauthorized' })
     const { id } = parseSudoConfigCommandInput(commandSchema, rawInput)
     await authorizeSudoConfigWrite(ctx, id)
     return {}

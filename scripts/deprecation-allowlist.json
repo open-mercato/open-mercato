@@ -169,7 +169,7 @@
   "packages/core/src/modules/forms/services/field-validation-service.ts": [
     "@deprecated Linear regex compilation is shared and bounded; no local cache remains."
   ],
-  "packages/core/src/modules/inbox_ops/lib/extractionPrompt.ts": [
+  "packages/inbox-ops/src/modules/inbox_ops/lib/extractionPrompt.ts": [
     "@deprecated Use the generated inbox action registry instead"
   ],
   "packages/core/src/modules/integrations/api/guards.ts": [

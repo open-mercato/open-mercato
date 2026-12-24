@@ -101,11 +101,12 @@
         "@open-mercato/cart",
         "@open-mercato/customer-groups",
         "@open-mercato/ecommerce",
+        "@open-mercato/inbox-ops",
         "@open-mercato/ledger",
         "@open-mercato/promotions"
       ],
       "modules": {
-        "@open-mercato/core": ["audit_logs", "auth", "catalog", "communication_channels", "configs", "currencies", "customer_accounts", "customers", "data_sync", "devices", "directory", "entities", "eudr", "forms", "inbox_ops", "integrations", "messages", "notifications", "payment_gateways", "phone_calls", "progress", "query_index", "sales", "shipping_carriers", "staff", "translations", "warranty_claims", "wms", "wms_sales", "workflows"]
+        "@open-mercato/core": ["attachments", "audit_logs", "auth", "catalog", "communication_channels", "configs", "currencies", "customer_accounts", "customers", "data_sync", "devices", "directory", "entities", "eudr", "forms", "integrations", "messages", "notifications", "payment_gateways", "phone_calls", "progress", "query_index", "sales", "shipping_carriers", "staff", "translations", "warranty_claims", "wms", "wms_sales", "workflows"]
       },
       "paths": [
         ".github/actions/setup-yarn-deps/action.yml",

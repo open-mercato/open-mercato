@@ -58,6 +58,9 @@ function matchesConfigQuery(config: ConfigRecord, query: Record<string, unknown>
     if (field === '$or') {
       return (value as Record<string, unknown>[]).some((part) => matchesConfigQuery(config, part))
     }
+    if (value && typeof value === 'object' && '$in' in value && Array.isArray((value as { $in?: unknown[] }).$in)) {
+      return (value as { $in: unknown[] }).$in.includes(config[field as keyof ConfigRecord])
+    }
     return value === undefined || config[field as keyof ConfigRecord] === value
   })
 }

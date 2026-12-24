@@ -16,11 +16,13 @@ import { emptyArray, moduleEntry, namespaceFallback, namespaceImportSpec, render
 export function createInboxActionsExtension(): GeneratorExtension {
   const imports: Array<ReturnType<typeof namespaceImportSpec>> = []
   const entries: WriterFunction[] = []
+  let inboxOpsEnabled = false
 
   return {
     id: 'registry.inbox-actions',
     outputFiles: ['inbox-actions.generated.ts'],
     scanModule(ctx) {
+      if (ctx.moduleId === 'inbox_ops') inboxOpsEnabled = true
       ctx.processStandaloneConfig({
         roots: ctx.roots,
         imps: ctx.imps,
@@ -45,11 +47,15 @@ export function createInboxActionsExtension(): GeneratorExtension {
       })
     },
     generateOutput() {
+      // Inbox action providers may import the optional Inbox Ops package. Keep
+      // the generated registry available, but empty when its consumer is disabled.
+      const actionImports = inboxOpsEnabled ? imports : []
+      const actionEntries = inboxOpsEnabled ? entries : []
       const output = renderGeneratedTsSource({
         fileName: 'inbox-actions.generated.ts',
         imports: [
           { namedImports: [{ name: 'InboxActionDefinition', isTypeOnly: true }], moduleSpecifier: '@open-mercato/shared/modules/inbox-actions' },
-          ...imports,
+          ...actionImports,
         ],
         build(sourceFile) {
           sourceFile.addTypeAlias({
@@ -62,7 +68,7 @@ export function createInboxActionsExtension(): GeneratorExtension {
               {
                 name: 'entriesRaw',
                 type: 'InboxActionConfigEntry[]',
-                initializer: arrayLiteral(entries, writeValue),
+                initializer: arrayLiteral(actionEntries, writeValue),
               },
               {
                 name: 'entries',

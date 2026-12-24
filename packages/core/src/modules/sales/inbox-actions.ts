@@ -1,6 +1,6 @@
 import type { InboxActionDefinition, InboxActionExecutionContext } from '@open-mercato/shared/modules/inbox-actions'
-import { orderPayloadSchema, updateOrderPayloadSchema, updateShipmentPayloadSchema } from '../inbox_ops/data/validators'
-import type { OrderPayload, UpdateOrderPayload, UpdateShipmentPayload } from '../inbox_ops/data/validators'
+import { orderPayloadSchema, updateOrderPayloadSchema, updateShipmentPayloadSchema } from '@open-mercato/inbox-ops/modules/inbox_ops/data/validators'
+import type { OrderPayload, UpdateOrderPayload, UpdateShipmentPayload } from '@open-mercato/inbox-ops/modules/inbox_ops/data/validators'
 import {
   asHelperContext,
   ExecutionError,
@@ -17,7 +17,7 @@ import {
   parseNumberToken,
   loadOrderLineItems,
   matchLineItemByName,
-} from '../inbox_ops/lib/executionHelpers'
+} from '@open-mercato/inbox-ops/modules/inbox_ops/lib/executionHelpers'
 
 // ---------------------------------------------------------------------------
 // create_order

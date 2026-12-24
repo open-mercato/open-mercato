@@ -45,6 +45,10 @@
     "elevenlabs.variables.namePlaceholder": "customer_name",
     "elevenlabs.variables.pathPlaceholder": "display_name",
     "gateway_autopay.credentials.hashAlgorithm.options.sha512": "SHA-512",
+    "inbox_ops.attachments.size.bytes": "{size} B",
+    "inbox_ops.attachments.size.kilobytes": "{size} KB",
+    "inbox_ops.attachments.size.megabytes": "{size} MB",
+    "inbox_ops.attachments.sourceRefs.withLocation": "{name} ({location})",
     "messages.compose.toLimit": "{count} / {max}",
     "product.sku": "SKU",
     "sales.recurring.totalLabel": "{label} ({interval})",
@@ -53,7 +57,8 @@
     "tillio.credentials.timeZone.placeholder": "Europe/Warsaw",
     "ui.blocks.entityHeader.moreBadges": "+{count}",
     "ui.blocks.recordList.actionFor": "{action}: {title}",
-    "ui.blocks.wizard.stepErrorWithMessage": "{title}: {message}"
+    "ui.blocks.wizard.stepErrorWithMessage": "{title}: {message}",
+    "ui.forms.readOnly.emptyValue": "—"
   },
   "locales": {
     "de": {

@@ -9,7 +9,7 @@
     "build": "node build.mjs",
     "watch": "node watch.mjs",
     "test": "jest --config jest.config.cjs",
-    "test:pg-integration": "cross-env OM_PG_INTEGRATION=1 jest --config jest.config.cjs --runInBand 'src/(modules/((catalog|communication_channels|configs|currencies|customer_accounts|data_sync|directory|eudr|integrations|notifications|progress|sales|staff|translations|wms|wms_sales)/.+\\.integration|audit_logs/services/__tests__/commandOperationLedger\\.postgres|auth/api/__tests__/logout\\.refresh-session\\.pg\\.integration|auth/migrations/.+\\.integration|communication_channels/lib/__tests__/channel-inbox-predicate|(forms|phone_calls|messages|inbox_ops|shipping_carriers|workflows|query_index|warranty_claims)/.+\\.pg|customers/(api/companies/\\[id\\]/people/__tests__/employment-history\\.pg|data/__tests__/attachment-access\\.postgres|commands/__tests__/emailThreadSummaries\\.pg|commands/__tests__/(personCompanyLinks\\.delete\\.concurrency|deals\\.atomic|addresses\\.update\\.expected-owner|dealLineItems)\\.integration|lib/__tests__/(dealTiming|relationshipHealthLegacyEncryption)\\.integration|lib/__tests__/interactionRecency\\.equivalence\\.pg|migrations/.+\\.integration|api/people/__tests__/(encrypted-custom-fields|fallback-key-recovery|kms-outage|vault-refused-cold-read)\\.pg)|sales/migrations/.+\\.integration|entities/__tests__/cli-rehash-lookups\\.integration|payment_gateways/lib/__tests__/gateway-service\\.status-race\\.pg|payment_gateways/lib/__tests__/reconciliation\\.integration|devices/.+\\.pg|auth/api/__tests__/login-kms-outage\\.pg|auth/lib/__tests__/setup-app\\.kms-outage\\.pg|customer_accounts/api/__tests__/(portal-login|signup)-kms-outage\\.pg|directory/commands/__tests__/tenant-create-kms-outage\\.pg)|__tests__/(bulk-session-revocation|money-numeric-widening-migrations)\\.integration)\\.test\\.ts$|src/modules/auth/services/__tests__/rehashPassword\\.integration\\.test\\.ts$|src/modules/auth/lib/__tests__/privacy\\.erase\\.integration\\.test\\.ts$'",
+    "test:pg-integration": "cross-env OM_PG_INTEGRATION=1 jest --config jest.config.cjs --runInBand 'src/(modules/((catalog|communication_channels|configs|currencies|customer_accounts|data_sync|directory|eudr|integrations|notifications|progress|sales|staff|translations|wms|wms_sales)/.+\\.integration|attachments/migrations/__tests__/inbound-attachments-migrations\\.pg|audit_logs/services/__tests__/commandOperationLedger\\.postgres|auth/api/__tests__/logout\\.refresh-session\\.pg\\.integration|auth/migrations/.+\\.integration|communication_channels/lib/__tests__/channel-inbox-predicate|(forms|phone_calls|messages|shipping_carriers|workflows|query_index|warranty_claims)/.+\\.pg|customers/(api/companies/\\[id\\]/people/__tests__/employment-history\\.pg|data/__tests__/attachment-access\\.postgres|commands/__tests__/emailThreadSummaries\\.pg|commands/__tests__/(personCompanyLinks\\.delete\\.concurrency|deals\\.atomic|addresses\\.update\\.expected-owner|dealLineItems)\\.integration|lib/__tests__/(dealTiming|relationshipHealthLegacyEncryption)\\.integration|lib/__tests__/interactionRecency\\.equivalence\\.pg|migrations/.+\\.integration|api/people/__tests__/(encrypted-custom-fields|fallback-key-recovery|kms-outage|vault-refused-cold-read)\\.pg)|sales/migrations/.+\\.integration|entities/__tests__/cli-rehash-lookups\\.integration|payment_gateways/lib/__tests__/gateway-service\\.status-race\\.pg|payment_gateways/lib/__tests__/reconciliation\\.integration|devices/.+\\.pg|auth/api/__tests__/login-kms-outage\\.pg|auth/lib/__tests__/setup-app\\.kms-outage\\.pg|customer_accounts/api/__tests__/(portal-login|signup)-kms-outage\\.pg|directory/commands/__tests__/tenant-create-kms-outage\\.pg)|__tests__/(bulk-session-revocation|money-numeric-widening-migrations)\\.integration)\\.test\\.ts$|src/modules/auth/services/__tests__/rehashPassword\\.integration\\.test\\.ts$|src/modules/auth/lib/__tests__/privacy\\.erase\\.integration\\.test\\.ts$'",
     "test:tz": "cross-env TZ=Pacific/Auckland jest --config jest.config.cjs",
     "typecheck": "tsc --noEmit"
   },
@@ -460,6 +460,27 @@
     },
     "./modules/sales_invoices_gl_posting/i18n/*.json": "./src/compat/locales/sales_invoices_gl_posting/*.json",
     "./modules/sales_invoices_gl_posting/migrations/*.json": "./src/compat/migration-snapshots/sales_invoices_gl_posting/*.json",
+    "./modules/inbox_ops": {
+      "types": "./src/compat/modules/inbox_ops/index.ts",
+      "default": "./dist/compat/modules/inbox_ops/index.js"
+    },
+    "./modules/inbox_ops/*.ts": {
+      "types": "./src/compat/modules/inbox_ops/*.ts",
+      "default": "./dist/compat/modules/inbox_ops/*.js"
+    },
+    "./modules/inbox_ops/*.tsx": {
+      "types": "./src/compat/modules/inbox_ops/*.tsx",
+      "default": "./dist/compat/modules/inbox_ops/*.js"
+    },
+    "./modules/inbox_ops/*": {
+      "types": [
+        "./src/compat/modules/inbox_ops/*.ts",
+        "./src/compat/modules/inbox_ops/*.tsx"
+      ],
+      "default": "./dist/compat/modules/inbox_ops/*.js"
+    },
+    "./modules/inbox_ops/i18n/*.json": "./src/compat/locales/inbox_ops/*.json",
+    "./modules/inbox_ops/migrations/*.json": "./src/compat/migration-snapshots/inbox_ops/*.json",
     "./*.ts": {
       "types": "./src/*.ts",
       "default": "./dist/*.js"
@@ -591,6 +612,7 @@
     "@open-mercato/cart": "workspace:*",
     "@open-mercato/customer-groups": "workspace:*",
     "@open-mercato/ecommerce": "workspace:*",
+    "@open-mercato/inbox-ops": "workspace:*",
     "@open-mercato/ledger": "workspace:*",
     "@open-mercato/promotions": "workspace:*",
     "@open-mercato/shared": "workspace:*",
@@ -612,6 +634,9 @@
       "optional": true
     },
     "@open-mercato/ecommerce": {
+      "optional": true
+    },
+    "@open-mercato/inbox-ops": {
       "optional": true
     },
     "@open-mercato/ledger": {
