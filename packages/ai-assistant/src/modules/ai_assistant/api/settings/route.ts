@@ -14,12 +14,6 @@ import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacS
 import { findApiKeyBySecret } from '@open-mercato/core/modules/api_keys/services/apiKeyService'
 import { llmProviderRegistry } from '../../lib/llm-registry'
 import { joinProviderModel } from '@open-mercato/shared/lib/ai/model-id'
-import {
-  OPEN_CODE_PROVIDER_IDS,
-  OPEN_CODE_PROVIDERS,
-  getOpenCodeProviderConfiguredEnvKey,
-  isOpenCodeProviderConfigured,
-} from '@open-mercato/shared/lib/ai/opencode-provider'
 import { AiAgentRuntimeOverrideRepository, AiAgentRuntimeOverrideValidationError } from '../../data/repositories/AiAgentRuntimeOverrideRepository'
 import { resolveModerationPolicy } from '../../lib/moderation-policy'
 import { AiTenantModelAllowlistRepository } from '../../data/repositories/AiTenantModelAllowlistRepository'
@@ -149,7 +143,7 @@ export const metadata = {
 /**
  * GET /api/ai_assistant/settings
  *
- * Returns the current OpenCode provider configuration from environment variables
+ * Returns the current AI provider configuration from environment variables
  * plus the Phase 4a additive fields: resolvedDefault, tenantOverride, agents[],
  * and availableProviders[].defaultModels.
  */
@@ -161,47 +155,35 @@ export async function GET(req: NextRequest) {
 
   try {
     const env = process.env as Record<string, string | undefined>
-    const configuredProviderHint = env.OM_AI_PROVIDER?.trim() || env.OPENCODE_PROVIDER?.trim() || null
+    const configuredProviderHint = env.OM_AI_PROVIDER?.trim() || null
     const registryProviders = llmProviderRegistry.list()
-    const knownProviderIdsForAllowlist: string[] = [
-      ...OPEN_CODE_PROVIDER_IDS,
-      ...registryProviders
-        .map((p) => p.id)
-        .filter((id) => !(OPEN_CODE_PROVIDER_IDS as readonly string[]).includes(id)),
-    ]
+    const knownProviderIdsForAllowlist: string[] = registryProviders.map((p) => p.id)
     const registryProviderId = configuredProviderHint
-      ? canonicalProviderId(configuredProviderHint, registryProviders.map((provider) => provider.id))
+      ? canonicalProviderId(configuredProviderHint, knownProviderIdsForAllowlist)
       : null
-    const registryProvider = registryProviderId ? llmProviderRegistry.get(registryProviderId) : null
-    const fallbackOpenCodeProviderId = (
-      (configuredProviderHint
-        ? canonicalProviderId(configuredProviderHint, OPEN_CODE_PROVIDER_IDS as readonly string[])
-        : null) ?? 'openai'
-    ) as keyof typeof OPEN_CODE_PROVIDERS
-    const fallbackOpenCodeProvider = OPEN_CODE_PROVIDERS[fallbackOpenCodeProviderId]
+    const registryProvider =
+      (registryProviderId ? llmProviderRegistry.get(registryProviderId) : null) ??
+      llmProviderRegistry.resolveFirstConfigured({ env }) ??
+      llmProviderRegistry.get('openai') ??
+      registryProviders[0] ??
+      null
 
-    const providerId = registryProvider?.id ?? fallbackOpenCodeProviderId
-    const providerName = registryProvider?.name ?? fallbackOpenCodeProvider?.name ?? providerId
-    const defaultProviderModel = registryProvider?.defaultModel ?? fallbackOpenCodeProvider?.defaultModel ?? ''
-    const configuredModelHint = env.OM_AI_MODEL?.trim() || env.OPENCODE_MODEL?.trim() || defaultProviderModel
+    const providerId = registryProvider?.id ?? 'openai'
+    const providerName = registryProvider?.name ?? providerId
+    const defaultProviderModel = registryProvider?.defaultModel || registryProvider?.defaultModels[0]?.id || ''
+    const configuredModelHint = env.OM_AI_MODEL?.trim() || defaultProviderModel
     const fallbackModelWithProvider = joinProviderModel(providerId, configuredModelHint)
-    const apiKeyConfigured = registryProvider
-      ? registryProvider.isConfigured(env)
-      : fallbackOpenCodeProvider
-        ? isOpenCodeProviderConfigured(fallbackOpenCodeProviderId)
-        : false
+    const apiKeyConfigured = registryProvider ? registryProvider.isConfigured(env) : false
     const displayEnvKey = registryProvider
-      ? registryProvider.getConfiguredEnvKey(env)
-      : fallbackOpenCodeProvider
-        ? getOpenCodeProviderConfiguredEnvKey(fallbackOpenCodeProviderId)
-        : null
+      ? (registryProvider.getConfiguredEnvKey?.(env) ?? registryProvider.envKeys?.[0] ?? null)
+      : null
 
     // Check if the MCP API key is configured (required for MCP authentication):
     // either directly via MCP_SERVER_API_KEY or via the shared key file that
     // the containerized mcp service provisions (MCP_SERVER_API_KEY_FILE).
     // The file variant is validated against the api_keys table — the file
     // outlives DB resets and key deletion, so mere existence would report a
-    // green badge while OpenCode -> MCP auth is actually broken.
+    // green badge while MCP auth is actually broken.
     const mcpKeyFilePath = process.env.MCP_SERVER_API_KEY_FILE?.trim()
     let mcpKeyConfigured = !!process.env.MCP_SERVER_API_KEY?.trim()
     if (!mcpKeyConfigured && mcpKeyFilePath && existsSync(mcpKeyFilePath)) {
@@ -433,31 +415,14 @@ export async function GET(req: NextRequest) {
       tenantAllowlistSnapshot,
     )
 
-    const allRawProviders = [
-      ...OPEN_CODE_PROVIDER_IDS.map((id) => {
-        const info = OPEN_CODE_PROVIDERS[id]
-        const registryProvider = llmProviderRegistry.get(id)
-        return {
-          id,
-          name: info.name,
-          defaultModel: info.defaultModel,
-          envKey: getOpenCodeProviderConfiguredEnvKey(id),
-          configured: isOpenCodeProviderConfigured(id),
-          defaultModels: registryProvider?.defaultModels ?? [],
-        }
-      }),
-      // Also surface any llmProviderRegistry providers not in OPEN_CODE_PROVIDER_IDS
-      ...llmProviderRegistry.list()
-        .filter((p) => !(OPEN_CODE_PROVIDER_IDS as readonly string[]).includes(p.id))
-        .map((p) => ({
-          id: p.id,
-          name: p.name,
-          defaultModel: p.defaultModels[0]?.id ?? '',
-          envKey: null,
-          configured: p.isConfigured(),
-          defaultModels: p.defaultModels,
-        })),
-    ]
+    const allRawProviders = registryProviders.map((p) => ({
+      id: p.id,
+      name: p.name,
+      defaultModel: p.defaultModel || p.defaultModels[0]?.id || '',
+      envKey: p.getConfiguredEnvKey?.(env) ?? p.envKeys?.[0] ?? null,
+      configured: p.isConfigured(env),
+      defaultModels: p.defaultModels,
+    }))
 
     const availableProviders = allRawProviders
       .filter((p) => isProviderAllowedInEffective(effectiveAllowlist, p.id))
@@ -603,13 +568,7 @@ export async function PUT(req: NextRequest) {
   if (providerId || hasRuntimeOverrideAllowlistWrite) {
     try {
       const previewContainer = await createRequestContainer()
-      const knownIdsForCheck = [
-        ...OPEN_CODE_PROVIDER_IDS,
-        ...llmProviderRegistry
-          .list()
-          .map((p) => p.id)
-          .filter((id) => !(OPEN_CODE_PROVIDER_IDS as readonly string[]).includes(id)),
-      ]
+      const knownIdsForCheck = llmProviderRegistry.list().map((p) => p.id)
       let snapshot: TenantAllowlistSnapshot | null = null
       if (auth.tenantId) {
         try {
