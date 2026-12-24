@@ -275,6 +275,28 @@ describe('hot-path indexes (#2966)', () => {
     })
   })
 
+  describe('entity_indexes active coverage partial index (#13708)', () => {
+    const indexName = 'entity_indexes_type_tenant_org_active_idx'
+
+    it('declares the partial active index on the EntityIndexRow entity', () => {
+      const source = readEntities('query_index')
+      expect(source).toContain(
+        `create index "${indexName}" on "entity_indexes" ("entity_type", "tenant_id", "organization_id") where "deleted_at" is null`,
+      )
+    })
+
+    it('creates the partial active index concurrently in a query_index migration', () => {
+      const sql = readAllMigrationSql('query_index')
+      expect(sql).toContain(
+        `create index concurrently "${indexName}" on "entity_indexes" ("entity_type", "tenant_id", "organization_id") where "deleted_at" is null`,
+      )
+    })
+
+    it('records the partial active index in the query_index schema snapshot', () => {
+      expect(readSnapshotIndexNames('query_index', 'entity_indexes')).toContain(indexName)
+    })
+  })
+
   /**
    * catalog_product_variant_prices (offer_id, organization_id, tenant_id) (#13706).
    *

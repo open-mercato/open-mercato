@@ -1,4 +1,5 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import type { JobContext, QueuedJob, WorkerMeta } from '@open-mercato/queue'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { PUSH_STUCK_RECLAIM_QUEUE } from '../lib/queue'
@@ -25,6 +26,7 @@ export const metadata: WorkerMeta = {
 
 type HandlerContext = JobContext & {
   resolve: <T = unknown>(name: string) => T
+  container?: CommandRuntimeContext['container']
 }
 
 export default async function handle(
@@ -61,7 +63,7 @@ export default async function handle(
   // never fails/retries the stuck-row reclaim above nor the tick itself.
   try {
     const receiptEm = (ctx.resolve('em') as EntityManager).fork()
-    const receipts = await checkPushReceipts(receiptEm, { tenantId }, ctx.resolve)
+    const receipts = await checkPushReceipts(receiptEm, { tenantId }, ctx.resolve, undefined, ctx.container)
     if (receipts.unregistered > 0) {
       logger.info('reclaim-stuck pruned devices from async push receipts', {
         tenantId,

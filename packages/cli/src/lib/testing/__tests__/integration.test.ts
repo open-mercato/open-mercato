@@ -38,6 +38,9 @@ import {
   registerEphemeralShutdownHandlers,
   createOnceAsync,
   withoutCoverageEnvironment,
+  buildResendStubEnvironment,
+  RESEND_STUB_TEST_API_KEY,
+  RESEND_STUB_TEST_WEBHOOK_SIGNING_SECRET,
   buildCoverageReportEnvironment,
   buildEphemeralAppBuildEnvironment,
 } from '../integration'
@@ -227,6 +230,7 @@ describe('integration cache and options', () => {
         path.join(projectRootDirectory, '.ai', 'qa', 'email-capture.jsonl'),
       )
       expect(environment?.commandEnvironment.NEXT_PUBLIC_OM_EXAMPLE_CHECKOUT_TEST_INJECTIONS_ENABLED).toBeUndefined()
+      expect(environment?.commandEnvironment).toMatchObject(buildResendStubEnvironment(baseUrl))
       process.env.ENABLE_CRUD_API_CACHE = cacheSetting === 'false' ? ' OFF ' : '1'
       const equivalent = await tryReuseExistingEnvironment({
         verbose: false, captureScreenshots: true, logPrefix: 'integration', forceRebuild: false,
@@ -780,6 +784,25 @@ describe('integration cache and options', () => {
     expect(resolveEphemeralSuperadminPassword({ OM_INIT_SUPERADMIN_PASSWORD: 'Operator-Chosen-Pass-42!' })).toBe(
       'Operator-Chosen-Pass-42!',
     )
+  })
+
+  it('points every Resend client at the example stub with fixed test-only values', () => {
+    const inherited = { ...process.env }
+    process.env.RESEND_API_KEY = 're_live_should_never_reach_the_harness'
+    try {
+      expect(buildResendStubEnvironment('http://127.0.0.1:5001/')).toEqual({
+        OM_ENABLE_RESEND_STUB: 'true',
+        INBOX_OPS_ATTACHMENTS_ALLOW_UNGUARDED_READERS: 'true',
+        RESEND_BASE_URL: 'http://127.0.0.1:5001/api/example/resend-stub',
+        RESEND_API_KEY: RESEND_STUB_TEST_API_KEY,
+        RESEND_WEBHOOK_SIGNING_SECRET: RESEND_STUB_TEST_WEBHOOK_SIGNING_SECRET,
+      })
+    } finally {
+      process.env = inherited
+    }
+    expect(buildResendStubEnvironment('http://127.0.0.1:5001', { OM_PREVIEW_DEPLOYMENT: '1' })).toEqual({})
+    expect(RESEND_STUB_TEST_API_KEY.startsWith('re_stub_')).toBe(true)
+    expect(RESEND_STUB_TEST_WEBHOOK_SIGNING_SECRET).toMatch(/^whsec_[A-Za-z0-9+/]+=*$/)
   })
 
   it('refuses published or missing credentials when OM_PREVIEW_DEPLOYMENT=1', () => {

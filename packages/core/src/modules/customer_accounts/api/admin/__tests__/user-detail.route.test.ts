@@ -33,16 +33,17 @@ const mockEm: Record<string, unknown> = {
   nativeDelete: mockEmNativeDelete,
 }
 
+const mockServiceFactories = new Map<string, () => unknown>([
+  ['commandBus', () => new CommandBus()],
+  ['rbacService', () => mockRbac],
+  ['em', () => mockEm],
+  ['customerRbacService', () => ({ invalidateUserCache: mockInvalidateUserCache })],
+  ['customerUserService', () => ({ softDelete: mockSoftDelete })],
+  ['customerSessionService', () => ({ revokeAllUserSessions: mockRevokeAllUserSessions })],
+])
 const mockContainer = {
-  resolve: jest.fn((token: string) => {
-    if (token === 'commandBus') return new CommandBus()
-    if (token === 'rbacService') return mockRbac
-    if (token === 'em') return mockEm
-    if (token === 'customerRbacService') return { invalidateUserCache: mockInvalidateUserCache }
-    if (token === 'customerUserService') return { softDelete: mockSoftDelete }
-    if (token === 'customerSessionService') return { revokeAllUserSessions: mockRevokeAllUserSessions }
-    return null
-  }),
+  hasRegistration: (token: string) => mockServiceFactories.has(token),
+  resolve: jest.fn((token: string) => mockServiceFactories.get(token)?.() ?? null),
 }
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({

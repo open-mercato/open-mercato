@@ -184,6 +184,7 @@ COPY packages/gateway-tpay/package.json ./packages/gateway-tpay/
 COPY packages/google-auth/package.json ./packages/google-auth/
 COPY packages/guided-tours/package.json ./packages/guided-tours/
 COPY packages/gus-regon/package.json ./packages/gus-regon/
+COPY packages/inbox-ops/package.json ./packages/inbox-ops/
 COPY packages/enterprise-ocr-provider-antigravity/package.json ./packages/enterprise-ocr-provider-antigravity/
 COPY packages/enterprise-ocr-provider-azure/package.json ./packages/enterprise-ocr-provider-azure/
 COPY packages/enterprise-ocr-provider-claude/package.json ./packages/enterprise-ocr-provider-claude/
@@ -413,6 +414,7 @@ COPY packages/gateway-tpay/package.json ./packages/gateway-tpay/
 COPY packages/google-auth/package.json ./packages/google-auth/
 COPY packages/guided-tours/package.json ./packages/guided-tours/
 COPY packages/gus-regon/package.json ./packages/gus-regon/
+COPY packages/inbox-ops/package.json ./packages/inbox-ops/
 COPY packages/enterprise-ocr-provider-antigravity/package.json ./packages/enterprise-ocr-provider-antigravity/
 COPY packages/enterprise-ocr-provider-azure/package.json ./packages/enterprise-ocr-provider-azure/
 COPY packages/enterprise-ocr-provider-claude/package.json ./packages/enterprise-ocr-provider-claude/
@@ -547,6 +549,7 @@ COPY --from=dev-build /app/packages/availability/dist /opt/prebuilt/dist/availab
 COPY --from=dev-build /app/packages/cart/dist /opt/prebuilt/dist/cart
 COPY --from=dev-build /app/packages/customer-groups/dist /opt/prebuilt/dist/customer-groups
 COPY --from=dev-build /app/packages/ecommerce/dist /opt/prebuilt/dist/ecommerce
+COPY --from=dev-build /app/packages/inbox-ops/dist /opt/prebuilt/dist/inbox-ops
 COPY --from=dev-build /app/packages/ledger/dist /opt/prebuilt/dist/ledger
 COPY --from=dev-build /app/packages/promotions/dist /opt/prebuilt/dist/promotions
 COPY --from=dev-build /app/packages/events/dist /opt/prebuilt/dist/events

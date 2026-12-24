@@ -44,6 +44,7 @@
   "storage_s3.errors.quotaTargetExists": "La clave de almacenamiento de destino ya existe.",
   "storage_s3.errors.quotaUnavailable": "La contabilidad de la cuota de almacenamiento no está disponible.",
   "storage_s3.errors.readFailed": "No se pudo leer el archivo adjunto.",
+  "storage_s3.errors.reservedPartitionDenied": "Acceso denegado: esta partición de almacenamiento está reservada para uso del sistema.",
   "storage_s3.errors.reservedSizeExceeded": "El archivo adjunto supera el tamaño de carga reservado.",
   "storage_s3.errors.unauthorized": "No autorizado",
   "storage_s3.errors.uploadTokenInvalid": "El token de carga no es válido o ha caducado.",

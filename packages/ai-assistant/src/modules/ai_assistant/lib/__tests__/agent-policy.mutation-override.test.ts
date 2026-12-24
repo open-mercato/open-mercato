@@ -89,21 +89,24 @@ describe('agent-policy mutation override (Step 5.4)', () => {
         resolveEffectiveMutationPolicy('confirm-required', 'read-only'),
       ).toBe('read-only')
       expect(
-        resolveEffectiveMutationPolicy('confirm-required', 'destructive-confirm-required'),
-      ).toBe('destructive-confirm-required')
+        resolveEffectiveMutationPolicy('destructive-confirm-required', 'confirm-required'),
+      ).toBe('confirm-required')
       expect(
         resolveEffectiveMutationPolicy('destructive-confirm-required', 'read-only'),
       ).toBe('read-only')
     })
 
-    it('never allows an override to ESCALATE the policy', () => {
+    it('never allows an override to ESCALATE the policy (clamping stored overrides too)', () => {
       // Override is more permissive than code — resolver keeps the code value.
       expect(
         resolveEffectiveMutationPolicy('read-only', 'confirm-required'),
       ).toBe('read-only')
       expect(
-        resolveEffectiveMutationPolicy('destructive-confirm-required', 'confirm-required'),
-      ).toBe('destructive-confirm-required')
+        resolveEffectiveMutationPolicy('read-only', 'destructive-confirm-required'),
+      ).toBe('read-only')
+      expect(
+        resolveEffectiveMutationPolicy('confirm-required', 'destructive-confirm-required'),
+      ).toBe('confirm-required')
     })
 
     it('falls back to the code-declared policy when the override value is unknown', () => {
@@ -124,7 +127,7 @@ describe('agent-policy mutation override (Step 5.4)', () => {
         isMutationPolicyEscalation('read-only', 'destructive-confirm-required'),
       ).toBe(true)
       expect(
-        isMutationPolicyEscalation('destructive-confirm-required', 'confirm-required'),
+        isMutationPolicyEscalation('confirm-required', 'destructive-confirm-required'),
       ).toBe(true)
     })
 
@@ -132,7 +135,13 @@ describe('agent-policy mutation override (Step 5.4)', () => {
       expect(isMutationPolicyEscalation('confirm-required', 'confirm-required')).toBe(false)
       expect(isMutationPolicyEscalation('confirm-required', 'read-only')).toBe(false)
       expect(
-        isMutationPolicyEscalation('confirm-required', 'destructive-confirm-required'),
+        isMutationPolicyEscalation('destructive-confirm-required', 'destructive-confirm-required'),
+      ).toBe(false)
+      expect(
+        isMutationPolicyEscalation('destructive-confirm-required', 'confirm-required'),
+      ).toBe(false)
+      expect(
+        isMutationPolicyEscalation('destructive-confirm-required', 'read-only'),
       ).toBe(false)
     })
 

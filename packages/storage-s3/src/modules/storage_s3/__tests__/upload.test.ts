@@ -172,4 +172,26 @@ describe('storage_s3 direct upload route', () => {
       })
     })
   })
+
+  it('refuses key overrides targeting reserved system partitions (#13882)', async () => {
+    for (const key of [
+      'data_exit/org_org-1/tenant_tenant-1/fake-export.zip',
+      'prod/data_exit/org_org-1/tenant_tenant-1/fake-export.zip',
+      'formLogos/org_org-1/tenant_tenant-1/logo.png',
+    ]) {
+      const form = new FormData()
+      form.set('file', new File([new TextEncoder().encode('safe')], 'safe.txt', { type: 'text/plain' }))
+      form.set('key', key)
+      const response = await POST(
+        new Request('http://example.test/api/storage-providers/s3/upload', { method: 'POST', body: form }),
+      )
+
+      expect(response.status).toBe(403)
+      await expect(response.json()).resolves.toEqual({
+        error: 'translated:storage_s3.errors.reservedPartitionDenied',
+      })
+    }
+    expect(mockResolveCredentials).not.toHaveBeenCalled()
+    expect(mockPutObject).not.toHaveBeenCalled()
+  })
 })

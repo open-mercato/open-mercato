@@ -602,14 +602,19 @@ describeWithPostgres('availability.commit on real PostgreSQL', () => {
         throw new Error(`[internal] unexpected query: ${entityId}`)
       },
     }
+    const resolve = <T>(name: string): T => {
+      if (name === 'em') return activeOrm().em as unknown as T
+      if (name === 'commandBus') return commandBus as unknown as T
+      if (name === 'queryEngine') return queryEngine as unknown as T
+      throw new Error(`[internal] unexpected resolve: ${name}`)
+    }
     const eventCtx = {
       ...scope,
-      resolve: <T>(name: string): T => {
-        if (name === 'em') return activeOrm().em as unknown as T
-        if (name === 'commandBus') return commandBus as unknown as T
-        if (name === 'queryEngine') return queryEngine as unknown as T
-        throw new Error(`[internal] unexpected resolve: ${name}`)
+      container: {
+        resolve,
+        hasRegistration: (name: string) => name === 'em' || name === 'commandBus' || name === 'queryEngine',
       },
+      resolve,
     }
 
     await releaseInventoryForCancelledOrder({ orderId, ...scope }, eventCtx as never)
