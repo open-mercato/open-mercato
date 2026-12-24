@@ -44,8 +44,8 @@
 | 6 | 6.2 | Remove opencode service and env vars from starter and root Docker compose files | inline | done | cc8f60f7584 |
 | 6 | 6.3 | Remove opencode service and agents profile from create-app template compose and infra | inline | done | 9f7c3171203 |
 | 6 | 6.4 | Remove OpenCode and OM_HOST_GATEWAY plumbing from packages/starter and tests | inline | done | a5dfccab88d |
-| 6 | 6.5 | Tighten mcp-ensure-api-key file mode to 0o600 on write and reuse with tests | inline | done | pending |
-| 6 | 6.6 | Clean scripts/dev.mjs, restore loopback in dev-mcp.mjs, and run template:sync:fix | inline | todo | — |
+| 6 | 6.5 | Tighten mcp-ensure-api-key file mode to 0o600 on write and reuse with tests | inline | done | ea87e80e801 |
+| 6 | 6.6 | Clean scripts/dev.mjs, restore loopback in dev-mcp.mjs, and run template:sync:fix | inline | done | pending |
 | 6 | 6.7 | Remove Build opencode container step from GitHub Actions CI workflow | inline | todo | — |
 | 6 | 6.8 | Update scripts/__tests__ for removed OpenCode infra and loopback dev MCP host | inline | todo | — |
 | 7 | 7.1 | Remove agent_orchestrator opencode keys from scripts/i18n-baseline.json | inline | todo | — |

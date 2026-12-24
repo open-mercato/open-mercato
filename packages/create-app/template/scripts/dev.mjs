@@ -34,7 +34,6 @@ import {
   resolveDevBundlerDecision,
   resolveRequestedDevBundler,
 } from './dev-inotify-limits.mjs'
-import { DOCKER_PROBE_TIMEOUT_MS, classifyDockerProbe } from './dev-docker-availability.mjs'
 import { killProcessTree, shutdownProcessTrees } from './dev-shutdown-utils.mjs'
 import {
   MCP_DEFAULT_PORT,
@@ -256,9 +255,6 @@ const classic = args.includes('--classic') || isEnabledEnvFlag(process.env.OM_DE
 const verbose = args.includes('--verbose') || process.env.MERCATO_DEV_OUTPUT === 'verbose'
 const greenfield = isMonorepo && args.includes('--greenfield')
 const appOnly = args.includes('--app-only')
-// `--no-infra` (forwarded by `yarn setup --no-infra` and the starter) promises
-// zero Docker calls, so the OpenCode container refresh is skipped entirely.
-const noInfra = args.includes('--no-infra')
 const withMcp = shouldStartMcp({ args, env: process.env, appOnly })
 const mcpLazy = withMcp && shouldStartMcpLazily(process.env)
 let mcpPort = resolveMcpPort(process.env)
@@ -2439,8 +2435,7 @@ async function provisionMcpApiKey() {
 
     if (resolveChildExitCode(result) === 0) {
       if (isKeyRotationOutput(capturedLines)) {
-        opencodeKeyRefreshNeeded = true
-        const rotationHint = 'MCP API key rotated — OpenCode restarts automatically once the MCP server is up'
+        const rotationHint = 'MCP API key rotated'
         console.log(`🔑 ${rotationHint}`)
         updateSplashState({ activity: rotationHint })
       }
@@ -2508,136 +2503,6 @@ async function waitForMcpHealthy(child, port, isListening) {
   return false
 }
 
-async function fetchOpencodeMcpStatus() {
-  const baseUrl = (process.env.OPENCODE_URL?.trim() || appDotEnv.OPENCODE_URL?.trim() || 'http://localhost:4096').replace(/\/+$/, '')
-  const password = process.env.OPENCODE_PASSWORD || appDotEnv.OPENCODE_PASSWORD
-  const headers = password ? { Authorization: `Basic ${Buffer.from(`opencode:${password}`).toString('base64')}` } : undefined
-  try {
-    const response = await fetch(`${baseUrl}/mcp`, { headers, redirect: 'error', signal: AbortSignal.timeout(3000) })
-    if (!response.ok) return null
-    const body = await response.json().catch(() => null)
-    const status = body?.['open-mercato']?.status
-    return typeof status === 'string' ? status : null
-  } catch {
-    // OpenCode container not running (or mid-restart) — a legitimate state.
-    return null
-  }
-}
-
-// The OpenCode entrypoint reads the MCP key ONCE at container start. When the
-// key appears or rotates after that (headerless start on a slow first run, a
-// reseeded database), the container holds a stale binding until recreated —
-// do it automatically, once per endpoint transition so a broken hop can't loop it.
-let opencodeKeyRefreshNeeded = false
-let opencodeEndpointRefreshNeeded = false
-let opencodeLastRestartEndpoint = null
-
-// The monorepo keeps its compose files under starters/docker/; a standalone app
-// scaffolded by create-app keeps them at its own root and gates the OpenCode
-// service behind the `agents` profile. Print the command that actually exists
-// for the layout we are running in.
-function resolveOpencodeComposeArgs() {
-  const infraCompose = path.join(process.cwd(), 'starters', 'docker', 'compose.infra.yml')
-  if (fs.existsSync(infraCompose)) {
-    return ['compose', '--project-directory', '.', '-f', 'starters/docker/compose.infra.yml']
-  }
-  const standaloneCompose = path.join(process.cwd(), 'docker-compose.yml')
-  if (fs.existsSync(standaloneCompose)) {
-    return ['compose', '--project-directory', '.', '--profile', 'agents', '-f', 'docker-compose.yml']
-  }
-  return null
-}
-
-function opencodeRestartCommand() {
-  const composeArgs = resolveOpencodeComposeArgs()
-  if (!composeArgs) return 'restart the OpenCode container with its compose project'
-  return `docker ${[...composeArgs, 'up', '-d', '--no-deps', '--force-recreate', 'opencode'].join(' ')}`
-}
-
-// Docker is optional. Explain the skip once per dev session so a developer who
-// does not run Docker is not left wondering why OpenCode was never refreshed.
-let dockerUnavailableNoticeShown = false
-
-function noteDockerUnavailable(detail) {
-  if (dockerUnavailableNoticeShown) return
-  dockerUnavailableNoticeShown = true
-  console.warn(`💡 Skipping the OpenCode container refresh — ${detail}.`)
-  console.warn('   ↳ Docker is optional: it is only used to recreate the containerized OpenCode agent.')
-  console.warn('   ↳ The app, the dev server and the MCP server are unaffected.')
-}
-
-function isOpencodeContainerRunning(composeArgs) {
-  const probe = classifyDockerProbe(
-    spawnSync('docker', [...composeArgs, 'ps', '-q', 'opencode'], { encoding: 'utf8', timeout: DOCKER_PROBE_TIMEOUT_MS }),
-  )
-  if (!probe.available) {
-    noteDockerUnavailable(probe.detail)
-    return false
-  }
-  return probe.names.length > 0
-}
-
-function restartOpencodeContainer(reason) {
-  const endpoint = process.env.OPENCODE_MCP_URL || `http://host.docker.internal:${mcpPort}/mcp`
-  if (shuttingDown || opencodeLastRestartEndpoint === endpoint) return false
-  opencodeLastRestartEndpoint = endpoint
-  if (noInfra) {
-    noteDockerUnavailable('--no-infra was passed, so Docker is never called')
-    return false
-  }
-  const composeArgs = resolveOpencodeComposeArgs()
-  if (!composeArgs || !isOpencodeContainerRunning(composeArgs)) return false
-  console.log(`🔄 ${reason} — recreating the OpenCode container with the current MCP endpoint...`)
-  updateSplashState({ activity: 'Recreating OpenCode with the current MCP endpoint' })
-  const environment = { ...process.env, OPENCODE_MCP_URL: endpoint }
-  const restart = spawnSync(
-    'docker',
-    [...composeArgs, 'up', '-d', '--no-deps', '--force-recreate', 'opencode'],
-    { encoding: 'utf8', timeout: 120_000, env: environment },
-  )
-  if (restart.error || restart.status !== 0) {
-    console.warn('❗ Could not recreate the OpenCode container automatically.')
-    console.warn(`   ↳ recreate it manually: ${opencodeRestartCommand()}`)
-    return false
-  }
-  return true
-}
-
-async function checkOpencodeMcpWiring() {
-  const status = await fetchOpencodeMcpStatus()
-  if (status === null || status === 'connected') return
-  if (!restartOpencodeContainer('OpenCode is not connected to the MCP server')) {
-    console.warn('❗ OpenCode is running but not connected to the MCP server (it may hold a stale key).')
-    // Without Docker the compose hint is not actionable; the stale-key warning
-    // above still is, however OpenCode happens to be running.
-    if (!dockerUnavailableNoticeShown) console.warn(`   ↳ restart it with: ${opencodeRestartCommand()}`)
-    return
-  }
-  await sleepUnlessShuttingDown(30_000)
-  const rechecked = await fetchOpencodeMcpStatus()
-  if (rechecked === 'connected') {
-    console.log('🔌 OpenCode reconnected to the MCP server.')
-  } else if (rechecked !== null) {
-    console.warn('❗ OpenCode is still not connected after a restart — check `docker logs mercato-opencode` and the container→host hop (yarn om doctor).')
-  }
-}
-
-async function refreshOpencodeMcpBinding() {
-  if (opencodeKeyRefreshNeeded || opencodeEndpointRefreshNeeded) {
-    const refreshReason = opencodeKeyRefreshNeeded && opencodeEndpointRefreshNeeded
-      ? 'MCP API key and endpoint changed'
-      : opencodeKeyRefreshNeeded
-        ? 'MCP API key was rotated'
-        : `MCP selected port ${mcpPort}`
-    opencodeKeyRefreshNeeded = false
-    opencodeEndpointRefreshNeeded = false
-    if (restartOpencodeContainer(refreshReason)) {
-      await sleepUnlessShuttingDown(30_000)
-    }
-  }
-  void checkOpencodeMcpWiring()
-}
-
 function readKnownMcpApiKeys() {
   let provisioned = ''
   try {
@@ -2647,14 +2512,12 @@ function readKnownMcpApiKeys() {
 }
 
 // The armed proxy is what clients see as the ready endpoint (the key file is
-// final and requests are held until the server is up), so OpenCode is
-// refreshed here rather than when the server first becomes healthy.
+// final and requests are held until the server is up).
 async function armLazyMcpEndpoint() {
   mcpProxy.arm(readKnownMcpApiKeys())
   const armedMessage = `MCP armed on http://localhost:${mcpPort}/mcp — the server starts on first request (OM_DEV_MCP_LAZY=0 starts it eagerly)`
   console.log(`🔌 ${armedMessage}`)
   updateSplashState({ activity: armedMessage })
-  void refreshOpencodeMcpBinding()
   await mcpProxy.firstUse
   if (shuttingDown) return
   const startMessage = 'MCP first request received — starting the MCP server'
@@ -2670,7 +2533,6 @@ async function runMcpLifecycle() {
     const provisioned = await provisionMcpApiKey()
     if (!provisioned || shuttingDown) return
 
-    const lazyFirstStart = awaitingFirstUse
     if (awaitingFirstUse) {
       awaitingFirstUse = false
       await armLazyMcpEndpoint()
@@ -2697,7 +2559,6 @@ async function runMcpLifecycle() {
       const readyMessage = `MCP server ready on http://localhost:${mcpPort}/mcp`
       console.log(`🔌 ${readyMessage}`)
       updateSplashState({ activity: readyMessage })
-      if (!lazyFirstStart) await refreshOpencodeMcpBinding()
     })
 
     const result = await waitForClose(child)
@@ -2718,7 +2579,6 @@ async function runMcpLifecycle() {
       }
       const previousPort = attemptedPort
       mcpPort = await selectAvailableMcpPort(0)
-      opencodeEndpointRefreshNeeded = !process.env.OPENCODE_MCP_URL
       console.warn(`❗ MCP port ${previousPort} was claimed before startup completed; retrying on ${mcpPort}.`)
       if (!process.env.MCP_URL && managedAppChild && !managedAppChild.killed) {
         restartManagedRuntime(`MCP endpoint moved to http://localhost:${mcpPort}`)
@@ -2973,7 +2833,7 @@ async function runClassicStandaloneDev() {
 // The proxy binds where the eager server would: the dev runner's --host, else
 // MCP_HTTP_HOST from the app's `.env` (what `mcp:serve-http` reads), else
 // loopback. Owning the port from the start means a later bind race can no
-// longer move the endpoint under the app or OpenCode.
+// longer move the endpoint under the app.
 function resolveLazyMcpProxyHost() {
   const devHost = resolveDevMcpHost({ env: process.env })
   if (devHost) return devHost
@@ -3014,7 +2874,6 @@ async function prepareMcpEndpoint() {
   if (mcpPort !== preferredMcpPort) {
     console.log(`🔌 MCP port ${preferredMcpPort} is unavailable; selected http://localhost:${mcpPort}/mcp`)
   }
-  opencodeEndpointRefreshNeeded = !process.env.OPENCODE_MCP_URL && mcpPort !== MCP_DEFAULT_PORT
   return true
 }
 
