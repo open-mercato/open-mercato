@@ -39,4 +39,26 @@ describe('agent_orchestrator defaultRoleFeatures ACL coverage', () => {
     expect(engineer).toContain('agent_orchestrator.workflows.author')
     expect(engineer).not.toContain('agent_orchestrator.proposals.dispose')
   })
+<<<<<<< HEAD
+=======
+
+  it('declares trace.view_content depending on trace.view and grants it only via the admin wildcard', () => {
+    const feature = aclFeatures.find((entry) => entry.id === 'agent_orchestrator.trace.view_content')
+    expect(feature?.dependsOn).toEqual(['agent_orchestrator.trace.view'])
+    for (const role of ['employee', 'operator', 'engineer']) {
+      expect(roleGrants[role] ?? []).not.toContain('agent_orchestrator.trace.view_content')
+    }
+    expect(roleGrants.admin).toContain('agent_orchestrator.*')
+  })
+
+  it('declares proposals.dispose_override depending on proposals.dispose and grants it only via the admin wildcard', () => {
+    const feature = aclFeatures.find((entry) => entry.id === 'agent_orchestrator.proposals.dispose_override')
+    expect(feature?.dependsOn).toEqual(['agent_orchestrator.proposals.dispose'])
+    for (const role of ['employee', 'operator', 'engineer']) {
+      expect(roleGrants[role] ?? []).not.toContain('agent_orchestrator.proposals.dispose_override')
+    }
+    expect(roleGrants.admin).toContain('agent_orchestrator.*')
+    expect(roleGrants.superadmin).toContain('agent_orchestrator.*')
+  })
+>>>>>>> f6d2a1c3fa (fix(agent_orchestrator): enforce named reviewer assignment when disposing proposals (#13895) (#14239))
 })
