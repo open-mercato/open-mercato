@@ -4,6 +4,7 @@ import { isTrustedWebhookDispatch } from '@open-mercato/shared/lib/queue/dispatc
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { IntegrationLogService } from '../../integrations/lib/log-service'
 import type { PaymentGatewayService } from './gateway-service'
+import { sanitizeWebhookProviderData } from './metadata-sanitizer'
 import { claimWebhookProcessing, releaseWebhookClaim } from './webhook-utils'
 
 const logger = createLogger('payment_gateways').child({ component: 'webhook-processor' })
@@ -113,7 +114,7 @@ export async function processPaymentGatewayWebhookJob(
     await paymentGatewayService.syncTransactionStatus(transaction.id, {
       unifiedStatus,
       providerStatus: event.eventType,
-      providerData: event.data,
+      providerData: sanitizeWebhookProviderData(event.data),
       webhookEvent: {
         eventType: event.eventType,
         idempotencyKey: event.idempotencyKey,
