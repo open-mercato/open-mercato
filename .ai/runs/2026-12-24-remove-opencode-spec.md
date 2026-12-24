@@ -28,10 +28,11 @@ Deliver the reviewed, implementation-ready specification `.ai/specs/2026-12-24-r
 - Low (docs-only PR; introduces no runtime, schema, or build risk). Downstream implementation carries the breaking-change and DB migration risks documented in the spec's Risk Register.
 
 ## Progress
+PR: #14312
 
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Specification delivery & docs validation
 
-- [ ] 1.1 Commit `.ai/specs/2026-12-24-remove-opencode-and-legacy-command-palette.md`
-- [ ] 1.2 Validate spec conventions, docs-only diff, and referenced repo paths
+- [x] 1.1 Commit `.ai/specs/2026-12-24-remove-opencode-and-legacy-command-palette.md` — 54af5e5af00
+- [x] 1.2 Validate spec conventions, docs-only diff, and referenced repo paths — 54af5e5af00
