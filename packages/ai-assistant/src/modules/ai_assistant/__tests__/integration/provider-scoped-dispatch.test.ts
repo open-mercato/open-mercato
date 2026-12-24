@@ -72,7 +72,7 @@ describe('HTTP dispatcher → real agent runtime → real model factory → synt
     llmProviderRegistry.register(secondary)
     process.env.AI_RUNTIME_BASEURL_ALLOWLIST = 'fixture-primary=https://model-proxy.example.invalid'
     for (const name of Object.keys(process.env)) {
-      if (/^(OM_AI_|OPENCODE_)/.test(name)) delete process.env[name]
+      if (/^OM_AI_/.test(name)) delete process.env[name]
     }
     seedAgentRegistryForTests([{ id: 'fixture.assistant', moduleId: 'fixture', label: 'Fixture', description: 'Fixture', systemPrompt: 'Synthetic fixture', allowedTools: [] }])
     runtimeOverrideMock.mockResolvedValue({ providerId: primary.id, modelId: 'fixture-model' })

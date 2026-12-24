@@ -20,8 +20,7 @@
  *      Accepts a slash-qualified shorthand (Phase 1).
  *   3. `agentDefaultModel` — typically `AiAgentDefinition.defaultModel`.
  *      Accepts a slash-qualified `<provider>/<model>` shorthand (Phase 1).
- *   4. Global env `OM_AI_MODEL` (canonical) with `OPENCODE_MODEL` kept as
- *      a backward-compatibility fallback. Accepts either a plain model id
+ *   4. Global env `OM_AI_MODEL`. Accepts either a plain model id
  *      (`gpt-5-mini`) or a slash-qualified id (`openai/gpt-5-mini`).
  *      Slash qualifiers consume the provider axis at the same step. When the
  *      selected model source carries a provider hint, the provider/model pair
@@ -44,12 +43,10 @@
  *   4. `OM_AI_<MODULE>_PROVIDER` env (legacy `<MODULE>_AI_PROVIDER`) (Phase 1).
  *   5. Slash-prefix from `agentDefaultModel` (Phase 1).
  *   6. `agentDefaultProvider` — `AiAgentDefinition.defaultProvider` (Phase 1).
- *   7. Slash-prefix from `OM_AI_MODEL` (legacy `OPENCODE_MODEL`) (Phase 0).
- *   8. `OM_AI_PROVIDER` (legacy `OPENCODE_PROVIDER`) (Phase 0).
+ *   7. Slash-prefix from `OM_AI_MODEL` (Phase 0).
+ *   8. `OM_AI_PROVIDER` (Phase 0).
  *
- * The `OM_AI_*` env knobs are canonical; the legacy `OPENCODE_PROVIDER` /
- * `OPENCODE_MODEL` envs stay bound to the OpenCode Code Mode stack and are
- * also honored as backward-compatibility fallbacks here.
+ * The `OM_AI_*` env knobs are canonical across the runtime.
  *
  * The factory throws {@link AiModelFactoryError} when no provider is
  * configured — every current call site already expects the throw (see the
@@ -259,8 +256,7 @@ export interface AiModelResolution {
    * Which source won resolution. Useful for logs and tests; never exposed
    * as a public contract beyond these enum values.
    *
-   * - `env_default` indicates `OM_AI_MODEL` (preferred) or the legacy
-   *   `OPENCODE_MODEL` fallback supplied the model id.
+   * - `env_default` indicates global `OM_AI_MODEL` supplied the model id.
    */
   source:
     | 'request_override'
@@ -388,32 +384,28 @@ function normalizeOverride(value: string | undefined): string | null {
 }
 
 /**
- * Reads the operator-selected provider id from the unified env vars.
- * Returns `null` when neither `OM_AI_PROVIDER` nor the legacy
- * `OPENCODE_PROVIDER` resolves to a known provider — in that case the
+ * Reads the operator-selected provider id from `OM_AI_PROVIDER`.
+ * Returns `null` when unset or not a known provider — in that case the
  * registry falls back to its default registration walk.
  */
 function readGlobalProviderFromEnv(
   env: EnvLookup,
   registry: Pick<AiModelFactoryRegistry, 'get'>,
 ): string | null {
-  const candidates = [normalizeOverride(env.OM_AI_PROVIDER), normalizeOverride(env.OPENCODE_PROVIDER)]
-  for (const candidate of candidates) {
-    if (!candidate) continue
-    if (!registry.get) return providerIdAliases(candidate)[0] ?? candidate
-    for (const alias of providerIdAliases(candidate)) {
-      if (registry.get(alias)) return alias
-    }
+  const candidate = normalizeOverride(env.OM_AI_PROVIDER)
+  if (!candidate) return null
+  if (!registry.get) return providerIdAliases(candidate)[0] ?? candidate
+  for (const alias of providerIdAliases(candidate)) {
+    if (registry.get(alias)) return alias
   }
   return null
 }
 
 /**
- * Reads the global model hint from the unified env vars. `OM_AI_MODEL`
- * wins over the legacy `OPENCODE_MODEL`.
+ * Reads the global model hint from `OM_AI_MODEL`.
  */
 function readGlobalModelFromEnv(env: EnvLookup): string | null {
-  return normalizeOverride(env.OM_AI_MODEL) ?? normalizeOverride(env.OPENCODE_MODEL)
+  return normalizeOverride(env.OM_AI_MODEL)
 }
 
 /** Canonical per-module model env. Example: `OM_AI_INBOX_OPS_MODEL`. */
@@ -620,8 +612,6 @@ function resolveModelSelection(input: AiModelFactoryInput, registry: AiModelFact
     ? readModuleModelEnvOverride(env, input.moduleId!)
     : null
   const agentModelRaw = normalizeOverride(input.agentDefaultModel)
-  // OM_AI_MODEL is canonical; the legacy OPENCODE_MODEL is read as a
-  // backward-compatibility fallback through readGlobalModelFromEnv.
   const globalModelRaw = readGlobalModelFromEnv(env)
 
   const providerOverrideRaw = normalizeOverride(input.providerOverride)
@@ -629,8 +619,6 @@ function resolveModelSelection(input: AiModelFactoryInput, registry: AiModelFact
     ? readModuleProviderEnvOverride(env, input.moduleId!)
     : null
   const agentDefaultProviderRaw = normalizeOverride(input.agentDefaultProvider)
-  // OM_AI_PROVIDER is canonical; the legacy OPENCODE_PROVIDER is read as
-  // a backward-compatibility fallback through readGlobalProviderFromEnv.
   const globalProviderRaw = readGlobalProviderFromEnv(env, registry)
 
   const requestProviderHint = normalizeProviderHint(requestProviderRaw, registry)
@@ -719,7 +707,7 @@ function resolveModelSelection(input: AiModelFactoryInput, registry: AiModelFact
     }
     throw new AiModelFactoryError(
       'no_provider_configured',
-      'No LLM provider is configured. Set OM_AI_PROVIDER (or the legacy OPENCODE_PROVIDER) plus a matching API key such as OPENAI_API_KEY, ANTHROPIC_API_KEY, or GOOGLE_GENERATIVE_AI_API_KEY, then restart the app. See https://docs.openmercato.com/framework/ai-assistant/overview.',
+      'No LLM provider is configured. Set OM_AI_PROVIDER plus a matching API key such as OPENAI_API_KEY, ANTHROPIC_API_KEY, or GOOGLE_GENERATIVE_AI_API_KEY, then restart the app. See https://docs.openmercato.com/framework/ai-assistant/overview.',
     )
   }
   // --- Model-axis: use the post-parse model id from the winning source.
