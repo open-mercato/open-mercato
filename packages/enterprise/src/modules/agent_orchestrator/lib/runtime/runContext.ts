@@ -13,10 +13,6 @@ import type { AgentInvoker } from './persistence'
  * runs in the SAME async context, so `getCurrentRunId()` returns the parent run's
  * id; the handler passes it as `ctx.parentRunId` to the nested `agentRuntime.run`,
  * which stamps it onto the nested AgentRun.
- *
- * OpenCode-NATIVE `task` delegation runs sub-agents inside OpenCode (not via our
- * runner / not in this async context), so it does NOT populate `parent_run_id` —
- * that path's nested-run recording is a documented follow-up.
  */
 export type RunToolCallSink = (toolCall: IntegrityToolCall) => void
 
@@ -47,8 +43,7 @@ const runIdStorage = new AsyncLocalStorage<RunContext>()
  *
  * `agentId` lets the agent's own read-only tools (`load_skill`,
  * `run_skill_script`, web search) resolve the ACTIVE agent server-side on the
- * native path, where there is no OpenCode session token to correlate on. It is
- * set by the runner, never by the model.
+ * native path. It is set by the runner, never by the model.
  */
 export function withRunContext<T>(
   runId: string,

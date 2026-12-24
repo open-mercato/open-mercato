@@ -502,6 +502,7 @@
   "agent_orchestrator.errors.provider_rejected": "구성된 LLM 제공자가 이 배포의 요청을 거부했습니다",
   "agent_orchestrator.errors.reason_required": "제안을 편집하거나 거부하려면 사유가 필요합니다",
   "agent_orchestrator.errors.run_still_running": "실행이 끝난 후 검토 완료로 표시하세요.",
+  "agent_orchestrator.errors.runtime_unsupported": "이 에이전트는 네이티브 런타임에서 실행할 수 없습니다",
   "agent_orchestrator.errors.singleAgentRequired": "단일 에이전트 프로세스에는 에이전트가 필요합니다",
   "agent_orchestrator.errors.tenant_required": "테넌트 컨텍스트가 필요합니다",
   "agent_orchestrator.errors.timeout": "에이전트 실행이 결과를 내기 전에 시간이 초과되었습니다",

@@ -502,6 +502,7 @@
   "agent_orchestrator.errors.provider_rejected": "The configured LLM provider refused the request for this deployment",
   "agent_orchestrator.errors.reason_required": "A reason is required to edit or reject a proposal",
   "agent_orchestrator.errors.run_still_running": "Wait for the run to finish before marking it as reviewed.",
+  "agent_orchestrator.errors.runtime_unsupported": "This agent cannot run on the native runtime",
   "agent_orchestrator.errors.singleAgentRequired": "Single-agent process requires an agent",
   "agent_orchestrator.errors.tenant_required": "Tenant context required",
   "agent_orchestrator.errors.timeout": "The agent run timed out before producing a result",

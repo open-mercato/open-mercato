@@ -1,9 +1,6 @@
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 
-type TraceIngestAuthority = { tenantId: string; organizationId: string } & (
-  | { source: 'webhook' }
-  | { source: 'opencode'; runId: string }
-)
+type TraceIngestAuthority = { tenantId: string; organizationId: string; source: 'webhook' }
 
 // The route and command can load from different production server bundles.
 const authorityRegistryKey = Symbol.for('@open-mercato/agent_orchestrator/traceIngestAuthority')

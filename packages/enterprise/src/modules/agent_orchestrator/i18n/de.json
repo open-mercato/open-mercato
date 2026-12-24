@@ -502,6 +502,7 @@
   "agent_orchestrator.errors.provider_rejected": "Der konfigurierte LLM-Anbieter hat die Anfrage dieser Installation abgelehnt",
   "agent_orchestrator.errors.reason_required": "Zum Bearbeiten oder Ablehnen eines Vorschlags ist eine Begründung erforderlich",
   "agent_orchestrator.errors.run_still_running": "Warten Sie, bis der Lauf abgeschlossen ist, bevor Sie ihn als geprüft markieren.",
+  "agent_orchestrator.errors.runtime_unsupported": "Dieser Agent kann nicht in der nativen Laufzeit ausgeführt werden",
   "agent_orchestrator.errors.singleAgentRequired": "Ein Einzelagenten-Prozess erfordert einen Agenten",
   "agent_orchestrator.errors.tenant_required": "Mandantenkontext erforderlich",
   "agent_orchestrator.errors.timeout": "Der Agentenlauf hat das Zeitlimit überschritten, bevor ein Ergebnis vorlag",

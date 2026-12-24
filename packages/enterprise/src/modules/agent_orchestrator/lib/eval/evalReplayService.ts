@@ -5,7 +5,7 @@ import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
-import { resolveNativeRunTimeoutMs, resolveOpenCodeRunTimeoutMs } from '../runtime/runTimeouts'
+import { resolveNativeRunTimeoutMs } from '../runtime/runTimeouts'
 import {
   AgentEvalAssertion,
   AgentEvalCase,
@@ -494,7 +494,7 @@ const ABANDONED_CASE_RUN_TIMEOUT_MULTIPLIER = 3
  * (the run, its scoring and a margin) cannot be reached by a live worker.
  */
 export function resolveAbandonedCaseRunLimitMs(): number {
-  return ABANDONED_CASE_RUN_TIMEOUT_MULTIPLIER * Math.max(resolveNativeRunTimeoutMs(), resolveOpenCodeRunTimeoutMs())
+  return ABANDONED_CASE_RUN_TIMEOUT_MULTIPLIER * resolveNativeRunTimeoutMs()
 }
 
 type CaseRunEncryption = Pick<TenantDataEncryptionService, 'encryptEntityPayload'>
@@ -659,8 +659,7 @@ async function runCase(
           // Tags THIS run and its proposal at creation, closing the window in which a
           // replay proposal would otherwise be broadcast and rendered as operator work.
           // Nested `delegate_agent` calls inherit `source: 'eval'` via
-          // `resolveActiveAgentRunContext` (in-process async context on the native
-          // path, or session store + parent `AgentRun` on the cross-process MCP path),
+          // `resolveActiveAgentRunContext` (in-process async run context),
           // so delegated sub-runs stay excluded from production metric rollups.
           source: 'eval',
           invoker: { kind: 'user', userId: actingUserId },
@@ -700,11 +699,7 @@ async function runCase(
         }
       }
 
-      const unsupportedRuntime =
-        toolBinding.kind !== 'live' &&
-        (await em.findOne(AgentRun, { id: topLevelRunId, ...scope }))?.runtime === 'opencode'
-
-      if (toolBinding.kind === 'record' && !unsupportedRuntime && (caseRun.trialIndex === 0 || caseModelFixtures)) {
+      if (toolBinding.kind === 'record' && (caseRun.trialIndex === 0 || caseModelFixtures)) {
         try {
           await options.toolFixtures?.store.save(toolRef, toolBinding.recorded)
         } catch (error) {
@@ -753,7 +748,7 @@ async function runCase(
         })
       }
 
-      return withTools(await finishCaseRun(em, caseRun, scored), unsupportedRuntime)
+      return withTools(await finishCaseRun(em, caseRun, scored), false)
     })
     return caseModelMode ? { ...result, modelMode: caseModelMode } : result
   } catch (error) {

@@ -39,8 +39,8 @@ type DispatchPrincipal = {
  *
  * Abort: `dispatch.signal` is forwarded as `ctx.abortSignal` for cooperative
  * cancellation inside `AgentRuntimeService` / `NativeAgentRunner`, and raced
- * defensively at this seam so non-cooperative runtimes (OpenCode) still reject
- * at once when aborted.
+ * defensively at this seam so non-cooperative runtimes still reject at once
+ * when aborted.
  */
 export function createAiAgentRunDispatcher(container: DispatcherContainer): AiAgentRunDispatcher {
   void ensureAgentsLoaded().catch(() => undefined)
@@ -117,7 +117,6 @@ function resolveDispatchPrincipal(agentId: string, caller: AiAgentRunDispatchCal
 }
 
 async function isDisabledByOverride(entry: AgentRegistryEntry): Promise<boolean> {
-  if (entry.runtime === 'opencode') return false
   try {
     const { getAgent, listAgents } = await import(
       '@open-mercato/ai-assistant/modules/ai_assistant/lib/agent-registry'

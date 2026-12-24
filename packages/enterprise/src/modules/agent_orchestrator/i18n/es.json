@@ -502,6 +502,7 @@
   "agent_orchestrator.errors.provider_rejected": "El proveedor de LLM configurado rechazó la solicitud de este despliegue",
   "agent_orchestrator.errors.reason_required": "Se requiere un motivo para editar o rechazar una propuesta",
   "agent_orchestrator.errors.run_still_running": "Espera a que termine la ejecución antes de marcarla como revisada.",
+  "agent_orchestrator.errors.runtime_unsupported": "Este agente no puede ejecutarse en el entorno nativo",
   "agent_orchestrator.errors.singleAgentRequired": "El proceso de agente único requiere un agente",
   "agent_orchestrator.errors.tenant_required": "Se requiere contexto de inquilino",
   "agent_orchestrator.errors.timeout": "La ejecución del agente superó el tiempo límite antes de producir un resultado",

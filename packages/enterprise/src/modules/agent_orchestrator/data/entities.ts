@@ -257,9 +257,7 @@ export class AgentRun {
   /**
    * Parent run that delegated to this one as a sub-agent (Phase 4 nested trace).
    * Nullable + additive: top-level runs leave it null. Populated for the
-   * in-process `delegate_agent` path; OpenCode-NATIVE `task` delegation runs
-   * sub-agents inside OpenCode (not via our runner), so per-sub-agent rows are a
-   * documented follow-up for that path.
+   * in-process `delegate_agent` path.
    */
   @Property({ name: 'parent_run_id', type: 'uuid', nullable: true })
   parentRunId?: string | null
@@ -2057,8 +2055,8 @@ export class AgentSetting {
 export type AgentRunArtifactSource = 'agent_output' | 'tool_output'
 
 /**
- * One file an OpenCode file-agent produced in a run (scanned from the per-run
- * sandbox `out/` dir, hashed, and uploaded encrypted to `storage-s3`). The captured
+ * One file an agent produced in a run (hashed and uploaded encrypted to
+ * configured storage). The captured
  * file facts never change, but the row is updated when the effector promotes it
  * (`promotedAttachmentId`) and when DSAR/erasure soft-deletes it (`deleted_at`), so
  * it carries `updated_at`.

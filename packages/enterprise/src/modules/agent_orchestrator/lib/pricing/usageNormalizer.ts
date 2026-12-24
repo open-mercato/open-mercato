@@ -145,7 +145,7 @@ export function normalizeAiSdkUsage(raw: unknown, options: { serviceTier?: unkno
   return finish(result)
 }
 
-/** Totals-only usage (legacy rows, OpenCode summaries): all input uncached, flagged as estimated. */
+/** Totals-only usage (legacy rows, external summaries): all input uncached, flagged as estimated. */
 export function normalizeTotalsUsage(inputTokens: number | null | undefined, outputTokens: number | null | undefined): NormalizedUsage | null {
   if (inputTokens == null && outputTokens == null) return null
   const result = emptyUsage()
