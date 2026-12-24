@@ -365,6 +365,11 @@ function stripTemplateDisabledModules(content: string, rel: string): string {
 // replacement goes in as a function so a `$` in a template body stays literal instead of being
 // read as a String.replace substitution pattern.
 export const TEMPLATE_COMMENTED_MODULES: Record<string, { source: string; template: string }> = {
+  inbox_ops: {
+    source: `  { id: 'inbox_ops', from: '@open-mercato/inbox-ops' },`,
+    template: `  // To enable Inbox Ops, run yarn add @open-mercato/inbox-ops, then uncomment the registration.
+  // { id: 'inbox_ops', from: '@open-mercato/inbox-ops' },`,
+  },
   customer_groups: {
     source: `  { id: 'customer_groups', from: '@open-mercato/customer-groups' },`,
     template: `  // customer_groups (Release 2 part 1 — .ai/specs/2026-08-14-customer-groups-and-b2b-terms.md

@@ -119,6 +119,10 @@ describe('CustomerUserService.softDelete', () => {
     expect(user.sessionsRevokedAt).toBeInstanceOf(Date)
     expect(user.failedLoginAttempts).toBe(0)
     expect(user.lockedUntil).toBeNull()
+    expect(user.deletionCleanupPendingAt).toBeInstanceOf(Date)
+    expect(user.deletionCleanupNextAttemptAt).toBeInstanceOf(Date)
+    expect(user.deletionCleanupDeletedBy).toBeNull()
+    expect(user.deletionCleanupAttempts).toBe(0)
 
     expect(tx.flush).toHaveBeenCalledTimes(1)
     expect(em.nativeUpdate).not.toHaveBeenCalled()
@@ -180,6 +184,29 @@ describe('CustomerUserService.softDelete', () => {
 
     expect(user.deletedAt).toBe(originalDeletedAt)
     expect(user.anonymizedAt).toBeInstanceOf(Date)
+    expect(user.deletionCleanupPendingAt).toBeInstanceOf(Date)
     expect(tx.flush).toHaveBeenCalledTimes(1)
+  })
+
+  it('records deletedBy atomically when staff soft-deletes a user and leaves cleanup intent unset on direct anonymize', async () => {
+    const actorId = '77777777-7777-4777-8777-777777777777'
+    const staffDeletedUser = makeUser()
+    const { em, tx } = makeEm()
+    findOneWithDecryptionMock.mockResolvedValueOnce(staffDeletedUser as never)
+    const service = new CustomerUserService(em as unknown as EntityManager)
+
+    await service.softDelete(USER_ID, { tenantId: TENANT_ID, organizationId: ORG_ID }, { deletedBy: actorId })
+
+    expect(staffDeletedUser.deletionCleanupPendingAt).toBeInstanceOf(Date)
+    expect(staffDeletedUser.deletionCleanupDeletedBy).toBe(actorId)
+    expect(staffDeletedUser.deletionCleanupNextAttemptAt).toBeInstanceOf(Date)
+    expect(staffDeletedUser.deletionCleanupAttempts).toBe(0)
+
+    const privacyUser = makeUser()
+    findOneWithDecryptionMock.mockResolvedValueOnce(privacyUser as never)
+    await service.anonymize(USER_ID, { tenantId: TENANT_ID, organizationId: ORG_ID })
+
+    expect(privacyUser.deletionCleanupPendingAt).toBeUndefined()
+    expect(tx.flush).toHaveBeenCalledTimes(2)
   })
 })

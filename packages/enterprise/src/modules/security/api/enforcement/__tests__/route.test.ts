@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import { forbidden } from '@open-mercato/shared/lib/crud/errors'
-import { EnforcementScope } from '../../../data/entities'
+import { EnforcementAudience, EnforcementScope } from '../../../data/entities'
 import {
   enforcementPolicySchema,
   updateEnforcementPolicySchema,
@@ -181,7 +181,12 @@ describe('security enforcement list/create route', () => {
     const response = await POST(req)
 
     expect(response.status).toBe(201)
-    expect(mockedAssertActorOwnsEnforcementScope).toHaveBeenCalledWith(expect.anything(), EnforcementScope.TENANT, tenantA)
+    expect(mockedAssertActorOwnsEnforcementScope).toHaveBeenCalledWith(
+      expect.anything(),
+      EnforcementScope.TENANT,
+      tenantA,
+      EnforcementAudience.BACKOFFICE,
+    )
     expect(commandExecute).toHaveBeenCalled()
   })
 
@@ -198,7 +203,12 @@ describe('security enforcement list/create route', () => {
     const response = await POST(req)
 
     expect(response.status).toBe(201)
-    expect(mockedAssertActorOwnsEnforcementScope).toHaveBeenCalledWith(expect.anything(), EnforcementScope.TENANT, tenantA)
+    expect(mockedAssertActorOwnsEnforcementScope).toHaveBeenCalledWith(
+      expect.anything(),
+      EnforcementScope.TENANT,
+      tenantA,
+      EnforcementAudience.PORTAL,
+    )
     expect(commandExecute).toHaveBeenCalledWith('security.enforcement.create', expect.objectContaining({
       input: expect.objectContaining({ audience: 'portal' }),
     }))

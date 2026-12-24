@@ -29,6 +29,7 @@ import { DictionaryEntrySelect, type DictionarySelectLabels } from '@open-mercat
 import {
   createUnavailabilityReasonEntry,
   loadUnavailabilityReasonEntries,
+  localizeUnavailabilityReasonLabel,
   type UnavailabilityReasonEntry,
 } from '@open-mercato/core/modules/planner/components/unavailabilityReasons'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
@@ -656,11 +657,11 @@ export function AvailabilityRulesEditor({
     setReasonEntriesById(map)
     return entries.map((entry) => ({
       value: entry.id,
-      label: entry.label ?? entry.value,
+      label: localizeUnavailabilityReasonLabel(t, entry.value, entry.label),
       color: entry.color,
       icon: entry.icon,
     }))
-  }, [subjectType])
+  }, [subjectType, t])
 
   const createUnavailabilityReasonOption = React.useCallback(async (input: { value: string; label?: string; color?: string | null; icon?: string | null }) => {
     const entry = await createUnavailabilityReasonEntry(subjectType, input)
@@ -668,11 +669,11 @@ export function AvailabilityRulesEditor({
     setReasonEntriesById((prev) => ({ ...prev, [entry.id]: entry }))
     return {
       value: entry.id,
-      label: entry.label ?? entry.value,
+      label: localizeUnavailabilityReasonLabel(t, entry.value, entry.label),
       color: entry.color,
       icon: entry.icon,
     }
-  }, [subjectType])
+  }, [subjectType, t])
 
   React.useEffect(() => {
     if (!editorReasonEntryId) {
@@ -1771,7 +1772,9 @@ export function AvailabilityRulesEditor({
                               <div className="space-y-1">
                                 <div className="font-medium text-foreground">{listLabels.unavailableTitle}</div>
                                 {unavailableReason ? (
-                                  <div className="text-xs text-muted-foreground">{unavailableReason}</div>
+                                  <div className="text-xs text-muted-foreground">
+                                    {localizeUnavailabilityReasonLabel(t, unavailableReason)}
+                                  </div>
                                 ) : null}
                                 {unavailableRule.note ? (
                                   <div className="text-xs text-muted-foreground">{unavailableRule.note}</div>

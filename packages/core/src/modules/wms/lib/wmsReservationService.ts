@@ -140,6 +140,11 @@ export type ReleaseInTransactionOptions = {
    * `['checkout']`: those rows belong to `availability`'s hold lifecycle, whose own paths pass no options.
    */
   rejectSourceTypes?: InventoryReservationSourceType[]
+  /**
+   * Optional command-layer authorization check run against the loaded reservation row before
+   * mutating it, so descendant-scope lookups still verify RBAC in the reservation's own org.
+   */
+  authorizeReservation?: (reservation: InventoryReservation) => Promise<void>
 }
 
 export type ReserveInTransactionOptions = {
@@ -1138,6 +1143,9 @@ export class WmsReservationService {
     const scope = resolveAuthorizedScope(ctx, input)
     return runInTransaction(trx, async (innerTrx) => {
       const reservation = await requireReservation(innerTrx, ctx, input.reservationId, scope, true)
+      if (options?.authorizeReservation) {
+        await options.authorizeReservation(reservation)
+      }
       if (options?.rejectSourceTypes?.includes(reservation.sourceType)) {
         throw new CrudHttpError(400, { error: 'checkout_reservation_is_system_only' })
       }

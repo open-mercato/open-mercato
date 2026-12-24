@@ -24,6 +24,11 @@ import { smtpCredentialsSchema } from './credentials'
 import { credentialsToConnection, getSmtpTransport, type SmtpAttachment } from './transport'
 import { validateSmtpCredentials } from './validate-credentials'
 
+function headerOrUndefined(value: unknown): string | undefined {
+  const text = stringOrUndefined(value)
+  return text === undefined ? undefined : sanitizeHeaderValue(text)
+}
+
 function attachmentsFromMeta(value: unknown): SmtpAttachment[] | undefined {
   if (!Array.isArray(value)) return undefined
   const attachments = value.flatMap((item): SmtpAttachment[] => {
@@ -60,14 +65,14 @@ class SmtpChannelAdapter implements ChannelAdapter {
     if (to.length === 0) {
       return { externalMessageId: '', status: 'failed', error: '[internal] Email send requires at least one recipient' }
     }
-    const subject = stringOrUndefined(meta.subject)
+    const subject = headerOrUndefined(meta.subject)
     if (!subject) {
       return { externalMessageId: '', status: 'failed', error: '[internal] Email send requires a subject' }
     }
 
     const operatorPassword = normalizeEnvString(process.env.SMTP_PASSWORD)
     const usesOperatorCredentials = Boolean(operatorPassword && credentials.password === operatorPassword)
-    let from = stringOrUndefined(meta.from) ?? credentials.fromAddress
+    let from = headerOrUndefined(meta.from) ?? credentials.fromAddress
     if (usesOperatorCredentials) {
       const operatorFrom = smtpCredentialsSchema.shape.fromAddress.safeParse(resolveDefaultEmailFromAddress())
       if (!operatorFrom.success) {
@@ -76,6 +81,7 @@ class SmtpChannelAdapter implements ChannelAdapter {
       from = operatorFrom.data
     }
 
+    const replyTo = headerOrUndefined(meta.replyTo)
     const attachments = attachmentsFromMeta(meta.attachments)
     try {
       const info = await getSmtpTransport().send(credentialsToConnection(credentials), {
@@ -84,7 +90,7 @@ class SmtpChannelAdapter implements ChannelAdapter {
         subject,
         ...(input.content.text ? { text: input.content.text } : {}),
         ...(input.content.html ? { html: input.content.html } : {}),
-        ...(stringOrUndefined(meta.replyTo) ? { replyTo: stringOrUndefined(meta.replyTo) } : {}),
+        ...(replyTo ? { replyTo } : {}),
         ...(attachments?.length ? { attachments } : {}),
       })
       const externalMessageId = info.messageId || `smtp:${Date.now()}`
@@ -94,6 +100,7 @@ class SmtpChannelAdapter implements ChannelAdapter {
         ...(info.response ? { response: info.response } : {}),
         ...(info.accepted ? { accepted } : {}),
         ...(rejected.length ? { rejected } : {}),
+        ...(info.rejectedTransient?.length ? { rejectedTransient: info.rejectedTransient } : {}),
       }
       // The relay resolves the send once it accepts *any* recipient, so a
       // partial rejection would otherwise be reported as an unqualified
@@ -140,7 +147,7 @@ class SmtpChannelAdapter implements ChannelAdapter {
   async convertOutbound(input: ConvertOutboundInput): Promise<ChannelNativeContent> {
     const meta = (input.channelMetadata ?? {}) as Record<string, unknown>
     const to = toAddressList(meta.to).map(sanitizeHeaderValue)
-    const subject = stringOrUndefined(meta.subject)
+    const subject = headerOrUndefined(meta.subject)
     const html = input.bodyFormat === 'html' ? input.body : undefined
     const text = input.bodyFormat === 'html' ? htmlToText(input.body) : input.body
     return {
@@ -152,8 +159,8 @@ class SmtpChannelAdapter implements ChannelAdapter {
       metadata: {
         to,
         subject,
-        from: stringOrUndefined(meta.from),
-        replyTo: stringOrUndefined(meta.replyTo),
+        from: headerOrUndefined(meta.from),
+        replyTo: headerOrUndefined(meta.replyTo),
         attachments: attachmentsFromMeta(meta.attachments),
       },
     }

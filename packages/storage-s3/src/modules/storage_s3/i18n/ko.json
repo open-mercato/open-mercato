@@ -44,6 +44,7 @@
   "storage_s3.errors.quotaTargetExists": "대상 저장 키가 이미 존재합니다.",
   "storage_s3.errors.quotaUnavailable": "저장 용량 정산을 사용할 수 없습니다.",
   "storage_s3.errors.readFailed": "첨부파일을 읽지 못했습니다.",
+  "storage_s3.errors.reservedPartitionDenied": "액세스 거부됨: 이 스토리지 파티션은 시스템 전용으로 예약되어 있습니다.",
   "storage_s3.errors.reservedSizeExceeded": "첨부파일이 예약된 업로드 크기를 초과합니다.",
   "storage_s3.errors.unauthorized": "승인되지 않은",
   "storage_s3.errors.uploadTokenInvalid": "업로드 토큰이 유효하지 않거나 만료되었습니다.",

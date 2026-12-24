@@ -49,6 +49,8 @@ const organizationId = '00000000-0000-4000-8000-000000000002'
 const parentDefinitionId = '00000000-0000-4000-8000-000000000003'
 const parentInstanceId = '00000000-0000-4000-8000-000000000004'
 const childInstanceId = '00000000-0000-4000-8000-000000000006'
+const forgedChildInstanceId = '00000000-0000-4000-8000-000000000099'
+const forgedStepInstanceId = '00000000-0000-4000-8000-000000000098'
 const stepInstanceId = '00000000-0000-4000-8000-000000000007'
 const parentStepId = 'invoke-child'
 
@@ -217,16 +219,54 @@ describe('resumeParentAfterSubWorkflow', () => {
     child: Record<string, unknown> | null = childInstance as any,
     def: Partial<WorkflowDefinition> | null = parentDefinition,
     childDef: Record<string, unknown> | null = null,
+    options: {
+      activeStep?: Record<string, unknown> | null
+      startedEvent?: Record<string, unknown> | null
+    } = {},
   ): EntityManager {
+    const defaultActiveStep = {
+      id: stepInstanceId,
+      workflowInstanceId: parentInstanceId,
+      stepId: parentStepId,
+      stepType: 'SUB_WORKFLOW',
+      status: 'ACTIVE',
+      tenantId,
+      organizationId,
+    }
+    const defaultStartedEvent = {
+      id: 'evt-started',
+      workflowInstanceId: parentInstanceId,
+      stepInstanceId,
+      eventType: 'SUB_WORKFLOW_STARTED',
+      eventData: { childInstanceId },
+      tenantId,
+      organizationId,
+    }
+    const activeStep = options.activeStep === undefined ? defaultActiveStep : options.activeStep
+    const startedEvent = options.startedEvent === undefined ? defaultStartedEvent : options.startedEvent
+
     const findOne = jest.fn(async (entity: any, where: any) => {
       const name = typeof entity === 'function' ? entity.name : entity
       if (name === 'WorkflowInstance') {
         if (where?.id === parentInstanceId) return parent
         if (where?.id === childInstanceId) return child
+        if (where?.id === forgedChildInstanceId) return { id: forgedChildInstanceId, context: { approved: true }, tenantId, organizationId }
         return null
       }
       if (name === 'WorkflowDefinition') return where?.workflowId ? childDef : def
-      if (name === 'StepInstance') return { id: stepInstanceId, status: 'ACTIVE' }
+      if (name === 'StepInstance') {
+        if (!activeStep) return null
+        if (where?.id && where.id !== activeStep.id) return null
+        if (where?.stepType && where.stepType !== activeStep.stepType) return null
+        if (where?.status && where.status !== activeStep.status) return null
+        return activeStep
+      }
+      if (name === 'WorkflowEvent') {
+        if (!startedEvent) return null
+        if (where?.eventType && where.eventType !== startedEvent.eventType) return null
+        if (where?.stepInstanceId && where.stepInstanceId !== startedEvent.stepInstanceId) return null
+        return startedEvent
+      }
       return null
     })
     return {
@@ -285,6 +325,93 @@ describe('resumeParentAfterSubWorkflow', () => {
 
     await expect(resumeParentAfterSubWorkflow(em, container, makeResumeJob())).rejects.toThrow(/not parked yet/)
     expect(sendSignalMock).not.toHaveBeenCalled()
+  })
+
+  describe('child-instance ownership enforcement (#13906)', () => {
+    const parkedParent = () => ({
+      id: parentInstanceId,
+      definitionId: parentDefinitionId,
+      currentStepId: parentStepId,
+      status: 'PAUSED',
+      context: {},
+      tenantId,
+      organizationId,
+    })
+
+    test('skips a COMPLETED job whose childInstanceId does not match SUB_WORKFLOW_STARTED', async () => {
+      const completeSpy = jest.spyOn(workflowExecutor, 'completeWorkflow').mockResolvedValue(undefined)
+      const em = makeEm(parkedParent())
+      const container = {} as AwilixContainer
+
+      await expect(
+        resumeParentAfterSubWorkflow(em, container, makeResumeJob({ childInstanceId: forgedChildInstanceId, childStatus: 'COMPLETED' })),
+      ).resolves.toBeUndefined()
+
+      expect(sendSignalMock).not.toHaveBeenCalled()
+      expect(completeSpy).not.toHaveBeenCalled()
+      expect((em.create as jest.Mock)).not.toHaveBeenCalled()
+      completeSpy.mockRestore()
+    })
+
+    test('skips a FAILED job whose childInstanceId does not match SUB_WORKFLOW_STARTED', async () => {
+      const completeSpy = jest.spyOn(workflowExecutor, 'completeWorkflow').mockResolvedValue(undefined)
+      const em = makeEm(parkedParent())
+      const container = {} as AwilixContainer
+
+      await expect(
+        resumeParentAfterSubWorkflow(em, container, makeResumeJob({ childInstanceId: forgedChildInstanceId, childStatus: 'FAILED' })),
+      ).resolves.toBeUndefined()
+
+      expect(sendSignalMock).not.toHaveBeenCalled()
+      expect(completeSpy).not.toHaveBeenCalled()
+      expect((em.create as jest.Mock)).not.toHaveBeenCalled()
+      completeSpy.mockRestore()
+    })
+
+    test('skips when parentStepInstanceId does not match the active SUB_WORKFLOW step instance', async () => {
+      const completeSpy = jest.spyOn(workflowExecutor, 'completeWorkflow').mockResolvedValue(undefined)
+      const em = makeEm(parkedParent())
+      const container = {} as AwilixContainer
+
+      await expect(
+        resumeParentAfterSubWorkflow(em, container, makeResumeJob({ parentStepInstanceId: forgedStepInstanceId })),
+      ).resolves.toBeUndefined()
+
+      expect(sendSignalMock).not.toHaveBeenCalled()
+      expect(completeSpy).not.toHaveBeenCalled()
+      completeSpy.mockRestore()
+    })
+
+    test('skips when the waiting step is not a SUB_WORKFLOW step (e.g. USER_TASK)', async () => {
+      const em = makeEm(parkedParent(), childInstance as any, parentDefinition, null, {
+        activeStep: {
+          id: stepInstanceId,
+          workflowInstanceId: parentInstanceId,
+          stepId: parentStepId,
+          stepType: 'USER_TASK',
+          status: 'ACTIVE',
+          tenantId,
+          organizationId,
+        },
+      })
+
+      await expect(resumeParentAfterSubWorkflow(em, {} as AwilixContainer, makeResumeJob())).resolves.toBeUndefined()
+      expect(sendSignalMock).not.toHaveBeenCalled()
+    })
+
+    test('skips when SUB_WORKFLOW_STARTED event is missing or identifiers are malformed', async () => {
+      const emMissing = makeEm(parkedParent(), childInstance as any, parentDefinition, null, {
+        startedEvent: null,
+      })
+      await expect(resumeParentAfterSubWorkflow(emMissing, {} as AwilixContainer, makeResumeJob())).resolves.toBeUndefined()
+      expect(sendSignalMock).not.toHaveBeenCalled()
+
+      const emMalformed = makeEm(parkedParent())
+      await expect(
+        resumeParentAfterSubWorkflow(emMalformed, {} as AwilixContainer, makeResumeJob({ parentStepInstanceId: 'not-a-uuid' })),
+      ).resolves.toBeUndefined()
+      expect(sendSignalMock).not.toHaveBeenCalled()
+    })
   })
 
   describe('code-defined parent with no persisted definition row', () => {
@@ -454,14 +581,34 @@ describe('completeWorkflow resumes the parent even when the failed child compens
     metadata: { labels: { parentInstanceId, parentStepId, parentStepInstanceId: stepInstanceId } } as any,
   }
 
-  function makeEm(): EntityManager {
-    const findOne = jest.fn(async (entity: any) => {
+  function makeEm(options: { startedChildId?: string | null; instance?: Partial<WorkflowInstance> } = {}): EntityManager {
+    const targetInstance = options.instance ?? failedChildWithParent
+    const startedChildId = options.startedChildId === undefined ? childInstanceId : options.startedChildId
+    const findOne = jest.fn(async (entity: any, where: any) => {
       const name = typeof entity === 'function' ? entity.name : entity
-      if (name === 'WorkflowInstance') return failedChildWithParent
+      if (name === 'WorkflowInstance') return targetInstance
       if (name === 'WorkflowDefinition') return compensatableChildDefinition
+      if (name === 'WorkflowEvent') {
+        if (!startedChildId || where?.eventType !== 'SUB_WORKFLOW_STARTED') return null
+        return {
+          id: 'evt-started',
+          workflowInstanceId: parentInstanceId,
+          stepInstanceId,
+          eventType: 'SUB_WORKFLOW_STARTED',
+          eventData: { childInstanceId: startedChildId },
+          tenantId,
+          organizationId,
+        }
+      }
       return null
     })
-    return { findOne, flush: jest.fn().mockResolvedValue(undefined) } as unknown as EntityManager
+    return {
+      findOne,
+      count: jest.fn().mockResolvedValue(0),
+      create: jest.fn((_e: any, data: any) => ({ ...data, id: 'evt' })),
+      persist: jest.fn(function persist(this: any) { return this }),
+      flush: jest.fn().mockResolvedValue(undefined),
+    } as unknown as EntityManager
   }
 
   test('enqueues a resume_subworkflow_parent job (FAILED) on the compensation path', async () => {
@@ -481,5 +628,47 @@ describe('completeWorkflow resumes the parent even when the failed child compens
       childInstanceId,
       childStatus: 'FAILED',
     })
+  })
+
+  test('enqueues resume_subworkflow_parent (COMPLETED) when child matches SUB_WORKFLOW_STARTED', async () => {
+    const realCompletedChild: Partial<WorkflowInstance> = {
+      ...childInstance,
+      id: childInstanceId,
+      status: 'RUNNING',
+      definitionId: 'plain-def',
+      metadata: { labels: { parentInstanceId, parentStepId, parentStepInstanceId: stepInstanceId } } as any,
+    }
+    const em = makeEm({ startedChildId: childInstanceId, instance: realCompletedChild })
+    const container = {} as AwilixContainer
+
+    await workflowExecutor.completeWorkflow(em, container, childInstanceId, 'COMPLETED', { approved: true })
+
+    expect(enqueueMock).toHaveBeenCalledTimes(1)
+    expect(enqueueMock.mock.calls[0][0]).toMatchObject({
+      kind: 'resume_subworkflow_parent',
+      parentInstanceId,
+      parentStepId,
+      parentStepInstanceId: stepInstanceId,
+      childInstanceId,
+      childStatus: 'COMPLETED',
+    })
+  })
+
+  test('does not enqueue resume_subworkflow_parent when forged parent labels do not match SUB_WORKFLOW_STARTED (#13906)', async () => {
+    const forgedInstance: Partial<WorkflowInstance> = {
+      ...childInstance,
+      id: forgedChildInstanceId,
+      status: 'RUNNING',
+      definitionId: 'plain-def',
+      metadata: { labels: { parentInstanceId, parentStepId, parentStepInstanceId: stepInstanceId } } as any,
+    }
+    const em = makeEm({ startedChildId: childInstanceId, instance: forgedInstance })
+    const container = {} as AwilixContainer
+
+    await workflowExecutor.completeWorkflow(em, container, forgedChildInstanceId, 'COMPLETED', { approved: true })
+    expect(enqueueMock).not.toHaveBeenCalled()
+
+    await workflowExecutor.completeWorkflow(em, container, forgedChildInstanceId, 'FAILED', { error: 'forged-fail' })
+    expect(enqueueMock).not.toHaveBeenCalled()
   })
 })

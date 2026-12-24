@@ -2,13 +2,13 @@
  * @jest-environment jsdom
  */
 import * as React from 'react'
-import { render, screen } from '@testing-library/react'
-import { RiskConclusionCriteriaWarning, countAnsweredCriteria } from '../RiskCriteriaField'
+import { fireEvent, render, screen, within } from '@testing-library/react'
+import { RiskConclusionCriteriaWarning, RiskCriteriaField, countAnsweredCriteria } from '../RiskCriteriaField'
 import { EUDR_RISK_CRITERIA_GROUPS } from '../../lib/reference-data'
 
 jest.mock('@open-mercato/shared/lib/i18n/context', () => {
   const stableTranslate = (key: string, params?: Record<string, string | number>) =>
-    params ? `${key}:${params.answered}/${params.total}` : key
+    params?.criterion ? `${key} ${params.criterion}` : params ? `${key}:${params.answered}/${params.total}` : key
   return { useT: () => stableTranslate }
 })
 
@@ -32,6 +32,30 @@ describe('countAnsweredCriteria', () => {
     })
     expect(total).toBe(ALL_CRITERIA.length)
     expect(answered).toBe(2)
+  })
+})
+
+describe('RiskCriteriaField', () => {
+  it('focuses the first unanswered criterion without filling it in', () => {
+    const onChange = jest.fn()
+    render(<RiskCriteriaField id="criteria" value={answeredCriteria(2)} onChange={onChange} />)
+    fireEvent.click(screen.getByRole('button', { name: 'eudr.risk.criteria.firstUnanswered' }))
+    const group = screen.getByRole('radiogroup', { name: `eudr.risk.criteria.${ALL_CRITERIA[2]}` })
+    expect(within(group).getAllByRole('radio')[0]).toHaveFocus()
+    expect(onChange).not.toHaveBeenCalled()
+  })
+
+  it('labels each concern note and keeps unrelated answers when editing it', () => {
+    const onChange = jest.fn()
+    const value = { ...answeredCriteria(ALL_CRITERIA.length), [ALL_CRITERIA[0]]: { answer: 'concern' } }
+    render(<RiskCriteriaField id="criteria" value={value} onChange={onChange} />)
+    expect(screen.queryByRole('button', { name: 'eudr.risk.criteria.firstUnanswered' })).not.toBeInTheDocument()
+    const note = screen.getByRole('textbox', { name: `eudr.risk.criteria.noteLabel eudr.risk.criteria.${ALL_CRITERIA[0]}` })
+    fireEvent.change(note, { target: { value: 'Verify land records' } })
+    expect(onChange).toHaveBeenCalledWith({
+      ...value,
+      [ALL_CRITERIA[0]]: { answer: 'concern', note: 'Verify land records' },
+    })
   })
 })
 

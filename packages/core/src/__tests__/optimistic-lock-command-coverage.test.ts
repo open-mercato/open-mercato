@@ -140,10 +140,6 @@ const COMMAND_GUARD_ALLOWLIST: Record<string, { reason: string; issue?: string }
     reason: 'OSS-only — per-tenant notification-type override (notifications.settings) is single-admin tenant config edited from the Notification Delivery settings table, not a collaborative merge-dialog target; the OSS floor 409s the concurrent admin two-tab race (the PATCH replaces the whole channels array). Enterprise record_locks migration deferred.',
     issue: '#12237',
   },
-  'packages/customer-groups/src/modules/customer_groups/api/customer-groups/[id]/terms/route.ts': {
-    reason: 'OSS-only — commercial terms is a strict 1:1 sub-resource of a group (customer_groups:customer_group_terms) with no list/pagination use case, so it is a hand-written PUT route (no makeCrudRoute decorator) rather than a CRUD-factory route; the synchronous OSS updated_at floor guards the concurrent edit race. Enterprise record_locks migration deferred.',
-    issue: '#12237',
-  },
   'packages/enterprise/src/modules/record_locks/api/settings/route.ts': {
     reason: 'Exempt — record-lock settings write one tenant-scoped module_configs row guarded on its updated_at inside the per-tenant save transaction. The sync floor covers stale settings saves without invoking the record-lock guard on its own configuration.',
     issue: '#3889',
@@ -172,6 +168,10 @@ const COMMAND_GUARD_ALLOWLIST: Record<string, { reason: string; issue?: string }
   },
   'packages/cart/src/modules/cart/api/current/promotions/[id]/route.ts': {
     reason: 'OSS-only — cart.promotions.remove locks the CART aggregate, addressed by a single buyer token, not a staff collaborative-edit surface. Enterprise record_locks migration deferred.',
+    issue: '#12237',
+  },
+  'packages/cart/src/modules/cart/api/current/request-approval/route.ts': {
+    reason: 'OSS-only — cart.approval.request locks the CART aggregate, addressed by a single buyer token, not a staff collaborative-edit surface. Enterprise record_locks migration deferred.',
     issue: '#12237',
   },
   'packages/cart/src/modules/cart/api/current/merge/route.ts': {
@@ -263,7 +263,7 @@ describe('optimistic-lock-command-coverage: command-layer guard', () => {
       'packages/core/src/modules/feature_toggles/api/overrides/route.ts',
       'packages/core/src/modules/auth/api/roles/acl/route.ts',
       'packages/core/src/modules/staff/commands/job-histories.ts',
-      'packages/core/src/modules/inbox_ops/api/settings/route.ts',
+      'packages/inbox-ops/src/modules/inbox_ops/api/settings/route.ts',
     ]
     const missing: string[] = []
     for (const rel of migratedSamples) {

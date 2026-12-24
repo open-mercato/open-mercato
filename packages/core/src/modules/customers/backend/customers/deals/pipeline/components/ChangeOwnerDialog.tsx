@@ -20,7 +20,7 @@ import { translateWithFallback } from '@open-mercato/shared/lib/i18n/translate'
 import {
   fetchAssignableStaffMembers,
   type AssignableStaffMember,
-} from '../../../../../components/detail/assignableStaff'
+} from '@open-mercato/core/modules/customers/lib/assignableStaff'
 
 type ChangeOwnerDialogProps = {
   open: boolean

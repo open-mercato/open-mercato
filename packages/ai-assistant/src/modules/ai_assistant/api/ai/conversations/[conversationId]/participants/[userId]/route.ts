@@ -1,3 +1,4 @@
+import { createLogger } from '@open-mercato/shared/lib/logger'
 import { NextResponse, type NextRequest } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
@@ -11,6 +12,9 @@ import {
   createConversationStorage,
 } from '../../../../../../lib/conversation-storage'
 import { emitAiAssistantEvent } from '../../../../../../events'
+import { reportAiAssistantError } from '../../../../../../lib/report-ai-assistant-error'
+
+const logger = createLogger('ai_assistant')
 
 const REQUIRED_FEATURE = 'ai_assistant.view'
 const MANAGE_CONVERSATIONS_FEATURE = 'ai_assistant.conversations.manage'
@@ -130,6 +134,7 @@ export async function DELETE(req: NextRequest, context: RouteContext): Promise<R
           organizationId: auth.orgId ?? null,
           ownerUserId: auth.sub,
           participantUserId: parseResult.data.userId,
+          recipientUserIds: [auth.sub, parseResult.data.userId],
         },
         { persistent: false },
       )
@@ -144,6 +149,8 @@ export async function DELETE(req: NextRequest, context: RouteContext): Promise<R
     if (err instanceof AiChatConversationAccessError) {
       return jsonError(403, err.message || 'Access denied.', 'forbidden')
     }
+    logger.error('AI Conversation Participant DELETE — Failure', { err })
+    reportAiAssistantError(err, 'ai_assistant.conversation_participant_revoke_failed')
     return jsonError(500, 'Internal server error.', 'internal_error')
   }
 }

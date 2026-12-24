@@ -60,6 +60,7 @@ env:
   OM_ENABLE_ENTERPRISE_MODULES_SECURITY: 'true'
   OM_ENABLE_ENTERPRISE_MODULES_AGENTS: 'true'
   OM_ENABLE_ENTERPRISE_MODULES_BACKUPS: 'true'
+  OM_ENABLE_ENTERPRISE_MODULES_APM: 'true'
   OM_ENABLE_ENTERPRISE_MODULES_DATA_EXIT: 'true'
   # ElevenLabs voice agents (@open-mercato/enterprise-elevenlabs); also needs AGENTS above.
   OM_ENABLE_ENTERPRISE_MODULES_ELEVENLABS: 'true'
@@ -1218,7 +1219,7 @@ jobs:
         run: |
           if [ "$EVENT_NAME" = "pull_request" ]; then
             git diff --name-only HEAD^1 HEAD > /tmp/kafka-qualification-paths
-            if ! grep -Eq '^(packages/(enterprise-(kafka-kit|queue-kafka|event-transport-kafka)|queue|queue-provider-kit|events|scheduler|scheduler-provider-postgres|scheduler-trigger-postgres|shared)/|\.github/workflows/ci\.yml$|yarn\.lock$)' /tmp/kafka-qualification-paths; then
+            if ! grep -Eq '^(packages/(enterprise-(kafka-kit|queue-kafka|event-transport-kafka)|queue|queue-provider-kit|events|scheduler|scheduler-provider-postgres|shared)/|\.github/workflows/ci\.yml$|yarn\.lock$)' /tmp/kafka-qualification-paths; then
               echo "Kafka providers and host routing seams unchanged; qualification is out of scope."
               exit 0
             fi
@@ -1541,6 +1542,10 @@ jobs:
       - name: Run eCommerce module suites against real Postgres
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/ecommerce,')) }}
         run: yarn workspace @open-mercato/ecommerce test:pg-integration
+
+      - name: Run inbox ops module suites against real Postgres
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/inbox-ops,')) }}
+        run: yarn workspace @open-mercato/inbox-ops test:pg-integration
 
       - name: Run promotions module suites against real Postgres
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/promotions,')) }}

@@ -59,7 +59,15 @@ export async function POST(req: Request) {
     const { translate } = await resolveTranslations()
     const payload = await req.json().catch(() => ({}))
     let input = parseScopedCommandInput(plannerAvailabilityWeeklyReplaceSchema, payload, ctx, translate)
-    await assertAvailabilityWriteAccess(ctx, { subjectType: input.subjectType, subjectId: input.subjectId }, translate)
+    await assertAvailabilityWriteAccess(
+      ctx,
+      {
+        subjectType: input.subjectType,
+        subjectId: input.subjectId,
+        organizationId: input.organizationId,
+      },
+      translate,
+    )
     const guardResult = await runRouteMutationGuards({
       container: ctx.container,
       req,

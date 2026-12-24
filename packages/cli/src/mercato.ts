@@ -30,6 +30,7 @@ import { createCliMaintenanceClient } from './lib/db/maintenance-client'
 import { isEncryptionPolicyServiceCommand, isHelpRequest, requiresDatabaseRuntimeForMigration } from './lib/cli-bootstrap-mode'
 export { isHelpRequest } from './lib/cli-bootstrap-mode'
 import { runDatabaseTenantSetup } from '@open-mercato/shared/lib/db/setup'
+import { runModuleIntegrationPresets } from '@open-mercato/shared/modules/setup'
 import { runWithFreshDatabaseExecutionContext, isDatabaseRuntimeEnabled, resolveDatabaseConnectionUrl } from '@open-mercato/shared/lib/db/runtime'
 import { runDatabaseCliCommand } from '@open-mercato/shared/lib/db/cli'
 import { withSessionRevocationCommand } from './lib/revoke-all-sessions'
@@ -1201,6 +1202,7 @@ const TOP_LEVEL_COMMAND_HELP: Record<string, string[]> = {
   'seed:defaults': [
     'Usage: mercato seed:defaults [--module <moduleId>]',
     'Runs every enabled module\'s seedDefaults hook, or only the named module\'s.',
+    'Integration env presets (applyIntegrationPresets) run only for tenant UUIDs listed in OM_INTEGRATION_PRESET_TENANTS.',
   ],
   'umes:list': [
     'Usage: mercato umes:list',
@@ -1469,7 +1471,13 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
       for (const org of orgs) {
         const tenantId = String(org.tenant.id)
         const organizationId = String(org.id)
-        const seedCtx = { em: seedEm, tenantId, organizationId, container: seedContainer }
+        const seedCtx = {
+          em: seedEm,
+          tenantId,
+          organizationId,
+          container: seedContainer,
+          creationSource: 'seed-defaults' as const,
+        }
 
         console.log(`  🏢 org=${organizationId} tenant=${tenantId}`)
         for (const mod of modulesToSeed) {
@@ -1477,6 +1485,19 @@ export async function run(argv = process.argv, serverStartServices?: ServerStart
             console.log(`    📦 ${mod.id}...`)
             await runDatabaseTenantSetup(seedCtx, (context) => mod.setup!.seedDefaults!(context))
           }
+        }
+
+        const hasPresetHooks = modulesToSeed.some((mod) => typeof mod.setup?.applyIntegrationPresets === 'function')
+        const presetResult = await runModuleIntegrationPresets({
+          modules: modulesToSeed,
+          context: seedCtx,
+          invoke: async (mod, hook, context) => {
+            console.log(`    🔌 ${mod.id} (integration preset)...`)
+            await runDatabaseTenantSetup(context, (dbContext) => hook(dbContext))
+          },
+        })
+        if (hasPresetHooks && !presetResult.applied) {
+          console.log('    ⏭️  Skipping integration env presets (tenant not listed in OM_INTEGRATION_PRESET_TENANTS)')
         }
 
         const { ensureCustomRoleAcls } = await import('@open-mercato/core/modules/auth/lib/setup-app')
@@ -1953,12 +1974,13 @@ async function runInit(parts: string[]): Promise<number> {
     // Step 1: Run generators directly (no process spawn)
     console.log('🔧 Preparing modules (registry, entities, DI)...')
     const { createResolver } = await import('./lib/resolver')
-    const { generateEntityIds, generateModuleRegistries, generateModuleEntities, generateModuleDi, generateModulePackageSources, generateOpenApi, generateWebResearchAdapters, generateCacheProviders, generateKmsDrivers, generateOcrProviders, generateQueueProviders, generateBackupStorageProviders, generateStorageProviders, generateSearchTokenProviders, generateFulltextProviders, generateSchedulerProviders, generateRateLimitAdmissionProviders, generateRateLimitProviders, generateEventTransportProviders, generateVectorProviders } = await import('./lib/generators')
+    const { generateEntityIds, generateModuleRegistries, generateModuleEntities, generateModuleDi, generateModuleInstrumentation, generateModulePackageSources, generateOpenApi, generateWebResearchAdapters, generateCacheProviders, generateKmsDrivers, generateOcrProviders, generateQueueProviders, generateBackupStorageProviders, generateStorageProviders, generateSearchTokenProviders, generateFulltextProviders, generateSchedulerProviders, generateRateLimitAdmissionProviders, generateRateLimitProviders, generateEventTransportProviders, generateVectorProviders } = await import('./lib/generators')
     const resolver = createResolver()
     await generateEntityIds({ resolver, quiet: true })
     await generateModuleRegistries({ resolver, quiet: true })
     await generateModuleEntities({ resolver, quiet: true })
     await generateModuleDi({ resolver, quiet: true })
+    await generateModuleInstrumentation({ resolver, quiet: true })
     await generateModulePackageSources({ resolver, quiet: true })
     await generateWebResearchAdapters({ resolver, quiet: true })
     await generateCacheProviders({ resolver, quiet: true })
@@ -2135,7 +2157,13 @@ async function runInit(parts: string[]): Promise<number> {
       const { createRequestContainer } = await import('@open-mercato/shared/lib/di/container')
       const seedContainer = await runWithFreshDatabaseExecutionContext({ kind: 'maintenance', tenantId: null, source: 'cli', operation: 'seed-bootstrap' }, () => createRequestContainer())
       const seedEm = seedContainer.resolve('em') as any
-      const seedCtx = { em: seedEm, tenantId, organizationId: orgId, container: seedContainer }
+      const seedCtx = {
+        em: seedEm,
+        tenantId,
+        organizationId: orgId,
+        container: seedContainer,
+        creationSource: 'initialize' as const,
+      }
       for (const mod of allModules) {
         if (mod.setup?.seedDefaults) {
           console.log(`  📦 ${mod.id}...`)
@@ -2143,6 +2171,26 @@ async function runInit(parts: string[]): Promise<number> {
         }
       }
       console.log('✅ Module defaults seeded\n')
+
+      const presetModules = allModules.filter((mod) => typeof mod.setup?.applyIntegrationPresets === 'function')
+      if (presetModules.length > 0) {
+        let printedPresetHeader = false
+        const presetResult = await runModuleIntegrationPresets({
+          modules: presetModules,
+          context: seedCtx,
+          invoke: async (mod, hook, context) => {
+            if (!printedPresetHeader) {
+              console.log('🔌 Applying integration environment presets...')
+              printedPresetHeader = true
+            }
+            console.log(`  📦 ${mod.id}...`)
+            await runDatabaseTenantSetup(context, (dbContext) => hook(dbContext))
+          },
+        })
+        if (presetResult.executedModules.length > 0) {
+          console.log('✅ Integration environment presets applied\n')
+        }
+      }
 
       // Seed ACLs for custom roles created by app modules in seedDefaults.
       // ensureDefaultRoleAcls runs before seedDefaults (in setupTenantAndPrimaryUser),
@@ -2796,6 +2844,19 @@ function buildGenerateCliModule(): Module {
         },
       },
       {
+        command: 'audit-auth-routes',
+        help: 'Lists authentication modes for discovered module API routes.',
+        run: async () => {
+          const { createResolver } = await import('./lib/resolver')
+          const { auditApiRouteAuth } = await import('./lib/generators/module-registry')
+          const entries = await auditApiRouteAuth(createResolver())
+          for (const { path, method, mode } of entries) {
+            const label = mode === undefined ? 'staff (default)' : mode === true ? 'staff' : mode === false ? 'public / legacy' : mode
+            console.log(`${method}	${path}	${label}`)
+          }
+        },
+      },
+      {
         command: 'registry',
         run: async (args: string[]) => {
           const { createResolver } = await import('./lib/resolver')
@@ -2821,6 +2882,15 @@ function buildGenerateCliModule(): Module {
           const { generateModuleDi } = await import('./lib/generators')
           const resolver = createResolver()
           await generateModuleDi({ resolver, quiet: args.includes('--quiet') })
+        },
+      },
+      {
+        command: 'instrumentation',
+        run: async (args: string[]) => {
+          const { createResolver } = await import('./lib/resolver')
+          const { generateModuleInstrumentation } = await import('./lib/generators')
+          const resolver = createResolver()
+          await generateModuleInstrumentation({ resolver, quiet: args.includes('--quiet') })
         },
       },
     ],

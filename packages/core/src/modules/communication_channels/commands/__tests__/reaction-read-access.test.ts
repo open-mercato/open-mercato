@@ -29,6 +29,7 @@ const reactionId = '55555555-5555-4555-8555-555555555555'
 function setup(options: {
   sender?: boolean
   recipient?: boolean
+  isDraft?: boolean
   visibility?: string | null
   channelSource?: boolean
   linked?: boolean
@@ -88,6 +89,7 @@ function setup(options: {
       id: messageId,
       threadId: messageId,
       senderUserId: options.sender ? userId : 'other-user',
+      isDraft: options.isDraft ?? false,
       visibility: options.visibility === undefined ? 'public' : options.visibility,
       sourceEntityType: options.channelSource === false ? null : 'communication_channels.external_conversation',
     }
@@ -277,6 +279,25 @@ describe('reaction message read access (#7671)', () => {
     const fixture = setup({ sender: true, linked: false, channelSource: false })
     expect((await fixture.execute('add')).status).toBe('no_channel_link')
   })
+
+  it.each(['add', 'remove'] as const)(
+    'masks an unsent draft as not_found before recipient or channel-link checks (%s) (#13912)',
+    async (action) => {
+      for (const options of [
+        { isDraft: true, recipient: true, linked: false },
+        { isDraft: true, recipient: false, linked: true },
+        { isDraft: true, sender: true, linked: false },
+      ]) {
+        mockFindOne.mockClear()
+        const fixture = setup(options)
+        expect(await fixture.execute(action)).toEqual({ status: 'not_found', reason: 'message not found' })
+        expect(mockFindOne.mock.calls.map((call) => call[1])).toEqual([Message])
+        expect(fixture.em.flush).not.toHaveBeenCalled()
+        expect(mockEnqueue).not.toHaveBeenCalled()
+        expect(mockEmit).not.toHaveBeenCalled()
+      }
+    },
+  )
 
   it('scopes the parent lookup and ignores deleted recipient rows', async () => {
     const fixture = setup({ visibility: 'internal' })
