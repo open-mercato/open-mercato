@@ -1556,6 +1556,7 @@
   "ui.forms.optionsUnavailable": "Brak dostępnych opcji",
   "ui.forms.organizationSwitch.discardAndSwitch": "Odrzuć i zmień",
   "ui.forms.organizationSwitch.unsavedChangesDescription": "Jeśli teraz zmienisz organizację, wprowadzone zmiany zostaną utracone.",
+  "ui.forms.readOnly.emptyValue": "—",
   "ui.forms.richtext.bold": "Pogrubienie",
   "ui.forms.richtext.comment": "Dodaj komentarz",
   "ui.forms.richtext.heading": "Nagłówek",

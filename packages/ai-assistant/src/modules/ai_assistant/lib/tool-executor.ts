@@ -245,7 +245,7 @@ async function enforceExpensiveToolRateLimit(
   context: McpToolContext,
   options: ExecuteToolOptions,
 ): Promise<ToolExecutionResult | null> {
-  if (!(tool as AiToolDefinition).agentRef && tool.name !== 'search') return null
+  if (!(tool as AiToolDefinition).agentRef && tool.name !== 'search' && tool.name !== 'execute') return null
   if (options.channel !== 'mcp' && options.channel !== 'tools-api' && options.channel !== 'external-runtime') return null
   const decision = await checkAgentToolRateLimit(context.container, {
     tenantId: context.tenantId,

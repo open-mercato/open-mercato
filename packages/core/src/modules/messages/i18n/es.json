@@ -145,6 +145,7 @@
   "messages.email.sentAt": "Enviado",
   "messages.email.viewCta": "Ver mensaje",
   "messages.errors.accessDenied": "Acceso denegado",
+  "messages.errors.actionCommandNotAllowed": "El comando de acción no está permitido.",
   "messages.errors.actionFailed": "No se pudo ejecutar la acción.",
   "messages.errors.actionLinkUnavailable": "Este enlace de acción no está disponible.",
   "messages.errors.archiveSenderMessageUnsupported": "No puedes archivar mensajes que enviaste.",

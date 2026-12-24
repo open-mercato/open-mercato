@@ -724,5 +724,44 @@ describe('MfaAdminService', () => {
         methodCount: 1,
       }), { tenantId: 'tenant-1', organizationId: 'org-1' })
     })
+
+    test('resetUserMfa enforces allowedOrganizationIds across matching, foreign, orgless, and unrestricted scopes', async () => {
+      const { service, users } = createContext()
+      users.set('user-orgless', {
+        id: 'user-orgless',
+        email: 'orgless@example.com',
+        tenantId: 'tenant-1',
+        organizationId: null,
+        deletedAt: null,
+      })
+
+      await expect(service.resetUserMfa('admin-1', 'user-1', 'blocked', {
+        tenantId: 'tenant-1',
+        organizationId: null,
+        isSuperAdmin: false,
+        allowedOrganizationIds: ['org-2'],
+      })).rejects.toMatchObject({ statusCode: 404 })
+
+      await expect(service.resetUserMfa('admin-1', 'user-orgless', 'blocked', {
+        tenantId: 'tenant-1',
+        organizationId: null,
+        isSuperAdmin: false,
+        allowedOrganizationIds: ['org-1'],
+      })).rejects.toMatchObject({ statusCode: 404 })
+
+      await expect(service.resetUserMfa('admin-1', 'user-1', 'allowed restricted', {
+        tenantId: 'tenant-1',
+        organizationId: null,
+        isSuperAdmin: false,
+        allowedOrganizationIds: ['org-1'],
+      })).resolves.toBeUndefined()
+
+      await expect(service.resetUserMfa('admin-1', 'user-orgless', 'allowed unrestricted', {
+        tenantId: 'tenant-1',
+        organizationId: null,
+        isSuperAdmin: false,
+        allowedOrganizationIds: null,
+      })).resolves.toBeUndefined()
+    })
   })
 })

@@ -57,7 +57,7 @@ export async function resolveAiToolScope(ctx: AiToolScopeContext): Promise<AiToo
 
   const { organizationIds } = resolveOrganizationScopeFilter(scope, auth)
   const requiredFeatures = ctx.tool?.requiredFeatures
-  const featureOrganizationIds = !scope.selectedId && requiredFeatures?.length
+  const featureOrganizationIds = requiredFeatures?.length && typeof rbac.resolveFeatureOrganizationAccess === 'function'
     ? await resolveFeatureScopedOrganizationIds({
         em,
         rbac,
@@ -67,12 +67,16 @@ export async function resolveAiToolScope(ctx: AiToolScopeContext): Promise<AiToo
         requiredFeatures,
       })
     : null
+  if (scope.selectedId && featureOrganizationIds && !featureOrganizationIds.includes(scope.selectedId)) {
+    return denyScope
+  }
   const allowedIds = featureOrganizationIds ?? organizationIds
   if (allowedIds?.length === 0) return denyScope
+  const effectiveOrganizationId = scope.selectedId ?? null
 
   return {
     tenantId,
-    organizationId: scope.selectedId,
+    organizationId: effectiveOrganizationId,
     organizationIds: allowedIds,
     denyAll: false,
     where: { tenantId, ...(allowedIds ? { organizationId: { $in: allowedIds } } : {}) },

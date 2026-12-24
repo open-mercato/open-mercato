@@ -6,6 +6,7 @@ import { dataExitErasureApproveSchema, dataExitRunIdSchema } from '../../../../d
 import {
   apiError,
   hasScopeFeatures,
+  isApiKeyAuth,
   loadAccessibleRun,
   requiredFeaturesForErasureMode,
   resolveDataExitRequest,
@@ -28,6 +29,9 @@ export async function POST(req: Request, route: RouteContext) {
   const resolved = await resolveDataExitRequest(req)
   if (!resolved.ok) return resolved.response
   const { ctx } = resolved
+  if (isApiKeyAuth(ctx.auth)) {
+    return apiError('api_key_approval_forbidden', 403, { errorCode: 'data_exit.erasure.api_key_approval_forbidden' })
+  }
 
   const parsed = dataExitErasureApproveSchema.safeParse(await readJsonSafe(req, {}))
   if (!parsed.success) {
@@ -63,7 +67,7 @@ export async function POST(req: Request, route: RouteContext) {
     const result = await service.approveErasure(
       {
         actorUserId: ctx.auth.sub,
-        isApiKey: ctx.auth.isApiKey,
+        isApiKey: false,
         tenantId: run.tenantId,
         organizationId: run.organizationId ?? null,
         via: 'api',
@@ -81,6 +85,12 @@ export async function POST(req: Request, route: RouteContext) {
       return apiError('blocked', 422, { errorCode: 'data_exit.erasure.blocked', blockers: error.blockers })
     }
     if (error instanceof DataExitError) {
+      if (error.code === 'api_key_approval_forbidden') {
+        return apiError('api_key_approval_forbidden', 403, { errorCode: 'data_exit.erasure.api_key_approval_forbidden' })
+      }
+      if (error.code === 'approval_requester_unknown') {
+        return apiError('approval_requester_unknown', 403, { errorCode: 'data_exit.erasure.approval_requester_unknown' })
+      }
       if (error.code === 'self_approval_forbidden') {
         return apiError('self_approval_forbidden', 403, { errorCode: 'data_exit.erasure.self_approval_forbidden' })
       }
@@ -110,7 +120,7 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Invalid input', schema: dataExitErrorSchema },
         { status: 401, description: 'Unauthorized', schema: dataExitErrorSchema },
-        { status: 403, description: 'Self-approval forbidden or missing permissions', schema: dataExitErrorSchema },
+        { status: 403, description: 'Self-approval forbidden, API-key approval forbidden, unknown requester, or missing permissions', schema: dataExitErrorSchema },
         { status: 404, description: 'Run not found', schema: dataExitErrorSchema },
         { status: 409, description: 'plan_stale or not_pending_approval', schema: dataExitErrorSchema },
         { status: 410, description: 'Approval expired', schema: dataExitErrorSchema },

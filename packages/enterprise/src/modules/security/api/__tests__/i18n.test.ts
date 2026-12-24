@@ -2,6 +2,8 @@ const translations: Record<string, string> = {
   'security.api.errors.currentPasswordInvalid': 'La contraseña actual es incorrecta.',
   'security.api.errors.newPasswordSameAsCurrent': 'La nueva contraseña debe ser diferente de la contraseña actual.',
   'security.profile.password.form.errors.passwordPolicy': 'La contraseña no cumple los requisitos.',
+  'security.api.errors.emailOtpSetupAttemptsExhausted': 'Zbyt wiele nieudanych prób weryfikacji OTP e-mail. Poproś o nowy kod.',
+  'security.api.errors.emailOtpSetupVerificationInProgress': 'Weryfikacja konfiguracji OTP e-mail jest już w toku.',
 }
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
@@ -37,5 +39,23 @@ describe('localizeSecurityApiBody password change errors', () => {
     const issues = [{ path: ['name'], message: 'Custom validator message' }]
     const body = await localizeSecurityApiBody({ error: 'Invalid payload', issues })
     expect(body.issues).toEqual(issues)
+  })
+
+  test('translates Email OTP setup exhaustion and concurrency errors while preserving code', async () => {
+    const exhausted = await localizeSecurityApiBody({
+      error: 'Too many failed email OTP verification attempts. Request a new code.',
+      code: 'email_otp_setup_attempts_exhausted',
+    })
+    expect(exhausted).toEqual({
+      error: 'Zbyt wiele nieudanych prób weryfikacji OTP e-mail. Poproś o nowy kod.',
+      code: 'email_otp_setup_attempts_exhausted',
+    })
+
+    const concurrent = await localizeSecurityApiBody({
+      error: 'Email OTP setup verification is already in progress.',
+    })
+    expect(concurrent).toEqual({
+      error: 'Weryfikacja konfiguracji OTP e-mail jest już w toku.',
+    })
   })
 })

@@ -257,6 +257,7 @@
   "attachments.storageProviders.errors.providerRequired": "Ein Speicheranbieter ist erforderlich.",
   "attachments.storageProviders.errors.providerUnavailable": "Die Konfiguration des Speicheranbieters ist nicht verfügbar.",
   "attachments.storageProviders.errors.publicLinkExpired": "Der öffentliche Link ist abgelaufen.",
+  "attachments.storageProviders.errors.reservedPartitionDenied": "Zugriff verweigert: Diese Speicherpartition ist für die Systemnutzung reserviert.",
   "attachments.storageProviders.errors.uploadTokenInvalid": "Das Upload-Token ist ungültig oder abgelaufen.",
   "attachments.storageProviders.gcs.description": "Dateien in Google Cloud Storage-Buckets speichern.",
   "attachments.storageProviders.gcs.label": "Google Cloud-Speicher",
