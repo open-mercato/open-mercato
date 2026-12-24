@@ -21,7 +21,7 @@ const contactTypeKeySql = "coalesce(nullif(btrim(normalized_value, ?), ''), lowe
 type TypeEntryWithValue = TypeEntry & { value: string }
 type TypeOption = TypeEntry & { value: string; isDefault: boolean }
 
-async function contactTypeOrganizationIds(em: EntityManager, container: AwilixContainer, { tenantId, organizationId }: Scope) {
+export async function contactTypeOrganizationIds(em: EntityManager, container: AwilixContainer, { tenantId, organizationId }: Scope) {
   const scopedContainer = container.createScope().register('em', asValue(em))
   try {
     const hierarchy = scopedContainer.resolve<OrganizationHierarchyService>('organizationHierarchyService')
@@ -51,16 +51,6 @@ export async function hasContactTypeEntries(em: EntityManager, container: Awilix
     limit 1
   `, [scope.tenantId, organizationIds, scope.storedKind, trimCharacters, trimCharacters])
   return entries.length > 0
-}
-
-export async function loadContactTypeChain(em: EntityManager, container: AwilixContainer, scope: DictionaryScope) {
-  const organizationIds = await contactTypeOrganizationIds(em, container, scope)
-  const entries = await findWithDecryption(
-    em, CustomerDictionaryEntry,
-    { tenantId: scope.tenantId, organizationId: { $in: organizationIds }, kind: scope.storedKind },
-    undefined, { tenantId: scope.tenantId, organizationId: scope.organizationId },
-  )
-  return { organizationIds, entries: nearestContactTypeEntries(entries, organizationIds) }
 }
 
 function nearestContactTypeEntries(entries: CustomerDictionaryEntry[], organizationIds: string[]) {

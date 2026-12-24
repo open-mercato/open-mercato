@@ -114,7 +114,9 @@ function setup(...initial: CustomerDictionaryEntry[]) {
   findOne.mockImplementation(async (_em, entity, filter: Filter) => entity === Organization
     ? { id: organizationId }
     : matches(filter)[0] ?? null)
-  find.mockImplementation(async (_em, _entity, filter: Filter) => matches(filter))
+  find.mockImplementation(async (_em, _entity, filter: Filter, options?: { limit?: number }) =>
+    matches(filter).slice(0, options?.limit),
+  )
   const invalidate = jest.fn(async () => { trace.push('invalidate') })
   const container = createContainer().register({
     em: asValue({ fork }),
@@ -247,7 +249,7 @@ describe('contact-type dictionary transactions', () => {
     expect(rows.size).toBe(0)
   })
 
-  it.each(['label', 'updatedAt', 'missing', 'extra', 'shadowed ancestor'])('rejects first-create undo after %s drift without removing rows', async (drift) => {
+  it.each(['label', 'updatedAt', 'missing', 'extra', 'blank', 'shadowed ancestor'])('rejects first-create undo after %s drift without removing rows', async (drift) => {
     const { ctx, rows, trace } = setup()
     const input = { ...base, value: 'weekend' }
     const result = await create.execute(input, ctx)
@@ -257,6 +259,11 @@ describe('contact-type dictionary transactions', () => {
       case 'label': stored.label = 'Changed'; break
       case 'updatedAt': stored.updatedAt = new Date(stored.updatedAt.getTime() + 1); break
       case 'missing': rows.delete(stored.id); break
+      case 'blank': {
+        const blank = row('\t\u00a0', ancestorId)
+        rows.set(blank.id, blank)
+        break
+      }
       default: {
         const extra = drift === 'extra' ? row('extra') : row(stored.value, ancestorId)
         rows.set(extra.id, extra)
@@ -277,6 +284,48 @@ describe('contact-type dictionary transactions', () => {
     rows.set(extra.id, extra)
     await expect(create.redo!({ input, ctx, logEntry })).rejects.toMatchObject({ status: 409 })
     expect(Array.from(rows.keys())).toEqual([extra.id])
+  })
+
+  it.each(['undo', 'redo'] as const)('rejects %s of a first create with bounded reads on a large populated chain', async (replay) => {
+    const { ctx, rows, invalidate } = setup()
+    const input = { ...base, value: 'weekend' }
+    const { logEntry, undo } = await createLog(input, await create.execute(input, ctx), ctx)
+    if (replay === 'redo') await create.undo!({ input, ctx, logEntry })
+    jest.clearAllMocks()
+    for (let index = 0; index < 1_000; index++) {
+      const additional = row(`additional-${index}`, index % 2 ? organizationId : ancestorId)
+      rows.set(additional.id, additional)
+    }
+    const before = Array.from(rows.values(), (entry) => ({ ...entry }))
+
+    await expect(create[replay]!({ input, ctx, logEntry })).rejects.toMatchObject({ status: 409 })
+
+    if (replay === 'undo') {
+      const limit = 2 + undo.materializedDefaults.length
+      expect(findWithDecryption).toHaveBeenCalledTimes(1)
+      expect(findWithDecryption).toHaveBeenCalledWith(expect.anything(), CustomerDictionaryEntry, {
+        tenantId, kind: base.kind, organizationId: { $in: [organizationId, ancestorId] },
+      }, { refresh: true, limit }, { tenantId, organizationId })
+      expect(await jest.mocked(findWithDecryption).mock.results[0].value).toHaveLength(limit)
+    } else {
+      expect(findWithDecryption).not.toHaveBeenCalled()
+    }
+    expect(Array.from(rows.values())).toEqual(before)
+    expect(invalidate).not.toHaveBeenCalled()
+  })
+
+  it('replays a first create when the ancestor keys are blank and a sibling has a usable key', async () => {
+    const { ctx, rows } = setup()
+    const input = { ...base, value: 'weekend' }
+    const { logEntry, undo } = await createLog(input, await create.execute(input, ctx), ctx)
+    await create.undo!({ input, ctx, logEntry })
+    const blank = row('\t\u00a0', ancestorId)
+    const sibling = row('sibling', siblingId)
+    rows.set(blank.id, blank)
+    rows.set(sibling.id, sibling)
+
+    await expect(create.redo!({ input, ctx, logEntry })).resolves.toMatchObject({ entryId: undo.after.id })
+    expect(Array.from(rows.keys())).toEqual([blank.id, sibling.id, undo.after.id, ...undo.materializedDefaults.map(({ id }) => id)])
   })
 
   it('replays an ordinary addition to an existing chain with or without the logged defaults field', async () => {

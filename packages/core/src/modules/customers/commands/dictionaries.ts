@@ -12,7 +12,7 @@ import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacS
 import { invalidateDictionaryCache } from '../api/dictionaries/cache'
 import type { CacheStrategy } from '@open-mercato/cache'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { builtInContactTypeOptions, hasContactTypeEntries, loadContactTypeChain } from '../lib/contactPoints/typeOptions'
+import { builtInContactTypeOptions, contactTypeOrganizationIds, hasContactTypeEntries } from '../lib/contactPoints/typeOptions'
 import {
   COMPANY_CONTACT_TYPE_DICTIONARY_KIND,
   PERSON_CONTACT_TYPE_DICTIONARY_KIND,
@@ -492,11 +492,11 @@ const createDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryCreate
       if (defaults?.length) {
         const { tenantId, organizationId, kind } = after
         if (kind !== PERSON_CONTACT_TYPE_DICTIONARY_KIND && kind !== COMPANY_CONTACT_TYPE_DICTIONARY_KIND) throw await contactTypeReplayConflict()
-        const chain = await loadContactTypeChain(em, ctx.container, { tenantId, organizationId, storedKind: kind })
+        const organizationIds = await contactTypeOrganizationIds(em, ctx.container, { tenantId, organizationId })
         const expected = new Map([after, ...defaults].map((row) => [row.id, row]))
         const rows = await findWithDecryption(em, CustomerDictionaryEntry, {
-          tenantId, kind, organizationId: { $in: chain.organizationIds },
-        }, { refresh: true }, { tenantId, organizationId })
+          tenantId, kind, organizationId: { $in: organizationIds },
+        }, { refresh: true, limit: expected.size + 1 }, { tenantId, organizationId })
         if (rows.length !== expected.size || rows.some((entry) => !isDeepStrictEqual(toSnapshot(entry), expected.get(entry.id)))) {
           throw await contactTypeReplayConflict()
         }
@@ -526,8 +526,7 @@ const createDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryCreate
       let defaults: CustomerDictionaryEntry[] = []
       if (undo?.materializedDefaults?.length) {
         if (kind !== PERSON_CONTACT_TYPE_DICTIONARY_KIND && kind !== COMPANY_CONTACT_TYPE_DICTIONARY_KIND) throw await contactTypeReplayConflict()
-        const chain = await loadContactTypeChain(em, ctx.container, { tenantId, organizationId, storedKind: kind })
-        if (chain.entries.length || undo.materializedDefaults.some((row) =>
+        if (await hasContactTypeEntries(em, ctx.container, { tenantId, organizationId, storedKind: kind }) || undo.materializedDefaults.some((row) =>
           row.tenantId !== tenantId || row.organizationId !== organizationId || row.kind !== kind)) {
           throw await contactTypeReplayConflict()
         }

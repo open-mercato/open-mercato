@@ -8,8 +8,8 @@ import { COMPANY_CONTACT_TYPE_DICTIONARY_KIND, PERSON_CONTACT_TYPE_DICTIONARY_KI
 import {
   assertContactPointType,
   builtInContactTypeOptions,
+  contactTypeOrganizationIds,
   listContactPointTypeOptions,
-  loadContactTypeChain,
   resolveTypeEntries,
 } from '../typeOptions'
 
@@ -82,26 +82,17 @@ beforeEach(() => {
 })
 
 describe('contact type chain', () => {
-  it('uses the supplied transaction for the hierarchy and dictionary, and prefers the closest organization', async () => {
-    find.mockResolvedValueOnce([
-      entry('shared', 'Root value', 'root'), entry('inherited', 'Inherited', 'root'),
-      entry('shared', 'Nearest ancestor', 'middle'), entry('desk', 'Desk'),
-      entry('desk', 'Middle desk', 'middle'),
-    ])
-    const result = await loadContactTypeChain(em, container, { ...scope, storedKind: PERSON_CONTACT_TYPE_DICTIONARY_KIND })
+  it('resolves nearest-first organization IDs in the supplied transaction without hydrating entries', async () => {
+    expect(await contactTypeOrganizationIds(em, container, scope)).toEqual(['leaf', 'middle', 'root'])
     expect(hierarchy).toHaveBeenCalledWith(em)
     expect(resolveAncestorIds).toHaveBeenCalledWith(scope)
-    expect(result.organizationIds).toEqual(['leaf', 'middle', 'root'])
-    expect(find).toHaveBeenCalledWith(em, CustomerDictionaryEntry, {
-      tenantId, kind: PERSON_CONTACT_TYPE_DICTIONARY_KIND, organizationId: { $in: ['leaf', 'middle', 'root'] },
-    }, undefined, scope)
-    expect(result.entries.map(({ label }) => label)).toEqual(['Desk', 'Nearest ancestor', 'Inherited'])
+    expect(find).not.toHaveBeenCalled()
   })
 
   it('shadows ancestor entries by normalized value as the dictionary route does', async () => {
-    find.mockResolvedValueOnce([entry('Work', 'Root work', 'root'), entry('work', 'Leaf work'), entry('desk', 'Desk', 'middle')])
-    const result = await loadContactTypeChain(em, container, { ...scope, storedKind: PERSON_CONTACT_TYPE_DICTIONARY_KIND })
-    expect(result.entries.map(({ value, label }) => [value, label])).toEqual([['work', 'Leaf work'], ['desk', 'Desk']])
+    stored(entry('Work', 'Root work', 'root'), entry('work', 'Leaf work'), entry('desk', 'Desk', 'middle'))
+    const result = await listContactPointTypeOptions(em, container, parent)
+    expect(result.items.map(({ value, label }) => [value, label])).toEqual([['work', 'Leaf work'], ['desk', 'Desk']])
   })
 
   it('refuses a missing organization without substituting defaults', async () => {
