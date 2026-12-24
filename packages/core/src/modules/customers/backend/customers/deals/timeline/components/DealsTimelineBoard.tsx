@@ -68,7 +68,7 @@ import type { DealTimelineSavedView } from '../../../../../lib/dealsTimelineSave
 import {
   fetchAssignableStaffMembers,
   type AssignableStaffMember,
-} from '../../../../../components/detail/assignableStaff'
+} from '@open-mercato/core/modules/customers/lib/assignableStaff'
 import { FilterBarRow } from '../../pipeline/components/FilterBarRow'
 import { StatusFilterPopover } from '../../pipeline/components/StatusFilterPopover'
 import { PipelineFilterPopover } from '../../pipeline/components/PipelineFilterPopover'

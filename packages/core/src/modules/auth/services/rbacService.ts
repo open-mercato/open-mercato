@@ -207,6 +207,7 @@ type FeatureOrganizationRoleGrant = {
 
 type FeatureOrganizationGrants =
   | { kind: 'none' }
+  | { kind: 'global_super_admin' }
   | { kind: 'api_key'; organizationId: string | null; ownerId: string | null; roleGrants: FeatureOrganizationRoleGrant[] }
   | { kind: 'user_acl'; isSuperAdmin: boolean; features: string[]; organizations: string[] | null }
   | { kind: 'roles'; roleGrants: FeatureOrganizationRoleGrant[] }
@@ -228,6 +229,7 @@ function isFeatureOrganizationGrants(value: unknown): value is FeatureOrganizati
   const record = value as Record<string, unknown>
   switch (record.kind) {
     case 'none':
+    case 'global_super_admin':
       return true
     case 'api_key':
       return (record.organizationId === null || typeof record.organizationId === 'string')
@@ -1345,19 +1347,13 @@ export class RbacService {
     scopes: readonly (FeatureOrganizationCandidate | null)[],
   ): Promise<Map<string | null, AclData>> {
     if (!scopes.length) return new Map()
-    if (!userId.startsWith('api_key:')) {
-      const em = this.em.fork()
-      const user = await findOneWithDecryption(
-        em, User, { id: userId }, {}, { tenantId: null, organizationId: null },
-      )
-      if (user && await this.isGlobalSuperAdmin(em, userId, user.tenantId ?? null)) {
-        return new Map(scopes.map((scope) => [
-          scope?.id ?? null, { isSuperAdmin: true, features: ['*'], organizations: null },
-        ]))
-      }
-    }
 
     const grants = await this.loadFeatureOrganizationGrants(userId, tenantId)
+    if (grants.kind === 'global_super_admin') {
+      return new Map(scopes.map((scope) => [
+        scope?.id ?? null, { isSuperAdmin: true, features: ['*'], organizations: null },
+      ]))
+    }
     if (grants.kind === 'none') return new Map()
     if (grants.kind === 'user_acl') {
       const hasGlobalScope = grants.organizations === null || grants.organizations.includes('__all__')
@@ -1432,6 +1428,36 @@ export class RbacService {
     )
   }
 
+  async resolveFeatureOrganizationAccessWithEntityManager(
+    em: EntityManager,
+    userId: string,
+    required: readonly string[],
+    input: { tenantId: string | null },
+  ): Promise<FeatureOrganizationAccess> {
+    return runWithSealedReadsKept(
+      () => this.resolveFeatureOrganizationAccessWithEmAndSealedReads(em, userId, required, input),
+      { driverOutage: true },
+    )
+  }
+
+  private async resolveFeatureOrganizationAccessWithEmAndSealedReads(
+    em: EntityManager,
+    userId: string,
+    required: readonly string[],
+    input: { tenantId: string | null },
+  ): Promise<FeatureOrganizationAccess> {
+    const allowAll = (organizations: readonly FeatureOrganizationCandidate[]) =>
+      normalizeFeatureOrganizationCandidates(organizations).map((organization) => organization.id)
+    const denyAll = () => []
+    if (!required.length) return { unrestricted: true, filterOrganizationIds: allowAll }
+    if (!input.tenantId) return { unrestricted: false, filterOrganizationIds: denyAll }
+
+    const { grants } = await this.queryFeatureOrganizationGrantsWithEntityManager(em, userId, input.tenantId, undefined, false)
+    return this.evaluateFeatureOrganizationGrants(grants, required, input, (ownerId) =>
+      this.resolveFeatureOrganizationAccessWithEmAndSealedReads(em, ownerId, required, input),
+    )
+  }
+
   private async resolveFeatureOrganizationAccessWithSealedReads(
     userId: string,
     required: readonly string[],
@@ -1442,30 +1468,33 @@ export class RbacService {
     const denyAll = () => []
     if (!required.length) return { unrestricted: true, filterOrganizationIds: allowAll }
     if (!input.tenantId) return { unrestricted: false, filterOrganizationIds: denyAll }
-    if (!userId.startsWith('api_key:')) {
-      let globalSuperAdmin = this.globalSuperAdminCache.get(userId)
-      if (globalSuperAdmin === undefined) {
-        const em = this.em.fork()
-        const user = await findOneWithDecryption(
-          em, User, { id: userId }, {}, { tenantId: null, organizationId: null },
-        )
-        globalSuperAdmin = !!user && await this.isGlobalSuperAdmin(em, userId, user.tenantId ?? null)
-      }
-      if (
-        globalSuperAdmin
-        && authorizeFeatures(required, { grantedFeatures: ['*'], unrestricted: true })
-      ) {
-        return { unrestricted: true, filterOrganizationIds: allowAll }
-      }
-    }
 
     const grants = await this.loadFeatureOrganizationGrants(userId, input.tenantId)
+    return this.evaluateFeatureOrganizationGrants(grants, required, input, (ownerId) =>
+      this.resolveFeatureOrganizationAccess(ownerId, required, input),
+    )
+  }
+
+  private async evaluateFeatureOrganizationGrants(
+    grants: FeatureOrganizationGrants,
+    required: readonly string[],
+    _input: { tenantId: string | null },
+    resolveOwnerAccess: (ownerId: string) => Promise<FeatureOrganizationAccess>,
+  ): Promise<FeatureOrganizationAccess> {
+    const allowAll = (organizations: readonly FeatureOrganizationCandidate[]) =>
+      normalizeFeatureOrganizationCandidates(organizations).map((organization) => organization.id)
+    const denyAll = () => []
     if (grants.kind === 'none') return { unrestricted: false, filterOrganizationIds: denyAll }
+    if (grants.kind === 'global_super_admin') {
+      return authorizeFeatures(required, { grantedFeatures: ['*'], unrestricted: true })
+        ? { unrestricted: true, filterOrganizationIds: allowAll }
+        : { unrestricted: false, filterOrganizationIds: denyAll }
+    }
 
     if (grants.kind === 'api_key') {
       const keyOrganizationId = grants.organizationId
       const ownerAccess = grants.ownerId
-        ? await this.resolveFeatureOrganizationAccess(grants.ownerId, required, input)
+        ? await resolveOwnerAccess(grants.ownerId)
         : { unrestricted: true, filterOrganizationIds: allowAll }
       const unrestricted = keyOrganizationId === null
         && ownerAccess.unrestricted
@@ -1532,7 +1561,7 @@ export class RbacService {
     userId: string,
     tenantId: string,
   ): Promise<FeatureOrganizationGrants> {
-    const cacheKey = `rbac:feature-organizations:scoped-admin-v1:${userId}:${tenantId}`
+    const cacheKey = `rbac:feature-organizations:scoped-admin-v2:${userId}:${tenantId}`
     const key = userId.startsWith('api_key:')
       ? await this.em.fork().findOne(ApiKey, { id: userId.slice('api_key:'.length), deletedAt: null })
       : undefined
@@ -1541,12 +1570,19 @@ export class RbacService {
       const cached = await this.cache.get(cacheKey)
       if (isFeatureOrganizationGrants(cached)) return cached
     }
-    const grants = await this.queryFeatureOrganizationGrants(userId, tenantId, key)
+    const { grants, homeTenantId } = await this.queryFeatureOrganizationGrantsWithEntityManager(
+      this.em.fork(),
+      userId,
+      tenantId,
+      key,
+      true,
+    )
     if (this.cache && cacheable) {
       await this.cache.set(cacheKey, grants, {
         ttl: this.cacheTtlMs,
         tags: [
           ...this.buildCacheTags(userId, { tenantId, organizationId: null }),
+          ...(homeTenantId && homeTenantId !== tenantId ? [this.getTenantTag(homeTenantId)] : []),
           ...(grants.kind === 'api_key' && grants.ownerId ? [this.getUserTag(grants.ownerId)] : []),
         ],
       })
@@ -1554,12 +1590,13 @@ export class RbacService {
     return grants
   }
 
-  private async queryFeatureOrganizationGrants(
+  private async queryFeatureOrganizationGrantsWithEntityManager(
+    em: EntityManager,
     userId: string,
     tenantId: string,
     knownApiKey?: ApiKey | null,
-  ): Promise<FeatureOrganizationGrants> {
-    const em = this.em.fork()
+    useCache = false,
+  ): Promise<{ grants: FeatureOrganizationGrants; homeTenantId: string | null }> {
     if (userId.startsWith('api_key:')) {
       const apiKeyId = userId.slice('api_key:'.length)
       const key = knownApiKey === undefined
@@ -1570,21 +1607,21 @@ export class RbacService {
         || (key.expiresAt && key.expiresAt.getTime() < Date.now())
         || (key.tenantId && key.tenantId !== tenantId)
       ) {
-        return { kind: 'none' }
+        return { grants: { kind: 'none' }, homeTenantId: null }
       }
 
       if (key.sessionUserId) {
-        if (key.tenantId !== tenantId) return { kind: 'none' }
+        if (key.tenantId !== tenantId) return { grants: { kind: 'none' }, homeTenantId: null }
         const owner = await findOneWithDecryption(em, User, {
           id: key.sessionUserId,
           tenantId,
           deletedAt: null,
         }, undefined, { tenantId, organizationId: null })
-        if (!owner) return { kind: 'none' }
+        if (!owner) return { grants: { kind: 'none' }, homeTenantId: null }
       }
 
       const roleIds = await resolveApiKeyRoleIds(em, key, tenantId)
-      if (!roleIds.length) return { kind: 'none' }
+      if (!roleIds.length) return { grants: { kind: 'none' }, homeTenantId: null }
       const roleAcls = await em.find(RoleAcl, {
         tenantId,
         deletedAt: null,
@@ -1594,17 +1631,24 @@ export class RbacService {
         ? key.organizationId.trim()
         : null
       return {
-        kind: 'api_key',
-        organizationId: keyOrganizationId,
-        ownerId: key.sessionUserId ?? null,
-        roleGrants: roleAcls.map(toFeatureOrganizationRoleGrant),
+        grants: {
+          kind: 'api_key',
+          organizationId: keyOrganizationId,
+          ownerId: key.sessionUserId ?? null,
+          roleGrants: roleAcls.map(toFeatureOrganizationRoleGrant),
+        },
+        homeTenantId: null,
       }
     }
 
     const user = await findOneWithDecryption(
       em, User, { id: userId }, {}, { tenantId: null, organizationId: null },
     )
-    if (!user) return { kind: 'none' }
+    if (!user) return { grants: { kind: 'none' }, homeTenantId: null }
+    const homeTenantId = user.tenantId ?? null
+    if (await this.isGlobalSuperAdmin(em, userId, homeTenantId, useCache)) {
+      return { grants: { kind: 'global_super_admin' }, homeTenantId }
+    }
 
     const userAcl = await em.findOne(
       UserAcl,
@@ -1613,10 +1657,13 @@ export class RbacService {
     )
     if (userAcl) {
       return {
-        kind: 'user_acl',
-        isSuperAdmin: user.tenantId === tenantId && userAcl.isSuperAdmin === true,
-        features: Array.isArray(userAcl.featuresJson) ? [...userAcl.featuresJson] : [],
-        organizations: Array.isArray(userAcl.organizationsJson) ? [...userAcl.organizationsJson] : null,
+        grants: {
+          kind: 'user_acl',
+          isSuperAdmin: user.tenantId === tenantId && userAcl.isSuperAdmin === true,
+          features: Array.isArray(userAcl.featuresJson) ? [...userAcl.featuresJson] : [],
+          organizations: Array.isArray(userAcl.organizationsJson) ? [...userAcl.organizationsJson] : null,
+        },
+        homeTenantId,
       }
     }
 
@@ -1630,7 +1677,7 @@ export class RbacService {
     const roleIds = Array.from(new Set(links
       .map((link) => link.role?.id)
       .filter((roleId): roleId is string => typeof roleId === 'string' && roleId.length > 0)))
-    if (!roleIds.length) return { kind: 'none' }
+    if (!roleIds.length) return { grants: { kind: 'none' }, homeTenantId }
 
     const roleAcls = await em.find(RoleAcl, {
       tenantId,
@@ -1638,11 +1685,14 @@ export class RbacService {
       role: { $in: roleIds, deletedAt: null },
     })
     return {
-      kind: 'roles',
-      roleGrants: roleAcls.map((acl) => ({
-        ...toFeatureOrganizationRoleGrant(acl),
-        isSuperAdmin: user.tenantId === tenantId && acl.isSuperAdmin === true,
-      })),
+      grants: {
+        kind: 'roles',
+        roleGrants: roleAcls.map((acl) => ({
+          ...toFeatureOrganizationRoleGrant(acl),
+          isSuperAdmin: user.tenantId === tenantId && acl.isSuperAdmin === true,
+        })),
+      },
+      homeTenantId,
     }
   }
 

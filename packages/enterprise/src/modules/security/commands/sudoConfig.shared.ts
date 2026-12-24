@@ -8,9 +8,12 @@ import type { SudoConfigUpdateInput } from '../data/validators'
 import type { SudoChallengeService } from '../services/SudoChallengeService'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+import { resolveIsSuperAdmin } from '@open-mercato/core/modules/auth/lib/tenantAccess'
 import { SudoChallengeConfig, type ChallengeMethod } from '../data/entities'
-import { sudoConfigMutationCriteria, type SudoAuthScope } from '../lib/sudo-config-scope'
+import { resolveAllowedFeatureOrganizationIds } from '../lib/feature-organization-scope'
+import type { SudoAuthScope } from '../lib/sudo-config-scope'
+
+const SUDO_MANAGE_FEATURE_SETS = [['security.sudo.manage']] as const
 
 export type SudoConfigUndoSnapshot = {
   id: string
@@ -81,18 +84,27 @@ export function buildSudoAuthScopeFromAuth(auth: AuthContext | null | undefined)
 export async function resolveSudoWriteScope(ctx: CommandRuntimeContext): Promise<SudoAuthScope> {
   const scope = buildSudoAuthScopeFromAuth(ctx.auth)
   const userId = ctx.auth?.sub
-  if (scope.isSuperAdmin || !scope.tenantId || !userId) return scope
-  const rbacService = ctx.container.resolve<RbacService>('rbacService')
-  const acl = await rbacService.loadAcl(userId, {
+  if (!userId) {
+    return { tenantId: scope.tenantId, organizationId: null, isSuperAdmin: false, allowedOrganizationIds: [] }
+  }
+  if (await resolveIsSuperAdmin({ auth: ctx.auth, container: ctx.container })) {
+    return { ...scope, isSuperAdmin: true }
+  }
+  if (!scope.tenantId) {
+    return { tenantId: null, organizationId: null, isSuperAdmin: false, allowedOrganizationIds: [] }
+  }
+  const allowedOrganizationIds = await resolveAllowedFeatureOrganizationIds(
+    ctx.container,
+    userId,
+    scope.tenantId,
+    SUDO_MANAGE_FEATURE_SETS,
+  )
+  return {
     tenantId: scope.tenantId,
-    organizationId: scope.organizationId ?? null,
-  })
-  if (acl?.isSuperAdmin === true) return { ...scope, isSuperAdmin: true }
-  const organizations = Array.isArray(acl?.organizations)
-    ? acl.organizations.filter((value): value is string => typeof value === 'string' && value.length > 0)
-    : null
-  const unrestricted = organizations === null || organizations.includes('__all__')
-  return { ...scope, allowedOrganizationIds: unrestricted ? null : organizations }
+    organizationId: null,
+    isSuperAdmin: false,
+    allowedOrganizationIds,
+  }
 }
 
 export function parseSudoConfigCommandInput<T>(schema: ZodType<T>, input: unknown): T {
@@ -102,12 +114,9 @@ export function parseSudoConfigCommandInput<T>(schema: ZodType<T>, input: unknow
 }
 
 export async function captureSudoConfigBeforeWrite(ctx: CommandRuntimeContext, id: string) {
-  const where = sudoConfigMutationCriteria(id, await resolveSudoWriteScope(ctx))
-  const notFound = () => new CrudHttpError(404, { error: 'Sudo configuration not found' })
-  if (!where) throw notFound()
-  const em = ctx.container.resolve<EntityManager>('em')
-  const config = await em.findOne(SudoChallengeConfig, where)
-  if (!config) throw notFound()
+  const service = ctx.container.resolve<SudoChallengeService>('sudoChallengeService')
+  const config = await service.findWritableConfig(id, await resolveSudoWriteScope(ctx))
+  if (!config) throw new CrudHttpError(404, { error: 'Sudo configuration not found' })
   return { before: captureSudoConfigSnapshot(config) }
 }
 

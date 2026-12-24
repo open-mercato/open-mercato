@@ -887,17 +887,25 @@ const updateDraftCommand: CommandHandler<unknown, { ok: true; id: string }> = {
       }
     }
 
-    if (
-      isSending &&
-      input.actionData === undefined &&
-      resolveMessageActionData(message)?.actions.some((action) =>
-        action.href != null && sanitizeMessageActionHref(action.href) == null,
-      )
-    ) {
-      const { translate } = await resolveTranslations()
-      throw new CrudHttpError(409, {
-        error: translate('messages.errors.actionLinkUnavailable', 'This action link is unavailable.'),
-      })
+    if ((isSending || isScheduling) && input.actionData === undefined) {
+      const storedActions = resolveMessageActionData(message)?.actions ?? []
+      if (storedActions.some((action) => action.commandId != null)) {
+        const { translate } = await resolveTranslations()
+        throw new CrudHttpError(409, {
+          error: translate('messages.errors.actionCommandNotAllowed', 'Action command is not allowed'),
+        })
+      }
+      if (
+        isSending &&
+        storedActions.some((action) =>
+          action.href != null && sanitizeMessageActionHref(action.href) == null,
+        )
+      ) {
+        const { translate } = await resolveTranslations()
+        throw new CrudHttpError(409, {
+          error: translate('messages.errors.actionLinkUnavailable', 'This action link is unavailable.'),
+        })
+      }
     }
 
     const nextMessageType = input.type ?? message.type
@@ -1721,9 +1729,9 @@ const deleteForActorCommand: CommandHandler<unknown, { ok: true; executed: Messa
     const message = await requireMessageById(em, input, input.messageId)
     const isAuthor = message.senderUserId === input.userId
       && !(await isTechnicalSenderMessage(ctx.container, em, input, message))
-    let recipient = await claimRecipientDelete(em, input.messageId, input.userId)
+    let recipient = message.isDraft ? null : await claimRecipientDelete(em, input.messageId, input.userId)
     const channelScope = { tenantId: input.tenantId, organizationId: input.organizationId, userId: input.userId }
-    const state = !recipient && !isAuthor
+    const state = !message.isDraft && !recipient && !isAuthor
       ? await ensureChannelInboxRecipient(ctx.container, em, channelScope, input.messageId, 'read')
       : null
     if (state) {
@@ -1755,7 +1763,9 @@ const deleteForActorCommand: CommandHandler<unknown, { ok: true; executed: Messa
       }
     }
     if (isAuthor) {
-      const recipientRows = await em.find(MessageRecipient, { messageId: input.messageId })
+      const recipientRows = message.isDraft
+        ? []
+        : await em.find(MessageRecipient, { messageId: input.messageId })
       const messageDeletedAtBefore = toIso(message.deletedAt)
       message.deletedAt = new Date()
       await em.flush()

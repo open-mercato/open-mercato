@@ -14,6 +14,7 @@
   "assisted_selling.errors.invalid_thread_id": "Ungültige Unterhaltungs-ID",
   "assisted_selling.errors.list_failed": "Die Verkaufsgespräche konnten nicht geladen werden.",
   "assisted_selling.errors.load_failed": "Die Einstellungen für die unterstützte Verkaufsberatung konnten nicht geladen werden.",
+  "assisted_selling.errors.message_too_long": "Die Nachricht darf maximal {max} Zeichen enthalten.",
   "assisted_selling.errors.organization_scope_unavailable": "Ihr Organisationszugriff konnte nicht geprüft werden. Bitte versuchen Sie es später erneut.",
   "assisted_selling.errors.save_failed": "Die Einstellungen für die unterstützte Verkaufsberatung konnten nicht gespeichert werden.",
   "assisted_selling.errors.store_not_found": "Shop nicht gefunden",
