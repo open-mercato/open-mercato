@@ -239,6 +239,42 @@ describeWithPostgres('customer group membership scope on PostgreSQL', () => {
     })).resolves.toBe(2)
   })
 
+  it('counts out-of-scope members across descendant groups and multi-group lists', async () => {
+    const writer = orm.em.fork()
+    const parent = await createGroup(writer)
+    const child = writer.create(CustomerGroup, {
+      tenantId: parent.tenantId, code: randomUUID(), name: 'Child', kind: 'b2b', priority: 10, parentId: parent.id,
+    })
+    const sibling = writer.create(CustomerGroup, {
+      tenantId: parent.tenantId, code: randomUUID(), name: 'Sibling', kind: 'b2b', priority: 20,
+    })
+    await writer.flush()
+    const orgA = randomUUID()
+    const orgB = randomUUID()
+    const customerA = randomUUID()
+    const customerB = randomUUID()
+    await writer.execute(
+      'insert into customer_entities values (?, ?, ?, null), (?, ?, ?, null)',
+      [customerA, parent.tenantId, orgA, customerB, parent.tenantId, orgB],
+    )
+    writer.create(CustomerGroupMembership, { tenantId: parent.tenantId, groupId: child.id, customerId: customerA })
+    writer.create(CustomerGroupMembership, { tenantId: parent.tenantId, groupId: sibling.id, customerId: customerB })
+    await writer.flush()
+
+    // Parent has no direct members, but its child holds Org A's customer.
+    await expect(countGroupMembershipsOutsideScope(writer, parent.id, {
+      tenantId: parent.tenantId, organizationIds: [orgB],
+    })).resolves.toBe(1)
+    // Sibling alone only holds Org B's customer.
+    await expect(countGroupMembershipsOutsideScope(writer, sibling.id, {
+      tenantId: parent.tenantId, organizationIds: [orgB],
+    })).resolves.toBe(0)
+    // Passing an array (reorder) catches out-of-scope members on any listed group or its descendants.
+    await expect(countGroupMembershipsOutsideScope(writer, [sibling.id, parent.id], {
+      tenantId: parent.tenantId, organizationIds: [orgB],
+    })).resolves.toBe(1)
+  })
+
   it('deletes and restores group terms and memberships in the command transaction', async () => {
     const writer = orm.em.fork()
     const group = await createGroup(writer)
