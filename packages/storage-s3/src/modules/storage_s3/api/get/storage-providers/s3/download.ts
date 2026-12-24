@@ -2,7 +2,10 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { resolveStorageProviderRequest } from '@open-mercato/core/modules/attachments/lib/storage-provider-http'
+import {
+  isReservedStoragePath,
+  resolveStorageProviderRequest,
+} from '@open-mercato/core/modules/attachments/lib/storage-provider-http'
 import {
   buildAttachmentContentDisposition,
   canRenderInlineAttachment,
@@ -27,6 +30,13 @@ export async function GET(req: Request) {
   const key = new URL(req.url).searchParams.get('key')
   if (!key) {
     return NextResponse.json({ error: t('storage_s3.errors.keyRequired', 'key query param is required') }, { status: 400 })
+  }
+
+  if (isReservedStoragePath(key)) {
+    return NextResponse.json(
+      { error: t('storage_s3.errors.reservedPartitionDenied', 'Access denied: this storage partition is reserved for system use.') },
+      { status: 403 },
+    )
   }
 
   if (!isS3KeyAddressableByScope(key, scope.organizationId, scope.tenantId)) {

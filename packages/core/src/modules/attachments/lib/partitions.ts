@@ -12,12 +12,15 @@ export type AttachmentPartitionSeed = {
   isPublic?: boolean
 }
 
-export const FORM_LOGO_PARTITION_CODE = 'formLogos'
-export const DATA_EXIT_PARTITION_CODE = 'data_exit'
-export const RESERVED_SYSTEM_PARTITION_CODES = new Set<string>([
+export {
   FORM_LOGO_PARTITION_CODE,
   DATA_EXIT_PARTITION_CODE,
-])
+  RESERVED_SYSTEM_PARTITION_CODES,
+  isReservedSystemPartitionCode,
+  extractPartitionCandidatesFromStoragePath,
+  isReservedStoragePath,
+  hasReservedStoragePartitionTarget,
+} from './reserved-partitions'
 
 export const DEFAULT_ATTACHMENT_PARTITIONS: AttachmentPartitionSeed[] = [
   {

@@ -20,6 +20,8 @@ import {
 import {
   STORAGE_PROVIDERS_OPENAPI_TAG,
   StorageUploadBodyTooLargeError,
+  createReservedPartitionDeniedResponse,
+  hasReservedStoragePartitionTarget,
   mapStorageProviderHttpError,
   readBoundedStorageUploadBody,
 } from '../../../../../../lib/storage-provider-http'
@@ -69,6 +71,15 @@ export async function PUT(req: Request, ctx: RouteContext) {
       { error: t('attachments.storageProviders.errors.uploadTokenInvalid', 'Upload token is invalid or expired.') },
       { status: 410 },
     )
+  }
+  if (
+    hasReservedStoragePartitionTarget({
+      namespace: reservation.partitionCode,
+      key: reservation.storagePath,
+    })
+  ) {
+    await quotaService.release(reservation.id, reservation.leaseToken).catch(() => undefined)
+    return createReservedPartitionDeniedResponse(t)
   }
 
   const declaredLengthHeader = req.headers.get('content-length')
@@ -187,6 +198,7 @@ export const openApi: OpenApiRouteDoc = {
       responses: [{ status: 200, description: 'Upload completed', schema: z.record(z.string(), z.unknown()) }],
       errors: [
         { status: 400, description: 'Blocked file type or invalid payload', schema: z.object({ error: z.string() }) },
+        { status: 403, description: 'Reserved storage partition denied', schema: z.object({ error: z.string(), code: z.string().optional() }) },
         { status: 410, description: 'Invalid or expired upload token', schema: z.object({ error: z.string() }) },
         { status: 413, description: 'Reserved upload size exceeded', schema: z.object({ error: z.string() }) },
       ],
