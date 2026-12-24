@@ -12,4 +12,4 @@ kind: compatibility-record
 - **`hasAnyWmsInventoryData` deprecation (§3):** Retained in `@open-mercato/core/modules/wms/lib/inventoryRead` and marked `@deprecated Use ResponseEnricher.presenceGuard instead. earliest-removal=0.14.0`. Documented in `upgrade-notes/unreleased/2026-12-23-deprecate-has-any-wms-inventory-data.md`.
 - **Database index (§8 — non-breaking):** Adds retry-safe non-transactional `sync_external_id_mappings_org_tenant_idx` via `DROP INDEX CONCURRENTLY IF EXISTS` + `CREATE INDEX CONCURRENTLY`.
 
-See the [specification](../../.ai/specs/2026-12-23-enricher-presence-guard.md) (PR #14143) for architecture, risk register, and rollback behavior.
+See the [specification (PR #14143)](https://github.com/open-mercato/open-mercato/pull/14143) for architecture, risk register, and rollback behavior.
