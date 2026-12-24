@@ -315,6 +315,78 @@ describe('workflow-level error handler — execution', () => {
     executeWorkflowSpy.mockRestore()
   })
 
+  test('inherits the canonical event-trigger marker from the failed instance', async () => {
+    const definition = makeDefinition({ workflowId: 'oops-handler' })
+    const instance = makeInstance({
+      metadata: { initiatedBy: 'trigger:deal-created', labels: { trigger_id: 'deal-created' } },
+    })
+    const em = makeEm(definition, instance)
+    const container = { resolve: jest.fn() } as unknown as jest.Mocked<AwilixContainer>
+
+    const startWorkflowSpy = jest
+      .spyOn(workflowExecutor, 'startWorkflow')
+      .mockResolvedValue({ id: handlerInstanceId } as WorkflowInstance)
+    const executeWorkflowSpy = jest
+      .spyOn(workflowExecutor, 'executeWorkflow')
+      .mockResolvedValue({ status: 'COMPLETED', events: [], executionTime: 0 } as never)
+
+    await runWorkflowErrorHandler(em, container, {
+      kind: 'workflow_error_handler',
+      workflowInstanceId: testInstanceId,
+      handlerWorkflowId: 'oops-handler',
+      failedStepId: 'risky',
+      error: 'boom',
+      contextSnapshot: { orderId: 'ord-1' },
+      depth: 1,
+      tenantId: testTenantId,
+      organizationId: testOrgId,
+    })
+
+    expect(startWorkflowSpy).toHaveBeenCalledWith(
+      em,
+      expect.objectContaining({
+        metadata: expect.objectContaining({ initiatedBy: 'trigger:deal-created' }),
+      }),
+      container,
+    )
+    expect(executeWorkflowSpy).toHaveBeenCalledWith(em, container, handlerInstanceId)
+
+    startWorkflowSpy.mockRestore()
+    executeWorkflowSpy.mockRestore()
+  })
+
+  test.each([
+    ['mismatched', 'victim-user'],
+    ['missing', undefined],
+  ] as const)('refuses a queued handler when the event-labelled parent has a %s initiator', async (_label, initiatedBy) => {
+    const definition = makeDefinition({ workflowId: 'oops-handler' })
+    const instance = makeInstance({
+      metadata: { initiatedBy, labels: { trigger_id: 'deal-created' } },
+    })
+    const em = makeEm(definition, instance)
+    const container = { resolve: jest.fn() } as unknown as jest.Mocked<AwilixContainer>
+    const startWorkflowSpy = jest.spyOn(workflowExecutor, 'startWorkflow')
+    const executeWorkflowSpy = jest.spyOn(workflowExecutor, 'executeWorkflow')
+
+    await expect(runWorkflowErrorHandler(em, container, {
+      kind: 'workflow_error_handler',
+      workflowInstanceId: testInstanceId,
+      handlerWorkflowId: 'oops-handler',
+      failedStepId: 'risky',
+      error: 'boom',
+      contextSnapshot: { orderId: 'ord-1' },
+      depth: 1,
+      tenantId: testTenantId,
+      organizationId: testOrgId,
+    })).rejects.toThrow('Untrusted legacy event-triggered workflow identity')
+
+    expect(startWorkflowSpy).not.toHaveBeenCalled()
+    expect(executeWorkflowSpy).not.toHaveBeenCalled()
+
+    startWorkflowSpy.mockRestore()
+    executeWorkflowSpy.mockRestore()
+  })
+
   test('refuses to start a handler for an instance outside the job scope', async () => {
     const em = makeEm(makeDefinition({ workflowId: 'oops-handler' }), makeInstance())
     const container = { resolve: jest.fn() } as unknown as jest.Mocked<AwilixContainer>
