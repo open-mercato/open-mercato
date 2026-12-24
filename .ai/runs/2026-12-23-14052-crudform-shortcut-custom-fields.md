@@ -67,4 +67,5 @@ Ctrl/Cmd+Enter submits a `CrudForm` whenever its Save button can, also while cus
 
 - [x] 5.1 Merge `main` at `4ef408867c`, keep its `formReadOnlyRef` check in `requestSubmit` — f9813f280b
 - [x] 5.2 Run the full validation gate on the merged tree — f9813f280b
-- [ ] 5.3 Review the merged head
+  - Root `yarn test` exits 1 in this worktree only: `TC-DOCS-GDPR-001` finds leftover folders of two packages removed in #14128. In a clean checkout of `f9813f280b`, all 43 docs tests pass.
+- [x] 5.3 Review the merged head — e4ce807a16
