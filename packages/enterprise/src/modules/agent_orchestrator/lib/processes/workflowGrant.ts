@@ -106,7 +106,7 @@ export async function authorizeProcessWorkflowGrant(
   const userId = ctx.auth?.sub ?? null
   const tenantId = params.scope?.tenantId ?? ctx.auth?.tenantId ?? null
   const organizationId = params.scope?.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
-  if (!userId) {
+  if (!userId || !tenantId || !organizationId) {
     return {
       status: 403,
       body: {

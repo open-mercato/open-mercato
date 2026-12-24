@@ -226,7 +226,10 @@ async function materializeProcessWorkflow(
               'agent_orchestrator.errors.workflowsModuleDisabled',
               'Workflows module is not enabled',
             )
-          : 'A workflow with the generated id already exists and is owned by someone else.',
+          : await translatedProcessError(
+              'agent_orchestrator.errors.workflowOwnedByOther',
+              'A workflow with the generated id already exists and is owned by someone else.',
+            ),
     })
   }
 }
@@ -467,10 +470,12 @@ const crud = makeCrudRoute<
       const nextDescription = input.description !== undefined ? input.description ?? null : row.description
       const nextMilestones = input.milestones !== undefined ? input.milestones : (row.milestones ?? [])
       const nextEnabled = input.enabled !== undefined ? input.enabled : row.enabled
-      // Fork a dedicated EM for workflow-peer queries/writes so `upsertOwnedDefinition`'s
-      // flush stays isolated from `ProcessDefinition`'s unit of work until all
-      // authorization and materialization checks pass.
-      const workflowEm = (ctx.container.resolve('em') as EntityManager).fork()
+      // Fork a dedicated EM enrolled in the enclosing transaction so
+      // `upsertOwnedDefinition`'s flush stays isolated from `ProcessDefinition`'s
+      // unit of work while committing or rolling back both tables atomically.
+      const workflowEm = (ctx.container.resolve('em') as EntityManager).fork({
+        keepTransactionContext: true,
+      })
       const { resolvedGrantedFeatures } = await authorizeProcessWrite(ctx, workflowEm, {
         processDefinitionId: row.id,
         processCreatedBy: row.createdBy ?? null,

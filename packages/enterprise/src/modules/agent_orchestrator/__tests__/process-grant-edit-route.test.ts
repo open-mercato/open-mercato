@@ -134,8 +134,9 @@ function setupHarness(options: {
     },
   )
 
+  const forkSpy = jest.fn(() => em)
   const em = {
-    fork: () => em,
+    fork: forkSpy,
     transactional: async <T,>(cb: () => Promise<T>) => cb(),
     findOne: jest.fn(async () => processRow),
   }
@@ -192,7 +193,7 @@ function setupHarness(options: {
     },
   })
 
-  return { processRow, rbacService, upsertOwnedDefinition, createOrmEntity, persistFlush }
+  return { processRow, rbacService, upsertOwnedDefinition, createOrmEntity, persistFlush, forkSpy }
 }
 
 beforeEach(() => {
@@ -317,7 +318,7 @@ describe('PUT/POST /api/agent_orchestrator/processes — single-agent grant edit
   })
 
   it('returns 200 when an editor with grant_features and all granted features swaps the agent', async () => {
-    const { upsertOwnedDefinition } = setupHarness({
+    const { upsertOwnedDefinition, forkSpy } = setupHarness({
       actorUserId: MANAGER_ID,
       actorFeatures: [
         'agent_orchestrator.processes.manage',
@@ -341,6 +342,7 @@ describe('PUT/POST /api/agent_orchestrator/processes — single-agent grant edit
     )
 
     expect(res.status).toBe(200)
+    expect(forkSpy).toHaveBeenCalledWith({ keepTransactionContext: true })
     expect(upsertOwnedDefinition).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({
