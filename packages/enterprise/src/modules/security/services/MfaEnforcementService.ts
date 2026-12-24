@@ -131,6 +131,7 @@ export type MfaEnforcementAuthScope = {
   tenantId: string | null
   organizationId?: string | null
   isSuperAdmin?: boolean
+  allowedOrganizationIds?: readonly string[] | null
 }
 
 export class MfaEnforcementServiceError extends Error {
@@ -677,6 +678,38 @@ export class MfaEnforcementService {
     }
   }
 
+  private assertScopedOrganizationAccess(
+    targetScope: EnforcementScope,
+    targetOrganizationId: string | null,
+    scope: MfaEnforcementAuthScope,
+  ): void {
+    if (scope.allowedOrganizationIds !== undefined) {
+      if (scope.allowedOrganizationIds === null) return
+      if (targetScope === EnforcementScope.TENANT) {
+        throw new MfaEnforcementServiceError(
+          'Tenant-wide security settings require access to all organizations.',
+          403,
+        )
+      }
+      if (
+        targetScope === EnforcementScope.ORGANISATION
+        && (!targetOrganizationId || !scope.allowedOrganizationIds.includes(targetOrganizationId))
+      ) {
+        throw new MfaEnforcementServiceError('Insufficient scope for enforcement policy', 403)
+      }
+      return
+    }
+
+    if (
+      targetScope === EnforcementScope.ORGANISATION
+      && scope.organizationId !== undefined
+      && scope.organizationId !== null
+      && targetOrganizationId !== scope.organizationId
+    ) {
+      throw new MfaEnforcementServiceError('Insufficient scope for enforcement policy', 403)
+    }
+  }
+
   private assertCreatePolicyScope(
     normalized: {
       scope: EnforcementScope
@@ -702,14 +735,7 @@ export class MfaEnforcementService {
       throw new MfaEnforcementServiceError('Insufficient scope for enforcement policy', 403)
     }
 
-    if (
-      normalized.scope === EnforcementScope.ORGANISATION
-      && scope.organizationId !== undefined
-      && scope.organizationId !== null
-      && normalized.organizationId !== scope.organizationId
-    ) {
-      throw new MfaEnforcementServiceError('Insufficient scope for enforcement policy', 403)
-    }
+    this.assertScopedOrganizationAccess(normalized.scope, normalized.organizationId, scope)
   }
 
   private assertUpdatePolicyScope(
@@ -742,23 +768,8 @@ export class MfaEnforcementService {
       throw new MfaEnforcementServiceError('Insufficient scope for enforcement policy', 403)
     }
 
-    if (
-      proposed.scope === EnforcementScope.ORGANISATION
-      && scope.organizationId !== undefined
-      && scope.organizationId !== null
-      && proposed.organizationId !== scope.organizationId
-    ) {
-      throw new MfaEnforcementServiceError('Insufficient scope for enforcement policy', 403)
-    }
-
-    if (
-      existing.scope === EnforcementScope.ORGANISATION
-      && scope.organizationId !== undefined
-      && scope.organizationId !== null
-      && existing.organizationId !== scope.organizationId
-    ) {
-      throw new MfaEnforcementServiceError('Insufficient scope for enforcement policy', 403)
-    }
+    this.assertScopedOrganizationAccess(proposed.scope, proposed.organizationId, scope)
+    this.assertScopedOrganizationAccess(existing.scope, existing.organizationId ?? null, scope)
   }
 
   private assertDeletePolicyScope(
@@ -778,14 +789,7 @@ export class MfaEnforcementService {
       throw new MfaEnforcementServiceError('Insufficient scope for enforcement policy', 403)
     }
 
-    if (
-      existing.scope === EnforcementScope.ORGANISATION
-      && scope.organizationId !== undefined
-      && scope.organizationId !== null
-      && existing.organizationId !== scope.organizationId
-    ) {
-      throw new MfaEnforcementServiceError('Insufficient scope for enforcement policy', 403)
-    }
+    this.assertScopedOrganizationAccess(existing.scope, existing.organizationId ?? null, scope)
   }
 
   private async findPolicyByScope(

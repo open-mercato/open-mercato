@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useMemo } from 'react'
+import { useCallback, useMemo, useRef } from 'react'
 import { z } from 'zod'
 import { parseCrudFormSectionClientMutationFacts } from '@open-mercato/shared/lib/crud/form-sections/client-mutation-facts'
 import { hasCrudFormSectionWritableLeaves } from '@open-mercato/shared/lib/crud/form-sections/composition'
@@ -157,11 +157,13 @@ export function useCrudFormSectionMutation(
   const canDelete = !policy || (policy.identity.formOperation === 'update' && surfaces.filter(({ kind, requestOperation }) =>
     kind === 'parent-delete' && requestOperation === 'delete').length === 1)
   const hasSectionActions = !readOnly && surfaces.some(({ kind }) => kind === 'section-action')
+  const hasSectionActionsRef = useRef(hasSectionActions)
+  hasSectionActionsRef.current = hasSectionActions
   const sectionMutationClient = useMemo(() => policy
     ? createCrudFormSectionMutationClient(policy, parentUpdatedAt) : null, [policy, parentUpdatedAt])
   const { runMutation: guardSectionMutation } = useGuardedMutation({ contextId: formId, enabled: hasSectionActions })
   const runSectionMutation = useCallback<RunCrudFormSectionMutation>(async (binding, endpoint, init, options) => {
-    if (!sectionMutationClient || !hasSectionActions) return invalid()
+    if (!sectionMutationClient || !hasSectionActions || !hasSectionActionsRef.current) return invalid()
     const requestBinding = { ...binding }
     const request = { ...init, headers: new Headers(init?.headers) }
     const { mutationPayload, ...callOptions } = options ?? {}

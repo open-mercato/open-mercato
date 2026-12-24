@@ -1,6 +1,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import {
   authorizeSudoConfigWrite,
   buildSudoConfigAuditLog,
@@ -25,12 +26,14 @@ registerCommand({
   authorizeReplay: denySudoConfigReplay,
 
   async prepare(rawInput, ctx) {
+    if (!ctx.auth?.sub) throw new CrudHttpError(401, { error: 'Unauthorized' })
     const { id } = parseSudoConfigCommandInput(commandSchema, rawInput)
     await authorizeSudoConfigWrite(ctx, id)
     return {}
   },
 
   async execute(rawInput, ctx) {
+    if (!ctx.auth?.sub) throw new CrudHttpError(401, { error: 'Unauthorized' })
     const input = parseSudoConfigCommandInput(commandSchema, rawInput)
     return writeSudoConfig(ctx, input.id, input.expectedUpdatedAt, null)
   },

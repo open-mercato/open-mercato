@@ -10520,6 +10520,7 @@ __metadata:
     "@open-mercato/google-auth": "workspace:*"
     "@open-mercato/guided-tours": "workspace:*"
     "@open-mercato/gus-regon": "workspace:*"
+    "@open-mercato/inbox-ops": "workspace:*"
     "@open-mercato/kms-driver-vault": "workspace:*"
     "@open-mercato/ledger": "workspace:*"
     "@open-mercato/ocr-provider-openai": "workspace:*"
@@ -11454,6 +11455,7 @@ __metadata:
     "@open-mercato/cart": "workspace:*"
     "@open-mercato/customer-groups": "workspace:*"
     "@open-mercato/ecommerce": "workspace:*"
+    "@open-mercato/inbox-ops": "workspace:*"
     "@open-mercato/ledger": "workspace:*"
     "@open-mercato/promotions": "workspace:*"
     "@open-mercato/shared": "workspace:*"
@@ -11470,6 +11472,8 @@ __metadata:
     "@open-mercato/customer-groups":
       optional: true
     "@open-mercato/ecommerce":
+      optional: true
+    "@open-mercato/inbox-ops":
       optional: true
     "@open-mercato/ledger":
       optional: true
@@ -12750,6 +12754,57 @@ __metadata:
   peerDependencies:
     "@open-mercato/ai-assistant": "workspace:*"
     "@open-mercato/shared": "workspace:*"
+    react: ^19.0.0
+    react-dom: ^19.0.0
+    react-is: ">=18.0.0"
+  languageName: unknown
+  linkType: soft
+
+"@open-mercato/inbox-ops@workspace:*, @open-mercato/inbox-ops@workspace:packages/inbox-ops":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/inbox-ops@workspace:packages/inbox-ops"
+  dependencies:
+    "@ai-sdk/anthropic": "npm:^4.0.44"
+    "@ai-sdk/google": "npm:^4.0.56"
+    "@ai-sdk/openai": "npm:^4.0.50"
+    "@mikro-orm/core": "npm:^7.1.14"
+    "@mikro-orm/decorators": "npm:^7.1.14"
+    "@mikro-orm/migrations": "npm:^7.1.14"
+    "@open-mercato/ai-assistant": "workspace:*"
+    "@open-mercato/cache": "workspace:*"
+    "@open-mercato/core": "workspace:*"
+    "@open-mercato/events": "workspace:*"
+    "@open-mercato/queue": "workspace:*"
+    "@open-mercato/shared": "workspace:*"
+    "@open-mercato/ui": "workspace:*"
+    "@playwright/test": "npm:^1.62.0"
+    "@tanstack/react-table": "npm:^9.2.3"
+    "@testing-library/react": "npm:^16.3.3"
+    "@types/jest": "npm:^30.0.0"
+    "@types/react": "npm:^19.2.18"
+    "@types/react-dom": "npm:^19.2.5"
+    ai: "npm:^7.0.83"
+    awilix: "npm:^13.0.5"
+    cross-env: "npm:^10.1.0"
+    esbuild: "npm:^0.28.2"
+    glob: "npm:^14.0.6"
+    jest: "npm:^30.4.2"
+    kysely: "npm:0.29.5"
+    lucide-react: "npm:^1.34.0"
+    react: "npm:19.2.8"
+    react-dom: "npm:19.2.8"
+    react-is: "npm:^19.2.8"
+    resend: "npm:^6.24.0"
+    svix: "npm:^1.99.1"
+    testcontainers: "npm:^12.0.3"
+    ts-jest: "npm:^29.4.12"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.6.6"
+  peerDependencies:
+    "@mikro-orm/postgresql": ^7.0.14
+    "@open-mercato/ai-assistant": "workspace:*"
+    "@open-mercato/shared": "workspace:*"
+    next: 16.4.5
     react: ^19.0.0
     react-dom: ^19.0.0
     react-is: ">=18.0.0"

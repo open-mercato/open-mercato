@@ -1199,12 +1199,303 @@ describe('executeCallApi', () => {
         await expect(
           executeCallApi(mockEm, { endpoint: '/api/sales/orders' }, mockContext, mockContainer),
         ).rejects.toThrow('CALL_API odmówił podążenia za przekierowaniem 301 do (brak nagłówka Location)')
+
+        await expect(
+          executeCallApi(
+            mockEm,
+            { endpoint: '/api/catalog/products/{{context.productId}}' },
+            { ...mockContext, workflowContext: { productId: '../../auth/users?pageSize=2' } },
+            mockContainer,
+          ),
+        ).rejects.toThrow(
+          'CALL_API odrzucił wstawioną wartość endpointu, która mogłaby zmienić ścieżkę lub zapytanie żądania',
+        )
+
+        await expect(
+          executeCallApi(
+            mockEm,
+            { endpoint: '{{context.endpoint}}' },
+            { ...mockContext, workflowContext: { endpoint: '/api/auth/users' } },
+            mockContainer,
+          ),
+        ).rejects.toThrow(
+          'Endpoint CALL_API musi zaczynać się od stałego prefiksu trasy /api/* przed wstawianymi wartościami',
+        )
       } finally {
         if (originalForcedLocale === undefined) delete process.env.OM_FORCE_LOCALE
         else process.env.OM_FORCE_LOCALE = originalForcedLocale
         registerModules([])
         invalidateDictionaryCache()
       }
+    })
+  })
+
+  describe('endpoint interpolation encoding and traversal guard (issue #13908)', () => {
+    const originalAppUrl = process.env.APP_URL
+
+    const okJson = (body: unknown = { ok: true }) => ({
+      ok: true,
+      status: 200,
+      statusText: 'OK',
+      headers: new Map([['content-type', 'application/json']]),
+      json: async () => body,
+    }) as any
+
+    const runCallApiActivity = (
+      endpoint: string,
+      workflowContext: Record<string, unknown>,
+      interpolationMode?: 'strict' | 'lenient',
+    ) => executeActivity(
+      mockEm,
+      mockContainer,
+      {
+        activityId: 'call-api-13908',
+        activityType: 'CALL_API',
+        config: { endpoint, method: 'GET' },
+        retryPolicy: {
+          maxAttempts: 3,
+          initialIntervalMs: 1,
+          backoffCoefficient: 1,
+          maxIntervalMs: 1,
+        },
+      },
+      {
+        ...mockContext,
+        workflowContext,
+        ...(interpolationMode ? { interpolationMode } : {}),
+      },
+    )
+
+    beforeEach(() => {
+      mockFetch.mockReset()
+      process.env.APP_URL = 'https://shop.example.com'
+    })
+
+    afterEach(() => {
+      if (originalAppUrl === undefined) delete process.env.APP_URL
+      else process.env.APP_URL = originalAppUrl
+    })
+
+    it('interpolates ordinary path parameters safely through executeActivity and executeCallApi', async () => {
+      mockFetch.mockResolvedValue(okJson({ id: 'prod-123' }))
+
+      const activityResult = await runCallApiActivity(
+        '/api/catalog/products/{{context.productId}}',
+        { productId: '550e8400-e29b-41d4-a716-446655440000' },
+      )
+      expect(activityResult.success).toBe(true)
+      expect((mockFetch.mock.calls[0] as any)[0]).toBe(
+        'https://shop.example.com/api/catalog/products/550e8400-e29b-41d4-a716-446655440000',
+      )
+
+      await executeCallApi(
+        mockEm,
+        { endpoint: '{{env.APP_URL}}/api/catalog/products/item-{{context.productId | upper}}/variants/{{context.variantId}}' },
+        { ...mockContext, workflowContext: { productId: 'sku 1', variantId: 'code:v1.2' } },
+        mockContainer,
+      )
+      expect((mockFetch.mock.calls[1] as any)[0]).toBe(
+        'https://shop.example.com/api/catalog/products/item-SKU%201/variants/code%3Av1.2',
+      )
+
+      await executeCallApi(
+        mockEm,
+        { endpoint: 'https://shop.example.com/api/catalog/products/{{context.productId}}' },
+        { ...mockContext, workflowContext: { productId: '100% cotton' } },
+        mockContainer,
+      )
+      expect((mockFetch.mock.calls[2] as any)[0]).toBe(
+        'https://shop.example.com/api/catalog/products/100%25%20cotton',
+      )
+    })
+
+    it('encodes query and fragment placeholders so values cannot inject extra parameters or fragments', async () => {
+      mockFetch.mockResolvedValue(okJson())
+
+      const result = await runCallApiActivity(
+        '/api/customers/people?search={{context.q}}&pageSize=1',
+        { q: '../../auth/users?pageSize=99&admin=true#injected' },
+      )
+
+      expect(result.success).toBe(true)
+      const [requestedUrl] = mockFetch.mock.calls[0] as any
+      const parsed = new URL(requestedUrl)
+      expect(parsed.pathname).toBe('/api/customers/people')
+      expect(parsed.searchParams.get('search')).toBe('../../auth/users?pageSize=99&admin=true#injected')
+      expect(parsed.searchParams.get('pageSize')).toBe('1')
+      expect(parsed.searchParams.get('admin')).toBeNull()
+      expect(parsed.hash).toBe('')
+    })
+
+    it('allows dot values and empty strings in query parameters while preserving APP_URL base path', async () => {
+      process.env.APP_URL = 'https://shop.example.com/store/'
+      mockFetch.mockResolvedValue(okJson())
+
+      const result = await runCallApiActivity(
+        '/api/catalog/products?search={{context.q}}&tag={{context.tag}}',
+        { q: '..', tag: '' },
+      )
+
+      expect(result.success).toBe(true)
+      const [requestedUrl] = mockFetch.mock.calls[0] as any
+      expect(requestedUrl).toBe('https://shop.example.com/store/api/catalog/products?search=..&tag=')
+
+      const relativePathResult = await runCallApiActivity(
+        '/api/catalog/products/{{context.productId}}',
+        { productId: 'prod-42' },
+      )
+      expect(relativePathResult.success).toBe(true)
+      expect((mockFetch.mock.calls[1] as any)[0]).toBe('https://shop.example.com/store/api/catalog/products/prod-42')
+
+      const absolutePathResult = await runCallApiActivity(
+        'https://shop.example.com/store/api/catalog/products/{{context.productId}}',
+        { productId: 'prod-43' },
+      )
+      expect(absolutePathResult.success).toBe(true)
+      expect((mockFetch.mock.calls[2] as any)[0]).toBe('https://shop.example.com/store/api/catalog/products/prod-43')
+    })
+
+    it.each([
+      ['raw traversal with query', '../../auth/users?pageSize=2'],
+      ['relative parent traversal', '../orders'],
+      ['single dot segment', '.'],
+      ['double dot segment', '..'],
+      ['percent-encoded double dot', '%2e%2e'],
+      ['uppercase percent-encoded double dot', '%2E%2E'],
+      ['mixed dot and percent-encoded dot', '.%2e'],
+      ['percent-encoded dot then literal dot', '%2e.'],
+      ['percent-encoded single dot', '%2e'],
+      ['double percent-encoded double dot', '%252e%252e'],
+      ['deeply nested percent-encoded double dot', '%25252525252e%25252525252e'],
+      ['encoded traversal path', '%2e%2e%2f%2e%2e%2fauth%2fusers'],
+      ['encoded slash injection', 'prod%2f..%2fauth'],
+      ['backslash traversal', '..\\..\\auth\\users'],
+      ['encoded backslash injection', 'prod%5cauth'],
+      ['slash injection', 'prod/extra'],
+      ['leading slash', '/api/auth/users'],
+      ['query injection in path', 'prod-1?pageSize=2'],
+      ['encoded query injection in path', 'prod-1%3fpageSize=2'],
+      ['fragment injection in path', 'prod-1#section'],
+      ['encoded fragment injection in path', 'prod-1%23section'],
+      ['CRLF injection in path', 'prod-1\r\nX-Injected: 1'],
+      ['null byte in path', 'prod-1\0evil'],
+      ['malformed percent encoding hiding traversal', '%2e%2e%2f%ZZ'],
+      ['unpaired UTF-16 surrogate in path', '\uD800'],
+      ['empty path segment', ''],
+    ])('refuses unsafe path placeholder (%s) without retries, API key minting, or fetch', async (_label, payload) => {
+      const result = await runCallApiActivity(
+        '/api/catalog/products/{{context.productId}}',
+        { productId: payload },
+      )
+
+      expect(result.success).toBe(false)
+      expect(result.retryCount).toBe(1)
+      expect(result.error).toContain('CALL_API refused an interpolated endpoint value')
+      expect(mockFetch).not.toHaveBeenCalled()
+      expect(createdApiKeys).toHaveLength(0)
+    })
+
+    it.each([
+      ['split dot segments across two placeholders', '/api/catalog/products/{{context.a}}{{context.b}}', { a: '.', b: '.' }],
+      ['literal dot plus interpolated dot', '/api/catalog/products/.{{context.a}}', { a: '.' }],
+      ['literal double-dot plus empty placeholder', '/api/catalog/products/..{{context.a}}', { a: '' }],
+      ['empty intermediate path segment', '/api/catalog/products/{{context.productId}}/variants', { productId: '' }],
+    ])('refuses combined dot or empty path segments (%s)', async (_label, endpoint, workflowContext) => {
+      const result = await runCallApiActivity(endpoint, workflowContext)
+
+      expect(result.success).toBe(false)
+      expect(result.retryCount).toBe(1)
+      expect(result.error).toContain('CALL_API refused an interpolated endpoint value')
+      expect(mockFetch).not.toHaveBeenCalled()
+      expect(createdApiKeys).toHaveLength(0)
+    })
+
+    it.each([
+      ['single context placeholder', '{{context.endpoint}}', { endpoint: '/api/auth/users?pageSize=2' }],
+      ['APP_URL followed directly by context placeholder', '{{env.APP_URL}}{{context.path}}', { path: '/api/auth/users' }],
+      ['interpolated host', 'https://{{context.host}}/api/sales/orders', { host: 'shop.example.com' }],
+      ['interpolated port', 'https://shop.example.com:{{context.port}}/api/sales/orders', { port: '443' }],
+      ['dynamic top-level prefix before /api/', '/{{context.prefix}}/api/sales/orders', { prefix: 'store' }],
+      ['incomplete /api prefix without slash', '/api{{context.rest}}', { rest: '/auth/users' }],
+    ])('refuses endpoints without a static /api/* route prefix (%s)', async (_label, endpoint, workflowContext) => {
+      const result = await runCallApiActivity(endpoint, workflowContext)
+
+      expect(result.success).toBe(false)
+      expect(result.retryCount).toBe(1)
+      expect(result.error).toContain('CALL_API endpoint must declare a static /api/* route prefix')
+      expect(mockFetch).not.toHaveBeenCalled()
+      expect(createdApiKeys).toHaveLength(0)
+    })
+
+    it('does not double-interpolate context values when running through executeActivity', async () => {
+      mockFetch.mockResolvedValue(okJson({ ok: true }))
+
+      const result = await executeActivity(
+        mockEm,
+        mockContainer,
+        {
+          activityId: 'call-api-no-double-interp',
+          activityType: 'CALL_API',
+          config: {
+            endpoint: '/api/catalog/products/{{context.productId}}',
+            method: 'POST',
+            body: { note: '{{context.note}}' },
+          },
+        },
+        {
+          ...mockContext,
+          workflowContext: {
+            productId: '{{context.secret}}',
+            note: '{{context.secret}}',
+            secret: '../../auth/users?pageSize=2',
+          },
+        },
+      )
+
+      expect(result.success).toBe(true)
+      const [requestedUrl, init] = mockFetch.mock.calls[0] as any
+      expect(requestedUrl).toBe('https://shop.example.com/api/catalog/products/%7B%7Bcontext.secret%7D%7D')
+      expect(JSON.parse(init.body)).toEqual({ note: '{{context.secret}}' })
+    })
+
+    it('refuses unpaired UTF-16 surrogates in query placeholders without retrying', async () => {
+      const result = await runCallApiActivity(
+        '/api/customers/people?search={{context.q}}',
+        { q: '\uD800' },
+      )
+
+      expect(result.success).toBe(false)
+      expect(result.retryCount).toBe(1)
+      expect(result.error).toContain('CALL_API refused an interpolated endpoint value')
+      expect(mockFetch).not.toHaveBeenCalled()
+      expect(createdApiKeys).toHaveLength(0)
+    })
+
+    it.each([
+      ['query before path slash', 'https://shop.example.com?x=/api/catalog/products/{{context.id}}'],
+      ['fragment before path slash', 'https://shop.example.com#/api/catalog/products/{{context.id}}'],
+      ['backslash before path slash', 'https://shop.example.com\\backend/api/catalog/products/{{context.id}}'],
+    ])('refuses malformed absolute templates with delimiters before path (%s)', async (_label, endpoint) => {
+      const result = await runCallApiActivity(endpoint, { id: 'prod-1' })
+
+      expect(result.success).toBe(false)
+      expect(result.retryCount).toBe(1)
+      expect(result.error).toContain('Invalid endpoint URL')
+      expect(mockFetch).not.toHaveBeenCalled()
+      expect(createdApiKeys).toHaveLength(0)
+    })
+
+    it('preserves strict interpolation failures for unresolved endpoint placeholders', async () => {
+      const result = await runCallApiActivity(
+        '/api/catalog/products/{{context.missingProductId}}',
+        {},
+        'strict',
+      )
+
+      expect(result.success).toBe(false)
+      expect(result.error).toContain('context path "missingProductId" is not defined')
+      expect(mockFetch).not.toHaveBeenCalled()
+      expect(createdApiKeys).toHaveLength(0)
     })
   })
 })

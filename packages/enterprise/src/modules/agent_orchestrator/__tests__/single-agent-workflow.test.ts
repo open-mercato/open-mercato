@@ -7,6 +7,7 @@ import {
   buildSingleAgentWorkflow,
   generatedWorkflowId,
   materializeSingleAgentWorkflow,
+  readOwnedWorkflowSnapshot,
   readSingleAgentFromWorkflow,
 } from '../lib/processes/materializeAgentWorkflow'
 import type { ProcessSingleAgent } from '../data/validators'
@@ -161,6 +162,62 @@ describe('materializing it', () => {
         ...SCOPE,
       }),
     ).resolves.toEqual({ ok: false, reason: 'workflows_unavailable' })
+  })
+})
+
+describe('readOwnedWorkflowSnapshot (fail-closed write lookup)', () => {
+  const workflowId = generatedWorkflowId(DEFINITION_ID)
+
+  it('reads the persisted workflow via findOwnedDefinition', async () => {
+    const existing = { workflowId, definition: buildSingleAgentWorkflow({ singleAgent: SINGLE_AGENT }), enabled: true }
+    const container = {
+      resolve: () => ({
+        upsertOwnedDefinition: jest.fn(),
+        deleteOwnedDefinition: jest.fn(),
+        findOwnedDefinition: jest.fn(async () => existing),
+      }),
+    } as never
+
+    await expect(readOwnedWorkflowSnapshot(container, {} as never, { workflowId, ...SCOPE })).resolves.toEqual({
+      ok: true,
+      definition: existing,
+    })
+  })
+
+  it('falls back to findDefinitionsByWorkflowIds when findOwnedDefinition is absent', async () => {
+    const existing = { workflowId, grantedFeatures: ['customers.people.view'] }
+    const container = {
+      resolve: () => ({
+        upsertOwnedDefinition: jest.fn(),
+        deleteOwnedDefinition: jest.fn(),
+        findDefinitionsByWorkflowIds: jest.fn(async () => [existing]),
+      }),
+    } as never
+
+    await expect(readOwnedWorkflowSnapshot(container, {} as never, { workflowId, ...SCOPE })).resolves.toEqual({
+      ok: true,
+      definition: existing,
+    })
+  })
+
+  it('fails closed when the workflows peer is unavailable or throws', async () => {
+    const unavailable = { resolve: () => { throw new Error('missing') } } as never
+    await expect(readOwnedWorkflowSnapshot(unavailable, {} as never, { workflowId, ...SCOPE })).resolves.toEqual({
+      ok: false,
+      reason: 'workflows_unavailable',
+    })
+
+    const throwing = {
+      resolve: () => ({
+        upsertOwnedDefinition: jest.fn(),
+        deleteOwnedDefinition: jest.fn(),
+        findOwnedDefinition: jest.fn(async () => { throw new Error('db down') }),
+      }),
+    } as never
+    await expect(readOwnedWorkflowSnapshot(throwing, {} as never, { workflowId, ...SCOPE })).resolves.toEqual({
+      ok: false,
+      reason: 'workflows_unavailable',
+    })
   })
 })
 

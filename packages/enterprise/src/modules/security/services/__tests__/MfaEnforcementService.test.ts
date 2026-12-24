@@ -1518,4 +1518,65 @@ describe('MfaEnforcementService', () => {
       allowedMethods: ['otp_email'],
     })
   })
+
+  test('enforces allowedOrganizationIds across create, update, and delete policies', async () => {
+    const { service } = createContext()
+    const unrestricted = { tenantId: 'tenant-1', organizationId: null, isSuperAdmin: false, allowedOrganizationIds: null }
+    const restrictedToOrgB = { tenantId: 'tenant-1', organizationId: null, isSuperAdmin: false, allowedOrganizationIds: ['org-b'] }
+
+    await expect(service.createPolicy({
+      scope: EnforcementScope.TENANT,
+      tenantId: 'tenant-1',
+      isEnforced: false,
+    }, 'admin-restricted', restrictedToOrgB)).rejects.toMatchObject({ statusCode: 403 })
+
+    await expect(service.createPolicy({
+      scope: EnforcementScope.ORGANISATION,
+      tenantId: 'tenant-1',
+      organizationId: 'org-a',
+      isEnforced: false,
+    }, 'admin-restricted', restrictedToOrgB)).rejects.toMatchObject({ statusCode: 403 })
+
+    const orgBPolicy = await service.createPolicy({
+      scope: EnforcementScope.ORGANISATION,
+      tenantId: 'tenant-1',
+      organizationId: 'org-b',
+      isEnforced: false,
+    }, 'admin-restricted', restrictedToOrgB)
+
+    await expect(service.updatePolicy(orgBPolicy.id, {
+      scope: EnforcementScope.TENANT,
+      tenantId: 'tenant-1',
+    }, 'admin-restricted', restrictedToOrgB)).rejects.toMatchObject({ statusCode: 403 })
+
+    await expect(service.updatePolicy(orgBPolicy.id, {
+      organizationId: 'org-a',
+    }, 'admin-restricted', restrictedToOrgB)).rejects.toMatchObject({ statusCode: 403 })
+
+    const tenantPolicy = await service.createPolicy({
+      scope: EnforcementScope.TENANT,
+      tenantId: 'tenant-1',
+      isEnforced: false,
+    }, 'admin-unrestricted', unrestricted)
+
+    const orgAPolicy = await service.createPolicy({
+      scope: EnforcementScope.ORGANISATION,
+      tenantId: 'tenant-1',
+      organizationId: 'org-a',
+      isEnforced: false,
+    }, 'admin-unrestricted', unrestricted)
+
+    await expect(service.updatePolicy(tenantPolicy.id, { isEnforced: true }, 'admin-restricted', restrictedToOrgB))
+      .rejects.toMatchObject({ statusCode: 403 })
+    await expect(service.deletePolicy(tenantPolicy.id, restrictedToOrgB))
+      .rejects.toMatchObject({ statusCode: 403 })
+    await expect(service.deletePolicy(orgAPolicy.id, restrictedToOrgB))
+      .rejects.toMatchObject({ statusCode: 403 })
+
+    await expect(service.updatePolicy(orgBPolicy.id, { isEnforced: true }, 'admin-restricted', restrictedToOrgB))
+      .resolves.toMatchObject({ id: orgBPolicy.id, isEnforced: true })
+    await expect(service.deletePolicy(orgBPolicy.id, restrictedToOrgB)).resolves.toBeUndefined()
+    await expect(service.deletePolicy(orgAPolicy.id, unrestricted)).resolves.toBeUndefined()
+    await expect(service.deletePolicy(tenantPolicy.id, unrestricted)).resolves.toBeUndefined()
+  })
 })
