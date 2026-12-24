@@ -4,7 +4,7 @@
   "agent_examples.companyResearch.error.failed": "La investigación no pudo completarse: es posible que se haya agotado el tiempo de espera o que se haya bloqueado.",
   "agent_examples.companyResearch.error.forbidden": "Necesitas los permisos de ejecución de agentes y de búsqueda web para investigar una empresa.",
   "agent_examples.companyResearch.error.generic": "No se pudo ejecutar la investigación de la empresa.",
-  "agent_examples.companyResearch.error.notFound": "El agente investigador de empresas no está disponible. Ejecuta \"yarn generate\" y reinicia OpenCode.",
+  "agent_examples.companyResearch.error.notFound": "El agente investigador de empresas no está disponible. Ejecuta \"yarn generate\" y reinicia la aplicación.",
   "agent_examples.companyResearch.error.selectOrg": "Selecciona una sola organización antes de ejecutar la investigación de la empresa.",
   "agent_examples.companyResearch.error.unexpected": "El agente devolvió un resultado con una estructura inesperada.",
   "agent_examples.companyResearch.idle": "Haz clic en “Ejecutar investigación” para empezar.",
