@@ -1,18 +1,19 @@
+import * as React from 'react'
 import { notFound } from 'next/navigation'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
-import { AccessDeniedMessage } from '@open-mercato/ui/backend/detail'
+import { AccessDeniedMessage, LoadingMessage } from '@open-mercato/ui/backend/detail'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { authorizeApmServerPage } from '../../../lib/authorization'
 import ApmDashboardClient from '../../../components/ApmDashboardClient'
 
 export default async function PerformanceMonitoringPage() {
   const authResult = await authorizeApmServerPage()
+  const { translate } = await resolveTranslations()
 
   if (!authResult.ok) {
     if (authResult.reason === 'disabled') {
       notFound()
     }
-    const { translate } = await resolveTranslations()
     return (
       <Page>
         <PageBody>
@@ -30,7 +31,11 @@ export default async function PerformanceMonitoringPage() {
   return (
     <Page>
       <PageBody>
-        <ApmDashboardClient />
+        <React.Suspense
+          fallback={<LoadingMessage label={translate('apm.loading', 'Loading performance metrics...')} />}
+        >
+          <ApmDashboardClient />
+        </React.Suspense>
       </PageBody>
     </Page>
   )
