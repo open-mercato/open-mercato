@@ -31,7 +31,7 @@ function operator(actor: DataExitSubjectActor, scope: DataExitSubjectScope) {
   return {
     ...scope,
     actorUserId: actor.userId,
-    isApiKey: Boolean(actor.isApiKey) || actor.userId.startsWith('api_key:'),
+    isApiKey: Boolean(actor.isApiKey) || actor.userId.trim().toLowerCase().startsWith('api_key:'),
     via: 'api' as const,
   }
 }
@@ -186,7 +186,7 @@ export function createDataExitSubjectErasureDelegate(deps: DataExitSubjectErasur
     },
 
     async approveRun(actor, { scope, runId, approvalProof }) {
-      if (actor.isApiKey || (typeof actor.userId === 'string' && actor.userId.startsWith('api_key:'))) {
+      if (actor.isApiKey || (typeof actor.userId === 'string' && actor.userId.trim().toLowerCase().startsWith('api_key:'))) {
         throw new DataExitSubjectError('approval_forbidden')
       }
       const caller = operator(actor, scope)

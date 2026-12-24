@@ -50,7 +50,7 @@ export async function POST(req: Request, route: RouteContext) {
     const preview = await service.approvalPreview(
       {
         actorUserId: ctx.auth.sub,
-        isApiKey: ctx.auth.isApiKey,
+        isApiKey: false,
         tenantId: run.tenantId,
         organizationId: run.organizationId ?? null,
         via: 'api',

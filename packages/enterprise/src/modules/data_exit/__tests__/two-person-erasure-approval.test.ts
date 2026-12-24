@@ -656,4 +656,114 @@ describe('two-person erasure approval security (#13876)', () => {
       errorCode: 'data_exit.erasure.approval_requester_unknown',
     })
   })
+
+  it('compares UUIDs case-insensitively, checks all session-bound markers and exact tenant match, and refuses API-key approvers before mutating expired runs', async () => {
+    const { service, runs, em, now } = createServiceHarness({
+      apiKeyRows: {
+        [API_KEY_ID]: [
+          {
+            sessionUserId: null,
+            sessionTokenHash: null,
+            sessionToken: null,
+            sessionSecretEncrypted: 'enc-secret',
+            opencodeSessionId: null,
+            createdBy: REQUESTER_USER_ID,
+            tenantId: TENANT_ID,
+          },
+        ],
+        [APPROVER_API_KEY_ID]: [
+          {
+            sessionUserId: null,
+            sessionTokenHash: null,
+            sessionToken: null,
+            sessionSecretEncrypted: null,
+            opencodeSessionId: null,
+            createdBy: REQUESTER_USER_ID,
+            tenantId: null,
+          },
+        ],
+      },
+    })
+
+    // 1. session_secret_encrypted with null sessionUserId fails closed
+    const target1 = { subjects: [{ kind: 'customers:person', id: PERSON_ID }] }
+    const caller1 = {
+      actorUserId: `api_key:${API_KEY_ID}`,
+      isApiKey: true,
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      via: 'api' as const,
+    }
+    const preview1 = await service.previewErasure(caller1, { mode: 'anonymize', target: target1 })
+    const sub1 = await service.submitErasure(caller1, {
+      mode: 'anonymize',
+      target: target1,
+      planHash: preview1.planHash,
+      confirmationText: preview1.confirmationPhrase,
+    })
+    expect(runs.get(sub1.runId)?.requestedByUserId).toBeNull()
+
+    // 2. Tenantless API key (tenant_id = null) fails closed for tenant-scoped erasure
+    const target2 = { subjects: [{ kind: 'customers:person', id: PERSON_2_ID }] }
+    const caller2 = {
+      actorUserId: `api_key:${APPROVER_API_KEY_ID}`,
+      isApiKey: true,
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      via: 'api' as const,
+    }
+    const preview2 = await service.previewErasure(caller2, { mode: 'anonymize', target: target2 })
+    const sub2 = await service.submitErasure(caller2, {
+      mode: 'anonymize',
+      target: target2,
+      planHash: preview2.planHash,
+      confirmationText: preview2.confirmationPhrase,
+    })
+    expect(runs.get(sub2.runId)?.requestedByUserId).toBeNull()
+
+    // 3. Case-insensitive UUID comparison blocks uppercase self-approval & self-rejection
+    const pendingRun = {
+      id: RUN_ID,
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      kind: 'subject_anonymize',
+      erasurePolicy: 'strict',
+      status: 'pending_approval',
+      requestedByUserId: REQUESTER_USER_ID.toLowerCase(),
+      approvalExpiresAt: new Date(now.getTime() + 60_000),
+      subjectRequest: { subjects: [{ kind: 'customers:person', id: PERSON_ID }] },
+      subjectKeys: [`subject:customers:person:${PERSON_ID}`],
+      createdAt: now,
+      updatedAt: now,
+      deletedAt: null,
+    } as unknown as DataExitRun
+    runs.set(pendingRun.id, pendingRun)
+
+    await expect(
+      approveErasureRun(em, pendingRun.id, {
+        approverUserId: REQUESTER_USER_ID.toUpperCase(),
+        freshPlanDigest: 'digest',
+        now,
+      }),
+    ).rejects.toMatchObject({ code: 'self_approval_forbidden' })
+
+    await expect(
+      rejectErasureRun(em, pendingRun.id, {
+        rejectorUserId: REQUESTER_USER_ID.toUpperCase(),
+        reasonCode: 'other',
+        now,
+      }),
+    ).rejects.toMatchObject({ code: 'self_approval_forbidden' })
+
+    // 4. API-key approver is rejected BEFORE mutating an expired run's status
+    pendingRun.approvalExpiresAt = new Date(now.getTime() - 1000)
+    await expect(
+      approveErasureRun(em, pendingRun.id, {
+        approverUserId: `API_KEY:${APPROVER_API_KEY_ID}`,
+        freshPlanDigest: 'digest',
+        now,
+      }),
+    ).rejects.toMatchObject({ code: 'api_key_approval_forbidden' })
+    expect(pendingRun.status).toBe('pending_approval')
+  })
 })

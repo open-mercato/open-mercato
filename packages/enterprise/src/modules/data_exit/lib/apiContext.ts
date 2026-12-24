@@ -83,12 +83,12 @@ export const DATA_EXIT_ERROR_MESSAGES: Record<string, string> = {
 }
 
 export function isApiKeyAuth(auth: NonNullable<AuthContext>): boolean {
-  return auth.isApiKey === true || Boolean(auth.keyId) || auth.sub.startsWith('api_key:')
+  return auth.isApiKey === true || Boolean(auth.keyId) || auth.sub.trim().toLowerCase().startsWith('api_key:')
 }
 
 export function resolveApiKeyOwnerUserId(auth: NonNullable<AuthContext>): string | null {
   const candidate = typeof auth.userId === 'string' ? auth.userId.trim() : ''
-  return candidate.length > 0 && !candidate.startsWith('api_key:') ? candidate : null
+  return candidate.length > 0 && !candidate.toLowerCase().startsWith('api_key:') ? candidate : null
 }
 
 export async function apiError(code: string, status: number, extra: Record<string, unknown> = {}) {

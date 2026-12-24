@@ -67,7 +67,7 @@ export async function POST(req: Request, route: RouteContext) {
     const result = await service.approveErasure(
       {
         actorUserId: ctx.auth.sub,
-        isApiKey: ctx.auth.isApiKey,
+        isApiKey: false,
         tenantId: run.tenantId,
         organizationId: run.organizationId ?? null,
         via: 'api',

@@ -68,8 +68,12 @@ export type DataExitSubjectOperator = {
 const API_KEY_SUBJECT_PREFIX = 'api_key:'
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
+function isApiKeySubject(value: string): boolean {
+  return value.trim().toLowerCase().startsWith(API_KEY_SUBJECT_PREFIX)
+}
+
 function isApiKeyOperator(operator: Pick<DataExitSubjectOperator, 'actorUserId' | 'isApiKey'>): boolean {
-  return operator.isApiKey === true || operator.actorUserId.startsWith(API_KEY_SUBJECT_PREFIX)
+  return operator.isApiKey === true || isApiKeySubject(operator.actorUserId)
 }
 
 async function resolveRequesterUserId(
@@ -82,10 +86,11 @@ async function resolveRequesterUserId(
   }
   if (operator.apiKeyOwnerUserId !== undefined) {
     const owner = typeof operator.apiKeyOwnerUserId === 'string' ? operator.apiKeyOwnerUserId.trim() : ''
-    return owner.length > 0 && !owner.startsWith(API_KEY_SUBJECT_PREFIX) ? owner : null
+    return owner.length > 0 && !isApiKeySubject(owner) ? owner : null
   }
-  const rawKeyId = operator.actorUserId.startsWith(API_KEY_SUBJECT_PREFIX)
-    ? operator.actorUserId.slice(API_KEY_SUBJECT_PREFIX.length).trim()
+  const trimmedActor = operator.actorUserId.trim()
+  const rawKeyId = isApiKeySubject(trimmedActor)
+    ? trimmedActor.slice(API_KEY_SUBJECT_PREFIX.length).trim()
     : ''
   if (!UUID_RE.test(rawKeyId) || typeof em?.fork !== 'function') return null
   try {
@@ -93,24 +98,27 @@ async function resolveRequesterUserId(
     const connection = typeof forked?.getConnection === 'function' ? forked.getConnection() : null
     if (!connection || typeof connection.execute !== 'function') return null
     const rows = (await connection.execute(
-      'select session_user_id as "sessionUserId", session_token_hash as "sessionTokenHash", session_token as "sessionToken", created_by as "createdBy", tenant_id as "tenantId" from api_keys where id = ? and deleted_at is null limit 1',
+      'select session_user_id as "sessionUserId", session_token_hash as "sessionTokenHash", session_token as "sessionToken", session_secret_encrypted as "sessionSecretEncrypted", opencode_session_id as "opencodeSessionId", created_by as "createdBy", tenant_id as "tenantId" from api_keys where id = ? and deleted_at is null limit 1',
       [rawKeyId],
     )) as Array<{
       sessionUserId?: string | null
       sessionTokenHash?: string | null
       sessionToken?: string | null
+      sessionSecretEncrypted?: string | null
+      opencodeSessionId?: string | null
       createdBy?: string | null
       tenantId?: string | null
     }>
     const row = rows[0]
-    if (!row) return null
-    if (row.tenantId !== null && row.tenantId !== undefined && row.tenantId !== operator.tenantId) {
-      return null
-    }
-    const isSessionBound = Boolean(row.sessionTokenHash) || Boolean(row.sessionToken)
+    if (!row || row.tenantId !== operator.tenantId) return null
+    const isSessionBound =
+      Boolean(row.sessionTokenHash) ||
+      Boolean(row.sessionToken) ||
+      Boolean(row.sessionSecretEncrypted) ||
+      Boolean(row.opencodeSessionId)
     const rawOwner = isSessionBound ? row.sessionUserId : (row.sessionUserId ?? row.createdBy)
     const owner = typeof rawOwner === 'string' ? rawOwner.trim() : ''
-    return owner.length > 0 && !owner.startsWith(API_KEY_SUBJECT_PREFIX) ? owner : null
+    return owner.length > 0 && !isApiKeySubject(owner) ? owner : null
   } catch (error) {
     try {
       getTelemetryRuntime()?.reportError(error, {
@@ -577,7 +585,7 @@ export function createDataExitSubjectErasureService(deps: DataExitSubjectErasure
           'Erasure request has no recorded requester and cannot be approved.',
         )
       }
-      if (requesterUserId === operator.actorUserId.trim()) {
+      if (requesterUserId.toLowerCase() === operator.actorUserId.trim().toLowerCase()) {
         throw new DataExitError('self_approval_forbidden')
       }
 

@@ -21,6 +21,7 @@ import {
   readJsonSafe,
 } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
+import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
 import {
   cleanupRun,
   createIsolatedErasureOrganization,
@@ -286,7 +287,9 @@ test('TC-PRIVACY-13876: privacy erasure approval preserves API-key owner request
       data: { runId, approvalProof: approverPreview.planHash },
     })
     expect(approvedRes.status()).toBe(200)
+    await drainIntegrationQueue('data-exit-run')
     expect((await getRunDetail(request, approver.token, runId)).body?.run).toMatchObject({
+      status: 'completed',
       requestedByUserId: requester.userId,
       approvedByUserId: approver.userId,
     })
