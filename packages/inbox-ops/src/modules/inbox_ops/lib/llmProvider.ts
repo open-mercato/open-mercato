@@ -2,19 +2,10 @@ import { generateObject } from 'ai'
 import type { AwilixContainer } from 'awilix'
 import { createContainer } from 'awilix'
 import {
-  resolveAiProviderIdFromEnv,
-  resolveFirstConfiguredOpenCodeProvider,
-  resolveOpenCodeModel,
-  requireOpenCodeProviderApiKey,
-  resolveOpenCodeProviderId,
-  isOpenCodeProviderId,
-  type OpenCodeProviderId,
-} from '@open-mercato/shared/lib/ai/opencode-provider'
-import {
-  AiModelFactoryError,
   createModelFactory,
   type AiModelFactory,
 } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/model-factory'
+import { llmProviderRegistry } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/llm-registry'
 import { joinProviderModel } from '@open-mercato/shared/lib/ai/model-id'
 import { extractionOutputSchema } from '../data/validators'
 
@@ -27,79 +18,56 @@ function asAiModel(model: unknown): AiModel {
 }
 
 /**
- * Step 5.1 — thin backward-compatibility shim. The public surface of this
- * module (`resolveExtractionProviderId`, `createStructuredModel`,
- * `withTimeout`, `runExtractionWithConfiguredProvider`) is unchanged so
- * `ai-tools.ts`, `translationProvider.ts`, and `extractionWorker.ts` continue
- * to compile and pass their existing tests.
+ * Resolves the configured LLM provider id for inbox_ops extraction via the
+ * shared `llmProviderRegistry`.
  *
- * The model-instantiation path inside {@link runExtractionWithConfiguredProvider}
- * now delegates to the shared {@link createModelFactory} so every
- * AI-runtime caller shares one resolution order. The legacy
- * `OPENCODE_MODEL` / `OPENCODE_PROVIDER` envs remain honored via
- * {@link resolveExtractionProviderId} and {@link resolveOpenCodeModel} so
- * inbox_ops deployments do not see a behavior change — the factory is
- * consulted first (honoring `OM_AI_INBOX_OPS_MODEL` — legacy `INBOX_OPS_AI_MODEL` — + `input.modelOverride`),
- * with the legacy path as the fallback when no registry provider is
- * configured (preserving the historical error messages).
+ * Honors `OM_AI_PROVIDER` first, then the first configured provider in the
+ * registry. Throws a descriptive Error naming `OM_AI_PROVIDER` and the missing
+ * API key when no provider is configured or the requested provider is unknown
+ * or unconfigured.
  */
-
-export function resolveExtractionProviderId(): OpenCodeProviderId {
-  // Honors OM_AI_PROVIDER first, then the legacy OPENCODE_PROVIDER, then the
-  // first configured provider from `OPEN_CODE_PROVIDER_IDS`, then the unified
-  // default (currently `openai`). Mirrors the precedence applied by the
-  // shared model factory so the BC fallback path stays consistent.
-  // This resolver only runs on the legacy fallback path (the unified factory
-  // already threw `no_provider_configured`). If the operator explicitly set the
-  // canonical OM_AI_PROVIDER to a provider the native-only switch cannot serve
-  // (e.g. a gateway like `openrouter`), fail loudly with a descriptive error
-  // instead of silently coercing to `openai` via resolveAiProviderIdFromEnv —
-  // reaching here means that provider is also not configured for the factory.
-  const canonicalProvider = (process.env.OM_AI_PROVIDER ?? '').trim()
-  if (canonicalProvider.length > 0 && !isOpenCodeProviderId(canonicalProvider.toLowerCase())) {
-    throw new Error(
-      `[internal] OM_AI_PROVIDER="${canonicalProvider}" is set but that provider is not configured ` +
-        `(no API key found), and the legacy inbox_ops extraction fallback only supports ` +
-        `anthropic, openai, or google. Set the provider's API key (e.g. OPENROUTER_API_KEY for ` +
-        `openrouter) so the unified model factory can serve it, or switch OM_AI_PROVIDER to a ` +
-        `configured native provider.`,
-    )
-  }
-
-  const explicit = (canonicalProvider || (process.env.OPENCODE_PROVIDER ?? '').trim())
+export function resolveExtractionProviderId(): string {
+  const explicit = (process.env.OM_AI_PROVIDER ?? '').trim().toLowerCase()
   if (explicit.length > 0) {
-    return resolveAiProviderIdFromEnv(process.env)
+    const provider = llmProviderRegistry.get(explicit)
+    if (!provider) {
+      throw new Error(
+        `OM_AI_PROVIDER="${explicit}" is not a registered LLM provider. ` +
+          `Configure OM_AI_PROVIDER with a supported provider id and its API key.`,
+      )
+    }
+    if (!provider.isConfigured(process.env)) {
+      const envKey = provider.getConfiguredEnvKey(process.env)
+      throw new Error(
+        `OM_AI_PROVIDER="${explicit}" is set but that provider is not configured. ` +
+          `Set ${envKey} in your environment.`,
+      )
+    }
+    return provider.id
   }
 
-  const firstConfiguredProvider = resolveFirstConfiguredOpenCodeProvider()
-  if (firstConfiguredProvider) {
-    return firstConfiguredProvider
+  const firstConfigured = llmProviderRegistry.resolveFirstConfigured({ env: process.env })
+  if (firstConfigured) {
+    return firstConfigured.id
   }
 
-  return resolveOpenCodeProviderId(undefined)
+  throw new Error(
+    'No LLM provider is configured. Set OM_AI_PROVIDER and a matching provider API key ' +
+      '(such as OPENAI_API_KEY, ANTHROPIC_API_KEY, or GOOGLE_GENERATIVE_AI_API_KEY).',
+  )
 }
 
 export async function createStructuredModel(
-  providerId: OpenCodeProviderId,
+  providerId: string,
   apiKey: string,
   modelId: string,
 ): Promise<AiModel> {
-  switch (providerId) {
-    case 'anthropic': {
-      const { createAnthropic } = await import('@ai-sdk/anthropic')
-      return asAiModel(createAnthropic({ apiKey })(modelId))
-    }
-    case 'openai': {
-      const { createOpenAI } = await import('@ai-sdk/openai')
-      return asAiModel(createOpenAI({ apiKey })(modelId))
-    }
-    case 'google': {
-      const { createGoogleGenerativeAI } = await import('@ai-sdk/google')
-      return asAiModel(createGoogleGenerativeAI({ apiKey })(modelId))
-    }
-    default:
-      throw new Error(`Unsupported provider: ${providerId}`)
+  const normalized = providerId.trim().toLowerCase()
+  const provider = llmProviderRegistry.get(normalized)
+  if (!provider) {
+    throw new Error(`Unsupported provider: ${providerId}`)
   }
+  return asAiModel(provider.createModel({ apiKey, modelId }))
 }
 
 export async function withTimeout<T>(
@@ -133,66 +101,30 @@ export const __inboxOpsLlmProviderInternal = {
   createContainer,
 }
 
-function tryFactoryResolution(input: {
-  moduleId?: string
-  modelOverride?: string | null
-}): { model: AiModel; modelWithProvider: string } | null {
-  let factory: AiModelFactory
-  try {
-    const container = __inboxOpsLlmProviderInternal.createContainer()
-    factory = __inboxOpsLlmProviderInternal.createModelFactory(container as AwilixContainer)
-  } catch {
-    return null
-  }
-  try {
-    const resolution = factory.resolveModel({
-      moduleId: input.moduleId ?? 'inbox_ops',
-      callerOverride: input.modelOverride ?? undefined,
-    })
-    // Use the factory's real provider id (e.g. `openrouter`) for the label so a
-    // gateway resolution reads `openrouter/anthropic/claude-…` (single prefix),
-    // not a native-coerced `anthropic/…`.
-    return {
-      model: asAiModel(resolution.model),
-      modelWithProvider: joinProviderModel(resolution.providerId, resolution.modelId),
-    }
-  } catch (err) {
-    if (err instanceof AiModelFactoryError) {
-      // Fall back to the legacy path so the shim keeps throwing the original
-      // OPENCODE_*-era error messages existing tests/consumers rely on.
-      return null
-    }
-    throw err
-  }
-}
-
 /**
- * Resolves a concrete structured-output AI SDK model for inbox_ops, factory-first.
+ * Resolves a concrete structured-output AI SDK model for inbox_ops through the
+ * shared {@link createModelFactory}.
  *
- * The unified {@link createModelFactory} is consulted first — so every inbox_ops
- * LLM call site (extraction, categorize, translation) shares one resolution order
- * and gains gateway support (OpenRouter, Requesty, LiteLLM). The native-only
- * {@link createStructuredModel} switch is used only as the true no-provider BC
- * fallback, when the factory throws `AiModelFactoryError('no_provider_configured')`.
+ * Honors `OM_AI_PROVIDER`, `OM_AI_INBOX_OPS_MODEL` (legacy `INBOX_OPS_AI_MODEL`),
+ * and `input.modelOverride`. Propagates {@link AiModelFactoryError} when no
+ * provider is configured or the requested provider cannot be resolved.
  */
 export async function resolveConfiguredStructuredModel(input: {
   moduleId?: string
   modelOverride?: string | null
 } = {}): Promise<{ model: AiModel; modelWithProvider: string }> {
-  const fromFactory = tryFactoryResolution(input)
-  if (fromFactory) return fromFactory
-
-  // BC: Legacy OPENCODE_PROVIDER / OPENCODE_MODEL path. Only runs when the
-  // factory reported no configured provider, meaning none of the new-style
-  // provider env vars is set. The OPENCODE_* envs stay BC fallbacks scoped to
-  // the OpenCode Code Mode stack (spec 2026-04-27-…, R1 mitigation).
-  const providerId = resolveExtractionProviderId()
-  const apiKey = requireOpenCodeProviderApiKey(providerId)
-  const modelConfig = resolveOpenCodeModel(providerId, {
-    overrideModel: input.modelOverride,
+  const container = __inboxOpsLlmProviderInternal.createContainer()
+  const factory: AiModelFactory = __inboxOpsLlmProviderInternal.createModelFactory(
+    container as AwilixContainer,
+  )
+  const resolution = factory.resolveModel({
+    moduleId: input.moduleId ?? 'inbox_ops',
+    callerOverride: input.modelOverride ?? undefined,
   })
-  const model = await createStructuredModel(providerId, apiKey, modelConfig.modelId)
-  return { model, modelWithProvider: modelConfig.modelWithProvider }
+  return {
+    model: asAiModel(resolution.model),
+    modelWithProvider: joinProviderModel(resolution.providerId, resolution.modelId),
+  }
 }
 
 /**
