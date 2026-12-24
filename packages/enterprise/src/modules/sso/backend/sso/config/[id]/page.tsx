@@ -12,6 +12,11 @@ import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
+<<<<<<< HEAD
+=======
+import { surfaceSsoAdminError } from '../../../../components/surfaceSsoAdminError'
+import { requiresClientSecretReentry } from '../../../../lib/config-identity'
+>>>>>>> 2436dfa1be (fix(sso): require fresh client secret when issuer or client ID changes (#13905) (#14240))
 
 type Tab = 'general' | 'domains' | 'roles' | 'scim' | 'activity'
 
@@ -113,10 +118,48 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
   React.useEffect(() => { fetchConfig() }, [fetchConfig])
 
   const handleSave = async () => {
+<<<<<<< HEAD
+=======
+    if (isSaving || !config) return
+    const needsSecretReentry = requiresClientSecretReentry({
+      hasStoredSecret: config.hasClientSecret,
+      currentIssuer: config.issuer,
+      currentClientId: config.clientId,
+      nextIssuer: issuer,
+      nextClientId: clientId,
+    })
+    const trimmedSecret = newClientSecret.trim()
+    if (needsSecretReentry && trimmedSecret.length === 0) {
+      setSaveError(
+        t(
+          'sso.errors.clientSecretRequiredOnIdentityChange',
+          'Re-enter the client secret when changing the issuer URL or client ID.',
+        ),
+      )
+      return
+    }
+    if (newClientSecret.length > 0 && trimmedSecret.length === 0) {
+      setSaveError(t('sso.errors.clientSecretEmpty', 'Client secret cannot be blank.'))
+      return
+    }
+>>>>>>> 2436dfa1be (fix(sso): require fresh client secret when issuer or client ID changes (#13905) (#14240))
     setIsSaving(true)
     try {
+<<<<<<< HEAD
       const payload: Record<string, unknown> = { name, issuer, clientId, jitEnabled, autoLinkByEmail }
       if (newClientSecret) payload.clientSecret = newClientSecret
+=======
+      const payload: Record<string, unknown> = {
+        name,
+        issuer,
+        clientId,
+        jitEnabled,
+        autoLinkByEmail,
+        mfaAssuranceAcrValues: splitAssuranceValues(mfaAcrInput),
+        mfaAssuranceAmrValues: splitAssuranceValues(mfaAmrInput),
+      }
+      if (trimmedSecret.length > 0) payload.clientSecret = newClientSecret
+>>>>>>> 2436dfa1be (fix(sso): require fresh client secret when issuer or client ID changes (#13905) (#14240))
 
       await runMutationWithContext(
         () => apiCallOrThrow<SsoConfigDetail>(
@@ -294,6 +337,27 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
     { id: 'activity', label: t('sso.admin.tab.activity', 'Activity') },
   ]
 
+<<<<<<< HEAD
+=======
+  const requiresSecretReentry = requiresClientSecretReentry({
+    hasStoredSecret: config.hasClientSecret,
+    currentIssuer: config.issuer,
+    currentClientId: config.clientId,
+    nextIssuer: issuer,
+    nextClientId: clientId,
+  })
+  const showSecretInput = !config.hasClientSecret || showSecretField || requiresSecretReentry
+
+  const isGeneralDirty = name !== (config.name ?? '')
+    || issuer !== (config.issuer ?? '')
+    || clientId !== (config.clientId ?? '')
+    || jitEnabled !== config.jitEnabled
+    || autoLinkByEmail !== config.autoLinkByEmail
+    || joinAssuranceValues(splitAssuranceValues(mfaAcrInput)) !== joinAssuranceValues(config.mfaAssuranceAcrValues)
+    || joinAssuranceValues(splitAssuranceValues(mfaAmrInput)) !== joinAssuranceValues(config.mfaAssuranceAmrValues)
+    || newClientSecret.length > 0
+
+>>>>>>> 2436dfa1be (fix(sso): require fresh client secret when issuer or client ID changes (#13905) (#14240))
   const statusBadge = (
     <span className={`inline-flex items-center rounded-full px-2 py-1 text-xs font-medium ${config.isActive ? 'bg-status-success-bg text-status-success-text' : 'bg-status-neutral-bg text-status-neutral-text'}`}>
       {config.isActive ? t('sso.admin.status.active', 'Active') : t('sso.admin.status.inactive', 'Inactive')}
@@ -395,12 +459,16 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
                   <input type="text" className="w-full rounded-md border px-3 py-2 text-sm bg-muted" value={config.protocol.toUpperCase()} disabled />
                 </div>
                 <div>
-                  <label className="block text-sm font-medium mb-1">{t('sso.admin.field.issuer', 'Issuer URL')}</label>
+                  <label htmlFor="sso-config-issuer" className="block text-sm font-medium mb-1">{t('sso.admin.field.issuer', 'Issuer URL')}</label>
                   <input
+                    id="sso-config-issuer"
                     type="url"
                     className="w-full rounded-md border px-3 py-2 text-sm"
                     value={issuer}
-                    onChange={(e) => setIssuer(e.target.value)}
+                    onChange={(e) => {
+                      setIssuer(e.target.value)
+                      setSaveError(null)
+                    }}
                   />
                 </div>
                 <div>
@@ -409,12 +477,15 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
                     type="text"
                     className="w-full rounded-md border px-3 py-2 text-sm"
                     value={clientId}
-                    onChange={(e) => setClientId(e.target.value)}
+                    onChange={(e) => {
+                      setClientId(e.target.value)
+                      setSaveError(null)
+                    }}
                   />
                 </div>
                 <div>
-                  <label className="block text-sm font-medium mb-1">{t('sso.admin.field.clientSecret', 'Client Secret')}</label>
-                  {config.hasClientSecret && !showSecretField ? (
+                  <label htmlFor={showSecretInput ? 'sso-config-client-secret' : undefined} className="block text-sm font-medium mb-1">{t('sso.admin.field.clientSecret', 'Client Secret')}</label>
+                  {!showSecretInput ? (
                     <div className="flex items-center gap-2">
                       <span className="text-sm text-muted-foreground">{t('sso.admin.field.secretSet', 'Client secret is configured')}</span>
                       <Button type="button" variant="outline" size="sm" onClick={() => setShowSecretField(true)}>
@@ -423,13 +494,43 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
                     </div>
                   ) : (
                     <PasswordInput
+                      id="sso-config-client-secret"
+                      autoComplete="new-password"
                       value={newClientSecret}
-                      onChange={(e) => setNewClientSecret(e.target.value)}
-                      placeholder={config.hasClientSecret
-                        ? t('sso.admin.field.secretPlaceholder', 'Enter new secret to replace existing')
-                        : t('sso.admin.field.secretRequired', 'Enter client secret')}
+                      onChange={(e) => {
+                        setNewClientSecret(e.target.value)
+                        setSaveError(null)
+                      }}
+                      required={requiresSecretReentry}
+                      aria-invalid={Boolean(saveError) && newClientSecret.trim().length === 0 && (requiresSecretReentry || newClientSecret.length > 0)}
+                      aria-describedby={requiresSecretReentry ? 'sso-client-secret-reentry-notice' : (config.hasClientSecret ? 'sso-client-secret-hint' : undefined)}
+                      placeholder={requiresSecretReentry
+                        ? t('sso.admin.field.secretReentryPlaceholder', 'Re-enter client secret to save issuer or client ID changes')
+                        : config.hasClientSecret
+                          ? t('sso.admin.field.secretPlaceholder', 'Enter new secret to replace existing')
+                          : t('sso.admin.field.secretRequired', 'Enter client secret')}
                     />
                   )}
+                  {requiresSecretReentry ? (
+                    <Alert
+                      id="sso-client-secret-reentry-notice"
+                      status="warning"
+                      style="lighter"
+                      size="xs"
+                      className="mt-2"
+                      data-testid="sso-client-secret-reentry-notice"
+                    >
+                      {t('sso.admin.field.secretReentryNotice', 'Issuer URL or client ID changed — re-enter the client secret to save these changes.')}
+                    </Alert>
+                  ) : config.hasClientSecret ? (
+                    <p
+                      id="sso-client-secret-hint"
+                      data-testid="sso-client-secret-hint"
+                      className="mt-1 text-xs text-muted-foreground"
+                    >
+                      {t('sso.admin.field.secretReentryHint', 'Changing the issuer URL or client ID requires re-entering the client secret.')}
+                    </p>
+                  ) : null}
                 </div>
                 <div className="space-y-3 pt-2">
                   <label className="flex items-center gap-3">
