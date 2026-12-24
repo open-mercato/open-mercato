@@ -2050,7 +2050,7 @@ jobs:
       - name: Setup Blacksmith Builder
         uses: useblacksmith/setup-docker-builder@9657a6e02ca6445e6d6ce5ffaf370f4828dea50d # v2.4.0
         with:
-          # One builder serves all three Dockerfile builds in this job, so they share one
+          # One builder serves both Dockerfile builds in this job, so they share one
           # layer cache — same as v1, where the key defaulted to the repository name.
           cache-key: ci-docker-build
 
@@ -2068,9 +2068,3 @@ jobs:
           file: Dockerfile
           push: false
           build-args: OM_BUILD_NODE_OPTIONS=${{ env.OM_BUILD_NODE_OPTIONS }}
-
-      - name: Build opencode container
-        uses: useblacksmith/build-push-action@9b0579bbec7a6cad2f171596c57e7ac1e7658850 # v2.3.0
-        with:
-          context: ./docker/opencode
-          push: false
