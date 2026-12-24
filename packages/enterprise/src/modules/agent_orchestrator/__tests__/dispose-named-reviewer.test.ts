@@ -28,6 +28,7 @@ import '../commands/corrections'
 
 const TENANT = '11111111-1111-4111-8111-111111111111'
 const ORG = '22222222-2222-4222-8222-222222222222'
+const OTHER_ORG = '22222222-2222-4222-8222-222222222299'
 const REVIEWER = '33333333-3333-4333-8333-333333333333'
 const COLLEAGUE = '44444444-4444-4444-8444-444444444444'
 const OVERRIDE_USER = '55555555-5555-4555-8555-555555555555'
@@ -115,6 +116,7 @@ function setupFixture(options: {
   proposal?: Record<string, unknown>
   task?: Record<string, unknown> | null
   overrideUsers?: readonly string[]
+  overrideGrantsByOrg?: Readonly<Record<string, readonly string[]>>
   throwOnRbac?: Error
   throwOnUserTask?: Error
 } = {}) {
@@ -180,9 +182,14 @@ function setupFixture(options: {
   }
 
   const userHasAllFeatures = jest.fn(
-    async (userId: string, features: string[], _scope: { tenantId: string | null; organizationId: string | null }) => {
+    async (userId: string, features: string[], scope: { tenantId: string | null; organizationId: string | null }) => {
       if (options.throwOnRbac) throw options.throwOnRbac
-      return features.includes(PROPOSAL_DISPOSE_OVERRIDE_FEATURE) && overrideSet.has(userId)
+      if (!features.includes(PROPOSAL_DISPOSE_OVERRIDE_FEATURE)) return false
+      if (options.overrideGrantsByOrg) {
+        const orgGrants = scope.organizationId ? options.overrideGrantsByOrg[scope.organizationId] : undefined
+        return Boolean(orgGrants?.includes(userId))
+      }
+      return overrideSet.has(userId)
     },
   )
 
@@ -463,5 +470,76 @@ describe('dispose command — named reviewer authorization (#13895)', () => {
 
     expect(result).toMatchObject({ disposition: 'auto_approved', dispositionRule: 'threshold' })
     expect(proposal.disposition).toBe('auto_approved')
+  })
+
+  it.each([
+    ['rejected', { disposition: 'rejected', reason: 'not needed', selectedOptionId: undefined }],
+    [
+      'edited',
+      {
+        disposition: 'edited',
+        reason: 'adjusted payload',
+        selectedOptionId: 'opt1',
+        payload: {
+          options: [
+            { id: 'opt1', label: 'Adjusted', confidence: 0.65, actions: [{ type: 'set_stage', payload: { stage: 'lost' } }] },
+          ],
+        },
+      },
+    ],
+  ])('also rejects colleague %s verdicts with 403 and leaves proposal untouched', async (_label, extra) => {
+    const { executeDispose, proposal, storeFor } = setupFixture()
+
+    const error = await captureError(() => executeDispose(COLLEAGUE, extra))
+
+    expect(isCrudHttpError(error)).toBe(true)
+    expect((error as { status: number }).status).toBe(403)
+    expect(proposal.disposition).toBe('pending')
+    expect(storeFor(UserTask)[0].status).toBe('PENDING')
+  })
+
+  it('evaluates dispose_override against the proposal organization rather than another organization', async () => {
+    const { executeDispose, proposal, userHasAllFeatures } = setupFixture({
+      overrideGrantsByOrg: {
+        [OTHER_ORG]: [OVERRIDE_USER],
+        [ORG]: [],
+      },
+    })
+
+    const error = await captureError(() => executeDispose(OVERRIDE_USER))
+
+    expect(isCrudHttpError(error)).toBe(true)
+    expect((error as { status: number }).status).toBe(403)
+    expect(userHasAllFeatures).toHaveBeenCalledWith(
+      OVERRIDE_USER,
+      [PROPOSAL_DISPOSE_OVERRIDE_FEATURE],
+      { tenantId: TENANT, organizationId: ORG },
+    )
+    expect(proposal.disposition).toBe('pending')
+  })
+
+  it('does not let an API key principal match a named human reviewer without explicit override', async () => {
+    const denied = setupFixture()
+    const error = await captureError(() =>
+      denied.executeDispose(REVIEWER, {}, { authSub: 'api_key:00000000-0000-4000-8000-000000000001' }),
+    )
+    expect(isCrudHttpError(error)).toBe(true)
+    expect((error as { status: number }).status).toBe(403)
+    expect(denied.proposal.disposition).toBe('pending')
+
+    const allowed = setupFixture({
+      overrideUsers: ['api_key:00000000-0000-4000-8000-000000000001'],
+    })
+    const { result } = await allowed.executeDispose(
+      REVIEWER,
+      {},
+      { authSub: 'api_key:00000000-0000-4000-8000-000000000001' },
+    )
+    expect(result).toMatchObject({ disposition: 'approved' })
+    expect(allowed.logged[0].context).toMatchObject({
+      reviewerOverride: true,
+      overriddenReviewerUserId: REVIEWER,
+      overrideFeature: PROPOSAL_DISPOSE_OVERRIDE_FEATURE,
+    })
   })
 })

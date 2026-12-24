@@ -113,11 +113,17 @@ async function enforceReviewTaskAssignment(
     const { UserTask } = (await import(
       '@open-mercato/core/modules/workflows/data/entities'
     )) as typeof import('@open-mercato/core/modules/workflows/data/entities')
-    task = await em.findOne(UserTask, {
-      id: options.userTaskId,
-      tenantId: options.tenantId,
-      organizationId: options.organizationId,
-    })
+    task = await findOneWithDecryption(
+      em,
+      UserTask,
+      {
+        id: options.userTaskId,
+        tenantId: options.tenantId,
+        organizationId: options.organizationId,
+      },
+      undefined,
+      { tenantId: options.tenantId, organizationId: options.organizationId },
+    )
   } catch (error) {
     logger.warn('unable to load linked workflow task to verify proposal reviewer; failing closed', {
       proposalId: options.proposalId,
